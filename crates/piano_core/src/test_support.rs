@@ -164,3 +164,99 @@ pub fn natural_range_db(sample: &SetSample, rate: u32, fade: usize) -> Option<(f
     }
     Some((lo, hi))
 }
+
+/// A set of looped tones (up to 4 roots and 4 layers), root `r` at MIDI `40 + 12 r`. The
+/// layers of a root play one tone at one level unless `layer_amps` says otherwise, as the real
+/// grand's files, level-equalised per layer, do; each layer has its own file.
+pub struct ToneSet {
+    pub rate: u32,
+    pub channels: u16,
+    pub roots: usize,
+    pub layers: usize,
+    pub amp: f32,
+    /// A factor on `amp` per layer; missing ones are 1.
+    pub layer_amps: Vec<f32>,
+    /// One pitch for every root; `None` is each root's equal-tempered pitch plus its `cents`.
+    pub hz: Option<f32>,
+    /// Each root's own deviation from equal temperament; missing ones are 0.
+    pub cents: Vec<f32>,
+    pub secs: f32,
+    pub looped: bool,
+}
+
+const TONE_FILES: [[&str; 4]; 4] = [
+    ["r0l0.wav", "r0l1.wav", "r0l2.wav", "r0l3.wav"],
+    ["r1l0.wav", "r1l1.wav", "r1l2.wav", "r1l3.wav"],
+    ["r2l0.wav", "r2l1.wav", "r2l2.wav", "r2l3.wav"],
+    ["r3l0.wav", "r3l1.wav", "r3l2.wav", "r3l3.wav"],
+];
+
+impl ToneSet {
+    pub fn new(rate: u32, channels: u16, roots: usize, layers: usize) -> Self {
+        Self {
+            rate,
+            channels,
+            roots,
+            layers,
+            amp: 0.25,
+            layer_amps: Vec::new(),
+            hz: None,
+            cents: Vec::new(),
+            secs: 0.5,
+            looped: true,
+        }
+    }
+
+    fn root_cents(&self, r: usize) -> f32 {
+        self.cents.get(r).copied().unwrap_or(0.0)
+    }
+
+    /// Writes the set into a scratch folder, lets `patch` edit its manifest, loads it and
+    /// removes the folder.
+    pub fn load(&self, patch: impl FnOnce(&mut Manifest)) -> std::sync::Arc<crate::SoundSet> {
+        let dir = test_tmp::TestDir::new("piano-tones");
+        let frames = (self.secs * self.rate as f32) as usize;
+        let loop_start = self.rate as u64 / 10;
+        let roots = (0..self.roots)
+            .map(|r| {
+                let midi = 40.0 + 12.0 * r as f32;
+                let hz = self.hz.unwrap_or_else(|| {
+                    440.0 * 2f32.powf((midi - 69.0 + self.root_cents(r) / 100.0) / 12.0)
+                });
+                (0..self.layers)
+                    .map(|l| SampleSpec {
+                        file: TONE_FILES[r][l],
+                        audio: tone(
+                            frames,
+                            self.channels as usize,
+                            self.rate,
+                            hz,
+                            self.amp * self.layer_amps.get(l).copied().unwrap_or(1.0),
+                        ),
+                        loop_points: self.looped.then_some(LoopPoints {
+                            start: loop_start,
+                            end: frames as u64,
+                            seam_mismatch: 0.1,
+                        }),
+                    })
+                    .collect()
+            })
+            .collect();
+        write_set(dir.path(), self.rate, self.channels, roots);
+        let path = dir.join("manifest.json");
+        let mut manifest = Manifest::read(&path).expect("read the manifest back");
+        for (r, root) in manifest.roots.iter_mut().enumerate() {
+            root.cents = self.root_cents(r);
+        }
+        patch(&mut manifest);
+        manifest.write(&path).expect("write the patched manifest");
+        std::sync::Arc::new(crate::SoundSet::load(dir.path()).expect("the tone set loads"))
+    }
+}
+
+/// A block of `frames` from `engine`, both channels.
+pub fn render(engine: &mut crate::Engine, frames: usize) -> (Vec<f32>, Vec<f32>) {
+    let (mut left, mut right) = (vec![0.0; frames], vec![0.0; frames]);
+    engine.render(&mut left, &mut right);
+    (left, right)
+}

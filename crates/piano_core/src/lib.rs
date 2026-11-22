@@ -1,16 +1,31 @@
 //! The Slim Piano's sound-set core: the manifest (the one definition of the `manifest.json`
 //! the set builder writes and the plugin reads), the loaded set (decoded once, held as 16-bit,
-//! loops cross-faded) and the looped 16-bit source a voice plays through `resampling`.
+//! loops cross-faded), the looped 16-bit source a voice plays through `resampling`, and the
+//! engine that plays notes from a set (voices, the Touch level law, the key-to-root plan).
 
+pub mod engine;
+pub mod keymap;
+pub mod levels;
 pub mod manifest;
 pub mod set;
 pub mod source;
+pub mod touch;
+pub mod voice;
 
+pub use engine::{Caps, Engine};
 pub use set::{Audio, LoadError, SetRoot, SetSample, SoundSet};
 pub use source::LoopedI16;
 
 #[cfg(test)]
+mod alias_tests;
+#[cfg(test)]
+mod engine_tests;
+#[cfg(test)]
+mod listen_tests;
+#[cfg(test)]
 mod manifest_tests;
+#[cfg(test)]
+mod pitch_tests;
 #[cfg(test)]
 mod real_set_tests;
 #[cfg(test)]
@@ -19,3 +34,5 @@ mod set_tests;
 mod source_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod touch_tests;

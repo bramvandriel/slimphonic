@@ -10,6 +10,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 serde_path_to_error = "0.1.20"
 audio_decode = { path = "../audio_decode" }
+decibel = { path = "../decibel" }
 dither = { path = "../dither" }
 resampling = { path = "../resampling" }
 
@@ -17,6 +18,8 @@ resampling = { path = "../resampling" }
 test_tmp = { path = "../test_tmp" }
 alloc_counter = { path = "../alloc_counter" }
 wav_writer = { path = "../wav_writer" }
+pitch_detect = { path = "../pitch_detect" }
+fft = { path = "../fft" }
 
 # Standalone workspace root: referenced by path from the sound-set builder and,
 # later, the Piano plugin, which are separate Cargo projects.

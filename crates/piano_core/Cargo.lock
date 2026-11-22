@@ -122,13 +122,24 @@ version = "0.1.0"
 dependencies = [
  "alloc_counter",
  "audio_decode",
+ "decibel",
  "dither",
+ "fft",
+ "pitch_detect",
  "resampling",
  "serde",
  "serde_json",
  "serde_path_to_error",
  "test_tmp",
  "wav_writer",
+]
+
+[[package]]
+name = "pitch_detect"
+version = "0.1.0"
+dependencies = [
+ "decibel",
+ "fft",
 ]
 
 [[package]]
