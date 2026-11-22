@@ -73,7 +73,9 @@ impl Rig {
     fn new(tag: &str) -> Self {
         let (backend, driver) = FakeBackend::new((RATE, RATE));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
-        let app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        // These tests time the take itself; a count-in would delay it.
+        app.count_in.on_record = false;
         Self {
             app,
             driver,

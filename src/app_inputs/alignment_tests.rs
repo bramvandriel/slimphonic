@@ -205,7 +205,9 @@ impl Rig {
             }
         }
         let engine = crate::audio::AudioEngine::with_backend(backend).unwrap();
-        let app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        // These tests time the take itself; a count-in would delay it.
+        app.count_in.on_record = false;
         let mut rig = Self {
             app,
             driver,

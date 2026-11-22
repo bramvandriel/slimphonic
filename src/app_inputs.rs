@@ -1032,8 +1032,7 @@ impl SlimphonicApp {
 
     /// Starts the transport unconditionally, without `toggle_playback`'s
     /// stop-side reset-to-zero: "Record now"/an Arm-with-DAW take starts
-    /// wherever the playhead already is, playing or not. A metronome-on
-    /// count-in gates this exactly like `toggle_playback`'s own start
+    /// wherever the playhead already is, playing or not. A count-in gates this exactly like `toggle_playback`'s own start
     /// branch -- the take itself only actually starts once `playing`
     /// flips true after the count-in finishes, via the arm state already
     /// set before this call and `update_recording`'s own per-frame check.
@@ -1042,7 +1041,7 @@ impl SlimphonicApp {
             if self.playing || audio.is_counting_in() {
                 return;
             }
-            if self.count_in.on_record_start(self.metronome_enabled) {
+            if self.count_in.on_record_start() {
                 audio.start_count_in(self.count_in.bars);
                 self.transport_start.play_or_pause();
             } else {

@@ -16,7 +16,7 @@ use eframe::egui;
 use super::file_browser::{draw_folder_browser, FolderPick};
 use super::widgets::{
     daw_toggle_button_painted, dialog_popup_with, scale_keyboard_picker_button, vu_light_ui,
-    widget_state_scope, KnobSize, WidgetState,
+    KnobSize,
 };
 use crate::midi::{DeviceId, Direction};
 use crate::midi_sync::{self, SyncChoice, SyncMode};
@@ -930,27 +930,23 @@ impl SlimphonicApp {
             }
         }
         ui.separator();
-        ui.label(egui::RichText::new("Count-in").weak())
-            .on_hover_text("Turn the metronome on to count in");
-        let metronome_on = self.metronome_enabled;
-        widget_state_scope(ui, WidgetState::active_if(metronome_on), |ui| {
-            let mut closes = false;
-            closes |= ui
-                .checkbox(&mut self.count_in.on_record, "On Record") // not a pill: Play menu entry
-                .changed();
-            closes |= ui.checkbox(&mut self.count_in.on_play, "On Play").changed(); // not a pill: Play menu entry
-            for bars in [1, 2] {
-                let label = if bars == 1 { "1 bar" } else { "2 bars" };
-                // not a pill: Play menu entry
-                if ui.radio(self.count_in.bars == bars, label).clicked() {
-                    self.count_in.bars = bars;
-                    closes = true;
-                }
+        ui.label(egui::RichText::new("Count-in").weak());
+        let mut closes = false;
+        closes |= ui
+            .checkbox(&mut self.count_in.on_record, "On Record") // not a pill: Play menu entry
+            .changed();
+        closes |= ui.checkbox(&mut self.count_in.on_play, "On Play").changed(); // not a pill: Play menu entry
+        for bars in [1, 2] {
+            let label = if bars == 1 { "1 bar" } else { "2 bars" };
+            // not a pill: Play menu entry
+            if ui.radio(self.count_in.bars == bars, label).clicked() {
+                self.count_in.bars = bars;
+                closes = true;
             }
-            if closes {
-                ui.close();
-            }
-        });
+        }
+        if closes {
+            ui.close();
+        }
         ui.separator();
         self.draw_declick_option(ui);
     }
@@ -3066,7 +3062,8 @@ mod cpu_popup_tests {
     }
 
     #[test]
-    fn the_play_buttons_menu_lists_the_follow_modes_and_the_count_in_rows_follow_the_metronome() {
+    fn the_play_buttons_menu_lists_the_follow_modes_and_the_count_in_rows_work_with_the_metronome_off(
+    ) {
         crate::settings::with_temp_config_home(|| {
             for metronome in [false, true] {
                 let ctx = crate::fonts::context();
@@ -3127,7 +3124,7 @@ mod cpu_popup_tests {
                     frame(app, vec![pressed(false)]);
                 };
                 click(&mut app, "On Play", &open);
-                assert_eq!(app.count_in.on_play, metronome, "metronome {metronome}");
+                assert!(app.count_in.on_play, "metronome {metronome}");
             }
         });
     }

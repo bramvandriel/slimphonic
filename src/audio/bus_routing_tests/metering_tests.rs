@@ -257,6 +257,62 @@ fn count_in_clicks_without_advancing_the_playhead_or_flipping_playing() {
     );
 }
 
+/// Renders a two-bar count-in block by block, returning each block's peak.
+fn count_in_block_peaks(harness: &MixHarness) -> Vec<f32> {
+    harness.time_sig_num.store(4, Ordering::Relaxed);
+    harness.publish_tempo(120f32);
+    let bar_samples = crate::time::frame_at_beat(4.0, 120.0, 48_000.0) as u32;
+    harness
+        .count_in_target_samples
+        .store(bar_samples * 2, Ordering::Relaxed);
+    harness.count_in_bars.store(2, Ordering::Relaxed);
+    let mut peaks = Vec::new();
+    while harness.count_in_target_samples.load(Ordering::Relaxed) > 0 {
+        let output = harness.render_block();
+        peaks.push(output.iter().fold(0.0f32, |p, s| p.max(s.abs())));
+        assert!(peaks.len() < 2000, "count-in never finished");
+    }
+    peaks
+}
+
+#[test]
+fn a_count_in_clicks_every_beat_with_the_metronome_off_and_the_song_starts_silent() {
+    let harness = MixHarness::new(Vec::new());
+    harness.metronome_enabled.store(false, Ordering::Relaxed);
+    let peaks = count_in_block_peaks(&harness);
+    // Count audible runs of blocks: one per click, 4 beats x 2 bars.
+    let mut clicks = 0;
+    let mut in_click = false;
+    for &p in &peaks {
+        let loud = p > 0.05;
+        if loud && !in_click {
+            clicks += 1;
+        }
+        in_click = loud;
+    }
+    assert_eq!(clicks, 8, "a click on every beat of both bars");
+    // The song starts where the count-in ended: no click on its downbeat.
+    harness.playing.store(true, Ordering::Relaxed);
+    let output = harness.render_block();
+    assert!(
+        output.iter().all(|&s| s == 0.0),
+        "metronome off: the song's first downbeat carries no click"
+    );
+}
+
+#[test]
+fn a_count_in_with_the_metronome_on_is_followed_by_the_playing_click() {
+    let harness = MixHarness::new(Vec::new());
+    harness.metronome_enabled.store(true, Ordering::Relaxed);
+    count_in_block_peaks(&harness);
+    harness.playing.store(true, Ordering::Relaxed);
+    let output = harness.render_block();
+    assert!(
+        output.iter().any(|&s| s.abs() > 0.05),
+        "metronome on: the click goes on at the song's downbeat"
+    );
+}
+
 /// Scales everything by `gain`, standing in for a Limiter pulling a loud mix
 /// down by 12 dB.
 struct DuckingEffect {

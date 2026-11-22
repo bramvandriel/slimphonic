@@ -35,8 +35,8 @@ impl FollowMode {
     }
 }
 
-/// When the metronome counts in before the transport starts, and for how
-/// many bars. Only with the metronome on.
+/// When the transport counts in (with the metronome's click, whether or not the metronome is
+/// on) before it starts, and for how many bars.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CountIn {
     pub(crate) on_record: bool,
@@ -57,13 +57,13 @@ impl Default for CountIn {
 
 impl CountIn {
     /// Whether Play counts in, `recording` being the Record button's state.
-    pub(crate) fn on_play_press(&self, metronome_on: bool, recording: bool) -> bool {
-        metronome_on && (self.on_play || (self.on_record && recording))
+    pub(crate) fn on_play_press(&self, recording: bool) -> bool {
+        self.on_play || (self.on_record && recording)
     }
 
     /// Whether starting the transport for a take counts in.
-    pub(crate) fn on_record_start(&self, metronome_on: bool) -> bool {
-        metronome_on && self.on_record
+    pub(crate) fn on_record_start(&self) -> bool {
+        self.on_record
     }
 }
 
@@ -261,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn count_in_rules_follow_the_rows_and_need_the_metronome() {
+    fn count_in_rules_follow_the_rows_alone() {
         let both_off = CountIn {
             on_record: false,
             on_play: false,
@@ -275,19 +275,15 @@ mod tests {
             on_record: true,
             ..both_off
         };
-        assert!(!both_off.on_play_press(true, true));
-        assert!(play_only.on_play_press(true, false));
+        assert!(!both_off.on_play_press(true));
+        assert!(play_only.on_play_press(false));
         assert!(
-            !record_only.on_play_press(true, false),
+            !record_only.on_play_press(false),
             "Play alone: not a record count-in"
         );
-        assert!(record_only.on_play_press(true, true));
-        assert!(!play_only.on_record_start(true));
-        assert!(record_only.on_record_start(true));
-        for rows in [both_off, play_only, record_only, CountIn::default()] {
-            assert!(!rows.on_play_press(false, true), "metronome off, {rows:?}");
-            assert!(!rows.on_record_start(false), "metronome off, {rows:?}");
-        }
+        assert!(record_only.on_play_press(true));
+        assert!(!play_only.on_record_start());
+        assert!(record_only.on_record_start());
     }
 
     #[test]

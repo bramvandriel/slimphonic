@@ -192,10 +192,7 @@ impl SlimphonicApp {
             self.pause_transport();
         } else if self.start_link_launch(true) {
             // Beside peers the song waits for the session's bar: no count-in.
-        } else if self
-            .count_in
-            .on_play_press(self.metronome_enabled, self.recording)
-        {
+        } else if self.count_in.on_play_press(self.recording) {
             // The project's bars of audible click before the song (and any
             // armed Recording track) actually start -- see `AudioEngine::
             // start_count_in`; `update()`'s own `take_count_in_finished`
@@ -1155,16 +1152,18 @@ mod stop_tests {
         assert_eq!(engine_playhead(&app), 0.0);
     }
 
-    /// Play counts in only when its row is on (or Record is on with the Record
-    /// row), and only with the metronome on.
+    /// Play counts in when its row is on (or Record is on with the Record row),
+    /// whether or not the metronome is on.
     #[test]
-    fn count_in_on_play_follows_the_rows_and_the_metronome() {
+    fn count_in_on_play_follows_the_rows_whatever_the_metronome_does() {
         for (metronome, on_play, on_record, recording, expected) in [
             (true, false, true, false, false),
             (true, true, false, false, true),
             (true, false, true, true, true),
             (true, false, false, true, false),
-            (false, true, true, true, false),
+            (false, true, false, false, true),
+            (false, false, true, true, true),
+            (false, false, false, true, false),
         ] {
             let (mut app, _driver) = app_on_fake();
             app.metronome_enabled = metronome;
@@ -1180,13 +1179,14 @@ mod stop_tests {
         }
     }
 
-    /// Starting a take counts in only with the Record row on and the metronome on.
+    /// Starting a take counts in with the Record row on, whether or not the metronome is on.
     #[test]
-    fn count_in_on_record_follows_its_row_and_the_metronome() {
+    fn count_in_on_record_follows_its_row_whatever_the_metronome_does() {
         for (metronome, on_record, expected) in [
             (true, true, true),
             (true, false, false),
-            (false, true, false),
+            (false, true, true),
+            (false, false, false),
         ] {
             let (mut app, _driver) = app_on_fake();
             app.metronome_enabled = metronome;

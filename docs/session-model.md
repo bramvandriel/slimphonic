@@ -588,7 +588,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   over 0.15 s so the playhead sits a third from the left when it leaves the view
   (or wraps, or is seeked); *Smooth* pins it there every frame; a user scroll
   cancels a running ease; stopping leaves the view. Count-in: On Record / On Play
-  and 1 or 2 bars, only with the metronome on (`toggle_playback` counts in when
+  and 1 or 2 bars, clicking whether or not the metronome is on (the button only decides the click while the song plays; `toggle_playback` counts in when
   `on_play`, or `on_record` with Record armed; `start_transport_for_recording` when
   `on_record`). The metronome itself is mixed after the master chain at -6 dBFS
   (`render_master`), delayed by the path plus chain latency so it lands with the
