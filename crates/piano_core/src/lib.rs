@@ -12,6 +12,7 @@ pub mod keymap;
 pub mod levels;
 pub mod manifest;
 pub mod morph;
+pub mod resonance;
 pub mod set;
 pub mod source;
 pub mod touch;
@@ -49,6 +50,10 @@ mod pitch_real_tests;
 mod pitch_tests;
 #[cfg(test)]
 mod real_set_tests;
+#[cfg(test)]
+mod resonance_listen_tests;
+#[cfg(test)]
+mod resonance_tests;
 #[cfg(test)]
 mod s1_listen_tests;
 #[cfg(test)]

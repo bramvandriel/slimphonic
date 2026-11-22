@@ -10,6 +10,7 @@ use crate::keymap::{self, KeyPlan};
 use crate::levels;
 use crate::manifest::Decay;
 use crate::morph::{self, Part, MAX_BLEND_PAIRS};
+use crate::resonance::{self, Resonance};
 use crate::set::SoundSet;
 use crate::touch;
 use crate::voice::{Pair, Start, Voice};
@@ -67,6 +68,7 @@ pub struct Engine {
     /// The tilt's corner filter at the host's rate.
     high_pass: BiquadCoeffs,
     next_age: u64,
+    pub(crate) resonance: Resonance,
 }
 
 /// An older note on a key the player strikes again fades out over this long.
@@ -89,6 +91,7 @@ impl Engine {
             trims: levels::layer_trims(&set),
             tilts: brightness::Tilts::measure(&set),
             centres: set.layers.iter().map(|l| l.velocity_centre).collect(),
+            resonance: Resonance::new(&set, sample_rate),
             set,
             voices: vec![Voice::idle(); polyphony * 2 + pairs].into_boxed_slice(),
             polyphony,
@@ -126,6 +129,38 @@ impl Engine {
     /// for the whole note.
     pub fn set_blend_secs(&mut self, secs: f64) {
         self.blend_secs = secs.max(0.0);
+    }
+
+    /// Resonance (0..1): how loud the strings ring with the notes and how long. 0 (the
+    /// default) leaves the bank out, the output bit for bit as without it.
+    pub fn set_resonance(&mut self, resonance: f64) {
+        self.resonance.set_level(resonance as f32);
+    }
+
+    /// The sostenuto pedal (CC66, 0..1) at `frame` of the next block: from 0.5 up it catches the
+    /// keys held at that instant, whose strings stay free until it comes back up.
+    pub fn set_sostenuto(&mut self, value: f64, frame: usize) {
+        self.resonance
+            .push_sostenuto(self.clock + frame as u64, value.clamp(0.0, 1.0) as f32);
+    }
+
+    /// The soft pedal (CC67, 0..1) at `frame` of the next block: notes that start after it are
+    /// softer (-3 dB), darker (-3 dB tilt) and play a velocity 0.1 lower, all times the value.
+    pub fn set_soft(&mut self, value: f64, frame: usize) {
+        self.resonance
+            .push_soft(self.clock + frame as u64, value.clamp(0.0, 1.0) as f32);
+    }
+
+    /// Presses `key` at `frame` without a sound (it frees its string for the resonance until
+    /// `note_off`), as a key held down silently.
+    pub fn hold_silently(&mut self, key: u8, frame: usize) {
+        self.resonance
+            .push_key(self.clock + frame as u64, key, true);
+    }
+
+    /// Whether the resonance bank rings nothing.
+    pub fn resonance_asleep(&self) -> bool {
+        self.resonance.is_asleep()
     }
 
     /// Notes that count against the polyphony (a blend's second voice is part of its note).
@@ -173,13 +208,25 @@ impl Engine {
         if key > 127 {
             return;
         }
+        self.resonance
+            .push_key(self.clock + frame as u64, key, true);
+        let soft = f64::from(self.resonance.soft_at(self.clock + frame as u64));
         self.make_room_on_key(key, frame);
         if self.active_voices() >= self.polyphony {
             self.steal(frame);
         }
         let plan = self.keys[usize::from(key)];
-        let x = morph::position(&self.centres, velocity, self.tone);
-        let morph = morph::plan(x, self.tilts.gaps(plan.root));
+        let x = morph::position(
+            &self.centres,
+            (velocity - resonance::SOFT_VELOCITY * soft).max(1.0),
+            self.tone,
+        );
+        let mut morph = morph::plan(x, self.tilts.gaps(plan.root));
+        morph.near.tilt_db += resonance::SOFT_TILT_DB * soft;
+        if let Some(far) = &mut morph.far {
+            far.tilt_db += resonance::SOFT_TILT_DB * soft;
+        }
+        let soft_gain = db_to_gain_f64(resonance::SOFT_LEVEL_DB * soft) as f32;
         let samples = &self.set.roots[plan.root].samples;
         // Two layers that are one file blend into themselves (+3 dB, no timbre change): one
         // voice and no tilt, as there is nothing to bridge.
@@ -230,6 +277,7 @@ impl Engine {
             decay,
             age,
             velocity,
+            soft_gain,
             frame,
         );
         if let Some(far) = far {
@@ -243,6 +291,7 @@ impl Engine {
                     decay,
                     age,
                     velocity,
+                    soft_gain,
                     frame,
                 );
             }
@@ -293,6 +342,7 @@ impl Engine {
         decay: Option<Decay>,
         age: u64,
         velocity: f64,
+        soft_gain: f32,
         frame: usize,
     ) {
         let sample = &self.set.roots[plan.root].samples[part.layer];
@@ -301,6 +351,7 @@ impl Engine {
         voice.root = plan.root;
         voice.layer = part.layer;
         voice.gain = touch::level(velocity, self.touch)
+            * soft_gain
             * sample.gain
             * self.trims[plan.root * self.set.layers.len() + part.layer]
             * self.tilts.level_keep(plan.root, part.layer, part.tilt_db);
@@ -329,6 +380,8 @@ impl Engine {
     /// Releases the notes of `key` at `frame` of the next block: the damper falls on them (at
     /// the pedal's pace; with it down they ring on).
     pub fn note_off(&mut self, key: u8, frame: usize) {
+        self.resonance
+            .push_key(self.clock + frame as u64, key, false);
         for v in self.voices.iter_mut() {
             if v.active && !v.stolen && v.key == key {
                 v.note_off(frame);
@@ -377,20 +430,43 @@ impl Engine {
     }
 
     /// Writes the next `left.len()` frames (both buffers the same length), replacing what
-    /// they held. The block is cut where a pedal event lands.
+    /// they held. The block is cut where a pedal or key event lands and, while the resonance is
+    /// on and something sounds, on every `resonance::GRID` frames, so a block cut anywhere
+    /// renders the same samples.
     pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         left.fill(0.0);
         right.fill(0.0);
         let end = self.clock + left.len() as u64;
         self.lane.close_until(end);
+        self.resonance.close_until(end);
         let mut at = 0;
-        while let Some((frame, value)) = self.lane.pop_before(end) {
-            let cut = (frame.saturating_sub(self.clock) as usize).max(at);
+        while at < left.len() {
+            let now = self.clock + at as u64;
+            while let Some((_, value)) = self.lane.pop_before(now + 1) {
+                self.apply_pedal(value);
+            }
+            self.resonance.apply_due(now);
+            let grid = self.resonance.wants_grid(&self.voices);
+            if grid {
+                self.resonance.refresh(&self.voices, self.pedal);
+            }
+            let mut stop = end;
+            for next in [self.lane.next_frame(), self.resonance.next_event()]
+                .into_iter()
+                .flatten()
+            {
+                stop = stop.min(next.max(now + 1));
+            }
+            if grid {
+                stop = stop.min((now / resonance::GRID + 1) * resonance::GRID);
+            }
+            let cut = (stop - self.clock) as usize;
             self.render_voices(&mut left[at..cut], &mut right[at..cut]);
+            if grid {
+                self.resonance.feed(&mut left[at..cut], &mut right[at..cut]);
+            }
             at = cut;
-            self.apply_pedal(value);
         }
-        self.render_voices(&mut left[at..], &mut right[at..]);
         self.clock = end;
     }
 
@@ -424,6 +500,7 @@ impl Engine {
         self.next_age = 0;
         self.pedal = 0.0;
         self.lane.clear();
+        self.resonance.reset();
         self.clock = 0;
     }
 }

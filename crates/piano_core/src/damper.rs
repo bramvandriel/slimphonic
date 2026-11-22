@@ -169,6 +169,11 @@ impl PedalLane {
         }
     }
 
+    /// The frame of the next event waiting (after `close_until`), if any.
+    pub fn next_frame(&self) -> Option<u64> {
+        (self.len > 0).then(|| self.events[self.head].0)
+    }
+
     /// The next event before `end`, removed.
     pub fn pop_before(&mut self, end: u64) -> Option<(u64, f32)> {
         if self.len == 0 || self.events[self.head].0 >= end {

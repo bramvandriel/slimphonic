@@ -186,6 +186,11 @@ impl Voice {
         self.stolen = false;
     }
 
+    /// Whether the note's first frame has been rendered (a note given a later frame has not).
+    pub fn has_begun(&self) -> bool {
+        self.start_in == 0
+    }
+
     /// Whether the key has come up (pending or done).
     pub fn is_released(&self) -> bool {
         self.damping.is_released() || self.off_in.is_some()
