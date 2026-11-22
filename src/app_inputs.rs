@@ -1717,8 +1717,9 @@ impl SlimphonicApp {
     /// and offers to adopt it (the take is placed as played, so it stays on the grid).
     fn offer_session_tempo(&mut self, session_bpm: Option<f32>) {
         let rendering = self.audio.as_ref().is_some_and(|a| a.is_rendering());
-        let Some(bpm) = session_bpm.filter(|b| (b - self.tempo_bpm).abs() > 0.01 && !rendering)
-        else {
+        let Some(bpm) = session_bpm.filter(|b| {
+            (b - self.tempo_bpm).abs() > 0.01 && crate::time::TEMPO_RANGE.contains(b) && !rendering
+        }) else {
             return;
         };
         self.status.offer(

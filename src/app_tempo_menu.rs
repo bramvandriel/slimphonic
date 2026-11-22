@@ -56,6 +56,11 @@ impl SlimphonicApp {
 
     /// Sets the start tempo (clamped), as one undo step with the rest of a drag.
     pub(crate) fn set_start_tempo(&mut self, bpm: f32, drag: bool) {
+        self.apply_start_tempo(bpm, drag, true);
+    }
+
+    /// `set_start_tempo`; `to_link` false keeps the change out of the Link session.
+    fn apply_start_tempo(&mut self, bpm: f32, drag: bool, to_link: bool) {
         let bpm = bpm.clamp(*TEMPO_RANGE.start(), *TEMPO_RANGE.end());
         if bpm == self.tempo_bpm {
             return;
@@ -70,7 +75,26 @@ impl SlimphonicApp {
             self.tempo_edit_from.get_or_insert(before.tempo_bpm);
         }
         self.push_song_step(edge, before);
-        self.write_own_tempo(bpm);
+        if to_link {
+            self.write_own_tempo(bpm);
+        } else {
+            self.tempo_bpm = bpm;
+        }
+    }
+
+    /// Once a frame: an adopt-tempo offer goes when the session's tempo is no longer the one it
+    /// names, so its pill never sets a tempo the session has left.
+    pub(crate) fn drop_stale_tempo_offer(&mut self) {
+        let offered = self
+            .status
+            .notice()
+            .and_then(|n| n.action)
+            .map(|crate::app_state::StatusAction::AdoptTempo(bpm)| bpm);
+        if let (Some(offered), Some(session)) = (offered, self.tempo_row.external_bpm) {
+            if (session - offered).abs() > 0.01 {
+                self.status.clear();
+            }
+        }
     }
 
     /// Applies the offer a Status notice carried.
@@ -82,9 +106,10 @@ impl SlimphonicApp {
 
     /// Makes a session tempo the project's start tempo, one undo step. No restretch question:
     /// the take that prompted it was played at this tempo, so asking would stretch it off the
-    /// grid it already sits on.
+    /// grid it already sits on. With peers the session already has it: nothing is posted back.
     fn adopt_session_tempo(&mut self, bpm: f32) {
-        self.set_start_tempo(bpm, false);
+        let to_link = !self.link_has_peers();
+        self.apply_start_tempo(bpm, false, to_link);
         self.tempo_edit_from = None;
     }
 

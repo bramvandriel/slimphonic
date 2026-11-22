@@ -14,9 +14,10 @@ use crate::SlimphonicApp;
 const REPAINT_SECS: f64 = 0.1;
 /// A block serial that stood still this long means no callback runs.
 const CALLBACK_STALL_SECS: f64 = 0.25;
-/// A launch instant closer than this to now cannot be heard in time (the next block is heard
-/// later than now by the output latency): it moves to the next bar.
-const LAUNCH_SAFE_LEAD_NS: u64 = 50_000_000;
+/// The least a launch instant must lie ahead of now to be heard in time; the engine's own
+/// latency and periods (`anchor_safe_lead_ns`) raise it. Closer than that, it moves to the
+/// next bar.
+const LAUNCH_MIN_LEAD_NS: u64 = 50_000_000;
 /// A launch instant that moved by more than a frame at 48 kHz is posted again.
 const LAUNCH_REPOST_NS: u64 = 21_000;
 /// Dropped stamps are logged at most this often.
@@ -116,7 +117,14 @@ impl SlimphonicApp {
             return;
         }
         let link = audio.link();
-        let gone = link.collect();
+        let serial = audio.block_serial();
+        if serial != self.link.seen_serial {
+            self.link.seen_serial = serial;
+            self.link.seen_at = self.ui_time;
+        }
+        let no_callback =
+            !audio.has_stream() || self.ui_time - self.link.seen_at > CALLBACK_STALL_SECS;
+        let gone = link.collect(no_callback);
         if !self.link.on {
             self.link.disabling = !gone;
             return;
@@ -132,12 +140,7 @@ impl SlimphonicApp {
         if self.link.sync_applied != want && link.set_start_stop_sync(want) {
             self.link.forget_play_state(want);
         }
-        let serial = audio.block_serial();
-        if serial != self.link.seen_serial {
-            self.link.seen_serial = serial;
-            self.link.seen_at = self.ui_time;
-        }
-        if !audio.has_stream() || self.ui_time - self.link.seen_at > CALLBACK_STALL_SECS {
+        if no_callback {
             link.app_tick(crate::live_events::now_ns);
         }
         link.set_quantum(self.time_sig().quarters_per_bar());
@@ -333,7 +336,7 @@ impl SlimphonicApp {
         }
     }
 
-    fn link_has_peers(&self) -> bool {
+    pub(crate) fn link_has_peers(&self) -> bool {
         self.link_peers() > 0
     }
 
@@ -433,15 +436,13 @@ impl SlimphonicApp {
         let Some(audio) = &self.audio else { return };
         let started = audio.transport_stamps().play_starts > launch.starts_base;
         let now = crate::live_events::now_ns();
+        let lead_ns = audio.anchor_safe_lead_ns().max(LAUNCH_MIN_LEAD_NS);
         // Over once the engine plays it; an instant already this close is not moved any more.
         if started {
             self.link.launch = None;
             return;
         }
-        if launch
-            .at_ns
-            .is_some_and(|at| at < now + LAUNCH_SAFE_LEAD_NS)
-        {
+        if launch.at_ns.is_some_and(|at| at < now + lead_ns) {
             return;
         }
         let align = reading.align;
@@ -468,7 +469,7 @@ impl SlimphonicApp {
         let bar_ns = quantum * 60e9 / s.tempo_bpm;
         // An instant the engine could no longer hear in time would start the song late and
         // off the bar: it waits for the same beat of the next bar instead.
-        let short = (now + LAUNCH_SAFE_LEAD_NS) as f64 - instant_ns(launch.bars_late);
+        let short = (now + lead_ns) as f64 - instant_ns(launch.bars_late);
         let bars = launch.bars_late
             + if short > 0.0 {
                 (short / bar_ns).ceil() as u32

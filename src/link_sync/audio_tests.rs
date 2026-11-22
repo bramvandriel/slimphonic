@@ -174,14 +174,40 @@ fn disabling_destroys_the_session_only_after_the_callback_installed_none() {
     go(&audio, 0, 1_000);
 
     assert!(!audio.disable(true), "a callback runs: wait for it");
-    assert!(!audio.collect());
+    assert!(!audio.collect(false));
     assert!(dropped.lock().unwrap().is_none());
     let before = fake.ticks().0;
     assert!(!go(&audio, 0, 1_000), "this callback installs None");
     assert_eq!(fake.ticks().0, before, "and makes no tick");
     assert!(dropped.lock().unwrap().is_none(), "not on the audio thread");
-    assert!(audio.collect());
+    assert!(audio.collect(false));
     assert_eq!(*dropped.lock().unwrap(), Some(std::thread::current().id()));
+}
+
+#[test]
+fn a_disable_while_no_callback_runs_is_destroyed_once_collect_is_told_so_and_a_late_callback_is_harmless(
+) {
+    let fake = FakeLink::new(120.0);
+    let audio = LinkAudio::default();
+    let dropped = Arc::new(Mutex::new(None));
+    audio.enable(Box::new(DropWatch(fake.clone(), dropped.clone())));
+    go(&audio, 0, 1_000);
+
+    // The device stalled: `has_stream` was true, so the destroy was left to the callback.
+    assert!(!audio.disable(true));
+    assert!(!audio.collect(false), "a callback may still run: wait");
+    assert!(dropped.lock().unwrap().is_none());
+    audio.collect(true);
+    assert_eq!(
+        *dropped.lock().unwrap(),
+        Some(std::thread::current().id()),
+        "no callback runs: destroyed here, through the claim"
+    );
+    // The callback comes back: nothing to tick, it installs `None` and the disable completes.
+    let before = fake.ticks().0;
+    assert!(!go(&audio, 0, 1_000));
+    assert_eq!(fake.ticks().0, before);
+    assert!(audio.collect(false));
 }
 
 #[test]
@@ -201,7 +227,7 @@ fn a_running_callback_thread_never_drops_the_session() {
     };
     audio.disable(true);
     let start = std::time::Instant::now();
-    while !audio.collect() {
+    while !audio.collect(false) {
         assert!(start.elapsed().as_secs() < 5, "the callback installs None");
         std::thread::yield_now();
     }
@@ -233,7 +259,7 @@ fn a_second_enable_after_a_disable_is_installed() {
     go(&audio, 0, 1_000);
     audio.enable(Box::new(fake.clone()));
     go(&audio, 0, 1_000);
-    audio.collect();
+    audio.collect(false);
     assert!(go(&audio, 0, 1_000), "the new session ticks");
 }
 
@@ -428,7 +454,7 @@ fn an_enable_a_stalled_callback_left_unraised_is_picked_up_after_collect() {
         !go(&audio, 0, 1_000),
         "a callback now never looks at the offer"
     );
-    assert!(!audio.collect(), "a session is published again");
+    assert!(!audio.collect(false), "a session is published again");
     go(&audio, 0, 1_000); // installs B
     assert!(
         go(&audio, 0, 1_000),
@@ -493,12 +519,12 @@ fn a_disable_a_stalled_callback_prevented_is_finished_by_collect() {
     let cell = audio.cell().unwrap();
     let stuck = cell.with(|_| {
         assert!(!audio.disable(false), "the claim is held");
-        assert!(!audio.collect(), "still held");
+        assert!(!audio.collect(false), "still held");
     });
     assert!(stuck.is_some());
     assert!(dropped.lock().unwrap().is_none());
     drop(cell);
-    assert!(audio.collect(), "the claim is free: destroyed now");
+    assert!(audio.collect(false), "the claim is free: destroyed now");
     assert_eq!(*dropped.lock().unwrap(), Some(std::thread::current().id()));
 }
 

@@ -147,6 +147,9 @@ pub struct LinkAudio {
     slot: Published<Option<Arc<SessionCell>>>,
     /// GUI only: a session a stalled callback kept `disable(false)` from destroying.
     stalled: Mutex<Option<Arc<SessionCell>>>,
+    /// GUI only: the session of a `disable(true)`, until the callback installed `None` or
+    /// `collect` is told no callback runs; then it moves to `stalled` to be destroyed.
+    waiting: Mutex<Option<Arc<SessionCell>>>,
     request: RequestCell,
     /// Under the session claim: the newest request epoch applied.
     applied_epoch: AtomicU64,
@@ -168,6 +171,7 @@ impl Default for LinkAudio {
             active: AtomicBool::new(false),
             slot: Published::new(None),
             stalled: Mutex::new(None),
+            waiting: Mutex::new(None),
             request: RequestCell::default(),
             applied_epoch: AtomicU64::new(0),
             applied_align: Default::default(),
@@ -190,13 +194,15 @@ impl LinkAudio {
     }
 
     /// GUI: withdraws the session. With no callback running it is destroyed here at once;
-    /// otherwise `collect` destroys it once the callback has installed the change. Returns
-    /// whether it is gone; when not, keep calling `collect` every frame until it returns true.
+    /// otherwise `collect` destroys it once the callback has installed the change (or is told
+    /// none runs). Returns whether it is gone; when not, keep calling `collect` every frame
+    /// until it returns true.
     pub fn disable(&self, callback_runs: bool) -> bool {
         self.live.store(0, Ordering::Release);
         let old = self.slot.with_published(|cell| cell.clone());
         self.slot.publish(None);
         if callback_runs {
+            *self.waiting.lock_ignore_poison() = old;
             return false;
         }
         match old {
@@ -220,11 +226,19 @@ impl LinkAudio {
     /// GUI, once per frame (keep calling it until a disable returns true): frees what the
     /// callback replaced, retries a destroy a stalled callback prevented, and raises `active`
     /// again while a session is published (a callback clearing it can race an `enable`). True
-    /// once the session is gone and the callback has installed `None`.
-    pub fn collect(&self) -> bool {
+    /// once the session is gone and the callback has installed `None`. `no_callback`: no block
+    /// has run for a while, so a disabled session is destroyed without waiting for one.
+    pub fn collect(&self, no_callback: bool) -> bool {
         self.slot.collect_retired();
         let mut stalled = self.stalled.lock_ignore_poison();
         let published = self.slot.with_published(|cell| cell.is_some());
+        let mut waiting = self.waiting.lock_ignore_poison();
+        if no_callback || published || !self.active.load(Ordering::Acquire) {
+            if let Some(cell) = waiting.take() {
+                stalled.get_or_insert(cell);
+            }
+        }
+        drop(waiting);
         if stalled
             .as_deref()
             .is_some_and(|c| Self::destroy(c).is_some())

@@ -122,7 +122,21 @@ impl SlimphonicApp {
         };
         let phase = &self.midi_sync.phase;
         // A Song Position waits for its Continue: ticks until then have no position to match.
-        if phase.pending_position.is_some() {
+        // A master that locates while running may send none, so after one beat of clock the
+        // position is applied, where the clock is by now, and the lock goes on from there.
+        if let Some(position) = phase.pending_position {
+            let due = shared.tick_stamp().filter(|s| {
+                s.epoch == phase.references_applied && s.ticks >= midi_sync::PPQN as u64
+            });
+            if let Some(stamp) = due {
+                let clock = f64::from(position) + (stamp.ticks - 1) as f64 / midi_sync::PPQN as f64;
+                let at_ns = stamp.at_ns.saturating_add_signed(midi_sync::offset_ns(
+                    self.midi_sync.settings().follow_offset_ms,
+                ));
+                self.midi_sync.phase.pending_position = None;
+                self.release_phase_lock();
+                self.start_transport_now(Some(clock as f32), at_ns);
+            }
             return;
         }
         let Some(stamp) = shared
@@ -677,6 +691,78 @@ mod tests {
             (after - before - BLOCK as f64).abs() < 2.0,
             "moved {}",
             after - before
+        );
+    }
+
+    /// A follower playing in sync, then the master sends Song Position 32 (bar 3) at block 101
+    /// and its clock runs on from there, with a Continue at block `continue_at` when given.
+    /// Returns the app and the master after `blocks` blocks from the Song Position.
+    fn jumped_follower(
+        continue_at: Option<u64>,
+        blocks: u64,
+    ) -> (SlimphonicApp, FakeDriver, Master) {
+        let (mut app, driver) = follower(20);
+        let mut master = Master::new(120.0);
+        start_master(&mut app, &mut master, block_ns(1));
+        run_blocks(&mut app, &driver, &mut master, 1, 100);
+        master.start_ns = block_ns(101);
+        master.sent = 0;
+        master.send(block_ns(101), &[0xF2, 32, 0]);
+        for command in master.shared.take_commands() {
+            app.apply_follow_command(command);
+        }
+        for b in 101..101 + blocks {
+            if continue_at == Some(b) {
+                master.send(block_ns(b), &[0xFB]);
+                for command in master.shared.take_commands() {
+                    app.apply_follow_command(command);
+                }
+            }
+            run_blocks(&mut app, &driver, &mut master, b, 1);
+        }
+        (app, driver, master)
+    }
+
+    /// Where the sent position and the clock since it put the song, in beats, at block `end`.
+    fn clock_beats_at(end: u64) -> f64 {
+        8.0 + (block_ns(end) - block_ns(101)) as f64 / 1e9 * 2.0
+    }
+
+    /// A master that locates while running and never sends a Continue: after one beat of clock
+    /// the position is applied and the lock steers on from there.
+    #[test]
+    fn a_song_position_while_playing_with_no_continue_is_applied_after_one_beat_of_clock() {
+        let (app, driver, mut master) = jumped_follower(None, 100);
+        assert!(app.midi_sync.phase.pending_position.is_none());
+        assert!(driver.pump(BLOCK));
+        let playhead = f64::from(app.audio.as_ref().unwrap().playhead_beats());
+        assert!(
+            (playhead - clock_beats_at(202)).abs() < 0.3,
+            "at {playhead}, the clock says {}",
+            clock_beats_at(202)
+        );
+        // The lock holds the song on the clock again: a faster clock is trimmed, not ignored.
+        let mut app = app;
+        master.bpm = 120.04;
+        run_blocks(&mut app, &driver, &mut master, 202, 600);
+        assert!(
+            phase_error(&app, &master).is_some_and(|e| e.abs() < 0.005),
+            "{:?}",
+            phase_error(&app, &master)
+        );
+    }
+
+    /// A Continue inside the beat places the song as it always did, with no second seek after
+    /// the beat.
+    #[test]
+    fn a_song_position_with_a_continue_inside_the_beat_is_placed_once_by_the_continue() {
+        let (app, _driver, _master) = jumped_follower(Some(104), 130);
+        assert!(app.midi_sync.phase.pending_position.is_none());
+        assert_eq!(app.midi_sync.phase.reanchors, 0);
+        let playhead = f64::from(app.audio.as_ref().unwrap().playhead_beats());
+        assert!(
+            (playhead - clock_beats_at(231)).abs() < 0.3,
+            "at {playhead}"
         );
     }
 

@@ -107,6 +107,32 @@ fn equal_tempos_and_no_sync_offer_nothing() {
 }
 
 #[test]
+fn a_session_tempo_outside_the_tempo_range_offers_nothing() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, idx) = app_under("too_fast", Some(999.0));
+        record(&mut app, &[idx]);
+        assert_eq!(offered(&app), None, "the project could not take 999 BPM");
+    });
+}
+
+#[test]
+fn an_offer_goes_when_the_session_tempo_moves_away_from_it() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, idx) = app_under("moved", Some(130.0));
+        record(&mut app, &[idx]);
+        app.drop_stale_tempo_offer();
+        assert!(offered(&app).is_some(), "the session still plays 130");
+        app.tempo_row.external_bpm = Some(150.0);
+        app.drop_stale_tempo_offer();
+        assert_eq!(
+            offered(&app),
+            None,
+            "its pill would set a tempo the session left"
+        );
+    });
+}
+
+#[test]
 fn two_takes_finishing_together_post_one_offer() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, first) = app_under("pair", Some(130.0));

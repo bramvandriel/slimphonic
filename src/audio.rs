@@ -729,6 +729,15 @@ impl AudioEngine {
         (ns * u128::from(self.sample_rate) / 1_000_000_000) as u64
     }
 
+    /// How long before an anchored start's wall time it must be posted to be heard on time: the
+    /// output latency the last block reported, the master lateness and two observed periods.
+    pub(crate) fn anchor_safe_lead_ns(&self) -> u64 {
+        let frames = self.output_latency_frames()
+            + heard_lateness(&self.shared)
+            + 2 * u64::from(self.observed_buffer_frames().unwrap_or(0));
+        frames * 1_000_000_000 / u64::from(self.sample_rate.max(1))
+    }
+
     /// How many frames after a block's first frame its audio is heard (`heard_lateness`).
     #[cfg(test)]
     pub(crate) fn heard_lateness_frames(&self) -> u64 {

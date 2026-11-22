@@ -432,7 +432,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   Continue resumes from the last Song Position (`FollowPhase::pending_position`, cleared by
   Start, Stop and the Continue that uses it), else from where a Stop left the playhead. Stopped,
   a Song Position moves the playhead at once; playing, it only records the position and the
-  Continue does the one anchored seek (a sender's loop wrap is Song Position then Continue), unless
+  Continue does the one anchored seek (a sender's loop wrap is Song Position then Continue; with no Continue within one beat of clock, 24 pulses, `steer_phase` applies it the same way), unless
   that position heard at the stamp is within `IN_SYNC_SECS` of where we play: then no seek and
   the phase lock trims (a follower looping the same length passes a wrap untouched). A bare
   Continue while playing seeks nothing and only re-references the lock to the heard beat.
@@ -541,7 +541,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   anchored there (`start_transport_now_within`, `AudioEngine::seek_anchored_within`; the engine
   holds the transport until the instant is heard, `docs/audio-engine.md`) with the lock's
   references set to the start's own pair, and the hold is two bars plus 1 s long. A start that
-  would fall closer than 50 ms (`LAUNCH_SAFE_LEAD_NS`) moves one bar later (`bars_late`; a
+  would fall closer than the safe lead (at least 50 ms, `LAUNCH_MIN_LEAD_NS`; the output latency, master lateness and two periods when larger: `AudioEngine::anchor_safe_lead_ns`) moves one bar later (`bars_late`; a
   few percent of presses). Every later reading re-reads the instant (a tempo change moves the
   anchor, a move over 21 us re-posts it) until the engine plays. The Play button's face fills
   with the progress (`launch_progress`); Escape or a second Play cancels with a plain Stop

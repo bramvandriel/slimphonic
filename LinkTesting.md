@@ -105,8 +105,8 @@ apart after the first few seconds). Repeat at 999 BPM.
 2. With a peer present, press Play in a stopped Slimphonic. The Play button
    fills while it waits and the song starts on the session's bar, in time with
    the other app (record both: the first beat of a bar lands together). About
-   2 in 100 presses start one bar later than expected: that is the 50 ms
-   safe lead and is correct.
+   2 in 100 presses start one bar later than expected: that is the safe lead
+   (50 ms or the output latency and periods) and is correct.
 3. Press Play, then Escape (or Play again) while the button is filling:
    nothing plays, the playhead is where it was.
 4. While the button fills, click on the ruler: the launch starts over from
@@ -207,7 +207,7 @@ It is `#[ignore]`d because a CI runner's network may block multicast.
   leaves the references wrong until the lock corrects it.
 - A seek while our launch waits, with Start Stop Sync on, tells the session
   stop and then start in the same frame; a peer may briefly see the stop.
-- A start that would fall closer than 50 ms to now waits one bar more.
+- A start that would fall closer than the safe lead (50 ms, or more with a high output latency) to now waits one bar more.
 - Takes recorded from an internal route are not corrected for the trim; the
   clip length uses the untrimmed played tempo.
 - The adopt-tempo offer does not ask about restretching other clips.

@@ -2140,6 +2140,7 @@ impl eframe::App for SlimphonicApp {
                 .error(format!("Could not save the Slicer settings: {e}"));
         }
         self.status.tick(self.ui_time);
+        self.drop_stale_tempo_offer();
         self.main_window_focused = ctx.input(|i| i.focused);
         self.window_placements
             .begin_frame(ui::window_placement::RootFrame::read(ctx));

@@ -366,3 +366,58 @@ fn the_play_button_gets_a_progress_only_while_a_launch_waits() {
         assert_eq!(sim.r.app.link_launch_progress(), None);
     });
 }
+
+/// A peer sim with `latency_ms` of output latency, Play pressed at `start`, stopped at the frame
+/// that posted the launch instant.
+fn launch_posted(start: f32, latency_ms: u64) -> Sim {
+    let mut sim = peer_sim(4, 4);
+    sim.set_output_latency_ns(latency_ms * 1_000_000);
+    sim.run_secs(0.1);
+    press_play_at(&mut sim, start);
+    for _ in 0..50 {
+        if sim.r.app.link.launch.is_some_and(|l| l.at_ns.is_some()) {
+            return sim;
+        }
+        sim.step();
+    }
+    panic!("the launch was never posted");
+}
+
+/// Steps without a GUI frame until the waiting launch's instant is `lo..hi` ahead of now.
+fn step_until_instant_is_ahead_by(sim: &mut Sim, lo_ms: i64, hi_ms: i64) {
+    for _ in 0..2_000 {
+        let at = sim.r.app.link.launch.and_then(|l| l.at_ns).unwrap();
+        let ahead = (at as i64 - crate::live_events::now_ns() as i64) / 1_000_000;
+        if (lo_ms..hi_ms).contains(&ahead) {
+            return;
+        }
+        step_without_frame(sim);
+    }
+    panic!("the instant never came that close");
+}
+
+#[test]
+fn the_safe_lead_is_the_reported_latency_and_periods_over_a_50_ms_floor() {
+    in_temp_settings(|| {
+        let sim = launch_posted(0.0, 80);
+        assert!(sim.audio().anchor_safe_lead_ns() >= 80_000_000);
+        let sim = launch_posted(0.0, 10);
+        assert!(sim.audio().anchor_safe_lead_ns() < 50_000_000);
+    });
+}
+
+#[test]
+fn a_tempo_change_while_the_instant_is_inside_the_output_latency_reposts_nothing() {
+    in_temp_settings(|| {
+        let mut sim = launch_posted(0.0, 80);
+        // The engine starts the song once a block is heard past the instant, at 80 ms and a
+        // block before it: a repost from here on could land after it started.
+        step_until_instant_is_ahead_by(&mut sim, 86, 91);
+        let before = sim.r.app.link.launch.and_then(|l| l.at_ns);
+        sim.r.fake.peer_sets_tempo(121.0);
+        step_without_frame(&mut sim);
+        sim.r.frame();
+        assert_eq!(sim.audio().transport_stamps().play_starts, 0, "not started");
+        assert_eq!(sim.r.app.link.launch.and_then(|l| l.at_ns), before);
+    });
+}

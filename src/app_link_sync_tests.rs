@@ -363,6 +363,45 @@ fn quitting_destroys_the_session_on_the_gui_thread_after_the_stream_stops() {
     });
 }
 
+/// Link on (beside a peer at 140 BPM when `peer`), the project at 120, an offer to adopt `offered`.
+fn rig_with_offer(peer: bool, offered: f32) -> Rig {
+    let mut r = rig(120.0);
+    r.app.set_link_enabled(true, &r.ctx);
+    if peer {
+        r.fake.peer_joins(140.0);
+    }
+    r.step();
+    r.step();
+    r.app.status.offer(
+        "offer".into(),
+        crate::app_state::StatusAction::AdoptTempo(offered),
+    );
+    r
+}
+
+#[test]
+fn adopting_a_tempo_beside_peers_changes_the_project_and_posts_nothing_to_the_session() {
+    in_temp_settings(|| {
+        let mut r = rig_with_offer(true, 130.0);
+        r.app
+            .apply_status_action(crate::app_state::StatusAction::AdoptTempo(130.0));
+        r.step();
+        assert_eq!(r.app.tempo_bpm, 130.0);
+        assert_eq!(r.session_tempo(), 140.0, "the peers keep their tempo");
+    });
+}
+
+#[test]
+fn adopting_a_tempo_alone_still_posts_it_to_the_session() {
+    in_temp_settings(|| {
+        let mut r = rig_with_offer(false, 130.0);
+        r.app
+            .apply_status_action(crate::app_state::StatusAction::AdoptTempo(130.0));
+        r.step();
+        assert_eq!(r.session_tempo(), 130.0);
+    });
+}
+
 #[test]
 fn a_session_that_cannot_be_made_leaves_link_off_with_one_warning() {
     in_temp_settings(|| {
