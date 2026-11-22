@@ -19,6 +19,7 @@ use crate::cut::{level_db, pre_roll_frames};
 use crate::encode::encode;
 use crate::loops::{decorrelation, mismatch};
 use crate::measure::{normalise_peak, root_cents, Cents};
+use crate::noises;
 use piano_core::manifest::{Decay, Layer, LoopPoints, Manifest, Root, Sample, VERSION};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -286,6 +287,11 @@ pub fn build(args: &Args, name: String, table: &Table) -> Result<(Manifest, Vec<
             })
             .collect(),
         roots,
+        noises: args
+            .borrow_noises
+            .as_deref()
+            .map(|from| noises::borrow(from, &args.out, noises::BORROWED_DB))
+            .transpose()?,
     };
     manifest.write(&args.out.join("manifest.json"))?;
     Ok((manifest, log))

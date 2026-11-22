@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub const USAGE: &str = "usage: piano_set_builder --source <dir> --out <dir> \
 [--layers 3|4|5] [--length short|medium|long] [--codec vorbis:q6|vorbis:q8|flac|wav] \
-[--allow-in-repo]";
+[--borrow-noises <set dir>] [--allow-in-repo]";
 
 const DEFAULT_LAYERS: usize = 4;
 const DEFAULT_LENGTH: Length = Length::Medium;
@@ -19,6 +19,9 @@ pub struct Args {
     pub layers: Option<usize>,
     pub length: Option<Length>,
     pub codec: Codec,
+    /// A built set whose mechanical noises this build copies at 6 dB lower (a source with no
+    /// noises of its own: the electric).
+    pub borrow_noises: Option<PathBuf>,
     /// Lets `out` lie inside a git repository.
     pub allow_in_repo: bool,
 }
@@ -37,6 +40,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let (mut source, mut out) = (None, None);
     let (mut layers, mut length, mut codec) = (None, None, Codec::Vorbis(0.6));
     let mut allow_in_repo = false;
+    let mut borrow_noises = None;
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         if flag == "--allow-in-repo" {
@@ -64,6 +68,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 }
             }
             "--codec" => codec = parse_codec(value)?,
+            "--borrow-noises" => borrow_noises = Some(PathBuf::from(value)),
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -73,6 +78,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         layers,
         length,
         codec,
+        borrow_noises,
         allow_in_repo,
     })
 }

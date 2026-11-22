@@ -54,7 +54,7 @@ fn a_released_note_falls_at_the_dampers_t60_with_the_pedal_up() {
     let mut e = engine();
     e.note_on(KEY, 127.0, 0);
     render(&mut e, 4_800);
-    e.note_off(KEY, 0);
+    e.note_off(KEY, 0.0, 0);
     let (x, _) = render(&mut e, 24_000);
     let t60 = damper_t60(KEY).unwrap();
     // The fall between 50 ms and 50 ms + t60 / 2 is 30 dB.
@@ -73,7 +73,7 @@ fn the_note_off_makes_no_jump_above_the_signals_own() {
     let mut e = engine();
     e.note_on(KEY, 127.0, 0);
     let (held, _) = render(&mut e, 9_600);
-    e.note_off(KEY, 37);
+    e.note_off(KEY, 0.0, 37);
     let (after, _) = render(&mut e, 9_600);
     assert!(max_step(&after) <= max_step(&held) * 1.001);
 }
@@ -84,7 +84,7 @@ fn the_pedal_holds_a_released_note_and_lifting_it_damps() {
     e.set_pedal(1.0, 0);
     e.note_on(KEY, 127.0, 0);
     render(&mut e, 4_800);
-    e.note_off(KEY, 0);
+    e.note_off(KEY, 0.0, 0);
     let (rung, _) = render(&mut e, 48_000);
     // A second of ringing with a steady decay: no level lost.
     assert!(level(&rung, 0, 480) - level(&rung, 47_000, 480) < 1.0);
@@ -105,7 +105,7 @@ fn a_half_pedal_gives_the_geometric_mean_of_the_two_t60s() {
     e.set_pedal(0.5, 0);
     e.note_on(KEY, 127.0, 0);
     render(&mut e, 4_800);
-    e.note_off(KEY, 0);
+    e.note_off(KEY, 0.0, 0);
     let (x, _) = render(&mut e, 2 * 48_000);
     let (damper, natural_t60) = (damper_t60(KEY).unwrap(), 2.0 * 10f64.ln() * 3.0);
     let expected = (damper * natural_t60).sqrt();
@@ -125,7 +125,7 @@ fn re_pedalling_within_the_dampers_fall_catches_the_note() {
         let mut e = engine();
         e.note_on(KEY, 127.0, 0);
         render(&mut e, 4_800);
-        e.note_off(KEY, 0);
+        e.note_off(KEY, 0.0, 0);
         render(&mut e, 4_800);
         if catch {
             e.set_pedal(1.0, 0);
@@ -145,7 +145,7 @@ fn a_sweep_of_the_pedal_from_0_to_1_to_0_in_a_second_gives_no_step_above_the_sig
     let mut e = engine();
     e.note_on(KEY, 127.0, 0);
     render(&mut e, 4_800);
-    e.note_off(KEY, 0);
+    e.note_off(KEY, 0.0, 0);
     // One event every 100 frames over 1 s.
     for i in 0..480usize {
         let p = 1.0 - (i as f64 / 240.0 - 1.0).abs();
@@ -166,7 +166,7 @@ fn keys_above_the_top_damper_key_are_never_damped() {
     // MIDI 96 is above F6 (89): the root at 76 re-pitched up.
     e.note_on(96, 127.0, 0);
     render(&mut e, 4_800);
-    e.note_off(96, 0);
+    e.note_off(96, 0.0, 0);
     let (x, _) = render(&mut e, 24_000);
     assert!(level(&x, 0, 480) - level(&x, 23_000, 480) < 1.5);
 }
@@ -219,7 +219,7 @@ fn a_pair_is_damped_as_one_note() {
         e.set_blend_secs(f64::INFINITY);
         e.note_on(KEY, velocity, 0);
         render(&mut e, 4_800);
-        e.note_off(KEY, 0);
+        e.note_off(KEY, 0.0, 0);
         let (x, _) = render(&mut e, 9_600);
         level(&x, 0, 480) - level(&x, 9_000, 480)
     };
@@ -253,7 +253,7 @@ fn a_dense_pedal_lane_is_coalesced_and_its_first_event_lands_on_its_own_frame() 
 fn two_hundred_fifty_six_pedal_events_in_one_block_do_at_most_eight_damping_recomputes() {
     let mut e = engine();
     e.note_on(KEY, 127.0, 0);
-    e.note_off(KEY, 0);
+    e.note_off(KEY, 0.0, 0);
     for i in 0..256usize {
         e.set_pedal(i as f64 / 255.0, i);
     }
@@ -298,7 +298,7 @@ fn two_blocks_split_anywhere_equal_one_block_bit_for_bit_with_pedal_events() {
                 match ev {
                     Ev::Pedal(v) => e.set_pedal(v, frame),
                     Ev::On(k) => e.note_on(k, 90.0, frame),
-                    Ev::Off(k) => e.note_off(k, frame),
+                    Ev::Off(k) => e.note_off(k, 0.0, frame),
                 }
             }
             left.extend(render(&mut e, (end - at) as usize).0);
@@ -335,7 +335,7 @@ fn set_pedal_note_on_note_off_and_render_allocate_nothing() {
         e.set_pedal(f64::from((i + 1) % 3) / 2.0, usize::from(i) + 1);
         e.note_on(KEY + i % 4, 60.0 + f64::from(i), usize::from(i));
         e.render(&mut l, &mut r);
-        e.note_off(KEY + i % 3, 5);
+        e.note_off(KEY + i % 3, 0.0, 5);
         e.render(&mut l, &mut r);
     }
     assert_eq!(alloc_counter::thread_alloc_count(), allocs);

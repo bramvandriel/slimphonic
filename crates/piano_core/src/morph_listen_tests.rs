@@ -40,7 +40,7 @@ fn write_sweep(set: &Arc<SoundSet>, name: &str, key: u8, blend: f64, tone: f64) 
                 engine.note_on(key, v as f64, on - at);
             }
             if (at..at + block).contains(&off) {
-                engine.note_off(key, off - at);
+                engine.note_off(key, 0.0, off - at);
             }
         }
         let (l, r) = render(&mut engine, block);

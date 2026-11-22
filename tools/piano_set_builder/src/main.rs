@@ -7,6 +7,7 @@ mod encode;
 mod loops;
 mod mda;
 mod measure;
+mod noises;
 mod select;
 mod set;
 mod tail;
@@ -23,6 +24,8 @@ mod loops_tests;
 mod mda_tests;
 #[cfg(test)]
 mod measure_tests;
+#[cfg(test)]
+mod noises_tests;
 #[cfg(test)]
 mod select_tests;
 #[cfg(test)]

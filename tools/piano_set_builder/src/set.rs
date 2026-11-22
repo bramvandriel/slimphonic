@@ -7,6 +7,7 @@ use crate::encode::encode;
 use crate::loops::{find_loop, flatten};
 use crate::mda;
 use crate::measure::{fit_decay, normalise_peak, root_cents, Cents};
+use crate::noises;
 use crate::select::{choose_layers, layer_ranges, read_level_factors, scan_source, SourceNote};
 use crate::tail::{splice_tail, tail_db, TAIL_EXCESS_DB};
 use piano_core::manifest::{Layer, Manifest, Root, Sample, VERSION};
@@ -95,8 +96,16 @@ pub(crate) fn decode(
     note: &SourceNote,
     rate: Option<u32>,
 ) -> Result<audio_decode::DecodedAudio, String> {
-    let mut d = audio_decode::decode_mono_or_stereo(&note.path)
-        .map_err(|e| format!("{}: {e}", note.path.display()))?;
+    decode_file(&note.path, rate)
+}
+
+/// A source file decoded, resampled to `rate` when it declares another.
+pub(crate) fn decode_file(
+    path: &std::path::Path,
+    rate: Option<u32>,
+) -> Result<audio_decode::DecodedAudio, String> {
+    let mut d = audio_decode::decode_mono_or_stereo(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     if let Some(rate) = rate.filter(|r| *r != d.sample_rate) {
         d.samples =
             resampling::batch::convert(usize::from(d.channels), d.sample_rate, rate, &d.samples);
@@ -118,7 +127,12 @@ pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
     check_out(&args.out, args.allow_in_repo)?;
     let id = identify(&args.source)?;
     match id.kind {
-        Kind::Sfz => build_sfz(args, id),
+        Kind::Sfz => {
+            if args.borrow_noises.is_some() {
+                return Err("--borrow-noises: a sampled source brings its own noises".into());
+            }
+            build_sfz(args, id)
+        }
         Kind::Mda => {
             let table = id
                 .mda
@@ -305,6 +319,24 @@ fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), Strin
         layer.level_db = sum / n.max(1) as f32;
     }
     let (sample_rate, channels) = format.ok_or("the source holds no notes")?;
+    let keys: Vec<u8> = roots.iter().map(|r| r.midi).collect();
+    let noises = match noises::build(
+        sfz,
+        &id.notes_dir,
+        &keys,
+        &args.out,
+        args.codec,
+        sample_rate,
+    )? {
+        Some(built) => {
+            log.extend(built.log.into_iter().map(|l| format!("noise {l}")));
+            Some(built.noises)
+        }
+        None => {
+            log.push("the SFZ has no noise regions: the set is built without noises".into());
+            None
+        }
+    };
     let manifest = Manifest {
         version: VERSION,
         name: id.name,
@@ -314,6 +346,7 @@ fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), Strin
         pre_roll_frames: pre_roll_frames(sample_rate) as u32,
         layers,
         roots,
+        noises,
     };
     manifest.write(&args.out.join("manifest.json"))?;
     Ok((manifest, log))

@@ -10,6 +10,7 @@ use crate::keymap::{self, KeyPlan};
 use crate::levels;
 use crate::manifest::Decay;
 use crate::morph::{self, Part, MAX_BLEND_PAIRS};
+use crate::noise::NoiseBank;
 use crate::resonance::{self, Resonance};
 use crate::set::SoundSet;
 use crate::touch;
@@ -81,6 +82,8 @@ pub struct Engine {
     width: Smoother,
     /// A stereo set takes Width as the M/S side gain; a mono set pans its voices instead.
     stereo: bool,
+    /// The mechanical noises' pool; `None` for a set without noises.
+    noise: Option<NoiseBank>,
 }
 
 /// What the voices of one struck note share.
@@ -133,6 +136,7 @@ impl Engine {
             tilts: brightness::Tilts::measure(&set),
             centres: set.layers.iter().map(|l| l.velocity_centre).collect(),
             resonance: Resonance::new(&set, sample_rate),
+            noise: NoiseBank::new(&set, sample_rate),
             set,
             voices: vec![Voice::idle(); polyphony * 2 + pairs + unison_slots].into_boxed_slice(),
             polyphony,
@@ -223,6 +227,28 @@ impl Engine {
     pub fn hold_silently(&mut self, key: u8, frame: usize) {
         self.resonance
             .push_key(self.clock + frame as u64, key, true);
+        if let Some(noise) = &mut self.noise {
+            noise.key_down(key);
+        }
+    }
+
+    /// Mechanics (0..1): the level of the release and pedal noises together. 0 (the default)
+    /// starts none; a set without noises has none to start.
+    pub fn set_mechanics(&mut self, mechanics: f64) {
+        if let Some(noise) = &mut self.noise {
+            noise.set_mechanics(mechanics);
+        }
+    }
+
+    /// Mechanical noises sounding (a fading one not counted).
+    pub fn noise_voices(&self) -> usize {
+        self.noise.as_ref().map_or(0, NoiseBank::sounding)
+    }
+
+    /// Noise voices still in a slot, a fading one included.
+    #[cfg(test)]
+    pub(crate) fn noise_slots(&self) -> usize {
+        self.noise.as_ref().map_or(0, NoiseBank::slots_in_use)
     }
 
     /// Whether the resonance bank rings nothing.
@@ -307,6 +333,9 @@ impl Engine {
         }
         self.resonance
             .push_key(self.clock + frame as u64, key, true);
+        if let Some(noise) = &mut self.noise {
+            noise.key_down(key);
+        }
         let soft = f64::from(self.resonance.soft_at(self.clock + frame as u64));
         self.make_room_on_key(key, frame);
         if self.active_voices() >= self.polyphony {
@@ -518,10 +547,21 @@ impl Engine {
     }
 
     /// Releases the notes of `key` at `frame` of the next block: the damper falls on them (at
-    /// the pedal's pace; with it down they ring on).
-    pub fn note_off(&mut self, key: u8, frame: usize) {
+    /// the pedal's pace; with it down they ring on), and with it up the key's release noise
+    /// sounds at `release_velocity` (MIDI scale; 0, a keyboard's "not sensed", counts as 64).
+    pub fn note_off(&mut self, key: u8, release_velocity: f64, frame: usize) {
         self.resonance
             .push_key(self.clock + frame as u64, key, false);
+        let pedal = self.lane.value_at(self.clock + frame as u64, self.pedal);
+        if let Some(noise) = &mut self.noise {
+            noise.key_up(
+                key,
+                release_velocity,
+                self.clock + frame as u64,
+                pedal,
+                self.width.target(),
+            );
+        }
         for v in self.voices.iter_mut() {
             if v.active && !v.stolen && v.key == key {
                 v.note_off(frame);
@@ -586,6 +626,9 @@ impl Engine {
                 self.apply_pedal(value);
             }
             self.resonance.apply_due(now);
+            if let Some(noise) = &mut self.noise {
+                noise.start_due(now);
+            }
             if self.width.begin(now) {
                 self.resonance.set_width(self.width.current().min(1.0));
             }
@@ -598,6 +641,9 @@ impl Engine {
                 .into_iter()
                 .flatten()
             {
+                stop = stop.min(next.max(now + 1));
+            }
+            if let Some(next) = self.noise.as_ref().and_then(NoiseBank::next_event) {
                 stop = stop.min(next.max(now + 1));
             }
             if grid {
@@ -632,6 +678,9 @@ impl Engine {
                 widths,
             );
         }
+        if let Some(noise) = &mut self.noise {
+            noise.render(left, right);
+        }
     }
 
     /// Moves the pedal for every voice: the released ones re-derive their fall.
@@ -640,6 +689,9 @@ impl Engine {
             return;
         }
         self.pedal = value;
+        if let Some(noise) = &mut self.noise {
+            noise.pedal(value);
+        }
         #[cfg(test)]
         {
             self.damping_recomputes += 1;
@@ -655,6 +707,9 @@ impl Engine {
         self.next_age = 0;
         self.pedal = 0.0;
         self.lane.clear();
+        if let Some(noise) = &mut self.noise {
+            noise.reset();
+        }
         self.resonance.reset();
         self.variation.reset();
         self.width.snap();

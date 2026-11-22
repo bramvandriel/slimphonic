@@ -1,0 +1,313 @@
+//! Mechanical noises: the hammer-release noise of a key when its damper falls, and the pedal's
+//! down and up noises (Mechanics, 0..1). They play from a pool of their own, so they never
+//! take a note's voice and a note never takes theirs; no allocation, no lock: it runs on the
+//! audio thread.
+//!
+//! Which noise starts when is the plan's rule (B2 step 6), read against the source's own
+//! SFZ (`trigger=release_key`, no re-pitch, the pedal noises on CC64's two ends):
+//! - a release noise starts at a note-off of a held key with the pedal below 0.5, for a key
+//!   at or below F6 (the keys with a damper);
+//! - the dampers that fall together when the pedal comes up are the pedal-up noise's job;
+//! - the pedal's down noise starts when CC64 rises past 0.6, the up noise when it falls past
+//!   0.4, so a half pedal hovering at 0.5 starts none;
+//! - the level is Mechanics times the release velocity (0 counts as 64), and the set's own
+//!   gain carries the source's level, so Mechanics 1 is the level the source plays it at.
+
+use crate::damper::HIGHEST_DAMPED_KEY;
+use crate::set::{SetNoises, SoundSet};
+use crate::width;
+use resampling::{cubic_interpolate, PlaybackSource};
+use std::sync::Arc;
+
+/// Noise voices sounding at once; the next one fades the oldest.
+pub const MAX_VOICES: usize = 16;
+/// The fade of a noise a newer one displaces.
+pub const FADE_SECS: f64 = 0.02;
+/// MIDI's "not sensed" release velocity, which a note-off of 0 stands for.
+pub const DEFAULT_RELEASE_VELOCITY: f64 = 64.0;
+/// CC64 past this, rising, is the pedal going down; below `PEDAL_UP_AT`, falling, up.
+pub const PEDAL_DOWN_AT: f32 = 0.6;
+pub const PEDAL_UP_AT: f32 = 0.4;
+/// Release noises follow Width at this share of a mono voice's spread: a modest one.
+const SPREAD_SHARE: f32 = 0.5;
+
+/// The linear level of a release at `velocity` (MIDI scale; below 1 counts as 64): linear in
+/// the velocity, 1 at 127.
+pub fn release_level(velocity: f64) -> f32 {
+    let v = if velocity < 1.0 {
+        DEFAULT_RELEASE_VELOCITY
+    } else {
+        velocity.min(127.0)
+    };
+    (v / 127.0) as f32
+}
+
+/// A release noise waiting for its frame: starting at the frame the block is cut on, in the
+/// order of the frames, keeps the voices' sum the same bits whichever way blocks are cut.
+#[derive(Clone, Copy)]
+struct Pending {
+    frame: u64,
+    sample: usize,
+    level: f32,
+    pan: (f32, f32),
+}
+
+const QUEUE_CAPACITY: usize = 128;
+
+#[derive(Clone, Copy)]
+struct NoiseVoice {
+    active: bool,
+    /// Into `SetNoises::samples`.
+    sample: usize,
+    pos: f64,
+    gain: (f32, f32),
+    fading: bool,
+    fade: f32,
+    age: u64,
+}
+
+impl NoiseVoice {
+    const IDLE: NoiseVoice = NoiseVoice {
+        active: false,
+        sample: 0,
+        pos: 0.0,
+        gain: (0.0, 0.0),
+        fading: false,
+        fade: 1.0,
+        age: 0,
+    };
+}
+
+pub struct NoiseBank {
+    set: Arc<SoundSet>,
+    /// Per key, the sample its release noise plays: the nearest recorded key's.
+    pub(crate) release_of: [Option<usize>; 128],
+    voices: Box<[NoiseVoice]>,
+    queue: Box<[Pending]>,
+    head: usize,
+    len: usize,
+    /// Which keys the player holds, so a note-off with no note-on starts nothing.
+    held: [bool; 128],
+    mechanics: f32,
+    /// The pedal's hysteresis state: down since it rose past `PEDAL_DOWN_AT`.
+    pedal_is_down: bool,
+    /// Pedal takes started so far, to alternate them.
+    downs: usize,
+    ups: usize,
+    next_age: u64,
+    step: f64,
+    fade_step: f32,
+}
+
+impl NoiseBank {
+    /// `None` for a set without noises: the engine then plays none and does no work for them.
+    pub fn new(set: &Arc<SoundSet>, sample_rate: f64) -> Option<Self> {
+        let noises = set.noises.as_ref()?;
+        let mut release_of = [None; 128];
+        for (key, slot) in release_of.iter_mut().enumerate() {
+            // The nearest recorded key; the lower of two equally near.
+            *slot = noises
+                .release
+                .iter()
+                .min_by_key(|(midi, _)| (usize::from(*midi).abs_diff(key), *midi))
+                .map(|&(_, sample)| sample);
+        }
+        Some(Self {
+            set: set.clone(),
+            release_of,
+            voices: vec![NoiseVoice::IDLE; 2 * MAX_VOICES].into_boxed_slice(),
+            queue: vec![
+                Pending {
+                    frame: 0,
+                    sample: 0,
+                    level: 0.0,
+                    pan: (0.0, 0.0)
+                };
+                QUEUE_CAPACITY
+            ]
+            .into_boxed_slice(),
+            head: 0,
+            len: 0,
+            held: [false; 128],
+            mechanics: 0.0,
+            pedal_is_down: false,
+            downs: 0,
+            ups: 0,
+            next_age: 0,
+            step: f64::from(noises.sample_rate) / sample_rate,
+            fade_step: 1.0 / (FADE_SECS * sample_rate).round().max(1.0) as f32,
+        })
+    }
+
+    fn noises(&self) -> &SetNoises {
+        self.set
+            .noises
+            .as_ref()
+            .expect("a bank exists for a set with noises")
+    }
+
+    pub fn set_mechanics(&mut self, mechanics: f64) {
+        self.mechanics = mechanics.clamp(0.0, 1.0) as f32;
+    }
+
+    /// Noises sounding, a fading one not counted.
+    pub fn sounding(&self) -> usize {
+        self.voices.iter().filter(|v| v.active && !v.fading).count()
+    }
+
+    /// Noise voices still in a slot, a fading one included.
+    pub fn slots_in_use(&self) -> usize {
+        self.voices.iter().filter(|v| v.active).count()
+    }
+
+    pub fn key_down(&mut self, key: u8) {
+        self.held[usize::from(key & 127)] = true;
+    }
+
+    /// The key comes up at the absolute `frame` with the pedal at `pedal` there: a held key
+    /// with a damper and no pedal under it makes its release noise. Calls come in frame order.
+    pub fn key_up(&mut self, key: u8, velocity: f64, frame: u64, pedal: f32, width: f32) {
+        let was_held = std::mem::replace(&mut self.held[usize::from(key & 127)], false);
+        if !was_held || key > HIGHEST_DAMPED_KEY || pedal >= 0.5 || self.mechanics == 0.0 {
+            return;
+        }
+        let Some(sample) = self.release_of[usize::from(key)] else {
+            return;
+        };
+        let pan = width::pan_gains(width::key_position(key), SPREAD_SHARE * width);
+        let level = self.mechanics * release_level(velocity) * self.noises().samples[sample].gain;
+        // A full queue (more note-offs inside one block than keys) drops the newest: the
+        // sixteen voices could not sound it anyway.
+        if self.len < QUEUE_CAPACITY {
+            let at = (self.head + self.len) % QUEUE_CAPACITY;
+            self.queue[at] = Pending {
+                frame,
+                sample,
+                level,
+                pan,
+            };
+            self.len += 1;
+        }
+    }
+
+    /// The frame of the next release noise waiting.
+    pub fn next_event(&self) -> Option<u64> {
+        (self.len > 0).then(|| self.queue[self.head].frame)
+    }
+
+    /// Starts the release noises whose frame is `now` or past.
+    pub fn start_due(&mut self, now: u64) {
+        while self.len > 0 && self.queue[self.head].frame <= now {
+            let p = self.queue[self.head];
+            self.head = (self.head + 1) % QUEUE_CAPACITY;
+            self.len -= 1;
+            self.start(p.sample, p.level, p.pan);
+        }
+    }
+
+    /// The pedal now stands at `value`, at the frame the next render stretch begins.
+    pub fn pedal(&mut self, value: f32) {
+        let crossed_down = !self.pedal_is_down && value > PEDAL_DOWN_AT;
+        let crossed_up = self.pedal_is_down && value < PEDAL_UP_AT;
+        if !(crossed_down || crossed_up) {
+            return;
+        }
+        self.pedal_is_down = crossed_down;
+        if self.mechanics == 0.0 {
+            return;
+        }
+        let noises = self
+            .set
+            .noises
+            .as_ref()
+            .expect("a bank exists for a set with noises");
+        let (takes, count) = if crossed_down {
+            (&noises.pedal_down, &mut self.downs)
+        } else {
+            (&noises.pedal_up, &mut self.ups)
+        };
+        if takes.is_empty() {
+            return;
+        }
+        let sample = takes[*count % takes.len()];
+        *count += 1;
+        let level = self.mechanics * noises.samples[sample].gain;
+        self.start(sample, level, (1.0, 1.0));
+    }
+
+    fn start(&mut self, sample: usize, level: f32, pan: (f32, f32)) {
+        if self.sounding() >= MAX_VOICES {
+            if let Some(oldest) = self
+                .voices
+                .iter_mut()
+                .filter(|v| v.active && !v.fading)
+                .min_by_key(|v| v.age)
+            {
+                oldest.fading = true;
+            }
+        }
+        let slot = self
+            .voices
+            .iter()
+            .position(|v| !v.active)
+            .unwrap_or_else(|| {
+                // Every slot is fading: the one furthest through its fade goes.
+                self.voices
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| a.fade.total_cmp(&b.fade))
+                    .map_or(0, |(i, _)| i)
+            });
+        self.voices[slot] = NoiseVoice {
+            active: true,
+            sample,
+            pos: 0.0,
+            gain: (level * pan.0, level * pan.1),
+            fading: false,
+            fade: 1.0,
+            age: self.next_age,
+        };
+        self.next_age += 1;
+    }
+
+    /// Adds the next `left.len()` frames of every sounding noise.
+    pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let n = left.len();
+        let step = self.step;
+        let fade_step = self.fade_step;
+        let samples = &self.set.noises.as_ref().expect("a bank has noises").samples;
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            let source = samples[v.sample].source();
+            let len = source.len() as i64;
+            for i in 0..n {
+                if v.fading {
+                    v.fade -= fade_step;
+                    if v.fade <= 0.0 {
+                        v.active = false;
+                        break;
+                    }
+                }
+                if v.pos.floor() as i64 > len {
+                    v.active = false;
+                    break;
+                }
+                let s = cubic_interpolate(&source, v.pos, None) * v.fade;
+                left[i] += s * v.gain.0;
+                right[i] += s * v.gain.1;
+                v.pos += step;
+            }
+        }
+    }
+
+    /// Silences every noise and restores the start-up state; Mechanics is a parameter and stays.
+    pub fn reset(&mut self) {
+        self.voices.fill(NoiseVoice::IDLE);
+        self.head = 0;
+        self.len = 0;
+        self.held = [false; 128];
+        self.pedal_is_down = false;
+        self.downs = 0;
+        self.ups = 0;
+        self.next_age = 0;
+    }
+}

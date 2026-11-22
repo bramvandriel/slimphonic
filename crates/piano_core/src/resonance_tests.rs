@@ -124,7 +124,7 @@ fn a_pedal_pressed_two_hundred_ms_after_a_chord_still_brings_the_resonance_in() 
     let set = harmonic(true, 1.0);
     let part = bank_part(&set, 2.0, &|e| {
         e.note_on(40, 100.0, 0);
-        e.note_off(40, fr(0.15));
+        e.note_off(40, 0.0, fr(0.15));
         e.set_pedal(1.0, fr(0.2));
     });
     let ring = rms_db(&part, 0.4, 0.5) - struck_db(&set);
@@ -139,8 +139,8 @@ fn the_sostenuto_keeps_only_the_keys_held_when_it_went_down() {
         e.hold_silently(52, 0);
         e.set_sostenuto(1.0, fr(0.1));
         e.hold_silently(59, fr(0.15));
-        e.note_off(52, fr(0.2));
-        e.note_off(59, fr(0.2));
+        e.note_off(52, 0.0, fr(0.2));
+        e.note_off(59, 0.0, fr(0.2));
         strike(e);
     });
     let caught = tone_db(&part, KEY_HZ[1], 0.6, 1.2);
@@ -155,7 +155,7 @@ fn a_sostenuto_pressed_before_the_keys_catches_nothing() {
     let part = bank_part(&set, 1.2, &|e| {
         e.set_sostenuto(1.0, 0);
         e.hold_silently(52, fr(0.05));
-        e.note_off(52, fr(0.2));
+        e.note_off(52, 0.0, fr(0.2));
         strike(e);
     });
     let ring = tone_db(&part, KEY_HZ[1], 0.6, 1.2);
@@ -169,7 +169,7 @@ fn the_caught_keys_are_damped_again_when_the_sostenuto_comes_up() {
     let part = bank_part(&set, 1.6, &|e| {
         e.hold_silently(52, 0);
         e.set_sostenuto(1.0, fr(0.05));
-        e.note_off(52, fr(0.1));
+        e.note_off(52, 0.0, fr(0.1));
         strike(e);
         e.set_sostenuto(0.0, fr(0.8));
     });
@@ -205,7 +205,7 @@ fn a_pedalled_chord_stops_ringing_within_the_damped_t60_when_the_pedal_comes_up(
     let part = bank_part(&set, 3.0, &|e| {
         e.set_pedal(1.0, 0);
         e.note_on(40, 100.0, 0);
-        e.note_off(40, fr(0.3));
+        e.note_off(40, 0.0, fr(0.3));
         e.set_pedal(0.0, fr(1.5));
     });
     let held = rms_db(&part, 1.2, 1.5);
@@ -228,7 +228,7 @@ fn a_half_pedal_rings_for_a_time_between_up_and_down() {
         let part = bank_part(&set, 3.0, &|e| {
             e.set_pedal(1.0, 0);
             e.note_on(40, 100.0, 0);
-            e.note_off(40, fr(0.3));
+            e.note_off(40, 0.0, fr(0.3));
             e.set_pedal(pedal, fr(1.5));
         });
         rms_db(&part, 2.4, 2.5)
@@ -357,7 +357,7 @@ fn the_bank_is_silent_and_asleep_when_no_string_is_free() {
     render(&mut e, fr(1.0));
     // Treble strings above the top damper are always free; nothing they are fed rings
     // audibly, and the bank sleeps once the note is gone.
-    e.note_off(40, 0);
+    e.note_off(40, 0.0, 0);
     render(&mut e, fr(10.0));
     assert!(e.resonance_asleep());
 }
@@ -372,8 +372,8 @@ fn blocks_split_anywhere_equal_one_block_bit_for_bit_with_all_three_pedals_movin
         e.set_pedal(1.0, fr(0.12));
         e.set_sostenuto(1.0, fr(0.2));
         e.set_soft(1.0, fr(0.21));
-        e.note_off(52, fr(0.3));
-        e.note_off(40, fr(0.31));
+        e.note_off(52, 0.0, fr(0.3));
+        e.note_off(40, 0.0, fr(0.31));
         e.set_pedal(0.4, fr(0.5));
         e.set_sostenuto(0.0, fr(0.55));
         e.set_soft(0.0, fr(0.58));
@@ -410,8 +410,8 @@ fn the_pedals_keys_resonance_and_render_allocate_nothing() {
         e.note_on(40 + i % 4, 60.0 + f64::from(i), usize::from(i));
         e.set_resonance(f64::from(i % 4) / 3.0 + 0.1);
         e.render(&mut l, &mut r);
-        e.note_off(40 + i % 3, 5);
-        e.note_off(50 + i % 5, 6);
+        e.note_off(40 + i % 3, 0.0, 5);
+        e.note_off(50 + i % 5, 0.0, 6);
         e.render(&mut l, &mut r);
     }
     assert_eq!(alloc_counter::thread_alloc_count(), allocs);
@@ -430,7 +430,7 @@ fn a_fortissimo_chord_repeated_with_the_pedal_down_keeps_the_bank_in_its_level_b
                 .enumerate()
             {
                 e.note_on(key, 127.0, fr(t + 0.01 * i as f64));
-                e.note_off(key, fr(t + 0.5));
+                e.note_off(key, 0.0, fr(t + 0.5));
             }
         }
     };

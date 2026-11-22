@@ -220,7 +220,7 @@ fn the_pair_cap_refuses_the_33rd_pair_and_plays_its_nearer_layer_alone() {
     assert!((40..=71).all(|k| engine.voices_of(k) == 2));
     assert_eq!(engine.voices_of(72), 1);
     // A released pair makes room again.
-    engine.note_off(40, 0);
+    engine.note_off(40, 0.0, 0);
     render(&mut engine, 48_000);
     assert_eq!(engine.blend_pairs(), 31);
     engine.note_on(73, 50.0, 0);
@@ -280,7 +280,7 @@ fn a_pair_is_stolen_and_released_as_one_note() {
     let mut engine = engine_with(set, 0.3, 0.5, 0.0);
     engine.note_on(40, 50.0, 0);
     render(&mut engine, 100);
-    engine.note_off(40, 0);
+    engine.note_off(40, 0.0, 0);
     render(&mut engine, 48_000);
     assert_eq!((engine.active_voices(), engine.blend_pairs()), (0, 0));
     assert_eq!(engine.voices_of(40), 0);
@@ -312,7 +312,7 @@ fn note_on_and_render_allocate_nothing_with_pairs_and_steals() {
     for i in 0..30u8 {
         engine.note_on(36 + i, 45.0 + f64::from(i) * 2.0, usize::from(i));
         engine.render(&mut left, &mut right);
-        engine.note_off(36 + i / 2, 5);
+        engine.note_off(36 + i / 2, 0.0, 5);
         engine.render(&mut left, &mut right);
     }
     assert_eq!(alloc_counter::thread_alloc_count(), allocs);
@@ -326,7 +326,7 @@ fn two_blocks_split_anywhere_equal_one_block_bit_for_bit_with_a_pair_sounding_an
     let play = |engine: &mut Engine| {
         engine.note_on(40, 55.0, 37);
         engine.note_on(47, 95.0, 150);
-        engine.note_off(40, 300);
+        engine.note_off(40, 0.0, 300);
         engine.note_on(52, 60.0, 400);
     };
     let mut whole = engine_with(set.clone(), 0.01, 0.5, 0.0);

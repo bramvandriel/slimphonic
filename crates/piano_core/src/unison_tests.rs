@@ -211,7 +211,7 @@ fn a_unison_voice_is_released_and_stolen_with_its_note() {
     // A note off damps both voices of a note: the note and its unison end together.
     let mut e = engine(&grand(), 8);
     e.note_on(40, 90.0, 0);
-    e.note_off(40, 0);
+    e.note_off(40, 0.0, 0);
     render(&mut e, RATE as usize);
     assert_eq!(e.voices_of(40) + e.unisons_of(40), 0);
     assert_eq!(e.unison_active_slots(), 0);
@@ -222,7 +222,7 @@ fn a_held_pedal_keeps_the_unison_ringing_with_its_note() {
     let mut e = engine(&grand(), 8);
     e.set_pedal(1.0, 0);
     e.note_on(40, 90.0, 0);
-    e.note_off(40, 100);
+    e.note_off(40, 0.0, 100);
     render(&mut e, 2 * RATE as usize);
     assert_eq!(e.unisons_of(40), 1);
     assert_eq!(e.voices_of(40), 1);
@@ -239,7 +239,7 @@ fn two_blocks_split_anywhere_equal_one_block_with_unison_variation_and_a_width_g
         // The glide runs from here; the split falls somewhere inside it.
         e.set_width(1.3);
         e.note_on(40, 100.0, 500);
-        e.note_off(37, 2_000);
+        e.note_off(37, 0.0, 2_000);
         e.set_pedal(1.0, 3_000);
         let (a, b) = render(&mut e, split);
         l.extend(a);
@@ -273,7 +273,7 @@ fn unison_width_variation_and_the_bank_allocate_nothing() {
         e.note_on(36 + i % 10, 60.0 + f64::from(i), usize::from(i));
         e.set_pedal(f64::from(i % 3) / 2.0, usize::from(i));
         e.render(&mut l, &mut r);
-        e.note_off(36 + i % 10, 5);
+        e.note_off(36 + i % 10, 0.0, 5);
         e.render(&mut l, &mut r);
     }
     e.reset();

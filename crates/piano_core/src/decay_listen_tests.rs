@@ -51,7 +51,7 @@ pub(crate) fn render_phrase_blend(
             if (at..at + block).contains(&f) {
                 match ev {
                     Ev::On(k, v) => e.note_on(k, v, f - at),
-                    Ev::Off(k) => e.note_off(k, f - at),
+                    Ev::Off(k) => e.note_off(k, 0.0, f - at),
                     Ev::Pedal(p) => e.set_pedal(p, f - at),
                 }
             }

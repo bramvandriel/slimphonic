@@ -61,3 +61,24 @@ fn an_out_folder_inside_a_repository_is_refused_unless_allowed() {
     let elsewhere = TestDir::new("piano_not_repo");
     check_out(&elsewhere.join("grand"), false).unwrap();
 }
+
+#[test]
+fn borrowed_noises_are_an_option_with_a_folder() {
+    let a = parse_args(&args(&["--source", "/s", "--out", "/o"])).unwrap();
+    assert!(a.borrow_noises.is_none());
+    let a = parse_args(&args(&[
+        "--source",
+        "/s",
+        "--out",
+        "/o",
+        "--borrow-noises",
+        "/g",
+    ]))
+    .unwrap();
+    assert_eq!(a.borrow_noises.as_deref(), Some(std::path::Path::new("/g")));
+    assert!(
+        parse_args(&args(&["--source", "/s", "--out", "/o", "--borrow-noises"]))
+            .unwrap_err()
+            .contains("--borrow-noises")
+    );
+}

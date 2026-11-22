@@ -60,6 +60,7 @@ fn source(dir: &TestDir, text: &str, groups: &[(usize, usize, usize)]) -> (Args,
         layers: None,
         length: None,
         codec: Codec::Wav,
+        borrow_noises: None,
         allow_in_repo: false,
     };
     (args, table)
@@ -183,4 +184,31 @@ fn layers_and_length_on_the_electric_source_are_refused_with_the_reason() {
         err.contains("--length") && err.contains("own length"),
         "{err}"
     );
+}
+
+#[test]
+fn an_electric_set_can_borrow_a_grands_noises_six_decibels_lower() {
+    let dir = TestDir::new("piano_mda_borrow");
+    let grand = crate::noises_tests::grand_with_noises(&dir);
+    let (mut args, table) = source(&dir, &header(&array()), GROUPS);
+    args.borrow_noises = Some(grand.clone());
+    let m = build(&args, "electric".into(), &table).unwrap().0;
+    let n = m.noises.expect("the borrowed noises");
+    assert!((n.release[0].sample.gain - 0.01 * 0.501_187).abs() < 1e-6);
+    assert_eq!(n.release[0].sample.file, "n_rel021.ogg");
+    assert!(args.out.join("n_rel021.ogg").exists());
+    assert_eq!(
+        Manifest::read(&args.out.join("manifest.json"))
+            .unwrap()
+            .noises
+            .unwrap()
+            .sample_rate,
+        48_000
+    );
+}
+
+#[test]
+fn an_electric_set_without_borrowed_noises_has_none() {
+    let dir = TestDir::new("piano_mda_no_noises");
+    assert!(built(&dir).noises.is_none());
 }

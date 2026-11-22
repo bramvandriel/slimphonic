@@ -44,7 +44,7 @@ fn render_phrase(
     for &(t, ev) in events {
         match ev {
             Ev::On(k, v) => e.note_on(k, v, at(t)),
-            Ev::Off(k) => e.note_off(k, at(t)),
+            Ev::Off(k) => e.note_off(k, 0.0, at(t)),
             Ev::Hold(k) => e.hold_silently(k, at(t)),
             Ev::Pedal(p) => e.set_pedal(p, at(t)),
             Ev::Sost(p) => e.set_sostenuto(p, at(t)),

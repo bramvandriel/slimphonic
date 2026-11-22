@@ -59,6 +59,29 @@ fn manifest() -> Manifest {
                 ],
             },
         ],
+        noises: Some(Noises {
+            sample_rate: 44_100,
+            release: vec![
+                ReleaseNoise {
+                    midi: 21,
+                    sample: noise("rel21.ogg"),
+                },
+                ReleaseNoise {
+                    midi: 24,
+                    sample: noise("rel24.ogg"),
+                },
+            ],
+            pedal_down: vec![noise("down1.ogg"), noise("down2.ogg")],
+            pedal_up: vec![noise("up1.ogg")],
+        }),
+    }
+}
+
+fn noise(file: &str) -> NoiseSample {
+    NoiseSample {
+        file: file.to_string(),
+        frames: 20_000,
+        gain: 0.01,
     }
 }
 
@@ -229,5 +252,67 @@ fn a_decay_with_a_bad_time_constant_fails() {
     fails_naming(
         |v| v["roots"][1]["samples"][0]["decay"]["tau1_secs"] = 0.0.into(),
         "tau1_secs",
+    );
+}
+
+#[test]
+fn a_manifest_without_noises_is_valid_and_reads_back_without() {
+    let mut m = manifest();
+    m.noises = None;
+    let dir = TestDir::new("piano_manifest_no_noises");
+    m.write(&dir.join("manifest.json")).unwrap();
+    assert_eq!(
+        Manifest::read(&dir.join("manifest.json")).unwrap().noises,
+        None
+    );
+}
+
+#[test]
+fn a_manifest_that_leaves_the_noises_field_out_fails_naming_it() {
+    fails_naming(
+        |v| {
+            v.as_object_mut().unwrap().remove("noises");
+        },
+        "noises",
+    );
+}
+
+#[test]
+fn a_noise_with_a_bad_field_fails_naming_the_field() {
+    fails_naming(
+        |v| v["noises"]["release"][1]["sample"]["gain"] = 0.0.into(),
+        "noises.release[1].sample.gain",
+    );
+    fails_naming(
+        |v| v["noises"]["pedal_down"][1]["frames"] = 0.into(),
+        "noises.pedal_down[1].frames",
+    );
+    fails_naming(
+        |v| v["noises"]["pedal_up"][0]["file"] = "../up.ogg".into(),
+        "noises.pedal_up[0].file",
+    );
+    fails_naming(
+        |v| v["noises"]["sample_rate"] = 0.into(),
+        "noises.sample_rate",
+    );
+    fails_naming(
+        |v| v["noises"]["release"][0]["midi"] = 30.into(),
+        "noises.release[1].midi",
+    );
+    fails_naming(
+        |v| v["noises"]["release"][0]["sample"]["gane"] = 1.into(),
+        "gane",
+    );
+}
+
+#[test]
+fn noises_with_no_sample_at_all_fail() {
+    fails_naming(
+        |v| {
+            v["noises"]["release"] = serde_json::json!([]);
+            v["noises"]["pedal_down"] = serde_json::json!([]);
+            v["noises"]["pedal_up"] = serde_json::json!([]);
+        },
+        "noises",
     );
 }

@@ -35,7 +35,7 @@ fn play(set: &std::sync::Arc<SoundSet>, notes: &[(u8, f64, f64, f64)], secs: f64
             if on {
                 engine.note_on(key, velocity, frame - at);
             } else {
-                engine.note_off(key, frame - at);
+                engine.note_off(key, 0.0, frame - at);
             }
             next += 1;
         }

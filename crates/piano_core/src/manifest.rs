@@ -84,6 +84,39 @@ pub struct Root {
     pub samples: Vec<Sample>,
 }
 
+/// One mechanical noise: a mono file with no loop, played as it is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoiseSample {
+    /// Relative to the manifest's folder.
+    pub file: String,
+    /// Frames in the file.
+    pub frames: u64,
+    /// Linear gain on top of the file: restores the source's level and carries the level the
+    /// source plays the noise at, so the engine's Mechanics 1 is that level.
+    pub gain: f32,
+}
+
+/// The hammer-release noise of one key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseNoise {
+    pub midi: u8,
+    pub sample: NoiseSample,
+}
+
+/// The mechanical noises a set carries (Mechanics): a release noise per recorded key (a key
+/// between them plays the nearest, not re-pitched) and the pedal's down and up noises, each
+/// with one or more takes the engine alternates. All files are mono at `sample_rate`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Noises {
+    pub sample_rate: u32,
+    pub release: Vec<ReleaseNoise>,
+    pub pedal_down: Vec<NoiseSample>,
+    pub pedal_up: Vec<NoiseSample>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -97,6 +130,9 @@ pub struct Manifest {
     pub pre_roll_frames: u32,
     pub layers: Vec<Layer>,
     pub roots: Vec<Root>,
+    /// `null` for a set without mechanical noises (the engine then plays none).
+    #[serde(deserialize_with = "present")]
+    pub noises: Option<Noises>,
 }
 
 /// An `Option` field that must be written out, even as `null`: a missing one is an error,
@@ -199,19 +235,71 @@ impl Manifest {
                 sample.validate(&format!("roots[{r}].samples[{s}]"), origin)?;
             }
         }
+        if let Some(n) = &self.noises {
+            n.validate(origin)?;
+        }
         Ok(())
     }
+}
+
+impl Noises {
+    fn validate(&self, origin: &str) -> Result<(), String> {
+        let bad = |field: &str, why: &str| Err(format!("{origin}: field `noises.{field}`: {why}"));
+        if self.sample_rate == 0 {
+            return bad("sample_rate", "is zero");
+        }
+        if self.release.is_empty() && self.pedal_down.is_empty() && self.pedal_up.is_empty() {
+            return bad("release", "a set with no noise at all writes `null`");
+        }
+        let mut last_midi: Option<u8> = None;
+        for (i, r) in self.release.iter().enumerate() {
+            if r.midi > 127 || last_midi.is_some_and(|m| r.midi <= m) {
+                return bad(&format!("release[{i}].midi"), "must ascend within 0..=127");
+            }
+            last_midi = Some(r.midi);
+            r.sample.validate(&format!("release[{i}].sample"), origin)?;
+        }
+        for (name, takes) in [
+            ("pedal_down", &self.pedal_down),
+            ("pedal_up", &self.pedal_up),
+        ] {
+            for (i, s) in takes.iter().enumerate() {
+                s.validate(&format!("{name}[{i}]"), origin)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl NoiseSample {
+    fn validate(&self, at: &str, origin: &str) -> Result<(), String> {
+        let bad =
+            |field: &str, why: &str| Err(format!("{origin}: field `noises.{at}.{field}`: {why}"));
+        if !is_plain_file_name(&self.file) {
+            return bad("file", "must be a plain file name inside the set's folder");
+        }
+        if self.frames == 0 {
+            return bad("frames", "is zero");
+        }
+        if !finite_positive(self.gain) {
+            return bad("gain", "must be finite and positive");
+        }
+        Ok(())
+    }
+}
+
+fn is_plain_file_name(file: &str) -> bool {
+    let name = Path::new(file);
+    name.components().count() == 1
+        && name
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 impl Sample {
     fn validate(&self, at: &str, origin: &str) -> Result<(), String> {
         let bad = |field: &str, why: &str| Err(format!("{origin}: field `{at}.{field}`: {why}"));
-        let name = Path::new(&self.file);
-        let plain = name.components().count() == 1
-            && name
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)));
-        if !plain {
+        if !is_plain_file_name(&self.file) {
             return bad("file", "must be a plain file name inside the set's folder");
         }
         if self.frames == 0 {

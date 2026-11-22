@@ -19,17 +19,19 @@ const BLOCK: usize = 256;
 type Phrase = Vec<(f64, Ev)>;
 
 #[derive(Clone, Copy)]
-struct Setup {
-    width: f64,
-    unison: bool,
-    resonance: f64,
+pub(crate) struct Setup {
+    pub(crate) width: f64,
+    pub(crate) unison: bool,
+    pub(crate) resonance: f64,
+    pub(crate) mechanics: f64,
 }
 
 /// The plugin's defaults: Width 1, Resonance 0.5, unison on.
-const DEFAULT: Setup = Setup {
+pub(crate) const DEFAULT: Setup = Setup {
     width: 1.0,
     unison: true,
     resonance: 0.5,
+    mechanics: 0.0,
 };
 
 fn out_dir() -> PathBuf {
@@ -42,7 +44,7 @@ fn out_dir() -> PathBuf {
 /// Plays `events` for `secs` in 256-frame blocks with the events fed in their own block (so the
 /// unison cap and the strike counters see them in time order): both channels and the seconds
 /// the render took.
-fn play(
+pub(crate) fn play(
     set: &Arc<SoundSet>,
     setup: Setup,
     secs: f64,
@@ -52,6 +54,7 @@ fn play(
     e.set_resonance(setup.resonance);
     e.set_width(setup.width);
     e.set_unison(setup.unison);
+    e.set_mechanics(setup.mechanics);
     let mut sorted = events.clone();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
     let frames = (secs * f64::from(RATE)) as usize / BLOCK * BLOCK;
@@ -66,7 +69,7 @@ fn play(
             let f = (t * f64::from(RATE)) as usize - start.min((t * f64::from(RATE)) as usize);
             match ev {
                 Ev::On(k, v) => e.note_on(k, v, f),
-                Ev::Off(k) => e.note_off(k, f),
+                Ev::Off(k) => e.note_off(k, 0.0, f),
                 Ev::Pedal(p) => e.set_pedal(p, f),
             }
             next += 1;
@@ -81,6 +84,11 @@ fn play(
 }
 
 fn write(name: &str, left: &[f32], right: &[f32], mono: bool) {
+    write_in(&out_dir(), name, left, right, mono);
+}
+
+/// A 16-bit 48 kHz WAV of the two channels (or their mono sum) in `dir`.
+pub(crate) fn write_in(dir: &std::path::Path, name: &str, left: &[f32], right: &[f32], mono: bool) {
     let pcm = |s: f32| (s * 32767.0).clamp(-32767.0, 32767.0) as i32;
     let (channels, samples): (u16, Vec<i32>) = if mono {
         (
@@ -100,7 +108,7 @@ fn write(name: &str, left: &[f32], right: &[f32], mono: bool) {
         )
     };
     wav_writer::write_wav_pcm(
-        &out_dir().join(name),
+        &dir.join(name),
         channels,
         RATE,
         16,
@@ -110,7 +118,7 @@ fn write(name: &str, left: &[f32], right: &[f32], mono: bool) {
     .expect("write a WAV");
 }
 
-fn rms_db(x: &[f32]) -> f64 {
+pub(crate) fn rms_db(x: &[f32]) -> f64 {
     10.0 * (x.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / x.len().max(1) as f64)
         .max(1e-30)
         .log10()
@@ -342,6 +350,7 @@ fn mono_check_real_grand() {
                     width: 1.3,
                     unison,
                     resonance: 0.0,
+                    ..DEFAULT
                 },
                 4.0,
                 &events,

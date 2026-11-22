@@ -12,6 +12,7 @@ pub mod keymap;
 pub mod levels;
 pub mod manifest;
 pub mod morph;
+pub mod noise;
 pub mod resonance;
 pub mod set;
 pub mod source;
@@ -40,6 +41,8 @@ mod decay_listen_tests;
 #[cfg(test)]
 mod e6_listen_tests;
 #[cfg(test)]
+mod e7_listen_tests;
+#[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
 mod listen_tests;
@@ -49,6 +52,8 @@ mod manifest_tests;
 mod morph_listen_tests;
 #[cfg(test)]
 mod morph_tests;
+#[cfg(test)]
+mod noise_tests;
 #[cfg(test)]
 mod pitch_real_tests;
 #[cfg(test)]

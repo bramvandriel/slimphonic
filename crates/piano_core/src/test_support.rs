@@ -1,7 +1,9 @@
 //! Synthetic sets for the tests: a few short WAV files and the manifest that describes them,
 //! written into a `TestDir`, plus the wrap-level measurement the real-set run shares.
 
-use crate::manifest::{Decay, Layer, LoopPoints, Manifest, Root, Sample};
+use crate::manifest::{
+    Decay, Layer, LoopPoints, Manifest, NoiseSample, Noises, ReleaseNoise, Root, Sample,
+};
 use crate::set::SetSample;
 use resampling::PlaybackSource;
 use std::path::Path;
@@ -86,6 +88,7 @@ pub fn write_set(dir: &Path, rate: u32, channels: u16, roots: Vec<Vec<SampleSpec
             })
             .collect(),
         roots: manifest_roots,
+        noises: None,
     };
     manifest
         .write(&dir.join("manifest.json"))
@@ -190,6 +193,75 @@ pub struct ToneSet {
     pub cents: Vec<f32>,
     pub secs: f32,
     pub looped: bool,
+    pub noises: Option<NoiseSpec>,
+}
+
+/// The mechanical noises of a synthetic set: mono tones that fall to silence, one per release
+/// key and `takes` for each pedal noise, at tones that tell the kinds apart; take `i` of a
+/// pedal noise is `1 + i` times as loud, so the alternation shows.
+pub struct NoiseSpec {
+    pub rate: u32,
+    pub release_keys: Vec<u8>,
+    pub takes: usize,
+    pub secs: f32,
+    pub amp: f32,
+}
+
+impl NoiseSpec {
+    pub const RELEASE_HZ: f32 = 2000.0;
+    pub const DOWN_HZ: f32 = 700.0;
+    pub const UP_HZ: f32 = 1300.0;
+
+    pub fn new(rate: u32, release_keys: &[u8]) -> Self {
+        Self {
+            rate,
+            release_keys: release_keys.to_vec(),
+            takes: 1,
+            secs: 0.3,
+            amp: 0.5,
+        }
+    }
+
+    /// Writes the files into `dir` and returns the manifest part.
+    fn write(&self, dir: &Path) -> Noises {
+        let frames = (self.secs * self.rate as f32) as usize;
+        let one = |name: String, hz: f32, amp: f32| {
+            let mut audio = tone(frames, 1, self.rate, hz, amp);
+            for (i, s) in audio.iter_mut().enumerate() {
+                *s *= 1.0 - i as f32 / frames as f32;
+            }
+            wav_writer::write_wav_f32(&dir.join(&name), 1, self.rate, &audio)
+                .expect("write a noise file");
+            NoiseSample {
+                file: name,
+                frames: frames as u64,
+                gain: 1.0,
+            }
+        };
+        Noises {
+            sample_rate: self.rate,
+            release: self
+                .release_keys
+                .iter()
+                .map(|&k| ReleaseNoise {
+                    midi: k,
+                    sample: one(format!("rel{k}.wav"), Self::RELEASE_HZ, self.amp),
+                })
+                .collect(),
+            pedal_down: (0..self.takes)
+                .map(|i| {
+                    one(
+                        format!("down{i}.wav"),
+                        Self::DOWN_HZ,
+                        self.amp * (1 + i) as f32,
+                    )
+                })
+                .collect(),
+            pedal_up: (0..self.takes)
+                .map(|i| one(format!("up{i}.wav"), Self::UP_HZ, self.amp * (1 + i) as f32))
+                .collect(),
+        }
+    }
 }
 
 const TONE_FILES: [[&str; 4]; 4] = [
@@ -212,6 +284,7 @@ impl ToneSet {
             cents: Vec::new(),
             secs: 0.5,
             looped: true,
+            noises: None,
         }
     }
 
@@ -256,6 +329,7 @@ impl ToneSet {
         for (r, root) in manifest.roots.iter_mut().enumerate() {
             root.cents = self.root_cents(r);
         }
+        manifest.noises = self.noises.as_ref().map(|n| n.write(dir.path()));
         patch(&mut manifest);
         manifest.write(&path).expect("write the patched manifest");
         std::sync::Arc::new(crate::SoundSet::load(dir.path()).expect("the tone set loads"))

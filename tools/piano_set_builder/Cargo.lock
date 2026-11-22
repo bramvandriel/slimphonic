@@ -235,6 +235,8 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "string_resonance",
+ "xorshift",
 ]
 
 [[package]]
@@ -404,6 +406,10 @@ dependencies = [
  "fft",
  "xorshift",
 ]
+
+[[package]]
+name = "string_resonance"
+version = "0.1.0"
 
 [[package]]
 name = "symphonia"

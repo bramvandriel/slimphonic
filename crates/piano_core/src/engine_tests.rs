@@ -46,7 +46,7 @@ fn two_blocks_split_anywhere_equal_one_block_bit_for_bit() {
     let play = |engine: &mut Engine| {
         engine.note_on(40, 100.0, 37);
         engine.note_on(47, 60.0, 150);
-        engine.note_off(40, 300);
+        engine.note_off(40, 0.0, 300);
     };
     let mut whole = engine_of(&ToneSet::new(RATE, 2, 1, 2), 8);
     play(&mut whole);
@@ -94,7 +94,7 @@ fn a_looped_note_keeps_sounding_until_it_is_released_and_then_fades_out() {
     let (_, held) = render(&mut engine, 4 * RATE as usize);
     let rms = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
     assert!((rms(&held[..4_800]) / rms(&held[held.len() - 4_800..]) - 1.0).abs() < 0.1);
-    engine.note_off(40, 10);
+    engine.note_off(40, 0.0, 10);
     let (_, tail) = render(&mut engine, RATE as usize);
     assert!(tail[..10].iter().any(|&s| s != 0.0));
     assert!(rms(&tail[..4_800]) < rms(&held[..4_800]));
@@ -187,7 +187,7 @@ fn note_on_note_off_and_render_allocate_nothing() {
     for i in 0..20u8 {
         engine.note_on(36 + i, 60.0 + f64::from(i), usize::from(i));
         engine.render(&mut left, &mut right);
-        engine.note_off(36 + i / 2, 5);
+        engine.note_off(36 + i / 2, 0.0, 5);
         engine.render(&mut left, &mut right);
     }
     assert_eq!(alloc_counter::thread_alloc_count(), allocs);

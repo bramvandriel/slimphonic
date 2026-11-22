@@ -92,6 +92,7 @@ fn args(source: std::path::PathBuf, out: std::path::PathBuf, layers: usize) -> A
         layers: Some(layers),
         length: Some(Length::Short),
         codec: Codec::Wav,
+        borrow_noises: None,
         allow_in_repo: false,
     }
 }
@@ -315,4 +316,62 @@ fn a_source_with_clean_tails_is_built_untouched_and_says_nothing() {
     let dir = TestDir::new("piano_set_clean_tail");
     let (_, log) = build(&args(source(&dir), dir.join("out"), 3)).unwrap();
     assert!(!log.iter().any(|l| l.contains("tail")), "{log:?}");
+}
+
+#[test]
+fn a_source_with_noise_regions_builds_its_noises_into_a_set_that_loads() {
+    let dir = TestDir::new("piano_set_noises");
+    let src = source(&dir);
+    let notes = src.join("48khz24bit");
+    let sfz_path = src.join("sfz_daw/Accurate-SalamanderGrandPiano_flat.Recommended.sfz");
+    let mut sfz = std::fs::read_to_string(&sfz_path).unwrap();
+    sfz += "<group> trigger=release_key pitch_keytrack=0 volume=-37\n\
+            <region> sample=..\\48khz24bit\\rel1.wav lokey=21 hikey=21\n\
+            <region> sample=..\\48khz24bit\\rel4.wav lokey=24 hikey=24\n\
+            <group> volume=-39\n<region> sample=..\\48khz24bit\\pedalD1.wav\n\
+            <group> volume=-45\n<region> sample=..\\48khz24bit\\pedalU1.wav\n";
+    std::fs::write(&sfz_path, sfz).unwrap();
+    for file in ["rel1", "rel4", "pedalD1", "pedalU1"] {
+        let burst: Vec<f32> = (0..RATE as usize / 4)
+            .flat_map(|i| {
+                let v = 0.3 * (i as f32 * 0.7).sin() * (1.0 - i as f32 / (RATE as f32 / 4.0));
+                [v, v]
+            })
+            .collect();
+        wav_writer::write_wav_f32(&notes.join(format!("{file}.wav")), 2, RATE, &burst).unwrap();
+    }
+    let out = dir.join("out");
+    let (manifest, log) = build(&args(src, out.clone(), 3)).unwrap();
+    let n = manifest.noises.as_ref().expect("noises");
+    assert_eq!(
+        n.release.iter().map(|r| r.midi).collect::<Vec<_>>(),
+        vec![21, 24]
+    );
+    assert_eq!((n.pedal_down.len(), n.pedal_up.len()), (1, 1));
+    assert!(
+        log.iter().any(|l| l.starts_with("noise rel1.wav")),
+        "{log:?}"
+    );
+    let set = piano_core::SoundSet::load(&out).expect("the built set loads, noises and all");
+    assert_eq!(set.noises.as_ref().unwrap().samples.len(), 4);
+}
+
+#[test]
+fn a_source_whose_sfz_has_no_noise_regions_builds_without_and_says_so() {
+    let dir = TestDir::new("piano_set_no_noises");
+    let (manifest, log) = build(&args(source(&dir), dir.join("out"), 3)).unwrap();
+    assert!(manifest.noises.is_none());
+    assert!(
+        log.iter().any(|l| l.contains("no noise regions")),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn a_sampled_source_refuses_borrowed_noises() {
+    let dir = TestDir::new("piano_set_borrow_refused");
+    let mut a = args(source(&dir), dir.join("out"), 3);
+    a.borrow_noises = Some(dir.join("elsewhere"));
+    let err = build(&a).unwrap_err();
+    assert!(err.contains("--borrow-noises"), "{err}");
 }

@@ -542,7 +542,7 @@ fn s1_repeats() {
         for _ in 0..16 {
             engine.note_on(60, 80.0, 0);
             chained.push(render(&mut engine, 48_000).0);
-            engine.note_off(60, 0);
+            engine.note_off(60, 0.0, 0);
             render(&mut engine, 96_000);
         }
         let peak = chained[0].iter().fold(0.0f32, |m, v| m.max(v.abs()));

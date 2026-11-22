@@ -1,7 +1,7 @@
 //! A sound set loaded from its folder: the manifest, every distinct file decoded once on a few
 //! threads, held as 16-bit (dithered from the decoder's float) with each loop cross-faded.
 
-use crate::manifest::{Decay, Layer, LoopPoints, Manifest};
+use crate::manifest::{Decay, Layer, LoopPoints, Manifest, NoiseSample};
 use crate::source::LoopedI16;
 use dither::TpdfDither;
 use std::collections::HashMap;
@@ -66,6 +66,31 @@ impl SetSample {
     }
 }
 
+/// One mechanical noise: mono, 16-bit, played once from its first frame.
+#[derive(Debug, Clone)]
+pub struct SetNoise {
+    pub audio: Arc<Audio>,
+    pub gain: f32,
+}
+
+impl SetNoise {
+    pub fn source(&self) -> LoopedI16<'_> {
+        LoopedI16::new(&self.audio.samples, 1, 0, None)
+    }
+}
+
+/// The set's mechanical noises (see `manifest::Noises`), the takes of every kind in one list.
+#[derive(Debug)]
+pub struct SetNoises {
+    pub sample_rate: u32,
+    pub samples: Vec<SetNoise>,
+    /// Per release-noise key (ascending), the index into `samples`.
+    pub release: Vec<(u8, usize)>,
+    /// The pedal's takes, as indices into `samples`; the engine alternates them.
+    pub pedal_down: Vec<usize>,
+    pub pedal_up: Vec<usize>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SetRoot {
     pub midi: u8,
@@ -82,6 +107,8 @@ pub struct SoundSet {
     pub pre_roll_frames: u32,
     pub layers: Vec<Layer>,
     pub roots: Vec<SetRoot>,
+    /// `None` for a set without noises.
+    pub noises: Option<SetNoises>,
     /// Distinct files decoded (a file two layers share counts once).
     pub files_decoded: usize,
     /// Bytes of 16-bit audio held.
@@ -102,35 +129,41 @@ impl SoundSet {
         let manifest = Manifest::read(&dir.join("manifest.json")).map_err(LoadError::Manifest)?;
         let channels = manifest.channels as usize;
 
-        // One entry per distinct file, in first-use order, with the loop its users agree on.
+        // One entry per distinct file, in first-use order, with the loop its users agree on;
+        // the noises' files (mono, their own rate, no loop) follow the notes'.
         let mut index: HashMap<&str, usize> = HashMap::new();
-        let mut files: Vec<(&str, &crate::manifest::Sample)> = Vec::new();
+        let mut files: Vec<FileJob> = Vec::new();
         for sample in manifest.roots.iter().flat_map(|r| &r.samples) {
-            match index.get(sample.file.as_str()) {
-                Some(&i) => {
-                    let first = files[i].1;
-                    if first.loop_points != sample.loop_points || first.frames != sample.frames {
-                        return Err(LoadError::File {
-                            file: sample.file.clone(),
-                            reason: "shared by samples with different frames or loops".into(),
-                        });
-                    }
-                }
-                None => {
-                    index.insert(&sample.file, files.len());
-                    files.push((&sample.file, sample));
-                }
-            }
+            let job = FileJob {
+                name: &sample.file,
+                frames: sample.frames,
+                loop_points: sample.loop_points,
+                channels,
+                rate: manifest.sample_rate,
+            };
+            add_job(&mut index, &mut files, job)?;
+        }
+        let noise_samples: Vec<&NoiseSample> =
+            manifest.noises.iter().flat_map(noise_files).collect();
+        for n in &noise_samples {
+            let job = FileJob {
+                name: &n.file,
+                frames: n.frames,
+                loop_points: None,
+                channels: 1,
+                rate: manifest.noises.as_ref().map_or(0, |m| m.sample_rate),
+            };
+            add_job(&mut index, &mut files, job)?;
         }
 
-        let decoded = decode_all(dir, &manifest, &files, max_threads);
+        let decoded = decode_all(dir, &files, max_threads);
         let mut audio: Vec<Arc<Audio>> = Vec::with_capacity(files.len());
-        for (result, (name, _)) in decoded.into_iter().zip(&files) {
+        for (result, job) in decoded.into_iter().zip(&files) {
             match result {
                 Ok(a) => audio.push(Arc::new(a)),
                 Err(reason) => {
                     return Err(LoadError::File {
-                        file: dir.join(name).display().to_string(),
+                        file: dir.join(job.name).display().to_string(),
                         reason,
                     })
                 }
@@ -155,6 +188,28 @@ impl SoundSet {
                     .collect(),
             })
             .collect();
+        let noises = manifest.noises.as_ref().map(|n| {
+            let take = |s: &NoiseSample| SetNoise {
+                audio: audio[index[s.file.as_str()]].clone(),
+                gain: s.gain,
+            };
+            // The same order `noise_files` walked: release keys, pedal down, pedal up.
+            let mut samples = Vec::new();
+            let mut add = |s: &NoiseSample| {
+                samples.push(take(s));
+                samples.len() - 1
+            };
+            let release = n.release.iter().map(|r| (r.midi, add(&r.sample))).collect();
+            let pedal_down = n.pedal_down.iter().map(&mut add).collect();
+            let pedal_up = n.pedal_up.iter().map(&mut add).collect();
+            SetNoises {
+                sample_rate: n.sample_rate,
+                samples,
+                release,
+                pedal_down,
+                pedal_up,
+            }
+        });
         Ok(SoundSet {
             name: manifest.name,
             sample_rate: manifest.sample_rate,
@@ -162,20 +217,61 @@ impl SoundSet {
             pre_roll_frames: manifest.pre_roll_frames,
             layers: manifest.layers,
             roots,
+            noises,
             files_decoded: audio.len(),
             bytes: audio.iter().map(|a| a.samples.len() * 2).sum(),
         })
     }
 }
 
+/// One file to decode and what the manifest says about it.
+struct FileJob<'a> {
+    name: &'a str,
+    frames: u64,
+    loop_points: Option<LoopPoints>,
+    channels: usize,
+    rate: u32,
+}
+
+/// Adds `job` unless its file is already there; two users of one file must agree on it.
+fn add_job<'a>(
+    index: &mut HashMap<&'a str, usize>,
+    files: &mut Vec<FileJob<'a>>,
+    job: FileJob<'a>,
+) -> Result<(), LoadError> {
+    match index.get(job.name) {
+        Some(&i) => {
+            let first = &files[i];
+            if first.loop_points != job.loop_points
+                || first.frames != job.frames
+                || first.channels != job.channels
+            {
+                return Err(LoadError::File {
+                    file: job.name.into(),
+                    reason: "shared by samples with different frames, loops or channels".into(),
+                });
+            }
+        }
+        None => {
+            index.insert(job.name, files.len());
+            files.push(job);
+        }
+    }
+    Ok(())
+}
+
+/// Every noise sample of the manifest in the order the set indexes them.
+fn noise_files(n: &crate::manifest::Noises) -> impl Iterator<Item = &NoiseSample> {
+    n.release
+        .iter()
+        .map(|r| &r.sample)
+        .chain(&n.pedal_down)
+        .chain(&n.pedal_up)
+}
+
 /// Decodes every file on up to `max_threads` scoped threads (never more than the machine's
 /// parallelism); the results keep the order of `files`, whatever order the threads finish in.
-fn decode_all(
-    dir: &Path,
-    manifest: &Manifest,
-    files: &[(&str, &crate::manifest::Sample)],
-    max_threads: usize,
-) -> Vec<Result<Audio, String>> {
+fn decode_all(dir: &Path, files: &[FileJob], max_threads: usize) -> Vec<Result<Audio, String>> {
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .clamp(1, max_threads.max(1))
@@ -187,10 +283,10 @@ fn decode_all(
         for _ in 0..threads {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(&(name, sample)) = files.get(i) else {
+                let Some(job) = files.get(i) else {
                     break;
                 };
-                let one = decode_one(&dir.join(name), name, manifest, sample);
+                let one = decode_one(&dir.join(job.name), job);
                 results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(one);
             });
         }
@@ -203,13 +299,8 @@ fn decode_all(
         .collect()
 }
 
-fn decode_one(
-    path: &Path,
-    name: &str,
-    manifest: &Manifest,
-    sample: &crate::manifest::Sample,
-) -> Result<Audio, String> {
-    let channels = manifest.channels as usize;
+fn decode_one(path: &Path, job: &FileJob) -> Result<Audio, String> {
+    let channels = job.channels;
     let mut decoded = audio_decode::decode_mono_or_stereo(path)?;
     if decoded.channels as usize != channels {
         return Err(format!(
@@ -217,10 +308,10 @@ fn decode_one(
             decoded.channels
         ));
     }
-    if decoded.sample_rate != manifest.sample_rate {
+    if decoded.sample_rate != job.rate {
         return Err(format!(
             "is {} Hz, the manifest says {}",
-            decoded.sample_rate, manifest.sample_rate
+            decoded.sample_rate, job.rate
         ));
     }
     if decoded.non_finite_samples > 0 {
@@ -230,20 +321,20 @@ fn decode_one(
         ));
     }
     let frames = decoded.samples.len() / channels;
-    if frames as u64 != sample.frames {
+    if frames as u64 != job.frames {
         return Err(format!(
             "has {frames} frames, the manifest says {}",
-            sample.frames
+            job.frames
         ));
     }
-    if let Some(l) = sample.loop_points {
-        let fade = fade_frames(&l, manifest.sample_rate);
+    if let Some(l) = job.loop_points {
+        let fade = fade_frames(&l, job.rate);
         cross_fade_loop(&mut decoded.samples, channels, &l, fade);
     }
     Ok(Audio {
         channels,
         frames,
-        samples: to_i16(&decoded.samples, channels, file_seed(name)),
+        samples: to_i16(&decoded.samples, channels, file_seed(job.name)),
     })
 }
 
