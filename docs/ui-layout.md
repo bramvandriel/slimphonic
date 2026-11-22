@@ -933,18 +933,19 @@ dropped on the pads fill from the selected pad up to pad 16.
 
 `ui/piano_ui.rs` (found by plugin id, `BundledInstrumentKind::Piano`): a read-only `PianoView` in
 (`piano_view`), one `PianoAction::SetSound` out (`apply_piano_action`); the knobs are the shared
-large knob and write their own controls. Top row: the **Grand | Electric** pills (the plugin's
+large knob and write their own controls. Top row: the **Grand | Upright | Electric** pills (the plugin's
 Sound parameter; each tooltip carries the set's credit, what was done to it and its licence)
 (the piano has no preset bar). Under it one weak credit line for the sound that is
-selected ("Samples: Salamander Grand (A. Holm, C. Yamauchi), CC-BY 3.0" or "Samples: mda ePiano
-(P. Kellett), MIT"). Then two rows of knobs, all the large size: row one Tone, Dynamics, Resonance, Mechanics, Width
-(0..130 %) and Level (dB) for both sounds; row two, only while the sound is Electric, Tremolo,
+selected ("Samples: Salamander Grand (A. Holm, C. Yamauchi), CC-BY 3.0", "Notes: Meta Piano; noises:
+Knight upright (VCSL), CC0" or "Samples: mda ePiano (P. Kellett), MIT"); the Upright's tooltip names
+both sources and says CC0. Then two rows of knobs, all the large size: row one Tone, Dynamics, Resonance, Mechanics, Width
+(0..130 %) and Level (dB) for every sound; row two, only while the sound is Electric, Tremolo,
 Chorus and Drive, each centred under a row-one column starting at the leftmost (on the Grand
-row two is empty; Tune, Polyphony, Pedal and Tremolo rate are on the Generic tab).
+and the Upright row two is empty; Tune, Polyphony, Pedal and Tremolo rate are on the Generic tab).
 When the plugin could not load its sets, its newest ERROR in `clap.log`
 (`plugin_log::last_error_of`, kept by display name; any INFO the plugin logs, its "Sounds
 loaded", clears it, so a second, healthy Piano clears the line of one that failed) replaces the knob row
-with one line; the selector stays. The window is fixed and the same for both sounds: its content
+with one line; the selector stays. The window is fixed and the same for all three sounds: its content
 size (two knob rows) is measured once per display scale (`measure_panel_size`), so switching
 Sound never resizes it.
 

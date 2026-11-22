@@ -2906,8 +2906,7 @@ release tag whose source includes the vendored Link, asio and the shim.
   committed only after Bram has listened, as audio cannot be taken back) and the plugin is not
   listed in the app (steps: `plugins/CLAUDE.md`); release velocity is not passed on
   (`clap_plugin_support::NoteEvent::Off` carries none, every note-off plays as 64); no Wurlitzer;
-  the sets' README, LICENSE and CREDITS texts are written by hand, not by the builder; the
-  per-instance failure line is per plugin name, so a healthy second Piano clears a failed one's.
+  the per-instance failure line is per plugin name, so a healthy second Piano clears a failed one's.
   **Never heard by a person:** every sound judgement here (the loops, the pp notes, the unison,
   the resonance level, Mechanics, the presets, the electric, Drive's loss of loud level, the
   chorus voicing) is provisional. The built sets are in `~/.cache/slimphonic/live/piano-sets/`,
@@ -2928,3 +2927,25 @@ release tag whose source includes the vendored Link, asio and the shim.
   the loop start, before the cross-fade, for every looped file. The electric is untouched within
   0.4 dB. What is left is the unison's own beating (a unison at -10 dB swings a partial by 5.7 dB by
   design) and fast stochastic beating in the soft layers. Numbers: the decisions log.
+  **The Upright (2026-11-22):** a third sound, Grand | Upright | Electric (Sound 0, 1, 2; three
+  engines; the manifest says `kind: grand`, the engine tells only the electric apart). Notes from the
+  Meta Piano (Meta Open Sound, CC0 1.0: 88 keys x 4 real velocity layers, 48 kHz / 24 bit, an
+  upright), key-release and pedal noises from Upright Piano, Knight of the Versilian Community
+  Sample Library (sampled by Simon Dalzell, CC0 1.0); **both are credited** in the set's
+  `CREDITS.txt`, the README and the panel's tooltip. Chosen by Bram's ear from a trial of both
+  sources; Meta over the Knight's notes because it has four real layers (the Knight two). Built
+  with the grand's recipe: 4 layers, a root every minor third on the grand's roots (21, 24, ...,
+  108), long, Vorbis q6: 16 MB of notes and 1.1 MB of noises (52 files: a release noise for each of
+  the Knight's own 44 keys, its F1 left out for being at -75 dBFS rms where the quietest real one
+  is -70, and four pedal-down and four pedal-up takes), 140.7 MB in RAM, 425 ms alone. The noises
+  are voiced against the notes to the grand's levels (re a v100 middle C: release -46.3 dB at
+  Mechanics 0.3 and -25.4 at 1.0, pedal -72.2 and -51.3, both within 0.1 dB of the grand's) by
+  `release_db` -12.9 and `pedal_db` -36.4 in `sources.json`. The Meta C8's stored tuning was
+  +43 ct, the strongest of three detuned strings in a 0.1 s window; the strings' centroid over 0.5 s
+  is +36 ct in all four layers and the roots below it run +23, +27, +32 (A7, A#7, B7), so
+  `cents_override` stores +36. All three sets are loaded at start: 285.3 MB and 571 ms on three
+  threads (grand 142.6, upright 140.7, electric 2.1 MB). An engine with nothing to play costs 0.15 us
+  per 256-frame block, so the third is free while idle; `bench_piano_voices` against the committed two-engine `.clap`, interleaved (power-saver): worst 1064 us against 1058, chord10 406 against 404, chord10 held 286 against 289, electric_fx 233 against 233, 0.99-1.01x everywhere.
+  The builder gained `--noise-source`, `--root-step`, name patterns and per-layer ranges (`kind:
+  named`) and now writes each set's README, LICENSE and CREDITS.txt from
+  `tools/piano_set_builder/texts/`. Not in git, not listed: the same standing as the other two sets.

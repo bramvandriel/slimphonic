@@ -1,6 +1,6 @@
 //! The bundled Slim Piano, a CLAP instrument: a thin wrapper over `piano_core`, the sampled
-//! engine of the grand and of the electric piano (voices, velocity-layer morph, dampers, pedals, the string-resonance bank,
-//! Width, mechanical noises; the electric's Drive, Chorus and Tremolo). Both sounds are alive at
+//! engine of the grand, the upright and the electric piano (voices, velocity-layer morph, dampers, pedals, the string-resonance bank,
+//! Width, mechanical noises; the electric's Drive, Chorus and Tremolo). All three sounds are alive at
 //! once so a Sound switch lets sounding notes finish on their own set (`process.rs`). The wrapper owns the parameters (`params.rs`), `clap.state`
 //! (parameters only), the event walk and the sleep rule (`process.rs`) and finds the sound set
 //! (`loader.rs`: the process-wide cache of the sets beside the `.clap`; without them the plugin
@@ -240,7 +240,7 @@ static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 const STATE_MAGIC: u32 = 0x4F4E_5053; // "SPNO"
 /// Bumped whenever the param list changes: a blob of another layout must fail cleanly rather
 /// than land its values on the wrong params.
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 3;
 
 /// The generic f64 state: parameters only (the sound set is never saved).
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();

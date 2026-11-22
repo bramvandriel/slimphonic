@@ -1,0 +1,48 @@
+//! The credit and licence texts each set folder carries (`README`, `LICENSE`, and the
+//! `CREDITS.txt` of the sets whose licence asks for one), kept under `texts/<set>/` so a
+//! rebuild reproduces what the sound sets ship with.
+
+use std::path::Path;
+
+/// (set name, file name, contents).
+const TEXTS: &[(&str, &str, &str)] = &[
+    ("grand", "README", include_str!("../texts/grand/README")),
+    ("grand", "LICENSE", include_str!("../texts/grand/LICENSE")),
+    (
+        "grand",
+        "CREDITS.txt",
+        include_str!("../texts/grand/CREDITS.txt"),
+    ),
+    (
+        "electric",
+        "README",
+        include_str!("../texts/electric/README"),
+    ),
+    (
+        "electric",
+        "LICENSE",
+        include_str!("../texts/electric/LICENSE"),
+    ),
+    ("upright", "README", include_str!("../texts/upright/README")),
+    (
+        "upright",
+        "LICENSE",
+        include_str!("../texts/upright/LICENSE"),
+    ),
+    (
+        "upright",
+        "CREDITS.txt",
+        include_str!("../texts/upright/CREDITS.txt"),
+    ),
+];
+
+/// Writes the texts of the set `name` into `out`; a set with none (a trial) gets none.
+/// Returns how many files were written.
+pub fn write(name: &str, out: &Path) -> Result<usize, String> {
+    let mut written = 0;
+    for (_, file, text) in TEXTS.iter().filter(|(set, _, _)| *set == name) {
+        std::fs::write(out.join(file), text).map_err(|e| format!("{file}: {e}"))?;
+        written += 1;
+    }
+    Ok(written)
+}

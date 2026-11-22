@@ -1279,12 +1279,12 @@ fn bench_piano_voices() {
         .as_deref()
         .and_then(|b| plugin_path(dir, file, Some(b)));
     let electric_fx: Vec<(&str, f32)> = vec![
-        ("Sound", 1.0),
+        ("Sound", 2.0),
         ("Drive", 1.0),
         ("Chorus", 1.0),
         ("Tremolo", 1.0),
     ];
-    let electric: Vec<(&str, f32)> = vec![("Sound", 1.0)];
+    let electric: Vec<(&str, f32)> = vec![("Sound", 2.0)];
     let scenes: [PianoRow; 6] = [
         ("worst", PianoScene::Worst, &[], "R1 <= 640 us (12 %)"),
         ("chord10", PianoScene::Chord10, &[], "R2 <= 213 us (4 %)"),

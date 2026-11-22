@@ -11,6 +11,7 @@ mod noises;
 mod select;
 mod set;
 mod tail;
+mod texts;
 
 #[cfg(test)]
 mod cli_tests;
@@ -34,10 +35,16 @@ mod select_tests;
 mod set_tests;
 #[cfg(test)]
 mod tail_tests;
+#[cfg(test)]
+mod texts_tests;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = cli::parse_args(&args).and_then(|a| set::build(&a).map(|(m, log)| (a, m, log)));
+    let result = cli::parse_args(&args).and_then(|a| {
+        let (m, log) = set::build(&a)?;
+        texts::write(&m.name, &a.out)?;
+        Ok((a, m, log))
+    });
     match result {
         Ok((args, m, log)) => {
             log.iter().for_each(|line| eprintln!("note: {line}"));

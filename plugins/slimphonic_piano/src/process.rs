@@ -17,12 +17,12 @@
 //! - Tune (cents) shapes notes that start afterwards and retunes the resonance bank at once
 //!   (`Engine::set_tune_cents`): a sounding note keeps its pitch.
 //! - Pedal only decides how CC64 reads.
-//! - Sound picks the set that new notes start on. The grand and the electric piano each have
-//!   an engine, both alive from `activate` (about 100 KB of voices each at Polyphony 64, built off the audio thread),
-//!   so notes already sounding finish on their own set and a switch cuts nothing. Every other
-//!   setting, the pedals and the note-offs go to both; only a note-on picks one. The idle
-//!   engine renders silence (it must, to keep its clock and its pedal lane in step) and its
-//!   output is summed in.
+//! - Sound picks the set that new notes start on. The grand, the upright and the electric piano
+//!   each have an engine, all alive from `activate` (about 100 KB of voices each at Polyphony
+//!   64, built off the audio thread), so notes already sounding finish on their own set and a
+//!   switch cuts nothing. Every other setting, the pedals and the note-offs go to all; only a
+//!   note-on picks one. An idle engine renders silence (it must, to keep its clock and its
+//!   pedal lane in step) and its output is summed in.
 //! - Tremolo, Chorus, Drive and Tremolo rate shape the electric engine's output chain (the
 //!   grand has none: the engine ignores them). The chain smooths them itself.
 
@@ -87,21 +87,17 @@ fn sort_by_frame(events: &mut [(u32, Event)]) {
     }
 }
 
-/// The engines' places: the grand's and the electric's.
-const GRAND: usize = 0;
-const ELECTRIC: usize = 1;
-
 pub(crate) struct AudioState {
-    /// One engine per sound; `None`: that set was not found, notes sent to it play silence.
-    engines: [Option<Engine>; 2],
-    /// The sound new notes start on (`GRAND` or `ELECTRIC`).
+    /// One engine per sound, in the order of `SOUND_NAMES`; `None`: that set was not found,
+    /// notes sent to it play silence.
+    engines: [Option<Engine>; SOUND_COUNT],
+    /// The sound new notes start on (an index into `engines`, `sound_of` of the parameter).
     sound: usize,
-    /// The second engine's block, summed into the first's (a piece is at most `GRID` frames).
+    /// A later engine's block, summed into the first's (a piece is at most `GRID` frames).
     scratch: [[f32; GRID as usize]; 2],
     /// The sets `init` loaded, kept until `destroy` so they are freed on the main thread; the
     /// engines are built from them in `activate`.
-    grand: Option<Arc<SoundSet>>,
-    electric: Option<Arc<SoundSet>>,
+    sets: [Option<Arc<SoundSet>>; SOUND_COUNT],
     /// Frames the host let the plugin sleep, for the electric chain's LFOs.
     sleep_gap: SleepGap,
     /// This block's parameter values, updated by its own events in order.
@@ -120,12 +116,11 @@ pub(crate) struct AudioState {
 impl AudioState {
     pub(crate) fn new() -> Self {
         Self {
-            engines: [None, None],
-            sound: GRAND,
+            engines: [const { None }; SOUND_COUNT],
+            sound: 0,
             scratch: [[0.0; GRID as usize]; 2],
             sleep_gap: SleepGap::default(),
-            grand: None,
-            electric: None,
+            sets: [const { None }; SOUND_COUNT],
             p: std::array::from_fn(|i| PARAM_SPECS[i].default),
             applied: [f64::NAN; PARAM_COUNT],
             events: Vec::with_capacity(PARAM_EVENT_CAPACITY + NOTE_EVENT_CAPACITY),
@@ -139,8 +134,7 @@ impl AudioState {
 
     /// Main thread, from `init`: takes the loaded sets (a failed one stays `None`: silence).
     pub(crate) fn keep_sets(&mut self, sets: Sets) {
-        self.grand = sets.grand.ok();
-        self.electric = sets.electric.ok();
+        self.sets = [sets.grand.ok(), sets.upright.ok(), sets.electric.ok()];
     }
 
     /// Builds the engines for `sample_rate` from the loaded sets (main thread: it allocates)
@@ -159,7 +153,7 @@ impl AudioState {
                 )
             })
         };
-        self.engines = [build(&self.grand), build(&self.electric)];
+        self.engines = std::array::from_fn(|i| build(&self.sets[i]));
         self.resonance_coeff = 1.0 - (-(GRID as f64) / (RESONANCE_GLIDE_SECS * sample_rate)).exp();
         self.gain_coeff = 1.0 - (-1.0 / (LEVEL_GLIDE_SECS * sample_rate)).exp();
         self.applied = [f64::NAN; PARAM_COUNT];
@@ -188,8 +182,8 @@ impl AudioState {
         }
     }
 
-    /// Both engines follow the pedal, but only the current sound's makes its noise (the two
-    /// sets' pedal recordings are the same, so two would add up).
+    /// Every engine follows the pedal, but only the current sound's makes its noise (the sets'
+    /// pedal recordings are alike, so several would add up).
     fn route_pedal_noises(&mut self) {
         for (i, engine) in self.engines.iter_mut().enumerate() {
             if let Some(engine) = engine {
@@ -213,11 +207,7 @@ impl AudioState {
         }
         self.applied[id] = value;
         if id == PARAM_SOUND {
-            self.sound = if value >= SOUND_ELECTRIC {
-                ELECTRIC
-            } else {
-                GRAND
-            };
+            self.sound = sound_of(value);
             self.route_pedal_noises();
         }
         for engine in self.engines.iter_mut().flatten() {
@@ -237,31 +227,29 @@ impl AudioState {
     }
 
     /// Whether the block is silent and will stay so until a note: no note sounds, no noise, and
-    /// the resonance bank has died away, in both engines.
+    /// the resonance bank has died away, in every engine.
     fn is_idle(&self) -> bool {
         self.engines.iter().flatten().all(Engine::is_silent)
     }
 
-    /// One piece (at most `GRID` frames) from both engines, the second summed into the first.
+    /// One piece (at most `GRID` frames) from every engine, each after the first summed into it.
     fn render_engines(&mut self, left: &mut [f32], right: &mut [f32]) {
-        let [grand, electric] = &mut self.engines;
-        match (grand, electric) {
-            (None, None) => {
-                left.fill(0.0);
-                right.fill(0.0);
+        let mut engines = self.engines.iter_mut().flatten();
+        let Some(first) = engines.next() else {
+            left.fill(0.0);
+            right.fill(0.0);
+            return;
+        };
+        first.render(left, right);
+        let n = left.len();
+        let [sl, sr] = &mut self.scratch;
+        for engine in engines {
+            engine.render(&mut sl[..n], &mut sr[..n]);
+            for (out, add) in left.iter_mut().zip(&sl[..n]) {
+                *out += add;
             }
-            (Some(only), None) | (None, Some(only)) => only.render(left, right),
-            (Some(first), Some(second)) => {
-                first.render(left, right);
-                let n = left.len();
-                let [sl, sr] = &mut self.scratch;
-                second.render(&mut sl[..n], &mut sr[..n]);
-                for (out, add) in left.iter_mut().zip(&sl[..n]) {
-                    *out += add;
-                }
-                for (out, add) in right.iter_mut().zip(&sr[..n]) {
-                    *out += add;
-                }
+            for (out, add) in right.iter_mut().zip(&sr[..n]) {
+                *out += add;
             }
         }
     }
@@ -389,7 +377,7 @@ impl AudioState {
         }
     }
 
-    /// Releases `key`, or with a wildcard every key that sounds, on both sets: the note may
+    /// Releases `key`, or with a wildcard every key that sounds, on every set: the note may
     /// have started on the sound that was current before a switch.
     fn release(&mut self, key: Option<u8>) {
         for engine in self.engines.iter_mut().flatten() {

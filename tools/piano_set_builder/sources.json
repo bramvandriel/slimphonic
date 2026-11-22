@@ -85,22 +85,25 @@
     }
   },
   {
-    "id": "upright-meta",
+    "id": "upright",
     "kind": "named",
     "dir": "MetaPiano",
     "notes_dir": "wav",
     "sample_rate": 48000,
     "named": {
       "pattern": "INSPiano_Vel{layer}_{note}_01.wav",
-      "velocity_ranges": [[1, 31], [32, 63], [64, 95], [96, 127]]
+      "velocity_ranges": [[1, 31], [32, 63], [64, 95], [96, 127]],
+      "release_db": -12.9,
+      "pedal_db": -36.4,
+      "cents_override": [[108, 36.0]]
     },
     "name": "Meta Piano",
     "version": "1.0",
-    "author": "Meta Piano (INSPiano), CC0",
+    "author": "Meta (Meta Open Sound, Meta Piano)",
     "licence": "CC0-1.0",
     "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
-    "url": "not recorded",
-    "original_url": "unknown: the download page was not recorded"
+    "url": "https://github.com/facebookincubator/Meta-open-sound/releases/download/meta-piano-v1.0.0/meta-open-sound-meta-piano-wav.zip",
+    "original_url": "https://github.com/facebookincubator/Meta-open-sound"
   },
   {
     "id": "upright-knight",

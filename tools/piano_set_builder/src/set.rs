@@ -45,6 +45,28 @@ pub(crate) struct Named {
     /// The velocity range of each source layer, softest first.
     velocity_ranges: Vec<(u8, u8)>,
     noises: Option<NamedNoises>,
+    /// Added to the level of the key-release and of the pedal noises this source's build uses, so
+    /// they sit against its notes as the grand's do (voiced by measuring, against a v100 middle
+    /// C: `real_set_mechanics_and_resonance_levels` in `crates/piano_core`).
+    #[serde(default)]
+    release_db: f32,
+    #[serde(default)]
+    pedal_db: f32,
+    /// Tunings, in cents, that replace the measured ones where the measuring is known to be
+    /// off (the Meta Piano's C8: its short note's strongest of three detuned strings read 7 ct
+    /// over their centre, which the neighbouring roots' trend confirms).
+    #[serde(default)]
+    cents_override: Vec<(u8, f32)>,
+}
+
+impl Named {
+    /// The tuning stored for root `midi`: the override where there is one, else `measured`.
+    pub(crate) fn stored_cents(&self, midi: u8, measured: f32) -> f32 {
+        self.cents_override
+            .iter()
+            .find(|(key, _)| *key == midi)
+            .map_or(measured, |&(_, cents)| cents)
+    }
 }
 
 /// Where a `Kind::Named` source keeps its noise files, relative to the source folder.
@@ -162,8 +184,11 @@ pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
     let id = identify(&args.source)?;
     match id.kind {
         Kind::Sfz => {
-            if args.borrow_noises.is_some() {
-                return Err("--borrow-noises: a sampled source brings its own noises".into());
+            if args.borrow_noises.is_some() || args.noise_source.is_some() {
+                return Err(
+                    "--borrow-noises, --noise-source: a sampled source brings its own noises"
+                        .into(),
+                );
             }
             let notes = scan_source(&id.notes_dir)?;
             let sfz = id
@@ -194,18 +219,27 @@ pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
                     hi,
                 })
                 .collect();
-            let regions = match &named.noises {
-                Some(n) => noises::regions_from_files(
-                    &id.source,
-                    &n.release,
-                    named.octave_offset,
-                    &n.pedal_down_dir,
-                    &n.pedal_up_dir,
-                )?,
-                None => Default::default(),
+            let lender;
+            let (noise_base, theirs) = match &args.noise_source {
+                Some(dir) => {
+                    lender = identify(dir)?;
+                    let theirs =
+                        lender
+                            .named
+                            .as_ref()
+                            .filter(|n| n.noises.is_some())
+                            .ok_or(format!(
+                                "--noise-source {}: that source names no noise files",
+                                dir.display()
+                            ))?;
+                    (dir.as_path(), theirs)
+                }
+                None => (id.source.as_path(), named),
             };
+            let mut regions = named_noises(noise_base, theirs)?;
+            regions.voice(named.release_db, named.pedal_db);
             let from = "the source's noise files";
-            build_notes(args, &id, notes, ranges, &id.source, &regions, from)
+            build_notes(args, &id, notes, ranges, noise_base, &regions, from)
         }
         Kind::Mda => {
             let table = id
@@ -214,6 +248,20 @@ pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
                 .ok_or("sources.json: an mda source needs `mda`")?;
             mda::build(args, id.name.clone(), table)
         }
+    }
+}
+
+/// The noise files of a `Kind::Named` source under `source`; none where it names none.
+fn named_noises(source: &std::path::Path, named: &Named) -> Result<noises::Regions, String> {
+    match &named.noises {
+        Some(n) => noises::regions_from_files(
+            source,
+            &n.release,
+            named.octave_offset,
+            &n.pedal_down_dir,
+            &n.pedal_up_dir,
+        ),
+        None => Ok(Default::default()),
     }
 }
 
@@ -390,7 +438,12 @@ fn build_notes(
         log.extend(stored);
         roots.push(Root {
             midi,
-            cents: median(readings).unwrap_or(0.0),
+            cents: {
+                let measured = median(readings).unwrap_or(0.0);
+                id.named
+                    .as_ref()
+                    .map_or(measured, |n| n.stored_cents(midi, measured))
+            },
             samples,
         });
     }
@@ -398,7 +451,12 @@ fn build_notes(
         layer.level_db = sum / n.max(1) as f32;
     }
     let (sample_rate, channels) = format.ok_or("the source holds no notes")?;
-    let keys: Vec<u8> = roots.iter().map(|r| r.midi).collect();
+    // An SFZ source has a release noise for every root. A source of noise files has its own keys
+    // (the Knight's every whole tone) and the engine plays the nearest.
+    let keys: Vec<u8> = match id.kind {
+        Kind::Named => regions.release.iter().map(|(key, _)| *key).collect(),
+        _ => roots.iter().map(|r| r.midi).collect(),
+    };
     let noises = match noises::build(
         regions,
         noise_from,

@@ -94,6 +94,7 @@ fn args(source: std::path::PathBuf, out: std::path::PathBuf, layers: usize) -> A
         codec: Codec::Wav,
         root_step: None,
         borrow_noises: None,
+        noise_source: None,
         allow_in_repo: false,
     }
 }
@@ -468,7 +469,83 @@ fn a_named_source_builds_with_its_layers_every_second_root_and_its_own_noises() 
     let noises = manifest.noises.expect("the source's own noises");
     assert_eq!(
         noises.release.iter().map(|r| r.midi).collect::<Vec<_>>(),
-        vec![21, 25]
+        vec![21, 23, 25],
+        "the source's own keys, not the roots kept: the engine plays the nearest"
     );
     assert_eq!((noises.pedal_down.len(), noises.pedal_up.len()), (1, 1));
+}
+
+/// A synthetic Meta-style source: A0 only, four layers, named `INSPiano_Vel0<n>_A0_01.wav`.
+fn meta(dir: &TestDir) -> std::path::PathBuf {
+    let src = dir.join("MetaPiano");
+    std::fs::create_dir_all(src.join("wav")).unwrap();
+    for layer in 1..=4 {
+        let audio: Vec<f32> = (0..RATE as usize * 2)
+            .flat_map(|i| {
+                let t = i as f32 / RATE as f32;
+                let v = 0.05
+                    * layer as f32
+                    * (-(t * 2.0)).exp()
+                    * (2.0 * std::f32::consts::PI * 27.5 * 16.0 * t).cos();
+                [v, v]
+            })
+            .collect();
+        wav_writer::write_wav_f32(
+            &src.join(format!("wav/INSPiano_Vel0{layer}_A0_01.wav")),
+            2,
+            RATE,
+            &audio,
+        )
+        .unwrap();
+    }
+    src
+}
+
+#[test]
+fn an_upright_built_from_one_source_takes_its_noises_from_another() {
+    let dir = TestDir::new("piano_set_noise_source");
+    let out = dir.join("out");
+    let mut a = args(meta(&dir), out, 4);
+    a.noise_source = Some(knight(&dir));
+    let (manifest, _) = build(&a).unwrap();
+    assert_eq!(manifest.name, "upright");
+    assert_eq!(
+        manifest.roots.iter().map(|r| r.midi).collect::<Vec<_>>(),
+        vec![21]
+    );
+    let noises = manifest.noises.expect("the Knight's noises");
+    assert_eq!(
+        noises.release.iter().map(|r| r.midi).collect::<Vec<_>>(),
+        vec![21, 23, 25],
+        "one release noise per Knight key, the octave numbering shifted up by one"
+    );
+    assert_eq!((noises.pedal_down.len(), noises.pedal_up.len()), (1, 1));
+}
+
+#[test]
+fn a_noise_source_that_names_no_noise_files_is_refused() {
+    let dir = TestDir::new("piano_set_noise_source_none");
+    let mut a = args(meta(&dir), dir.join("out"), 4);
+    // The Meta source itself has no noise files.
+    a.noise_source = Some(meta(&dir));
+    let err = build(&a).unwrap_err();
+    assert!(err.contains("--noise-source"), "{err}");
+}
+
+#[test]
+fn a_sampled_source_refuses_a_noise_source() {
+    let dir = TestDir::new("piano_set_sfz_noise_source");
+    let mut a = args(source(&dir), dir.join("out"), 3);
+    a.noise_source = Some(knight(&dir));
+    assert!(build(&a).unwrap_err().contains("--noise-source"));
+}
+
+#[test]
+fn a_tuning_override_replaces_the_measured_cents_of_its_root_only() {
+    let named: crate::set::Named = serde_json::from_str(
+        r#"{"pattern": "{note}", "velocity_ranges": [[1, 127]], "cents_override": [[108, 36.0]]}"#,
+    )
+    .unwrap();
+    assert_eq!(named.stored_cents(108, 43.0), 36.0);
+    assert_eq!(named.stored_cents(105, 20.5), 20.5);
 }

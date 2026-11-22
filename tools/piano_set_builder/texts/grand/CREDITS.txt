@@ -1,0 +1,4 @@
+Slim Piano grand: Salamander Grand Piano V3 (Yamaha C5) by Alexander Holm, remastered as
+Accurate-Salamander 6.2e by Chisato Yamauchi; CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/).
+Derived from Accurate-Salamander 6.2e by Chisato Yamauchi, from Salamander Grand Piano by
+Alexander Holm; layers selected, trimmed, looped, re-encoded, levels voiced.

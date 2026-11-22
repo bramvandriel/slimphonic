@@ -131,6 +131,68 @@ fn phrases() -> Vec<Phrase> {
     ]
 }
 
+/// The mechanical noises alone at Mechanics 1.0, one stereo render per part: staccato soft notes
+/// (their releases land on the note's tail), the same keys pressed silently and released (the
+/// release noise alone), and the pedal pressed and lifted with no key.
+fn noise_parts(set: &Arc<SoundSet>) -> [Vec<f32>; 3] {
+    let keys = [33u8, 45, 57, 60, 69, 81, 93, 105];
+    let render = |setup: &dyn Fn(&mut Engine, usize), secs: f64| {
+        let mut engine = Engine::new(set.clone(), Caps::default(), f64::from(RATE));
+        engine.set_mechanics(1.0);
+        let frames = (secs * f64::from(RATE)) as usize;
+        let (mut out, mut left, mut right) = (Vec::new(), [0.0; BLOCK], [0.0; BLOCK]);
+        let mut at = 0;
+        while at < frames {
+            setup(&mut engine, at);
+            engine.render(&mut left, &mut right);
+            for i in 0..BLOCK.min(frames - at) {
+                out.extend([left[i], right[i]]);
+            }
+            at += BLOCK;
+        }
+        out
+    };
+    let every = |i: usize| (RATE as usize / 2) * (i + 1) / BLOCK * BLOCK;
+    let staccato = render(
+        &|e, at| {
+            for (i, &key) in keys.iter().enumerate() {
+                if at == every(i) {
+                    e.note_on(key, 40.0, 0);
+                }
+                if at == every(i) + 4 * BLOCK {
+                    e.note_off(key, 0.0, 0);
+                }
+            }
+        },
+        5.0,
+    );
+    let silent = render(
+        &|e, at| {
+            for (i, &key) in keys.iter().enumerate() {
+                if at == every(i) {
+                    e.hold_silently(key, 0);
+                }
+                if at == every(i) + 4 * BLOCK {
+                    e.note_off(key, 0.0, 0);
+                }
+            }
+        },
+        5.0,
+    );
+    let pedal = render(
+        &|e, at| {
+            if at == RATE as usize / 2 / BLOCK * BLOCK {
+                e.set_pedal(1.0, 0);
+            }
+            if at == 3 * RATE as usize / BLOCK * BLOCK {
+                e.set_pedal(0.0, 0);
+            }
+        },
+        5.0,
+    );
+    [staccato, silent, pedal]
+}
+
 fn peak_of(x: &[f32]) -> f32 {
     x.iter().fold(0.0f32, |m, s| m.max(s.abs()))
 }
@@ -310,6 +372,42 @@ fn listen_sets() {
         let ms = start.elapsed().as_millis();
         measure(name, &set, ms);
         loaded.push((name.to_string(), set));
+    }
+    // The noises: parts one after another (staccato notes, silent releases, pedal down then up),
+    // as the engine plays them; and again with the two noise-only parts 24 dB louder. One gain
+    // for every set, so their levels stay as they play.
+    let parts: Vec<(&str, [Vec<f32>; 3])> = loaded
+        .iter()
+        .map(|(n, s)| (n.as_str(), noise_parts(s)))
+        .collect();
+    for boost in [1.0f32, 15.85] {
+        let joined = |p: &[Vec<f32>; 3]| -> Vec<f32> {
+            let gap = vec![0.0f32; RATE as usize * 2];
+            let mut all = Vec::new();
+            for (i, part) in p.iter().enumerate() {
+                let g = if i == 0 { 1.0 } else { boost };
+                all.extend(part.iter().map(|s| s * g));
+                all.extend(&gap);
+            }
+            all
+        };
+        let all: Vec<Vec<f32>> = parts.iter().map(|(_, p)| joined(p)).collect();
+        let peak = all.iter().flatten().fold(0.0f32, |m, x| m.max(x.abs()));
+        let gain = if peak > 0.89 { 0.89 / peak } else { 1.0 };
+        for ((name, _), audio) in parts.iter().zip(&all) {
+            let ints: Vec<i32> = audio.iter().map(|&s| (s * gain * 32767.0) as i32).collect();
+            let suffix = if boost > 1.0 {
+                "-noises-boosted"
+            } else {
+                "-noises"
+            };
+            let path = out.join(format!("{name}{suffix}.wav"));
+            wav_writer::write_wav_pcm(&path, 2, RATE, 16, &ints, &Default::default()).unwrap();
+            println!(
+                "noises: {name}{suffix} peak {:.3} (gain {gain:.3})",
+                peak * gain
+            );
+        }
     }
     for (phrase, secs, events) in phrases() {
         let renders: Vec<(&str, Vec<f32>)> = loaded

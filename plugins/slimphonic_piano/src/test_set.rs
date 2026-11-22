@@ -1,6 +1,6 @@
-//! The synthetic sound set the plugin's tests play: written once per test process, decoded into
-//! memory and its folder removed at once, so the parallel tests share one set and nothing is left
-//! on disk.
+//! The synthetic sound sets the plugin's tests play (a grand, an upright and an electric): written
+//! once per test process, decoded into memory and their folders removed at once, so the parallel
+//! tests share them and nothing is left on disk.
 
 use crate::loader::{LoadFailure, Sets};
 use piano_core::balance::write_balanced;
@@ -27,67 +27,79 @@ thread_local! {
     /// Makes `loader::load_sets` find nothing, for instances made on this thread.
     pub(crate) static NO_SET: Cell<bool> = const { Cell::new(false) };
 
-    /// Gives both sets the same mechanical noises, for instances made on this thread.
+    /// Gives every set the same mechanical noises, for instances made on this thread.
     pub(crate) static NOISES: Cell<bool> = const { Cell::new(false) };
 
     /// Makes only the grand set missing, for instances made on this thread.
     pub(crate) static NO_GRAND: Cell<bool> = const { Cell::new(false) };
 
+    /// Makes only the upright set missing, for instances made on this thread.
+    pub(crate) static NO_UPRIGHT: Cell<bool> = const { Cell::new(false) };
+
     /// Makes only the electric set missing, for instances made on this thread.
     pub(crate) static NO_ELECTRIC: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The test sets (one shared decode per process): a stereo grand and a mono electric piano,
-/// or failures while this thread asked for none.
+/// Which of the three sounds a synthetic set stands for. The upright is a grand-kind set a fifth
+/// up, so the tests can tell its notes from the grand's.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Flavour {
+    Grand,
+    Upright,
+    Electric,
+}
+
+impl Flavour {
+    fn kind(self) -> SetKind {
+        if self == Flavour::Electric {
+            SetKind::Electric
+        } else {
+            SetKind::Grand
+        }
+    }
+}
+
+/// The test sets (one shared decode per process): a stereo grand, a stereo upright and a mono
+/// electric piano, or failures while this thread asked for none.
 pub(crate) fn shared_sets() -> Sets {
-    static SETS: [OnceLock<Arc<SoundSet>>; 4] = [const { OnceLock::new() }; 4];
+    static SETS: [OnceLock<Arc<SoundSet>>; 6] = [const { OnceLock::new() }; 6];
     let failure = || LoadFailure {
         path: "no-sounds".into(),
         reason: "the test asked for no set".into(),
     };
     if NO_SET.with(Cell::get) {
-        return Sets {
-            grand: Err(failure()),
-            electric: Err(failure()),
-            timing: None,
-        };
+        return Sets::all_failed(&failure());
     }
     if let Some(sounds) = REAL_SOUNDS.with_borrow(Clone::clone) {
         return crate::loader::load_sets_in(&sounds);
     }
     let noisy = NOISES.with(Cell::get);
-    let slot = |kind: SetKind| {
-        let i = 2 * usize::from(noisy) + usize::from(kind == SetKind::Electric);
-        Ok(SETS[i].get_or_init(|| build(kind, noisy)).clone())
-    };
-    let grand = if NO_GRAND.with(Cell::get) {
-        Err(failure())
-    } else {
-        slot(SetKind::Grand)
-    };
-    let electric = if NO_ELECTRIC.with(Cell::get) {
-        Err(failure())
-    } else {
-        slot(SetKind::Electric)
+    let set = |flavour: Flavour, missing: &'static std::thread::LocalKey<Cell<bool>>| {
+        if missing.with(Cell::get) {
+            return Err(failure());
+        }
+        let i = 3 * usize::from(noisy) + flavour as usize;
+        Ok(SETS[i].get_or_init(|| build(flavour, noisy)).clone())
     };
     Sets {
-        grand,
-        electric,
+        grand: set(Flavour::Grand, &NO_GRAND),
+        upright: set(Flavour::Upright, &NO_UPRIGHT),
+        electric: set(Flavour::Electric, &NO_ELECTRIC),
         timing: None,
     }
 }
 
 /// A test set through the loader, from a folder that is removed at once.
-fn build(kind: SetKind, noisy: bool) -> Arc<SoundSet> {
+fn build(flavour: Flavour, noisy: bool) -> Arc<SoundSet> {
     let dir = test_tmp::TestDir::new("piano-plugin-set");
-    write(dir.path(), kind, noisy);
+    write(dir.path(), flavour, noisy);
     crate::loader::load(dir.path()).expect("the test set loads")
 }
 
 /// Four roots (MIDI 40, 52, 64, 76), two layers, stereo sines with a loop and no decay,
 /// written into the existing folder `dir`.
 pub(crate) fn write_set(dir: &Path) {
-    write(dir, SetKind::Grand, false);
+    write(dir, Flavour::Grand, false);
 }
 
 /// One noise file: a fading 700 Hz tone, 0.1 s.
@@ -108,12 +120,18 @@ fn noise_sample(dir: &Path, file: &str) -> NoiseSample {
 }
 
 /// The same for an electric piano: mono, so the engine pans it by key and runs the chain.
-fn write(dir: &Path, kind: SetKind, noisy: bool) {
+fn write(dir: &Path, flavour: Flavour, noisy: bool) {
+    let kind = flavour.kind();
     let channels = if kind == SetKind::Electric { 1 } else { 2 };
+    let pitch = if flavour == Flavour::Upright {
+        1.5
+    } else {
+        1.0
+    };
     let mut roots = Vec::new();
     for r in 0..ROOTS {
         let midi = 40 + 12 * r as u8;
-        let hz = 440.0 * 2f32.powf((f32::from(midi) - 69.0) / 12.0);
+        let hz = pitch * 440.0 * 2f32.powf((f32::from(midi) - 69.0) / 12.0);
         let mut samples = Vec::new();
         for l in 0..LAYERS {
             let file = format!("r{r}l{l}.wav");

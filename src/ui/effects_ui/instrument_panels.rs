@@ -28,7 +28,7 @@ pub(crate) enum BundledInstrumentKind {
     /// The Drum Kit's engine with a host-side pattern (`groovebox_ui`).
     Groovebox,
     Luthier,
-    /// The Slim Piano: a Grand | Electric selector, six knobs and a second row of three for the electric sound.
+    /// The Slim Piano: a Grand | Upright | Electric selector, six knobs and a second row of three for the electric sound.
     Piano,
 }
 

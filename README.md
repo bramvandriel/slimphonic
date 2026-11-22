@@ -118,12 +118,15 @@ The licences of all third-party crates are listed in `THIRD-PARTY-LICENSES.txt` 
 The app also writes its messages (and what plugins print) to `~/.cache/slimphonic/slimphonic.log`
 (at most 2 MB, plus the previous file as `slimphonic.log.1`): look there after a crash.
 
-The Slim Piano plays two sample sets that are not in the repository yet (they are read from a
+The Slim Piano plays three sample sets that are not in the repository yet (they are read from a
 `sounds/` folder beside the plugin and are not part of any release). The grand is Salamander Grand
 Piano by Alexander Holm, CC BY 3.0, as remastered in Accurate-Salamander 6.2e by Chisato Yamauchi:
 layers selected, trimmed, looped, re-encoded, levels voiced; no endorsement by the authors is
-implied. The electric piano is built from the sampled data of the mda ePiano by Paul Kellett (MIT).
-Each set will carry its own licence and credits when it is committed; the app's panel names both.
+implied. The upright's notes are the Meta Piano (Meta Open Sound) and its key-release and pedal
+noises are Upright Piano, Knight, from the Versilian Community Sample Library, sampled by Simon
+Dalzell; both are CC0 1.0. The electric piano is built from the sampled data of the mda ePiano by
+Paul Kellett (MIT). Each set will carry its own licence and credits when it is committed; the app's
+panel names all three.
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.
 

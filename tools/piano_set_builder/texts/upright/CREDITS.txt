@@ -1,0 +1,13 @@
+Slim Piano upright. Both sources are dedicated to the public domain (CC0 1.0,
+https://creativecommons.org/publicdomain/zero/1.0/); credit is given as a courtesy.
+
+Notes: Meta Piano (Meta Open Sound), CC0 1.0.
+  https://github.com/facebookincubator/Meta-open-sound (release meta-piano-v1.0.0,
+  meta-open-sound-meta-piano-wav.zip)
+Key-release and pedal noises: Upright Piano, Knight, Versilian Community Sample Library (VCSL),
+  sampled by Simon Dalzell, CC0 1.0. https://github.com/sgossner/VCSL (folder
+  Chordophones/Zithers/Upright Piano, Knight); https://vis.versilstudios.com/vcsl.html
+
+What was changed: the Meta Piano's four velocity layers were thinned to every third key,
+trimmed, looped and re-encoded to Ogg Vorbis, their levels voiced; the Knight's per-note release
+samples and pedal down/up noises were trimmed, re-encoded and level-voiced against the notes.

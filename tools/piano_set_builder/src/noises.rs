@@ -20,6 +20,10 @@ const WINDOW_SECS: f32 = 0.01;
 const MAX_SECS: f32 = 1.5;
 /// The last of a cut noise fades out over this, so the cut never clicks.
 const FADE_SECS: f32 = 0.02;
+/// A noise whose cut has less rms than this, as recorded, is a failed take (the Knight's F0
+/// release is at -75 dBFS, its quietest real ones at -70): it is left out, and the engine
+/// plays the nearest recorded key's noise there.
+pub const SILENT_DB: f32 = -72.0;
 /// What the electric set's borrowed noises are lowered by (the plan's Q4).
 pub const BORROWED_DB: f32 = -6.0;
 
@@ -37,6 +41,19 @@ pub struct Regions {
     pub release: Vec<(u8, Region)>,
     pub pedal_down: Vec<Region>,
     pub pedal_up: Vec<Region>,
+}
+
+impl Regions {
+    /// The release noises `release_db` and the pedal noises `pedal_db` louder: a source's noises
+    /// voiced against another source's notes.
+    pub fn voice(&mut self, release_db: f32, pedal_db: f32) {
+        for (_, region) in &mut self.release {
+            region.db += release_db;
+        }
+        for region in self.pedal_down.iter_mut().chain(&mut self.pedal_up) {
+            region.db += pedal_db;
+        }
+    }
 }
 
 fn file_of(sample: &str) -> &str {
@@ -179,7 +196,8 @@ pub struct Built {
     pub log: Vec<String>,
 }
 
-/// Cuts, normalises and writes one noise file; returns its manifest entry.
+/// Cuts, normalises and writes one noise file; returns its manifest entry, or `None` for a take
+/// quieter than `SILENT_DB`.
 fn write_one(
     region: &Region,
     notes_dir: &Path,
@@ -188,13 +206,20 @@ fn write_one(
     codec: Codec,
     rate: u32,
     log: &mut Vec<String>,
-) -> Result<NoiseSample, String> {
+) -> Result<Option<NoiseSample>, String> {
     let path = notes_dir.join(&region.file);
     let d = decode_file(&path, Some(rate))?;
     let mono = onsets::mono_of(&d.samples, usize::from(d.channels));
     let mut cut = cut_noise(&mono, rate).map_err(|e| format!("{}: {e}", path.display()))?;
     let rms_db =
         10.0 * (cut.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / cut.len() as f64).log10();
+    if rms_db < f64::from(SILENT_DB) {
+        log.push(format!(
+            "{}: left out, rms {rms_db:.1} dBFS as recorded is under {SILENT_DB} dBFS",
+            region.file
+        ));
+        return Ok(None);
+    }
     let restore = normalise_peak(&mut cut).map_err(|e| format!("{}: {e}", path.display()))?;
     let file = encode(&out.join(stem), codec, 1, rate, &cut)?;
     log.push(format!(
@@ -203,11 +228,11 @@ fn write_one(
         cut.len() as f32 / rate as f32,
         region.db
     ));
-    Ok(NoiseSample {
+    Ok(Some(NoiseSample {
         file,
         frames: cut.len() as u64,
         gain: restore * db_to_gain(region.db),
-    })
+    }))
 }
 
 /// Builds the set's noises into `out` from the source's noise regions (`from` names where they
@@ -243,7 +268,7 @@ pub fn build(
             rate,
             &mut log,
         )?;
-        release.push(ReleaseNoise { midi: key, sample });
+        release.extend(sample.map(|sample| ReleaseNoise { midi: key, sample }));
     }
     let mut takes = |regions: &[Region], name: &str| {
         regions
@@ -261,6 +286,7 @@ pub fn build(
                 )
             })
             .collect::<Result<Vec<_>, _>>()
+            .map(|takes| takes.into_iter().flatten().collect::<Vec<_>>())
     };
     let pedal_down = takes(&regions.pedal_down, "down")?;
     let pedal_up = takes(&regions.pedal_up, "up")?;

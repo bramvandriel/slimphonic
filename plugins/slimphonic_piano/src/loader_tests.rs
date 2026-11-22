@@ -1,7 +1,7 @@
 //! The loader: the cache's sharing, freeing and retry rules, the failure report, the folder
 //! rule. Every set here is a small synthetic one in a `TestDir`.
 
-use crate::loader::{decode_count, load, load_counted, load_sets_in, sounds_dir};
+use crate::loader::{decode_count, load, load_counted, load_sets_in, sounds_dir, SET_DIRS};
 use crate::test_set::write_set;
 use std::sync::Arc;
 use test_tmp::TestDir;
@@ -86,21 +86,23 @@ fn a_corrupt_set_fails_with_its_path_is_not_cached_and_the_next_load_retries() {
 }
 
 #[test]
-fn both_sets_load_and_the_time_to_playable_is_logged_once_per_decode() {
-    let sounds = TestDir::new("piano-loader-both");
-    for name in ["grand", "electric"] {
+fn all_three_sets_load_and_the_time_to_playable_is_logged_once_per_decode() {
+    let sounds = TestDir::new("piano-loader-all");
+    for name in ["grand", "upright", "electric"] {
         std::fs::create_dir(sounds.join(name)).expect("folder");
         write_set(&sounds.join(name));
     }
     let first = load_sets_in(sounds.path());
-    let (grand, electric) = (
+    let (grand, upright, electric) = (
         first.grand.as_ref().unwrap(),
+        first.upright.as_ref().unwrap(),
         first.electric.as_ref().unwrap(),
     );
-    assert!(!Arc::ptr_eq(grand, electric));
+    assert!(!Arc::ptr_eq(grand, electric) && !Arc::ptr_eq(grand, upright));
     let line = first.timing.as_deref().expect("a decode is logged");
     assert!(
-        line.starts_with("Slim Piano: grand+electric playable in ") && line.ends_with(" MB"),
+        line.starts_with("Slim Piano: grand+upright+electric playable in ")
+            && line.ends_with(" MB"),
         "{line}"
     );
     let second = load_sets_in(sounds.path());
@@ -109,16 +111,22 @@ fn both_sets_load_and_the_time_to_playable_is_logged_once_per_decode() {
 }
 
 #[test]
-fn a_missing_electric_set_is_reported_apart_and_the_grand_still_loads() {
-    let sounds = TestDir::new("piano-loader-grand-only");
-    std::fs::create_dir(sounds.join("grand")).expect("folder");
-    write_set(&sounds.join("grand"));
-    let sets = load_sets_in(sounds.path());
-    assert!(sets.grand.is_ok());
-    assert_eq!(
-        sets.electric.expect_err("no electric").path,
-        sounds.join("electric")
-    );
+fn a_missing_set_is_reported_apart_and_the_other_two_still_load() {
+    for gone in SET_DIRS {
+        let sounds = TestDir::new("piano-loader-one-gone");
+        for name in SET_DIRS.into_iter().filter(|name| *name != gone) {
+            std::fs::create_dir(sounds.join(name)).expect("folder");
+            write_set(&sounds.join(name));
+        }
+        let sets = load_sets_in(sounds.path());
+        let failures: Vec<_> = sets
+            .results()
+            .into_iter()
+            .zip(SET_DIRS)
+            .filter_map(|(r, name)| r.as_ref().err().map(|f| (name, f.path.clone())))
+            .collect();
+        assert_eq!(failures, [(gone, sounds.join(gone))]);
+    }
 }
 
 #[test]

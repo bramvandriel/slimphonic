@@ -31,7 +31,7 @@ table and whatever extensions are its own.
 | `plugins/slimphonic_limiter/` | The bundled Limiter, a CLAP effect: fixed fast attack, True Peak, lookahead, delta monitor, optional dither. |
 | `plugins/slimphonic_luthier/` | Slim Luthier, the bundled physical-modelling string instrument, a thin CLAP wrapper over `physmod_core`. |
 | `plugins/slimphonic_parametric_eq/` | The bundled 7-band parametric EQ, a CLAP effect on `biquad`. |
-| `plugins/slimphonic_piano/` | The Slim Piano (`com.slimphonic.piano`), a CLAP instrument wrapping `piano_core` (`lib.rs` the descriptor, `Shared`, the extensions and the state; `params.rs` the table; `process.rs` the audio half; `loader.rs` the sound sets; `plugin_tests.rs`, `alloc_tests.rs`, `loader_tests.rs`, `real_set_tests.rs` the `#[ignore]`d end-to-end run, `test_set.rs` one synthetic grand and one electric set per process). Detail and what a maintainer must know: "The Slim Piano" below. |
+| `plugins/slimphonic_piano/` | The Slim Piano (`com.slimphonic.piano`), a CLAP instrument wrapping `piano_core` (`lib.rs` the descriptor, `Shared`, the extensions and the state; `params.rs` the table; `process.rs` the audio half; `loader.rs` the sound sets; `plugin_tests.rs`, `alloc_tests.rs`, `loader_tests.rs`, `real_set_tests.rs` the `#[ignore]`d end-to-end run, `test_set.rs` one synthetic grand, upright and electric set per process). Detail and what a maintainer must know: "The Slim Piano" below. |
 | `plugins/slimphonic_reverb/` | The bundled algorithmic Reverb, a CLAP effect built on an 8-channel feedback delay network. |
 | `plugins/slimphonic_sampler/` | The bundled Sampler (`plugins/slimphonic_sampler/CLAUDE.md`: its file map and Slicer mode), a CLAP instrument on `resampling` and `sample_asset`; sample loaded through `clap.state` (version 6, with the Slicer's slice table). Its Mode param switches between Playback (the whole sample from its markers) and Slicer (the sample cut into up to 64 slices, each on its own key, with its own end, gain, pitch and reverse, every stop a fade; the table is plugin state behind `com.slimphonic.sampler.slices`). Params include Play Start/End (markers, `MarkerSet`), Stretch, Sample Tempo, Keep Onsets and Keys Keep Tempo; Stretch renders on the derive worker with `stretch`, never in `process`, and follows the transport tempo. Keys Keep Tempo (`resampling/src/keep_tempo.rs`) repitches then stretches back per voice, delays every voice to one common latency (`clap.latency`, a restart on change; `activate` builds the stretchers). |
 | `plugins/slimphonic_saturation/` | The bundled Saturation, a CLAP effect: seven character models with ADAA, fixed oversampling (2x, 4x for Export), a free-drawn Custom curve. |
@@ -54,22 +54,28 @@ its own `CLAUDE.md`, the Luthier's in `crates/physmod_core/CLAUDE.md`.
 ## The Slim Piano: its sounds, and why it is not listed yet
 
 - **Sounds sit beside the `.clap`, not in it.** `loader.rs` reads
-  `<folder of the real piano.clap>/../sounds/{grand,electric}` (the path from
+  `<folder of the real piano.clap>/../sounds/{grand,upright,electric}` (the path from
   `clap_plugin_support::plugin_path()`, canonicalised, so the `~/.clap` symlink and the
-  repository layout both land on `plugins/slimphonic_piano/sounds/`). Both sets are decoded in
-  `init` into a `Weak` cache keyed by canonical folder behind a per-folder `Mutex`: two
+  repository layout both land on `plugins/slimphonic_piano/sounds/`). All three sets are decoded in
+  `init` (on three threads) into a `Weak` cache keyed by canonical folder behind a per-folder `Mutex`: two
   instances decode once, the last one dropped frees them, a failed decode leaves a dead `Weak`
   so the next instance retries. A missing set is reported once as an ERROR through `clap.log`
   ("Sound files missing: <path>", which the Status bar shows and the panel keeps as its failure
-  line) and the plugin plays silence; the plugin's INFO "Sounds loaded" ends the failure line.
-- **Two engines, so a Sound switch cuts nothing.** `activate` builds one `Engine` per set; a
-  note-on goes to the current Sound's engine, every other event (note-off, choke, pedals,
-  every parameter) to both, and the second renders into a scratch and is summed in. Polyphony
-  sizes both at `activate`; a change asks the host for one restart. Tune reaches both.
+  line, and which replaces the knobs) and only that sound plays silence, the other two play on;
+  the plugin's INFO "Sounds loaded", logged when all three sets are in, ends the failure line.
+- **Three engines, so a Sound switch cuts nothing.** `activate` builds one `Engine` per set
+  (`engines[sound_of(Sound)]`: Grand 0, Upright 1, Electric 2); a note-on goes to the current
+  Sound's engine, every other event (note-off, choke, pedals, every parameter) to all three, and
+  the later ones render into a scratch and are summed in. An engine with nothing to play costs
+  about 0.15 us per 256-frame block, so the third is free while idle. Polyphony sizes all at
+  `activate`; a change asks the host for one restart. Tune reaches all. The pedal noise comes
+  from the current sound's engine only (`route_pedal_noises`). The upright's manifest says
+  `kind: grand`: the engine tells only the electric apart, so no `Upright` kind exists.
 - **Parameter ids are dense and stored by id**: 0 Tone, 1 Dynamics, 2 Resonance, 3 Mechanics,
   4 Width, 5 Level, 6 Tune, 7 Polyphony, 8 Pedal, 9 Sound, 10 Tremolo, 11 Chorus, 12 Drive,
-  13 Tremolo rate. New ones append. `STATE_VERSION` is 2; a blob of the older layout is
-  refused. `testdata/clap_contract/piano.txt` pins the table.
+  13 Tremolo rate. New ones append. Sound is 0 Grand, 1 Upright, 2 Electric (a project that
+  saved Electric as 1 reads as Upright: pre-1.0, no migration). `STATE_VERSION` is 3; a blob of
+  the older layout is refused. `testdata/clap_contract/piano.txt` pins the table.
 - **The sets are not in git.** `.gitignore` carries `/plugins/slimphonic_piano/sounds/` (a
   line, not a test): audio cannot be taken back out of the history, so it is committed only
   after Bram has listened. Without the files the unit tests run on the synthetic sets; the
@@ -85,8 +91,8 @@ its own `CLAUDE.md`, the Luthier's in `crates/physmod_core/CLAUDE.md`.
   plugin to `bundled_plugin_dirs` (`src/clap_host/scan.rs`), to `tools/install_clap_plugins.sh`
   and to the case lists of `bundled_sleep_tests.rs` (instruments) and
   `bundled_plugin_tests.rs`, commits both sets under `sounds/` with their `README`, `LICENSE`
-  and (grand) `CREDITS.txt`, and makes `tools/piano_set_builder` write those three texts (they
-  are written by hand into the local folders today). Release velocity is not passed to the
+  and (grand, upright) `CREDITS.txt`. `tools/piano_set_builder` already writes those texts
+  from `tools/piano_set_builder/texts/<set>/` (`texts.rs`), so a rebuild reproduces them. Release velocity is not passed to the
   engine: `clap_plugin_support`'s `NoteEvent::Off` carries none, so every note-off plays as
   "not sensed" (64).
 

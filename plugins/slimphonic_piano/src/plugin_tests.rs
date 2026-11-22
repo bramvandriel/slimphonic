@@ -331,7 +331,7 @@ fn every_parameter_exists_with_its_range_default_and_name_and_round_trips_throug
         ("Tune", -50.0, 50.0, 0.0),
         ("Polyphony", 16.0, 128.0, 64.0),
         ("Pedal", 0.0, 1.0, 0.0),
-        ("Sound", 0.0, 1.0, 0.0),
+        ("Sound", 0.0, 2.0, 0.0),
         ("Tremolo", 0.0, 1.0, 0.0),
         ("Chorus", 0.0, 1.0, 0.0),
         ("Drive", 0.0, 1.0, 0.0),
@@ -399,56 +399,92 @@ fn tone_touch_width_and_tune_reach_the_engine() {
     }
 }
 
-const SOUND_ELECTRIC_ON: f64 = 1.0;
-
-fn electric(extra: &[TimedEvent]) -> Vec<TimedEvent> {
-    let mut v = vec![param(PARAM_SOUND, SOUND_ELECTRIC_ON)];
+/// `extra` after a Sound step to `sound`.
+fn on_sound(sound: f64, extra: &[TimedEvent]) -> Vec<TimedEvent> {
+    let mut v = vec![param(PARAM_SOUND, sound)];
     v.extend_from_slice(extra);
     v
 }
+
+fn electric(extra: &[TimedEvent]) -> Vec<TimedEvent> {
+    on_sound(SOUND_ELECTRIC, extra)
+}
+
+const SOUNDS: [f64; SOUND_COUNT] = [SOUND_GRAND, SOUND_UPRIGHT, SOUND_ELECTRIC];
 
 fn differs(a: &(Vec<f32>, Vec<f32>), b: &(Vec<f32>, Vec<f32>)) -> bool {
     a != b
 }
 
-/// A note struck on the grand keeps playing on the grand after Sound moves to Electric: the
+/// A note struck on one sound keeps playing on it after Sound moves to each other one: the
 /// render is the one of a plugin that never switched, bit for bit.
 #[test]
 fn switching_sound_mid_note_lets_the_old_note_finish_on_its_set() {
     let held = [TimedEvent::On(0, 52, 0.8), TimedEvent::Off(3000, 52)];
-    let never_switched = play(&[], &held, 6000);
-    let mut switched = held.to_vec();
-    switched.push(param(PARAM_SOUND, SOUND_ELECTRIC_ON).at(500));
-    let switched = play(&[], &switched, 6000);
-    assert!(never_switched.0.iter().any(|s| s.abs() > 0.001));
-    assert_eq!(never_switched, switched);
-    // And the other way round: a note on the electric survives the switch back.
-    let held = [TimedEvent::On(0, 52, 0.8), TimedEvent::Off(3000, 52)];
-    let never = play(&electric(&[]), &held, 6000);
-    let mut back = held.to_vec();
-    back.push(param(PARAM_SOUND, 0.0).at(500));
-    assert_eq!(never, play(&electric(&[]), &back, 6000));
+    for from in SOUNDS {
+        let never_switched = play(&on_sound(from, &[]), &held, 6000);
+        assert!(never_switched.0.iter().any(|s| s.abs() > 0.001));
+        // The release took effect on that sound (a note never released renders differently).
+        let never_released = play(&on_sound(from, &[]), &held[..1], 6000);
+        assert!(differs(&never_switched, &never_released), "sound {from}");
+        for to in SOUNDS.into_iter().filter(|to| *to != from) {
+            let mut switched = held.to_vec();
+            switched.push(param(PARAM_SOUND, to).at(500));
+            assert_eq!(
+                never_switched,
+                play(&on_sound(from, &[]), &switched, 6000),
+                "from sound {from} to {to}"
+            );
+        }
+    }
 }
 
-/// A new note after the switch plays on the electric set while the old one rings on the grand:
-/// the output is the sum of the two renders each alone.
+/// Each sound is its own set: one note on each of the three renders three different sounds.
 #[test]
-fn a_note_after_the_switch_plays_on_the_electric_set_beside_the_old_note() {
+fn each_of_the_three_sounds_plays_its_own_set() {
+    let strike = [TimedEvent::On(0, 60, 0.8)];
+    let renders = SOUNDS.map(|sound| play(&on_sound(sound, &[]), &strike, 4800));
+    for (i, a) in renders.iter().enumerate() {
+        assert!(a.0.iter().any(|s| s.abs() > 0.001), "sound {i} sounds");
+        for b in &renders[i + 1..] {
+            assert!(differs(a, b));
+        }
+    }
+}
+
+/// The Sound value reads as three named steps, rounded to the nearest, and the parameter's
+/// range holds all three.
+#[test]
+fn the_sound_parameter_has_three_named_steps_grand_upright_electric() {
+    let names: Vec<String> = SOUNDS.iter().map(|&v| value_text(PARAM_SOUND, v)).collect();
+    assert_eq!(names, ["Grand", "Upright", "Electric"]);
+    assert_eq!(
+        [-1.0, 0.4, 0.6, 1.4, 1.6, 7.0, f64::NAN].map(sound_of),
+        [0, 0, 1, 1, 2, 2, 0]
+    );
+    let spec = &PARAM_SPECS[PARAM_SOUND];
+    assert_eq!((spec.min, spec.max), (0.0, 2.0));
+}
+
+/// A new note after the switch plays on the new set while the old one rings on its own: the
+/// output is the sum of the two renders each alone.
+#[test]
+fn a_note_after_the_switch_plays_on_the_new_set_beside_the_old_note() {
     let old = [TimedEvent::On(0, 52, 0.8), TimedEvent::Off(4000, 52)];
     let new = [TimedEvent::On(700, 64, 0.8)];
-    let grand_alone = play(&[], &old, 6000);
-    let electric_alone = play(&electric(&[]), &new, 6000);
-    assert!(
-        differs(&play(&[], &new, 6000), &electric_alone),
-        "the electric is another sound"
-    );
-    let mut both = old.to_vec();
-    both.push(param(PARAM_SOUND, SOUND_ELECTRIC_ON).at(300));
-    both.extend_from_slice(&new);
-    let both = play(&[], &both, 6000);
     let sum = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a + b).collect::<Vec<f32>>();
-    assert_eq!(both.0, sum(&grand_alone.0, &electric_alone.0));
-    assert_eq!(both.1, sum(&grand_alone.1, &electric_alone.1));
+    for from in SOUNDS {
+        for to in SOUNDS.into_iter().filter(|to| *to != from) {
+            let old_alone = play(&on_sound(from, &[]), &old, 6000);
+            let new_alone = play(&on_sound(to, &[]), &new, 6000);
+            let mut both = old.to_vec();
+            both.push(param(PARAM_SOUND, to).at(300));
+            both.extend_from_slice(&new);
+            let both = play(&on_sound(from, &[]), &both, 6000);
+            assert_eq!(both.0, sum(&old_alone.0, &new_alone.0), "{from} to {to}");
+            assert_eq!(both.1, sum(&old_alone.1, &new_alone.1), "{from} to {to}");
+        }
+    }
 }
 
 /// Tremolo, Chorus, Drive and the tremolo's rate change the electric sound and never the grand.
@@ -494,7 +530,7 @@ fn mid_block_events_match_a_block_split_with_the_electric_chain_on() {
         param(PARAM_TREMOLO_RATE, 7.0).at(60),
         param(PARAM_SOUND, 0.0).at(80),
         TimedEvent::On(100, 76, 0.9),
-        param(PARAM_SOUND, SOUND_ELECTRIC_ON).at(120),
+        param(PARAM_SOUND, SOUND_ELECTRIC).at(120),
         param(PARAM_DRIVE, 0.1).at(140),
         TimedEvent::Off(160, 52),
         param(PARAM_TREMOLO, 0.3).at(190),
@@ -504,22 +540,40 @@ fn mid_block_events_match_a_block_split_with_the_electric_chain_on() {
     assert_eq!(whole, split);
 }
 
+/// A block that strikes a note on each of the three sounds in turn renders as the same block cut
+/// at its events.
+#[test]
+fn mid_block_events_match_a_block_split_across_all_three_sounds() {
+    let events = [
+        TimedEvent::On(10, 52, 0.8),
+        param(PARAM_SOUND, SOUND_UPRIGHT).at(30),
+        TimedEvent::On(50, 64, 0.5),
+        pedal(70, 127),
+        param(PARAM_SOUND, SOUND_ELECTRIC).at(90),
+        TimedEvent::On(110, 76, 0.9),
+        TimedEvent::Off(130, 52),
+        param(PARAM_SOUND, SOUND_GRAND).at(150),
+        TimedEvent::On(170, 60, 0.7),
+        pedal(200, 0),
+    ];
+    let (whole, split) = whole_and_split(new_piano, &[], &events);
+    assert!(whole.0.iter().any(|s| s.abs() > 0.001));
+    assert_eq!(whole, split);
+}
+
 /// Sound is a parameter like the others: it is saved, and a plugin that loads the state plays
-/// the electric set, both sets being present.
+/// the electric set, all three sets being present.
 #[test]
 fn a_project_saved_on_electric_reopens_on_electric() {
     let piano = new_piano();
     piano.flush_values(&[
-        (PARAM_SOUND as u32, SOUND_ELECTRIC_ON),
+        (PARAM_SOUND as u32, SOUND_ELECTRIC),
         (PARAM_CHORUS as u32, 0.4),
     ]);
     let bytes = piano.save().expect("save");
     let reopened = new_piano();
     assert!(reopened.load(&bytes));
-    assert_eq!(
-        reopened.get_value(PARAM_SOUND as u32),
-        Some(SOUND_ELECTRIC_ON)
-    );
+    assert_eq!(reopened.get_value(PARAM_SOUND as u32), Some(SOUND_ELECTRIC));
     let strike = |plugin: &TestPlugin| {
         let (mut l, mut r) = (vec![0.0f32; 4800], vec![0.0f32; 4800]);
         plugin.process_events(
@@ -532,7 +586,7 @@ fn a_project_saved_on_electric_reopens_on_electric() {
     };
     let direct = new_piano();
     direct.flush_values(&[
-        (PARAM_SOUND as u32, SOUND_ELECTRIC_ON),
+        (PARAM_SOUND as u32, SOUND_ELECTRIC),
         (PARAM_CHORUS as u32, 0.4),
     ]);
     assert_eq!(strike(&reopened), strike(&direct));
@@ -544,14 +598,20 @@ fn a_project_saved_on_electric_reopens_on_electric() {
     assert!(!new_piano().load(&bytes[..bytes.len() - 8]));
 }
 
-/// A project saved on Electric opened where only the grand is present plays silence for it (the
-/// loader's report names the missing folder), and the grand still plays.
+/// A project saved on a sound whose set is missing plays silence for it (the loader's report
+/// names the missing folder), and the other two sounds still play.
 #[test]
-fn electric_without_its_set_plays_silence_and_the_grand_still_plays() {
-    test_set::NO_ELECTRIC.with(|n| n.set(true));
-    let piano = new_piano();
-    test_set::NO_ELECTRIC.with(|n| n.set(false));
-    let strike = |piano: &TestPlugin, sound: f64| {
+fn a_sound_without_its_set_plays_silence_and_the_other_two_still_play() {
+    let missing: [&'static std::thread::LocalKey<std::cell::Cell<bool>>; SOUND_COUNT] = [
+        &test_set::NO_GRAND,
+        &test_set::NO_UPRIGHT,
+        &test_set::NO_ELECTRIC,
+    ];
+    // A fresh piano per sound: a note left ringing on one would sound under the next.
+    let strike = |gone: usize, sound: f64| {
+        missing[gone].with(|n| n.set(true));
+        let piano = new_piano();
+        missing[gone].with(|n| n.set(false));
         piano.flush_values(&[(PARAM_SOUND as u32, sound)]);
         let (mut l, mut r) = (vec![0.0f32; 2400], vec![0.0f32; 2400]);
         piano.process_events(
@@ -562,10 +622,20 @@ fn electric_without_its_set_plays_silence_and_the_grand_still_plays() {
         );
         l.iter().chain(&r).any(|&s| s != 0.0)
     };
-    assert!(!strike(&piano, SOUND_ELECTRIC_ON));
-    assert!(strike(&piano, 0.0));
+    for gone in 0..SOUND_COUNT {
+        for (sound, value) in SOUNDS.into_iter().enumerate() {
+            assert_eq!(
+                strike(gone, value),
+                sound != gone,
+                "set {gone} gone, sound {sound}"
+            );
+        }
+    }
     let sets = test_set::shared_sets();
-    assert!(sets.electric.is_ok(), "the other tests still get both sets");
+    assert!(
+        sets.results().iter().all(|r| r.is_ok()),
+        "the other tests still get all three sets"
+    );
 }
 
 /// The host let the plugin sleep: the chain's LFOs catch up on the time, so the sound after the
@@ -615,20 +685,27 @@ fn the_electric_chain_catches_up_after_the_host_let_the_plugin_sleep() {
     assert!(worst < 0.01, "worst difference {worst}");
 }
 
-/// A piano on the noisy test sets, with the grand or the electric set removed when asked
-/// (`only`: the one that stays).
+/// A piano on the noisy test sets, with every set but one removed when asked (`only`: the
+/// sound that stays).
 fn noisy_play(
     only: Option<f64>,
     setup: &[TimedEvent],
     events: &[TimedEvent],
 ) -> (Vec<f32>, Vec<f32>) {
+    let flags = [
+        &test_set::NO_GRAND,
+        &test_set::NO_UPRIGHT,
+        &test_set::NO_ELECTRIC,
+    ];
     test_set::NOISES.with(|n| n.set(true));
-    test_set::NO_GRAND.with(|n| n.set(only == Some(SOUND_ELECTRIC_ON)));
-    test_set::NO_ELECTRIC.with(|n| n.set(only == Some(0.0)));
+    for (flag, sound) in flags.into_iter().zip(SOUNDS) {
+        flag.with(|n| n.set(only.is_some_and(|only| only != sound)));
+    }
     let out = play(setup, events, 4800);
     test_set::NOISES.with(|n| n.set(false));
-    test_set::NO_GRAND.with(|n| n.set(false));
-    test_set::NO_ELECTRIC.with(|n| n.set(false));
+    for flag in flags {
+        flag.with(|n| n.set(false));
+    }
     out
 }
 
@@ -636,11 +713,11 @@ fn db_between(a: &[f32], b: &[f32]) -> f64 {
     20.0 * (rms(a) / rms(b)).log10()
 }
 
-/// The two sets carry the same pedal recording: with both engines alive, a pedal press makes
-/// one noise (the current sound's), not two that add up to +6 dB.
+/// The sets carry the same pedal recording: with every engine alive, a pedal press makes one
+/// noise (the current sound's), not several that add up (+6 dB for two, +9.5 for three).
 #[test]
-fn a_pedal_press_makes_one_noise_on_either_sound() {
-    for sound in [0.0, SOUND_ELECTRIC_ON] {
+fn a_pedal_press_makes_one_noise_on_each_of_the_three_sounds() {
+    for sound in SOUNDS {
         let events = [
             param(PARAM_MECHANICS, 1.0),
             param(PARAM_SOUND, sound),
@@ -658,12 +735,12 @@ fn a_pedal_press_makes_one_noise_on_either_sound() {
 }
 
 /// With the pedal down on the grand and the Sound switched to the electric, the release makes
-/// one noise.
+/// one noise (three engines alive).
 #[test]
 fn a_sound_switch_with_the_pedal_down_releases_it_with_one_noise() {
     let setup = [param(PARAM_MECHANICS, 1.0), pedal(0, 127)];
-    let events = [param(PARAM_SOUND, SOUND_ELECTRIC_ON), pedal(0, 0)];
-    let alone = noisy_play(Some(SOUND_ELECTRIC_ON), &setup, &events).0;
+    let events = [param(PARAM_SOUND, SOUND_ELECTRIC), pedal(0, 0)];
+    let alone = noisy_play(Some(SOUND_ELECTRIC), &setup, &events).0;
     let both = noisy_play(None, &setup, &events).0;
     assert!(rms(&alone) > 0.01, "the noise must sound");
     let diff = db_between(&both, &alone);

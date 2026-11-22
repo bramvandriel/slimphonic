@@ -82,3 +82,19 @@ fn borrowed_noises_are_an_option_with_a_folder() {
             .contains("--borrow-noises")
     );
 }
+
+#[test]
+fn a_noise_source_is_an_option_with_a_folder() {
+    let a = parse_args(&args(&["--source", "/s", "--out", "/o"])).unwrap();
+    assert!(a.noise_source.is_none());
+    let a = parse_args(&args(&[
+        "--source",
+        "/s",
+        "--out",
+        "/o",
+        "--noise-source",
+        "/k",
+    ]))
+    .unwrap();
+    assert_eq!(a.noise_source.as_deref(), Some(std::path::Path::new("/k")));
+}

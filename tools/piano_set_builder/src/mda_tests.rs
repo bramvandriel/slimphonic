@@ -62,6 +62,7 @@ fn source(dir: &TestDir, text: &str, groups: &[(usize, usize, usize)]) -> (Args,
         codec: Codec::Wav,
         root_step: None,
         borrow_noises: None,
+        noise_source: None,
         allow_in_repo: false,
     };
     (args, table)

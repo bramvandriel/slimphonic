@@ -1,5 +1,5 @@
 use crate::encode::Codec;
-use crate::noises::{borrow, build, cut_noise, read_regions, regions_from_files, Region};
+use crate::noises::{borrow, build, cut_noise, read_regions, regions_from_files, Region, Regions};
 use piano_core::manifest::{Manifest, NoiseSample, Noises, ReleaseNoise, SetKind, VERSION};
 use test_tmp::TestDir;
 
@@ -353,4 +353,68 @@ fn noise_files_found_by_name_give_a_release_per_key_and_the_pedal_takes() {
     let files = |v: &[Region]| v.iter().map(|r| r.file.clone()).collect::<Vec<_>>();
     assert_eq!(files(&found.pedal_down), vec!["On/d0.wav", "On/d1.wav"]);
     assert_eq!(files(&found.pedal_up), vec!["Off/u0.wav"]);
+}
+
+#[test]
+fn a_release_take_under_the_silent_floor_is_left_out_and_logged() {
+    let dir = TestDir::new("piano_noises_silent");
+    // Rms of a uniform burst is its amplitude over root three: -10 dBFS and -80 dBFS.
+    let write = |name: &str, amp: f32| {
+        let mono = burst(2_000, 0.3, amp, 0, 0.0);
+        let stereo: Vec<f32> = mono.iter().flat_map(|s| [*s, *s]).collect();
+        wav_writer::write_wav_f32(&dir.join(name), 2, RATE, &stereo).unwrap();
+    };
+    write("loud.wav", 0.5);
+    write("faint.wav", 0.000_17);
+    let region = |file: &str| Region {
+        file: file.into(),
+        db: 0.0,
+    };
+    let regions = Regions {
+        release: vec![(21, region("loud.wav")), (23, region("faint.wav"))],
+        ..Default::default()
+    };
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let built = build(
+        &regions,
+        "files",
+        dir.path(),
+        &[21, 23],
+        &out,
+        Codec::Wav,
+        RATE,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        built
+            .noises
+            .release
+            .iter()
+            .map(|r| r.midi)
+            .collect::<Vec<_>>(),
+        vec![21]
+    );
+    assert!(built
+        .log
+        .iter()
+        .any(|l| l.contains("faint.wav") && l.contains("left out")));
+}
+
+#[test]
+fn voicing_moves_the_release_and_the_pedal_noises_by_their_own_decibels() {
+    let region = |file: &str, db: f32| Region {
+        file: file.into(),
+        db,
+    };
+    let mut regions = Regions {
+        release: vec![(21, region("r", -3.0))],
+        pedal_down: vec![region("d", 0.0)],
+        pedal_up: vec![region("u", 1.0)],
+    };
+    regions.voice(-2.5, -10.0);
+    assert_eq!(regions.release[0].1.db, -5.5);
+    assert_eq!(regions.pedal_down[0].db, -10.0);
+    assert_eq!(regions.pedal_up[0].db, -9.0);
 }
