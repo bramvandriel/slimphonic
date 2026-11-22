@@ -5,7 +5,7 @@
 use super::links_ui::{draw_link_readout, draw_links_dialog, link_readout};
 use super::play_helpers_ui::draw_play_helpers;
 use super::widgets::popup_title;
-use crate::app_state::{Notice, Severity};
+use crate::app_state::{Notice, Severity, StatusAction};
 use crate::edit_history::GestureEdge;
 use crate::ui::icons;
 use crate::ui::widgets::MenuUntilClosedExt;
@@ -539,8 +539,14 @@ impl SlimphonicApp {
                         // What is left of the row, filled from its left edge.
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             if let Some(notice) = self.status.notice().cloned() {
-                                if draw_status_notice(ui, &notice, self.status.opacity(&notice)) {
-                                    self.status.clear();
+                                match draw_status_notice(ui, &notice, self.status.opacity(&notice))
+                                {
+                                    StatusEvent::None => {}
+                                    StatusEvent::Dismissed => self.status.clear(),
+                                    StatusEvent::Acted(action) => {
+                                        self.status.clear();
+                                        self.apply_status_action(action);
+                                    }
                                 }
                             } else if let Some(payload) = &self.dragging {
                                 let what = match payload {
@@ -1920,25 +1926,45 @@ impl SlimphonicApp {
     }
 }
 
+/// What the user did to the Status bar's notice this frame.
+enum StatusEvent {
+    None,
+    /// Clicked the text.
+    Dismissed,
+    /// Clicked the notice's action pill.
+    Acted(StatusAction),
+}
+
 /// The Status bar's notice: Info in the text colour, fading out; Warn and Error in their
-/// palette colours. True when it was clicked, which dismisses it.
-fn draw_status_notice(ui: &mut egui::Ui, notice: &Notice, opacity: f32) -> bool {
+/// palette colours; an action as a pill after the text.
+fn draw_status_notice(ui: &mut egui::Ui, notice: &Notice, opacity: f32) -> StatusEvent {
     let palette = theme::palette();
     let color = match notice.severity {
         Severity::Info => ui.visuals().text_color(),
         Severity::Warn => palette.status_warn,
         Severity::Error => palette.status_error,
     };
-    if notice.severity == Severity::Info {
+    if notice.severity == Severity::Info && notice.action.is_none() {
         // Nothing else repaints an idle window while the fade runs.
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(50));
     }
     let text = egui::RichText::new(&notice.text).color(color.gamma_multiply(opacity));
     // not a pill: status text
-    ui.add(egui::Label::new(text).sense(egui::Sense::click()))
+    let dismissed = ui
+        .add(egui::Label::new(text).sense(egui::Sense::click()))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+        .clicked();
+    if let Some(action) = notice.action {
+        if crate::ui::widgets::pill_button(ui, &action.label()).clicked() {
+            return StatusEvent::Acted(action);
+        }
+    }
+    if dismissed {
+        StatusEvent::Dismissed
+    } else {
+        StatusEvent::None
+    }
 }
 
 /// One clock mode's row in the sync menu: a radio that switches to the

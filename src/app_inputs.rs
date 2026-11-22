@@ -111,6 +111,9 @@ pub(crate) struct ActiveTake {
     pub(crate) trim_frames: u64,
     /// Whether the status bar already said the routing changed during this take.
     pub(crate) latency_noted: bool,
+    /// The tempo the session (a Link peer or a followed MIDI clock) set when the take started;
+    /// `None` when no sync owned the tempo.
+    pub(crate) session_bpm_at_start: Option<f32>,
 }
 
 /// What a capture lost since `seen` (the reading last folded into the
@@ -1333,6 +1336,7 @@ impl SlimphonicApp {
                         trim: Default::default(),
                         trim_frames: 0,
                         latency_noted: false,
+                        session_bpm_at_start: self.tempo_row.external_bpm,
                     },
                 );
                 self.track_take_in_marker(crate::app_state::TakeEntry {
@@ -1705,7 +1709,26 @@ impl SlimphonicApp {
                     .unwrap_or_default(),
                 take.writer.channels(),
             ));
+            self.offer_session_tempo(take.session_bpm_at_start);
         }
+    }
+
+    /// A take recorded at a session tempo other than the project's says so on the Status bar
+    /// and offers to adopt it (the take is placed as played, so it stays on the grid).
+    fn offer_session_tempo(&mut self, session_bpm: Option<f32>) {
+        let rendering = self.audio.as_ref().is_some_and(|a| a.is_rendering());
+        let Some(bpm) = session_bpm.filter(|b| (b - self.tempo_bpm).abs() > 0.01 && !rendering)
+        else {
+            return;
+        };
+        self.status.offer(
+            format!(
+                "Recorded at {} BPM; the project is at {} BPM.",
+                crate::app_tempo_menu::trimmed_bpm(bpm),
+                crate::app_tempo_menu::trimmed_bpm(self.tempo_bpm)
+            ),
+            crate::app_state::StatusAction::AdoptTempo(bpm),
+        );
     }
 
     /// Places a take's file as an ordinary sample clip on `track_idx`: from `start_beat`,
@@ -2535,6 +2558,7 @@ pub(crate) mod take_tests {
                 trim: Default::default(),
                 trim_frames: 0,
                 latency_noted: false,
+                session_bpm_at_start: None,
             },
         );
     }
@@ -2793,6 +2817,7 @@ pub(crate) mod take_tests {
                 trim: Default::default(),
                 trim_frames: 0,
                 latency_noted: false,
+                session_bpm_at_start: None,
             },
         );
         app.update_recording();
@@ -2954,5 +2979,7 @@ mod alignment_tests;
 mod release_input_tests;
 #[cfg(test)]
 mod take_name_tests;
+#[cfg(test)]
+mod take_tempo_offer_tests;
 #[cfg(test)]
 mod track_input_tests;

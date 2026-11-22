@@ -1,6 +1,7 @@
 //! The Status bar's one notice and how long it lives: an Info fades after `INFO_SECS`, a
-//! Warn or an Error stays until replaced or clicked away. `post` is the one rule for what
-//! shows when notices arrive close together.
+//! Warn or an Error stays until replaced or clicked away, and so does a notice that carries a
+//! `StatusAction` (a one-click offer). `post` is the one rule for what shows when notices
+//! arrive close together.
 
 /// How long an Info stays, in `ui_time` seconds; it fades out over the last `FADE_SECS`.
 pub(crate) const INFO_SECS: f64 = 4.0;
@@ -18,10 +19,28 @@ pub(crate) enum Severity {
     Error,
 }
 
+/// A one-click offer a notice carries; the Status bar draws it as a pill and hands it back
+/// when clicked, and the app applies it (`SlimphonicApp::apply_status_action`). A new offer is
+/// a new variant here, its `label`, and one arm in `apply_status_action`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum StatusAction {
+    /// Make this tempo the project's start tempo.
+    AdoptTempo(f32),
+}
+
+impl StatusAction {
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::AdoptTempo(bpm) => format!("Use {} BPM", crate::app_tempo_menu::trimmed_bpm(bpm)),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Notice {
     pub(crate) severity: Severity,
     pub(crate) text: String,
+    pub(crate) action: Option<StatusAction>,
     /// `ui_time` it was posted at.
     pub(crate) posted: f64,
 }
@@ -58,8 +77,17 @@ impl StatusLine {
     /// The one rule: the same notice again only restarts its time; otherwise a newcomer
     /// replaces the showing one unless that is more severe and younger than `HOLD_SECS`.
     pub(crate) fn post(&mut self, severity: Severity, text: String) {
+        self.post_with(severity, text, None);
+    }
+
+    /// `post` for a notice that offers `action`; it stays until replaced, clicked or acted on.
+    pub(crate) fn offer(&mut self, text: String, action: StatusAction) {
+        self.post_with(Severity::Info, text, Some(action));
+    }
+
+    fn post_with(&mut self, severity: Severity, text: String, action: Option<StatusAction>) {
         if let Some(shown) = &mut self.notice {
-            if shown.severity == severity && shown.text == text {
+            if shown.severity == severity && shown.text == text && shown.action == action {
                 shown.posted = self.now;
                 return;
             }
@@ -70,6 +98,7 @@ impl StatusLine {
         self.notice = Some(Notice {
             severity,
             text,
+            action,
             posted: self.now,
         });
     }
@@ -136,10 +165,10 @@ impl StatusLine {
         self.notice.as_ref().map(|n| n.text.as_str())
     }
 
-    /// How much of the notice shows: 1 for a Warn or Error, ramping to 0 over an Info's
-    /// last `FADE_SECS`.
+    /// How much of the notice shows: 1 for a Warn, an Error or an offer, ramping to 0 over an
+    /// Info's last `FADE_SECS`.
     pub(crate) fn opacity(&self, notice: &Notice) -> f32 {
-        if notice.severity != Severity::Info {
+        if notice.severity != Severity::Info || notice.action.is_some() {
             return 1.0;
         }
         let left = notice.posted + INFO_SECS - self.now;

@@ -56,7 +56,7 @@ pub(crate) use save_state::{ProjectHome, SaveState};
 pub(crate) use session_marker::{
     SessionMarker, SessionMarkerState, Stage, TakeEntry, TrackedTake, TERMINATE_REQUESTED,
 };
-pub(crate) use status_line::{Notice, Severity, StatusLine};
+pub(crate) use status_line::{Notice, Severity, StatusAction, StatusLine};
 pub(crate) use takes::Takes;
 pub(crate) use tempo_row::TempoRowState;
 pub(crate) use track_view::TrackView;

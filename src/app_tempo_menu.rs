@@ -73,6 +73,21 @@ impl SlimphonicApp {
         self.write_own_tempo(bpm);
     }
 
+    /// Applies the offer a Status notice carried.
+    pub(crate) fn apply_status_action(&mut self, action: crate::app_state::StatusAction) {
+        match action {
+            crate::app_state::StatusAction::AdoptTempo(bpm) => self.adopt_session_tempo(bpm),
+        }
+    }
+
+    /// Makes a session tempo the project's start tempo, one undo step. No restretch question:
+    /// the take that prompted it was played at this tempo, so asking would stretch it off the
+    /// grid it already sits on.
+    fn adopt_session_tempo(&mut self, bpm: f32) {
+        self.set_start_tempo(bpm, false);
+        self.tempo_edit_from = None;
+    }
+
     /// What dragging the start-tempo triangle did this frame: one undo step per drag, the
     /// restretch question when it is let go.
     pub(crate) fn apply_start_tempo_drag(&mut self, drag: Option<StartTempoDrag>) {

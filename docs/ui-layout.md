@@ -60,7 +60,9 @@ conversation, not ad hoc descriptions like "the left panel":
   An Info (a confirmation or progress line) is drawn in the text colour and
   fades out after 4 s; a Warn (degraded but working, or an action refused;
   palette `status_warn`) and an Error (a failure to act on; `status_error`)
-  stay until replaced or until the bar is clicked. A writer picks its
+  stay until replaced or until the bar is clicked; a notice posted with
+  `status.offer(text, StatusAction)` carries a one-click pill (a take recorded at a session
+  tempo offers it) and stays likewise. A writer picks its
   severity with `status.info/warn/error`. `StatusLine::post` is the one rule for notices arriving
   together: the same notice again only restarts its time, and a newcomer never replaces a more
   severe one younger than `HOLD_SECS` (1 s); `post_limited` adds a per-source minimum interval for

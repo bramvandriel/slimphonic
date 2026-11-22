@@ -86,3 +86,39 @@ fn a_repeating_source_posts_at_most_once_per_interval() {
     line.post_limited("src", 2.0, Severity::Warn, "two".into());
     assert_eq!(line.text(), Some("two"), "a gap later it posts again");
 }
+
+#[test]
+fn an_offer_does_not_fade_and_a_newer_notice_replaces_it_under_the_one_rule() {
+    let mut line = StatusLine::default();
+    line.tick(10.0);
+    line.offer("Recorded at 130".into(), StatusAction::AdoptTempo(130.0));
+    line.tick(10.0 + INFO_SECS * 10.0);
+    let shown = line.notice().expect("an offer stays").clone();
+    assert_eq!(line.opacity(&shown), 1.0);
+
+    line.info("Saved");
+    assert_eq!(line.text(), Some("Saved"), "an Info replaces an Info offer");
+    assert_eq!(line.notice().unwrap().action, None);
+
+    line.offer("Recorded at 130".into(), StatusAction::AdoptTempo(130.0));
+    line.error("Save failed");
+    assert_eq!(line.notice().unwrap().severity, Severity::Error);
+    line.clear();
+    assert_eq!(line.notice(), None, "acting clears it");
+}
+
+#[test]
+fn the_same_offer_again_only_restarts_its_time() {
+    let mut line = StatusLine::default();
+    line.tick(1.0);
+    line.offer("Recorded at 130".into(), StatusAction::AdoptTempo(130.0));
+    line.tick(3.0);
+    line.offer("Recorded at 130".into(), StatusAction::AdoptTempo(130.0));
+    assert_eq!(line.notice().unwrap().posted, 3.0);
+    line.offer("Recorded at 130".into(), StatusAction::AdoptTempo(131.0));
+    assert_eq!(
+        line.notice().unwrap().action,
+        Some(StatusAction::AdoptTempo(131.0)),
+        "another action is another notice"
+    );
+}
