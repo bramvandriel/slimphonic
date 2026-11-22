@@ -891,9 +891,10 @@ fn a_live_release_after_a_loop_wrap_restarts_the_clip_note_behind_the_off() {
     assert_eq!(ons, [&Heard::On(60, 90, 3_000)], "{events:?}");
 }
 
-/// A muted track's drain sends only the offs and plays nothing after: no restart waits for it.
+/// A known limit, not a design: a muted track's drain sends only the offs, so a release while
+/// muted does not restart the clip note at the unmute.
 #[test]
-fn a_release_into_a_muted_tracks_drain_books_no_restart() {
+fn a_release_while_muted_does_not_restart_the_clip_note_at_the_unmute() {
     let player = pressed_over_a_clip_note(6.0);
     player.release(60, 4_800);
     let timing = LiveTiming {
@@ -912,12 +913,12 @@ fn a_release_into_a_muted_tracks_drain_books_no_restart() {
     assert_eq!(player.track.live_off_frame(60), None);
 }
 
-/// With the transport paused no schedule pass settles the release; the first block after the
-/// resume restarts the clip note behind it.
+/// A pause is a stop (`apply_reset`): a release recorded in the block it happened in must not
+/// delay the first clip note on that key at the next Play.
 #[test]
-fn a_release_while_paused_restarts_the_clip_note_at_the_resume() {
-    let mut player = pressed_over_a_clip_note(6.0);
-    player.release(60, 4_800);
+fn a_release_recorded_before_a_stop_leaves_the_next_plays_first_note_on_its_own_frame() {
+    let mut player = Player::new(vec![sliding(60, 0.5, 1.0, &[(0.0, 0.0)])]);
+    player.release(60, 20_000);
     let timing = LiveTiming {
         prev_block_start_ns: LIVE_PREV_NS,
         sample_rate: 48_000,
@@ -930,12 +931,100 @@ fn a_release_while_paused_restarts_the_clip_note_at_the_resume() {
         &BlockCapture::NONE,
         &DropoutCounters::default(),
     );
+    player.track.apply_reset(&mut player.recorder);
     player.recorder.0.clear();
-    let events = player.live_block(3 * BEAT as i64, BEAT as usize);
+    let events = player.live_block(0, BEAT as usize);
+    assert!(events.contains(&Heard::On(60, 90, BEAT / 2)), "{events:?}");
+}
+
+#[test]
+fn two_offs_on_one_key_popped_later_first_restart_the_clip_note_behind_the_later_one() {
+    let mut player = pressed_over_a_clip_note(6.0);
+    player.release(60, 9_000);
+    player.push_release(60, 4_800);
+    let events = player.live_block(2 * BEAT as i64, BEAT as usize);
     assert!(sounding(&events, 60), "{events:?}");
     assert_eq!(
-        player.track.live_off_frame(60),
-        None,
-        "settled by the block"
+        events.iter().rfind(|e| matches!(e, Heard::On(..))),
+        Some(&Heard::On(60, 90, 9_000)),
+        "{events:?}"
+    );
+}
+
+/// A clip note starting at beat 1.5, under a live key held since the first beat.
+fn clip_note_starting_under_a_held_key() -> Player {
+    let mut player = Player::new(vec![sliding(60, 1.5, 4.0, &[(0.0, 0.0)])]);
+    player.press(60, 100, 100);
+    player.live_block(0, BEAT as usize);
+    player
+}
+
+#[test]
+fn a_clip_note_starting_under_a_held_key_released_later_in_its_block_starts_behind_the_release() {
+    let mut player = clip_note_starting_under_a_held_key();
+    player.release(60, 18_000);
+    let events = player.live_block(BEAT as i64, BEAT as usize);
+    assert!(sounding(&events, 60), "{events:?}");
+    assert_eq!(
+        events.iter().rfind(|e| matches!(e, Heard::On(..))),
+        Some(&Heard::On(60, 90, 18_000)),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_release_before_a_clip_notes_start_in_the_block_leaves_its_onset_where_it_was() {
+    let mut player = clip_note_starting_under_a_held_key();
+    player.release(60, 6_000);
+    let events = player.live_block(BEAT as i64, BEAT as usize);
+    assert!(events.contains(&Heard::On(60, 90, 12_000)), "{events:?}");
+    assert!(sounding(&events, 60), "{events:?}");
+}
+
+#[test]
+fn a_clip_note_that_ends_before_the_release_behind_its_start_is_not_moved_past_its_end() {
+    let mut player = Player::new(vec![sliding(60, 1.5, 0.25, &[(0.0, 0.0)])]);
+    player.press(60, 100, 100);
+    player.live_block(0, BEAT as usize);
+    player.release(60, 20_000);
+    let events = player.live_block(BEAT as i64, BEAT as usize);
+    assert!(events.contains(&Heard::On(60, 90, 12_000)), "{events:?}");
+    assert!(!events.contains(&Heard::On(60, 90, 20_000)), "{events:?}");
+}
+
+/// What a player does: holds the key, the clip note begins under the finger in a block, the key
+/// is released blocks later.
+#[test]
+fn a_key_released_blocks_after_a_clip_note_began_under_it_restarts_the_note() {
+    let mut player = clip_note_starting_under_a_held_key();
+    player.live_block(BEAT as i64, BEAT as usize);
+    player.release(60, 4_800);
+    let events = player.live_block(2 * BEAT as i64, BEAT as usize);
+    assert!(sounding(&events, 60), "{events:?}");
+    assert_eq!(
+        events.iter().rfind(|e| matches!(e, Heard::On(..))),
+        Some(&Heard::On(60, 90, 4_800)),
+        "{events:?}"
+    );
+}
+
+/// The release lands after a wrap that puts the clip note's start (the loop start) in the block.
+#[test]
+fn a_key_released_after_a_loop_wrap_onto_a_clip_notes_start_restarts_it_behind_the_release() {
+    let mut player = Player::new(vec![sliding(60, 1.0, 4.0, &[(0.0, 0.0)])]);
+    player.press(60, 100, 100);
+    player.live_block(0, BEAT as usize);
+    player.release(60, 3_000);
+    let events = player.live_block_over(
+        2 * BEAT as i64 - 1_000,
+        BEAT as usize,
+        Some(1_000),
+        BEAT as i64,
+    );
+    assert!(sounding(&events, 60), "{events:?}");
+    assert_eq!(
+        events.iter().rfind(|e| matches!(e, Heard::On(..))),
+        Some(&Heard::On(60, 90, 3_000)),
+        "{events:?}"
     );
 }

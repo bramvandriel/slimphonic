@@ -343,6 +343,10 @@ fn feed_track_notes(
             clock.stop_offset,
             &clock.song,
         );
+    } else {
+        // No schedule pass reads this block's releases, and a live release on a key no clip
+        // note holds is recorded too.
+        track.clear_live_offs();
     }
 }
 

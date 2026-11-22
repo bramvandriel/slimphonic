@@ -222,8 +222,8 @@ pub(super) fn queue_onset(
 /// offset; `None` for no restart in this segment. A key a clip note books went dark by the
 /// producer's hand when a live key was released: the restart waits for that off to reach the
 /// instrument (`TrackHandle::live_off_frame`, this block's drain) and lands on its frame, after
-/// it. Any other dark key restarts at the segment's first frame, after the live off's frame
-/// when one fell in it.
+/// it. An unbooked dark key (a clip note chased after a seek or a wrap) restarts at the
+/// segment's first frame, or at the later frame of a live off recorded in this block.
 fn restart_frame(track: &TrackHandle, pitch: u8, segment: &Segment) -> Option<u32> {
     let end = segment.offset_base + segment.len as u32;
     match (track.own_note_holds(pitch), track.live_off_frame(pitch)) {
@@ -418,7 +418,20 @@ pub(super) fn schedule_segment(
                     }
                 }
                 let offset = if let (true, Some(start_sample)) = (ordinary_onset, start_sample) {
-                    segment.offset_of(start_sample)
+                    // A live key released after this onset in the block would end the note
+                    // (one voice per key): it starts behind that off, if it outlasts it.
+                    let at = segment.offset_of(start_sample);
+                    match track.live_off_frame(note.note) {
+                        Some(off)
+                            if off > at
+                                && off < offset_base + seg_len as u32
+                                && (end_sample >= seg_end
+                                    || segment.offset_of(end_sample) > off) =>
+                        {
+                            off
+                        }
+                        _ => at,
+                    }
                 } else {
                     restart.unwrap_or(offset_base)
                 };

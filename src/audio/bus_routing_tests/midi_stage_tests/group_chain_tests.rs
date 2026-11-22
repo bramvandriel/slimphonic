@@ -1644,3 +1644,35 @@ fn the_parallel_graph_matches_the_serial_mix_bit_for_bit_with_members_chasing_af
         }
     }
 }
+
+/// A member's own long note on 60, a Group note on the same key admitted to it: the Group's
+/// off by key, from an unlink or a mute, ends the member's voice too, and the own note sounds
+/// again behind it.
+#[test]
+fn a_members_own_note_sounds_again_after_the_ending_of_a_group_note_on_its_key() {
+    let long = 8 * BLOCK as u32;
+    let rig = || {
+        let (a, heard_a) = tracked_track(1);
+        a.set_midi_notes(vec![placed(60, 0, long)]);
+        let group = group_of(&[&a]);
+        group.set_midi_notes(vec![placed(60, 100, long)]);
+        group.midi_effects.edit(|s| s.push(transposer(0)));
+        (playing(vec![a.clone(), group.clone()]), a, group, heard_a)
+    };
+    let (harness, a, group, heard_a) = rig();
+    harness.render_block();
+    harness.render_block();
+    a.set_note_group(None);
+    harness.publish_tracks(vec![a.clone(), group]);
+    for _ in 0..3 {
+        harness.render_block();
+    }
+    assert_eq!(sounding(&heard_a), [60], "unlinked: {:?}", heard(&heard_a));
+
+    let (harness, a, _group, heard_a) = rig();
+    let timeline = timeline_muting(&harness, &a, &heard_a, 0..6, 2..3);
+    assert!(
+        timeline.last().is_some_and(|e| e.1),
+        "muted in block 2, the own note's last event is an on: {timeline:?}"
+    );
+}

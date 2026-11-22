@@ -261,10 +261,10 @@ pub struct TrackHandle {
     /// let a tempo change move the deadline behind the playhead and
     /// leave the note stuck on. `i64::MAX` = nothing scheduled.
     pub(super) scheduled_off_sample: [AtomicI64; 128],
-    /// Audio thread only: per pitch, the frame a live note-off for a key a clip note holds
-    /// reached the instrument at in this block (`NO_LIVE_OFF`: none), so the clip note restarts
-    /// behind it. The producer darkens the key long before its off is drained, which says
-    /// nothing about where in the block the off lands.
+    /// Audio thread only: per pitch, the latest frame an off for the key reached the instrument
+    /// at in this block (`NO_LIVE_OFF`: none), so a clip note on the key starts or restarts
+    /// behind it. The producer darkens a released key long before its off is drained, which
+    /// says nothing about where in the block the off lands.
     live_off_at: [AtomicU32; 128],
     /// Whether any `live_off_at` cell is set, so a block with no live release clears nothing.
     live_off_pending: AtomicBool,
@@ -761,6 +761,8 @@ impl TrackHandle {
                 });
             }
             self.mark_note_off(key);
+            // The off by key ends the member's own clip note on it too; it restarts.
+            self.note_live_off_sent(key, 0);
         });
     }
 
@@ -923,14 +925,14 @@ impl TrackHandle {
         self.scheduled_note_off_sample(note) < i64::MAX
     }
 
-    /// An off darkened a key a clip note holds and reached the instrument at block frame
-    /// `offset`: `schedule_segment` restarts that note behind it.
+    /// An off reached the instrument for `note` at block frame `offset`, the latest of the
+    /// block's: `schedule_segment` starts or restarts a clip note on the key behind it.
     pub(super) fn note_live_off_sent(&self, note: u8, offset: u32) {
-        if let (true, Some(cell)) = (
-            self.own_note_holds(note),
-            self.live_off_at.get(note as usize),
-        ) {
-            cell.store(offset, Ordering::Relaxed);
+        if let Some(cell) = self.live_off_at.get(note as usize) {
+            let seen = cell.load(Ordering::Relaxed);
+            if seen == NO_LIVE_OFF || offset > seen {
+                cell.store(offset, Ordering::Relaxed);
+            }
             self.live_off_pending.store(true, Ordering::Relaxed);
         }
     }
@@ -1713,6 +1715,7 @@ impl TrackHandle {
     /// live-event queue's consumer.
     pub(super) fn apply_reset(&self, instrument: &mut dyn Instrument) {
         self.live_events.discard_all();
+        self.clear_live_offs();
         instrument.reset();
         self.forget_sent_controllers();
         for (note, cell) in self.active_notes.iter().enumerate() {
