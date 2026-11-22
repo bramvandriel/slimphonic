@@ -44,10 +44,11 @@ pub(crate) fn preset_extension(plugin_id: &str) -> &'static str {
 
 /// Each plugin that has an extension of its own: its id, the extension and the name to call
 /// it by.
-const OWN_EXTENSIONS: [(&str, &str, &str); 4] = [
+const OWN_EXTENSIONS: [(&str, &str, &str); 5] = [
     (crate::BUNDLED_TRIADIC_SYNTH_ID, "triadic", "Triadic Synth"),
     (crate::BUNDLED_LUTHIER_ID, "luthier", "Luthier"),
     (crate::BUNDLED_DRUMKIT_ID, "drumkit", "Drum Kit"),
+    (crate::BUNDLED_PIANO_ID, "piano", "Slim Piano"),
     (
         crate::midi_generator::SCHRITTMACHER_PRESET_ID,
         "schrittmacher",
@@ -456,6 +457,8 @@ pub(crate) fn save_target_dir(plugin_id: &str, loaded_from: Option<&Path>) -> Pa
     user_preset_dir(plugin_id)
 }
 
+#[cfg(test)]
+mod piano_factory;
 #[cfg(test)]
 mod triadic_factory;
 

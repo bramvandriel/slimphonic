@@ -9,7 +9,7 @@ use crate::grid::GRID_LEN;
 use crate::set::SetSample;
 use crate::width::{self, Ramp};
 use biquad::{Biquad, BiquadCoeffs};
-use resampling::{cubic_interpolate, PlaybackSource};
+use resampling::{cubic_interpolate_at, PlaybackSource};
 
 /// What a voice is to its note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +303,7 @@ impl Voice {
         let shaped = unison || self.pan_x != 0.0;
         let (from, to) = (self.width_gains(widths.from), self.width_gains(widths.to));
         let len = source_left.len() as i64;
+        let loop_span = sample.loop_points.map(|l| (l.start as i64, l.end as i64));
         let first = self.start_in.min(n);
         self.start_in -= first;
         let release_at = self.release_in.unwrap_or(usize::MAX);
@@ -348,11 +349,21 @@ impl Voice {
             }
             self.env = (decay * damper) as f32;
             let gain = self.gain * self.fade * weight * self.env;
-            let mut l = cubic_interpolate(&source_left, self.pos, None);
+            let floor = self.pos.floor() as i64;
+            let t = (self.pos - floor as f64) as f32;
+            // Past the loop's end the source reads the same frame of an earlier lap: one
+            // modulo here instead of one in each of the eight reads (the same samples).
+            let at = match loop_span {
+                Some((start, end)) if floor >= end => {
+                    start + 1 + (floor - start - 1) % (end - start)
+                }
+                _ => floor,
+            };
+            let mut l = cubic_interpolate_at(&source_left, at, t, None);
             let mut r = if mono {
                 l
             } else {
-                cubic_interpolate(&source_right, self.pos, None)
+                cubic_interpolate_at(&source_right, at, t, None)
             };
             if let Some(a) = self.ageing.as_mut().filter(|a| a.has_loop()) {
                 (l, r) = a.filter(l, r);

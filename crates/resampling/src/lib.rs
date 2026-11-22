@@ -142,7 +142,19 @@ pub fn cubic_interpolate<S: PlaybackSource + ?Sized>(
 ) -> f32 {
     let i0 = pos.floor() as i64;
     let t = (pos - i0 as f64) as f32;
+    cubic_interpolate_at(source, i0, t, release_anchor)
+}
 
+/// [`cubic_interpolate`] from the frame `i0` and the fraction `t` it floors `pos` into, for a
+/// caller that has already worked them out (and may read the same frame of an equivalent place
+/// in a looping source).
+#[inline]
+pub fn cubic_interpolate_at<S: PlaybackSource + ?Sized>(
+    source: &S,
+    i0: i64,
+    t: f32,
+    release_anchor: Option<i64>,
+) -> f32 {
     let y0 = source.read(i0 - 1, release_anchor);
     let y1 = source.read(i0, release_anchor);
     let y2 = source.read(i0 + 1, release_anchor);

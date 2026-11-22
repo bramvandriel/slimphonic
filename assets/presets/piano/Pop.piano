@@ -1,0 +1,23 @@
+{
+  "format_version": 1,
+  "plugin_id": "com.slimphonic.piano",
+  "author": "Slimphonic",
+  "category": "Keys",
+  "comment": "A bright, wide grand with little mechanical noise.",
+  "params": {
+    "Chorus": 0.0,
+    "Drive": 0.0,
+    "Level": 0.0,
+    "Mechanics": 0.15,
+    "Pedal": 0.0,
+    "Polyphony": 64.0,
+    "Resonance": 0.4,
+    "Sound": 0.0,
+    "Tone": 0.7,
+    "Touch": 0.5,
+    "Tremolo": 0.0,
+    "Tremolo rate": 4.5,
+    "Tune": 0.0,
+    "Width": 0.8
+  }
+}

@@ -263,3 +263,23 @@ fn the_newest_error_a_plugin_logged_is_remembered_by_its_name() {
     );
     assert_eq!(plugin_log::last_error_of("Piano Test B"), None);
 }
+
+/// The panel's failure line ends when the plugin says it loaded: missing files show the line,
+/// files restored plus a new Piano show the knobs.
+#[test]
+fn the_failure_line_ends_when_a_new_instance_loads_its_sets() {
+    let log = |severity, text: &str| plugin_log::LogMessage {
+        severity,
+        plugin: "Piano Test C".into(),
+        text: text.into(),
+    };
+    let controls = probe_controls(Sound::Grand);
+    let shown = || piano_view(&controls, plugin_log::last_error_of("Piano Test C"));
+    plugin_log::remember_error(&log(clap_abi::CLAP_LOG_ERROR, "Grand sounds missing"));
+    let view = shown();
+    assert_eq!(view.failure.as_deref(), Some("Grand sounds missing"));
+    plugin_log::remember_error(&log(clap_abi::CLAP_LOG_INFO, "Sounds loaded"));
+    let view = shown();
+    assert_eq!(view.failure, None);
+    assert!(!view.knobs.is_empty());
+}

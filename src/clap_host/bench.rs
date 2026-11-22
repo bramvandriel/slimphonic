@@ -93,6 +93,8 @@ type Subject<'a> = Box<dyn FnMut(usize, &mut [f32]) + 'a>;
 #[derive(Clone, Copy)]
 struct Timing {
     median: f64,
+    /// The 90th percentile of the single blocks.
+    p90: f64,
     worst: f64,
 }
 
@@ -135,6 +137,7 @@ fn measure_sized(
     let mut batches_current = Vec::with_capacity(batches);
     let mut batches_baseline = Vec::with_capacity(batches);
     let (mut worst_current, mut worst_baseline) = (0.0f64, 0.0f64);
+    let (mut blocks_current, mut blocks_baseline) = (Vec::new(), Vec::new());
     let total = WARMUP_BLOCKS + batches * batch_blocks;
     let (mut batch_current, mut batch_baseline) = (0.0f64, 0.0f64);
     for block in 0..total {
@@ -166,7 +169,9 @@ fn measure_sized(
         }
         batch_current += t_current;
         worst_current = worst_current.max(t_current);
+        blocks_current.push(t_current);
         if let Some(t) = t_baseline {
+            blocks_baseline.push(t);
             batch_baseline += t;
             worst_baseline = worst_baseline.max(t);
         }
@@ -181,14 +186,20 @@ fn measure_sized(
         v.sort_by(|a, b| a.total_cmp(b));
         v[v.len() / 2]
     };
+    let p90 = |mut v: Vec<f64>| {
+        v.sort_by(|a, b| a.total_cmp(b));
+        v.get(v.len() * 9 / 10).copied().unwrap_or(0.0)
+    };
     let has_baseline = baseline.is_some();
     Measured {
         current: Timing {
             median: median(batches_current),
+            p90: p90(blocks_current),
             worst: worst_current,
         },
         baseline: has_baseline.then(|| Timing {
             median: median(batches_baseline),
+            p90: p90(blocks_baseline),
             worst: worst_baseline,
         }),
         diffs: (compare && has_baseline).then_some(diffs),
@@ -1166,6 +1177,168 @@ fn bench_triadic_synth_voices() {
             }
             println!("{line}");
         }
+    }
+}
+
+/// The Slim Piano's scenes, played through the `.clap`. The same keys, velocities and cycle as
+/// `piano_core`'s `bench_piano_engine_counts`, which asserts the voice counts each one claims
+/// (the plugin exposes none): `Worst` 64 held notes (32 of them blend pairs, the unison cap,
+/// 16 release noises, the pedal down so the bank rings), `Chord10` a pedalled ten-note chord
+/// restruck so its blends always sound, `Chord10Held` the same struck once, `Idle` nothing.
+#[derive(Clone, Copy, PartialEq)]
+enum PianoScene {
+    Worst,
+    Chord10,
+    Chord10Held,
+    Idle,
+}
+
+/// A `bench_piano_voices` row: its label, scene, parameters and budget text.
+type PianoRow<'a> = (&'a str, PianoScene, &'a [(&'a str, f32)], &'a str);
+
+/// A velocity that blends two layers on the real grand, and one that does not (`piano_core`
+/// finds them by trying).
+const PIANO_BLEND: u8 = 70;
+const PIANO_PLAIN: u8 = 90;
+/// Blocks in the cycle: shorter than the blend's 0.3 s and the shortest release noise.
+const PIANO_CYCLE: usize = 48;
+const PIANO_CHORD: [u8; 10] = [48, 52, 55, 60, 64, 67, 72, 76, 79, 84];
+
+/// The Piano with `params` set, playing `scene`. The pedal is up for a strike and goes down
+/// 16 frames later (a note struck over a ringing one with the pedal down keeps both).
+fn piano_subject(path: &Path, scene: PianoScene, params: &[(&str, f32)]) -> Subject<'static> {
+    let info = plugin_info(path);
+    let (mut piano, controls) = instantiate_instrument(&info, 48_000, FRAMES).expect("piano loads");
+    for &(name, value) in params {
+        set_control(&controls, name, value);
+    }
+    let transport = transport();
+    Box::new(move |block, out| {
+        let at = block % PIANO_CYCLE;
+        match scene {
+            PianoScene::Worst => {
+                if at == 0 {
+                    piano.control_change_at(64, 0, 0, 0, false);
+                    for (i, key) in (33u8..97).enumerate() {
+                        let velocity = if i % 2 == 0 { PIANO_BLEND } else { PIANO_PLAIN };
+                        piano.note_on_at(key, velocity, 0, 0, false);
+                    }
+                }
+                if at == 1 {
+                    for key in (33u8..97).skip(1).step_by(4) {
+                        piano.note_off_at(key, 64, 0, 0, false);
+                    }
+                }
+                if at == 3 {
+                    piano.control_change_at(64, 127, 0, 0, false);
+                }
+            }
+            PianoScene::Chord10 | PianoScene::Chord10Held => {
+                if block == 0 || (scene == PianoScene::Chord10 && at == 0) {
+                    piano.control_change_at(64, 0, 0, 0, false);
+                    for key in PIANO_CHORD {
+                        piano.note_on_at(key, PIANO_BLEND, 0, 0, false);
+                    }
+                    piano.control_change_at(64, 127, 0, 16, false);
+                }
+            }
+            PianoScene::Idle => {}
+        }
+        out.fill(0.0);
+        piano.render(out, 2, 48_000, 1.0, 1.0, &transport);
+    })
+}
+
+/// The loudest sample of `blocks` blocks of `subject`: a build that played nothing would
+/// otherwise pass any budget.
+fn peak_of(mut subject: Subject<'static>, blocks: usize) -> f32 {
+    let mut out = vec![0.0f32; FRAMES * 2];
+    let mut peak = 0.0f32;
+    for block in 0..blocks {
+        subject(block, &mut out);
+        peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
+    }
+    peak
+}
+
+/// The Slim Piano against the plan's CPU budgets (R1 `worst`, R2 `chord10`, R4 `electric_fx`),
+/// µs per 256-frame block (median of batches, p90 and worst of single blocks) and the share of
+/// the 5333 µs period; note `powerprofilesctl get`. The sound sets are read from
+/// `<the .clap's folder>/../sounds/`. With `SLIMPHONIC_BENCH_BASELINE=<dir holding the old
+/// piano.clap>` (its sets at `<dir>/../sounds/`) the old build runs interleaved
+/// (`SLIMPHONIC_BENCH_COMPARE=1` bit-compares): both builds are asserted to have made sound
+/// first. `cargo test --release bench_piano_voices -- --ignored --nocapture`.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_piano_voices() {
+    let baseline_dir = std::env::var_os("SLIMPHONIC_BENCH_BASELINE").map(PathBuf::from);
+    let compare = crate::env_switch::read_off_by_default("SLIMPHONIC_BENCH_COMPARE");
+    let (dir, file) = ("slimphonic_piano", "piano.clap");
+    let current = plugin_path(dir, file, None).expect("the current .clap");
+    let old = baseline_dir
+        .as_deref()
+        .and_then(|b| plugin_path(dir, file, Some(b)));
+    let electric_fx: Vec<(&str, f32)> = vec![
+        ("Sound", 1.0),
+        ("Drive", 1.0),
+        ("Chorus", 1.0),
+        ("Tremolo", 1.0),
+    ];
+    let electric: Vec<(&str, f32)> = vec![("Sound", 1.0)];
+    let scenes: [PianoRow; 6] = [
+        ("worst", PianoScene::Worst, &[], "R1 <= 640 us (12 %)"),
+        ("chord10", PianoScene::Chord10, &[], "R2 <= 213 us (4 %)"),
+        ("chord10 held", PianoScene::Chord10Held, &[], ""),
+        ("idle", PianoScene::Idle, &[], ""),
+        ("electric chord10", PianoScene::Chord10, &electric, ""),
+        (
+            "electric_fx",
+            PianoScene::Chord10,
+            &electric_fx,
+            "R4: fx - plain <= 20 us",
+        ),
+    ];
+    let period = FRAMES as f64 / 48_000.0 * 1e6;
+    println!(
+        "[bench] piano, µs per {FRAMES}-frame block (period {period:.0} µs){}",
+        old.as_ref()
+            .map_or(String::new(), |p| format!(", baseline {}", p.display()))
+    );
+    for (label, scene, params, budget) in scenes {
+        let make = |p: &Path| piano_subject(p, scene, params);
+        if scene != PianoScene::Idle {
+            assert!(
+                peak_of(make(&current), 120) > 1e-3,
+                "{label}: current is silent"
+            );
+            if let Some(old) = &old {
+                assert!(
+                    peak_of(make(old), 120) > 1e-3,
+                    "{label}: baseline is silent"
+                );
+            }
+        }
+        let m = measure(make(&current), old.as_deref().map(make), compare);
+        let mut line = format!(
+            "[bench] {label:<17} {:>7.1} µs (p90 {:>7.1}, worst {:>7.1}) {:>5.2} % {budget}",
+            m.current.median,
+            m.current.p90,
+            m.current.worst,
+            m.current.median / period * 100.0
+        );
+        if let Some(b) = m.baseline {
+            line += &format!(
+                " | baseline {:>7.1} µs (p90 {:>7.1}, worst {:>7.1}) | {:.2}x",
+                b.median,
+                b.p90,
+                b.worst,
+                b.median / m.current.median
+            );
+        }
+        if let Some(d) = m.diffs {
+            line += &format!(" | {d} differing samples");
+        }
+        println!("{line}");
     }
 }
 

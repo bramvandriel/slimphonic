@@ -12,7 +12,7 @@
 //! memory is freed (on the main thread, in `destroy`), and the next first instance decodes
 //! again. A failed load is never cached. Two threads asking for one folder decode it once.
 
-use clap_abi::{ClapHost, ClapHostLog, CLAP_EXT_LOG, CLAP_LOG_ERROR};
+use clap_abi::{ClapHost, ClapHostLog, CLAP_EXT_LOG, CLAP_LOG_ERROR, CLAP_LOG_INFO};
 use piano_core::SoundSet;
 use std::collections::HashMap;
 use std::ffi::CString;
@@ -162,8 +162,9 @@ pub(crate) fn load_sets() -> Sets {
 }
 
 /// Main thread: the timing line and each failure go to stderr, each failure to the host's
-/// `clap.log` as an error (the app shows it on the Status bar). Nothing without the host
-/// extension; never a panic.
+/// `clap.log` as an error (the app shows it on the Status bar), and a load where both sets are
+/// playable says so at INFO (the panel's failure line ends on it, and the Status bar ignores
+/// INFO). Nothing without the host extension; never a panic.
 ///
 /// # Safety
 /// `host` is null or the plugin's host, which outlives the plugin.
@@ -181,5 +182,8 @@ pub(crate) unsafe fn report(sets: &Sets, host: *const ClapHost) {
             let text = CString::new(failure.status().replace('\0', "")).unwrap_or_default();
             (log.log)(host, CLAP_LOG_ERROR, text.as_ptr());
         }
+    }
+    if let (Some(log), Ok(_), Ok(_)) = (log, &sets.grand, &sets.electric) {
+        (log.log)(host, CLAP_LOG_INFO, c"Sounds loaded".as_ptr());
     }
 }

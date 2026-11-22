@@ -226,17 +226,23 @@ impl LogReporter {
 
 /// The newest ERROR (or worse) each plugin logged, by display name: what a panel shows
 /// in place of its controls when the plugin could not load what it plays (the Slim Piano's
-/// missing sound sets). Per name, not per instance: the log carries only the name. GUI thread.
+/// missing sound sets). Per name, not per instance: the log carries only the name, so a
+/// plugin that has reported a failure reports its recovery as an INFO message, which ends the
+/// remembered error (`remember_error`). GUI thread.
 static LAST_ERRORS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
-/// Remembers `message` as its plugin's newest error when it is one.
+/// Remembers `message` as its plugin's newest error when it is one; an INFO message from the
+/// plugin forgets it (the plugin loaded fine since).
 pub(crate) fn remember_error(message: &LogMessage) {
-    if message.severity < CLAP_LOG_ERROR {
+    use crate::lock::LockIgnorePoison;
+    if message.severity != CLAP_LOG_INFO && message.severity < CLAP_LOG_ERROR {
         return;
     }
-    use crate::lock::LockIgnorePoison;
     let mut errors = LAST_ERRORS.lock_ignore_poison();
     errors.retain(|(plugin, _)| *plugin != message.plugin);
+    if message.severity == CLAP_LOG_INFO {
+        return;
+    }
     errors.push((message.plugin.clone(), message.text.clone()));
 }
 

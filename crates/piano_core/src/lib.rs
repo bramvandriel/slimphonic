@@ -37,6 +37,8 @@ mod ageing_tests;
 #[cfg(test)]
 mod alias_tests;
 #[cfg(test)]
+mod bench_tests;
+#[cfg(test)]
 mod comb_tests;
 #[cfg(test)]
 mod damper_tests;

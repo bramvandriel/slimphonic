@@ -1,0 +1,23 @@
+{
+  "format_version": 1,
+  "plugin_id": "com.slimphonic.piano",
+  "author": "Slimphonic",
+  "category": "Keys",
+  "comment": "A dark, close grand that answers a light touch, with a ringing bank.",
+  "params": {
+    "Chorus": 0.0,
+    "Drive": 0.0,
+    "Level": 0.0,
+    "Mechanics": 0.5,
+    "Pedal": 0.0,
+    "Polyphony": 64.0,
+    "Resonance": 0.6,
+    "Sound": 0.0,
+    "Tone": 0.25,
+    "Touch": 0.35,
+    "Tremolo": 0.0,
+    "Tremolo rate": 4.5,
+    "Tune": 0.0,
+    "Width": 1.0
+  }
+}
