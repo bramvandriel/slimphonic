@@ -33,6 +33,7 @@ fn harmonic(looped: bool, secs: f64) -> Arc<SoundSet> {
 fn engine(set: &Arc<SoundSet>, resonance: f64) -> Engine {
     let mut e = Engine::new(set.clone(), Caps { polyphony: 16 }, f64::from(RATE));
     e.set_resonance(resonance);
+    e.set_variation(false);
     e
 }
 

@@ -103,6 +103,11 @@ impl Resonance {
         }
     }
 
+    /// The bank's own spread by key position, 0 (mono) to 1.
+    pub fn set_width(&mut self, width: f32) {
+        self.bank.set_width(width);
+    }
+
     pub fn level(&self) -> f32 {
         self.level
     }

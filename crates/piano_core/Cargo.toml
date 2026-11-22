@@ -15,6 +15,7 @@ decibel = { path = "../decibel" }
 dither = { path = "../dither" }
 resampling = { path = "../resampling" }
 string_resonance = { path = "../string_resonance" }
+xorshift = { path = "../xorshift" }
 
 [dev-dependencies]
 test_tmp = { path = "../test_tmp" }

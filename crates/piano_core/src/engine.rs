@@ -13,7 +13,10 @@ use crate::morph::{self, Part, MAX_BLEND_PAIRS};
 use crate::resonance::{self, Resonance};
 use crate::set::SoundSet;
 use crate::touch;
+use crate::unison;
+use crate::variation::{Strike, Variation};
 use crate::voice::{Pair, Start, Voice};
+use crate::width::{self, Smoother};
 use biquad::BiquadCoeffs;
 use decibel::db_to_gain_f64;
 use std::sync::Arc;
@@ -69,6 +72,26 @@ pub struct Engine {
     high_pass: BiquadCoeffs,
     next_age: u64,
     pub(crate) resonance: Resonance,
+    /// Per key, the unison voice's root and ratio; none for a mono set.
+    unisons: [Option<KeyPlan>; 128],
+    unison_on: bool,
+    unison_gain: f32,
+    unison_fade_frames: usize,
+    variation: Variation,
+    width: Smoother,
+    /// A stereo set takes Width as the M/S side gain; a mono set pans its voices instead.
+    stereo: bool,
+}
+
+/// What the voices of one struck note share.
+struct Note {
+    key: u8,
+    age: u64,
+    decay: Option<Decay>,
+    velocity: f64,
+    soft_gain: f32,
+    frame: usize,
+    strike: Strike,
 }
 
 /// An older note on a key the player strikes again fades out over this long.
@@ -78,6 +101,9 @@ const NOTES_PER_KEY: usize = 2;
 /// The pedal counts as down from here, for the notes-per-key rule.
 const PEDAL_DOWN: f32 = 0.5;
 
+/// Width's default: the recording's own stereo image (side x 1).
+pub const DEFAULT_WIDTH: f64 = 1.0;
+
 /// The default `blend_secs`: the blend lasts through the strike, where the ear judges a
 /// velocity layer, and ends before two unrelated takes' partial phases comb the sound.
 pub const DEFAULT_BLEND_SECS: f64 = 0.3;
@@ -86,14 +112,29 @@ impl Engine {
     pub fn new(set: Arc<SoundSet>, caps: Caps, sample_rate: f64) -> Self {
         let polyphony = caps.polyphony.clamp(1, MAX_POLYPHONY);
         let pairs = MAX_BLEND_PAIRS.min(polyphony);
+        let keys = keymap::plan(&set, sample_rate);
+        let unisons = unison::plan(&set, &keys, sample_rate);
+        // A fading unison voice keeps its slot while the next one takes another.
+        let unison_slots = if unisons.iter().any(Option::is_some) {
+            2 * unison::MAX_VOICES
+        } else {
+            0
+        };
         Self {
-            keys: keymap::plan(&set, sample_rate),
+            keys,
+            unisons,
+            unison_on: true,
+            unison_gain: db_to_gain_f64(unison::LEVEL_DB) as f32,
+            unison_fade_frames: (unison::FADE_SECS * sample_rate).round() as usize,
+            variation: Variation::new(),
+            width: Smoother::new(DEFAULT_WIDTH, sample_rate),
+            stereo: set.channels == 2,
             trims: levels::layer_trims(&set),
             tilts: brightness::Tilts::measure(&set),
             centres: set.layers.iter().map(|l| l.velocity_centre).collect(),
             resonance: Resonance::new(&set, sample_rate),
             set,
-            voices: vec![Voice::idle(); polyphony * 2 + pairs].into_boxed_slice(),
+            voices: vec![Voice::idle(); polyphony * 2 + pairs + unison_slots].into_boxed_slice(),
             polyphony,
             fade_frames: (resampling::STEAL_FADE_SECS as f64 * sample_rate).round() as usize,
             restrike_fade_frames: (RESTRIKE_FADE_SECS * sample_rate).round() as usize,
@@ -129,6 +170,32 @@ impl Engine {
     /// for the whole note.
     pub fn set_blend_secs(&mut self, secs: f64) {
         self.blend_secs = secs.max(0.0);
+    }
+
+    /// Width (0..=1.3), moved without a zipper. A stereo set (the grand): the M/S side gain, 0
+    /// mono, 1 the recording as it is, and the unison's amount (0 at 0.5 and below, full at
+    /// 1.3) for the notes that start from now on. A mono set (the electric): its voices
+    /// panned by key position, the spread scaled by Width, 0 centred. The bank's spread
+    /// follows up to 1.
+    pub fn set_width(&mut self, width: f64) {
+        self.width.set_target(width);
+        // Nothing has sounded yet: there is no zipper to avoid.
+        if self.clock == 0 {
+            self.width.snap();
+            self.resonance.set_width(self.width.current().min(1.0));
+        }
+    }
+
+    /// Whether a grand note gets its unison voice (when Width asks for one). Off, with
+    /// `set_variation(false)` and Width 1, is the set as recorded.
+    pub fn set_unison(&mut self, on: bool) {
+        self.unison_on = on;
+    }
+
+    /// Whether each strike draws its small pitch, level and onset difference
+    /// (`variation.rs`). The plugin leaves it on; off is for tests and A/B renders.
+    pub fn set_variation(&mut self, on: bool) {
+        self.variation.set_on(on);
     }
 
     /// Resonance (0..1): how loud the strings ring with the notes and how long. 0 (the
@@ -167,23 +234,53 @@ impl Engine {
     pub fn active_voices(&self) -> usize {
         self.voices
             .iter()
-            .filter(|v| v.active && !v.stolen && !v.far)
+            .filter(|v| v.active && !v.stolen && !v.far && !v.unison)
             .count()
     }
 
-    /// The voices sounding for `key` (two for a blend pair).
+    /// The voices sounding for `key` (two for a blend pair), unison voices apart.
     pub fn voices_of(&self, key: u8) -> usize {
         self.voices
             .iter()
-            .filter(|v| v.active && !v.stolen && v.key == key)
+            .filter(|v| v.active && !v.stolen && !v.unison && v.key == key)
             .count()
+    }
+
+    /// The unison voices sounding for `key`.
+    pub fn unisons_of(&self, key: u8) -> usize {
+        self.voices
+            .iter()
+            .filter(|v| v.active && !v.stolen && v.unison && v.key == key)
+            .count()
+    }
+
+    /// The unison voices that count against the cap of 16.
+    pub fn unison_voices(&self) -> usize {
+        self.voices
+            .iter()
+            .filter(|v| v.active && !v.stolen && v.unison)
+            .count()
+    }
+
+    /// Unison voices still in a slot, a fading one included.
+    #[cfg(test)]
+    pub(crate) fn unison_active_slots(&self) -> usize {
+        self.voices.iter().filter(|v| v.active && v.unison).count()
+    }
+
+    /// The root and layer `key`'s unison voice reads, `None` without one.
+    pub fn unison_source(&self, key: u8) -> Option<(usize, usize)> {
+        self.voices
+            .iter()
+            .find(|v| v.active && !v.stolen && v.unison && v.key == key)
+            .map(|v| (v.root, v.layer))
     }
 
     /// The notes of `key` still counted (a blend pair is one).
     pub fn notes_of(&self, key: u8) -> usize {
         self.voices
             .iter()
-            .filter(|v| v.active && !v.stolen && !v.far && v.key == key)
+            .filter(|v| v.active && !v.stolen && !v.far && !v.unison && v.key == key)
             .count()
     }
 
@@ -267,34 +364,69 @@ impl Engine {
         let decay = samples[morph.near.layer].decay;
         let age = self.next_age;
         self.next_age += 1;
-        let slot = self.free_slot().unwrap_or(0);
-        self.start_voice(
-            slot,
+        let strike = self
+            .variation
+            .next(key, self.set.sample_rate, self.set.pre_roll_frames);
+        let note = Note {
             key,
-            plan,
-            near,
-            pair(false),
-            decay,
             age,
+            decay,
             velocity,
             soft_gain,
             frame,
-        );
+            strike,
+        };
+        let slot = self.free_slot().unwrap_or(0);
+        self.start_voice(slot, &note, plan, near, pair(false), false);
         if let Some(far) = far {
             if let Some(slot) = self.free_slot() {
-                self.start_voice(
-                    slot,
-                    key,
-                    plan,
-                    far,
-                    pair(true),
-                    decay,
-                    age,
-                    velocity,
-                    soft_gain,
-                    frame,
-                );
+                self.start_voice(slot, &note, plan, far, pair(true), false);
             }
+        }
+        if let Some(own) = self.unisons[usize::from(key)].filter(|_| self.wants_unison()) {
+            self.start_unison(&note, own, morph.alone(), shared);
+        }
+    }
+
+    /// Whether a note that starts now gets a unison voice: the switch is on and Width asks for
+    /// some.
+    fn wants_unison(&self) -> bool {
+        self.unison_on && width::unison_amount(self.width.target()) > 0.0
+    }
+
+    /// The note's unison voice, its nearest layer alone, after fading the oldest unison voice
+    /// when 16 already sound.
+    fn start_unison(&mut self, note: &Note, plan: KeyPlan, part: Part, shared: bool) {
+        let oldest = (self.unison_voices() >= unison::MAX_VOICES)
+            .then(|| {
+                self.voices
+                    .iter()
+                    .filter(|v| v.active && !v.stolen && v.unison)
+                    .map(|v| v.age)
+                    .min()
+            })
+            .flatten();
+        if let Some(age) = oldest {
+            let fade = self.unison_fade_frames;
+            for v in self
+                .voices
+                .iter_mut()
+                .filter(|v| v.active && v.unison && v.age == age)
+            {
+                v.stolen = true;
+                v.fade_out(note.frame, fade);
+            }
+        }
+        let part = if shared {
+            Part {
+                tilt_db: 0.0,
+                ..part
+            }
+        } else {
+            part
+        };
+        if let Some(slot) = self.free_slot() {
+            self.start_voice(slot, note, plan, part, None, true);
         }
     }
 
@@ -331,43 +463,51 @@ impl Engine {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Starts one voice of `note` reading `plan`'s root at `part`'s layer: its main voice, a
+    /// blend pair's far one or (`unison`) the second voice of its unison.
     fn start_voice(
         &mut self,
         slot: usize,
-        key: u8,
+        note: &Note,
         plan: KeyPlan,
         part: Part,
         pair: Option<Pair>,
-        decay: Option<Decay>,
-        age: u64,
-        velocity: f64,
-        soft_gain: f32,
-        frame: usize,
+        unison: bool,
     ) {
+        let key = note.key;
         let sample = &self.set.roots[plan.root].samples[part.layer];
         let voice = &mut self.voices[slot];
         voice.key = key;
         voice.root = plan.root;
         voice.layer = part.layer;
-        voice.gain = touch::level(velocity, self.touch)
-            * soft_gain
+        voice.gain = touch::level(note.velocity, self.touch)
+            * note.soft_gain
             * sample.gain
             * self.trims[plan.root * self.set.layers.len() + part.layer]
-            * self.tilts.level_keep(plan.root, part.layer, part.tilt_db);
-        voice.age = age;
+            * self.tilts.level_keep(plan.root, part.layer, part.tilt_db)
+            * note.strike.gain
+            * if unison { self.unison_gain } else { 1.0 };
+        voice.age = note.age;
         voice.start(Start {
-            pos: f64::from(self.set.pre_roll_frames),
-            step: plan.ratio,
-            start_in: frame,
-            ageing: (sample.loop_points.is_some() || decay.is_some()).then_some(ageing::Plan {
-                decay,
-                loop_start: sample.loop_points.map(|l| l.start as f64),
-                key,
-                step: plan.ratio,
-                file_rate: f64::from(self.set.sample_rate),
-                host_rate: self.sample_rate,
-            }),
+            pos: f64::from(self.set.pre_roll_frames) - note.strike.back,
+            step: plan.ratio * note.strike.ratio,
+            start_in: note.frame,
+            ageing: (sample.loop_points.is_some() || note.decay.is_some()).then_some(
+                ageing::Plan {
+                    decay: note.decay,
+                    loop_start: sample.loop_points.map(|l| l.start as f64),
+                    key,
+                    step: plan.ratio,
+                    file_rate: f64::from(self.set.sample_rate),
+                    host_rate: self.sample_rate,
+                },
+            ),
+            unison,
+            pan_x: if self.stereo || unison {
+                0.0
+            } else {
+                width::key_position(key)
+            },
             damper: self.dampers[usize::from(key)],
             pedal: self.pedal,
             host_rate: self.sample_rate,
@@ -404,7 +544,7 @@ impl Engine {
             .voices
             .iter()
             .enumerate()
-            .filter(|(_, v)| v.active && !v.stolen && !v.far)
+            .filter(|(_, v)| v.active && !v.stolen && !v.far && !v.unison)
             .min_by(|(_, a), (_, b)| a.level().total_cmp(&b.level()).then(a.age.cmp(&b.age)))
             .map(|(_, v)| v.age);
         // A note's voices share its age: a blend pair goes together.
@@ -446,6 +586,9 @@ impl Engine {
                 self.apply_pedal(value);
             }
             self.resonance.apply_due(now);
+            if self.width.begin(now) {
+                self.resonance.set_width(self.width.current().min(1.0));
+            }
             let grid = self.resonance.wants_grid(&self.voices);
             if grid {
                 self.resonance.refresh(&self.voices, self.pedal);
@@ -460,8 +603,15 @@ impl Engine {
             if grid {
                 stop = stop.min((now / resonance::GRID + 1) * resonance::GRID);
             }
+            if self.width.moving() {
+                stop = stop.min((now / width::CELL + 1) * width::CELL);
+            }
             let cut = (stop - self.clock) as usize;
-            self.render_voices(&mut left[at..cut], &mut right[at..cut]);
+            let widths = self.width.ramp(now);
+            self.render_voices(&mut left[at..cut], &mut right[at..cut], widths);
+            if self.stereo {
+                width::apply_side(&mut left[at..cut], &mut right[at..cut], widths);
+            }
             if grid {
                 self.resonance.feed(&mut left[at..cut], &mut right[at..cut]);
             }
@@ -470,12 +620,17 @@ impl Engine {
         self.clock = end;
     }
 
-    fn render_voices(&mut self, left: &mut [f32], right: &mut [f32]) {
+    fn render_voices(&mut self, left: &mut [f32], right: &mut [f32], widths: width::Ramp) {
         if left.is_empty() {
             return;
         }
         for v in self.voices.iter_mut().filter(|v| v.active) {
-            v.render(&self.set.roots[v.root].samples[v.layer], left, right);
+            v.render(
+                &self.set.roots[v.root].samples[v.layer],
+                left,
+                right,
+                widths,
+            );
         }
     }
 
@@ -501,6 +656,9 @@ impl Engine {
         self.pedal = 0.0;
         self.lane.clear();
         self.resonance.reset();
+        self.variation.reset();
+        self.width.snap();
+        self.resonance.set_width(self.width.current().min(1.0));
         self.clock = 0;
     }
 }

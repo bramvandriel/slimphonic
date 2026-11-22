@@ -28,7 +28,7 @@ fn ramp(key: u8) -> (f64, Vec<(f64, Ev)>) {
 }
 
 /// A held chord (C3 E3 G3 E4), pedal up, let ring 6 s.
-fn held_chord() -> Events {
+pub(crate) fn held_chord() -> Events {
     [48u8, 52, 55, 64]
         .into_iter()
         .flat_map(|k| [(0.0, Ev::On(k, 90.0)), (6.0, Ev::Off(k))])

@@ -5,6 +5,7 @@
 use crate::ageing::{self, Ageing};
 use crate::damper::Damping;
 use crate::set::SetSample;
+use crate::width::{self, Ramp};
 use biquad::{Biquad, BiquadCoeffs};
 use resampling::{cubic_interpolate, PlaybackSource};
 
@@ -97,6 +98,11 @@ pub struct Start {
     pub tilt: f32,
     pub high_pass: BiquadCoeffs,
     pub pair: Option<Pair>,
+    /// The second voice of a grand note's unison: it reads the file's channels swapped and
+    /// follows Width's unison amount.
+    pub unison: bool,
+    /// Where a mono set's voice sits across the stereo field, -0.5..=0.5 (0: centred, no pan).
+    pub pan_x: f32,
 }
 
 /// A slot of the engine's fixed voice array. `start_in` and `release_in` count frames from the
@@ -116,6 +122,9 @@ pub struct Voice {
     pub stolen: bool,
     /// The second voice of a blend pair: it never counts as a note of its own.
     pub far: bool,
+    /// A unison voice belongs to its note (same key and age) but never counts as one.
+    pub unison: bool,
+    pan_x: f32,
     pos: f64,
     step: f64,
     tilt: f32,
@@ -146,6 +155,8 @@ impl Voice {
             active: false,
             stolen: false,
             far: false,
+            unison: false,
+            pan_x: 0.0,
             pos: 0.0,
             step: 0.0,
             tilt: 0.0,
@@ -173,6 +184,8 @@ impl Voice {
         self.high_pass = [Biquad::new(s.high_pass); 2];
         self.blend = s.pair.map(Blend::new);
         self.far = s.pair.is_some_and(|p| p.far);
+        self.unison = s.unison;
+        self.pan_x = s.pan_x;
         self.release_in = None;
         self.releasing = false;
         self.off_in = None;
@@ -223,12 +236,33 @@ impl Voice {
         self.gain * self.fade * self.env
     }
 
-    /// Adds the voice's next `left.len()` frames to the two buffers.
-    pub fn render(&mut self, sample: &SetSample, left: &mut [f32], right: &mut [f32]) {
+    /// The per-channel factor Width puts on this voice: the unison's amount, a mono set's pan
+    /// by key position, or none (1) for a main voice of a stereo set.
+    fn width_gains(&self, w: f32) -> (f32, f32) {
+        if self.unison {
+            let a = width::unison_amount(w);
+            (a, a)
+        } else {
+            width::pan_gains(self.pan_x, w)
+        }
+    }
+
+    /// Adds the voice's next `left.len()` frames to the two buffers; `widths` is Width across
+    /// the smoothing cell they fall in, which the voice's gains follow linearly.
+    pub fn render(
+        &mut self,
+        sample: &SetSample,
+        left: &mut [f32],
+        right: &mut [f32],
+        widths: Ramp,
+    ) {
         let n = left.len();
         let mono = sample.audio.channels == 1;
-        let source_left = sample.source(0);
-        let source_right = sample.source(if mono { 0 } else { 1 });
+        let swap = usize::from(self.unison && !mono);
+        let source_left = sample.source(swap);
+        let source_right = sample.source(if mono { 0 } else { 1 - swap });
+        let shaped = self.unison || self.pan_x != 0.0;
+        let (from, to) = (self.width_gains(widths.from), self.width_gains(widths.to));
         let len = source_left.len() as i64;
         let first = self.start_in.min(n);
         self.start_in -= first;
@@ -288,8 +322,14 @@ impl Voice {
                 l += self.tilt * self.high_pass[0].process(l);
                 r += self.tilt * self.high_pass[1].process(r);
             }
-            left[i] += l * gain;
-            right[i] += r * gain;
+            if shaped {
+                let t = widths.t(i);
+                left[i] += l * gain * (from.0 + (to.0 - from.0) * t);
+                right[i] += r * gain * (from.1 + (to.1 - from.1) * t);
+            } else {
+                left[i] += l * gain;
+                right[i] += r * gain;
+            }
             self.pos += self.step;
         }
         if let Some(r) = &mut self.release_in {

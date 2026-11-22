@@ -16,7 +16,10 @@ pub mod resonance;
 pub mod set;
 pub mod source;
 pub mod touch;
+pub mod unison;
+pub mod variation;
 pub mod voice;
+pub mod width;
 
 pub use engine::{Caps, Engine};
 pub use set::{Audio, LoadError, SetRoot, SetSample, SoundSet};
@@ -34,6 +37,8 @@ mod comb_tests;
 mod damper_tests;
 #[cfg(test)]
 mod decay_listen_tests;
+#[cfg(test)]
+mod e6_listen_tests;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
@@ -66,3 +71,9 @@ mod source_tests;
 mod test_support;
 #[cfg(test)]
 mod touch_tests;
+#[cfg(test)]
+mod unison_tests;
+#[cfg(test)]
+mod variation_tests;
+#[cfg(test)]
+mod width_tests;

@@ -134,6 +134,7 @@ dependencies = [
  "string_resonance",
  "test_tmp",
  "wav_writer",
+ "xorshift",
 ]
 
 [[package]]

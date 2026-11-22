@@ -63,8 +63,9 @@ fn two_blocks_split_anywhere_equal_one_block_bit_for_bit() {
 }
 
 #[test]
-fn a_mono_set_plays_centred_to_both_channels() {
+fn a_mono_set_at_width_zero_plays_centred_to_both_channels() {
     let mut engine = engine_of(&ToneSet::new(32_000, 1, 1, 2), 8);
+    engine.set_width(0.0);
     engine.note_on(40, 100.0, 0);
     let (left, right) = render(&mut engine, 4_000);
     assert!(left == right);
