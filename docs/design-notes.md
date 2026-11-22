@@ -2126,8 +2126,8 @@ Added the same evening: a `manual-link` entry
     edge still crops). Keep onsets is always on for clips; the clip carries no label,
     its length is the feedback.
   - **Built since:** A0b `bfd4dffd` (the contiguous fast path; Sinc is the default),
-    G2 `54a41503` (Keys Keep Tempo, opt-in; shelved in the 20261029 review fixes,
-    see that entry).
+    G2 `54a41503` (Keys Keep Tempo, opt-in; kept by Bram on 2026-11-03 and finished in
+    `219232a3`, see the 20261029 review fixes entry).
   - **Not built:** slicing, and crop rendering (dropped by Bram).
 - **20261101. MPE input and per-note curves** (`plans/20261101.MpeInput.md` v3, reviewed twice;
   Bram answered D1–D5 as recommended; built M1a, M2, M1b, M3, M6, M4a, M4b, M5 2026-11-01..03).
@@ -2214,12 +2214,14 @@ Added the same evening: a `manual-link` entry
     `settings.json` kept and never overwritten (`312cea6d`), house widgets in place of
     stock ones (`3dfb8a5f`, `e6d45fec`), the Env dialog's peaks off the GUI thread
     (`0c90a4fb`).
-  - **Decided against or left open:** Keys Keep Tempo (U0, D15) stays on master
-    (`54a41503`) with its shape undecided; shelving or a lighter shape waits for Bram, and
-    PC6 (the Sampler's raw PCM cap) waits with it. The signals that would show a need:
-    a tempo-bound loop played across keys drifting off the grid, Stretch on with a
-    melody played from it, or a clip duplicated per pitch as a workaround. U3c only if
-    measured. D6, `params.rescan(ALL)`, is its own later plan (a data-model change).
+  - **Keys Keep Tempo kept** (D15, Bram 2026-11-03, as Live's Simpler with Warp, Bitwig and
+    Logic's Quick Sampler do it); U0, the revert, was cancelled. Built `219232a3`: the release
+    anchor is a distance on the voice that `retime` scales, the stretchers are prefaulted and
+    share their tables, at most 12 keys stretch at once (`resampling::KEEP_TEMPO_VOICES`, a
+    13th takes the oldest's, faded since `4d1d9bc9`), the hover states the 64 ms latency; the
+    switch sits in the Keys pane, "Keep tempo" (`185433cd`). **Left open:** PC6 (the Sampler's
+    raw PCM cap: `state_load_raw_pcm` still reads any frame count), U3c only if measured. D6,
+    `params.rescan(ALL)`, is its own later plan (a data-model change).
 - **20261029. Online libraries** (`plans/20261029.OnlineLibraries.md`, reviewed by two fresh
   reviewers; section 7 binding; built 2026-10-30, branch `online-libraries`). Splice,
   BandLab and Freesound as their real websites in an editor window, their downloads in
@@ -2260,7 +2262,7 @@ Added the same evening: a `manual-link` entry
   `unwarp` on every captured event in `record_captured`; the swing is a song setting
   (`SongSettings`, one undo step per knob gesture), saved as `swing` (defaulted to 50
   for older songs), and in the freeze digest of a track playing MIDI ("the swing
-  changed"). Not yet: clip audition in the piano roll plays straight; per-clip
+  changed"). Not yet: per-clip
   Follow/Off/own, Bake swing, an 1/8 grid.
   Decided 2026-10-31 (Bram): the timing model is swing plus feel and nothing more; no
   accent (loudness); humanize and push/drag are to be solved another way, not in
@@ -2294,6 +2296,39 @@ Added the same evening: a `manual-link` entry
   kinds to the row and knob clips to the selected track by `AutomationClipKind::fits`). Not built:
   everything in the plan's section 10 (audio stretching, rubato, meter changes
   along the song, per-track tempo, tempo from plugins).
+- **20261102. Triadic Synth update** (`plans/done/20261102_TriadicSynthUpdate.md` v1.5, reviewed three
+  times; built 2026-11-02..04 in units U1, U2, U3a-U3d, U4, U5, U6). Bram's scope rule: the Triadic
+  files only (plus the shared widgets, `crates/analog_character` and one transport helper). Decided:
+  the Chaos knob on the basic waveforms is analog character instead of the skew (Skew removed), Chaos 0
+  bit for bit the clean wave; one new crate, `crates/analog_character` (`Feature`, `Draws`, `Drift`,
+  the seed from note, voice slot and a per-note counter that Stop resets, so playback, export and
+  freeze match), every waveform number in one `CALIBRATION` table in `crates/chaos_osc/src/analog.rs`,
+  tuned by Bram's ear, no listening files first. Built: U1 + U2 `c84aafb0` (orbit sine, curved saw
+  with a finite reset, block with imprecise width and tilt, curved unequal triangle, per-voice slop,
+  per-cycle jitter, drift, a little stereo width on every shape); U3a `a6b6859b` (one LFO type,
+  `lfo::LfoCursor`, playing the oscillators' own clean shapes plus sample-and-hold and smooth noise
+  from the Noise hash; the old LFO runs on it, f32 rounding only); U3b `8a180be3` (the LFO -> Osc:
+  a per-voice LFO, Retrig or Free, fade in and out, a row per oscillator with a target and a
+  bipolar depth, on a 64-frame grid from note-on); U3c `0887f35f` (Jitter: per voice and row a
+  random rate and phase, an even spread toward 1); U3d `7c807a9c` (Sync to a division of the song
+  through `clap_plugin_support::host_transport` and `HostTransport::beat_at`, the one beat-at-a-frame
+  rule, following tempo ramps and loop wraps inside a block); U4 `8dc03f5d` (the pane, ropes from
+  each heard row); U5 `d638af1c` (Filter Chaos, param 66, `filter_chaos.rs`: per-note cutoff slop and
+  drift, a soft clip on the SVF's band-pass state, lopsided toward 1, and a damping that reaches
+  self-oscillation only when fed; no ladder, no circuit model; Filter Chaos 0 bit for bit); U6
+  `85dda0bd` (the Wummsgeber, the Recorder and the Luthier read the transport through the same
+  helper; the Wummsgeber's cycle follows a ramp inside a block). Changed by Bram after the build: the
+  pane is one narrow column (`4a7330a2`, `8dc82dcc`: SIN TRI SQR / SAW RND1 RND2, a Phase knob,
+  param 67); Chaos grows in one straight line to its maximum at 1, with no knee at 0.8, and the
+  sine's precession turns its shape, not its phase (`e888d171`); the Saw-Block first became the
+  average of Saw and Block (`04d5b5b5`), then its own shape again (`20fc7bcd`), its analog version
+  keeping the clean wave's offset (`785a7a07`, 2026-11-20); Osc 3's row targets Detune and Width
+  (`8f6ef41d`); every row moves its target to one side of its setting (`OscTarget::applied`,
+  2026-11-14); the old LFO's module is "Filter LFO", its param names unchanged so presets keep their
+  values. The whole design: `plugins/slimphonic_triadic_synth/CLAUDE.md`. Not built: F3 (a Drive
+  before the filter, only if Bram asks), the Groovebox and Drum Kit slop (dropped by Bram); of the
+  plugin-library section, Helm, ZynAddSubFX and Easy Effects were dropped and the gaps it named
+  (noise reduction, convolution, a de-esser) are each a later plan of their own.
 - **20261104. Automation modes** (`plans/done/20261104.AutomationModes.md`, v3, reviewed twice;
   built 2026-11-04..05 in units U1..U8, plus side units). Bram's decisions: a clip's mode belongs
   to the library clip, chosen in a dropdown after its name in both editors: Absolute (today's
@@ -2401,9 +2436,119 @@ Added the same evening: a `manual-link` entry
   supervisor), U6 (these docs, `revert_keeps_sample_paths_intact`). Judgement calls: the Model
   tier stays inside `save_project` as a `SaveTier`, not a second writer; Revert keeps the current
   state as a manual version first; a failed version never fails the save; nothing is written
-  from a panic handler. Left: U7, `slimphonic --safe-mode <folder>` (opens a project with every plugin
-  slot bypassed and not loaded, saved state kept; command line only). Non-goals kept: undo history across a crash, collaboration
+  from a panic handler. U7 `a6c2b244`: `slimphonic --safe-mode <folder>` opens a project with every
+  plugin kept but not loaded, saved state kept; command line only. Non-goals kept: undo history across a crash, collaboration
   locks, merge. Account: `docs/session-model.md`, "Save, autosave and crash recovery".
+- **20261108. Bus window feedback and Bus transitions** (`plans/done/20261108.BusWindowFeedback.md`
+  v2; `plans/20261108.BusTransitions.md` v5, reviewed twice, partly built). Bram's feedback on the
+  External hardware Bus window and his question how MIDI reaches a MIDI Output Bus. Decided: the
+  rows read Kind, Signal, Width or Channel, Port; Stereo offers only real L/R pairs, read from the
+  port names (FL+FR, RL+RR, AUX even+odd; consecutive pairs when the names say nothing,
+  `stereo_pairs`); the Bus window and the Export dialog share `widgets::form_row` (labels left,
+  values right-aligned, the Port dropdown 345 wide); MIDI reaches a MIDI Output Bus through a
+  **send track** under it, the mirror of the Input Bus's take track (option C, chosen over a lane on
+  the Bus and over an instrument slot that is a port: no engine change, the Bus keeps port, channel
+  and latency). Built: B1 `facf3295`, B2 `748e9785`, B3 `922486b0` (take and send tracks share one
+  child-track path, `child_track_kind`), R0 `807ea213` (removing the port keeps the send track, "→ no
+  port"; undo refreshes the roles in the same frame through `refresh_bus_children`). Then the
+  transitions review ("check all permutations of set-ups and then changing that set-up"), Bram's
+  decisions: a child track whose role changes or goes is deleted, its clips staying in the Browser,
+  Ctrl+Z restoring all; cables into an Output Bus stay and are mixed into its port; a signal change
+  forgets the pair's measurement; a send track shows Mute only; a track cabled only into an Output
+  Bus renders silent offline and Export says so. Built: C1 `41b12045` (cables leave their connector
+  horizontally and arc wider with distance, `rope_belly`, the hardware rope a plain grey ribbon,
+  `HARDWARE_ROPE_GREY`; every Bus gets a name colour), L1 `19b6c4e1` (a pair with MIDI tolerates
+  3 ms of jitter, `max_spread_of`; a failed measurement names the input's peak and the unanswered
+  pings; `SLIMPHONIC_LATENCY_DEBUG`), T1 `46170bd0` (`settle_child`, the first step of every hardware
+  change, one composed Status line; a stale child unlinked on load with a line,
+  `cut_loose_from_bus`), and the same night a Bus named after its Kind and Signal (`486a263b`) and
+  short child names, Take and MIDI (`1dc6e2c6`). T2's look came with the MIDI track kind (next
+  entry). Not built: T1b (the measurement fingerprint, a project-file change: `latency_measured_for`
+  still names only the Output Bus), T3 (an Output Bus is still offered as an audio sidechain source;
+  only a Midi track left that list), T4 (Export's "tracks feed hardware" line). Account:
+  `docs/session-model.md`, "External hardware".
+- **20261109. The MIDI track kind** (`plans/done/20261109.MidiTrack-brief.md`, no plan; built
+  `867ec33a`). Bram: the MIDI child of a hardware Bus (the send track, and the take track of a MIDI
+  Input Bus) becomes its own kind, `TrackKind::Midi`: notes only, no instrument, audio, knobs,
+  effects or Mixer strip; no backward compatibility for old children. The objective was
+  simplification: every difference is a `TrackKind` question answered once in `main.rs`
+  (`plays_notes`, `makes_audio`, `records_midi`, `takes_midi_clips_without_instrument`,
+  `is_hardware_child_kind`), replacing the role exceptions (`is_midi_bus_child`,
+  `accepts_midi_clips_without_instrument`, the extra lane gate). Project tag `"midi"`. A Midi track
+  is its own MIDI destination, cannot freeze, is no audio sidechain source but is a MIDI source,
+  and draws the empty aligned Mixer row an Automation track gets. Not offered in the Add menu
+  (`the_add_menu_offers_no_midi_track`); MIDI Volume/Pan knobs not wanted (Bram). The engine did not
+  change.
+- **20261109. Consistency fixes** (`plans/done/20261109.ConsistencyFixes.md`, from wave 1 of the
+  consistency review; units C1-C21, one implementer at a time, built 2026-11-09). Bram: fix 12 of the
+  13 wave-1 bugs (the Sampler and Drum Kit raw-MIDI part of bug 13 left out) and work through the
+  ranked opportunities; each change judged on four merits, more robust, easier to understand, more
+  re-use, and fewer lines only as hygiene. Shipped: C1 `3c4312b8` (a missing or bad plugin state
+  file is a `LoadWarnings` line, `read_saved_state`), C2 `dd5eccee` (`NativeGui::load_state`, VST3
+  through setState), C3 `58f315c7` (dropout counters declare their kind once, `CounterKind`;
+  `SpscQueue`), C4 `2f2c95f8` (`settings::update` with a write kind; user writes never skipped), C5
+  `e8943bdb` (`OneShot` for the off-GUI jobs; decode workers catch a panic and respawn), C6
+  `e2e05afd` (a dead audio input is reopened when its source returns, `revive_dead_inputs`), C7
+  `62e00493` (clock ports by device id, `midi::resolve_port`), C8 `b4f5bde0` (`ScanCache` for every
+  format; Rescan refreshes LADSPA too), C9 `2c449c91` (Mix in the Gate and Compressor and the Drum
+  Kit's Glue glide), C10 `3fc32dcc` (`platform::fs::write_atomic_with` and `copy_atomic`; one
+  `sweep_unused`), C11 `a0157532` (one parameter-event reader in `clap_plugin_support`), C12
+  `ce95624b` (every bundled plugin runs the shared `clap_test_host` checks; the Triadic Synth gains
+  `clap.state`), C13 `823004d4` (`LatencyCell`, `ext_lookup`), C14 `4a0c7e2c` (`StoredId` and
+  `stored_choice`; an unknown id reported once), C15 `60a242b2` (`EditorFocus`), C16 `9319694d`
+  (`BackendId`), C17 `a43c1fb4` (`Stamped` reads Fresh, Stale or Busy; `hardware_out_lost`), C18
+  `742b5f29` and C19 `1029fb87` (the Status line's severities, `StatusLine::post` and
+  `post_limited`), C20 `7a84daab` (`PluginHost`, shared by the effect slot and the instrument
+  track), C21 `d0d30d7c` (stale docs; `NativeGui::tick`). Left for Bram after C21: the smaller items
+  (an `Acked` generation helper, `AudioOwned<T>`, the `compressor` crate onto `dynamics_core`,
+  idle-poll repaints) and wave 2, which became the 2026-11-17 review and its "20261120. Structural
+  findings" entry.
+- **20261109. Note gestures** (`plans/done/20261109.NoteGestures.md` v4, reviewed once; built
+  2026-11-09/10 in units N0-N6). Bram's decisions: no single click deletes anything; right-click
+  unchanged; the value modifier plus a drag on a note sets velocity (up/down) or pan (left/right),
+  Ctrl+Shift where Alt is reserved, which replaces the old grid-free copy-drag on Ctrl+Shift; a
+  velocity fill by the Groovebox's colour law; a ramp FL Studio style; a "Double-click a note"
+  Controls row, Delete in the Ableton preset only. Shipped: N0 `be8e1d98` (one lower-lane path:
+  Velocity joins the other five note lanes, a drag sweeps an absolute value onto the notes it
+  crosses, a wheel burst is one undo step, double-click resets), N1 `c5507c20` and `c7c757a9`
+  (`widgets::level_fill` shared by steps and notes; the outline drawn inside the note, the accent,
+  near-white when selected, no glow), N2 `0b093ce0` (`Controls::value_drag`, the whole selection
+  by one delta, Escape cancels; the axis rule shared with `step_row`), N3 `3c50f456` (the velocity
+  wheel over a note or a lit step, without scrolling the view), N4 `b4c40a46` (a right-drag in a
+  note lower lane draws a ramp, set on release on the selected notes in its span, or all), N5
+  `972215ec` (`NoteDoubleClick`, only a note that existed before the first press), N6 `a9150aa7`
+  (a Schrittmacher step sounds on click while stopped; F1 lists the step gestures, shared with the
+  Groovebox). Built otherwise than the plan: the velocity wheel is Alt + wheel only where the desktop
+  leaves Alt free and Shift + wheel where it keeps it (Cinnamon zooms on Alt + wheel; `486eeacf`,
+  `Controls::velocity_wheel`); level colours top out at what 116 showed, not full white
+  (`level_top`). Left out on purpose: clip deletion by double-click, a Groovebox cross on notes, a
+  step clipboard shared by the Groovebox and Schrittmacher, a Reaper preset.
+- **20261111. Review majors** (`plans/done/20261111.ReviewMajors.md` v2, from the adversarial review
+  `plans/20261111.AdversarialReview.md`; built 2026-11-11/12, one implementer at a time). Bram's
+  decisions: Save As is refused while a take runs, as Export is; Save As of a never-saved project
+  drops the undo history (no path remap), regular saves must not break undo; an SFZ over 16 MB is
+  refused with one error; an app undo empties a clip's piano-roll history only for clips it changed;
+  a frozen track in an export tail is cut at the range end. Shipped: R1 `dd9b2f0d`
+  (`release_track_input`, `save_as_blocked_reason`), R2 `e9bbae05` (a missing sample source is one
+  warning, not a failed save), R3 `c6593aff` (a failed load leaves a blank unsaved project,
+  `reset_to_blank_project`), R4 `32058f37` (a muted rope-fed track still cuts its take and drains its
+  live ring), R5 `bf7fa840` (the Saturation's stable ln cosh), R6 `7eef56e9` (SFZ: regular files
+  only, one budget, `MAX_SFZ_BYTES`), R7 `62091ea6` (archive tools under C.UTF-8), R8 `0d1cb62d`
+  (built wider: parameter undo comes with the control through `parameters::apply_edit`, and the
+  snapshot/diff mechanism went), R9 `6b24b3f9` (`snapshot_clone` without editor histories), R10
+  `7d6a4af0` (placed notes published only when they change: `Versioned` notes and a per-track key),
+  R11 `a1ab8e81` (`TimelineView::visible_bar_range`), R12 `107972f0` (`PolledCache` for listings,
+  presets, `settings.json` and the recent list), R13 `405e12de`, R14 `9e7b4caa` (`ControlLayout`
+  memo), R15 `1e63fa38`, R16 `19dcada6` (the EQ heatmap as one texture). Queue 2 (Bram: "all other
+  findings are ok to fix"): a sample file or folder rename is its own undo step that moves the file
+  back (`cc472c53`); each dynamics and other bundled effect applies a parameter at its frame through
+  one `SegmentWalker` (`5214af35`, `93b1be4f`); the Sampler, Drum Kit, Triadic Synth and Luthier
+  decode notes through one shared reader with wildcard note-offs and chokes (`deed738a`,
+  `8818e9c5`, `292cb8c7`); `slimphonic.log` with one rotated file (`a3974dc3`); a
+  frame-independent watchdog for the smoke run and terminate (`993dc919`); the undo state as one
+  `UndoState` group (`f4f97a09`); and the hosting, engine, session, UI, web/IO and crate minors
+  (`3c20c8cd`, `5807e5ef`, `081b9560`, `88684e40`, `d2a45428`, `bdf206b8`, `4c7b83e5`). Left: an
+  Arc-shared clip content in snapshots, only if R9's counter shows note copies as the cost.
 - **20261112. Plugin sandbox: crash-isolated hosting** (`plans/20261112.PluginSandbox.md` v3,
   reviewed twice; built 2026-11-12/13). Bram's ask: "so that plugin-crashes do not take down our
   entire DAW anymore", the lighter variant, least code, one extra block of latency accepted, off by
@@ -2745,6 +2890,71 @@ Added the same evening: a `manual-link` entry
   variant of the relay, and any change of the drag cursor on windows that take no files (winit
   marks every X11 window as accepting). Windows and macOS: the plugin's own child window takes
   the drop with no host work, the relay seam is a no-op there (`docs/windows-port.md`).
+- **20261119. Investigations** (`plans/done/20261119.Investigations.md`: read-only findings,
+  each fix built afterwards as its own commit). **An automated EQ band not shown:** an Add or
+  Multiply lane stamps the heard value and leaves the base, and the panels read the base; the panels
+  and knobs now draw the heard value while drags still edit the set one
+  (`EffectControl::shown_value`, `f0007619`, `d0ea24d8`, `61b97324`, `6bf2404f`). **A MIDI clock
+  follower ~42 ms late:** the sender was right; the follower started at GUI wake plus a block plus
+  the output latency. Start and Continue now carry their arrival time and begin the song as far in
+  as it is heard after it (`AudioEngine::seek_anchored`, `213c5a9c`), with a Send or Follow offset in
+  ms per mode (`send_offset_ms`, `follow_offset_ms`, `4f4d86a9`) and a phase lock (`ff7189e9`);
+  a followed clock's tempo is a live override, not the project's (`7d95e3d9`). **GUI freezes and
+  disk growth, one bug:** a Drum Kit playing samples from outside the project had them copied into
+  `samples/` again by every save, each an extra " (n)" file fsynced on the GUI thread (884 MB in
+  2.5 min measured). Fixed: an existing copy is reused (`dfa323ff`, `065363a7`), an autosave copies
+  no plugin state's samples (`b3384332`), the Full autosave no longer fsyncs (`durability_of`,
+  `13a7d557`); a slow frame names its cause in `slimphonic.log` (`FrameTrace`, `0624a2e7`); the
+  unbounded folders are pruned on close (online downloads after 30 days, `05103409`; retired data
+  folders, `RETIRED_DATA_DIRS`, `56b97a06`), and Clean Up keeps what a kept version names
+  (`7761b0a7`). **The Transient Shaper's first hit:** see its entry ("2026-11-20"). **The Triadic
+  Saw-Block under Chaos:** the tilt removed the clean wave's DC at any Chaos; option 1 taken, the tilt
+  keeps the offset (`SAW_BLOCK_MEAN`, `785a7a07`). **Underruns while dragging a note during
+  playback** (2026-11-21): a drag wrote every moved note each frame and bumped the notes' generation;
+  it now writes only on a real change (`87b4615b`), and the stream-error line carries the time and
+  counts a burst (`bcf280a5`). Cause not established; not built: ending the voices of notes dragged
+  away from their pitch.
+- **20261120. Structural findings** (`plans/20261120.StructuralFindings.md`, still in `plans/`; the
+  build plan of the 2026-11-17 consistency review, built 2026-11-20). Bram's binding decisions: the
+  same-key overlap fixes the restart only; a Group of all-muted members, Drum Kit pad edits in undo:
+  leave. Shipped: S1 `52adc451` (every undo push capped at 50, `retract_revision` the one save-aware
+  retraction), S2 `f13d068e` (every boolean `SLIMPHONIC_` switch through `env_switch`,
+  `read_off_by_default`; the `NO_` switches renamed positive: `REALTIME=0`, `INHIBIT=0`,
+  `SUPERVISOR=0`), E1a `94a57dc1` (`LiveFate`: a block settles a track's live ring in one place,
+  always under the instrument lock), E2 `937ea510` (`forget_instrument_notes` for a swap and a
+  restart alike), E3a `bdc6b9e2` and E3b `39003844` (`key_set::KeySet`, `AtomicKeySet`; the MIDI
+  stage's `HeldNotes` is `StageKeys`, the MIDI thread's `DownKeys`), E4 `7030240b`
+  (`note_queue::admit_with`), E5 `a2a57989` (`QUERIED_EXTENSIONS`), K1 `20976e70`
+  (`widgets::ValueKnob`; the LFO-macher's private knobs went), W1 `eeb68218` (`WrapperBarOutcome`),
+  W2 `d9bb1696` (`InstrumentWindowAction`), W3 `a28a7903` (a step carries the window that made it),
+  W4 `f7201d94` (`edit_history::WorkingCopy`), W5 `e188e78a` (`menu_dismissed`,
+  `Controls::rmb_deletes`), W6 `50e85a5d` (a keyed `PerScale`), W7 `729cc1ac`
+  (`ui::test_geometry`), P1 `0c4d8d7e` (`MainThreadReport`), P2 `4ed3c7c4`, S3 `ccade789`, S4
+  `3916540b`. The same-key units U1a (`3fb9fc55`) and U1b (`c1c03cf9`) were built and then replaced
+  the next day by the "20261120. Two notes on one key" rule (next entry): U1b was removed
+  (`acddc51d`) and U1c was settled there; a live key released over a clip note restarts that note on
+  the release's own frame, behind the live off (`56a58fb7`, `9ffecb0e`; `docs/audio-engine.md`). Not
+  built: E6 (one `push_live` entry point in place of the thirteen live wrappers on `TrackHandle`),
+  E1b (a frozen track capturing its live keys; `frozen_record_blocker` still refuses), K2's Play
+  helpers Strength knob, P3 (the mini-curve plugins still wrap `state_load`). Dropped (plan section
+  4): "report once" latches, on/off param reads, an `anchored_menu`, a `NotesEnd` enum, a shared
+  `DueQueue`.
+- **20261120. Two notes on one key** (`plans/done/20261120.SameKeyOverlaps.md` v2). Bram's report: a
+  short loud note inside a long soft one on one key left the key loud to the long note's end, and a
+  soft note starting inside a loud one replaced it. Other DAWs mostly trim the earlier note in the
+  editor; MIDI 1.0 leaves it to the receiver; our host sends note id -1. Decided (Bram): the newest
+  note owns the key, a playback rule only: no note is trimmed in the data, the piano roll keeps and
+  draws overlaps, old projects and `.mid` files load as saved. Shipped, unit A `2bdaffc4`: the
+  published copy of a track's notes (and the audition's) is cut at the next same-key start,
+  `cut_same_key_overlaps` in `schedule/placed_notes.rs`, called by `PlacedNotes::new` and
+  `clip_alone_notes`; of notes starting together the longer, then the louder, is kept; the key ends
+  at the newest note's own end and an older note's later end is never sent or restarted. One O(n)
+  pass per publish on the GUI thread; the audio thread lost U1a's code. Unit B (one owner check
+  across clips, live keys and a Group's output) was dropped on 2026-11-21: it needed six key sets, a
+  per-block collect and sort on every plain track and seven rewritten tests. So between sources there
+  is no rule: each on and off is passed as written and the instrument decides (`acddc51d` removed
+  U1b's Group exception). Account: `docs/audio-engine.md`, "Two sources on one key" and "Two notes on
+  one key of one track".
 
 **Sampler Stretch pane: Length and the file's tempo (2026-11-21, `plans/20261121.SamplerStretchPane.md`).**
 Shipped as proposed. The Tempo field and the halve/double pills are gone; one Length row (bars,
@@ -2903,10 +3113,8 @@ release tag whose source includes the vendored Link, asio and the shim.
   (`balance` runs in the builder: 20 ms to 0.06 ms); the alias test is weaker than the plan's
   (the cubic's images are asserted under -25 dB, not the plan's -60: a top root with partials to
   16.8 kHz measures -31 dB).
-  **Not done.** The sets are not in git (`.gitignore`: `/plugins/slimphonic_piano/sounds/`;
-  committed only after Bram has listened, as audio cannot be taken back) and the plugin is not
-  listed in the app (steps: `plugins/CLAUDE.md`); release velocity is not passed on
-  (`clap_plugin_support::NoteEvent::Off` carries none, every note-off plays as 64); no Wurlitzer;
+  **Not done.** Release velocity: `clap_plugin_support::NoteEvent::Off` carries it since
+  2026-11-23, but the Piano does not read it yet, so every note-off plays as 64; no Wurlitzer;
   the per-instance failure line is per plugin name, so a healthy second Piano clears a failed one's.
   **Never heard by a person:** every sound judgement here (the loops, the pp notes, the unison,
   the resonance level, Mechanics, the presets, the electric, Drive's loss of loud level, the
@@ -2954,4 +3162,4 @@ release tag whose source includes the vendored Link, asio and the shim.
   per 256-frame block, so the third is free while idle; `bench_piano_voices` against the committed two-engine `.clap`, interleaved (power-saver): worst 1064 us against 1058, chord10 406 against 404, chord10 held 286 against 289, electric_fx 233 against 233, 0.99-1.01x everywhere.
   The builder gained `--noise-source`, `--root-step`, name patterns and per-layer ranges (`kind:
   named`) and now writes each set's README, LICENSE and CREDITS.txt from
-  `tools/piano_set_builder/texts/`. Not in git, not listed: the same standing as the other two sets.
+  `tools/piano_set_builder/texts/`. Committed and listed with the other two sets on 2026-11-22.
