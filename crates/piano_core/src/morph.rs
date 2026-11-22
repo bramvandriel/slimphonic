@@ -11,8 +11,8 @@
 //! plays, the nearer layer.
 //!
 //! The brightness of the note is carried by a per-voice first-order tilt, not by the weights:
-//! the tilt that takes each layer to the next one's brightness is measured at load
-//! (`brightness.rs`), and a voice at `offset` layers from its own centre is tilted by that
+//! the tilt that takes each layer to the next one's brightness is measured when the set is built
+//! (`balance.rs`), and a voice at `offset` layers from its own centre is tilted by that
 //! value for the gap the note sits in times `offset`, so a voice of either layer reaches the
 //! same brightness, the linear interpolation between the two. The weights then only choose
 //! whose detail is heard. The tilt never exceeds `TILT_DB` either way,

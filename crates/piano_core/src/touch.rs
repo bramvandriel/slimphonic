@@ -6,7 +6,7 @@
 //! carries all the loudness: `(1 - 0.985) + 0.985 v^2` in amplitude. This law keeps that shape, a floor plus a power of
 //! the velocity `v` (0..1): `gain = f + (1 - f) v^p`, 1 at velocity 127, `f` at 0. It is one
 //! smooth curve over the whole velocity range, so the layer that plays a note never shows in
-//! the level, provided a root's layers are equally loud (`levels.rs` trims them to be).
+//! the level, provided a root's layers are equally loud (`balance.rs` trims them to be).
 //! `SetSample::gain` restores the equalised file; `Layer::level_db`, the true recorded level,
 //! is reference only and takes no part.
 //!

@@ -136,6 +136,31 @@ fn a_built_set_has_the_chosen_layers_and_files_its_manifest_names() {
 }
 
 #[test]
+fn a_built_set_carries_the_measured_balance_of_its_layers() {
+    let dir = TestDir::new("piano_set_balance");
+    let out = dir.join("out");
+    let (manifest, _) = build(&args(source(&dir), out.clone(), 3)).unwrap();
+    for root in &manifest.roots {
+        let top = root.samples.len() - 1;
+        for (l, s) in root.samples.iter().enumerate() {
+            assert_eq!(s.tilt_to_next_db.is_some(), l < top, "tilt, layer {l}");
+            assert_eq!(
+                s.coherence_to_next.is_some(),
+                l < top,
+                "coherence, layer {l}"
+            );
+            assert!(s.shelf_power[1] > 0.0, "a tone has power above the corner");
+        }
+        assert!(root.samples[0].coherence_to_next.unwrap().abs() <= 1.0);
+    }
+    // The numbers are the ones the loaded set measures: the top layer keeps its gain (trim 1).
+    let set = piano_core::SoundSet::load(&out).unwrap();
+    for root in piano_core::balance::measure(&set) {
+        assert_eq!(root.last().unwrap().trim, 1.0);
+    }
+}
+
+#[test]
 fn a_source_folder_the_catalogue_does_not_know_is_refused_naming_it() {
     let dir = TestDir::new("piano_set_unknown");
     let src = dir.join("Mystery");

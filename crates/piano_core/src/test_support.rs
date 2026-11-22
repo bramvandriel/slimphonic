@@ -60,13 +60,13 @@ pub fn write_set(dir: &Path, rate: u32, channels: u16, roots: Vec<Vec<SampleSpec
                 wav_writer::write_wav_f32(&dir.join(spec.file), channels, rate, &spec.audio)
                     .expect("write a test file");
             }
-            samples.push(Sample {
-                file: spec.file.into(),
-                frames: (spec.audio.len() / channels as usize) as u64,
-                gain: 1.5,
-                loop_points: spec.loop_points,
-                decay: Some(STEADY),
-            });
+            samples.push(Sample::new(
+                spec.file.into(),
+                (spec.audio.len() / channels as usize) as u64,
+                1.5,
+                spec.loop_points,
+                Some(STEADY),
+            ));
         }
         manifest_roots.push(Root {
             midi: 40 + 12 * r as u8,
@@ -74,7 +74,7 @@ pub fn write_set(dir: &Path, rate: u32, channels: u16, roots: Vec<Vec<SampleSpec
             samples,
         });
     }
-    let manifest = Manifest {
+    let mut manifest = Manifest {
         version: crate::manifest::VERSION,
         name: "synthetic".into(),
         sample_rate: rate,
@@ -91,9 +91,10 @@ pub fn write_set(dir: &Path, rate: u32, channels: u16, roots: Vec<Vec<SampleSpec
         roots: manifest_roots,
         noises: None,
     };
-    manifest
-        .write(&dir.join("manifest.json"))
-        .expect("write the manifest");
+    // The numbers the set builder measures: the layer trim in the gains, the tilts, the
+    // coherences. A deliberately broken set does not load, and then keeps its neutral manifest
+    // for the test that wants the failure.
+    let _ = crate::balance::write_balanced(dir, &mut manifest);
 }
 
 fn rms_db(sum_squares: f64, count: usize) -> f64 {

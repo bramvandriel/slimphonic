@@ -64,7 +64,8 @@ pub struct Sample {
     pub file: String,
     /// Frames in the file.
     pub frames: u64,
-    /// Linear make-up gain applied on top of the file (voicing, level normalisation).
+    /// Linear make-up gain applied on top of the file (voicing, level normalisation, and the
+    /// layer trim that makes a root's layers equally loud, see `balance`).
     pub gain: f32,
     /// `null` until a loop is searched.
     #[serde(rename = "loop", deserialize_with = "present")]
@@ -72,6 +73,40 @@ pub struct Sample {
     /// `null` until the decay is fitted.
     #[serde(deserialize_with = "present")]
     pub decay: Option<Decay>,
+    /// The shelf in dB (within +-`balance::SEARCH_DB`) that takes this layer to the next one's
+    /// brightness, over the first 200 ms after the strike. `null` exactly on a root's top
+    /// layer, a number on every other.
+    #[serde(deserialize_with = "present")]
+    pub tilt_to_next_db: Option<f32>,
+    /// The correlation (-1..=1) of this layer's first 200 ms with the next layer's. `null`
+    /// exactly on a root's top layer.
+    #[serde(deserialize_with = "present")]
+    pub coherence_to_next: Option<f32>,
+    /// The power terms `[r1, r2]` of the engine's brightness shelf on this layer (`r2` within
+    /// 0..=1, `r1` within -1..=1): a shelf of `e = G - 1` adds `1 + 2 e r1 + e^2 r2` to the power.
+    pub shelf_power: [f32; 2],
+}
+
+impl Sample {
+    /// A sample with its balance not yet measured (`balance::write_balanced` fills it in).
+    pub fn new(
+        file: String,
+        frames: u64,
+        gain: f32,
+        loop_points: Option<LoopPoints>,
+        decay: Option<Decay>,
+    ) -> Self {
+        Self {
+            file,
+            frames,
+            gain,
+            loop_points,
+            decay,
+            tilt_to_next_db: None,
+            coherence_to_next: None,
+            shelf_power: [0.0; 2],
+        }
+    }
 }
 
 /// A recorded key and its samples, one per layer in layer order.
@@ -232,7 +267,8 @@ impl Manifest {
                 return bad(&format!("roots[{r}].samples"), "needs one sample per layer");
             }
             for (s, sample) in root.samples.iter().enumerate() {
-                sample.validate(&format!("roots[{r}].samples[{s}]"), origin)?;
+                let top = s + 1 == root.samples.len();
+                sample.validate(&format!("roots[{r}].samples[{s}]"), origin, top)?;
             }
         }
         if let Some(n) = &self.noises {
@@ -297,7 +333,7 @@ fn is_plain_file_name(file: &str) -> bool {
 }
 
 impl Sample {
-    fn validate(&self, at: &str, origin: &str) -> Result<(), String> {
+    fn validate(&self, at: &str, origin: &str, top: bool) -> Result<(), String> {
         let bad = |field: &str, why: &str| Err(format!("{origin}: field `{at}.{field}`: {why}"));
         if !is_plain_file_name(&self.file) {
             return bad("file", "must be a plain file name inside the set's folder");
@@ -315,6 +351,30 @@ impl Sample {
             if !(l.seam_mismatch.is_finite() && l.seam_mismatch >= 0.0) {
                 return bad("loop.seam_mismatch", "must be finite and not negative");
             }
+        }
+        for (name, value, limit) in [
+            (
+                "tilt_to_next_db",
+                self.tilt_to_next_db,
+                crate::balance::SEARCH_DB as f32,
+            ),
+            ("coherence_to_next", self.coherence_to_next, 1.0),
+        ] {
+            match value {
+                None if !top => return bad(name, "is null below the top layer"),
+                Some(_) if top => return bad(name, "must be null on the top layer"),
+                Some(v) if !(v.is_finite() && v.abs() <= limit) => {
+                    return bad(name, &format!("must be finite, within +-{limit}"))
+                }
+                _ => {}
+            }
+        }
+        let [r1, r2] = self.shelf_power;
+        if !(r1.is_finite() && r1.abs() <= 1.0) {
+            return bad("shelf_power", "r1 must be finite, within +-1");
+        }
+        if !(r2.is_finite() && (0.0..=1.0).contains(&r2)) {
+            return bad("shelf_power", "r2 must be finite, within 0..=1");
         }
         if let Some(d) = self.decay {
             if !(d.a.is_finite() && (0.0..=1.0).contains(&d.a)) {

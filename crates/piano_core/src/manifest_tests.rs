@@ -1,13 +1,18 @@
 use crate::manifest::*;
 use test_tmp::TestDir;
 
+/// A top layer's sample: nothing "to next".
 fn sample(file: &str) -> Sample {
+    Sample::new(file.to_string(), 48_000, 1.0, None, None)
+}
+
+/// A sample below a layer: a tilt and a coherence to it, and a shelf power.
+fn below(file: &str) -> Sample {
     Sample {
-        file: file.to_string(),
-        frames: 48_000,
-        gain: 1.0,
-        loop_points: None,
-        decay: None,
+        tilt_to_next_db: Some(2.5),
+        coherence_to_next: Some(0.4),
+        shelf_power: [0.1, 0.05],
+        ..sample(file)
     }
 }
 
@@ -35,7 +40,7 @@ fn manifest() -> Manifest {
             Root {
                 midi: 21,
                 cents: 0.0,
-                samples: vec![sample("a0_l0.ogg"), sample("a0_l1.ogg")],
+                samples: vec![below("a0_l0.ogg"), sample("a0_l1.ogg")],
             },
             Root {
                 midi: 24,
@@ -53,7 +58,7 @@ fn manifest() -> Manifest {
                             tau2_secs: 3.0,
                             from_strike: false,
                         }),
-                        ..sample("c1_l0.ogg")
+                        ..below("c1_l0.ogg")
                     },
                     sample("c1_l1.ogg"),
                 ],
@@ -315,4 +320,69 @@ fn noises_with_no_sample_at_all_fail() {
         },
         "noises",
     );
+}
+
+#[test]
+fn the_balance_fields_are_null_on_the_top_layer_and_numbers_below() {
+    fails_naming(
+        |v| v["roots"][0]["samples"][1]["tilt_to_next_db"] = 1.0.into(),
+        "roots[0].samples[1].tilt_to_next_db",
+    );
+    fails_naming(
+        |v| v["roots"][0]["samples"][1]["coherence_to_next"] = 0.5.into(),
+        "roots[0].samples[1].coherence_to_next",
+    );
+    fails_naming(
+        |v| v["roots"][0]["samples"][0]["tilt_to_next_db"] = serde_json::Value::Null,
+        "roots[0].samples[0].tilt_to_next_db",
+    );
+    fails_naming(
+        |v| v["roots"][0]["samples"][0]["coherence_to_next"] = serde_json::Value::Null,
+        "roots[0].samples[0].coherence_to_next",
+    );
+}
+
+#[test]
+fn a_missing_or_out_of_range_balance_field_fails_naming_it() {
+    for field in ["tilt_to_next_db", "coherence_to_next", "shelf_power"] {
+        fails_naming(
+            |v| {
+                v["roots"][0]["samples"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field);
+            },
+            field,
+        );
+    }
+    fails_naming(
+        |v| v["roots"][0]["samples"][0]["tilt_to_next_db"] = 24.5.into(),
+        "tilt_to_next_db",
+    );
+    fails_naming(
+        |v| v["roots"][0]["samples"][0]["coherence_to_next"] = 1.5.into(),
+        "coherence_to_next",
+    );
+    fails_naming(
+        |v| v["roots"][0]["samples"][0]["shelf_power"] = serde_json::json!([0.1, -0.2]),
+        "shelf_power",
+    );
+    fails_naming(
+        |v| v["roots"][0]["samples"][0]["shelf_power"] = serde_json::json!([1.5, 0.2]),
+        "shelf_power",
+    );
+}
+
+#[test]
+fn a_non_finite_balance_number_is_refused_on_write() {
+    let mut m = manifest();
+    m.roots[0].samples[0].tilt_to_next_db = Some(f32::NAN);
+    let dir = TestDir::new("piano_manifest_nan_tilt");
+    let err = m
+        .write(&dir.join("manifest.json"))
+        .expect_err("a NaN tilt is refused");
+    assert!(err.contains("roots[0].samples[0].tilt_to_next_db"), "{err}");
+    let mut m = manifest();
+    m.roots[0].samples[0].shelf_power = [f32::INFINITY, 0.0];
+    assert!(m.write(&dir.join("manifest.json")).is_err());
 }

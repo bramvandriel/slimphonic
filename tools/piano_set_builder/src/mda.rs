@@ -20,6 +20,7 @@ use crate::encode::encode;
 use crate::loops::{decorrelation, mismatch};
 use crate::measure::{normalise_peak, root_cents, Cents};
 use crate::noises;
+use piano_core::balance::write_balanced;
 use piano_core::manifest::{Decay, Layer, LoopPoints, Manifest, Root, Sample, VERSION};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -238,18 +239,18 @@ pub fn build(args: &Args, name: String, table: &Table) -> Result<(Manifest, Vec<
                         None
                     }
                 };
-                let sample = Sample {
+                let sample = Sample::new(
                     file,
-                    frames: data.len() as u64,
+                    data.len() as u64,
                     gain,
-                    loop_points: Some(loop_points),
-                    decay: Some(Decay {
+                    Some(loop_points),
+                    Some(Decay {
                         a: 1.0,
                         tau1_secs: tau,
                         tau2_secs: tau,
                         from_strike: true,
                     }),
-                };
+                );
                 done[g] = Some((sample, cents));
             }
             let (sample, cents) = done[g].clone().expect("the group was built above");
@@ -269,7 +270,7 @@ pub fn build(args: &Args, name: String, table: &Table) -> Result<(Manifest, Vec<
             samples,
         });
     }
-    let manifest = Manifest {
+    let mut manifest = Manifest {
         version: VERSION,
         name,
         sample_rate: SOURCE_RATE,
@@ -293,6 +294,6 @@ pub fn build(args: &Args, name: String, table: &Table) -> Result<(Manifest, Vec<
             .map(|from| noises::borrow(from, &args.out, noises::BORROWED_DB))
             .transpose()?,
     };
-    manifest.write(&args.out.join("manifest.json"))?;
+    write_balanced(&args.out, &mut manifest)?;
     Ok((manifest, log))
 }

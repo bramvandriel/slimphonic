@@ -134,8 +134,10 @@ pub struct Start {
     /// The decay and low-pass of a looped note; `None` for a sample that ends by itself and has
     /// no decay.
     pub ageing: Option<ageing::Plan>,
-    /// The key's damper fall in nepers per frame (0: none) and the pedal as it stands.
+    /// The key's damper fall in nepers per frame, how much of it acts (`damper::damper_strength`)
+    /// and the pedal as it stands.
     pub damper: f64,
+    pub damper_strength: f64,
     pub pedal: f32,
     /// The tilt's high-frequency gain minus 1 (0: none); `high_pass` is its corner filter.
     pub tilt: f32,
@@ -207,7 +209,7 @@ impl Voice {
             fade: 1.0,
             fade_step: 0.0,
             ageing: None,
-            damping: Damping::new(0.0, 0.0),
+            damping: Damping::new(0.0, 0.0, 0.0),
             env: 1.0,
         }
     }
@@ -228,7 +230,7 @@ impl Voice {
         self.fade = 1.0;
         self.fade_step = 0.0;
         self.ageing = s.ageing.map(Ageing::new);
-        self.damping = Damping::new(s.damper, s.pedal);
+        self.damping = Damping::new(s.damper, s.damper_strength, s.pedal);
         self.env = 1.0;
         self.active = true;
         self.stolen = false;

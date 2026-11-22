@@ -1,4 +1,4 @@
-use crate::damper::{damper_t60, PedalLane};
+use crate::damper::{damper_strength, damper_t60, PedalLane};
 use crate::manifest::Decay;
 use crate::test_support::{render, ToneSet, STEADY};
 use crate::{Caps, Engine};
@@ -165,6 +165,94 @@ fn a_sweep_of_the_pedal_from_0_to_1_to_0_in_a_second_gives_no_step_above_the_sig
         max_step(&x),
         max_step(&held)
     );
+}
+
+const NATURAL_2S: Decay = Decay {
+    a: 1.0,
+    tau1_secs: 2.0,
+    tau2_secs: 2.0,
+    from_strike: false,
+};
+
+/// The natural T60 of `NATURAL_2S` at `key`: the file plays faster the higher the key is above
+/// its root (MIDI 76 here), and its decay with it.
+fn natural_t60_at(key: u8) -> f64 {
+    2.0 * 10f64.ln() * 3.0 / 2f64.powf((f64::from(key) - 76.0) / 12.0)
+}
+
+/// The T60 in seconds of `key` released with `pedal`, read from the fall over `secs` from 50 ms
+/// after the note-off, against 60 dB per T60.
+fn released_t60(key: u8, pedal: f64, secs: f64) -> f64 {
+    let mut e = engine_with(&tones(), NATURAL_2S);
+    e.set_pedal(pedal, 0);
+    e.note_on(key, 127.0, 0);
+    render(&mut e, 4_800);
+    e.note_off(key, 0.0, 0);
+    let (x, _) = render(&mut e, 2 * 48_000);
+    let len = (secs * 48_000.0) as usize;
+    60.0 * secs / (level(&x, 2_400, 480) - level(&x, 2_400 + len, 480))
+}
+
+#[test]
+fn the_damper_strength_is_full_to_e6_half_on_f6_and_none_above() {
+    assert_eq!(damper_strength(21), 1.0);
+    assert_eq!(damper_strength(88), 1.0);
+    assert_eq!(damper_strength(89), 0.5);
+    assert_eq!(damper_strength(90), 0.0);
+    assert_eq!(damper_strength(127), 0.0);
+}
+
+#[test]
+fn f6_released_with_the_pedal_up_rings_for_the_geometric_mean_of_its_damped_and_natural_t60() {
+    let expected = (damper_t60(89).unwrap() * natural_t60_at(89)).sqrt();
+    let f6 = released_t60(89, 0.0, 0.5);
+    assert!(
+        (f6 / expected - 1.0).abs() < 0.12,
+        "F6 T60 {f6} s, expected {expected}"
+    );
+    let e6 = released_t60(88, 0.0, 0.05);
+    let f_sharp_6 = released_t60(90, 0.0, 0.5);
+    assert!(e6 < 0.2 && f6 > 5.0 * e6, "E6 {e6} s, F6 {f6} s");
+    assert!(
+        f_sharp_6 > 2.0 * f6,
+        "F#6 {f_sharp_6} s must ring free, F6 {f6} s"
+    );
+}
+
+#[test]
+fn a_half_damper_under_a_half_pedal_is_a_pedal_at_three_quarters() {
+    let expected = damper_t60(89).unwrap().powf(0.25) * natural_t60_at(89).powf(0.75);
+    let t60 = released_t60(89, 0.5, 1.0);
+    assert!(
+        (t60 / expected - 1.0).abs() < 0.12,
+        "T60 {t60} s, expected {expected}"
+    );
+}
+
+/// FNV-1a over the bits of the left channel.
+fn bits_hash(x: &[f32]) -> u64 {
+    x.iter().fold(0xcbf2_9ce4_8422_2325, |h, s| {
+        s.to_bits()
+            .to_le_bytes()
+            .iter()
+            .fold(h, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+    })
+}
+
+/// Pinned before the half damper was built: the keys either side of F6 sound as they did.
+#[test]
+fn e6_and_f_sharp_6_render_as_they_did_before_the_half_damper() {
+    let play = |key: u8| {
+        let mut e = engine_with(&tones(), NATURAL_2S);
+        e.set_pedal(0.3, 0);
+        e.note_on(key, 100.0, 0);
+        render(&mut e, 4_800);
+        e.note_off(key, 0.0, 0);
+        e.set_pedal(0.7, 1_000);
+        bits_hash(&render(&mut e, 24_000).0)
+    };
+    assert_eq!(play(88), 0x008032cf5bbf2dd5);
+    assert_eq!(play(90), 0x4d38f98b2c08f700);
 }
 
 #[test]

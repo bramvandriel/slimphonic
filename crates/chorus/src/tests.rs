@@ -40,6 +40,45 @@ fn db(a: f64, b: f64) -> f64 {
     10.0 * (a / b).log10()
 }
 
+/// One tine-like note: a fundamental, a bell partial near 7x that dies fast, a soft second
+/// partial; a short attack.
+pub(crate) fn tine(f0: f64, frames: usize, amp: f32) -> Vec<f32> {
+    (0..frames)
+        .map(|n| {
+            let t = n as f64 / SR as f64;
+            let tau = std::f64::consts::TAU;
+            let body = (tau * f0 * t).sin() * (-t * 1.1).exp()
+                + 0.25 * (tau * 2.0 * f0 * t).sin() * (-t * 1.8).exp()
+                + 0.12 * (tau * 7.1 * f0 * t).sin() * (-t * 9.0).exp();
+            (amp as f64 * (t / 0.004).min(1.0) * body) as f32
+        })
+        .collect()
+}
+
+/// A short Rhodes-like phrase then a chord, 6 s: (start s, MIDI note) of each tine.
+pub(crate) fn rhodes_phrase() -> Vec<f32> {
+    let frames = (6.0 * SR) as usize;
+    let notes = [
+        (0.0, 60),
+        (0.5, 64),
+        (1.0, 67),
+        (1.5, 71),
+        (2.5, 55),
+        (2.5, 62),
+        (2.5, 65),
+        (2.5, 69),
+    ];
+    let mut dry = vec![0.0f32; frames];
+    for (start, midi) in notes {
+        let at = (start * SR as f64) as usize;
+        let f0 = 440.0 * 2f64.powf((midi as f64 - 69.0) / 12.0);
+        for (d, s) in dry[at..].iter_mut().zip(tine(f0, frames - at, 0.18)) {
+            *d += s;
+        }
+    }
+    dry
+}
+
 /// The delay in samples each channel applies, read off a linear ramp: linear interpolation of
 /// a straight line is exact, so `n - y[n] / slope` is the delay at frame `n`. Frames before
 /// `skip` (the line filling, the mix ramp) are left out.
@@ -282,8 +321,9 @@ fn set_clamps_to_what_the_line_holds() {
     assert!(l.iter().chain(&r).all(|v| v.is_finite()));
 }
 
-/// A mix change crossfades over 10 ms: the output never steps by more than a little above
-/// what the input's own slope does (an unsmoothed switch would step by the wet-dry difference).
+/// A mix change ramps over 10 ms: the output never steps by more than a little above what
+/// the input's own slope does times the dry and the wet added at the middle of the law (twice
+/// the signal; an unsmoothed switch would step by the wet-dry difference, tens of times it).
 #[test]
 fn a_mix_change_makes_no_step_above_the_signals_own() {
     let mut c = chorus_with(SR, &ChorusSettings::electric_piano());
@@ -304,7 +344,7 @@ fn a_mix_change_makes_no_step_above_the_signals_own() {
             .map(|w| (w[1] - w[0]).abs())
             .fold(0.0, f32::max);
         assert!(
-            step <= own * 1.15,
+            step <= own * 2.3,
             "step {step} against the signal's own {own}"
         );
     }
@@ -509,7 +549,9 @@ fn fnv1a(values: &[f32]) -> u64 {
     })
 }
 
-/// Pins the piano's chorus sound: `ChorusSettings::electric_piano()` on a fixed input at mix 1.
+/// Pins the piano's chorus sound: `ChorusSettings::electric_piano()` on a fixed input at mix 0.5: the
+/// classic chorus the piano's knob tops out at, which pins the dry and the wet gain both (at
+/// mix 1 the dry gain is 0 and the dry path would not show).
 /// The LFO calls `f32::sin`, the platform's libm, so the hash pins Linux x86-64 (as
 /// `audio_decode`'s golden does). If a deliberate change moves it, update the constant and
 /// say so in the commit.
@@ -517,9 +559,127 @@ fn fnv1a(values: &[f32]) -> u64 {
 fn the_electric_piano_setting_renders_the_golden_hash() {
     let mut c = chorus_with(SR, &ChorusSettings::electric_piano());
     let (mut l, mut r) = (noise(32, 48_000, 0.5), noise(33, 48_000, 0.5));
-    run(&mut c, &mut l, &mut r, 1.0, 256);
+    run(&mut c, &mut l, &mut r, 0.5, 256);
     let hash = fnv1a(&l) ^ fnv1a(&r).rotate_left(1);
     assert_eq!(hash, GOLDEN, "got {hash:#018x}");
 }
 
-const GOLDEN: u64 = 0xf921_bb23_3bbf_c544;
+const GOLDEN: u64 = 0x7868_2e86_c7c4_870e;
+
+/// The settled output at mix 0.5 is the input plus the whole wet, at 0.25 the input plus half
+/// of it, at 1 the wet alone (the house law, `mix_law::dry_wet_gains`): the lines hear the
+/// input at every mix, so the wet is the same signal at each.
+#[test]
+fn the_settled_output_is_the_dry_and_the_wet_in_the_house_laws_gains() {
+    let x = noise(41, 24_000, 0.5);
+    let out = |mix: f32| {
+        let mut c = chorus_with(SR, &ChorusSettings::electric_piano());
+        let (mut l, mut r) = (x.clone(), x.clone());
+        run(&mut c, &mut l, &mut r, mix, 256);
+        l
+    };
+    let wet = out(1.0);
+    for (mix, dry_gain, wet_gain) in [(0.25, 1.0, 0.5), (0.5, 1.0, 1.0), (0.75, 0.5, 1.0)] {
+        let o = out(mix);
+        // Past the 10 ms smoothing and the line's filling.
+        let worst = (2_000..x.len())
+            .map(|n| (o[n] - (dry_gain * x[n] + wet_gain * wet[n])).abs())
+            .fold(0.0, f32::max);
+        assert!(worst < 1e-5, "mix {mix}: off by {worst}");
+    }
+}
+
+/// The level of the left channel against the input's, in dB, past the first 100 ms.
+fn level_change_db(input: &[f32], mix: f32) -> f64 {
+    let mut c = chorus_with(SR, &ChorusSettings::electric_piano());
+    let (mut l, mut r) = (input.to_vec(), input.to_vec());
+    run(&mut c, &mut l, &mut r, mix, 256);
+    db(power(&l[4800..]), power(&input[4800..]))
+}
+
+/// At the middle the delayed copy adds to the dry in power: about +3 dB, the hardware's
+/// classic chorus, and no make-up gain (the house law accepts the centre bump).
+#[test]
+fn the_level_rises_about_three_decibels_at_mix_half_on_noise_and_on_a_phrase() {
+    for (name, input) in [
+        ("noise", band_limited_noise(43, 8 * 48_000)),
+        ("phrase", rhodes_phrase()),
+    ] {
+        let half = level_change_db(&input, 0.5);
+        let one = level_change_db(&input, 1.0);
+        println!("{name}: mix 0.5 {half:+.2} dB, mix 1 {one:+.2} dB");
+        assert!((2.0..3.5).contains(&half), "{name}: {half:+.2} dB at 0.5");
+        assert!(one.abs() < 1.0, "{name}: {one:+.2} dB at 1");
+    }
+}
+
+/// The mono sum (L + R) at mix 0.5 against the input's, on a stereo input of unrelated
+/// channels and on a dual-mono one.
+#[test]
+fn the_mono_sum_at_mix_half_rises_by_what_dry_plus_wet_adds() {
+    let frames = 8 * 48_000;
+    let stereo = (
+        band_limited_noise(29, frames),
+        band_limited_noise(30, frames),
+    );
+    let mono = band_limited_noise(31, frames);
+    for (name, l0, r0, expected) in [
+        ("stereo noise", stereo.0, stereo.1, 2.0..3.5),
+        ("dual mono", mono.clone(), mono, 0.5..2.5),
+    ] {
+        let before = power(&mono_sum(&l0, &r0)[4800..]);
+        let (mut l, mut r) = (l0, r0);
+        let mut c = chorus_with(SR, &ChorusSettings::electric_piano());
+        run(&mut c, &mut l, &mut r, 0.5, 256);
+        let change = db(power(&mono_sum(&l, &r)[4800..]), before);
+        println!("{name} at mix 0.5: {change:+.2} dB");
+        assert!(expected.contains(&change), "{name}: {change:+.2} dB");
+    }
+}
+
+/// A slow sweep of the mix from 0 to 1 and back: on noise the level never dips below the dry's
+/// (the law keeps dry at full gain through the first half) and on a tone no step is larger
+/// than the loudest settled mix makes by itself.
+#[test]
+fn a_mix_sweep_makes_no_level_dip_and_no_step_above_the_loudest_settled_mix() {
+    let frames = 4 * 48_000;
+    let tone = sine(440.0, frames, 0.4, SR);
+    let max_step = |v: &[f32]| {
+        v.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
+    };
+    let settled = [0.5, 1.0].map(|mix| {
+        let mut c = chorus_with(SR, &ChorusSettings::electric_piano());
+        let (mut l, mut r) = (tone.clone(), tone.clone());
+        run(&mut c, &mut l, &mut r, mix, 256);
+        max_step(&l[4800..])
+    });
+    let loudest = settled[0].max(settled[1]);
+
+    let input = band_limited_noise(47, frames);
+    for (name, x) in [("tone", &tone), ("noise", &input)] {
+        let mut c = chorus_with(SR, &ChorusSettings::electric_piano());
+        let (mut l, mut r) = (x.clone(), x.clone());
+        let blocks = frames / 256;
+        for (i, (l, r)) in l.chunks_mut(256).zip(r.chunks_mut(256)).enumerate() {
+            // Up over the first half, down over the second.
+            let t = i as f32 / (blocks as f32 / 2.0);
+            c.process_stereo(l, r, if t <= 1.0 { t } else { 2.0 - t });
+        }
+        // A pure tone's comb can cancel at any one moment, so the level is read on noise.
+        if name == "noise" {
+            for (w, window) in l[4800..].chunks(4800).enumerate() {
+                let rel = db(power(window), power(&x[4800 + w * 4800..][..window.len()]));
+                assert!(rel > -0.5, "window {w} is {rel:.2} dB against the dry");
+            }
+        }
+        if name == "tone" {
+            assert!(
+                max_step(&l[4800..]) <= loudest * 1.05,
+                "step {} against {loudest}",
+                max_step(&l[4800..])
+            );
+        }
+    }
+}

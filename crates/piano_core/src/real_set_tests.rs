@@ -141,3 +141,32 @@ fn bench_i16_read() {
     );
     let _ = source.len();
 }
+
+/// `SLIMPHONIC_PIANO_SET=<set folder> cargo test --release engine_new_on_real_set -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn engine_new_on_real_set() {
+    let Some(dir) = std::env::var_os("SLIMPHONIC_PIANO_SET") else {
+        println!("SLIMPHONIC_PIANO_SET is not set: nothing to time");
+        return;
+    };
+    let set = std::sync::Arc::new(SoundSet::load(dir.as_ref()).expect("the real set loads"));
+    let mut times: Vec<f64> = (0..5)
+        .map(|_| {
+            let t = Instant::now();
+            black_box(crate::Engine::new(
+                set.clone(),
+                crate::Caps::default(),
+                48_000.0,
+            ));
+            t.elapsed().as_secs_f64()
+        })
+        .collect();
+    times.sort_by(|a, b| a.total_cmp(b));
+    println!(
+        "{}: Engine::new median {:.2} ms of 5 (best {:.2} ms)",
+        set.name,
+        1e3 * median(&times),
+        1e3 * times[0]
+    );
+}

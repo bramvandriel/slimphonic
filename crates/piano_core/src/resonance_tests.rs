@@ -1,4 +1,5 @@
 use crate::manifest::LoopPoints;
+use crate::resonance::string_damping;
 use crate::test_support::{partials, render, write_set, SampleSpec};
 use crate::{Caps, Engine, SoundSet};
 use std::sync::Arc;
@@ -260,7 +261,7 @@ fn the_soft_pedal_lowers_the_level_by_three_db() {
     let set = harmonic(true, 1.0);
     let play_soft = |soft: f64| {
         play(&set, 0.0, 0.5, &[], &|e| {
-            e.set_soft(soft, 0);
+            e.set_soft(soft);
             strike(e);
         })
     };
@@ -285,7 +286,7 @@ fn the_soft_pedal_darkens_a_note_between_two_different_layers() {
         crate::test_support::load_layers(RATE, &[30, 100], &["d.wav", "b.wav"], vec![dark, bright]);
     let played = |soft: f64| {
         play(&set, 0.0, 0.6, &[], &|e| {
-            e.set_soft(soft, 0);
+            e.set_soft(soft);
             e.note_on(40, 90.0, 0);
         })
     };
@@ -299,8 +300,8 @@ fn the_soft_pedal_darkens_a_note_between_two_different_layers() {
 fn a_soft_pedal_released_before_a_note_leaves_it_bit_exact() {
     let set = harmonic(true, 1.0);
     let with = play(&set, 0.5, 0.5, &[], &|e| {
-        e.set_soft(1.0, 0);
-        e.set_soft(0.0, fr(0.05));
+        e.set_soft(1.0);
+        e.set_soft(0.0);
         strike(e);
     });
     let without = play(&set, 0.5, 0.5, &[], &strike);
@@ -313,7 +314,7 @@ fn two_hundred_fifty_six_sostenuto_events_in_one_block_are_coalesced_like_the_pe
     let mut e = engine(&set, 0.5);
     for i in 0..256usize {
         e.set_sostenuto(i as f64 / 255.0, i);
-        e.set_soft(i as f64 / 255.0, i);
+        e.set_soft(i as f64 / 255.0);
     }
     let sost = e.resonance.coalesced_events(256);
     assert!((7..=8).contains(&sost), "{sost}");
@@ -371,12 +372,12 @@ fn blocks_split_anywhere_equal_one_block_bit_for_bit_with_all_three_pedals_movin
         e.note_on(47, 80.0, fr(0.13));
         e.set_pedal(1.0, fr(0.12));
         e.set_sostenuto(1.0, fr(0.2));
-        e.set_soft(1.0, fr(0.21));
+        e.set_soft(1.0);
         e.note_off(52, 0.0, fr(0.3));
         e.note_off(40, 0.0, fr(0.31));
         e.set_pedal(0.4, fr(0.5));
         e.set_sostenuto(0.0, fr(0.55));
-        e.set_soft(0.0, fr(0.58));
+        e.set_soft(0.0);
         e.note_on(59, 90.0, fr(0.6));
     };
     let whole = play(&set, 0.8, 1.0, &[], &script);
@@ -405,7 +406,7 @@ fn the_pedals_keys_resonance_and_render_allocate_nothing() {
     for i in 0..60u8 {
         e.set_pedal(f64::from(i % 3) / 2.0, usize::from(i));
         e.set_sostenuto(f64::from(i % 2), usize::from(i));
-        e.set_soft(f64::from(i % 2), usize::from(i) + 1);
+        e.set_soft(f64::from(i % 2));
         e.hold_silently(50 + i % 5, usize::from(i));
         e.note_on(40 + i % 4, 60.0 + f64::from(i), usize::from(i));
         e.set_resonance(f64::from(i % 4) / 3.0 + 0.1);
@@ -440,4 +441,16 @@ fn a_fortissimo_chord_repeated_with_the_pedal_down_keeps_the_bank_in_its_level_b
     let (b, d) = (rms_db(&part, 1.0, 3.5), rms_db(&dry, 1.0, 3.5));
     eprintln!("bank {:.1} dB re dry rms at Resonance 1", b - d);
     assert!(b - d <= -11.5, "{} dB", b - d);
+}
+
+#[test]
+fn the_string_of_f6_is_half_free_and_those_below_it_damped_and_above_it_free() {
+    assert_eq!(string_damping(88, false, 0.0), 1.0);
+    assert_eq!(string_damping(89, false, 0.0), 0.5);
+    assert_eq!(string_damping(90, false, 0.0), 0.0);
+    // The pedal lifts a part-strength damper in proportion; a held or caught key is free.
+    assert_eq!(string_damping(89, false, 0.5), 0.25);
+    assert_eq!(string_damping(89, false, 1.0), 0.0);
+    assert_eq!(string_damping(40, false, 0.5), 0.5);
+    assert_eq!(string_damping(89, true, 0.0), 0.0);
 }

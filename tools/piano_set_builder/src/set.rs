@@ -10,6 +10,7 @@ use crate::measure::{fit_decay, normalise_peak, root_cents, Cents};
 use crate::noises;
 use crate::select::{choose_layers, layer_ranges, read_level_factors, scan_source, SourceNote};
 use crate::tail::{splice_tail, tail_db, TAIL_EXCESS_DB};
+use piano_core::balance::write_balanced;
 use piano_core::manifest::{Layer, Manifest, Root, Sample, VERSION};
 use serde::Deserialize;
 
@@ -300,13 +301,7 @@ fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), Strin
             }
             let gain = normalise_peak(&mut cut).map_err(|e| format!("{label}: {e}"))?;
             let file = encode(&stem, args.codec, d.channels, d.sample_rate, &cut)?;
-            samples.push(Sample {
-                file,
-                frames: (cut.len() / ch) as u64,
-                gain,
-                loop_points: lp,
-                decay,
-            });
+            samples.push(Sample::new(file, (cut.len() / ch) as u64, gain, lp, decay));
         }
         log.extend(stored);
         roots.push(Root {
@@ -337,7 +332,7 @@ fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), Strin
             None
         }
     };
-    let manifest = Manifest {
+    let mut manifest = Manifest {
         version: VERSION,
         name: id.name,
         sample_rate,
@@ -348,6 +343,6 @@ fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), Strin
         roots,
         noises,
     };
-    manifest.write(&args.out.join("manifest.json"))?;
+    write_balanced(&args.out, &mut manifest)?;
     Ok((manifest, log))
 }

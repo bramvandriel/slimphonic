@@ -6,7 +6,7 @@
 //! lane, key presses) or lands on the grid (a voice beginning or ending), so a block cut
 //! anywhere renders the same samples. No allocation, lock or system call after `new`.
 
-use crate::damper::{PedalLane, HIGHEST_DAMPED_KEY, LOWEST_KEY};
+use crate::damper::{damper_strength, PedalLane, LOWEST_KEY};
 use crate::frame_queue::{FrameQueue, Overflow};
 use crate::grid::GRID_LEN;
 use crate::keymap;
@@ -58,6 +58,16 @@ pub struct Resonance {
     keys: FrameQueue<KeyEvent, KEY_EVENTS>,
     key_last: u64,
     input: [f32; GRID_LEN],
+}
+
+/// How damped the string of `key` is (0 free, 1 fully damped): free while the key is held or
+/// caught, else the key's damper strength, less what the pedal lifts.
+pub(crate) fn string_damping(key: u8, free: bool, pedal: f32) -> f32 {
+    if free {
+        0.0
+    } else {
+        damper_strength(key) as f32 * (1.0 - pedal.clamp(0.0, 1.0))
+    }
 }
 
 impl Resonance {
@@ -194,15 +204,9 @@ impl Resonance {
         }
         for k in 0..KEYS {
             let key = usize::from(LOWEST_KEY) + k;
-            let free = self.held[key] || self.caught[key] || key > usize::from(HIGHEST_DAMPED_KEY);
-            self.bank.set_damped(
-                k,
-                if free {
-                    0.0
-                } else {
-                    1.0 - pedal.clamp(0.0, 1.0)
-                },
-            );
+            let free = self.held[key] || self.caught[key];
+            self.bank
+                .set_damped(k, string_damping(key as u8, free, pedal));
             self.bank.set_skip(k, self.sounding[key]);
         }
     }

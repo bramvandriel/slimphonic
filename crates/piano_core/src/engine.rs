@@ -3,18 +3,17 @@
 //! level comes from the Touch law. Every array is sized in `new`; `note_on`, `note_off` and
 //! `render` allocate nothing and take no lock.
 //!
-//! Calling rules, for every event method (`note_on`, `note_off`, `hold_silently`, `set_pedal`,
-//! `set_sostenuto`, `set_soft`): `frame` is an offset into the next `render` block, and events
-//! must come in order of frame, across all kinds; a later call with an earlier frame is applied
-//! at the later one. A key above 127 does nothing. `set_width` snaps to its value while nothing
-//! has been rendered yet (a project's first block), and glides from then on.
+//! Calling rules, for every event method that takes a frame (`note_on`, `note_off`,
+//! `hold_silently`, `set_pedal`, `set_sostenuto`; `set_soft` takes none, only a note-on reads
+//! it): `frame` is an offset into the next `render` block, and events must come in order of
+//! frame, across all kinds; a later call with an earlier frame is applied at the later one. A
+//! key above 127 does nothing. `set_width` snaps to its value while nothing has been rendered
+//! yet (a project's first block), and glides from then on.
 
 use crate::ageing::{self, Rate};
-use crate::brightness;
 use crate::damper::{self, PedalLane};
 use crate::grid;
 use crate::keymap::{self, KeyPlan};
-use crate::levels;
 use crate::manifest::Decay;
 use crate::morph::{self, Part, MAX_BLEND_PAIRS};
 use crate::noise::NoiseBank;
@@ -60,8 +59,6 @@ pub struct Engine {
     set: Arc<SoundSet>,
     keys: [KeyPlan; 128],
     /// Per root and layer (root-major) the factor that equalises a root's layers.
-    trims: Box<[f32]>,
-    tilts: brightness::Tilts,
     /// Twice the polyphony and room for every blend pair's second voice: a stolen voice keeps
     /// its slot for its fade while the new note takes another.
     voices: Box<[Voice]>,
@@ -164,8 +161,6 @@ impl Engine {
             variation: Variation::new(caps.variation),
             width: Smoother::new(DEFAULT_WIDTH, sample_rate),
             stereo: set.channels == 2,
-            trims: levels::layer_trims(&set),
-            tilts: brightness::Tilts::measure(&set),
             centres: set.layers.iter().map(|l| l.velocity_centre).collect(),
             resonance: Resonance::new(&set, sample_rate),
             noise: NoiseBank::new(&set, sample_rate),
@@ -258,8 +253,8 @@ impl Engine {
 
     /// The soft pedal (CC67, 0..1): notes that start after it are softer (-3 dB), darker
     /// (-3 dB tilt) and play a velocity 0.1 lower, all times the value. Only a note-on reads it,
-    /// and events come in frame order, so the frame does not matter and is not kept.
-    pub fn set_soft(&mut self, value: f64, _frame: usize) {
+    /// and events come in frame order, so it takes no frame.
+    pub fn set_soft(&mut self, value: f64) {
         self.soft = value.clamp(0.0, 1.0) as f32;
     }
 
@@ -364,7 +359,7 @@ impl Engine {
             (velocity - resonance::SOFT_VELOCITY * soft).max(1.0),
             self.tone,
         );
-        let mut morph = morph::plan(x, self.tilts.gaps(plan.root));
+        let mut morph = morph::plan(x, &self.set.roots[plan.root].gaps);
         morph.near.tilt_db += resonance::SOFT_TILT_DB * soft;
         if let Some(far) = &mut morph.far {
             far.tilt_db += resonance::SOFT_TILT_DB * soft;
@@ -394,8 +389,7 @@ impl Engine {
         };
         let fade_frames = self.blend_fade_frames;
         let coherence = far.map_or(0.0, |f| {
-            self.tilts
-                .coherence(plan.root, f.layer.min(morph.near.layer))
+            self.set.roots[plan.root].coherence[f.layer.min(morph.near.layer)]
         });
         let pair = || {
             far.map(|f| Pair {
@@ -535,8 +529,7 @@ impl Engine {
         voice.gain = touch::level(note.velocity, self.touch)
             * note.soft_gain
             * sample.gain
-            * self.trims[plan.root * self.set.layers.len() + part.layer]
-            * self.tilts.level_keep(plan.root, part.layer, part.tilt_db)
+            * sample.level_keep(part.tilt_db)
             * note.strike.gain
             * if unison { self.unison_gain } else { 1.0 };
         voice.age = note.age;
@@ -561,6 +554,7 @@ impl Engine {
                 width::key_position(key)
             },
             damper: self.dampers[usize::from(key)],
+            damper_strength: damper::damper_strength(key),
             pedal: self.pedal,
             tilt: (db_to_gain_f64(part.tilt_db) - 1.0) as f32,
             high_pass: self.high_pass,

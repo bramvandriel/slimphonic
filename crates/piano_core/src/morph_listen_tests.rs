@@ -96,14 +96,12 @@ fn listen_morph() {
             .map(|l| l.velocity_centre)
             .collect::<Vec<_>>()
     );
-    let tilts = crate::brightness::Tilts::measure(&set);
     let root_of = |key: u8| set.roots.iter().position(|r| r.midi.abs_diff(key) <= 1);
     for key in [60u8, 84] {
         if let Some(r) = root_of(key) {
             println!(
                 "tilt between layers at root {}: {:?} dB",
-                set.roots[r].midi,
-                tilts.gaps(r)
+                set.roots[r].midi, set.roots[r].gaps
             );
         }
     }

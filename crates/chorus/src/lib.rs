@@ -1,5 +1,6 @@
 //! A stereo chorus: each channel is read from its own modulated delay line, the two
-//! modulations a set phase apart, crossfaded with the dry signal by a smoothed mix.
+//! modulations a set phase apart, mixed with the dry signal by the house dry/wet law
+//! (`mix_law::dry_wet_gains`) under a smoothed mix.
 //!
 //! The shape is `warmth::Warmth`'s: the character is set with [`Chorus::set`], the knob
 //! travels with each block ([`Chorus::process_stereo`]'s `mix`). Settings are a
@@ -9,6 +10,7 @@
 //! Real-time safe: everything is allocated in [`Chorus::new`].
 
 use delay_line::{DelayLine, Lfo};
+use mix_law::dry_wet_gains;
 
 /// The longest delay the lines are sized for, base plus depth, in milliseconds.
 pub const MAX_DELAY_MS: f32 = 40.0;
@@ -271,7 +273,11 @@ impl Chorus {
     }
 
     /// Processes a stereo block in place; the slices have one length. `mix` 0..1 is the
-    /// knob's target for this block (non-finite reads as 0), reached in [`MIX_RAMP_MS`].
+    /// knob's target for this block (non-finite reads as 0), reached in [`MIX_RAMP_MS`]. The
+    /// smoothed mix goes through the house law: from 0 to 0.5 the dry stays at full gain while
+    /// the wet rises to full (the classic chorus, dry and wet in equal parts, about 3 dB
+    /// louder than the dry), from 0.5 to 1 the dry fades out towards pure vibrato. A piano
+    /// that wants the chorus and never the vibrato maps its Chorus knob 0..1 onto mix 0..0.5.
     /// While the mix has settled at 0 the signal is left untouched.
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32], mix: f32) {
         debug_assert_eq!(left.len(), right.len());
@@ -308,8 +314,9 @@ impl Chorus {
             // low-pass (and avoids `DelayLine::read`'s once-per-lap error at the wrap).
             let wet_l = self.lines[0].read_lagrange3(delay_l);
             let wet_r = self.lines[1].read_lagrange3(delay_r);
-            *l += m * (wet_l - *l);
-            *r += m * (wet_r - *r);
+            let (dry, wet) = dry_wet_gains(m);
+            *l = dry * *l + wet * wet_l;
+            *r = dry * *r + wet * wet_r;
         }
     }
 

@@ -11,6 +11,7 @@ publish = false
 
 [dependencies]
 delay_line = { path = "../delay_line" }
+mix_law = { path = "../mix_law" }
 
 [dev-dependencies]
 alloc_counter = { path = "../alloc_counter" }

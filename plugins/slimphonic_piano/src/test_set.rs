@@ -2,6 +2,7 @@
 //! memory and its folder removed at once, so the parallel tests share one set and nothing is left
 //! on disk.
 
+use piano_core::balance::write_balanced;
 use piano_core::manifest::{Decay, Layer, LoopPoints, Manifest, Root, Sample, VERSION};
 use piano_core::SoundSet;
 use std::cell::Cell;
@@ -43,22 +44,22 @@ fn build() -> Arc<SoundSet> {
                 })
                 .collect();
             wav_writer::write_wav_f32(&dir.join(&file), 2, RATE, &audio).expect("write a file");
-            samples.push(Sample {
+            samples.push(Sample::new(
                 file,
-                frames: FRAMES as u64,
-                gain: 1.5,
-                loop_points: Some(LoopPoints {
+                FRAMES as u64,
+                1.5,
+                Some(LoopPoints {
                     start: u64::from(RATE / 10),
                     end: FRAMES as u64,
                     seam_mismatch: 0.1,
                 }),
-                decay: Some(Decay {
+                Some(Decay {
                     a: 1.0,
                     tau1_secs: 1e6,
                     tau2_secs: 1e6,
                     from_strike: false,
                 }),
-            });
+            ));
         }
         roots.push(Root {
             midi,
@@ -66,7 +67,7 @@ fn build() -> Arc<SoundSet> {
             samples,
         });
     }
-    Manifest {
+    let mut manifest = Manifest {
         version: VERSION,
         name: "synthetic".into(),
         sample_rate: RATE,
@@ -82,8 +83,7 @@ fn build() -> Arc<SoundSet> {
             .collect(),
         roots,
         noises: None,
-    }
-    .write(&dir.join("manifest.json"))
-    .expect("write the manifest");
+    };
+    write_balanced(dir.path(), &mut manifest).expect("write the balanced manifest");
     Arc::new(SoundSet::load(dir.path()).expect("the test set loads"))
 }

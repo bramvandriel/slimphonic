@@ -4,6 +4,7 @@
 use crate::equal_power::correlated_gains;
 use crate::manifest::{Decay, Layer, LoopPoints, Manifest, NoiseSample};
 use crate::source::LoopedI16;
+use decibel::db_to_gain_f64;
 use dither::TpdfDither;
 use std::collections::HashMap;
 use std::path::Path;
@@ -53,9 +54,19 @@ pub struct SetSample {
     pub gain: f32,
     pub loop_points: Option<LoopPoints>,
     pub decay: Option<Decay>,
+    /// The power terms `[r1, r2]` of a brightness shelf on this sample (`manifest::Sample`).
+    pub shelf_power: [f32; 2],
 }
 
 impl SetSample {
+    /// The gain that keeps this layer's level under a shelf of `tilt_db` (over the first
+    /// 200 ms).
+    pub(crate) fn level_keep(&self, tilt_db: f64) -> f32 {
+        let e = (db_to_gain_f64(tilt_db) - 1.0) as f32;
+        let [r1, r2] = self.shelf_power;
+        1.0 / (1.0 + 2.0 * e * r1 + e * e * r2).max(1e-6).sqrt()
+    }
+
     /// A voice's source for one channel of this sample.
     pub fn source(&self, channel: usize) -> LoopedI16<'_> {
         LoopedI16::new(
@@ -98,6 +109,11 @@ pub struct SetRoot {
     pub cents: f32,
     /// One per layer, in layer order.
     pub samples: Vec<SetSample>,
+    /// Per gap between neighbouring layers, the shelf in dB that takes the lower to the
+    /// upper's brightness.
+    pub gaps: Box<[f32]>,
+    /// Per gap, the correlation of the two layers' first 200 ms.
+    pub coherence: Box<[f32]>,
 }
 
 #[derive(Debug)]
@@ -177,6 +193,16 @@ impl SoundSet {
             .map(|root| SetRoot {
                 midi: root.midi,
                 cents: root.cents,
+                gaps: root
+                    .samples
+                    .iter()
+                    .filter_map(|s| s.tilt_to_next_db)
+                    .collect(),
+                coherence: root
+                    .samples
+                    .iter()
+                    .filter_map(|s| s.coherence_to_next)
+                    .collect(),
                 samples: root
                     .samples
                     .iter()
@@ -185,6 +211,7 @@ impl SoundSet {
                         gain: s.gain,
                         loop_points: s.loop_points,
                         decay: s.decay,
+                        shelf_power: s.shelf_power,
                     })
                     .collect(),
             })

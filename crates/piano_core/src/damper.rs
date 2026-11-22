@@ -12,11 +12,15 @@ use crate::frame_queue::{FrameQueue, Overflow};
 use crate::grid::GRID;
 
 /// The T60 of the lowest damped key (A0) and of the highest (F6), in seconds; between them it
-/// moves geometrically with the key, above F6 there is no damper.
+/// moves geometrically with the key, above F6 there is no damper (F6's acts at half strength,
+/// `damper_strength`).
 pub const T60_LOWEST_S: f64 = 0.4;
 pub const T60_HIGHEST_S: f64 = 0.1;
 pub const LOWEST_KEY: u8 = 21;
+/// The highest key with any damper (F6): the one above E6's full dampers, a half damper.
 pub const HIGHEST_DAMPED_KEY: u8 = 89;
+/// The strength of F6's half damper.
+const HALF_DAMPER: f64 = 0.5;
 /// A decay slower than this (T60 of a minute) is taken as that: the geometric mean of a
 /// damper and a note that does not decay needs a finite natural rate.
 const SLOWEST_NATURAL_T60_S: f64 = 60.0;
@@ -32,6 +36,17 @@ pub(crate) fn damper_t60(key: u8) -> Option<f64> {
     })
 }
 
+/// How much of the damper acts on `key`: 1 up to E6, 0.5 on F6, 0 above. The source instrument
+/// (a Yamaha C5) has full dampers up to E6, a half damper on F6 and none from F#6 up. A half
+/// damper falls at the geometric mean of the damped and the natural T60, as a half pedal does.
+pub(crate) fn damper_strength(key: u8) -> f64 {
+    match key {
+        ..HIGHEST_DAMPED_KEY => 1.0,
+        HIGHEST_DAMPED_KEY => HALF_DAMPER,
+        _ => 0.0,
+    }
+}
+
 /// The damper's fall for `key` in nepers per frame at `host_rate`; 0 where there is none.
 pub(crate) fn damper_rate(key: u8, host_rate: f64) -> f64 {
     damper_t60(key).map_or(0.0, |t60| NEPERS_60_DB / (t60 * host_rate))
@@ -41,6 +56,7 @@ pub(crate) fn damper_rate(key: u8, host_rate: f64) -> f64 {
 #[derive(Clone, Copy, Debug)]
 pub struct Damping {
     damper: f64,
+    strength: f64,
     pedal: f32,
     released: bool,
     x: f64,
@@ -48,9 +64,10 @@ pub struct Damping {
 }
 
 impl Damping {
-    pub(crate) fn new(damper: f64, pedal: f32) -> Self {
+    pub(crate) fn new(damper: f64, strength: f64, pedal: f32) -> Self {
         Self {
             damper,
+            strength,
             pedal,
             released: false,
             x: 1.0,
@@ -85,12 +102,13 @@ impl Damping {
     }
 
     fn recompute(&mut self, natural: f64, host_rate: f64) {
-        if self.damper <= 0.0 {
+        if self.strength <= 0.0 {
             self.step = 1.0;
             return;
         }
         let slowest = NEPERS_60_DB / (SLOWEST_NATURAL_T60_S * host_rate);
-        let p = f64::from(self.pedal);
+        // A part-strength damper acts as a pedal already that far down.
+        let p = 1.0 - self.strength * (1.0 - f64::from(self.pedal));
         let total = self.damper.powf(1.0 - p) * natural.max(slowest).powf(p);
         self.step = (-(total - natural).max(0.0)).exp();
     }

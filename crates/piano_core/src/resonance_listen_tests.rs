@@ -48,7 +48,7 @@ fn render_phrase(
             Ev::Hold(k) => e.hold_silently(k, at(t)),
             Ev::Pedal(p) => e.set_pedal(p, at(t)),
             Ev::Sost(p) => e.set_sostenuto(p, at(t)),
-            Ev::Soft(p) => e.set_soft(p, at(t)),
+            Ev::Soft(p) => e.set_soft(p),
         }
     }
     let frames = at(secs);

@@ -6,6 +6,15 @@
 //! The hashes pin Linux x86-64 (`x86-64-v2`), as `audio_decode`'s golden does: another
 //! target's libm may round a `sin` or `exp2` differently. A deliberate change of the sound
 //! updates them in the same commit, with the reason in its message.
+//!
+//! K3 moved the layer trim from the engine into the sets' `gain` (`balance.rs`): the same
+//! factor, but multiplied into the gain before the voice's product instead of inside it, so
+//! the f32 rounding differs. Rendered before and after, the four outputs differ by at most one
+//! ulp of the peak (1.2e-7), so the hashes were re-pinned once for that.
+//!
+//! K3's half damper on F6 re-pinned them again: no scenario plays F6, but the resonance bank
+//! has a string there, which is now half free, so the bank's output changed (E6 and F#6 render
+//! as before: `damper_tests`).
 
 use crate::test_support::{NoiseSpec, ToneSet};
 use crate::{Caps, Engine, SoundSet};
@@ -118,7 +127,7 @@ fn render_scenario(file_rate: u32, channels: u16, host_rate: u32) -> u64 {
                 Ev::Off(key) => engine.note_off(key, 64.0, 0),
                 Ev::Pedal(v) => engine.set_pedal(v, 0),
                 Ev::Sostenuto(v) => engine.set_sostenuto(v, 0),
-                Ev::Soft(v) => engine.set_soft(v, 0),
+                Ev::Soft(v) => engine.set_soft(v),
                 Ev::Hold(key) => engine.hold_silently(key, 0),
                 Ev::Width(w) => engine.set_width(w),
             }
@@ -141,20 +150,20 @@ fn render_scenario(file_rate: u32, channels: u16, host_rate: u32) -> u64 {
 
 #[test]
 fn the_stereo_48_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(48_000, 2, 44_100), 0x7a613402b3980952);
+    assert_eq!(render_scenario(48_000, 2, 44_100), 0xc80bc3fb43649424);
 }
 
 #[test]
 fn the_stereo_48_khz_set_at_48_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(48_000, 2, 48_000), 0x1948967f1f698ff1);
+    assert_eq!(render_scenario(48_000, 2, 48_000), 0xfd262543477b0883);
 }
 
 #[test]
 fn the_mono_32_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(32_000, 1, 44_100), 0x3d8161e27abd3009);
+    assert_eq!(render_scenario(32_000, 1, 44_100), 0x5fa7ec34dbb005bb);
 }
 
 #[test]
 fn the_mono_32_khz_set_at_48_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(32_000, 1, 48_000), 0xd5560e2127e544c4);
+    assert_eq!(render_scenario(32_000, 1, 48_000), 0x2e67dd456515b79f);
 }

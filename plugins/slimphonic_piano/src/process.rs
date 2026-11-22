@@ -341,7 +341,7 @@ impl AudioState {
             }
             CC_SUSTAIN => engine.set_pedal(value, 0),
             CC_SOSTENUTO => engine.set_sostenuto(value, 0),
-            CC_SOFT => engine.set_soft(value, 0),
+            CC_SOFT => engine.set_soft(value),
             _ => {}
         }
     }

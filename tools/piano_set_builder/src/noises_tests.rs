@@ -215,7 +215,8 @@ pub(crate) fn grand_with_noises(dir: &TestDir) -> std::path::PathBuf {
     let set = dir.join("grand");
     std::fs::create_dir_all(&set).unwrap();
     let sample = |file: &str, gain: f32| {
-        std::fs::write(set.join(file), file).unwrap();
+        // A real file: a set that borrows from this grand is measured by loading it.
+        wav_writer::write_wav_f32(&set.join(file), 1, RATE, &[0.1; 100]).unwrap();
         NoiseSample {
             file: file.to_string(),
             frames: 100,
@@ -237,13 +238,13 @@ pub(crate) fn grand_with_noises(dir: &TestDir) -> std::path::PathBuf {
         roots: vec![piano_core::manifest::Root {
             midi: 21,
             cents: 0.0,
-            samples: vec![piano_core::manifest::Sample {
-                file: "m021_l0.ogg".into(),
-                frames: 100,
-                gain: 1.0,
-                loop_points: None,
-                decay: None,
-            }],
+            samples: vec![piano_core::manifest::Sample::new(
+                "m021_l0.ogg".into(),
+                100,
+                1.0,
+                None,
+                None,
+            )],
         }],
         noises: Some(Noises {
             sample_rate: RATE,
@@ -271,7 +272,10 @@ fn borrowed_noises_are_copied_into_the_set_six_decibels_lower() {
     assert!((n.pedal_down[0].gain - 0.02 * factor).abs() < 1e-7);
     assert!((n.pedal_up[0].gain - 0.04 * factor).abs() < 1e-7);
     for f in ["n_rel021.ogg", "n_down1.ogg", "n_up1.ogg"] {
-        assert_eq!(std::fs::read(out.join(f)).unwrap(), f.as_bytes());
+        assert_eq!(
+            std::fs::read(out.join(f)).unwrap(),
+            std::fs::read(from.join(f)).unwrap()
+        );
     }
     assert_eq!(n.sample_rate, RATE);
 }

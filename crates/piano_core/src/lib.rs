@@ -5,14 +5,13 @@
 //! timbre morph between velocity layers).
 
 mod ageing;
-mod brightness;
+pub mod balance;
 mod damper;
 mod engine;
 mod equal_power;
 mod frame_queue;
 mod grid;
 mod keymap;
-mod levels;
 pub mod manifest;
 mod morph;
 mod noise;

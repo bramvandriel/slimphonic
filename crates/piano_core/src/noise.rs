@@ -6,14 +6,14 @@
 //! Which noise starts when is the plan's rule (B2 step 6), read against the source's own
 //! SFZ (`trigger=release_key`, no re-pitch, the pedal noises on CC64's two ends):
 //! - a release noise starts at a note-off of a held key with the pedal below 0.5, for a key
-//!   at or below F6 (the keys with a damper);
+//!   with a damper (up to F6, a half damper at F6, still a fall);
 //! - the dampers that fall together when the pedal comes up are the pedal-up noise's job;
 //! - the pedal's down noise starts when CC64 rises past 0.6, the up noise when it falls past
 //!   0.4, so a half pedal hovering at 0.5 starts none;
 //! - the level is Mechanics times the release velocity (0 counts as 64), and the set's own
 //!   gain carries the source's level, so Mechanics 1 is the level the source plays it at.
 
-use crate::damper::HIGHEST_DAMPED_KEY;
+use crate::damper::damper_strength;
 use crate::frame_queue::{FrameQueue, Overflow};
 use crate::set::{SetNoises, SoundSet};
 use crate::width;
@@ -163,7 +163,7 @@ impl NoiseBank {
     /// with a damper and no pedal under it makes its release noise. Calls come in frame order.
     pub(crate) fn key_up(&mut self, key: u8, velocity: f64, frame: u64, pedal: f32, width: f32) {
         let was_held = std::mem::replace(&mut self.held[usize::from(key)], false);
-        if !was_held || key > HIGHEST_DAMPED_KEY || pedal >= 0.5 || self.mechanics == 0.0 {
+        if !was_held || damper_strength(key) == 0.0 || pedal >= 0.5 || self.mechanics == 0.0 {
             return;
         }
         let Some(sample) = self.release_of[usize::from(key)] else {
