@@ -24,7 +24,7 @@ robustness".
 | `clock_drift.rs` | `DriftFit`, `RelativeDrift`, `relative_drift`: clock drift between the output and each capture device. |
 | `clock_drift/live_tests.rs` | Test-only, ignored: live measurement of capture-device drift and capture-time steadiness on this machine. |
 | `clock_drift/tests.rs` | Test-only: drift fitting tests, and the `Jitter` source other tests share. |
-| `take_drift.rs` | `FitMark`, `DriftReading`, `reading`: drift correction of a take's frames on the no-JACK fallback. |
+| `take_drift.rs` | `FitMark`, `DriftReading`, `reading`: drift correction of a take's frames on the no-JACK fallback, and `TrimTrack` / `with_trim`, the phase lock's trim (Ableton Link, Follow MIDI clock) folded into the same resampling pass. |
 | `take_drift/tests.rs` | Test-only: take drift correction. |
 | `take_timing.rs` | `TransportStamps`, `StartAnchor`, `StopAnchor`, `resolve_start`: frame-stamped take start and stop on the device clock. |
 | `take_writer.rs` | `TakeWriter`, `TakeSink`: writes a Recording track's input to a WAV in `samples/`; take naming and numbering. |
@@ -100,7 +100,10 @@ robustness".
   measured between start and stop, and the writer then resamples the file onto
   the output's clock, a Kaiser-windowed sinc, about -100 dB to 20 kHz; a
   device not clearly drifting, at least 8 frames and a significant rate the
-  same way, is cut exactly as before)
+  same way, is cut exactly as before). `TrimTrack` records the phase lock's trim steps over a
+  take (`DriftCorrection::with_trim`): the same pass also stretches the file to the project
+  time it covers, and a take with no trim is left bit for bit; a take recorded from an
+  internal route is not corrected
 
 ## Input gain
 

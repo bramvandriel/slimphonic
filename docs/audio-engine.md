@@ -68,7 +68,7 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   before the anchor is heard, `begin_block` renders it as stopped (silence from the tracks, no
   notes, playhead unmoved) and puts the seek back with `compare_exchange` on `pending_seek`, so
   a newer GUI post wins; the anchor is only read, never taken, while held. An anchor more than
-  `MAX_ANCHOR_AHEAD_NS` (2 s, or the limit `seek_anchored_within` names: a Link launch) ahead is not waited for (applied at once, as one that old is). An anchor
+  the anchor's own limit ahead (`pending_anchor_ahead_ns`, set by the caller that posted it: `seek_anchored` passes `MAX_ANCHOR_AHEAD_NS`, 2 s, and an Ableton Link launch passes `seek_anchored_within` two bars plus 1 s) is not waited for (applied at once, as one that old is). The hold applies also while the transport does not play yet (the caller posts the seek first and plays after, and a block between must not take the seek and lose its anchor), and `anchor_split_frame` uses the same limit. An anchor
   inside a callback cuts it: `process` finds the first frame heard at or after the anchor
   (`anchor_split_frame`) and `render_in_blocks` ends a chunk there, so the chunk before holds and
   the chunk from it starts the song on its exact frame (the callback's extra hardware outputs,
@@ -77,7 +77,37 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
 - **`beats_played`** (`RoutingScratch`, stamped as `latest_beats_played`): the beats played
   since the latest start, each playing block adding what it advanced along the map. Loop wraps and
   seeks neither reset nor rewind it; a start resets it. `beats_played_heard_at(ns, map)` carries
-  the latest stamp on exactly as `song_beat_heard_at` does.
+  the latest stamp on exactly as `song_beat_heard_at` does. `heard_beats_at(ns, map)` returns
+  the song beat and the beats played from one read of the stamps.
+- **Ableton Link tick** (`link_sync/audio.rs`, `LinkAudio::tick`; GUI side `docs/session-model.md`,
+  `app_link_sync.rs`): at most one per callback, in `mix_callback` right after the block's clock
+  (`begin_block`, the stamp) exists and before the clock-out and any track renders; workers never
+  call Link. `process` records when the callback's first frame is heard (callback time plus
+  output latency plus master lateness, `scratch.link_heard_ns`) and none is recorded for a render
+  or freewheeling, so those make no tick. With Ableton Link off the cost is one relaxed load
+  of `LinkAudio::active`. The tick may: read Link's lock-free session state (`captureAudioSessionState`),
+  do arithmetic on that stack copy, apply the GUI's request once (tempo, align, launch,
+  play/stop; each request carries an epoch the stamp echoes) and, only then, commit
+  (`commitAudioSessionState`: lock-free triple buffers and a `notify_one` without the mutex, a futex
+  wake at most). It may not allocate, lock or create Link objects. The session sits in a
+  `SessionCell` behind an owner claim (`compare_exchange` on an atomic flag): a stalled old
+  callback of a replaced stream, or the GUI's `app_tick` while no callback runs, that finds the
+  claim taken skips its Link call. The handle reaches the callback through `Published`
+  (`slot.refresh()` then `current()`); the GUI publishes `None` to withdraw it and drops the
+  session, which joins Link's threads, only on the GUI thread, once the callback installed the
+  change (`LinkAudio::disable`, `collect`). The tick reads our clock before and after the Link
+  call and drops a stamp when the two differ by over 50 us (`dropped_stamps`); a good stamp
+  goes to the GUI through a `SeqCell` with the epoch, our clock at the middle of the call and the
+  applied align (the song beat Link was asked to put on its timeline and the beats played at
+  that block). An align needs a block that plays (`BlockPlay`, read after the flag and only when
+  no seek is pending); without one the request waits for the next. A launch carries its own beat
+  and is evaluated later by 20 ms plus two callback periods, so the start it makes is not already
+  late when the GUI hears of it. The C++ side's audit is `third_party/ableton_link/README.md`;
+  `alloc_counter` sees only Rust's allocator.
+- **The anchored start that lies ahead** is the Link launch's engine half: Link answers with an
+  instant up to a bar away, the GUI posts the start with `seek_anchored_within(beat, at_ns,
+  max_ahead_ns)`, and the callback holds, splits at the anchored frame and starts the song there
+  (the bullet above). Re-posting a moved instant while it waits replaces the anchor.
 - **Render mode** (`audio/render.rs`, Export): `AudioEngine::
   begin_render(RenderJob)` drops the device stream, sets
   `EngineShared::render` (`RenderMode`, off for playback) and runs a fresh

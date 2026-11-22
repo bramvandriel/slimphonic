@@ -51,8 +51,8 @@ Paths are relative to `src/`.
 | `app_state/input_state.rs` | `InputState`: the audio backend name the inputs were last connected on (a change relists the sources and reconnects the bound tracks), and a test-only input backend override. |
 | `app_state/undo_state.rs` | `UndoState` (`SlimphonicApp::undo`): the app undo and redo snapshot stacks, the `as_one_undo_step` depth, the plugin-parameter gesture being folded the revision the open gesture left (`gesture_step`: a drag's `Continue` folds into its own step as an edit, or opens one) and the steps' serial behind `UndoMark` (`undo_mark`, `made_step_since`, `retract_to`: whether a step was made since, and taking it back as never made, whatever the history's length). |
 | `app_state/tracks_view.rs` | `TracksView`: the Tracks pane's scroll, zoom, follow mode (saved with the project), the shared row layout and the selected clip's rect. |
-| `app_state/link_state.rs` | `LinkState`: Ableton Link on or off, the session factory (a test hands in a `FakeLink`), and what the poll remembers between frames (block serial, dropped-stamp log). |
-| `app_state/tempo_row.rs` | `TempoRowState`: the tempo row's instances and height (saved, in undo snapshots), `shown` (saved, not undone), the clock-follow flag and the compiled-map cache. |
+| `app_state/link_state.rs` | `LinkState`: Ableton Link on or off, the session factory (a test hands in a `FakeLink`), and what the poll remembers between frames: block serial, dropped-stamp log, the align's reference pair (`AlignRefs`), the waiting `Launch` and its progress, Start Stop Sync's wanted and applied state, the echo guard (`announced`, `seen_playing`). |
+| `app_state/tempo_row.rs` | `TempoRowState`: the tempo row's instances and height (saved, in undo snapshots), `shown` (saved, not undone), `from_outside` and `external_bpm` (the tempo a MIDI clock or Ableton Link sets), the phase lock's trim and the compiled-map cache. |
 | `app_state/track_view.rs` | `TrackView`: one `Track`'s per-frame GUI state (editor window, embedded native GUI, wrapper tab, held test notes, waveform cache, meter peak holds); never saved, never in an undo snapshot; `Track.view` is its last field so the native GUI drops after the engine handle. |
 | `app_state/hardware_buses.rs` | `HardwareBuses`: the extra-output slots of the Audio Output Buses (never reused), a running `NoteSender` per MIDI Output Bus, the hardware last published and the cached MIDI port list. |
 | `app_bus_hardware.rs` | A Bus given hardware (`Track::hardware`: kind, signal, port) in the Bus window (`ui/bus_window.rs`): the types, `PortLists`, `apply_bus_action` (one undo step, in `TrackSnap`), the project record `TrackData::hardware` (`BusHardwareData`, absent for a plain Bus; a record on a non-Bus or a port that cannot be right is dropped with a `LoadWarnings` line, a port the hardware no longer offers stays as saved with one line naming the Bus). It also publishes the Buses to the engine: `sync_hardware_buses` (each frame, on a change) gives the stream the Audio Output Buses' extra outputs and starts a `NoteSender` per MIDI Output Bus, and an Input Bus's pick becomes an `AudioInputBinding` (`port_pick_to_input_pick`, `Track::accepts_audio_input`); an Output Bus is refused effects. The Bus window's latency actions (`SetLatencyBase`, `SetLatencyTrim`, `MeasureLatency`) name the Input Bus of the pair: base and trim are written there (typing a base resets the trim; one undo step each, `publish_hardware` after), and the Mixer's rope drop is `connect_hardware_rope` / `disconnect_hardware_rope`. |
@@ -96,7 +96,7 @@ Paths are relative to `src/`.
 | `app_midi/print.rs` | Print (the performance pane's Print entries): `print_midi_clip` writes what the editor's placement plays (flat, every pass, no loop, trim 0) or the notes Chance keeps (Print without Arp: loop, trim and the later sections kept, Velocity's centre stored) into a new library clip "<name> printed", switches only that placement to it and moves the editor, one undo step; refuses past `PRINT_NOTE_LIMIT` notes with a Status bar line. |
 | `app_midi/print_tests.rs` | Test-only: Print through the session model: the same published notes before and after, the printed clip and placement, the undo step, the note cap, an unplaced clip, save and reopen. |
 | `app_midi/generator_tests.rs` | Test-only: a generator clip through the session model (create, edit, undo, play, save/load). |
-| `app_link_sync.rs` | Ableton Link, session side: switching it (exclusive with Follow MIDI clock, saved), the per-frame poll into `external_bpm`, the user's tempo going to the session, the align requests and the feed of Follow's phase lock (`steer_to`), quit teardown. |
+| `app_link_sync.rs` | Ableton Link, session side: switching it (exclusive with Follow MIDI clock, saved), the per-frame poll into `external_bpm`, the user's tempo going to the session, the align requests and the feed of the shared phase lock (`steer_link` into `steer_to`), the quantized launch of Play with peers (`start_link_launch`, `poll_link_launch`, cancel, relaunch on a seek, `link_seek_target`), Start Stop Sync (announce, peer's start and stop), the no-callback fallback, quit teardown. |
 | `app_link_sync_tests/lock.rs` | Test-only: the phase lock Link shares with Follow, on simulated clocks (`live_events::TEST_NOW_NS`) and a `FakeLink`: extreme tempos, drift, latency change, joining, loops, aligns, export. |
 | `app_link_sync_tests/lock/launch.rs` | Test-only: Play with peers on the same simulated clocks: the quantized launch (4/4, 7/8, 6/8), its wait and progress, cancel, count-in, a seek while playing, export busy. |
 | `app_link_sync_tests/lock/start_stop.rs` | Test-only: Start Stop Sync on the same simulated clocks: our Play and Stop announced, a peer's start launched and its stop followed, a session already playing ignored, the echo and an export. |
@@ -487,6 +487,102 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   publish keeps it; the frame after the render the played map goes out again. The live transport
   is stopped for a render. A frozen track plays its file at sample rate whatever the tempo, as in
   Internal mode when the tempo changes (its start sample is recomputed, `refresh_frozen_audio`).
+- `app_link_sync.rs`, `link_sync/`, `app_state/link_state.rs` — Ableton Link (the BPM field's
+  sync menu, a checkbox beside the three radios; GPL-2.0-or-later Link vendored in
+  `third_party/ableton_link/`, built into the app on Linux through `link_sync/shim.cpp`; the
+  audio half is in `docs/audio-engine.md`, "Ableton Link tick"). The settings `link_enabled`
+  and `link_start_stop_sync` (both default off, `settings.json`, nothing in `project.json`) are
+  read at start-up (`start_up_link`) and written by `set_link_enabled` and
+  `set_link_start_stop_sync`; a session that cannot be made (no engine, a C++ error) leaves
+  Ableton Link off with a Status warning. Switching on makes the `Link` at the project's tempo
+  through `LinkState::factory` (a test hands in a `FakeLink`), enables it and hands it to the
+  engine (`LinkAudio::enable`); switching off withdraws it and the poll keeps calling `collect`
+  until the callback let go (`LinkState::disabling`), and Quit destroys it on the GUI thread
+  after the stream stopped (`shut_down_link`). Off Linux `Link::new` returns the stub's
+  `UNAVAILABLE` error.
+  **Tempo:** with at least one peer the session's tempo is a live override in
+  `tempo_row.external_bpm` (the same store Follow's `TempoGate` writes, so `tempo_from_outside`,
+  `played_map` and the disabled Tempo Track follow with no second path; `refresh_tempo_row` ORs
+  `link.on` in); alone, `external_bpm` is `None` and the project's tempo plays. `tempo_bpm` is
+  never written by a peer: the project is not marked changed and its tempo returns when Ableton
+  Link goes off. The user's own edit (field, drag, Tap, undo and redo) goes both ways:
+  `write_own_tempo` sets `tempo_bpm` as always (an undo step) and posts it to the session
+  (`request_tempo`); the BPM field stays editable. A loaded or blank project's tempo is offered
+  to the session only when no peer is there (`offer_project_tempo_to_link`). The session's
+  range 20..999 BPM lies inside the played range; typing stays within `TEMPO_RANGE`.
+  **Exclusive with Follow MIDI clock:** `enable_link` turns Follow to Internal and
+  `link_yields_to_follow` (called from `choose_midi_sync`) turns Ableton Link off, each with
+  one Status line; Send MIDI clock combines (it reads the played map).
+  **Phase lock:** the lock is Follow's (`FollowPhase`, `PhaseLock`, `steer_to`; one state
+  serves both, since they exclude each other). Its input differs: once a frame while playing,
+  `steer_link` compares Link's beat at a reading's instant with the beats played at the same
+  heard instant (`AudioEngine::heard_beats_at`), each measured from a reference pair taken at
+  the last *align* (`AlignRefs`: Link's beat, beats played). Beats *played* (`beats_played`
+  on the transport stamp: each block adds its advance, a start resets it, seeks and loop wraps
+  leave it) mean a loop wrap or a local seek is no phase error. The error is wrapped to half
+  a beat (`wrap_beat_phase`); the first comparison after an align made beside peers is wrapped
+  to half a quantum (`wide_next`) and re-anchors once, so our bars land on the session's.
+  Only a reading that carries the newest align (`AppliedAlign::seq` against
+  `LinkState::align_seq`) steers; each reading steers once. The trim (at most 0.5 %) multiplies
+  the played map as for Follow and the field never shows it. The quantum is
+  `TimeSignature::quarters_per_bar()`, passed with every request. An *align* asks Link to put
+  the song beat of the first block that plays after the request on its timeline, at that
+  block's heard time (the callback fills both in: `request_align`); it is sent when Ableton
+  Link is switched on while playing, at every start that is not a launch (`begin_playing`),
+  and at every seek while no peer is there (`link_align_after_seek`). In simulation the lock
+  holds a session within 0.25 ms over ten minutes at +100 and -80 ppm device drift and recovers
+  from a latency step within 5 s (under 1 ms; the 0.5 % cap is 5 ms of slew a second); nothing
+  was measured against a second app yet.
+  **Play with peers is a quantized launch** (`start_link_launch`, `poll_link_launch`,
+  `LinkState::launch`): Play posts the playhead's beat; the callback asks Link for the next time
+  that beat has the bar's phase (`request_launch`, evaluated two periods plus 20 ms after the
+  block is heard) and the answering reading gives that instant on our clock. The song starts
+  anchored there (`start_transport_now_within`, `AudioEngine::seek_anchored_within`; the engine
+  holds the transport until the instant is heard, `docs/audio-engine.md`) with the lock's
+  references set to the start's own pair, and the hold is two bars plus 1 s long. A start that
+  would fall closer than 50 ms (`LAUNCH_SAFE_LEAD_NS`) moves one bar later (`bars_late`; a
+  few percent of presses). Every later reading re-reads the instant (a tempo change moves the
+  anchor, a move over 21 us re-posts it) until the engine plays. The Play button's face fills
+  with the progress (`launch_progress`); Escape or a second Play cancels with a plain Stop
+  (`cancel_link_launch`); a seek while it waits starts the launch over from the new beat
+  (`relaunch_link_at`); a start of another kind (a count-in finishing) takes its
+  place. The count-in is not used with peers; alone it works as before and an ordinary start
+  is only aligned. **A seek while playing with peers** lands on the same place in the bar the
+  playhead is in (`link_seek_target`), so the session's phase stays.
+  **Start Stop Sync** (a sub-checkbox shown while on; applied to the session by the poll through
+  the owner claim, one try a frame): our Play (the launch's or the align's commit) tells the
+  session the song plays, our Stop and Pause tell it stops (`announce_link_stop`, not when the
+  session already shows a stop); a peer's start launches us from our start position, quantized,
+  and its stop pauses where we are. A play state change is a peer's only when we did not
+  announce it: `announced` holds the request epoch that carries ours and readings older than
+  that epoch say nothing; the first reading after the option was applied is only the
+  baseline (`seen_playing`, `baseline_after_ns`), so joining a session that plays does not start
+  us. A seek while our own launch waits announces stop then start in one frame; a peer may see
+  the stop.
+  **Export, Freeze and Bake** use `project_map()`; while an export runs (`is_rendering`) the
+  poll drops the launch, releases the lock, makes no request and the callback makes no tick, so
+  peers never see the real-time pass.
+  **No callback** (no stream, or the block serial `AudioEngine::block_serial` stood still for
+  250 ms): the poll commits the requests itself through `LinkAudio::app_tick`, Link's
+  application-thread pair, behind the same owner claim. While on, the poll asks for a repaint
+  every 100 ms. Stamps whose two clock reads were over 50 us apart are dropped and logged at
+  most once a second.
+  **Takes:** while a take records under the lock's trim, `TrimTrack` notes each trim step and
+  after Stop the one resampling pass that corrects the device's clock drift (`DriftCorrection`)
+  also stretches the take to the project time it covers (`with_trim`), so a long take plays back
+  on the grid with Ableton Link off. This covers device-input takes; a take recorded from an
+  internal route is not corrected, and the clip's length uses the untrimmed played map
+  (`untrimmed_played_map`). A take that started while `external_bpm` was set (Link or MIDI
+  clock) remembers that tempo; when it differs from the project's by over 0.01 BPM,
+  `offer_session_tempo` posts a Status notice with a `StatusAction::AdoptTempo` pill ("Use 128
+  BPM"): a click makes it the project's start tempo as one undo step
+  (`adopt_session_tempo`), with no restretch question, since the take sits on the grid it was
+  played on.
+  **Not yet checked by a person:** everything on screen and every manual row of `LinkTesting.md`.
+  Open: Link's tick evaluates at the raw callback time plus latency while the GUI's lock reads
+  the drift fit's heard time (a constant offset on a jittery backend is possible); an
+  engine-late launch (a stream rebuild outlasting the wait) leaves the references wrong until
+  the lock corrects it.
 - `app_follow.rs` — per-project, non-undoable view and transport choices from the
   Play button's right-click menu. Follow: *Page* eases the Tracks pane's scroll
   over 0.15 s so the playhead sits a third from the left when it leaves the view
@@ -1814,8 +1910,8 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   start and a Continue; SPP counts sixteenths, so a range start off that grid
   resumes at the next sixteenth), and the sender thread that sends it when
   that frame is heard; both ports are saved as a `DeviceId` and found again through
-  `midi::resolve_port`, as a MIDI Output Bus's is; Ableton Link deliberately not offered,
-  it needs the C++ library)
+  `midi::resolve_port`, as a MIDI Output Bus's is; the phase lock (`phase_lock.rs`) is shared with
+  Ableton Link, see `app_link_sync.rs` above)
 - `settings.rs` (the on-disk app-settings file — the MIDI device registry, etc. —
   separate from `project.rs`'s per-project one). Its `backend` key (`auto`, `jack` or `cpal`,
   `BackendSetting`; missing or unknown reads as Auto, the unknown one reported once) is the

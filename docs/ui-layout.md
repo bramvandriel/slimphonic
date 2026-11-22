@@ -28,7 +28,7 @@ conversation, not ad hoc descriptions like "the left panel":
   so they don't crowd it; the master clip's own oversampling factor,
   a third control that used to live here too, is no longer user-
   facing — `audio::default_oversampling_factor` alone decides it now,
-  keyed off the project's sample rate), the **tempo field** (stopped it shows the tempo at the playhead without adjustments, playing the tempo heard; an edit always changes the start tempo, and the Status bar says so when a tempo clip sets the tempo at the playhead; only a start-tempo edit asks to restretch) whose right-click menu (`draw_tempo_menu`, `app_tempo_menu.rs`) has "Tap" (the menu stays open; `tempo_tap.rs`) and the checkable "Show tempo row" above the sync entries and, under them, the active sync mode's offset field ("Send offset" or "Follow offset", ms, -100..=100, drag with the precision key for 0.1 steps, double-click resets, beside its share of a sixteenth at the current tempo; none in Internal; `draw_sync_offset_field`, saved in `settings.json` per mode), and the **Controls** dialog
+  keyed off the project's sample rate), the **tempo field** (stopped it shows the tempo at the playhead without adjustments, playing the tempo heard; an edit always changes the start tempo, and the Status bar says so when a tempo clip sets the tempo at the playhead; only a start-tempo edit asks to restretch) whose right-click menu (`draw_tempo_menu`, `app_tempo_menu.rs`) has "Tap" (the menu stays open; `tempo_tap.rs`) and the checkable "Show tempo row" above the sync entries and, under them, the active sync mode's offset field ("Send offset" or "Follow offset", ms, -100..=100, drag with the precision key for 0.1 steps, double-click resets, beside its share of a sixteenth at the current tempo; none in Internal; `draw_sync_offset_field`, saved in `settings.json` per mode), then, under a separator, the **Ableton Link** checkbox (`ui/link_ui.rs`, `link_view`: "Ableton Link: Disabled", or "Ableton Link: Enabled (2 peers)"; a checkbox, not a fourth radio, because it combines with Send MIDI clock and turns Follow MIDI clock off, with a Status line) and, shown only while it is on and indented under it, "Start Stop Sync" (saved; off by default). While Ableton Link is on, the tempo field shows the session's tempo and a peer-count digit in the accent colour sits where Follow shows "EXT" ("0" alone, "9+" past nine; the digit carries no name), the field's tooltip reads "Ableton Link: Enabled, 2 peers" ("no peers" alone; after 10 s alone it adds "No peers found. Other Ableton Link apps must be on the same network, and a firewall must allow UDP port 20808.") and the field stays editable: an edit changes the project's tempo and is sent to the session. While a quantized launch waits (Play with peers) the Play button's face fills from the left with the bar's progress, under the icon (`paint_launch_fill`; Escape or a second Play cancels), and the **Controls** dialog
   (`ui/controls_ui.rs`: the control scheme's preset row and five choices,
   `plans/20261019.ControlSchemes.md`; its pills are tight, the preset row's
   first preset is called "Default", and all three Alt pills are greyed with one
@@ -61,8 +61,11 @@ conversation, not ad hoc descriptions like "the left panel":
   fades out after 4 s; a Warn (degraded but working, or an action refused;
   palette `status_warn`) and an Error (a failure to act on; `status_error`)
   stay until replaced or until the bar is clicked; a notice posted with
-  `status.offer(text, StatusAction)` carries a one-click pill (a take recorded at a session
-  tempo offers it) and stays likewise. A writer picks its
+  `status.offer(text, StatusAction)` carries a one-click pill after its text and stays likewise
+  until replaced, dismissed or acted on. The one offer today is `StatusAction::AdoptTempo`: a take
+  recorded while a MIDI clock or Ableton Link set a tempo that differs from the project's by over
+  0.01 BPM says "Recorded at 128 BPM; the project is at 120 BPM." with a "Use 128 BPM" pill;
+  a click makes it the project's start tempo, one undo step, no restretch question. A writer picks its
   severity with `status.info/warn/error`. `StatusLine::post` is the one rule for notices arriving
   together: the same notice again only restarts its time, and a newcomer never replaces a more
   severe one younger than `HOLD_SECS` (1 s); `post_limited` adds a per-source minimum interval for
@@ -224,8 +227,8 @@ conversation, not ad hoc descriptions like "the left panel":
   like a track lane's, the row's `TempoRowOutput` carrying the click, the clear and the menu), the clips drawn by `draw_automation_instances`, the tempo the song plays as one line
   in the playhead colour (clamped to the row's edges outside 40..300), and the start tempo as a triangle at
   beat 0 with a dotted hold line.
-  While the tempo comes from outside (`SlimphonicApp::tempo_from_outside`: Follow MIDI clock, Ableton
-  Link later; Send keeps the row working) the row is drawn inactive (`TempoRowView::disabled`: the
+  While the tempo comes from outside (`SlimphonicApp::tempo_from_outside`: Follow MIDI clock, or Ableton
+  Link; Send keeps the row working) the row is drawn inactive (`TempoRowView::disabled`: the
   pane's grey over the lane, the name in the inactive text) and inert: no lane gestures, menu,
   drop or start-tempo drag; it still selects and steps its height. The name's hover says why
   (`tempo_row::DISABLED_HOVER`). The map is already flat at the clock's tempo then (`played_map`).

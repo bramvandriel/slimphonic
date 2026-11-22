@@ -250,6 +250,18 @@ graph" below):
   deliberately not done: don't reopen it unless the counters show losses
   during plugin swaps or users hear a glitch while swapping plugins during
   playback.
+- **One Ableton Link tick per callback** (`link_sync/audio.rs`, `LinkAudio::tick`, called in
+  `mix_callback` after the transport stamp, before the clock-out and the tracks; workers never
+  call Link; none for a render or freewheeling; Ableton Link off costs one relaxed load). It
+  calls the shim's `slim_link_audio_tick`, which may read Link's lock-free state, do arithmetic
+  on a stack copy, apply the GUI's request once and commit only when the request changed
+  something (a futex wake at most); never allocate, lock or create a Link object. The session
+  sits behind an owner claim (`compare_exchange`; a failed claim skips the tick) and reaches the
+  callback through `Published`; only the GUI thread drops it (that joins Link's threads). A
+  vendored-Link update redoes the audit in `third_party/ableton_link/README.md`. Detail:
+  `docs/audio-engine.md`, "Ableton Link tick". The anchored start may lie up to two bars
+  plus 1 s ahead for a launch (`seek_anchored_within`; every other caller keeps 2 s) and holds
+  the transport also before it plays.
 - **A plugin's restart takes no lock** (`plugin_restart.rs`, both formats):
   a restart request only sets `ATTENTION_RESTART`; the GUI's per-frame pass
   runs a suspend handshake and the format's cycle with no lock held, the

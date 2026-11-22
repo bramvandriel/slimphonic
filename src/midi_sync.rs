@@ -9,8 +9,9 @@
 //!   is heard (`sender.rs`).
 //!
 //! The choice and each mode's port are app settings (`settings.rs`), not
-//! part of a project. Ableton Link is deliberately not offered: it needs
-//! the C++ Link library, against the low-dependency goal.
+//! part of a project. The phase lock (`phase_lock.rs`, driven through
+//! `SlimphonicApp::steer_to`) is shared with Ableton Link, whose session side is
+//! `app_link_sync.rs` and whose audio half is `link_sync/`; the two syncs exclude each other.
 
 pub(crate) mod clock_out;
 mod follow;

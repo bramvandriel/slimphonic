@@ -1396,7 +1396,8 @@ Letters are chronological. **Done** (`plans/done/`):
   to build it as an optional, Link-enabled build (Link is GPLv2+ or a
   commercial licence), then put on hold by Bram pending that licence
   question; since the app became GPL-3.0-or-later (2026-10-27) Link fits
-  the ordinary build.
+  the ordinary build, and it was built 2026-11-21/22 (the entry "Ableton Link"
+  at the end of this file).
 - **20261009. Visual tweaks** — Bram's eye checks of 2026-10-09/10 as
   units V1-V10 and W1-W16 (all merged). Decisions: the face stays DejaVu Sans
   Condensed (he first asked for more glyphs, which made DejaVu a
@@ -2752,3 +2753,51 @@ bars (to whole beats with the precision key) and resetting to the automatic leng
 double-click. The Slicer's Beats method uses the same row. A WAV with its own (ACID) tempo gets
 a small line "Was 90, now 65 BPM" under Keep onsets, from a per-sample cache. No param or
 project-file change; the panel is 20 px lower than before and as wide.
+
+**Ableton Link (2026-11-19..22, `plans/20261119.AbletonLink.md`).**
+Built as proposed, one unit at a time; Bram's answers are binding and listed here. Decided:
+Link's source and its one dependency (asio) vendored unmodified in `third_party/ableton_link/`,
+our own small C++ shim compiled by `build.rs` with the `cc` crate (no cmake, no bindgen, no
+`abl_link` wrapper, whose `LinkAudio` object and missing `try/catch` were the reasons against),
+always built on Linux (no Cargo feature) and a stub elsewhere; GPL-2.0-or-later Link under the
+app's GPL-3.0-or-later, notices appended to `THIRD-PARTY-LICENSES.txt` from
+`third_party/ableton_link/NOTICE`; the name always "Ableton Link" in full, state shown as
+Enabled or Disabled, no badge or logo. Scope: tempo, beat and phase, a quantized start, and an
+opt-in Start Stop Sync; Link 5 Arrangement Sync and Link Audio are out. Tempo: a peer's tempo is
+a live override in `tempo_row.external_bpm` (the project's tempo sits underneath and returns when
+Ableton Link goes off, not marked changed); the user's own edit changes the project and the
+session both; the Tempo Track is disabled while a peer sets the tempo; Follow MIDI clock moved to
+the same rule; Send MIDI clock combines, Follow excludes. **Trim instead of slips:** v01 planned
+one-frame playhead slips to hold phase; the shipped lock is Follow's PI controller turning the
+phase error into a tempo trim of at most 0.5 %, because a slip is a discontinuity a sustained
+sample can click on, the trim reuses the map publication and playhead rescale a flat-to-flat
+tempo change already has, one controller serves both syncs, and the sound card's clock offset
+(tens of ppm) is far under the cap. Cost: an unwarped long sample clip drifts from the grid by
+the trim times its length (3 ms a minute at 50 ppm), and a take recorded under the trim is
+short or long by the same amount, so a take is stretched after Stop to the project time it
+covers (`take_drift::TrimTrack`, `DriftCorrection::with_trim`, in the device-drift resampling
+pass; Follow MIDI clock takes too). The lock compares Link's beat with beats *played* since the
+latest start (`beats_played`), so loops and seeks are no error. Play beside peers is a quantized
+launch on the session's bar (the engine holds an anchored start up to two bars plus 1 s ahead,
+`seek_anchored_within`); alone, Play and the count-in work as before. A seek beside peers keeps
+the place in the bar. A take recorded at a session tempo different from the project's offers,
+with one click, to adopt that tempo (one undo step, no restretch question). Shipped:
+everything above, with the one Link tick per callback behind an owner claim and `Published`
+(`docs/audio-engine.md`), the sync menu's checkbox and Start Stop Sync, the peer digit, tooltip
+and no-peers hint after 10 s, the Play button's launch fill, and the saved settings
+`link_enabled` and `link_start_stop_sync`. Where the build differs from the plan: the lock
+holds within 0.25 ms in simulation (the plan said 0.2 ms; the shared law settles slightly off
+under steady drift, and retuning it would change Follow too) and a latency step is back under
+1 ms within 5 s (plan: 3 s; the trim cap is 5 ms a second); the launch's safe lead is a 50 ms
+constant, so about 2-3 % of presses wait one bar more; the anchor's ahead limit is per caller;
+the align counter is its own number; a seek while our launch waits announces stop and start in
+one frame (a peer may see the stop); the take correction covers device-input takes and not a
+take from an internal route; the adopt offer skips the restretch dialog. The field cap of
+`SlimphonicApp` went 117 to 118 for `LinkState`. **Open:** Link's tick evaluates at the raw
+callback time plus latency while the GUI's lock reads the drift fit's heard time (a possible
+constant offset on a jittery backend); a launch the engine hears late (a stream rebuild
+outlasting the wait) leaves the references wrong until the lock corrects it. **Never checked
+by a person yet:** everything on screen and every manual check (`LinkTesting.md`); nothing was
+measured against a second app, and the 0.25 ms figure is in simulation. Before the first
+release that ships it: the mail to Ableton about the naming (the plan's Appendix A) and a
+release tag whose source includes the vendored Link, asio and the shim.

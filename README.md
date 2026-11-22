@@ -119,4 +119,4 @@ The app also writes its messages (and what plugins print) to `~/.cache/slimphoni
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.
 
-Ableton Link support is being built (not in a release yet). Ableton and Link are trademarks of Ableton AG; this does not imply endorsement by Ableton. The Link badge and logo are not used.
+Slimphonic supports Ableton Link (tempo, beat and phase sync, a quantized start and an optional Start Stop Sync); it is not in a release yet. Ableton and Link are trademarks of Ableton AG; this does not imply endorsement by Ableton. The Link badge and logo are not used.

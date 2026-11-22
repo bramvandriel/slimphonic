@@ -95,6 +95,7 @@ Verified on real plugins: the VST3 search root `%COMMONPROGRAMFILES%\VST3`, the 
 | `web_catalog/tools.rs` | `curl`, `tar`, `unzip`, `ar`, `7z` by argv, found on `PATH` through the per-OS `candidate_names` | `.exe` and `PATHEXT`; Windows 10+ ships `curl` and `tar` only | `tools::candidate_names` test |
 | `platform::suspend` | `org.gnome.SessionManager.Inhibit` (flag 4, suspend only), logind's `sleep` lock as the fallback, on the inhibitor's worker thread | `SetThreadExecutionState(ES_CONTINUOUS \| ES_SYSTEM_REQUIRED)` on that worker thread while held; the stub has no lock, so nothing is held | `platform::suspend` tests (fake lock), `keep_awake_tests` |
 | `platform::sleep` | `clock_nanosleep` + `prctl` | high-resolution waitable timer + `timeBeginPeriod` | `platform::sleep` tests, `midi_sync` timing tests |
+| Ableton Link (`link_sync.rs`, `link_sync/shim.cpp`, `build.rs`) | `build.rs` compiles the C++17 shim over the vendored Link and asio headers (`third_party/ableton_link/`) with `LINK_PLATFORM_UNIX=1`, `LINK_PLATFORM_LINUX=1` and links `pthread`; `link_sync::Link` wraps it | a C++17 toolchain (MSVC) on the build machine and the Windows defines in `build.rs`: `LINK_PLATFORM_WINDOWS=1`, `INCL_EXTRA_HTON_FUNCTIONS=1`, `_WIN32_WINNT=0x0601`, and probably `ws2_32` and `iphlpapi` (inferred from Link's own CMake files, not tried). Off Linux `build.rs` does nothing (the Windows check has no MinGW `g++`) and `Link::new` returns the stub's `UNAVAILABLE` ("Ableton Link is not available in this build"), so the sync menu's checkbox reports it and the rest of the app is unaffected. macOS would define `LINK_PLATFORM_MACOSX=1` | `link_sync/fake_tests.rs` (the stub's message), the fake-backed `app_link_sync_tests`; the real-shim tests are `cfg(all(test, target_os = "linux"))` |
 
 ## Every `// WINDOWS:` marker
 
@@ -105,6 +106,7 @@ first day:
 
 | File | Item | What to do |
 |---|---|---|
+| `build.rs` | the Ableton Link shim's compile (`cfg` on `CARGO_CFG_TARGET_OS`; the Windows arm is the early return) | `x86_64-pc-windows-msvc`: drop the early return for it, add the three defines and the system libraries beside the Linux ones; `x86_64-pc-windows-gnu` (the check) keeps the return |
 | `platform/suspend.rs` | `system_locks` (non-Linux arm) | a lock calling `SetThreadExecutionState(ES_CONTINUOUS \| ES_SYSTEM_REQUIRED)` to take, `ES_CONTINUOUS` to release |
 | `platform/sleep.rs` | `set_timer_slack_ns` | `timeBeginPeriod(1)` for the process-wide timer resolution |
 | `platform/sleep.rs` | `until_monotonic_ns` | `CreateWaitableTimerExW(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` with `SetWaitableTimerEx` and `WaitForSingleObject` |

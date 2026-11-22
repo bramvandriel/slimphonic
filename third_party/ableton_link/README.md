@@ -65,8 +65,9 @@ What `slim_link_audio_tick` makes the audio thread call (plan 4.7), checked at t
    (`Link.hpp:172-174`), hence our owner claim. `TripleBuffer::read`'s internals beyond the
    atomic exchange: trusted from Link's documentation.
 3. `numPeers()` (`link/Controller.hpp:199`): one `std::atomic` load. Verified.
-4. `SessionState` arithmetic (`tempo`, `beatAtTime`, `phaseAtTime`, `timeAtBeat`, `isPlaying`,
-   `timeForIsPlaying`, `setTempo`, `requestBeatAtTime`, `setIsPlaying`; `Link.ipp:200-280`):
+4. `SessionState` arithmetic, exactly what `shim.cpp`'s `apply` calls (`tempo`, `beatAtTime`,
+   `phaseAtTime`, `isPlaying`, `timeForIsPlaying`, and on request `setTempo`,
+   `requestBeatAtTime`, `setIsPlaying`; `Link.ipp:200-280`):
    value operations on a stack copy of the timeline. Verified by reading: no allocation, no lock.
 5. `commitAudioSessionState()`, only when the request carried a change (`Link.ipp:148-154`) ->
    `Controller::setClientStateRtSafe` (`link/Controller.hpp:268-303`): plain member writes, one

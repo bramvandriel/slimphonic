@@ -21,10 +21,9 @@ Right-click the BPM field in the Top menu:
 Each clock mode has its own port list; the choice is remembered in the app
 settings, not the project.
 
-**Not built yet: Ableton Link** (tempo and phase sync over the network with
-Ableton Live and Link-enabled apps). It needs Ableton's C++ Link library,
-which goes against the low-dependency goal, so it is left for a later
-decision.
+**Ableton Link** (tempo and phase sync over the network with Ableton Live
+and other Ableton Link apps) is a checkbox in the same menu; its manual
+checks are in `LinkTesting.md`.
 
 ## Tools
 

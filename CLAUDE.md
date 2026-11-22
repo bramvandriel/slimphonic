@@ -66,7 +66,7 @@ one area file your files belong to; do not read the rest of `docs/`.
 | Plugin sandbox (crash-isolated hosting): `plugin_sandbox/` | `src/plugin_sandbox/CLAUDE.md` |
 | CLAP host: `clap_host.rs`, `clap_host/`, `embedded_gui.rs`, `crates/clap_abi` | `src/clap_host/CLAUDE.md` |
 | VST3 host: `vst3_host.rs`, `vst3_host/`, `crates/vst3_abi` | `src/vst3_host/CLAUDE.md` |
-| Session model: `main.rs` types, every `app_*.rs`, automation, project file, undo, track hierarchy, time signature, loop range, MIDI I/O and clock sync, settings, the control scheme (`controls.rs`), untrusted-input loading, MIDI clip performance (`midi_performance.rs`) | `docs/session-model.md` |
+| Session model: `main.rs` types, every `app_*.rs`, automation, project file, undo, track hierarchy, time signature, loop range, MIDI I/O and clock sync, Ableton Link (`link_sync.rs`, `link_sync/`, `app_link_sync.rs`), settings, the control scheme (`controls.rs`), untrusted-input loading, MIDI clip performance (`midi_performance.rs`) | `docs/session-model.md` |
 | MIDI generators (Schrittmacher) | `src/midi_generator/CLAUDE.md` |
 | GUI: `ui/`, fonts, theme, widgets, every plugin panel, the egui lessons (one line each; full text in `docs/ui-lessons.md`) | `src/ui/CLAUDE.md` |
 | Web plugin catalogue: `web_catalog/`, `app_web_catalog.rs`, `catalog/linux.json` | `src/web_catalog/CLAUDE.md` |
