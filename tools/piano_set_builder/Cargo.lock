@@ -115,6 +115,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dither"
+version = "0.1.0"
+
+[[package]]
 name = "encoding_rs"
 version = "0.8.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -223,6 +227,11 @@ dependencies = [
 name = "piano_core"
 version = "0.1.0"
 dependencies = [
+ "audio_decode",
+ "biquad",
+ "decibel",
+ "dither",
+ "resampling",
  "serde",
  "serde_json",
  "serde_path_to_error",

@@ -21,6 +21,7 @@ fn a_two_stage_decay_with_known_taus_is_fitted_within_five_percent() {
         a: 0.6,
         tau1_secs: 0.5,
         tau2_secs: 4.0,
+        from_strike: false,
     };
     let got = fit_decay(&two_stage_tone(&known, 14.0), RATE, 0).unwrap();
     assert!(
@@ -46,6 +47,7 @@ fn the_decay_level_is_one_at_the_strike_and_falls() {
         a: 0.5,
         tau1_secs: 0.2,
         tau2_secs: 2.0,
+        from_strike: false,
     };
     assert!((decay_level(&d, 0.0) - 1.0).abs() < 1e-6);
     assert!(decay_level(&d, 1.0) < decay_level(&d, 0.5));

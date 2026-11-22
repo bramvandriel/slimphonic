@@ -2,6 +2,8 @@
 //! short linear fade-out; a note is one voice or the two of a blend pair. No allocation, no
 //! lock: it runs on the audio thread.
 
+use crate::ageing::{self, Ageing};
+use crate::damper::Damping;
 use crate::set::SetSample;
 use biquad::{Biquad, BiquadCoeffs};
 use resampling::{cubic_interpolate, PlaybackSource};
@@ -84,8 +86,13 @@ pub struct Start {
     pub step: f64,
     /// Frames into the next block the note begins.
     pub start_in: usize,
-    /// The release fade.
-    pub fade_frames: usize,
+    /// The decay and low-pass of a looped note; `None` for a sample that ends by itself and has
+    /// no decay.
+    pub ageing: Option<ageing::Plan>,
+    /// The key's damper fall in nepers per frame (0: none) and the pedal as it stands.
+    pub damper: f64,
+    pub pedal: f32,
+    pub host_rate: f64,
     /// The tilt's high-frequency gain minus 1 (0: none); `high_pass` is its corner filter.
     pub tilt: f32,
     pub high_pass: BiquadCoeffs,
@@ -115,10 +122,17 @@ pub struct Voice {
     high_pass: [Biquad; 2],
     blend: Option<Blend>,
     start_in: usize,
+    /// A steal's or re-strike's fade-out, and the note-off's damper release.
     release_in: Option<usize>,
     releasing: bool,
+    off_in: Option<usize>,
     fade: f32,
     fade_step: f32,
+    ageing: Option<Ageing>,
+    damping: Damping,
+    host_rate: f64,
+    /// The decay times the damper factor of the last frame, for choosing what to steal.
+    env: f32,
 }
 
 impl Voice {
@@ -140,8 +154,13 @@ impl Voice {
             start_in: 0,
             release_in: None,
             releasing: false,
+            off_in: None,
             fade: 1.0,
             fade_step: 0.0,
+            ageing: None,
+            damping: Damping::new(0.0, 0.0),
+            host_rate: 48_000.0,
+            env: 1.0,
         }
     }
 
@@ -156,27 +175,47 @@ impl Voice {
         self.far = s.pair.is_some_and(|p| p.far);
         self.release_in = None;
         self.releasing = false;
+        self.off_in = None;
         self.fade = 1.0;
-        self.fade_step = 1.0 / s.fade_frames.max(1) as f32;
+        self.fade_step = 0.0;
+        self.ageing = s.ageing.map(Ageing::new);
+        self.damping = Damping::new(s.damper, s.pedal);
+        self.host_rate = s.host_rate;
+        self.env = 1.0;
         self.active = true;
         self.stolen = false;
     }
 
-    /// Whether a release is pending or under way.
+    /// Whether the key has come up (pending or done).
     pub fn is_released(&self) -> bool {
-        self.releasing || self.release_in.is_some()
+        self.damping.is_released() || self.off_in.is_some()
     }
 
-    /// Releases at `frame` of the next block (an earlier release already pending wins).
-    pub fn release(&mut self, frame: usize) {
+    /// Fades the voice out over `frames` from `frame` of the next block (an earlier fade
+    /// already pending wins).
+    pub fn fade_out(&mut self, frame: usize, frames: usize) {
         if !self.releasing {
+            if self.release_in.is_none() {
+                self.fade_step = 1.0 / frames.max(1) as f32;
+            }
             self.release_in = Some(self.release_in.map_or(frame, |r| r.min(frame)));
         }
     }
 
+    /// The key comes up at `frame` of the next block: the damper takes over.
+    pub fn note_off(&mut self, frame: usize) {
+        self.off_in = Some(self.off_in.map_or(frame, |r| r.min(frame)));
+    }
+
+    /// The pedal now stands at `pedal`; a released voice re-derives its fall.
+    pub fn set_pedal(&mut self, pedal: f32) {
+        let natural = self.ageing.as_ref().map_or(0.0, Ageing::natural_rate);
+        self.damping.set_pedal(pedal, natural, self.host_rate);
+    }
+
     /// How loud it sounds now, for choosing what to steal.
     pub fn level(&self) -> f32 {
-        self.gain * self.fade
+        self.gain * self.fade * self.env
     }
 
     /// Adds the voice's next `left.len()` frames to the two buffers.
@@ -189,7 +228,12 @@ impl Voice {
         let first = self.start_in.min(n);
         self.start_in -= first;
         let release_at = self.release_in.unwrap_or(usize::MAX);
+        let off_at = self.off_in.unwrap_or(usize::MAX);
         for i in first..n {
+            if !self.damping.is_released() && i >= off_at {
+                let natural = self.ageing.as_ref().map_or(0.0, Ageing::natural_rate);
+                self.damping.release(natural, self.host_rate);
+            }
             if !self.releasing && i >= release_at {
                 self.releasing = true;
             }
@@ -215,13 +259,26 @@ impl Voice {
                 },
                 None => 1.0,
             };
-            let gain = self.gain * self.fade * weight;
+            let (decay, level) = match &mut self.ageing {
+                Some(a) => a.next(self.pos),
+                None => (1.0, 1.0),
+            };
+            let damper = self.damping.advance();
+            if level * damper < ageing::END_GAIN {
+                self.active = false;
+                return;
+            }
+            self.env = (decay * damper) as f32;
+            let gain = self.gain * self.fade * weight * self.env;
             let mut l = cubic_interpolate(&source_left, self.pos, None);
             let mut r = if mono {
                 l
             } else {
                 cubic_interpolate(&source_right, self.pos, None)
             };
+            if let Some(a) = self.ageing.as_mut().filter(|a| a.has_loop()) {
+                (l, r) = a.filter(l, r);
+            }
             if self.tilt != 0.0 {
                 l += self.tilt * self.high_pass[0].process(l);
                 r += self.tilt * self.high_pass[1].process(r);
@@ -231,6 +288,9 @@ impl Voice {
             self.pos += self.step;
         }
         if let Some(r) = &mut self.release_in {
+            *r = r.saturating_sub(n);
+        }
+        if let Some(r) = &mut self.off_in {
             *r = r.saturating_sub(n);
         }
     }

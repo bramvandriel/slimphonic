@@ -99,12 +99,14 @@ pub fn fit_decay(mono: &[f32], rate: u32, onset: usize) -> Result<Decay, String>
             a,
             tau1_secs: tau1,
             tau2_secs: tau2,
+            from_strike: false,
         }
     } else {
         Decay {
             a: 1.0 - a,
             tau1_secs: tau2,
             tau2_secs: tau1,
+            from_strike: false,
         }
     })
 }

@@ -4,7 +4,9 @@
 //! engine that plays notes from a set (voices, the Touch level law, the key-to-root plan, the
 //! timbre morph between velocity layers).
 
+pub mod ageing;
 pub mod brightness;
+pub mod damper;
 pub mod engine;
 pub mod keymap;
 pub mod levels;
@@ -20,9 +22,17 @@ pub use set::{Audio, LoadError, SetRoot, SetSample, SoundSet};
 pub use source::LoopedI16;
 
 #[cfg(test)]
+mod ageing_fit_tests;
+#[cfg(test)]
+mod ageing_tests;
+#[cfg(test)]
 mod alias_tests;
 #[cfg(test)]
 mod comb_tests;
+#[cfg(test)]
+mod damper_tests;
+#[cfg(test)]
+mod decay_listen_tests;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]

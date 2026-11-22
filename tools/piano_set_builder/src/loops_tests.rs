@@ -140,6 +140,7 @@ fn flattening_leaves_the_audio_before_the_loop_untouched() {
         a: 0.5,
         tau1_secs: 0.5,
         tau2_secs: 3.0,
+        from_strike: false,
     };
     flatten(&mut x, 1, RATE, PRE, lp, &decay);
     assert_eq!(x[..secs(1.0)], before[..secs(1.0)]);

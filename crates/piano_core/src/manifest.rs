@@ -40,14 +40,20 @@ pub struct LoopPoints {
     pub seam_mismatch: f32,
 }
 
-/// The note's decay as `a*exp(-t/tau1) + (1-a)*exp(-t/tau2)`, 1 at the strike, fitted on the
-/// RMS envelope of the full upstream note.
+/// The note's decay as `a*exp(-t/tau1) + (1-a)*exp(-t/tau2)`, 1 at the strike.
+///
+/// Two conventions say where the decay lives. `from_strike == false`: fitted on the RMS
+/// envelope of the full upstream note; the file carries its own natural decay up to its loop
+/// and the loop span is divided by `decay(t) / decay(t_loop_start)`, so the engine applies that
+/// ratio from the loop start on. `from_strike == true`: an envelope the file does not hold
+/// (its loop is a steady stretch); the engine applies `decay(t)` from the strike.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Decay {
     pub a: f32,
     pub tau1_secs: f32,
     pub tau2_secs: f32,
+    pub from_strike: bool,
 }
 
 /// One file: a root's note at one layer.

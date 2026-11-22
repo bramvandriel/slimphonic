@@ -1,10 +1,18 @@
 //! Synthetic sets for the tests: a few short WAV files and the manifest that describes them,
 //! written into a `TestDir`, plus the wrap-level measurement the real-set run shares.
 
-use crate::manifest::{Layer, LoopPoints, Manifest, Root, Sample};
+use crate::manifest::{Decay, Layer, LoopPoints, Manifest, Root, Sample};
 use crate::set::SetSample;
 use resampling::PlaybackSource;
 use std::path::Path;
+
+/// A decay so slow that a test's tone does not change over its length.
+pub const STEADY: Decay = Decay {
+    a: 1.0,
+    tau1_secs: 1e6,
+    tau2_secs: 1e6,
+    from_strike: false,
+};
 
 pub struct SampleSpec {
     pub file: &'static str,
@@ -54,7 +62,7 @@ pub fn write_set(dir: &Path, rate: u32, channels: u16, roots: Vec<Vec<SampleSpec
                 frames: (spec.audio.len() / channels as usize) as u64,
                 gain: 1.5,
                 loop_points: spec.loop_points,
-                decay: None,
+                decay: Some(STEADY),
             });
         }
         manifest_roots.push(Root {
@@ -348,4 +356,61 @@ pub fn largest_step(values: &[f64], relative: bool) -> (f64, usize) {
         })
         .max_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
         .unwrap()
+}
+
+/// The decay level at `t` seconds, as the manifest states it.
+pub fn decay_level(d: &Decay, t: f64) -> f64 {
+    f64::from(d.a) * (-t / f64::from(d.tau1_secs)).exp()
+        + (1.0 - f64::from(d.a)) * (-t / f64::from(d.tau2_secs)).exp()
+}
+
+/// A mono set of two layers (one file) at MIDI 40, the tone `audio` looped from `loop_start`
+/// to its end, with `decay` in the manifest.
+pub fn load_looped(
+    rate: u32,
+    audio: Vec<f32>,
+    loop_start: u64,
+    decay: Option<Decay>,
+) -> std::sync::Arc<crate::SoundSet> {
+    let dir = test_tmp::TestDir::new("piano-looped");
+    let spec = |audio: Vec<f32>| SampleSpec {
+        file: "a.wav",
+        loop_points: Some(LoopPoints {
+            start: loop_start,
+            end: audio.len() as u64,
+            seam_mismatch: 0.1,
+        }),
+        audio,
+    };
+    write_set(
+        dir.path(),
+        rate,
+        1,
+        vec![vec![spec(audio.clone()), spec(audio)]],
+    );
+    let path = dir.join("manifest.json");
+    let mut manifest = Manifest::read(&path).expect("read the manifest back");
+    for s in &mut manifest.roots[0].samples {
+        s.decay = decay;
+    }
+    manifest.write(&path).expect("write the patched manifest");
+    std::sync::Arc::new(crate::SoundSet::load(dir.path()).expect("the looped set loads"))
+}
+
+/// A note as the builder writes it for an unflattened loop: a tone whose level before
+/// `loop_start` follows the decay and holds the level it has there across the loop span, so the
+/// engine's `decay(t) / decay(t_start)` gives back the decay.
+pub fn flattened_tone(rate: u32, secs: f64, hz: f64, loop_start: u64, d: &Decay) -> Vec<f32> {
+    let held = decay_level(d, loop_start as f64 / f64::from(rate));
+    (0..(secs * f64::from(rate)) as usize)
+        .map(|i| {
+            let t = i as f64 / f64::from(rate);
+            let level = if (i as u64) < loop_start {
+                decay_level(d, t)
+            } else {
+                held
+            };
+            (0.5 * level * (std::f64::consts::TAU * hz * t).sin()) as f32
+        })
+        .collect()
 }

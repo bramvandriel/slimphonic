@@ -94,9 +94,10 @@ fn a_looped_note_keeps_sounding_until_it_is_released_and_then_fades_out() {
     let rms = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
     assert!((rms(&held[..4_800]) / rms(&held[held.len() - 4_800..]) - 1.0).abs() < 0.1);
     engine.note_off(40, 10);
-    let (_, tail) = render(&mut engine, 500);
+    let (_, tail) = render(&mut engine, RATE as usize);
     assert!(tail[..10].iter().any(|&s| s != 0.0));
-    assert!(tail[200..].iter().all(|&s| s == 0.0));
+    assert!(rms(&tail[..4_800]) < rms(&held[..4_800]));
+    assert!(tail[RATE as usize - 100..].iter().all(|&s| s == 0.0));
     assert_eq!(engine.active_voices(), 0);
 }
 

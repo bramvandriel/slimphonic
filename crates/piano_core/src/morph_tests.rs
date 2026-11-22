@@ -209,7 +209,7 @@ fn max_step(x: &[f32]) -> f32 {
 
 #[test]
 fn the_pair_cap_refuses_the_33rd_pair_and_plays_its_nearer_layer_alone() {
-    let mut engine = engine_with(three_layers(), 0.3, 0.5, 0.0);
+    let mut engine = engine_with(three_layers(), f64::INFINITY, 0.5, 0.0);
     // Velocity 50 is halfway between layers 0 and 1.
     for key in 40..=72u8 {
         engine.note_on(key, 50.0, 0);
@@ -221,7 +221,7 @@ fn the_pair_cap_refuses_the_33rd_pair_and_plays_its_nearer_layer_alone() {
     assert_eq!(engine.voices_of(72), 1);
     // A released pair makes room again.
     engine.note_off(40, 0);
-    render(&mut engine, 400);
+    render(&mut engine, 48_000);
     assert_eq!(engine.blend_pairs(), 31);
     engine.note_on(73, 50.0, 0);
     render(&mut engine, 100);
@@ -281,7 +281,7 @@ fn a_pair_is_stolen_and_released_as_one_note() {
     engine.note_on(40, 50.0, 0);
     render(&mut engine, 100);
     engine.note_off(40, 0);
-    render(&mut engine, 400);
+    render(&mut engine, 48_000);
     assert_eq!((engine.active_voices(), engine.blend_pairs()), (0, 0));
     assert_eq!(engine.voices_of(40), 0);
 }

@@ -51,6 +51,7 @@ fn manifest() -> Manifest {
                             a: 0.7,
                             tau1_secs: 0.4,
                             tau2_secs: 3.0,
+                            from_strike: false,
                         }),
                         ..sample("c1_l0.ogg")
                     },

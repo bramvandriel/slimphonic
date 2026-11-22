@@ -246,6 +246,7 @@ pub fn build(args: &Args, name: String, table: &Table) -> Result<(Manifest, Vec<
                         a: 1.0,
                         tau1_secs: tau,
                         tau2_secs: tau,
+                        from_strike: true,
                     }),
                 };
                 done[g] = Some((sample, cents));
