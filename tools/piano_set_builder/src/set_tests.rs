@@ -7,14 +7,26 @@ use test_tmp::TestDir;
 
 const RATE: u32 = 16_000;
 
-/// A synthetic source of two roots and six layers, named as the real one is.
+/// The velocity range of each of the synthetic source's six layers.
+const RANGES: [(u8, u8); 6] = [(1, 20), (21, 40), (41, 60), (61, 85), (86, 105), (106, 127)];
+/// The author's equalising gain per layer (the same for both roots).
+const FACTORS: [f32; 6] = [12.0, 9.0, 6.0, 3.0, 1.0, -1.0];
+
+/// A synthetic source of two roots and six layers, each louder than the one before, named as
+/// the real one is.
 fn source(dir: &TestDir) -> std::path::PathBuf {
+    source_with(dir, |layer| 0.05 * layer as f32)
+}
+
+/// The same source with `amp(layer)` (1-based) as each layer's amplitude, an SFZ giving the
+/// layers their ranges and a table of equalising gains.
+fn source_with(dir: &TestDir, amp: impl Fn(u32) -> f32) -> std::path::PathBuf {
     let src = dir.join("AccurateSalamander");
     let notes = src.join("48khz24bit");
     std::fs::create_dir_all(&notes).unwrap();
     for (midi, note, freq) in [(21, "A0", 27.5f32), (24, "C1", 32.7)] {
         for layer in 1..=6 {
-            let amp = 0.05 * layer as f32;
+            let amp = amp(layer);
             let samples: Vec<f32> = (0..RATE as usize * 2)
                 .flat_map(|i| {
                     let t = i as f32 / RATE as f32;
@@ -31,6 +43,29 @@ fn source(dir: &TestDir) -> std::path::PathBuf {
             wav_writer::write_wav_f32(&path, 2, RATE, &samples).unwrap();
         }
     }
+    let mut sfz = String::from("<group> volume=0\n");
+    let mut factors = String::from("#Key Volume(db)\nOFFSET   0.0\n");
+    for (midi, note) in [(21, "A0"), (24, "C1")] {
+        factors += &format!("{midi:03}_{note}");
+        for (layer, (lo, hi)) in RANGES.iter().enumerate() {
+            sfz += &format!(
+                "<region> sample=..\\48khz24bit\\{midi:03}_{note}v{:02}.wav lokey={midi} \
+                 hikey={midi} lovel={lo} hivel={hi} pitch_keycenter={midi}\n",
+                layer + 1
+            );
+            factors += &format!(" {:+.2}", FACTORS[layer]);
+        }
+        factors += "\n";
+    }
+    let sfz_dir = src.join("sfz_daw");
+    std::fs::create_dir_all(&sfz_dir).unwrap();
+    std::fs::write(
+        sfz_dir.join("Accurate-SalamanderGrandPiano_flat.Recommended.sfz"),
+        sfz,
+    )
+    .unwrap();
+    std::fs::create_dir_all(src.join("src")).unwrap();
+    std::fs::write(src.join("src/vol_factor.txt"), factors).unwrap();
     std::fs::write(notes.join("rel1.wav"), "not a note").unwrap();
     std::fs::write(src.join("notes.txt"), "not audio").unwrap();
     src
@@ -63,9 +98,17 @@ fn a_built_set_has_the_chosen_layers_and_files_its_manifest_names() {
         manifest.roots.iter().map(|r| r.midi).collect::<Vec<_>>(),
         vec![21, 24]
     );
-    // Loudest and softest of the six are always kept.
+    // Softest and hardest of the six are always kept; the middle one holds velocity 68.
     let kept: Vec<u32> = manifest.layers.iter().map(|l| l.source_layer).collect();
-    assert_eq!((kept[0], kept[2]), (0, 5));
+    assert_eq!(kept, vec![0, 3, 5]);
+    assert_eq!(
+        manifest
+            .layers
+            .iter()
+            .map(|l| l.velocity_centre)
+            .collect::<Vec<_>>(),
+        vec![11, 73, 117]
+    );
     for sample in manifest.roots.iter().flat_map(|r| &r.samples) {
         let d = audio_decode::decode_mono_or_stereo(&out.join(&sample.file)).unwrap();
         assert_eq!(d.samples.len() as u64 / 2, sample.frames, "{}", sample.file);
@@ -188,4 +231,45 @@ fn a_file_declaring_another_rate_is_resampled_to_the_sources_rate_keeping_its_pi
     let cents = pitch_detect::detect_root(&mono, 48_000).unwrap();
     assert_eq!(cents.note, 69);
     assert!(cents.cents.abs() < 2.0, "{cents:?}");
+}
+
+#[test]
+fn layers_of_equal_recorded_level_are_chosen_by_velocity_as_before() {
+    let dir = TestDir::new("piano_set_equal");
+    let (manifest, _) = build(&args(source_with(&dir, |_| 0.2), dir.join("out"), 3)).unwrap();
+    let kept: Vec<u32> = manifest.layers.iter().map(|l| l.source_layer).collect();
+    assert_eq!(kept, vec![0, 3, 5]);
+}
+
+#[test]
+fn a_layers_level_is_its_measured_level_less_the_authors_equalising_gain() {
+    let dir = TestDir::new("piano_set_level");
+    // Equal files: the true level of a layer is the common level minus its own factor.
+    let (manifest, _) = build(&args(source_with(&dir, |_| 0.2), dir.join("out"), 3)).unwrap();
+    let (soft, hard) = (&manifest.layers[0], &manifest.layers[2]);
+    let expected = FACTORS[0] - FACTORS[5];
+    assert!(
+        (hard.level_db - soft.level_db - expected).abs() < 0.1,
+        "{} {}",
+        soft.level_db,
+        hard.level_db
+    );
+}
+
+#[test]
+fn a_source_whose_sfz_is_missing_fails_naming_it() {
+    let dir = TestDir::new("piano_set_nosfz");
+    let src = source(&dir);
+    std::fs::remove_dir_all(src.join("sfz_daw")).unwrap();
+    let err = build(&args(src, dir.join("out"), 3)).unwrap_err();
+    assert!(err.contains("Recommended.sfz"), "{err}");
+}
+
+#[test]
+fn an_sfz_naming_a_missing_note_file_fails_naming_it() {
+    let dir = TestDir::new("piano_set_sfz_missing_file");
+    let src = source(&dir);
+    std::fs::remove_file(src.join("48khz24bit/024_C1v03.wav")).unwrap();
+    let err = build(&args(src, dir.join("out"), 3)).unwrap_err();
+    assert!(err.contains("024_C1v03.wav"), "{err}");
 }

@@ -14,10 +14,15 @@ pub const VERSION: u32 = 1;
 pub struct Layer {
     /// Which of the source's layers this is (0-based).
     pub source_layer: u32,
-    /// Its mean 0-200 ms level over the roots, in dB: what the builder chose it by.
+    /// Its true recorded level, the mean over the roots of the 0-200 ms level in dB: the
+    /// source's own equalisation, where it has one, taken back out. Reference only; the
+    /// engine sets a note's level by its Touch law.
     pub level_db: f32,
-    /// The highest MIDI velocity (1..=127) that plays this layer; ascending, the last is 127.
-    pub velocity_max: u8,
+    /// The MIDI velocity (1..=127) this layer stands for: the centre of the velocity range
+    /// the source gives it. Layers differ in timbre, so the engine places its morph between
+    /// the neighbours' centres; strictly ascending, and a velocity past the last centre
+    /// plays the last layer alone.
+    pub velocity_centre: u8,
 }
 
 /// A loop over `start..end` frames of a sample's file (`end` exclusive; the builder ends the
@@ -29,6 +34,10 @@ pub struct Layer {
 pub struct LoopPoints {
     pub start: u64,
     pub end: u64,
+    /// How far the seam is from seamless: the rms of the difference between the signal before
+    /// the loop's end and the signal before its start, over the rms of that signal. 0 is
+    /// identical, 1.41 uncorrelated. The engine's load-time cross-fade can lengthen with it.
+    pub seam_mismatch: f32,
 }
 
 /// The note's decay as `a*exp(-t/tau1) + (1-a)*exp(-t/tau2)`, 1 at the strike, fitted on the
@@ -154,20 +163,13 @@ impl Manifest {
             if !l.level_db.is_finite() {
                 return bad(&format!("layers[{i}].level_db"), "is not finite");
             }
-            if l.velocity_max <= last_velocity || l.velocity_max > 127 {
+            if l.velocity_centre <= last_velocity || l.velocity_centre > 127 {
                 return bad(
-                    &format!("layers[{i}].velocity_max"),
+                    &format!("layers[{i}].velocity_centre"),
                     "must ascend within 1..=127",
                 );
             }
-            last_velocity = l.velocity_max;
-        }
-        if last_velocity != 127 {
-            let last = self.layers.len() - 1;
-            return bad(
-                &format!("layers[{last}].velocity_max"),
-                "the last layer must reach 127",
-            );
+            last_velocity = l.velocity_centre;
         }
         if self.roots.is_empty() {
             return bad("roots", "is empty");
@@ -215,6 +217,9 @@ impl Sample {
         if let Some(l) = self.loop_points {
             if l.start >= l.end || l.end > self.frames {
                 return bad("loop", "must satisfy start < end <= frames");
+            }
+            if !(l.seam_mismatch.is_finite() && l.seam_mismatch >= 0.0) {
+                return bad("loop.seam_mismatch", "must be finite and not negative");
             }
         }
         if let Some(d) = self.decay {

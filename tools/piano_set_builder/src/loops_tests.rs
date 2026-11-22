@@ -134,6 +134,7 @@ fn flattening_leaves_the_audio_before_the_loop_untouched() {
     let lp = LoopPoints {
         start: secs(1.0) as u64,
         end: secs(2.0) as u64,
+        seam_mismatch: 0.0,
     };
     let decay = piano_core::manifest::Decay {
         a: 0.5,
@@ -143,4 +144,34 @@ fn flattening_leaves_the_audio_before_the_loop_untouched() {
     flatten(&mut x, 1, RATE, PRE, lp, &decay);
     assert_eq!(x[..secs(1.0)], before[..secs(1.0)]);
     assert_ne!(x[secs(1.5)], before[secs(1.5)]);
+}
+
+#[test]
+fn a_clean_periodic_tail_stores_a_seam_mismatch_near_zero() {
+    let lp = find_loop(&periodic(secs(4.0)), RATE, PRE, 57).unwrap();
+    assert!(lp.seam_mismatch < 0.1, "{}", lp.seam_mismatch);
+}
+
+#[test]
+fn a_tone_whose_best_seam_fails_the_zero_crossing_snap_still_gets_its_unsnapped_loop_and_its_mismatch(
+) {
+    // A 3.5 kHz tone under so much noise that the best lag passes (1.10 or less) but every
+    // snapped seam of it fails; the seed is fixed, so the case is.
+    let mut s = 5u32;
+    let x: Vec<f32> = (0..secs(3.0))
+        .map(|i| {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            let ph = TAU * 3500.0 * i as f32 / RATE as f32;
+            0.3 * ph.sin() + 3.22 * 0.3 * (s as f32 / u32::MAX as f32 - 0.5)
+        })
+        .collect();
+    let lp = find_loop(&x, RATE, PRE, 105).unwrap();
+    assert_eq!(lp.end as usize, x.len(), "the unsnapped seam ends the file");
+    assert!(
+        (0.9..=1.1).contains(&lp.seam_mismatch),
+        "{}",
+        lp.seam_mismatch
+    );
 }

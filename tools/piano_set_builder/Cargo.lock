@@ -189,6 +189,7 @@ dependencies = [
  "sample_asset",
  "serde",
  "serde_json",
+ "sfz",
  "test_tmp",
  "vorbis_rs",
  "wav_writer",
@@ -301,6 +302,13 @@ dependencies = [
  "itoa",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "sfz"
+version = "0.1.0"
+dependencies = [
+ "decibel",
 ]
 
 [[package]]

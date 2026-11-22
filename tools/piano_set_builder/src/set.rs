@@ -5,10 +5,9 @@ use crate::cut::{self, pre_roll_frames};
 use crate::encode::encode;
 use crate::loops::{find_loop, flatten};
 use crate::measure::{fit_decay, normalise_peak, root_cents, Cents};
-use crate::select::{choose_layers, scan_source, SourceNote};
+use crate::select::{choose_layers, layer_ranges, read_level_factors, scan_source, SourceNote};
 use piano_core::manifest::{Layer, Manifest, Root, Sample, VERSION};
 use serde::Deserialize;
-use std::collections::BTreeMap;
 
 /// The identity of each source the tool knows; a source folder is matched by its name.
 const SOURCES: &str = include_str!("../sources.json");
@@ -23,11 +22,23 @@ struct SourceEntry {
     /// Salamander writes each root's tuning into its file's rate, 40.4-57 kHz) is resampled to
     /// it, which keeps the pitch the declared rate means.
     sample_rate: Option<u32>,
+    /// The source's SFZ, inside the source folder: its velocity ranges say which layers are which.
+    sfz: String,
+    /// The author's equalising gains per file, inside the source folder, when the source's files
+    /// were level-equalised; without it the files' levels are taken as recorded.
+    level_factors: Option<String>,
 }
 
-/// The set's name and the folder of its note files: the `id` of the `sources.json` entry whose
-/// `dir` is the source folder's name, and the folder's `notes_dir` inside it.
-fn identify(source: &std::path::Path) -> Result<(String, std::path::PathBuf, Option<u32>), String> {
+struct Identity {
+    name: String,
+    notes_dir: std::path::PathBuf,
+    sample_rate: Option<u32>,
+    sfz: std::path::PathBuf,
+    level_factors: Option<std::path::PathBuf>,
+}
+
+/// The set's identity: the `sources.json` entry whose `dir` is the source folder's name.
+fn identify(source: &std::path::Path) -> Result<Identity, String> {
     let entries: Vec<SourceEntry> =
         serde_json::from_str(SOURCES).map_err(|e| format!("sources.json: {e}"))?;
     let dir = source
@@ -37,9 +48,12 @@ fn identify(source: &std::path::Path) -> Result<(String, std::path::PathBuf, Opt
     entries
         .into_iter()
         .find(|e| e.dir == dir)
-        .map(|e| {
-            let notes = e.notes_dir.map_or(source.to_path_buf(), |d| source.join(d));
-            (e.id, notes, e.sample_rate)
+        .map(|e| Identity {
+            name: e.id,
+            notes_dir: e.notes_dir.map_or(source.to_path_buf(), |d| source.join(d)),
+            sample_rate: e.sample_rate,
+            sfz: source.join(e.sfz),
+            level_factors: e.level_factors.map(|f| source.join(f)),
         })
         .ok_or_else(|| {
             format!("source folder `{dir}` is not in sources.json: add its identity there first")
@@ -77,31 +91,28 @@ fn median(mut v: Vec<f32>) -> Option<f32> {
 pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
     check_source(&args.source)?;
     check_out(&args.out, args.allow_in_repo)?;
-    let (name, notes_dir, target_rate) = identify(&args.source)?;
-    let notes = scan_source(&notes_dir)?;
+    let id = identify(&args.source)?;
+    let target_rate = id.sample_rate;
+    let notes = scan_source(&id.notes_dir)?;
+    let ranges = layer_ranges(&id.sfz, &notes)?;
+    let factors = id
+        .level_factors
+        .as_deref()
+        .map(read_level_factors)
+        .transpose()?;
     let mut log: Vec<String> = Vec::new();
 
-    // Each source layer's level: the mean over its roots of the 0-200 ms level.
-    let mut sums: BTreeMap<u32, (f32, u32)> = BTreeMap::new();
-    for note in &notes {
-        let d = decode(note, target_rate)?;
-        let db = cut::level_db(&d.samples, d.channels, d.sample_rate)
-            .map_err(|e| format!("{}: {e}", note.path.display()))?;
-        let entry = sums.entry(note.layer).or_default();
-        *entry = (entry.0 + db, entry.1 + 1);
-    }
-    let source_layers: Vec<u32> = sums.keys().copied().collect();
-    let levels: Vec<f32> = sums.values().map(|(sum, n)| sum / *n as f32).collect();
-    let chosen = choose_layers(&levels, args.layers)?;
-    let layers: Vec<Layer> = chosen
-        .iter()
-        .enumerate()
-        .map(|(i, &c)| Layer {
-            source_layer: source_layers[c],
-            level_db: levels[c],
-            velocity_max: (127.0 * (i + 1) as f32 / chosen.len() as f32).round() as u8,
+    let mut layers: Vec<Layer> = choose_layers(&ranges, args.layers)?
+        .into_iter()
+        .map(|c| Layer {
+            source_layer: ranges[c].layer,
+            level_db: 0.0,
+            velocity_centre: ranges[c].centre(),
         })
         .collect();
+    // Each kept layer's true level: the mean over its roots of the 0-200 ms level, less the
+    // author's equalising gain where the source has one.
+    let mut level_sums = vec![(0.0f32, 0u32); layers.len()];
 
     std::fs::create_dir_all(&args.out).map_err(|e| format!("{}: {e}", args.out.display()))?;
     let mut format: Option<(u32, u16)> = None;
@@ -129,6 +140,20 @@ pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
                 ));
             }
             let ch = usize::from(d.channels);
+            let equalised = cut::level_db(&d.samples, d.channels, d.sample_rate)
+                .map_err(|e| format!("{}: {e}", note.path.display()))?;
+            let factor = match &factors {
+                None => 0.0,
+                Some(table) => table
+                    .get(&midi)
+                    .and_then(|row| row.get(layer.source_layer as usize))
+                    .copied()
+                    .ok_or(format!(
+                        "level factors have no entry for root {midi}, layer {}",
+                        layer.source_layer + 1
+                    ))?,
+            };
+            level_sums[i] = (level_sums[i].0 + equalised - factor, level_sums[i].1 + 1);
             let fail = |e: String| format!("{}: {e}", note.path.display());
             let mut cut =
                 cut::cut(&d.samples, d.channels, d.sample_rate, args.length, midi).map_err(fail)?;
@@ -185,10 +210,13 @@ pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
             samples,
         });
     }
+    for (layer, (sum, n)) in layers.iter_mut().zip(level_sums) {
+        layer.level_db = sum / n.max(1) as f32;
+    }
     let (sample_rate, channels) = format.ok_or("the source holds no notes")?;
     let manifest = Manifest {
         version: VERSION,
-        name,
+        name: id.name,
         sample_rate,
         channels,
         codec: args.codec.name().to_string(),

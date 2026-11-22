@@ -16,6 +16,18 @@ const TAU_RANGE_SECS: (f32, f32) = (0.03, 30.0);
 const NORMALISED_PEAK_DB: f32 = -1.0;
 /// Below A2 YIN can lock on a partial of an inharmonic note: the reading is logged, not stored.
 const LOWEST_MEASURED_MIDI: u8 = 45;
+/// Above this frequency YIN (`pitch_detect`, 2 kHz at most) cannot read a note: the spectrum does.
+const YIN_MAX_HZ: f32 = 2000.0;
+/// The spectral reader looks at the first second of the note, for a peak within this many cents
+/// of the equal-tempered frequency, and trusts it when it stands this far over the median of the
+/// search band.
+const SPECTRAL_SECS: f32 = 1.0;
+const SPECTRAL_SEARCH_CENTS: f32 = 60.0;
+const SPECTRAL_MIN_PROMINENCE: f32 = 10.0;
+
+fn equal_tempered_hz(midi: u8) -> f32 {
+    440.0 * 2f32.powf((f32::from(midi) - 69.0) / 12.0)
+}
 
 /// The decay's level at `t` seconds after the strike, 1 at the strike.
 pub fn decay_level(d: &Decay, t: f32) -> f32 {
@@ -163,6 +175,9 @@ pub enum Cents {
 /// The tuning of the note `midi` heard in `mono`, in cents from equal temperament (the sets
 /// are retuned to a stretch curve, so this is the stretch, never a correction).
 pub fn root_cents(mono: &[f32], rate: u32, midi: u8) -> Cents {
+    if equal_tempered_hz(midi) > YIN_MAX_HZ {
+        return spectral_cents(mono, rate, midi).map_or(Cents::Unmeasured(None), Cents::Measured);
+    }
     let Some(d) = pitch_detect::detect_root(mono, rate) else {
         return Cents::Unmeasured(None);
     };
@@ -172,4 +187,42 @@ pub fn root_cents(mono: &[f32], rate: u32, midi: u8) -> Cents {
     } else {
         Cents::Unmeasured(Some(cents))
     }
+}
+
+/// The fundamental of the note `midi` read from the spectrum of its first second (Hann window,
+/// parabolic interpolation on the log magnitude of the strongest bin near the expected
+/// frequency), in cents from equal temperament; `None` when no peak stands out of the band.
+pub fn spectral_cents(mono: &[f32], rate: u32, midi: u8) -> Option<f32> {
+    let frames = ((SPECTRAL_SECS * rate as f32) as usize).min(mono.len());
+    let size = fft::next_pow2(frames);
+    let window = fft::hann_window(frames);
+    let mut re = vec![0.0f32; size];
+    let mut im = vec![0.0f32; size];
+    for ((r, x), w) in re.iter_mut().zip(mono).zip(&window) {
+        *r = x * w;
+    }
+    fft::fft_in_place(&mut re, &mut im);
+    let mag: Vec<f32> = (0..size / 2).map(|k| re[k].hypot(im[k])).collect();
+    let expected = equal_tempered_hz(midi);
+    let bin = |cents: f32| expected * 2f32.powf(cents / 1200.0) * size as f32 / rate as f32;
+    let lo = (bin(-SPECTRAL_SEARCH_CENTS).floor() as usize).max(1);
+    let hi = (bin(SPECTRAL_SEARCH_CENTS).ceil() as usize).min(mag.len() - 2);
+    if lo >= hi {
+        return None;
+    }
+    let peak = (lo..=hi).max_by(|&a, &b| mag[a].total_cmp(&mag[b]))?;
+    let mut band: Vec<f32> = mag[lo..=hi].to_vec();
+    band.sort_by(f32::total_cmp);
+    if mag[peak] < band[band.len() / 2].max(1e-12) * SPECTRAL_MIN_PROMINENCE {
+        return None;
+    }
+    let (a, b, c) = (
+        mag[peak - 1].max(1e-12).ln(),
+        mag[peak].ln(),
+        mag[peak + 1].max(1e-12).ln(),
+    );
+    let shift = 0.5 * (a - c) / (a - 2.0 * b + c);
+    let hz = (peak as f32 + shift) * rate as f32 / size as f32;
+    let cents = 1200.0 * (hz / expected).log2();
+    (cents.abs() <= 50.0).then_some(cents)
 }

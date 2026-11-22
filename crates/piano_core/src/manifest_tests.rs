@@ -23,12 +23,12 @@ fn manifest() -> Manifest {
             Layer {
                 source_layer: 2,
                 level_db: -30.0,
-                velocity_max: 63,
+                velocity_centre: 40,
             },
             Layer {
                 source_layer: 11,
                 level_db: -10.0,
-                velocity_max: 127,
+                velocity_centre: 110,
             },
         ],
         roots: vec![
@@ -45,6 +45,7 @@ fn manifest() -> Manifest {
                         loop_points: Some(LoopPoints {
                             start: 100,
                             end: 40_000,
+                            seam_mismatch: 0.3,
                         }),
                         decay: Some(Decay {
                             a: 0.7,
@@ -190,8 +191,25 @@ fn roots_out_of_order_or_layers_that_do_not_match_fail() {
         "samples",
     );
     fails_naming(
-        |v| v["layers"][1]["velocity_max"] = 100.into(),
-        "velocity_max",
+        |v| v["layers"][1]["velocity_centre"] = 40.into(),
+        "velocity_centre",
+    );
+}
+
+#[test]
+fn a_loop_seam_mismatch_that_is_negative_or_missing_fails_naming_the_field() {
+    fails_naming(
+        |v| v["roots"][1]["samples"][0]["loop"]["seam_mismatch"] = (-0.1).into(),
+        "seam_mismatch",
+    );
+    fails_naming(
+        |v| {
+            v["roots"][1]["samples"][0]["loop"]
+                .as_object_mut()
+                .unwrap()
+                .remove("seam_mismatch");
+        },
+        "seam_mismatch",
     );
 }
 

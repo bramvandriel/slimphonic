@@ -112,3 +112,49 @@ fn noise_has_no_tuning() {
         .collect();
     assert!(matches!(root_cents(&noise, RATE, 60), Cents::Unmeasured(_)));
 }
+
+/// A decaying note at `hz` with a faint second partial, at 48 kHz.
+fn treble_note(hz: f32) -> Vec<f32> {
+    (0..48_000)
+        .map(|i| {
+            let t = i as f32 / 48_000.0;
+            (-3.0 * t).exp() * (0.4 * (TAU * hz * t).sin() + 0.1 * (TAU * 2.0 * hz * t).sin())
+        })
+        .collect()
+}
+
+#[test]
+fn a_3500_hz_note_detuned_seven_cents_reads_within_one_and_a_half_cents() {
+    // A7 is 3520 Hz: 7 ct sharp of it is above YIN's 2 kHz limit.
+    let hz = 3520.0 * 2f32.powf(7.0 / 1200.0);
+    match root_cents(&treble_note(hz), 48_000, 105) {
+        Cents::Measured(c) => assert!((c - 7.0).abs() < 1.5, "read {c} ct"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_treble_note_detuned_flat_reads_negative() {
+    let hz = 2793.0 * 2f32.powf(-12.0 / 1200.0);
+    match root_cents(&treble_note(hz), 48_000, 101) {
+        Cents::Measured(c) => assert!((c + 12.0).abs() < 1.5, "read {c} ct"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_treble_root_with_no_peak_near_its_pitch_is_not_measured() {
+    let mut s = 3u32;
+    let noise: Vec<f32> = (0..48_000)
+        .map(|_| {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            s as f32 / u32::MAX as f32 - 0.5
+        })
+        .collect();
+    assert!(matches!(
+        root_cents(&noise, 48_000, 105),
+        Cents::Unmeasured(None)
+    ));
+}

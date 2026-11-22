@@ -3,6 +3,8 @@
     "id": "grand",
     "dir": "AccurateSalamander",
     "notes_dir": "48khz24bit",
+    "sfz": "sfz_daw/Accurate-SalamanderGrandPiano_flat.Recommended.sfz",
+    "level_factors": "src/vol_factor.txt",
     "sample_rate": 48000,
     "name": "Accurate-Salamander",
     "version": "6.2e",

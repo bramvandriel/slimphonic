@@ -66,8 +66,9 @@ fn correlate(a: &[f32], y: &[f32]) -> Vec<f32> {
 }
 
 /// A loop over the end of `mono` (the kept note; the strike at frame `pre`), 0.5-2 s long and a
-/// whole number of periods, its ends on zero crossings of the same slope, the one whose seam
-/// is least audible. The error says whether the note is too short or too noisy for one.
+/// whole number of periods, its ends on zero crossings of the same slope where a snapped seam
+/// still passes, else the best-scored seam as it is; either way the one whose seam is least
+/// audible. The error says whether the note is too short or too noisy for one.
 pub fn find_loop(mono: &[f32], rate: u32, pre: usize, midi: u8) -> Result<LoopPoints, String> {
     let secs = |s: f32| (s * rate as f32) as usize;
     let n = mono.len();
@@ -108,7 +109,11 @@ pub fn find_loop(mono: &[f32], rate: u32, pre: usize, midi: u8) -> Result<LoopPo
             (i.saturating_sub(2)..=(i + 2).min(scores.len() - 1)).all(|j| scores[i] <= scores[j])
         })
         .collect();
-    let best = minima.iter().map(|&i| scores[i]).fold(f32::MAX, f32::min);
+    let best_at = *minima
+        .iter()
+        .min_by(|&&a, &&b| scores[a].total_cmp(&scores[b]))
+        .expect("a window of scores has a minimum");
+    let best = scores[best_at];
     if mismatch(f64::from(best)) > MAX_MISMATCH {
         return Err(format!(
             "too noisy for a loop: the best seam differs by {:.0} %",
@@ -130,7 +135,13 @@ pub fn find_loop(mono: &[f32], rate: u32, pre: usize, midi: u8) -> Result<LoopPo
             return Ok(lp);
         }
     }
-    Err("too noisy for a loop: no seam survives its zero-crossing snap".into())
+    // No snapped seam passes: the best-scored seam stays, unsnapped. Its mismatch is stored
+    // so the engine can cross-fade it longer.
+    Ok(LoopPoints {
+        start: (n - lmin - best_at) as u64,
+        end: n as u64,
+        seam_mismatch: mismatch(f64::from(best)) as f32,
+    })
 }
 
 /// The loop of about `lag` frames at the end of `mono`, both ends on zero crossings of one
@@ -158,6 +169,7 @@ fn snap(
     (mismatch(d) <= MAX_MISMATCH).then_some(LoopPoints {
         start: start as u64,
         end: end as u64,
+        seam_mismatch: mismatch(d) as f32,
     })
 }
 

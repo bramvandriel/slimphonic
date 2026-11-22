@@ -17,6 +17,7 @@ onsets = { path = "../../crates/onsets" }
 piano_core = { path = "../../crates/piano_core" }
 pitch_detect = { path = "../../crates/pitch_detect" }
 sample_asset = { path = "../../crates/sample_asset" }
+sfz = { path = "../../crates/sfz" }
 wav_writer = { path = "../../crates/wav_writer" }
 resampling = { path = "../../crates/resampling" }
 serde = { version = "1.0.229", features = ["derive"] }
