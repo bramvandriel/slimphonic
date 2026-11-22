@@ -180,3 +180,131 @@ fn the_ageing_half_life_follows_the_register_and_never_cuts_the_fundamental() {
         assert!(rate(key).floor_hz >= 2.9 * f0, "key {key}");
     }
 }
+
+/// A unison voice's ageing against a note of `main` whose own file decays as `own`, both at the
+/// file's pace, with no loop: the gain is the cap alone.
+fn capped(main: Decay, own: Decay, step: f64) -> crate::ageing::Ageing {
+    crate::ageing::Ageing::new(crate::ageing::Plan {
+        step,
+        cap: Some(crate::ageing::Cap {
+            main,
+            main_step: step,
+            own,
+        }),
+        ..capped_plan(main, own)
+    })
+}
+
+fn capped_plan(main: Decay, own: Decay) -> crate::ageing::Plan {
+    crate::ageing::Plan {
+        decay: Some(main),
+        loop_start: None,
+        rate: crate::ageing::rate(60),
+        step: 1.0,
+        file_rate: f64::from(RATE),
+        host_rate: f64::from(RATE),
+        cap: Some(crate::ageing::Cap {
+            main,
+            main_step: 1.0,
+            own,
+        }),
+    }
+}
+
+const FAST: Decay = Decay {
+    a: 0.97,
+    tau1_secs: 0.25,
+    tau2_secs: 4.0,
+    from_strike: false,
+};
+const SLOW: Decay = Decay {
+    a: 0.6,
+    tau1_secs: 0.4,
+    tau2_secs: 12.0,
+    from_strike: false,
+};
+
+#[test]
+fn a_unison_whose_file_holds_more_of_its_strike_is_turned_down_by_the_difference_from_its_first_frame_on(
+) {
+    let mut a = capped(FAST, SLOW, 1.0);
+    let (first, _) = a.next(0.0);
+    // At the strike both decays are 1, so the cap is exactly 1 and the attack is the old one.
+    assert_eq!(first, 1.0);
+    let mut a = capped(FAST, SLOW, 1.0);
+    for frame in 0..20 * RATE as usize {
+        let (gain, _) = a.next(frame as f64);
+        let t = frame as f64 / f64::from(RATE);
+        let expected = (decay_level(&FAST, t) / decay_level(&SLOW, t)).min(1.0);
+        assert!(
+            gain <= 1.0 && (gain - expected).abs() < 1e-9,
+            "frame {frame}: {gain} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn a_unison_whose_file_decays_faster_than_its_note_is_never_turned_up() {
+    let mut a = capped(SLOW, FAST, 1.0);
+    for frame in 0..10 * RATE as usize {
+        let (gain, _) = a.next(frame as f64);
+        assert_eq!(gain, 1.0, "frame {frame}");
+    }
+}
+
+#[test]
+fn the_cap_follows_each_voices_own_pace_through_its_file() {
+    // A note re-pitched up three semitones reads its file 1.19 times as fast as its unison.
+    let step = 2f64.powf(3.0 / 12.0);
+    let mut a = crate::ageing::Ageing::new(crate::ageing::Plan {
+        decay: Some(FAST),
+        loop_start: None,
+        rate: crate::ageing::rate(60),
+        step: 1.0,
+        file_rate: f64::from(RATE),
+        host_rate: f64::from(RATE),
+        cap: Some(crate::ageing::Cap {
+            main: FAST,
+            main_step: step,
+            own: FAST,
+        }),
+    });
+    let frames = 5 * RATE as usize;
+    let mut last = 1.0;
+    for frame in 0..frames {
+        last = a.next(frame as f64).0;
+    }
+    let t = (frames - 1) as f64 / f64::from(RATE);
+    let expected = decay_level(&FAST, t * step) / decay_level(&FAST, t);
+    assert!(
+        (last - expected.min(1.0)).abs() < 1e-9,
+        "{last} vs {expected}"
+    );
+}
+
+#[test]
+fn the_cap_keeps_its_value_from_the_voices_loop_start_on() {
+    let loop_at = 3.0 * f64::from(RATE);
+    let mut a = crate::ageing::Ageing::new(crate::ageing::Plan {
+        loop_start: Some(loop_at),
+        ..capped_plan(FAST, SLOW)
+    });
+    let at = |frame: usize| {
+        (decay_level(&FAST, frame as f64 / f64::from(RATE))
+            / decay_level(&SLOW, frame as f64 / f64::from(RATE)))
+        .min(1.0)
+    };
+    let mut held = 0.0;
+    for frame in 0..10 * RATE as usize {
+        let (gain, level) = a.next(frame as f64);
+        if frame as f64 == loop_at {
+            held = at(frame);
+        }
+        // Past the loop start the gain is the note's decay (from the loop start) times the cap.
+        if frame as f64 >= loop_at {
+            let decay_part = level / decay_level(&FAST, loop_at / f64::from(RATE));
+            assert!((gain / decay_part - held).abs() < 1e-9, "frame {frame}");
+        }
+    }
+    assert!(held < 0.9);
+}

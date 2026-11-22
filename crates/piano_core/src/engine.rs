@@ -118,6 +118,8 @@ struct Note {
     key: u8,
     age: u64,
     decay: Option<Decay>,
+    /// The main voice's pace through its file (frames per output frame), for the unison's cap.
+    step: f64,
     velocity: f64,
     soft_gain: f32,
     frame: usize,
@@ -462,6 +464,7 @@ impl Engine {
             key,
             age,
             decay,
+            step: plan.ratio * self.tune_ratio,
             velocity,
             soft_gain,
             frame,
@@ -597,6 +600,15 @@ impl Engine {
                     step: plan.ratio * self.tune_ratio,
                     file_rate: f64::from(self.set.sample_rate),
                     host_rate: self.sample_rate,
+                    cap: note
+                        .decay
+                        .zip(sample.decay)
+                        .filter(|_| unison && !crate::set::fix_off(1))
+                        .map(|(main, own)| ageing::Cap {
+                            main,
+                            main_step: note.step,
+                            own,
+                        }),
                 },
             ),
             role,

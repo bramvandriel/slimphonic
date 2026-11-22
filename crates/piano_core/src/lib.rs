@@ -106,3 +106,5 @@ mod variation_tests;
 mod voice_tests;
 #[cfg(test)]
 mod width_tests;
+#[cfg(test)]
+mod wobble_tests;

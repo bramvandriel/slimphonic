@@ -303,3 +303,87 @@ fn unison_width_variation_and_the_bank_allocate_nothing() {
     assert_eq!(alloc_counter::thread_alloc_count(), allocs.0);
     assert_eq!(alloc_counter::thread_free_count(), allocs.1);
 }
+
+/// The grand's shape with the unison's source holding more of its strike than the note: two
+/// stereo roots (36 and 39) whose files carry their own natural decay up to a loop at 3 s, the
+/// note's (root 39) of 4 s, its unison's (root 36) of 12 s.
+fn slow_unison_source() -> Arc<SoundSet> {
+    use crate::manifest::{Decay, LoopPoints};
+    use crate::test_support::{flattened_tone, write_set, SampleSpec};
+    let decay = |tau: f32| Decay {
+        a: 1.0,
+        tau1_secs: tau,
+        tau2_secs: tau,
+        from_strike: false,
+    };
+    let loop_start = 3 * u64::from(RATE);
+    let spec = |file: &'static str, tau: f32| {
+        let tone = flattened_tone(RATE, 4.0, 220.0, loop_start, &decay(tau));
+        let audio = tone.iter().flat_map(|&s| [s, s]).collect::<Vec<f32>>();
+        SampleSpec {
+            file,
+            loop_points: Some(LoopPoints {
+                start: loop_start,
+                end: (audio.len() / 2) as u64,
+                seam_mismatch: 0.1,
+            }),
+            audio,
+        }
+    };
+    let dir = test_tmp::TestDir::new("piano-slow-unison");
+    write_set(
+        dir.path(),
+        RATE,
+        2,
+        vec![
+            vec![spec("a.wav", 12.0), spec("a.wav", 12.0)],
+            vec![spec("b.wav", 4.0), spec("b.wav", 4.0)],
+        ],
+    );
+    let path = dir.join("manifest.json");
+    let mut manifest = crate::manifest::Manifest::read(&path).expect("read the manifest back");
+    for (r, root) in manifest.roots.iter_mut().enumerate() {
+        root.midi = 36 + 3 * r as u8;
+        for s in &mut root.samples {
+            s.decay = Some(decay(if r == 0 { 12.0 } else { 4.0 }));
+        }
+    }
+    manifest.write(&path).expect("write the patched manifest");
+    Arc::new(SoundSet::load(dir.path()).expect("the set loads"))
+}
+
+#[test]
+fn the_unison_holds_its_designed_level_against_its_note_over_a_20_s_tail() {
+    let set = slow_unison_source();
+    let render_all = |unison: bool| {
+        let mut e = engine_with(&set, 8, unison);
+        e.note_on(39, 90.0, 0);
+        render(&mut e, 20 * RATE as usize)
+    };
+    let (with_l, with_r) = render_all(true);
+    let (alone_l, alone_r) = render_all(false);
+    // The note is the same with and without its unison, so the difference is the unison alone.
+    let rms =
+        |x: &[f32]| (x.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+    let share_at = |from_secs: f64| {
+        let a = (from_secs * f64::from(RATE)) as usize;
+        let range = a..a + RATE as usize / 2;
+        let mut sum = 0.0;
+        for (with, alone) in [(&with_l, &alone_l), (&with_r, &alone_r)] {
+            let uni: Vec<f32> = range.clone().map(|i| with[i] - alone[i]).collect();
+            sum += rms(&uni) / rms(&alone[range.clone()]);
+        }
+        sum / 2.0
+    };
+    let early = share_at(0.2);
+    assert!(early > 0.0);
+    for t in [2.0, 6.0, 12.0, 19.0] {
+        let share = share_at(t);
+        // Never above its designed level, and not cut far below it either (the unison's re-pitch
+        // makes its own model age 19 % faster, which is why it sinks over the tail).
+        assert!(
+            (0.35 * early..=1.02 * early).contains(&share),
+            "at {t} s the unison is {share} of its note, {early} at the strike"
+        );
+    }
+}

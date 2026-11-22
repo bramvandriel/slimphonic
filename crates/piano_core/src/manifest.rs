@@ -28,7 +28,8 @@ pub struct Layer {
 /// A loop over `start..end` frames of a sample's file (`end` exclusive; the builder ends the
 /// file there). The span is stored divided by the decay's level relative to its start: the
 /// engine multiplies it by `decay(t) / decay(t_start)`, `t` seconds after the strike (frame
-/// `pre_roll_frames`), so the loop holds no decay of its own.
+/// `pre_roll_frames`), so the loop holds no decay of its own. `SoundSet::load` then divides the
+/// span by its own smoothed level (`set::level_loop`), so the lap holds no beat either.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoopPoints {

@@ -2915,3 +2915,16 @@ release tag whose source includes the vendored Link, asio and the shim.
   `E7`, `P3`, `D2` ... each with a `README.txt`) and the decisions log (one table per unit:
   what was chosen, the alternatives, the numbers, what to listen for) in `plans/`; none of them is
   in git.
+  **Loop wobble (2026-11-22):** the grand's held tails pulsed (C4 with unison 7.6 dB peak to peak in
+  the 25 ms level against 3.1 dB for one voice; 17 dB in the left channel). Two causes, two engine
+  fixes, no new sound: (1) the unison voice reads the neighbouring root, whose tail holds more of
+  its strike than the note's, so it rose from its designed -10 dB to -2..-7 dB and beat with the
+  note; `ageing::Cap` multiplies its gain by `min(1, decay_note(t) / decay_own_file(t))` (both
+  fits from the manifest, each at its own pace through its file, never a boost, frozen from the
+  unison's loop start, where it follows the note's decay); (2) each lap of a loop replayed a slice
+  of the note's own beat plus the fit's error, a tremolo at 1/loop length (1.2-2 Hz): `set::level_loop`
+  divides the span by its own 50 ms level (both channels in power, so the image stays; the
+  window wraps round the loop; floored at 10 % of the loudest level), normalised to the level at
+  the loop start, before the cross-fade, for every looped file. The electric is untouched within
+  0.4 dB. What is left is the unison's own beating (a unison at -10 dB swings a partial by 5.7 dB by
+  design) and fast stochastic beating in the soft layers. Numbers: the decisions log.

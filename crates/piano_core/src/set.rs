@@ -1,5 +1,6 @@
 //! A sound set loaded from its folder: the manifest, every distinct file decoded once on a few
-//! threads, held as 16-bit (dithered from the decoder's float) with each loop cross-faded.
+//! threads, held as 16-bit (dithered from the decoder's float) with each loop levelled and
+//! cross-faded.
 
 use crate::equal_power::correlated_gains;
 use crate::manifest::{Decay, Layer, LoopPoints, Manifest, NoiseSample, SetKind};
@@ -17,6 +18,28 @@ const MAX_DECODE_THREADS: usize = 4;
 const MIN_FADE_SECS: f32 = 0.005;
 /// The `seam_mismatch` of two unrelated signals; at this the fade is half the loop.
 const UNCORRELATED_MISMATCH: f32 = std::f32::consts::SQRT_2;
+
+/// The window of the loop's own level estimate: far shorter than a beat of the strings (1.5 s
+/// and more), long enough to average a low note's cycles out.
+const LEVEL_WINDOW_SECS: f32 = 0.05;
+/// The loop's level is never taken below this share of its loudest, so a near-silent stretch
+/// is not turned up into noise (at most 20 dB of turning up).
+const LEVEL_FLOOR: f64 = 0.1;
+
+/// Which of the two wobble fixes a test switches off (1: the unison's cap, 2: the loop's
+/// levelling), to render a before beside an after from one binary.
+#[cfg(test)]
+pub(crate) static FIXES_OFF: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(test)]
+pub(crate) fn fix_off(fix: u8) -> bool {
+    FIXES_OFF.load(Ordering::Relaxed) & fix != 0
+}
+
+#[cfg(not(test))]
+pub(crate) fn fix_off(_fix: u8) -> bool {
+    false
+}
 
 #[derive(Debug)]
 pub enum LoadError {
@@ -358,6 +381,9 @@ fn decode_one(path: &Path, job: &FileJob) -> Result<Audio, String> {
         ));
     }
     if let Some(l) = job.loop_points {
+        if !fix_off(2) {
+            level_loop(&mut decoded.samples, channels, &l, job.rate);
+        }
         let fade = fade_frames(&l, job.rate);
         cross_fade_loop(&mut decoded.samples, channels, &l, fade);
     }
@@ -366,6 +392,57 @@ fn decode_one(path: &Path, job: &FileJob) -> Result<Audio, String> {
         frames,
         samples: to_i16(&decoded.samples, channels, file_seed(job.name)),
     })
+}
+
+/// Divides the loop span by its own smoothed level (rms over about `LEVEL_WINDOW_SECS`, both
+/// channels together so the stereo image stays), normalised to the level at the loop's start:
+/// each lap then repeats a steady stretch, with none of the note's beat or slope in it, and the
+/// engine's decay model alone carries the level. The window runs round the loop, so the level
+/// at its end meets the level at its start and the gain has no step at the wrap.
+pub(crate) fn level_loop(samples: &mut [f32], channels: usize, l: &LoopPoints, rate: u32) {
+    let (start, end) = (l.start as usize, l.end as usize);
+    let len = end - start;
+    // Two box passes of half the window make a triangle, which keeps a low note's own 2f
+    // ripple out of the level (one box leaves about 1 % of it).
+    let half = ((LEVEL_WINDOW_SECS * rate as f32) as usize / 4).min(len / 8);
+    if half == 0 || channels == 0 {
+        return;
+    }
+    let mut power: Vec<f64> = (0..len)
+        .map(|i| {
+            samples[(start + i) * channels..(start + i + 1) * channels]
+                .iter()
+                .map(|&x| f64::from(x) * f64::from(x))
+                .sum()
+        })
+        .collect();
+    for _ in 0..2 {
+        power = circular_box(&power, half);
+    }
+    let level: Vec<f64> = power.iter().map(|p| p.max(0.0).sqrt()).collect();
+    let loudest = level.iter().copied().fold(0.0, f64::max);
+    let floor = (loudest * LEVEL_FLOOR).max(1e-12);
+    let at_start = level[0].max(floor);
+    for (i, &lv) in level.iter().enumerate() {
+        let gain = (at_start / lv.max(floor)) as f32;
+        for x in &mut samples[(start + i) * channels..(start + i + 1) * channels] {
+            *x *= gain;
+        }
+    }
+}
+
+/// The mean of `x` over `2 * half + 1` frames around each frame, the ends wrapping round.
+fn circular_box(x: &[f64], half: usize) -> Vec<f64> {
+    let n = x.len() as isize;
+    let h = half as isize;
+    let at = |i: isize| x[i.rem_euclid(n) as usize];
+    let mut sum: f64 = (-h..=h).map(at).sum();
+    let mut out = Vec::with_capacity(x.len());
+    for i in 0..n {
+        out.push(sum / (2 * half + 1) as f64);
+        sum += at(i + h + 1) - at(i - h);
+    }
+    out
 }
 
 /// Length of the loop's cross-fade in frames: half the loop for an unrelated seam, growing

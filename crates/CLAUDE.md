@@ -301,7 +301,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   validated on read, the error names field and file; the set's `kind` is
   `grand` or `electric`), `set` (`SoundSet::load` decodes each distinct file once
   on up to 4 threads, dithered to 16-bit with a file-name seed so a load is
-  bit-identical, each loop cross-faded by its `seam_mismatch`), `source` (the
+  bit-identical, each loop levelled (`level_loop`: divided by its own 50 ms level, wrapping,
+  so a lap holds no beat or slope of the note and the engine's decay carries the level) and
+  cross-faded by its `seam_mismatch`), `source` (the
   looped 16-bit `PlaybackSource`), `balance` (the layer measurements the builder
   writes into the manifest: tilt, coherence and shelf power per root and gap, so
   `Engine::new` measures nothing), `keymap` (nearest root, re-pitched, the
@@ -310,7 +312,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   of a gap, the measured tilt, `blend_secs`), `ageing` and `damper` (the decay
   re-applied over a flattened loop, the damper T60 by register, F6 a half damper,
   none above), `resonance` (the `string_resonance` bank fed with the voices' mid
-  sum; sustain, held keys and sostenuto free its strings), `unison`, `width`,
+  sum; sustain, held keys and sostenuto free its strings), `unison` (its voice is capped by
+  `ageing::Cap`: never louder against its note than the two manifest decays say, so a root whose
+  tail holds more of its strike does not beat in the tail), `width`,
   `variation`, `noise` (release and pedal noises from their own pool),
   `ep_fx` (the electric's Drive, Chorus and Tremolo: Drive is
   `waveshaping::SoftClipCubic` through `Adaa`, +0..12 dB in and the same gain
@@ -322,7 +326,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `render` allocate nothing and take no lock (`engine.rs`'s header has the calling
   rules). Real sets are not needed to test: `test_support.rs` writes synthetic
   ones; the `#[ignore]`d `*_listen_tests.rs`, `s1_score_tests.rs` and
-  `real_set_tests.rs` read the real sets and write listening files.
+  `real_set_tests.rs` read the real sets and write listening files; `wobble_tests.rs` measures the
+  held-tail ripple with each wobble fix switched off (`set::FIXES_OFF`, test builds only).
 - `pitch_detect` — `detect_root` runs YIN on a mono buffer and returns the note,
   cents and a confidence, or `None`; offline only (the Sampler's Detect pill, on
   the decode worker).

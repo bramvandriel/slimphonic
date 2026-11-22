@@ -1,5 +1,5 @@
 use crate::manifest::LoopPoints;
-use crate::set::{cross_fade_loop, fade_frames, LoadError, SoundSet};
+use crate::set::{cross_fade_loop, fade_frames, level_loop, LoadError, SoundSet};
 use crate::test_support::{noise, tone, worst_window_db, wrap_level_db, write_set, SampleSpec};
 use resampling::PlaybackSource;
 use std::sync::Arc;
@@ -371,4 +371,180 @@ fn a_near_perfect_seam_does_not_swell_where_the_cross_fade_blends_two_equal_sign
     let fade = fade_frames(&loop_points, 48_000);
     let worst = worst_window_db(&set.roots[0].samples[0], 48_000, fade).unwrap();
     assert!(worst.abs() < 0.3, "{worst:.2} dB off the loop's mean");
+}
+
+/// A stereo loop of `secs` whose level swings by `ripple_db` peak to peak once per lap and
+/// slopes by `slope_db` across it, from tones of whole cycles per lap (so the carrier meets
+/// itself at the wrap and only the level can step there).
+fn rippled_loop(rate: u32, secs: f32, ripple_db: f32, slope_db: f32) -> Vec<f32> {
+    let frames = (rate as f32 * secs) as usize;
+    let tau = std::f32::consts::TAU;
+    (0..frames)
+        .flat_map(|i| {
+            let x = i as f32 / frames as f32;
+            let db = 0.5 * ripple_db * (tau * x).sin() - slope_db * (x - 0.5);
+            let level = 10f32.powf(db / 20.0);
+            let cycles = |c: f32| level * (tau * c * x).cos();
+            [0.3 * cycles(440.0 * secs), 0.2 * cycles(331.0 * secs)]
+        })
+        .collect()
+}
+
+/// Peak to peak, in dB, of the loop's 25 ms level over one lap, both channels together, leaving
+/// out 100 ms at each end: the raw lap steps there, and the cross-fade repairs that seam.
+fn lap_ripple_db(x: &[f32], rate: u32) -> f64 {
+    let w = rate as usize / 40;
+    let edge = 2 * rate as usize / 10;
+    let levels: Vec<f64> = x[edge..x.len() - edge]
+        .chunks(2 * w)
+        .filter(|c| c.len() == 2 * w)
+        .map(|c| {
+            10.0 * (c.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / c.len() as f64).log10()
+        })
+        .collect();
+    levels.iter().copied().fold(f64::MIN, f64::max)
+        - levels.iter().copied().fold(f64::MAX, f64::min)
+}
+
+fn whole_loop(frames: usize) -> LoopPoints {
+    LoopPoints {
+        start: 0,
+        end: frames as u64,
+        seam_mismatch: 0.1,
+    }
+}
+
+#[test]
+fn a_loops_own_level_ripple_and_slope_are_flattened_to_under_a_decibel() {
+    let rate = 48_000;
+    let mut x = rippled_loop(rate, 0.8, 6.0, 3.0);
+    let before = lap_ripple_db(&x, rate);
+    assert!(before > 6.0, "the fixture ripples {before} dB");
+    let frames = x.len() / 2;
+    level_loop(&mut x, 2, &whole_loop(frames), rate);
+    let after = lap_ripple_db(&x, rate);
+    assert!(after < 1.0, "{after} dB left of {before}");
+}
+
+#[test]
+fn a_levelled_loop_keeps_its_level_at_the_start_and_its_stereo_image_and_its_gain_meets_at_the_wrap(
+) {
+    let rate = 48_000;
+    let original = rippled_loop(rate, 0.8, 6.0, 3.0);
+    let mut x = original.clone();
+    let frames = x.len() / 2;
+    level_loop(&mut x, 2, &whole_loop(frames), rate);
+    // The first frame is unchanged and the two channels keep their ratio everywhere.
+    assert_eq!(x[0], original[0]);
+    assert_eq!(x[1], original[1]);
+    for i in [1000usize, 20_000, 38_000] {
+        let (a, b) = (
+            x[2 * i] / original[2 * i],
+            x[2 * i + 1] / original[2 * i + 1],
+        );
+        assert!((a / b - 1.0).abs() < 1e-3, "frame {i}: gains {a} and {b}");
+    }
+    // The raw loop steps 3 dB where the lap ends and begins; the gain at the last frame meets
+    // the gain of the first (1), because the level estimate wraps round.
+    let last = frames - 1;
+    let gain = x[2 * last] / original[2 * last];
+    assert!((gain - 1.0).abs() < 0.01, "gain {gain} at the last frame");
+}
+
+#[test]
+fn a_levelled_loop_in_a_loaded_set_has_no_larger_step_at_the_wrap_than_inside_the_loop() {
+    // A long note whose level beats over 1.6 s and slopes, the loop cut from its middle.
+    let rate = 48_000u32;
+    let tau = std::f32::consts::TAU;
+    let frames = (1.1 * rate as f32) as usize;
+    let audio: Vec<f32> = (0..frames)
+        .flat_map(|i| {
+            let t = i as f32 / rate as f32;
+            let db = 3.0 * (tau * t / 1.6).sin() - 2.0 * t;
+            let level = 0.3 * 10f32.powf(db / 20.0);
+            [
+                level * (tau * 440.0 * t).cos(),
+                level * (tau * 331.0 * t).cos(),
+            ]
+        })
+        .collect();
+    let (start, end) = (14_400u64, frames as u64);
+    let dir = TestDir::new("piano_set_levelled_wrap");
+    write_set(
+        dir.path(),
+        rate,
+        2,
+        vec![vec![SampleSpec {
+            file: "a.wav",
+            audio,
+            loop_points: Some(LoopPoints {
+                start,
+                end,
+                seam_mismatch: 0.2,
+            }),
+        }]],
+    );
+    let set = SoundSet::load(dir.path()).unwrap();
+    let source = set.roots[0].samples[0].source(0);
+    let at = |i: i64| source.read(i, None);
+    let inside = (start as i64 + 1..end as i64)
+        .map(|i| (at(i) - at(i - 1)).abs())
+        .fold(0.0f32, f32::max);
+    let wrap = (at(end as i64) - at(end as i64 - 1)).abs();
+    assert!(wrap <= inside, "wrap step {wrap} against {inside} inside");
+}
+
+#[test]
+fn a_loaded_loop_comes_out_levelled_not_as_the_file_holds_it() {
+    let rate = 48_000;
+    let audio = rippled_loop(rate, 0.8, 6.0, 3.0);
+    let frames = audio.len() / 2;
+    let dir = TestDir::new("piano_set_levelled");
+    write_set(
+        dir.path(),
+        rate,
+        2,
+        vec![vec![SampleSpec {
+            file: "a.wav",
+            audio,
+            loop_points: Some(whole_loop(frames)),
+        }]],
+    );
+    let set = SoundSet::load(dir.path()).unwrap();
+    let sample = &set.roots[0].samples[0];
+    let lap: Vec<f32> = (0..frames as i64)
+        .flat_map(|i| (0..2).map(move |c| (i, c)))
+        .map(|(i, c)| sample.source(c).read(i, None))
+        .collect();
+    let ripple = lap_ripple_db(&lap, rate);
+    assert!(ripple < 1.0, "{ripple} dB of ripple left after loading");
+}
+
+#[test]
+fn a_near_silent_stretch_is_not_turned_up_into_noise() {
+    let rate = 48_000;
+    let mut x = rippled_loop(rate, 0.8, 0.0, 0.0);
+    let frames = x.len() / 2;
+    // The second half falls 80 dB, to a hiss: at most the floor's 20 dB may come back.
+    for (i, s) in x.iter_mut().enumerate().skip(frames) {
+        *s *= 1e-4 * (1.0 + (i % 7) as f32);
+    }
+    let loudest = x.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    level_loop(&mut x, 2, &whole_loop(frames), rate);
+    assert!(x.iter().all(|s| s.is_finite()));
+    assert!(
+        x.iter().all(|s| s.abs() <= 1.01 * loudest),
+        "grew past the loud half"
+    );
+    let hiss = x[frames + 5_000..]
+        .iter()
+        .fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(
+        hiss < 0.01 * loudest,
+        "the hiss came back at {hiss} of {loudest}"
+    );
+
+    let mut silent = vec![0.0f32; 2 * frames];
+    level_loop(&mut silent, 2, &whole_loop(frames), rate);
+    assert!(silent.iter().all(|&s| s == 0.0));
 }

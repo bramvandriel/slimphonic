@@ -29,6 +29,10 @@
 //! feed gain (the scenarios run it at 0.8) and Mechanics' 4 m^2 noise gain (they run it at
 //! 0.6) each change the bits. The chorus pin did not move.
 
+//! The wobble fixes re-pinned the six scenario renders: every loop is levelled at load (its own
+//! smoothed level divided out, `set::level_loop`), which moves the bits of each looped file.
+//! The chorus pin did not move.
+
 use crate::manifest::SetKind;
 use crate::test_support::{NoiseSpec, ToneSet};
 use crate::{Caps, Engine, SoundSet};
@@ -178,29 +182,29 @@ fn render_kind(file_rate: u32, channels: u16, host_rate: u32, kind: SetKind) -> 
 
 #[test]
 fn the_stereo_48_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(48_000, 2, 44_100), 0x7b313018caa0a97);
+    assert_eq!(render_scenario(48_000, 2, 44_100), 0x7ada5b8af2b860bb);
 }
 
 #[test]
 fn the_stereo_48_khz_set_at_48_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(48_000, 2, 48_000), 0x42a90cebd2ecd75c);
+    assert_eq!(render_scenario(48_000, 2, 48_000), 0xe3ec41c67cdf00b4);
 }
 
 #[test]
 fn the_mono_32_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(32_000, 1, 44_100), 0x181874aa1520d7a);
+    assert_eq!(render_scenario(32_000, 1, 44_100), 0x3ab8badbb15089ac);
 }
 
 #[test]
 fn the_mono_32_khz_set_at_48_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(32_000, 1, 48_000), 0xa9295aca7b8d847);
+    assert_eq!(render_scenario(32_000, 1, 48_000), 0x5ffc1cbaa8f9d584);
 }
 
 #[test]
 fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 44_100, SetKind::Electric),
-        0x8d085b0ecca06c34
+        0xfcab7077749ed31d
     );
 }
 
@@ -208,7 +212,7 @@ fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits
 fn the_mono_32_khz_set_as_an_electric_one_at_48_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 48_000, SetKind::Electric),
-        0xac1c22d23287673a
+        0x7636ef80d14ad55e
     );
 }
 

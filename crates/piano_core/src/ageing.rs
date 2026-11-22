@@ -55,6 +55,47 @@ pub(crate) fn rate(key: u8) -> Rate {
     }
 }
 
+/// What holds a unison voice at its designed level against its note: the note's decay and
+/// pace, and the decay of the file the unison reads (which it follows in its own pace, `Plan::step`).
+#[derive(Clone, Copy, Debug)]
+pub struct Cap {
+    pub main: Decay,
+    pub main_step: f64,
+    pub own: Decay,
+}
+
+/// A decay as two running exponentials per output frame, in `f64`.
+#[derive(Clone, Copy)]
+struct Running {
+    a: f64,
+    d1: f64,
+    d2: f64,
+    e1: f64,
+    e2: f64,
+}
+
+impl Running {
+    fn new(d: Decay, step: f64, file_rate: f64) -> Self {
+        let decay_per_frame = |tau: f32| (-step / (file_rate * f64::from(tau))).exp();
+        Self {
+            a: f64::from(d.a),
+            d1: decay_per_frame(d.tau1_secs),
+            d2: decay_per_frame(d.tau2_secs),
+            e1: 1.0,
+            e2: 1.0,
+        }
+    }
+
+    fn level(&self) -> f64 {
+        self.a * self.e1 + (1.0 - self.a) * self.e2
+    }
+
+    fn advance(&mut self) {
+        self.e1 *= self.d1;
+        self.e2 *= self.d2;
+    }
+}
+
 /// What `Ageing::new` needs.
 #[derive(Clone, Copy, Debug)]
 pub struct Plan {
@@ -69,6 +110,8 @@ pub struct Plan {
     pub step: f64,
     pub file_rate: f64,
     pub host_rate: f64,
+    /// A unison voice's cap against its note (`Cap`); `None` for every other voice.
+    pub cap: Option<Cap>,
 }
 
 /// A voice's decay and low-pass.
@@ -88,6 +131,8 @@ pub struct Ageing {
     since: Option<u64>,
     /// Divides the decay at the loop start so the span's gain is 1 there.
     norm: f64,
+    /// The note's and the unison source's own decay, for a unison voice.
+    cap: Option<[Running; 2]>,
     lp: [Biquad; 2],
     host_rate: f32,
     open_hz: f32,
@@ -117,6 +162,12 @@ impl Ageing {
             loop_start: p.loop_start,
             since: None,
             norm: 1.0,
+            cap: p.cap.map(|c| {
+                [
+                    Running::new(c.main, c.main_step, p.file_rate),
+                    Running::new(c.own, p.step, p.file_rate),
+                ]
+            }),
             lp: [Biquad::new(BiquadCoeffs::first_order(
                 false,
                 open_hz,
@@ -162,6 +213,22 @@ impl Ageing {
             level * self.norm
         } else {
             1.0
+        };
+        // The unison never sounds louder against its note than the strike set it: where its own
+        // file holds more of its strike than the note's, it is turned down by the difference.
+        let gain = match &mut self.cap {
+            Some([main, own]) => {
+                let held = (main.level() / own.level().max(1e-300)).min(1.0);
+                // From its loop start the unison follows the note's decay (the loop is divided
+                // by it), so the ratio of the two files' own tails no longer grows: the cap
+                // keeps the value it has there.
+                if self.since.is_none() {
+                    main.advance();
+                    own.advance();
+                }
+                gain * held
+            }
+            None => gain,
         };
         self.e1 *= self.d1;
         self.e2 *= self.d2;
