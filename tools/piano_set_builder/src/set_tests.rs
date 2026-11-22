@@ -75,8 +75,8 @@ fn args(source: std::path::PathBuf, out: std::path::PathBuf, layers: usize) -> A
     Args {
         source,
         out,
-        layers,
-        length: Length::Short,
+        layers: Some(layers),
+        length: Some(Length::Short),
         codec: Codec::Wav,
         allow_in_repo: false,
     }

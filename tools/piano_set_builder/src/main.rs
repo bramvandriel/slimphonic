@@ -5,6 +5,7 @@ mod cli;
 mod cut;
 mod encode;
 mod loops;
+mod mda;
 mod measure;
 mod select;
 mod set;
@@ -17,6 +18,8 @@ mod cut_tests;
 mod encode_tests;
 #[cfg(test)]
 mod loops_tests;
+#[cfg(test)]
+mod mda_tests;
 #[cfg(test)]
 mod measure_tests;
 #[cfg(test)]

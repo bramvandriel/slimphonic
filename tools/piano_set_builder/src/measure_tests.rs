@@ -158,3 +158,24 @@ fn a_treble_root_with_no_peak_near_its_pitch_is_not_measured() {
         Cents::Unmeasured(None)
     ));
 }
+
+#[test]
+fn a_top_key_whose_tone_dies_in_80_ms_is_read_on_its_first_tenth_of_a_second() {
+    // C8 is 4186 Hz; the tone is 30 ct sharp and sits in noise that buries it in a whole second.
+    let hz = 4186.0 * 2f32.powf(30.0 / 1200.0);
+    let mut s = 7u32;
+    let note: Vec<f32> = (0..48_000)
+        .map(|i| {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            let t = i as f32 / 48_000.0;
+            let noise = 0.4 * (s as f32 / u32::MAX as f32 - 0.5);
+            noise + (-t / 0.08).exp() * 0.5 * (TAU * hz * t).sin()
+        })
+        .collect();
+    match root_cents(&note, 48_000, 108) {
+        Cents::Measured(c) => assert!((c - 30.0).abs() < 3.0, "read {c} ct"),
+        other => panic!("{other:?}"),
+    }
+}

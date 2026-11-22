@@ -1,9 +1,11 @@
-//! Builds one sound set: levels, layer choice, cut, encode, manifest.
+//! Builds one sound set: identifies the source, then the reader its kind names builds it
+//! (sampled notes with an SFZ here, the mda ePiano data in `mda.rs`).
 
 use crate::cli::{check_out, check_source, Args};
 use crate::cut::{self, pre_roll_frames};
 use crate::encode::encode;
 use crate::loops::{find_loop, flatten};
+use crate::mda;
 use crate::measure::{fit_decay, normalise_peak, root_cents, Cents};
 use crate::select::{choose_layers, layer_ranges, read_level_factors, scan_source, SourceNote};
 use piano_core::manifest::{Layer, Manifest, Root, Sample, VERSION};
@@ -12,9 +14,24 @@ use serde::Deserialize;
 /// The identity of each source the tool knows; a source folder is matched by its name.
 const SOURCES: &str = include_str!("../sources.json");
 
+/// How the source's notes are read.
+#[derive(Deserialize, Default, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Kind {
+    /// Note files named by key and layer, with an SFZ (the grand).
+    #[default]
+    Sfz,
+    /// The mda ePiano header: one sample array and a keygroup table.
+    Mda,
+}
+
 #[derive(Deserialize)]
-struct SourceEntry {
-    id: String,
+pub(crate) struct SourceEntry {
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) kind: Kind,
+    /// The keygroup table of a `Kind::Mda` source.
+    pub(crate) mda: Option<mda::Table>,
     dir: String,
     /// Where the note files sit inside the source folder, when not in the folder itself.
     notes_dir: Option<String>,
@@ -23,7 +40,7 @@ struct SourceEntry {
     /// it, which keeps the pitch the declared rate means.
     sample_rate: Option<u32>,
     /// The source's SFZ, inside the source folder: its velocity ranges say which layers are which.
-    sfz: String,
+    sfz: Option<String>,
     /// The author's equalising gains per file, inside the source folder, when the source's files
     /// were level-equalised; without it the files' levels are taken as recorded.
     level_factors: Option<String>,
@@ -31,28 +48,35 @@ struct SourceEntry {
 
 struct Identity {
     name: String,
+    kind: Kind,
+    mda: Option<mda::Table>,
     notes_dir: std::path::PathBuf,
     sample_rate: Option<u32>,
-    sfz: std::path::PathBuf,
+    sfz: Option<std::path::PathBuf>,
     level_factors: Option<std::path::PathBuf>,
+}
+
+/// The `sources.json` entries.
+pub(crate) fn entries() -> Result<Vec<SourceEntry>, String> {
+    serde_json::from_str(SOURCES).map_err(|e| format!("sources.json: {e}"))
 }
 
 /// The set's identity: the `sources.json` entry whose `dir` is the source folder's name.
 fn identify(source: &std::path::Path) -> Result<Identity, String> {
-    let entries: Vec<SourceEntry> =
-        serde_json::from_str(SOURCES).map_err(|e| format!("sources.json: {e}"))?;
     let dir = source
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    entries
+    entries()?
         .into_iter()
         .find(|e| e.dir == dir)
         .map(|e| Identity {
             name: e.id,
+            kind: e.kind,
+            mda: e.mda,
             notes_dir: e.notes_dir.map_or(source.to_path_buf(), |d| source.join(d)),
             sample_rate: e.sample_rate,
-            sfz: source.join(e.sfz),
+            sfz: e.sfz.map(|f| source.join(f)),
             level_factors: e.level_factors.map(|f| source.join(f)),
         })
         .ok_or_else(|| {
@@ -92,9 +116,26 @@ pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
     check_source(&args.source)?;
     check_out(&args.out, args.allow_in_repo)?;
     let id = identify(&args.source)?;
+    match id.kind {
+        Kind::Sfz => build_sfz(args, id),
+        Kind::Mda => {
+            let table = id
+                .mda
+                .as_ref()
+                .ok_or("sources.json: an mda source needs `mda`")?;
+            mda::build(args, id.name.clone(), table)
+        }
+    }
+}
+
+fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), String> {
     let target_rate = id.sample_rate;
     let notes = scan_source(&id.notes_dir)?;
-    let ranges = layer_ranges(&id.sfz, &notes)?;
+    let sfz = id
+        .sfz
+        .as_deref()
+        .ok_or("sources.json: a sampled source needs `sfz`")?;
+    let ranges = layer_ranges(sfz, &notes)?;
     let factors = id
         .level_factors
         .as_deref()
@@ -102,7 +143,7 @@ pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
         .transpose()?;
     let mut log: Vec<String> = Vec::new();
 
-    let mut layers: Vec<Layer> = choose_layers(&ranges, args.layers)?
+    let mut layers: Vec<Layer> = choose_layers(&ranges, args.layers())?
         .into_iter()
         .map(|c| Layer {
             source_layer: ranges[c].layer,
@@ -155,8 +196,8 @@ pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
             };
             level_sums[i] = (level_sums[i].0 + equalised - factor, level_sums[i].1 + 1);
             let fail = |e: String| format!("{}: {e}", note.path.display());
-            let mut cut =
-                cut::cut(&d.samples, d.channels, d.sample_rate, args.length, midi).map_err(fail)?;
+            let mut cut = cut::cut(&d.samples, d.channels, d.sample_rate, args.length(), midi)
+                .map_err(fail)?;
             let stem = args.out.join(format!("m{midi:03}_l{i}"));
             let label = format!("m{midi:03}_l{i} ({})", file_name(note));
 

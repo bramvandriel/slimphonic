@@ -32,7 +32,7 @@ const MAX_FLATTEN_GAIN: f32 = 1e4;
 const SLOPE_TRIES: usize = 8;
 
 /// 1 − the normalised correlation of `a` and `b`, in f64.
-fn decorrelation(a: &[f32], b: &[f32]) -> f64 {
+pub(crate) fn decorrelation(a: &[f32], b: &[f32]) -> f64 {
     let (mut ab, mut aa, mut bb) = (0.0f64, 0.0f64, 0.0f64);
     for (x, y) in a.iter().zip(b) {
         let (x, y) = (f64::from(*x), f64::from(*y));
@@ -44,7 +44,7 @@ fn decorrelation(a: &[f32], b: &[f32]) -> f64 {
 }
 
 /// The relative rms difference two signals of equal level would have at that decorrelation.
-fn mismatch(decorrelation: f64) -> f64 {
+pub(crate) fn mismatch(decorrelation: f64) -> f64 {
     (2.0 * decorrelation).max(0.0).sqrt()
 }
 

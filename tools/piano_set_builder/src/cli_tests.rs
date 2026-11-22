@@ -11,14 +11,17 @@ fn args(list: &[&str]) -> Vec<String> {
 fn the_options_parse_with_the_documented_defaults() {
     let a = parse_args(&args(&["--source", "/s", "--out", "/o"])).unwrap();
     assert_eq!(
-        (a.layers, a.length, a.codec),
+        (a.layers(), a.length(), a.codec),
         (4, Length::Medium, Codec::Vorbis(0.6))
     );
     let a = parse_args(&args(&[
         "--source", "/s", "--out", "/o", "--layers", "5", "--length", "long", "--codec", "wav",
     ]))
     .unwrap();
-    assert_eq!((a.layers, a.length, a.codec), (5, Length::Long, Codec::Wav));
+    assert_eq!(
+        (a.layers(), a.length(), a.codec),
+        (5, Length::Long, Codec::Wav)
+    );
 }
 
 #[test]

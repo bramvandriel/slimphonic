@@ -8,20 +8,34 @@ pub const USAGE: &str = "usage: piano_set_builder --source <dir> --out <dir> \
 [--layers 3|4|5] [--length short|medium|long] [--codec vorbis:q6|vorbis:q8|flac|wav] \
 [--allow-in-repo]";
 
+const DEFAULT_LAYERS: usize = 4;
+const DEFAULT_LENGTH: Length = Length::Medium;
+
 #[derive(Debug)]
 pub struct Args {
     pub source: PathBuf,
     pub out: PathBuf,
-    pub layers: usize,
-    pub length: Length,
+    /// As given: a source that fixes its layers or its note lengths refuses the option.
+    pub layers: Option<usize>,
+    pub length: Option<Length>,
     pub codec: Codec,
     /// Lets `out` lie inside a git repository.
     pub allow_in_repo: bool,
 }
 
+impl Args {
+    pub fn layers(&self) -> usize {
+        self.layers.unwrap_or(DEFAULT_LAYERS)
+    }
+
+    pub fn length(&self) -> Length {
+        self.length.unwrap_or(DEFAULT_LENGTH)
+    }
+}
+
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let (mut source, mut out) = (None, None);
-    let (mut layers, mut length, mut codec) = (4, Length::Medium, Codec::Vorbis(0.6));
+    let (mut layers, mut length, mut codec) = (None, None, Codec::Vorbis(0.6));
     let mut allow_in_repo = false;
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -35,17 +49,17 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--out" => out = Some(PathBuf::from(value)),
             "--layers" => {
                 layers = match value.as_str() {
-                    "3" => 3,
-                    "4" => 4,
-                    "5" => 5,
+                    "3" => Some(3),
+                    "4" => Some(4),
+                    "5" => Some(5),
                     _ => return Err(format!("--layers {value}: expected 3, 4 or 5")),
                 }
             }
             "--length" => {
                 length = match value.as_str() {
-                    "short" => Length::Short,
-                    "medium" => Length::Medium,
-                    "long" => Length::Long,
+                    "short" => Some(Length::Short),
+                    "medium" => Some(Length::Medium),
+                    "long" => Some(Length::Long),
                     _ => return Err(format!("--length {value}: expected short, medium or long")),
                 }
             }

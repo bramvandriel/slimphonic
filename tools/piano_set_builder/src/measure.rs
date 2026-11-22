@@ -20,8 +20,9 @@ const LOWEST_MEASURED_MIDI: u8 = 45;
 const YIN_MAX_HZ: f32 = 2000.0;
 /// The spectral reader looks at the first second of the note, for a peak within this many cents
 /// of the equal-tempered frequency, and trusts it when it stands this far over the median of the
-/// search band.
-const SPECTRAL_SECS: f32 = 1.0;
+/// search band. A note whose fundamental dies inside that second (C8) is read again on its first
+/// 0.1 s.
+const SPECTRAL_SECS: [f32; 2] = [1.0, 0.1];
 const SPECTRAL_SEARCH_CENTS: f32 = 60.0;
 const SPECTRAL_MIN_PROMINENCE: f32 = 10.0;
 
@@ -189,11 +190,18 @@ pub fn root_cents(mono: &[f32], rate: u32, midi: u8) -> Cents {
     }
 }
 
-/// The fundamental of the note `midi` read from the spectrum of its first second (Hann window,
-/// parabolic interpolation on the log magnitude of the strongest bin near the expected
-/// frequency), in cents from equal temperament; `None` when no peak stands out of the band.
+/// The fundamental of the note `midi` read from the spectrum of its first second, else of its
+/// first 0.1 s (Hann window, parabolic interpolation on the log magnitude of the strongest bin
+/// near the expected frequency), in cents from equal temperament; `None` when no peak stands
+/// out of the band in either.
 pub fn spectral_cents(mono: &[f32], rate: u32, midi: u8) -> Option<f32> {
-    let frames = ((SPECTRAL_SECS * rate as f32) as usize).min(mono.len());
+    SPECTRAL_SECS
+        .iter()
+        .find_map(|&secs| spectral_cents_in(mono, rate, midi, secs))
+}
+
+fn spectral_cents_in(mono: &[f32], rate: u32, midi: u8, secs: f32) -> Option<f32> {
+    let frames = ((secs * rate as f32) as usize).min(mono.len());
     let size = fft::next_pow2(frames);
     let window = fft::hann_window(frames);
     let mut re = vec![0.0f32; size];
