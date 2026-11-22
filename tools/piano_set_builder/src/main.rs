@@ -9,6 +9,7 @@ mod mda;
 mod measure;
 mod select;
 mod set;
+mod tail;
 
 #[cfg(test)]
 mod cli_tests;
@@ -26,6 +27,8 @@ mod measure_tests;
 mod select_tests;
 #[cfg(test)]
 mod set_tests;
+#[cfg(test)]
+mod tail_tests;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

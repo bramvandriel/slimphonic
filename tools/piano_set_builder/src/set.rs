@@ -8,6 +8,7 @@ use crate::loops::{find_loop, flatten};
 use crate::mda;
 use crate::measure::{fit_decay, normalise_peak, root_cents, Cents};
 use crate::select::{choose_layers, layer_ranges, read_level_factors, scan_source, SourceNote};
+use crate::tail::{splice_tail, tail_db, TAIL_EXCESS_DB};
 use piano_core::manifest::{Layer, Manifest, Root, Sample, VERSION};
 use serde::Deserialize;
 
@@ -128,6 +129,47 @@ pub fn build(args: &Args) -> Result<(Manifest, Vec<String>), String> {
     }
 }
 
+/// The softest layer's tail where it is noise: at a root whose tail sits over `TAIL_EXCESS_DB`
+/// above the next layer's, the tail is the next layer's (see `tail.rs`).
+fn splice_noisy_tail(
+    d: &mut audio_decode::DecodedAudio,
+    soft: &SourceNote,
+    next: &SourceNote,
+    rate: Option<u32>,
+    log: &mut Vec<String>,
+) -> Result<(), String> {
+    let n = decode(next, rate)?;
+    let Some(excess) = tail_db(&d.samples, d.channels, d.sample_rate)
+        .zip(tail_db(&n.samples, n.channels, n.sample_rate))
+        .map(|(soft, next)| soft - next)
+        .filter(|e| *e > TAIL_EXCESS_DB)
+    else {
+        return Ok(());
+    };
+    let ch = usize::from(d.channels);
+    let (soft_onset, next_onset) = (
+        cut::onset_frame(&d.samples, ch, d.sample_rate),
+        cut::onset_frame(&n.samples, ch, n.sample_rate),
+    );
+    let spliced = match soft_onset.zip(next_onset) {
+        Some((a, b)) => splice_tail(&mut d.samples, a, &n.samples, b, ch, d.sample_rate),
+        None => false,
+    };
+    log.push(if spliced {
+        format!(
+            "{}: tail {excess:.1} dB louder than {}'s, taken from it after 0.4 s",
+            file_name(soft),
+            file_name(next)
+        )
+    } else {
+        format!(
+            "{}: tail {excess:.1} dB too loud, could not be replaced",
+            file_name(soft)
+        )
+    });
+    Ok(())
+}
+
 fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), String> {
     let target_rate = id.sample_rate;
     let notes = scan_source(&id.notes_dir)?;
@@ -173,7 +215,7 @@ fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), Strin
                     "root {midi} has no file for source layer {}",
                     layer.source_layer
                 ))?;
-            let d = decode(note, target_rate)?;
+            let mut d = decode(note, target_rate)?;
             if *format.get_or_insert((d.sample_rate, d.channels)) != (d.sample_rate, d.channels) {
                 return Err(format!(
                     "{}: rate or channels differ from the rest",
@@ -181,6 +223,14 @@ fn build_sfz(args: &Args, id: Identity) -> Result<(Manifest, Vec<String>), Strin
                 ));
             }
             let ch = usize::from(d.channels);
+            if i == 0 {
+                if let Some(next) = notes
+                    .iter()
+                    .find(|n| n.midi == midi && n.layer == ranges[1].layer)
+                {
+                    splice_noisy_tail(&mut d, note, next, target_rate, &mut log)?;
+                }
+            }
             let equalised = cut::level_db(&d.samples, d.channels, d.sample_rate)
                 .map_err(|e| format!("{}: {e}", note.path.display()))?;
             let factor = match &factors {

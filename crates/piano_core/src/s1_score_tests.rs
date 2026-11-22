@@ -632,3 +632,53 @@ fn s1_source_layer_steps() {
         );
     }
 }
+
+/// T4: for every source layer at six roots, the tail against the attack: level at 1.0-1.5 s and
+/// 3-4 s relative to the first 200 ms (dB), the centroid at 1.0-1.5 s (Hz), and the level of
+/// the file's last 0.5 s relative to the attack (the noise floor the author's equalisation
+/// raised). One row per root, one cell per layer: `tail1/tail3/floor/centroid`.
+#[test]
+#[ignore]
+fn t4_source_tail_table() {
+    for (name, key) in [
+        ("C1", 24u8),
+        ("C2", 36),
+        ("C3", 48),
+        ("C4", 60),
+        ("C5", 72),
+        ("C6", 84),
+    ] {
+        println!("T4 tail {name} | layer: tail1.0-1.5 / tail3-4 / last0.5s (dB re attack), centroid1.0-1.5 Hz, seconds");
+        for layer in 1..=16u32 {
+            let Some(n) = cached_source(key, layer) else {
+                continue;
+            };
+            let o = onset(&n.0, n.1) as f64 / n.1;
+            let rate = n.1;
+            let at = |from: f64, len: f64| {
+                rms_db(&n.0, ((o + from) * rate) as usize, (len * rate) as usize)
+            };
+            let secs = n.0.len() as f64 / rate;
+            let attack = at(0.0, 0.2);
+            let last = rms_db(
+                &n.0,
+                n.0.len().saturating_sub((0.5 * rate) as usize),
+                (0.5 * rate) as usize,
+            );
+            let cell = |from: f64, len: f64| {
+                if o + from + len <= secs {
+                    format!("{:6.1}", at(from, len) - attack)
+                } else {
+                    "     -".into()
+                }
+            };
+            println!(
+                "T4 tail {name} v{layer:02} | {} {} {:6.1} | {:6.0} | {secs:.1}",
+                cell(1.0, 0.5),
+                cell(3.0, 1.0),
+                last - attack,
+                analyse(&n.0, rate, o + 1.0, 0.5).centroid
+            );
+        }
+    }
+}

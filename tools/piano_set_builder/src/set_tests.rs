@@ -21,21 +21,35 @@ fn source(dir: &TestDir) -> std::path::PathBuf {
 /// The same source with `amp(layer)` (1-based) as each layer's amplitude, an SFZ giving the
 /// layers their ranges and a table of equalising gains.
 fn source_with(dir: &TestDir, amp: impl Fn(u32) -> f32) -> std::path::PathBuf {
+    source_with_floor(dir, amp, |_| 0.0)
+}
+
+/// `source_with` plus a steady noise of amplitude `floor(layer)` under every note, which a
+/// quiet layer's tail keeps after its tone has died away.
+fn source_with_floor(
+    dir: &TestDir,
+    amp: impl Fn(u32) -> f32,
+    floor: impl Fn(u32) -> f32,
+) -> std::path::PathBuf {
     let src = dir.join("AccurateSalamander");
     let notes = src.join("48khz24bit");
     std::fs::create_dir_all(&notes).unwrap();
     for (midi, note, freq) in [(21, "A0", 27.5f32), (24, "C1", 32.7)] {
         for layer in 1..=6 {
-            let amp = amp(layer);
+            let (amp, floor) = (amp(layer), floor(layer));
+            let mut seed = 12345u32;
             let samples: Vec<f32> = (0..RATE as usize * 2)
                 .flat_map(|i| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let noise = floor * ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5);
                     let t = i as f32 / RATE as f32;
                     let env = if i < 800 {
                         0.0
                     } else {
                         (-(t - 0.05) * 2.0).exp()
                     };
-                    let v = amp * env * (2.0 * std::f32::consts::PI * freq * 8.0 * t).cos();
+                    let v = amp * env * (2.0 * std::f32::consts::PI * freq * 8.0 * t).cos()
+                        + if i < 800 { 0.0 } else { noise };
                     [v, v]
                 })
                 .collect();
@@ -272,4 +286,33 @@ fn an_sfz_naming_a_missing_note_file_fails_naming_it() {
     std::fs::remove_file(src.join("48khz24bit/024_C1v03.wav")).unwrap();
     let err = build(&args(src, dir.join("out"), 3)).unwrap_err();
     assert!(err.contains("024_C1v03.wav"), "{err}");
+}
+
+#[test]
+fn a_softest_layer_with_a_raised_noise_tail_is_kept_and_reported_with_the_next_layers_tail_taken() {
+    let dir = TestDir::new("piano_set_noisy_tail");
+    // Layer 1 holds a floor that its strike does not outweigh much; the layers above decay cleanly.
+    let src = source_with_floor(
+        &dir,
+        |l| 0.05 * l as f32,
+        |l| if l == 1 { 0.08 } else { 0.0 },
+    );
+    let (manifest, log) = build(&args(src, dir.join("out"), 3)).unwrap();
+    assert_eq!(
+        manifest.layers[0].source_layer, 0,
+        "the softest layer is still kept"
+    );
+    assert_eq!(manifest.layers[0].velocity_centre, 11);
+    assert!(
+        log.iter()
+            .any(|l| l.contains("021_A0v01.wav: tail") && l.contains("taken from")),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn a_source_with_clean_tails_is_built_untouched_and_says_nothing() {
+    let dir = TestDir::new("piano_set_clean_tail");
+    let (_, log) = build(&args(source(&dir), dir.join("out"), 3)).unwrap();
+    assert!(!log.iter().any(|l| l.contains("tail")), "{log:?}");
 }

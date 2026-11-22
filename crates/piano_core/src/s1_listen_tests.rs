@@ -27,6 +27,25 @@ fn ramp(key: u8) -> (f64, Vec<(f64, Ev)>) {
     (0.4 * 54.0 + 1.0, events)
 }
 
+/// A held chord (C3 E3 G3 E4), pedal up, let ring 6 s.
+fn held_chord() -> Events {
+    [48u8, 52, 55, 64]
+        .into_iter()
+        .flat_map(|k| [(0.0, Ev::On(k, 90.0)), (6.0, Ev::Off(k))])
+        .collect()
+}
+
+/// A slow crescendo on one key: 24 notes, pedal down, velocity 20 to 127 on a curve.
+fn crescendo() -> Events {
+    let mut events = vec![(0.0, Ev::Pedal(1.0))];
+    for i in 0..24 {
+        let v = 20.0 + 107.0 * (f64::from(i) / 23.0).powf(1.5);
+        events.push((0.6 * f64::from(i), Ev::On(60, v)));
+        events.push((0.6 * f64::from(i) + 0.5, Ev::Off(60)));
+    }
+    events
+}
+
 #[test]
 #[ignore]
 fn s1_listen_phrases() {
@@ -37,24 +56,12 @@ fn s1_listen_phrases() {
             .filter(|(name, _, _)| *name != "half-pedal-and-repedal")
             .map(|(name, secs, events)| (name.to_string(), secs, events))
             .collect();
-        // A held chord (C3 E3 G3 E4), pedal up, let ring 6 s.
-        let held: Vec<(f64, Ev)> = [48u8, 52, 55, 64]
-            .into_iter()
-            .flat_map(|k| [(0.0, Ev::On(k, 90.0)), (6.0, Ev::Off(k))])
-            .collect();
-        cases.push(("held-chord".into(), 9.0, held));
+        cases.push(("held-chord".into(), 9.0, held_chord()));
         for (name, key) in [("c2", 36u8), ("c4", 60), ("c6", 84)] {
             let (secs, events) = ramp(key);
             cases.push((format!("ramp-{name}"), secs, events));
         }
-        // A slow crescendo on one key: 24 notes, pedal down, velocity 20 to 127 on a curve.
-        let mut cresc = vec![(0.0, Ev::Pedal(1.0))];
-        for i in 0..24 {
-            let v = 20.0 + 107.0 * (f64::from(i) / 23.0).powf(1.5);
-            cresc.push((0.6 * f64::from(i), Ev::On(60, v)));
-            cresc.push((0.6 * f64::from(i) + 0.5, Ev::Off(60)));
-        }
-        cases.push(("crescendo-c4".into(), 17.0, cresc));
+        cases.push(("crescendo-c4".into(), 17.0, crescendo()));
         let mut repeats = Vec::new();
         for i in 0..16 {
             repeats.push((0.6 * f64::from(i), Ev::On(60, 80.0)));
@@ -101,5 +108,43 @@ fn s1_listen_blend() {
             &dir.join(format!("blend{name}-c4-ramp.wav")),
             &render_phrase_blend(&set, secs, &events, blend),
         );
+    }
+}
+
+/// T4: the first candidate as `before-*`, the second as `after-*` (into `piano-listen/T4/`):
+/// the five S1 cases that carry the soft end, plus a middle C held 2 s at each of the soft
+/// velocities, where the sustained step between v31 and v33 sat.
+#[test]
+#[ignore]
+fn t4_listen() {
+    let dir = out_dir().with_file_name("T4");
+    std::fs::create_dir_all(&dir).expect("create the T4 folder");
+    let sets = candidates();
+    assert_eq!(sets.len(), 2, "SLIMPHONIC_PIANO_SET=<before>:<after>");
+    for ((_, set), label) in sets.iter().zip(["before", "after"]) {
+        let mut cases: Vec<(String, f64, Events)> = vec![
+            ("held-chord".into(), 9.0, held_chord()),
+            ("crescendo-c4".into(), 17.0, crescendo()),
+        ];
+        for (name, key) in [("c2", 36u8), ("c4", 60), ("c6", 84)] {
+            let (secs, events) = ramp(key);
+            cases.push((format!("ramp-{name}"), secs, events));
+        }
+        // v24, v26 ... v40 on C4, each held 1.8 s, 2.2 s apart.
+        let held: Events = (24..=40)
+            .step_by(2)
+            .enumerate()
+            .flat_map(|(i, v)| {
+                let t = 2.2 * i as f64;
+                [(t, Ev::On(60, f64::from(v))), (t + 1.8, Ev::Off(60))]
+            })
+            .collect();
+        cases.push(("held-soft-c4".into(), 2.2 * 9.0 + 1.0, held));
+        for (case, secs, events) in cases {
+            write_mono16(
+                &dir.join(format!("{label}-{case}.wav")),
+                &render_phrase(set, secs, &events),
+            );
+        }
     }
 }
