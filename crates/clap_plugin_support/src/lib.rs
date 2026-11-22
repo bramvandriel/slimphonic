@@ -68,7 +68,7 @@ mod transport;
 pub use clap_abi;
 pub use entry::{
     descriptor, does_nothing, entry_deinit, entry_init, factory_for_id, plugin_id_matches,
-    returns_true, PluginInfo,
+    plugin_path, returns_true, PluginInfo,
 };
 pub use extension::{ext, ext_lookup};
 pub use host::{

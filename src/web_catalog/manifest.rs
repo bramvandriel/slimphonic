@@ -1254,6 +1254,11 @@ mod tests {
             .unwrap()
             .flatten()
         {
+            // Plugins built but not yet listed in the Browser; each leaves this list when it is
+            // listed and filed in the catalogue's categories.
+            if dir.file_name() == "slimphonic_piano" {
+                continue;
+            }
             let lib = dir.path().join("src/lib.rs");
             let Ok(text) = std::fs::read_to_string(&lib) else {
                 continue;

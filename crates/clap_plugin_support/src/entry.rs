@@ -6,6 +6,8 @@ use clap_abi::{
     CLAP_VERSION,
 };
 use std::ffi::{c_char, c_void, CStr};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// What the descriptor says about the plugin.
 pub struct PluginInfo {
@@ -68,12 +70,41 @@ pub unsafe fn factory_for_id(
     }
 }
 
-/// `clap_plugin_entry.init`: nothing to set up.
+/// The path the host gave `clap_plugin_entry.init`: the `.clap` file itself.
+static PLUGIN_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// Where this plugin's `.clap` sits, as the host named it at `init` (`None` before it, or when
+/// the host gave none), for a plugin that reads files kept beside its binary.
+pub fn plugin_path() -> Option<&'static Path> {
+    PLUGIN_PATH.get().map(PathBuf::as_path)
+}
+
+/// A path from the host's string: byte for byte on Unix, UTF-8 (the host's own encoding) elsewhere.
+fn path_of(name: &CStr) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(name.to_bytes()))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(name.to_string_lossy().into_owned())
+    }
+}
+
+/// `clap_plugin_entry.init`: remembers the plugin's path ([`plugin_path`]); nothing else to set up.
 ///
 /// # Safety
-/// Called by the host only.
-pub unsafe extern "C" fn entry_init(_plugin_path: *const c_char) -> bool {
-    ffi_guard(false, || true)
+/// Called by the host only; `plugin_path` is a NUL-terminated string or null.
+pub unsafe extern "C" fn entry_init(plugin_path: *const c_char) -> bool {
+    ffi_guard(false, || {
+        if !plugin_path.is_null() {
+            let name = CStr::from_ptr(plugin_path);
+            // The first path stands: a host that inits twice names the same file.
+            let _ = PLUGIN_PATH.set(path_of(name));
+        }
+        true
+    })
 }
 
 /// `clap_plugin_entry.deinit`: nothing to tear down.
@@ -211,6 +242,20 @@ macro_rules! plugin_entry {
 mod tests {
     use super::*;
     use crate::Instance;
+
+    /// The one test that gives `entry_init` a path (the entry test below passes none): the path it
+    /// is given is the one kept.
+    #[test]
+    fn entry_init_records_the_plugin_path() {
+        assert!(plugin_path().is_none());
+        let named = c"/somewhere/plugins/x/x86_64-unknown-linux-gnu/x.clap";
+        assert!(unsafe { entry_init(named.as_ptr()) });
+        assert_eq!(plugin_path(), Some(path_of(named).as_path()));
+        // A second init, or one with no path, leaves it as it was.
+        assert!(unsafe { entry_init(c"/elsewhere.clap".as_ptr()) });
+        assert!(unsafe { entry_init(std::ptr::null()) });
+        assert_eq!(plugin_path(), Some(path_of(named).as_path()));
+    }
     use clap_abi::{ClapHost, ClapProcess};
 
     const INFO: PluginInfo = PluginInfo {
@@ -257,7 +302,7 @@ mod tests {
     #[test]
     fn entry_serves_one_plugin_by_id() {
         unsafe {
-            assert!((clap_entry.init)(c"/x".as_ptr()));
+            assert!((clap_entry.init)(std::ptr::null()));
             assert!((clap_entry.get_factory)(c"clap.other".as_ptr()).is_null());
             let factory = (clap_entry.get_factory)(c"clap.plugin-factory".as_ptr())
                 as *const ClapPluginFactory;

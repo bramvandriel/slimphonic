@@ -1,0 +1,257 @@
+//! The bundled Slim Piano, a CLAP instrument: a thin wrapper over `piano_core`, the sampled
+//! grand's engine (voices, velocity-layer morph, dampers, pedals, the string-resonance bank,
+//! Width, mechanical noises). The wrapper owns the parameters (`params.rs`), `clap.state`
+//! (parameters only), the event walk and the sleep rule (`process.rs`) and finds the sound set
+//! (`loader.rs`; until the real loader no set is found and the plugin plays silence).
+//!
+//! Rebuild after editing:
+//!   scripts/ritual.sh rebuild-clap slimphonic_piano
+//!
+//! Real-time safety: every parameter is an atomic, copied into the audio state at the start of
+//! each block; `process` touches nothing else shared and never allocates (`alloc_tests`).
+
+mod loader;
+mod params;
+mod process;
+
+use clap_abi::*;
+use clap_plugin_support::{
+    does_nothing, ext, ext_lookup, returns_true, write_c_string, Instance, ParamSpec, PluginInfo,
+    PluginParams,
+};
+use params::*;
+use process::AudioState;
+use std::ffi::{c_char, c_void, CStr};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+
+/// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
+#[cfg(test)]
+#[global_allocator]
+static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
+
+/// What every thread touches: each param's `f64` bits, and what a Polyphony change needs.
+pub(crate) struct Shared {
+    params: [AtomicU64; PARAM_COUNT],
+    host: AtomicPtr<ClapHost>,
+    /// The Polyphony the engine was built with, and whether a restart to change it is asked for.
+    built_polyphony: AtomicU32,
+    restart_asked: AtomicBool,
+}
+
+impl Shared {
+    /// Any thread: asks the host to restart the plugin (once) when Polyphony no longer matches
+    /// the engine, since the engine's voices are sized when it is built.
+    pub(crate) fn check_polyphony(&self) {
+        let wanted = polyphony_of(f64::from_bits(
+            self.params[PARAM_POLYPHONY].load(Ordering::Relaxed),
+        ));
+        if wanted as u32 == self.built_polyphony.load(Ordering::Relaxed)
+            || self.restart_asked.swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        let host = self.host.load(Ordering::Relaxed);
+        if !host.is_null() {
+            // SAFETY: the host outlives the plugin; `request_restart` is `[thread-safe]`.
+            unsafe { ((*host).request_restart)(host) };
+        }
+    }
+}
+
+impl PluginParams for Shared {
+    const COUNT: u32 = PARAM_COUNT as u32;
+
+    fn spec(id: u32) -> Option<ParamSpec> {
+        PARAM_SPECS.get(id as usize).cloned()
+    }
+
+    fn value(&self, id: u32) -> Option<f64> {
+        self.params
+            .get(id as usize)
+            .map(|p| f64::from_bits(p.load(Ordering::Relaxed)))
+    }
+
+    fn set_value(&self, id: u32, value: f64) {
+        if let Some(p) = self.params.get(id as usize) {
+            p.store(value.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    fn value_to_text(id: u32, value: f64) -> Option<String> {
+        ((id as usize) < PARAM_COUNT).then(|| value_text(id as usize, value))
+    }
+
+    fn after_flush_or_load(&self) {
+        self.check_polyphony();
+    }
+}
+
+/// The instance behind `plugin_data`. The main-thread callbacks that may run alongside
+/// `process` (`params.*`) touch only `Shared`.
+type Plugin = Instance<Shared, AudioState>;
+
+fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapPlugin {
+    let shared = Shared {
+        params: std::array::from_fn(|i| AtomicU64::new(PARAM_SPECS[i].default.to_bits())),
+        host: AtomicPtr::new(host as *mut ClapHost),
+        built_polyphony: AtomicU32::new(DEFAULT_POLYPHONY as u32),
+        restart_asked: AtomicBool::new(false),
+    };
+    ClapPlugin {
+        desc,
+        plugin_data: Instance::new(host, shared, AudioState::new()).into_plugin_data(),
+        init: returns_true,
+        destroy: Plugin::destroy,
+        activate: plugin_activate,
+        deactivate: does_nothing,
+        start_processing: returns_true,
+        stop_processing: does_nothing,
+        reset: plugin_reset,
+        process: plugin_process,
+        get_extension: plugin_get_extension,
+        on_main_thread: does_nothing,
+    }
+}
+
+unsafe extern "C" fn plugin_activate(
+    plugin: *const ClapPlugin,
+    sample_rate: f64,
+    _min_frames: u32,
+    _max_frames: u32,
+) -> bool {
+    clap_abi::ffi_guard(false, || {
+        let shared = Plugin::shared_of(plugin);
+        shared.built_polyphony.store(
+            polyphony_of(f64::from_bits(
+                shared.params[PARAM_POLYPHONY].load(Ordering::Relaxed),
+            )) as u32,
+            Ordering::Relaxed,
+        );
+        shared.restart_asked.store(false, Ordering::Relaxed);
+        Plugin::audio_of(plugin).activate(shared, sample_rate, loader::load_set());
+        true
+    })
+}
+
+unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || Plugin::audio_of(plugin).reset())
+}
+
+unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
+    clap_abi::guarded_process(plugin, process, || {
+        Plugin::audio_of(plugin).process(Plugin::shared_of(plugin), &*process)
+    })
+}
+
+unsafe extern "C" fn plugin_get_extension(
+    _plugin: *const ClapPlugin,
+    id: *const c_char,
+) -> *const c_void {
+    ext_lookup(
+        id,
+        &[
+            (CLAP_EXT_AUDIO_PORTS, ext(&AUDIO_PORTS_EXT)),
+            (CLAP_EXT_NOTE_PORTS, ext(&NOTE_PORTS_EXT)),
+            (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
+            (CLAP_EXT_STATE, ext(&STATE_EXT)),
+        ],
+    )
+}
+
+// clap.audio-ports: one stereo output
+
+unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
+    clap_abi::ffi_guard(0, || if is_input { 0 } else { 1 })
+}
+
+unsafe extern "C" fn audio_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapAudioPortInfo,
+) -> bool {
+    clap_abi::ffi_guard(false, || {
+        if is_input || index != 0 || info.is_null() {
+            return false;
+        }
+        let info = &mut *info;
+        info.id = 0;
+        write_c_string(&mut info.name, "Stereo Out");
+        info.flags = CLAP_AUDIO_PORT_IS_MAIN;
+        info.channel_count = 2;
+        info.port_type = c"stereo".as_ptr();
+        info.in_place_pair = u32::MAX; // CLAP_INVALID_ID: no in-place pair
+        true
+    })
+}
+
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
+    count: audio_ports_count,
+    get: audio_ports_get,
+};
+
+// clap.note-ports: one input port
+
+unsafe extern "C" fn note_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
+    clap_abi::ffi_guard(0, || if is_input { 1 } else { 0 })
+}
+
+unsafe extern "C" fn note_ports_get(
+    _plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapNotePortInfo,
+) -> bool {
+    clap_abi::ffi_guard(false, || {
+        if !is_input || index != 0 || info.is_null() {
+            return false;
+        }
+        let info = &mut *info;
+        info.id = 0;
+        info.supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+        info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+        write_c_string(&mut info.name, "Notes In");
+        true
+    })
+}
+
+static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
+    count: note_ports_count,
+    get: note_ports_get,
+};
+
+// clap.params and clap.state
+
+static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
+
+const STATE_MAGIC: u32 = 0x4F4E_5053; // "SPNO"
+/// Bumped whenever the param list changes: a blob of another layout must fail cleanly rather
+/// than land its values on the wrong params.
+const STATE_VERSION: u32 = 1;
+
+/// The generic f64 state: parameters only (the sound set is never saved).
+static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
+
+// Descriptor, factory, entry point
+
+const PLUGIN_ID: &CStr = c"com.slimphonic.piano";
+
+static PLUGIN_INFO: PluginInfo = PluginInfo {
+    id: PLUGIN_ID,
+    name: c"Slim Piano",
+    vendor: c"Slimphonic",
+    version: c"0.1.0",
+    description: c"Slimphonic's built-in sampled piano",
+    features: &[c"instrument", c"piano", c"stereo"],
+};
+
+clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
+
+#[cfg(test)]
+mod test_set;
+
+#[cfg(test)]
+mod alloc_tests;
+
+#[cfg(test)]
+mod plugin_tests;

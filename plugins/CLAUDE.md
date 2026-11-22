@@ -9,7 +9,7 @@ plugin's own `Cargo.toml` doc comment for that convention (rebuild
 into `X.clap.tmp` and `mv` it over `X.clap`, never `cp` onto it: a
 running app has the old one mmap'd and dies with SIGBUS):
 `slimphonic_arpeggiatore`, `_compressor`, `_delay`, `_drumkit`, `_gate`, `_limiter`,
-`_luthier`, `_parametric_eq`, `_reverb`, `_sampler`,
+`_luthier`, `_parametric_eq`, `_piano`, `_reverb`, `_sampler`,
 `_saturation`, `_transient_shaper`, `_triadic_synth`, `_wummsgeber` (all effects except
 Drum Kit, Luthier, Sampler and Triadic Synth; Arpeggiatore is a MIDI effect, a CLAP
 `note-effect` the Browser lists under "MIDI effects").
@@ -31,6 +31,7 @@ table and whatever extensions are its own.
 | `plugins/slimphonic_limiter/` | The bundled Limiter, a CLAP effect: fixed fast attack, True Peak, lookahead, delta monitor, optional dither. |
 | `plugins/slimphonic_luthier/` | Slim Luthier, the bundled physical-modelling string instrument, a thin CLAP wrapper over `physmod_core`. |
 | `plugins/slimphonic_parametric_eq/` | The bundled 7-band parametric EQ, a CLAP effect on `biquad`. |
+| `plugins/slimphonic_piano/` | The Slim Piano, a CLAP instrument wrapping `piano_core` (`lib.rs` the descriptor, `Shared` and extensions; `params.rs` the table; `process.rs` the engine's audio half: the block's events (params, then notes, CC64/66/67) put in frame order and each applied on its own frame between renders, the Level and Resonance glides, `CONTINUE_IF_NOT_QUIET` once no note, noise or bank sounds; `loader.rs` where the sound set comes from). Until the real loader no set is found outside the tests (`test_set.rs`, one synthetic set per process) and it plays silence; not yet listed in the app (the Browser, the install script). Polyphony is built into the engine at `activate` (a change asks the host for a restart); Tune is stored but not applied (no engine seam yet); the committed `piano.clap` finds its `plugin_path()` through `clap_plugin_support`. |
 | `plugins/slimphonic_reverb/` | The bundled algorithmic Reverb, a CLAP effect built on an 8-channel feedback delay network. |
 | `plugins/slimphonic_sampler/` | The bundled Sampler (`plugins/slimphonic_sampler/CLAUDE.md`: its file map and Slicer mode), a CLAP instrument on `resampling` and `sample_asset`; sample loaded through `clap.state` (version 6, with the Slicer's slice table). Its Mode param switches between Playback (the whole sample from its markers) and Slicer (the sample cut into up to 64 slices, each on its own key, with its own end, gain, pitch and reverse, every stop a fade; the table is plugin state behind `com.slimphonic.sampler.slices`). Params include Play Start/End (markers, `MarkerSet`), Stretch, Sample Tempo, Keep Onsets and Keys Keep Tempo; Stretch renders on the derive worker with `stretch`, never in `process`, and follows the transport tempo. Keys Keep Tempo (`resampling/src/keep_tempo.rs`) repitches then stretches back per voice, delays every voice to one common latency (`clap.latency`, a restart on change; `activate` builds the stretchers). |
 | `plugins/slimphonic_saturation/` | The bundled Saturation, a CLAP effect: seven character models with ADAA, fixed oversampling (2x, 4x for Export), a free-drawn Custom curve. |
