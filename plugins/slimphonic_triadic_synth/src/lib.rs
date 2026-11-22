@@ -566,7 +566,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     NoteEvent::Off { note, .. } => inst.note_off(note.key),
                     NoteEvent::Choke(note) => inst.choke(note.key),
                     NoteEvent::Midi(data) => inst.midi(data),
-                    NoteEvent::Expression { .. } => {}
+                    NoteEvent::Expression { note, kind, value } => {
+                        if let Some(kind) = kind.known() {
+                            inst.express(note.key, kind, value);
+                        }
+                    }
                 }
             }
         }
@@ -723,6 +727,9 @@ mod filter_tests;
 
 #[cfg(test)]
 mod voice_tests;
+
+#[cfg(test)]
+mod expression_tests;
 
 #[cfg(test)]
 mod glide_tests;

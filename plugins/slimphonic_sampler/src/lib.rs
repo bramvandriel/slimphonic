@@ -436,7 +436,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 },
                 NoteEvent::Off { note, .. } => Pending::NoteOff(note),
                 NoteEvent::Choke(note) => Pending::Choke(note),
-                NoteEvent::Expression { .. } | NoteEvent::Midi(_) => continue,
+                NoteEvent::Expression { note, kind, value } => match kind.known() {
+                    Some(kind) => Pending::Expression { note, kind, value },
+                    None => continue,
+                },
+                NoteEvent::Midi(_) => continue,
             };
             if inst.segments.len() < SEGMENTS_CAPACITY {
                 order += 1;
@@ -675,6 +679,8 @@ mod alloc_tests;
 mod dense_note_tests;
 #[cfg(test)]
 mod derive_install_tests;
+#[cfg(test)]
+mod expression_tests;
 #[cfg(test)]
 mod handoff_tests;
 #[cfg(test)]

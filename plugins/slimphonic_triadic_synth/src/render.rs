@@ -653,7 +653,17 @@ impl Voice {
     ) {
         // Everything that follows the note follows its pitch, glide and all;
         // off a glide the pitch is the note exactly, as it always was.
-        let mut freq = pitch_hz(self.pitch);
+        // A note's tuning expression moves the pitch (a step, set between blocks); at 0 the sum
+        // is the pitch exactly.
+        self.expressions.begin_playing();
+        let tune = f64::from(self.expressions.tune_semitones());
+        let (gains_on, bright_on) = (
+            !self.expressions.gains_are_unity(),
+            !self.expressions.brightness_is_neutral(),
+        );
+        // Brightness scales the cutoff by 2^(3 o); the power is taken when the ramp moves it.
+        let (mut bright_offset, mut bright_ratio) = (0.0f32, 1.0f64);
+        let mut freq = pitch_hz(self.pitch + tune);
         let mut base_dt = osc_dts(freq, block);
         let mut chain = ModChain {
             wave: block.wave,
@@ -672,7 +682,7 @@ impl Voice {
         // left them.
         self.apply_lfo_chaos(block, &mut chain);
         self.apply_lfo_unison(block, &mut chain);
-        let mut keytrack_ratio = keytrack(self.pitch, block);
+        let mut keytrack_ratio = keytrack(self.pitch + tune, block);
         // The comb follows the note and the first oscillator heard, with the
         // bend and vibrato, never what a chaos generator or FM makes of it.
         let mut comb_freq = freq * block.comb_ratio;
@@ -694,10 +704,10 @@ impl Voice {
             }
             if self.glide_frames > 0 {
                 self.step_glide();
-                freq = pitch_hz(self.pitch);
+                freq = pitch_hz(self.pitch + tune);
                 base_dt = osc_dts(freq, block);
                 chain.osc_dt = base_dt;
-                keytrack_ratio = keytrack(self.pitch, block);
+                keytrack_ratio = keytrack(self.pitch + tune, block);
                 comb_freq = freq * block.comb_ratio;
             }
             if self.velocity_left > 0 {
@@ -758,6 +768,15 @@ impl Voice {
                 1.0
             };
 
+            // Counted every frame whatever the filter, so the ramp does not depend on it.
+            if bright_on {
+                let offset = self.expressions.next_brightness();
+                if offset != bright_offset {
+                    bright_offset = offset;
+                    bright_ratio = pow2(3.0 * f64::from(offset));
+                }
+            }
+
             match self.filter_kind {
                 FilterKind::Off => {}
                 FilterKind::Svf(filter_type) => {
@@ -768,7 +787,8 @@ impl Voice {
                         }
                         None => self.fade.next_hz(&block.fade, block.dt),
                     };
-                    let mut cutoff_hz = fade_hz * keytrack_ratio * filter_lfo() * cutoff_factor;
+                    let mut cutoff_hz =
+                        fade_hz * keytrack_ratio * filter_lfo() * cutoff_factor * bright_ratio;
                     if cutoff_hz < 20.0 {
                         cutoff_hz = 20.0;
                     }
@@ -810,9 +830,12 @@ impl Voice {
                     }
                     // Then the low-pass, its Resonance the comb's: Cutoff,
                     // Keytrack and the LFO still shape the brightness.
-                    let cutoff_hz =
-                        (block.fade.cutoff * keytrack_ratio * filter_lfo() * cutoff_factor)
-                            .clamp(20.0, block.sr * 0.49);
+                    let cutoff_hz = (block.fade.cutoff
+                        * keytrack_ratio
+                        * filter_lfo()
+                        * cutoff_factor
+                        * bright_ratio)
+                        .clamp(20.0, block.sr * 0.49);
                     let coefs =
                         dsp::SvfCoefs::new(cutoff_hz, std::f64::consts::FRAC_1_SQRT_2, block.sr);
                     let [filter_l, filter_r] = &mut self.filter;
@@ -845,6 +868,12 @@ impl Voice {
                 if self.steal_left == 0 {
                     self.env = Envelope::default();
                 }
+            }
+            if gains_on {
+                // The balance law and pressure swell, on top of the oscillators' own pan.
+                let (gain_l, gain_r) = self.expressions.next_gains();
+                voice_l *= gain_l;
+                voice_r *= gain_r;
             }
             out_l[f] += voice_l;
             out_r[f] += voice_r;

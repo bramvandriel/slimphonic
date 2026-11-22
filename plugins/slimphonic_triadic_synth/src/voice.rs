@@ -35,6 +35,7 @@ use analog_character::{Draws, Drift};
 use chaos_osc::analog::AnalogOsc;
 use chaos_osc::{AnyChaos, Calibrations, ChaosOsc};
 use envelope::{Envelope, Stage};
+use note_expression::{Kind as ExpressionKind, NoteExpressions};
 use xorshift::XorShift64Star;
 
 use crate::comb::CombVoice;
@@ -135,6 +136,9 @@ pub(crate) struct Voice {
     /// (`dsp::COMB_ONSET_SECS`).
     pub(crate) comb_onset: f32,
     pub(crate) comb: CombVoice,
+    /// The note's own pan, tuning, pressure and brightness (CLAP note expressions), neutral
+    /// at its note-on.
+    pub(crate) expressions: NoteExpressions,
 }
 
 impl Voice {
@@ -240,6 +244,14 @@ impl Voice {
         }
     }
 }
+
+/// Each expression's neutral value, as a host sends it.
+const NEUTRAL_EXPRESSIONS: [(ExpressionKind, f64); 4] = [
+    (ExpressionKind::Pan, 0.5),
+    (ExpressionKind::Tuning, 0.0),
+    (ExpressionKind::Pressure, 0.0),
+    (ExpressionKind::Brightness, 0.5),
+];
 
 /// The keys held in Mono and Legato, oldest first; each key at most once,
 /// so 128 entries always hold them (no allocation).
@@ -367,6 +379,27 @@ impl AudioState {
         self.note_stack.clear();
         self.mono_voice = None;
         self.poly_glide_from = None;
+    }
+
+    /// One note expression for the newest voice on `key` (`None`: every sounding voice, a
+    /// host's wildcard): not an older one in its release, but a lone releasing voice still
+    /// takes it, so a value holds through the release tail. Voices carry a key only (the host
+    /// sends no note id).
+    pub(crate) fn express(&mut self, key: Option<u8>, kind: ExpressionKind, value: f64) {
+        let Some(key) = key else {
+            for voice in self.voices.iter_mut().filter(|v| !v.env.is_idle()) {
+                voice.expressions.set(kind, value);
+            }
+            return;
+        };
+        let newest = self
+            .voices
+            .iter_mut()
+            .filter(|v| !v.env.is_idle() && v.note == key)
+            .max_by_key(|v| v.age);
+        if let Some(voice) = newest {
+            voice.expressions.set(kind, value);
+        }
     }
 
     /// This block's glide in frames (0: none).
@@ -527,6 +560,11 @@ impl AudioState {
         voice.lfo.restart();
         voice.comb_onset = 0.0;
         voice.ramp_velocity(velocity as f32, frames);
+        // The retriggered note starts neutral, by ramps so nothing clicks; its own
+        // expressions follow the note-on.
+        for (kind, neutral) in NEUTRAL_EXPRESSIONS {
+            voice.expressions.set(kind, neutral);
+        }
     }
 
     /// Starts `key` in a free slot (stealing nothing: the caller made the
@@ -558,12 +596,14 @@ impl AudioState {
         let age = self.notes_started;
         let ratio: [f64; NUM_OSC] = std::array::from_fn(|o| self.osc_ratio(o));
         let stacked: [bool; NUM_OSC] = std::array::from_fn(|o| self.unison_count(o) > 1);
+        let rate = self.sample_rate_or_default();
         let voice = &mut self.voices[idx];
         voice.note = key;
         let (from, frames) = glide.unwrap_or((key as f64, 0));
         voice.start_glide(from, key as f64, frames);
         voice.velocity = velocity as f32;
         voice.velocity_left = 0;
+        voice.expressions = NoteExpressions::new(rate as f32);
         voice.age = age;
         voice.steal_left = 0;
         // A lone voice starts at phase 0 (silent, click-free); every voice

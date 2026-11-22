@@ -7,7 +7,7 @@ use crate::params::Params;
 use crate::AudioState;
 use clap_abi::*;
 use clap_plugin_support::NoteMatch;
-use resampling::VoiceSpan;
+use resampling::{ExpressionKind, VoiceSpan};
 use sample_asset::{SLICE_FADE_IN_SECS, SLICE_FADE_OUT_SECS};
 
 /// One bucketed event within a block, kept in event-order alongside its
@@ -24,6 +24,12 @@ pub(crate) enum Pending {
     },
     NoteOff(NoteMatch),
     Choke(NoteMatch),
+    /// One of the note's own expressions (pan, tuning, pressure, brightness).
+    Expression {
+        note: NoteMatch,
+        kind: ExpressionKind,
+        value: f64,
+    },
 }
 
 /// The voices a host's address names. Voices carry a key and a note id but no
@@ -75,6 +81,21 @@ impl AudioState {
             Pending::Choke(note) => self
                 .voice_pool
                 .choke_where(addressed(note), &mut self.finished_voices),
+            // A key-only address (what this host sends) names the newest voice on that key,
+            // not an older one still in its release.
+            Pending::Expression {
+                note:
+                    NoteMatch {
+                        key: Some(key),
+                        note_id: None,
+                        ..
+                    },
+                kind,
+                value,
+            } => self.voice_pool.express_newest(key, kind, value),
+            Pending::Expression { note, kind, value } => {
+                self.voice_pool.express_where(addressed(note), kind, value)
+            }
         }
     }
 

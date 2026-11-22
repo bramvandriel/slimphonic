@@ -90,6 +90,7 @@ pub struct NoteExpressions {
     pan: f32,
     pressure_db: f32,
     tune_ratio: f32,
+    tune_semitones: f32,
     gain_l: Ramp,
     gain_r: Ramp,
     /// Brightness offset `o = 2v - 1`, linear; the tilt's gain `10^(12 o / 20)` follows it
@@ -104,6 +105,14 @@ pub struct NoteExpressions {
     fresh: bool,
 }
 
+/// Neutral at 48 kHz, only to fill a slot before its first note-on (which makes the voice's
+/// own for the real rate).
+impl Default for NoteExpressions {
+    fn default() -> Self {
+        Self::new(48_000.0)
+    }
+}
+
 impl NoteExpressions {
     /// Neutral expressions for a voice at `sample_rate`.
     pub fn new(sample_rate: f32) -> Self {
@@ -116,6 +125,7 @@ impl NoteExpressions {
             pan: 0.0,
             pressure_db: 0.0,
             tune_ratio: 1.0,
+            tune_semitones: 0.0,
             gain_l: Ramp::at(1.0),
             gain_r: Ramp::at(1.0),
             offset: Ramp::at(0.0),
@@ -142,6 +152,7 @@ impl NoteExpressions {
             Kind::Pan => self.set_pan((value.clamp(0.0, 1.0) * 2.0 - 1.0) as f32),
             Kind::Tuning => {
                 let semitones = value.clamp(-TUNING_LIMIT, TUNING_LIMIT) as f32;
+                self.tune_semitones = semitones;
                 self.tune_ratio = 2f32.powf(semitones / 12.0);
             }
             Kind::Pressure => {
@@ -186,6 +197,12 @@ impl NoteExpressions {
     #[inline]
     pub fn tune_ratio(&self) -> f32 {
         self.tune_ratio
+    }
+
+    /// The tuning in semitones (clamped), for a voice that adds it to its pitch.
+    #[inline]
+    pub fn tune_semitones(&self) -> f32 {
+        self.tune_semitones
     }
 
     /// The next frame's left and right gains: the balance law times the pressure swell,

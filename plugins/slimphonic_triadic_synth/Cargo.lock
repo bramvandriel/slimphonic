@@ -83,6 +83,7 @@ dependencies = [
  "decibel",
  "envelope",
  "fft",
+ "note_expression",
  "wav_writer",
  "xorshift",
 ]

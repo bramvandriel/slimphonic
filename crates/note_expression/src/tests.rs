@@ -100,6 +100,11 @@ fn the_laws_at_their_ends() {
     assert_eq!(e.tune_ratio(), 16.0, "clamped to four octaves");
     e.set(Kind::Tuning, f64::NAN);
     assert_eq!(e.tune_ratio(), 16.0, "a NaN is ignored");
+    assert_eq!(e.tune_semitones(), 48.0, "the clamped semitones");
+    e.set(Kind::Tuning, -7.0);
+    assert_eq!(e.tune_semitones(), -7.0);
+    e.reset();
+    assert_eq!(e.tune_semitones(), 0.0);
 }
 
 #[test]
