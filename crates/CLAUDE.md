@@ -3,7 +3,7 @@
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 40 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 43 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 16 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -47,6 +47,7 @@ look, not one large file.
 | `crates/sample_asset/` | `SampleAsset`, its non-destructive edit stack, loop points and crossfade looping; the one zero-crossing search (`zero_crossing_near`, `CrossingSearch::Outward` for `snap_to_zero_crossing`, `Backward` for slice starts, a DC offset removed). `slice_table.rs`: the Slicer's `SliceTable` (method and knobs, manual points, suppressed positions, base key and White keys; every edit rule as a method; `resolve` to at most 64 slices with their keys; Sensitivity by rank, `passing_onsets`; `base_key_for`; versioned bytes that keep what is valid and count the rest) and the slice fade and snap-window constants, which the app's slice export bakes into its files too. |
 | `crates/sfz/` | An SFZ parser (`SfzInstrument`, `SfzRegion`, `parse`, `parse_file`): the header hierarchy, includes and defines, every opcode a sample player needs to pick and shape a hit, curves and controller modulations at their starting values, and a count of the opcodes it has no field for; the Drum Kit importer reads it, a corpus report test (`SFZ_CORPUS`) checks it against real kits. |
 | `crates/stretch/` | Phase-vocoder time stretcher (tempo change, pitch kept): `Stretcher` streams, `stretch_buffer` does a whole buffer. A Rust port of the design of Signalsmith Stretch (MIT, `LICENSE-SIGNALSMITH`); time-stretch only, no pitch shift. |
+| `crates/string_resonance/` | The Slim Piano's sympathetic-resonance bank (`Bank`): 88 strings as coupled-form f32 resonators (a detuned fundamental pair from A1, an inharmonic second partial; 252 in all), four SIMD slots per string, an active list, per-string damping that slews without a click, `process` ADDS stereo output panned by key position, asleep it costs nothing; `tuning` holds the per-key frequencies, T60s and inharmonicity. No dependency on `physmod_core`. |
 | `crates/swing/` | The swing warp: `Swing` (amount, feel in ms), `warp` and its exact inverse `unwarp` over plain quarters-per-bar and `bpm_at`; no allocation, for the app's notes and a bundled note effect alike. |
 | `crates/transient_core/` | The Slim Transient Shaper's DSP: a two-band, threshold-free transient shaper, plus `drum_punch`. |
 | `crates/vst3_abi/` | Hand-transcribed VST3 COM/vtable ABI for hosting one main stereo bus with note input. |

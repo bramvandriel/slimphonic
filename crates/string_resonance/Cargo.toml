@@ -1,0 +1,16 @@
+[package]
+name = "string_resonance"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Standalone workspace root: referenced by path from the main binary and
+# from the bundled plugins, which are separate Cargo projects.
+[workspace]
+
+[dev-dependencies]
+alloc_counter = { path = "../alloc_counter" }
+xorshift = { path = "../xorshift" }
+# The listening render writes 16-bit WAVs.
+wav_writer = { path = "../wav_writer" }
