@@ -208,6 +208,8 @@ impl Ping {
 /// MIDI channel-mode controllers `apply_panic` sends.
 const ALL_SOUND_OFF: u8 = 120;
 const ALL_NOTES_OFF: u8 = 123;
+/// `live_off_at`'s empty cell.
+const NO_LIVE_OFF: u32 = u32::MAX;
 
 /// Per-track state shared between the GUI and the audio callback. Live
 /// scalars are atomics; lists sit behind a `Mutex` the callback only
@@ -259,6 +261,13 @@ pub struct TrackHandle {
     /// let a tempo change move the deadline behind the playhead and
     /// leave the note stuck on. `i64::MAX` = nothing scheduled.
     pub(super) scheduled_off_sample: [AtomicI64; 128],
+    /// Audio thread only: per pitch, the frame a live note-off for a key a clip note holds
+    /// reached the instrument at in this block (`NO_LIVE_OFF`: none), so the clip note restarts
+    /// behind it. The producer darkens the key long before its off is drained, which says
+    /// nothing about where in the block the off lands.
+    live_off_at: [AtomicU32; 128],
+    /// Whether any `live_off_at` cell is set, so a block with no live release clears nothing.
+    live_off_pending: AtomicBool,
     /// The beat each deadline in `scheduled_off_sample` was booked at (`f64` bits), so a map
     /// install can put it back on its beat.
     pub(super) scheduled_off_beat: [AtomicU64; 128],
@@ -541,6 +550,8 @@ impl TrackHandle {
             instrument: AudioMutex::new(None),
             active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
             scheduled_off_sample: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
+            live_off_at: std::array::from_fn(|_| AtomicU32::new(NO_LIVE_OFF)),
+            live_off_pending: AtomicBool::new(false),
             scheduled_off_beat: std::array::from_fn(|_| AtomicU64::new(0)),
             map_generation_applied: AtomicU64::new(0),
             scheduled_release: std::array::from_fn(|_| AtomicU8::new(0)),
@@ -910,6 +921,33 @@ impl TrackHandle {
     /// Whether a note of this track's own clips holds `note` (an off is booked for it).
     pub(super) fn own_note_holds(&self, note: u8) -> bool {
         self.scheduled_note_off_sample(note) < i64::MAX
+    }
+
+    /// An off darkened a key a clip note holds and reached the instrument at block frame
+    /// `offset`: `schedule_segment` restarts that note behind it.
+    pub(super) fn note_live_off_sent(&self, note: u8, offset: u32) {
+        if let (true, Some(cell)) = (
+            self.own_note_holds(note),
+            self.live_off_at.get(note as usize),
+        ) {
+            cell.store(offset, Ordering::Relaxed);
+            self.live_off_pending.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The block frame a live note-off for `note` was sent at in this block, if one was.
+    pub(super) fn live_off_frame(&self, note: u8) -> Option<u32> {
+        let at = self.live_off_at.get(note as usize)?.load(Ordering::Relaxed);
+        (at != NO_LIVE_OFF).then_some(at)
+    }
+
+    /// The block's live releases are settled; forgets them.
+    pub(super) fn clear_live_offs(&self) {
+        if self.live_off_pending.swap(false, Ordering::Relaxed) {
+            for cell in &self.live_off_at {
+                cell.store(NO_LIVE_OFF, Ordering::Relaxed);
+            }
+        }
     }
 
     pub(super) fn scheduled_note_off_sample(&self, note: u8) -> i64 {
@@ -1569,6 +1607,9 @@ impl TrackHandle {
                 if releases_only && tap.kind != crate::note_log::TapKind::NoteOff {
                     continue;
                 }
+                if !releases_only {
+                    self.note_live_off_if_off(&tap);
+                }
                 tap.send(instrument);
             }
             return;
@@ -1594,8 +1635,17 @@ impl TrackHandle {
                     hold.push(push, tap, held, block.start);
                 }
             },
-            |event| event.send(instrument),
+            |event| {
+                self.note_live_off_if_off(&event);
+                event.send(instrument)
+            },
         );
+    }
+
+    fn note_live_off_if_off(&self, tap: &crate::note_log::TapEvent) {
+        if tap.kind == crate::note_log::TapKind::NoteOff {
+            self.note_live_off_sent(tap.key, tap.offset_frames);
+        }
     }
 
     /// The next queued live event, dated by `timing` and handed to `capture` at its arrival,

@@ -218,6 +218,21 @@ pub(super) fn queue_onset(
     note_ons.push(onset);
 }
 
+/// Where a dark key whose clip note started before `segment` restarts in it, as a block
+/// offset; `None` for no restart in this segment. A key a clip note books went dark by the
+/// producer's hand when a live key was released: the restart waits for that off to reach the
+/// instrument (`TrackHandle::live_off_frame`, this block's drain) and lands on its frame, after
+/// it. Any other dark key restarts at the segment's first frame, after the live off's frame
+/// when one fell in it.
+fn restart_frame(track: &TrackHandle, pitch: u8, segment: &Segment) -> Option<u32> {
+    let end = segment.offset_base + segment.len as u32;
+    match (track.own_note_holds(pitch), track.live_off_frame(pitch)) {
+        (true, None) => None,
+        (_, Some(off)) if off >= end => None,
+        (_, off) => Some(off.map_or(segment.offset_base, |o| o.max(segment.offset_base))),
+    }
+}
+
 /// One note-on found by a block's scan, with the expressions that follow
 /// it. Plain `Copy` data, so queueing it never allocates.
 #[derive(Clone, Copy)]
@@ -279,6 +294,7 @@ pub(super) fn schedule_block(
             sweep_note_offs(track, instrument, base, s_frames, 0);
         }
         end_scheduled_notes(track, instrument, s);
+        track.clear_live_offs();
         return;
     }
     let Some(w) = wrap_at else {
@@ -286,6 +302,7 @@ pub(super) fn schedule_block(
             track, instrument, note_offs, note_ons, base, frames, 0, true, song,
         );
         sweep_note_offs(track, instrument, base, frames, 0);
+        track.clear_live_offs();
         return;
     };
     let w_frames = w as usize;
@@ -303,6 +320,7 @@ pub(super) fn schedule_block(
         );
         sweep_note_offs(track, instrument, loop_start, rest, w);
     }
+    track.clear_live_offs();
 }
 
 /// Ends, at block offset `offset`, every note sounding from clip playback
@@ -367,23 +385,34 @@ pub(super) fn schedule_segment(
             let well_before = start_beat < before;
             let start_sample = (!well_before).then(|| song.frame_at_beat(start_beat));
             let ordinary_onset = start_sample.is_some_and(|s| s >= seg_start && s < seg_end);
-            // A chase needs a dark key (a live off may have darkened one a clip note still
-            // books: that restarts it).
+            // A chase needs a dark key, which a live off may have darkened while a clip note
+            // still books it: the note restarts behind that off, on the off's own frame.
             let before_segment = allow_catch_up && start_sample.is_none_or(|s| s < seg_start);
-            let chase = before_segment && !track.is_note_active(note.note);
+            let restart = if before_segment && !track.is_note_active(note.note) {
+                restart_frame(track, note.note, &segment)
+            } else {
+                None
+            };
+            let chase = restart.is_some();
             if !ordinary_onset && !chase {
                 continue;
             }
             let end_beat = start_beat + note.length_beats as f64;
             let end_sample = song.frame_at_secs(notes.end_secs_of(idx, end_beat, song));
-            let catch_up_onset = chase && end_sample > seg_start;
+            // A note that ends at or before its restart (the live off in the block of its own
+            // end) is not restarted: its sweep off would come first and the on would stick.
+            let catch_up_onset = restart.is_some_and(|at| {
+                end_sample >= seg_end
+                    || (end_sample > seg_start && segment.offset_of(end_sample) > at)
+            });
             if ordinary_onset || catch_up_onset {
                 let mut expressions = note.expressions;
                 if !ordinary_onset {
                     // Chase: a note joined mid-slide starts at the curve's value
                     // here, not at its first point.
+                    let here = seg_start + i64::from(restart.unwrap_or(offset_base) - offset_base);
                     for (slot, kind) in CURVE_KINDS.iter().enumerate() {
-                        if let Some(v) = placed.value_at_sample(idx, slot, seg_start, song) {
+                        if let Some(v) = placed.value_at_sample(idx, slot, here, song) {
                             set_start_value(&mut expressions, *kind, v);
                         }
                     }
@@ -391,7 +420,7 @@ pub(super) fn schedule_segment(
                 let offset = if let (true, Some(start_sample)) = (ordinary_onset, start_sample) {
                     segment.offset_of(start_sample)
                 } else {
-                    offset_base
+                    restart.unwrap_or(offset_base)
                 };
                 queue_onset(
                     track,

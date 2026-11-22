@@ -681,7 +681,12 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 }
                 match event.kind {
                     TapKind::NoteOn => track.mark_note_on(event.key),
-                    TapKind::NoteOff => track.mark_note_off(event.key),
+                    TapKind::NoteOff => {
+                        track.mark_note_off(event.key);
+                        // After this block's own notes: a clip note on the key restarts at the
+                        // next block's start.
+                        track.note_live_off_sent(event.key, 0);
+                    }
                     _ => {}
                 }
             }

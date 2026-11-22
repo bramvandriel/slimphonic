@@ -334,9 +334,11 @@ piano roll and `published_curved_notes` keep the uncut notes; generators, perfor
 (Strum, Flam, Humanize, Arp) and swing pass through the same list and follow the rule. So
 `queue_onset` books each note's own end, the catch-up chases only a dark key, and a point is sent
 while a clip note holds its pitch (`own_note_holds`): a superseded note's cut end is at or before
-the newer start, so nothing of it is chased. A key a live off darkened while a clip deadline is
-booked is still restarted (the live-key case); a Group's note against a member's own is the case
-above.
+the newer start, so nothing of it is chased. A live key released over a clip note
+restarts that note on the release's own frame, after the live off (`restart_frame`: the drain
+records the off's frame, `TrackHandle::live_off_frame`, since the producer darkens the key long
+before the off arrives), until the clip's own end; a Group's note against a member's own is the
+case above.
 
 **The engine follows the stream.** A server may grant another rate than the one asked
 (JACK's is its graph's), so the engine does not own the rate: `rebuild_stream` compares the
