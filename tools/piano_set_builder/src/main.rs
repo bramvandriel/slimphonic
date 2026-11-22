@@ -4,6 +4,8 @@
 mod cli;
 mod cut;
 mod encode;
+mod loops;
+mod measure;
 mod select;
 mod set;
 
@@ -14,15 +16,20 @@ mod cut_tests;
 #[cfg(test)]
 mod encode_tests;
 #[cfg(test)]
+mod loops_tests;
+#[cfg(test)]
+mod measure_tests;
+#[cfg(test)]
 mod select_tests;
 #[cfg(test)]
 mod set_tests;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let result = cli::parse_args(&args).and_then(|a| set::build(&a).map(|m| (a, m)));
+    let result = cli::parse_args(&args).and_then(|a| set::build(&a).map(|(m, log)| (a, m, log)));
     match result {
-        Ok((args, m)) => {
+        Ok((args, m, log)) => {
+            log.iter().for_each(|line| eprintln!("note: {line}"));
             let files: usize = m.roots.iter().map(|r| r.samples.len()).sum();
             println!(
                 "wrote {files} files and manifest.json to {}",

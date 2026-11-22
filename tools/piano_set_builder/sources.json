@@ -2,6 +2,8 @@
   {
     "id": "grand",
     "dir": "AccurateSalamander",
+    "notes_dir": "48khz24bit",
+    "sample_rate": 48000,
     "name": "Accurate-Salamander",
     "version": "6.2e",
     "author": "Alexander Holm (Salamander Grand Piano V3); Chisato Yamauchi (Accurate-Salamander remaster)",

@@ -35,17 +35,17 @@ fn fewer_source_layers_than_asked_for_is_an_error() {
 
 #[test]
 fn a_source_file_name_gives_its_root_and_layer() {
-    assert_eq!(parse_note_file("A0v1.flac"), Some((21, 0)));
-    assert_eq!(parse_note_file("C#4v16.flac"), Some((61, 15)));
-    assert_eq!(parse_note_file("Cs4v3.wav"), Some((61, 2)));
-    assert_eq!(parse_note_file("Db4v3.wav"), Some((61, 2)));
-    assert_eq!(parse_note_file("C8v7.ogg"), Some((108, 6)));
+    assert_eq!(parse_note_file("021_A0v01.flac"), Some((21, 0)));
+    assert_eq!(parse_note_file("075_D#5v16.flac"), Some((75, 15)));
+    assert_eq!(parse_note_file("108_C8v07.ogg"), Some((108, 6)));
     for other in [
-        "harmA0v1.flac",
+        "harmV3A0.flac",
+        "harmLD#1.flac",
         "rel12.flac",
         "pedalD1.flac",
-        "A0v1.txt",
-        "A0.flac",
+        "021_A0v01.txt",
+        "021_A0.flac",
+        "A0v01.flac",
     ] {
         assert_eq!(parse_note_file(other), None, "{other}");
     }
@@ -60,7 +60,13 @@ fn scanning_a_missing_source_names_the_path() {
 #[test]
 fn scanning_lists_the_notes_and_skips_the_other_files() {
     let dir = TestDir::new("piano_scan");
-    for name in ["A0v1.wav", "A0v2.wav", "C1v1.wav", "rel1.wav", "notes.txt"] {
+    for name in [
+        "021_A0v01.wav",
+        "021_A0v02.wav",
+        "024_C1v01.wav",
+        "rel1.wav",
+        "notes.txt",
+    ] {
         std::fs::write(dir.join(name), b"x").unwrap();
     }
     let notes = scan_source(&dir).unwrap();

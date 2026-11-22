@@ -11,36 +11,21 @@ pub struct SourceNote {
     pub path: PathBuf,
 }
 
-/// `A0v1.flac`, `C#4v16.flac`, `Cs4v3.wav`, `Db4v3.wav`: the root and 0-based layer a source
-/// file holds. Release noises (`rel*`), `harm*` and pedal files do not fit and are `None`.
+/// `021_A0v01.flac`, `075_D#5v16.flac`: the root (the leading MIDI number) and the 0-based
+/// layer a source file holds. Release noises (`rel*`), `harm*` and pedal files do not fit and
+/// are `None`.
 pub fn parse_note_file(file_name: &str) -> Option<(u8, u32)> {
     let path = Path::new(file_name);
     if !audio_decode::has_audio_extension(path) {
         return None;
     }
     let stem = path.file_stem()?.to_str()?;
-    let mut chars = stem.chars();
-    let pitch_class: i32 = match chars.next()? {
-        'C' => 0,
-        'D' => 2,
-        'E' => 4,
-        'F' => 5,
-        'G' => 7,
-        'A' => 9,
-        'B' => 11,
-        _ => return None,
-    };
-    let rest = chars.as_str();
-    let (accidental, rest) = match rest.chars().next()? {
-        '#' | 's' => (1, &rest[1..]),
-        'b' => (-1, &rest[1..]),
-        _ => (0, rest),
-    };
-    let (octave, layer) = rest.split_once('v')?;
-    let octave: i32 = octave.parse().ok()?;
-    let layer: u32 = layer.parse().ok()?;
-    let midi = 12 * (octave + 1) + pitch_class + accidental;
-    u8::try_from(midi)
+    let (midi, name) = stem.split_once('_')?;
+    if midi.len() != 3 || !name.starts_with(|c: char| ('A'..='G').contains(&c)) {
+        return None;
+    }
+    let layer: u32 = name.rsplit_once('v')?.1.parse().ok()?;
+    midi.parse::<u8>()
         .ok()
         .filter(|m| *m < 128)
         .zip(layer.checked_sub(1))

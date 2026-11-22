@@ -20,7 +20,10 @@ pub struct Layer {
     pub velocity_max: u8,
 }
 
-/// A loop over `start..end` frames of a sample's file.
+/// A loop over `start..end` frames of a sample's file (`end` exclusive; the builder ends the
+/// file there). The span is stored divided by the decay's level relative to its start: the
+/// engine multiplies it by `decay(t) / decay(t_start)`, `t` seconds after the strike (frame
+/// `pre_roll_frames`), so the loop holds no decay of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoopPoints {
@@ -28,7 +31,8 @@ pub struct LoopPoints {
     pub end: u64,
 }
 
-/// The note's decay as `a*exp(-t/tau1) + (1-a)*exp(-t/tau2)`.
+/// The note's decay as `a*exp(-t/tau1) + (1-a)*exp(-t/tau2)`, 1 at the strike, fitted on the
+/// RMS envelope of the full upstream note.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Decay {

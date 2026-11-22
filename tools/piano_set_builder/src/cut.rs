@@ -33,7 +33,7 @@ pub fn kept_seconds(length: Length, midi: u8) -> f32 {
 }
 
 /// The frame where the first strike starts.
-fn onset_frame(interleaved: &[f32], channels: usize, rate: u32) -> Option<usize> {
+pub fn onset_frame(interleaved: &[f32], channels: usize, rate: u32) -> Option<usize> {
     let mono = onsets::mono_of(interleaved, channels);
     if let Some(&frame) = onsets::detect(&mono, rate, &Config::DEFAULT).first() {
         return Some(frame);

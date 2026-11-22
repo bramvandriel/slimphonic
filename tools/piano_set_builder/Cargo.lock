@@ -26,6 +26,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "biquad"
+version = "0.1.0"
+dependencies = [
+ "decibel",
+]
+
+[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -60,6 +67,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
+name = "decibel"
+version = "0.1.0"
+
+[[package]]
 name = "encoding_rs"
 version = "0.8.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -72,6 +83,10 @@ dependencies = [
  "scopeguard",
  "simdutf8",
 ]
+
+[[package]]
+name = "envelope"
+version = "0.1.0"
 
 [[package]]
 name = "errno"
@@ -165,13 +180,26 @@ name = "piano_set_builder"
 version = "0.1.0"
 dependencies = [
  "audio_decode",
+ "decibel",
+ "fft",
  "onsets",
  "piano_core",
+ "pitch_detect",
+ "resampling",
+ "sample_asset",
  "serde",
  "serde_json",
  "test_tmp",
  "vorbis_rs",
  "wav_writer",
+]
+
+[[package]]
+name = "pitch_detect"
+version = "0.1.0"
+dependencies = [
+ "decibel",
+ "fft",
 ]
 
 [[package]]
@@ -193,10 +221,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "resampling"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "envelope",
+ "stretch",
+]
+
+[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "sample_asset"
+version = "0.1.0"
+dependencies = [
+ "decibel",
+ "resampling",
+]
 
 [[package]]
 name = "scopeguard"
@@ -269,6 +314,14 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "stretch"
+version = "0.1.0"
+dependencies = [
+ "fft",
+ "xorshift",
+]
 
 [[package]]
 name = "symphonia"
@@ -527,6 +580,10 @@ checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
 ]
+
+[[package]]
+name = "xorshift"
+version = "0.1.0"
 
 [[package]]
 name = "zmij"

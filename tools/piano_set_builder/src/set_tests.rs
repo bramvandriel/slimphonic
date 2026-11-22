@@ -10,8 +10,9 @@ const RATE: u32 = 16_000;
 /// A synthetic source of two roots and six layers, named as the real one is.
 fn source(dir: &TestDir) -> std::path::PathBuf {
     let src = dir.join("AccurateSalamander");
-    std::fs::create_dir(&src).unwrap();
-    for (note, freq) in [("A0", 27.5f32), ("C1", 32.7)] {
+    let notes = src.join("48khz24bit");
+    std::fs::create_dir_all(&notes).unwrap();
+    for (midi, note, freq) in [(21, "A0", 27.5f32), (24, "C1", 32.7)] {
         for layer in 1..=6 {
             let amp = 0.05 * layer as f32;
             let samples: Vec<f32> = (0..RATE as usize * 2)
@@ -26,10 +27,11 @@ fn source(dir: &TestDir) -> std::path::PathBuf {
                     [v, v]
                 })
                 .collect();
-            let path = src.join(format!("{note}v{layer}.wav"));
+            let path = notes.join(format!("{midi:03}_{note}v{layer:02}.wav"));
             wav_writer::write_wav_f32(&path, 2, RATE, &samples).unwrap();
         }
     }
+    std::fs::write(notes.join("rel1.wav"), "not a note").unwrap();
     std::fs::write(src.join("notes.txt"), "not audio").unwrap();
     src
 }
@@ -49,9 +51,9 @@ fn args(source: std::path::PathBuf, out: std::path::PathBuf, layers: usize) -> A
 fn a_built_set_has_the_chosen_layers_and_files_its_manifest_names() {
     let dir = TestDir::new("piano_set");
     let src = source(&dir);
-    let before = std::fs::read_dir(&src).unwrap().count();
+    let before = std::fs::read_dir(src.join("48khz24bit")).unwrap().count();
     let out = dir.join("out");
-    let manifest = build(&args(src.clone(), out.clone(), 3)).unwrap();
+    let (manifest, _) = build(&args(src.clone(), out.clone(), 3)).unwrap();
     assert_eq!(
         manifest,
         Manifest::read(&out.join("manifest.json")).unwrap()
@@ -69,7 +71,7 @@ fn a_built_set_has_the_chosen_layers_and_files_its_manifest_names() {
         assert_eq!(d.samples.len() as u64 / 2, sample.frames, "{}", sample.file);
     }
     assert_eq!(
-        std::fs::read_dir(&src).unwrap().count(),
+        std::fs::read_dir(src.join("48khz24bit")).unwrap().count(),
         before,
         "the source is read-only"
     );
@@ -85,4 +87,105 @@ fn a_source_folder_the_catalogue_does_not_know_is_refused_naming_it() {
         err.contains("Mystery") && err.contains("sources.json"),
         "{err}"
     );
+}
+
+fn peak(file: &std::path::Path) -> f32 {
+    let d = audio_decode::decode_mono_or_stereo(file).unwrap();
+    d.samples.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+}
+
+#[test]
+fn every_built_file_peaks_at_minus_one_dbfs_with_the_removed_gain_in_the_manifest() {
+    let dir = TestDir::new("piano_set_gain");
+    let out = dir.join("out");
+    let (manifest, _) = build(&args(source(&dir), out.clone(), 3)).unwrap();
+    for sample in manifest.roots.iter().flat_map(|r| &r.samples) {
+        let db = decibel::gain_to_db(peak(&out.join(&sample.file)));
+        // 24-bit WAV: the file's own rounding is far below the tolerance.
+        assert!((db + 1.0).abs() < 0.05, "{} peaks at {db} dB", sample.file);
+        assert!(sample.gain.is_finite() && sample.gain > 0.01);
+    }
+}
+
+#[test]
+fn a_tone_note_gets_a_loop_inside_its_file_and_a_decay() {
+    let dir = TestDir::new("piano_set_loop");
+    let (manifest, log) = build(&args(source(&dir), dir.join("out"), 3)).unwrap();
+    assert!(log.iter().all(|l| !l.contains("loop")), "{log:?}");
+    for sample in manifest.roots.iter().flat_map(|r| &r.samples) {
+        let lp = sample.loop_points.expect("a loop");
+        assert_eq!(lp.end, sample.frames, "the file ends where the loop does");
+        assert!(sample.decay.is_some());
+    }
+}
+
+#[test]
+fn a_noisy_note_is_built_without_a_loop_and_reported_by_name() {
+    let dir = TestDir::new("piano_set_noisy");
+    let src = source(&dir);
+    let mut s = 7u32;
+    let noise: Vec<f32> = (0..RATE as usize * 4)
+        .flat_map(|i| {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            let v = if i < 800 {
+                0.0
+            } else {
+                1.0 * (s as f32 / u32::MAX as f32 - 0.5)
+            };
+            [v, v]
+        })
+        .collect();
+    wav_writer::write_wav_f32(&src.join("48khz24bit/024_C1v06.wav"), 2, RATE, &noise).unwrap();
+    let out = dir.join("out");
+    let (manifest, log) = build(&args(src, out.clone(), 3)).unwrap();
+    let root = manifest.roots.iter().find(|r| r.midi == 24).unwrap();
+    assert!(
+        root.samples[2].loop_points.is_none(),
+        "{log:?} {:?}",
+        manifest.layers
+    );
+    assert!(root.samples[0].loop_points.is_some());
+    assert!(
+        log.iter()
+            .any(|l| l.contains("024_C1v06.wav") && l.contains("noisy")),
+        "{log:?}"
+    );
+    Manifest::read(&out.join("manifest.json")).unwrap();
+}
+
+#[test]
+fn a_vorbis_set_decodes_back_to_the_frames_its_manifest_names() {
+    let dir = TestDir::new("piano_set_vorbis");
+    let mut a = args(source(&dir), dir.join("out"), 3);
+    a.codec = Codec::Vorbis(0.6);
+    let (manifest, _) = build(&a).unwrap();
+    for sample in manifest.roots.iter().flat_map(|r| &r.samples) {
+        let d = audio_decode::decode_mono_or_stereo(&a.out.join(&sample.file)).unwrap();
+        assert_eq!(d.samples.len() as u64 / 2, sample.frames, "{}", sample.file);
+    }
+}
+
+#[test]
+fn a_file_declaring_another_rate_is_resampled_to_the_sources_rate_keeping_its_pitch() {
+    let dir = TestDir::new("piano_set_rate");
+    let note = crate::select::SourceNote {
+        midi: 69,
+        layer: 0,
+        path: dir.join("069_A4v01.wav"),
+    };
+    let tone: Vec<f32> = (0..24_000)
+        .flat_map(|i| {
+            let v = 0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / 24_000.0).sin();
+            [v, v]
+        })
+        .collect();
+    wav_writer::write_wav_f32(&note.path, 2, 24_000, &tone).unwrap();
+    let d = crate::set::decode(&note, Some(48_000)).unwrap();
+    assert_eq!((d.sample_rate, d.samples.len() / 2), (48_000, 48_000));
+    let mono = onsets::mono_of(&d.samples, 2);
+    let cents = pitch_detect::detect_root(&mono, 48_000).unwrap();
+    assert_eq!(cents.note, 69);
+    assert!(cents.cents.abs() < 2.0, "{cents:?}");
 }

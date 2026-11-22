@@ -11,9 +11,14 @@ publish = false
 
 [dependencies]
 audio_decode = { path = "../../crates/audio_decode" }
+decibel = { path = "../../crates/decibel" }
+fft = { path = "../../crates/fft" }
 onsets = { path = "../../crates/onsets" }
 piano_core = { path = "../../crates/piano_core" }
+pitch_detect = { path = "../../crates/pitch_detect" }
+sample_asset = { path = "../../crates/sample_asset" }
 wav_writer = { path = "../../crates/wav_writer" }
+resampling = { path = "../../crates/resampling" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # No stream-serial-rng: a fixed serial keeps the encoded files reproducible.
@@ -23,3 +28,7 @@ vorbis_rs = { version = "0.5.6", default-features = false }
 test_tmp = { path = "../../crates/test_tmp" }
 
 [workspace]
+
+# libvorbis built unoptimised makes the Vorbis tests take half a minute.
+[profile.dev.package."*"]
+opt-level = 2
