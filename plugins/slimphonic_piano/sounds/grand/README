@@ -1,0 +1,3 @@
+The Slim Piano's grand set: one .ogg per root and velocity layer, the hammer and pedal noises
+(n_*.ogg) and manifest.json, written by the set builder (crates/piano_core). The set is data
+read at run time, never linked into the plugin. Credits: CREDITS.txt; licence: LICENSE.

@@ -16,7 +16,3 @@ config/git_token_*
 
 # Working notes/plans — not part of the shipped project, don't version.
 /plans/
-
-# The Slim Piano sound sets (plugins/slimphonic_piano/sounds/): audio is committed only after
-# Bram has listened, since it cannot be taken back out of the history. Copied in by hand.
-/plugins/slimphonic_piano/sounds/

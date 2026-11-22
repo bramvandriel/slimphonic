@@ -1,0 +1,1089 @@
+{
+  "version": 1,
+  "name": "electric",
+  "kind": "electric",
+  "sample_rate": 32000,
+  "channels": 1,
+  "codec": "wav",
+  "pre_roll_frames": 64,
+  "layers": [
+    {
+      "source_layer": 0,
+      "level_db": -15.046084,
+      "velocity_centre": 25
+    },
+    {
+      "source_layer": 1,
+      "level_db": -15.083349,
+      "velocity_centre": 65
+    },
+    {
+      "source_layer": 2,
+      "level_db": -15.282657,
+      "velocity_centre": 104
+    }
+  ],
+  "roots": [
+    {
+      "midi": 36,
+      "cents": 0.0,
+      "samples": [
+        {
+          "file": "m036_l0.wav",
+          "frames": 8540,
+          "gain": 0.35691875,
+          "loop": {
+            "start": 4140,
+            "end": 8540,
+            "seam_mismatch": 0.08994347
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.9738779,
+            "tau2_secs": 1.9738779,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 3.403866,
+          "coherence_to_next": 0.9022535,
+          "shelf_power": [
+            0.004213677,
+            0.004116893
+          ]
+        },
+        {
+          "file": "m036_l1.wav",
+          "frames": 7835,
+          "gain": 0.35414752,
+          "loop": {
+            "start": 2932,
+            "end": 7835,
+            "seam_mismatch": 0.123641245
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.9738779,
+            "tau2_secs": 1.9738779,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 14.997264,
+          "coherence_to_next": 0.5206889,
+          "shelf_power": [
+            0.00612471,
+            0.005970395
+          ]
+        },
+        {
+          "file": "m036_l2.wav",
+          "frames": 18380,
+          "gain": 0.35973895,
+          "loop": {
+            "start": 11982,
+            "end": 18380,
+            "seam_mismatch": 0.26524398
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.9738779,
+            "tau2_secs": 1.9738779,
+            "from_strike": true
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.010914669,
+            0.010903248
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 43,
+      "cents": 0.0,
+      "samples": [
+        {
+          "file": "m043_l0.wav",
+          "frames": 6882,
+          "gain": 0.30858925,
+          "loop": {
+            "start": 2944,
+            "end": 6882,
+            "seam_mismatch": 0.27234465
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.9738779,
+            "tau2_secs": 1.9738779,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 14.083793,
+          "coherence_to_next": 0.69428754,
+          "shelf_power": [
+            0.0038661358,
+            0.0033850265
+          ]
+        },
+        {
+          "file": "m043_l1.wav",
+          "frames": 4439,
+          "gain": 0.34214634,
+          "loop": {
+            "start": 2806,
+            "end": 4439,
+            "seam_mismatch": 0.17582868
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.9738779,
+            "tau2_secs": 1.9738779,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 24.0,
+          "coherence_to_next": 0.8518094,
+          "shelf_power": [
+            0.010395481,
+            0.010394777
+          ]
+        },
+        {
+          "file": "m043_l2.wav",
+          "frames": 19514,
+          "gain": 0.366416,
+          "loop": {
+            "start": 14269,
+            "end": 19514,
+            "seam_mismatch": 0.062408492
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.9738779,
+            "tau2_secs": 1.9738779,
+            "from_strike": true
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.02202888,
+            0.02179137
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 48,
+      "cents": -1.1169434,
+      "samples": [
+        {
+          "file": "m048_l0.wav",
+          "frames": 7749,
+          "gain": 0.34640065,
+          "loop": {
+            "start": 4812,
+            "end": 7749,
+            "seam_mismatch": 0.081600115
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.7506726,
+            "tau2_secs": 1.7506726,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 15.904038,
+          "coherence_to_next": 0.87887347,
+          "shelf_power": [
+            0.0056307325,
+            0.005287503
+          ]
+        },
+        {
+          "file": "m048_l1.wav",
+          "frames": 5792,
+          "gain": 0.38113767,
+          "loop": {
+            "start": 3589,
+            "end": 5792,
+            "seam_mismatch": 0.082141645
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.7506726,
+            "tau2_secs": 1.7506726,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 24.0,
+          "coherence_to_next": 0.91174275,
+          "shelf_power": [
+            0.012274378,
+            0.01227216
+          ]
+        },
+        {
+          "file": "m048_l2.wav",
+          "frames": 21824,
+          "gain": 0.38470086,
+          "loop": {
+            "start": 15456,
+            "end": 21824,
+            "seam_mismatch": 0.054418374
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.7506726,
+            "tau2_secs": 1.7506726,
+            "from_strike": true
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.022293609,
+            0.022232393
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 55,
+      "cents": 1.858902,
+      "samples": [
+        {
+          "file": "m055_l0.wav",
+          "frames": 15973,
+          "gain": 0.3052923,
+          "loop": {
+            "start": 5521,
+            "end": 15973,
+            "seam_mismatch": 0.080852814
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.4190676,
+            "tau2_secs": 1.4190676,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 18.618671,
+          "coherence_to_next": 0.88705283,
+          "shelf_power": [
+            0.009854122,
+            0.009474521
+          ]
+        },
+        {
+          "file": "m055_l1.wav",
+          "frames": 11427,
+          "gain": 0.36392686,
+          "loop": {
+            "start": 6210,
+            "end": 11427,
+            "seam_mismatch": 0.14586794
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.4190676,
+            "tau2_secs": 1.4190676,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 20.066986,
+          "coherence_to_next": 0.88566095,
+          "shelf_power": [
+            0.017604498,
+            0.017209973
+          ]
+        },
+        {
+          "file": "m055_l2.wav",
+          "frames": 16515,
+          "gain": 0.40401295,
+          "loop": {
+            "start": 13416,
+            "end": 16515,
+            "seam_mismatch": 0.12170335
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.4190676,
+            "tau2_secs": 1.4190676,
+            "from_strike": true
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.03889417,
+            0.03860813
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 60,
+      "cents": -0.81214905,
+      "samples": [
+        {
+          "file": "m060_l0.wav",
+          "frames": 8813,
+          "gain": 0.3337542,
+          "loop": {
+            "start": 4529,
+            "end": 8813,
+            "seam_mismatch": 0.08681409
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.2214028,
+            "tau2_secs": 1.2214028,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 17.254246,
+          "coherence_to_next": 0.8819792,
+          "shelf_power": [
+            0.01734807,
+            0.016954927
+          ]
+        },
+        {
+          "file": "m060_l1.wav",
+          "frames": 20307,
+          "gain": 0.38793805,
+          "loop": {
+            "start": 16391,
+            "end": 20307,
+            "seam_mismatch": 0.021274915
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.2214028,
+            "tau2_secs": 1.2214028,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 24.0,
+          "coherence_to_next": 0.88363916,
+          "shelf_power": [
+            0.02313743,
+            0.022724526
+          ]
+        },
+        {
+          "file": "m060_l2.wav",
+          "frames": 19690,
+          "gain": 0.42965966,
+          "loop": {
+            "start": 16753,
+            "end": 19690,
+            "seam_mismatch": 0.033543292
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 1.2214028,
+            "tau2_secs": 1.2214028,
+            "from_strike": true
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.045951582,
+            0.045625634
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 67,
+      "cents": 0.62179565,
+      "samples": [
+        {
+          "file": "m067_l0.wav",
+          "frames": 11927,
+          "gain": 0.39056388,
+          "loop": {
+            "start": 7195,
+            "end": 11927,
+            "seam_mismatch": 0.064011194
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.99004984,
+            "tau2_secs": 0.99004984,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 24.0,
+          "coherence_to_next": 0.97807264,
+          "shelf_power": [
+            0.03642878,
+            0.036425743
+          ]
+        },
+        {
+          "file": "m067_l1.wav",
+          "frames": 14460,
+          "gain": 0.43388247,
+          "loop": {
+            "start": 9727,
+            "end": 14460,
+            "seam_mismatch": 0.079070866
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.99004984,
+            "tau2_secs": 0.99004984,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 24.0,
+          "coherence_to_next": 0.97418165,
+          "shelf_power": [
+            0.039010353,
+            0.038965896
+          ]
+        },
+        {
+          "file": "m067_l2.wav",
+          "frames": 14869,
+          "gain": 0.49954617,
+          "loop": {
+            "start": 12584,
+            "end": 14869,
+            "seam_mismatch": 0.08303999
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.99004984,
+            "tau2_secs": 0.99004984,
+            "from_strike": true
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.050941393,
+            0.050909273
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 72,
+      "cents": -0.023651123,
+      "samples": [
+        {
+          "file": "m072_l0.wav",
+          "frames": 14273,
+          "gain": 0.37597963,
+          "loop": {
+            "start": 10175,
+            "end": 14273,
+            "seam_mismatch": 0.05342344
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.85214394,
+            "tau2_secs": 0.85214394,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 10.984296,
+          "coherence_to_next": 0.993097,
+          "shelf_power": [
+            0.06347633,
+            0.06320146
+          ]
+        },
+        {
+          "file": "m072_l1.wav",
+          "frames": 17339,
+          "gain": 0.42059267,
+          "loop": {
+            "start": 13240,
+            "end": 17339,
+            "seam_mismatch": 0.085555784
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.85214394,
+            "tau2_secs": 0.85214394,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 11.677806,
+          "coherence_to_next": 0.990291,
+          "shelf_power": [
+            0.06514067,
+            0.06482714
+          ]
+        },
+        {
+          "file": "m072_l2.wav",
+          "frames": 17031,
+          "gain": 0.44904023,
+          "loop": {
+            "start": 13422,
+            "end": 17031,
+            "seam_mismatch": 0.03380652
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.85214394,
+            "tau2_secs": 0.85214394,
+            "from_strike": true
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.07046884,
+            0.07011008
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 79,
+      "cents": 2.5123596,
+      "samples": [
+        {
+          "file": "m079_l0.wav",
+          "frames": 11584,
+          "gain": 0.50061506,
+          "loop": {
+            "start": 9138,
+            "end": 11584,
+            "seam_mismatch": 0.09094381
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.6907344,
+            "tau2_secs": 0.6907344,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 24.0,
+          "coherence_to_next": 0.6358045,
+          "shelf_power": [
+            0.13152349,
+            0.1315073
+          ]
+        },
+        {
+          "file": "m079_l1.wav",
+          "frames": 18853,
+          "gain": 0.680317,
+          "loop": {
+            "start": 12575,
+            "end": 18853,
+            "seam_mismatch": 0.104481
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.6907344,
+            "tau2_secs": 0.6907344,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 9.442174,
+          "coherence_to_next": 0.23708881,
+          "shelf_power": [
+            0.14579348,
+            0.14575768
+          ]
+        },
+        {
+          "file": "m079_l2.wav",
+          "frames": 17697,
+          "gain": 0.83151543,
+          "loop": {
+            "start": 15414,
+            "end": 17697,
+            "seam_mismatch": 0.037644424
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.6907344,
+            "tau2_secs": 0.6907344,
+            "from_strike": true
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.15917325,
+            0.15912576
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 84,
+      "cents": 1.6746521,
+      "samples": [
+        {
+          "file": "m084_l0.wav",
+          "frames": 18752,
+          "gain": 0.5027363,
+          "loop": {
+            "start": 16063,
+            "end": 18752,
+            "seam_mismatch": 0.094772264
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.59452057,
+            "tau2_secs": 0.59452057,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 7.7622123,
+          "coherence_to_next": 0.005931677,
+          "shelf_power": [
+            0.20165314,
+            0.20164913
+          ]
+        },
+        {
+          "file": "m084_l1.wav",
+          "frames": 16849,
+          "gain": 0.5351062,
+          "loop": {
+            "start": 12479,
+            "end": 16849,
+            "seam_mismatch": 0.18303575
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.59452057,
+            "tau2_secs": 0.59452057,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 12.71191,
+          "coherence_to_next": 0.9284326,
+          "shelf_power": [
+            0.20709974,
+            0.20684862
+          ]
+        },
+        {
+          "file": "m084_l2.wav",
+          "frames": 18049,
+          "gain": 0.69540626,
+          "loop": {
+            "start": 12824,
+            "end": 18049,
+            "seam_mismatch": 0.16092014
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.59452057,
+            "tau2_secs": 0.59452057,
+            "from_strike": true
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.2109908,
+            0.21080063
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 91,
+      "cents": 4.588318,
+      "samples": [
+        {
+          "file": "m091_l0.wav",
+          "frames": 9774,
+          "gain": 0.4225839,
+          "loop": {
+            "start": 6963,
+            "end": 9774,
+            "seam_mismatch": 0.12772022
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.48190898,
+            "tau2_secs": 0.48190898,
+            "from_strike": true
+          },
+          "tilt_to_next_db": -2.1827873e-11,
+          "coherence_to_next": 1.0,
+          "shelf_power": [
+            0.37568334,
+            0.375495
+          ]
+        },
+        {
+          "file": "m091_l0.wav",
+          "frames": 9774,
+          "gain": 0.4225839,
+          "loop": {
+            "start": 6963,
+            "end": 9774,
+            "seam_mismatch": 0.12772022
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.48190898,
+            "tau2_secs": 0.48190898,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 4.992772,
+          "coherence_to_next": 0.77146846,
+          "shelf_power": [
+            0.37568334,
+            0.375495
+          ]
+        },
+        {
+          "file": "m091_l2.wav",
+          "frames": 12736,
+          "gain": 0.53823876,
+          "loop": {
+            "start": 8214,
+            "end": 12736,
+            "seam_mismatch": 0.24157928
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.48190898,
+            "tau2_secs": 0.48190898,
+            "from_strike": true
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.37638617,
+            0.37630907
+          ]
+        }
+      ]
+    },
+    {
+      "midi": 96,
+      "cents": 1.833121,
+      "samples": [
+        {
+          "file": "m096_l0.wav",
+          "frames": 8504,
+          "gain": 0.2685326,
+          "loop": {
+            "start": 6198,
+            "end": 8504,
+            "seam_mismatch": 0.14455286
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.41478297,
+            "tau2_secs": 0.41478297,
+            "from_strike": true
+          },
+          "tilt_to_next_db": -2.1827873e-11,
+          "coherence_to_next": 1.0,
+          "shelf_power": [
+            0.51590985,
+            0.5157843
+          ]
+        },
+        {
+          "file": "m096_l0.wav",
+          "frames": 8504,
+          "gain": 0.2685326,
+          "loop": {
+            "start": 6198,
+            "end": 8504,
+            "seam_mismatch": 0.14455286
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.41478297,
+            "tau2_secs": 0.41478297,
+            "from_strike": true
+          },
+          "tilt_to_next_db": 1.2410771,
+          "coherence_to_next": 0.98300844,
+          "shelf_power": [
+            0.51590985,
+            0.5157843
+          ]
+        },
+        {
+          "file": "m096_l2.wav",
+          "frames": 7985,
+          "gain": 0.29810464,
+          "loop": {
+            "start": 5816,
+            "end": 7985,
+            "seam_mismatch": 0.1615983
+          },
+          "decay": {
+            "a": 1.0,
+            "tau1_secs": 0.41478297,
+            "tau2_secs": 0.41478297,
+            "from_strike": true
+          },
+          "tilt_to_next_db": null,
+          "coherence_to_next": null,
+          "shelf_power": [
+            0.5168481,
+            0.51674366
+          ]
+        }
+      ]
+    }
+  ],
+  "noises": {
+    "sample_rate": 48000,
+    "release": [
+      {
+        "midi": 21,
+        "sample": {
+          "file": "n_rel021.ogg",
+          "frames": 14880,
+          "gain": 0.0031129248
+        }
+      },
+      {
+        "midi": 24,
+        "sample": {
+          "file": "n_rel024.ogg",
+          "frames": 20658,
+          "gain": 0.0036717553
+        }
+      },
+      {
+        "midi": 27,
+        "sample": {
+          "file": "n_rel027.ogg",
+          "frames": 18803,
+          "gain": 0.0029575534
+        }
+      },
+      {
+        "midi": 30,
+        "sample": {
+          "file": "n_rel030.ogg",
+          "frames": 19515,
+          "gain": 0.0027749352
+        }
+      },
+      {
+        "midi": 33,
+        "sample": {
+          "file": "n_rel033.ogg",
+          "frames": 17760,
+          "gain": 0.0023557255
+        }
+      },
+      {
+        "midi": 36,
+        "sample": {
+          "file": "n_rel036.ogg",
+          "frames": 19200,
+          "gain": 0.0029440639
+        }
+      },
+      {
+        "midi": 39,
+        "sample": {
+          "file": "n_rel039.ogg",
+          "frames": 18216,
+          "gain": 0.0032579214
+        }
+      },
+      {
+        "midi": 42,
+        "sample": {
+          "file": "n_rel042.ogg",
+          "frames": 17760,
+          "gain": 0.0034375715
+        }
+      },
+      {
+        "midi": 45,
+        "sample": {
+          "file": "n_rel045.ogg",
+          "frames": 18240,
+          "gain": 0.0025226243
+        }
+      },
+      {
+        "midi": 48,
+        "sample": {
+          "file": "n_rel048.ogg",
+          "frames": 16286,
+          "gain": 0.003807625
+        }
+      },
+      {
+        "midi": 51,
+        "sample": {
+          "file": "n_rel051.ogg",
+          "frames": 18720,
+          "gain": 0.004080888
+        }
+      },
+      {
+        "midi": 54,
+        "sample": {
+          "file": "n_rel054.ogg",
+          "frames": 19680,
+          "gain": 0.0039036209
+        }
+      },
+      {
+        "midi": 57,
+        "sample": {
+          "file": "n_rel057.ogg",
+          "frames": 20160,
+          "gain": 0.0049771587
+        }
+      },
+      {
+        "midi": 60,
+        "sample": {
+          "file": "n_rel060.ogg",
+          "frames": 19680,
+          "gain": 0.004317042
+        }
+      },
+      {
+        "midi": 63,
+        "sample": {
+          "file": "n_rel063.ogg",
+          "frames": 18720,
+          "gain": 0.0041740113
+        }
+      },
+      {
+        "midi": 66,
+        "sample": {
+          "file": "n_rel066.ogg",
+          "frames": 16800,
+          "gain": 0.003131647
+        }
+      },
+      {
+        "midi": 69,
+        "sample": {
+          "file": "n_rel069.ogg",
+          "frames": 19680,
+          "gain": 0.0044755456
+        }
+      },
+      {
+        "midi": 72,
+        "sample": {
+          "file": "n_rel072.ogg",
+          "frames": 17280,
+          "gain": 0.0055872747
+        }
+      },
+      {
+        "midi": 75,
+        "sample": {
+          "file": "n_rel075.ogg",
+          "frames": 15840,
+          "gain": 0.0048901825
+        }
+      },
+      {
+        "midi": 78,
+        "sample": {
+          "file": "n_rel078.ogg",
+          "frames": 17760,
+          "gain": 0.004245606
+        }
+      },
+      {
+        "midi": 81,
+        "sample": {
+          "file": "n_rel081.ogg",
+          "frames": 18240,
+          "gain": 0.0051495465
+        }
+      },
+      {
+        "midi": 84,
+        "sample": {
+          "file": "n_rel084.ogg",
+          "frames": 19186,
+          "gain": 0.004271568
+        }
+      },
+      {
+        "midi": 87,
+        "sample": {
+          "file": "n_rel087.ogg",
+          "frames": 16800,
+          "gain": 0.0050481083
+        }
+      },
+      {
+        "midi": 90,
+        "sample": {
+          "file": "n_rel090.ogg",
+          "frames": 19200,
+          "gain": 0.003090793
+        }
+      },
+      {
+        "midi": 93,
+        "sample": {
+          "file": "n_rel093.ogg",
+          "frames": 16800,
+          "gain": 0.0033405838
+        }
+      },
+      {
+        "midi": 96,
+        "sample": {
+          "file": "n_rel096.ogg",
+          "frames": 17760,
+          "gain": 0.0027183536
+        }
+      },
+      {
+        "midi": 99,
+        "sample": {
+          "file": "n_rel099.ogg",
+          "frames": 20160,
+          "gain": 0.0041625146
+        }
+      },
+      {
+        "midi": 102,
+        "sample": {
+          "file": "n_rel102.ogg",
+          "frames": 16320,
+          "gain": 0.0028540476
+        }
+      },
+      {
+        "midi": 105,
+        "sample": {
+          "file": "n_rel105.ogg",
+          "frames": 18445,
+          "gain": 0.0032447
+        }
+      },
+      {
+        "midi": 108,
+        "sample": {
+          "file": "n_rel108.ogg",
+          "frames": 10476,
+          "gain": 0.0019048045
+        }
+      }
+    ],
+    "pedal_down": [
+      {
+        "file": "n_down1.ogg",
+        "frames": 14880,
+        "gain": 0.00017698282
+      },
+      {
+        "file": "n_down2.ogg",
+        "frames": 6240,
+        "gain": 0.00006670491
+      }
+    ],
+    "pedal_up": [
+      {
+        "file": "n_up1.ogg",
+        "frames": 31200,
+        "gain": 0.00191888
+      },
+      {
+        "file": "n_up2.ogg",
+        "frames": 26400,
+        "gain": 0.0009270334
+      }
+    ]
+  }
+}

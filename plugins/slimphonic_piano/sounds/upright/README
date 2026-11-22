@@ -1,0 +1,3 @@
+The Slim Piano's upright set: one .ogg per root and velocity layer, the key-release and pedal
+noises (n_*.ogg) and manifest.json, written by the set builder (tools/piano_set_builder). The set
+is data read at run time, never linked into the plugin. Credits: CREDITS.txt; licence: LICENSE.
