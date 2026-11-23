@@ -207,7 +207,7 @@ mod shared_checks {
 // Block cuts and sample accuracy
 
 /// Unsynced, where the host cuts its blocks changes no bit, through steps of Mix (to 0, held
-/// 30 ms, and back), Rate, Depth and Type.
+/// 30 ms, and back), Rate, Depth, Type, both cuts, Colour and Width.
 #[test]
 fn whole_and_split_bits_equal() {
     let frames = 9000;
@@ -225,6 +225,13 @@ fn whole_and_split_bits_equal() {
         (5000, PARAM_RATE, 0.2),
         (6000, PARAM_WIDTH, 30.0),
         (6500, PARAM_MIX, 0.0),
+        (7000, PARAM_LOW_CUT, 400.0),
+        (7100, PARAM_HIGH_CUT, 3000.0),
+        (7200, PARAM_COLOUR, 90.0),
+        (7300, PARAM_MIX, 100.0),
+        (7900, PARAM_WIDTH, 0.0),
+        (8200, PARAM_COLOUR, 0.0),
+        (8500, PARAM_LOW_CUT, 30.0),
     ] {
         events.push(TimedEvent::Param(frame, id, value));
     }
@@ -396,6 +403,161 @@ fn stopped_sync_above_10_hz_keeps_the_division_rate() {
     );
 }
 
+/// The song at `start_beat` whose tempo starts at `tempo` and ramps by `inc` BPM per frame:
+/// each block carries the beat and tempo its first frame has.
+fn ramping_song(start_beat: f64, tempo: f64, inc: f64) -> impl FnMut(&TestPlugin, usize) {
+    move |p, frame| {
+        let f = frame as f64;
+        let beats = start_beat + (tempo * f + inc * f * (f - 1.0).max(0.0) * 0.5) / (60.0 * SR);
+        p.set_transport(beats, tempo + inc * f, inc);
+    }
+}
+
+/// A tempo whose beat per frame is 2^-15, and a ramp whose beat sum stays on 2^-31 beats, the
+/// grid the host's song position is sent on: every block's position is then exact, so the cuts
+/// move no phase by even a rounding. (A phase off by 1e-11 cycles flips one f32 delay by an
+/// ulp, and the wet chain's f32 filters carry that as -70 dB of drift.)
+const DYADIC_BPM: f64 = 60.0 * SR / 32_768.0;
+const RAMP_BPM_PER_FRAME: f64 = 60.0 * SR / 2_147_483_648.0;
+
+/// Synced, where the host cuts its blocks leaves the wet the same: at a constant tempo to -100
+/// dB (bit for bit here), down a tempo ramp of 64 BPM a second to -55 dB. The ramp bends the
+/// song's line, and the clock follows it in pieces of 16 frames from each segment's start: a cut
+/// that moves the pieces moves each straight line by about 1e-9 cycles, which is below any
+/// audible effect but flips an f32 delay now and then (-62 to -67 dB measured); cuts on the
+/// 16-frame grid are bit for bit.
+#[test]
+fn synced_whole_and_split_agree_within_minus_100_db() {
+    let frames = 48_000;
+    let x = noise(21, frames);
+    let mut events = at_start(WET);
+    events.push(TimedEvent::Param(0, PARAM_SYNC, 1.0));
+    for (inc, bound) in [(0.0, -100.0), (RAMP_BPM_PER_FRAME, -55.0)] {
+        let run = |cuts: &[usize]| {
+            let song = ramping_song(8.5, DYADIC_BPM, inc);
+            render_with(&plugin(), (&x, &x), &events, cuts, song)
+        };
+        let whole = run(&[]);
+        for cuts in [
+            vec![1],
+            vec![15],
+            vec![16],
+            vec![17],
+            vec![64],
+            vec![700],
+            every(512, frames),
+        ] {
+            let split = run(&cuts);
+            let (mut err, mut sig) = (0.0f64, 0.0f64);
+            for (w, s) in whole.0.iter().zip(&split.0) {
+                err += ((w - s) as f64).powi(2);
+                sig += (*w as f64).powi(2);
+            }
+            let level = db((err / sig).sqrt());
+            assert!(
+                level < bound,
+                "ramp {inc}, cuts {:?}: {level:.1} dB",
+                &cuts[..cuts.len().min(3)]
+            );
+        }
+    }
+}
+
+/// Sync switched on while the song plays: the sweep chases the song's line instead of stepping.
+#[test]
+fn sync_toggled_while_playing_does_not_step() {
+    let frames = 48_000;
+    let x = sine(1000.0, 0.5, frames);
+    let wet = |toggle: Option<f64>| {
+        let mut events = at_start(WET);
+        if let Some(on) = toggle {
+            events.push(TimedEvent::Param(24_000, PARAM_SYNC, on));
+        }
+        // Half a bar off the free sweep's phase, so the line differs from where it runs.
+        let wet = render_with(
+            &plugin(),
+            (&x, &x),
+            &events,
+            &every(500, frames),
+            song(1.0, 120.0, usize::MAX, 0.0),
+        )
+        .0;
+        max_step(&wet[2048..])
+    };
+    let steady = wet(None);
+    assert!(
+        wet(Some(1.0)) < 1.5 * steady,
+        "{} against {steady}",
+        wet(Some(1.0))
+    );
+}
+
+/// The song playing and then stopping (a transport without a position): the sweep goes on at
+/// the division's rate from where it was.
+#[test]
+fn play_then_stop_does_not_step() {
+    let frames = 48_000;
+    let x = sine(1000.0, 0.5, frames);
+    let mut events = at_start(WET);
+    events.push(TimedEvent::Param(0, PARAM_SYNC, 1.0));
+    let run = |stops: bool| {
+        let mut playing = song(1.0, 120.0, usize::MAX, 0.0);
+        let wet = render_with(
+            &plugin(),
+            (&x, &x),
+            &events,
+            &every(500, frames),
+            |p, frame| {
+                if stops && frame >= 24_000 {
+                    p.set_transport_tempo(Some(120.0));
+                } else {
+                    playing(p, frame);
+                }
+            },
+        )
+        .0;
+        max_step(&wet[2048..])
+    };
+    let steady = run(false);
+    assert!(run(true) < 1.5 * steady, "{} against {steady}", run(true));
+}
+
+/// 4/4 for one bar, then 3/4: a "1 bar" LFO starts each bar at phase 0, so the wet from the
+/// start of bar 1 (beat 4) and of bar 2 (beat 7) is the same; counting quarters from the
+/// song's start would put them a quarter of a cycle apart.
+#[test]
+fn a_bar_division_restarts_on_the_bar_line_after_a_meter_change() {
+    let frames = 24_000;
+    let x = noise(22, frames);
+    let mut events = at_start(WET);
+    events.push(TimedEvent::Param(0, PARAM_SYNC, 1.0));
+    let from = |start_beat: f64, bar_number: i32, bars: bool| {
+        render_with(
+            &plugin(),
+            (&x, &x),
+            &events,
+            &every(512, frames),
+            |p, frame| {
+                song(start_beat, 120.0, usize::MAX, 0.0)(p, frame);
+                p.set_transport_bar(start_beat, bar_number, if bars { 3 } else { 0 }, 4);
+            },
+        )
+        .0
+    };
+    let (bar1, bar2) = (from(4.0, 1, true), from(7.0, 2, true));
+    let diff = |a: &[f32], b: &[f32]| {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max)
+    };
+    assert!(diff(&bar1, &bar2) < 1e-5, "{}", diff(&bar1, &bar2));
+    assert!(
+        diff(&from(4.0, 1, false), &from(7.0, 2, false)) > 0.01,
+        "without bar data the two bars differ"
+    );
+}
+
 // The wet chain
 
 #[test]
@@ -503,11 +665,10 @@ fn width_zero_is_mono_wet() {
 }
 
 /// The Types' loudness at Width 0 on pink noise (a mono sum: Ensemble's taps cancel
-/// differently there than in stereo). The plan asks for 1.5 dB; the crate's trims, measured in
-/// stereo, leave Ensemble 1.64 dB under Classic here (1.86 dB for a mono source), so the bound
-/// is 2 dB until the trims are revisited.
+/// differently there than in stereo), through the default cuts. Measured 0.14 dB; Wide keeps
+/// half its wet in the mono sum by design, so it is not compared here.
 #[test]
-fn classic_and_ensemble_at_width_zero_are_within_2_db() {
+fn classic_and_ensemble_at_width_zero_are_within_1_5_db() {
     let frames = 96_000;
     let (x, y) = (pink(11, frames), pink(12, frames));
     let level = |kind: f64| {
@@ -516,16 +677,23 @@ fn classic_and_ensemble_at_width_zero_are_within_2_db() {
         rms(&l[frames / 2..])
     };
     let diff = db(level(1.0) / level(0.0));
-    assert!(diff.abs() < 2.0, "Ensemble is {diff:.2} dB from Classic");
+    assert!(diff.abs() < 1.5, "Ensemble is {diff:.2} dB from Classic");
 }
 
 // Tail, sleep, state
 
 /// After an impulse nothing is heard above -120 dBFS once the reported tail has passed, in
-/// every Type, at the deepest Depth, at the slowest and the highest Low cut.
+/// every Type, at the deepest Depth, at the slowest and the highest Low cut, with Colour on
+/// (its DC blocker rings on after the cuts) and with the impulse half a second in, when the
+/// amounts have settled.
 #[test]
 fn the_reported_tail_covers_the_line_and_the_low_cut() {
-    for (low_cut, colour) in [(20.0, 0.0), (20.0, 100.0), (1000.0, 0.0)] {
+    for (low_cut, colour, fire) in [
+        (20.0, 0.0, 0),
+        (20.0, 100.0, 0),
+        (1000.0, 0.0, 0),
+        (1000.0, 100.0, 24_000),
+    ] {
         for kind in 0..3 {
             let p = plugin();
             let values = [
@@ -536,7 +704,7 @@ fn the_reported_tail_covers_the_line_and_the_low_cut() {
             ];
             let frames = 60_000;
             let mut x = vec![0.0f32; frames];
-            x[0] = 1.0;
+            x[fire] = 1.0;
             let (l, r) = render(&p, (&x, &x), &at_start(&values), &[]);
             let tail = unsafe {
                 let ext = p
@@ -545,17 +713,14 @@ fn the_reported_tail_covers_the_line_and_the_low_cut() {
                 (ext.get)(p.ptr()) as usize
             };
             let loud = |s: &f32| s.abs() > clap_plugin_support::QUIET_PEAK;
-            let last = l
-                .iter()
-                .chain(&r)
-                .enumerate()
-                .filter(|(_, s)| loud(s))
-                .map(|(i, _)| i % frames)
-                .max();
-            let last = last.expect("something is heard");
+            let last = (fire..frames)
+                .filter(|&i| loud(&l[i]) || loud(&r[i]))
+                .max()
+                .map(|i| i - fire)
+                .expect("something is heard");
             assert!(
                 last < tail,
-                "low cut {low_cut}, type {kind}: heard to {last}, tail {tail}"
+                "low cut {low_cut}, colour {colour}, type {kind}: heard to {last}, tail {tail}"
             );
         }
     }
@@ -593,6 +758,73 @@ fn output_after_a_slept_gap_equals_the_never_slept_render() {
         .fold(0.0, f32::max);
     assert!(diff < 1e-5, "{diff}");
     assert!(slept.0.iter().any(|s| s.abs() > 0.01));
+}
+
+/// The host sleeping the plugin while a Mix fade-out is still running (the fade's last frames
+/// land after the gap): the same sound as never sleeping, where the lines held only silence.
+#[test]
+fn a_sleep_during_the_mix_fade_out_matches_never_sleeping() {
+    let (burst, gap, tail) = (1200, 60_000, 2000);
+    let (x, y) = (noise(15, burst), noise(16, tail));
+    let zeros = vec![0.0f32; gap];
+    let steady = |offset: usize| {
+        move |p: &TestPlugin, frame: usize| p.set_steady_time((offset + frame) as i64)
+    };
+    // Mix to 0 at frame 1000: the 10 ms ramp ends at 1480, after the burst's last block.
+    let events = at_start(&[(PARAM_MIX, 100.0), (PARAM_TYPE, 1.0), (PARAM_COLOUR, 50.0)])
+        .into_iter()
+        .chain([TimedEvent::Param(1000, PARAM_MIX, 0.0)])
+        .collect::<Vec<_>>();
+
+    let whole_in = [x.clone(), zeros, y.clone()].concat();
+    let never = render_with(
+        &plugin(),
+        (&whole_in, &whole_in),
+        &events,
+        &[burst],
+        steady(0),
+    );
+
+    let p = plugin();
+    render_with(&p, (&x, &x), &events, &[], steady(0));
+    let slept = render_with(&p, (&y, &y), &[], &[], steady(burst + gap));
+    let diff = slept
+        .0
+        .iter()
+        .zip(&never.0[burst + gap..])
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(diff < 1e-5, "{diff}");
+}
+
+/// Every parameter, set away from its default, comes back from `clap.state` in a fresh
+/// instance.
+#[test]
+fn state_round_trips_through_clap_state() {
+    let p = plugin();
+    let values: Vec<(u32, f64)> = (0..PARAM_COUNT)
+        .map(|id| {
+            let spec = &PARAM_SPECS[id as usize];
+            let v = spec.min + 0.37 * (spec.max - spec.min);
+            (id, if spec.is_stepped() { v.round() } else { v })
+        })
+        .collect();
+    p.flush_values(&values);
+    let bytes = p.save().expect("state");
+    let fresh = plugin();
+    assert!(fresh.load(&bytes));
+    for (id, v) in values {
+        assert_eq!(fresh.get_value(id), Some(v as f32 as f64), "param {id}");
+    }
+}
+
+#[test]
+fn sync_text_reads_back() {
+    let text = |v| <Shared as PluginParams>::value_to_text(PARAM_SYNC, v).unwrap();
+    let value = |t| <Shared as PluginParams>::text_to_value(PARAM_SYNC, t);
+    assert_eq!((text(0.0).as_str(), text(1.0).as_str()), ("Off", "On"));
+    assert_eq!((value("On"), value("off")), (Some(1.0), Some(0.0)));
+    assert_eq!(value(&text(1.0)), Some(1.0));
 }
 
 #[test]

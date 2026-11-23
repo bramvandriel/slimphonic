@@ -16,7 +16,7 @@ params 10
      text_to_value(text(default)) = 0.5
   #2 id=2 name="Sync" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #3 id=3 name="Rate Division" module="" min=0.0 max=14.0 default=2.0 flags=0x21 value=2.0
      text min/default/max: "4 bars" / "1 bar" / "1/16T"
      text_to_value(text(default)) = 2.0

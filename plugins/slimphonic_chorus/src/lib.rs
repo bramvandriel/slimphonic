@@ -4,12 +4,12 @@
 //! is never oversampled, which would delay the wet against the dry.
 //!
 //! Rebuild after editing:
-//!   scripts/ritual.sh rebuild-clap chorus
+//!   scripts/ritual.sh rebuild-clap slimphonic_chorus
 //!
 //! Every parameter is a plain atomic; each segment between parameter events re-derives the
 //! chorus's settings, the cuts and, synced, the clock from them (`AudioState::configure`).
 //! `process` returns `CLAP_PROCESS_TAIL` with `clap.tail` covering the longest delay line and
-//! the Low cut's ring (`AudioState::tail`).
+//! the Low cut's ring, and Colour's DC blocker when Colour is on (`AudioState::tail`).
 
 mod tone;
 
@@ -24,10 +24,10 @@ use chorus::{Chorus, ChorusSettings, Clock};
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, host_transport, param_values, returns_true, tail_frames,
-    write_c_string, HostTransport, Instance, ParamEvents, ParamSpec, PluginInfo, PluginParams,
-    PluginRender, PluginTail, RenderMode, SegmentWalker, SleepGap, TailCell,
+    write_c_string, Cycle, HostTransport, Instance, ParamEvents, ParamSpec, PluginInfo,
+    PluginParams, PluginRender, PluginTail, RenderMode, SegmentWalker, SleepGap, TailCell,
 };
-use note_values::{CHORUS, CHORUS_LABELS};
+use note_values::{Length, CHORUS, CHORUS_LABELS};
 use std::ffi::{c_char, c_void, CStr};
 use tone::Tone;
 
@@ -146,6 +146,7 @@ impl PluginParams for Shared {
         let labels: &[&str] = match id {
             PARAM_TYPE => &TYPE_NAMES,
             PARAM_DIVISION => CHORUS_LABELS,
+            PARAM_SYNC => &["Off", "On"],
             _ => &[],
         };
         if let Some(i) = labels
@@ -186,6 +187,13 @@ const TAIL_MARGIN_S: f64 = 0.012;
 /// A 12 dB/oct Butterworth high-pass rings as `exp(-4.44 f t)`: to -120 dBFS from 10 dB over
 /// full scale is 130 dB, `ln(10^(130/20)) / 4.44 / f` = `3.37 / f`.
 const LOW_CUT_RING: f64 = 3.4;
+/// Colour's DC blocker (`warmth`, 10 Hz, after the cuts) rings as `exp(-2 pi 10 Hz t)` from the
+/// same 130 dB: `ln(10^6.5) / (2 pi 10 Hz)`, about 0.24 s, whatever the Low cut.
+const COLOUR_DC_RING_S: f64 = 6.5 * std::f64::consts::LN_10 / (std::f64::consts::TAU * 10.0);
+
+/// The frames one straight clock line covers: the sweep's cell, so the line's bend inside a
+/// piece is far below what a delay of 1e-5 samples hears.
+const CLOCK_STEP: usize = 16;
 
 /// What only the audio-thread callbacks touch (see `Instance::audio_of`).
 struct AudioState {
@@ -234,14 +242,15 @@ impl AudioState {
         self.sleep_gap.forget();
     }
 
-    /// Gives the chorus and the tone chain what the atomics say for the next `len` frames,
-    /// which start `start` frames into the block.
-    fn configure(&mut self, shared: &Shared, start: usize, len: usize) {
+    /// Gives the chorus and the tone chain what the atomics say for the next segment. Returns
+    /// the cycle the song's line is followed in when the chorus is locked to it (Sync on, the
+    /// song playing), else lets it run free.
+    fn configure(&mut self, shared: &Shared) -> Option<Cycle> {
         let p = |id: u32| shared.params[id as usize].get();
         let kind = p(PARAM_TYPE) as usize;
         let sync = p(PARAM_SYNC) >= 0.5;
-        let quarters = CHORUS[p(PARAM_DIVISION) as usize]
-            .quarters(self.transport.quarters_per_bar.unwrap_or(4.0));
+        let division = CHORUS[p(PARAM_DIVISION) as usize];
+        let quarters = division.quarters(self.transport.quarters_per_bar.unwrap_or(4.0));
 
         let mut settings = type_settings(kind);
         // The constructors' depth is half the Type's maximum.
@@ -254,54 +263,67 @@ impl AudioState {
             p(PARAM_RATE)
         };
         self.chorus.set(&settings);
-
-        // The song's line over the segment: its mean rate, so a tempo ramp stays inside it.
-        // The loop is left out of the rate (a wrap inside the segment is the next one's start).
-        let transport = &self.transport;
-        let sr = self.sample_rate as f64;
-        let clock = (sync && transport.playing && transport.song_pos_beats.is_some()).then(|| {
-            let beat = |frame: usize, t: &HostTransport| {
-                t.beat_at(frame as f64, sr, self.tempo_bpm) / quarters
-            };
-            let straight = HostTransport {
-                loop_beats: None,
-                ..*transport
-            };
-            Clock {
-                cycles: beat(start, transport),
-                cycles_per_frame: (beat(start + len, &straight) - beat(start, &straight))
-                    / len as f64,
-            }
-        });
-        self.chorus.set_clock(clock);
-
         self.tone.set_cuts(p(PARAM_LOW_CUT), p(PARAM_HIGH_CUT));
+
+        let locked = sync && self.transport.playing && self.transport.song_pos_beats.is_some();
+        if !locked {
+            self.chorus.set_clock(None);
+        }
+        locked.then_some(match division.length {
+            Length::Quarters(q) => Cycle::Quarters(q),
+            Length::Bars(n) => Cycle::Bars(n),
+        })
     }
 
     /// One segment: `l` and `r` hold the dry and leave as the mix. The wet chain rests once a
     /// Mix of 0 has faded out (the chorus counts the frame, so block cuts never change a bit).
+    /// A locked chorus follows the song's line in pieces of [`CLOCK_STEP`] frames: a tempo ramp
+    /// bends the line, and one straight clock per segment would put the sweep where the cuts
+    /// are.
     fn process_segment(&mut self, shared: &Shared, start: usize, l: &mut [f32], r: &mut [f32]) {
-        self.configure(shared, start, l.len());
+        let cycle = self.configure(shared);
         let mix = shared.params[PARAM_MIX as usize].get() / 100.0;
         let (colour, width) = (
             shared.params[PARAM_COLOUR as usize].get() / 100.0,
             shared.params[PARAM_WIDTH as usize].get() / 100.0,
         );
-        let tone = &mut self.tone;
-        self.chorus.process_with(l, r, mix, |wet_l, wet_r, woke| {
-            if woke {
-                tone.reset();
+        let step = if cycle.is_some() { CLOCK_STEP } else { l.len() };
+        for (i, (l, r)) in l.chunks_mut(step).zip(r.chunks_mut(step)).enumerate() {
+            if let Some(cycle) = cycle {
+                let sr = self.sample_rate as f64;
+                let (cycles, cycles_per_frame) = self.transport.clock(
+                    start + i * CLOCK_STEP,
+                    l.len(),
+                    sr,
+                    self.tempo_bpm,
+                    cycle,
+                );
+                self.chorus.set_clock(Some(Clock {
+                    cycles,
+                    cycles_per_frame,
+                }));
             }
-            tone.process(wet_l, wet_r, colour, width);
-        });
+            let tone = &mut self.tone;
+            self.chorus.process_with(l, r, mix, |wet_l, wet_r, woke| {
+                if woke {
+                    tone.reset();
+                }
+                tone.process(wet_l, wet_r, colour, width);
+            });
+        }
     }
 
     /// How long the output can be heard after the input stopped, in frames (`clap.tail`): the
-    /// longest line any Type can read plus the Low cut's ring at its current corner.
+    /// longest line any Type can read plus the Low cut's ring at its current corner and, with
+    /// Colour on, its DC blocker's.
     fn tail(&self, shared: &Shared) -> u32 {
         let low_cut = shared.params[PARAM_LOW_CUT as usize].get() as f64;
+        let colour = shared.params[PARAM_COLOUR as usize].get() > 0.0;
         tail_frames(
-            longest_line_s() + TAIL_MARGIN_S + LOW_CUT_RING / low_cut.max(1.0),
+            longest_line_s()
+                + TAIL_MARGIN_S
+                + LOW_CUT_RING / low_cut.max(1.0)
+                + if colour { COLOUR_DC_RING_S } else { 0.0 },
             self.sample_rate as f64,
         )
     }

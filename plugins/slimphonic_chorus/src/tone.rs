@@ -68,7 +68,7 @@ impl Tone {
             }
         }
         self.warmth.process_stereo(l, r, colour);
-        self.width.set_target(width);
+        self.width.follow(width);
         for (l, r) in l.iter_mut().zip(r.iter_mut()) {
             let w = self.width.tick();
             let (mid, side) = (0.5 * (*l + *r), 0.5 * w * (*l - *r));
@@ -77,12 +77,14 @@ impl Tone {
         }
     }
 
-    /// Clears the filters and Warmth (Colour ramps up again from 0); Width keeps its value.
+    /// Clears the filters and Warmth (Colour ramps up again from 0); Width stands on its target
+    /// from the next block on.
     pub fn reset(&mut self) {
         self.low
             .iter_mut()
             .chain(&mut self.high)
             .for_each(Biquad::reset);
         self.warmth.reset();
+        self.width.rearm();
     }
 }

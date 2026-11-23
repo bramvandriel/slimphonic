@@ -55,12 +55,16 @@ pub const DEPTH_GLIDE_MS: f32 = 20.0;
 
 /// The shimmer's amplitude in the Ensemble, in ms.
 const ENSEMBLE_SHIMMER_MS: f32 = 0.15;
-/// Wet trims that put the three voicings within 0.5 dB of each other (stereo pink noise, wet
-/// only, each at its default depth and 0.5 Hz); Classic is the reference. Measured untrimmed:
-/// the Ensemble is 1.64 dB and Wide 0.96 dB louder than Classic (the taps add, and Wide's
-/// cross-feed adds the other side's power).
+/// Wet trims that put the three voicings within 0.25 dB of each other behind the plugin's
+/// default cuts (150 Hz and 10 kHz, 12 dB/oct; stereo pink noise, wet only, each at its default
+/// depth and 0.5 Hz); Classic is the reference. Ensemble's three taps add coherently below
+/// about 70 Hz, which the Low cut removes, so it needs no trim there: through the plugin it is
+/// 0.15 dB under Classic at the default cuts and 0.4 dB over with them wide open (a trim
+/// measured on the raw wet, 0.828, left it 1.8 dB under at the defaults). Wide's cross-feed
+/// adds the other side's power, so its trim is below 1; its mono sum keeps half its wet by
+/// design, whatever the trim.
 const CLASSIC_TRIM: f32 = 1.0;
-const ENSEMBLE_TRIM: f32 = 0.828;
+const ENSEMBLE_TRIM: f32 = 1.0;
 const WIDE_TRIM: f32 = 0.896;
 
 /// The range a rate is clamped to, in Hz: [`ChorusSettings::rate_hz`] and a [`Clock`]'s. A

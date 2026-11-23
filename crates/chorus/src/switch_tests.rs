@@ -18,7 +18,27 @@ pub(super) fn pink(seed: u64, frames: usize) -> Vec<f32> {
         .collect()
 }
 
-/// The wet alone of two unrelated pink noises: the power of both channels together.
+/// The plugin's default wet chain: Low cut 150 Hz and High cut 10 kHz, 12 dB/oct each.
+fn default_cuts(x: &mut [f32]) {
+    use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, BUTTERWORTH_Q};
+    for (kind, freq_hz) in [
+        (FilterKind::HighPass, 150.0),
+        (FilterKind::LowPass, 10_000.0),
+    ] {
+        let params = FilterParams {
+            kind,
+            freq_hz,
+            gain_db: 0.0,
+            q: BUTTERWORTH_Q,
+        };
+        let mut filter = Biquad::default();
+        filter.set_coeffs(BiquadCoeffs::from_params(&params, SR));
+        x.iter_mut().for_each(|s| *s = filter.process(*s));
+    }
+}
+
+/// The wet alone of two unrelated pink noises behind the default cuts: the power of both
+/// channels together.
 fn wet_power(s: &ChorusSettings) -> f64 {
     let n = 480_000;
     let (l, r) = (pink(71, n), pink(72, n));
@@ -32,6 +52,8 @@ fn wet_power(s: &ChorusSettings) -> f64 {
     {
         c.render_wet(l, r, wl, wr);
     }
+    default_cuts(&mut wl);
+    default_cuts(&mut wr);
     (power(&wl[4800..]) + power(&wr[4800..])) / 2.0
 }
 

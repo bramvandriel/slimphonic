@@ -19,7 +19,7 @@
 use clap_abi::*;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -201,6 +201,9 @@ pub struct TestPlugin {
     /// no beat timeline.
     transport_pos: AtomicU64,
     transport_inc: AtomicU64,
+    /// The bar the next blocks are in, `(bar_start beats, bar_number, tsig_num, tsig_denom)`;
+    /// a `tsig_num` of 0 sends no time signature.
+    transport_bar: Mutex<(f64, i32, u16, u16)>,
     /// The `steady_time` of the next block; -1 is "none".
     steady_time: AtomicI64,
 }
@@ -274,6 +277,7 @@ impl TestPlugin {
                 transport_tempo: AtomicU64::new(TRANSPORT_OFF),
                 transport_pos: AtomicU64::new(TRANSPORT_OFF),
                 transport_inc: AtomicU64::new(0f64.to_bits()),
+                transport_bar: Mutex::new((0.0, 0, 0, 4)),
                 steady_time: AtomicI64::new(-1),
             }
         }
@@ -533,6 +537,7 @@ impl TestPlugin {
             latency: 0,
             constant_mask: 0,
         };
+        let bar = *self.transport_bar.lock().unwrap();
         let tempo_bits = self.transport_tempo.load(Ordering::Relaxed);
         let pos_bits = self.transport_pos.load(Ordering::Relaxed);
         let beats = if pos_bits == TRANSPORT_OFF {
@@ -548,7 +553,14 @@ impl TestPlugin {
                 event_type: CLAP_EVENT_TRANSPORT,
                 flags: 0,
             },
-            flags: CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_IS_PLAYING | beats,
+            flags: CLAP_TRANSPORT_HAS_TEMPO
+                | CLAP_TRANSPORT_IS_PLAYING
+                | beats
+                | if bar.2 > 0 {
+                    CLAP_TRANSPORT_HAS_TIME_SIGNATURE
+                } else {
+                    0
+                },
             song_pos_beats: if pos_bits == TRANSPORT_OFF {
                 0
             } else {
@@ -561,10 +573,10 @@ impl TestPlugin {
             loop_end_beats: 0,
             loop_start_seconds: 0,
             loop_end_seconds: 0,
-            bar_start: 0,
-            bar_number: 0,
-            tsig_num: 4,
-            tsig_denom: 4,
+            bar_start: (bar.0 * CLAP_BEATTIME_FACTOR) as i64,
+            bar_number: bar.1,
+            tsig_num: bar.2,
+            tsig_denom: bar.3,
         };
         let process = ClapProcess {
             steady_time: self.steady_time.load(Ordering::Relaxed),
@@ -607,6 +619,13 @@ impl TestPlugin {
             .store(song_pos_beats.to_bits(), Ordering::Relaxed);
         self.transport_inc
             .store(tempo_inc.to_bits(), Ordering::Relaxed);
+    }
+
+    /// From the next block on, a transport carries the time signature `num`/`denom` (the flag
+    /// set) and the bar the block starts in: its `start_beats` and the host's `number`.
+    /// `num` 0 takes the time signature away again.
+    pub fn set_transport_bar(&self, start_beats: f64, number: i32, num: u16, denom: u16) {
+        *self.transport_bar.lock().unwrap() = (start_beats, number, num, denom);
     }
 
     /// From the next block on, `process` carries this `steady_time` (the

@@ -7,15 +7,27 @@ name = "alloc_counter"
 version = "0.1.0"
 
 [[package]]
+name = "biquad"
+version = "0.1.0"
+dependencies = [
+ "decibel",
+]
+
+[[package]]
 name = "chorus"
 version = "0.1.0"
 dependencies = [
  "alloc_counter",
+ "biquad",
  "delay_line",
  "mix_law",
  "wav_writer",
  "xorshift",
 ]
+
+[[package]]
+name = "decibel"
+version = "0.1.0"
 
 [[package]]
 name = "delay_line"
