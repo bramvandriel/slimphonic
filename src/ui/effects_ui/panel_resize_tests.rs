@@ -17,6 +17,7 @@ fn every_bundled_effect_panel_states_its_resize_fact() {
             | K::Compressor
             | K::Limiter
             | K::Saturation
+            | K::Chorus
             | K::Wummsgeber => Fixed,
         };
         assert_eq!(

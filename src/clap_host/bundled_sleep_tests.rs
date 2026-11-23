@@ -87,6 +87,7 @@ fn bundled_effects_sleep_when_idle_unless_they_must_run() {
         ("slimphonic_delay", "delay.clap", Some(8.0)),
         ("slimphonic_wummsgeber", "wummsgeber.clap", None),
         ("slimphonic_transient_shaper", "transient_shaper.clap", None),
+        ("slimphonic_chorus", "chorus.clap", Some(6.0)),
     ];
     for (dir, file, sleeps_within) in cases {
         let (mut effect, _) =

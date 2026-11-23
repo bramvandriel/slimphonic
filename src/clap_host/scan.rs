@@ -25,6 +25,7 @@ fn bundled_plugin_dirs() -> Vec<PathBuf> {
         "slimphonic_wummsgeber",
         "slimphonic_saturation",
         "slimphonic_transient_shaper",
+        "slimphonic_chorus",
         "slimphonic_arpeggiatore",
         "slimphonic_piano",
     ]

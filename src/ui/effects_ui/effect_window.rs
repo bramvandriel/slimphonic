@@ -29,6 +29,7 @@ pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> 
             super::super::transient_shaper_ui::measure_panel_size(),
             Width,
         ),
+        K::Chorus => (super::super::chorus_ui::measure_panel_size(), Fixed),
         K::Arpeggiatore => (super::super::arpeggiatore_ui::measure_panel_size(), Width),
     };
     PanelWindow {
@@ -321,6 +322,9 @@ pub(super) fn draw_effect_editor_window(
                                 }
                                 K::TransientShaper => {
                                     super::super::transient_shaper_ui::draw_panel(ui, slot);
+                                }
+                                K::Chorus => {
+                                    super::super::chorus_ui::draw_panel(ui, slot);
                                 }
                                 K::Arpeggiatore => {
                                     super::super::arpeggiatore_ui::draw_panel(ui, slot);

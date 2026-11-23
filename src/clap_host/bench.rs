@@ -716,6 +716,7 @@ fn bench_clap_host() {
         ("slimphonic_parametric_eq", "parametric_eq.clap"),
         ("slimphonic_saturation", "saturation.clap"),
         ("slimphonic_transient_shaper", "transient_shaper.clap"),
+        ("slimphonic_chorus", "chorus.clap"),
         ("slimphonic_delay", "delay.clap"),
         ("slimphonic_reverb", "reverb.clap"),
         ("slimphonic_wummsgeber", "wummsgeber.clap"),

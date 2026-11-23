@@ -6,7 +6,7 @@
 mod chain_pane;
 mod control_layout;
 mod effect_window;
-mod generic_panel;
+pub(super) mod generic_panel;
 mod header_controls;
 mod instrument_panels;
 mod instrument_window;

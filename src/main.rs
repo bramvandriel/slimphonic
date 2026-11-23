@@ -597,6 +597,7 @@ const BUNDLED_LIMITER_ID: &str = "com.slimphonic.limiter";
 const BUNDLED_WUMMSGEBER_ID: &str = "com.slimphonic.wummsgeber";
 const BUNDLED_SATURATION_ID: &str = "com.slimphonic.saturation";
 const BUNDLED_TRANSIENT_SHAPER_ID: &str = "com.slimphonic.transient_shaper";
+const BUNDLED_CHORUS_ID: &str = "com.slimphonic.chorus";
 /// A MIDI effect: on a track's MIDI effects chain, notes in and notes out.
 const BUNDLED_ARPEGGIATORE_ID: &str = "com.slimphonic.arpeggiatore";
 

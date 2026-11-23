@@ -433,6 +433,7 @@ fn bundled_plugin_paths_go_through_one_function() {
 fn every_bundled_plugin_is_committed_for_this_target() {
     let committed = [
         ("slimphonic_arpeggiatore", "arpeggiatore.clap"),
+        ("slimphonic_chorus", "chorus.clap"),
         ("slimphonic_compressor", "compressor.clap"),
         ("slimphonic_delay", "delay.clap"),
         ("slimphonic_drumkit", "drumkit.clap"),

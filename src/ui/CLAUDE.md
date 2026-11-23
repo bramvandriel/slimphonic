@@ -79,6 +79,7 @@ Paths are relative to `src/`.
 | `tempo_estimate.rs` | A sample's likely bar count and tempo from its length, the song tempo and the meter. |
 | `ui/tracks.rs` | The Tracks pane: `draw_central_panel`, the clip rename popup, the shared timeline bars and the module declarations; everything else is in `ui/tracks/`. |
 | `ui/transient_shaper_ui.rs` | Slim Transient Shaper's panel: scrolling scope, then Detect, Shape and Out panes. |
+| `ui/chorus_ui.rs` | Slim Chorus's placeholder panel: the generic control list at a fixed size, until its real panel (C3 of `plans/20261123.SlimChorus.md`). |
 | `ui/triadic_synth_ui.rs` | TriadicSynth's editor panel: an oscillator row per voice with display blocks and knobs. A double-click on Cutoff alternates 20 kHz and C4 (261.63 Hz). |
 | `ui/web_inspector.rs` | The Web catalogue inspector: one entry's details in its own OS window. |
 | `ui/web_tab.rs` | The catalogue rows the plugin tabs' From web section draws (`draw_one`, `from_web_rows`), their state labels and actions, the install question (`draw_download_confirm`, once a frame from `update`: a large download and, for a free closed-source entry, its vendor licence with an "Accept and install" button, remembered per entry and licence URL in `settings.json`); acting only through `WebCatalog` mutators. |

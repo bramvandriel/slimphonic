@@ -133,6 +133,22 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
                 "Ceiling",
             ]),
         ),
+        (
+            bundled("slimphonic_chorus", "chorus.clap"),
+            10,
+            names(&[
+                "Type",
+                "Rate",
+                "Sync",
+                "Rate Division",
+                "Depth",
+                "Width",
+                "Low cut",
+                "High cut",
+                "Colour",
+                "Mix",
+            ]),
+        ),
     ];
     for (info, count, expected) in cases {
         assert_eq!(
