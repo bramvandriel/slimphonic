@@ -1,4 +1,4 @@
-//! The split into begin / wet / mix, the voicings with N taps, the depth glide.
+//! The wet closure, the voicings with N taps, the depth glide.
 
 use super::tests::{bits_equal, chorus_with, db, noise, power, sine, SR};
 use super::*;
@@ -22,29 +22,15 @@ fn wet_of(c: &mut Chorus, l: &[f32], r: &[f32]) -> (Vec<f32>, Vec<f32>) {
 /// Mix 0.5 for 2000 frames, 0 for 1500 (the ramp, then well over 20 ms at rest), 0.8 for 3000.
 const SCHEDULE: [(f32, usize); 3] = [(0.5, 2000), (0.0, 1500), (0.8, 3000)];
 
-/// Runs the schedule over noise through `process_stereo` in blocks of `cut` frames, or, with
-/// no cut, through the four steps called once per segment.
-fn run_schedule(settings: &ChorusSettings, cut: Option<usize>) -> (Vec<f32>, Vec<f32>) {
+/// Runs the schedule over noise through `process_stereo` in blocks of `cut` frames.
+fn run_schedule(settings: &ChorusSettings, cut: usize) -> (Vec<f32>, Vec<f32>) {
     let (mut l, mut r) = (noise(41, 6500, 0.5), noise(42, 6500, 0.5));
     let mut c = chorus_with(SR, settings);
     let mut at = 0;
     for (mix, len) in SCHEDULE {
         let (sl, sr) = (&mut l[at..at + len], &mut r[at..at + len]);
-        match cut {
-            Some(cut) => {
-                for (bl, br) in sl.chunks_mut(cut).zip(sr.chunks_mut(cut)) {
-                    c.process_stereo(bl, br, mix);
-                }
-            }
-            None => {
-                let (mut wl, mut wr) = (vec![0.0; len], vec![0.0; len]);
-                if c.begin(mix) {
-                    c.skip_wet(sl, sr);
-                } else {
-                    c.render_wet(sl, sr, &mut wl, &mut wr);
-                    c.mix(sl, sr, &wl, &wr);
-                }
-            }
+        for (bl, br) in sl.chunks_mut(cut).zip(sr.chunks_mut(cut)) {
+            c.process_stereo(bl, br, mix);
         }
         at += len;
     }
@@ -61,25 +47,11 @@ fn every_voicing() -> [ChorusSettings; 4] {
 }
 
 #[test]
-fn process_stereo_equals_begin_render_mix() {
-    for s in every_voicing() {
-        let (rl, rr) = run_schedule(&s, None);
-        for cut in CUTS {
-            let (l, r) = run_schedule(&s, Some(cut));
-            assert!(
-                bits_equal(&l, &rl) && bits_equal(&r, &rr),
-                "cut {cut}, {s:?}"
-            );
-        }
-    }
-}
-
-#[test]
 fn every_new_voicing_gives_the_same_bits_under_any_block_cut() {
     for s in every_voicing() {
-        let whole = run_schedule(&s, Some(6500));
+        let whole = run_schedule(&s, 6500);
         for cut in CUTS {
-            let (l, r) = run_schedule(&s, Some(cut));
+            let (l, r) = run_schedule(&s, cut);
             assert!(
                 bits_equal(&l, &whole.0) && bits_equal(&r, &whole.1),
                 "cut {cut}"
@@ -94,7 +66,6 @@ fn every_voicing_allocates_nothing_after_new() {
     for s in every_voicing() {
         let mut c = Chorus::new(SR);
         let (mut l, mut r) = (noise(11, 512, 0.5), noise(12, 512, 0.5));
-        let (mut wl, mut wr) = (vec![0.0; 512], vec![0.0; 512]);
         let before = events();
         c.set(&s);
         for mix in [0.0, 0.5, 1.0, 0.0, f32::NAN] {
@@ -103,9 +74,7 @@ fn every_voicing_allocates_nothing_after_new() {
         let mut deeper = s;
         deeper.depth_ms = 3.0;
         c.set(&deeper);
-        c.render_wet(&l, &r, &mut wl, &mut wr);
-        c.skip_wet(&l, &r);
-        c.mix(&mut l, &mut r, &wl, &wr);
+        c.process_with(&mut l, &mut r, 0.5, |wl, _, _| wl.fill(0.0));
         c.advance(100_000);
         c.reset();
         assert_eq!(events(), before);

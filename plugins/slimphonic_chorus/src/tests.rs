@@ -356,6 +356,46 @@ fn stopped_sync_free_runs_at_the_division_rate() {
     );
 }
 
+/// A synced Classic chorus at 1/16T and 200 BPM sweeps at 20 Hz, above the Rate knob's 10: the
+/// song stopping halfway leaves the sweep running at that rate from where it was, so the wet
+/// stays what the locked clock would have given.
+#[test]
+fn stopped_sync_above_10_hz_keeps_the_division_rate() {
+    let (frames, stop) = (48_000, 24_000);
+    let x = noise(5, frames);
+    let mut events = at_start(WET);
+    events.extend(at_start(&[
+        (PARAM_SYNC, 1.0),
+        (PARAM_DIVISION, (CHORUS.len() - 1) as f64),
+    ]));
+    let run = |stops: bool| {
+        let mut playing = song(0.0, 200.0, usize::MAX, 0.0);
+        render_with(
+            &plugin(),
+            (&x, &x),
+            &events,
+            &every(500, frames),
+            |p, frame| {
+                if stops && frame >= stop {
+                    p.set_transport_tempo(Some(200.0));
+                } else {
+                    playing(p, frame);
+                }
+            },
+        )
+        .0
+    };
+    let (locked, stopped) = (run(false), run(true));
+    assert_eq!(locked[..stop], stopped[..stop]);
+    let worst = (stop..frames)
+        .map(|n| (locked[n] - stopped[n]).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        worst < 2e-3,
+        "stopped wet strays {worst} from the locked clock's"
+    );
+}
+
 // The wet chain
 
 #[test]

@@ -300,7 +300,7 @@ fn set_clamps_to_what_the_line_holds() {
     };
     c.set(&s);
     let got = *c.settings();
-    assert_eq!(got.rate_hz, 10.0);
+    assert_eq!(got.rate_hz, CLOCK_RATE_RANGE.1);
     assert_eq!(got.base_delay_ms, MAX_DELAY_MS);
     assert_eq!(
         got.depth_ms, 0.0,

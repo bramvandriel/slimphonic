@@ -20,7 +20,7 @@ mod tests;
 #[cfg(test)]
 mod tone_tests;
 
-use chorus::{Chorus, ChorusSettings, Clock, MIX_RAMP_MS};
+use chorus::{Chorus, ChorusSettings, Clock};
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, host_transport, param_values, returns_true, tail_frames,
@@ -192,28 +192,12 @@ struct AudioState {
     sample_rate: f32,
     chorus: Chorus,
     tone: Tone,
-    /// The Type last given to the chorus, to tell a knob from a switch.
-    kind: Option<usize>,
     /// This block's transport, and the last tempo seen (120 before any).
     transport: HostTransport,
     tempo_bpm: f64,
-    /// Frames of the wet chain still to run before a Mix at 0 has faded out and the chain
-    /// rests. Counted here, not asked of the chorus at each block, so where the host cuts its
-    /// blocks never decides when the filters are cleared (the bits stay the same).
-    fade_left: u32,
-    /// The wet chain was skipped: its filters hold nothing and are cleared before the next use.
-    resting: bool,
     sleep_gap: SleepGap,
     events: ParamEvents,
 }
-
-/// The chorus's mix ramp in frames (`MIX_RAMP_MS`, as the crate counts it).
-fn mix_ramp_frames(sample_rate: f32) -> u32 {
-    ((MIX_RAMP_MS * 0.001 * sample_rate).round() as u32).max(1)
-}
-
-/// Frames per stack chunk of the wet.
-const CHUNK: usize = 256;
 
 impl AudioState {
     fn new(sample_rate: f32, shared: &Shared) -> Self {
@@ -224,11 +208,8 @@ impl AudioState {
                 sample_rate,
                 shared.params[PARAM_WIDTH as usize].get() / 100.0,
             ),
-            kind: None,
             transport: HostTransport::default(),
             tempo_bpm: 120.0,
-            fade_left: 0,
-            resting: true,
             sleep_gap: SleepGap::default(),
             events: ParamEvents::new(),
         }
@@ -245,15 +226,11 @@ impl AudioState {
     fn catch_up(&mut self, frames: u64) {
         self.chorus.advance(frames);
         self.tone.reset();
-        let frames = u32::try_from(frames).unwrap_or(u32::MAX);
-        self.fade_left = self.fade_left.saturating_sub(frames);
     }
 
     fn reset(&mut self) {
         self.chorus.reset();
         self.tone.reset();
-        self.fade_left = 0;
-        self.resting = true;
         self.sleep_gap.forget();
     }
 
@@ -269,18 +246,14 @@ impl AudioState {
         let mut settings = type_settings(kind);
         // The constructors' depth is half the Type's maximum.
         settings.depth_ms *= p(PARAM_DEPTH) / 50.0;
-        // Synced, this rate is the free run's (stopped) and what the depth rule reads.
+        // Synced, this rate is the free run's (stopped, up to the clock's 40 Hz) and what the
+        // depth rule reads.
         settings.rate_hz = if sync {
             (self.tempo_bpm / 60.0 / quarters) as f32
         } else {
             p(PARAM_RATE)
         };
-        if self.kind == Some(kind) {
-            self.chorus.set(&settings);
-        } else {
-            self.chorus.switch_to(&settings);
-        }
-        self.kind = Some(kind);
+        self.chorus.set(&settings);
 
         // The song's line over the segment: its mean rate, so a tempo ramp stays inside it.
         // The loop is left out of the rate (a wrap inside the segment is the next one's start).
@@ -305,51 +278,22 @@ impl AudioState {
         self.tone.set_cuts(p(PARAM_LOW_CUT), p(PARAM_HIGH_CUT));
     }
 
-    /// One segment: `l` and `r` hold the dry and leave as the mix.
+    /// One segment: `l` and `r` hold the dry and leave as the mix. The wet chain rests once a
+    /// Mix of 0 has faded out (the chorus counts the frame, so block cuts never change a bit).
     fn process_segment(&mut self, shared: &Shared, start: usize, l: &mut [f32], r: &mut [f32]) {
         self.configure(shared, start, l.len());
         let mix = shared.params[PARAM_MIX as usize].get() / 100.0;
-        // A Mix at 0 fades out over the ramp, then the wet chain rests: the rest begins on
-        // its own frame, wherever the blocks are cut.
-        let live = if mix > 0.0 {
-            self.fade_left = mix_ramp_frames(self.sample_rate);
-            l.len()
-        } else {
-            let n = (self.fade_left as usize).min(l.len());
-            self.fade_left -= n as u32;
-            n
-        };
-        let (live_l, rest_l) = l.split_at_mut(live);
-        let (live_r, rest_r) = r.split_at_mut(live);
-        self.run(shared, mix, live_l, live_r);
-        self.run(shared, mix, rest_l, rest_r);
-    }
-
-    fn run(&mut self, shared: &Shared, mix: f32, l: &mut [f32], r: &mut [f32]) {
-        if l.is_empty() {
-            return;
-        }
-        let idle = self.chorus.begin(mix);
-        if self.resting && !idle {
-            self.tone.reset();
-        }
-        self.resting = idle;
         let (colour, width) = (
             shared.params[PARAM_COLOUR as usize].get() / 100.0,
             shared.params[PARAM_WIDTH as usize].get() / 100.0,
         );
-        let (mut wet_l, mut wet_r) = ([0.0; CHUNK], [0.0; CHUNK]);
-        for (l, r) in l.chunks_mut(CHUNK).zip(r.chunks_mut(CHUNK)) {
-            if idle {
-                self.chorus.skip_wet(l, r);
-                continue;
+        let tone = &mut self.tone;
+        self.chorus.process_with(l, r, mix, |wet_l, wet_r, woke| {
+            if woke {
+                tone.reset();
             }
-            let n = l.len();
-            let (wet_l, wet_r) = (&mut wet_l[..n], &mut wet_r[..n]);
-            self.chorus.render_wet(l, r, wet_l, wet_r);
-            self.tone.process(wet_l, wet_r, colour, width);
-            self.chorus.mix(l, r, wet_l, wet_r);
-        }
+            tone.process(wet_l, wet_r, colour, width);
+        });
     }
 
     /// How long the output can be heard after the input stopped, in frames (`clap.tail`): the

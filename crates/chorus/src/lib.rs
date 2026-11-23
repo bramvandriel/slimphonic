@@ -7,27 +7,25 @@
 //! `#[non_exhaustive]` struct so a field added later (voices, feedback, tone, tempo sync)
 //! breaks no caller: start from `Default` or a named constructor and assign fields.
 //!
-//! A block runs in four steps, which [`Chorus::process_stereo`] chains over fixed stack
-//! chunks: [`Chorus::begin`] (the mix target; says whether the mix rests at 0),
-//! [`Chorus::render_wet`] (the delayed signal alone, or [`Chorus::skip_wet`] when idle) and
-//! [`Chorus::mix`] (the ramped dry/wet blend). A plugin with its own wet chain (filters,
-//! width) runs the steps itself and puts that chain between the last two.
+//! A block is [`Chorus::process_stereo`], or [`Chorus::process_with`] for a plugin with its own
+//! wet chain (filters, width): the delayed signal alone goes through the caller's closure
+//! before the mix, in chunks, and the chain rests while the mix has faded out to 0.
 //!
 //! A [`Voicing`] gives a chorus up to [`MAX_TAPS`] taps per side, a sine or triangle sweep, a
 //! cross-feed, a trim and an optional fast shimmer. Every voicing sweeps from one shared `f64`
-//! phase; the depth target is scaled by `min(1, 2 Hz / rate)` (a fast rate cannot swing the
-//! pitch by semitones) and a change of depth or rate glides over [`DEPTH_GLIDE_MS`] (the first
-//! depth, set before any audio, snaps).
+//! phase; the depth target of every voicing is scaled by `min(1, 2 Hz / rate)` (a fast rate
+//! cannot swing the pitch by semitones) and a change of depth or rate glides over
+//! [`DEPTH_GLIDE_MS`] (the first depth, set before any audio, snaps).
 //!
 //! [`Chorus::set_clock`] gives the main sweep an external tempo line ([`Clock`]: cycles at the
 //! next frame and per frame, set once per segment): the phase follows it, a difference (play
 //! start, a seek) is chased the shortest way round at 0.75 to 1.25 times the clock's rate and
 //! never stepped, and the shimmer ignores it.
 //!
-//! [`Chorus::set`] edits the current voicing in place (the knobs); [`Chorus::switch_to`] moves
-//! to another one: up to [`MAX_LAYERS`] voicings sound at once, each with a gain moving to 1
-//! (the selected) or 0 over [`SWITCH_MS`], all reading the same lines and phases, so a switch
-//! never clicks and costs one render loop, not one per voicing.
+//! [`Chorus::set`] edits the voicing of the same Type in place (the knobs) and fades to another
+//! Type: up to [`MAX_LAYERS`] voicings sound at once, each with a gain moving to 1 (the
+//! selected) or 0 over [`SWITCH_MS`], all reading the same lines and phases, so a switch never
+//! clicks and costs one render loop, not one per voicing.
 //!
 //! Real-time safe: everything is allocated in [`Chorus::new`].
 
@@ -65,10 +63,10 @@ const CLASSIC_TRIM: f32 = 1.0;
 const ENSEMBLE_TRIM: f32 = 0.828;
 const WIDE_TRIM: f32 = 0.896;
 
-const RATE_RANGE: (f32, f32) = (0.01, 10.0);
-/// The range a [`Clock`]'s rate is clamped to, in Hz (the free knob's is narrower).
+/// The range a rate is clamped to, in Hz: [`ChorusSettings::rate_hz`] and a [`Clock`]'s. A
+/// synced plugin that is stopped free-runs at its division's rate, which can pass 10 Hz.
 pub const CLOCK_RATE_RANGE: (f32, f32) = (0.01, 40.0);
-/// Frames per stack chunk of `process_stereo`.
+/// Frames per stack chunk of `process_with`.
 const CHUNK: usize = 256;
 
 /// The main LFO's phase as an external tempo clock gives it: at the first frame of the frames
@@ -176,7 +174,7 @@ impl Voicing {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ChorusSettings {
-    /// LFO rate in Hz (0.01 to 10).
+    /// LFO rate in Hz ([`CLOCK_RATE_RANGE`]).
     pub rate_hz: f32,
     /// How far the delay swings either side of the base, in ms (0 to the room the line
     /// leaves around the base).
@@ -286,16 +284,17 @@ impl ChorusSettings {
         let d = Self::default();
         let finite = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
         let base = finite(self.base_delay_ms, d.base_delay_ms).clamp(0.0, MAX_DELAY_MS);
-        let voicing = self.voicing.clamped(base);
-        // The depth (and the shimmer) must fit around every tap.
+        let mut voicing = self.voicing.clamped(base);
+        // The shimmer, then the depth, must fit around every tap.
         let room = voicing.taps[..voicing.tap_count]
             .iter()
             .map(|t| (base + t.offset_ms).min(MAX_DELAY_MS - (base + t.offset_ms)))
             .fold(f32::MAX, f32::min)
             .max(0.0);
-        let room = (room - voicing.shimmer_ms).max(0.0);
+        voicing.shimmer_ms = voicing.shimmer_ms.min(room);
+        let room = room - voicing.shimmer_ms;
         Self {
-            rate_hz: finite(self.rate_hz, d.rate_hz).clamp(RATE_RANGE.0, RATE_RANGE.1),
+            rate_hz: finite(self.rate_hz, d.rate_hz).clamp(CLOCK_RATE_RANGE.0, CLOCK_RATE_RANGE.1),
             depth_ms: finite(self.depth_ms, d.depth_ms).clamp(0.0, room),
             base_delay_ms: base,
             stereo_phase_deg: finite(self.stereo_phase_deg, d.stereo_phase_deg).rem_euclid(360.0),
@@ -310,6 +309,9 @@ pub struct Chorus {
     lines: [DelayLine; 2],
     sweep: Sweep,
     mix: Ramp,
+    /// The last chunk was not rendered (the mix rests at 0): the caller's wet chain holds
+    /// nothing and is told to clear before the next use.
+    resting: bool,
 }
 
 impl Chorus {
@@ -328,28 +330,24 @@ impl Chorus {
             lines: [DelayLine::new(capacity), DelayLine::new(capacity)],
             sweep: Sweep::new(sample_rate, ChorusSettings::default().clamped()),
             mix: Ramp::settled(0.0, ramp_len),
+            resting: true,
         }
     }
 
-    /// Sets the character of the current voicing, clamped to what the line holds. The LFO
-    /// keeps its phase. The delay follows a changed base or stereo phase within two cells
-    /// (2 ms), so a knob that sweeps them is fine but nothing smooths a jump of the base. A
-    /// changed depth glides (see the crate docs). A different voicing goes through
-    /// [`Self::switch_to`].
+    /// Sets the character, clamped to what the line holds; the LFO keeps its phase. The same
+    /// Type as the current voicing (`rate_hz` and `depth_ms` may differ) edits it in place: the
+    /// delay follows a changed base or stereo phase within two cells (0.67 ms at 48 kHz), so a
+    /// knob that sweeps them is fine but nothing smooths a jump of the base, and a changed depth
+    /// glides (see the crate docs). Another Type crossfades over [`SWITCH_MS`], both reading the
+    /// same lines and phases (a switch inside a fade retargets the gains; the rate is the new
+    /// settings'). The slots are [`MAX_LAYERS`]: a fourth Type in a row takes a silent layer, else
+    /// the quietest, which steps. Before any audio it just replaces the voicing.
     pub fn set(&mut self, settings: &ChorusSettings) {
         self.sweep.set(settings.clamped());
     }
 
-    /// Changes to another voicing without a click: the new one fades in over [`SWITCH_MS`]
-    /// while the old one fades out (equal power), both reading the same lines and the same
-    /// phases. A switch inside a fade retargets the gains; the rate is the new settings'.
-    /// Before any audio it acts as [`Self::set`].
-    pub fn switch_to(&mut self, settings: &ChorusSettings) {
-        self.sweep.switch_to(settings.clamped());
-    }
-
     /// Makes the main LFO follow `clock` (the plugin calls it once per segment, before
-    /// [`Self::render_wet`] or [`Self::skip_wet`] of that segment's frames), or run free at
+    /// [`Self::process_with`] of that segment's frames), or run free at
     /// `rate_hz` again with `None`, from the phase it has reached, so nothing steps.
     ///
     /// While a clock is set the phase of each cell is the clock's line. A difference between the
@@ -377,6 +375,7 @@ impl Chorus {
         self.lines.iter_mut().for_each(DelayLine::reset);
         self.sweep = Sweep::new(self.sample_rate, *self.sweep.settings());
         self.mix = Ramp::settled(0.0, self.mix.len);
+        self.resting = true;
     }
 
     /// The state `frames` of silence would have left: the LFO phase moved on, the lines
@@ -395,58 +394,66 @@ impl Chorus {
         self.mix.advance(frames);
     }
 
-    /// Processes a stereo block in place; the slices have one length. `mix` 0..1 is the
-    /// knob's target for this block (non-finite reads as 0), reached in [`MIX_RAMP_MS`]. The
-    /// smoothed mix goes through the house law: from 0 to 0.5 the dry stays at full gain while
-    /// the wet rises to full (the classic chorus, dry and wet in equal parts, about 3 dB
-    /// louder than the dry), from 0.5 to 1 the dry fades out towards pure vibrato. A piano
-    /// that wants the chorus and never the vibrato maps its Chorus knob 0..1 onto mix 0..0.5.
-    /// While the mix has settled at 0 the signal is left untouched. This is [`Self::begin`],
-    /// [`Self::render_wet`] (or [`Self::skip_wet`]) and [`Self::mix`] in sequence.
+    /// Processes a stereo block in place; the slices have one length (the shorter counts).
+    /// `mix` 0..1 is the knob's target for this block (non-finite reads as 0), reached in
+    /// [`MIX_RAMP_MS`]. The smoothed mix goes through the house law: from 0 to 0.5 the dry stays
+    /// at full gain while the wet rises to full (the classic chorus, dry and wet in equal parts,
+    /// about 3 dB louder than the dry), from 0.5 to 1 the dry fades out towards pure vibrato. A
+    /// piano that wants the chorus and never the vibrato maps its Chorus knob 0..1 onto mix
+    /// 0..0.5. While the mix has settled at 0 the signal is left untouched.
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32], mix: f32) {
-        debug_assert_eq!(left.len(), right.len());
-        let idle = self.begin(mix);
-        let (mut wet_l, mut wet_r) = ([0.0; CHUNK], [0.0; CHUNK]);
-        for (l, r) in left.chunks_mut(CHUNK).zip(right.chunks_mut(CHUNK)) {
-            if idle {
-                self.skip_wet(l, r);
-            } else {
-                let n = l.len();
-                self.render_wet(l, r, &mut wet_l[..n], &mut wet_r[..n]);
-                self.mix(l, r, &wet_l[..n], &wet_r[..n]);
-            }
-        }
+        self.process_with(left, right, mix, |_, _, _| {});
     }
 
-    /// Starts a block: sets the mix target (non-finite reads as 0) and says whether the mix
-    /// rests at 0, in which case the dry signal stays untouched and the caller runs
-    /// [`Self::skip_wet`] instead of [`Self::render_wet`] and [`Self::mix`].
-    pub fn begin(&mut self, mix: f32) -> bool {
+    /// [`Self::process_stereo`] with the caller's own processing on the wet: `wet` gets each
+    /// chunk of the delayed signal (left, right) to change in place before it is mixed, and
+    /// `woke`, true on the first chunk after the chain rested, to clear its filters. The chain
+    /// rests while the mix has settled at 0 (the dry untouched, the wet not rendered) and the
+    /// rest begins on the frame the ramp reaches 0, wherever the block is cut, so any cut gives
+    /// the same bits. No allocation.
+    pub fn process_with(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        mix: f32,
+        mut wet: impl FnMut(&mut [f32], &mut [f32], bool),
+    ) {
+        let n = left.len().min(right.len());
         let target = if mix.is_finite() {
             mix.clamp(0.0, 1.0)
         } else {
             0.0
         };
         self.mix.retarget(target);
-        self.is_idle()
-    }
-
-    fn is_idle(&self) -> bool {
-        self.mix.to == 0.0 && self.mix.done()
+        let mut at = 0;
+        while at < n {
+            let idle = self.mix.to == 0.0 && self.mix.done();
+            let end = if idle {
+                n
+            } else if self.mix.to == 0.0 {
+                (at + CHUNK).min(n).min(at + self.mix.left() as usize)
+            } else {
+                (at + CHUNK).min(n)
+            };
+            let (l, r) = (&mut left[at..end], &mut right[at..end]);
+            if idle {
+                self.skip_wet(l, r);
+            } else {
+                let (mut wet_l, mut wet_r) = ([0.0; CHUNK], [0.0; CHUNK]);
+                let k = end - at;
+                let (wet_l, wet_r) = (&mut wet_l[..k], &mut wet_r[..k]);
+                self.render_wet(l, r, wet_l, wet_r);
+                wet(wet_l, wet_r, self.resting);
+                self.blend(l, r, wet_l, wet_r);
+            }
+            self.resting = idle;
+            at = end;
+        }
     }
 
     /// Writes the input to the lines and renders the delayed signal alone into `wet_l` and
     /// `wet_r` (cross-feed and trim of the voicing applied); all four slices have one length.
-    /// The input is not changed.
-    pub fn render_wet(
-        &mut self,
-        left: &[f32],
-        right: &[f32],
-        wet_l: &mut [f32],
-        wet_r: &mut [f32],
-    ) {
-        debug_assert!(left.len() == right.len() && left.len() == wet_l.len());
-        debug_assert_eq!(left.len(), wet_r.len());
+    fn render_wet(&mut self, left: &[f32], right: &[f32], wet_l: &mut [f32], wet_r: &mut [f32]) {
         self.sweep.ensure_primed();
         for i in 0..left.len() {
             self.lines[0].write(left[i]);
@@ -460,8 +467,7 @@ impl Chorus {
 
     /// What [`Self::render_wet`] leaves in the lines and the sweep, without the wet: the same
     /// bits as rendering and discarding it, so a mix raised later hears what it would have.
-    pub fn skip_wet(&mut self, left: &[f32], right: &[f32]) {
-        debug_assert_eq!(left.len(), right.len());
+    fn skip_wet(&mut self, left: &[f32], right: &[f32]) {
         self.sweep.ensure_primed();
         for (l, r) in left.iter().zip(right) {
             self.sweep.tick();
@@ -470,12 +476,9 @@ impl Chorus {
         }
     }
 
-    /// Blends `wet_l` and `wet_r` into the dry `left` and `right` in place under the ramped
-    /// mix (the house law). Does nothing while the mix rests at 0.
-    pub fn mix(&mut self, left: &mut [f32], right: &mut [f32], wet_l: &[f32], wet_r: &[f32]) {
-        if self.is_idle() {
-            return;
-        }
+    /// Blends `wet_l` and `wet_r` into the dry `left` and `right` in place under the ramped mix
+    /// (the house law).
+    fn blend(&mut self, left: &mut [f32], right: &mut [f32], wet_l: &[f32], wet_r: &[f32]) {
         for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
             let m = self.mix.now();
             self.mix.step();
@@ -492,6 +495,8 @@ mod bench_tests;
 mod clock_tests;
 #[cfg(test)]
 mod listen_tests;
+#[cfg(test)]
+mod process_with_tests;
 #[cfg(test)]
 mod switch_tests;
 #[cfg(test)]

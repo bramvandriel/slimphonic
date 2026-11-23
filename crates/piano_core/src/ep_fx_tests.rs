@@ -65,15 +65,13 @@ fn reference(order: &str, drive: f32, chorus: f32, tremolo: f32, frames: usize) 
             match stage {
                 'd' => drive_stage.process(bl, br, drive),
                 'c' => {
-                    let (mut wl, mut wr) = (vec![0.0; bl.len()], vec![0.0; bl.len()]);
-                    if ch.begin(0.5 * chorus) {
-                        ch.skip_wet(bl, br);
-                    } else {
-                        ch.render_wet(bl, br, &mut wl, &mut wr);
+                    ch.process_with(bl, br, 0.5 * chorus, |wl, wr, woke| {
+                        if woke {
+                            low_cut.iter_mut().for_each(Biquad::reset);
+                        }
                         wl.iter_mut().for_each(|s| *s = low_cut[0].process(*s));
                         wr.iter_mut().for_each(|s| *s = low_cut[1].process(*s));
-                        ch.mix(bl, br, &wl, &wr);
-                    }
+                    });
                 }
                 't' => trem.process(bl, br, tremolo),
                 _ => unreachable!(),

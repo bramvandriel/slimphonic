@@ -68,7 +68,7 @@ fn bench_chorus_block() {
         c.set(&types[0]);
         t.push(time_blocks(&mut c, 1.0, 20_000, |c, n| {
             if n % 2 == 0 {
-                c.switch_to(&types[n / 2 % 3]);
+                c.set(&types[n / 2 % 3]);
             }
         }));
         // A clock set every block, a 2.5 Hz line.

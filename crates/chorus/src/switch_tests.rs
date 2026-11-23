@@ -123,7 +123,7 @@ fn run_switches(
     let mut at = 0;
     for (i, end) in edges.into_iter().enumerate() {
         if i > 0 {
-            c.switch_to(&steps[i - 1].1);
+            c.set(&steps[i - 1].1);
         }
         while at < end {
             let e = (at + cut).min(end);
@@ -214,7 +214,7 @@ fn a_switch_inside_skipped_frames_leaves_what_rendering_would() {
     for (c, skip) in [(&mut rendered, false), (&mut skipped, true)] {
         let w = if skip { &mut b } else { &mut a };
         c.render_wet(&x[..2000], &x[..2000], &mut w[..2000], &mut scratch[..2000]);
-        c.switch_to(&t[1]);
+        c.set(&t[1]);
         if skip {
             c.skip_wet(&x[2000..5000], &x[2000..5000]);
         } else {
@@ -239,16 +239,296 @@ fn switches_allocate_nothing() {
     let before = events();
     for round in 0..3 {
         for s in types() {
-            c.switch_to(&s);
+            c.set(&s);
             c.process_stereo(&mut l, &mut r, 0.5);
         }
         // Four distinct voicings in a row: the quietest makes room.
         let mut odd = ChorusSettings::classic();
         odd.base_delay_ms = 9.0 + round as f32;
-        c.switch_to(&odd);
+        c.set(&odd);
         c.process_stereo(&mut l[..100], &mut r[..100], 0.5);
     }
     c.advance(100_000);
-    c.switch_to(&ChorusSettings::wide());
+    c.set(&ChorusSettings::wide());
     assert_eq!(events(), before);
+}
+
+/// Amplitude of the 50 Hz sine the fade tests feed through.
+const AMP: f32 = 0.5;
+
+/// The wet of `x` through `start`: `change` (a `set`, then an optional `advance`) lands at `at`,
+/// and `sleep` frames of silence are skipped first when given. The sleep also runs in the steady
+/// render (`change` None) so the two differ by the switch alone.
+fn switched_wet(
+    start: &ChorusSettings,
+    change: Option<&ChorusSettings>,
+    sleep: u64,
+    at: usize,
+    x: &[f32],
+) -> Vec<f32> {
+    let mut c = chorus_with(SR, start);
+    let (mut wl, mut wr) = (vec![0.0; x.len()], vec![0.0; x.len()]);
+    let mut scratch = vec![0.0; x.len()];
+    for (from, to) in [(0, at), (at, x.len())] {
+        if from == at {
+            if sleep > 0 {
+                c.advance(sleep);
+            }
+            if let Some(s) = change {
+                c.set(s);
+            }
+        }
+        c.render_wet(
+            &x[from..to],
+            &x[from..to],
+            &mut wl[from..to],
+            &mut scratch[..to - from],
+        );
+        let _ = &mut wr;
+    }
+    wl
+}
+
+/// The wet of the steady Type subtracted from the switched one, from `at` on.
+fn switch_difference(sleep: u64) -> Vec<f32> {
+    let at = 60_245;
+    let x = sine(50.0, 62_000, AMP, SR);
+    let (from, to) = (ChorusSettings::classic(), ChorusSettings::ensemble());
+    let steady = switched_wet(&from, None, sleep, at, &x);
+    let switched = switched_wet(&from, Some(&to), sleep, at, &x);
+    (at..x.len()).map(|n| switched[n] - steady[n]).collect()
+}
+
+/// The most a switch difference may move in one sample: twice what the fade's slope and the
+/// sine's own would add up to.
+fn fade_step_bound() -> f32 {
+    let fade = std::f32::consts::FRAC_PI_2 / (SWITCH_MS * 0.001 * SR);
+    2.0 * AMP * (fade + std::f32::consts::TAU * 50.0 / SR)
+}
+
+/// The largest value of `d[from..to]`.
+fn peak(d: &[f32], from: usize, to: usize) -> f32 {
+    d[from..to].iter().fold(0.0, |m, v| m.max(v.abs()))
+}
+
+/// A switch difference starts below -60 dB of the wet (the first two frames after the layer
+/// sounds) and rises without a step above the bound.
+fn assert_starts_from_silence(d: &[f32], first_sounding: usize) {
+    let quiet = AMP * 10f32.powf(-60.0 / 20.0);
+    let start = peak(d, first_sounding, first_sounding + 2);
+    let step = d.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+    println!(
+        "start {start} (limit {quiet}), step {step} (bound {})",
+        fade_step_bound()
+    );
+    assert!(start < quiet, "first frames {start}");
+    assert!(step < fade_step_bound(), "largest step {step}");
+}
+
+#[test]
+fn a_new_layer_starts_from_silence() {
+    // 5 frames into a cell: the new layer waits 11 frames for its first cell, and the fade
+    // must not move meanwhile.
+    let d = switch_difference(0);
+    assert_eq!(peak(&d, 0, 11), 0.0, "nothing sounds before the first cell");
+    assert_starts_from_silence(&d, 11);
+}
+
+#[test]
+fn a_switch_after_a_sleep_crossfades() {
+    // 100 frames asleep, then the Type changes: not a cut to the new voicing. Only the first
+    // 150 frames count: the silence the sleep wrote into the lines reaches the taps then, a step
+    // of the input and not of the switch.
+    let d = switch_difference(100);
+    assert_starts_from_silence(&d[..150], 0);
+}
+
+/// The Types sounding as letters (`c` Classic, `e` Ensemble, `w` Wide, `o` another): the
+/// selected first, the rest in order.
+fn sounding(c: &Chorus) -> String {
+    let mut layers = c.sweep.live_layers();
+    layers.sort_by_key(|(selected, s)| (!selected, s.voicing.tap_count));
+    layers
+        .iter()
+        .map(|(_, s)| match s.voicing.tap_count {
+            3 => 'e',
+            _ if s.voicing.cross_feed != 0.0 => 'w',
+            _ if s.base_delay_ms == 7.0 => 'c',
+            _ => 'o',
+        })
+        .collect()
+}
+
+#[test]
+fn a_fourth_voicing_takes_a_silent_layer_first() {
+    let t = types();
+    let mut odd = t[0];
+    odd.base_delay_ms = 9.0;
+    let mut c = chorus_with(SR, &t[0]);
+    let play = |c: &mut Chorus, frames: usize| {
+        let (mut l, mut r) = (noise(91, frames, 0.5), noise(92, frames, 0.5));
+        c.process_stereo(&mut l, &mut r, 0.5);
+    };
+    play(&mut c, 256);
+    // Classic fades into Ensemble for good, then Wide begins to replace it: one slot is free,
+    // and a new voicing takes that one, leaving the two that sound.
+    c.set(&t[1]);
+    play(&mut c, 3000);
+    c.set(&t[2]);
+    play(&mut c, 256);
+    assert_eq!(sounding(&c), "we");
+    c.set(&odd);
+    assert_eq!(sounding(&c), "owe");
+    // All three slots busy and none silent: the selected one, which has not sounded yet, goes.
+    c.set(&t[0]);
+    assert_eq!(sounding(&c), "cwe");
+    // Once it sounds a little it is the quietest still, and goes again.
+    play(&mut c, 40);
+    c.set(&odd);
+    assert_eq!(sounding(&c), "owe");
+}
+
+#[test]
+fn set_during_a_fade_changes_only_the_selected_layer() {
+    let t = types();
+    let mut c = chorus_with(SR, &t[0]);
+    let (mut l, mut r) = (noise(95, 400, 0.5), noise(96, 400, 0.5));
+    c.process_stereo(&mut l, &mut r, 0.5);
+    c.set(&t[1]);
+    c.process_stereo(&mut l[..150], &mut r[..300], 0.5);
+    let mut knob = t[1];
+    knob.depth_ms = 0.4;
+    knob.rate_hz = 3.0;
+    c.set(&knob);
+    let layers = c.sweep.live_layers();
+    assert_eq!(layers.len(), 2, "still fading");
+    for (selected, s) in layers {
+        let expected = if selected { knob } else { t[0] };
+        assert_eq!(s, expected.clamped(), "selected: {selected}");
+    }
+}
+
+#[test]
+fn ensemble_at_its_widest_stays_inside_the_line() {
+    let line = MAX_DELAY_MS * 0.001 * SR + 1.0;
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for base in [0.0, 3.0, 10.0, 20.0, 33.0, 40.0] {
+        let mut s = ChorusSettings::ensemble();
+        s.base_delay_ms = base;
+        s.depth_ms = 100.0;
+        // 40 Hz sweeps all phases; at 0.01 Hz the sweep stands where the clock starts it.
+        for (rate, starts) in [(40.0, 1), (0.01, 40)] {
+            for k in 0..starts {
+                s.rate_hz = rate;
+                let mut c = chorus_with(SR, &s);
+                c.set_clock((starts > 1).then(|| Clock {
+                    cycles: k as f64 / starts as f64,
+                    cycles_per_frame: 0.01 / SR as f64,
+                }));
+                let x = noise(97, 256, 0.5);
+                for _ in 0..if starts > 1 { 1 } else { 400 } {
+                    let (mut l, mut r) = (x.clone(), x.clone());
+                    c.process_stereo(&mut l, &mut r, 1.0);
+                    let d = c.sweep.selected_delays();
+                    for side in d {
+                        for v in &side[..s.voicing.tap_count] {
+                            lo = lo.min(*v);
+                            hi = hi.max(*v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("delays read from {lo} to {hi} samples, the line holds up to {line}");
+    assert!(lo >= 1.0 - 1e-3 && hi <= line + 1e-3);
+}
+
+/// Windows of `WINDOW` frames, from `LEAD` frames before a switch to `SPAN` after it.
+const WINDOW: usize = 192;
+const LEAD: usize = 480;
+const SPAN: usize = 1920;
+
+/// The power in each window around a switch from `from` to `to` (or none), over mono pink noise
+/// of `seed`, the switch landing `phase` frames after a whole second.
+fn window_powers(
+    from: &ChorusSettings,
+    to: Option<&ChorusSettings>,
+    seed: u64,
+    phase: usize,
+) -> Vec<f64> {
+    let at = 4_800 + phase;
+    let n = at + SPAN;
+    let x = pink(seed, n);
+    let mut c = chorus_with(SR, from);
+    let (mut wl, mut wr) = (vec![0.0; n], vec![0.0; n]);
+    for (i, (xb, (lb, rb))) in x
+        .chunks(100)
+        .zip(wl.chunks_mut(100).zip(wr.chunks_mut(100)))
+        .enumerate()
+    {
+        if let (Some(to), true) = (to, i * 100 <= at && at < (i + 1) * 100) {
+            // Cut the block at the switch.
+            let k = at - i * 100;
+            let (lb, rb) = (&mut *lb, &mut *rb);
+            c.render_wet(&xb[..k], &xb[..k], &mut lb[..k], &mut rb[..k]);
+            c.set(to);
+            c.render_wet(&xb[k..], &xb[k..], &mut lb[k..], &mut rb[k..]);
+        } else {
+            c.render_wet(xb, xb, lb, rb);
+        }
+    }
+    (at - LEAD..at + SPAN - WINDOW + 1)
+        .step_by(WINDOW)
+        .map(|w| (power(&wl[w..w + WINDOW]) + power(&wr[w..w + WINDOW])) / 2.0)
+        .collect()
+}
+
+/// The wet level of every window through the switch, against the steady levels of the two
+/// Types over the same noise, for all six ordered pairs: the worst bump above the louder and
+/// dip below the quieter steady level, in dB.
+fn switch_level_extremes() -> (f64, f64) {
+    let t = types();
+    let runs: Vec<(u64, usize)> = (0..128).map(|k| (200 + k as u64, 13 * k)).collect();
+    let mean = |s: &ChorusSettings, to: Option<&ChorusSettings>| -> Vec<f64> {
+        let all: Vec<Vec<f64>> = runs
+            .iter()
+            .map(|&(seed, ph)| window_powers(s, to, seed, ph))
+            .collect();
+        (0..all[0].len())
+            .map(|w| all.iter().map(|r| r[w]).sum::<f64>() / all.len() as f64)
+            .collect()
+    };
+    let steady: Vec<Vec<f64>> = t.iter().map(|s| mean(s, None)).collect();
+    let (mut bump, mut dip) = (f64::MIN, f64::MAX);
+    for a in 0..3 {
+        for b in (0..3).filter(|&b| b != a) {
+            let through = mean(&t[a], Some(&t[b]));
+            let (mut pair_bump, mut pair_dip) = (f64::MIN, f64::MAX);
+            for w in 0..through.len() {
+                let (hi, lo) = (
+                    steady[a][w].max(steady[b][w]),
+                    steady[a][w].min(steady[b][w]),
+                );
+                pair_bump = pair_bump.max(db(through[w], hi));
+                pair_dip = pair_dip.min(db(through[w], lo));
+            }
+            println!("{a} -> {b}: bump {pair_bump:+.2} dB, dip {pair_dip:+.2} dB");
+            bump = bump.max(pair_bump);
+            dip = dip.min(pair_dip);
+        }
+    }
+    println!("worst bump {bump:+.2} dB, worst dip {dip:+.2} dB");
+    (bump, dip)
+}
+
+#[test]
+fn the_wet_level_through_a_switch_stays_within_x_db() {
+    // Linear gain law, over 128 noises: worst bump 0.00 dB, worst dip -1.38 dB (Classic <->
+    // Ensemble, whose wets are coherent on mono noise); 256 noises gave -1.28 dB. The equal-power
+    // sine law measured a bump of +1.49 dB (256 noises), so the linear law stays. The limit is
+    // the worst deviation plus 0.5 dB.
+    const X_DB: f64 = 1.9;
+    let (bump, dip) = switch_level_extremes();
+    assert!(bump < X_DB && dip > -X_DB, "bump {bump} dB, dip {dip} dB");
 }

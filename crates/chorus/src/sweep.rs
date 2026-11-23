@@ -43,6 +43,11 @@ impl Ramp {
         self.pos >= self.len
     }
 
+    /// Steps still to run until the target is reached.
+    pub(crate) fn left(&self) -> u32 {
+        self.len.saturating_sub(self.pos)
+    }
+
     pub(crate) fn step(&mut self) {
         self.pos = (self.pos + 1).min(self.len);
     }
@@ -71,14 +76,16 @@ struct Clocks {
 /// A chorus holds up to [`MAX_LAYERS`]; all read the same lines and clocks.
 struct Layer {
     settings: ChorusSettings,
+    /// Sounding or still fading; a layer that is not live is free to be reused.
     live: bool,
-    /// The delays below hold real cells (a layer started mid-cell waits for the next one).
+    /// A cell has been read: the delays below and `glide` hold real values (a layer started
+    /// mid-cell waits for the next cell; the first reading snaps the depth).
     ready: bool,
     fade: Ramp,
-    /// The depth in ms as the cells see it (stepped once per cell). Unknown until the first
-    /// cell is read, which snaps.
+    /// The depth in ms as the cells see it (stepped once per cell).
     glide: Ramp,
-    glide_known: bool,
+    /// `1 / sqrt(taps)`, the taps' sum scaled to equal power (a Type keeps its tap count).
+    norm: f32,
     /// Delays at the start of this cell and of the next, and the per-frame step between them.
     from: Delays,
     to: Delays,
@@ -98,7 +105,7 @@ impl Layer {
             ready: false,
             fade: Ramp::settled(gain, fade_len),
             glide: Ramp::settled(0.0, glide_cells),
-            glide_known: false,
+            norm: 1.0 / (settings.voicing.tap_count as f32).sqrt(),
             from: [[0.0; MAX_TAPS]; 2],
             to: [[0.0; MAX_TAPS]; 2],
             step: [[0.0; MAX_TAPS]; 2],
@@ -108,12 +115,11 @@ impl Layer {
     /// The depth for this cell: `target`, reached in a straight line from where the last
     /// change found it (the first reading snaps).
     fn glided_depth(&mut self, target: f32) -> f32 {
-        if self.glide_known {
+        if self.ready {
             self.glide.retarget(target);
             self.glide.step();
         } else {
             self.glide = Ramp::settled(target, self.glide.len);
-            self.glide_known = true;
         }
         self.glide.now()
     }
@@ -168,9 +174,7 @@ impl Layer {
             for t in 1..taps {
                 *w += lines[ch].read_lagrange3(at(t));
             }
-            if taps > 1 {
-                *w *= 1.0 / (taps as f32).sqrt();
-            }
+            *w *= self.norm;
         }
         if v.cross_feed != 0.0 {
             wet = [
@@ -249,14 +253,18 @@ pub(crate) struct Sweep {
     /// [`SHIMMER_HZ`] whatever the rate.
     phase: f64,
     shimmer: f64,
-    /// The song's line the main phase follows (never the shimmer), and whether any cell has been read yet (the first clock just sets the phase).
+    /// The song's line the main phase follows (never the shimmer).
     clock: Option<ClockLine>,
+    /// Any cell has been read yet: until then a `set` just replaces the voicing and the first
+    /// clock just sets the phase. Never cleared.
     started: bool,
     layers: [Layer; MAX_LAYERS],
     /// The layer `set` edits and the rate is read from; the one fading to gain 1.
     selected: usize,
     /// Frames into the cell.
     pos: u32,
+    /// The cells are read ahead of the delay (cleared by a long `skip`, set again by the next
+    /// render).
     primed: bool,
     /// A switch is under way: more than one layer lives, or the selected one is not at gain 1.
     /// Otherwise the one layer renders alone and no gain is stepped.
@@ -278,11 +286,7 @@ impl Sweep {
             shimmer: 0.0,
             clock: None,
             started: false,
-            layers: std::array::from_fn(|i| {
-                let mut l = Layer::new(settings, 1.0, switch_frames, glide_cells);
-                l.live = i == 0;
-                l
-            }),
+            layers: Self::single(settings, switch_frames, glide_cells),
             selected: 0,
             pos: 0,
             primed: false,
@@ -292,24 +296,36 @@ impl Sweep {
         }
     }
 
+    /// One voicing alone at gain 1; the other slots are free.
+    fn single(
+        settings: ChorusSettings,
+        switch_frames: u32,
+        glide_cells: u32,
+    ) -> [Layer; MAX_LAYERS] {
+        std::array::from_fn(|i| {
+            let mut l = Layer::new(
+                settings,
+                if i == 0 { 1.0 } else { 0.0 },
+                switch_frames,
+                glide_cells,
+            );
+            l.live = i == 0;
+            l
+        })
+    }
+
     pub(crate) fn settings(&self) -> &ChorusSettings {
         &self.layers[self.selected].settings
     }
 
+    /// Makes `settings` the selected voicing. The same Type as a sounding (or fading) layer edits
+    /// that layer in place (the knobs); another Type fades in while the others fade out. When all
+    /// slots are busy the quietest makes room: a free slot or a silent layer first, then the
+    /// quietest one still sounding (which steps). Before any cell is read it just replaces the
+    /// voicing.
     pub(crate) fn set(&mut self, settings: ChorusSettings) {
-        self.layers[self.selected].settings = settings;
-    }
-
-    /// Makes `settings` the selected voicing: it fades in while the others fade out. A voicing
-    /// already sounding (or fading out) is retargeted; when all slots are busy the quietest
-    /// one that is not selected makes room. Before any audio it just replaces the voicing.
-    pub(crate) fn switch_to(&mut self, settings: ChorusSettings) {
-        if !self.primed {
-            self.layers = std::array::from_fn(|i| {
-                let mut l = Layer::new(settings, 1.0, self.switch_frames, self.glide_cells);
-                l.live = i == 0;
-                l
-            });
+        if !self.started {
+            self.layers = Self::single(settings, self.switch_frames, self.glide_cells);
             self.selected = 0;
             self.fading = false;
             return;
@@ -319,34 +335,36 @@ impl Sweep {
             .iter()
             .position(|l| l.live && l.settings.same_type(&settings));
         let slot = known.unwrap_or_else(|| {
-            let quietest = (0..MAX_LAYERS)
-                .filter(|&i| i != self.selected)
+            let gain = |l: &Layer| l.fade.now();
+            (0..MAX_LAYERS)
                 .min_by(|&a, &b| {
-                    self.layers[a]
-                        .fade
-                        .now()
-                        .total_cmp(&self.layers[b].fade.now())
+                    let (a, b) = (&self.layers[a], &self.layers[b]);
+                    a.live.cmp(&b.live).then(gain(a).total_cmp(&gain(b)))
                 })
-                .unwrap_or(0);
-            self.layers.iter().position(|l| !l.live).unwrap_or(quietest)
+                .unwrap_or(0)
         });
         if known.is_some() {
             self.layers[slot].settings = settings;
         } else {
             self.layers[slot] = Layer::new(settings, 0.0, self.switch_frames, self.glide_cells);
         }
-        for (i, l) in self.layers.iter_mut().enumerate() {
-            l.fade.retarget(if i == slot { 1.0 } else { 0.0 });
+        if known != Some(self.selected) {
+            for (i, l) in self.layers.iter_mut().enumerate() {
+                l.fade.retarget(if i == slot { 1.0 } else { 0.0 });
+            }
+            self.selected = slot;
+            self.fading = true;
         }
-        self.selected = slot;
-        self.fading = true;
     }
 
-    /// Steps every layer's gain a frame on and drops those that have faded out.
+    /// Steps every layer's gain a frame on and drops those that have faded out; the fades wait
+    /// until the selected layer sounds, so the new one enters at gain 0.
     fn step_fades(&mut self) {
-        for l in self.layers.iter_mut().filter(|l| l.live) {
-            l.fade.step();
-            l.live = l.fade.to != 0.0 || !l.fade.done();
+        if self.layers[self.selected].ready {
+            for l in self.layers.iter_mut().filter(|l| l.live) {
+                l.fade.step();
+                l.live = l.fade.to != 0.0 || !l.fade.done();
+            }
         }
         self.update_fading();
     }
@@ -375,6 +393,24 @@ impl Sweep {
     fn phase_rate(&self) -> f32 {
         self.clock
             .map_or(self.settings().rate_hz, |line| line.rate_hz)
+    }
+
+    /// The sounding layers' settings, with whether each is the selected one (test builds).
+    #[cfg(test)]
+    pub(crate) fn live_layers(&self) -> Vec<(bool, ChorusSettings)> {
+        let selected = self.selected;
+        let layers = self.layers.iter().enumerate();
+        layers
+            .filter(|(_, l)| l.live)
+            .map(|(i, l)| (i == selected, l.settings))
+            .collect()
+    }
+
+    /// The selected layer's delays at the end of the cell being rendered, in samples (test
+    /// builds).
+    #[cfg(test)]
+    pub(crate) fn selected_delays(&self) -> Delays {
+        self.layers[self.selected].to
     }
 
     /// The phase the next cell reads (test builds).
@@ -445,8 +481,7 @@ impl Sweep {
             }
             let mut w = l.wet(lines, self.pos);
             if gain < 1.0 {
-                let g = (std::f32::consts::FRAC_PI_2 * gain).sin();
-                w = [w[0] * g, w[1] * g];
+                w = [w[0] * gain, w[1] * gain];
             }
             sum = Some(sum.map_or(w, |t| [t[0] + w[0], t[1] + w[1]]));
         }
@@ -486,7 +521,6 @@ impl Sweep {
             l.fade.advance(frames);
             l.live = l.fade.to != 0.0 || !l.fade.done();
             l.ready = false;
-            l.glide_known = false;
         }
         self.update_fading();
     }

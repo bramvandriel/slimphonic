@@ -6,7 +6,7 @@
 //! The chain is per-sample state throughout, so a block cut anywhere renders the same bits.
 
 use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, BUTTERWORTH_Q};
-use chorus::{Chorus, ChorusSettings, MIX_RAMP_MS};
+use chorus::{Chorus, ChorusSettings};
 use delay_line::Lfo;
 use std::f32::consts::{FRAC_PI_4, SQRT_2};
 use waveshaping::{Adaa, SoftClipCubic};
@@ -16,8 +16,6 @@ use waveshaping::{Adaa, SoftClipCubic};
 const CHORUS_TOP_MIX: f32 = 0.5;
 /// The chorused signal's low cut (12 dB/oct): the bass stays unmodulated and mud-free.
 const CHORUS_LOW_CUT_HZ: f32 = 150.0;
-/// Frames per stack chunk of the chorus's wet.
-const CHORUS_CHUNK: usize = 256;
 /// Tremolo's rate range in Hz and its default (the Suitcase's vibrato).
 pub const TREMOLO_RATE_RANGE: (f32, f32) = (0.1, 20.0);
 pub const DEFAULT_TREMOLO_RATE: f32 = 4.5;
@@ -188,11 +186,6 @@ pub(crate) struct EpFx {
     chorus: Chorus,
     /// The low cut on the chorus's wet, one section per side.
     low_cut: [Biquad; 2],
-    /// Frames the chorus's mix still takes to reach 0 after the knob went there; past them the
-    /// wet chain rests, on its own frame wherever the blocks are cut.
-    fade_left: u32,
-    resting: bool,
-    ramp_frames: u32,
     tremolo: Tremolo,
     /// The knobs, 0..1 (`chorus` already as the crate's mix).
     drive: f32,
@@ -218,9 +211,6 @@ impl EpFx {
             drive_stage: Drive::new(sample_rate),
             chorus,
             low_cut: [Biquad::new(low_cut); 2],
-            fade_left: 0,
-            resting: true,
-            ramp_frames: ((MIX_RAMP_MS * 0.001 * sample_rate).round() as u32).max(1),
             tremolo: Tremolo::new(sample_rate),
             drive: 0.0,
             chorus_mix: 0.0,
@@ -257,47 +247,16 @@ impl EpFx {
     /// ramp, then the wet chain rests (the dry untouched, the filters cleared for the next
     /// raise): the rest begins on its own frame, so a block cut never changes the bits.
     fn process_chorus(&mut self, left: &mut [f32], right: &mut [f32]) {
-        let live = if self.chorus_mix > 0.0 {
-            self.fade_left = self.ramp_frames;
-            left.len()
-        } else {
-            let n = (self.fade_left as usize).min(left.len());
-            self.fade_left -= n as u32;
-            n
-        };
-        let (live_l, rest_l) = left.split_at_mut(live);
-        let (live_r, rest_r) = right.split_at_mut(live);
-        self.run_chorus(live_l, live_r);
-        self.run_chorus(rest_l, rest_r);
-    }
-
-    fn run_chorus(&mut self, left: &mut [f32], right: &mut [f32]) {
-        if left.is_empty() {
-            return;
-        }
-        let idle = self.chorus.begin(self.chorus_mix);
-        if self.resting && !idle {
-            self.low_cut.iter_mut().for_each(Biquad::reset);
-        }
-        self.resting = idle;
-        let (mut wet_l, mut wet_r) = ([0.0; CHORUS_CHUNK], [0.0; CHORUS_CHUNK]);
-        for (l, r) in left
-            .chunks_mut(CHORUS_CHUNK)
-            .zip(right.chunks_mut(CHORUS_CHUNK))
-        {
-            if idle {
-                self.chorus.skip_wet(l, r);
-                continue;
-            }
-            let n = l.len();
-            let (wet_l, wet_r) = (&mut wet_l[..n], &mut wet_r[..n]);
-            self.chorus.render_wet(l, r, wet_l, wet_r);
-            for (side, wet) in [&mut *wet_l, &mut *wet_r].into_iter().enumerate() {
-                wet.iter_mut()
-                    .for_each(|s| *s = self.low_cut[side].process(*s));
-            }
-            self.chorus.mix(l, r, wet_l, wet_r);
-        }
+        let low_cut = &mut self.low_cut;
+        self.chorus
+            .process_with(left, right, self.chorus_mix, |wet_l, wet_r, woke| {
+                if woke {
+                    low_cut.iter_mut().for_each(Biquad::reset);
+                }
+                for (side, wet) in [wet_l, wet_r].into_iter().enumerate() {
+                    wet.iter_mut().for_each(|s| *s = low_cut[side].process(*s));
+                }
+            });
     }
 
     /// The state `frames` of silence would have left, for a host that let the plugin sleep: the
@@ -305,9 +264,6 @@ impl EpFx {
     pub(crate) fn advance(&mut self, frames: u64) {
         self.chorus.advance(frames);
         self.low_cut.iter_mut().for_each(Biquad::reset);
-        self.fade_left = self
-            .fade_left
-            .saturating_sub(u32::try_from(frames).unwrap_or(u32::MAX));
         self.tremolo.advance(frames);
     }
 
@@ -316,8 +272,6 @@ impl EpFx {
         self.drive_stage.reset();
         self.chorus.reset();
         self.low_cut.iter_mut().for_each(Biquad::reset);
-        self.fade_left = 0;
-        self.resting = true;
         self.tremolo.reset();
     }
 }
