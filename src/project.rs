@@ -1682,7 +1682,7 @@ pub(crate) fn lfo_from_data(
     );
     lfo.rate = if d.rate == LFO_RATE_HZ {
         LfoRate::Hz(hz)
-    } else if let Some(index) = lfo::DIVISION_LABELS.iter().position(|l| *l == d.rate) {
+    } else if let Some(index) = note_values::LFO_LABELS.iter().position(|l| *l == d.rate) {
         LfoRate::Synced(Division(index))
     } else {
         warnings.push(tag(&format!("unknown rate \"{}\", using 1 bar", d.rate)));

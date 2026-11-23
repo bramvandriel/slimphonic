@@ -116,57 +116,26 @@ impl Polarity {
     }
 }
 
-/// A tempo-synced cycle length: an index into [`DIVISION_LABELS`], listed
+/// A tempo-synced cycle length: an index into [`note_values::LFO`], listed
 /// slowest first so a clockwise knob is a faster LFO.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Division(pub(crate) usize);
-
-/// What each division is called, slowest first.
-pub(crate) const DIVISION_LABELS: [&str; 19] = [
-    "16 bars", "8 bars", "4 bars", "2 bars", "1 bar", "1/2.", "1/2", "1/2T", "1/4.", "1/4", "1/4T",
-    "1/8.", "1/8", "1/8T", "1/16.", "1/16", "1/16T", "1/32", "1/32T",
-];
-
-/// A division's length in beats (a bar's the meter's), the same order as
-/// [`DIVISION_LABELS`].
-const DIVISION_BEATS: [f64; 19] = [
-    16.0,
-    8.0,
-    4.0,
-    2.0,
-    1.0,
-    3.0,
-    2.0,
-    4.0 / 3.0,
-    1.5,
-    1.0,
-    2.0 / 3.0,
-    0.75,
-    0.5,
-    1.0 / 3.0,
-    0.375,
-    0.25,
-    1.0 / 6.0,
-    0.125,
-    1.0 / 12.0,
-];
 
 impl Division {
     /// One bar, the default.
     pub(crate) const BAR: Division = Division(4);
 
-    pub(crate) fn label(self) -> &'static str {
-        DIVISION_LABELS[self.0.min(DIVISION_LABELS.len() - 1)]
+    fn value(self) -> note_values::NoteValue {
+        note_values::LFO[self.0.min(note_values::LFO.len() - 1)]
     }
 
-    /// The cycle length in beats; the first five entries are bar multiples.
+    pub(crate) fn label(self) -> &'static str {
+        self.value().label
+    }
+
+    /// The cycle length in beats; a bar is the meter's.
     pub(crate) fn beats(self, bar_beats: f32) -> f64 {
-        let index = self.0.min(DIVISION_BEATS.len() - 1);
-        if index < 5 {
-            DIVISION_BEATS[index] * f64::from(bar_beats)
-        } else {
-            DIVISION_BEATS[index]
-        }
+        self.value().quarters(f64::from(bar_beats))
     }
 }
 

@@ -3,7 +3,7 @@
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 44 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 45 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 16 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -37,6 +37,7 @@ look, not one large file.
 | `crates/envelope/` | The one amplitude envelope every bundled instrument plays: an optional start delay (`AdsrParams::delay_secs`, `Stage::Delay`), then AHDSR; `envelope_curve` for the widgets. |
 | `crates/fft/` | A minimal radix-2 Cooley-Tukey FFT for the EQ's spectrum analyzer and Linear Phase convolution. |
 | `crates/idf/` | A minimal reader for MusE Instrument Definition Files: note number to drum name. |
+| `crates/note_values/` | The tempo-synced note values (`LFO`, `CHORUS`, their `_LABELS`; `NoteValue::quarters(quarters_per_bar)`): label plus a length in quarters or in bars, slowest first; index-stable, saved by index or label. |
 | `crates/mix_law/` | One shared dry/wet mixing law (`dry_wet_gains`) so every effect's Mix knob uses the same curve. |
 | `crates/physmod_core/` | Physical-modelling DSP core for Slim Luthier: FDTD and waveguide strings, exciters, bridge, body. |
 | `crates/note_expression/` | A voice's per-note expressions: `NoteExpressions` (pan, tuning, pressure, brightness in CLAP's ranges; neutral is bit-identical and skippable, ramps of about 5 ms that count frames), `balance_gains` (the one pan law) and `Tilt` (brightness as a 2 kHz first-order shelf); no CLAP dependency, no allocation. |
@@ -241,6 +242,11 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   the spectrum analyzers).
 - `idf` / `sfz` — importers for two third-party drum-kit/instrument
   formats (MusE `.idf`, SFZ) the Drum Kit importer reads.
+- `note_values` — the tempo-synced note values a rate knob steps through: `LFO` (19, "16 bars" to
+  "1/32T", labels saved in projects) and `CHORUS` (its "4 bars" to "1/16T" slice), each with a
+  `_LABELS` slice for `RateSpec`. A bar entry scales with the meter through
+  `quarters(quarters_per_bar)`. Never reorder: an index is what gets stored. The Delay's and the
+  Triadic Synth's own lists have not joined yet.
 - `mix_law` — the one shared dry/wet mixing curve.
 - `physmod_core` — the Luthier's physical-modelling string DSP and its
   parameter table (`physmod_core::params`), its canvas geometry

@@ -21,9 +21,7 @@ use super::widgets::{
     widget_state_scope, IntKnob, KnobFormat, KnobSize, RateSpec, RateState, ValueKnob, WidgetState,
     ENVELOPE_GRAB, NAME_FIELD_WIDTH, PANE_MARGIN,
 };
-use crate::automation::lfo::{
-    Division, LfoGenerator, LfoRate, LfoShape, Polarity, DIVISION_LABELS, HZ_RANGE,
-};
+use crate::automation::lfo::{Division, LfoGenerator, LfoRate, LfoShape, Polarity, HZ_RANGE};
 use crate::automation::modes::NEUTRAL_PERCENT;
 use crate::automation::tempo::{factor_of_percent, percent_of_factor};
 use crate::automation::{AutomationLibraryClip, AutomationPoint, ClipMode};
@@ -562,7 +560,7 @@ const FACTORY_NAMES: [&str; 7] = [
     "Square gate 1/8",
 ];
 
-/// Division indices of `DIVISION_LABELS` the presets use.
+/// Division indices of `note_values::LFO_LABELS` the presets use.
 const DIV_2_BARS: usize = 3;
 const DIV_EIGHTH: usize = 12;
 const DIV_QUARTER: usize = 9;
@@ -1068,14 +1066,14 @@ fn moved_baseline(lfo: &LfoGenerator) -> Option<f32> {
 /// The Rate pane's knob: the synced division or the free Hz, through `widgets::rate_control`.
 fn rate_spec(ui: &egui::Ui) -> RateSpec {
     // The readout under the knob is the widest of the division names and "20.00 Hz".
-    let widest = DIVISION_LABELS
+    let widest = note_values::LFO_LABELS
         .iter()
         .copied()
         .chain(["20.00 Hz"])
         .map(|t| text_width(ui, t, egui::TextStyle::Small))
         .fold(0.0, f32::max);
     RateSpec {
-        labels: &DIVISION_LABELS,
+        labels: note_values::LFO_LABELS,
         division_default: Division::BAR.0,
         free_min: *HZ_RANGE.start(),
         free_max: *HZ_RANGE.end(),
