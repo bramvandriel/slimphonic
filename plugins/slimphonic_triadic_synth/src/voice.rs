@@ -245,14 +245,6 @@ impl Voice {
     }
 }
 
-/// Each expression's neutral value, as a host sends it.
-const NEUTRAL_EXPRESSIONS: [(ExpressionKind, f64); 4] = [
-    (ExpressionKind::Pan, 0.5),
-    (ExpressionKind::Tuning, 0.0),
-    (ExpressionKind::Pressure, 0.0),
-    (ExpressionKind::Brightness, 0.5),
-];
-
 /// The keys held in Mono and Legato, oldest first; each key at most once,
 /// so 128 entries always hold them (no allocation).
 #[derive(Clone, Copy)]
@@ -505,6 +497,9 @@ impl AudioState {
                 };
                 voice.start_glide(voice.pitch, key as f64, glide);
                 voice.note = key;
+                // A new note starts neutral, legato or not, by ramps so nothing clicks; its
+                // own expressions follow the note-on.
+                voice.expressions.ramp_to_neutral();
                 if !legato {
                     self.retrigger_voice(idx, velocity);
                 }
@@ -539,6 +534,8 @@ impl AudioState {
                 let voice = &mut self.voices[idx];
                 voice.start_glide(voice.pitch, top as f64, frames);
                 voice.note = top;
+                // Nothing stores a held key's own expressions: it plays neutral.
+                voice.expressions.ramp_to_neutral();
             }
             None => self.release_voice(idx),
         }
@@ -560,11 +557,6 @@ impl AudioState {
         voice.lfo.restart();
         voice.comb_onset = 0.0;
         voice.ramp_velocity(velocity as f32, frames);
-        // The retriggered note starts neutral, by ramps so nothing clicks; its own
-        // expressions follow the note-on.
-        for (kind, neutral) in NEUTRAL_EXPRESSIONS {
-            voice.expressions.set(kind, neutral);
-        }
     }
 
     /// Starts `key` in a free slot (stealing nothing: the caller made the

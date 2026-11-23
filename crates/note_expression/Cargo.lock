@@ -23,4 +23,5 @@ version = "0.1.0"
 dependencies = [
  "alloc_counter",
  "biquad",
+ "decibel",
 ]

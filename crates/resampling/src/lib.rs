@@ -766,6 +766,15 @@ impl Voice {
                 .is_some_and(|end| end.frame - self.playhead < end.fade_span(self.ratio()))
     }
 
+    /// Takes one note expression: at once, or, for a keep-tempo voice, when the audio it acts
+    /// on sounds (its tuning moves the read, which is ahead, so it acts at once).
+    fn express(&mut self, kind: ExpressionKind, value: f64) {
+        match &mut self.kt {
+            Some(kt) if kind != ExpressionKind::Tuning => kt.delayed.push(kt.lead, kind, value),
+            _ => self.expressions.set(kind, value),
+        }
+    }
+
     /// Whether a block has rendered output from the voice: a keep-tempo voice in its lead is
     /// still silent, so cutting it is no click.
     fn has_sounded(&self) -> bool {
@@ -929,9 +938,7 @@ impl Voice {
             };
             if tilt_on {
                 self.expressions.next_brightness();
-                (raw_l, raw_r) = self
-                    .tilt
-                    .process(raw_l, raw_r, self.expressions.tilt_gain());
+                (raw_l, raw_r) = self.tilt_frame(raw_l, raw_r);
             }
             let env = self.envelope.advance() * self.frame_gain();
             if gains_on {
@@ -944,6 +951,18 @@ impl Voice {
             }
             self.playhead += self.ratio() as f64;
         }
+    }
+
+    /// One frame through the brightness tilt. When the ramp lands on neutral the tilt is a
+    /// pass-through, so the filter is cleared instead of fed: it is not fed while neutral, and
+    /// would otherwise leave neutral again with old state.
+    #[inline]
+    fn tilt_frame(&mut self, left: f32, right: f32) -> (f32, f32) {
+        if self.expressions.brightness_is_neutral() {
+            self.tilt.reset();
+            return (left, right);
+        }
+        self.tilt.process(left, right, self.expressions.tilt_gain())
     }
 
     /// Both channels at the playhead.
@@ -1362,7 +1381,7 @@ impl VoicePool {
     /// retunes that hit and no older one still ringing. A field write, real-time safe.
     pub fn express_newest(&mut self, note: u8, kind: ExpressionKind, value: f64) {
         if let Some(voice) = self.newest_mut(note) {
-            voice.expressions.set(kind, value);
+            voice.express(kind, value);
         }
     }
 
@@ -1370,7 +1389,7 @@ impl VoicePool {
     /// region's, right after its note-on; a later pan expression replaces it.
     pub fn pan_newest(&mut self, note: u8, pan: f32) {
         if let Some(voice) = self.newest_mut(note) {
-            voice.expressions.set_pan(pan);
+            voice.express(ExpressionKind::Pan, (f64::from(pan) + 1.0) / 2.0);
         }
     }
 
@@ -1384,7 +1403,7 @@ impl VoicePool {
     ) {
         for voice in &mut self.voices {
             if pick(voice.note, voice.note_id) {
-                voice.expressions.set(kind, value);
+                voice.express(kind, value);
             }
         }
     }

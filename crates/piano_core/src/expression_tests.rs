@@ -303,3 +303,25 @@ fn dense_expression_events_allocate_nothing() {
     assert_eq!(alloc_counter::thread_alloc_count(), allocs);
     assert_eq!(alloc_counter::thread_free_count(), frees);
 }
+
+#[test]
+fn brightness_leaving_neutral_again_starts_from_a_clear_filter() {
+    // Velocity 30 is a layer's centre, where the voice's own tilt is 0.
+    let set = mono();
+    let at = |frame, value| (frame, Ev::Express(40, Kind::Brightness, value));
+    // Up, back to neutral (settled by 3300), up again; against up once at the second frame. From
+    // the first excursion's landing on, the voice itself is untouched, so the two renders only
+    // differ if the filter kept what it held.
+    let twice = play(
+        &set,
+        &on_pan_off(40, 30.0, &[at(AT, 1.0), at(3000, 0.5), at(6000, 1.0)]),
+        &[],
+    );
+    let once = play(&set, &on_pan_off(40, 30.0, &[at(6000, 1.0)]), &[]);
+    assert!(twice.0[3400..] == once.0[3400..], "left");
+    assert!(twice.1[3400..] == once.1[3400..], "right");
+    assert!(
+        twice.0[AT..3000] != once.0[AT..3000],
+        "the first excursion sounds"
+    );
+}

@@ -234,3 +234,80 @@ fn an_expression_sent_after_the_note_off_still_reaches_a_lone_releasing_voice() 
     let ratio = peak(&swelled) / peak(&plain);
     assert!((ratio - 10f32.powf(6.0 / 20.0)).abs() < 0.02, "{ratio}");
 }
+
+/// Sign changes of `x`, a stand-in for pitch.
+fn crossings(x: &[f32]) -> usize {
+    x.windows(2)
+        .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+        .count()
+}
+
+const RAMP: usize = 240;
+const B_KEY: i16 = 64;
+const B_AT: u32 = 1000;
+const LEGATO: f64 = 2.0;
+const MONO: f64 = 1.0;
+
+/// Key A held, key B over it at `B_AT`, in `mode`, with `first` as A's own expressions.
+fn overlap(mode: f64, first: &[(i32, f64)]) -> (Vec<f32>, Vec<f32>) {
+    let mut events = vec![param(PARAM_VOICE_MODE, mode), param(PARAM_SUSTAIN, 1.0)];
+    events.push(On(0, KEY, 1.0));
+    events.extend(first.iter().map(|&(id, v)| Expression(0, KEY, id, v)));
+    events.push(On(B_AT, B_KEY, 1.0));
+    run(&new_synth(), &events)
+}
+
+#[test]
+fn a_legato_note_over_a_panned_one_sounds_neutral_after_the_ramp() {
+    let plain = overlap(LEGATO, &[]);
+    let panned = overlap(LEGATO, &[(PAN, 0.0), (PRESSURE, 1.0)]);
+    let from = B_AT as usize + RAMP + 1;
+    assert_ne!(
+        panned.1[B_AT as usize - 100..B_AT as usize],
+        plain.1[B_AT as usize - 100..B_AT as usize]
+    );
+    assert_eq!(panned.0[from..], plain.0[from..]);
+    assert_eq!(panned.1[from..], plain.1[from..]);
+}
+
+#[test]
+fn a_legato_note_over_a_tuned_one_loses_the_tuning_at_once() {
+    let plain = overlap(LEGATO, &[]);
+    let tuned = overlap(LEGATO, &[(TUNING, 12.0), (PAN, 0.0)]);
+    let window = B_AT as usize + RAMP..B_AT as usize + RAMP + 2000;
+    let (a, b) = (
+        crossings(&tuned.0[window.clone()]),
+        crossings(&plain.0[window]),
+    );
+    assert!(
+        a.abs_diff(b) * 20 < b,
+        "tuned {a} against plain {b}: an octave up would double"
+    );
+}
+
+#[test]
+fn mono_gliding_back_to_a_held_key_plays_it_neutral() {
+    // A, then B over it (mono), then B off at 2200: the voice returns to A, which plays neutral
+    // whatever its own note-on said.
+    let run_back = |first: &[(i32, f64)]| {
+        let mut events = vec![param(PARAM_VOICE_MODE, MONO), param(PARAM_SUSTAIN, 1.0)];
+        events.push(On(0, KEY, 1.0));
+        events.push(On(B_AT, B_KEY, 1.0));
+        events.extend(first.iter().map(|&(id, v)| Expression(B_AT, B_KEY, id, v)));
+        events.push(Off(2200, B_KEY));
+        run(&new_synth(), &events)
+    };
+    let plain = run_back(&[]);
+    let from = 2200 + RAMP + 1;
+    let panned = run_back(&[(PAN, 0.0), (PRESSURE, 1.0)]);
+    assert!(panned.1[1900..2200] != plain.1[1900..2200], "B was panned");
+    assert!(panned.0[from..] == plain.0[from..] && panned.1[from..] == plain.1[from..]);
+    // A tuned B shifts the phase, so the pitch is compared by its zero crossings.
+    let tuned = run_back(&[(TUNING, 12.0)]);
+    let window = from..from + 1500;
+    let (a, b) = (
+        crossings(&tuned.0[window.clone()]),
+        crossings(&plain.0[window]),
+    );
+    assert!(a.abs_diff(b) * 20 < b, "tuned {a} against plain {b}");
+}

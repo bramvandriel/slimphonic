@@ -462,9 +462,11 @@ pub(crate) struct PadVoice {
     /// layer's.
     widths: Vec<f32>,
     layers: Vec<Layer>,
-    /// The pools the newest attack started, for its note expressions;
-    /// capacity `layers.len()`, never grown.
-    last_hit: Vec<usize>,
+    /// The newest attack's hit number, whose voices (ids from `hit_id`) the note's
+    /// expressions reach.
+    attack_hit: u64,
+    /// The values the note's expressions last took, for a release layer starting later.
+    expressed: [(resampling::ExpressionKind, Option<f64>); 4],
     /// The note-on's velocity, for a release layer.
     last_velocity: f32,
     /// Whether any layer has an `off_by` (most kits have none).
@@ -477,6 +479,14 @@ pub(crate) struct PadVoice {
     /// segment however many samples it holds.
     sounding: bool,
 }
+
+/// The four note expressions.
+const EXPRESSIONS: [resampling::ExpressionKind; 4] = [
+    resampling::ExpressionKind::Pan,
+    resampling::ExpressionKind::Tuning,
+    resampling::ExpressionKind::Pressure,
+    resampling::ExpressionKind::Brightness,
+];
 
 /// A voice's id in its pool: the hit that started it and its layer.
 fn hit_id(hit: u64, layer: usize) -> i64 {
@@ -554,7 +564,8 @@ impl PadVoice {
             pools: Vec::new(),
             widths: Vec::new(),
             layers: Vec::new(),
-            last_hit: Vec::new(),
+            attack_hit: 0,
+            expressed: EXPRESSIONS.map(|kind| (kind, None)),
             last_velocity: 0.0,
             has_off_by: false,
             hits: 0,
@@ -609,7 +620,6 @@ impl PadVoice {
                 picked: false,
             });
         }
-        pad.last_hit = Vec::with_capacity(pad.layers.len());
         (pad, report)
     }
 
@@ -730,13 +740,14 @@ impl PadVoice {
         release: bool,
     ) {
         let velocity = self.last_velocity;
-        if !release {
-            self.last_hit.clear();
-        }
         let tune = params.tune_semitones.get().round();
         let mode = params.mode();
         self.hits = self.hits.wrapping_add(1);
         let hit = self.hits;
+        if !release {
+            self.attack_hit = hit;
+            self.expressed = EXPRESSIONS.map(|kind| (kind, None));
+        }
         let steal_frames = (STEAL_FADE_SECS * sample_rate).round() as usize;
         for index in 0..self.layers.len() {
             let layer = &self.layers[index];
@@ -788,6 +799,14 @@ impl PadVoice {
             if rules.pan != 0.0 {
                 pool.pan_newest(PAD_VOICE_NOTE, rules.pan);
             }
+            if release {
+                // The note's own values, as its attack has them now.
+                for &(kind, value) in &self.expressed {
+                    if let Some(value) = value {
+                        pool.express_newest(PAD_VOICE_NOTE, kind, value);
+                    }
+                }
+            }
             if layer.filtered {
                 let filter = layer.rules.voice_filter(velocity, sample_rate);
                 pool.filter_newest(PAD_VOICE_NOTE, filter);
@@ -801,9 +820,6 @@ impl PadVoice {
                 pool.delay_newest(PAD_VOICE_NOTE, frames);
             }
             self.sounding = true;
-            if !release && self.last_hit.len() < self.last_hit.capacity() {
-                self.last_hit.push(sample);
-            }
         }
     }
 
@@ -814,12 +830,16 @@ impl PadVoice {
         self.sounding = false;
     }
 
-    /// A note's own pan, tuning, pressure or brightness, on the hits its note-on just
-    /// started. They come on top of the pad's own Tune and Pan (applied per pad, outside the
+    /// A note's own pan, tuning, pressure or brightness, on the hit its note-on just
+    /// started (every layer of it, even two on one sample). They come on top of the pad's own Tune and Pan (applied per pad, outside the
     /// voices), and replace an SFZ region's pan, as the note's own.
     pub(crate) fn express(&mut self, kind: resampling::ExpressionKind, value: f64) {
-        for &sample in &self.last_hit {
-            self.pools[sample].express_newest(PAD_VOICE_NOTE, kind, value);
+        if let Some(slot) = self.expressed.iter_mut().find(|(k, _)| *k == kind) {
+            slot.1 = Some(value);
+        }
+        let hit = self.attack_hit;
+        for pool in &mut self.pools {
+            pool.express_where(|_, id| hit_of(id).0 == hit, kind, value);
         }
     }
 

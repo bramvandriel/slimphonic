@@ -214,3 +214,53 @@ fn dense_expression_events_allocate_nothing() {
     assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
     assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
 }
+
+#[test]
+fn two_layers_of_one_hit_on_the_same_sample_both_take_the_pan() {
+    let dir = temp_dir("pan_two_layers");
+    let wav = shaped_wav(&dir, "steady.wav", |_| 0.3);
+    let plugin = kit();
+    load(&plugin, 0, &[layer(&wav), layer(&wav)]);
+    let (left, right) = run(&plugin, &[On(0, KEY, 1.0), Expression(AT, KEY, PAN, 0.0)]);
+    assert!(
+        left[AT as usize + 240] > 0.5,
+        "both layers sound on the left"
+    );
+    assert!(
+        right[AT as usize + 240..].iter().all(|&s| s == 0.0),
+        "the right is silent"
+    );
+}
+
+#[test]
+fn a_release_layer_takes_the_panned_notes_values() {
+    let dir = temp_dir("pan_release");
+    let (attack, release) = (
+        shaped_wav(&dir, "attack.wav", |_| 0.1),
+        shaped_wav(&dir, "release.wav", |_| 0.5),
+    );
+    let plugin = kit();
+    load(
+        &plugin,
+        0,
+        &[
+            layer(&attack),
+            ClapDrumkitLayer {
+                trigger_release: 1,
+                ..layer(&release)
+            },
+        ],
+    );
+    let (left, right) = run(
+        &plugin,
+        &[
+            On(0, KEY, 1.0),
+            Expression(0, KEY, PAN, 0.0),
+            Expression(0, KEY, PRESSURE, 1.0),
+            Off(1000, KEY),
+        ],
+    );
+    let swell = 10f32.powf(6.0 / 20.0);
+    assert!((left[1100] - 0.6 * swell).abs() < 1e-3, "{}", left[1100]);
+    assert!(right.iter().all(|&s| s == 0.0), "the release is panned too");
+}

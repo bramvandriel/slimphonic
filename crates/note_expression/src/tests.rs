@@ -160,7 +160,7 @@ fn the_tilt_gain_follows_the_offset_geometrically_and_lands_on_the_target() {
         last = e.tilt_gain();
     }
     assert_eq!(e.next_brightness(), 1.0);
-    assert_eq!(e.tilt_gain(), 10f32.powf(0.6));
+    assert!((e.tilt_gain() / 10f32.powf(0.6) - 1.0).abs() < 1e-6);
     e.set(Kind::Brightness, 0.5);
     for _ in 0..RAMP {
         e.next_brightness();
@@ -233,4 +233,91 @@ fn a_reset_makes_a_note_neutral_again() {
     e.reset();
     assert!(e.is_neutral());
     assert_eq!(e.next_gains(), (1.0, 1.0));
+}
+
+#[test]
+fn the_cutoff_ratio_follows_two_to_the_three_o_and_lands_exactly() {
+    let mut e = started();
+    e.set(Kind::Brightness, 1.0);
+    for i in 0..RAMP {
+        let o = e.next_brightness();
+        let exact = 2f64.powf(3.0 * f64::from(o));
+        let got = f64::from(e.cutoff_ratio());
+        assert!(
+            (got / exact - 1.0).abs() < 1e-4,
+            "frame {i}: {got} vs {exact}"
+        );
+    }
+    assert_eq!(e.next_brightness(), 1.0);
+    assert_eq!(e.cutoff_ratio(), 8.0);
+    e.set(Kind::Brightness, 0.0);
+    for _ in 0..=RAMP {
+        e.next_brightness();
+    }
+    assert_eq!(e.cutoff_ratio(), 0.125);
+    e.set(Kind::Brightness, 0.5);
+    for _ in 0..=RAMP {
+        e.next_brightness();
+    }
+    assert_eq!(e.cutoff_ratio(), 1.0);
+}
+
+#[test]
+fn a_brightness_retarget_mid_ramp_is_continuous_and_lands_exactly() {
+    let mut e = started();
+    e.set(Kind::Brightness, 1.0);
+    let mut last = (1.0f32, 1.0f32);
+    for _ in 0..RAMP / 2 {
+        e.next_brightness();
+        last = (e.tilt_gain(), e.cutoff_ratio());
+    }
+    e.set(Kind::Brightness, 0.0);
+    // The first frame after the retarget moves by about one step of the new ramp, not a jump.
+    e.next_brightness();
+    let step = 8.0f32.powf(2.0 / RAMP as f32);
+    assert!(
+        (e.cutoff_ratio() / last.1 - 1.0).abs() < step - 1.0 + 1e-3,
+        "cutoff jumped: {} to {}",
+        last.1,
+        e.cutoff_ratio()
+    );
+    assert!((e.tilt_gain() / last.0 - 1.0).abs() < 0.01, "tilt jumped");
+    // The rest of the new ramp stays on the law.
+    for i in 0..RAMP {
+        let o = e.next_brightness();
+        let exact = 2f64.powf(3.0 * f64::from(o));
+        assert!(
+            (f64::from(e.cutoff_ratio()) / exact - 1.0).abs() < 1e-3,
+            "frame {i}"
+        );
+    }
+    assert!((e.tilt_gain() / 10f32.powf(-0.6) - 1.0).abs() < 1e-6);
+    assert_eq!(e.cutoff_ratio(), 0.125);
+}
+
+#[test]
+fn ramping_to_neutral_clears_the_tuning_at_once_and_the_rest_over_a_ramp() {
+    let mut e = started();
+    for (kind, value) in [
+        (Kind::Pan, 0.0),
+        (Kind::Tuning, 12.0),
+        (Kind::Pressure, 1.0),
+        (Kind::Brightness, 1.0),
+    ] {
+        e.set(kind, value);
+    }
+    for _ in 0..=RAMP {
+        e.next_gains();
+        e.next_brightness();
+    }
+    e.ramp_to_neutral();
+    assert_eq!(e.tune_ratio(), 1.0);
+    assert!(!e.is_neutral());
+    for _ in 0..=RAMP {
+        e.next_gains();
+        e.next_brightness();
+    }
+    assert!(e.is_neutral());
+    assert_eq!(e.next_gains(), (1.0, 1.0));
+    assert_eq!(e.tilt_gain(), 1.0);
 }

@@ -5,10 +5,12 @@
 //! the work.
 //!
 //! Real-time safe: no allocation, no lock. Transcendental maths (`powf`) runs on an event
-//! only; per frame there are ramps (linear, and a geometric one for the tilt's gain, one
-//! multiply) that count frames, so the result does not depend on how a host cuts blocks.
+//! only; per frame there are ramps (linear, and geometric ones for the tilt's gain and the
+//! cutoff factor, one multiply each) that count frames, so the result does not depend on how a host cuts blocks.
 
 mod tilt;
+
+use decibel::db_to_gain;
 
 pub use tilt::{Tilt, TILT_CORNER_HZ};
 
@@ -34,6 +36,8 @@ const RAMP_SECS: f32 = 0.005;
 const TUNING_LIMIT: f64 = 48.0;
 /// The swell at pressure 1.
 const PRESSURE_DB: f32 = 6.0;
+/// The filter cutoff's swing at brightness 1 (and its drop at 0), in octaves.
+const CUTOFF_OCTAVES: f32 = 3.0;
 /// The tilt's gain above its corner at brightness 1 (and its cut at 0).
 const TILT_DB: f32 = 12.0;
 
@@ -81,6 +85,45 @@ impl Ramp {
     }
 }
 
+/// A ramp that multiplies by a constant ratio per frame, for a quantity that is an exponential
+/// of the linear brightness offset (it needs no `powf` per frame). It runs beside the offset's
+/// own [`Ramp`] and ends on the frame that one ends on.
+#[derive(Clone, Copy, Debug)]
+struct Geometric {
+    now: f32,
+    target: f32,
+    ratio: f32,
+}
+
+impl Geometric {
+    const fn at(value: f32) -> Self {
+        Self {
+            now: value,
+            target: value,
+            ratio: 1.0,
+        }
+    }
+
+    fn aim(&mut self, target: f32, frames: u32, ramping: bool) {
+        self.target = target;
+        if ramping {
+            self.ratio = (target / self.now).powf(1.0 / frames as f32);
+        } else {
+            self.now = target;
+            self.ratio = 1.0;
+        }
+    }
+
+    #[inline]
+    fn next(&mut self, last: bool) {
+        self.now = if last {
+            self.target
+        } else {
+            self.now * self.ratio
+        };
+    }
+}
+
 /// One voice's expressions. `Copy`: a pool keeps a neutral one made for its sample rate and
 /// hands each new voice a copy.
 #[derive(Clone, Copy, Debug)]
@@ -93,13 +136,11 @@ pub struct NoteExpressions {
     tune_semitones: f32,
     gain_l: Ramp,
     gain_r: Ramp,
-    /// Brightness offset `o = 2v - 1`, linear; the tilt's gain `10^(12 o / 20)` follows it
-    /// geometrically (a linear `o` makes the gain a constant ratio per frame), so the tilt
-    /// needs no `powf` per frame.
+    /// Brightness offset `o = 2v - 1`, linear; the tilt's gain `10^(12 o / 20)` and the
+    /// cutoff factor `2^(3 o)` follow it geometrically.
     offset: Ramp,
-    tilt_gain: f32,
-    tilt_gain_target: f32,
-    tilt_ratio: f32,
+    tilt_gain: Geometric,
+    cutoff_ratio: Geometric,
     /// No frame has used the values yet: a value set now is the voice's starting value, not
     /// a change to ramp to (a hit's pan arrives right after its note-on).
     fresh: bool,
@@ -129,9 +170,8 @@ impl NoteExpressions {
             gain_l: Ramp::at(1.0),
             gain_r: Ramp::at(1.0),
             offset: Ramp::at(0.0),
-            tilt_gain: 1.0,
-            tilt_gain_target: 1.0,
-            tilt_ratio: 1.0,
+            tilt_gain: Geometric::at(1.0),
+            cutoff_ratio: Geometric::at(1.0),
             fresh: true,
         }
     }
@@ -162,15 +202,25 @@ impl NoteExpressions {
             Kind::Brightness => {
                 let offset = (value.clamp(0.0, 1.0) * 2.0 - 1.0) as f32;
                 self.offset.aim(offset, self.ramp_frames, self.fresh);
-                self.tilt_gain_target = db_to_gain(TILT_DB * offset);
-                if self.fresh || self.offset.left == 0 {
-                    self.tilt_gain = self.tilt_gain_target;
-                    self.tilt_ratio = 1.0;
-                } else {
-                    self.tilt_ratio = (self.tilt_gain_target / self.tilt_gain)
-                        .powf(1.0 / self.ramp_frames as f32);
-                }
+                let ramping = self.offset.left > 0;
+                self.tilt_gain
+                    .aim(db_to_gain(TILT_DB * offset), self.ramp_frames, ramping);
+                self.cutoff_ratio
+                    .aim((CUTOFF_OCTAVES * offset).exp2(), self.ramp_frames, ramping);
             }
+        }
+    }
+
+    /// Every expression back to neutral on a voice that keeps sounding (a legato or glide-back
+    /// note-on): pan, pressure and brightness ramp, tuning steps.
+    pub fn ramp_to_neutral(&mut self) {
+        for (kind, neutral) in [
+            (Kind::Pan, 0.5),
+            (Kind::Tuning, 0.0),
+            (Kind::Pressure, 0.0),
+            (Kind::Brightness, 0.5),
+        ] {
+            self.set(kind, neutral);
         }
     }
 
@@ -217,12 +267,9 @@ impl NoteExpressions {
     #[inline]
     pub fn next_brightness(&mut self) -> f32 {
         if self.offset.left > 0 {
-            let done = self.offset.left == 1;
-            self.tilt_gain = if done {
-                self.tilt_gain_target
-            } else {
-                self.tilt_gain * self.tilt_ratio
-            };
+            let last = self.offset.left == 1;
+            self.tilt_gain.next(last);
+            self.cutoff_ratio.next(last);
         }
         self.offset.next()
     }
@@ -230,7 +277,13 @@ impl NoteExpressions {
     /// `10^(12 o / 20)` for the offset [`Self::next_brightness`] last returned.
     #[inline]
     pub fn tilt_gain(&self) -> f32 {
-        self.tilt_gain
+        self.tilt_gain.now
+    }
+
+    /// `2^(3 o)`, the factor on a filter's cutoff, for the same offset.
+    #[inline]
+    pub fn cutoff_ratio(&self) -> f32 {
+        self.cutoff_ratio.now
     }
 
     /// Whether pan and pressure leave the gains at exactly 1 (the voice may skip the multiply).
@@ -239,6 +292,7 @@ impl NoteExpressions {
         self.pan == 0.0
             && self.pressure_db == 0.0
             && self.gain_l.left == 0
+            && self.gain_r.left == 0
             && self.gain_l.now == 1.0
             && self.gain_r.now == 1.0
     }
@@ -253,10 +307,6 @@ impl NoteExpressions {
     pub fn is_neutral(&self) -> bool {
         self.tune_ratio == 1.0 && self.gains_are_unity() && self.brightness_is_neutral()
     }
-}
-
-fn db_to_gain(db: f32) -> f32 {
-    10f32.powf(db / 20.0)
 }
 
 #[cfg(test)]

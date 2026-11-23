@@ -661,8 +661,8 @@ impl Voice {
             !self.expressions.gains_are_unity(),
             !self.expressions.brightness_is_neutral(),
         );
-        // Brightness scales the cutoff by 2^(3 o); the power is taken when the ramp moves it.
-        let (mut bright_offset, mut bright_ratio) = (0.0f32, 1.0f64);
+        // Brightness scales the cutoff by 2^(3 o), a ratio the expressions ramp geometrically.
+        let mut bright_ratio = 1.0f64;
         let mut freq = pitch_hz(self.pitch + tune);
         let mut base_dt = osc_dts(freq, block);
         let mut chain = ModChain {
@@ -770,11 +770,8 @@ impl Voice {
 
             // Counted every frame whatever the filter, so the ramp does not depend on it.
             if bright_on {
-                let offset = self.expressions.next_brightness();
-                if offset != bright_offset {
-                    bright_offset = offset;
-                    bright_ratio = pow2(3.0 * f64::from(offset));
-                }
+                self.expressions.next_brightness();
+                bright_ratio = f64::from(self.expressions.cutoff_ratio());
             }
 
             match self.filter_kind {

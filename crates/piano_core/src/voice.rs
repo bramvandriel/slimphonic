@@ -390,6 +390,11 @@ impl Voice {
                 self.tilt
             } else {
                 self.expressions.next_brightness();
+                if self.tilt == 0.0 && self.expressions.brightness_is_neutral() {
+                    // Landed on neutral: this filter is not fed from here on, so clear what it
+                    // held, for the next time brightness leaves.
+                    self.high_pass.iter_mut().for_each(Biquad::reset);
+                }
                 (1.0 + self.tilt) * self.expressions.tilt_gain() - 1.0
             };
             if tilt != 0.0 {

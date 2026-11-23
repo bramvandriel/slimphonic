@@ -76,6 +76,65 @@ pub(crate) enum Mode {
     Stretch(Box<KeepTempoStretcher>, f64),
 }
 
+/// How many changes can be in flight through one voice's latency (about 70 ms at 48 kHz).
+const DELAYED_EXPRESSIONS: usize = 96;
+
+/// A keep-tempo voice's pan, pressure and brightness changes in flight: the audio they act on
+/// is `lead` frames old, so each lands `lead` frames after the host's frame, as the note-off
+/// does. A fixed ring in arrival order, counted on the voice's own frame clock, so nothing is
+/// reordered and no block cut matters. Past [`DELAYED_EXPRESSIONS`] in flight (over a point per
+/// millisecond, the three kinds together) a new change replaces the newest of its kind: a lane
+/// that dense loses points between its ends, never its last value.
+pub(crate) struct DelayedExpressions {
+    /// Output frames this voice has run, counted in its render loop.
+    clock: u64,
+    ring: [(u64, ExpressionKind, f32); DELAYED_EXPRESSIONS],
+    head: usize,
+    len: usize,
+}
+
+impl DelayedExpressions {
+    pub(crate) fn new() -> Self {
+        Self {
+            clock: 0,
+            ring: [(0, ExpressionKind::Pan, 0.0); DELAYED_EXPRESSIONS],
+            head: 0,
+            len: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, lead: usize, kind: ExpressionKind, value: f64) {
+        let entry = (self.clock + lead as u64, kind, value as f32);
+        if self.len < DELAYED_EXPRESSIONS {
+            self.ring[(self.head + self.len) % DELAYED_EXPRESSIONS] = entry;
+            self.len += 1;
+            return;
+        }
+        let mut newest = (0..self.len)
+            .rev()
+            .map(|i| (self.head + i) % DELAYED_EXPRESSIONS);
+        if let Some(slot) = newest.find(|&i| self.ring[i].1 == kind) {
+            self.ring[slot].2 = entry.2;
+        }
+    }
+
+    /// The oldest change due at the current frame, if any.
+    fn pop_due(&mut self) -> Option<(ExpressionKind, f64)> {
+        let (due, kind, value) = self.ring[self.head];
+        if self.len == 0 || due > self.clock {
+            return None;
+        }
+        self.head = (self.head + 1) % DELAYED_EXPRESSIONS;
+        self.len -= 1;
+        Some((kind, f64::from(value)))
+    }
+
+    /// The voice has rendered one more frame.
+    fn next_frame(&mut self) {
+        self.clock += 1;
+    }
+}
+
 pub(crate) struct KeepTempoVoice {
     /// Source frames per output frame at the root's pitch (the sample-rate ratio).
     pub(crate) speed: f32,
@@ -91,6 +150,8 @@ pub(crate) struct KeepTempoVoice {
     /// Output frames before the envelope starts.
     pub(crate) env_lead: usize,
     pub(crate) release_in: Option<usize>,
+    /// Pan, pressure and brightness changes still to land.
+    pub(crate) delayed: DelayedExpressions,
     pub(crate) source_ended: bool,
     /// Output frames until the stretcher's tail is out, once the source has ended.
     pub(crate) drain: Option<usize>,
@@ -165,6 +226,7 @@ impl VoicePool {
                 pre: 0,
                 env_lead: lead,
                 release_in: None,
+                delayed: DelayedExpressions::new(),
                 source_ended: false,
                 drain: None,
             });
@@ -395,11 +457,10 @@ impl Voice {
             return;
         };
         // Expressions only change between blocks: what is neutral now stays so for this call.
-        let (gains_on, tilt_on) = (
+        let (mut gains_on, mut tilt_on) = (
             !self.expressions.gains_are_unity(),
             !self.expressions.brightness_is_neutral(),
         );
-        self.expressions.begin_playing();
         let mut done = 0;
         while done < n {
             if self.envelope.is_finished() || kt.drain == Some(0) {
@@ -468,6 +529,17 @@ impl Voice {
                         kt.release_in = Some(c - 1);
                     }
                 }
+                let mut landed = false;
+                while let Some((kind, value)) = kt.delayed.pop_due() {
+                    self.expressions.set(kind, value);
+                    landed = true;
+                }
+                if landed {
+                    // Expressions land between frames here, not between blocks.
+                    gains_on |= !self.expressions.gains_are_unity();
+                    tilt_on |= !self.expressions.brightness_is_neutral();
+                }
+                kt.delayed.next_frame();
                 if kt.env_lead > 0 {
                     kt.env_lead -= 1;
                     continue;
@@ -475,11 +547,13 @@ impl Voice {
                 if self.envelope.is_finished() {
                     break;
                 }
+                // Values that landed before this first sounding frame were its starting values.
+                self.expressions.begin_playing();
                 let env = self.envelope.advance() * self.fade_gain();
                 let (mut l, mut r) = (dry_l[i], dry_r[i]);
                 if tilt_on {
                     self.expressions.next_brightness();
-                    (l, r) = self.tilt.process(l, r, self.expressions.tilt_gain());
+                    (l, r) = self.tilt_frame(l, r);
                 }
                 if gains_on {
                     let (gain_l, gain_r) = self.expressions.next_gains();

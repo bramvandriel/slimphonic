@@ -116,8 +116,15 @@ fn each_expression_changes_the_output_from_its_frame_and_not_before() {
             assert!(moved, "{kind:?} after, keep tempo {keep_tempo}");
         }
         let hard_left = render(&source, keep_tempo, &[(AT, ExpressionKind::Pan, 0.0)], &[]);
+        // A keep-tempo voice's pan lands when the audio it acts on sounds.
+        let lands = AT
+            + if keep_tempo {
+                keep_tempo_latency(RATE as u32)
+            } else {
+                0
+            };
         assert!(
-            hard_left.1[AT + 400..].iter().all(|&x| x == 0.0),
+            hard_left.1[lands + 400..].iter().all(|&x| x == 0.0),
             "right silent after the ramp"
         );
         assert_eq!(hard_left.0[AT..], plain.0[AT..], "left untouched");
@@ -169,4 +176,74 @@ fn tuning_goes_into_the_ratio_the_anti_aliasing_cutoff_reads() {
     pool.note_on(60, 0, 1.5, AdsrParams::default(), 1.0);
     pool.express_newest(60, ExpressionKind::Tuning, 12.0);
     assert_eq!(pool.max_active_playback_ratio(), Some(3.0));
+}
+
+/// Source frames in which `sine` repeats, so a render is the same one period later.
+const PERIOD: usize = 64;
+
+fn sine(len: usize) -> Vec<f32> {
+    (0..len)
+        .map(|i| 0.5 * (std::f32::consts::TAU * (i % PERIOD) as f32 / PERIOD as f32).sin())
+        .collect()
+}
+
+#[test]
+fn a_keep_tempo_voice_lands_its_changes_a_lead_after_their_frame_in_order() {
+    let lead = keep_tempo_latency(RATE as u32);
+    let source = noise(11, 40_000);
+    // Dense points (exact in f32) of every delayed kind, 93 in flight at once, the first with the note-on.
+    let events: Vec<_> = (0..90)
+        .flat_map(|k| {
+            let at = k * 100;
+            let t = (k % 9) as f64 / 8.0;
+            [
+                (at, ExpressionKind::Pan, t),
+                (at + 3, ExpressionKind::Pressure, 1.0 - t),
+                (at + 5, ExpressionKind::Brightness, t),
+            ]
+        })
+        .collect();
+    let plain = render(&source, false, &events, &[]);
+    let kept = render(&source, true, &events, &[]);
+    // At pitch 1 the voice is the plain one `lead` frames late, expressions included.
+    assert!(kept.0[lead..] == plain.0[..FRAMES - lead], "left");
+    assert!(kept.1[lead..] == plain.1[..FRAMES - lead], "right");
+}
+
+#[test]
+fn a_keep_tempo_pan_step_changes_the_output_from_a_lead_after_its_frame() {
+    let lead = keep_tempo_latency(RATE as u32);
+    let ones = vec![1.0f32; 40_000];
+    let plain = render(&ones, true, &[], &[]);
+    let (_, right) = render(&ones, true, &[(AT, ExpressionKind::Pan, 0.0)], &[]);
+    assert!(right[..AT + lead] == plain.1[..AT + lead], "not early");
+    assert!(right[AT + lead] < plain.1[AT + lead], "starts at the lead");
+    assert_eq!(right[AT + lead + 240], 0.0);
+}
+
+#[test]
+fn more_changes_in_flight_than_the_ring_holds_still_land_the_last_value() {
+    let ones = vec![1.0f32; 40_000];
+    let events: Vec<_> = (0..300)
+        .map(|k| (AT + k * 10, ExpressionKind::Pan, (k % 2) as f64))
+        .chain([(AT + 3000, ExpressionKind::Pan, 0.0)])
+        .collect();
+    let (_, right) = render(&ones, true, &events, &[]);
+    assert_eq!(right[FRAMES - 1], 0.0);
+}
+
+#[test]
+fn a_tilt_that_starts_again_after_neutral_starts_from_a_clear_filter() {
+    let source = sine(20_000);
+    // Brightness up at 1024, back to neutral, up again a whole number of periods later.
+    let (up, down, again) = (1024, 2048, 1024 + 64 * 40);
+    let events = [
+        (up, ExpressionKind::Brightness, 1.0),
+        (down, ExpressionKind::Brightness, 0.5),
+        (again, ExpressionKind::Brightness, 1.0),
+    ];
+    let (l, r) = render(&source, false, &events, &[]);
+    let span = 0..400;
+    assert!(l[up..][span.clone()] == l[again..][span.clone()], "left");
+    assert!(r[up..][span.clone()] == r[again..][span], "right");
 }
