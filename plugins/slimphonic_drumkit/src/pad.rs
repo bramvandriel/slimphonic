@@ -458,9 +458,6 @@ pub(crate) struct PadVoice {
     samples: Vec<SampleAsset>,
     /// One per sample, its hits' voices.
     pools: Vec<VoicePool>,
-    /// Each pool's stereo width (`ClapDrumkitLayer::width`), its first
-    /// layer's.
-    widths: Vec<f32>,
     layers: Vec<Layer>,
     /// The newest attack's hit number, whose voices (ids from `hit_id`) the note's
     /// expressions reach.
@@ -553,6 +550,25 @@ fn limit_hits(
     }
 }
 
+/// `asset` with a layer's own placement baked in, in SFZ's order: the pan's balance, then the
+/// width on mid and side. A note's own Pan comes after, on the voice. An unplaced layer (a
+/// mono sample's width is moot) keeps its asset untouched.
+fn placed(asset: &SampleAsset, pan: f32, width: f32) -> SampleAsset {
+    if pan == 0.0 && (width == 1.0 || asset.channels < 2) {
+        return asset.clone();
+    }
+    let (gain_l, gain_r) = note_expression::balance_gains(pan);
+    let channel = |c: usize| c.min(asset.channels as usize - 1);
+    let mut data = Vec::with_capacity(asset.frame_count() * 2);
+    for frame in 0..asset.frame_count() as i64 {
+        let l = asset.read_edited(channel(0), frame) * gain_l;
+        let r = asset.read_edited(channel(1), frame) * gain_r;
+        let (mid, side) = (0.5 * (l + r), 0.5 * (l - r) * width);
+        data.extend([mid + side, mid - side]);
+    }
+    SampleAsset::new(2, asset.sample_rate, data)
+}
+
 /// What `PadVoice::build` could not load: the first path that failed.
 pub(crate) struct BuildReport {
     pub(crate) first_missing: Option<String>,
@@ -564,7 +580,6 @@ impl PadVoice {
         Self {
             samples: Vec::new(),
             pools: Vec::new(),
-            widths: Vec::new(),
             layers: Vec::new(),
             attack_hit: 0,
             release_hit: 0,
@@ -577,7 +592,8 @@ impl PadVoice {
     }
 
     /// Decodes `specs`' samples (main thread) through `decode(path, end)`:
-    /// one asset per distinct file and end, a voice pool for each. A layer
+    /// one asset per distinct file, end and placement (a layer's pan and width are baked into
+    /// its asset), a voice pool for each. A layer
     /// whose file does not decode is left out; the report names the first.
     pub(crate) fn build(
         specs: &[LayerSpec],
@@ -588,30 +604,43 @@ impl PadVoice {
         let mut report = BuildReport {
             first_missing: None,
         };
-        let mut keys: Vec<(&str, u32)> = Vec::new();
+        let mut keys: Vec<(&str, u32, f32, f32)> = Vec::new();
+        // The decoded files, dropped when `build` returns; each pool keeps only its baked copy.
+        let mut sources: Vec<((&str, u32), SampleAsset)> = Vec::new();
         for spec in specs {
             let sample = if spec.path.is_empty() {
                 None
             } else {
-                let key = (spec.path.as_str(), spec.rules.0.end);
+                let (pan, width) = (spec.rules.0.pan, spec.rules.0.width);
+                let key = (spec.path.as_str(), spec.rules.0.end, pan, width);
                 match keys.iter().position(|k| *k == key) {
                     Some(index) => Some(index),
-                    None => match decode(&spec.path, spec.rules.0.end) {
-                        Ok(asset) => {
-                            keys.push(key);
-                            pad.samples.push(asset);
-                            pad.pools
-                                .push(VoicePool::new(PAD_VOICE_CAPACITY, sample_rate));
-                            pad.widths.push(spec.rules.0.width.clamp(-1.0, 1.0));
-                            Some(keys.len() - 1)
+                    None => {
+                        let file = (spec.path.as_str(), spec.rules.0.end);
+                        // One decode per file and end, however many placements bake from it.
+                        let source = match sources.iter().position(|s| s.0 == file) {
+                            Some(at) => Ok(&sources[at].1),
+                            None => decode(file.0, file.1).map(|asset| {
+                                sources.push((file, asset));
+                                &sources[sources.len() - 1].1
+                            }),
+                        };
+                        match source {
+                            Ok(asset) => {
+                                keys.push(key);
+                                pad.samples.push(placed(asset, pan, width));
+                                pad.pools
+                                    .push(VoicePool::new(PAD_VOICE_CAPACITY, sample_rate));
+                                Some(keys.len() - 1)
+                            }
+                            Err(_) => {
+                                report
+                                    .first_missing
+                                    .get_or_insert_with(|| spec.path.clone());
+                                continue;
+                            }
                         }
-                        Err(_) => {
-                            report
-                                .first_missing
-                                .get_or_insert_with(|| spec.path.clone());
-                            continue;
-                        }
-                    },
+                    }
                 }
             };
             pad.has_off_by |= spec.rules.0.off_by != 0;
@@ -805,9 +834,6 @@ impl PadVoice {
                 start,
                 gain,
             );
-            if rules.pan != 0.0 {
-                pool.pan_newest(PAD_VOICE_NOTE, rules.pan);
-            }
             if release {
                 // The note's own values, as its attack has them now.
                 for &(kind, value) in &self.expressed {
@@ -841,7 +867,8 @@ impl PadVoice {
 
     /// A note's own pan, tuning, pressure or brightness, on the hit its note-on just
     /// started and the release hit its note-off started (every layer of them, even two on one sample). They come on top of the pad's own Tune and Pan (applied per pad, outside the
-    /// voices), and replace an SFZ region's pan, as the note's own.
+    /// voices); a note's Pan places the voice after its layer's own pan and width (baked into
+    /// the sample), as SFZ's `position`.
     pub(crate) fn express(&mut self, kind: resampling::ExpressionKind, value: f64) {
         if let Some(slot) = self.expressed.iter_mut().find(|(k, _)| *k == kind) {
             slot.1 = Some(value);
@@ -866,21 +893,13 @@ impl PadVoice {
         }
     }
 
-    /// Adds every sounding hit into `out_l`/`out_r` (not cleared); a pool
-    /// with a width of its own renders through `temp_l`/`temp_r` (as long).
-    pub(crate) fn render(
-        &mut self,
-        out_l: &mut [f32],
-        out_r: &mut [f32],
-        temp_l: &mut [f32],
-        temp_r: &mut [f32],
-    ) {
+    /// Adds every sounding hit into `out_l`/`out_r` (not cleared).
+    pub(crate) fn render(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         if !self.sounding {
             return;
         }
         let mut any = false;
-        let pools = self.pools.iter_mut().zip(&self.samples).zip(&self.widths);
-        for ((pool, sample), &width) in pools {
+        for (pool, sample) in self.pools.iter_mut().zip(&self.samples) {
             if pool.active_voice_count() == 0 {
                 continue;
             }
@@ -893,21 +912,7 @@ impl PadVoice {
                 asset: sample,
                 channel: right_channel,
             };
-            if width == 1.0 {
-                pool.render_stereo(&left, &right, InterpolationQuality::Cubic, out_l, out_r);
-                any |= pool.active_voice_count() > 0;
-                continue;
-            }
-            temp_l.fill(0.0);
-            temp_r.fill(0.0);
-            pool.render_stereo(&left, &right, InterpolationQuality::Cubic, temp_l, temp_r);
-            // Mid and side, the side scaled by the width.
-            for i in 0..out_l.len() {
-                let mid = 0.5 * (temp_l[i] + temp_r[i]);
-                let side = 0.5 * (temp_l[i] - temp_r[i]) * width;
-                out_l[i] += mid + side;
-                out_r[i] += mid - side;
-            }
+            pool.render_stereo(&left, &right, InterpolationQuality::Cubic, out_l, out_r);
             any |= pool.active_voice_count() > 0;
         }
         self.sounding = any;

@@ -361,6 +361,7 @@ fn a_layered_kit_neither_allocates_nor_frees_while_it_plays() {
             polyphony: 1,
             region_polyphony: 1,
             offset_random: 10,
+            pan: if i == 0 { 0.6 } else { -0.4 },
             width: 0.5,
             filters: [
                 ClapDrumkitFilter {
@@ -396,6 +397,7 @@ fn a_layered_kit_neither_allocates_nor_frees_while_it_plays() {
         Off(50, key),
         On(100, key, 0.5),
         clap_test_host::TimedEvent::Expression(100, key, CLAP_NOTE_EXPRESSION_PAN, 0.2),
+        clap_test_host::TimedEvent::Expression(180, key, CLAP_NOTE_EXPRESSION_PAN, 0.5),
     ];
     plugin.process_timed(None, &mut l, &mut r, &events);
     let before = (

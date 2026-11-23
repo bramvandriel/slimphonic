@@ -58,6 +58,8 @@ mod state;
 mod expression_tests;
 #[cfg(test)]
 mod layer_tests;
+#[cfg(test)]
+mod placement_tests;
 use std::sync::Mutex;
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -582,9 +584,6 @@ struct AudioState {
     voices_only: bool,
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
-    /// A pool with a stereo width of its own renders through these.
-    width_l: Vec<f32>,
-    width_r: Vec<f32>,
     /// Per-block scratch for `plugin_process` -- persisted and fully
     /// drained (never reallocated) each call via `mem::take` and back.
     /// `(time, arrival order, event)`, so an unstable in-place sort keeps
@@ -669,8 +668,6 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             voices_only: false,
             scratch_l: vec![0.0; MAX_BLOCK_FRAMES],
             scratch_r: vec![0.0; MAX_BLOCK_FRAMES],
-            width_l: vec![0.0; MAX_BLOCK_FRAMES],
-            width_r: vec![0.0; MAX_BLOCK_FRAMES],
             segments: Vec::with_capacity(SEGMENTS_CAPACITY),
             choked_keys: Vec::with_capacity(CHOKED_KEYS_CAPACITY),
         },
@@ -1406,12 +1403,7 @@ fn render_pads_segment(
         let scratch_r = &mut inst.scratch_r[..len];
         scratch_l.fill(0.0);
         scratch_r.fill(0.0);
-        pad.render(
-            scratch_l,
-            scratch_r,
-            &mut inst.width_l[..len],
-            &mut inst.width_r[..len],
-        );
+        pad.render(scratch_l, scratch_r);
 
         let (gain_l, gain_r) = balance_gains(params.pan.get());
         let vol = decibel::db_to_gain(params.volume_db.get());
