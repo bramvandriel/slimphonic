@@ -52,26 +52,17 @@ impl DelayLine {
     }
 
     /// The sample `delay_samples` behind the most recent write, linearly
-    /// interpolated; clamped to the capacity (minus interpolation
-    /// headroom), so a too-long request reads stale-but-valid content.
+    /// interpolated between the two whole delays around it. The range is
+    /// `1..=capacity - 2` like `read_int` (`1` = the most recent write): a
+    /// shorter request would blend in a slot not yet written, a longer one
+    /// reads stale-but-valid content. The split is in integers so the
+    /// fraction stays exact however far the write cursor has run.
     pub fn read(&self, delay_samples: f32) -> f32 {
-        let len = self.buffer.len() as f32;
-        let delay_samples = delay_samples.clamp(0.0, len - 2.0);
-        // `rem_euclid` lands in `[0, len)` mathematically, but at several
-        // thousand samples `f32` occasionally rounds the true result up to
-        // exactly `len` (caught by the reverb's long-running tests). The
-        // explicit `.min(len - 1.0)` keeps `i0`/`i1` in bounds.
-        let read_pos = (self.write_pos as f32 - delay_samples)
-            .rem_euclid(len)
-            .min(len - 1.0);
-        let i0 = read_pos.floor() as usize;
-        let frac = read_pos - i0 as f32;
-        let i1 = if i0 + 1 == self.buffer.len() {
-            0
-        } else {
-            i0 + 1
-        };
-        self.buffer[i0] * (1.0 - frac) + self.buffer[i1] * frac
+        // `max` then `min` (not `clamp`) so a NaN lands on 1.0.
+        let d = delay_samples.max(1.0).min((self.buffer.len() - 2) as f32);
+        let whole = d as usize;
+        let frac = d - whole as f32;
+        self.read_int(whole) * (1.0 - frac) + self.read_int(whole + 1) * frac
     }
 
     /// The sample exactly `delay_samples` writes back (`1` = the most
@@ -395,6 +386,56 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn read_after_a_wrap_to_slot_zero_reads_slot_zero() {
+        let mut line = DelayLine::new(48000);
+        for i in 0..10 {
+            line.write(i as f32 + 1.0);
+        }
+        // 10.001 back from the cursor is just before the first write (1.0).
+        assert!((line.read(10.001) - 1.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn read_equals_exact_linear_interpolation_across_laps_of_a_long_line() {
+        let len = 70_000;
+        let mut line = DelayLine::new(len);
+        // A ramp: sample n holds n, so a delay d reads exactly `n_last + 1 - d`.
+        let delays = [
+            1.0f32, 1.25, 2.5, 100.1, 1234.567, 40_000.3, 69_990.75, 69_998.0,
+        ];
+        for n in 0..(3 * len + 500) {
+            line.write(n as f32 * 0.5);
+            if n < len {
+                continue;
+            }
+            let newest = n as f64 * 0.5;
+            for &d in &delays {
+                // Values are multiples of 0.5 below 2^24, exact in f32, so the
+                // interpolation of the ramp is exact too.
+                let exact = newest - (d as f64 - 1.0) * 0.5;
+                let got = line.read(d) as f64;
+                assert!(
+                    (got - exact).abs() <= 1e-6 * exact.abs().max(1.0),
+                    "read({d}) at write {n}: {got} vs {exact}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn read_clamps_both_ends_of_its_range_to_written_samples() {
+        let mut line = DelayLine::new(16);
+        for i in 0..16 {
+            line.write(i as f32);
+        }
+        assert_eq!(line.read(0.0), 15.0);
+        assert_eq!(line.read(-3.0), 15.0);
+        assert_eq!(line.read(14.0), 2.0);
+        assert_eq!(line.read(1000.0), 2.0);
+        assert_eq!(line.read(f32::NAN), 15.0);
     }
 
     #[test]

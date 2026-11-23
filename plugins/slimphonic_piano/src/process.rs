@@ -94,6 +94,9 @@ pub(crate) struct AudioState {
     engines: [Option<Engine>; SOUND_COUNT],
     /// The sound new notes start on (an index into `engines`, `sound_of` of the parameter).
     sound: usize,
+    /// Per key, the sound its latest note-on started on: a key's expressions belong to that
+    /// note, which lives in one engine (a note of another sound may still ring on the key).
+    key_sound: [u8; 128],
     /// A later engine's block, summed into the first's (a piece is at most `GRID` frames).
     scratch: [[f32; GRID as usize]; 2],
     /// The sets `init` loaded, kept until `destroy` so they are freed on the main thread; the
@@ -119,6 +122,7 @@ impl AudioState {
         Self {
             engines: [const { None }; SOUND_COUNT],
             sound: 0,
+            key_sound: [0; 128],
             scratch: [[0.0; GRID as usize]; 2],
             sleep_gap: SleepGap::default(),
             sets: [const { None }; SOUND_COUNT],
@@ -170,6 +174,7 @@ impl AudioState {
         for engine in self.engines.iter_mut().flatten() {
             engine.reset();
         }
+        self.key_sound = [0; 128];
         self.sleep_gap.forget();
         self.settle();
     }
@@ -367,6 +372,7 @@ impl AudioState {
                 }
             }
             Event::Note(NoteEvent::On { key, velocity, .. }) => {
+                self.key_sound[usize::from(key & 0x7F)] = self.sound as u8;
                 if let Some(engine) = &mut self.engines[self.sound] {
                     engine.note_on(key, engine_velocity(velocity), 0);
                 }
@@ -401,10 +407,15 @@ impl AudioState {
         }
     }
 
-    /// One note expression for the newest note on `key` (a wildcard: on every key that sounds),
-    /// on every set, like a release.
+    /// One note expression for the newest note on `key`, on the sound that note started on
+    /// (a wildcard: on every key that sounds, on every set, like a release).
     fn express(&mut self, key: Option<u8>, kind: note_expression::Kind, value: f64) {
-        for engine in self.engines.iter_mut().flatten() {
+        for (sound, engine) in self.engines.iter_mut().enumerate() {
+            let Some(engine) = engine else { continue };
+            if key.is_some_and(|key| usize::from(self.key_sound[usize::from(key & 0x7F)]) != sound)
+            {
+                continue;
+            }
             for_addressed(engine, key, |engine, key| {
                 engine.express(key, kind, value, 0)
             });

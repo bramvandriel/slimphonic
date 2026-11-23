@@ -1541,7 +1541,9 @@ mod playback_identity_tests {
 
     /// Pinned by a checksum: the oversampler left playback as it was. Retaken
     /// when the diffuser became level-neutral all-pass sections and Drive and
-    /// Mod Depth lost range (the plugin's sound changed on purpose).
+    /// Mod Depth lost range (the plugin's sound changed on purpose), and again when
+    /// `DelayLine::read` stopped quantising its fraction (peak difference -64 dBFS
+    /// relative to the render's peak).
     #[test]
     fn the_playback_output_is_bit_identical_to_the_one_before_oversampling_existed() {
         let mut inst = PluginInstance::new();
@@ -1572,7 +1574,7 @@ mod playback_identity_tests {
         let hash = l.iter().chain(&r).fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
             (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
         });
-        assert_eq!(hash, 0x965d_3466_3485_89ed);
+        assert_eq!(hash, 0xe7fd_6343_49dc_fdf3);
     }
 }
 

@@ -311,7 +311,7 @@ impl Chorus {
             self.lines[0].write(*l);
             self.lines[1].write(*r);
             // Four-point interpolation keeps the gliding delay from also sweeping a
-            // low-pass (and avoids `DelayLine::read`'s once-per-lap error at the wrap).
+            // low-pass (`DelayLine::read` is linear, which does).
             let wet_l = self.lines[0].read_lagrange3(delay_l);
             let wet_r = self.lines[1].read_lagrange3(delay_r);
             let (dry, wet) = dry_wet_gains(m);

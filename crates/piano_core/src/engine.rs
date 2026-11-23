@@ -409,9 +409,7 @@ impl Engine {
 
     /// Whether `key` has a note that has not been stolen (a released one still fading counts).
     pub fn is_sounding(&self, key: u8) -> bool {
-        self.voices
-            .iter()
-            .any(|v| v.active && !v.stolen && v.key == key)
+        self.voices.iter().any(|v| v.counts_on(key))
     }
 
     /// The voices, for the tests' counting (`test_support`).
@@ -572,11 +570,7 @@ impl Engine {
         let down = self.pedal_ahead >= PEDAL_DOWN;
         let mut ages = [0u64; 2 * NOTES_PER_KEY];
         let mut count = 0;
-        for v in self
-            .voices
-            .iter()
-            .filter(|v| v.active && !v.stolen && v.key == key)
-        {
+        for v in self.voices.iter().filter(|v| v.counts_on(key)) {
             if !ages[..count].contains(&v.age) && count < ages.len() {
                 ages[count] = v.age;
                 count += 1;
@@ -689,7 +683,7 @@ impl Engine {
             );
         }
         for v in self.voices.iter_mut() {
-            if v.active && !v.stolen && v.key == key {
+            if v.counts_on(key) {
                 v.note_off(frame);
             }
         }
@@ -697,13 +691,14 @@ impl Engine {
 
     /// One expression (`note_expression::NoteExpressions::set`'s values) for the newest note
     /// struck on `key`, at `frame` of the next block: every voice of that note takes it (a blend
-    /// pair's, the unison's), an older note of the key in its release does not. The resonance
+    /// pair's, the unison's), an older note of the key in its release does not, nor one stolen
+    /// and fading. The resonance
     /// bank and the noises ignore it. With no note on the key nothing happens.
     pub fn express(&mut self, key: u8, kind: Kind, value: f64, frame: usize) {
         let newest = self
             .voices
             .iter()
-            .filter(|v| v.active && v.key == key)
+            .filter(|v| v.counts_on(key))
             .map(|v| v.age)
             .max();
         if let Some(age) = newest {

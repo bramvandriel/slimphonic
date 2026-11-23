@@ -5,7 +5,7 @@
 //! Mechanics at their default 0 and Width at its default 1, so only the voices sound and the
 //! side stage leaves a hard-left note exactly left.
 
-use crate::test_support::{render, ToneSet};
+use crate::test_support::{load_layers, partials, render, ToneSet};
 use crate::{Caps, Engine, SetKind, SoundSet};
 use note_expression::Kind;
 use std::sync::Arc;
@@ -323,5 +323,124 @@ fn brightness_leaving_neutral_again_starts_from_a_clear_filter() {
     assert!(
         twice.0[AT..3000] != once.0[AT..3000],
         "the first excursion sounds"
+    );
+}
+
+#[test]
+fn an_expression_does_not_land_on_a_note_stolen_and_fading() {
+    let set = mono();
+    let caps = Caps {
+        polyphony: 3,
+        unison: false,
+        variation: false,
+    };
+    let run = |express: bool| {
+        let mut engine = Engine::new(set.clone(), caps, f64::from(RATE));
+        for (key, velocity) in [(40, 100.0), (41, 30.0), (42, 100.0)] {
+            engine.note_on(key, velocity, 0);
+        }
+        render(&mut engine, 100);
+        // The quietest note (41) is stolen and fades over the next frames.
+        engine.note_on(43, 100.0, 0);
+        if express {
+            engine.express(41, Kind::Tuning, 12.0, 0);
+        }
+        render(&mut engine, 500)
+    };
+    assert!(
+        run(true) == run(false),
+        "the fading note kept its own pitch"
+    );
+}
+
+#[test]
+fn a_tuning_change_in_the_middle_of_a_note_renders_the_same_whole_and_cut() {
+    let set = mono();
+    let events = [
+        (0, Ev::On(40, 100.0)),
+        (AT, Ev::Express(40, Kind::Tuning, 7.0)),
+        (3000, Ev::Express(40, Kind::Tuning, -5.0)),
+    ];
+    let whole = play(&set, &events, &[]);
+    for cuts in [
+        vec![AT],
+        vec![AT - 1, AT + 1],
+        vec![1, 2999, 3000, 3001, 8000],
+    ] {
+        assert!(play(&set, &events, &cuts) == whole, "cuts {cuts:?} differ");
+    }
+    let plain = play(&set, &[(0, Ev::On(40, 100.0))], &[]);
+    assert!(whole.0[AT..] != plain.0[AT..], "the tuning sounds");
+}
+
+#[test]
+fn tuning_far_up_on_a_note_played_to_its_samples_end_stays_in_range() {
+    // 16 times the speed reaches a 0.5 s file's end in about 31 ms and loops it many times
+    // over the run.
+    for looped in [true, false] {
+        let mut tones = ToneSet::new(RATE, 1, 4, 2);
+        tones.hz = Some(220.0);
+        tones.looped = looped;
+        let set = tones.load(|_| {});
+        let events = [
+            (0, Ev::On(40, 100.0)),
+            (0, Ev::Express(40, Kind::Tuning, 48.0)),
+        ];
+        let (left, right) = play(&set, &events, &[4000, 4001]);
+        assert!(
+            left.iter().chain(&right).all(|s| s.is_finite()),
+            "looped {looped}"
+        );
+        assert!(left.iter().any(|&s| s != 0.0), "looped {looped}: it sounds");
+    }
+}
+
+#[test]
+fn a_voice_tilt_and_brightness_multiply_in_the_high_frequency_gain() {
+    // Two layers, the second 6 dB brighter at 8 kHz, centred at 30 and 90: a note at 30 has no
+    // tilt of its own, one at 60 has some. 100 Hz is the reference (far under
+    // the 2 kHz corner, so the shelf leaves it alone), 8 kHz the measure.
+    let take = |top: f64, phase: f64| {
+        partials(
+            RATE as usize,
+            RATE,
+            &[(100.0, 0.1, phase), (8000.0, 0.1 * top, phase)],
+        )
+    };
+    let set = load_layers(
+        RATE,
+        &[30, 90],
+        &["l0.wav", "l1.wav"],
+        vec![take(1.0, 0.0), take(2.0, 1.5)],
+    );
+    // The 8 kHz amplitude over the 100 Hz one, in dB, over whole cycles of both.
+    let high = |velocity: f64, brightness: f64| {
+        let events = [
+            (0, Ev::On(40, velocity)),
+            (0, Ev::Express(40, Kind::Brightness, brightness)),
+        ];
+        let x = &play(&set, &events, &[]).0[6000..10_800];
+        let at = |hz: f64| {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (n, &v) in x.iter().enumerate() {
+                let w = std::f64::consts::TAU * hz * n as f64 / f64::from(RATE);
+                re += f64::from(v) * w.cos();
+                im += f64::from(v) * w.sin();
+            }
+            re.hypot(im)
+        };
+        20.0 * (at(8000.0) / at(100.0)).log10()
+    };
+    let flat = high(30.0, 0.5);
+    let tilt = high(60.0, 0.5) - flat;
+    let bright = high(30.0, 1.0) - flat;
+    let both = high(60.0, 1.0) - flat;
+    assert!(
+        tilt.abs() > 0.5 && bright > 3.0,
+        "tilt {tilt} dB, brightness {bright} dB"
+    );
+    assert!(
+        (both - (tilt + bright)).abs() < 1.0,
+        "{both} dB against {tilt} + {bright}"
     );
 }

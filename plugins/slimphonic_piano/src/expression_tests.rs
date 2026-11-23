@@ -128,6 +128,39 @@ fn expressions_mid_block_match_a_block_split_at_their_frames_on_all_three_sounds
     assert_eq!(whole, split);
 }
 
+/// The right channel of a Grand note held by the pedal and released, ringing on while Sound
+/// switches to the Electric and `then` plays on the same key.
+fn tail_after_a_switch(then: &[TimedEvent]) -> Vec<f32> {
+    let piano = new_piano();
+    let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+    piano.process_timed(None, &mut l, &mut r, &patch(SOUND_GRAND));
+    let pedal_down = Midi(0, 0xB0, 64, 127);
+    let held = [On(0, KEY, 0.8), pedal_down, Off(100, KEY)];
+    piano.process_timed(None, &mut l, &mut r, &held);
+    let mut all = vec![param(PARAM_SOUND, SOUND_ELECTRIC)];
+    all.extend_from_slice(then);
+    piano.process_timed(None, &mut l, &mut r, &all);
+    r
+}
+
+#[test]
+fn an_expression_reaches_only_the_sound_its_note_started_on() {
+    // The new Electric note is panned hard left, so the right channel is the Grand's tail alone:
+    // the same as without the new note, if the pan did not reach the old note.
+    let tail = tail_after_a_switch(&[]);
+    assert!(
+        tail[600..].iter().any(|&s| s.abs() > 1e-4),
+        "the tail rings"
+    );
+    let with_note = tail_after_a_switch(&[On(10, KEY, 0.8), Expression(10, KEY, PAN, 0.0)]);
+    let worst = with_note[600..]
+        .iter()
+        .zip(&tail[600..])
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(worst < 1e-5, "the old note's tail moved by {worst}");
+}
+
 /// Sets with the release noise on, for the plugins this thread makes.
 struct NoisySets;
 

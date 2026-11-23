@@ -253,7 +253,11 @@ impl LinkAudio {
             self.active.store(true, Ordering::Release);
             return false;
         }
-        stalled.is_none() && !self.active.load(Ordering::Acquire)
+        // `active` may have fallen after the check above (the callback installed `None`), with
+        // the session still waiting: it is destroyed on the next call, not reported gone.
+        stalled.is_none()
+            && self.waiting.lock_ignore_poison().is_none()
+            && !self.active.load(Ordering::Acquire)
     }
 
     pub fn set_quantum(&self, quantum: f64) {

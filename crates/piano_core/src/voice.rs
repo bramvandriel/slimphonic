@@ -248,6 +248,11 @@ impl Voice {
         (self.active && !self.stolen).then_some(self.role)
     }
 
+    /// Whether the voice is a note of `key` that still counts (a stolen one fading out does not).
+    pub(crate) fn counts_on(&self, key: u8) -> bool {
+        self.counted_role().is_some() && self.key == key
+    }
+
     /// Whether the note's first frame has been rendered (a note given a later frame has not).
     pub(crate) fn has_begun(&self) -> bool {
         self.start_in == 0

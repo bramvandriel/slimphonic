@@ -129,9 +129,11 @@ impl Shared {
         self.epoch.elapsed().as_nanos() as u64
     }
 
-    /// A worker woken for a graph run: on time unless the check is off or it
-    /// came later than `late_after_ns`.
-    fn note_arrival(&self, slot: usize) {
+    /// A worker woken for graph run `run` (the `generation` it saw): on time
+    /// unless the check is off, it came later than `late_after_ns`, or the
+    /// pool has moved on to another run, whose wake time it must not be
+    /// judged against.
+    fn note_arrival(&self, slot: usize, run: u32) {
         #[cfg(test)]
         if slot == 1 {
             let delay = self.delay_first_worker_ns.load(Ordering::Relaxed);
@@ -146,7 +148,9 @@ impl Shared {
             return;
         }
         let woken_at = self.woken_at_ns.load(Ordering::Acquire);
-        if now.saturating_sub(woken_at) <= late_after {
+        if self.generation.load(Ordering::Acquire) == run
+            && now.saturating_sub(woken_at) <= late_after
+        {
             self.on_time.fetch_or(1 << (slot - 1), Ordering::AcqRel);
         }
     }
@@ -775,7 +779,7 @@ fn worker_loop(shared: &Arc<Shared>, slot: usize) {
         let ready = refresh_membership(shared, slot, &mut joined);
         if ready {
             run_available_tasks(shared);
-            shared.note_arrival(slot);
+            shared.note_arrival(slot, seen);
             drive_as_worker(&shared.dag, slot);
             // A demotion during the run shows before the next one invites us.
             refresh_membership(shared, slot, &mut joined);
@@ -865,6 +869,25 @@ mod tests {
         if roll.is_multiple_of(3) {
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn a_worker_arriving_for_an_earlier_run_is_not_credited_on_time_for_the_current_one() {
+        let pool = ThreadPool::with_workers(1);
+        let s = &*pool.shared;
+        s.late_after_ns.store(u64::MAX / 2, Ordering::Relaxed);
+        let run = s.generation.load(Ordering::Acquire);
+        s.note_arrival(1, run);
+        assert_eq!(s.on_time.load(Ordering::Acquire), 1, "its own run: on time");
+        // The next run opened and cleared the bits; the worker still comes for the old one.
+        s.on_time.store(0, Ordering::Relaxed);
+        s.generation.fetch_add(1, Ordering::Release);
+        s.note_arrival(1, run);
+        assert_eq!(
+            s.on_time.load(Ordering::Acquire),
+            0,
+            "another run: not credited"
+        );
     }
 
     /// Two fake plugins: each `exec` checks it was handed its own

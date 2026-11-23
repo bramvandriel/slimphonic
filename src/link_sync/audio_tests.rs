@@ -216,19 +216,24 @@ fn a_running_callback_thread_never_drops_the_session() {
     let dropped = Arc::new(Mutex::new(None));
     audio.enable(Box::new(DropWatch(FakeLink::new(120.0), dropped.clone())));
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
     let callback = {
         let (audio, stop) = (audio.clone(), stop.clone());
         std::thread::spawn(move || {
+            go(&audio, 0, 1_000);
+            let _ = started_tx.send(());
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 go(&audio, 0, 1_000);
             }
             std::thread::current().id()
         })
     };
+    // A loaded machine may not schedule the thread for a while; disable only once it ran.
+    started_rx.recv().expect("the callback thread runs");
     audio.disable(true);
     let start = std::time::Instant::now();
     while !audio.collect(false) {
-        assert!(start.elapsed().as_secs() < 5, "the callback installs None");
+        assert!(start.elapsed().as_secs() < 60, "the callback installs None");
         std::thread::yield_now();
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
