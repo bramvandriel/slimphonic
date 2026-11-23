@@ -80,17 +80,17 @@ fn short_term_equals_the_meter_method() {
     assert!((a - b).abs() < 1e-9);
 }
 
-/// EBU Tech 3342, the two-level signal: 20 s at -20 LUFS then 20 s at
-/// -30 LUFS reads LRA 10 +- 1. (Case numbers not confirmed against the PDF.)
+/// The two-level signal of EBU Tech 3342: 20 s at -20 LUFS then 20 s at
+/// -30 LUFS reads LRA 10 +- 1.
 #[test]
-fn ebu_3342_case_1_two_levels_10_lu_apart() {
+fn two_levels_10_lu_apart_read_10() {
     let m = meter_of(&[(20.0, -20.0), (20.0, -30.0)]);
     assert_near("lra", m.loudness_range().unwrap(), 10.0, 1.0);
 }
 
 /// The same with the steps 5 LU apart.
 #[test]
-fn ebu_3342_case_2_two_levels_5_lu_apart() {
+fn two_levels_5_lu_apart_read_5() {
     let m = meter_of(&[(20.0, -20.0), (20.0, -15.0)]);
     assert_near("lra", m.loudness_range().unwrap(), 5.0, 1.0);
 }
@@ -98,7 +98,7 @@ fn ebu_3342_case_2_two_levels_5_lu_apart() {
 /// -40 then -20 LUFS: the quiet half sits above the relative gate (about
 /// -43 LUFS), so it counts and the range is 20 LU.
 #[test]
-fn ebu_3342_case_3_two_levels_20_lu_apart() {
+fn two_levels_20_lu_apart_read_20() {
     let m = meter_of(&[(20.0, -40.0), (20.0, -20.0)]);
     assert_near("lra", m.loudness_range().unwrap(), 20.0, 1.0);
 }
@@ -106,7 +106,7 @@ fn ebu_3342_case_3_two_levels_20_lu_apart() {
 /// -50, -35, -20, -35, -50: the -50 parts fall under the relative gate,
 /// the rest span 15 LU.
 #[test]
-fn ebu_3342_case_4_the_relative_gate_drops_the_quietest_part() {
+fn the_relative_gate_drops_the_quietest_part() {
     let m = meter_of(&[
         (20.0, -50.0),
         (20.0, -35.0),

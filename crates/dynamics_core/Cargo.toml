@@ -14,3 +14,6 @@ decibel = { path = "../decibel" }
 biquad = { path = "../biquad" }
 delay_line = { path = "../delay_line" }
 resampling = { path = "../resampling" }
+
+[dev-dependencies]
+alloc_counter = { path = "../alloc_counter" }

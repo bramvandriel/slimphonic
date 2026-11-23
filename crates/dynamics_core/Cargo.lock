@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "alloc_counter"
+version = "0.1.0"
+
+[[package]]
 name = "biquad"
 version = "0.1.0"
 dependencies = [
@@ -21,6 +25,7 @@ version = "0.1.0"
 name = "dynamics_core"
 version = "0.1.0"
 dependencies = [
+ "alloc_counter",
  "biquad",
  "decibel",
  "delay_line",
@@ -36,11 +41,20 @@ name = "fft"
 version = "0.1.0"
 
 [[package]]
+name = "note_expression"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "decibel",
+]
+
+[[package]]
 name = "resampling"
 version = "0.1.0"
 dependencies = [
  "biquad",
  "envelope",
+ "note_expression",
  "stretch",
 ]
 

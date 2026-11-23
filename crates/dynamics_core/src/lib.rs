@@ -8,6 +8,14 @@
 //! [`link_levels`] (continuous stereo linking), and
 //! [`DynamicsProcessor`] wiring them together once.
 
+#[cfg(test)]
+mod limiter_parts_tests;
+mod moving_average;
+mod peak_hold;
+
+pub use moving_average::{MovingAverage, MOVING_AVERAGE_MIN_DB};
+pub use peak_hold::PeakHoldWindow;
+
 use biquad::{flush_denormal, Biquad, BiquadCoeffs, FilterKind, FilterParams};
 use delay_line::DelayLine;
 
@@ -815,6 +823,30 @@ impl Default for TruePeakDetector {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The limiter's required gain (dB, in `-200..=0`) for a frame at `level_db`, so that
+/// `level + gain <= ceiling` for every finite level above -200 dB below the ceiling.
+/// An infinite-ratio centred knee (`W/2` either side of the ceiling), the
+/// [`GainComputer`] curve at ratio infinity, but in `f64`: the 1e-9 dB ceiling
+/// property cannot be met in `f32`. A non-finite level is -200 dB, so one inf or NaN
+/// sample cannot poison the minimum and average that follow.
+pub fn required_gain_db(level_db: f64, ceiling_db: f64, knee_db: f64) -> f64 {
+    if !level_db.is_finite() {
+        return -200.0;
+    }
+    let over = level_db - ceiling_db;
+    let knee = knee_db.max(0.0);
+    let gain = if 2.0 * over <= -knee {
+        0.0
+    } else if over <= knee / 2.0 {
+        // Inside the knee, gain = -(over + W/2)^2 / 2W: a negative square, so the
+        // output stays at or below the ceiling by construction.
+        -(over + knee / 2.0).powi(2) / (2.0 * knee)
+    } else {
+        -over
+    };
+    gain.clamp(-200.0, 0.0)
 }
 
 /// A detector level in dB, silence at -300 rather than `-inf`, so a knee
