@@ -201,6 +201,21 @@ Check, in this order:
      trusting it, the same way chapter 0 asks you to for any other
      finding; a guide about staying current isn't exempt from going
      stale itself.)
+   - Is the new thing a **special case of something that exists**: the
+     same formula at one parameter value, at a limit, or in another
+     number type? A grep does not find this, because the names and the
+     code differ. Put the existing function's formula beside the new
+     one and substitute. Real instance, 2026-11-23: a new
+     `required_gain_db` (infinite-ratio limiter curve, `f64`) sat
+     beside `GainComputer`, whose own formula at `ratio = infinity` is
+     that curve exactly; the Limiter only had to pass infinity where it
+     passed 1000.
+   - When new code says it could not reuse the existing thing, **is the
+     reason a requirement of the feature, or of the brief or its
+     tests?** In that instance the reason was "the bound of 1e-9 dB
+     cannot be met in `f32`", a bound the brief had invented; the audio
+     is `f32` and the plan's own tolerance was 1e-5. A tolerance tighter
+     than the plan's is a finding against the brief.
    Also check whether a newly-extracted shared function actually
    replaced *every* pre-existing near-duplicate, not just the one or
    two the task happened to touch — this session's folder-browser
