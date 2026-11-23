@@ -1,7 +1,10 @@
 //! The delay sweep: the layers, their cells, the phases and the frame-counted ramps that
 //! [`Chorus`](crate::Chorus) renders through.
 
-use crate::{ChorusSettings, Shape, DEPTH_GLIDE_MS, MAX_LAYERS, MAX_TAPS, SHIMMER_HZ, SWITCH_MS};
+use crate::{
+    ChorusSettings, Clock, Shape, CLOCK_RATE_RANGE, DEPTH_GLIDE_MS, MAX_LAYERS, MAX_TAPS,
+    SHIMMER_HZ, SWITCH_MS,
+};
 use delay_line::{DelayLine, Lfo};
 
 /// Delays in samples (a read position, so `1` is the sample just written): per side, per tap.
@@ -190,6 +193,60 @@ impl Layer {
     }
 }
 
+/// How far a cell's phase step may stray from the clock's own while a difference is chased:
+/// 25 % either way, so half a cycle takes two cycles of the LFO.
+const CHASE_SLACK: f64 = 0.25;
+
+/// A [`Clock`] as the sweep follows it, from the cell it applies to.
+#[derive(Clone, Copy)]
+struct ClockLine {
+    /// The clock's phase for the cell the sweep's `phase` stands for, in 0..1.
+    next: f64,
+    per_cell: f64,
+    rate_hz: f32,
+}
+
+impl ClockLine {
+    /// `lead` frames after the clock's first frame; a clock that is not a finite, forward line
+    /// is none.
+    fn new(c: Clock, sample_rate: f32, lead: f64) -> Option<Self> {
+        let rate = c.cycles_per_frame * sample_rate as f64;
+        if !(c.cycles.is_finite() && rate.is_finite() && rate > 0.0) {
+            return None;
+        }
+        let rate = rate.clamp(CLOCK_RATE_RANGE.0 as f64, CLOCK_RATE_RANGE.1 as f64);
+        let per_frame = rate / sample_rate as f64;
+        Some(Self {
+            next: (c.cycles + per_frame * lead).rem_euclid(1.0),
+            per_cell: per_frame * CELL as f64,
+            rate_hz: rate as f32,
+        })
+    }
+
+    /// The clock's difference from `phase`, the shortest way round: -0.5 to 0.5.
+    fn error(&self, phase: f64) -> f64 {
+        (self.next - phase + 0.5).rem_euclid(1.0) - 0.5
+    }
+
+    /// The phase of the cell after the one at `phase`: the clock's when it can reach it, else
+    /// the most the chase allows towards it. The first reading after a jump is the only one that
+    /// can be far off, and it is never stepped to.
+    fn chase(&mut self, phase: f64) -> f64 {
+        self.next = (self.next + self.per_cell).rem_euclid(1.0);
+        let err = self.error(phase + self.per_cell);
+        let slack = CHASE_SLACK * self.per_cell;
+        if err.abs() <= slack {
+            self.next
+        } else {
+            (phase + self.per_cell + err.clamp(-slack, slack)).rem_euclid(1.0)
+        }
+    }
+
+    fn advance(&mut self, frames: u64) {
+        self.next = (self.next + self.per_cell / CELL as f64 * frames as f64).rem_euclid(1.0);
+    }
+}
+
 /// The delay sweep. The LFOs are read once per [`CELL`] frames and the delay moves in a
 /// straight line between those readings: a sweep at a chorus's rate is smooth far past that
 /// grid, and it costs a few `sin` calls per cell instead of per frame. One set of clocks and
@@ -207,6 +264,10 @@ pub(crate) struct Sweep {
     /// [`SHIMMER_HZ`] whatever the rate.
     phase: f64,
     shimmer: f64,
+    /// The song's line the main phase follows (never the plain-sine voicing's `Lfo`s or the
+    /// shimmer), and whether any cell has been read yet (the first clock just sets the phase).
+    clock: Option<ClockLine>,
+    started: bool,
     layers: [Layer; MAX_LAYERS],
     /// The layer `set` edits and the rate is read from; the one fading to gain 1.
     selected: usize,
@@ -233,6 +294,8 @@ impl Sweep {
             cos_lfo: Lfo::new(std::f32::consts::FRAC_PI_2),
             phase: 0.0,
             shimmer: 0.0,
+            clock: None,
+            started: false,
             layers: std::array::from_fn(|i| {
                 let mut l = Layer::new(settings, 1.0, switch_frames, glide_cells);
                 l.live = i == 0;
@@ -311,9 +374,43 @@ impl Sweep {
         self.fading = live > 1 || !self.layers[self.selected].fade.done();
     }
 
+    /// Follows `clock` from the first frame rendered next, or runs free again from the phase
+    /// reached. Before any cell is read the phase is simply set; later a difference is chased.
+    pub(crate) fn set_clock(&mut self, clock: Option<Clock>) {
+        // The accumulators stand `2 * CELL - pos` frames ahead of the delay once primed.
+        let lead = if self.primed {
+            (2 * CELL - self.pos) as f64
+        } else {
+            0.0
+        };
+        self.clock = clock.and_then(|c| ClockLine::new(c, self.sample_rate, lead));
+        if let (Some(line), false) = (&self.clock, self.started) {
+            self.phase = line.next;
+        }
+    }
+
+    /// The main phase's rate: the clock's, else the knob's.
+    fn phase_rate(&self) -> f32 {
+        self.clock
+            .map_or(self.settings().rate_hz, |line| line.rate_hz)
+    }
+
+    /// The phase the next cell reads (test builds).
+    #[cfg(test)]
+    pub(crate) fn main_phase(&self) -> f64 {
+        self.phase
+    }
+
+    /// The phase the next cell reads and the clock's value for it (test builds).
+    #[cfg(test)]
+    pub(crate) fn clock_state(&self) -> Option<(f64, f64)> {
+        self.clock.map(|line| (self.phase, line.next))
+    }
+
     /// Reads one cell for every live layer and moves the clocks on by it.
     fn read_cells(&mut self) {
         let rate = self.settings().rate_hz;
+        let phase_rate = self.phase_rate();
         let sr = self.sample_rate;
         let (mut sin_a, mut cos_a) = (0.0, 0.0);
         if self
@@ -334,10 +431,13 @@ impl Sweep {
             cos_a,
         };
         let per_cell = CELL as f64 / sr as f64;
-        self.phase = (self.phase + rate as f64 * per_cell).rem_euclid(1.0);
+        self.phase = match self.clock.as_mut() {
+            Some(line) => line.chase(self.phase),
+            None => (self.phase + phase_rate as f64 * per_cell).rem_euclid(1.0),
+        };
         self.shimmer = (self.shimmer + SHIMMER_HZ as f64 * per_cell).rem_euclid(1.0);
         for l in self.layers.iter_mut().filter(|l| l.live) {
-            let next = l.read(&clocks, rate, sr);
+            let next = l.read(&clocks, phase_rate, sr);
             l.push_cell(next);
         }
         self.pos = 0;
@@ -348,6 +448,7 @@ impl Sweep {
             self.read_cells();
             self.read_cells();
             self.primed = true;
+            self.started = true;
         }
     }
 
@@ -392,7 +493,11 @@ impl Sweep {
             lfo.advance(frames, rate, sr);
         }
         let per_frame = 1.0 / sr as f64;
-        self.phase = (self.phase + rate as f64 * per_frame * frames as f64).rem_euclid(1.0);
+        let phase_rate = self.phase_rate();
+        if let Some(line) = self.clock.as_mut() {
+            line.advance(frames);
+        }
+        self.phase = (self.phase + phase_rate as f64 * per_frame * frames as f64).rem_euclid(1.0);
         self.shimmer =
             (self.shimmer + SHIMMER_HZ as f64 * per_frame * frames as f64).rem_euclid(1.0);
     }

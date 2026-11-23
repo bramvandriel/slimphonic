@@ -20,6 +20,11 @@
 //! `min(1, 2 Hz / rate)` (a fast rate cannot swing the pitch by semitones) and a change of
 //! depth or rate glides over [`DEPTH_GLIDE_MS`] (the first depth, set before any audio, snaps).
 //!
+//! [`Chorus::set_clock`] gives the main sweep an external tempo line ([`Clock`]: cycles at the
+//! next frame and per frame, set once per segment): the phase follows it, a difference (play
+//! start, a seek) is chased the shortest way round at 0.75 to 1.25 times the clock's rate and
+//! never stepped, and the shimmer and the piano's plain sine voicing ignore it.
+//!
 //! [`Chorus::set`] edits the current voicing in place (the knobs); [`Chorus::switch_to`] moves
 //! to another one: up to [`MAX_LAYERS`] voicings sound at once, each with a gain moving to 1
 //! (the selected) or 0 over [`SWITCH_MS`], all reading the same lines and phases, so a switch
@@ -62,8 +67,19 @@ const ENSEMBLE_TRIM: f32 = 0.828;
 const WIDE_TRIM: f32 = 0.896;
 
 const RATE_RANGE: (f32, f32) = (0.01, 10.0);
+/// The range a [`Clock`]'s rate is clamped to, in Hz (the free knob's is narrower).
+pub const CLOCK_RATE_RANGE: (f32, f32) = (0.01, 40.0);
 /// Frames per stack chunk of `process_stereo`.
 const CHUNK: usize = 256;
+
+/// The main LFO's phase as an external tempo clock gives it: at the first frame of the frames
+/// rendered next, and its rate. See [`Chorus::set_clock`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clock {
+    /// Cycles of the LFO at that frame (any value; its fraction counts).
+    pub cycles: f64,
+    pub cycles_per_frame: f64,
+}
 
 /// The shape of the sweep.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -338,6 +354,25 @@ impl Chorus {
         self.sweep.switch_to(settings.clamped());
     }
 
+    /// Makes the main LFO follow `clock` (the plugin calls it once per segment, before
+    /// [`Self::render_wet`] or [`Self::skip_wet`] of that segment's frames), or run free at
+    /// `rate_hz` again with `None`, from the phase it has reached, so nothing steps.
+    ///
+    /// While a clock is set the phase of each cell is the clock's line. A difference between the
+    /// phase running and the line (the first clock after free-running, a seek, a loop wrap
+    /// that is not a whole number of cycles) is chased the shortest way round at 0.75 to 1.25
+    /// times the clock's rate, never stepped: half a cycle takes two cycles of the LFO. The
+    /// depth scale reads the clock's rate, clamped to [`CLOCK_RATE_RANGE`]; above 40 Hz the phase
+    /// cannot keep up (it runs at most 50 Hz) and never locks. The clock is re-anchored each
+    /// call, so block cuts differ only by the `f64` rounding of the caller's line. The shimmer
+    /// ignores the clock, and so does the plain one-tap sine voicing (the piano's), which keeps
+    /// its bits. A clock that is not a finite forward line counts as `None`. Before any audio
+    /// the first clock just sets the phase. [`Self::advance`] moves the phase on at the clock's
+    /// rate.
+    pub fn set_clock(&mut self, clock: Option<Clock>) {
+        self.sweep.set_clock(clock);
+    }
+
     /// The current voicing's settings as they were clamped.
     pub fn settings(&self) -> &ChorusSettings {
         self.sweep.settings()
@@ -460,6 +495,8 @@ impl Chorus {
 
 #[cfg(test)]
 mod bench_tests;
+#[cfg(test)]
+mod clock_tests;
 #[cfg(test)]
 mod listen_tests;
 #[cfg(test)]

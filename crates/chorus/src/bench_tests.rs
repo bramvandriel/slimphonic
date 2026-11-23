@@ -47,8 +47,9 @@ fn bench_chorus_block() {
         "ensemble",
         "wide",
         "overlap of 3",
+        "classic clocked",
     ];
-    let mut best = [f64::MAX; 6];
+    let mut best = [f64::MAX; 7];
     for round in 0..7 {
         let mut piano = Chorus::new(48_000.0);
         piano.set(&ChorusSettings::electric_piano());
@@ -69,6 +70,16 @@ fn bench_chorus_block() {
             if n % 2 == 0 {
                 c.switch_to(&types[n / 2 % 3]);
             }
+        }));
+        // A clock set every block, a 2.5 Hz line.
+        let mut c = Chorus::new(48_000.0);
+        c.set(&types[0]);
+        t.push(time_blocks(&mut c, 1.0, 20_000, |c, n| {
+            let per_frame = 2.5 / 48_000.0;
+            c.set_clock(Some(Clock {
+                cycles: per_frame * (n * FRAMES) as f64,
+                cycles_per_frame: per_frame,
+            }));
         }));
         println!("round {round}: {t:.2?} us per {FRAMES}-frame block ({rows:?})");
         for (b, v) in best.iter_mut().zip(&t) {
