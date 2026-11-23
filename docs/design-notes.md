@@ -3114,7 +3114,7 @@ release tag whose source includes the vendored Link, asio and the shim.
   (the cubic's images are asserted under -25 dB, not the plan's -60: a top root with partials to
   16.8 kHz measures -31 dB).
   **Not done.** Release velocity: `clap_plugin_support::NoteEvent::Off` carries it since
-  2026-11-23, but the Piano does not read it yet, so every note-off plays as 64; no Wurlitzer;
+  2026-11-23 and the release noise follows it (the note-expressions entry); no Wurlitzer;
   the per-instance failure line is per plugin name, so a healthy second Piano clears a failed one's.
   **Never heard by a person:** every sound judgement here (the loops, the pp notes, the unison,
   the resonance level, Mechanics, the presets, the electric, Drive's loss of loud level, the
@@ -3163,3 +3163,41 @@ release tag whose source includes the vendored Link, asio and the shim.
   The builder gained `--noise-source`, `--root-step`, name patterns and per-layer ranges (`kind:
   named`) and now writes each set's README, LICENSE and CREDITS.txt from
   `tools/piano_set_builder/texts/`. Committed and listed with the other two sets on 2026-11-22.
+- **20261122. A note's own Pan, Tuning, Pressure and Brightness in the bundled instruments**
+  (`plans/20261122.NoteExpressions.md`; built 2026-11-23 in units A, B, C and three review-fix
+  units). Bram: every bundled instrument answers Pan and Tuning per note, Brightness is the
+  cutoff (a tilt on sampled instruments), Pressure a swell; Luthier left out (on hold). One rule
+  everywhere: neutral values (pan 0.5, tuning 0, pressure 0, brightness 0.5) leave the output bit
+  for bit as it was and skip the work; no pin moved. Shared: `crates/note_expression`
+  (`NoteExpressions`: `set(kind, value)` in CLAP's ranges, `tune_ratio`, `next_gains` = the
+  balance law, (1, 1) at centre, times a 0..+6 dB swell, ramped 5 ms; `tilt_gain` and
+  `cutoff_ratio` on one geometric ramp, so no power per frame; a value set before the voice's
+  first frame is its starting value, not a ramp; `ramp_to_neutral`; `Tilt`, 2 kHz first order,
+  +-12 dB nominal) and typed kinds in `clap_plugin_support` (`ExpressionKind`,
+  `NoteEvent::Expression { note, kind, value }`, `NoteEvent::Off { note, release_velocity }`).
+  The host sends key and note id -1, so an expression addresses the newest note on its key, not
+  every note on it as CLAP words it (a conscious choice: an older note under the pedal keeps its
+  values). Built: A `c74de53b` (`resampling::Voice` holds the expressions,
+  `VoicePool::express_newest` / `express_where`; the Drum Kit and Groovebox), B `02cecdf4` (the
+  Sampler, slices too, a slice's own pitch times the tuning; the Triadic Synth:
+  `AudioState::express`, tuning moves pitch, key tracking and comb, gains on the voice sum over
+  the oscillators' own pan, brightness scales the cutoff by up to 3 octaves and does nothing
+  with Filter Type Off), C `89db23a7` (the Slim Piano: `Engine::express` queues the event on a
+  `FrameQueue` for its frame and reaches every voice of the note, main, blend partner and unison;
+  brightness folded into the voice's one tilt; the bank and the noises untouched; the release
+  noise follows the key's release velocity, 127 against 13 about 20 dB apart, none sent = 64 as
+  before). Review fixes `8e7400c9`, `81387f92`, `a05480ff`: a Triadic legato or glide-back note
+  starts neutral; the tilt filter is cleared the frame brightness lands on neutral; a Keys Keep
+  Tempo voice delays every kind until its effect reaches the output (`DelayedExpressions`, a
+  ring of 36 per kind; a full ring keeps each kind's last value; tuning by `lead` in Bypass and
+  by `(2 - pitch) * half_block` in Stretch, exact for the pitch at the note-on, up to about 24 ms
+  off after an octave retune); every layer of a Drum Kit hit and its release layer take the
+  note's values, a note-on that picks no layer leaves the ringing hit alone; a Piano expression
+  goes to the sound its note started on (`key_sound`) and skips stolen notes. Cost at neutral:
+  inside the noise (64 sample voices +2 to 3 % cubic, +1 % sinc; the piano within +-4 %); all
+  four on every piano note about +1 %. Known and left: the tilt is lopsided (+12.5 dB up, -8.4 dB
+  down at 8 kHz; mirroring it is a filter change, the piano's own tilt shares the form); on the
+  Grand and Upright the pan sits before Width, so Width narrows or over-widens it; tuning a
+  piano note up also shortens its decay; each `resampling::Voice` carries the 1.2 KB ring inline;
+  the Arpeggiatore passes expressions through but its generated notes on other keys get none.
+  Not built: N6 (the lanes showing what an instrument answers, VST3 instruments).
