@@ -79,6 +79,7 @@ struct MixHarness {
     scratch: Mutex<CallbackScratch>,
     /// Output channels of every `render_frames` block.
     channels: usize,
+    sample_rate: u32,
 }
 
 impl std::ops::Deref for MixHarness {
@@ -95,13 +96,23 @@ impl MixHarness {
 
     /// A harness whose `render_frames` blocks have `channels` output channels.
     fn with_channels(tracks: Vec<Arc<TrackHandle>>, channels: usize) -> Self {
+        Self::with_format(tracks, channels, 48_000)
+    }
+
+    /// A stereo harness running at `sample_rate`.
+    fn with_rate(tracks: Vec<Arc<TrackHandle>>, sample_rate: u32) -> Self {
+        Self::with_format(tracks, 2, sample_rate)
+    }
+
+    fn with_format(tracks: Vec<Arc<TrackHandle>>, channels: usize, sample_rate: u32) -> Self {
         // 1x: a plain clip, so tests can assert exact sample values.
         let shared = EngineShared::new(1);
         shared.publish_tracks(tracks);
         Self {
             shared,
-            scratch: Mutex::new(CallbackScratch::new(channels, 48_000)),
+            scratch: Mutex::new(CallbackScratch::new(channels, sample_rate)),
             channels,
+            sample_rate,
         }
     }
 
@@ -124,7 +135,7 @@ impl MixHarness {
             mix_callback(
                 &mut output,
                 self.channels,
-                48000,
+                self.sample_rate,
                 &self.shared,
                 &mut scratch,
                 &mut HardwareBlock::none(),
@@ -144,7 +155,7 @@ impl MixHarness {
             mix_callback(
                 output,
                 2,
-                48000,
+                self.sample_rate,
                 &self.shared,
                 &mut scratch.callback,
                 hardware,

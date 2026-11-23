@@ -162,8 +162,7 @@ fn true_peak_never_reads_below_the_sample_peak() {
     assert!(meter.true_peak() >= meter.sample_peak() * 0.999);
 }
 
-/// True peak in dBTP of four fixed signals; the figures were recorded
-/// before `TruePeak` became its own type.
+/// True peak in dBTP of four fixed signals.
 fn pinned_signals() -> [f64; 4] {
     let tp = |m: &LoudnessMeter| m.true_peak_dbtp();
     let noise: Vec<f32> = (0..20_000u32)
@@ -182,9 +181,9 @@ fn pinned_signals() -> [f64; 4] {
 }
 
 #[test]
-fn the_meter_true_peak_is_unchanged() {
+fn the_meter_true_peak_of_four_fixed_signals_is_pinned_for_the_8x24_detector() {
     let got = pinned_signals();
-    let want = [-1.937178989, -0.919664001, -4.729524136, -14.007000022];
+    let want = [-1.937776258, -0.914777291, -4.312140119, -14.007000022];
     for (g, w) in got.iter().zip(want) {
         assert!((g - w).abs() < 0.01, "{got:?}");
     }

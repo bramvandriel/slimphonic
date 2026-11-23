@@ -5,7 +5,7 @@
 //! `g(n)`; the minimum over the last `N` of them is `m(n)`; the release makes
 //! `r(n) = min(m(n), r(n-1) * exp(-1 / (release * fs)))` (a one-pole fall towards 0 dB,
 //! never below `m`), snapped to 0 above -1e-6 dB; the mean of the last `N` of `r` is the
-//! gain in dB, applied to the input `N - 1 + 8` frames old, i.e. the one whose `g` it
+//! gain in dB, applied to the input `N - 1 + 12` frames old, i.e. the one whose `g` it
 //! was held for. Every `m(k)` of that mean has a window containing that frame, so the
 //! mean is at or below its required gain.
 
@@ -56,7 +56,7 @@ impl Curve {
 
 pub struct Channel {
     /// The sanitised input: the detector's tap and the audio's tap are two reads of it
-    /// (integer reads only, so the audio comes out bit for bit).
+    /// (integer reads only, so the audio comes out bit for bit above the delay line's denormal floor).
     line: DelayLine,
     detector: TruePeak,
     /// The detector's last reading: it covers its sample and the interval after it, so a
@@ -65,7 +65,7 @@ pub struct Channel {
     hold: PeakHoldWindow,
     average: MovingAverage,
     released: f64,
-    /// Frames of delay applied to the audio: `N - 1 + 8`.
+    /// Frames of delay applied to the audio: `N - 1 + 12`.
     delay: usize,
 }
 

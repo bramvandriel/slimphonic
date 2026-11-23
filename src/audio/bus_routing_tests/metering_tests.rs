@@ -486,25 +486,30 @@ fn render_many(harness: &MixHarness, frames: usize, blocks: usize) -> Vec<f32> {
 }
 
 /// The momentary LUFS the Export's meter reads over `output`.
-fn momentary_of(output: &[f32], channels: usize) -> f32 {
-    let mut meter = loudness::LoudnessMeter::new(48_000, channels);
+fn momentary_of(output: &[f32], channels: usize, sample_rate: u32) -> f32 {
+    let mut meter = loudness::LoudnessMeter::new(sample_rate, channels);
     meter.push_interleaved(output);
     meter.momentary_lufs().expect("a full 400 ms block") as f32
 }
 
 #[test]
 fn the_master_lufs_equals_the_loudness_meters_momentary() {
-    for noise in [false, true] {
-        for frames in [32, 333, 8192] {
-            let harness = MixHarness::new(vec![signal_track(SignalInstrument::new(noise, 0.1))]);
-            let output = render_many(&harness, frames, 96_000 / frames + 1);
-            let expected = momentary_of(&output, 2);
-            let read = harness.master_level_lufs.get();
-            assert!(
-                (read - expected).abs() < 0.1,
-                "noise {noise}, {frames}-frame blocks: the Master reads {read}, the Export's \
-                 meter {expected}"
-            );
+    // 44100 and 48000 divide by ten; 22050 and 11025 do not (a 100 ms
+    // sub-block is 2205 and 1102.5 frames), so the boundary rule is the test.
+    for rate in [48_000, 44_100, 22_050, 11_025] {
+        for noise in [false, true] {
+            for frames in [32, 333, 8192] {
+                let track = signal_track(SignalInstrument::new(noise, 0.1));
+                let harness = MixHarness::with_rate(vec![track], rate);
+                let output = render_many(&harness, frames, rate as usize * 2 / frames + 1);
+                let expected = momentary_of(&output, 2, rate);
+                let read = harness.master_level_lufs.get();
+                assert!(
+                    (read - expected).abs() < 0.1,
+                    "{rate} Hz, noise {noise}, {frames}-frame blocks: the Master reads {read}, \
+                     the Export's meter {expected}"
+                );
+            }
         }
     }
 }
@@ -583,7 +588,7 @@ fn a_plus_3_dbfs_peak_shows_plus_3_while_the_output_is_clipped() {
 }
 
 #[test]
-fn the_master_lufs_falls_after_stop() {
+fn the_master_lufs_falls_when_the_signal_ends() {
     let track = signal_track(SignalInstrument::new(false, 0.1));
     let harness = MixHarness::new(vec![track.clone()]);
     render_many(&harness, 256, 400);
@@ -599,12 +604,34 @@ fn a_mono_output_is_not_doubled() {
     let harness =
         MixHarness::with_channels(vec![signal_track(SignalInstrument::new(false, 0.1))], 1);
     let output = render_many(&harness, 256, 400);
-    let expected = momentary_of(&output, 1);
+    let expected = momentary_of(&output, 1, 48_000);
     let read = harness.master_level_lufs.get();
     assert!(
         (read - expected).abs() < 0.1,
         "mono reads {read}, one channel is {expected}"
     );
+}
+
+/// The engine fixture's instrument writes two channels, so a wider Master is driven by hand.
+#[test]
+fn a_master_with_more_than_two_outputs_shows_a_peak_on_any_channel() {
+    let mut meter = crate::metering::MasterMeter::new(4, 48_000);
+    let block: Vec<f32> = (0..4800)
+        .flat_map(|i| {
+            let v = 0.1 * (i as f32 * 0.13).sin();
+            [v, v, 0.0, if i == 2000 { 1.5 } else { 0.0 }]
+        })
+        .collect();
+    assert_eq!(
+        meter.push(&block, 4),
+        1.5,
+        "an over on the fourth channel shows"
+    );
+    // Loudness reads the first pair only: the same pair on two channels agrees.
+    let pair: Vec<f32> = block.chunks(4).flat_map(|f| [f[0], f[1]]).collect();
+    let mut stereo = crate::metering::MasterMeter::new(2, 48_000);
+    stereo.push(&pair, 2);
+    assert_eq!(meter.lufs(), stereo.lufs());
 }
 
 #[test]
@@ -637,18 +664,19 @@ fn hash_bits(samples: &[f32]) -> u64 {
 }
 
 #[test]
-fn offline_output_is_bit_identical_with_a_centred_pan() {
+fn a_centred_master_pan_with_the_click_renders_its_pinned_bits() {
     let harness = MixHarness::new(vec![signal_track(SignalInstrument::new(true, 0.3))]);
     harness.playing.store(true, Ordering::Relaxed);
     harness.metronome_enabled.store(true, Ordering::Relaxed);
     let output = render_many(&harness, 4096, 8);
     assert!(output.iter().any(|s| s.abs() > 0.2), "the click is in it");
-    // Recorded with the metronome after the pan, before the reorder.
+    // A golden pin of the live mix, recorded on the code before the click moved after the pan:
+    // still valid because a centred pan multiplies by exactly 1.0.
     assert_eq!(hash_bits(&output), 13_044_187_164_775_604_861);
 }
 
 #[test]
-fn a_panned_master_no_longer_pans_the_click() {
+fn the_click_is_not_panned_by_the_master() {
     let harness = MixHarness::new(Vec::new());
     harness.master_pan.set(0.0);
     harness.playing.store(true, Ordering::Relaxed);

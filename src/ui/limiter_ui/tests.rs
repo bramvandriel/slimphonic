@@ -180,8 +180,8 @@ fn the_lufs_columns_read_a_sine_at_its_loudness() {
 
 /// The LUFS line's newest value after `seconds` of a 1 kHz tone at -23 LUFS
 /// by `loudness`'s own definition (every channel the same), fed through a
-/// real Stereo tap as `channels`-channel blocks.
-fn tone_lufs_line(channels: usize, seconds: f64) -> f32 {
+/// real Stereo tap as `channels`-channel blocks, the second channel times `right_sign`.
+fn tone_lufs_line(channels: usize, seconds: f64, right_sign: f32) -> f32 {
     let tone = |amplitude: f32, i: usize| {
         amplitude * (std::f32::consts::TAU * 1000.0 * i as f32 / RATE as f32).sin()
     };
@@ -199,7 +199,10 @@ fn tone_lufs_line(channels: usize, seconds: f64) -> f32 {
     let frames = (RATE as f64 * seconds) as usize;
     for start in (0..frames).step_by(512) {
         let block: Vec<f32> = (start..(start + 512).min(frames))
-            .flat_map(|i| std::iter::repeat_n(tone(amplitude, i), channels))
+            .flat_map(|i| {
+                (0..channels)
+                    .map(move |c| tone(amplitude, i) * if c == 1 { right_sign } else { 1.0 })
+            })
             .collect();
         tap.capture_pre(&block, channels);
         tap.push_post(&block, channels);
@@ -213,14 +216,21 @@ fn tone_lufs_line(channels: usize, seconds: f64) -> f32 {
 
 #[test]
 fn a_minus_23_lufs_stereo_tone_reads_minus_23() {
-    let last = tone_lufs_line(2, 2.0);
+    let last = tone_lufs_line(2, 2.0, 1.0);
+    assert!((last + 23.0).abs() < 0.1, "{last}");
+}
+
+/// The channels' powers add: a mono downmix of L = -R would read silence.
+#[test]
+fn an_anti_phase_stereo_tone_reads_its_true_loudness() {
+    let last = tone_lufs_line(2, 2.0, -1.0);
     assert!((last + 23.0).abs() < 0.1, "{last}");
 }
 
 /// One channel counts once: the same -23 LUFS by `loudness`, no doubled power.
 #[test]
 fn a_mono_track_is_not_doubled() {
-    let last = tone_lufs_line(1, 2.0);
+    let last = tone_lufs_line(1, 2.0, 1.0);
     assert!((last + 23.0).abs() < 0.1, "{last}");
 }
 

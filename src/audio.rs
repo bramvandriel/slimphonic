@@ -235,10 +235,10 @@ pub(crate) struct EngineShared {
     cpu_load: AtomicF32,
     master_volume: AtomicF32,
     master_pan: AtomicF32,
-    /// Master peak level in dBFS, post hard-clip (combined, both
-    /// channels) -- feeds the loudness chart.
+    /// Master peak level in dBFS, read at the meter point before the hard clip (combined,
+    /// every channel) -- feeds the loudness chart.
     master_level_dbfs: AtomicF32,
-    /// The loudest linear master peak (post hard-clip, both channels) since the GUI last took
+    /// The loudest linear master peak (before the hard clip, every channel) since the GUI last took
     /// it (`take_master_peak_hold_dbfs`): `master_level_dbfs` holds only the latest block, so
     /// a reader with fewer frames than blocks would miss the loud ones.
     master_peak_hold: AtomicF32,
@@ -251,7 +251,7 @@ pub(crate) struct EngineShared {
     /// same treatment `TrackHandle::level_l_dbfs_bits` gives every track.
     master_level_l_dbfs: AtomicF32,
     master_level_r_dbfs: AtomicF32,
-    /// Master momentary LUFS and dB(A), from the same block.
+    /// Master momentary LUFS and dB(A) over the last 400 ms, read at the same point.
     master_level_lufs: AtomicF32,
     master_level_dba: AtomicF32,
     /// Every track and the connections between them, as one value (see
@@ -1541,7 +1541,7 @@ impl AudioEngine {
         self.shared.master_pan.set(v);
     }
 
-    /// Master peak, dBFS, post hard-clip (combined, both channels).
+    /// Master peak, dBFS, before the hard clip (combined, every channel).
     pub fn master_level_dbfs(&self) -> f32 {
         self.shared.master_level_dbfs.get()
     }

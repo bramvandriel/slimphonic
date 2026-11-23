@@ -114,15 +114,13 @@ pub fn dba_rms(samples: &[f32], weighting: &mut AWeighting) -> f32 {
 /// 400 ms, kept as four 100 ms sub-blocks in fixed arrays so a reading never depends on the
 /// callback's buffer size and nothing allocates. Loudness sums the channels (BS.1770), as
 /// `loudness::LoudnessMeter` and so Export do; a mono output is one channel, more than two
-/// measure the first pair. A non-finite sample reads as 0, or the filters would never recover.
+/// measure the first pair for loudness (the peak reads every channel). A non-finite sample reads as 0, or the filters would never recover.
 pub struct MasterMeter {
-    k: Vec<KWeighting>,
+    /// The K path: the 100 ms boundaries and the channel-summed mean squares.
+    sub_blocks: loudness::SubBlocks,
     a: Vec<AWeighting>,
-    /// Frames per 100 ms sub-block, and how many the open one holds.
-    sub_len: usize,
-    filled: usize,
-    /// The open sub-block's sums of squares: K channels summed, A channels summed.
-    k_sum: f64,
+    /// Frames the open sub-block holds, and its A-weighted sum of squares, channels summed.
+    filled: u64,
     a_sum: f64,
     /// The last four finished sub-blocks' mean squares, the oldest overwritten first.
     k_ring: [f64; Self::SUBS],
@@ -134,17 +132,13 @@ impl MasterMeter {
     const SUBS: usize = 4;
 
     pub fn new(out_channels: usize, sample_rate: u32) -> Self {
-        let metered = out_channels.min(2);
+        let metered = out_channels.clamp(1, 2);
         Self {
-            k: (0..metered)
-                .map(|_| KWeighting::new(sample_rate as f64))
-                .collect(),
+            sub_blocks: loudness::SubBlocks::new(metered, sample_rate),
             a: (0..metered)
                 .map(|_| AWeighting::new(sample_rate as f32))
                 .collect(),
-            sub_len: ((sample_rate as usize + 5) / 10).max(1),
             filled: 0,
-            k_sum: 0.0,
             a_sum: 0.0,
             k_ring: [0.0; Self::SUBS],
             a_ring: [0.0; Self::SUBS],
@@ -154,28 +148,31 @@ impl MasterMeter {
 
     /// Takes one block of `channels` interleaved samples; returns its linear peak.
     pub fn push(&mut self, block: &[f32], channels: usize) -> f32 {
-        let metered = self.k.len().min(channels);
+        let metered = self.a.len().min(channels);
         let mut peak = 0.0f32;
-        if metered == 0 {
+        if channels == 0 {
             return peak;
         }
         for frame in block.chunks_exact(channels) {
-            for (ch, &s) in frame.iter().take(metered).enumerate() {
+            // Cleaned before either accumulator sees it.
+            let mut clean = [0.0f32; 2];
+            // The peak covers every channel; loudness and dB(A) the first pair.
+            for (ch, &s) in frame.iter().enumerate() {
                 let s = if s.is_finite() { s } else { 0.0 };
                 peak = peak.max(s.abs());
-                let k = self.k[ch].process(s) as f64;
-                self.k_sum += k * k;
-                let a = self.a[ch].process(s) as f64;
-                self.a_sum += a * a;
+                if ch < metered {
+                    clean[ch] = s;
+                    let a = self.a[ch].process(s) as f64;
+                    self.a_sum += a * a;
+                }
             }
             self.filled += 1;
-            if self.filled == self.sub_len {
-                let len = self.sub_len as f64;
-                self.k_ring[self.next] = self.k_sum / len;
+            if let Some(k_mean_square) = self.sub_blocks.push_frame(&clean[..metered]) {
+                self.k_ring[self.next] = k_mean_square;
                 // The dB(A) law: the mean of the channels' own mean squares.
-                self.a_ring[self.next] = self.a_sum / len / metered as f64;
+                self.a_ring[self.next] = self.a_sum / self.filled as f64 / metered as f64;
                 self.next = (self.next + 1) % Self::SUBS;
-                (self.filled, self.k_sum, self.a_sum) = (0, 0.0, 0.0);
+                (self.filled, self.a_sum) = (0, 0.0);
             }
         }
         peak

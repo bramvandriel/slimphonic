@@ -1,7 +1,8 @@
 //! The streaming BS.1770-4 meter.
 
 use crate::range::{loudness_range, max_short_term, short_term};
-use crate::{KWeighting, TruePeak};
+use crate::sub_blocks::SubBlocks;
+use crate::TruePeak;
 
 /// BS.1770 measures in 400 ms gating blocks stepped by 100 ms (75 %
 /// overlap), so the meter keeps 100 ms sub-blocks and a block is the last
@@ -27,16 +28,7 @@ pub fn lufs(mean_square: f64) -> f64 {
 /// not applied).
 pub struct LoudnessMeter {
     channels: usize,
-    sample_rate: u64,
-    weighting: Vec<KWeighting>,
-    /// The sub-block being filled: sum of squares per channel and frames.
-    sub_sums: Vec<f64>,
-    sub_frames: u64,
-    /// Sub-blocks completed so far; sub-block `j` ends at frame
-    /// `(j * rate + 5) / 10`, so rates not divisible by 10 stay exact.
-    subs_done: u64,
-    next_sub_end: u64,
-    frames: u64,
+    sub_blocks: SubBlocks,
     sample_peak: f32,
     true_peak: f32,
     peaks: Vec<TruePeak>,
@@ -49,18 +41,9 @@ pub struct LoudnessMeter {
 impl LoudnessMeter {
     pub fn new(sample_rate: u32, channels: usize) -> Self {
         assert!(sample_rate > 0 && channels > 0);
-        let rate = sample_rate as u64;
         Self {
             channels,
-            sample_rate: rate,
-            weighting: (0..channels)
-                .map(|_| KWeighting::new(sample_rate as f64))
-                .collect(),
-            sub_sums: vec![0.0; channels],
-            sub_frames: 0,
-            subs_done: 0,
-            next_sub_end: (rate + 5) / 10,
-            frames: 0,
+            sub_blocks: SubBlocks::new(channels, sample_rate),
             sample_peak: 0.0,
             true_peak: 0.0,
             peaks: (0..channels).map(|_| TruePeak::new()).collect(),
@@ -72,28 +55,14 @@ impl LoudnessMeter {
     pub fn push_interleaved(&mut self, samples: &[f32]) {
         debug_assert_eq!(samples.len() % self.channels, 0);
         for frame in samples.chunks_exact(self.channels) {
-            for (c, &s) in frame.iter().enumerate() {
+            for (peak, &s) in self.peaks.iter_mut().zip(frame) {
                 self.sample_peak = self.sample_peak.max(s.abs());
-                self.true_peak = self.true_peak.max(self.peaks[c].push(s));
-                let k = self.weighting[c].process(s) as f64;
-                self.sub_sums[c] += k * k;
+                self.true_peak = self.true_peak.max(peak.push(s));
             }
-            self.sub_frames += 1;
-            self.frames += 1;
-            if self.frames == self.next_sub_end {
-                self.end_sub_block();
+            if let Some(mean_square) = self.sub_blocks.push_frame(frame) {
+                self.sub_means.push(mean_square);
             }
         }
-    }
-
-    fn end_sub_block(&mut self) {
-        let sub_frames = self.sub_frames as f64;
-        self.sub_means
-            .push(self.sub_sums.iter().map(|s| s / sub_frames).sum());
-        self.sub_sums.iter_mut().for_each(|s| *s = 0.0);
-        self.sub_frames = 0;
-        self.subs_done += 1;
-        self.next_sub_end = ((self.subs_done + 1) * self.sample_rate + 5) / 10;
     }
 
     /// Mean square of every 400 ms block: four sub-blocks in a row, stepped by one.
@@ -145,7 +114,8 @@ impl LoudnessMeter {
     }
 
     /// Complete 400 ms blocks measured so far.
-    pub fn block_count(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn block_count(&self) -> usize {
         self.sub_means
             .len()
             .saturating_sub(SUB_BLOCKS_PER_BLOCK - 1)
@@ -156,9 +126,9 @@ impl LoudnessMeter {
         self.sample_peak
     }
 
-    /// Highest 4x-oversampled magnitude so far, linear. The last few
+    /// Highest 8x-oversampled magnitude so far, linear. The last few
     /// samples of a stream are interpolated from a zero-padded future
-    /// only once more input arrives, so a peak in the final 8 samples is
+    /// only once more input arrives, so a peak in the final 12 samples is
     /// read slightly low.
     pub fn true_peak(&self) -> f32 {
         self.true_peak
