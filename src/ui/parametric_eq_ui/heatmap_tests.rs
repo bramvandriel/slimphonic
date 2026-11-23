@@ -51,12 +51,12 @@ fn a_removed_eq_slot_frees_its_heatmap() {
     let before = live_textures(&ctx);
     let history = HeatmapHistory::new();
     history.maybe_push_row(&ctx, &vec![-30.0; DISPLAY_COLUMNS], 0.1, BACKGROUND);
-    let id = heatmap_history_id(7);
+    let id = heatmap_history_id((7, 0));
     ctx.memory_mut(|m| m.data.insert_temp(id, history.clone()));
     ctx.memory_mut(|m| m.data.insert_temp(selected_band_id(7), 3usize));
     ctx.memory_mut(|m| {
         m.data
-            .insert_temp(smoothed_spectrum_id(7, true), vec![0.0f32; 4])
+            .insert_temp(smoothed_spectrum_id((7, 0), true), vec![0.0f32; 4])
     });
     ctx.memory_mut(|m| {
         m.data
@@ -86,7 +86,9 @@ fn a_removed_eq_slot_frees_its_heatmap() {
         .memory(|m| m.data.get_temp::<usize>(selected_band_id(7)))
         .is_none());
     assert!(ctx
-        .memory(|m| m.data.get_temp::<Vec<f32>>(smoothed_spectrum_id(7, true)))
+        .memory(|m| m
+            .data
+            .get_temp::<Vec<f32>>(smoothed_spectrum_id((7, 0), true)))
         .is_none());
 }
 
@@ -116,7 +118,7 @@ fn deleting_a_track_with_an_eq_frees_its_heatmap() {
     history.maybe_push_row(&ctx, &vec![-30.0; DISPLAY_COLUMNS], 0.1, BACKGROUND);
     ctx.memory_mut(|m| {
         m.data
-            .insert_temp(heatmap_history_id(slot.id), history.clone())
+            .insert_temp(heatmap_history_id((slot.id, 0)), history.clone())
     });
     drop(history);
 

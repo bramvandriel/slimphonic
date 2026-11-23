@@ -434,10 +434,14 @@ impl AnalyzerToggles {
 fn analyzer_toggles_id(slot_id: u64) -> egui::Id {
     egui::Id::new(("parametric_eq_analyzer_toggles", slot_id))
 }
+/// One graph's share of a slot's memory (smoothing, heatmap): (slot id, lane), `LANES` per slot.
+type LaneKey = (u64, usize);
+const LANES: usize = 1;
+
 /// Pre and Post animate independently, so each has its own smoothed
 /// state.
-fn smoothed_spectrum_id(slot_id: u64, pre: bool) -> egui::Id {
-    egui::Id::new(("parametric_eq_smoothed_spectrum", slot_id, pre))
+fn smoothed_spectrum_id(key: LaneKey, pre: bool) -> egui::Id {
+    egui::Id::new(("parametric_eq_smoothed_spectrum", key, pre))
 }
 
 /// How the analyzer renders; defaults to `Curve`.
@@ -802,8 +806,8 @@ impl HeatmapHistory {
     }
 }
 
-fn heatmap_history_id(slot_id: u64) -> egui::Id {
-    egui::Id::new(("parametric_eq_heatmap_history", slot_id))
+fn heatmap_history_id(key: LaneKey) -> egui::Id {
+    egui::Id::new(("parametric_eq_heatmap_history", key))
 }
 
 /// The EQ slots whose memory exists, so the sweep can tell which have left every chain
@@ -822,11 +826,12 @@ fn forget_slot(ctx: &egui::Context, slot_id: u64) {
         m.data
             .remove::<AnalyzerToggles>(analyzer_toggles_id(slot_id));
         m.data.remove::<DisplayMode>(display_mode_id(slot_id));
-        for pre in [true, false] {
-            m.data
-                .remove::<Vec<f32>>(smoothed_spectrum_id(slot_id, pre));
+        for lane in (0..LANES).map(|lane| (slot_id, lane)) {
+            for pre in [true, false] {
+                m.data.remove::<Vec<f32>>(smoothed_spectrum_id(lane, pre));
+            }
+            m.data.remove::<HeatmapHistory>(heatmap_history_id(lane));
         }
-        m.data.remove::<HeatmapHistory>(heatmap_history_id(slot_id));
         m.data
             .get_temp_mut_or_default::<ShownSlots>(shown_slots_id())
             .remove(&slot_id);
@@ -937,8 +942,8 @@ pub(crate) fn draw_panel(
         .unwrap_or(0);
 
     // --- spectrum analyzer: I/O monitor + display-mode selectors, ballistics update ---
-    let mut spectrum_pre: Option<Vec<f32>> = None;
-    let mut spectrum_post: Option<Vec<f32>> = None;
+    let lane_key = (slot_id, 0);
+    let mut spectra: [Option<Vec<f32>>; 2] = [None, None];
     let mut display_mode = DisplayMode::default();
     let mut heatmap: Option<HeatmapHistory> = None;
     let dt = ui.input(|i| i.stable_dt).min(0.05);
@@ -984,40 +989,27 @@ pub(crate) fn draw_panel(
             let mut pre_samples = vec![0.0_f32; SPECTRUM_LOW_FFT_SIZE];
             let mut post_samples = vec![0.0_f32; SPECTRUM_LOW_FFT_SIZE];
             let n = tap.copy_latest(&mut pre_samples, &mut post_samples);
-            if toggles.pre {
-                let mut smoothed: Vec<f32> = ui
-                    .memory(|m| m.data.get_temp(smoothed_spectrum_id(slot_id, true)))
-                    .unwrap_or_default();
-                update_smoothed_spectrum(&pre_samples, n, &mut smoothed, dt, sample_rate);
-                ui.memory_mut(|m| {
-                    m.data
-                        .insert_temp(smoothed_spectrum_id(slot_id, true), smoothed.clone())
-                });
-                spectrum_pre = Some(smoothed);
-            }
-            if toggles.post {
-                let mut smoothed: Vec<f32> = ui
-                    .memory(|m| m.data.get_temp(smoothed_spectrum_id(slot_id, false)))
-                    .unwrap_or_default();
-                update_smoothed_spectrum(&post_samples, n, &mut smoothed, dt, sample_rate);
-                ui.memory_mut(|m| {
-                    m.data
-                        .insert_temp(smoothed_spectrum_id(slot_id, false), smoothed.clone())
-                });
-                spectrum_post = Some(smoothed);
+            let inputs = [(toggles.pre, &pre_samples), (toggles.post, &post_samples)];
+            for (i, (on, samples)) in inputs.into_iter().enumerate() {
+                if on {
+                    let id = smoothed_spectrum_id(lane_key, i == 0);
+                    let mut smoothed: Vec<f32> =
+                        ui.memory(|m| m.data.get_temp(id)).unwrap_or_default();
+                    update_smoothed_spectrum(samples, n, &mut smoothed, dt, sample_rate);
+                    ui.memory_mut(|m| m.data.insert_temp(id, smoothed.clone()));
+                    spectra[i] = Some(smoothed);
+                }
             }
             // Keep repainting while the analyzer is on so it animates.
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(16));
 
             if display_mode == DisplayMode::Heatmap {
+                let id = heatmap_history_id(lane_key);
                 let history: HeatmapHistory = ui
-                    .memory(|m| m.data.get_temp(heatmap_history_id(slot_id)))
+                    .memory(|m| m.data.get_temp(id))
                     .unwrap_or_else(HeatmapHistory::new);
-                ui.memory_mut(|m| {
-                    m.data
-                        .insert_temp(heatmap_history_id(slot_id), history.clone())
-                });
+                ui.memory_mut(|m| m.data.insert_temp(id, history.clone()));
                 heatmap = Some(history);
             }
         }
@@ -1028,17 +1020,20 @@ pub(crate) fn draw_panel(
         egui::vec2(ui.available_width(), 360.0),
         egui::Sense::hover(),
     );
+    let lane = GraphLane {
+        bands: &bands,
+        spectrum_pre: spectra[0].as_deref(),
+        spectrum_post: spectra[1].as_deref(),
+        heatmap: heatmap.as_ref(),
+    };
     draw_graph(
         ui,
         graph_rect,
-        &bands,
+        &lane,
         sample_rate,
         &mut selected,
         controls,
-        spectrum_pre.as_deref(),
-        spectrum_post.as_deref(),
         display_mode,
-        heatmap.as_ref(),
         dt,
     );
     ui.memory_mut(|m| m.data.insert_temp(selected_band_id(slot_id), selected));
@@ -1138,18 +1133,23 @@ fn analyzer_pill(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
     button_pill(ui, label, on, width)
 }
 
+/// What one graph draws of its own: bands, Pre and Post spectra, waterfall history.
+struct GraphLane<'a> {
+    bands: &'a [BandValues; BAND_COUNT],
+    spectrum_pre: Option<&'a [f32]>,
+    spectrum_post: Option<&'a [f32]>,
+    heatmap: Option<&'a HeatmapHistory>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_graph(
     ui: &mut egui::Ui,
     rect: egui::Rect,
-    bands: &[BandValues; BAND_COUNT],
+    lane: &GraphLane,
     sample_rate: f32,
     selected: &mut usize,
     controls: &[EffectControl],
-    spectrum_pre: Option<&[f32]>,
-    spectrum_post: Option<&[f32]>,
     display_mode: DisplayMode,
-    heatmap: Option<&HeatmapHistory>,
     dt: f32,
 ) {
     let painter = ui.painter_at(rect);
@@ -1157,8 +1157,8 @@ fn draw_graph(
     painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
     // The waterfall sits behind the grid; the Pre outline stays on top.
     if display_mode == DisplayMode::Heatmap {
-        let (waterfall, _) = heatmap_layers(spectrum_pre, spectrum_post);
-        if let (Some(columns), Some(history)) = (waterfall, heatmap) {
+        let (waterfall, _) = heatmap_layers(lane.spectrum_pre, lane.spectrum_post);
+        if let (Some(columns), Some(history)) = (waterfall, lane.heatmap) {
             history.maybe_push_row(ui.ctx(), columns, dt, visuals.extreme_bg_color);
             draw_heatmap(&painter, rect, &history.0.lock_ignore_poison());
         }
@@ -1258,23 +1258,23 @@ fn draw_graph(
     match display_mode {
         // Pre first (background), Post on top.
         DisplayMode::Curve => {
-            if let Some(columns) = spectrum_pre {
+            if let Some(columns) = lane.spectrum_pre {
                 draw_curve_spectrum(&painter, rect, columns, pre_color);
             }
-            if let Some(columns) = spectrum_post {
+            if let Some(columns) = lane.spectrum_post {
                 draw_curve_spectrum(&painter, rect, columns, post_color);
             }
         }
         DisplayMode::Histogram => {
-            if let Some(columns) = spectrum_pre {
+            if let Some(columns) = lane.spectrum_pre {
                 draw_histogram(&painter, rect, columns, pre_color);
             }
-            if let Some(columns) = spectrum_post {
+            if let Some(columns) = lane.spectrum_post {
                 draw_histogram(&painter, rect, columns, post_color);
             }
         }
         DisplayMode::Heatmap => {
-            let (_, outline) = heatmap_layers(spectrum_pre, spectrum_post);
+            let (_, outline) = heatmap_layers(lane.spectrum_pre, lane.spectrum_post);
             if let Some(columns) = outline {
                 draw_spectrum_outline(&painter, rect, columns, visuals.strong_text_color());
             }
@@ -1290,7 +1290,7 @@ fn draw_graph(
         .collect();
     let freqs: Vec<f32> = xs.iter().map(|&x| x_to_freq(x, rect)).collect();
     let mut curve_db = vec![0.0; CURVE_SAMPLES];
-    biquad::eq_curve_db(&curve_bands(bands), sample_rate, &freqs, &mut curve_db);
+    biquad::eq_curve_db(&curve_bands(lane.bands), sample_rate, &freqs, &mut curve_db);
     let points: Vec<egui::Pos2> = xs
         .iter()
         .zip(&curve_db)
@@ -1314,7 +1314,7 @@ fn draw_graph(
     // One draggable token per band, drawn after the curve so tokens
     // always sit on top of it.
     let pointer_pos = ui.ctx().input(|i| i.pointer.interact_pos());
-    for (band, &b) in bands.iter().enumerate() {
+    for (band, &b) in lane.bands.iter().enumerate() {
         let x = freq_to_x(b.freq_hz, rect);
         let gain_factor = b.kind.token_gain_factor();
         let y = db_to_y(b.gain_db * gain_factor, rect);
@@ -1945,17 +1945,20 @@ mod polish_tests {
                 let rect =
                     egui::Rect::from_min_size(egui::pos2(10.0, 30.0), egui::vec2(700.0, 300.0));
                 let mut selected = 0;
+                let lane = GraphLane {
+                    bands: &bands,
+                    spectrum_pre: Some(&columns),
+                    spectrum_post: Some(&columns),
+                    heatmap: Some(&history),
+                };
                 draw_graph(
                     ui,
                     rect,
-                    &bands,
+                    &lane,
                     48_000.0,
                     &mut selected,
                     &controls,
-                    Some(&columns),
-                    Some(&columns),
                     mode,
-                    Some(&history),
                     1.0,
                 );
             });
@@ -2013,17 +2016,21 @@ mod polish_tests {
             crate::headless_frame::run_frame(&ctx, input, |ui| {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
                     let mut selected = 0;
+                    let lane = GraphLane {
+                        bands: &bands,
+                        spectrum_pre: None,
+                        spectrum_post: None,
+                        heatmap: None,
+                    };
+                    let curve = DisplayMode::Curve;
                     draw_graph(
                         ui,
                         rect,
-                        &bands,
+                        &lane,
                         48_000.0,
                         &mut selected,
                         &controls,
-                        None,
-                        None,
-                        DisplayMode::Curve,
-                        None,
+                        curve,
                         1.0,
                     );
                 });
@@ -2054,6 +2061,47 @@ mod polish_tests {
     fn an_active_band_token_is_drawn_in_the_curve_colour() {
         let shapes = graph_frame(DisplayMode::Curve);
         assert_eq!(token_fill_of(&shapes, 2), theme::palette().clip_fill);
+    }
+
+    /// A hash of what the graph paints: every path's points, circle, rect, line and text,
+    /// rounded to a hundredth of a pixel, in paint order, for each Display mode.
+    fn graph_shape_hash() -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let at = |p: egui::Pos2| format!("{:.2},{:.2}", p.x, p.y);
+        for mode in [
+            DisplayMode::Curve,
+            DisplayMode::Histogram,
+            DisplayMode::Heatmap,
+        ] {
+            for shape in graph_frame(mode) {
+                let line = match shape {
+                    egui::Shape::Path(p) => p
+                        .points
+                        .iter()
+                        .map(|&q| at(q))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    egui::Shape::LineSegment { points, .. } => {
+                        format!("{} {}", at(points[0]), at(points[1]))
+                    }
+                    egui::Shape::Circle(c) => {
+                        format!("o {} {} {:?}", at(c.center), c.radius, c.fill)
+                    }
+                    egui::Shape::Rect(r) => format!("r {} {}", at(r.rect.min), at(r.rect.max)),
+                    egui::Shape::Text(t) => format!("t {} {}", at(t.pos), t.galley.text()),
+                    _ => String::new(),
+                };
+                line.hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    }
+
+    #[test]
+    fn the_single_graph_draws_the_same_shapes() {
+        // Recorded by running this body against the graph before the GraphLane refactor.
+        assert_eq!(graph_shape_hash(), 14_299_751_558_205_190_959);
     }
 
     #[test]
