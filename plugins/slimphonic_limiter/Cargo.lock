@@ -43,10 +43,6 @@ name = "delay_line"
 version = "0.1.0"
 
 [[package]]
-name = "dither"
-version = "0.1.0"
-
-[[package]]
 name = "dynamics_core"
 version = "0.1.0"
 dependencies = [
@@ -76,12 +72,12 @@ name = "slimphonic_limiter"
 version = "0.1.0"
 dependencies = [
  "alloc_counter",
+ "biquad",
  "clap_abi",
  "clap_plugin_support",
  "clap_test_host",
  "decibel",
  "delay_line",
- "dither",
  "dynamics_core",
  "loudness",
 ]

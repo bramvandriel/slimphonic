@@ -179,8 +179,12 @@ Letters are chronological. **Done** (`plans/done/`):
   a Knee knob centred on the Threshold, program-dependent release, calculated makeup, an Output knob, a fixed
   lookahead and a bias-corrected start; see "20261017. Simple
   Compressor") and Limiter
-  (true peak, lookahead, dither); shared transfer-curve graph and
-  gain-reduction meter widgets; `com.slimphonic.dynamics.meter`.
+  (true peak, lookahead, input Gain with an optional Match; Mastering plan 2.1a, 2026-11-23:
+  Dither is gone (Bram), parameters regrouped in signal order with ids renumbered and
+  `STATE_VERSION` 2, nothing kept for old states or lanes; the restart for a Lookahead change
+  waits until the wish has rested 250 ms, so a drag costs one restart and its final value
+  always latches; the gain-reduction readout is the block's deepest reduction);
+  shared transfer-curve graph and gain-reduction meter widgets; `com.slimphonic.dynamics.meter`.
   Gate review (Bram, 2026-10-31: hard to get it to remove a noise floor):
   its Attack and Release were swapped (the shared follower's "attack"
   moves the gain down, which for a gate is closing), and its raw peak

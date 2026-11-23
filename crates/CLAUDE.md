@@ -31,7 +31,7 @@ look, not one large file.
 | `crates/curve/` | A reusable free-draw curve: sorted points with per-segment tension, monotonic in time (`CurvePoint`, `interpolate`). |
 | `crates/decibel/` | The one dB/gain conversion: `db_to_gain` / `gain_to_db` (and `_f64`), `gain_to_db_floored`; `-inf` dB is gain 0, gain 0 is `-inf` dB. |
 | `crates/delay_line/` | Delay primitives: `DelayLine`, `FirstOrderAllpass` and `Lfo`, shared by the Delay and Reverb. |
-| `crates/dither/` | Triangular-PDF dither noise (`TpdfDither`) for the Limiter's Dither toggle, and `NoiseShapedQuantiser` (TPDF plus Wannamaker's 9-tap F-weighted error feedback) for 16-bit export. |
+| `crates/dither/` | Triangular-PDF dither noise (`TpdfDither`, used by the Slim Piano's sample set and the export) and `NoiseShapedQuantiser` (TPDF plus Wannamaker's 9-tap F-weighted error feedback) for 16-bit export. |
 | `crates/ducker/` | The wet-signal ducker the Reverb and the Delay share (`Ducker`, `DuckSettings`, the Duck Amount/Attack/Release ranges): a peak detector on the dry input sets the depth, Attack and Release move the gain linearly in dB. |
 | `crates/dynamics_core/` | Shared DSP core for Gate, Compressor and Limiter: gain computer (an infinite ratio is the Limiter's brick wall, `GainComputer::limiter`), level detector, envelope follower; the Limiter's `PeakHoldWindow` (minimum of the last N, a monotonic queue) and `MovingAverage` (fixed-point mean of the last N, never above the true mean), `MIN_GAIN_DB`. |
 | `crates/envelope/` | The one amplitude envelope every bundled instrument plays: an optional start delay (`AdsrParams::delay_secs`, `Stage::Delay`), then AHDSR; `envelope_curve` for the widgets. |
@@ -250,7 +250,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `ducker` — the Reverb's and the Delay's Duck Amount/Attack/Release: `Ducker::next_gain` takes
   the dry input frame and returns the wet gain (exactly 1.0 while nothing is ducked); the
   param ranges are constants here so both plugins publish the same ones.
-- `dither` — TPDF dither, used by the Limiter's optional Dither toggle.
+- `dither` — TPDF dither (`TpdfDither`: the export and the piano set) and the noise-shaped quantiser.
 - `envelope` — the one AHDSR amplitude envelope (`Envelope`,
   `AdsrParams`, the tension curve `envelope_curve`) every bundled
   instrument plays: the Triadic Synth directly, the Sampler and Drum Kit

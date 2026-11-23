@@ -1,17 +1,16 @@
 //! The bundled Limiter, a CLAP effect: a true-peak brick-wall limiter whose output never
 //! passes its ceiling (`gain_path.rs`: required gain, held minimum, upward-only release, a
 //! moving average, applied to audio delayed by the same window), with lookahead, a
-//! delta-monitor mode (ignored while the host renders offline) and dither on top of
-//! `crates/dynamics_core` and `crates/loudness`. Lookahead is latched at `activate`; a
-//! change asks the host to restart, and until then the old latency keeps running and
-//! is the one reported. Implements `clap.state` and `com.slimphonic.dynamics.meter`;
+//! delta-monitor mode (ignored while the host renders offline), an input Gain with an
+//! optional Match (`input_gain.rs`) on top of `crates/dynamics_core` and `crates/loudness`. Lookahead is latched at `activate`; a
+//! change asks the host to restart once it has rested for `RESTART_SETTLE_MS`, and until
+//! then the old latency keeps running and is the one reported. Implements `clap.state` and `com.slimphonic.dynamics.meter`;
 //! `ui/limiter_ui.rs` computes LUFS host-side from the tapped output. No sidechain port.
 //!
 //! Rebuild after editing:
 //!   scripts/ritual.sh rebuild-clap slimphonic_limiter
 //!
-//! Every parameter is a plain atomic read fresh each block; the dither
-//! PRNG state is per instance, audio thread only. Main-thread callbacks
+//! Every parameter is a plain atomic read fresh each block. Main-thread callbacks
 //! (`state_load`, `params.*`, `latency.get`) touch only atomics (see
 //! `PluginInstance`).
 
@@ -21,12 +20,13 @@ use clap_plugin_support::{
     LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams, PluginRender, RenderMode,
     SegmentWalker,
 };
-use dither::TpdfDither;
 use dynamics_core::time_to_coeff_f64;
 use gain_path::{Channel, Curve};
+use input_gain::InputGain;
 use std::ffi::{c_char, c_void, CStr};
 
 mod gain_path;
+mod input_gain;
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
@@ -35,33 +35,37 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 
 // Parameters: deliberately no Attack or Ratio (the gain path is a brick wall).
 
-const PARAM_CEILING: u32 = 0;
-const PARAM_RELEASE: u32 = 1;
-const PARAM_AUTO_RELEASE: u32 = 2;
+// In signal order: the input stage, the ceiling, the lookahead and release, the detector, the output.
+const PARAM_GAIN: u32 = 0;
+const PARAM_CEILING: u32 = 1;
+const PARAM_KNEE: u32 = 2;
 const PARAM_LOOKAHEAD: u32 = 3;
-const PARAM_TRUE_PEAK: u32 = 4;
-const PARAM_STEREO_LINK: u32 = 5;
-const PARAM_KNEE: u32 = 6;
-const PARAM_DELTA_MONITOR: u32 = 7;
-const PARAM_DITHER: u32 = 8;
-const PARAM_DITHER_BIT_DEPTH: u32 = 9;
+const PARAM_RELEASE: u32 = 4;
+const PARAM_AUTO_RELEASE: u32 = 5;
+const PARAM_STEREO_LINK: u32 = 6;
+const PARAM_TRUE_PEAK: u32 = 7;
+const PARAM_MATCH: u32 = 8;
+const PARAM_DELTA_MONITOR: u32 = 9;
 const PARAM_COUNT: u32 = 10;
 
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
+    ParamSpec::new("Gain", 0.0, 24.0, 0.0),
     ParamSpec::new("Ceiling", -3.0, 0.0, -1.0),
+    ParamSpec::new("Knee", 0.0, 12.0, 1.0),
+    ParamSpec::new("Lookahead", 0.0, 10.0, 3.0),
     ParamSpec::new("Release", 1.0, 2000.0, 100.0),
     ParamSpec::new("Auto Release", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::new("Lookahead", 0.0, 10.0, 3.0),
-    ParamSpec::new("True Peak", 0.0, 1.0, 1.0).stepped(),
     ParamSpec::new("Stereo Link", 0.0, 100.0, 100.0),
-    ParamSpec::new("Knee", 0.0, 12.0, 1.0),
+    ParamSpec::new("True Peak", 0.0, 1.0, 1.0).stepped(),
+    ParamSpec::new("Match", 0.0, 1.0, 0.0).stepped(),
     ParamSpec::new("Delta Monitor", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::new("Dither", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::new("Dither Bit Depth", 0.0, 1.0, 0.0).stepped(), // 0 = 16-bit, 1 = 24-bit
 ];
 
 /// The longest Lookahead parameter value, in ms.
 const MAX_LOOKAHEAD_MS: f32 = 10.0;
+/// How long the wanted latency must have stayed put before the host is asked to restart,
+/// so a Lookahead drag costs one restart, not one per value it passes.
+const RESTART_SETTLE_MS: f32 = 250.0;
 /// Auto Release re-reads the applied gain every this many frames from `activate`.
 const AUTO_RELEASE_GRID: u64 = 64;
 const AUTO_RELEASE_FAST_MS: f64 = 30.0;
@@ -115,21 +119,14 @@ impl PluginParams for Shared {
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
         Some(match id {
-            PARAM_CEILING | PARAM_KNEE => format!("{value:+.2} dB"),
+            PARAM_GAIN | PARAM_CEILING | PARAM_KNEE => format!("{value:+.2} dB"),
             PARAM_RELEASE | PARAM_LOOKAHEAD => format!("{value:.1} ms"),
             PARAM_STEREO_LINK => format!("{value:.0}%"),
-            PARAM_AUTO_RELEASE | PARAM_TRUE_PEAK | PARAM_DELTA_MONITOR | PARAM_DITHER => {
+            PARAM_AUTO_RELEASE | PARAM_TRUE_PEAK | PARAM_MATCH | PARAM_DELTA_MONITOR => {
                 if value >= 0.5 {
                     "On".to_string()
                 } else {
                     "Off".to_string()
-                }
-            }
-            PARAM_DITHER_BIT_DEPTH => {
-                if value >= 0.5 {
-                    "24-bit".to_string()
-                } else {
-                    "16-bit".to_string()
                 }
             }
             _ => return None,
@@ -153,9 +150,13 @@ struct AudioState {
     sample_rate: f32,
     /// The lookahead in frames, latched by `activate`.
     n: usize,
-    /// The latest wanted latency the host was asked to restart for (or the running one),
-    /// so a change asks once and an unchanged wish never repeats the request.
-    asked_latency: u32,
+    /// The wanted latency seen at the last block's end, the frames it has stayed that
+    /// since, and whether the host was asked to restart for it: a drag restarts once.
+    seen_latency: u32,
+    steady_frames: u32,
+    asked: bool,
+    /// `RESTART_SETTLE_MS` in frames.
+    settle_frames: u32,
     curve: Curve,
     release_coef: f64,
     /// Frames since `activate`, for Auto Release's grid.
@@ -164,8 +165,9 @@ struct AudioState {
     applied_db: (f64, f64),
     left: Channel,
     right: Channel,
-    dither_l: TpdfDither,
-    dither_r: TpdfDither,
+    gain: InputGain,
+    /// The deepest applied gain (dB, either channel) since the last publish.
+    deepest_db: f64,
     /// This block's own `(time, param_id, value)` events, bucketed once
     /// up front -- persisted and `clear()`-ed (never reallocated) each
     /// `plugin_process` call.
@@ -184,15 +186,24 @@ impl AudioState {
         let mut state = Self {
             sample_rate,
             n,
-            asked_latency: latency_frames(n),
+            seen_latency: latency_frames(n),
+            steady_frames: 0,
+            asked: false,
+            settle_frames: (RESTART_SETTLE_MS / 1000.0 * sample_rate) as u32,
             curve: Curve::new(0.0, 0.0),
             release_coef: 1.0,
             frame: 0,
             applied_db: (0.0, 0.0),
             left,
             right,
-            dither_l: TpdfDither::new(0x9E37_79B9),
-            dither_r: TpdfDither::new(0x8564_1234),
+            gain: InputGain::new(
+                max_n + gain_path::DETECTOR_DELAY,
+                latency_frames(n) as usize,
+                sample_rate,
+                shared.params[PARAM_GAIN as usize].get(),
+                shared.params[PARAM_MATCH as usize].get() >= 0.5,
+            ),
+            deepest_db: 0.0,
             events: clap_plugin_support::ParamEvents::new(),
         };
         state.apply_derived_state(shared);
@@ -211,6 +222,7 @@ impl AudioState {
     fn apply_derived_state(&mut self, shared: &Shared) {
         let p = |id: u32| shared.params[id as usize].get();
         self.curve = Curve::new(p(PARAM_CEILING), p(PARAM_KNEE));
+        self.gain.set_targets(p(PARAM_GAIN), p(PARAM_MATCH) >= 0.5);
         // Auto Release picks its own time on the frame grid.
         if p(PARAM_AUTO_RELEASE) < 0.5 {
             self.release_coef = self.release_coef_for(p(PARAM_RELEASE));
@@ -229,8 +241,10 @@ impl AudioState {
         time_to_coeff_f64(f64::from(release_ms) / 1000.0, f64::from(self.sample_rate))
     }
 
-    /// Asks the host to restart when the params want another latency than the running one;
-    /// once per changed wish (a host that ignores it is asked again at the next change).
+    /// Asks the host to restart once the params have wanted another latency than the
+    /// running one for `settle_frames` in a row: nothing while the wish keeps moving, one
+    /// request per settled wish (a host that ignores it is asked again at the next change).
+    /// `frames` is the block just processed, silent ones included.
     ///
     /// # Safety
     /// `host` is null or the host the plugin was created with.
@@ -238,13 +252,22 @@ impl AudioState {
         &mut self,
         host: *const ClapHost,
         shared: &Shared,
+        frames: usize,
     ) {
         let wanted = self.wanted_latency(shared);
-        if wanted == self.asked_latency {
+        if wanted != self.seen_latency {
+            self.seen_latency = wanted;
+            self.steady_frames = 0;
+            self.asked = false;
             return;
         }
-        self.asked_latency = wanted;
-        if wanted != self.active_latency() && !host.is_null() {
+        self.steady_frames = self.steady_frames.saturating_add(frames as u32);
+        if wanted != self.active_latency()
+            && !self.asked
+            && self.steady_frames >= self.settle_frames
+            && !host.is_null()
+        {
+            self.asked = true;
             ((*host).request_restart)(host);
         }
     }
@@ -311,8 +334,10 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
         let inst = Plugin::audio_of(plugin);
         inst.left.reset();
         inst.right.reset();
+        inst.gain.reset();
         inst.frame = 0;
         inst.applied_db = (0.0, 0.0);
+        inst.deepest_db = 0.0;
     })
 }
 
@@ -344,7 +369,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             // No audio to render: every event still lands in the atomics, and the
             // state is re-derived (`state_load`/`flush` only write the atomics).
             inst.apply_params(shared, 0..inst.events.len());
-            inst.ask_for_restart_on_lookahead_change(host, shared);
+            inst.ask_for_restart_on_lookahead_change(host, shared, frame_count);
             return CLAP_PROCESS_CONTINUE;
         }
         let output = &mut *proc.audio_outputs;
@@ -355,7 +380,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             out_l.fill(0.0);
             out_r.fill(0.0);
             inst.apply_params(shared, 0..inst.events.len());
-            inst.ask_for_restart_on_lookahead_change(host, shared);
+            inst.ask_for_restart_on_lookahead_change(host, shared, frame_count);
             return CLAP_PROCESS_CONTINUE;
         }
         let main_in = &*proc.audio_inputs;
@@ -374,16 +399,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             let true_peak = p(PARAM_TRUE_PEAK) >= 0.5;
             let auto_release = p(PARAM_AUTO_RELEASE) >= 0.5;
             let link = (p(PARAM_STEREO_LINK) / 100.0).clamp(0.0, 1.0) as f64;
-            let dither_on = p(PARAM_DITHER) >= 0.5;
-            let dither_bits = if p(PARAM_DITHER_BIT_DEPTH) >= 0.5 {
-                24
-            } else {
-                16
-            };
             for i in segment.frames {
                 let curve = inst.curve;
-                let g_l = inst.left.required_db(main_l[i], true_peak, &curve);
-                let g_r = inst.right.required_db(main_r[i], true_peak, &curve);
+                let (push, matched) = inst.gain.next();
+                let g_l = inst.left.required_db(main_l[i] * push, true_peak, &curve);
+                let g_r = inst.right.required_db(main_r[i] * push, true_peak, &curve);
                 let lowest = g_l.min(g_r);
                 if auto_release {
                     inst.auto_release((inst.applied_db.0 + inst.applied_db.1) * 0.5);
@@ -400,23 +420,20 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     dl * decibel::db_to_gain_f64(applied_db.0) as f32,
                     dr * decibel::db_to_gain_f64(applied_db.1) as f32,
                 );
-                let (mut result_l, mut result_r) = if delta_monitor {
+                inst.deepest_db = inst.deepest_db.min(applied_db.0).min(applied_db.1);
+                let (result_l, result_r) = if delta_monitor {
                     (dl - limited_l, dr - limited_r)
                 } else {
                     (limited_l, limited_r)
                 };
-                if dither_on {
-                    result_l += inst.dither_l.sample(dither_bits);
-                    result_r += inst.dither_r.sample(dither_bits);
-                }
-                out_l[i] = result_l;
-                out_r[i] = result_r;
+                // Match: back down by the Gain this frame's audio was pushed with.
+                (out_l[i], out_r[i]) = (result_l * matched, result_r * matched);
             }
-            shared
-                .last_gain_reduction_db
-                .set(((inst.applied_db.0 + inst.applied_db.1) * 0.5) as f32);
         }
-        inst.ask_for_restart_on_lookahead_change(host, shared);
+        // The block's deepest reduction, so a short peak inside it shows in the trace.
+        shared.last_gain_reduction_db.set(inst.deepest_db as f32);
+        inst.deepest_db = 0.0;
+        inst.ask_for_restart_on_lookahead_change(host, shared, frame_count);
 
         // Once the gain is back at rest (no reduction), quiet in and out is
         // all the host needs to stop calling; asleep mid-release, it would
@@ -434,11 +451,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 static LATENCY_EXT: ClapPluginLatency = Plugin::latency_ext();
 static RENDER_EXT: ClapPluginRender = Plugin::render_ext();
 
-// clap.state: params only, not the dither PRNG state (a fresh seed on
-// reload is fine)
+// clap.state: params only
 
 const STATE_MAGIC: u32 = 0x4c49_4d54; // "LIMT"
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 
@@ -521,7 +537,7 @@ static PLUGIN_INFO: PluginInfo = PluginInfo {
     name: c"Slim Limiter",
     vendor: c"Slimphonic",
     version: c"0.1.0",
-    description: c"A true-peak brick-wall limiter with lookahead, delta monitoring, and dither",
+    description: c"A true-peak brick-wall limiter with lookahead, input gain and delta monitoring",
     features: &[c"audio-effect", c"limiter"],
 };
 
@@ -546,6 +562,8 @@ clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)
 
 #[cfg(test)]
 mod ceiling_tests;
+#[cfg(test)]
+mod gain_tests;
 
 #[cfg(test)]
 mod alloc_tests {

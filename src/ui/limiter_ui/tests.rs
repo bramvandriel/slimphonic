@@ -33,7 +33,7 @@ fn run_panel(slot: &Arc<effects::EffectSlot>) -> egui::FullOutput {
 #[test]
 fn every_pill_is_borderless() {
     let slot = slot();
-    crate::ui::panel_probe::assert_pills_are_borderless(5, |ui| {
+    crate::ui::panel_probe::assert_pills_are_borderless(4, |ui| {
         draw_panel(ui, &slot, RATE);
     });
 }
@@ -264,7 +264,7 @@ fn every_limiter_pane_has_the_same_height() {
             draw_ceiling_pane(ui, &controls, 2, height).height(),
             draw_release_pane(ui, &controls, 2, height).height(),
             draw_detect_pane(ui, &controls, 2, height).height(),
-            draw_dither_pane(ui, &controls, 2, height).height(),
+            draw_gain_pane(ui, &controls, 2, height).height(),
         ];
         for h in heights {
             assert!((h - heights[0]).abs() < 0.01, "{heights:?}");
@@ -275,7 +275,7 @@ fn every_limiter_pane_has_the_same_height() {
             draw_ceiling_pane(&mut probe, &controls, 3, 0.0),
             draw_release_pane(&mut probe, &controls, 3, 0.0),
             draw_detect_pane(&mut probe, &controls, 3, 0.0),
-            draw_dither_pane(&mut probe, &controls, 3, 0.0),
+            draw_gain_pane(&mut probe, &controls, 3, 0.0),
         ] {
             assert!(natural.height() <= heights[0] + 0.01, "{natural:?}");
         }
@@ -292,7 +292,7 @@ fn every_limiter_button_label_fits_its_pill() {
         let groups: [&[&str]; 3] = [
             &[AUTO_LABEL],
             &[TRUE_PEAK_LABEL, DELTA_LABEL],
-            &[DITHER_ON_LABEL, BIT_DEPTH_LABELS[0], BIT_DEPTH_LABELS[1]],
+            &[MATCH_LABEL],
         ];
         for labels in groups {
             let width = pill_width_for(ui, labels);

@@ -6,22 +6,22 @@ use clap_test_host::{param_event, TestPlugin};
 use loudness::TruePeak;
 use std::collections::BTreeMap;
 
-const CEILING_DB: f64 = -1.0;
+pub(super) const CEILING_DB: f64 = -1.0;
 /// Linear tolerance on the sample peak (the plan's 1e-5).
-const TOLERANCE: f32 = 1e-5;
+pub(super) const TOLERANCE: f32 = 1e-5;
 
-fn ceiling_linear(db: f64) -> f32 {
+pub(super) fn ceiling_linear(db: f64) -> f32 {
     10f64.powf(db / 20.0) as f32
 }
 
 /// A plugin at `rate` with `settings` (id, value) latched by its restart.
-struct Rig {
-    plugin: TestPlugin,
+pub(super) struct Rig {
+    pub(super) plugin: TestPlugin,
     rate: f64,
 }
 
 impl Rig {
-    fn new(rate: f64, settings: &[(u32, f64)]) -> Self {
+    pub(super) fn new(rate: f64, settings: &[(u32, f64)]) -> Self {
         let rig = Self {
             plugin: TestPlugin::new(&clap_entry, PLUGIN_ID),
             rate,
@@ -32,7 +32,7 @@ impl Rig {
     }
 
     /// What a host does on `request_restart`.
-    fn restart(&self) {
+    pub(super) fn restart(&self) {
         unsafe {
             let p = self.plugin.ptr();
             ((*p).stop_processing)(p);
@@ -43,7 +43,7 @@ impl Rig {
     }
 
     /// `input` in blocks of `block`; `events` are `(absolute frame, id, value)`.
-    fn run(
+    pub(super) fn run(
         &self,
         input: &(Vec<f32>, Vec<f32>),
         block: usize,
@@ -71,7 +71,7 @@ impl Rig {
     }
 }
 
-fn sample_peak(block: &(Vec<f32>, Vec<f32>)) -> f32 {
+pub(super) fn sample_peak(block: &(Vec<f32>, Vec<f32>)) -> f32 {
     block
         .0
         .iter()
@@ -82,7 +82,7 @@ fn sample_peak(block: &(Vec<f32>, Vec<f32>)) -> f32 {
 /// `input` followed by silence longer than the longest delay (10 ms at 192 kHz plus 8
 /// frames), so the output holds every input frame and ends in silence, not mid-wave
 /// (a cut-off wave reads as a step, whose ringing a meter would count).
-fn with_tail(input: Stereo) -> Stereo {
+pub(super) fn with_tail(input: Stereo) -> Stereo {
     let tail = [0.0f32; 2048];
     (
         [input.0.as_slice(), &tail].concat(),
@@ -158,7 +158,7 @@ fn long_true_peak(block: &(Vec<f32>, Vec<f32>)) -> f32 {
     peak as f32
 }
 
-fn db(linear: f32) -> f64 {
+pub(super) fn db(linear: f32) -> f64 {
     20.0 * (linear.max(1e-9) as f64).log10()
 }
 
@@ -173,22 +173,22 @@ impl Lcg {
     }
 }
 
-fn stereo(left: Vec<f32>) -> (Vec<f32>, Vec<f32>) {
+pub(super) fn stereo(left: Vec<f32>) -> (Vec<f32>, Vec<f32>) {
     let right = (0..left.len())
         .map(|i| if i >= 37 { left[i - 37] * 0.8 } else { 0.0 })
         .collect();
     (left, right)
 }
 
-fn tone(rate: f64, hz: f64, amp: f32, frames: usize) -> Vec<f32> {
+pub(super) fn tone(rate: f64, hz: f64, amp: f32, frames: usize) -> Vec<f32> {
     (0..frames)
         .map(|i| amp * (std::f64::consts::TAU * hz * i as f64 / rate).sin() as f32)
         .collect()
 }
 
-type Stereo = (Vec<f32>, Vec<f32>);
+pub(super) type Stereo = (Vec<f32>, Vec<f32>);
 
-fn signals(rate: f64) -> Vec<(&'static str, Stereo)> {
+pub(super) fn signals(rate: f64) -> Vec<(&'static str, Stereo)> {
     let frames = (rate * 0.25) as usize;
     let mut noise = Lcg(1);
     let drums: Vec<f32> = (0..frames)
@@ -246,7 +246,7 @@ fn signals(rate: f64) -> Vec<(&'static str, Stereo)> {
     ]
 }
 
-fn settings(
+pub(super) fn settings(
     ceiling: f64,
     lookahead_ms: f64,
     release_ms: f64,
@@ -267,7 +267,7 @@ fn settings(
 }
 
 /// The frames the lookahead is at a rate.
-fn frames_for(ms: f64, rate: f64) -> usize {
+pub(super) fn frames_for(ms: f64, rate: f64) -> usize {
     ((ms / 1000.0 * rate).round() as usize).max(1)
 }
 
@@ -335,7 +335,7 @@ fn the_ceiling_holds_at_every_setting() {
 }
 
 /// Loud drums for the step tests, 48 kHz.
-fn loud() -> (Vec<f32>, Vec<f32>) {
+pub(super) fn loud() -> (Vec<f32>, Vec<f32>) {
     let all = signals(48_000.0);
     all.into_iter()
         .find(|(n, _)| *n == "drums")
@@ -525,7 +525,13 @@ fn a_lookahead_step_keeps_holding_until_the_restart() {
     let ceiling = ceiling_linear(-1.0);
     let rig = Rig::new(rate, &settings(-1.0, 3.0, 100.0, 0.0, 100.0, false, true));
     let before = rig.plugin.restart_requests();
-    let out = rig.run(&loud(), 1000, &[(3333, PARAM_LOOKAHEAD, 10.0)]);
+    // Long enough after the step for the request to settle (`RESTART_SETTLE_MS`).
+    let one = loud();
+    let input = (
+        [one.0.clone(), one.0].concat(),
+        [one.1.clone(), one.1].concat(),
+    );
+    let out = rig.run(&input, 1000, &[(3333, PARAM_LOOKAHEAD, 10.0)]);
     assert!(sample_peak(&out) <= ceiling + TOLERANCE);
     assert!(
         rig.plugin.restart_requests() > before,
@@ -538,9 +544,10 @@ fn a_lookahead_step_keeps_holding_until_the_restart() {
     assert!(sample_peak(&out) <= ceiling + TOLERANCE);
 }
 
-/// An impulse's frame in the output, 100 frames in.
+/// An impulse's frame in the output, 100 frames in, over a quarter second and more of
+/// silence so a restart request has time to settle.
 fn impulse_out_at(rig: &Rig, events: &[(usize, u32, f64)]) -> usize {
-    let mut impulse = vec![0.0f32; 2000];
+    let mut impulse = vec![0.0f32; 14_000];
     impulse[100] = 0.01;
     let out = rig.run(&(impulse.clone(), impulse), 256, events);
     out.0
@@ -550,7 +557,7 @@ fn impulse_out_at(rig: &Rig, events: &[(usize, u32, f64)]) -> usize {
 }
 
 /// After a Lookahead change `latency.get` and the audio keep the running latency until the
-/// host restarts; the host is asked once per changed wish, and not at all for one that is
+/// host restarts; the host is asked once per settled wish, and not at all for one that is
 /// already running.
 #[test]
 fn the_latency_reported_is_the_one_running_until_the_restart() {

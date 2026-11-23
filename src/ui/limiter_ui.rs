@@ -31,13 +31,12 @@ const FIXED_RATIO: f32 = 1000.0;
 const PROBE_SALT: usize = 0x11f1_c0de;
 
 /// The pane titles, left to right.
-const PANE_TITLES: [&str; 4] = ["Ceiling", "Release", "Detect", "Dither"];
+const PANE_TITLES: [&str; 4] = ["Ceiling", "Release", "Detect", "Gain"];
 /// The toggle labels. The bit-depth pill shows the state it is in.
 const AUTO_LABEL: &str = "Auto";
 const TRUE_PEAK_LABEL: &str = "TP";
 const DELTA_LABEL: &str = "Delta";
-const DITHER_ON_LABEL: &str = "On";
-const BIT_DEPTH_LABELS: [&str; 2] = ["16-bit", "24-bit"];
+const MATCH_LABEL: &str = "Match";
 const LOOKAHEAD_LABEL: &str = "Ahead";
 
 pub(crate) fn draw_panel(
@@ -81,7 +80,7 @@ pub(crate) fn draw_panel(
         draw_ceiling_pane(ui, c, salt, height);
         draw_release_pane(ui, c, salt, height);
         draw_detect_pane(ui, c, salt, height);
-        draw_dither_pane(ui, c, salt, height);
+        draw_gain_pane(ui, c, salt, height);
     })
     .response
     .rect
@@ -99,7 +98,7 @@ fn lower_pane_height(ui: &mut egui::Ui, salt: usize) -> f32 {
         draw_ceiling_pane(&mut probe, &controls, salt, 0.0),
         draw_release_pane(&mut probe, &controls, salt, 0.0),
         draw_detect_pane(&mut probe, &controls, salt, 0.0),
-        draw_dither_pane(&mut probe, &controls, salt, 0.0),
+        draw_gain_pane(&mut probe, &controls, salt, 0.0),
     ];
     natural.iter().map(|r| r.height()).fold(0.0, f32::max) + PUSH_TO_FLOOR_SLACK
 }
@@ -175,28 +174,25 @@ fn draw_detect_pane(
     .0
 }
 
-fn draw_dither_pane(
+fn draw_gain_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
-    _salt: usize,
+    salt: usize,
     height: f32,
 ) -> egui::Rect {
-    let width = pill_width_for(
-        ui,
-        &[DITHER_ON_LABEL, BIT_DEPTH_LABELS[0], BIT_DEPTH_LABELS[1]],
-    );
+    let width = pill_width_for(ui, &[MATCH_LABEL]);
     titled_pane(ui, PANE_TITLES[3], height, None, |ui| {
-        if let Some(ctrl) = find(c, "Dither") {
-            toggle_pill(ui, ctrl, DITHER_ON_LABEL, width).on_hover_text(
-                "TPDF dither, added just before output: relevant right before a final \
-                 bit-depth-reducing export",
+        if let Some(ctrl) = find(c, "Match") {
+            toggle_pill(ui, ctrl, MATCH_LABEL, width).on_hover_text(
+                "Match: lower the output by Gain, so pushing Gain changes how hard the limiter \
+                 works, not how loud the result is",
             );
         }
-        if let Some(ctrl) = find(c, "Dither Bit Depth") {
-            let label = BIT_DEPTH_LABELS[usize::from(ctrl.value.get() >= 0.5)];
-            toggle_pill(ui, ctrl, label, width)
-                .on_hover_text("Target bit depth the dither noise is shaped for");
-        }
+        on_floor(ui, salt, |ui, salt| {
+            ui.horizontal(|ui| {
+                knob(ui, c, salt, "Gain", "Gain", db_format(1), 2.2);
+            });
+        });
     })
     .0
 }
@@ -219,16 +215,16 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
 
 pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
+        ("Gain", 0.0, 24.0, 0.0),
         ("Ceiling", -3.0, 0.0, -1.0),
+        ("Knee", 0.0, 12.0, 1.0),
+        ("Lookahead", 0.0, 10.0, 3.0),
         ("Release", 1.0, 2000.0, 100.0),
         ("Auto Release", 0.0, 1.0, 0.0),
-        ("Lookahead", 0.0, 10.0, 3.0),
-        ("True Peak", 0.0, 1.0, 1.0),
         ("Stereo Link", 0.0, 100.0, 100.0),
-        ("Knee", 0.0, 12.0, 1.0),
+        ("True Peak", 0.0, 1.0, 1.0),
+        ("Match", 0.0, 1.0, 0.0),
         ("Delta Monitor", 0.0, 1.0, 0.0),
-        ("Dither", 0.0, 1.0, 0.0),
-        ("Dither Bit Depth", 0.0, 1.0, 0.0),
     ])
 }
 

@@ -84,16 +84,16 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
             bundled("slimphonic_limiter", "limiter.clap"),
             10,
             names(&[
+                "Gain",
                 "Ceiling",
+                "Knee",
+                "Lookahead",
                 "Release",
                 "Auto Release",
-                "Lookahead",
-                "True Peak",
                 "Stereo Link",
-                "Knee",
+                "True Peak",
+                "Match",
                 "Delta Monitor",
-                "Dither",
-                "Dither Bit Depth",
             ]),
         ),
         (
@@ -744,7 +744,6 @@ mod limiter_hosting_tests {
         set("True Peak", 0.0);
         set("Knee", 0.0);
         set("Delta Monitor", 0.0);
-        set("Dither", 0.0);
 
         let ceiling_linear = 10f32.powf(-1.0 / 20.0);
         let mut block = vec![0.0f32; 512 * 2];
@@ -778,7 +777,6 @@ mod limiter_hosting_tests {
         set("Lookahead", 0.0);
         set("True Peak", 0.0);
         set("Delta Monitor", 1.0);
-        set("Dither", 0.0);
 
         let mut block = vec![0.0f32; 512 * 2];
         let mut last_delta = 0.0f32;

@@ -16,7 +16,7 @@ delay_line = { path = "../../crates/delay_line" }
 dynamics_core = { path = "../../crates/dynamics_core" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
-dither = { path = "../../crates/dither" }
+biquad = { path = "../../crates/biquad" }
 loudness = { path = "../../crates/loudness" }
 
 [dev-dependencies]
