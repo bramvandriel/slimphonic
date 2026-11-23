@@ -1465,10 +1465,10 @@ mod wummsgeber_hosting_tests {
     /// panel can place every tapped frame on the cycle.
     #[test]
     fn the_phase_is_stamped_with_the_taps_frame_count() {
-        use crate::effects::{EffectChain, EffectSlot, SpectrumTap};
+        use crate::effects::{EffectChain, EffectSlot, SpectrumTap, TapLayout};
         use crate::plugin_source::PluginSource;
         let (effect, controls) = hosted();
-        let tap = SpectrumTap::with_sidechain();
+        let tap = SpectrumTap::new(TapLayout::Sidechain);
         let slot = EffectSlot::new(
             "Wummsgeber".to_string(),
             PluginSource::Ladspa {

@@ -797,7 +797,7 @@ mod layout_tests {
             },
             controls,
             Box::new(effects::NoopEffect),
-            Some(effects::SpectrumTap::new()),
+            Some(effects::SpectrumTap::new(effects::TapLayout::Mono)),
         )
     }
 

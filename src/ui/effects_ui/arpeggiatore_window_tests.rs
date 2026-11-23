@@ -489,7 +489,7 @@ fn the_arpeggiatore_maps_from_its_plugin_id_and_gets_no_audio_tap() {
             effects::BundledEffectKind::from_plugin_id("com.slimphonic.arpeggiatore"),
             Some(arp)
         );
-        assert!(!arp.wants_spectrum_tap() && !arp.wants_sidechain_tap());
+        assert!(arp.spectrum_tap_layout().is_none());
         let rig = Rig::new();
         assert!(rig.slot.spectrum_tap.is_none());
     });

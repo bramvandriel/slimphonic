@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
-use crate::effects::{EffectControl, SpectrumTap};
+use crate::effects::{EffectControl, SpectrumTap, TapLayout};
 use crate::{name_color, theme};
 use biquad::{FilterKind, FilterParams};
 
@@ -1028,7 +1028,7 @@ pub(crate) fn measure_panel_height() -> f32 {
     static MEASURED: PerScale<f32> = PerScale::new();
     MEASURED.measure(|ui| {
         let controls = probe_controls();
-        let tap = SpectrumTap::new();
+        let tap = SpectrumTap::new(TapLayout::Stereo);
         ui.set_width(PANEL_WIDTH);
         draw_panel(ui, 0, &controls, 48_000, Some(&tap)) + MEASURED_SIZE_SAFETY_MARGIN
     })
@@ -2101,7 +2101,7 @@ mod taper_tests {
     #[test]
     fn tapered_knobs_match_the_panel() {
         let controls = probe_controls();
-        let tap = SpectrumTap::new();
+        let tap = SpectrumTap::new(TapLayout::Stereo);
         for band in 0..BAND_COUNT {
             crate::ui::effects_ui::assert_drawn_tapers_match_panel_formats(
                 crate::BUNDLED_PARAMETRIC_EQ_ID,

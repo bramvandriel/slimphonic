@@ -1028,6 +1028,7 @@ mod cycle_waveform_tests {
             pre: vec![value * 0.5; BLOCK as usize],
             post: vec![value; BLOCK as usize],
             sidechain: vec![value * 1.5; BLOCK as usize],
+            stereo: None,
             newest_stamp: end,
         }
     }
@@ -1078,6 +1079,7 @@ mod cycle_waveform_tests {
             pre: vec![1.0; 250],
             post: vec![2.0; 250],
             sidechain: vec![3.0; 250],
+            stereo: None,
             newest_stamp: 1150,
         };
         slice.post[..100].fill(1.0); // frames 901..=1000: the old tail
@@ -1105,6 +1107,7 @@ mod cycle_waveform_tests {
             pre: vec![0.5; 300],
             post: vec![1.0; 300],
             sidechain: vec![0.0; 300],
+            stereo: None,
             newest_stamp: 300,
         };
         wave.advance(BUCKETS, &slice, reading(0.3, 300));
@@ -1114,6 +1117,7 @@ mod cycle_waveform_tests {
             pre: vec![0.5; 300],
             post: vec![1.0; 300],
             sidechain: vec![0.0; 300],
+            stereo: None,
             newest_stamp: 600,
         };
         wave.advance(BUCKETS, &slice, reading(0.6, 600));
@@ -1130,6 +1134,7 @@ mod cycle_waveform_tests {
             pre: vec![0.0; 1000],
             post: vec![1.0; 1000],
             sidechain: vec![0.0; 1000],
+            stereo: None,
             newest_stamp: 1000,
         };
         wave.advance(BUCKETS, &first, reading(0.0, 1000));
@@ -1873,7 +1878,7 @@ mod backdrop_tests {
     /// 0.1, the sidechain (when `connected`) at 0.8, the output at 0.3,
     /// published with the envelope halfway through a 1000-frame cycle.
     fn fed_slot(connected: bool) -> Arc<effects::EffectSlot> {
-        let tap = effects::SpectrumTap::with_sidechain();
+        let tap = effects::SpectrumTap::new(effects::TapLayout::Sidechain);
         let slot = effects::EffectSlot::new(
             "Wummsgeber".to_string(),
             crate::plugin_source::PluginSource::Ladspa {

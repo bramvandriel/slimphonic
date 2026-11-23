@@ -18,7 +18,7 @@ fn tapped_slot() -> Arc<effects::EffectSlot> {
         },
         probe_controls(),
         Box::new(effects::NoopEffect),
-        Some(effects::SpectrumTap::new()),
+        Some(effects::SpectrumTap::new(effects::TapLayout::Stereo)),
     )
 }
 
@@ -115,6 +115,7 @@ fn slice_ending_at(end: u64, len: usize) -> effects::SpectrumSlice {
         pre: post.clone(),
         post,
         sidechain: Vec::new(),
+        stereo: None,
         newest_stamp: end,
     }
 }
@@ -167,6 +168,7 @@ fn the_lufs_columns_read_a_sine_at_its_loudness() {
         pre: post.clone(),
         post,
         sidechain: Vec::new(),
+        stereo: None,
         newest_stamp: len as u64,
     };
     let mut columns = amplitude_columns(&slice, 15 * 8192, 0, 300, None);
@@ -174,6 +176,72 @@ fn the_lufs_columns_read_a_sine_at_its_loudness() {
     let expected = -0.691 + 10.0 * (0.25f32 * 0.25 / 2.0).log10() + 0.7;
     let last = *columns.lufs_db.last().unwrap();
     assert!((last - expected).abs() < 0.5, "{last} vs {expected}");
+}
+
+/// The LUFS line's newest value after `seconds` of a 1 kHz tone at -23 LUFS
+/// by `loudness`'s own definition (every channel the same), fed through a
+/// real Stereo tap as `channels`-channel blocks.
+fn tone_lufs_line(channels: usize, seconds: f64) -> f32 {
+    let tone = |amplitude: f32, i: usize| {
+        amplitude * (std::f32::consts::TAU * 1000.0 * i as f32 / RATE as f32).sin()
+    };
+    // The amplitude that reads -23 LUFS: measured, not derived.
+    let reference = |amplitude: f32| {
+        let mut meter = loudness::LoudnessMeter::new(RATE, channels);
+        let samples: Vec<f32> = (0..RATE as usize * 3)
+            .flat_map(|i| std::iter::repeat_n(tone(amplitude, i), channels))
+            .collect();
+        meter.push_interleaved(&samples);
+        meter.integrated_lufs()
+    };
+    let amplitude = 0.1 * 10f32.powf((-23.0 - reference(0.1) as f32) / 20.0);
+    let tap = effects::SpectrumTap::new(effects::TapLayout::Stereo);
+    let frames = (RATE as f64 * seconds) as usize;
+    for start in (0..frames).step_by(512) {
+        let block: Vec<f32> = (start..(start + 512).min(frames))
+            .flat_map(|i| std::iter::repeat_n(tone(amplitude, i), channels))
+            .collect();
+        tap.capture_pre(&block, channels);
+        tap.push_post(&block, channels);
+        tap.read_since(0, 0);
+    }
+    let slice = tap.read_since(0, frames);
+    let mut columns = amplitude_columns(&slice, 15 * 8192, 0, 300, None);
+    columns.add_lufs(&slice, RATE);
+    *columns.lufs_db.last().unwrap()
+}
+
+#[test]
+fn a_minus_23_lufs_stereo_tone_reads_minus_23() {
+    let last = tone_lufs_line(2, 2.0);
+    assert!((last + 23.0).abs() < 0.1, "{last}");
+}
+
+/// One channel counts once: the same -23 LUFS by `loudness`, no doubled power.
+#[test]
+fn a_mono_track_is_not_doubled() {
+    let last = tone_lufs_line(1, 2.0);
+    assert!((last + 23.0).abs() < 0.1, "{last}");
+}
+
+/// A 6-channel buffer reads its first pair (L and R), not the mean of all.
+#[test]
+fn more_than_two_channels_reads_the_first_pair() {
+    let tap = effects::SpectrumTap::new(effects::TapLayout::Stereo);
+    let block: Vec<f32> = (0..512)
+        .flat_map(|i| {
+            let v = (i as f32 * 0.05).sin() * 0.5;
+            [v, -v, 0.9, 0.9, 0.9, 0.9]
+        })
+        .collect();
+    tap.capture_pre(&block, 6);
+    tap.push_post(&block, 6);
+    let slice = tap.read_since(0, 512);
+    let stereo = slice.stereo.unwrap();
+    for i in 0..512 {
+        let v = (i as f32 * 0.05).sin() * 0.5;
+        assert_eq!((stereo.left[i], stereo.right[i]), (v, -v));
+    }
 }
 
 /// All four panes are exactly as tall as each other.

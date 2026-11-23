@@ -151,26 +151,20 @@ impl BundledEffectKind {
         Self::ALL.into_iter().find(|k| k.plugin_id() == plugin_id)
     }
 
-    /// Only the panels that draw an analyzer or waveform overlay pay for
-    /// a spectrum tap.
-    pub fn wants_spectrum_tap(self) -> bool {
+    /// The spectrum tap a panel's analyzer or waveform overlay reads, if it
+    /// has one: only those pay for it. The Limiter's loudness line and the
+    /// EQ's analyzer read both channels; the Wummsgeber also draws the
+    /// sidechain signal the slot is fed.
+    pub fn spectrum_tap_layout(self) -> Option<TapLayout> {
         match self {
-            Self::ParametricEq
-            | Self::Gate
-            | Self::Compressor
-            | Self::Limiter
-            | Self::Wummsgeber
-            | Self::Saturation
-            | Self::TransientShaper => true,
+            Self::ParametricEq | Self::Limiter => Some(TapLayout::Stereo),
+            Self::Wummsgeber => Some(TapLayout::Sidechain),
+            Self::Gate | Self::Compressor | Self::Saturation | Self::TransientShaper => {
+                Some(TapLayout::Mono)
+            }
             // The Arpeggiatore's audio is silence: nothing to analyse.
-            Self::Delay | Self::Reverb | Self::Chorus | Self::Arpeggiatore => false,
+            Self::Delay | Self::Reverb | Self::Chorus | Self::Arpeggiatore => None,
         }
-    }
-
-    /// The panels that also draw the sidechain signal the slot is fed
-    /// (`SpectrumTap::with_sidechain`).
-    pub fn wants_sidechain_tap(self) -> bool {
-        self == Self::Wummsgeber
     }
 }
 
@@ -1361,18 +1355,59 @@ impl EffectSlot {
 /// latency (about 2.7 s at 48 kHz).
 pub const SPECTRUM_RING_CAPACITY: usize = 1 << 17;
 
-/// A fixed-capacity ring of (pre, post) mono sample pairs, plus a
-/// sidechain sample per pair for a tap made `with_sidechain`: the GUI's
-/// own history (`SpectrumTap::history`). Pairs always travel together,
-/// so the channels cover the identical span of time: two separate rings
-/// drift against each other, and an unfiltered signal then analyzes
+/// How many lanes a tap's frame holds and what each one is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TapLayout {
+    /// pre, post (a mono downmix of the buffer).
+    Mono,
+    /// pre, post, sidechain: a mono tap that also carries the slot's sidechain signal.
+    Sidechain,
+    /// pre L, pre R, post L, post R.
+    Stereo,
+}
+
+impl TapLayout {
+    /// Values per frame.
+    pub fn lanes(self) -> usize {
+        match self {
+            Self::Mono => 2,
+            Self::Sidechain => 3,
+            Self::Stereo => 4,
+        }
+    }
+
+    /// The lanes the input is captured into: one (a downmix) or a left and right pair.
+    fn pre(self) -> &'static [usize] {
+        if self == Self::Stereo {
+            &[0, 1]
+        } else {
+            &[0]
+        }
+    }
+
+    fn post(self) -> &'static [usize] {
+        if self == Self::Stereo {
+            &[2, 3]
+        } else {
+            &[1]
+        }
+    }
+
+    fn sidechain(self) -> Option<usize> {
+        (self == Self::Sidechain).then_some(2)
+    }
+}
+
+/// A fixed-capacity ring of frames in a tap's layout: the GUI's own
+/// history (`SpectrumTap::history`). A frame's lanes always travel
+/// together, so the channels cover the identical span of time: separate
+/// rings drift against each other, and an unfiltered signal then analyzes
 /// differently on the two -- most visibly in the treble, where content
 /// changes fastest.
 pub struct SpectrumRing {
-    pre: Vec<f32>,
-    post: Vec<f32>,
-    /// Empty unless the tap carries a sidechain.
-    sidechain: Vec<f32>,
+    layout: TapLayout,
+    /// One ring per lane.
+    lanes: Vec<Vec<f32>>,
     write_pos: usize,
     filled: usize,
     /// Frames drained so far, plus the frames the audio thread offered
@@ -1388,15 +1423,10 @@ pub struct SpectrumRing {
 }
 
 impl SpectrumRing {
-    fn new(with_sidechain: bool) -> Self {
+    fn new(layout: TapLayout) -> Self {
         Self {
-            pre: vec![0.0; SPECTRUM_RING_CAPACITY],
-            post: vec![0.0; SPECTRUM_RING_CAPACITY],
-            sidechain: if with_sidechain {
-                vec![0.0; SPECTRUM_RING_CAPACITY]
-            } else {
-                Vec::new()
-            },
+            layout,
+            lanes: vec![vec![0.0; SPECTRUM_RING_CAPACITY]; layout.lanes()],
             write_pos: 0,
             filled: 0,
             newest_stamp: 0,
@@ -1405,12 +1435,9 @@ impl SpectrumRing {
         }
     }
 
-    /// One frame: `[pre, post]`, or `[pre, post, sidechain]`.
     fn push_frame(&mut self, frame: &[f32]) {
-        self.pre[self.write_pos] = frame[0];
-        self.post[self.write_pos] = frame[1];
-        if let (Some(slot), Some(&sc)) = (self.sidechain.get_mut(self.write_pos), frame.get(2)) {
-            *slot = sc;
+        for (lane, &value) in self.lanes.iter_mut().zip(frame) {
+            lane[self.write_pos] = value;
         }
         self.write_pos = (self.write_pos + 1) % SPECTRUM_RING_CAPACITY;
         self.filled = (self.filled + 1).min(SPECTRUM_RING_CAPACITY);
@@ -1430,10 +1457,26 @@ impl SpectrumRing {
         }
     }
 
+    /// The one mono accessor: the latest `n` values of the signal on
+    /// `lanes`, oldest first. One lane is read as stored (bit for bit what
+    /// a mono tap always gave); a pair is `(L + R) / 2`, which for a
+    /// stereo buffer is the same f32 operations the old downmix did.
+    fn copy_signal(&self, lanes: &[usize], out: &mut [f32], n: usize) {
+        let start = (self.write_pos + SPECTRUM_RING_CAPACITY - n) % SPECTRUM_RING_CAPACITY;
+        for (i, out_i) in out.iter_mut().enumerate().take(n) {
+            let at = (start + i) % SPECTRUM_RING_CAPACITY;
+            *out_i = match *lanes {
+                [l, r] => (self.lanes[l][at] + self.lanes[r][at]) / 2.0,
+                [l] => self.lanes[l][at],
+                _ => 0.0,
+            };
+        }
+    }
+
     /// Copies the latest `n` frames, oldest first, into whichever outputs
-    /// are given (`n` is the shortest output's length); returns how many
-    /// were available. A sidechain output on a ring without one is
-    /// zero-filled.
+    /// are given (`n` is the shortest output's length) as mono signals;
+    /// returns how many were available. A sidechain output on a layout
+    /// without one is zero-filled.
     fn copy_latest(
         &self,
         pre_out: Option<&mut [f32]>,
@@ -1450,23 +1493,16 @@ impl SpectrumRing {
         .min()
         .unwrap_or(0);
         let n = want.min(self.filled);
-        let start = (self.write_pos + SPECTRUM_RING_CAPACITY - n) % SPECTRUM_RING_CAPACITY;
-        let copy = |src: &[f32], out: &mut [f32]| {
-            for (i, out_i) in out.iter_mut().enumerate().take(n) {
-                *out_i = src[(start + i) % SPECTRUM_RING_CAPACITY];
-            }
-        };
         if let Some(out) = pre_out {
-            copy(&self.pre, out);
+            self.copy_signal(self.layout.pre(), out, n);
         }
         if let Some(out) = post_out {
-            copy(&self.post, out);
+            self.copy_signal(self.layout.post(), out, n);
         }
         if let Some(out) = sidechain_out {
-            if self.sidechain.is_empty() {
-                out[..n].fill(0.0);
-            } else {
-                copy(&self.sidechain, out);
+            match self.layout.sidechain() {
+                Some(lane) => self.copy_signal(&[lane], out, n),
+                None => out[..n].fill(0.0),
             }
         }
         n
@@ -1479,28 +1515,28 @@ impl SpectrumRing {
 /// catches up within a frame of reopening.
 const SPECTRUM_TRANSFER_PAIRS: usize = 8192;
 
-/// Pre/post mono audio history for one slot's analyzer or meter (the
-/// Parametric EQ, Limiter and dynamics panels), plus, for a tap made
-/// `with_sidechain` (the Wummsgeber), the sidechain signal the slot was
-/// handed. The audio thread calls `capture_pre` and `capture_sidechain`
+/// Pre/post audio history for one slot's analyzer or meter (the
+/// Parametric EQ, Limiter and dynamics panels) in a `TapLayout`: mono, mono
+/// plus the sidechain signal the slot was handed (the Wummsgeber), or stereo. The audio thread calls `capture_pre` and `capture_sidechain`
 /// before the slot processes a block and `push_post` after, handing the
 /// block's frames over through a wait-free `SpscRing`; the GUI drains
 /// that into its own `history`, so neither side ever waits on or blocks
 /// the other.
 pub struct SpectrumTap {
-    /// Values per frame: 2 (pre, post) or 3 (pre, post, sidechain).
-    lanes: usize,
+    layout: TapLayout,
     /// Interleaved frames. The capacity is one more than a whole number
     /// of frames, so its usable size (one slot always stays empty) holds
     /// whole frames only: every push and pop is whole frames, so a frame
     /// never splits.
     transfer: rt_handoff::SpscRing,
-    /// Audio thread only: the block's frames being assembled, `lanes`
-    /// values each: pre (`capture_pre`), post (`push_post`), sidechain
-    /// (`capture_sidechain`).
+    /// Audio thread only: the block's frames being assembled, one value per
+    /// lane of the layout (`capture_pre`, `push_post`, `capture_sidechain`).
     frames_scratch: Mutex<Vec<f32>>,
     /// Whether the latest block was handed a sidechain signal.
     sidechain_connected: AtomicBool,
+    /// Channels of the latest block (a Stereo tap's lanes hold the first
+    /// pair; a one-channel buffer fills both): what a loudness reading sums.
+    block_channels: AtomicUsize,
     /// Frames `push_post` was handed, whether or not the transfer ring
     /// had room: the audio thread's own running count, which a panel
     /// pairs with a plugin readout taken in the same block.
@@ -1519,44 +1555,57 @@ pub struct SpectrumSlice {
     pub pre: Vec<f32>,
     pub post: Vec<f32>,
     pub sidechain: Vec<f32>,
+    /// The post channels themselves, for a `Stereo` tap only.
+    pub stereo: Option<StereoPost>,
     pub newest_stamp: u64,
 }
 
+/// A `Stereo` tap's post audio per channel, over the span of `SpectrumSlice::post`.
+#[derive(Default, Debug)]
+pub struct StereoPost {
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+    /// The latest block had one channel: both lanes hold it, and a loudness
+    /// reading counts it once.
+    pub mono_source: bool,
+}
+
 impl SpectrumTap {
-    pub fn new() -> Arc<Self> {
-        Self::with_lanes(2)
-    }
-
-    /// A tap that also carries the sidechain signal the slot is fed.
-    pub fn with_sidechain() -> Arc<Self> {
-        Self::with_lanes(3)
-    }
-
-    fn with_lanes(lanes: usize) -> Arc<Self> {
+    pub fn new(layout: TapLayout) -> Arc<Self> {
+        let lanes = layout.lanes();
         Arc::new(Self {
-            lanes,
+            layout,
             transfer: rt_handoff::SpscRing::new(SPECTRUM_TRANSFER_PAIRS * lanes + 1),
             frames_scratch: Mutex::new(vec![0.0; MAX_BLOCK_FRAMES * lanes]),
             sidechain_connected: AtomicBool::new(false),
+            block_channels: AtomicUsize::new(2),
             frames_pushed: AtomicU64::new(0),
             frames_dropped: AtomicU64::new(0),
-            history: Mutex::new(SpectrumRing::new(lanes == 3)),
+            history: Mutex::new(SpectrumRing::new(layout)),
         })
     }
 
-    /// Writes `buffer`'s per-frame mono downmix into lane `lane` of the
-    /// scratch; returns how many frames it wrote.
-    fn capture_lane(&self, lane: usize, buffer: &[f32], channels: usize) -> Option<usize> {
-        if channels == 0 || lane >= self.lanes {
+    /// Writes `buffer` into the scratch lanes `lanes`: one lane takes the
+    /// per-frame mean of the channels, two take the first channel pair (a
+    /// one-channel buffer fills both); returns how many frames it wrote.
+    fn capture_lanes(&self, lanes: &[usize], buffer: &[f32], channels: usize) -> Option<usize> {
+        if channels == 0 {
             return None;
         }
         let mut scratch = self.frames_scratch.try_lock_ignore_poison().ok()?;
         let mut frames = 0;
         for (frame, slot) in buffer
             .chunks_exact(channels)
-            .zip(scratch.chunks_exact_mut(self.lanes))
+            .zip(scratch.chunks_exact_mut(self.layout.lanes()))
         {
-            slot[lane] = frame.iter().sum::<f32>() / channels as f32;
+            match *lanes {
+                [lane] => slot[lane] = frame.iter().sum::<f32>() / channels as f32,
+                [left, right] => {
+                    slot[left] = frame[0];
+                    slot[right] = frame[channels.min(2) - 1];
+                }
+                _ => {}
+            }
             frames += 1;
         }
         Some(frames)
@@ -1564,27 +1613,27 @@ impl SpectrumTap {
 
     /// Audio thread, before the slot processes `buffer`.
     pub fn capture_pre(&self, buffer: &[f32], channels: usize) {
-        self.capture_lane(0, buffer, channels);
+        self.capture_lanes(self.layout.pre(), buffer, channels);
     }
 
     /// Audio thread, before the slot processes a block of `frames`: the
     /// sidechain signal handed to it (interleaved like the main buffer),
     /// or `None` when none is connected this block, which zeroes the
-    /// lane. A no-op on a tap without a sidechain lane.
+    /// lane. A no-op on any layout but `Sidechain`.
     pub fn capture_sidechain(&self, sidechain: Option<&[f32]>, frames: usize, channels: usize) {
-        if self.lanes < 3 {
+        let Some(lane) = self.layout.sidechain() else {
             return;
-        }
+        };
         self.sidechain_connected
             .store(sidechain.is_some(), Ordering::Relaxed);
         match sidechain {
             Some(signal) => {
-                self.capture_lane(2, signal, channels);
+                self.capture_lanes(&[lane], signal, channels);
             }
             None => {
                 if let Ok(mut scratch) = self.frames_scratch.try_lock_ignore_poison() {
-                    for slot in scratch.chunks_exact_mut(self.lanes).take(frames) {
-                        slot[2] = 0.0;
+                    for slot in scratch.chunks_exact_mut(self.layout.lanes()).take(frames) {
+                        slot[lane] = 0.0;
                     }
                 }
             }
@@ -1595,17 +1644,19 @@ impl SpectrumTap {
     /// post downmix to the captured frames and hands the block over (as
     /// much of it as fits; see `SPECTRUM_TRANSFER_PAIRS`).
     pub fn push_post(&self, buffer: &[f32], channels: usize) {
-        let Some(frames) = self.capture_lane(1, buffer, channels) else {
+        let Some(frames) = self.capture_lanes(self.layout.post(), buffer, channels) else {
             return;
         };
+        self.block_channels.store(channels, Ordering::Relaxed);
         let Ok(scratch) = self.frames_scratch.try_lock_ignore_poison() else {
             return;
         };
-        let offered = frames * self.lanes;
+        let lanes = self.layout.lanes();
+        let offered = frames * lanes;
         let took = self.transfer.push(&scratch[..offered]);
         if took < offered {
             self.frames_dropped
-                .fetch_add(((offered - took) / self.lanes) as u64, Ordering::Release);
+                .fetch_add(((offered - took) / lanes) as u64, Ordering::Release);
         }
         self.frames_pushed
             .fetch_add(frames as u64, Ordering::Release);
@@ -1627,14 +1678,14 @@ impl SpectrumTap {
     /// GUI: moves every frame the audio thread handed over into
     /// `history`.
     fn drain(&self, history: &mut SpectrumRing) {
-        // 1026 holds whole frames of either lane count.
+        let lanes = self.layout.lanes();
         let mut chunk = [0.0f32; 1026];
-        let whole = chunk.len() / self.lanes * self.lanes;
+        let whole = chunk.len() / lanes * lanes;
         loop {
             let dropped = self.frames_dropped.load(Ordering::Acquire);
             loop {
                 let n = self.transfer.pop(&mut chunk[..whole]);
-                for frame in chunk[..n].chunks_exact(self.lanes) {
+                for frame in chunk[..n].chunks_exact(lanes) {
                     history.push_frame(frame);
                 }
                 if n < whole {
@@ -1665,6 +1716,7 @@ impl SpectrumTap {
             pre: vec![0.0; wanted],
             post: vec![0.0; wanted],
             sidechain: vec![0.0; wanted],
+            stereo: None,
             newest_stamp: newest,
         };
         history.copy_latest(
@@ -1672,6 +1724,16 @@ impl SpectrumTap {
             Some(&mut slice.post),
             Some(&mut slice.sidechain),
         );
+        if self.layout == TapLayout::Stereo {
+            let mut stereo = StereoPost {
+                left: vec![0.0; wanted],
+                right: vec![0.0; wanted],
+                mono_source: self.block_channels.load(Ordering::Relaxed) == 1,
+            };
+            history.copy_signal(&[2], &mut stereo.left, wanted);
+            history.copy_signal(&[3], &mut stereo.right, wanted);
+            slice.stereo = Some(stereo);
+        }
         slice
     }
 
@@ -1706,7 +1768,7 @@ mod spectrum_tap_tests {
     /// the same span, however many blocks came before.
     #[test]
     fn pre_and_post_read_back_aligned() {
-        let tap = SpectrumTap::new();
+        let tap = SpectrumTap::new(TapLayout::Mono);
         for block in 0..3u32 {
             let pre: Vec<f32> = (0..8).map(|i| (block * 8 + i) as f32).collect();
             let post: Vec<f32> = pre.iter().map(|v| v + 1000.0).collect();
@@ -1722,11 +1784,117 @@ mod spectrum_tap_tests {
         }
     }
 
+    fn interleaved(
+        frames: usize,
+        channels: usize,
+        value: impl Fn(usize, usize) -> f32,
+    ) -> Vec<f32> {
+        (0..frames)
+            .flat_map(|f| (0..channels).map(move |c| (f, c)))
+            .map(|(f, c)| value(f, c))
+            .collect()
+    }
+
+    #[test]
+    fn each_layout_has_its_lanes() {
+        assert_eq!(TapLayout::Mono.lanes(), 2);
+        assert_eq!(TapLayout::Sidechain.lanes(), 3);
+        assert_eq!(TapLayout::Stereo.lanes(), 4);
+    }
+
+    /// A Stereo tap has four lanes, so the old "three or more lanes" rule
+    /// would have written its post R lane with the sidechain.
+    #[test]
+    fn capture_sidechain_writes_only_a_sidechain_tap() {
+        let tap = SpectrumTap::new(TapLayout::Stereo);
+        let block = interleaved(8, 2, |f, c| (f * 2 + c) as f32 + 1.0);
+        tap.capture_pre(&block, 2);
+        tap.capture_sidechain(Some(&[99.0; 16]), 8, 2);
+        tap.push_post(&block, 2);
+        assert!(!tap.sidechain_connected());
+        let slice = tap.read_since(0, 8);
+        let stereo = slice.stereo.unwrap();
+        assert_eq!(
+            stereo.right,
+            (0..8).map(|f| (f * 2 + 2) as f32).collect::<Vec<_>>()
+        );
+    }
+
+    /// Mono and Sidechain taps give the mean of all channels as before; a
+    /// Stereo tap's accessor is `(L + R) / 2`, the same f32 operations on
+    /// a stereo buffer, and a one-channel buffer reads as itself.
+    #[test]
+    fn every_mono_reader_sees_todays_values() {
+        let (frames, channels) = (64, 2);
+        let block = interleaved(frames, channels, |f, c| {
+            (f as f32 * 0.37 + c as f32 * 1.1).sin() * 0.3 + 1e-4
+        });
+        let old: Vec<f32> = block
+            .chunks_exact(channels)
+            .map(|fr| fr.iter().sum::<f32>() / channels as f32)
+            .collect();
+        for layout in [TapLayout::Mono, TapLayout::Sidechain, TapLayout::Stereo] {
+            let tap = SpectrumTap::new(layout);
+            tap.capture_pre(&block, channels);
+            tap.push_post(&block, channels);
+            let slice = tap.read_since(0, frames);
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&slice.pre), bits(&old), "{layout:?} pre");
+            assert_eq!(bits(&slice.post), bits(&old), "{layout:?} post");
+        }
+        let one: Vec<f32> = (0..frames).map(|f| (f as f32 * 0.21).sin() * 0.7).collect();
+        let tap = SpectrumTap::new(TapLayout::Stereo);
+        tap.capture_pre(&one, 1);
+        tap.push_post(&one, 1);
+        let slice = tap.read_since(0, frames);
+        assert_eq!(slice.post, one, "a mono buffer fills both lanes");
+        assert!(slice.stereo.unwrap().mono_source);
+    }
+
+    /// The capture loop and the transfer allocate nothing on the audio side.
+    #[test]
+    fn a_stereo_capture_allocates_nothing() {
+        let tap = SpectrumTap::new(TapLayout::Stereo);
+        let block = vec![0.25f32; 512 * 2];
+        let before = alloc_counter::thread_alloc_count();
+        for _ in 0..4 {
+            tap.capture_pre(&block, 2);
+            tap.capture_sidechain(None, 512, 2);
+            tap.push_post(&block, 2);
+        }
+        assert_eq!(alloc_counter::thread_alloc_count(), before);
+    }
+
+    /// Cost of the audio-side capture per 512-frame block, panel closed (the
+    /// transfer ring full: nothing drains it) and open (drained every block).
+    /// `cargo test --release spectrum_tap_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore = "benchmark"]
+    fn spectrum_tap_bench_four_lanes() {
+        let block = vec![0.25f32; 512 * 2];
+        for (name, open) in [("closed", false), ("open", true)] {
+            let tap = SpectrumTap::new(TapLayout::Stereo);
+            let start = std::time::Instant::now();
+            let n = 20_000;
+            for _ in 0..n {
+                tap.capture_pre(&block, 2);
+                tap.push_post(&block, 2);
+                if open {
+                    tap.read_since(0, 0);
+                }
+            }
+            println!(
+                "stereo tap, panel {name}: {:.0} ns per block",
+                start.elapsed().as_nanos() as f64 / n as f64
+            );
+        }
+    }
+
     /// `read_since` stamps the newest frame with the audio side's own
     /// `frames_pushed`, and returns only the frames after `since`.
     #[test]
     fn frames_carry_the_audio_threads_stamp() {
-        let tap = SpectrumTap::with_sidechain();
+        let tap = SpectrumTap::new(TapLayout::Sidechain);
         let block: Vec<f32> = (0..64).map(|i| i as f32).collect();
         tap.capture_pre(&block, 1);
         tap.push_post(&block, 1);
@@ -1747,7 +1915,7 @@ mod spectrum_tap_tests {
     /// before it are not offered as one run with them.
     #[test]
     fn a_refused_block_shows_as_a_gap_in_the_stamps() {
-        let tap = SpectrumTap::new();
+        let tap = SpectrumTap::new(TapLayout::Mono);
         let block = vec![1.0f32; 512];
         let blocks = SPECTRUM_TRANSFER_PAIRS / 512 + 3;
         for _ in 0..blocks {
@@ -2756,7 +2924,7 @@ mod sidechain_tests {
     /// side.
     #[test]
     fn a_sidechain_tap_carries_the_sidechain_samples() {
-        let tap = SpectrumTap::with_sidechain();
+        let tap = SpectrumTap::new(TapLayout::Sidechain);
         let chain = EffectChain::new();
         let slot = EffectSlot::new(
             "Test".to_string(),

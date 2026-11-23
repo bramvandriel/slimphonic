@@ -676,13 +676,20 @@ impl AmplitudeColumns {
     pub(crate) fn add_lufs(&mut self, slice: &effects::SpectrumSlice, rate: u32) {
         let (window, settle) = lufs_frames(rate);
         let oldest = self.end.saturating_sub(slice.post.len() as u64);
-        let mut weighting = crate::metering::KWeighting::new(rate as f64);
-        let mut running = 0.0f64;
-        let mut prefix = Vec::with_capacity(slice.post.len() + 1);
-        prefix.push(0.0f64);
-        for &sample in &slice.post {
-            running += (weighting.process(sample) as f64).powi(2);
-            prefix.push(running);
+        // BS.1770: each channel K-weighted on its own, mean squares summed;
+        // a one-channel source counts once.
+        let channels: Vec<&[f32]> = match &slice.stereo {
+            Some(s) if !s.mono_source => vec![&s.left, &s.right],
+            _ => vec![&slice.post],
+        };
+        let mut prefix = vec![0.0f64; slice.post.len() + 1];
+        for channel in channels {
+            let mut weighting = crate::metering::KWeighting::new(rate as f64);
+            let mut running = 0.0f64;
+            for (at, &sample) in channel.iter().enumerate() {
+                running += (weighting.process(sample) as f64).powi(2);
+                prefix[at + 1] += running;
+            }
         }
         self.lufs_db.clear();
         self.lufs_from = self.post_db.len();
@@ -696,11 +703,7 @@ impl AmplitudeColumns {
             }
             let at = (hi - oldest) as usize;
             let mean = (prefix[at] - prefix[at - window as usize]) / window as f64;
-            self.lufs_db.push(if mean <= 0.0 {
-                f32::NEG_INFINITY
-            } else {
-                (-0.691 + 10.0 * mean.log10()) as f32
-            });
+            self.lufs_db.push(loudness::lufs(mean) as f32);
         }
     }
 
@@ -1462,6 +1465,7 @@ mod scroll_scope_tests {
             pre: vec![pre; len],
             post: vec![post; len],
             sidechain: vec![0.0; len],
+            stereo: None,
             newest_stamp: newest,
         }
     }
@@ -1517,6 +1521,7 @@ mod overlay_tests {
             pre,
             post,
             sidechain: Vec::new(),
+            stereo: None,
             newest_stamp: len as u64,
         }
     }
@@ -1558,7 +1563,7 @@ mod overlay_tests {
     /// line in the accent, halfway down a 0..-24 dB strip, across it.
     #[test]
     fn the_gain_is_drawn_in_the_accent_at_its_height() {
-        let tap = effects::SpectrumTap::new();
+        let tap = effects::SpectrumTap::new(effects::TapLayout::Mono);
         let slot = effects::EffectSlot::new(
             "Compressor".to_string(),
             crate::plugin_source::PluginSource::Ladspa {
@@ -1655,7 +1660,7 @@ mod overlay_tests {
         input_db: f32,
         gain_db: f32,
     ) -> (Drawn, Vec<egui::Shape>) {
-        let tap = effects::SpectrumTap::new();
+        let tap = effects::SpectrumTap::new(effects::TapLayout::Mono);
         let slot = effects::EffectSlot::new(
             "Compressor".to_string(),
             crate::plugin_source::PluginSource::Ladspa {
@@ -1811,6 +1816,7 @@ mod overlay_tests {
             pre: signal.pre[..end].to_vec(),
             post: signal.post[..end].to_vec(),
             sidechain: Vec::new(),
+            stereo: None,
             newest_stamp: end as u64,
         };
         let a = amplitude_columns(&read(total - 100), window, latency, width, None);
@@ -1956,6 +1962,7 @@ mod smooth_tests {
                 pre: vec![0.5; len],
                 post: vec![0.25; len],
                 sidechain: vec![0.0; len],
+                stereo: None,
                 newest_stamp: newest,
             };
             let columns = plain_columns(&slice, window, 300);
@@ -1966,7 +1973,7 @@ mod smooth_tests {
     #[test]
     fn saturation_columns_keep_their_values_across_block_offsets() {
         let (window, width) = (DYNAMICS_WAVEFORM_WINDOW_SAMPLES, 300);
-        let (tap, mut phase) = (effects::SpectrumTap::new(), 0usize);
+        let (tap, mut phase) = (effects::SpectrumTap::new(effects::TapLayout::Mono), 0usize);
         let read = |tap: &effects::SpectrumTap| {
             let slice = tap.read_since(0, window + GLIDE_MAX_LAG_FRAMES as usize + 64);
             plain_columns(&slice, window, width)
@@ -2007,7 +2014,7 @@ mod smooth_tests {
 
     #[test]
     fn an_overlay_with_a_moving_tap_asks_for_a_repaint_and_eases_off_when_busy() {
-        let tap = effects::SpectrumTap::new();
+        let tap = effects::SpectrumTap::new(effects::TapLayout::Mono);
         let slot = overlay_slot(&tap);
         let ctx = crate::fonts::context();
         let mut phase = 0usize;

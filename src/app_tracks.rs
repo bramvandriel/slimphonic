@@ -1359,13 +1359,9 @@ impl SlimphonicApp {
         )?;
         crate::ui::seed_control_tapers(source.plugin_id(), false, &loaded.controls);
         let kind = source.bundled_kind();
-        let spectrum_tap = if kind.is_some_and(effects::BundledEffectKind::wants_sidechain_tap) {
-            Some(effects::SpectrumTap::with_sidechain())
-        } else if kind.is_some_and(effects::BundledEffectKind::wants_spectrum_tap) {
-            Some(effects::SpectrumTap::new())
-        } else {
-            None
-        };
+        let spectrum_tap = kind
+            .and_then(effects::BundledEffectKind::spectrum_tap_layout)
+            .map(effects::SpectrumTap::new);
         // Instantiated here, outside any lock; a chain's `edit` only swaps.
         let slot = effects::EffectSlot::from_parts(
             source.shown_name(display_name).to_string(),
