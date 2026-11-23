@@ -216,6 +216,12 @@ Check, in this order:
      cannot be met in `f32`", a bound the brief had invented; the audio
      is `f32` and the plan's own tolerance was 1e-5. A tolerance tighter
      than the plan's is a finding against the brief.
+   Stay pragmatic about size (Bram, 2026-11-23): a line or two of plain
+   arithmetic written in several places (a mono sum `0.5 * (l + r)`, a
+   mid/side width) is not a duplication finding. It is not error-prone,
+   and reading it costs no more than following a call into a crate.
+   The findings worth making are the bigger blocks: a curve, a filter,
+   an envelope, a queue, a state machine, a table.
    Also check whether a newly-extracted shared function actually
    replaced *every* pre-existing near-duplicate, not just the one or
    two the task happened to touch — this session's folder-browser
