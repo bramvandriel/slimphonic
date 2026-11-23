@@ -845,7 +845,7 @@ impl Voice {
             // A keep-tempo voice has not yet read what the key press would have played by
             // now, so its anchor is that far ahead of the playhead.
             match &self.kt {
-                Some(kt) => self.release_ahead = Some(kt.lag.max(0.0)),
+                Some(kt) => self.release_ahead = Some(kt.lag().max(0.0)),
                 None => self.release_started_at = Some(self.playhead.round() as i64),
             }
         }
@@ -1260,7 +1260,8 @@ impl VoicePool {
                 .map(|r| map(resolve(r as f64, None)).round() as i64);
             v.release_ahead = v.release_ahead.map(|d| d * slope);
             if let Some(kt) = v.kt.as_mut() {
-                kt.lag *= slope;
+                kt.lag_out *= slope;
+                kt.lag_in *= slope;
             }
             // The same map: an end the map puts at or behind the playhead ends the voice at
             // the next render, at the silent first frame of the fade-in below.

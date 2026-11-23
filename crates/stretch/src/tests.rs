@@ -660,3 +660,109 @@ fn extreme_ratios_keep_length_and_level_in_offline_and_quick() {
         }
     }
 }
+
+fn fnv(values: impl IntoIterator<Item = f32>) -> u64 {
+    values.into_iter().fold(0xcbf29ce484222325, |h, v| {
+        (h ^ v.to_bits() as u64).wrapping_mul(0x100000001b3)
+    })
+}
+
+/// A fixed stereo noise input through three `process` calls at different ratios, then `flush`.
+fn legacy_process_hash() -> u64 {
+    let mut s = Stretcher::new(2, SR);
+    let a = noise(10_000);
+    let b: Vec<f32> = a.iter().rev().copied().collect();
+    let mut all = Vec::new();
+    for (from, to, out_len) in [(0, 4000, 5000), (4000, 10_000, 5000)] {
+        let mut o0 = vec![0.0; out_len];
+        let mut o1 = vec![0.0; out_len];
+        s.process(
+            &[&a[from..to], &b[from..to]],
+            &mut [o0.as_mut_slice(), o1.as_mut_slice()],
+        );
+        all.extend(o0.into_iter().chain(o1));
+    }
+    let (mut f0, mut f1) = (vec![0.0; 3000], vec![0.0; 3000]);
+    s.flush(&mut [f0.as_mut_slice(), f1.as_mut_slice()]);
+    all.extend(f0.into_iter().chain(f1));
+    fnv(all)
+}
+
+const LEGACY_HASH: u64 = 10_584_285_475_627_018_263;
+
+#[test]
+fn process_output_is_unchanged_by_the_anchored_map() {
+    // Pins the per-call-ratio path's bits, which the anchored map must not touch.
+    assert_eq!(legacy_process_hash(), LEGACY_HASH);
+}
+
+/// Renders `total` output frames of stereo noise through `process_anchored`, cut at the
+/// lengths `cuts` yields in turn (cycled), with `rates` taking effect from the given output
+/// frame (a rate set before a block of the cut that starts there).
+fn anchored_render(total: usize, cuts: &[usize], rates: &[(usize, f64)]) -> Vec<Vec<f32>> {
+    let mut s = Stretcher::new(2, SR);
+    let a = noise(60_000);
+    let b: Vec<f32> = a.iter().rev().copied().collect();
+    let (mut out, mut t, mut fed, mut k) = (vec![Vec::new(); 2], 0, 0, 0);
+    while t < total {
+        let mut len = cuts[k % cuts.len()].min(total - t);
+        k += 1;
+        // A rate lands at a cut, as a tuning does (the voice's chunks end where one is due).
+        if let Some(&(at, _)) = rates.iter().find(|&&(at, _)| at > t && at < t + len) {
+            len = at - t;
+        }
+        if let Some(&(_, rate)) = rates.iter().find(|&&(at, _)| at == t) {
+            s.set_rate(rate);
+        }
+        let need = s.input_needed(len);
+        let (mut o0, mut o1) = (vec![0.0; len], vec![0.0; len]);
+        s.process_anchored(
+            &[&a[fed..fed + need], &b[fed..fed + need]],
+            &mut [o0.as_mut_slice(), o1.as_mut_slice()],
+        );
+        out[0].extend(o0);
+        out[1].extend(o1);
+        fed += need;
+        t += len;
+    }
+    out
+}
+
+#[test]
+fn anchored_output_is_the_same_whatever_the_cuts_and_rate_changes() {
+    let rates = [(0, 0.8), (7000, 1.7), (13_001, 0.3), (13_001, 0.3)];
+    let whole = anchored_render(20_000, &[20_000], &rates);
+    for cut in [53, 1, 97, 256] {
+        let cut_render = anchored_render(20_000, &[cut], &rates);
+        assert!(cut_render == whole, "cut {cut}");
+    }
+    let mixed = anchored_render(20_000, &[53, 7, 400, 1, 97], &rates);
+    assert!(mixed == whole, "mixed cuts");
+    assert!(whole[0].iter().any(|v| v.abs() > 0.01));
+}
+
+#[test]
+fn setting_the_same_rate_again_changes_nothing() {
+    let rates = [(0, 0.8)];
+    let again: Vec<(usize, f64)> = (0..20).map(|i| (i * 900, 0.8)).collect();
+    let a = anchored_render(18_000, &[100], &rates);
+    let b = anchored_render(18_000, &[100], &again);
+    assert!(a == b);
+}
+
+#[test]
+fn anchored_calls_allocate_nothing() {
+    let mut s = Stretcher::new(2, SR);
+    let a = noise(5000);
+    let mut o0 = vec![0.0; 2000];
+    let mut o1 = vec![0.0; 2000];
+    let events = || alloc_counter::thread_alloc_count() + alloc_counter::thread_free_count();
+    let before = events();
+    for rate in [0.7, 1.9] {
+        s.set_rate(rate);
+        let need = s.input_needed(1000);
+        let mut out = [&mut o0[..1000], &mut o1[..1000]];
+        s.process_anchored(&[&a[..need], &a[..need]], &mut out);
+    }
+    assert_eq!(events() - before, 0);
+}

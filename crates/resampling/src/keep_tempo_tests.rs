@@ -285,3 +285,265 @@ fn render_level_in_place(pool: &mut VoicePool) {
         );
     }
 }
+
+fn noise(seed: u32, len: usize) -> Vec<f32> {
+    let mut seed = seed;
+    (0..len)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+        })
+        .collect()
+}
+
+/// `frames` of `pool` over `source`, in blocks of `cut` frames, also cut at each frame in `at`
+/// (a host cuts at its events); `act` runs at the start of each block with its frame.
+fn render_cut<S: PlaybackSource + ?Sized>(
+    pool: &mut VoicePool,
+    source: &S,
+    frames: usize,
+    cut: usize,
+    at: &[usize],
+    mut act: impl FnMut(&mut VoicePool, usize),
+) -> (Vec<f32>, Vec<f32>) {
+    let mut points: Vec<usize> = (0..frames).step_by(cut.min(frames)).collect();
+    points.extend(at.iter().copied().filter(|&p| p < frames));
+    points.push(frames);
+    points.sort_unstable();
+    points.dedup();
+    let (mut l, mut r) = (vec![0.0; frames], vec![0.0; frames]);
+    for w in points.windows(2) {
+        act(pool, w[0]);
+        pool.render_stereo(
+            source,
+            source,
+            InterpolationQuality::None,
+            &mut l[w[0]..w[1]],
+            &mut r[w[0]..w[1]],
+        );
+    }
+    (l, r)
+}
+
+/// Every cut of the render gives the whole render's bits, and the whole render sounds.
+fn assert_cut_independent(run: impl Fn(usize) -> (Vec<f32>, Vec<f32>)) {
+    let bits = |(l, r): (Vec<f32>, Vec<f32>)| -> Vec<u32> {
+        l.into_iter().chain(r).map(f32::to_bits).collect()
+    };
+    let whole = run(usize::MAX);
+    assert!(whole.0.iter().any(|v| v.abs() > 0.01), "the render sounds");
+    let whole = bits(whole);
+    for cut in [53, 1, 97, 700] {
+        assert!(bits(run(cut)) == whole, "cut every {cut} frames");
+    }
+}
+
+const FRAMES: usize = 16_000;
+
+fn stretched_note(pitch: f32) -> VoicePool {
+    let mut pool = keep_tempo_pool(RATE);
+    pool.note_on_keep_tempo(60, 0, pitch, held(), 0.0, 0.8, 1.0);
+    pool
+}
+
+#[test]
+fn a_stretched_key_renders_the_same_bits_whatever_the_block_cuts() {
+    let source = noise(11, 40_000);
+    for pitch in [0.75, 1.5] {
+        assert_cut_independent(|cut| {
+            let mut pool = stretched_note(pitch);
+            render_cut(&mut pool, source.as_slice(), FRAMES, cut, &[], |_, _| {})
+        });
+    }
+}
+
+#[test]
+fn mid_note_tunings_and_a_slice_tune_render_the_same_bits_whatever_the_block_cuts() {
+    let source = noise(12, 60_000);
+    let steps = [
+        (0, 2.0),
+        (5_000, 4.0),
+        (5_001, -3.0),
+        (9_500, 0.0),
+        (12_345, 7.0),
+    ];
+    let at: Vec<usize> = steps.iter().map(|s| s.0).collect();
+    for slice_tune in [1.0, 1.2] {
+        assert_cut_independent(|cut| {
+            let mut pool = stretched_note(1.5);
+            pool.voices[0].slice_tune = slice_tune;
+            let act = |pool: &mut VoicePool, frame: usize| {
+                for &(_, value) in steps.iter().filter(|s| s.0 == frame) {
+                    pool.express_newest(60, ExpressionKind::Tuning, value);
+                }
+            };
+            render_cut(&mut pool, source.as_slice(), FRAMES, cut, &at, act)
+        });
+    }
+}
+
+#[test]
+fn a_released_loop_and_a_retime_render_the_same_bits_whatever_the_block_cuts() {
+    let source = UntilRelease { loop_len: 100 };
+    let (off_at, retime_at) = (5_000, 9_000);
+    assert_cut_independent(|cut| {
+        let mut pool = stretched_note(1.5);
+        let act = |pool: &mut VoicePool, frame: usize| {
+            if frame == off_at {
+                pool.note_off(60, true);
+            }
+            if frame == retime_at {
+                pool.retime(|raw, _| raw.rem_euclid(100.0), |f, _| f * 2.0);
+            }
+        };
+        let (l, r) = render_cut(&mut pool, &source, FRAMES, cut, &[off_at, retime_at], act);
+        // The anchor landed, and where it did is part of the bits compared.
+        assert!(pool.voices.iter().all(|v| v.release_started_at().is_some()));
+        (l, r)
+    });
+}
+
+#[test]
+fn a_source_end_and_the_stretcher_drain_stop_on_the_same_frame_whatever_the_block_cuts() {
+    // Not a multiple of any cut, so the end falls inside a block.
+    let source = noise(13, 6_007);
+    let run = |cut: usize| {
+        let mut pool = stretched_note(1.5);
+        let out = render_cut(&mut pool, source.as_slice(), FRAMES, cut, &[], |_, _| {});
+        assert_eq!(pool.active_voice_count(), 0, "cut {cut}: the voice drained");
+        out
+    };
+    let last_sound = |(l, _): &(Vec<f32>, Vec<f32>)| l.iter().rposition(|&v| v != 0.0);
+    let whole = run(usize::MAX);
+    assert!(last_sound(&whole).is_some_and(|i| i > 6_000 && i < FRAMES - 100));
+    for cut in [53, 1, 97, 700] {
+        let got = run(cut);
+        assert_eq!(last_sound(&got), last_sound(&whole), "cut {cut}");
+        assert!(got == whole, "cut {cut}");
+    }
+}
+
+#[test]
+fn a_thirteenth_key_steal_renders_the_same_bits_whatever_the_block_cuts() {
+    assert_cut_independent(|cut| {
+        let slow_attack = AdsrParams {
+            attack_secs: 0.05,
+            ..held()
+        };
+        let mut pool = keep_tempo_pool(RATE);
+        for note in 0..KEEP_TEMPO_VOICES as u8 {
+            pool.note_on_keep_tempo(40 + note, note as i64, 1.5, slow_attack, 0.0, 1.0, 1.0);
+        }
+        let source = Level(0.5);
+        render_cut(&mut pool, &source, 4_000, cut, &[], |_, _| {});
+        let act = |pool: &mut VoicePool, frame: usize| {
+            if frame == 0 {
+                pool.note_on_keep_tempo(80, 99, 1.5, slow_attack, 0.0, 1.0, 1.0);
+            }
+        };
+        render_cut(&mut pool, &source, 6_000, cut, &[], act)
+    });
+}
+
+#[test]
+fn pan_pressure_and_brightness_in_flight_with_a_tuning_render_the_same_bits_whatever_the_block_cuts(
+) {
+    let source = noise(14, 60_000);
+    let events = [
+        (3_000, ExpressionKind::Pan, 0.1),
+        (6_500, ExpressionKind::Tuning, 3.0),
+        (6_500, ExpressionKind::Pressure, 0.9),
+        (6_501, ExpressionKind::Brightness, 0.9),
+        (11_111, ExpressionKind::Pan, 0.8),
+        (11_111, ExpressionKind::Brightness, 0.2),
+    ];
+    let at: Vec<usize> = events.iter().map(|e| e.0).collect();
+    assert_cut_independent(|cut| {
+        let mut pool = stretched_note(1.5);
+        let act = |pool: &mut VoicePool, frame: usize| {
+            for &(_, kind, value) in events.iter().filter(|e| e.0 == frame) {
+                pool.express_newest(60, kind, value);
+            }
+        };
+        render_cut(&mut pool, source.as_slice(), FRAMES, cut, &at, act)
+    });
+}
+
+#[test]
+fn tunings_past_both_pitch_clamps_and_on_a_chunk_boundary_render_the_same_bits_whatever_the_block_cuts(
+) {
+    let source = noise(15, 90_000);
+    // Frame 4096 is a multiple of the 256-frame chunk; the big steps pass the clamps (0.25, 4).
+    let steps = [
+        (2_000, -36.0),
+        (4_096, 0.0),
+        (6_000, 30.0),
+        (8_192, -2.0),
+        (10_001, 40.0),
+    ];
+    let at: Vec<usize> = steps.iter().map(|s| s.0).collect();
+    for pitch in [0.75, 1.5] {
+        assert_cut_independent(|cut| {
+            let mut pool = stretched_note(pitch);
+            let act = |pool: &mut VoicePool, frame: usize| {
+                for &(_, value) in steps.iter().filter(|s| s.0 == frame) {
+                    pool.express_newest(60, ExpressionKind::Tuning, value);
+                }
+            };
+            render_cut(&mut pool, source.as_slice(), FRAMES, cut, &at, act)
+        });
+    }
+}
+
+/// How far below the note's peak the loudest sample is that a normal render misses after its
+/// voice drained: the same note over the source with silence appended keeps running, and its
+/// output after the drain frame is what the drain cut off.
+fn drain_loss_db(pitch: f32, tuning: Option<(usize, f64)>) -> f64 {
+    let sound = noise(13, 6_007);
+    let mut padded = sound.clone();
+    padded.resize(60_000, 0.0);
+    let run = |source: &[f32]| {
+        let mut pool = stretched_note(pitch);
+        let mut drained = None;
+        let act = |pool: &mut VoicePool, frame: usize| {
+            if let Some((_, value)) = tuning.filter(|t| t.0 == frame) {
+                pool.express_newest(60, ExpressionKind::Tuning, value);
+            }
+            if pool.active_voice_count() == 0 {
+                drained.get_or_insert(frame);
+            }
+        };
+        let out = render_cut(&mut pool, source, FRAMES, 1, &[], act);
+        (out, drained)
+    };
+    let (short, drained) = run(&sound);
+    let (long, _) = run(&padded);
+    let drained = drained.expect("the voice drained");
+    assert!(drained > 6_000 && drained < FRAMES, "drained at {drained}");
+    let peak = short
+        .0
+        .iter()
+        .chain(&short.1)
+        .fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(
+        short.0[..drained] == long.0[..drained],
+        "before the drain they agree"
+    );
+    let missed = long.0[drained..]
+        .iter()
+        .chain(&long.1[drained..])
+        .fold(0.0f32, |m, v| m.max(v.abs()));
+    20.0 * (missed.max(1e-12) as f64 / peak as f64).log10()
+}
+
+#[test]
+fn the_drain_cuts_nothing_audible_off_the_stretcher_tail() {
+    // A tuning at 2000 takes a 1.5 key (and a 0.75 one) past the low clamp.
+    for (pitch, tuning) in [(0.75, None), (1.5, None), (1.5, Some((2_000, -36.0)))] {
+        let db = drain_loss_db(pitch, tuning);
+        println!("drain loss at pitch {pitch} {tuning:?}: {db:.1} dB");
+        assert!(db < -90.0, "pitch {pitch} {tuning:?}: {db} dB");
+    }
+}

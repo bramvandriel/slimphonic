@@ -285,3 +285,28 @@ fn process_allocates_nothing_with_keys_keep_tempo_on() {
     assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
     assert!(audio(&plugin).voice_pool.active_voice_count() > 0);
 }
+
+/// A fifth-up key on noise, rendered in blocks of `len` frames: `frames` in all.
+fn stretched_key_in_blocks(len: usize, frames: usize, keep_tempo: bool) -> Vec<f32> {
+    let plugin = sampler(&noise_pcm(48_000), keep_tempo, &[]);
+    let mut out = Vec::new();
+    for (i, _) in (0..frames).step_by(len).enumerate() {
+        let (mut l, mut r) = (vec![0.0f32; len], vec![0.0f32; len]);
+        plugin.process(None, &mut l, &mut r, if i == 0 { &[67] } else { &[] });
+        out.extend(l);
+    }
+    out
+}
+
+#[test]
+fn a_stretched_key_renders_the_same_bits_whatever_the_host_block_size() {
+    let _s = serial();
+    let frames = 53 * 100;
+    let whole = stretched_key_in_blocks(frames, frames, true);
+    assert!(whole.iter().any(|v| v.abs() > 0.01), "the key sounds");
+    // The key really goes through a stretcher: a tape-style key (Keep Tempo off) differs.
+    assert!(whole != stretched_key_in_blocks(frames, frames, false));
+    let cut = stretched_key_in_blocks(53, frames, true);
+    let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert!(bits(&cut) == bits(&whole), "53-frame blocks");
+}

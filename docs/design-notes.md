@@ -2222,6 +2222,7 @@ Added the same evening: a `manual-link` entry
     switch sits in the Keys pane, "Keep tempo" (`185433cd`). **Left open:** PC6 (the Sampler's
     raw PCM cap: `state_load_raw_pcm` still reads any frame count), U3c only if measured. D6,
     `params.rescan(ALL)`, is its own later plan (a data-model change).
+    A stretched key is cut-invariant since 2026-11-23: its output bits no longer depend on the host's block cuts (anchored time map in `stretch`).
 - **20261029. Online libraries** (`plans/20261029.OnlineLibraries.md`, reviewed by two fresh
   reviewers; section 7 binding; built 2026-10-30, branch `online-libraries`). Splice,
   BandLab and Freesound as their real websites in an editor window, their downloads in

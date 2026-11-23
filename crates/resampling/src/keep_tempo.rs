@@ -28,6 +28,8 @@ pub const KEEP_TEMPO_VOICES: usize = 12;
 /// Output frames rendered per stretcher call.
 const CHUNK: usize = 256;
 const MID_CAP: usize = 4 * CHUNK + 8;
+// A chunk reads at most `CHUNK / lowest pitch` repitched frames (plus one of rounding).
+const _: () = assert!(CHUNK as f64 / *KEEP_TEMPO_PITCH_RANGE.start() + 1.0 <= MID_CAP as f64);
 
 /// A stereo stretcher for one voice.
 pub struct KeepTempoStretcher(Stretcher);
@@ -72,8 +74,8 @@ pub(crate) enum Mode {
     Unresolved,
     /// Not stretched: the key is the root's pitch, or out of range, or no stretcher was left.
     Bypass,
-    /// Stretched; the float is the fraction of a repitched frame carried to the next block.
-    Stretch(Box<KeepTempoStretcher>, f64),
+    /// Stretched: the stretcher's anchored time map sets how many repitched frames each chunk reads.
+    Stretch(Box<KeepTempoStretcher>),
 }
 
 /// How many changes of one kind can be in flight through a voice's latency (about 70 ms at
@@ -152,10 +154,13 @@ pub(crate) struct KeepTempoVoice {
     pub(crate) mode: Mode,
     /// The common latency.
     pub(crate) lead: usize,
-    /// Source frames the playhead is behind where a voice started on the key press would be:
-    /// the unplayed lead, which the release anchor is placed ahead of the playhead by. Scaled
-    /// by [`VoicePool::retime`] with the playhead.
-    pub(crate) lag: f64,
+    /// Source frames the playhead is behind where a voice started on the key press would be
+    /// ([`Self::lag`]): `speed` per rendered frame less what each read frame advanced the
+    /// playhead. Two sums, each added to in frame order, so how a render is cut into chunks
+    /// never changes the bits. They grow with the playhead; the rounding stays far below a
+    /// source frame over hours. Both scaled by [`VoicePool::retime`] with the playhead.
+    pub(crate) lag_out: f64,
+    pub(crate) lag_in: f64,
     /// Silent frames of the repitched stream (output frames when unstretched) still to feed.
     pub(crate) pre: usize,
     /// Output frames before the envelope starts.
@@ -173,6 +178,11 @@ pub(crate) struct KeepTempoVoice {
 }
 
 impl KeepTempoVoice {
+    /// The unplayed lead, which the release anchor is placed ahead of the playhead by.
+    pub(crate) fn lag(&self) -> f64 {
+        self.lag_out - self.lag_in
+    }
+
     /// Frames `kind` waits before it lands, or `None` to apply it at once: a tuning before the
     /// mode is decided is the key's pitch, which decides it.
     pub(crate) fn delay(&self, kind: ExpressionKind) -> Option<u32> {
@@ -249,7 +259,8 @@ impl VoicePool {
                 speed: tempo_speed.max(f32::MIN_POSITIVE),
                 mode: Mode::Unresolved,
                 lead,
-                lag: 0.0,
+                lag_out: 0.0,
+                lag_in: 0.0,
                 pre: 0,
                 env_lead: lead,
                 release_in: None,
@@ -266,7 +277,7 @@ impl VoicePool {
         let Some(state) = voice.kt.take() else {
             return;
         };
-        if let (Mode::Stretch(stretcher, _), Some(pool)) = (state.mode, kt.as_mut()) {
+        if let (Mode::Stretch(stretcher), Some(pool)) = (state.mode, kt.as_mut()) {
             if pool.spares.len() < pool.spares.capacity() {
                 pool.spares.push(stretcher);
             }
@@ -345,7 +356,7 @@ impl VoicePool {
             let Some(state) = voice.kt.as_mut() else {
                 continue;
             };
-            if let Mode::Stretch(stretcher, _) = std::mem::replace(&mut state.mode, Mode::Bypass) {
+            if let Mode::Stretch(stretcher) = std::mem::replace(&mut state.mode, Mode::Bypass) {
                 pool.spares.push(stretcher);
             }
         }
@@ -455,7 +466,7 @@ impl Voice {
                 let wait = (KEEP_TEMPO_MAX_PITCH - pitch).max(0.0) * pool.half_block as f64;
                 kt.pre = (wait / pitch).round() as usize;
                 kt.tune_delay = wait.round() as u32;
-                kt.mode = Mode::Stretch(stretcher, 0.0);
+                kt.mode = Mode::Stretch(stretcher);
             }
             None => {
                 kt.pre = kt.lead;
@@ -508,27 +519,30 @@ impl Voice {
             let cutoff_scale = self.cutoff_scale();
             let table = bank.map(|bank| bank.pick(cutoff_scale));
             let pitch = (ratio / kt.speed) as f64;
+            // The pitch the stretcher actually runs at.
+            let pitch = pitch.clamp(
+                *KEEP_TEMPO_PITCH_RANGE.start(),
+                *KEEP_TEMPO_PITCH_RANGE.end(),
+            );
             let m = match &mut kt.mode {
-                Mode::Stretch(_, carry) => {
-                    *carry += b as f64
-                        / pitch.clamp(
-                            *KEEP_TEMPO_PITCH_RANGE.start(),
-                            *KEEP_TEMPO_PITCH_RANGE.end(),
-                        );
-                    let whole = carry.floor();
-                    *carry -= whole;
-                    (whole as usize).min(MID_CAP)
+                Mode::Stretch(stretcher) => {
+                    stretcher.0.set_rate(1.0 / pitch);
+                    stretcher.0.input_needed(b)
                 }
                 _ => b,
             };
             let [mid_l, mid_r] = mid;
+            let mut ended_at = None;
             for j in 0..m {
                 if kt.pre > 0 {
                     kt.pre -= 1;
                     mid_l[j] = 0.0;
                     mid_r[j] = 0.0;
                 } else if self.playhead >= left.len() as f64 {
-                    kt.source_ended = true;
+                    if !kt.source_ended {
+                        kt.source_ended = true;
+                        ended_at = Some(j);
+                    }
                     mid_l[j] = 0.0;
                     mid_r[j] = 0.0;
                 } else {
@@ -540,7 +554,7 @@ impl Voice {
                     (mid_l[j], mid_r[j]) =
                         self.read_pair(left, right, quality, table, cutoff_scale);
                     self.playhead += ratio as f64;
-                    kt.lag -= ratio as f64;
+                    kt.lag_in += ratio as f64;
                     if let Some(d) = self.release_ahead.as_mut() {
                         *d -= ratio as f64;
                     }
@@ -548,8 +562,15 @@ impl Voice {
             }
             let [wet_l, wet_r] = wet;
             let (dry_l, dry_r): (&[f32], &[f32]) = match &mut kt.mode {
-                Mode::Stretch(stretcher, _) => {
-                    stretcher.0.process(
+                Mode::Stretch(stretcher) => {
+                    // The output frame that takes the first silent frame in; the stretcher's tail
+                    // then follows it, counted from there rather than from the chunk's end.
+                    if let (Some(j), None) = (ended_at, kt.drain) {
+                        let taken = (1..=b).find(|&i| stretcher.0.input_needed(i) > j);
+                        let tail = 2.0 * *half_block as f64 * (1.0 + pitch);
+                        kt.drain = Some(taken.unwrap_or(b) - 1 + tail.ceil() as usize);
+                    }
+                    stretcher.0.process_anchored(
                         &[&mid_l[..m], &mid_r[..m]],
                         &mut [&mut wet_l[..b], &mut wet_r[..b]],
                     );
@@ -558,6 +579,15 @@ impl Voice {
                 _ => (&mid_l[..b], &mid_r[..b]),
             };
             for i in 0..b {
+                // The drain counts rendered frames, so the render stops on the same one however
+                // it is cut.
+                if let Some(left) = kt.drain.as_mut() {
+                    if *left == 0 {
+                        break;
+                    }
+                    *left -= 1;
+                }
+                kt.lag_out += kt.speed as f64;
                 if let Some(c) = kt.release_in {
                     if c == 0 {
                         self.envelope.note_off();
@@ -607,15 +637,9 @@ impl Voice {
                     out_r[done + i] += r * env * self.gain;
                 }
             }
-            kt.lag += b as f64 * kt.speed as f64;
-            if let Some(left_to_drain) = kt.drain.as_mut() {
-                *left_to_drain = left_to_drain.saturating_sub(b);
-            } else if kt.source_ended {
-                kt.drain = Some(match kt.mode {
-                    // The block, plus what the stretcher still owes at this pitch.
-                    Mode::Stretch(..) => (2.0 * *half_block as f64 * (1.0 + pitch)).ceil() as usize,
-                    _ => 0,
-                });
+            if kt.source_ended && kt.drain.is_none() {
+                // Unstretched, nothing is in flight.
+                kt.drain = Some(0);
             }
             done += b;
         }

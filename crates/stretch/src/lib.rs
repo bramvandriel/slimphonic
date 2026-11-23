@@ -146,6 +146,11 @@ pub struct Stretcher {
     rng: XorShift64Star,
     /// Input per output sample of the latest call, for `flush`.
     last_rate: f64,
+    /// The anchored time map of `process_anchored`: input position `anchor_x + (t - anchor_t) *
+    /// rate` at output frame `t`, so where a block lands never depends on how calls are cut.
+    rate: f64,
+    anchor_x: i64,
+    anchor_t: usize,
 }
 
 impl Stretcher {
@@ -221,6 +226,9 @@ impl Stretcher {
             pred_energy: vec![0.0; channels * bands],
             rng: XorShift64Star::new(SEED),
             last_rate: 1.0,
+            rate: 1.0,
+            anchor_x: 0,
+            anchor_t: 0,
         }
     }
 
@@ -289,13 +297,47 @@ impl Stretcher {
         self.have_prev = false;
         self.rng = XorShift64Star::new(SEED);
         self.last_rate = 1.0;
+        self.rate = 1.0;
+        self.anchor_x = 0;
+        self.anchor_t = 0;
     }
 
     /// Consumes `input` (one slice per channel, equal lengths) and fills
     /// `output` (one slice per channel, equal lengths); the stretch factor is
     /// `output_len / input_len` for this call. No allocation.
     pub fn process(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) {
-        self.process_inner(Some(input), input[0].len(), output);
+        self.process_inner(Some(input), input[0].len(), output, false);
+    }
+
+    /// Sets the input frames consumed per output frame for `process_anchored` (through
+    /// `bounded_ratio`). A new anchor only when the value differs: re-anchoring at the same
+    /// rate would change the last float bits. No allocation.
+    pub fn set_rate(&mut self, rate: f64) {
+        let rate = bounded_ratio(rate);
+        if rate != self.rate {
+            self.anchor_x = self.in_base;
+            self.anchor_t = self.out_abs;
+            self.rate = rate;
+        }
+    }
+
+    /// The input position the anchored map has reached at output frame `t`.
+    fn mapped(&self, t: usize) -> i64 {
+        self.anchor_x + ((t - self.anchor_t) as f64 * self.rate).round() as i64
+    }
+
+    /// Input frames the next `out_len` output frames of `process_anchored` consume.
+    pub fn input_needed(&self, out_len: usize) -> usize {
+        // The map never runs behind the frames consumed: `in_base` is `mapped(out_abs)`.
+        (self.mapped(self.out_abs + out_len) - self.in_base) as usize
+    }
+
+    /// Like `process`, but at the `set_rate` rate: `input` holds `input_needed(out_len)` frames,
+    /// and each block's position follows from its output frame alone, so any cut of a render
+    /// into calls gives the same samples. Not to be mixed with `process` on one stretcher, nor
+    /// followed by `flush`, which feeds silence at the last `process` call's rate.
+    pub fn process_anchored(&mut self, input: &[&[f32]], output: &mut [&mut [f32]]) {
+        self.process_inner(Some(input), input[0].len(), output, true);
     }
 
     /// Drains what is left in the pipeline into `output`, feeding silence at
@@ -303,7 +345,7 @@ impl Stretcher {
     pub fn flush(&mut self, output: &mut [&mut [f32]]) {
         let out_len = output[0].len();
         let in_len = (out_len as f64 * self.last_rate).round() as usize;
-        self.process_inner(None, in_len, output);
+        self.process_inner(None, in_len, output, false);
         self.reset();
     }
 
@@ -312,6 +354,7 @@ impl Stretcher {
         input: Option<&[&[f32]]>,
         in_len: usize,
         output: &mut [&mut [f32]],
+        anchored: bool,
     ) {
         assert_eq!(output.len(), self.channels, "one output slice per channel");
         if let Some(input) = input {
@@ -320,18 +363,31 @@ impl Stretcher {
         }
         let out_len = output[0].len();
         assert!(output.iter().all(|c| c.len() == out_len), "equal lengths");
-        if out_len > 0 {
+        if anchored {
+            assert_eq!(in_len, self.input_needed(out_len), "input_needed frames");
+        } else if out_len > 0 {
             self.last_rate = in_len as f64 / out_len as f64;
         }
         let mut copied = 0usize;
         for i in 0..out_len {
             if self.since_block >= self.interval {
                 self.since_block = 0;
-                let p_rel =
-                    (((i as f64) * in_len as f64 / out_len as f64).round() as usize).min(in_len);
+                let (p_rel, est) = if anchored {
+                    let p = (self.mapped(self.out_abs) - self.in_base).clamp(0, in_len as i64);
+                    (
+                        p as usize,
+                        (self.interval as f64 * self.rate).round() as i64,
+                    )
+                } else {
+                    let p = (((i as f64) * in_len as f64 / out_len as f64).round() as usize)
+                        .min(in_len);
+                    let est =
+                        (self.interval as f64 * in_len as f64 / out_len.max(1) as f64).round();
+                    (p, est as i64)
+                };
                 self.copy_input(input, copied, p_rel);
                 copied = p_rel;
-                self.run_block(self.in_base + p_rel as i64, in_len, out_len);
+                self.run_block(self.in_base + p_rel as i64, est);
             }
             self.since_block += 1;
             let slot = self.out_abs & self.out_mask;
@@ -403,9 +459,9 @@ impl Stretcher {
         self.im = im;
     }
 
-    fn run_block(&mut self, p: i64, in_len: usize, out_len: usize) {
+    /// `est` is the input distance one block interval covers, the guess for the first block.
+    fn run_block(&mut self, p: i64, est: i64) {
         let (n, bands, interval) = (self.n, self.bands, self.interval);
-        let est = (interval as f64 * in_len as f64 / out_len.max(1) as f64).round() as i64;
         let prev_p = self.prev_p.unwrap_or(p - est);
         let input_interval = p - prev_p;
         self.prev_p = Some(p);

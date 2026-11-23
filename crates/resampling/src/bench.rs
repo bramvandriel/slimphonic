@@ -73,3 +73,40 @@ fn bench_voice_pool_64_voices() {
         );
     }
 }
+
+/// Per-block render time (microseconds) of 12 stretched Keys Keep Tempo voices: (median, worst).
+fn time_12_stretched_voices() -> (f64, f64) {
+    let source = noise(7, 450_000);
+    let mut pool = VoicePool::new(16, 48_000.0);
+    pool.enable_keep_tempo(48_000, 16);
+    let held = AdsrParams {
+        sustain_level: 1.0,
+        ..Default::default()
+    };
+    for note in 0..12u8 {
+        pool.note_on_keep_tempo(40 + note, note as i64, 1.5, held, 0.0, 0.5, 1.0);
+    }
+    let (mut l, mut r) = (vec![0.0; BLOCK], vec![0.0; BLOCK]);
+    let mut times = Vec::with_capacity(1_000);
+    // A thousand blocks of a fifth up read 384k of the source's frames: all voices sound throughout.
+    for _ in 0..1_000 {
+        let start = Instant::now();
+        pool.render_stereo(
+            source.as_slice(),
+            source.as_slice(),
+            InterpolationQuality::Cubic,
+            &mut l,
+            &mut r,
+        );
+        times.push(start.elapsed().as_secs_f64() * 1e6);
+    }
+    times.sort_by(f64::total_cmp);
+    (times[times.len() / 2], times[times.len() - 1])
+}
+
+#[test]
+#[ignore = "benchmark: run in release"]
+fn bench_twelve_stretched_keep_tempo_voices() {
+    let (median, worst) = time_12_stretched_voices();
+    println!("[bench] 12 stretched voices, {BLOCK}-frame block: median {median:.1} us, worst {worst:.1} us");
+}
