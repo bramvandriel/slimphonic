@@ -8,7 +8,7 @@ each building a `.clap` binary that's *committed to the repo*, not built as part
 plugin's own `Cargo.toml` doc comment for that convention (rebuild
 into `X.clap.tmp` and `mv` it over `X.clap`, never `cp` onto it: a
 running app has the old one mmap'd and dies with SIGBUS):
-`slimphonic_arpeggiatore`, `_compressor`, `_delay`, `_drumkit`, `_gate`, `_limiter`,
+`slimphonic_arpeggiatore`, `_chorus`, `_compressor`, `_delay`, `_drumkit`, `_gate`, `_limiter`,
 `_luthier`, `_parametric_eq`, `_piano`, `_reverb`, `_sampler`,
 `_saturation`, `_transient_shaper`, `_triadic_synth`, `_wummsgeber` (all effects except
 Drum Kit, Luthier, Sampler and Triadic Synth; Arpeggiatore is a MIDI effect, a CLAP
@@ -24,6 +24,7 @@ table and whatever extensions are its own.
 | Plugin | Owns |
 |---|---|
 | `plugins/slimphonic_arpeggiatore/` | Slim Arpeggiatore, a CLAP note effect (`note-effect`, no audio ports, one note port in and one out) on `arp_patterns`: the keys held (`engine.rs`) play as steps of a Pattern at a Rate of the grid (1/1 .. 1/12), over a Range of octaves, each sounding a Gate's share of a step; while the transport plays a step starts on the first frame at or past each grid line of the host transport (`engine::Timeline`, loop wraps and ramps followed), swung as the song is when the host offers `com.slimphonic.swing` (`clap_plugin_support::host_swing`, once per block; straight in a sandbox child or another host), the gate following the swung length; stopped, the steps run free from the key press at the transport's tempo (120 BPM without one), a start handing over to the grid's next line and a stop back to free run; every input event on its own frame. Expressions and other MIDI pass through. Its panel is the generic one until its own (unit 12). |
+| `plugins/slimphonic_chorus/` | Slim Chorus, a CLAP effect on `crates/chorus` (Classic, Ensemble and Wide Types; a Type change crossfades) with its own wet chain (`tone.rs`: Low cut and High cut 12 dB/oct, Colour through `warmth` never oversampled, Width), Rate free or synced to a `note_values::CHORUS` division: while the transport plays the sweep follows the song position (`HostTransport::beat_at`, loop wraps included, the rate its mean over the segment; a jump is chased, never stepped), stopped it free-runs at the division's rate at the last tempo. The wet chain rests once a Mix of 0 has faded out, the frame counted here (`fade_left`) so block cuts never change a bit. `TAIL` with a tail of the longest line plus the Low cut's ring. |
 | `plugins/slimphonic_compressor/` | The bundled Compressor, a CLAP effect on `dynamics_core`: a curve whose Amount pivots on the Threshold, with a Knee knob centred on it (it changes only the curvature), program-dependent release, a makeup calculated from Threshold, Amount and Knee alone, an Output knob, a fixed 10 ms lookahead, its transfer curve as a mini curve (`mini_curve.rs`); the only meter that also reports its detector level and makeup (`ClapDynamicsMeter`); a hidden "Sidechain" param the host sets from its sidechain-source dropdown (`effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`). |
 | `plugins/slimphonic_delay/` | The bundled stereo Delay, a CLAP effect on `biquad`, `delay_line`, `mix_law` and `ducker`: Mod Depth up to +-3 ms, Drive x3, a level-neutral Schroeder all-pass Diffusion (the line is read earlier by its latency), Duck of the wet only. |
 | `plugins/slimphonic_drumkit/` | The bundled Drum Kit, a CLAP instrument: 128 pads, the first 16 with their own parameters (notes 36..=51 until a kit moves them), the rest (not shown in the panel, which has 16) playing on their layer settings alone, not automatable, each on its own key, each holding one sample or an SFZ key's layers (`src/pad.rs`: velocity and controller ranges with live CCs, round robin, random, release triggers, exclusive groups with their off modes, gain, pan, width, tune, offset, end, velocity curve, envelope, polyphony), with envelope, choke groups and Glue. A note's Tuning and Pan expressions (CLAP note expressions, sent right after the note-on) retune and place that hit on top of the pad's Tune and Pan. Its `.clap` also offers the same instrument as `com.slimphonic.groovebox` ("Slim Groovebox", `plugin_entry!` with two descriptors), which the host gives its step-sequencer panel (`ui/groovebox_ui.rs`). The drum-pad extension (`com.slimphonic.drumkit.pad`) loads (one file, or `load_pad_layers`), clears and renames pads, moves them to a key (`set_pad_key`; a keyless pad that takes a sample through `load_pad` or `load_pad_layers` gets 36 + its index, else the next free key above, else the nearest free one below, `key_a_keyless_pad`, never in a state load), sets the controllers' starting values and reads a pad's file back (`get_pad_path`, the Groovebox's Env dialog). The key rule runs on the main thread from those two load calls only, for any keyless pad. The Sampler's Send to Drum Kit fills pads through `load_pad_layers`, a slice's gain and pitch in the layer's `gain_db` and `tune_cents`. |
@@ -146,7 +147,7 @@ request_process` to be woken after handing `process` something through a
 mailbox (the Sampler's and Drum Kit's state loads and pad loads, the
 Luthier's residual table). What each returns, and why:
 
-- **Reverb, Delay: `TAIL`** with `clap.tail` (worked out every block into
+- **Reverb, Delay, Chorus: `TAIL`** with `clap.tail` (worked out every block into
   a `TailCell`). A delay's repeats have silent gaps, so the output going
   quiet can't decide; the tail is the predelay plus the fall to -120 dBFS
   of the tank, plus the input diffuser at its longest (Reverb), or the
@@ -158,6 +159,10 @@ Luthier's residual table). What each returns, and why:
   always did), and their parameter glides stand on their targets after a
   sleep (a change that woke them alone may have left one halfway).
   `the_reported_tail_covers_the_ring_out`/`_covers_the_repeats` measure it.
+  The Chorus's tail is its longest line (base, farthest tap, depth, shimmer: 17.25 ms) plus
+  the Low cut's ring, `3.4 / corner` seconds (130 dB of a 12 dB/oct high-pass's fall), and a
+  short margin; its sleep catch-up moves the chorus on by `advance` and clears the wet chain
+  (`the_reported_tail_covers_the_line_and_the_low_cut`).
 - **Triadic Synth, Sampler, Luthier: `SLEEP`** once no voice sounds (the
   Luthier: once its own plan-26 sleep took it): the output is exact
   silence until the next note. The Triadic's free-running LFO catches up

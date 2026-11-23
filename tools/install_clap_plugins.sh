@@ -37,6 +37,7 @@ TARGET_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
 # editing" doc comment for the authoritative mapping).
 PLUGINS=(
   "slimphonic_arpeggiatore:libslimphonic_arpeggiatore.so:arpeggiatore.clap"
+  "slimphonic_chorus:libslimphonic_chorus.so:chorus.clap"
   "slimphonic_compressor:libslimphonic_compressor.so:compressor.clap"
   "slimphonic_delay:libslimphonic_delay.so:delay.clap"
   "slimphonic_drumkit:libslimphonic_drumkit.so:drumkit.clap"
