@@ -2,6 +2,7 @@
 //! callback.
 
 use super::*;
+use crate::live_events::{LiveEvent, LiveSource};
 
 /// `TrackHandle::frozen_mode`: the track plays its plugins.
 pub(super) const FROZEN_NONE: u8 = 0;
@@ -1389,139 +1390,44 @@ impl TrackHandle {
         }
     }
 
-    /// Live (MIDI-thread or GUI) note-on: lights the note immediately
-    /// and queues it for the audio thread — never locks `instrument`.
+    /// The one live-event entry (MIDI thread or GUI), never locks `instrument`: lights or
+    /// unlights a note's key at once, takes a controller over from clip-bound automation, and
+    /// queues the event for the audio thread tagged with its recordable device (`source`).
+    pub fn push_live(&self, event: LiveEvent, source: LiveSource) {
+        match event {
+            LiveEvent::NoteOn { note, .. } => self.mark_note_on(note),
+            LiveEvent::NoteOff { note, .. } | LiveEvent::NoteOffVelocity { note, .. } => {
+                self.mark_note_off(note)
+            }
+            LiveEvent::PitchBend(_) => self.controller_override[CONTROLLER_SLOTS - 1]
+                .store(crate::automation_override::current(), Ordering::Relaxed),
+            LiveEvent::ControlChange { cc, .. } => self.controller_override[(cc & 0x7f) as usize]
+                .store(crate::automation_override::current(), Ordering::Relaxed),
+            LiveEvent::NoteExpression { .. } => {}
+        }
+        self.live_events.push_from(event, source);
+    }
+
+    /// An untagged live note-on on channel 0 (the GUI's keys and auditions).
     pub fn note_on(&self, note: u8, velocity: u8) {
-        self.note_on_from(crate::live_events::LiveSource::NONE, note, velocity);
+        self.push_live(LiveEvent::note_on(note, velocity, 0), LiveSource::NONE);
     }
 
-    /// `note_on` for a recordable device (`LiveSource`).
-    pub fn note_on_from(&self, source: crate::live_events::LiveSource, note: u8, velocity: u8) {
-        self.mark_note_on(note);
-        self.live_events.push_from(
-            crate::live_events::LiveEvent::NoteOn {
-                note,
-                velocity,
-                channel: 0,
-            },
-            source,
-        );
-    }
-
-    /// A live note-on that reaches the instrument on `channel` (an MPE member
-    /// channel).
-    pub fn note_on_on_channel(
-        &self,
-        source: crate::live_events::LiveSource,
-        note: u8,
-        velocity: u8,
-        channel: u8,
-    ) {
-        self.mark_note_on(note);
-        self.live_events.push_from(
-            crate::live_events::LiveEvent::NoteOn {
-                note,
-                velocity,
-                channel,
-            },
-            source,
-        );
-    }
-
-    /// A live per-note expression for the note held on `channel`.
-    pub fn note_expression_from(
-        &self,
-        source: crate::live_events::LiveSource,
-        note: u8,
-        channel: u8,
-        kind: crate::midi_clip::NoteExpressionKind,
-        value: f32,
-    ) {
-        self.live_events.push_from(
-            crate::live_events::LiveEvent::NoteExpression {
-                note,
-                channel,
-                kind,
-                value,
-            },
-            source,
-        );
-    }
-
-    /// A clip audition's note-off, with the note's release velocity.
-    pub fn note_off_velocity_from(
-        &self,
-        source: crate::live_events::LiveSource,
-        note: u8,
-        velocity: u8,
-    ) {
-        self.mark_note_off(note);
-        self.live_events.push_from(
-            crate::live_events::LiveEvent::NoteOffVelocity {
-                note,
-                velocity,
-                channel: 0,
-            },
-            source,
-        );
-    }
-
-    /// A clip audition's note expression, sent right after its note-on.
-    pub fn note_expression(
-        &self,
-        note: u8,
-        kind: crate::midi_clip::NoteExpressionKind,
-        value: f32,
-    ) {
-        self.live_events.push_from(
-            crate::live_events::LiveEvent::NoteExpression {
-                note,
-                channel: 0,
-                kind,
-                value,
-            },
-            crate::live_events::LiveSource::NONE,
-        );
+    /// An untagged live note-off on channel 0.
+    pub fn note_off(&self, note: u8) {
+        self.push_live(LiveEvent::note_off(note, 0), LiveSource::NONE);
     }
 
     /// Test hook: the oldest live event not yet drained by the callback.
     #[cfg(test)]
-    pub(crate) fn pop_live_event(&self) -> Option<crate::live_events::LiveEvent> {
+    pub(crate) fn pop_live_event(&self) -> Option<LiveEvent> {
         self.live_events.pop()
     }
 
     /// Test hook: the oldest live event with its source.
     #[cfg(test)]
-    pub(crate) fn pop_live_event_timed(
-        &self,
-    ) -> Option<(
-        crate::live_events::LiveEvent,
-        u64,
-        crate::live_events::LiveSource,
-    )> {
+    pub(crate) fn pop_live_event_timed(&self) -> Option<(LiveEvent, u64, LiveSource)> {
         self.live_events.pop_timed()
-    }
-
-    pub fn note_off(&self, note: u8) {
-        self.note_off_from(crate::live_events::LiveSource::NONE, note);
-    }
-
-    pub fn note_off_from(&self, source: crate::live_events::LiveSource, note: u8) {
-        self.note_off_on_channel(source, note, 0);
-    }
-
-    /// `note_off_from` on the channel the matching note-on reached the instrument on.
-    pub fn note_off_on_channel(
-        &self,
-        source: crate::live_events::LiveSource,
-        note: u8,
-        channel: u8,
-    ) {
-        self.mark_note_off(note);
-        self.live_events.push_from(
-            crate::live_events::LiveEvent::NoteOff { note, channel },
-            source,
-        );
     }
 
     /// Audio thread, for a track not rendered this block: see
@@ -1656,8 +1562,7 @@ impl TrackHandle {
         &self,
         timing: &crate::live_events::LiveTiming,
         capture: &crate::live_events::BlockCapture,
-    ) -> Option<(crate::note_log::TapEvent, crate::live_events::LiveSource)> {
-        use crate::live_events::LiveEvent;
+    ) -> Option<(crate::note_log::TapEvent, LiveSource)> {
         let (event, t_ns, source) = self.live_events.pop_timed()?;
         let offset = timing.offset(t_ns);
         capture.capture(event, source, self.id, offset);
@@ -1672,39 +1577,6 @@ impl TrackHandle {
             _ => {}
         }
         Some((event.tap(offset, source.tap_flags()), source))
-    }
-
-    /// A live pitch wheel from `midi::handle_midi_message`. Takes pitch
-    /// bend over from clip-bound automation for the rest of the pass.
-    #[cfg(test)] // the untagged family: only tests call it since the router tags
-    pub fn pitch_bend(&self, value_14bit: u16) {
-        self.pitch_bend_from(crate::live_events::LiveSource::NONE, value_14bit);
-    }
-
-    pub fn pitch_bend_from(&self, source: crate::live_events::LiveSource, value_14bit: u16) {
-        self.controller_override[CONTROLLER_SLOTS - 1]
-            .store(crate::automation_override::current(), Ordering::Relaxed);
-        self.live_events.push_from(
-            crate::live_events::LiveEvent::PitchBend(value_14bit),
-            source,
-        );
-    }
-
-    /// A live MIDI CC from a hardware controller (`midi::handle_midi_message`).
-    /// Takes CC `cc` over from clip-bound automation for the rest of the
-    /// pass.
-    #[cfg(test)] // the untagged family: only tests call it since the router tags
-    pub fn control_change(&self, cc: u8, value: u8) {
-        self.control_change_from(crate::live_events::LiveSource::NONE, cc, value);
-    }
-
-    pub fn control_change_from(&self, source: crate::live_events::LiveSource, cc: u8, value: u8) {
-        self.controller_override[(cc & 0x7f) as usize]
-            .store(crate::automation_override::current(), Ordering::Relaxed);
-        self.live_events.push_from(
-            crate::live_events::LiveEvent::ControlChange { cc, value },
-            source,
-        );
     }
 
     /// Hard-silences `instrument` (release tails included) and forgets

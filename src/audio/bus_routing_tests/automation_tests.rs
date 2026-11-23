@@ -113,9 +113,18 @@ fn a_live_controller_silences_its_clip_lane_until_the_wrap() {
     assert_eq!(lane_sends(&calls), (1, 1, 1));
 
     calls.lock_ignore_poison().clear();
-    track.control_change(1, 20);
-    track.pitch_bend(1000);
-    track.control_change(7, 90);
+    track.push_live(
+        crate::live_events::LiveEvent::ControlChange { cc: 1, value: 20 },
+        crate::live_events::LiveSource::NONE,
+    );
+    track.push_live(
+        crate::live_events::LiveEvent::PitchBend(1000),
+        crate::live_events::LiveSource::NONE,
+    );
+    track.push_live(
+        crate::live_events::LiveEvent::ControlChange { cc: 7, value: 90 },
+        crate::live_events::LiveSource::NONE,
+    );
     for _ in 0..100 {
         harness.render_block();
     }

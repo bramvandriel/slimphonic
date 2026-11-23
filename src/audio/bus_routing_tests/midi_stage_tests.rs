@@ -1207,13 +1207,15 @@ fn a_live_note_of_a_clip_played_alone_that_bypasses_skips_the_chain_while_a_key_
     track.set_note_listeners(1);
     track.midi_effects.edit(|s| s.push(transposer(12)));
     let alone = crate::live_events::LiveSource::clip_alone(true);
-    track.note_on_from(alone, 60, 100);
-    track.note_expression_from(
+    track.push_live(crate::live_events::LiveEvent::note_on(60, 100, 0), alone);
+    track.push_live(
+        crate::live_events::LiveEvent::note_expression(
+            60,
+            0,
+            crate::midi_clip::NoteExpressionKind::Pan,
+            0.25,
+        ),
         alone,
-        60,
-        0,
-        crate::midi_clip::NoteExpressionKind::Pan,
-        0.25,
     );
     // A computer key, held at the same time.
     track.note_on(64, 90);
@@ -1237,7 +1239,10 @@ fn a_live_note_of_a_clip_played_alone_that_bypasses_skips_the_chain_while_a_key_
         (60, true),
         "the expression bypasses with its note"
     );
-    track.note_off_velocity_from(alone, 60, 64);
+    track.push_live(
+        crate::live_events::LiveEvent::note_off_velocity(60, 64, 0),
+        alone,
+    );
     track.note_off(64);
     harness.render_block();
     assert!(

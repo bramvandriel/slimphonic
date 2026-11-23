@@ -83,11 +83,7 @@ fn drain(track: &TrackHandle, capture: &BlockCapture) {
 }
 
 fn note(n: u8) -> LiveEvent {
-    LiveEvent::NoteOn {
-        note: n,
-        velocity: 90,
-        channel: 0,
-    }
+    LiveEvent::note_on(n, 90, 0)
 }
 
 #[test]
@@ -158,10 +154,7 @@ fn group_event_captured_once() {
     let (a, b) = (track_with_instrument(1), track_with_instrument(2));
     // The Group fan-out: one copy carries the Group's id as its lane, the
     // other is not recordable; each off is tagged as its copy's on.
-    let off = LiveEvent::NoteOff {
-        note: 60,
-        channel: 0,
-    };
+    let off = LiveEvent::note_off(60, 0);
     for (track, source) in [(&a, tagged(1, Some(99))), (&b, LiveSource::NONE)] {
         track.live_events.push_at(note(60), PREV, source);
         track
@@ -188,21 +181,62 @@ fn a_tagged_event_without_a_lane_records_on_its_own_track() {
 }
 
 #[test]
+fn push_live_lights_and_latches_by_event_kind() {
+    use crate::automation_override::NOT_OVERRIDDEN;
+    use crate::live_events::{LiveEvent, LiveSource};
+    let track = track_with_instrument(7);
+    let none = LiveSource::NONE;
+    let note_on = LiveEvent::note_on(60, 100, 0);
+    track.push_live(note_on, none);
+    assert!(track.is_note_active(60), "a note on lights its key");
+    let expression =
+        LiveEvent::note_expression(60, 0, crate::midi_clip::NoteExpressionKind::Pan, 0.5);
+    track.push_live(expression, none);
+    assert!(track.is_note_active(60), "an expression leaves the key lit");
+    track.push_live(LiveEvent::note_off(60, 0), none);
+    assert!(!track.is_note_active(60), "a note off unlights it");
+
+    let latched = |slot: usize| track.controller_override[slot].load(Ordering::Relaxed);
+    assert_eq!(latched(1), NOT_OVERRIDDEN);
+    track.push_live(expression, none);
+    assert_eq!(latched(1), NOT_OVERRIDDEN, "an expression latches nothing");
+    track.push_live(LiveEvent::ControlChange { cc: 1, value: 5 }, none);
+    assert_ne!(
+        latched(1),
+        NOT_OVERRIDDEN,
+        "a controller latches its override"
+    );
+    assert_eq!(latched(2), NOT_OVERRIDDEN, "and only its own");
+}
+
+#[test]
 fn untagged_producers_are_not_captured() {
     let rig = Rig::new();
     let track = track_with_instrument(7);
     track.note_on(60, 100);
     track.note_off(60);
-    track.pitch_bend(9000);
-    track.control_change(1, 5);
+    track.push_live(
+        crate::live_events::LiveEvent::PitchBend(9000),
+        crate::live_events::LiveSource::NONE,
+    );
+    track.push_live(
+        crate::live_events::LiveEvent::ControlChange { cc: 1, value: 5 },
+        crate::live_events::LiveSource::NONE,
+    );
     drain(&track, &rig.block(0, &FLAT_120));
     assert!(rig.captured().is_empty());
     assert_eq!(rig.dropped.load(Ordering::Relaxed), 0);
 
-    track.note_on_from(tagged(1, None), 60, 100);
-    track.note_off_from(tagged(1, None), 60);
-    track.pitch_bend_from(tagged(1, None), 9000);
-    track.control_change_from(tagged(1, None), 1, 5);
+    track.push_live(LiveEvent::note_on(60, 100, 0), tagged(1, None));
+    track.push_live(LiveEvent::note_off(60, 0), tagged(1, None));
+    track.push_live(
+        crate::live_events::LiveEvent::PitchBend(9000),
+        tagged(1, None),
+    );
+    track.push_live(
+        crate::live_events::LiveEvent::ControlChange { cc: 1, value: 5 },
+        tagged(1, None),
+    );
     drain(&track, &rig.block(0, &FLAT_120));
     assert_eq!(rig.captured().len(), 4, "the `_from` family is captured");
 }

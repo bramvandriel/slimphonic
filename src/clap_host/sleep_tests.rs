@@ -756,10 +756,25 @@ fn live_events_wake_a_sleeping_instrument_through_the_engine() {
     assert!(asleep(), "asleep while idle");
     let sends: [(&str, &dyn Fn()); 5] = [
         ("note-on", &|| track.note_on(60, 127)),
-        ("CC", &|| track.control_change(1, 64)),
-        ("pitch bend", &|| track.pitch_bend(9000)),
+        ("CC", &|| {
+            track.push_live(
+                crate::live_events::LiveEvent::ControlChange { cc: 1, value: 64 },
+                crate::live_events::LiveSource::NONE,
+            )
+        }),
+        ("pitch bend", &|| {
+            track.push_live(
+                crate::live_events::LiveEvent::PitchBend(9000),
+                crate::live_events::LiveSource::NONE,
+            )
+        }),
         ("note-off", &|| track.note_off(60)),
-        ("all notes off", &|| track.control_change(123, 0)),
+        ("all notes off", &|| {
+            track.push_live(
+                crate::live_events::LiveEvent::ControlChange { cc: 123, value: 0 },
+                crate::live_events::LiveSource::NONE,
+            )
+        }),
     ];
     for (name, send) in sends {
         let processed = count(&state.processes);

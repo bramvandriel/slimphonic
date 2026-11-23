@@ -191,7 +191,10 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
 
     source.volume_control.set_user_controlled(true);
     source.volume_control.set_user_controlled(false);
-    source.control_change(1, 20);
+    source.push_live(
+        crate::live_events::LiveEvent::ControlChange { cc: 1, value: 20 },
+        crate::live_events::LiveSource::NONE,
+    );
     assert!(source.volume_control.is_automation_overridden());
 
     let before = alloc_counter::thread_alloc_count();

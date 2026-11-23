@@ -14,7 +14,7 @@ use eframe::egui;
 
 use crate::audio::TrackHandle;
 use crate::computer_keyboard::{HeldKeys, KeyPress};
-use crate::live_events::LiveSource;
+use crate::live_events::{LiveEvent, LiveSource};
 use crate::settings::WriteKind;
 pub(crate) use devices::{
     device_id_from_port_name, DeviceEntry, DeviceId, DeviceRegistry, Direction,
@@ -108,7 +108,10 @@ impl LiveTargets {
         for note in released {
             for (track, source) in &note.copies {
                 let source = source.for_held_note(note.latch_release);
-                track.note_off_on_channel(source, note.note, note.instrument_channel);
+                track.push_live(
+                    LiveEvent::note_off(note.note, note.instrument_channel),
+                    source,
+                );
             }
         }
     }
@@ -180,7 +183,7 @@ impl KeyboardNotes {
             .start_note(KEYBOARD_INDEX, 0, note, 0);
         crate::keys_trace!("KeyboardNotes::note_on {note} to {} track(s)", routed.len());
         for (track, source) in routed {
-            track.note_on_from(source, note, velocity);
+            track.push_live(LiveEvent::note_on(note, velocity, 0), source);
         }
     }
 
@@ -762,7 +765,7 @@ fn handle_midi_message(
                 channel,
             } => {
                 for (track, source) in targets.start_note(device, channel, note, channel) {
-                    track.note_on_on_channel(source, note, velocity, channel);
+                    track.push_live(LiveEvent::note_on(note, velocity, channel), source);
                 }
             }
             MpeOut::NoteOff { note, channel } => targets.end_note(device, channel, note),
@@ -778,7 +781,10 @@ fn handle_midi_message(
                 {
                     for (track, source) in copies {
                         let source = source.for_held_note(false);
-                        track.note_expression_from(source, note, instrument_channel, kind, value);
+                        track.push_live(
+                            LiveEvent::note_expression(note, instrument_channel, kind, value),
+                            source,
+                        );
                     }
                 }
             }
@@ -806,14 +812,17 @@ fn pass_through(targets: &mut LiveTargets, device: u16, msg: ParsedMidi, ctx: &e
     match status {
         0x90 if velocity > 0 => {
             for (track, source) in targets.start_note(device, channel, note, 0) {
-                track.note_on_from(source, note, velocity);
+                track.push_live(LiveEvent::note_on(note, velocity, 0), source);
             }
         }
         0x80 | 0x90 => targets.end_note(device, channel, note),
         // Pitch bend: LSB then MSB into the 14-bit range.
         0xE0 => {
             for (track, source) in routing::route(&targets.routes, device, channel) {
-                track.pitch_bend_from(source, ((velocity as u16) << 7) | note as u16);
+                track.push_live(
+                    LiveEvent::PitchBend(((velocity as u16) << 7) | note as u16),
+                    source,
+                );
             }
         }
         // Hardware CC: a controller link takes it (the GUI moves the
@@ -831,7 +840,13 @@ fn pass_through(targets: &mut LiveTargets, device: u16, msg: ParsedMidi, ctx: &e
                 ctx.request_repaint();
             } else {
                 for (track, source) in routing::route(&targets.routes, device, channel) {
-                    track.control_change_from(source, note, velocity);
+                    track.push_live(
+                        LiveEvent::ControlChange {
+                            cc: note,
+                            value: velocity,
+                        },
+                        source,
+                    );
                 }
             }
         }

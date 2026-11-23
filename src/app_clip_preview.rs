@@ -7,7 +7,7 @@ use eframe::egui;
 use std::sync::Arc;
 
 use crate::audio::{CurvedNote, TrackHandle};
-use crate::live_events::LiveSource;
+use crate::live_events::{LiveEvent, LiveSource};
 use crate::midi_clip::{LoopRegion, MidiClip};
 use crate::track_hierarchy::MAX_MIDI_DESTINATION;
 #[cfg(test)]
@@ -41,7 +41,10 @@ impl SoundingNote {
     fn end(&self, handles: &[Arc<TrackHandle>]) {
         let source = LiveSource::clip_alone(self.bypass);
         for handle in handles {
-            handle.note_off_velocity_from(source, self.pitch, self.release);
+            handle.push_live(
+                LiveEvent::note_off_velocity(self.pitch, self.release, 0),
+                source,
+            );
         }
     }
 }
@@ -117,9 +120,10 @@ pub(crate) fn start_notes(
     {
         let source = LiveSource::clip_alone(n.bypass);
         for handle in handles {
-            handle.note_on_from(source, n.note, n.velocity);
+            handle.push_live(LiveEvent::note_on(n.note, n.velocity, 0), source);
             n.expressions.for_each(|kind, value| {
-                handle.note_expression_from(source, n.note, 0, kind, value)
+                let expression = LiveEvent::note_expression(n.note, 0, kind, value);
+                handle.push_live(expression, source)
             });
         }
         sounding.push(SoundingNote {
@@ -490,11 +494,7 @@ mod audition_expression_tests {
         assert_eq!(
             events,
             [
-                LiveEvent::NoteOn {
-                    note: 60,
-                    velocity: 100,
-                    channel: 0
-                },
+                LiveEvent::note_on(60, 100, 0),
                 LiveEvent::NoteExpression {
                     note: 60,
                     kind: NoteExpressionKind::Pan,
@@ -507,21 +507,9 @@ mod audition_expression_tests {
                     value: 0.25,
                     channel: 0
                 },
-                LiveEvent::NoteOn {
-                    note: 64,
-                    velocity: 100,
-                    channel: 0
-                },
-                LiveEvent::NoteOffVelocity {
-                    note: 60,
-                    velocity: 90,
-                    channel: 0
-                },
-                LiveEvent::NoteOffVelocity {
-                    note: 64,
-                    velocity: 64,
-                    channel: 0
-                },
+                LiveEvent::note_on(64, 100, 0),
+                LiveEvent::note_off_velocity(60, 90, 0),
+                LiveEvent::note_off_velocity(64, 64, 0),
             ]
         );
     }
@@ -570,16 +558,8 @@ mod audition_overlap_tests {
                 heard.push((beat, e));
             }
         }
-        let on = |velocity| LiveEvent::NoteOn {
-            note: 60,
-            velocity,
-            channel: 0,
-        };
-        let off = LiveEvent::NoteOffVelocity {
-            note: 60,
-            velocity: 64,
-            channel: 0,
-        };
+        let on = |velocity| LiveEvent::note_on(60, velocity, 0);
+        let off = LiveEvent::note_off_velocity(60, 64, 0);
         assert_eq!(
             heard,
             [(0.0, on(40)), (1.0, off), (1.0, on(120)), (2.0, off),]
@@ -983,14 +963,7 @@ mod audition_performance_tests {
         performance.velocity.enabled = true;
         performance.velocity.offset = -20;
         step(&mut app, 0.0);
-        assert_eq!(
-            events(&app),
-            [LiveEvent::NoteOn {
-                note: 60,
-                velocity: 80,
-                channel: 0
-            }]
-        );
+        assert_eq!(events(&app), [LiveEvent::note_on(60, 80, 0)]);
     }
 
     #[test]
@@ -1027,27 +1000,15 @@ mod audition_performance_tests {
         assert_eq!(
             events(&app),
             [
-                LiveEvent::NoteOn {
-                    note: 62,
-                    velocity: 100,
-                    channel: 0
-                },
+                LiveEvent::note_on(62, 100, 0),
                 LiveEvent::NoteExpression {
                     note: 62,
                     kind: NoteExpressionKind::Pressure,
                     value: 0.25,
                     channel: 0
                 },
-                LiveEvent::NoteOffVelocity {
-                    note: 62,
-                    velocity: DEFAULT_RELEASE_VELOCITY,
-                    channel: 0
-                },
-                LiveEvent::NoteOn {
-                    note: 60,
-                    velocity: 100,
-                    channel: 0
-                },
+                LiveEvent::note_off_velocity(62, DEFAULT_RELEASE_VELOCITY, 0),
+                LiveEvent::note_on(60, 100, 0),
                 LiveEvent::NoteExpression {
                     note: 60,
                     kind: NoteExpressionKind::Pan,

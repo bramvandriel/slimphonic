@@ -7,6 +7,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::audio::TrackHandle;
+use crate::live_events::{LiveEvent, LiveSource};
 use crate::midi_clip::NoteExpressionKind;
 use crate::midi_generator::steps::PAN_STEPS;
 
@@ -39,13 +40,25 @@ pub(crate) fn audition_step(
         track.note_off(hit.note);
         track.note_on(hit.note, hit.velocity);
         if hit.tuning != 0 {
-            track.note_expression(hit.note, NoteExpressionKind::Tuning, f32::from(hit.tuning));
+            track.push_live(
+                LiveEvent::note_expression(
+                    hit.note,
+                    0,
+                    NoteExpressionKind::Tuning,
+                    f32::from(hit.tuning),
+                ),
+                LiveSource::NONE,
+            );
         }
         if hit.pan != 0 {
-            track.note_expression(
-                hit.note,
-                NoteExpressionKind::Pan,
-                f32::from(hit.pan) / f32::from(PAN_STEPS),
+            track.push_live(
+                LiveEvent::note_expression(
+                    hit.note,
+                    0,
+                    NoteExpressionKind::Pan,
+                    f32::from(hit.pan) / f32::from(PAN_STEPS),
+                ),
+                LiveSource::NONE,
             );
         }
     }

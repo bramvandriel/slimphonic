@@ -166,7 +166,10 @@ pub(crate) fn triadic_synth_pitch_bend_raises_pitch_when_bent_up() {
     app.tracks[idx].track.note_on(60, 127);
 
     let zero_crossings = |app: &SlimphonicApp, bend_14bit: u16| -> u32 {
-        app.tracks[idx].track.pitch_bend(bend_14bit);
+        app.tracks[idx].track.push_live(
+            crate::live_events::LiveEvent::PitchBend(bend_14bit),
+            crate::live_events::LiveSource::NONE,
+        );
         let mut block = vec![0.0f32; 8192 * 2];
         app.tracks[idx]
             .track
@@ -232,7 +235,13 @@ pub(crate) fn triadic_synth_mod_wheel_toggle_scales_modulation_by_the_wheel() {
             }
         }
         app.tracks[idx].track.note_on(60, 127);
-        app.tracks[idx].track.control_change(1, cc_value);
+        app.tracks[idx].track.push_live(
+            crate::live_events::LiveEvent::ControlChange {
+                cc: 1,
+                value: cc_value,
+            },
+            crate::live_events::LiveSource::NONE,
+        );
     };
     configure(&mut app, idx_muted, 0);
     configure(&mut app, idx_open, 127);
@@ -293,7 +302,13 @@ pub(crate) fn triadic_synth_mod_wheel_toggle_off_ignores_the_wheel() {
             }
         }
         app.tracks[idx].track.note_on(60, 127);
-        app.tracks[idx].track.control_change(1, cc_value);
+        app.tracks[idx].track.push_live(
+            crate::live_events::LiveEvent::ControlChange {
+                cc: 1,
+                value: cc_value,
+            },
+            crate::live_events::LiveSource::NONE,
+        );
     };
     configure(&mut app, idx_a, 0);
     configure(&mut app, idx_b, 127);

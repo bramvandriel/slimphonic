@@ -63,7 +63,10 @@ fn the_log_holds_what_the_instrument_received_at_the_same_offsets() {
     };
     track.set_midi_notes(vec![placed(60, 100, 80), with_expression]);
     // A live controller and key, which the instrument gets first.
-    track.control_change(7, 99);
+    track.push_live(
+        crate::live_events::LiveEvent::ControlChange { cc: 7, value: 99 },
+        crate::live_events::LiveSource::NONE,
+    );
     track.note_on(72, 90);
     let harness = playing(track.clone());
     harness.render_block();
@@ -270,7 +273,10 @@ fn logging_a_block_allocates_nothing() {
     harness.render_into(&mut scratch);
     harness.render_into(&mut scratch);
     harness.playhead_samples.store(0, Ordering::Relaxed);
-    track.control_change(7, 99);
+    track.push_live(
+        crate::live_events::LiveEvent::ControlChange { cc: 7, value: 99 },
+        crate::live_events::LiveSource::NONE,
+    );
     let counts = || {
         (
             alloc_counter::thread_alloc_count(),

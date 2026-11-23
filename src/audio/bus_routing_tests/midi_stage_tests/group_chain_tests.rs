@@ -159,7 +159,7 @@ fn live_keys_on_the_focused_group_go_through_its_chain_to_every_member_and_are_r
     group.midi_effects.edit(|s| s.push(transposer(12)));
     // What `live_routes` builds for a Group whose chain runs: the Group itself, recordable on
     // its own lane.
-    group.note_on_from(recorded_on(GROUP), 64, 90);
+    group.push_live(LiveEvent::note_on(64, 90, 0), recorded_on(GROUP));
     let harness = playing(vec![a, b, group]);
     harness.render_block();
     for notes in [&heard_a, &heard_b] {
@@ -175,11 +175,7 @@ fn live_keys_on_the_focused_group_go_through_its_chain_to_every_member_and_are_r
     assert_eq!(captured[0].lane, GROUP);
     assert_eq!(
         captured[0].event,
-        LiveEvent::NoteOn {
-            note: 64,
-            velocity: 90,
-            channel: 0
-        },
+        LiveEvent::note_on(64, 90, 0),
         "as played, before the chain"
     );
 }

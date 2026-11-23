@@ -58,6 +58,40 @@ pub enum LiveEvent {
 }
 
 impl LiveEvent {
+    pub(crate) const fn note_on(note: u8, velocity: u8, channel: u8) -> Self {
+        Self::NoteOn {
+            note,
+            velocity,
+            channel,
+        }
+    }
+
+    pub(crate) const fn note_off(note: u8, channel: u8) -> Self {
+        Self::NoteOff { note, channel }
+    }
+
+    pub(crate) const fn note_off_velocity(note: u8, velocity: u8, channel: u8) -> Self {
+        Self::NoteOffVelocity {
+            note,
+            velocity,
+            channel,
+        }
+    }
+
+    pub(crate) const fn note_expression(
+        note: u8,
+        channel: u8,
+        kind: crate::midi_clip::NoteExpressionKind,
+        value: f32,
+    ) -> Self {
+        Self::NoteExpression {
+            note,
+            channel,
+            kind,
+            value,
+        }
+    }
+
     /// What a full ring keeps this event for (`note_queue::admit`).
     pub fn class(&self) -> crate::note_queue::EventClass {
         use crate::note_queue::{is_release_cc, EventClass};
