@@ -698,10 +698,15 @@ impl Engine {
         let newest = self
             .voices
             .iter()
-            .filter(|v| v.counts_on(key))
+            .filter(|v| v.active && v.key == key)
             .map(|v| v.age)
             .max();
-        if let Some(age) = newest {
+        // The newest note stolen and fading takes nothing, and no older note takes its place.
+        let lands = self
+            .voices
+            .iter()
+            .any(|v| Some(v.age) == newest && v.counts_on(key));
+        if let (Some(age), true) = (newest, lands) {
             let event = PendingExpression {
                 key,
                 age,

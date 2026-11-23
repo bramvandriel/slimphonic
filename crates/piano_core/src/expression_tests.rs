@@ -354,6 +354,35 @@ fn an_expression_does_not_land_on_a_note_stolen_and_fading() {
 }
 
 #[test]
+fn an_expression_for_a_stolen_newest_note_does_not_land_on_the_older_released_one() {
+    let set = mono();
+    let caps = Caps {
+        polyphony: 3,
+        unison: false,
+        variation: false,
+    };
+    let run = |express: bool| {
+        let mut engine = Engine::new(set.clone(), caps, f64::from(RATE));
+        engine.set_pedal(1.0, 0);
+        // Note A is held by the pedal after its key-up, note B (quiet) is the newest of the key.
+        engine.note_on(40, 100.0, 0);
+        render(&mut engine, 100);
+        engine.note_off(40, 64.0, 0);
+        render(&mut engine, 100);
+        engine.note_on(40, 30.0, 0);
+        engine.note_on(42, 100.0, 0);
+        render(&mut engine, 100);
+        // B, the quietest, is stolen and fades.
+        engine.note_on(43, 100.0, 0);
+        if express {
+            engine.express(40, Kind::Pan, 0.0, 0);
+        }
+        render(&mut engine, 500)
+    };
+    assert!(run(true) == run(false), "the older note took the pan");
+}
+
+#[test]
 fn a_tuning_change_in_the_middle_of_a_note_renders_the_same_whole_and_cut() {
     let set = mono();
     let events = [

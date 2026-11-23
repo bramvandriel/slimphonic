@@ -402,23 +402,25 @@ mod tests {
     fn read_equals_exact_linear_interpolation_across_laps_of_a_long_line() {
         let len = 70_000;
         let mut line = DelayLine::new(len);
-        // A ramp: sample n holds n, so a delay d reads exactly `n_last + 1 - d`.
+        // A sawtooth of period 256 and slope 0.5, so every value stays under 128 and f32 holds
+        // it to 1e-5; 1e-4 is far under the 0.002 a 1/256-sample fraction error makes at that slope.
+        let saw = |k: usize| (k % 256) as f64 * 0.5;
         let delays = [
             1.0f32, 1.25, 2.5, 100.1, 1234.567, 40_000.3, 69_990.75, 69_998.0,
         ];
         for n in 0..(3 * len + 500) {
-            line.write(n as f32 * 0.5);
+            line.write(saw(n) as f32);
             if n < len {
                 continue;
             }
-            let newest = n as f64 * 0.5;
             for &d in &delays {
-                // Values are multiples of 0.5 below 2^24, exact in f32, so the
-                // interpolation of the ramp is exact too.
-                let exact = newest - (d as f64 - 1.0) * 0.5;
+                let whole = d as usize;
+                let frac = d as f64 - whole as f64;
+                // The write `n` is delay 1; delay `whole` is write `n + 1 - whole`.
+                let exact = saw(n + 1 - whole) * (1.0 - frac) + saw(n - whole) * frac;
                 let got = line.read(d) as f64;
                 assert!(
-                    (got - exact).abs() <= 1e-6 * exact.abs().max(1.0),
+                    (got - exact).abs() <= 1e-4,
                     "read({d}) at write {n}: {got} vs {exact}"
                 );
             }

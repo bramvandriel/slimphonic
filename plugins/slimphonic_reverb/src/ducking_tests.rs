@@ -293,3 +293,24 @@ fn the_reverb_renders_bit_identical_after_the_ducker_moved() {
 }
 
 const EXPECTED_SUM: u64 = 0x7a6a_1a39_2d66_6aa0;
+
+/// A render through the two `DelayLine::read` callers the ducked pin never reaches: a predelay
+/// of 13.3 ms (638.4 samples, a fractional delay) and the shimmer's pitch-shifting taps.
+#[test]
+fn the_predelay_and_shimmer_reads_render_bit_identical() {
+    let mut input = noise(ms(400.0), 0.6, 11);
+    input.resize(ms(1500.0), 0.0);
+    let params = [
+        (PARAM_MIX, 100.0),
+        (PARAM_PREDELAY_MS, 13.3),
+        (PARAM_DECAY_S, 2.0),
+        (PARAM_SHIMMER, 60.0),
+    ];
+    let out = render(&params, &input);
+    let sum = out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, s| {
+        (h ^ s.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
+    });
+    assert_eq!(sum, EXPECTED_READ_SUM, "checksum {sum:#x}");
+}
+
+const EXPECTED_READ_SUM: u64 = 0x786e_c990_e63b_d35a;
