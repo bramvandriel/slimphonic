@@ -96,6 +96,8 @@ const ZONE_PILL_GAP: f32 = 3.0;
 /// shifted (see `draw_graph`).
 const ZONE_FONT_SIZE: f32 = 10.0;
 const ZONE_FAUX_BOLD_OFFSET: f32 = 0.6;
+/// The least space between two frequency axis labels.
+const AXIS_LABEL_GAP: f32 = 4.0;
 /// A band's token diameter, and the selected band's.
 const TOKEN_SIZE: f32 = 16.0;
 const SELECTED_TOKEN_SIZE: f32 = 20.0;
@@ -435,8 +437,9 @@ fn analyzer_toggles_id(slot_id: u64) -> egui::Id {
     egui::Id::new(("parametric_eq_analyzer_toggles", slot_id))
 }
 /// One graph's share of a slot's memory (smoothing, heatmap): (slot id, lane), `LANES` per slot.
+/// Lane 0 is the single graph or the Mid half, lane 1 the Side half.
 type LaneKey = (u64, usize);
-const LANES: usize = 1;
+const LANES: usize = 2;
 
 /// Pre and Post animate independently, so each has its own smoothed
 /// state.
@@ -896,8 +899,6 @@ pub(crate) const PARAM_COUNT: usize = PARAM_SIDE_GAIN_INDEX + 1;
 /// covers one of those controls (it writes the value itself; Add and Multiply leave the base
 /// alone). Reads bases and lane coverage only, never the heard value, so automation moving a
 /// control never flips the layout mid-pass.
-// 2.2b's graph calls it; until then only the tests do.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn graph_is_split(controls: &[EffectControl]) -> bool {
     let channels = (0..BAND_COUNT).map(|band| band_control(controls, band, SLOT_CHANNEL));
     let gains = [PARAM_MID_GAIN_INDEX, PARAM_SIDE_GAIN_INDEX].map(|i| &controls[i]);
@@ -942,10 +943,12 @@ pub(crate) fn draw_panel(
         .unwrap_or(0);
 
     // --- spectrum analyzer: I/O monitor + display-mode selectors, ballistics update ---
-    let lane_key = (slot_id, 0);
-    let mut spectra: [Option<Vec<f32>>; 2] = [None, None];
+    let split = graph_is_split(controls);
+    let lane_count = if split { LANES } else { 1 };
+    // Per lane: the Pre and Post spectra, and the waterfall history.
+    let mut spectra: [[Option<Vec<f32>>; 2]; LANES] = Default::default();
     let mut display_mode = DisplayMode::default();
-    let mut heatmap: Option<HeatmapHistory> = None;
+    let mut heatmaps: [Option<HeatmapHistory>; LANES] = Default::default();
     let dt = ui.input(|i| i.stable_dt).min(0.05);
     if let Some(tap) = spectrum_tap {
         let mut toggles: AnalyzerToggles = ui
@@ -984,20 +987,34 @@ pub(crate) fn draw_panel(
         ui.memory_mut(|m| m.data.insert_temp(analyzer_toggles_id(slot_id), toggles));
 
         if toggles.any() {
-            // One read of both channels over the same span of time, so
-            // Pre and Post can only differ by what the EQ did.
-            let mut pre_samples = vec![0.0_f32; SPECTRUM_LOW_FFT_SIZE];
-            let mut post_samples = vec![0.0_f32; SPECTRUM_LOW_FFT_SIZE];
-            let n = tap.copy_latest(&mut pre_samples, &mut post_samples);
-            let inputs = [(toggles.pre, &pre_samples), (toggles.post, &post_samples)];
-            for (i, (on, samples)) in inputs.into_iter().enumerate() {
-                if on {
-                    let id = smoothed_spectrum_id(lane_key, i == 0);
+            // One read of every signal over the same span of time, so Pre and Post can
+            // only differ by what the EQ did. Per lane: pre, post (Mid, or the whole
+            // signal in the single graph), then Side's pre and post.
+            let mut buffers = vec![vec![0.0_f32; SPECTRUM_LOW_FFT_SIZE]; lane_count * 2];
+            let n = match &mut buffers[..] {
+                [pre, post, pre_side, post_side] => {
+                    tap.copy_latest_mid_side(pre, post, pre_side, post_side)
+                }
+                [pre, post] => tap.copy_latest(pre, post),
+                _ => unreachable!("one or two lanes"),
+            };
+            for lane in 0..lane_count {
+                for (i, on) in [toggles.pre, toggles.post].into_iter().enumerate() {
+                    if !on {
+                        continue;
+                    }
+                    let id = smoothed_spectrum_id((slot_id, lane), i == 0);
                     let mut smoothed: Vec<f32> =
                         ui.memory(|m| m.data.get_temp(id)).unwrap_or_default();
-                    update_smoothed_spectrum(samples, n, &mut smoothed, dt, sample_rate);
+                    update_smoothed_spectrum(
+                        &buffers[lane * 2 + i],
+                        n,
+                        &mut smoothed,
+                        dt,
+                        sample_rate,
+                    );
                     ui.memory_mut(|m| m.data.insert_temp(id, smoothed.clone()));
-                    spectra[i] = Some(smoothed);
+                    spectra[lane][i] = Some(smoothed);
                 }
             }
             // Keep repainting while the analyzer is on so it animates.
@@ -1005,12 +1022,14 @@ pub(crate) fn draw_panel(
                 .request_repaint_after(std::time::Duration::from_millis(16));
 
             if display_mode == DisplayMode::Heatmap {
-                let id = heatmap_history_id(lane_key);
-                let history: HeatmapHistory = ui
-                    .memory(|m| m.data.get_temp(id))
-                    .unwrap_or_else(HeatmapHistory::new);
-                ui.memory_mut(|m| m.data.insert_temp(id, history.clone()));
-                heatmap = Some(history);
+                for (lane, slot) in heatmaps.iter_mut().enumerate().take(lane_count) {
+                    let id = heatmap_history_id((slot_id, lane));
+                    let history: HeatmapHistory = ui
+                        .memory(|m| m.data.get_temp(id))
+                        .unwrap_or_else(HeatmapHistory::new);
+                    ui.memory_mut(|m| m.data.insert_temp(id, history.clone()));
+                    *slot = Some(history);
+                }
             }
         }
     }
@@ -1020,22 +1039,33 @@ pub(crate) fn draw_panel(
         egui::vec2(ui.available_width(), 360.0),
         egui::Sense::hover(),
     );
-    let lane = GraphLane {
-        bands: &bands,
-        spectrum_pre: spectra[0].as_deref(),
-        spectrum_post: spectra[1].as_deref(),
-        heatmap: heatmap.as_ref(),
+    let rects = if split {
+        half_rects(graph_rect).to_vec()
+    } else {
+        vec![graph_rect]
     };
-    draw_graph(
-        ui,
-        graph_rect,
-        &lane,
-        sample_rate,
-        &mut selected,
-        controls,
-        display_mode,
-        dt,
-    );
+    for (index, rect) in rects.into_iter().enumerate() {
+        let lane = GraphLane {
+            spectrum_pre: spectra[index][0].as_deref(),
+            spectrum_post: spectra[index][1].as_deref(),
+            heatmap: heatmaps[index].as_ref(),
+            ..if split {
+                GraphLane::half(&bands, controls, index)
+            } else {
+                GraphLane::whole(&bands)
+            }
+        };
+        draw_graph(
+            ui,
+            rect,
+            &lane,
+            sample_rate,
+            &mut selected,
+            controls,
+            display_mode,
+            dt,
+        );
+    }
     ui.memory_mut(|m| m.data.insert_temp(selected_band_id(slot_id), selected));
 
     ui.add_space(8.0);
@@ -1133,12 +1163,103 @@ fn analyzer_pill(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
     button_pill(ui, label, on, width)
 }
 
-/// What one graph draws of its own: bands, Pre and Post spectra, waterfall history.
+/// The gap between the Mid and Side halves of a split graph.
+const HALF_GAP: f32 = 6.0;
+
+/// The graph's rect as two equal halves with `HALF_GAP` between: Mid left, Side right.
+fn half_rects(rect: egui::Rect) -> [egui::Rect; 2] {
+    let width = (rect.width() - HALF_GAP) / 2.0;
+    let left = egui::Rect::from_min_size(rect.min, egui::vec2(width, rect.height()));
+    [left, left.translate(egui::vec2(width + HALF_GAP, 0.0))]
+}
+
+/// What one graph draws of its own: bands, Pre and Post spectra, waterfall history, and
+/// what it hears of the bands: the single graph all of them, a split half those whose
+/// Channel reaches it (Stereo, and Mid or Side) plus its own Mid or Side Gain.
 struct GraphLane<'a> {
     bands: &'a [BandValues; BAND_COUNT],
     spectrum_pre: Option<&'a [f32]>,
     spectrum_post: Option<&'a [f32]>,
     heatmap: Option<&'a HeatmapHistory>,
+    /// 0 for the single graph and the Mid half, 1 for the Side half (keys the token ids).
+    index: usize,
+    /// "Mid" or "Side" over a half; `None` is the single graph, the one with zone pills.
+    title: Option<&'static str>,
+    /// The bands in this graph: a band outside it has no token and no curve.
+    hears: [bool; BAND_COUNT],
+    /// Added to the curve, dB.
+    gain_db: f32,
+}
+
+impl<'a> GraphLane<'a> {
+    /// The single graph: every band, no extra gain, no analyzer data yet.
+    fn whole(bands: &'a [BandValues; BAND_COUNT]) -> Self {
+        Self {
+            bands,
+            spectrum_pre: None,
+            spectrum_post: None,
+            heatmap: None,
+            index: 0,
+            title: None,
+            hears: [true; BAND_COUNT],
+            gain_db: 0.0,
+        }
+    }
+
+    /// Half `index` of a split graph (0 Mid, 1 Side), as the plugin's lanes hear: every
+    /// band whose Channel is Stereo or this half's, plus this half's gain.
+    fn half(bands: &'a [BandValues; BAND_COUNT], controls: &[EffectControl], index: usize) -> Self {
+        let own_channel = (index + 1) as f32;
+        Self {
+            index,
+            title: Some(["Mid", "Side"][index]),
+            hears: std::array::from_fn(|band| {
+                let channel = band_control(controls, band, SLOT_CHANNEL)
+                    .shown_value()
+                    .round();
+                channel == 0.0 || channel == own_channel
+            }),
+            gain_db: controls[[PARAM_MID_GAIN_INDEX, PARAM_SIDE_GAIN_INDEX][index]].shown_value(),
+            ..Self::whole(bands)
+        }
+    }
+}
+
+/// A pill along the graph's top edge spanning `span` (x) less a gap at each end: a zone's
+/// name in the single graph, "Mid" or "Side" over a half. Black text, bold, on a pill in the
+/// wrapper bar's own fill with no outline, so it recedes (Bram, 2026-11-10: hard to read is
+/// fine). The fonts have no bold face, so the text is drawn twice, a fraction of a pixel apart.
+fn draw_top_pill(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    span: std::ops::RangeInclusive<f32>,
+    text: &str,
+) {
+    let color = egui::Color32::BLACK;
+    let galley = painter.layout_no_wrap(
+        text.to_string(),
+        egui::FontId::proportional(ZONE_FONT_SIZE),
+        color,
+    );
+    let pill = egui::Rect::from_min_max(
+        egui::pos2(span.start() + ZONE_PILL_GAP, rect.top() + 4.0),
+        egui::pos2(
+            span.end() - ZONE_PILL_GAP,
+            rect.top() + 4.0 + ZONE_PILL_HEIGHT,
+        ),
+    );
+    painter.rect_filled(
+        pill,
+        ZONE_PILL_HEIGHT / 2.0,
+        crate::theme::wrapper_bar_fill(),
+    );
+    let text_pos = pill.center() - galley.size() / 2.0;
+    painter.galley(text_pos, galley.clone(), color);
+    painter.galley(
+        text_pos + egui::vec2(ZONE_FAUX_BOLD_OFFSET, 0.0),
+        galley,
+        color,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1179,6 +1300,7 @@ fn draw_graph(
             minor_stroke,
         );
     }
+    let mut label_end = f32::NEG_INFINITY;
     for &f in &MAJOR_GRID_HZ {
         let x = freq_to_x(f, rect);
         painter.line_segment(
@@ -1190,44 +1312,30 @@ fn draw_graph(
         } else {
             format!("{f:.0}")
         };
-        painter.text(
-            egui::pos2(x + 2.0, rect.bottom() - 2.0),
-            egui::Align2::LEFT_BOTTOM,
-            label,
-            crate::fonts::small_font(),
-            visuals.weak_text_color(),
-        );
+        // A label that would touch the previous one is left out (half-width graphs).
+        let galley =
+            painter.layout_no_wrap(label, crate::fonts::small_font(), visuals.weak_text_color());
+        let at = egui::Align2::LEFT_BOTTOM
+            .anchor_size(egui::pos2(x + 2.0, rect.bottom() - 2.0), galley.size())
+            .min;
+        if at.x >= label_end + AXIS_LABEL_GAP {
+            label_end = at.x + galley.size().x;
+            painter.galley(at, galley, visuals.weak_text_color());
+        }
     }
     // Zone names as floating pills along the top edge, each spanning its
     // own range less a gap so neighbours never touch: indicative only, so
     // no boundary lines; the bottom axis keeps the frequency labels.
-    // Black text, bold, on a pill in the wrapper bar's own fill with no outline, so the
-    // zones recede (Bram, 2026-11-10: hard to read is fine). The fonts have no bold face,
-    // so each name is drawn twice, a fraction of a pixel apart.
-    let zone_text_color = egui::Color32::BLACK;
-    let zone_pill_fill = crate::theme::wrapper_bar_fill();
-    for (i, &(name, low)) in FREQ_ZONES.iter().enumerate() {
-        let high = FREQ_ZONES.get(i + 1).map_or(FREQ_MAX_HZ, |z| z.1);
-        let galley = painter.layout_no_wrap(
-            name.to_string(),
-            egui::FontId::proportional(ZONE_FONT_SIZE),
-            zone_text_color,
-        );
-        let pill = egui::Rect::from_min_max(
-            egui::pos2(freq_to_x(low, rect) + ZONE_PILL_GAP, rect.top() + 4.0),
-            egui::pos2(
-                freq_to_x(high, rect) - ZONE_PILL_GAP,
-                rect.top() + 4.0 + ZONE_PILL_HEIGHT,
-            ),
-        );
-        painter.rect_filled(pill, ZONE_PILL_HEIGHT / 2.0, zone_pill_fill);
-        let text_pos = pill.center() - galley.size() / 2.0;
-        painter.galley(text_pos, galley.clone(), zone_text_color);
-        painter.galley(
-            text_pos + egui::vec2(ZONE_FAUX_BOLD_OFFSET, 0.0),
-            galley,
-            zone_text_color,
-        );
+    // The single graph names its zones; a split half has one heading pill over its width.
+    match lane.title {
+        None => {
+            for (i, &(name, low)) in FREQ_ZONES.iter().enumerate() {
+                let high = FREQ_ZONES.get(i + 1).map_or(FREQ_MAX_HZ, |z| z.1);
+                let span = freq_to_x(low, rect)..=freq_to_x(high, rect);
+                draw_top_pill(&painter, rect, span, name);
+            }
+        }
+        Some(title) => draw_top_pill(&painter, rect, rect.left()..=rect.right(), title),
     }
     // The 0dB line reads as the graph's own horizon — every other gain
     // gridline is a lighter, unlabeled reference.
@@ -1290,7 +1398,14 @@ fn draw_graph(
         .collect();
     let freqs: Vec<f32> = xs.iter().map(|&x| x_to_freq(x, rect)).collect();
     let mut curve_db = vec![0.0; CURVE_SAMPLES];
-    biquad::eq_curve_db(&curve_bands(lane.bands), sample_rate, &freqs, &mut curve_db);
+    let mut audible = *lane.bands;
+    for (band, _) in audible.iter_mut().zip(&lane.hears).filter(|(_, &h)| !h) {
+        band.kind = BandType::Off;
+    }
+    biquad::eq_curve_db(&curve_bands(&audible), sample_rate, &freqs, &mut curve_db);
+    for db in &mut curve_db {
+        *db += lane.gain_db;
+    }
     let points: Vec<egui::Pos2> = xs
         .iter()
         .zip(&curve_db)
@@ -1315,6 +1430,9 @@ fn draw_graph(
     // always sit on top of it.
     let pointer_pos = ui.ctx().input(|i| i.pointer.interact_pos());
     for (band, &b) in lane.bands.iter().enumerate() {
+        if !lane.hears[band] {
+            continue;
+        }
         let x = freq_to_x(b.freq_hz, rect);
         let gain_factor = b.kind.token_gain_factor();
         let y = db_to_y(b.gain_db * gain_factor, rect);
@@ -1326,7 +1444,11 @@ fn draw_graph(
         };
         let token_rect =
             egui::Rect::from_center_size(egui::pos2(x, y), egui::Vec2::splat(token_size + 10.0));
-        let id = ui.id().with(("eq_band_token", band));
+        // Lane 0 keeps the single graph's id; a Stereo band's second token has its own.
+        let id = match lane.index {
+            0 => ui.id().with(("eq_band_token", band)),
+            lane => ui.id().with(("eq_band_token", band, lane)),
+        };
         let response = ui.interact(token_rect, id, egui::Sense::click_and_drag());
 
         if response.dragged() {
@@ -1787,6 +1909,8 @@ mod channel_tests;
 mod heard_tests;
 #[cfg(test)]
 mod heatmap_tests;
+#[cfg(test)]
+mod split_tests;
 
 #[cfg(test)]
 mod gain_state_tests {
@@ -1950,6 +2074,7 @@ mod polish_tests {
                     spectrum_pre: Some(&columns),
                     spectrum_post: Some(&columns),
                     heatmap: Some(&history),
+                    ..GraphLane::whole(&bands)
                 };
                 draw_graph(
                     ui,
@@ -2021,6 +2146,7 @@ mod polish_tests {
                         spectrum_pre: None,
                         spectrum_post: None,
                         heatmap: None,
+                        ..GraphLane::whole(&bands)
                     };
                     let curve = DisplayMode::Curve;
                     draw_graph(
@@ -2066,8 +2192,8 @@ mod polish_tests {
     /// A hash of what the graph paints: every path's points, circle, rect, line and text,
     /// rounded to a hundredth of a pixel, in paint order, for each Display mode.
     fn graph_shape_hash() -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        // FNV-1a: stable across Rust versions, unlike `DefaultHasher`.
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
         let at = |p: egui::Pos2| format!("{:.2},{:.2}", p.x, p.y);
         for mode in [
             DisplayMode::Curve,
@@ -2092,16 +2218,19 @@ mod polish_tests {
                     egui::Shape::Text(t) => format!("t {} {}", at(t.pos), t.galley.text()),
                     _ => String::new(),
                 };
-                line.hash(&mut hasher);
+                hash = line.bytes().fold(hash, |h, b| {
+                    (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+                });
             }
         }
-        hasher.finish()
+        hash
     }
 
     #[test]
     fn the_single_graph_draws_the_same_shapes() {
-        // Recorded by running this body against the graph before the GraphLane refactor.
-        assert_eq!(graph_shape_hash(), 14_299_751_558_205_190_959);
+        // Recorded (FNV-1a) against the graph before the GraphLane refactor and again after the
+        // split; the single graph's shapes did not change.
+        assert_eq!(graph_shape_hash(), 4_548_652_082_801_038_216);
     }
 
     #[test]

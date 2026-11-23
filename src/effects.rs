@@ -1479,6 +1479,16 @@ impl SpectrumRing {
         }
     }
 
+    /// The latest `n` values of `(L - R) / 2` of the lane pair, oldest first: the side
+    /// signal beside `copy_signal`'s `(L + R) / 2` mid.
+    fn copy_side(&self, (l, r): (usize, usize), out: &mut [f32], n: usize) {
+        let start = (self.write_pos + SPECTRUM_RING_CAPACITY - n) % SPECTRUM_RING_CAPACITY;
+        for (i, out_i) in out.iter_mut().enumerate().take(n) {
+            let at = (start + i) % SPECTRUM_RING_CAPACITY;
+            *out_i = (self.lanes[l][at] - self.lanes[r][at]) / 2.0;
+        }
+    }
+
     /// Copies the latest `n` frames, oldest first, into whichever outputs
     /// are given (`n` is the shortest output's length) as mono signals;
     /// returns how many were available. A sidechain output on a layout
@@ -1750,6 +1760,30 @@ impl SpectrumTap {
         history.copy_latest(Some(pre_out), Some(post_out), None)
     }
 
+    /// GUI: `copy_latest` plus the side signals, `(L - R) / 2` of pre and of post, over the
+    /// same span (the first two outputs are the mono ones, `(L + R) / 2`). Only a `Stereo`
+    /// tap has two channels to difference: any other layout gives zeros.
+    pub fn copy_latest_mid_side(
+        &self,
+        pre_out: &mut [f32],
+        post_out: &mut [f32],
+        pre_side_out: &mut [f32],
+        post_side_out: &mut [f32],
+    ) -> usize {
+        let mut history = self.history.lock_ignore_poison();
+        self.drain(&mut history);
+        let n = history.copy_latest(Some(pre_out), Some(post_out), None);
+        let n = n.min(pre_side_out.len()).min(post_side_out.len());
+        for (pair, out) in [((0, 1), pre_side_out), ((2, 3), post_side_out)] {
+            if self.layout == TapLayout::Stereo {
+                history.copy_side(pair, out, n);
+            } else {
+                out[..n].fill(0.0);
+            }
+        }
+        n
+    }
+
     /// GUI: `copy_latest` plus the sidechain over the same span (zeros on
     /// a tap without a sidechain lane).
     #[cfg(test)]
@@ -1854,6 +1888,48 @@ mod spectrum_tap_tests {
         let slice = tap.read_since(0, frames);
         assert_eq!(slice.post, one, "a mono buffer fills both lanes");
         assert!(slice.stereo.unwrap().mono_source);
+    }
+
+    /// The mid/side reader gives `(L + R) / 2` and `(L - R) / 2` of what was captured, the
+    /// mono pair exactly as `copy_latest`, and a mono buffer has no side.
+    #[test]
+    fn the_mid_side_reader_matches_the_captured_channels_and_the_mono_reader() {
+        let (frames, channels) = (64, 2);
+        let pre = interleaved(frames, channels, |f, c| (f as f32 * 0.37 + c as f32).sin());
+        let post = interleaved(frames, channels, |f, c| (f as f32 * 0.11 - c as f32).cos());
+        let tap = SpectrumTap::new(TapLayout::Stereo);
+        tap.capture_pre(&pre, channels);
+        tap.push_post(&post, channels);
+        let [mut mid_pre, mut mid_post, mut side_pre, mut side_post] = [[0.0f32; 48]; 4];
+        let allocs = alloc_counter::thread_alloc_count();
+        let n =
+            tap.copy_latest_mid_side(&mut mid_pre, &mut mid_post, &mut side_pre, &mut side_post);
+        assert_eq!(
+            alloc_counter::thread_alloc_count(),
+            allocs,
+            "a read allocates nothing"
+        );
+        assert_eq!(n, 48);
+        let (mut mono_pre, mut mono_post) = ([0.0f32; 48], [0.0f32; 48]);
+        tap.copy_latest(&mut mono_pre, &mut mono_post);
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&mid_pre), bits(&mono_pre), "copy_latest is unchanged");
+        assert_eq!(bits(&mid_post), bits(&mono_post));
+        for i in 0..48 {
+            let at = (frames - 48 + i) * channels;
+            assert_eq!(side_pre[i], (pre[at] - pre[at + 1]) / 2.0, "pre side {i}");
+            assert_eq!(
+                side_post[i],
+                (post[at] - post[at + 1]) / 2.0,
+                "post side {i}"
+            );
+        }
+        let tap = SpectrumTap::new(TapLayout::Stereo);
+        let one: Vec<f32> = (0..frames).map(|f| (f as f32 * 0.21).sin()).collect();
+        tap.capture_pre(&one, 1);
+        tap.push_post(&one, 1);
+        tap.copy_latest_mid_side(&mut mid_pre, &mut mid_post, &mut side_pre, &mut side_post);
+        assert!(side_pre.iter().chain(&side_post).all(|&v| v == 0.0));
     }
 
     /// The capture loop and the transfer allocate nothing on the audio side.
