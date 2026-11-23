@@ -949,12 +949,26 @@ with one line; the selector stays. The window is fixed and the same for all thre
 size (two knob rows) is measured once per display scale (`measure_panel_size`), so switching
 Sound never resizes it.
 
+## The Chorus's panel
+
+`ui/chorus_ui.rs` (`BundledEffectKind::Chorus`, found by plugin id): one row of three panes in
+signal order, built the Delay's way (controls looked up by name, the shared knob and pill calls
+write them, no view or actions of its own; the height probes draw against `probe_controls`, never
+the real controls). **Chorus**: the Type pills (Classic | Ensemble | Wide, each with its own
+hover) spanning the three knob columns below, the Free/Sync pills over the Rate knob, then Rate,
+Depth and Width (all large). Rate is `widgets::param_rate_control` over Rate and Rate Division
+(Hz on a log taper while free, a label from `note_values::CHORUS_LABELS` while synced; the Delay's
+Time knob is the same call). **Tone**: High cut over Low cut (`widgets::cut_knob`, small, the
+Delay's) and Colour (large), set apart by a small knob's width. **Out**: Mix. The window is
+fixed, 479.8 x 154 measured once per display scale (`measure_panel_size`); Rate, Low cut and High
+cut tapers are declared in `tapered_knob_format`.
+
 ## `src/ui/` beyond the five regions
 
 **`src/ui/` beyond the five regions**: one file per bundled plugin's
 own GUI panel — `arpeggiatore_ui.rs` (a MIDI effect's: one Arp pane with Pattern and Rate
 dropdowns in the clip Arp's words and Range and Gate knobs, no spectrum or sidechain tap),
-`compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs` ("The Drum Kit's panel" above),
+`chorus_ui.rs` ("The Chorus's panel" above), `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs` ("The Drum Kit's panel" above),
 `gate_ui.rs`, `limiter_ui.rs`, `luthier_ui.rs` (with `luthier_ui/`: the
 top-view `canvas.rs`, its gestures in `top_view.rs`, the string
 `ruler.rs`), `parametric_eq_ui.rs`, `piano_ui.rs` ("The Piano's panel" above),

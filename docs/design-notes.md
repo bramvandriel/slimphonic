@@ -3204,3 +3204,19 @@ release tag whose source includes the vendored Link, asio and the shim.
   piano note up also shortens its decay; each `resampling::Voice` carries the 1.2 KB ring inline;
   the Arpeggiatore passes expressions through but its generated notes on other keys get none.
   Not built: N6 (the lanes showing what an instrument answers, VST3 instruments).
+
+- **20261123. Slim Chorus** (`plans/20261123.SlimChorus.md` v3; units C0 to C3). A bundled CLAP
+  effect, `com.slimphonic.chorus`, on `crates/chorus` with the tempo values in `crates/note_values`.
+  Decided by Bram: B1 knobs plus a Type switch (Classic, Ensemble, Wide); B2 Classic is Juno-style
+  (triangle LFO, right side inverted, shallow); B3 Ensemble has the Rate LFO plus a fixed 6 Hz
+  shimmer; B4 Wide's cross-feed is at half strength, so mono keeps reduced level; B5 Low and High
+  cut on the wet only; B6 Mix full range (50 % the full chorus, 100 % the wet alone, the send
+  setting); B7 extras Width, tempo-synced Rate, Colour (the Warmth stage), no Feedback. Code:
+  `crates/note_values` (C0), `crates/chorus` topology and clock (C1a to C1c), `plugins/slimphonic_chorus`
+  (`lib.rs`, `tone.rs`; C2a), registration (C2b), the panel `src/ui/chorus_ui.rs` (C3: the Delay's
+  pattern, one row Chorus | Tone | Out; the Delay's rate, Free/Sync and cut-knob code lifted into
+  `ui/widgets/rate_control.rs` so both panels share it). Left for Bram's ear (`plugins/slimphonic_chorus`
+  listening files in `~/.cache/slimphonic/live/chorus-listen/plugin/`): each Type's base delay and
+  maximum depth, the shimmer's amount, Wide at cross-feed 0.5 against 1.0, Colour's strength (Warmth
+  was tuned on drums), the Low cut default, the Type trims. Review findings (engine and plugin
+  reviews, no Major) are queued as C1d.

@@ -8,7 +8,7 @@ const SR: f64 = 48_000.0;
 /// "1/4" in `note_values::CHORUS`: one second at 60 BPM, two hertz at 120.
 const QUARTER: f64 = 7.0;
 
-fn plugin() -> TestPlugin {
+pub(crate) fn plugin() -> TestPlugin {
     TestPlugin::new(&clap_entry, PLUGIN_ID)
 }
 
@@ -60,7 +60,7 @@ const WET: &[(u32, f64)] = &[
     (PARAM_HIGH_CUT, 20_000.0),
 ];
 
-fn at_start(values: &[(u32, f64)]) -> Vec<TimedEvent> {
+pub(crate) fn at_start(values: &[(u32, f64)]) -> Vec<TimedEvent> {
     values
         .iter()
         .map(|&(id, v)| TimedEvent::Param(0, id, v))
@@ -99,7 +99,7 @@ fn render_with(
     (out_l, out_r)
 }
 
-fn render(
+pub(crate) fn render(
     p: &TestPlugin,
     input: (&[f32], &[f32]),
     events: &[TimedEvent],
@@ -108,7 +108,7 @@ fn render(
     render_with(p, input, events, cuts, |_, _| {})
 }
 
-fn every(block: usize, frames: usize) -> Vec<usize> {
+pub(crate) fn every(block: usize, frames: usize) -> Vec<usize> {
     (1..frames / block).map(|i| i * block).collect()
 }
 

@@ -24,11 +24,10 @@ use super::panel_probe::{
 use super::reverb_ui::{DUCK_ATTACK_FORMAT, DUCK_RELEASE_FORMAT};
 use super::widgets::toggle_pill;
 use super::widgets::{
-    commit_control_edit, control_pill_row, declare_knob_taper, draw_link_marker, heard_rate_state,
-    indexed_pills, label_knob_row, label_knob_row_width, labeled_knob_control_sized,
-    pane_horizontal_margins, pill_width_tight, rate_control_shown, titled_pane,
-    titled_pane_inner_width, KnobFormat, KnobSize, LabelKnobRow, RateSpec, RateState, KNOB_SPACING,
-    PANEL_ROW_GAP, PILL_SPACING,
+    cut_knob, cut_knob_column_width, l_knob_column_width, label_knob_row, label_knob_row_width,
+    labeled_knob_control_sized, pane_horizontal_margins, param_rate_control, sync_pills,
+    titled_pane, titled_pane_inner_width, KnobFormat, KnobSize, LabelKnobRow, ParamRateLook,
+    KNOB_SPACING, L_KNOB_COLUMN_FACTOR, PANEL_ROW_GAP,
 };
 use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
 use crate::effects;
@@ -43,35 +42,17 @@ const DIVISION_LABELS: [&str; 13] = [
 /// The Time knobs' labels (the params are "Time L"/"Time R").
 const TIME_LABELS: [&str; 2] = ["L", "R"];
 
-const SYNC_LABELS: [&str; 2] = ["Free", "Sync"];
-
-/// The two Free/Sync pills together span the two Time knob columns
-/// below them (so the pills, not their labels' breathing room, no
-/// longer set the pane's width), never narrower than the labels need
-/// (`pill_width_tight`: Free 25 px, Sync 27 px measured -> 43 px). The
-/// pane was 140 px wide with 59 px pills (`pill_width_for`).
-fn sync_pill_width(ui: &egui::Ui) -> f32 {
-    let columns = 2.0 * time_column_width() + ui.spacing().item_spacing.x;
-    ((columns - PILL_SPACING) / 2.0).max(pill_width_tight(ui, &SYNC_LABELS))
+/// The two Free/Sync pills together span the two Time knob columns below them.
+fn sync_span(ui: &egui::Ui) -> f32 {
+    2.0 * l_knob_column_width() + ui.spacing().item_spacing.x
 }
 
-/// Column width for the Time knobs at `KnobSize::L`: fits the widest free
-/// readout, "2000 ms" (49 px measured).
-const TIME_KNOB_WIDTH_FACTOR: f32 = 1.8;
-fn time_column_width() -> f32 {
-    KnobSize::L.px() * TIME_KNOB_WIDTH_FACTOR
-}
 /// For the Feedback pane's bare "L"/"R" columns (a "100%" readout is 32 px
 /// measured; a column can not be narrower than its knob and readout).
 const FEEDBACK_KNOB_WIDTH_FACTOR: f32 = 1.18;
 fn feedback_column_width() -> f32 {
     KnobSize::L.px() * FEEDBACK_KNOB_WIDTH_FACTOR
 }
-/// For the Character pane's Low Cut/High Cut knobs (`KnobSize::S`, 14px) —
-/// fits the widest of "High Cut" (50 px measured) and its "20.0 kHz"
-/// readout (51 px).
-const FILTER_KNOB_WIDTH_FACTOR: f32 = 3.7;
-
 /// The panes left to right: the order the plugin processes a repeat
 /// (read, filter, diffuse + drive, feed back, mix out). Reorder here only.
 #[derive(Clone, Copy)]
@@ -157,13 +138,7 @@ fn draw_time_pane(
 ) -> egui::Rect {
     titled_pane(ui, "Time", min_height, None, |ui| {
         let Some(sync) = find(c, "Sync") else { return };
-        control_pill_row(
-            ui,
-            sync,
-            &indexed_pills(&SYNC_LABELS),
-            sync_pill_width(ui),
-            PILL_SPACING,
-        );
+        sync_pills(ui, sync, sync_span(ui));
         let is_synced = sync.value.get() >= 0.5;
 
         let (Some(time_l), Some(div_l), Some(time_r), Some(div_r)) = (
@@ -196,11 +171,7 @@ fn draw_time_pane(
     .0
 }
 
-/// One channel's Time knob: `widgets::rate_control` over the two
-/// `EffectControl`s, the ms Time while free and the stepped Div while
-/// synced, each committed the way `knob_control_ui` commits (latch,
-/// taper, link marker). The knob's continuous raw position lives in
-/// `ui.memory()` (lesson 4 of `docs/ui-lessons.md`).
+/// One channel's Time knob: the ms Time while free, the stepped Div while synced.
 fn time_knob(
     ui: &mut egui::Ui,
     label: &str,
@@ -209,49 +180,21 @@ fn time_knob(
     division_control: &effects::EffectControl,
     is_synced: bool,
 ) {
-    let spec = RateSpec {
+    let look = ParamRateLook {
         labels: &DIVISION_LABELS,
-        division_default: division_control.default() as usize,
-        free_min: time_control.min(),
-        free_max: time_control.max(),
-        free_default: time_control.default(),
         free_format: ms_format(0),
         free_readout: |ms| format!("{ms:.0} ms"),
         size: KnobSize::L,
-        column_width: KnobSize::L.px() * TIME_KNOB_WIDTH_FACTOR,
-        readout: true,
-        parameter: true,
+        column_width: l_knob_column_width(),
     };
-    let before = RateState {
-        synced: is_synced,
-        division: division_control.value.get() as usize,
-        free: time_control.value.get(),
-    };
-    let active = if is_synced {
-        (division_control, KnobFormat::StepLabels(&DIVISION_LABELS))
-    } else {
-        (time_control, ms_format(0))
-    };
-    declare_knob_taper(active.0, active.1);
-    let shown = heard_rate_state(ui, is_synced, division_control, time_control);
-    let out = rate_control_shown(ui, egui::Id::new(salt), label, before, Some(shown), &spec);
-    let (control, was, now) = if is_synced {
-        // The control's own value, not `before.division`: a fractional one
-        // (a project load) is floored and written back plainly.
-        (
-            division_control,
-            division_control.value.get(),
-            out.state.division as f32,
-        )
-    } else {
-        (time_control, before.free, out.state.free)
-    };
-    commit_control_edit(control, &out.response, was, now);
-    draw_link_marker(
+    param_rate_control(
         ui,
-        &out.response,
-        control,
-        Some(ui.visuals().selection.bg_fill),
+        salt,
+        label,
+        time_control,
+        division_control,
+        is_synced,
+        &look,
     );
 }
 
@@ -335,7 +278,7 @@ fn draw_character_pane_rects(
     min_height: f32,
 ) -> (egui::Rect, CharacterRects) {
     let row_width = character_row_width(ui);
-    let content = cuts_column_width() + cuts_to_list_gap() + row_width;
+    let content = cut_knob_column_width() + cuts_to_list_gap() + row_width;
     let width = titled_pane_inner_width(ui, CHARACTER_TITLE, content) + pane_horizontal_margins();
     let (rect, rects) = titled_pane(ui, CHARACTER_TITLE, min_height, Some(width), |ui| {
         ui.horizontal_top(|ui| {
@@ -343,15 +286,7 @@ fn draw_character_pane_rects(
                 .vertical(|ui| {
                     for (param, key) in CUT_KNOBS {
                         if let Some(ctrl) = find(c, param) {
-                            labeled_knob_control_sized(
-                                ui,
-                                param,
-                                (salt, key),
-                                ctrl,
-                                KnobSize::S,
-                                KnobFormat::Frequency,
-                                FILTER_KNOB_WIDTH_FACTOR,
-                            );
+                            cut_knob(ui, param, (salt, key), ctrl);
                         }
                     }
                 })
@@ -371,10 +306,6 @@ fn draw_character_pane_rects(
 const CHARACTER_TITLE: &str = "Character";
 /// The cut knobs top to bottom: param name (also the label) and id key.
 const CUT_KNOBS: [(&str, &str); 2] = [("High Cut", "highcut"), ("Low Cut", "lowcut")];
-
-fn cuts_column_width() -> f32 {
-    KnobSize::S.px() * FILTER_KNOB_WIDTH_FACTOR
-}
 
 /// Extra clearance between the cuts column and the Character list: one
 /// small knob wide, so the two groups read as separate.
@@ -461,7 +392,7 @@ fn draw_out_pane_rects(
     min_height: f32,
 ) -> (egui::Rect, OutRects) {
     let row_width = duck_row_width(ui);
-    let content = row_width + half_gap() + time_column_width();
+    let content = row_width + half_gap() + l_knob_column_width();
     let width = titled_pane_inner_width(ui, OUT_TITLE, content) + pane_horizontal_margins();
     let (rect, rects) = titled_pane(ui, OUT_TITLE, min_height, Some(width), |ui| {
         ui.horizontal_top(|ui| {
@@ -483,7 +414,7 @@ fn draw_out_pane_rects(
                             ctrl,
                             KnobSize::L,
                             PERCENT_FORMAT,
-                            TIME_KNOB_WIDTH_FACTOR,
+                            L_KNOB_COLUMN_FACTOR,
                         );
                     }
                 })
@@ -588,6 +519,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
 #[cfg(test)]
 mod width_ballooning_regression_probe {
     use super::*;
+    use crate::ui::widgets::{PILL_SPACING, SYNC_LABELS};
 
     /// Local alias — this test module's own fixture predates `probe_
     /// controls` gaining its second (production, window-sizing) use.
@@ -632,7 +564,7 @@ mod width_ballooning_regression_probe {
         let ctx = crate::fonts::context();
         let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                let width = sync_pill_width(ui);
+                let width = (sync_span(ui) - PILL_SPACING) / 2.0;
                 let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
                 let room = crate::fonts::text_breathing_room(ui.ctx(), &font);
                 for label in SYNC_LABELS {

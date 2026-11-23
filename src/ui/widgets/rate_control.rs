@@ -167,6 +167,118 @@ pub(crate) fn rate_control_shown(
     })
 }
 
+/// The two pills ahead of a rate knob: Free (the knob is a plain rate) or Sync (the knob steps
+/// note divisions).
+pub(crate) const SYNC_LABELS: [&str; 2] = ["Free", "Sync"];
+
+/// A large knob's column: wide enough for its widest readout ("2000 ms", "20.0 kHz").
+pub(crate) const L_KNOB_COLUMN_FACTOR: f32 = 1.8;
+
+pub(crate) fn l_knob_column_width() -> f32 {
+    KnobSize::L.px() * L_KNOB_COLUMN_FACTOR
+}
+
+/// A small frequency knob's column: fits "High Cut" and its "20.0 kHz" readout.
+const CUT_KNOB_WIDTH_FACTOR: f32 = 3.7;
+
+pub(crate) fn cut_knob_column_width() -> f32 {
+    KnobSize::S.px() * CUT_KNOB_WIDTH_FACTOR
+}
+
+/// One cut (filter frequency) knob, small, its `label` above.
+pub(crate) fn cut_knob(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+) -> egui::Response {
+    labeled_knob_control_sized(
+        ui,
+        label,
+        salt,
+        control,
+        KnobSize::S,
+        KnobFormat::Frequency,
+        CUT_KNOB_WIDTH_FACTOR,
+    )
+}
+
+/// The Free/Sync pills over `sync`, together `span` wide (the knob columns below them) and
+/// never narrower than the labels need.
+pub(crate) fn sync_pills(ui: &mut egui::Ui, sync: &effects::EffectControl, span: f32) {
+    let width = ((span - PILL_SPACING) / 2.0).max(pill_width_tight(ui, &SYNC_LABELS));
+    control_pill_row(ui, sync, &indexed_pills(&SYNC_LABELS), width, PILL_SPACING);
+}
+
+/// What a parameter-backed rate knob shows besides its two controls.
+pub(crate) struct ParamRateLook {
+    pub(crate) labels: &'static [&'static str],
+    pub(crate) free_format: KnobFormat,
+    pub(crate) free_readout: fn(f32) -> String,
+    pub(crate) size: KnobSize,
+    pub(crate) column_width: f32,
+}
+
+/// A rate knob over two `EffectControl`s: the free one while `synced` is off, the stepped
+/// division one while on, each committed the way `knob_control_ui` commits (latch, taper, link
+/// marker). The knob's continuous raw position lives in `ui.memory()` (lesson 4 of
+/// `docs/ui-lessons.md`).
+pub(crate) fn param_rate_control(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash,
+    label: &str,
+    free_control: &effects::EffectControl,
+    division_control: &effects::EffectControl,
+    synced: bool,
+    look: &ParamRateLook,
+) -> egui::Response {
+    let spec = RateSpec {
+        labels: look.labels,
+        division_default: division_control.default() as usize,
+        free_min: free_control.min(),
+        free_max: free_control.max(),
+        free_default: free_control.default(),
+        free_format: look.free_format,
+        free_readout: look.free_readout,
+        size: look.size,
+        column_width: look.column_width,
+        readout: true,
+        parameter: true,
+    };
+    let before = RateState {
+        synced,
+        division: division_control.value.get() as usize,
+        free: free_control.value.get(),
+    };
+    let active = if synced {
+        (division_control, KnobFormat::StepLabels(look.labels))
+    } else {
+        (free_control, look.free_format)
+    };
+    declare_knob_taper(active.0, active.1);
+    let shown = heard_rate_state(ui, synced, division_control, free_control);
+    let out = rate_control_shown(ui, egui::Id::new(salt), label, before, Some(shown), &spec);
+    let (control, was, now) = if synced {
+        // The control's own value, not `before.division`: a fractional one (a project load) is
+        // floored and written back plainly.
+        (
+            division_control,
+            division_control.value.get(),
+            out.state.division as f32,
+        )
+    } else {
+        (free_control, before.free, out.state.free)
+    };
+    commit_control_edit(control, &out.response, was, now);
+    draw_link_marker(
+        ui,
+        &out.response,
+        control,
+        Some(ui.visuals().selection.bg_fill),
+    );
+    out.response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

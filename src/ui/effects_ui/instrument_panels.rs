@@ -116,6 +116,9 @@ pub(crate) fn panel_knob_formats(
             (_, Some(effects::BundledEffectKind::Delay)) => {
                 super::super::delay_ui::tapered_knob_format(name)
             }
+            (_, Some(effects::BundledEffectKind::Chorus)) => {
+                super::super::chorus_ui::tapered_knob_format(name)
+            }
             (_, Some(effects::BundledEffectKind::Reverb)) => {
                 super::super::reverb_ui::tapered_knob_format(name)
             }

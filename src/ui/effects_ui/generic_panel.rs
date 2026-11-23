@@ -452,7 +452,7 @@ pub(super) const MODULES_OPEN_UP_TO: usize = 40;
 /// identity, so nothing is renumbered. Controls with a `module` sit under
 /// a collapsing header per module (after those without one); a plugin
 /// that gives none gets a flat list.
-pub(in crate::ui) fn generic_control_list(
+pub(super) fn generic_control_list(
     ui: &mut egui::Ui,
     controls: &[effects::EffectControl],
     skip: &dyn Fn(usize) -> bool,
