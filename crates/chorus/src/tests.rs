@@ -570,7 +570,7 @@ fn the_electric_piano_setting_renders_the_golden_hash() {
     assert_eq!(hash, GOLDEN, "got {hash:#018x}");
 }
 
-const GOLDEN: u64 = 0x7868_2e86_c7c4_870e;
+const GOLDEN: u64 = 0xe59e_3cca_eaab_24d1;
 
 /// The settled output at mix 0.5 is the input plus the whole wet, at 0.25 the input plus half
 /// of it, at 1 the wet alone (the house law, `mix_law::dry_wet_gains`): the lines hear the

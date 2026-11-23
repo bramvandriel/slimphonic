@@ -5,7 +5,7 @@ use crate::{
     ChorusSettings, Clock, Shape, CLOCK_RATE_RANGE, DEPTH_GLIDE_MS, MAX_LAYERS, MAX_TAPS,
     SHIMMER_HZ, SWITCH_MS,
 };
-use delay_line::{DelayLine, Lfo};
+use delay_line::DelayLine;
 
 /// Delays in samples (a read position, so `1` is the sample just written): per side, per tap.
 type Delays = [[f32; MAX_TAPS]; 2];
@@ -61,13 +61,10 @@ impl Ramp {
     }
 }
 
-/// The clocks every layer reads in one cell: the main sweep's phase and the shimmer's, in cycles,
-/// and the piano's `Lfo` pair.
+/// The clocks every layer reads in one cell: the main sweep's phase and the shimmer's, in cycles.
 struct Clocks {
     cycles: f64,
     shimmer: f64,
-    sin_a: f32,
-    cos_a: f32,
 }
 
 /// One voicing's share of the sweep: its settings, its gain in the wet, the delays of its taps.
@@ -127,26 +124,18 @@ impl Layer {
         let v = &s.voicing;
         let to_samples = sample_rate * 0.001;
         let mut out = [[0.0; MAX_TAPS]; 2];
-        if v.is_plain_sine() {
-            let depth = self.glided_depth(s.depth_ms) * to_samples;
-            let base = s.base_delay_ms * to_samples;
-            let (sin_p, cos_p) = s.stereo_phase_deg.to_radians().sin_cos();
-            // A read of 1 is the sample just written, so a delay of `d` reads `d + 1`.
-            out[0][0] = 1.0 + base + depth * k.sin_a;
-            out[1][0] = 1.0 + base + depth * (k.sin_a * cos_p + k.cos_a * sin_p);
-        } else {
-            // A fast rate must not swing the pitch by semitones; the scale rides the glide, so
-            // a rate that jumps moves the depth in `DEPTH_GLIDE_MS`, not in one cell.
-            let depth = self.glided_depth(s.depth_ms * (2.0 / rate_hz).min(1.0)) * to_samples;
-            let shimmer = v.shimmer_ms * to_samples;
-            let right = s.stereo_phase_deg as f64 / 360.0;
-            for (i, tap) in v.taps[..v.tap_count].iter().enumerate() {
-                let base = (s.base_delay_ms + tap.offset_ms) * to_samples;
-                let phase = tap.phase_deg as f64 / 360.0;
-                let fast = shimmer * Shape::Sine.wave(k.shimmer + phase);
-                out[0][i] = 1.0 + base + fast + depth * v.shape.wave(k.cycles + phase);
-                out[1][i] = 1.0 + base + fast + depth * v.shape.wave(k.cycles + phase + right);
-            }
+        // A read of 1 is the sample just written, so a delay of `d` reads `d + 1`.
+        // A fast rate must not swing the pitch by semitones; the scale rides the glide, so
+        // a rate that jumps moves the depth in `DEPTH_GLIDE_MS`, not in one cell.
+        let depth = self.glided_depth(s.depth_ms * (2.0 / rate_hz).min(1.0)) * to_samples;
+        let shimmer = v.shimmer_ms * to_samples;
+        let right = s.stereo_phase_deg as f64 / 360.0;
+        for (i, tap) in v.taps[..v.tap_count].iter().enumerate() {
+            let base = (s.base_delay_ms + tap.offset_ms) * to_samples;
+            let phase = tap.phase_deg as f64 / 360.0;
+            let fast = shimmer * Shape::Sine.wave(k.shimmer + phase);
+            out[0][i] = 1.0 + base + fast + depth * v.shape.wave(k.cycles + phase);
+            out[1][i] = 1.0 + base + fast + depth * v.shape.wave(k.cycles + phase + right);
         }
         out
     }
@@ -256,16 +245,11 @@ impl ClockLine {
 /// next is already read); that lead is what `skip` and a re-prime account for.
 pub(crate) struct Sweep {
     sample_rate: f32,
-    /// Sine and cosine of the left LFO's phase (the piano's one-tap path); the right channel
-    /// is their rotation by the stereo phase, so changing it never jumps.
-    sin_lfo: Lfo,
-    cos_lfo: Lfo,
-    /// The phase in cycles every other voicing sweeps from, and the shimmer's, which runs at
+    /// The phase in cycles every voicing sweeps from, and the shimmer's, which runs at
     /// [`SHIMMER_HZ`] whatever the rate.
     phase: f64,
     shimmer: f64,
-    /// The song's line the main phase follows (never the plain-sine voicing's `Lfo`s or the
-    /// shimmer), and whether any cell has been read yet (the first clock just sets the phase).
+    /// The song's line the main phase follows (never the shimmer), and whether any cell has been read yet (the first clock just sets the phase).
     clock: Option<ClockLine>,
     started: bool,
     layers: [Layer; MAX_LAYERS],
@@ -290,8 +274,6 @@ impl Sweep {
             ((DEPTH_GLIDE_MS * 0.001 * sample_rate / CELL as f32).round() as u32).max(1);
         Self {
             sample_rate,
-            sin_lfo: Lfo::new(0.0),
-            cos_lfo: Lfo::new(std::f32::consts::FRAC_PI_2),
             phase: 0.0,
             shimmer: 0.0,
             clock: None,
@@ -409,26 +391,11 @@ impl Sweep {
 
     /// Reads one cell for every live layer and moves the clocks on by it.
     fn read_cells(&mut self) {
-        let rate = self.settings().rate_hz;
         let phase_rate = self.phase_rate();
         let sr = self.sample_rate;
-        let (mut sin_a, mut cos_a) = (0.0, 0.0);
-        if self
-            .layers
-            .iter()
-            .any(|l| l.live && l.settings.voicing.is_plain_sine())
-        {
-            sin_a = self.sin_lfo.tick(rate, sr);
-            cos_a = self.cos_lfo.tick(rate, sr);
-            for lfo in [&mut self.sin_lfo, &mut self.cos_lfo] {
-                lfo.advance(CELL as u64 - 1, rate, sr);
-            }
-        }
         let clocks = Clocks {
             cycles: self.phase,
             shimmer: self.shimmer,
-            sin_a,
-            cos_a,
         };
         let per_cell = CELL as f64 / sr as f64;
         self.phase = match self.clock.as_mut() {
@@ -486,12 +453,9 @@ impl Sweep {
         sum.unwrap_or([0.0; 2])
     }
 
-    /// Moves the oscillators `frames` on in one step.
+    /// Moves the phases `frames` on in one step.
     fn advance_oscillators(&mut self, frames: u64) {
-        let (rate, sr) = (self.settings().rate_hz, self.sample_rate);
-        for lfo in [&mut self.sin_lfo, &mut self.cos_lfo] {
-            lfo.advance(frames, rate, sr);
-        }
+        let sr = self.sample_rate;
         let per_frame = 1.0 / sr as f64;
         let phase_rate = self.phase_rate();
         if let Some(line) = self.clock.as_mut() {

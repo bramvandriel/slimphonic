@@ -22,6 +22,10 @@
 //! engine's mapping of the Chorus knob), so a change in the `chorus` crate that alters the
 //! piano's sound fails here. The four grand hashes did not move.
 //!
+//! The electric chorus's sweep became a triangle and its wet gained a 150 Hz low cut (Bram,
+//! 2026-11-23), which re-pinned the two electric renders and the chorus pin. The four grand
+//! hashes did not move.
+//!
 //! D2 re-pinned the two electric renders: their Drive (0.6) is now the soft clip in `ep_fx.rs`,
 //! not `warmth` (Bram, 2026-11-22). The four grand hashes and the chorus pin did not move.
 
@@ -207,7 +211,7 @@ fn the_mono_32_khz_set_at_48_khz_renders_to_its_pinned_bits() {
 fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 44_100, SetKind::Electric),
-        0x303b69f9680ed9ba
+        0xdb0d2c06346b8434
     );
 }
 
@@ -215,7 +219,7 @@ fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits
 fn the_mono_32_khz_set_as_an_electric_one_at_48_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 48_000, SetKind::Electric),
-        0x9d08cd960c1f9a19
+        0x71c1c42310ca981
     );
 }
 
@@ -237,5 +241,5 @@ fn the_pianos_chorus_voicing_renders_to_its_pinned_bits() {
     for (l, r) in left.chunks_mut(256).zip(right.chunks_mut(256)) {
         fx.process(l, r);
     }
-    assert_eq!(hash(&left, &right), 0xa55a6284892a2e95);
+    assert_eq!(hash(&left, &right), 0xf29e61468bf83bf9);
 }

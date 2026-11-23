@@ -241,14 +241,14 @@ fn clocked_splits_agree_within_minus_100_db() {
 }
 
 #[test]
-fn a_clock_leaves_the_piano_voicing_alone() {
+fn a_clock_moves_the_piano_voicing_like_any_other() {
     let x = noise(3, 5000, 0.5);
     let s = ChorusSettings::electric_piano();
     let mut free = chorus_with(SR, &s);
     let a = run_clocked(&mut free, &x, SEG, |_| None);
     let mut c = chorus_with(SR, &s);
     let b = run_clocked(&mut c, &x, SEG, |f| clock(0.77 * f as f64, 25.0));
-    assert!(bits_equal(&a.wet.0, &b.wet.0) && bits_equal(&a.wet.1, &b.wet.1));
+    assert!(!bits_equal(&a.wet.0, &b.wet.0) && !bits_equal(&a.wet.1, &b.wet.1));
 }
 
 #[test]

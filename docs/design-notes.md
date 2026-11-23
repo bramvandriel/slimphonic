@@ -3032,6 +3032,7 @@ release tag whose source includes the vendored Link, asio and the shim.
   strike-seeded variation, a two-stage decay re-applied over each flattened loop plus an ageing
   low-pass, damper and sustain, sostenuto and soft pedals, a resonance bank, the grand's unison
   and Width, release and pedal noises (Mechanics), and for the electric Drive, Chorus and Tremolo.
+  The electric's chorus sweeps a triangle and runs its wet through a 150 Hz low cut (Bram, 2026-11-23; `crates/chorus` lost its plain-sine `Lfo` path with it).
   The plugin has 14 parameters (ids and state version 2: `plugins/CLAUDE.md`), two engines so a
   Sound switch cuts no note, a panel with the selector, six knobs, a second row of
   three electric-only knobs, a credit line and a failure line (factory presets were built and

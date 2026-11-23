@@ -14,16 +14,15 @@
 //! width) runs the steps itself and puts that chain between the last two.
 //!
 //! A [`Voicing`] gives a chorus up to [`MAX_TAPS`] taps per side, a sine or triangle sweep, a
-//! cross-feed, a trim and an optional fast shimmer. The plain one-tap sine voicing of `Default`
-//! and `electric_piano()` keeps its `delay_line::Lfo` arithmetic bit for bit; any other voicing
-//! sweeps from one shared `f64` phase, and there the depth target is scaled by
-//! `min(1, 2 Hz / rate)` (a fast rate cannot swing the pitch by semitones) and a change of
-//! depth or rate glides over [`DEPTH_GLIDE_MS`] (the first depth, set before any audio, snaps).
+//! cross-feed, a trim and an optional fast shimmer. Every voicing sweeps from one shared `f64`
+//! phase; the depth target is scaled by `min(1, 2 Hz / rate)` (a fast rate cannot swing the
+//! pitch by semitones) and a change of depth or rate glides over [`DEPTH_GLIDE_MS`] (the first
+//! depth, set before any audio, snaps).
 //!
 //! [`Chorus::set_clock`] gives the main sweep an external tempo line ([`Clock`]: cycles at the
 //! next frame and per frame, set once per segment): the phase follows it, a difference (play
 //! start, a seek) is chased the shortest way round at 0.75 to 1.25 times the clock's rate and
-//! never stepped, and the shimmer and the piano's plain sine voicing ignore it.
+//! never stepped, and the shimmer ignores it.
 //!
 //! [`Chorus::set`] edits the current voicing in place (the knobs); [`Chorus::switch_to`] moves
 //! to another one: up to [`MAX_LAYERS`] voicings sound at once, each with a gain moving to 1
@@ -107,8 +106,8 @@ pub struct Tap {
 }
 
 /// How the wet is built from the sweep: the taps (each side reads every one, the sum scaled by
-/// `1 / sqrt(count)`), the sweep's shape, a cross-feed and a trim. `Default` is the one-tap
-/// sine of the piano's chorus.
+/// `1 / sqrt(count)`), the sweep's shape, a cross-feed and a trim. `Default` is one tap
+/// of sine.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Voicing {
@@ -145,14 +144,6 @@ impl Default for Voicing {
 }
 
 impl Voicing {
-    /// One sine tap at phase 0 and no shimmer: the piano's path, which reads the `Lfo` pair.
-    fn is_plain_sine(&self) -> bool {
-        self.shape == Shape::Sine
-            && self.tap_count == 1
-            && self.taps[0].phase_deg == 0.0
-            && self.shimmer_ms == 0.0
-    }
-
     fn clamped(&self, base: f32) -> Self {
         let finite = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
         let mut v = *self;
@@ -212,15 +203,18 @@ impl Default for ChorusSettings {
 }
 
 impl ChorusSettings {
-    /// The classic slow, wide stereo chorus of a Rhodes patch: 0.6 Hz, the delay sweeping
-    /// 7 to 15 ms, the channels a quarter turn apart.
+    /// The classic slow, wide stereo chorus of a Rhodes patch: 0.6 Hz, a triangle sweep of the
+    /// delay from 7 to 15 ms, the channels a quarter turn apart.
     pub fn electric_piano() -> Self {
         Self {
             rate_hz: 0.6,
             depth_ms: 4.0,
             base_delay_ms: 11.0,
             stereo_phase_deg: 90.0,
-            voicing: Voicing::default(),
+            voicing: Voicing {
+                shape: Shape::Triangle,
+                ..Voicing::default()
+            },
         }
     }
 
@@ -365,8 +359,7 @@ impl Chorus {
     /// depth scale reads the clock's rate, clamped to [`CLOCK_RATE_RANGE`]; above 40 Hz the phase
     /// cannot keep up (it runs at most 50 Hz) and never locks. The clock is re-anchored each
     /// call, so block cuts differ only by the `f64` rounding of the caller's line. The shimmer
-    /// ignores the clock, and so does the plain one-tap sine voicing (the piano's), which keeps
-    /// its bits. A clock that is not a finite forward line counts as `None`. Before any audio
+    /// ignores the clock. A clock that is not a finite forward line counts as `None`. Before any audio
     /// the first clock just sets the phase. [`Self::advance`] moves the phase on at the clock's
     /// rate.
     pub fn set_clock(&mut self, clock: Option<Clock>) {

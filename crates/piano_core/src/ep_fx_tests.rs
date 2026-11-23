@@ -2,6 +2,7 @@ use crate::ep_fx::{Drive, EpFx, Tremolo};
 use crate::manifest::SetKind;
 use crate::test_support::{noise, partials, render, ToneSet};
 use crate::{Caps, Engine};
+use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, BUTTERWORTH_Q};
 use chorus::{Chorus, ChorusSettings};
 
 const RATE: u32 = 48_000;
@@ -35,6 +36,19 @@ fn fx_with(drive: f64, chorus: f64, tremolo: f64) -> EpFx {
     fx
 }
 
+/// The chorus's wet low cut, as the chain is documented to have it.
+const CUT_HZ: f32 = 150.0;
+
+fn high_pass(freq_hz: f32) -> BiquadCoeffs {
+    let params = FilterParams {
+        kind: FilterKind::HighPass,
+        freq_hz,
+        gain_db: 0.0,
+        q: BUTTERWORTH_Q,
+    };
+    BiquadCoeffs::from_params(&params, SR)
+}
+
 /// The reference chain built from the crates, stage by stage in the order given
 /// (`'d'` Drive, `'c'` Chorus at the knob's mix 0.5 x `chorus`, `'t'` Tremolo).
 fn reference(order: &str, drive: f32, chorus: f32, tremolo: f32, frames: usize) -> Vec<f32> {
@@ -43,13 +57,24 @@ fn reference(order: &str, drive: f32, chorus: f32, tremolo: f32, frames: usize) 
     let mut ch = Chorus::new(SR);
     ch.set(&ChorusSettings::electric_piano());
     let mut trem = Tremolo::new(SR);
+    let mut low_cut = [Biquad::new(high_pass(CUT_HZ)); 2];
     for block in 0..frames.div_ceil(256) {
         let range = block * 256..((block + 1) * 256).min(frames);
         let (bl, br) = (&mut l[range.clone()], &mut r[range]);
         for stage in order.chars() {
             match stage {
                 'd' => drive_stage.process(bl, br, drive),
-                'c' => ch.process_stereo(bl, br, 0.5 * chorus),
+                'c' => {
+                    let (mut wl, mut wr) = (vec![0.0; bl.len()], vec![0.0; bl.len()]);
+                    if ch.begin(0.5 * chorus) {
+                        ch.skip_wet(bl, br);
+                    } else {
+                        ch.render_wet(bl, br, &mut wl, &mut wr);
+                        wl.iter_mut().for_each(|s| *s = low_cut[0].process(*s));
+                        wr.iter_mut().for_each(|s| *s = low_cut[1].process(*s));
+                        ch.mix(bl, br, &wl, &wr);
+                    }
+                }
                 't' => trem.process(bl, br, tremolo),
                 _ => unreachable!(),
             }
@@ -163,6 +188,66 @@ fn the_chorus_knobs_top_is_the_classic_chorus_never_the_vibrato() {
     vibrato.set(&ChorusSettings::electric_piano());
     vibrato.process_stereo(&mut l, &mut r, 1.0);
     assert_ne!(top[..frames], l[..]);
+}
+
+/// A 60 Hz or 1 kHz sine at `amp` through the chain at Chorus 1; the chorus's contribution is
+/// the output minus the input, as an rms over the settled second half.
+fn chorus_contribution(freq: f32) -> f64 {
+    let x = tone(freq, 0.3, 2 * RATE as usize);
+    let mut fx = fx_with(0.0, 1.0, 0.0);
+    let (mut l, mut r) = (x.clone(), x.clone());
+    run(&mut fx, &mut l, &mut r, 256);
+    let diff: Vec<f32> = l.iter().zip(&x).map(|(y, x)| y - x).collect();
+    rms(&diff[diff.len() / 2..])
+}
+
+#[test]
+fn the_electric_chorus_leaves_the_bass_unmodulated() {
+    let bass = chorus_contribution(60.0);
+    let mid = chorus_contribution(1000.0);
+    let gap = db(mid / bass);
+    println!("bass vs 1 kHz chorus contribution: {gap:.1} dB");
+    assert!(
+        gap >= 12.0,
+        "the 60 Hz wet is only {gap} dB under the 1 kHz wet"
+    );
+}
+
+/// The knob at 1, then 0 for 3000 frames, then 1 again, each stretch run in blocks of `cut`.
+fn knob_trip(cut: usize) -> Vec<f32> {
+    let (mut l, mut r) = signal(8000);
+    let mut fx = EpFx::new(f64::from(RATE));
+    for (from, to, knob) in [(0, 2000, 1.0), (2000, 5000, 0.0), (5000, 8000, 1.0)] {
+        fx.set_chorus(knob);
+        run(&mut fx, &mut l[from..to], &mut r[from..to], cut);
+    }
+    l.into_iter().chain(r).collect()
+}
+
+#[test]
+fn the_electric_chorus_renders_the_same_bits_under_block_cuts() {
+    let whole = knob_trip(8000);
+    for cut in [1, 15, 16, 17, 64, 700] {
+        assert!(knob_trip(cut) == whole, "cut {cut}");
+    }
+}
+
+#[test]
+fn the_electric_chorus_allocates_nothing() {
+    let mut fx = fx_with(0.0, 1.0, 0.0);
+    let (mut l, mut r) = signal(1000);
+    fx.process(&mut l, &mut r);
+    let events = || alloc_counter::thread_alloc_count() + alloc_counter::thread_free_count();
+    let before = events();
+    for knob in [1.0, 0.0, 0.5, 0.0] {
+        fx.set_chorus(knob);
+        for _ in 0..20 {
+            fx.process(&mut l, &mut r);
+        }
+    }
+    fx.advance(5000);
+    fx.process(&mut l, &mut r);
+    assert_eq!(events(), before);
 }
 
 fn electric_set(kind: SetKind) -> std::sync::Arc<crate::SoundSet> {
@@ -592,4 +677,57 @@ fn bench_ep_effects() {
             times[times.len() * 9 / 10]
         );
     }
+}
+
+/// Listening files, no playback: a test chord through the electric chorus at the knob's top,
+/// as it was (a sine sweep, no low cut) and as it is (triangle, 150 Hz low cut), under
+/// `~/.cache/slimphonic/live/piano-listen/chorus/`. The "before" is the sine voicing on the
+/// shared phase, the same sound as the removed `Lfo` path to within its rounding.
+/// `cargo test --release listen_ -- --ignored`
+#[test]
+#[ignore]
+fn listen_the_electric_chorus_before_and_after() {
+    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap())
+        .join(".cache/slimphonic/live/piano-listen/chorus");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, l: &[f32], r: &[f32]| {
+        let pcm: Vec<i32> = l
+            .iter()
+            .zip(r)
+            .flat_map(|(a, b)| [a, b])
+            .map(|s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i32)
+            .collect();
+        wav_writer::write_wav_pcm(&dir.join(name), 2, RATE, 16, &pcm, &Default::default()).unwrap();
+    };
+    let chord = |frames: usize| {
+        let tones = partials(
+            frames,
+            RATE,
+            &[
+                (82.0, 0.25, 0.0),
+                (165.0, 0.2, 1.0),
+                (330.0, 0.15, 2.0),
+                (659.0, 0.1, 3.0),
+            ],
+        );
+        tones
+            .iter()
+            .enumerate()
+            .map(|(i, t)| t * (-(i as f32) / SR / 1.5).exp())
+            .collect::<Vec<f32>>()
+    };
+    let x = chord(4 * RATE as usize);
+    let (mut l, mut r) = (x.clone(), x.clone());
+    let mut before = Chorus::new(SR);
+    let mut sine = ChorusSettings::electric_piano();
+    sine.voicing.shape = chorus::Shape::Sine;
+    before.set(&sine);
+    for (l, r) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        before.process_stereo(l, r, 0.5);
+    }
+    write("before_sine_no_low_cut.wav", &l, &r);
+    let (mut l, mut r) = (x.clone(), x);
+    let mut fx = fx_with(0.0, 1.0, 0.0);
+    run(&mut fx, &mut l, &mut r, 256);
+    write("after_triangle_low_cut.wav", &l, &r);
 }
