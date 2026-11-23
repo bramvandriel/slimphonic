@@ -188,6 +188,9 @@ pub struct Voice {
     damping: Damping,
     /// The decay times the damper factor of the last frame, for choosing what to steal.
     env: f32,
+    /// From its first expressed cut to its end: the voice narrows its own sample by Width
+    /// before its pan, and renders after the summed bus's side stage (see `classify_cut`).
+    own_side: bool,
 }
 
 impl Voice {
@@ -217,7 +220,20 @@ impl Voice {
             ageing: None,
             damping: Damping::new(0.0, 0.0, 0.0),
             env: 1.0,
+            own_side: false,
         }
+    }
+
+    /// Turns on, at a cut where the gains are not unity, and stays on for the note's life (so
+    /// no block cut shows): whether the voice's own pan or pressure puts it after the side
+    /// stage, so a note's Pan places it independently of Width. Only a stereo set has one.
+    pub(crate) fn classify_cut(&mut self, stereo: bool) {
+        self.own_side |= stereo && !self.expressions.gains_are_unity();
+    }
+
+    /// Whether this cut renders the voice after the side stage.
+    pub(crate) fn renders_after_side(&self) -> bool {
+        self.own_side
     }
 
     /// Starts the voice (see `Start`).
@@ -225,6 +241,7 @@ impl Voice {
         self.pos = s.pos;
         self.step = s.step;
         self.start_in = s.start_in;
+        self.own_side = false;
         self.tilt = s.tilt;
         self.high_pass = [Biquad::new(s.high_pass); 2];
         self.expressions = s.expressions;
@@ -302,7 +319,8 @@ impl Voice {
     }
 
     /// Adds the voice's next `left.len()` frames to the two buffers; `widths` is Width across
-    /// the smoothing cell they fall in, which the voice's gains follow linearly.
+    /// the smoothing cell they fall in, which the voice's gains follow linearly. A voice
+    /// classified `own_side` narrows its own sample by that Width first, then takes its balance.
     pub(crate) fn render(
         &mut self,
         sample: &SetSample,
@@ -318,6 +336,7 @@ impl Voice {
         let source_left = sample.source(swap);
         let source_right = sample.source(if mono { 0 } else { 1 - swap });
         let shaped = unison || self.pan_x != 0.0;
+        let own_side = self.own_side;
         let (from, to) = (self.width_gains(widths.from), self.width_gains(widths.to));
         let len = source_left.len() as i64;
         let loop_span = sample.loop_points.map(|l| (l.start as i64, l.end as i64));
@@ -405,6 +424,10 @@ impl Voice {
             if tilt != 0.0 {
                 l += tilt * self.high_pass[0].process(l);
                 r += tilt * self.high_pass[1].process(r);
+            }
+            // Held for the whole cut, even if the balance ramp lands on unity inside it.
+            if own_side {
+                (l, r) = width::side_step(l, r, widths.side_gain(i));
             }
             if !self.expressions.gains_are_unity() {
                 let (gain_l, gain_r) = self.expressions.next_gains();

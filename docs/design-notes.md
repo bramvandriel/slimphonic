@@ -3196,8 +3196,10 @@ release tag whose source includes the vendored Link, asio and the shim.
   goes to the sound its note started on (`key_sound`) and skips stolen notes. Cost at neutral:
   inside the noise (64 sample voices +2 to 3 % cubic, +1 % sinc; the piano within +-4 %); all
   four on every piano note about +1 %. Known and left: the tilt is lopsided (+12.5 dB up, -8.4 dB
-  down at 8 kHz; mirroring it is a filter change, the piano's own tilt shares the form); on the
-  Grand and Upright the pan sits before Width, so Width narrows or over-widens it; tuning a
+  down at 8 kHz; mirroring it is a filter change, the piano's own tilt shares the form); a
+  note's own pan is placed after Width on the Grand and Upright (a panned or swelling voice
+  renders after the summed side stage and narrows itself first), so a hard-left note is hard
+  left at every Width; tuning a
   piano note up also shortens its decay; each `resampling::Voice` carries the 1.2 KB ring inline;
   the Arpeggiatore passes expressions through but its generated notes on other keys get none.
   Not built: N6 (the lanes showing what an instrument answers, VST3 instruments).

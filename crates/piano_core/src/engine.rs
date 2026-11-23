@@ -757,7 +757,9 @@ impl Engine {
     /// Writes the next frames, replacing what the buffers held; they should be one length, and
     /// the shorter sets how many frames are rendered. The block is cut where a pedal or key
     /// event lands and, while the resonance is on and something sounds or Width glides, on every
-    /// grid line (`grid::GRID`), so a block cut anywhere renders the same samples.
+    /// grid line (`grid::GRID`), so a block cut anywhere renders the same samples. On a stereo
+    /// set the voices with a note pan or pressure render after the side stage (`Voice::
+    /// classify_cut`), so Width does not move a note's own placement.
     pub fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         left.fill(0.0);
         right.fill(0.0);
@@ -810,9 +812,15 @@ impl Engine {
             }
             let cut = (stop - self.clock) as usize;
             let widths = self.width.ramp(now);
-            self.render_voices(&mut left[at..cut], &mut right[at..cut], widths);
+            for v in self.voices.iter_mut().filter(|v| v.active) {
+                v.classify_cut(self.stereo);
+            }
+            self.render_voices(&mut left[at..cut], &mut right[at..cut], widths, false);
             if self.stereo {
                 width::apply_side(&mut left[at..cut], &mut right[at..cut], widths);
+                // A panned or swelling note narrows itself, then takes its balance: its Pan is
+                // its placement at every Width.
+                self.render_voices(&mut left[at..cut], &mut right[at..cut], widths, true);
             }
             if grid {
                 self.resonance.feed(&mut left[at..cut], &mut right[at..cut]);
@@ -831,11 +839,18 @@ impl Engine {
         self.clock = end;
     }
 
-    fn render_voices(&mut self, left: &mut [f32], right: &mut [f32], widths: width::Ramp) {
+    fn render_voices(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        widths: width::Ramp,
+        after_side: bool,
+    ) {
         if left.is_empty() {
             return;
         }
-        for v in self.voices.iter_mut().filter(|v| v.active) {
+        let voices = self.voices.iter_mut();
+        for v in voices.filter(|v| v.active && v.renders_after_side() == after_side) {
             self.tally.remove(v);
             v.render(
                 &self.set.roots[v.root].samples[v.layer],

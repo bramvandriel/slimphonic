@@ -57,6 +57,8 @@ enum Ev {
     Off(u8),
     Pedal(f64),
     Express(u8, Kind, f64),
+    /// Width, set at the start of the block that holds the frame.
+    Width(f64),
 }
 
 /// `events` at their frames, rendered in blocks cut at `cuts` (the rest in one last block): each
@@ -73,6 +75,7 @@ fn play(set: &Arc<SoundSet>, events: &[(usize, Ev)], cuts: &[usize]) -> (Vec<f32
                 Ev::Off(key) => engine.note_off(key, 0.0, at),
                 Ev::Pedal(value) => engine.set_pedal(value, at),
                 Ev::Express(key, kind, value) => engine.express(key, kind, value, at),
+                Ev::Width(width) => engine.set_width(width),
             }
         }
         let (l, r) = render(&mut engine, end - start);
@@ -472,4 +475,180 @@ fn a_voice_tilt_and_brightness_multiply_in_the_high_frequency_gain() {
         (both - (tilt + bright)).abs() < 1.0,
         "{both} dB against {tilt} + {bright}"
     );
+}
+
+/// Both channels after frame `from`, against another render's, the worst difference.
+fn worst_after(a: &(Vec<f32>, Vec<f32>), b: &(Vec<f32>, Vec<f32>), from: usize) -> f32 {
+    [(&a.0, &b.0), (&a.1, &b.1)]
+        .iter()
+        .flat_map(|(x, y)| x[from..].iter().zip(&y[from..]))
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0, f32::max)
+}
+
+fn widest_step(x: &(Vec<f32>, Vec<f32>)) -> f32 {
+    [&x.0, &x.1]
+        .iter()
+        .flat_map(|c| c.windows(2).map(|w| (w[1] - w[0]).abs()))
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn a_hard_left_note_is_hard_left_at_every_width() {
+    let set = grand();
+    for width in [0.0, 1.0, 1.3] {
+        let got = play(
+            &set,
+            &[
+                (0, Ev::Width(width)),
+                (0, Ev::On(40, 100.0)),
+                (AT, Ev::Express(40, Kind::Pan, 0.0)),
+            ],
+            &[],
+        );
+        assert!(
+            got.1[AT + RAMP..].iter().all(|&s| s == 0.0),
+            "the right is not silent at Width {width}"
+        );
+        assert!(
+            got.0[AT + RAMP..].iter().any(|&s| s != 0.0),
+            "the left is silent at Width {width}"
+        );
+    }
+}
+
+#[test]
+fn a_panned_note_keeps_its_width_narrowing() {
+    let set = grand();
+    let events = |pan: f64| {
+        vec![
+            (0, Ev::Width(0.0)),
+            (0, Ev::On(40, 100.0)),
+            (AT, Ev::Express(40, Kind::Pan, pan)),
+        ]
+    };
+    // Settled well after Width's 20 ms glide and the pan's ramp.
+    let from = 6000;
+    let centred = play(&set, &events(0.5), &[]);
+    let left = play(&set, &events(0.0), &[]);
+    // At Width 0 the note is its own mono (L = R = mid); hard left keeps that mid on the left.
+    assert!(centred.0[from..] == centred.1[from..]);
+    let worst = worst_after(
+        &(left.0.clone(), vec![0.0; TOTAL]),
+        &(centred.0, vec![0.0; TOTAL]),
+        from,
+    );
+    assert!(worst < 1e-6, "the left is off the note's mid by {worst}");
+    assert!(left.0[from..].iter().any(|&s| s != 0.0));
+}
+
+#[test]
+fn pan_returning_to_centre_is_continuous() {
+    let set = grand();
+    let base = [(0, Ev::Width(1.3)), (0, Ev::On(40, 100.0))];
+    let plain = play(&set, &base, &[]);
+    let mut events = base.to_vec();
+    events.push((AT, Ev::Express(40, Kind::Pan, 0.0)));
+    events.push((4000, Ev::Express(40, Kind::Pan, 0.5)));
+    let got = play(&set, &events, &[]);
+    let (step, plain_step) = (widest_step(&got), widest_step(&plain));
+    assert!(
+        step < plain_step + 5e-3,
+        "a jump of {step} against the unpanned note's {plain_step}"
+    );
+    let worst = worst_after(&got, &plain, 4000 + RAMP);
+    assert!(worst < 1e-6, "{worst} off the never-panned render");
+}
+
+#[test]
+fn a_panned_note_renders_the_same_under_block_cuts() {
+    let set = grand();
+    let events = [
+        (0, Ev::Width(1.3)),
+        (0, Ev::On(40, 100.0)),
+        (AT, Ev::Express(40, Kind::Pan, 0.1)),
+        (3001, Ev::Express(40, Kind::Pressure, 0.5)),
+        (5000, Ev::Express(40, Kind::Pan, 0.5)),
+    ];
+    let whole = play(&set, &events, &[]);
+    let cuts: Vec<usize> = (1..TOTAL / 53).map(|k| k * 53).collect();
+    assert!(
+        play(&set, &events, &cuts) == whole,
+        "cut every 53 frames differs"
+    );
+}
+
+#[test]
+fn an_unpanned_note_beside_a_panned_one_is_unchanged() {
+    let set = grand();
+    let a = [(0, Ev::Width(1.3)), (0, Ev::On(40, 100.0))];
+    let b = [(0, Ev::On(52, 80.0)), (AT, Ev::Express(52, Kind::Pan, 0.0))];
+    let both: Vec<_> = a.iter().chain(&b).copied().collect();
+    let only_a = play(&set, &a, &[]);
+    let only_b = play(&set, &[a[0], b[0], b[1]], &[]);
+    let unpanned = play(&set, &[a[0], a[1], b[0]], &[]);
+    let got = play(&set, &both, &[]);
+    // Before the pan both are on the summed bus: bit for bit the unpanned pair.
+    assert!(got.0[..AT] == unpanned.0[..AT] && got.1[..AT] == unpanned.1[..AT]);
+    // After it the neighbour is the pair minus the panned note alone, to float rounding of
+    // the two sums (the panned note joins after the side stage, so not bit for bit).
+    let sum = (
+        only_a.0.iter().zip(&only_b.0).map(|(x, y)| x + y).collect(),
+        only_a.1.iter().zip(&only_b.1).map(|(x, y)| x + y).collect(),
+    );
+    let worst = worst_after(&got, &sum, 0);
+    assert!(worst < 1e-6, "the pair is {worst} off the two notes alone");
+}
+
+#[test]
+fn a_pan_back_to_centre_renders_the_same_under_block_cuts() {
+    let set = grand();
+    for width in [None, Some(1.3)] {
+        let mut events = vec![
+            (0, Ev::On(40, 100.0)),
+            (AT, Ev::Express(40, Kind::Pan, 0.0)),
+            (4000, Ev::Express(40, Kind::Pan, 0.5)),
+        ];
+        if let Some(w) = width {
+            events.insert(0, (0, Ev::Width(w)));
+        }
+        let whole = play(&set, &events, &[]);
+        for step in [53, 1] {
+            let cuts: Vec<usize> = (1..TOTAL / step).map(|k| k * step).collect();
+            assert!(
+                play(&set, &events, &cuts) == whole,
+                "cuts of {step} differ at Width {width:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_restarted_voice_starts_in_the_bus_path_again() {
+    use crate::voice::{Role, Start, Voice};
+    use biquad::BiquadCoeffs;
+    use note_expression::NoteExpressions;
+    let neutral = NoteExpressions::new(RATE as f32);
+    let mut voice = Voice::idle();
+    voice.express(Kind::Pan, 0.0);
+    voice.classify_cut(true);
+    assert!(voice.renders_after_side());
+    voice.start(Start {
+        pos: 0.0,
+        step: 1.0,
+        start_in: 0,
+        ageing: None,
+        damper: 0.0,
+        damper_strength: 0.0,
+        pedal: 0.0,
+        tilt: 0.0,
+        high_pass: BiquadCoeffs::first_order(true, 2000.0, RATE as f32),
+        pair: None,
+        role: Role::Main,
+        pan_x: 0.0,
+        expressions: neutral,
+    });
+    assert!(!voice.renders_after_side());
+    voice.classify_cut(true);
+    assert!(!voice.renders_after_side());
 }

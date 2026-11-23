@@ -69,6 +69,11 @@ impl Ramp {
     pub(crate) fn t(&self, i: usize) -> f32 {
         (self.start as usize + i) as f32 / GRID as f32
     }
+
+    /// The side gain at frame `i` of the stretch.
+    pub(crate) fn side_gain(&self, i: usize) -> f32 {
+        self.from + (self.to - self.from) * self.t(i)
+    }
 }
 
 /// Width's glide.
@@ -149,9 +154,13 @@ pub(crate) fn apply_side(left: &mut [f32], right: &mut [f32], widths: Ramp) {
         return;
     }
     for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
-        let g = widths.from + (widths.to - widths.from) * widths.t(i);
-        let (mid, side) = (0.5 * (*l + *r), 0.5 * (*l - *r));
-        *l = mid + g * side;
-        *r = mid - g * side;
+        (*l, *r) = side_step(*l, *r, widths.side_gain(i));
     }
+}
+
+/// One frame through the M/S side gain `g`: shared by the summed bus and by a voice that
+/// narrows its own sample before its pan.
+pub(crate) fn side_step(l: f32, r: f32, g: f32) -> (f32, f32) {
+    let (mid, side) = (0.5 * (l + r), 0.5 * (l - r));
+    (mid + g * side, mid - g * side)
 }
