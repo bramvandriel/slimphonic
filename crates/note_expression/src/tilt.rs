@@ -19,7 +19,7 @@ impl Tilt {
         }
     }
 
-    /// Clears the filters' memory, at a note-on.
+    /// Clears the filters' memory, so a tilt that starts again after neutral starts clear.
     pub fn reset(&mut self) {
         self.high_pass.iter_mut().for_each(Biquad::reset);
     }

@@ -76,62 +76,73 @@ pub(crate) enum Mode {
     Stretch(Box<KeepTempoStretcher>, f64),
 }
 
-/// How many changes can be in flight through one voice's latency (about 70 ms at 48 kHz).
-const DELAYED_EXPRESSIONS: usize = 96;
+/// How many changes of one kind can be in flight through a voice's latency (about 70 ms at
+/// 48 kHz: a point every 2 ms).
+const IN_FLIGHT: usize = 36;
+const KINDS: usize = 4;
 
-/// A keep-tempo voice's pan, pressure and brightness changes in flight: the audio they act on
-/// is `lead` frames old, so each lands `lead` frames after the host's frame, as the note-off
-/// does. A fixed ring in arrival order, counted on the voice's own frame clock, so nothing is
-/// reordered and no block cut matters. Past [`DELAYED_EXPRESSIONS`] in flight (over a point per
-/// millisecond, the three kinds together) a new change replaces the newest of its kind: a lane
-/// that dense loses points between its ends, never its last value.
+/// A keep-tempo voice's expression changes in flight, one ring per kind. A pan, pressure or
+/// brightness acts on audio `lead` frames old, so it lands `lead` frames after the host's
+/// frame, as the note-off does; a tuning moves the read, so it lands when the read reaches
+/// the output at the same moment (see [`KeepTempoVoice::delay`]). Counted on the voice's own
+/// frame clock, so no block cut matters. A ring that is full replaces its newest entry: a lane
+/// that dense loses points between its ends, and no kind ever loses its last value (the last
+/// push of a kind is in its ring, or overwrote a newer-than-all entry of it there).
 pub(crate) struct DelayedExpressions {
-    /// Output frames this voice has run, counted in its render loop.
-    clock: u64,
-    ring: [(u64, ExpressionKind, f32); DELAYED_EXPRESSIONS],
-    head: usize,
-    len: usize,
+    /// Output frames this voice has run, counted in its render loop; wraps (entries are due
+    /// within a lead, far under 2^31 frames).
+    clock: u32,
+    /// `(due frame, value)`, in due order within a kind.
+    rings: [[(u32, f32); IN_FLIGHT]; KINDS],
+    head: [u8; KINDS],
+    len: [u8; KINDS],
 }
 
 impl DelayedExpressions {
     pub(crate) fn new() -> Self {
         Self {
             clock: 0,
-            ring: [(0, ExpressionKind::Pan, 0.0); DELAYED_EXPRESSIONS],
-            head: 0,
-            len: 0,
+            rings: [[(0, 0.0); IN_FLIGHT]; KINDS],
+            head: [0; KINDS],
+            len: [0; KINDS],
         }
     }
 
-    pub(crate) fn push(&mut self, lead: usize, kind: ExpressionKind, value: f64) {
-        let entry = (self.clock + lead as u64, kind, value as f32);
-        if self.len < DELAYED_EXPRESSIONS {
-            self.ring[(self.head + self.len) % DELAYED_EXPRESSIONS] = entry;
-            self.len += 1;
-            return;
-        }
-        let mut newest = (0..self.len)
-            .rev()
-            .map(|i| (self.head + i) % DELAYED_EXPRESSIONS);
-        if let Some(slot) = newest.find(|&i| self.ring[i].1 == kind) {
-            self.ring[slot].2 = entry.2;
+    /// `kind` takes `value` `delay` frames from now.
+    pub(crate) fn push(&mut self, delay: u32, kind: ExpressionKind, value: f64) {
+        let k = kind as usize;
+        let entry = (self.clock.wrapping_add(delay), value as f32);
+        let (head, len) = (usize::from(self.head[k]), usize::from(self.len[k]));
+        if len < IN_FLIGHT {
+            self.rings[k][(head + len) % IN_FLIGHT] = entry;
+            self.len[k] += 1;
+        } else {
+            self.rings[k][(head + len - 1) % IN_FLIGHT] = entry;
         }
     }
 
-    /// The oldest change due at the current frame, if any.
-    fn pop_due(&mut self) -> Option<(ExpressionKind, f64)> {
-        let (due, kind, value) = self.ring[self.head];
-        if self.len == 0 || due > self.clock {
+    /// Frames until the oldest change of `kind` is due (0 when it is), if one waits.
+    pub(crate) fn due_in(&self, kind: ExpressionKind) -> Option<u32> {
+        let k = kind as usize;
+        let (due, _) = self.rings[k][usize::from(self.head[k])];
+        (self.len[k] > 0).then(|| (due.wrapping_sub(self.clock) as i32).max(0) as u32)
+    }
+
+    /// The oldest change of `kind` due at the current frame, if any.
+    pub(crate) fn pop_due(&mut self, kind: ExpressionKind) -> Option<f64> {
+        let k = kind as usize;
+        if self.due_in(kind)? > 0 {
             return None;
         }
-        self.head = (self.head + 1) % DELAYED_EXPRESSIONS;
-        self.len -= 1;
-        Some((kind, f64::from(value)))
+        let value = self.rings[k][usize::from(self.head[k])].1;
+        self.head[k] = ((usize::from(self.head[k]) + 1) % IN_FLIGHT) as u8;
+        self.len[k] -= 1;
+        Some(f64::from(value))
     }
 
     /// The voice has rendered one more frame.
-    fn next_frame(&mut self) {
-        self.clock += 1;
+    pub(crate) fn next_frame(&mut self) {
+        self.clock = self.clock.wrapping_add(1);
     }
 }
 
@@ -150,11 +161,27 @@ pub(crate) struct KeepTempoVoice {
     /// Output frames before the envelope starts.
     pub(crate) env_lead: usize,
     pub(crate) release_in: Option<usize>,
-    /// Pan, pressure and brightness changes still to land.
+    /// Output frames a mid-note tuning waits to land when the read reaches the output: the
+    /// whole lead unstretched, the lead less the stretcher's delay at this pitch (the
+    /// silence fed first) stretched. Set when the mode is decided.
+    tune_delay: u32,
+    /// Expression changes still to land.
     pub(crate) delayed: DelayedExpressions,
     pub(crate) source_ended: bool,
     /// Output frames until the stretcher's tail is out, once the source has ended.
     pub(crate) drain: Option<usize>,
+}
+
+impl KeepTempoVoice {
+    /// Frames `kind` waits before it lands, or `None` to apply it at once: a tuning before the
+    /// mode is decided is the key's pitch, which decides it.
+    pub(crate) fn delay(&self, kind: ExpressionKind) -> Option<u32> {
+        match (kind, &self.mode) {
+            (ExpressionKind::Tuning, Mode::Unresolved) => None,
+            (ExpressionKind::Tuning, _) => Some(self.tune_delay),
+            _ => Some(self.lead as u32),
+        }
+    }
 }
 
 impl VoicePool {
@@ -226,6 +253,7 @@ impl VoicePool {
                 pre: 0,
                 env_lead: lead,
                 release_in: None,
+                tune_delay: 0,
                 delayed: DelayedExpressions::new(),
                 source_ended: false,
                 drain: None,
@@ -426,10 +454,12 @@ impl Voice {
                 stretcher.0.reset();
                 let wait = (KEEP_TEMPO_MAX_PITCH - pitch).max(0.0) * pool.half_block as f64;
                 kt.pre = (wait / pitch).round() as usize;
+                kt.tune_delay = wait.round() as u32;
                 kt.mode = Mode::Stretch(stretcher, 0.0);
             }
             None => {
                 kt.pre = kt.lead;
+                kt.tune_delay = kt.lead as u32;
                 kt.mode = Mode::Bypass;
             }
         }
@@ -456,7 +486,8 @@ impl Voice {
         let Some(mut kt) = self.kt.take() else {
             return;
         };
-        // Expressions only change between blocks: what is neutral now stays so for this call.
+        // Pan, pressure and brightness land between frames below, and the flags follow; a tuning
+        // lands between chunks, which end where one is due.
         let (mut gains_on, mut tilt_on) = (
             !self.expressions.gains_are_unity(),
             !self.expressions.brightness_is_neutral(),
@@ -466,7 +497,13 @@ impl Voice {
             if self.envelope.is_finished() || kt.drain == Some(0) {
                 break;
             }
-            let b = (n - done).min(CHUNK);
+            while let Some(value) = kt.delayed.pop_due(ExpressionKind::Tuning) {
+                self.expressions.set(ExpressionKind::Tuning, value);
+            }
+            let mut b = (n - done).min(CHUNK);
+            if let Some(due) = kt.delayed.due_in(ExpressionKind::Tuning) {
+                b = b.min(due as usize);
+            }
             let ratio = self.ratio();
             let cutoff_scale = self.cutoff_scale();
             let table = bank.map(|bank| bank.pick(cutoff_scale));
@@ -530,9 +567,15 @@ impl Voice {
                     }
                 }
                 let mut landed = false;
-                while let Some((kind, value)) = kt.delayed.pop_due() {
-                    self.expressions.set(kind, value);
-                    landed = true;
+                for kind in [
+                    ExpressionKind::Pan,
+                    ExpressionKind::Pressure,
+                    ExpressionKind::Brightness,
+                ] {
+                    while let Some(value) = kt.delayed.pop_due(kind) {
+                        self.expressions.set(kind, value);
+                        landed = true;
+                    }
                 }
                 if landed {
                     // Expressions land between frames here, not between blocks.

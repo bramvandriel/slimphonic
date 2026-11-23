@@ -465,6 +465,8 @@ pub(crate) struct PadVoice {
     /// The newest attack's hit number, whose voices (ids from `hit_id`) the note's
     /// expressions reach.
     attack_hit: u64,
+    /// The note-off's release layers' hit number (0 before one), reached by expressions too.
+    release_hit: u64,
     /// The values the note's expressions last took, for a release layer starting later.
     expressed: [(resampling::ExpressionKind, Option<f64>); 4],
     /// The note-on's velocity, for a release layer.
@@ -565,6 +567,7 @@ impl PadVoice {
             widths: Vec::new(),
             layers: Vec::new(),
             attack_hit: 0,
+            release_hit: 0,
             expressed: EXPRESSIONS.map(|kind| (kind, None)),
             last_velocity: 0.0,
             has_off_by: false,
@@ -659,8 +662,10 @@ impl PadVoice {
         }
     }
 
-    /// Marks the layers a hit plays (`release`: the note-off's), advancing
-    /// each one's round robin; returns whether any was picked.
+    /// Takes the hit's number (an attack's resets the note's expressions and drops the
+    /// release hit, even when no layer is picked, so its expressions never reach the previous
+    /// hit still ringing), then marks the layers a hit plays (`release`: the note-off's),
+    /// advancing each one's round robin; returns whether any was picked.
     pub(crate) fn pick(
         &mut self,
         velocity: f32,
@@ -668,9 +673,14 @@ impl PadVoice {
         cc: &[u8; 128],
         rng: &mut XorShift64Star,
     ) -> bool {
+        self.hits = self.hits.wrapping_add(1);
         let velocity = if release {
+            self.release_hit = self.hits;
             self.last_velocity
         } else {
+            self.attack_hit = self.hits;
+            self.release_hit = 0;
+            self.expressed = EXPRESSIONS.map(|kind| (kind, None));
             self.last_velocity = velocity;
             velocity
         };
@@ -742,12 +752,11 @@ impl PadVoice {
         let velocity = self.last_velocity;
         let tune = params.tune_semitones.get().round();
         let mode = params.mode();
-        self.hits = self.hits.wrapping_add(1);
-        let hit = self.hits;
-        if !release {
-            self.attack_hit = hit;
-            self.expressed = EXPRESSIONS.map(|kind| (kind, None));
-        }
+        let hit = if release {
+            self.release_hit
+        } else {
+            self.attack_hit
+        };
         let steal_frames = (STEAL_FADE_SECS * sample_rate).round() as usize;
         for index in 0..self.layers.len() {
             let layer = &self.layers[index];
@@ -831,15 +840,22 @@ impl PadVoice {
     }
 
     /// A note's own pan, tuning, pressure or brightness, on the hit its note-on just
-    /// started (every layer of it, even two on one sample). They come on top of the pad's own Tune and Pan (applied per pad, outside the
+    /// started and the release hit its note-off started (every layer of them, even two on one sample). They come on top of the pad's own Tune and Pan (applied per pad, outside the
     /// voices), and replace an SFZ region's pan, as the note's own.
     pub(crate) fn express(&mut self, kind: resampling::ExpressionKind, value: f64) {
         if let Some(slot) = self.expressed.iter_mut().find(|(k, _)| *k == kind) {
             slot.1 = Some(value);
         }
-        let hit = self.attack_hit;
+        let (attack, release) = (self.attack_hit, self.release_hit);
         for pool in &mut self.pools {
-            pool.express_where(|_, id| hit_of(id).0 == hit, kind, value);
+            pool.express_where(
+                |_, id| {
+                    let hit = hit_of(id).0;
+                    hit == attack || hit == release
+                },
+                kind,
+                value,
+            );
         }
     }
 

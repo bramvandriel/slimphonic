@@ -264,3 +264,72 @@ fn a_release_layer_takes_the_panned_notes_values() {
     assert!((left[1100] - 0.6 * swell).abs() < 1e-3, "{}", left[1100]);
     assert!(right.iter().all(|&s| s == 0.0), "the release is panned too");
 }
+
+#[test]
+fn a_release_layer_takes_an_expression_sent_after_the_note_off() {
+    let dir = temp_dir("pressure_after_off");
+    let (attack, release) = (
+        shaped_wav(&dir, "attack.wav", |_| 0.1),
+        shaped_wav(&dir, "release.wav", |_| 0.5),
+    );
+    let plugin = kit();
+    load(
+        &plugin,
+        0,
+        &[
+            layer(&attack),
+            ClapDrumkitLayer {
+                trigger_release: 1,
+                ..layer(&release)
+            },
+        ],
+    );
+    let (left, _) = run(
+        &plugin,
+        &[
+            On(0, KEY, 1.0),
+            Off(1000, KEY),
+            Expression(1500, KEY, PRESSURE, 1.0),
+        ],
+    );
+    let swell = 10f32.powf(6.0 / 20.0);
+    // Past the 5 ms ramp, both the attack and the release layer are swelled.
+    assert!((left[2000] - 0.6 * swell).abs() < 1e-3, "{}", left[2000]);
+}
+
+#[test]
+fn a_note_on_that_picks_no_layer_leaves_the_hit_still_ringing_alone() {
+    let dir = temp_dir("no_pick");
+    let wav = shaped_wav(&dir, "steady.wav", |_| 0.3);
+    let loud_only = || {
+        let plugin = kit();
+        load(
+            &plugin,
+            0,
+            &[ClapDrumkitLayer {
+                lovel: 100,
+                ..layer(&wav)
+            }],
+        );
+        plugin
+    };
+    // The soft note-on (velocity 0.1 is below the layer's range) starts nothing.
+    let soft = On(1000, KEY, 0.1);
+    let alone = run(&loud_only(), &[On(0, KEY, 1.0), soft]);
+    let panned = run(
+        &loud_only(),
+        &[On(0, KEY, 1.0), soft, Expression(1500, KEY, PAN, 0.0)],
+    );
+    assert_eq!(
+        panned, alone,
+        "the pan belongs to the note that started nothing"
+    );
+    let no_soft = run(
+        &loud_only(),
+        &[On(0, KEY, 1.0), Expression(1500, KEY, PAN, 0.0)],
+    );
+    assert!(
+        no_soft.1[3000] == 0.0 && alone.1[3000] != 0.0,
+        "a pan on the loud hit is heard"
+    );
+}

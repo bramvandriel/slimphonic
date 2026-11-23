@@ -176,8 +176,9 @@ impl NoteExpressions {
         }
     }
 
-    /// Back to neutral, at a note-on.
-    pub fn reset(&mut self) {
+    /// Back to neutral.
+    #[cfg(test)]
+    fn reset(&mut self) {
         *self = Self::neutral(self.ramp_frames);
     }
 
@@ -224,8 +225,8 @@ impl NoteExpressions {
         }
     }
 
-    /// Pan as -1 (left) to 1 (right), for a caller that holds it that way (an SFZ region's).
-    pub fn set_pan(&mut self, pan: f32) {
+    /// Pan as -1 (left) to 1 (right).
+    fn set_pan(&mut self, pan: f32) {
         self.pan = pan.clamp(-1.0, 1.0);
         self.aim_gains();
     }
@@ -304,7 +305,8 @@ impl NoteExpressions {
     }
 
     /// Everything neutral: the voice's output is what it would be with no expressions.
-    pub fn is_neutral(&self) -> bool {
+    #[cfg(test)]
+    fn is_neutral(&self) -> bool {
         self.tune_ratio == 1.0 && self.gains_are_unity() && self.brightness_is_neutral()
     }
 }

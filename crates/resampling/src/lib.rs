@@ -767,11 +767,11 @@ impl Voice {
     }
 
     /// Takes one note expression: at once, or, for a keep-tempo voice, when the audio it acts
-    /// on sounds (its tuning moves the read, which is ahead, so it acts at once).
+    /// on sounds.
     fn express(&mut self, kind: ExpressionKind, value: f64) {
-        match &mut self.kt {
-            Some(kt) if kind != ExpressionKind::Tuning => kt.delayed.push(kt.lead, kind, value),
-            _ => self.expressions.set(kind, value),
+        match self.kt.as_mut().and_then(|kt| Some((kt.delay(kind)?, kt))) {
+            Some((delay, kt)) => kt.delayed.push(delay, kind, value),
+            None => self.expressions.set(kind, value),
         }
     }
 

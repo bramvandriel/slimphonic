@@ -41,12 +41,23 @@ fn render(
     events: &[(usize, ExpressionKind, f64)],
     cuts: &[usize],
 ) -> (Vec<f32>, Vec<f32>) {
+    render_at_pitch(source, keep_tempo, 1.0, events, cuts)
+}
+
+/// [`render`] for a key at `pitch` times the root's (a keep-tempo voice stretches unless it is 1).
+fn render_at_pitch(
+    source: &[f32],
+    keep_tempo: bool,
+    pitch: f32,
+    events: &[(usize, ExpressionKind, f64)],
+    cuts: &[usize],
+) -> (Vec<f32>, Vec<f32>) {
     let mut pool = VoicePool::new(4, RATE);
     if keep_tempo {
         pool.enable_keep_tempo(RATE as u32, 4);
-        pool.note_on_keep_tempo(60, 0, 1.0, held(), 0.0, 0.8, 1.0);
+        pool.note_on_keep_tempo(60, 0, pitch, held(), 0.0, 0.8, 1.0);
     } else {
-        pool.note_on_at(60, 0, 1.0, held(), 0.0, 0.8);
+        pool.note_on_at(60, 0, pitch, held(), 0.0, 0.8);
     }
     let mut points: Vec<usize> = cuts
         .iter()
@@ -246,4 +257,123 @@ fn a_tilt_that_starts_again_after_neutral_starts_from_a_clear_filter() {
     let span = 0..400;
     assert!(l[up..][span.clone()] == l[again..][span.clone()], "left");
     assert!(r[up..][span.clone()] == r[again..][span], "right");
+}
+
+/// The first frame at which `a` departs from `b` by more than `bound`.
+fn onset(a: &[f32], b: &[f32], bound: f32) -> Option<usize> {
+    a.iter().zip(b).position(|(x, y)| (x - y).abs() > bound)
+}
+
+#[test]
+fn a_keep_tempo_tuning_and_pan_sent_together_both_sound_a_lead_later() {
+    let lead = keep_tempo_latency(RATE as u32);
+    let source = sine(40_000);
+    let plain = render(&source, true, &[], &[]);
+    let tuned = render(&source, true, &[(AT, ExpressionKind::Tuning, 12.0)], &[]);
+    let panned = render(&source, true, &[(AT, ExpressionKind::Pan, 0.0)], &[]);
+    // Frames `AT + lead` and the next: the retuned read starts at the lead, its first
+    // frame's own sample is still the old ratio's.
+    let tune_at = onset(&tuned.0, &plain.0, 1e-6).unwrap();
+    let pan_at = onset(&panned.1, &plain.1, 1e-6).unwrap();
+    assert_eq!(pan_at, AT + lead, "pan");
+    assert!(
+        (AT + lead..=AT + lead + 1).contains(&tune_at),
+        "tuning at {tune_at}"
+    );
+}
+
+#[test]
+fn a_keep_tempo_voice_with_tuning_and_pan_is_the_plain_voice_a_lead_late() {
+    let lead = keep_tempo_latency(RATE as u32);
+    let source = noise(13, 40_000);
+    // Not at frame 0: a tuning with the note-on is its starting pitch, which picks the mode.
+    let events: Vec<_> = (1..60)
+        .flat_map(|k| {
+            let at = k * 150;
+            let t = (k % 9) as f64 / 8.0;
+            [
+                (at, ExpressionKind::Tuning, t * 3.0 - 1.0),
+                (at + 7, ExpressionKind::Pan, t),
+            ]
+        })
+        .collect();
+    let plain = render(&source, false, &events, &[]);
+    let kept = render(&source, true, &events, &[]);
+    assert!(kept.0[lead..] == plain.0[..FRAMES - lead], "left");
+    assert!(kept.1[lead..] == plain.1[..FRAMES - lead], "right");
+    let cuts: Vec<usize> = (1..FRAMES).step_by(53).collect();
+    assert_eq!(render(&source, true, &events, &cuts), kept, "block cuts");
+}
+
+/// The first frame at which the 256-frame RMS of `a - b` reaches half of what it settles at (its
+/// RMS over the last 2000 frames): where a change is half arrived, which a stretcher's windows
+/// smear far less than its first departure.
+fn half_arrived(a: &[f32], b: &[f32]) -> usize {
+    let rms = |r: std::ops::Range<usize>| {
+        let sum: f32 = r.clone().map(|i| (a[i] - b[i]).powi(2)).sum();
+        (sum / r.len() as f32).sqrt()
+    };
+    let settled = rms(a.len() - 2000..a.len());
+    (0..a.len() - 256)
+        .find(|&i| rms(i..i + 256) >= settled / 2.0)
+        .unwrap()
+}
+
+#[test]
+fn a_stretched_keep_tempo_tuning_is_half_arrived_near_when_a_pan_sent_with_it_is() {
+    // Below the maximum pitch the read is ahead of the output by less than the lead, so a
+    // tuning landing at once would be early by 1536 (pitch 0.5) or 1280 (0.75) frames. A
+    // semitone keeps the stretcher's own latency (which follows the pitch) from moving much;
+    // the rest of the gap is the stretcher's windows smearing the noise's decorrelation.
+    const TOLERANCE: usize = 400;
+    let source = noise(17, 40_000);
+    for pitch in [0.5, 0.75] {
+        let plain = render_at_pitch(&source, true, pitch, &[], &[]);
+        let up = [(AT, ExpressionKind::Tuning, 1.0)];
+        let tuned = render_at_pitch(&source, true, pitch, &up, &[]);
+        let down = [(AT, ExpressionKind::Pan, 0.0)];
+        let panned = render_at_pitch(&source, true, pitch, &down, &[]);
+        let (tune_at, pan_at) = (
+            half_arrived(&tuned.0, &plain.0),
+            half_arrived(&panned.1, &plain.1),
+        );
+        assert!(
+            tune_at.abs_diff(pan_at) <= TOLERANCE,
+            "pitch {pitch}: tuning {tune_at}, pan {pan_at}"
+        );
+    }
+}
+
+#[test]
+fn a_full_ring_of_one_kind_still_lands_the_last_value_of_every_other() {
+    use crate::keep_tempo::DelayedExpressions;
+    let kinds = [
+        ExpressionKind::Pan,
+        ExpressionKind::Tuning,
+        ExpressionKind::Pressure,
+        ExpressionKind::Brightness,
+    ];
+    for flooded in kinds {
+        let mut ring = DelayedExpressions::new();
+        for k in 0..500 {
+            ring.push(100, flooded, f64::from(k % 7));
+        }
+        for (i, kind) in kinds.into_iter().enumerate() {
+            ring.push(100, kind, 0.25 * (i + 1) as f64);
+        }
+        for _ in 0..100 {
+            ring.next_frame();
+        }
+        for (i, kind) in kinds.into_iter().enumerate() {
+            let mut last = None;
+            while let Some(value) = ring.pop_due(kind) {
+                last = Some(value);
+            }
+            assert_eq!(
+                last,
+                Some(0.25 * (i + 1) as f64),
+                "{kind:?} after {flooded:?}"
+            );
+        }
+    }
 }
