@@ -3,8 +3,8 @@
 //! moving average, applied to audio delayed by the same window), with lookahead, a
 //! delta-monitor mode (ignored while the host renders offline) and dither on top of
 //! `crates/dynamics_core` and `crates/loudness`. Lookahead is latched at `activate`; a
-//! change publishes the wanted latency and asks the host to restart, and until then the
-//! old one keeps running. Implements `clap.state` and `com.slimphonic.dynamics.meter`;
+//! change asks the host to restart, and until then the old latency keeps running and
+//! is the one reported. Implements `clap.state` and `com.slimphonic.dynamics.meter`;
 //! `ui/limiter_ui.rs` computes LUFS host-side from the tapped output. No sidechain port.
 //!
 //! Rebuild after editing:
@@ -22,7 +22,7 @@ use clap_plugin_support::{
     SegmentWalker,
 };
 use dither::TpdfDither;
-use dynamics_core::time_to_coeff;
+use dynamics_core::time_to_coeff_f64;
 use gain_path::{Channel, Curve};
 use std::ffi::{c_char, c_void, CStr};
 
@@ -73,8 +73,8 @@ struct Shared {
     params: [AtomicF32; PARAM_COUNT as usize],
     /// For the meter (main thread).
     last_gain_reduction_db: AtomicF32,
-    /// The latency in effect, published by `activate` and `process` for
-    /// `latency.get` (main thread).
+    /// The latency running, set by `activate` for `latency.get` (main thread): a Lookahead
+    /// change only asks for a restart, and the host reads the new latency after it.
     latency: LatencyCell,
     render: RenderMode,
 }
@@ -142,11 +142,20 @@ fn lookahead_frames(ms: f32, sample_rate: f32) -> usize {
     ((ms.clamp(0.0, MAX_LOOKAHEAD_MS) / 1000.0 * sample_rate).round() as usize).max(1)
 }
 
+/// The latency of a lookahead of `n` frames: the audio is delayed by `n - 1` plus the
+/// detector's group delay.
+fn latency_frames(n: usize) -> u32 {
+    (n - 1 + gain_path::DETECTOR_DELAY) as u32
+}
+
 /// What only the audio-thread callbacks touch (see `Instance::audio_of`).
 struct AudioState {
     sample_rate: f32,
     /// The lookahead in frames, latched by `activate`.
     n: usize,
+    /// The latest wanted latency the host was asked to restart for (or the running one),
+    /// so a change asks once and an unchanged wish never repeats the request.
+    asked_latency: u32,
     curve: Curve,
     release_coef: f64,
     /// Frames since `activate`, for Auto Release's grid.
@@ -175,6 +184,7 @@ impl AudioState {
         let mut state = Self {
             sample_rate,
             n,
+            asked_latency: latency_frames(n),
             curve: Curve::new(0.0, 0.0),
             release_coef: 1.0,
             frame: 0,
@@ -207,20 +217,40 @@ impl AudioState {
         }
     }
 
-    /// The latency of the lookahead the params ask for now (what `latency.get` reports
-    /// before the restart that latches it).
+    /// The latency of the lookahead the params ask for now: what the host's restart will
+    /// latch, never what `latency.get` answers before it.
     fn wanted_latency(&self, shared: &Shared) -> u32 {
         let ms = shared.params[PARAM_LOOKAHEAD as usize].get();
-        (lookahead_frames(ms, self.sample_rate) - 1 + gain_path::DETECTOR_DELAY) as u32
+        latency_frames(lookahead_frames(ms, self.sample_rate))
     }
 
     /// The one-pole factor of a release time in ms.
     fn release_coef_for(&self, release_ms: f32) -> f64 {
-        f64::from(time_to_coeff(release_ms / 1000.0, self.sample_rate))
+        time_to_coeff_f64(f64::from(release_ms) / 1000.0, f64::from(self.sample_rate))
+    }
+
+    /// Asks the host to restart when the params want another latency than the running one;
+    /// once per changed wish (a host that ignores it is asked again at the next change).
+    ///
+    /// # Safety
+    /// `host` is null or the host the plugin was created with.
+    unsafe fn ask_for_restart_on_lookahead_change(
+        &mut self,
+        host: *const ClapHost,
+        shared: &Shared,
+    ) {
+        let wanted = self.wanted_latency(shared);
+        if wanted == self.asked_latency {
+            return;
+        }
+        self.asked_latency = wanted;
+        if wanted != self.active_latency() && !host.is_null() {
+            ((*host).request_restart)(host);
+        }
     }
 
     fn active_latency(&self) -> u32 {
-        (self.n - 1 + gain_path::DETECTOR_DELAY) as u32
+        latency_frames(self.n)
     }
 
     /// Auto Release: the release time follows how hard the gain is working, re-read on
@@ -314,7 +344,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             // No audio to render: every event still lands in the atomics, and the
             // state is re-derived (`state_load`/`flush` only write the atomics).
             inst.apply_params(shared, 0..inst.events.len());
-            shared.latency.publish(host, inst.wanted_latency(shared));
+            inst.ask_for_restart_on_lookahead_change(host, shared);
             return CLAP_PROCESS_CONTINUE;
         }
         let output = &mut *proc.audio_outputs;
@@ -325,7 +355,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             out_l.fill(0.0);
             out_r.fill(0.0);
             inst.apply_params(shared, 0..inst.events.len());
-            shared.latency.publish(host, inst.wanted_latency(shared));
+            inst.ask_for_restart_on_lookahead_change(host, shared);
             return CLAP_PROCESS_CONTINUE;
         }
         let main_in = &*proc.audio_inputs;
@@ -386,7 +416,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 .last_gain_reduction_db
                 .set(((inst.applied_db.0 + inst.applied_db.1) * 0.5) as f32);
         }
-        shared.latency.publish(host, inst.wanted_latency(shared));
+        inst.ask_for_restart_on_lookahead_change(host, shared);
 
         // Once the gain is back at rest (no reduction), quiet in and out is
         // all the host needs to stop calling; asleep mid-release, it would

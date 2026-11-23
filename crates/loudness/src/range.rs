@@ -38,7 +38,7 @@ pub fn max_short_term(sub_blocks: &[f64]) -> f64 {
 
 /// Loudness range in LU, EBU Tech 3342: the 3 s windows above -70 LUFS,
 /// then those above -20 LU under the power mean of the first set; the 95th
-/// percentile minus the 10th (linear between ranks). `None` under 3 s of
+/// percentile minus the 10th (nearest rank: the sorted level at the rounded index). `None` under 3 s of
 /// input (no window) or when no window passes the gates.
 pub fn loudness_range(sub_blocks: &[f64]) -> Option<f64> {
     let mean_squares: Vec<f64> = window_mean_squares(sub_blocks)
@@ -55,11 +55,6 @@ pub fn loudness_range(sub_blocks: &[f64]) -> Option<f64> {
         .filter(|&l| l > relative)
         .collect();
     levels.sort_by(f64::total_cmp);
-    let at = |p: f64| {
-        let rank = p * (levels.len() - 1) as f64;
-        let (lo, frac) = (rank.floor() as usize, rank.fract());
-        let hi = (lo + 1).min(levels.len() - 1);
-        levels[lo] + (levels[hi] - levels[lo]) * frac
-    };
+    let at = |p: f64| levels[(p * (levels.len() - 1) as f64).round() as usize];
     Some(at(0.95) - at(0.10))
 }

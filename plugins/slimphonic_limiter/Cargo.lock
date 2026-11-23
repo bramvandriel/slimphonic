@@ -80,6 +80,7 @@ dependencies = [
  "clap_plugin_support",
  "clap_test_host",
  "decibel",
+ "delay_line",
  "dither",
  "dynamics_core",
  "loudness",

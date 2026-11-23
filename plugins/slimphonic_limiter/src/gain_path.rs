@@ -9,6 +9,7 @@
 //! was held for. Every `m(k)` of that mean has a window containing that frame, so the
 //! mean is at or below its required gain.
 
+use delay_line::DelayLine;
 use dynamics_core::{GainComputer, MovingAverage, PeakHoldWindow, MIN_GAIN_DB};
 use loudness::TruePeak;
 
@@ -37,7 +38,9 @@ impl Curve {
     }
 
     /// The gain (dB) a frame at `level` (linear) needs, in `MIN_GAIN_DB..=0`; a non-finite
-    /// level counts as the lowest gain, so it cannot poison the minimum and average.
+    /// level counts as the lowest gain, so it cannot poison the minimum and average. A
+    /// finite level above about +199 dBFS also needs more than `MIN_GAIN_DB`: the clamp
+    /// wins and the ceiling is not held there.
     pub fn required_db(&self, level: f32) -> f64 {
         if level < self.below_linear {
             return 0.0;
@@ -52,10 +55,13 @@ impl Curve {
 }
 
 pub struct Channel {
-    /// The sanitised input, `ring[pos]` the newest.
-    ring: Vec<f32>,
-    pos: usize,
+    /// The sanitised input: the detector's tap and the audio's tap are two reads of it
+    /// (integer reads only, so the audio comes out bit for bit).
+    line: DelayLine,
     detector: TruePeak,
+    /// The detector's last reading: it covers its sample and the interval after it, so a
+    /// sample's gain also needs the reading before, which covers the interval ahead of it.
+    previous_peak: f32,
     hold: PeakHoldWindow,
     average: MovingAverage,
     released: f64,
@@ -67,9 +73,9 @@ impl Channel {
     /// Everything a lookahead of up to `max_n` frames needs, allocated here only.
     pub fn new(max_n: usize) -> Self {
         Self {
-            ring: vec![0.0; max_n + DETECTOR_DELAY],
-            pos: 0,
+            line: DelayLine::new(max_n + DETECTOR_DELAY),
             detector: TruePeak::new(),
+            previous_peak: 0.0,
             hold: PeakHoldWindow::new(max_n),
             average: MovingAverage::new(max_n),
             released: 0.0,
@@ -80,7 +86,7 @@ impl Channel {
     /// Latches the lookahead to `n` frames and forgets everything.
     pub fn latch(&mut self, n: usize) {
         debug_assert!(
-            n + DETECTOR_DELAY <= self.ring.len(),
+            n + DETECTOR_DELAY <= self.line.capacity(),
             "lookahead past the delay line"
         );
         self.delay = n - 1 + DETECTOR_DELAY;
@@ -90,17 +96,12 @@ impl Channel {
     }
 
     pub fn reset(&mut self) {
-        self.ring.fill(0.0);
-        self.pos = 0;
+        self.line.reset();
         self.detector.reset();
+        self.previous_peak = 0.0;
         self.hold.reset();
         self.average.reset();
         self.released = 0.0;
-    }
-
-    fn tap(&self, back: usize) -> f32 {
-        let len = self.ring.len();
-        self.ring[(self.pos + len - back) % len]
     }
 
     /// Takes one input sample (an inf or NaN counts as silence, so it cannot poison the
@@ -108,14 +109,14 @@ impl Channel {
     /// The detector always runs, so a True Peak switch never meets a stale history.
     pub fn required_db(&mut self, x: f32, true_peak: bool, curve: &Curve) -> f64 {
         let x = if x.is_finite() { x } else { 0.0 };
-        self.pos = (self.pos + 1) % self.ring.len();
-        self.ring[self.pos] = x;
+        self.line.write(x);
         let peak = self.detector.push(x);
         let level = if true_peak {
-            peak
+            peak.max(self.previous_peak)
         } else {
-            self.tap(DETECTOR_DELAY).abs()
+            self.line.read_int(DETECTOR_DELAY + 1).abs()
         };
+        self.previous_peak = peak;
         curve.required_db(level)
     }
 
@@ -133,6 +134,6 @@ impl Channel {
 
     /// The input the gain returned by `smooth` belongs to.
     pub fn delayed(&self) -> f32 {
-        self.tap(self.delay)
+        self.line.read_int(self.delay + 1)
     }
 }

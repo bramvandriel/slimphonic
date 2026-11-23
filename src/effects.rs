@@ -1366,6 +1366,13 @@ pub enum TapLayout {
     Stereo,
 }
 
+/// The lanes one signal of a tap occupies: a single lane or a left and right pair.
+#[derive(Clone, Copy)]
+enum Signal {
+    One(usize),
+    Pair(usize, usize),
+}
+
 impl TapLayout {
     /// Values per frame.
     pub fn lanes(self) -> usize {
@@ -1377,19 +1384,19 @@ impl TapLayout {
     }
 
     /// The lanes the input is captured into: one (a downmix) or a left and right pair.
-    fn pre(self) -> &'static [usize] {
+    fn pre(self) -> Signal {
         if self == Self::Stereo {
-            &[0, 1]
+            Signal::Pair(0, 1)
         } else {
-            &[0]
+            Signal::One(0)
         }
     }
 
-    fn post(self) -> &'static [usize] {
+    fn post(self) -> Signal {
         if self == Self::Stereo {
-            &[2, 3]
+            Signal::Pair(2, 3)
         } else {
-            &[1]
+            Signal::One(1)
         }
     }
 
@@ -1458,17 +1465,16 @@ impl SpectrumRing {
     }
 
     /// The one mono accessor: the latest `n` values of the signal on
-    /// `lanes`, oldest first. One lane is read as stored (bit for bit what
+    /// `signal`, oldest first. One lane is read as stored (bit for bit what
     /// a mono tap always gave); a pair is `(L + R) / 2`, which for a
     /// stereo buffer is the same f32 operations the old downmix did.
-    fn copy_signal(&self, lanes: &[usize], out: &mut [f32], n: usize) {
+    fn copy_signal(&self, signal: Signal, out: &mut [f32], n: usize) {
         let start = (self.write_pos + SPECTRUM_RING_CAPACITY - n) % SPECTRUM_RING_CAPACITY;
         for (i, out_i) in out.iter_mut().enumerate().take(n) {
             let at = (start + i) % SPECTRUM_RING_CAPACITY;
-            *out_i = match *lanes {
-                [l, r] => (self.lanes[l][at] + self.lanes[r][at]) / 2.0,
-                [l] => self.lanes[l][at],
-                _ => 0.0,
+            *out_i = match signal {
+                Signal::Pair(l, r) => (self.lanes[l][at] + self.lanes[r][at]) / 2.0,
+                Signal::One(l) => self.lanes[l][at],
             };
         }
     }
@@ -1501,7 +1507,7 @@ impl SpectrumRing {
         }
         if let Some(out) = sidechain_out {
             match self.layout.sidechain() {
-                Some(lane) => self.copy_signal(&[lane], out, n),
+                Some(lane) => self.copy_signal(Signal::One(lane), out, n),
                 None => out[..n].fill(0.0),
             }
         }
@@ -1585,10 +1591,10 @@ impl SpectrumTap {
         })
     }
 
-    /// Writes `buffer` into the scratch lanes `lanes`: one lane takes the
+    /// Writes `buffer` into the scratch lanes of `signal`: one lane takes the
     /// per-frame mean of the channels, two take the first channel pair (a
     /// one-channel buffer fills both); returns how many frames it wrote.
-    fn capture_lanes(&self, lanes: &[usize], buffer: &[f32], channels: usize) -> Option<usize> {
+    fn capture_lanes(&self, signal: Signal, buffer: &[f32], channels: usize) -> Option<usize> {
         if channels == 0 {
             return None;
         }
@@ -1598,13 +1604,12 @@ impl SpectrumTap {
             .chunks_exact(channels)
             .zip(scratch.chunks_exact_mut(self.layout.lanes()))
         {
-            match *lanes {
-                [lane] => slot[lane] = frame.iter().sum::<f32>() / channels as f32,
-                [left, right] => {
+            match signal {
+                Signal::One(lane) => slot[lane] = frame.iter().sum::<f32>() / channels as f32,
+                Signal::Pair(left, right) => {
                     slot[left] = frame[0];
                     slot[right] = frame[channels.min(2) - 1];
                 }
-                _ => {}
             }
             frames += 1;
         }
@@ -1628,7 +1633,7 @@ impl SpectrumTap {
             .store(sidechain.is_some(), Ordering::Relaxed);
         match sidechain {
             Some(signal) => {
-                self.capture_lanes(&[lane], signal, channels);
+                self.capture_lanes(Signal::One(lane), signal, channels);
             }
             None => {
                 if let Ok(mut scratch) = self.frames_scratch.try_lock_ignore_poison() {
@@ -1730,8 +1735,8 @@ impl SpectrumTap {
                 right: vec![0.0; wanted],
                 mono_source: self.block_channels.load(Ordering::Relaxed) == 1,
             };
-            history.copy_signal(&[2], &mut stereo.left, wanted);
-            history.copy_signal(&[3], &mut stereo.right, wanted);
+            history.copy_signal(Signal::One(2), &mut stereo.left, wanted);
+            history.copy_signal(Signal::One(3), &mut stereo.right, wanted);
             slice.stereo = Some(stereo);
         }
         slice

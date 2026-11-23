@@ -79,11 +79,83 @@ fn sample_peak(block: &(Vec<f32>, Vec<f32>)) -> f32 {
         .fold(0.0, |m, x| m.max(x.abs()))
 }
 
+/// `input` followed by silence longer than the longest delay (10 ms at 192 kHz plus 8
+/// frames), so the output holds every input frame and ends in silence, not mid-wave
+/// (a cut-off wave reads as a step, whose ringing a meter would count).
+fn with_tail(input: Stereo) -> Stereo {
+    let tail = [0.0f32; 2048];
+    (
+        [input.0.as_slice(), &tail].concat(),
+        [input.1.as_slice(), &tail].concat(),
+    )
+}
+
+/// The output's true peak by the production detector, flushed with zeros so the last
+/// frames are read too.
 fn true_peak(block: &(Vec<f32>, Vec<f32>)) -> f32 {
     [&block.0, &block.1]
         .into_iter()
-        .map(|c| TruePeak::new().process(c))
+        .map(|c| {
+            let mut detector = TruePeak::new();
+            let flushed = [c.as_slice(), &[0.0; TruePeak::GROUP_DELAY_FRAMES]].concat();
+            detector.process(&flushed)
+        })
         .fold(0.0, f32::max)
+}
+
+/// Taps per side of the long interpolator's sinc: 128 per phase.
+const LONG_HALF_TAPS: i64 = 64;
+
+/// The true peak by an 8x Blackman-windowed sinc interpolator of 128 taps per phase, a
+/// meter independent of the 48-tap one the limiter's detector uses.
+fn long_true_peak(block: &(Vec<f32>, Vec<f32>)) -> f32 {
+    let sinc = |u: f64| {
+        if u == 0.0 {
+            1.0
+        } else {
+            (std::f64::consts::PI * u).sin() / (std::f64::consts::PI * u)
+        }
+    };
+    let window = |u: f64| {
+        let t = (u / LONG_HALF_TAPS as f64 + 1.0) * 0.5;
+        0.42 - 0.5 * (std::f64::consts::TAU * t).cos()
+            + 0.08 * (2.0 * std::f64::consts::TAU * t).cos()
+    };
+    let phases: Vec<Vec<f64>> = (1..8)
+        .map(|p| {
+            (1 - LONG_HALF_TAPS..=LONG_HALF_TAPS)
+                .map(|k| {
+                    let u = k as f64 - p as f64 / 8.0;
+                    sinc(u) * window(u)
+                })
+                .collect()
+        })
+        .collect();
+    let mut peak = 0.0f64;
+    for channel in [&block.0, &block.1] {
+        let at = |i: i64| {
+            if (0..channel.len() as i64).contains(&i) {
+                f64::from(channel[i as usize])
+            } else {
+                0.0
+            }
+        };
+        for i in 0..channel.len() as i64 {
+            peak = peak.max(at(i).abs());
+            // A sample with nothing near it cannot hold an inter-sample peak.
+            if (i - LONG_HALF_TAPS..=i + LONG_HALF_TAPS).all(|j| at(j) == 0.0) {
+                continue;
+            }
+            for taps in &phases {
+                let y: f64 = (1 - LONG_HALF_TAPS..=LONG_HALF_TAPS)
+                    .zip(taps)
+                    .map(|(k, h)| at(i + k) * h)
+                    .sum();
+                peak = peak.max(y.abs());
+            }
+        }
+    }
+    peak as f32
 }
 
 fn db(linear: f32) -> f64 {
@@ -217,19 +289,21 @@ const SUBSET: [(f64, f64, f64, f64, f64, bool, bool); 10] = [
 ];
 
 /// With the output's sample peak at or below the ceiling always, and (True Peak on) its
-/// true peak within 0.1 dB of it from 3 ms of lookahead and 0.3 dB at 1 ms.
+/// true peak within 0.1 dB of it from 3 ms of lookahead, 0.3 dB at 1 ms and 0.85 dB at 0 ms
+/// (one frame: nothing smooths the gain between neighbours; the worst measured is 0.80 dB).
 #[test]
 fn the_ceiling_holds_at_every_setting() {
     let ceiling = ceiling_linear(CEILING_DB);
     let mut worst: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
     for (rate, la, rel, knee, link, auto, tp) in SUBSET {
         for (name, input) in signals(rate) {
+            let input = with_tail(input);
             let rig = Rig::new(rate, &settings(CEILING_DB, la, rel, knee, link, auto, tp));
             let out = rig.run(&input, 480, &[]);
             let (sample, true_) = (sample_peak(&out), true_peak(&out));
             let entry = worst.entry(name).or_insert((-99.0, -99.0));
             entry.0 = entry.0.max(db(sample));
-            if tp && la >= 1.0 {
+            if tp {
                 entry.1 = entry.1.max(db(true_));
             }
             let context = format!("{name} at {rate} Hz, lookahead {la}, release {rel}, knee {knee}, link {link}, auto {auto}, tp {tp}");
@@ -238,8 +312,14 @@ fn the_ceiling_holds_at_every_setting() {
                 "sample peak {} dB: {context}",
                 db(sample)
             );
-            if tp && la >= 1.0 {
-                let margin = if la >= 3.0 { 0.1 } else { 0.3 };
+            if tp {
+                let margin = if la >= 3.0 {
+                    0.1
+                } else if la >= 1.0 {
+                    0.3
+                } else {
+                    0.85
+                };
                 assert!(
                     db(true_) <= CEILING_DB + margin,
                     "true peak {} dB: {context}",
@@ -278,8 +358,50 @@ fn a_non_finite_level_is_the_lowest_gain_and_a_huge_one_is_clamped() {
     }
 }
 
-/// A new Ceiling takes effect from N + 7 frames after its event; before N - 1 frames the old
-/// one still holds.
+/// Drums, clicks and noise, measured by a 128-tap 8x interpolator written here, not the
+/// detector the limiter itself reads with: the output stays within 0.3 dB of the ceiling.
+/// Fails today for drums (+0.9 dB over) and white noise (+2.1 dB over): the production
+/// detector's 48 taps roll off near Nyquist and miss what a long interpolator finds (the
+/// plan's known limit, a longer `TruePeak` filter); run it with `--ignored` to see figures.
+#[test]
+#[ignore = "known limit of the 48-tap TruePeak detector: drums +0.9 dB, white noise +2.1 dB"]
+fn the_true_peak_agrees_with_a_long_interpolator() {
+    let rate = 48_000.0;
+    // The meter itself: a full-scale fs/4 sine at 45 degrees has samples at 0.707 and a peak of 1.
+    let quarter = with_tail(stereo(
+        (0..400)
+            .map(|i| {
+                (std::f64::consts::FRAC_PI_2 * i as f64 + std::f64::consts::FRAC_PI_4).sin() as f32
+            })
+            .collect(),
+    ));
+    assert!(
+        (long_true_peak(&quarter) - 1.0).abs() < 0.02,
+        "{}",
+        long_true_peak(&quarter)
+    );
+    for (name, input) in signals(rate) {
+        if !["drums", "clicks", "white noise"].contains(&name) {
+            continue;
+        }
+        for la in [3.0, 10.0] {
+            let rig = Rig::new(
+                rate,
+                &settings(CEILING_DB, la, 100.0, 0.0, 100.0, false, true),
+            );
+            let out = rig.run(&with_tail(input.clone()), 480, &[]);
+            let (long, short) = (db(long_true_peak(&out)), db(true_peak(&out)));
+            println!("[long] {name:12} lookahead {la:4}: long meter {long:+.4} dB, 48-tap meter {short:+.4} dB");
+            assert!(
+                long <= CEILING_DB + 0.3,
+                "{name}, lookahead {la}: {long} dB by the long interpolator"
+            );
+        }
+    }
+}
+
+/// A new Ceiling takes effect from N - 1 frames after its event (the frame the average's
+/// window first holds it); before that the old one still holds.
 #[test]
 fn a_ceiling_knee_link_or_true_peak_step_mid_block_still_holds() {
     let (rate, la) = (48_000.0, 3.0);
@@ -297,7 +419,7 @@ fn a_ceiling_knee_link_or_true_peak_step_mid_block_still_holds() {
             ceiling_linear(old),
         );
         let after = (
-            sample_peak(&(out.0[at + n + 7..].to_vec(), out.1[at + n + 7..].to_vec())),
+            sample_peak(&(out.0[at + n - 1..].to_vec(), out.1[at + n - 1..].to_vec())),
             ceiling_linear(new),
         );
         assert!(
@@ -342,11 +464,84 @@ fn a_lookahead_step_keeps_holding_until_the_restart() {
         "the host was not asked to restart"
     );
     let wanted = (frames_for(10.0, rate) - 1 + 8) as u32;
-    assert_eq!(rig.plugin.latency(), Some(wanted));
     rig.restart();
     assert_eq!(rig.plugin.latency(), Some(wanted));
     let out = rig.run(&loud(), 1000, &[]);
     assert!(sample_peak(&out) <= ceiling + TOLERANCE);
+}
+
+/// An impulse's frame in the output, 100 frames in.
+fn impulse_out_at(rig: &Rig, events: &[(usize, u32, f64)]) -> usize {
+    let mut impulse = vec![0.0f32; 2000];
+    impulse[100] = 0.01;
+    let out = rig.run(&(impulse.clone(), impulse), 256, events);
+    out.0
+        .iter()
+        .position(|&x| x != 0.0)
+        .expect("the impulse comes out")
+}
+
+/// After a Lookahead change `latency.get` and the audio keep the running latency until the
+/// host restarts; the host is asked once per changed wish, and not at all for one that is
+/// already running.
+#[test]
+fn the_latency_reported_is_the_one_running_until_the_restart() {
+    let rate = 48_000.0;
+    let latency_for = |ms: f64| (frames_for(ms, rate) - 1 + 8) as u32;
+    let rig = Rig::new(rate, &settings(-1.0, 3.0, 100.0, 0.0, 100.0, false, true));
+    let asked = || rig.plugin.restart_requests();
+    let start = asked();
+    assert_eq!(
+        impulse_out_at(&rig, &[(0, PARAM_LOOKAHEAD, 10.0)]),
+        100 + latency_for(3.0) as usize
+    );
+    assert_eq!(rig.plugin.latency(), Some(latency_for(3.0)));
+    assert_eq!(asked(), start + 1, "asked once, over many blocks");
+    // The host ignored it and the wish changes again: asked again, for the new wish only.
+    impulse_out_at(&rig, &[(0, PARAM_LOOKAHEAD, 1.0)]);
+    assert_eq!(
+        (asked(), rig.plugin.latency()),
+        (start + 2, Some(latency_for(3.0)))
+    );
+    // Back to what runs: nothing to restart for.
+    impulse_out_at(&rig, &[(0, PARAM_LOOKAHEAD, 3.0)]);
+    assert_eq!(asked(), start + 2);
+    impulse_out_at(&rig, &[(0, PARAM_LOOKAHEAD, 10.0)]);
+    rig.restart();
+    assert_eq!(rig.plugin.latency(), Some(latency_for(10.0)));
+    assert_eq!(impulse_out_at(&rig, &[]), 100 + latency_for(10.0) as usize);
+}
+
+/// The release is a one-pole fall of the gain reduction in dB, whose time constant is the
+/// Release value even at 2000 ms and 192 kHz, where the `f32` coefficient is 2 % off.
+#[test]
+fn a_two_second_release_at_192_khz_decays_to_one_over_e_in_two_seconds() {
+    let (rate, release_ms) = (192_000.0, 2000.0);
+    let (impulse_at, delay) = (1000, 8);
+    let frames = impulse_at + delay + (rate * 2.2) as usize;
+    let mut level = vec![0.01f32; frames];
+    level[impulse_at] = 2.0;
+    let rig = Rig::new(
+        rate,
+        &settings(-1.0, 0.0, release_ms, 0.0, 100.0, false, false),
+    );
+    let out = rig.run(&(level.clone(), level), 4096, &[]).0;
+    let reduction_db = |j: usize| 20.0 * (out[j] as f64 / 0.01).log10();
+    let first = reduction_db(impulse_at + delay + 1);
+    let one_over_e = first / std::f64::consts::E;
+    // Time zero is the first frame of the fall, where the reduction is `first`.
+    let crossing = (impulse_at + delay + 1..frames)
+        .find(|&j| reduction_db(j) >= one_over_e)
+        .expect("the gain recovers");
+    let seconds = (crossing - (impulse_at + delay + 1)) as f64 / rate;
+    println!(
+        "[release] 1/e after {seconds:.4} s (want {})",
+        release_ms / 1000.0
+    );
+    assert!(
+        (seconds / (release_ms / 1000.0) - 1.0).abs() < 1e-3,
+        "{seconds} s"
+    );
 }
 
 /// Auto Release reads the applied gain on a fixed frame grid, so the host's block size

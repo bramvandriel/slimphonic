@@ -1213,60 +1213,6 @@ mod latency_refresh_tests {
     use crate::effects::EffectSlot;
     use crate::plugin_source::PluginSource;
 
-    /// The Limiter changes latency with its Lookahead param while it
-    /// processes and asks for a restart (it cannot call `latency.changed`
-    /// there), so the slot's atomic follows through the main-thread half,
-    /// whether the change was announced or only polled. The processor is
-    /// never locked.
-    #[test]
-    fn a_slot_latency_follows_a_plugin_that_changes_it_while_processing() {
-        let file = crate::plugin_library::bundled_clap("slimphonic_limiter", "limiter.clap");
-        let info = plugins_in_file(&file)
-            .unwrap_or_default()
-            .into_iter()
-            .next()
-            .expect("the bundled Limiter");
-        let (mut effect, controls) = instantiate(&info, 48_000, 256).expect("loads");
-        let lookahead = controls
-            .iter()
-            .position(|c| c.has_name("Lookahead"))
-            .expect("a Lookahead param");
-        let heavy = |effect: &mut Box<dyn Effect>, value: f32| {
-            controls[lookahead].value.set(value);
-            let mut block = vec![0.0f32; 256 * 2];
-            effect.process(&mut block, 2, 48_000);
-        };
-        heavy(&mut effect, 0.0);
-        let source = PluginSource::Clap {
-            path: info.path.clone(),
-            plugin_id: info.plugin_id.clone(),
-        };
-        let slot = EffectSlot::new("Limiter".into(), source, controls.clone(), effect, None);
-        let low = slot.latency.load(Ordering::Relaxed);
-
-        // Held throughout, as the audio thread would.
-        let mut processor = slot.processor.lock_for_test();
-        heavy(&mut processor, 10.0);
-        slot.with_clap_main_thread(|main| {
-            main.core
-                .host_data
-                .readouts
-                .request_attention(crate::plugin_readouts::ATTENTION_LATENCY)
-        });
-        slot.refresh_latency();
-        let announced = slot.latency.load(Ordering::Relaxed);
-        assert!(announced > low, "an announced change is re-queried at once");
-
-        heavy(&mut processor, 0.0);
-        std::thread::sleep(LATENCY_POLL_INTERVAL);
-        slot.refresh_latency();
-        assert_eq!(
-            slot.latency.load(Ordering::Relaxed),
-            low,
-            "polled after the interval"
-        );
-    }
-
     /// A plugin that changes its latency without a word (no restart, no
     /// `latency.changed`) is only noticed by the poll: the slot keeps the old
     /// number until `LATENCY_POLL_INTERVAL` has passed, an announcement

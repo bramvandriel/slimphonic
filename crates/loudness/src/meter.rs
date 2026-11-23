@@ -37,15 +37,12 @@ pub struct LoudnessMeter {
     subs_done: u64,
     next_sub_end: u64,
     frames: u64,
-    /// The last sub-blocks: (per-channel sums of squares, frames).
-    recent: std::collections::VecDeque<(Vec<f64>, u64)>,
-    /// Mean square (channels summed) of every 400 ms block.
-    blocks: Vec<f64>,
     sample_peak: f32,
     true_peak: f32,
     peaks: Vec<TruePeak>,
     /// Mean square (channels summed) of every 100 ms sub-block: the one
-    /// history the 400 ms blocks, short-term and range all read from.
+    /// history the 400 ms blocks (the mean of four in a row), short-term and range all
+    /// read from.
     sub_means: Vec<f64>,
 }
 
@@ -64,8 +61,6 @@ impl LoudnessMeter {
             subs_done: 0,
             next_sub_end: (rate + 5) / 10,
             frames: 0,
-            recent: std::collections::VecDeque::new(),
-            blocks: Vec::new(),
             sample_peak: 0.0,
             true_peak: 0.0,
             peaks: (0..channels).map(|_| TruePeak::new()).collect(),
@@ -95,22 +90,15 @@ impl LoudnessMeter {
         let sub_frames = self.sub_frames as f64;
         self.sub_means
             .push(self.sub_sums.iter().map(|s| s / sub_frames).sum());
-        self.recent
-            .push_back((self.sub_sums.clone(), self.sub_frames));
         self.sub_sums.iter_mut().for_each(|s| *s = 0.0);
         self.sub_frames = 0;
         self.subs_done += 1;
         self.next_sub_end = ((self.subs_done + 1) * self.sample_rate + 5) / 10;
-        if self.recent.len() > SUB_BLOCKS_PER_BLOCK {
-            self.recent.pop_front();
-        }
-        if self.recent.len() == SUB_BLOCKS_PER_BLOCK {
-            let frames: u64 = self.recent.iter().map(|(_, n)| n).sum();
-            let z: f64 = (0..self.channels)
-                .map(|c| self.recent.iter().map(|(sums, _)| sums[c]).sum::<f64>() / frames as f64)
-                .sum();
-            self.blocks.push(z);
-        }
+    }
+
+    /// Mean square of every 400 ms block: four sub-blocks in a row, stepped by one.
+    fn blocks(&self) -> impl Iterator<Item = f64> + '_ {
+        self.sub_means.windows(SUB_BLOCKS_PER_BLOCK).map(block_mean)
     }
 
     /// Integrated loudness of everything fed so far, in LUFS: the 400 ms
@@ -121,12 +109,7 @@ impl LoudnessMeter {
             let (sum, n) = blocks.fold((0.0, 0usize), |(s, n), z| (s + z, n + 1));
             (n > 0).then(|| sum / n as f64)
         };
-        let above_absolute = || {
-            self.blocks
-                .iter()
-                .copied()
-                .filter(|&z| lufs(z) > ABSOLUTE_GATE_LUFS)
-        };
+        let above_absolute = || self.blocks().filter(|&z| lufs(z) > ABSOLUTE_GATE_LUFS);
         let Some(ungated) = mean(&mut above_absolute()) else {
             return f64::NEG_INFINITY;
         };
@@ -139,7 +122,9 @@ impl LoudnessMeter {
 
     /// Loudness of the latest complete 400 ms block (momentary), if any.
     pub fn momentary_lufs(&self) -> Option<f64> {
-        self.blocks.last().map(|&z| lufs(z))
+        self.sub_means
+            .last_chunk::<SUB_BLOCKS_PER_BLOCK>()
+            .map(|w| lufs(block_mean(w)))
     }
 
     /// Loudness of the last 3 s in LUFS (EBU Tech 3341 short-term); `-inf`
@@ -161,7 +146,9 @@ impl LoudnessMeter {
 
     /// Complete 400 ms blocks measured so far.
     pub fn block_count(&self) -> usize {
-        self.blocks.len()
+        self.sub_means
+            .len()
+            .saturating_sub(SUB_BLOCKS_PER_BLOCK - 1)
     }
 
     /// Highest sample magnitude fed so far, linear.
@@ -184,6 +171,10 @@ impl LoudnessMeter {
     pub fn true_peak_dbtp(&self) -> f64 {
         to_db(self.true_peak)
     }
+}
+
+fn block_mean(sub_means: &[f64]) -> f64 {
+    sub_means.iter().sum::<f64>() / SUB_BLOCKS_PER_BLOCK as f64
 }
 
 fn to_db(linear: f32) -> f64 {

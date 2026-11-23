@@ -230,6 +230,15 @@ pub fn time_to_coeff(time_secs: f32, sample_rate: f32) -> f32 {
     (-1.0 / (time_secs * sample_rate)).exp()
 }
 
+/// [`time_to_coeff`] in `f64`, for a long time at a high rate (2 s at 192 kHz is about 2 %
+/// off in `f32`); a separate formula so the `f32` one's results stay bit for bit.
+pub fn time_to_coeff_f64(time_secs: f64, sample_rate: f64) -> f64 {
+    if time_secs <= 0.0 || sample_rate <= 0.0 {
+        return 0.0;
+    }
+    (-1.0 / (time_secs * sample_rate)).exp()
+}
+
 /// How much slower the program-dependent slow follower attacks and
 /// releases than the fast one.
 pub const SLOW_FOLLOWER_FACTOR: f32 = 10.0;
@@ -748,7 +757,7 @@ impl DynamicsProcessor {
 
 /// Delays audio by a fixed sample count so a gain decision from the
 /// undelayed detector applies before the transient arrives (Gate and
-/// Limiter lookahead). One per channel, built on `delay_line::DelayLine`.
+/// Compressor lookahead). One per channel, built on `delay_line::DelayLine`.
 pub struct LookaheadBuffer {
     line: DelayLine,
     delay_samples: u32,
