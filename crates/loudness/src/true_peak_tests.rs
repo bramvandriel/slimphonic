@@ -1,0 +1,99 @@
+use crate::TruePeak;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+thread_local! {
+    static COUNTING: Cell<bool> = const { Cell::new(false) };
+    static ALLOCATIONS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Counts the allocations of the thread that switched `COUNTING` on.
+struct Counting;
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if COUNTING.with(Cell::get) {
+            ALLOCATIONS.with(|n| n.set(n.get() + 1));
+        }
+        System.alloc(layout)
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        System.dealloc(ptr, layout)
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// Samples of a sine at fs/4 whose samples sit at +-0.707 of its peak.
+fn sine_at_45_degrees(peak: f32, frames: usize) -> Vec<f32> {
+    (0..frames)
+        .map(|n| {
+            let p = std::f64::consts::TAU * n as f64 / 4.0 + std::f64::consts::FRAC_PI_4;
+            // A fade in and out: a sine that starts abruptly rings.
+            let fade = (n.min(frames - 1 - n) as f64 / 100.0).min(1.0);
+            (peak as f64 * fade * p.sin()) as f32
+        })
+        .collect()
+}
+
+fn db(linear: f32) -> f32 {
+    20.0 * linear.log10()
+}
+
+/// The classic inter-sample case (BS.1770-4 Annex 2): all samples at
+/// +-1/sqrt 2 of the peak, so a full-scale peak hides 3 dB above them.
+#[test]
+#[allow(non_snake_case)]
+fn true_peak_of_a_fs_over_4_sine_at_45_degrees_reads_plus_3_dB_over_its_samples() {
+    let signal = sine_at_45_degrees(1.0, 400);
+    let sample_peak = signal.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let mut tp = TruePeak::new();
+    let peak = tp.process(&signal);
+    println!("samples {:.3} dB, true {:.3} dB", db(sample_peak), db(peak));
+    assert!((db(peak) - db(sample_peak) - 3.01).abs() < 0.05);
+}
+
+#[test]
+fn phase_zero_is_the_sample_itself() {
+    // A lone impulse: the in-between phases ring, phase 0 is exactly the
+    // sample, so the peak read at the impulse's own centre is its value.
+    let mut tp = TruePeak::new();
+    let mut out = Vec::new();
+    for n in 0..40 {
+        out.push(tp.push(if n == 10 { 0.5 } else { 0.0 }));
+    }
+    assert_eq!(out[10 + TruePeak::GROUP_DELAY_FRAMES], 0.5);
+    assert!(out.iter().all(|&v| v <= 0.5));
+}
+
+#[test]
+fn true_peak_allocates_nothing() {
+    let signal = sine_at_45_degrees(0.9, 4096);
+    let mut tp = TruePeak::new();
+    ALLOCATIONS.with(|n| n.set(0));
+    COUNTING.with(|c| c.set(true));
+    let a = tp.process(&signal);
+    let b = signal.iter().fold(0.0f32, |m, &s| m.max(tp.push(s)));
+    tp.reset();
+    COUNTING.with(|c| c.set(false));
+    assert!(a > 0.0 && b > 0.0);
+    assert_eq!(ALLOCATIONS.with(Cell::get), 0);
+}
+
+#[test]
+fn true_peak_block_and_per_sample_agree() {
+    let signal: Vec<f32> = (0..5000u32)
+        .map(|k| ((k.wrapping_mul(2_654_435_761) >> 8) % 2001) as f32 / 1000.0 - 1.0)
+        .collect();
+    let mut whole = TruePeak::new();
+    let mut by_block = TruePeak::new();
+    let mut by_sample = TruePeak::new();
+    let one = whole.process(&signal);
+    let blocks = signal
+        .chunks(333)
+        .fold(0.0f32, |m, c| m.max(by_block.process(c)));
+    let samples = signal.iter().fold(0.0f32, |m, &s| m.max(by_sample.push(s)));
+    assert_eq!(one.to_bits(), blocks.to_bits());
+    assert_eq!(one.to_bits(), samples.to_bits());
+}

@@ -1,0 +1,63 @@
+//! Short-term loudness and loudness range, as pure functions over the
+//! 100 ms sub-blocks the meter keeps. A sub-block value is the K-weighted
+//! mean square over 100 ms with the channels summed (the unit `lufs`
+//! takes). A 3 s window is 30 consecutive values.
+
+use crate::lufs;
+
+/// 100 ms values in the 3 s short-term window.
+pub const WINDOW: usize = 30;
+const ABSOLUTE_GATE_LUFS: f64 = -70.0;
+const RELATIVE_GATE_LU: f64 = -20.0;
+
+/// Loudness in LUFS of every 3 s window, stepped one value (so each
+/// overlaps the last by 2.9 s); empty under 3 s of input.
+fn windows(sub_blocks: &[f64]) -> impl Iterator<Item = f64> + '_ {
+    sub_blocks
+        .windows(WINDOW)
+        .map(|w| lufs(w.iter().sum::<f64>() / WINDOW as f64))
+}
+
+/// Short-term loudness: the last 3 s. `-inf` with fewer than 30 values,
+/// because the standard defines no window shorter than 3 s.
+pub fn short_term(sub_blocks: &[f64]) -> f64 {
+    match sub_blocks.last_chunk::<WINDOW>() {
+        Some(w) => lufs(w.iter().sum::<f64>() / WINDOW as f64),
+        None => f64::NEG_INFINITY,
+    }
+}
+
+/// The highest short-term loudness over the whole input; `-inf` under 3 s.
+pub fn max_short_term(sub_blocks: &[f64]) -> f64 {
+    windows(sub_blocks).fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// Loudness range in LU, EBU Tech 3342: the 3 s windows above -70 LUFS,
+/// then those above -20 LU under the power mean of the first set; the 95th
+/// percentile minus the 10th (linear between ranks). `None` under 3 s of
+/// input (no window) or when no window passes the gates.
+pub fn loudness_range(sub_blocks: &[f64]) -> Option<f64> {
+    let mean_squares: Vec<f64> = sub_blocks
+        .windows(WINDOW)
+        .map(|w| w.iter().sum::<f64>() / WINDOW as f64)
+        .filter(|&z| lufs(z) > ABSOLUTE_GATE_LUFS)
+        .collect();
+    if mean_squares.is_empty() {
+        return None;
+    }
+    let relative =
+        lufs(mean_squares.iter().sum::<f64>() / mean_squares.len() as f64) + RELATIVE_GATE_LU;
+    let mut levels: Vec<f64> = mean_squares
+        .into_iter()
+        .map(lufs)
+        .filter(|&l| l > relative)
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    let at = |p: f64| {
+        let rank = p * (levels.len() - 1) as f64;
+        let (lo, frac) = (rank.floor() as usize, rank.fract());
+        let hi = (lo + 1).min(levels.len() - 1);
+        levels[lo] + (levels[hi] - levels[lo]) * frac
+    };
+    Some(at(0.95) - at(0.10))
+}

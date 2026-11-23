@@ -1,16 +1,16 @@
 use crate::meter::{LoudnessMeter, LUFS_OFFSET};
 use std::f64::consts::PI;
 
-const RATE: u32 = 48_000;
+pub(crate) const RATE: u32 = 48_000;
 
 /// Linear amplitude of a 1 kHz stereo sine (both channels) that reads
 /// `lufs`: the K-weighting is 0.698 dB up at 1 kHz.
-fn amplitude_for(lufs: f64) -> f64 {
+pub(crate) fn amplitude_for(lufs: f64) -> f64 {
     10f64.powf((lufs - LUFS_OFFSET - 0.698) / 20.0)
 }
 
 /// Stereo 1 kHz sine segments `(seconds, LUFS)`, back to back.
-fn sequence(segments: &[(f64, f64)]) -> Vec<f32> {
+pub(crate) fn sequence(segments: &[(f64, f64)]) -> Vec<f32> {
     let mut out = Vec::new();
     let mut n = 0u64;
     for &(seconds, lufs) in segments {
@@ -160,4 +160,32 @@ fn true_peak_never_reads_below_the_sample_peak() {
         .collect();
     meter.push_interleaved(&noise);
     assert!(meter.true_peak() >= meter.sample_peak() * 0.999);
+}
+
+/// True peak in dBTP of four fixed signals; the figures were recorded
+/// before `TruePeak` became its own type.
+fn pinned_signals() -> [f64; 4] {
+    let tp = |m: &LoudnessMeter| m.true_peak_dbtp();
+    let noise: Vec<f32> = (0..20_000u32)
+        .map(|k| ((k.wrapping_mul(2_654_435_761) >> 8) % 2001) as f32 / 2000.0 - 0.5)
+        .collect();
+    let mut stereo = LoudnessMeter::new(RATE, 2);
+    stereo.push_interleaved(&noise);
+    let mut sine = LoudnessMeter::new(RATE, 2);
+    sine.push_interleaved(&sequence(&[(3.0, -14.0)]));
+    [
+        tp(&quarter_rate_sine(0.8, 4.0, 45.0)),
+        tp(&quarter_rate_sine(0.9, 3.7, 20.0)),
+        tp(&stereo),
+        tp(&sine),
+    ]
+}
+
+#[test]
+fn the_meter_true_peak_is_unchanged() {
+    let got = pinned_signals();
+    let want = [-1.937178989, -0.919664001, -4.729524136, -14.007000022];
+    for (g, w) in got.iter().zip(want) {
+        assert!((g - w).abs() < 0.01, "{got:?}");
+    }
 }

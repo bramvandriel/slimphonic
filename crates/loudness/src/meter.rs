@@ -1,6 +1,7 @@
 //! The streaming BS.1770-4 meter.
 
-use crate::KWeighting;
+use crate::range::{loudness_range, max_short_term, short_term};
+use crate::{KWeighting, TruePeak};
 
 /// BS.1770 measures in 400 ms gating blocks stepped by 100 ms (75 %
 /// overlap), so the meter keeps 100 ms sub-blocks and a block is the last
@@ -11,53 +12,14 @@ const RELATIVE_GATE_LU: f64 = -10.0;
 /// The offset that makes a 0 dBFS 997 Hz sine read -3.01 LUFS.
 pub(crate) const LUFS_OFFSET: f64 = -0.691;
 
-/// Taps per phase of the true-peak interpolator, and its phase count (4x
-/// oversampling, BS.1770-4 Annex 2).
-const TP_TAPS: usize = 16;
-const TP_PHASES: usize = 4;
-const TP_KAISER_BETA: f64 = 8.0;
-
-fn bessel_i0(x: f64) -> f64 {
-    let (mut sum, mut term, mut k) = (1.0, 1.0, 1.0);
-    let q = x * x / 4.0;
-    loop {
-        term *= q / (k * k);
-        sum += term;
-        if term < sum * 1e-17 {
-            return sum;
-        }
-        k += 1.0;
+/// Mean square (K-weighted, channels summed) to LUFS: the one place for the
+/// -0.691 offset. Zero or negative reads `-inf`, as silence does.
+pub fn lufs(mean_square: f64) -> f64 {
+    if mean_square <= 0.0 {
+        f64::NEG_INFINITY
+    } else {
+        LUFS_OFFSET + 10.0 * mean_square.log10()
     }
-}
-
-/// Kaiser-windowed-sinc weights for the three in-between phases (phase 0
-/// is the sample itself), for taps `x[n + j]`, `j = -7..=8`. A cutoff at
-/// the input's Nyquist; each row sums to 1.
-fn interpolation_rows() -> [[f64; TP_TAPS]; TP_PHASES] {
-    let mut rows = [[0.0; TP_TAPS]; TP_PHASES];
-    let half = (TP_TAPS / 2) as f64;
-    let norm = bessel_i0(TP_KAISER_BETA);
-    for (p, row) in rows.iter_mut().enumerate() {
-        let frac = p as f64 / TP_PHASES as f64;
-        for (t, w) in row.iter_mut().enumerate() {
-            let d = t as f64 - (half - 1.0) - frac;
-            let sinc = if d.abs() < 1e-12 {
-                1.0
-            } else {
-                (std::f64::consts::PI * d).sin() / (std::f64::consts::PI * d)
-            };
-            let x = d / half;
-            let window = if x.abs() >= 1.0 {
-                0.0
-            } else {
-                bessel_i0(TP_KAISER_BETA * (1.0 - x * x).sqrt()) / norm
-            };
-            *w = sinc * window;
-        }
-        let sum: f64 = row.iter().sum();
-        row.iter_mut().for_each(|w| *w /= sum);
-    }
-    rows
 }
 
 /// Loudness and peak of a stream of interleaved frames. All channels count
@@ -81,9 +43,10 @@ pub struct LoudnessMeter {
     blocks: Vec<f64>,
     sample_peak: f32,
     true_peak: f32,
-    rows: [[f64; TP_TAPS]; TP_PHASES],
-    /// The last `TP_TAPS` samples per channel, oldest first.
-    history: Vec<[f32; TP_TAPS]>,
+    peaks: Vec<TruePeak>,
+    /// Mean square (channels summed) of every 100 ms sub-block: the one
+    /// history the 400 ms blocks, short-term and range all read from.
+    sub_means: Vec<f64>,
 }
 
 impl LoudnessMeter {
@@ -105,8 +68,8 @@ impl LoudnessMeter {
             blocks: Vec::new(),
             sample_peak: 0.0,
             true_peak: 0.0,
-            rows: interpolation_rows(),
-            history: vec![[0.0; TP_TAPS]; channels],
+            peaks: (0..channels).map(|_| TruePeak::new()).collect(),
+            sub_means: Vec::new(),
         }
     }
 
@@ -116,7 +79,7 @@ impl LoudnessMeter {
         for frame in samples.chunks_exact(self.channels) {
             for (c, &s) in frame.iter().enumerate() {
                 self.sample_peak = self.sample_peak.max(s.abs());
-                self.push_true_peak(c, s);
+                self.true_peak = self.true_peak.max(self.peaks[c].push(s));
                 let k = self.weighting[c].process(s) as f64;
                 self.sub_sums[c] += k * k;
             }
@@ -128,19 +91,10 @@ impl LoudnessMeter {
         }
     }
 
-    fn push_true_peak(&mut self, channel: usize, s: f32) {
-        let h = &mut self.history[channel];
-        h.copy_within(1.., 0);
-        h[TP_TAPS - 1] = s;
-        // The newest sample is `TP_TAPS / 2` taps ahead of the position the
-        // interpolator is centred on, so the peak lags by that much.
-        for row in &self.rows {
-            let v: f64 = h.iter().zip(row).map(|(x, w)| *x as f64 * w).sum();
-            self.true_peak = self.true_peak.max(v.abs() as f32);
-        }
-    }
-
     fn end_sub_block(&mut self) {
+        let sub_frames = self.sub_frames as f64;
+        self.sub_means
+            .push(self.sub_sums.iter().map(|s| s / sub_frames).sum());
         self.recent
             .push_back((self.sub_sums.clone(), self.sub_frames));
         self.sub_sums.iter_mut().for_each(|s| *s = 0.0);
@@ -159,15 +113,6 @@ impl LoudnessMeter {
         }
     }
 
-    /// Mean square to LUFS.
-    fn lufs(z: f64) -> f64 {
-        if z <= 0.0 {
-            f64::NEG_INFINITY
-        } else {
-            LUFS_OFFSET + 10.0 * z.log10()
-        }
-    }
-
     /// Integrated loudness of everything fed so far, in LUFS: the 400 ms
     /// blocks above -70 LUFS, then those within 10 LU of their own mean.
     /// `-inf` while no block passes.
@@ -180,21 +125,38 @@ impl LoudnessMeter {
             self.blocks
                 .iter()
                 .copied()
-                .filter(|&z| Self::lufs(z) > ABSOLUTE_GATE_LUFS)
+                .filter(|&z| lufs(z) > ABSOLUTE_GATE_LUFS)
         };
         let Some(ungated) = mean(&mut above_absolute()) else {
             return f64::NEG_INFINITY;
         };
-        let relative = Self::lufs(ungated) + RELATIVE_GATE_LU;
-        match mean(&mut above_absolute().filter(|&z| Self::lufs(z) > relative)) {
-            Some(z) => Self::lufs(z),
+        let relative = lufs(ungated) + RELATIVE_GATE_LU;
+        match mean(&mut above_absolute().filter(|&z| lufs(z) > relative)) {
+            Some(z) => lufs(z),
             None => f64::NEG_INFINITY,
         }
     }
 
     /// Loudness of the latest complete 400 ms block (momentary), if any.
     pub fn momentary_lufs(&self) -> Option<f64> {
-        self.blocks.last().map(|&z| Self::lufs(z))
+        self.blocks.last().map(|&z| lufs(z))
+    }
+
+    /// Loudness of the last 3 s in LUFS (EBU Tech 3341 short-term); `-inf`
+    /// before 3 s have been fed.
+    pub fn short_term_lufs(&self) -> f64 {
+        short_term(&self.sub_means)
+    }
+
+    /// The highest short-term loudness so far, `-inf` before 3 s.
+    pub fn max_short_term_lufs(&self) -> f64 {
+        max_short_term(&self.sub_means)
+    }
+
+    /// Loudness range in LU (EBU Tech 3342) of everything fed so far;
+    /// `None` until a 3 s window passes the gates.
+    pub fn loudness_range(&self) -> Option<f64> {
+        loudness_range(&self.sub_means)
     }
 
     /// Complete 400 ms blocks measured so far.
