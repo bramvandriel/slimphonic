@@ -1,5 +1,5 @@
 //! Slim Chorus's editor panel: one row of three panes in signal order, Chorus (the Type pills, the
-//! Rate knob with its Free/Sync pills, Depth, Width), Tone (Low cut and High cut small, Colour)
+//! Rate knob with its Free/Sync pills, Depth, Width), Tone (High cut, Low cut and Colour as label-and-small-knob rows)
 //! and Out (Mix). Like the Delay's it reads and writes the slot's controls through the shared
 //! knob and pill calls (no view and no actions of its own: every edit is a parameter edit), looks
 //! its controls up by name and shares the tallest pane's height, found with probe passes drawn
@@ -16,10 +16,10 @@ use super::panel_probe::{
     invisible_probe, probe_controls_from, PerScale, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
 use super::widgets::{
-    control_pill_row, cut_knob, cut_knob_column_width, l_knob_column_width,
+    control_pill_row, l_knob_column_width, label_knob_row_width, label_knob_row_with,
     labeled_knob_control_sized, pane_horizontal_margins, panel_scroll_area, param_rate_control,
     pill_width_tight, sync_pills, titled_pane, titled_pane_inner_width, KnobFormat, KnobSize,
-    ParamRateLook, PillSpec, KNOB_SPACING, L_KNOB_COLUMN_FACTOR, PANEL_ROW_GAP, PERCENT_FORMAT,
+    LabelKnobRow, ParamRateLook, PillSpec, L_KNOB_COLUMN_FACTOR, PANEL_ROW_GAP, PERCENT_FORMAT,
     PILL_SPACING,
 };
 use crate::effects;
@@ -168,33 +168,54 @@ fn draw_chorus_pane(
     .0
 }
 
-/// The cuts of the chorused signal, small, a knob's width clear of Colour.
+/// The Tone pane's rows, small knobs: param, label, id key and format.
+const TONE_ROWS: [(&str, &str, &str, KnobFormat); 3] = [
+    ("High cut", "High cut", "highcut", KnobFormat::Frequency),
+    ("Low cut", "Low cut", "lowcut", KnobFormat::Frequency),
+    ("Colour", "Colour", "colour", PERCENT_FORMAT),
+];
+
+/// High cut, Low cut and Colour as label-left, small-knob-right rows.
 fn draw_tone_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     min_height: f32,
 ) -> egui::Rect {
-    let gap = 2.0 * KNOB_SPACING + KnobSize::S.px();
-    let content = cut_knob_column_width() + gap + l_knob_column_width();
-    let width = titled_pane_inner_width(ui, "Tone", content) + pane_horizontal_margins();
-    titled_pane(ui, "Tone", min_height, Some(width), |ui| {
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                for (param, key, help) in [
-                    ("High cut", "highcut", HIGH_CUT_HELP),
-                    ("Low cut", "lowcut", LOW_CUT_HELP),
-                ] {
-                    if let Some(ctrl) = find(c, param) {
-                        cut_knob(ui, param, (salt, key), ctrl).on_hover_text(help);
-                    }
-                }
-            });
-            ui.add_space(gap - ui.spacing().item_spacing.x);
-            percent_knob(ui, c, ("Colour", (salt, "colour"), COLOUR_HELP));
-        });
+    draw_tone_rows(ui, c, salt, min_height).0
+}
+
+/// [`draw_tone_pane`] that also returns where each row went (for the tests).
+fn draw_tone_rows(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    min_height: f32,
+) -> (egui::Rect, Vec<LabelKnobRow>) {
+    let labels = TONE_ROWS.map(|(_, label, ..)| label);
+    let row = titled_pane_inner_width(ui, "Tone", label_knob_row_width(ui, &labels, KnobSize::S));
+    let width = Some(row + pane_horizontal_margins());
+    titled_pane(ui, "Tone", min_height, width, |ui| {
+        TONE_ROWS
+            .into_iter()
+            .zip([HIGH_CUT_HELP, LOW_CUT_HELP, COLOUR_HELP])
+            .filter_map(|((param, label, key, format), help)| {
+                let ctrl = find(c, param)?;
+                let (rect, response) = label_knob_row_with(
+                    ui,
+                    label,
+                    (salt, key),
+                    ctrl,
+                    KnobSize::S,
+                    format,
+                    row,
+                    false,
+                );
+                response.on_hover_text(help);
+                Some(rect)
+            })
+            .collect()
     })
-    .0
 }
 
 fn draw_out_pane(

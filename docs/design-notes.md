@@ -3215,7 +3215,7 @@ release tag whose source includes the vendored Link, asio and the shim.
   setting); B7 extras Width, tempo-synced Rate, Colour (the Warmth stage), no Feedback. Code:
   `crates/note_values` (C0), `crates/chorus` topology and clock (C1a to C1c), `plugins/slimphonic_chorus`
   (`lib.rs`, `tone.rs`; C2a), registration (C2b), the panel `src/ui/chorus_ui.rs` (C3: the Delay's
-  pattern, one row Chorus | Tone | Out; the Delay's rate, Free/Sync and cut-knob code lifted into
+  pattern, one row Chorus | Tone | Out (Tone: three label-and-small-knob rows); the Delay's rate, Free/Sync and cut-knob code lifted into
   `ui/widgets/rate_control.rs` so both panels share it). Left for Bram's ear (`plugins/slimphonic_chorus`
   listening files in `~/.cache/slimphonic/live/chorus-listen/plugin/`): each Type's base delay and
   maximum depth, the shimmer's amount, Wide at cross-feed 0.5 against 1.0, Colour's strength (Warmth

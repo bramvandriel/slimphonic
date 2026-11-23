@@ -187,3 +187,40 @@ fn every_heading_rule_fits_and_every_pill_is_borderless() {
 fn the_probe_matches_the_bundled_plugin() {
     crate::ui::panel_probe::assert_probe_matches_bundled_plugin("Slim Chorus", &probe_controls());
 }
+
+#[test]
+fn the_tone_pane_is_three_label_knob_rows_in_order() {
+    let c = probe_controls();
+    let ctx = crate::fonts::context();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+        ..Default::default()
+    };
+    let mut drawn = None;
+    crate::headless_frame::run_frame(&ctx, input, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            drawn = Some(draw_tone_rows(ui, &c, 1, 0.0));
+        });
+    });
+    let (pane, rows) = drawn.unwrap();
+    let left = pane.left() + crate::ui::widgets::PANE_LEFT_MARGIN;
+    let right = pane.right() - crate::ui::widgets::PANE_RIGHT_MARGIN;
+    assert_eq!(rows.len(), 3);
+    for pair in rows.windows(2) {
+        assert!(
+            pair[0].rect.bottom() <= pair[1].rect.top() + 0.5,
+            "{rows:?}"
+        );
+    }
+    for row in &rows {
+        assert!((row.label.left() - left).abs() < 0.5, "{row:?} vs {left}");
+        assert!((row.knob.right() - right).abs() < 0.5, "{row:?} vs {right}");
+        assert_eq!(row.knob.size(), rows[0].knob.size());
+    }
+    let (texts, _) = frame(&ctx, &c, vec![]);
+    let tops: Vec<f32> = ["High cut", "Low cut", "Colour"]
+        .into_iter()
+        .map(|l| text_rect(&texts, l).top())
+        .collect();
+    assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
+}

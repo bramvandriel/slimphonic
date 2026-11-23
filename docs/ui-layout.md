@@ -958,9 +958,9 @@ the real controls). **Chorus**: the Type pills (Classic | Ensemble | Wide, each 
 hover) spanning the three knob columns below, the Free/Sync pills over the Rate knob, then Rate,
 Depth and Width (all large). Rate is `widgets::param_rate_control` over Rate and Rate Division
 (Hz on a log taper while free, a label from `note_values::CHORUS_LABELS` while synced; the Delay's
-Time knob is the same call). **Tone**: High cut over Low cut (`widgets::cut_knob`, small, the
-Delay's) and Colour (large), set apart by a small knob's width. **Out**: Mix. The window is
-fixed, 479.8 x 154 measured once per display scale (`measure_panel_size`); Rate, Low cut and High
+Time knob is the same call). **Tone**: High cut, Low cut and Colour as three `widgets::label_knob_row`s
+(label flush left, small knob flush right). **Out**: Mix. The window is
+fixed, 430.8 x 154 measured once per display scale (`measure_panel_size`); Rate, Low cut and High
 cut tapers are declared in `tapered_knob_format`.
 
 ## `src/ui/` beyond the five regions
