@@ -33,7 +33,7 @@ look, not one large file.
 | `crates/delay_line/` | Delay primitives: `DelayLine`, `FirstOrderAllpass` and `Lfo`, shared by the Delay and Reverb. |
 | `crates/dither/` | Triangular-PDF dither noise (`TpdfDither`) for the Limiter's Dither toggle, and `NoiseShapedQuantiser` (TPDF plus Wannamaker's 9-tap F-weighted error feedback) for 16-bit export. |
 | `crates/ducker/` | The wet-signal ducker the Reverb and the Delay share (`Ducker`, `DuckSettings`, the Duck Amount/Attack/Release ranges): a peak detector on the dry input sets the depth, Attack and Release move the gain linearly in dB. |
-| `crates/dynamics_core/` | Shared DSP core for Gate, Compressor and Limiter: gain computer, level detector, envelope follower. |
+| `crates/dynamics_core/` | Shared DSP core for Gate, Compressor and Limiter: gain computer (an infinite ratio is the Limiter's brick wall, `GainComputer::limiter`), level detector, envelope follower; the Limiter's `PeakHoldWindow` (minimum of the last N, a monotonic queue) and `MovingAverage` (fixed-point mean of the last N, never above the true mean), `MIN_GAIN_DB`. |
 | `crates/envelope/` | The one amplitude envelope every bundled instrument plays: an optional start delay (`AdsrParams::delay_secs`, `Stage::Delay`), then AHDSR; `envelope_curve` for the widgets. |
 | `crates/fft/` | A minimal radix-2 Cooley-Tukey FFT for the EQ's spectrum analyzer and Linear Phase convolution. |
 | `crates/idf/` | A minimal reader for MusE Instrument Definition Files: note number to drum name. |

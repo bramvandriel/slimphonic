@@ -13,8 +13,12 @@ mod limiter_parts_tests;
 mod moving_average;
 mod peak_hold;
 
-pub use moving_average::{MovingAverage, MOVING_AVERAGE_MIN_DB};
+pub use moving_average::MovingAverage;
 pub use peak_hold::PeakHoldWindow;
+
+/// The lowest gain the Limiter's parts handle, in dB: the Limiter clamps its required gain
+/// to it, and it is the range [`MovingAverage`]'s fixed-point sum is sized for.
+pub const MIN_GAIN_DB: f64 = -200.0;
 
 use biquad::{flush_denormal, Biquad, BiquadCoeffs, FilterKind, FilterParams};
 use delay_line::DelayLine;
@@ -36,7 +40,9 @@ pub enum GainMode {
 /// threshold, and both are continuous at both knee edges (tested). The
 /// knee is centred on the threshold, `W/2` either side, so above `T + W/2`
 /// the curve is the hard-knee line through the threshold whatever the
-/// knee: the knee width changes only the curvature.
+/// knee: the knee width changes only the curvature. An infinite ratio is supported (above
+/// the knee the output is the threshold): that is the Limiter's brick wall,
+/// [`GainComputer::limiter`].
 #[derive(Clone, Copy, Debug)]
 pub struct GainComputer {
     pub mode: GainMode,
@@ -72,6 +78,12 @@ impl GainComputer {
             ratio: ratio.max(1.0),
             knee_db: knee_db.max(0.0),
         }
+    }
+
+    /// The Limiter's curve: `Compress` at an infinite ratio, so a level never leaves the
+    /// curve above `ceiling_db`.
+    pub fn limiter(ceiling_db: f32, knee_db: f32) -> Self {
+        Self::new(GainMode::Compress, ceiling_db, f32::INFINITY, knee_db)
     }
 
     /// The gain (dB, `<= 0`) applied to a signal at `input_db`.
@@ -211,7 +223,7 @@ impl EnvelopeFollower {
 
 /// A one-pole coefficient for `time_secs`; `0.0` (jump immediately)
 /// for a non-positive time.
-fn time_to_coeff(time_secs: f32, sample_rate: f32) -> f32 {
+pub fn time_to_coeff(time_secs: f32, sample_rate: f32) -> f32 {
     if time_secs <= 0.0 || sample_rate <= 0.0 {
         return 0.0;
     }
@@ -770,85 +782,6 @@ impl LookaheadBuffer {
     }
 }
 
-/// A 4-sample sliding window implementing `PlaybackSource`, so
-/// [`TruePeakDetector`] can reuse `resampling::cubic_interpolate`.
-struct SampleWindow([f32; 4]);
-
-impl resampling::PlaybackSource for SampleWindow {
-    fn len(&self) -> usize {
-        usize::MAX // this window never "runs out" — every index in range is always a valid, currently-held sample.
-    }
-    fn read(&self, i: i64, _release_anchor: Option<i64>) -> f32 {
-        if (0..4).contains(&i) {
-            self.0[i as usize]
-        } else {
-            0.0
-        }
-    }
-}
-
-/// True-peak (inter-sample peak) estimation, BS.1770's approach: cubic
-/// interpolation reconstructs 3 points between each sample pair, a 4x
-/// oversampled peak estimate cheap enough per sample. Introduces a
-/// one-sample detection delay (never applied to the audio), since cubic
-/// needs one sample of future context.
-pub struct TruePeakDetector {
-    window: [f32; 4],
-}
-
-impl TruePeakDetector {
-    pub fn new() -> Self {
-        Self { window: [0.0; 4] }
-    }
-
-    pub fn reset(&mut self) {
-        self.window = [0.0; 4];
-    }
-
-    /// Feeds one sample and returns the true-peak estimate for the segment
-    /// one sample behind.
-    pub fn process(&mut self, sample: f32) -> f32 {
-        self.window = [self.window[1], self.window[2], self.window[3], sample];
-        let source = SampleWindow(self.window);
-        let mut peak = self.window[1].abs().max(self.window[2].abs());
-        for k in 1..4 {
-            let pos = 1.0 + k as f64 * 0.25;
-            peak = peak.max(resampling::cubic_interpolate(&source, pos, None).abs());
-        }
-        peak
-    }
-}
-
-impl Default for TruePeakDetector {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// The limiter's required gain (dB, in `-200..=0`) for a frame at `level_db`, so that
-/// `level + gain <= ceiling` for every finite level above -200 dB below the ceiling.
-/// An infinite-ratio centred knee (`W/2` either side of the ceiling), the
-/// [`GainComputer`] curve at ratio infinity, but in `f64`: the 1e-9 dB ceiling
-/// property cannot be met in `f32`. A non-finite level is -200 dB, so one inf or NaN
-/// sample cannot poison the minimum and average that follow.
-pub fn required_gain_db(level_db: f64, ceiling_db: f64, knee_db: f64) -> f64 {
-    if !level_db.is_finite() {
-        return -200.0;
-    }
-    let over = level_db - ceiling_db;
-    let knee = knee_db.max(0.0);
-    let gain = if 2.0 * over <= -knee {
-        0.0
-    } else if over <= knee / 2.0 {
-        // Inside the knee, gain = -(over + W/2)^2 / 2W: a negative square, so the
-        // output stays at or below the ceiling by construction.
-        -(over + knee / 2.0).powi(2) / (2.0 * knee)
-    } else {
-        -over
-    };
-    gain.clamp(-200.0, 0.0)
-}
-
 /// A detector level in dB, silence at -300 rather than `-inf`, so a knee
 /// computation can't produce `NaN`.
 pub fn level_db(linear: f32) -> f32 {
@@ -1194,44 +1127,6 @@ mod tests {
         assert!((output[4] - input[0]).abs() < 1e-4, "got {:?}", output);
         assert!((output[5] - input[1]).abs() < 1e-4);
         assert!((output[6] - input[2]).abs() < 1e-4);
-    }
-
-    // --- TruePeakDetector ---------------------------------------------------
-
-    #[test]
-    fn true_peak_of_a_silent_signal_is_zero() {
-        let mut d = TruePeakDetector::new();
-        for _ in 0..10 {
-            assert_eq!(d.process(0.0), 0.0);
-        }
-    }
-
-    #[test]
-    fn true_peak_never_underestimates_the_sample_peak() {
-        let mut d = TruePeakDetector::new();
-        let mut max_sample_peak = 0.0f32;
-        let mut max_true_peak = 0.0f32;
-        for i in 0..1000 {
-            let s = 0.7 * (2.0 * std::f32::consts::PI * 3000.0 * i as f32 / 48_000.0).sin();
-            max_sample_peak = max_sample_peak.max(s.abs());
-            max_true_peak = max_true_peak.max(d.process(s));
-        }
-        assert!(max_true_peak >= max_sample_peak - 1e-4, "true peak ({max_true_peak}) should never read lower than the plain sample peak ({max_sample_peak})");
-    }
-
-    #[test]
-    fn true_peak_catches_an_inter_sample_overshoot_a_plain_peak_read_misses() {
-        // Two samples straddling a peak that lands between them.
-        let mut d = TruePeakDetector::new();
-        let samples = [0.0_f32, 0.5, 0.5, 0.0];
-        let mut sample_peak = 0.0f32;
-        let mut true_peak = 0.0f32;
-        for &s in &samples {
-            sample_peak = sample_peak.max(s.abs());
-            true_peak = true_peak.max(d.process(s));
-        }
-        assert!((sample_peak - 0.5).abs() < 1e-4);
-        assert!(true_peak > sample_peak, "expected the inter-sample estimate to exceed the plain sample peak for a plateau shape, got true_peak={true_peak} sample_peak={sample_peak}");
     }
 
     // --- DynamicsProcessor: the composed unit ----------------------------

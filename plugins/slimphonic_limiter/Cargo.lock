@@ -53,19 +53,10 @@ dependencies = [
  "biquad",
  "decibel",
  "delay_line",
- "resampling",
 ]
 
 [[package]]
-name = "envelope"
-version = "0.1.0"
-
-[[package]]
-name = "fft"
-version = "0.1.0"
-
-[[package]]
-name = "note_expression"
+name = "loudness"
 version = "0.1.0"
 dependencies = [
  "biquad",
@@ -73,13 +64,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "resampling"
+name = "note_expression"
 version = "0.1.0"
 dependencies = [
  "biquad",
- "envelope",
- "note_expression",
- "stretch",
+ "decibel",
 ]
 
 [[package]]
@@ -93,16 +82,5 @@ dependencies = [
  "decibel",
  "dither",
  "dynamics_core",
+ "loudness",
 ]
-
-[[package]]
-name = "stretch"
-version = "0.1.0"
-dependencies = [
- "fft",
- "xorshift",
-]
-
-[[package]]
-name = "xorshift"
-version = "0.1.0"

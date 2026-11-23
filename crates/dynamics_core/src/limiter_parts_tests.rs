@@ -1,4 +1,4 @@
-use crate::{required_gain_db, MovingAverage, PeakHoldWindow};
+use crate::{GainComputer, MovingAverage, PeakHoldWindow};
 
 #[global_allocator]
 static ALLOCATOR: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
@@ -23,45 +23,40 @@ impl Rng {
     }
 }
 
+/// The worst `level + gain - ceiling` measured over the sweep below is 0 dB (the f32 sum
+/// rounds back onto the ceiling); the bound is a hair above it for other targets' rounding.
+const INFINITE_RATIO_EXCESS_DB: f32 = 1e-6;
+
 #[test]
-fn the_required_gain_never_leaves_a_level_above_the_ceiling() {
+fn an_infinite_ratio_never_leaves_a_level_above_the_ceiling() {
+    let mut worst = f32::NEG_INFINITY;
     for knee in [0.0, 3.0, 12.0] {
         for ceiling in [-1.0, 0.0] {
+            let computer = GainComputer::limiter(ceiling, knee);
             for i in 0..=14_400 {
-                let level = -120.0 + f64::from(i) * 0.01;
-                let g = required_gain_db(level, ceiling, knee);
+                let level = -120.0 + i as f32 * 0.01;
+                let g = computer.gain_db(level);
+                worst = worst.max(level + g - ceiling);
                 assert!(
-                    level + g <= ceiling + 1e-9,
-                    "knee {knee} level {level}: {}",
-                    level + g
+                    level + g <= ceiling + INFINITE_RATIO_EXCESS_DB,
+                    "knee {knee} level {level}"
                 );
                 assert!(g <= 0.0);
             }
         }
     }
+    println!("[limiter curve] worst excess {worst:e} dB");
 }
 
 #[test]
 fn below_the_knee_the_gain_is_exactly_zero() {
     for knee in [0.0, 3.0, 12.0] {
+        let computer = GainComputer::limiter(-1.0, knee);
         for i in 0..1000 {
-            let level = -1.0 - knee / 2.0 - f64::from(i) * 0.1;
-            assert_eq!(required_gain_db(level, -1.0, knee), 0.0, "{level}");
+            let level = -1.0 - knee / 2.0 - i as f32 * 0.1;
+            assert_eq!(computer.gain_db(level), 0.0, "{level}");
         }
     }
-}
-
-#[test]
-fn a_non_finite_level_is_minus_200() {
-    for level in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
-        assert_eq!(required_gain_db(level, -1.0, 3.0), -200.0);
-    }
-}
-
-#[test]
-fn the_gain_is_clamped_to_minus_200() {
-    assert_eq!(required_gain_db(500.0, -1.0, 0.0), -200.0);
-    assert_eq!(required_gain_db(500.0, -1.0, 12.0), -200.0);
 }
 
 fn naive_min(history: &[f64], n: usize) -> f64 {

@@ -10,26 +10,30 @@ pub const WINDOW: usize = 30;
 const ABSOLUTE_GATE_LUFS: f64 = -70.0;
 const RELATIVE_GATE_LU: f64 = -20.0;
 
-/// Loudness in LUFS of every 3 s window, stepped one value (so each
-/// overlaps the last by 2.9 s); empty under 3 s of input.
-fn windows(sub_blocks: &[f64]) -> impl Iterator<Item = f64> + '_ {
-    sub_blocks
-        .windows(WINDOW)
-        .map(|w| lufs(w.iter().sum::<f64>() / WINDOW as f64))
+fn mean_square(window: &[f64]) -> f64 {
+    window.iter().sum::<f64>() / WINDOW as f64
+}
+
+/// Mean square of every 3 s window, stepped one value (so each overlaps the
+/// last by 2.9 s); empty under 3 s of input.
+fn window_mean_squares(sub_blocks: &[f64]) -> impl Iterator<Item = f64> + '_ {
+    sub_blocks.windows(WINDOW).map(mean_square)
 }
 
 /// Short-term loudness: the last 3 s. `-inf` with fewer than 30 values,
 /// because the standard defines no window shorter than 3 s.
 pub fn short_term(sub_blocks: &[f64]) -> f64 {
     match sub_blocks.last_chunk::<WINDOW>() {
-        Some(w) => lufs(w.iter().sum::<f64>() / WINDOW as f64),
+        Some(w) => lufs(mean_square(w)),
         None => f64::NEG_INFINITY,
     }
 }
 
 /// The highest short-term loudness over the whole input; `-inf` under 3 s.
 pub fn max_short_term(sub_blocks: &[f64]) -> f64 {
-    windows(sub_blocks).fold(f64::NEG_INFINITY, f64::max)
+    window_mean_squares(sub_blocks)
+        .map(lufs)
+        .fold(f64::NEG_INFINITY, f64::max)
 }
 
 /// Loudness range in LU, EBU Tech 3342: the 3 s windows above -70 LUFS,
@@ -37,9 +41,7 @@ pub fn max_short_term(sub_blocks: &[f64]) -> f64 {
 /// percentile minus the 10th (linear between ranks). `None` under 3 s of
 /// input (no window) or when no window passes the gates.
 pub fn loudness_range(sub_blocks: &[f64]) -> Option<f64> {
-    let mean_squares: Vec<f64> = sub_blocks
-        .windows(WINDOW)
-        .map(|w| w.iter().sum::<f64>() / WINDOW as f64)
+    let mean_squares: Vec<f64> = window_mean_squares(sub_blocks)
         .filter(|&z| lufs(z) > ABSOLUTE_GATE_LUFS)
         .collect();
     if mean_squares.is_empty() {

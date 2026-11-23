@@ -14,6 +14,7 @@ pub struct PeakHoldWindow {
     /// The frame number the next push gets.
     next: u64,
     window: usize,
+    #[cfg(test)]
     last_ops: u32,
 }
 
@@ -28,6 +29,7 @@ impl PeakHoldWindow {
             len: 0,
             next: 0,
             window: capacity,
+            #[cfg(test)]
             last_ops: 0,
         }
     }
@@ -47,10 +49,14 @@ impl PeakHoldWindow {
         self.head = 0;
         self.len = 0;
         self.next = 0;
-        self.last_ops = 0;
+        #[cfg(test)]
+        {
+            self.last_ops = 0;
+        }
     }
 
     /// Queue operations the last push did (the bound is `N + 1`).
+    #[cfg(test)]
     pub fn last_push_ops(&self) -> u32 {
         self.last_ops
     }
@@ -58,12 +64,16 @@ impl PeakHoldWindow {
     /// Adds a value and returns the minimum of the last N, this one included.
     pub fn push(&mut self, value: f64) -> f64 {
         let cap = self.indices.len();
+        #[cfg(test)]
         let mut ops = 0;
         // Only the front can have expired: one frame leaves per push.
         if self.len > 0 && self.indices[self.head] + self.window as u64 <= self.next {
             self.head = (self.head + 1) % cap;
             self.len -= 1;
-            ops += 1;
+            #[cfg(test)]
+            {
+                ops += 1;
+            }
         }
         // A value at or above the new one can never be the minimum again.
         while self.len > 0 {
@@ -72,14 +82,20 @@ impl PeakHoldWindow {
                 break;
             }
             self.len -= 1;
-            ops += 1;
+            #[cfg(test)]
+            {
+                ops += 1;
+            }
         }
         let slot = (self.head + self.len) % cap;
         self.indices[slot] = self.next;
         self.values[slot] = value;
         self.len += 1;
         self.next += 1;
-        self.last_ops = ops + 1;
+        #[cfg(test)]
+        {
+            self.last_ops = ops + 1;
+        }
         self.values[self.head]
     }
 }

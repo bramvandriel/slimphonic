@@ -776,7 +776,6 @@ dependencies = [
  "biquad",
  "decibel",
  "delay_line",
- "resampling",
 ]
 
 [[package]]

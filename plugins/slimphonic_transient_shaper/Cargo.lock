@@ -60,16 +60,7 @@ dependencies = [
  "biquad",
  "decibel",
  "delay_line",
- "resampling",
 ]
-
-[[package]]
-name = "envelope"
-version = "0.1.0"
-
-[[package]]
-name = "fft"
-version = "0.1.0"
 
 [[package]]
 name = "mix_law"
@@ -84,16 +75,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "resampling"
-version = "0.1.0"
-dependencies = [
- "biquad",
- "envelope",
- "note_expression",
- "stretch",
-]
-
-[[package]]
 name = "slimphonic_transient_shaper"
 version = "0.1.0"
 dependencies = [
@@ -102,14 +83,6 @@ dependencies = [
  "clap_plugin_support",
  "clap_test_host",
  "transient_core",
-]
-
-[[package]]
-name = "stretch"
-version = "0.1.0"
-dependencies = [
- "fft",
- "xorshift",
 ]
 
 [[package]]
@@ -138,7 +111,3 @@ dependencies = [
  "biquad",
  "curve",
 ]
-
-[[package]]
-name = "xorshift"
-version = "0.1.0"

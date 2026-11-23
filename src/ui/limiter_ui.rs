@@ -219,7 +219,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
 
 pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
-        ("Ceiling", -3.0, 0.0, -0.3),
+        ("Ceiling", -3.0, 0.0, -1.0),
         ("Release", 1.0, 2000.0, 100.0),
         ("Auto Release", 0.0, 1.0, 0.0),
         ("Lookahead", 0.0, 10.0, 3.0),

@@ -1,8 +1,7 @@
 /// Fixed-point scale of the running sum: 2^32 per dB.
 const SCALE: f64 = 4_294_967_296.0;
 
-/// The gain range the sum is sized for, in dB.
-pub const MOVING_AVERAGE_MIN_DB: f64 = -200.0;
+use crate::MIN_GAIN_DB;
 
 /// The mean of the last N dB gains (the Limiter's smoothing), kept as an `i64` sum of
 /// values times 2^32, each rounded towards minus infinity. The sum is exact, so it
@@ -47,14 +46,15 @@ impl MovingAverage {
     }
 
     /// The exact running sum, in 2^-32 dB.
+    #[cfg(test)]
     pub fn fixed_sum(&self) -> i64 {
         self.sum
     }
 
     /// Adds a value (dB, `-200..=0`) and returns the mean of the last N.
     pub fn push(&mut self, value_db: f64) -> f64 {
-        debug_assert!((MOVING_AVERAGE_MIN_DB..=0.0).contains(&value_db));
-        let fixed = (value_db.clamp(MOVING_AVERAGE_MIN_DB, 0.0) * SCALE).floor() as i64;
+        debug_assert!((MIN_GAIN_DB..=0.0).contains(&value_db));
+        let fixed = (value_db.clamp(MIN_GAIN_DB, 0.0) * SCALE).floor() as i64;
         self.sum += fixed - self.ring[self.pos];
         self.ring[self.pos] = fixed;
         self.pos = (self.pos + 1) % self.window;
