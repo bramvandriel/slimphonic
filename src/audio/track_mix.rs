@@ -1232,8 +1232,8 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     }
 }
 
-/// The master stage: inserts, pan, the oversampled hard clip, and the
-/// master meters.
+/// The master stage: inserts, pan, the chart's meter point, the metronome, the oversampled
+/// hard clip, and the knob VU readings.
 pub(super) fn render_master(
     shared: &EngineShared,
     tracks: &[Arc<TrackHandle>],
@@ -1261,14 +1261,11 @@ pub(super) fn render_master(
         graph,
         routing: routing_scratch,
         metronome,
-        a_weighting: master_a_weighting,
-        k_weighting: master_k_weighting,
+        master_meter,
         oversamplers,
         ..
     } = scratch;
     let sidechain_scratch = &mut graph.caller().sidechain;
-    let master_a_weighting: &mut [crate::metering::AWeighting] = master_a_weighting;
-    let master_k_weighting: &mut [crate::metering::KWeighting] = master_k_weighting;
     let oversamplers: &mut [crate::oversampling::ChannelOversampler] = oversamplers;
     let BlockClock {
         frame_count,
@@ -1331,12 +1328,6 @@ pub(super) fn render_master(
     );
     DropoutCounters::add(&dropouts.lost_effect_lock, missed);
 
-    // The metronome: after the chain, before the pan and the clip. Not in an
-    // export.
-    if !clock.rendering {
-        render_metronome(shared, metronome, output, out_channels, sample_rate, clock);
-    }
-
     // Master pan, ramped (see `ramp_gain`).
     if out_channels >= 2 {
         let master_pan = (master_pan.get() / 100.0).clamp(0.0, 1.0);
@@ -1357,6 +1348,20 @@ pub(super) fn render_master(
         );
     }
 
+    // The chart's meter point: the mix after the chain and the pan, before the click and the
+    // clip, so overs show and the click does not count. Pre-clip peak feeds the chart's dB mode.
+    let metered = &output[..frame_count * out_channels];
+    master_level_dbfs.set(decibel::gain_to_db(
+        master_meter.push(metered, out_channels),
+    ));
+    master_level_lufs.set(master_meter.lufs());
+    master_level_dba.set(master_meter.dba());
+
+    // The metronome: after the meter point, before the clip. Not in an export.
+    if !clock.rendering {
+        render_metronome(shared, metronome, output, out_channels, sample_rate, clock);
+    }
+
     // Hard clip: the final safety net. Oversampled so the clip's harmonics
     // don't fold back as aliasing (see `oversampling`).
     let oversampling_factor = oversampling_factor.load(Ordering::Relaxed);
@@ -1364,12 +1369,10 @@ pub(super) fn render_master(
         sampler.process_clip_interleaved(output, ch, out_channels, oversampling_factor);
     }
 
-    // Master VU reading, post-clip: combined (feeds the loudness chart)
-    // and split by channel (feeds the Mixer's Pan/Gain VU discs -- see
-    // `EngineShared::master_level_l_dbfs`'s doc comment).
-    // One pass gives the block meter and the smoke run's hold.
+    // Master VU reading, post-clip: split by channel (feeds the Mixer's Pan/Gain VU discs --
+    // see `EngineShared::master_level_l_dbfs`'s doc comment). One pass also gives the smoke
+    // run's hold of what left the Master.
     let peak = crate::metering::linear_peak(output);
-    master_level_dbfs.set(decibel::gain_to_db(peak));
     let [span_from, span_until] = master_peak_span;
     let span_until = span_until.load(Ordering::Relaxed);
     if span_until == 0
@@ -1384,45 +1387,6 @@ pub(super) fn render_master(
         let combined = crate::metering::dbfs_peak(output);
         master_level_l_dbfs.set(combined);
         master_level_r_dbfs.set(combined);
-    }
-
-    // Momentary LUFS/dB(A): each channel through its own weighting filter,
-    // then the mean of the per-channel mean-squares (BS.1770).
-    if out_channels > 0
-        && frame_count > 0
-        && master_a_weighting.len() == out_channels
-        && master_k_weighting.len() == out_channels
-    {
-        let mut k_mean_sq_sum = 0.0f64;
-        let mut a_mean_sq_sum = 0.0f64;
-        for ch in 0..out_channels {
-            let mut k_sum_sq = 0.0f64;
-            let mut a_sum_sq = 0.0f64;
-            for frame in 0..frame_count {
-                let s = output[frame * out_channels + ch];
-                let k = master_k_weighting[ch].process(s) as f64;
-                k_sum_sq += k * k;
-                let a = master_a_weighting[ch].process(s) as f64;
-                a_sum_sq += a * a;
-            }
-            k_mean_sq_sum += k_sum_sq / frame_count as f64;
-            a_mean_sq_sum += a_sum_sq / frame_count as f64;
-        }
-        let k_mean_sq = k_mean_sq_sum / out_channels as f64;
-        let lufs = if k_mean_sq > 0.0 {
-            (-0.691 + 10.0 * k_mean_sq.log10()) as f32
-        } else {
-            f32::NEG_INFINITY
-        };
-        master_level_lufs.set(lufs);
-
-        let a_mean_sq = a_mean_sq_sum / out_channels as f64;
-        let dba = if a_mean_sq > 0.0 {
-            (10.0 * a_mean_sq.log10()) as f32
-        } else {
-            f32::NEG_INFINITY
-        };
-        master_level_dba.set(dba);
     }
 }
 

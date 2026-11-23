@@ -11,10 +11,8 @@ pub(super) struct CallbackScratch {
     /// also serves the Master chain's sidechain lookup.
     pub(super) graph: parallel::GraphScratch,
     pub(super) routing: RoutingScratch,
-    /// One weighting filter per channel: an IIR has memory, so one filter
-    /// over interleaved L/R would mix the channels' histories.
-    pub(super) a_weighting: Vec<crate::metering::AWeighting>,
-    pub(super) k_weighting: Vec<crate::metering::KWeighting>,
+    /// The Master chart's meter (its weighting filters have memory, so it lives across blocks).
+    pub(super) master_meter: crate::metering::MasterMeter,
     /// One oversampled clipper per channel.
     pub(super) oversamplers: Vec<crate::oversampling::ChannelOversampler>,
     pub(super) metronome: Metronome,
@@ -93,12 +91,7 @@ impl CallbackScratch {
         Self {
             graph: parallel::GraphScratch::new(),
             routing: RoutingScratch::new(),
-            a_weighting: (0..out_channels)
-                .map(|_| crate::metering::AWeighting::new(sample_rate as f32))
-                .collect(),
-            k_weighting: (0..out_channels)
-                .map(|_| crate::metering::KWeighting::new(sample_rate as f64))
-                .collect(),
+            master_meter: crate::metering::MasterMeter::new(out_channels, sample_rate),
             oversamplers: (0..out_channels)
                 .map(|_| {
                     crate::oversampling::ChannelOversampler::new(crate::effects::MAX_BLOCK_FRAMES)

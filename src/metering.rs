@@ -109,6 +109,94 @@ pub fn dba_rms(samples: &[f32], weighting: &mut AWeighting) -> f32 {
     decibel::gain_to_db((sum_sq / samples.len() as f64).sqrt() as f32)
 }
 
+/// The Master's chart meter, run on the audio thread at the meter point (before the metronome
+/// and the clip): the block's peak, and K-weighted loudness and A-weighted level over the last
+/// 400 ms, kept as four 100 ms sub-blocks in fixed arrays so a reading never depends on the
+/// callback's buffer size and nothing allocates. Loudness sums the channels (BS.1770), as
+/// `loudness::LoudnessMeter` and so Export do; a mono output is one channel, more than two
+/// measure the first pair. A non-finite sample reads as 0, or the filters would never recover.
+pub struct MasterMeter {
+    k: Vec<KWeighting>,
+    a: Vec<AWeighting>,
+    /// Frames per 100 ms sub-block, and how many the open one holds.
+    sub_len: usize,
+    filled: usize,
+    /// The open sub-block's sums of squares: K channels summed, A channels summed.
+    k_sum: f64,
+    a_sum: f64,
+    /// The last four finished sub-blocks' mean squares, the oldest overwritten first.
+    k_ring: [f64; Self::SUBS],
+    a_ring: [f64; Self::SUBS],
+    next: usize,
+}
+
+impl MasterMeter {
+    const SUBS: usize = 4;
+
+    pub fn new(out_channels: usize, sample_rate: u32) -> Self {
+        let metered = out_channels.min(2);
+        Self {
+            k: (0..metered)
+                .map(|_| KWeighting::new(sample_rate as f64))
+                .collect(),
+            a: (0..metered)
+                .map(|_| AWeighting::new(sample_rate as f32))
+                .collect(),
+            sub_len: ((sample_rate as usize + 5) / 10).max(1),
+            filled: 0,
+            k_sum: 0.0,
+            a_sum: 0.0,
+            k_ring: [0.0; Self::SUBS],
+            a_ring: [0.0; Self::SUBS],
+            next: 0,
+        }
+    }
+
+    /// Takes one block of `channels` interleaved samples; returns its linear peak.
+    pub fn push(&mut self, block: &[f32], channels: usize) -> f32 {
+        let metered = self.k.len().min(channels);
+        let mut peak = 0.0f32;
+        if metered == 0 {
+            return peak;
+        }
+        for frame in block.chunks_exact(channels) {
+            for (ch, &s) in frame.iter().take(metered).enumerate() {
+                let s = if s.is_finite() { s } else { 0.0 };
+                peak = peak.max(s.abs());
+                let k = self.k[ch].process(s) as f64;
+                self.k_sum += k * k;
+                let a = self.a[ch].process(s) as f64;
+                self.a_sum += a * a;
+            }
+            self.filled += 1;
+            if self.filled == self.sub_len {
+                let len = self.sub_len as f64;
+                self.k_ring[self.next] = self.k_sum / len;
+                // The dB(A) law: the mean of the channels' own mean squares.
+                self.a_ring[self.next] = self.a_sum / len / metered as f64;
+                self.next = (self.next + 1) % Self::SUBS;
+                (self.filled, self.k_sum, self.a_sum) = (0, 0.0, 0.0);
+            }
+        }
+        peak
+    }
+
+    /// Momentary loudness: the last four finished sub-blocks.
+    pub fn lufs(&self) -> f32 {
+        loudness::lufs(self.k_ring.iter().sum::<f64>() / Self::SUBS as f64) as f32
+    }
+
+    /// The A-weighted level over the same 400 ms, in dB.
+    pub fn dba(&self) -> f32 {
+        let mean_square = self.a_ring.iter().sum::<f64>() / Self::SUBS as f64;
+        if mean_square > 0.0 {
+            (10.0 * mean_square.log10()) as f32
+        } else {
+            f32::NEG_INFINITY
+        }
+    }
+}
+
 /// Peak dBFS of the block (amplitude 1.0 = 0dB).
 pub fn dbfs_peak(samples: &[f32]) -> f32 {
     decibel::gain_to_db(linear_peak(samples))

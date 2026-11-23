@@ -481,3 +481,14 @@ with no master and `Dry`/`Wet` stems, each tap trimmed by its own lateness, then
 cropped to its audible stretch on beat lines. Session side (menus, the modal
 render, stale marking, the `frozen/` files): `docs/session-model.md`,
 `app_freeze.rs`.
+
+## The Master stage and its chart meter
+
+`render_master` runs, in this order: the Master's effects, the pan, the **meter point**
+(`metering::MasterMeter`), the metronome, the oversampled hard clip, then the knob VUs and the
+smoke run's peak hold (both post-clip). The chart's three readings are taken at the meter
+point: peak dBFS before the clip (overs show above 0), and momentary LUFS (K-weighted,
+channels summed, the same as Export's `LoudnessMeter`) and dB(A) over the last 400 ms, held as
+four 100 ms sub-blocks in fixed arrays, so they do not depend on the buffer size. The click
+and a Master pan's effect on it are not in the readings; a mono output is one channel, more
+than two measure the first pair; a non-finite sample reads as 0.

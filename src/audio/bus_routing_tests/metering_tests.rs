@@ -402,3 +402,265 @@ fn the_metronome_click_lands_with_the_music_whatever_the_master_chain_latency() 
         );
     }
 }
+
+/// What the Master meter tests play: a 1 kHz tone or uncorrelated low-passed noise, the same on
+/// both channels' level but not their samples, written without the track's gains so the amplitude
+/// is the one the test names. `glitch` makes each block's first frame non-finite (1 inf, 2 NaN).
+struct SignalInstrument {
+    noise: bool,
+    amplitude: f32,
+    frame: u64,
+    rng: [u32; 2],
+    low: [f32; 2],
+    glitch: Arc<std::sync::atomic::AtomicU8>,
+}
+impl SignalInstrument {
+    fn new(noise: bool, amplitude: f32) -> Self {
+        Self {
+            noise,
+            amplitude,
+            frame: 0,
+            rng: [0x1234_5678, 0x9e37_79b9],
+            low: [0.0; 2],
+            glitch: Arc::default(),
+        }
+    }
+}
+impl Instrument for SignalInstrument {
+    fn note_on(&mut self, _note: u8, _velocity: u8) {}
+    fn note_off(&mut self, _note: u8) {}
+    fn render(
+        &mut self,
+        output: &mut [f32],
+        out_channels: usize,
+        sample_rate: u32,
+        _gain_l: f32,
+        _gain_r: f32,
+        _transport: &crate::instrument::TransportInfo,
+    ) {
+        let glitch = self.glitch.load(Ordering::Relaxed);
+        for (i, frame) in output.chunks_mut(out_channels).enumerate() {
+            for (ch, s) in frame.iter_mut().take(2).enumerate() {
+                let v = if self.noise {
+                    let r = &mut self.rng[ch];
+                    *r ^= *r << 13;
+                    *r ^= *r >> 17;
+                    *r ^= *r << 5;
+                    let white = (*r as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                    self.low[ch] += 0.1 * (white - self.low[ch]);
+                    self.low[ch] * 3.0
+                } else {
+                    let phase = 2.0 * std::f64::consts::PI * 1000.0 * self.frame as f64
+                        / sample_rate as f64;
+                    phase.sin() as f32
+                };
+                *s += v * self.amplitude;
+            }
+            if i == 0 && glitch != 0 {
+                frame[0] = if glitch == 1 { f32::INFINITY } else { f32::NAN };
+            }
+            self.frame += 1;
+        }
+    }
+    fn reset(&mut self) {}
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// A centred, full-gain track (the centre pan costs the signal 3 dB) playing `instrument`.
+fn signal_track(instrument: SignalInstrument) -> Arc<TrackHandle> {
+    let track = TrackHandle::new(1);
+    track.set_instrument(Some(Box::new(instrument)));
+    track.set_input_gain(100.0);
+    track.set_output_gain(100.0);
+    track.set_pan(crate::DEFAULT_PAN);
+    track
+}
+
+/// Renders `blocks` blocks of `frames` frames, returning all the output.
+fn render_many(harness: &MixHarness, frames: usize, blocks: usize) -> Vec<f32> {
+    (0..blocks)
+        .flat_map(|_| harness.render_frames(frames))
+        .collect()
+}
+
+/// The momentary LUFS the Export's meter reads over `output`.
+fn momentary_of(output: &[f32], channels: usize) -> f32 {
+    let mut meter = loudness::LoudnessMeter::new(48_000, channels);
+    meter.push_interleaved(output);
+    meter.momentary_lufs().expect("a full 400 ms block") as f32
+}
+
+#[test]
+fn the_master_lufs_equals_the_loudness_meters_momentary() {
+    for noise in [false, true] {
+        for frames in [32, 333, 8192] {
+            let harness = MixHarness::new(vec![signal_track(SignalInstrument::new(noise, 0.1))]);
+            let output = render_many(&harness, frames, 96_000 / frames + 1);
+            let expected = momentary_of(&output, 2);
+            let read = harness.master_level_lufs.get();
+            assert!(
+                (read - expected).abs() < 0.1,
+                "noise {noise}, {frames}-frame blocks: the Master reads {read}, the Export's \
+                 meter {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_master_meter_recovers_after_inf_and_nan() {
+    let clean = MixHarness::new(vec![signal_track(SignalInstrument::new(false, 0.1))]);
+    render_many(&clean, 256, 400);
+    let instrument = SignalInstrument::new(false, 0.1);
+    let glitch = instrument.glitch.clone();
+    let harness = MixHarness::new(vec![signal_track(instrument)]);
+    for kind in [1, 2] {
+        glitch.store(kind, Ordering::Relaxed);
+        render_many(&harness, 256, 30);
+        assert!(harness.master_level_dbfs.get().is_finite(), "kind {kind}");
+        assert!(harness.master_level_lufs.get().is_finite(), "kind {kind}");
+    }
+    glitch.store(0, Ordering::Relaxed);
+    render_many(&harness, 256, 400);
+    for (name, read, expected) in [
+        (
+            "LUFS",
+            harness.master_level_lufs.get(),
+            clean.master_level_lufs.get(),
+        ),
+        (
+            "dB(A)",
+            harness.master_level_dba.get(),
+            clean.master_level_dba.get(),
+        ),
+    ] {
+        assert!(
+            read.is_finite() && (read - expected).abs() < 0.1,
+            "{name} after the glitch {read}, clean {expected}"
+        );
+    }
+}
+
+#[test]
+fn the_metronome_does_not_move_the_master_meter() {
+    let read = |metronome: bool| {
+        let harness = MixHarness::new(vec![signal_track(SignalInstrument::new(false, 0.1))]);
+        harness.playing.store(true, Ordering::Relaxed);
+        harness
+            .metronome_enabled
+            .store(metronome, Ordering::Relaxed);
+        let output = render_many(&harness, 512, 100);
+        let click = output.iter().any(|s| s.abs() > 0.2);
+        (
+            click,
+            harness.master_level_lufs.get(),
+            harness.master_level_dba.get(),
+            harness.master_level_dbfs.get(),
+        )
+    };
+    let (click_on, lufs_on, dba_on, peak_on) = read(true);
+    let (click_off, lufs_off, dba_off, peak_off) = read(false);
+    assert!(click_on && !click_off, "the click sounds only when on");
+    assert_eq!(lufs_on, lufs_off);
+    assert_eq!(dba_on, dba_off);
+    assert_eq!(peak_on, peak_off);
+}
+
+#[test]
+fn a_plus_3_dbfs_peak_shows_plus_3_while_the_output_is_clipped() {
+    let harness = MixHarness::new(vec![signal_track(SignalInstrument::new(false, 2.0))]);
+    let output = render_many(&harness, 512, 20);
+    let shown = harness.master_level_dbfs.get();
+    assert!((shown - 3.0).abs() < 0.1, "the chart's peak reads {shown}");
+    let out_peak = crate::metering::linear_peak(&output);
+    assert!(out_peak <= 1.0, "the output is clipped, peak {out_peak}");
+    assert!(
+        harness.master_level_l_dbfs.get() <= 0.01,
+        "the knob VUs stay post-clip"
+    );
+}
+
+#[test]
+fn the_master_lufs_falls_after_stop() {
+    let track = signal_track(SignalInstrument::new(false, 0.1));
+    let harness = MixHarness::new(vec![track.clone()]);
+    render_many(&harness, 256, 400);
+    let playing = harness.master_level_lufs.get();
+    assert!((playing + 23.0).abs() < 0.5, "{playing}");
+    track.set_muted(true);
+    render_many(&harness, 256, 400);
+    assert_eq!(harness.master_level_lufs.get(), f32::NEG_INFINITY);
+}
+
+#[test]
+fn a_mono_output_is_not_doubled() {
+    let harness =
+        MixHarness::with_channels(vec![signal_track(SignalInstrument::new(false, 0.1))], 1);
+    let output = render_many(&harness, 256, 400);
+    let expected = momentary_of(&output, 1);
+    let read = harness.master_level_lufs.get();
+    assert!(
+        (read - expected).abs() < 0.1,
+        "mono reads {read}, one channel is {expected}"
+    );
+}
+
+#[test]
+fn the_master_meter_allocates_nothing() {
+    let harness = MixHarness::new(vec![signal_track(SignalInstrument::new(true, 0.2))]);
+    let mut scratch = BlockScratch::new(333);
+    for _ in 0..8 {
+        harness.render_into(&mut scratch);
+    }
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    for _ in 0..200 {
+        harness.render_into(&mut scratch);
+    }
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(before, after);
+    assert!(harness.master_level_lufs.get().is_finite());
+}
+
+/// FNV-1a over the samples' bits.
+fn hash_bits(samples: &[f32]) -> u64 {
+    samples.iter().fold(0xcbf2_9ce4_8422_2325, |h, s| {
+        (h ^ s.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+#[test]
+fn offline_output_is_bit_identical_with_a_centred_pan() {
+    let harness = MixHarness::new(vec![signal_track(SignalInstrument::new(true, 0.3))]);
+    harness.playing.store(true, Ordering::Relaxed);
+    harness.metronome_enabled.store(true, Ordering::Relaxed);
+    let output = render_many(&harness, 4096, 8);
+    assert!(output.iter().any(|s| s.abs() > 0.2), "the click is in it");
+    // Recorded with the metronome after the pan, before the reorder.
+    assert_eq!(hash_bits(&output), 13_044_187_164_775_604_861);
+}
+
+#[test]
+fn a_panned_master_no_longer_pans_the_click() {
+    let harness = MixHarness::new(Vec::new());
+    harness.master_pan.set(0.0);
+    harness.playing.store(true, Ordering::Relaxed);
+    harness.metronome_enabled.store(true, Ordering::Relaxed);
+    let output = render_many(&harness, 512, 4);
+    let peak = |ch: usize| {
+        output
+            .iter()
+            .skip(ch)
+            .step_by(2)
+            .fold(0.0f32, |m, s| m.max(s.abs()))
+    };
+    assert!(peak(0) > 0.2);
+    assert_eq!(peak(0), peak(1), "the click is centred whatever the pan");
+}

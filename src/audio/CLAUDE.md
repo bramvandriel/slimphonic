@@ -105,7 +105,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `live_events.rs` | `LiveEvent`, `LiveEventQueue`, `LiveTiming`: wait-free ring delivering live note/controller events to the audio thread; `LiveSource` tags each event with its device, channel and recording lane, and `BlockCapture`/`CapturedEvent` date it for the MIDI recorder; `GridHold`, Grid assist's rule for the live hold (`BlockCapture::hold_frames`). |
 | `lock.rs` | `LockIgnorePoison`, `AudioMutex`, `StructuralGuard`: poison-tolerant locks; `try_lock_audio` versus `lock_structural`. |
 | `loop_range.rs` | `LoopRange`, `SongLoop`, `TransportStart`: the song's loop range as a placed clip with no content. |
-| `metering.rs` | Allocation-free peak, RMS, A-weighted and momentary-LUFS measurement, plus VU ballistics. |
+| `metering.rs` | Allocation-free peak, RMS, A-weighted and momentary-LUFS measurement, plus VU ballistics; `MasterMeter`, the Master chart's 400 ms meter. |
 | `oversampling.rs` | `ChannelOversampler`: 2/4/8x oversampled hard clip for the master bus, halfband FIR stages. |
 | `plugin_readouts.rs` | `PluginReadouts`, `EnvelopeReading`, `ATTENTION_*` flags: lock-free per-plugin readouts and attention bits for the GUI. |
 | `published.rs` | `Published<T>`: GUI-built value handed to the audio thread through a mailbox, with publish-if-changed. |
