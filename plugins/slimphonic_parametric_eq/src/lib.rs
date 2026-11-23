@@ -19,6 +19,8 @@
 //! re-applies every band (see `Shared`). The total response is offered to
 //! the host as a `clap.mini-curve-display/3` curve (`mini_curve.rs`).
 
+#[cfg(test)]
+mod mid_side_tests;
 mod mini_curve;
 mod oversample;
 #[cfg(test)]
@@ -29,7 +31,7 @@ mod param_tests;
 #[global_allocator]
 static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
-use biquad::{EqBand, FilterKind, ParamEvent, ParamEventKind};
+use biquad::{EqBand, FilterKind, OnePoleSmoother, ParamEvent, ParamEventKind};
 use oversample::{Oversample2x, OVERSAMPLE_LATENCY_SAMPLES};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -183,6 +185,27 @@ const BAND_SLOT_COUNT: u32 = 6;
 /// A band's Channel values: which part of the stereo image it filters.
 const CHANNEL_LABELS: [&str; 3] = ["Stereo", "Mid", "Side"];
 
+#[derive(Clone, Copy, PartialEq)]
+enum Channel {
+    Stereo,
+    Mid,
+    Side,
+}
+
+impl Channel {
+    fn from_param_value(v: f32) -> Self {
+        match v.round() as i32 {
+            1 => Channel::Mid,
+            2.. => Channel::Side,
+            _ => Channel::Stereo,
+        }
+    }
+}
+
+/// How long a Channel change takes to fade the band to bypass, and again to
+/// fade it in at the new Channel (a band switches Channel exactly at bypass).
+const CHANNEL_FADE_MS: f64 = 5.0;
+
 fn band_param_id(band: usize, slot: u32) -> u32 {
     band as u32 * 10 + slot
 }
@@ -294,8 +317,7 @@ struct BandParams {
     gain_db: AtomicF32,
     q: AtomicF32,
     slope_stages: AtomicF32,
-    /// An index into `CHANNEL_LABELS`; stored for the mid/side engine, which
-    /// does not read it yet.
+    /// An index into `CHANNEL_LABELS`.
     channel: AtomicF32,
 }
 
@@ -327,7 +349,7 @@ struct Shared {
     derived_dirty: AtomicBool,
     band_params: [BandParams; BAND_COUNT],
     output_gain_db: AtomicF32,
-    /// Stored for the mid/side engine, which does not read them yet.
+    /// Mid Gain and Side Gain: one gain per lane, applied after the bands.
     mid_gain_db: AtomicF32,
     side_gain_db: AtomicF32,
     /// The session rate `activate` was given, for the mini curve (main
@@ -485,49 +507,154 @@ struct AudioState {
     /// The block's param events, time-sorted: a re-apply's first, then the
     /// host's. A segment's slice of it goes to each band's render.
     events: ParamEvents,
+    /// Mid Gain and Side Gain as linear gains, smoothed.
+    mid_gain: OnePoleSmoother,
+    side_gain: OnePoleSmoother,
+}
+
+/// One band's Channel and its fade: `channel` is what it filters now, `target`
+/// what the stored Channel asks for. While they differ the band fades to bypass
+/// (`pos` counts down to 0), switches there, and fades in (`pos` counts up to
+/// the path's `fade_len`); `pos == fade_len` and no difference is steady.
+#[derive(Clone, Copy)]
+struct ChannelFade {
+    channel: Channel,
+    target: Channel,
+    pos: usize,
+}
+
+/// A fade's wet weight over a piece: `pos / fade_len` at the piece's first frame,
+/// moving one frame's step per frame (down while fading out, up while fading in).
+#[derive(Clone, Copy)]
+struct Ramp {
+    pos: usize,
+    up: bool,
+    len: usize,
+}
+
+impl Ramp {
+    fn at(&self, i: usize) -> f32 {
+        let pos = if self.up {
+            (self.pos + i).min(self.len)
+        } else {
+            self.pos - i
+        };
+        pos as f32 / self.len as f32
+    }
 }
 
 /// One path's bands: an `EqBand` per band per channel (independent state,
 /// shared targets), all at one rate. Plain arrays, so rebuilding in place
-/// never allocates.
+/// never allocates. A Mid or Side band filters one lane with one of its two
+/// instances and leaves the other idle, so a switch rebuilds both.
 struct BandSet {
     l: [EqBand; BAND_COUNT],
     r: [EqBand; BAND_COUNT],
+    rate: f64,
+    /// `CHANNEL_FADE_MS` in this path's frames: each path counts its own.
+    fade_len: usize,
+    fades: [ChannelFade; BAND_COUNT],
+    /// A band just switched on from Off, which dropped its Freq/Gain/Q events
+    /// meanwhile: its next render starts by gliding to the atomics.
+    catch_up: [bool; BAND_COUNT],
+    /// A fading band's input, to blend its output with.
+    band_in_l: Vec<f32>,
+    band_in_r: Vec<f32>,
 }
 
 impl BandSet {
-    fn new(shared: &Shared, rate: f64) -> Self {
-        Self {
+    /// Built at `activate`; `max_frames` is the longest slice this path renders.
+    fn new(shared: &Shared, rate: f64, max_frames: usize) -> Self {
+        let fade_len = ((CHANNEL_FADE_MS / 1000.0 * rate) as usize).max(1);
+        let mut set = Self {
             l: std::array::from_fn(|i| shared.build_band(i, rate)),
             r: std::array::from_fn(|i| shared.build_band(i, rate)),
+            rate,
+            fade_len,
+            catch_up: [false; BAND_COUNT],
+            fades: [ChannelFade {
+                channel: Channel::Stereo,
+                target: Channel::Stereo,
+                pos: fade_len,
+            }; BAND_COUNT],
+            band_in_l: vec![0.0; max_frames],
+            band_in_r: vec![0.0; max_frames],
+        };
+        set.rebuild(shared);
+        set
+    }
+
+    /// Band `band` rebuilt from its atomics, both instances current, with
+    /// fresh state and no fade, at the stored Channel.
+    fn rebuild_band(&mut self, shared: &Shared, band: usize) {
+        self.l[band] = shared.build_band(band, self.rate);
+        self.r[band] = shared.build_band(band, self.rate);
+        let channel = Channel::from_param_value(shared.band_params[band].channel.get());
+        self.fades[band] = ChannelFade {
+            channel,
+            target: channel,
+            pos: self.fade_len,
+        };
+    }
+
+    /// Every band rebuilt from its atomics, with fresh state.
+    fn rebuild(&mut self, shared: &Shared) {
+        for band in 0..BAND_COUNT {
+            self.rebuild_band(shared, band);
         }
     }
 
-    /// Every band rebuilt from its atomics at `rate`, with fresh state.
-    fn rebuild(&mut self, shared: &Shared, rate: f64) {
-        for i in 0..BAND_COUNT {
-            self.l[i] = shared.build_band(i, rate);
-            self.r[i] = shared.build_band(i, rate);
+    /// Band `band` after a Type, Slope or Channel change (or a re-apply): its
+    /// kind and stages, a switched-on Off band marked to catch up with the
+    /// atomics, and the Channel it fades towards. An Off band has nothing to fade.
+    fn apply_band(
+        &mut self,
+        shared: &Shared,
+        band: usize,
+        (band_type, stages): (BandType, usize),
+        was_off: bool,
+    ) {
+        if let BandType::Filter(kind) = band_type {
+            for bands in [&mut self.l, &mut self.r] {
+                bands[band].set_kind(kind);
+                bands[band].set_stage_count(stages);
+            }
+        }
+        self.catch_up[band] |= was_off && band_type != BandType::Off;
+        let channel = Channel::from_param_value(shared.band_params[band].channel.get());
+        let fade = &mut self.fades[band];
+        fade.target = channel;
+        if band_type == BandType::Off {
+            *fade = ChannelFade {
+                channel,
+                target: channel,
+                pos: self.fade_len,
+            };
         }
     }
 
-    fn set_kind_and_stages(&mut self, band: usize, kind: FilterKind, stages: usize) {
-        for bands in [&mut self.l, &mut self.r] {
-            bands[band].set_kind(kind);
-            bands[band].set_stage_count(stages);
-        }
-    }
-
-    fn reset(&mut self) {
-        for band in self.l.iter_mut().chain(self.r.iter_mut()) {
-            band.reset();
+    /// Clears every band's state and ends every fade at the stored Channel.
+    fn reset(&mut self, shared: &Shared) {
+        for band in 0..BAND_COUNT {
+            let stored = Channel::from_param_value(shared.band_params[band].channel.get());
+            if self.fades[band].channel == stored {
+                self.l[band].reset();
+                self.r[band].reset();
+                self.fades[band].target = stored;
+                self.fades[band].pos = self.fade_len;
+            } else {
+                self.rebuild_band(shared, band);
+            }
         }
     }
 
     /// Runs every band that isn't Off over `l`/`r` in place. `events` are
-    /// the ones landing on the first frame (a segment's own).
+    /// the ones landing on the first frame (a segment's own). A band whose
+    /// Channel is changing is cut at the frame its fade reaches bypass; the
+    /// second piece gets no events.
     fn process(
         &mut self,
+        shared: &Shared,
         l: &mut [f32],
         r: &mut [f32],
         band_types: &[BandType; BAND_COUNT],
@@ -537,10 +664,125 @@ impl BandSet {
             if *band_type == BandType::Off {
                 continue;
             }
-            let band_events = || band_events(events, band);
-            biquad::process_block_events(&mut self.l[band], l, band_events());
-            biquad::process_block_events(&mut self.r[band], r, band_events());
+            let (mut start, mut events) = (0, events);
+            while start < l.len() {
+                let fade = self.fades[band];
+                let switching = fade.channel != fade.target;
+                let end = if switching {
+                    (start + fade.pos).min(l.len())
+                } else {
+                    l.len()
+                };
+                if end > start {
+                    let steady = !switching && fade.pos == self.fade_len;
+                    let ramp = (!steady).then_some(Ramp {
+                        pos: fade.pos,
+                        up: !switching,
+                        len: self.fade_len,
+                    });
+                    self.render_band(
+                        shared,
+                        band,
+                        fade.channel,
+                        (&mut l[start..end], &mut r[start..end]),
+                        events,
+                        ramp,
+                    );
+                    events = &[];
+                }
+                let fade = &mut self.fades[band];
+                let moved = end - start;
+                fade.pos = if switching {
+                    fade.pos - moved
+                } else {
+                    (fade.pos + moved).min(self.fade_len)
+                };
+                if switching && fade.pos == 0 {
+                    // Both instances: the idle one missed every event.
+                    let target = fade.target;
+                    self.rebuild_band(shared, band);
+                    self.fades[band] = ChannelFade {
+                        channel: target,
+                        target,
+                        pos: 0,
+                    };
+                }
+                start = end;
+            }
         }
+    }
+
+    /// One band over a piece at `channel`: Stereo filters left and right, Mid
+    /// and Side encode (mid = (L + R) / 2, side = (L - R) / 2), filter that
+    /// lane and decode. With a `ramp` the output is blended with the input,
+    /// `in + w * (band - in)`.
+    fn render_band(
+        &mut self,
+        shared: &Shared,
+        band: usize,
+        channel: Channel,
+        (l, r): (&mut [f32], &mut [f32]),
+        events: &[clap_plugin_support::ParamEvent],
+        ramp: Option<Ramp>,
+    ) {
+        let n = l.len();
+        if ramp.is_some() {
+            self.band_in_l[..n].copy_from_slice(l);
+            self.band_in_r[..n].copy_from_slice(r);
+        }
+        let p = &shared.band_params[band];
+        let catch_up = std::mem::take(&mut self.catch_up[band]);
+        let band_events = || {
+            let catch_up = [
+                (ParamEventKind::Freq, p.freq_hz.get()),
+                (ParamEventKind::Gain, p.gain_db.get()),
+                (ParamEventKind::Q, p.q.get()),
+            ]
+            .into_iter()
+            .filter(move |_| catch_up)
+            .map(|(kind, value)| ParamEvent {
+                sample_offset: 0,
+                kind,
+                value,
+            });
+            catch_up.chain(band_events(events, band))
+        };
+        match channel {
+            Channel::Stereo => {
+                biquad::process_block_events(&mut self.l[band], l, band_events());
+                biquad::process_block_events(&mut self.r[band], r, band_events());
+            }
+            Channel::Mid | Channel::Side => {
+                encode_mid_side(l, r);
+                if channel == Channel::Mid {
+                    biquad::process_block_events(&mut self.l[band], l, band_events());
+                } else {
+                    biquad::process_block_events(&mut self.r[band], r, band_events());
+                }
+                decode_mid_side(l, r);
+            }
+        }
+        if let Some(ramp) = ramp {
+            for i in 0..n {
+                let w = ramp.at(i);
+                l[i] = self.band_in_l[i] + w * (l[i] - self.band_in_l[i]);
+                r[i] = self.band_in_r[i] + w * (r[i] - self.band_in_r[i]);
+            }
+        }
+    }
+}
+
+/// Left and right to mid and side, in place.
+fn encode_mid_side(l: &mut [f32], r: &mut [f32]) {
+    for (l, r) in l.iter_mut().zip(r.iter_mut()) {
+        (*l, *r) = ((*l + *r) * 0.5, (*l - *r) * 0.5);
+    }
+}
+
+/// Mid and side back to left and right, in place.
+fn decode_mid_side(m: &mut [f32], s: &mut [f32]) {
+    for (m, s) in m.iter_mut().zip(s.iter_mut()) {
+        (*m, *s) = (*m + *s, *m - *s);
     }
 }
 
@@ -570,9 +812,10 @@ impl AudioState {
         self.oversampling_active = false;
         self.oversampling_active = self.wants_oversampling(shared);
         self.paths = Some(Box::new([
-            BandSet::new(shared, self.sample_rate),
-            BandSet::new(shared, self.sample_rate * 2.0),
+            BandSet::new(shared, self.sample_rate, MAX_BLOCK_FRAMES),
+            BandSet::new(shared, self.sample_rate * 2.0, MAX_BLOCK_FRAMES * 2),
         ]));
+        self.snap_mid_side_gains(shared);
         self.oversample_l.reset();
         self.oversample_r.reset();
         self.crossfade_remaining = 0;
@@ -589,19 +832,24 @@ impl AudioState {
         }
     }
 
+    /// Mid Gain and Side Gain jump to their stored values (activate, reset).
+    fn snap_mid_side_gains(&mut self, shared: &Shared) {
+        let rate = self.sample_rate as f32;
+        let gain = |db: &AtomicF32| decibel::db_to_gain(db.get());
+        self.mid_gain =
+            OnePoleSmoother::new(gain(&shared.mid_gain_db), SMOOTHING_TIME_CONSTANT_MS, rate);
+        self.side_gain =
+            OnePoleSmoother::new(gain(&shared.side_gain_db), SMOOTHING_TIME_CONSTANT_MS, rate);
+    }
+
     /// Switches the active path: the one switched to is rebuilt in place
     /// from the params (its state has been idle, so it starts fresh; the
     /// oversampler too when that's the 2x path), and the output crossfades
     /// to it from the old path over `SWITCH_CROSSFADE_MS`. No allocation.
     fn switch_oversampling(&mut self, shared: &Shared, active: bool) {
         self.oversampling_active = active;
-        let rate = if active {
-            self.sample_rate * 2.0
-        } else {
-            self.sample_rate
-        };
         if let Some(paths) = self.paths.as_mut() {
-            paths[usize::from(active)].rebuild(shared, rate);
+            paths[usize::from(active)].rebuild(shared);
         }
         if active {
             self.oversample_l.reset();
@@ -626,7 +874,7 @@ impl AudioState {
 
     /// Applies `params` (indices into this block's events), whose first
     /// `reapplied` are a re-apply's: the host's events into the atomics,
-    /// then the Type/Slope changes (no glide) of the bands they name, or of
+    /// then the Type/Slope/Channel changes (no glide) of the bands they name, or of
     /// every band on a re-apply, and a switch into or out of 2x.
     fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>, reapplied: usize) {
         let mut changed = [reapplied > 0; BAND_COUNT];
@@ -637,7 +885,7 @@ impl AudioState {
             shared.set_value(id, value);
             if let Some(Param::Band {
                 band,
-                slot: SLOT_TYPE | SLOT_SLOPE,
+                slot: SLOT_TYPE | SLOT_SLOPE | SLOT_CHANNEL,
             }) = locate(id)
             {
                 changed[band] = true;
@@ -651,13 +899,12 @@ impl AudioState {
                 .get()
                 .round()
                 .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32) as usize;
+            let was_off = self.last_band_type[band] == BandType::Off;
             self.last_band_type[band] = band_type;
             self.last_slope_stages[band] = stages;
-            if let BandType::Filter(kind) = band_type {
-                if let Some(paths) = self.paths.as_mut() {
-                    for path in paths.iter_mut() {
-                        path.set_kind_and_stages(band, kind, stages);
-                    }
+            if let Some(paths) = self.paths.as_mut() {
+                for path in paths.iter_mut() {
+                    path.apply_band(shared, band, (band_type, stages), was_off);
                 }
             }
         }
@@ -713,11 +960,12 @@ impl AudioState {
         let active = self.oversampling_active;
         for oversampled in [false, true] {
             if oversampled == active {
-                self.run_path(oversampled, out_l, out_r, params.clone());
+                self.run_path(shared, oversampled, out_l, out_r, params.clone());
             } else if crossfading {
                 let mut old_l = std::mem::take(&mut self.crossfade_l);
                 let mut old_r = std::mem::take(&mut self.crossfade_r);
                 self.run_path(
+                    shared,
                     oversampled,
                     &mut old_l[..n],
                     &mut old_r[..n],
@@ -737,6 +985,7 @@ impl AudioState {
             }
             self.crossfade_remaining = self.crossfade_remaining.saturating_sub(n);
         }
+        self.apply_mid_side_gains(shared, out_l, out_r);
         let out_gain = decibel::db_to_gain(shared.output_gain_db.get());
         if out_gain != 1.0 {
             for i in 0..n {
@@ -746,10 +995,36 @@ impl AudioState {
         }
     }
 
+    /// Mid Gain and Side Gain over the finished chunk, each smoothed per sample;
+    /// nothing at all while both sit at exactly 0 dB.
+    fn apply_mid_side_gains(&mut self, shared: &Shared, l: &mut [f32], r: &mut [f32]) {
+        self.mid_gain
+            .set_target(decibel::db_to_gain(shared.mid_gain_db.get()));
+        self.side_gain
+            .set_target(decibel::db_to_gain(shared.side_gain_db.get()));
+        let settled = |g: &OnePoleSmoother| g.value() == 1.0 && g.target() == 1.0;
+        if settled(&self.mid_gain) && settled(&self.side_gain) {
+            return;
+        }
+        encode_mid_side(l, r);
+        for (m, s) in l.iter_mut().zip(r.iter_mut()) {
+            *m *= self.mid_gain.tick();
+            *s *= self.side_gain.tick();
+        }
+        decode_mid_side(l, r);
+        // The exponential's last ulp never closes; stop short of it.
+        for g in [&mut self.mid_gain, &mut self.side_gain] {
+            if (g.value() - g.target()).abs() < 1e-6 {
+                g.snap(g.target());
+            }
+        }
+    }
+
     /// Runs path `oversampled` over `l`/`r` in place; the events in `params`
     /// land on the first frame.
     fn run_path(
         &mut self,
+        shared: &Shared,
         oversampled: bool,
         l: &mut [f32],
         r: &mut [f32],
@@ -759,7 +1034,7 @@ impl AudioState {
             return;
         };
         if !oversampled {
-            paths[0].process(l, r, &self.last_band_type, &self.events[params]);
+            paths[0].process(shared, l, r, &self.last_band_type, &self.events[params]);
             return;
         }
         let os_len = l.len() * 2;
@@ -768,6 +1043,7 @@ impl AudioState {
         self.oversample_r
             .upsample(r, &mut self.os_scratch_r[..os_len]);
         paths[1].process(
+            shared,
             &mut self.os_scratch_l[..os_len],
             &mut self.os_scratch_r[..os_len],
             &self.last_band_type,
@@ -821,6 +1097,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             os_scratch_l: vec![0.0; MAX_BLOCK_FRAMES * 2],
             os_scratch_r: vec![0.0; MAX_BLOCK_FRAMES * 2],
             events: ParamEvents::new(),
+            mid_gain: OnePoleSmoother::new(1.0, SMOOTHING_TIME_CONSTANT_MS, 48_000.0),
+            side_gain: OnePoleSmoother::new(1.0, SMOOTHING_TIME_CONSTANT_MS, 48_000.0),
         },
     )
 }
@@ -889,11 +1167,13 @@ unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
         let inst = Plugin::audio_of(plugin);
+        let shared = Plugin::shared_of(plugin);
         if let Some(paths) = inst.paths.as_mut() {
             for path in paths.iter_mut() {
-                path.reset();
+                path.reset(shared);
             }
         }
+        inst.snap_mid_side_gains(shared);
         inst.oversample_l.reset();
         inst.oversample_r.reset();
         inst.crossfade_remaining = 0;

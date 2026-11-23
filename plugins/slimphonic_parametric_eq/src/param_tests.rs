@@ -1,5 +1,5 @@
-//! The parameter layout, its texts and state, and the guarantee that the new
-//! Channel / Mid Gain / Side Gain parameters leave the audio untouched.
+//! The parameter layout, its texts and state, and the old EQ's pinned render
+//! (`OLD_EQ_HASH`, checked in `mid_side_tests.rs`).
 
 use super::*;
 use clap_test_host::{TestPlugin, TimedEvent};
@@ -9,7 +9,7 @@ const BLOCKS: usize = 160;
 
 /// Band settings that exercise every filter kind, the cascade slopes and,
 /// through the swept band, the switch into and out of 2x.
-fn band_settings() -> Vec<(u32, f64)> {
+pub(crate) fn band_settings() -> Vec<(u32, f64)> {
     let mut v = Vec::new();
     for band in 0..BAND_COUNT {
         let kind = 1.0 + (band % 7) as f64;
@@ -31,7 +31,7 @@ fn band_settings() -> Vec<(u32, f64)> {
 /// swept across the 2x threshold) plus `extra_setup` before and `extra_events`
 /// (id, value) on the same three frames (a new frame would split the block
 /// and change the old EQ's bits too).
-fn render_hash(extra_setup: &[(u32, f64)], extra_events: &[(u32, f64)]) -> u64 {
+pub(crate) fn render_hash(extra_setup: &[(u32, f64)], extra_events: &[(u32, f64)]) -> u64 {
     let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
     plugin.flush_values(&band_settings());
     plugin.flush_values(extra_setup);
@@ -71,33 +71,10 @@ fn render_hash(extra_setup: &[(u32, f64)], extra_events: &[(u32, f64)]) -> u64 {
 
 /// The hash `render_hash(&[], &[])` gave on the code before Channel, Mid Gain
 /// and Side Gain existed.
-const OLD_EQ_HASH: u64 = 0x7098_89e9_c7d1_04e8;
+pub(crate) const OLD_EQ_HASH: u64 = 0x7098_89e9_c7d1_04e8;
 
-fn channel_id(band: usize) -> u32 {
+pub(crate) fn channel_id(band: usize) -> u32 {
     band_param_id(band, SLOT_CHANNEL)
-}
-
-#[test]
-fn the_output_is_bit_for_bit_the_old_eq_whatever_channel_and_mid_side_gain_say() {
-    assert_eq!(
-        render_hash(&[], &[]),
-        OLD_EQ_HASH,
-        "all new parameters at default"
-    );
-    let setup: Vec<(u32, f64)> = (0..BAND_COUNT)
-        .map(|b| (channel_id(b), 1.0 + (b % 2) as f64))
-        .chain([(PARAM_MID_GAIN, 16.0), (PARAM_SIDE_GAIN, -16.0)])
-        .collect();
-    let events = [
-        (PARAM_MID_GAIN, -16.0),
-        (channel_id(2), 2.0),
-        (PARAM_SIDE_GAIN, 16.0),
-    ];
-    assert_eq!(
-        render_hash(&setup, &events),
-        OLD_EQ_HASH,
-        "Mid or Side, +-16 dB, mid-block"
-    );
 }
 
 #[test]
@@ -168,19 +145,6 @@ fn mid_and_side_gain_print_in_db() {
         Some("+0.0 dB")
     );
     assert_eq!(Shared::text_to_value(PARAM_MID_GAIN, "-3.5 dB"), Some(-3.5));
-}
-
-#[test]
-fn a_channel_or_mid_side_gain_event_rebuilds_nothing() {
-    // A rebuild or reset of a band's filters would change the bits of the
-    // render; a dense stream of such events on every block must not.
-    let events: Vec<(u32, f64)> = (0..BAND_COUNT)
-        .map(|b| (channel_id(b), (b % 3) as f64))
-        .chain([(PARAM_MID_GAIN, 9.0), (PARAM_SIDE_GAIN, -9.0)])
-        .collect();
-    assert_eq!(events.len(), 9);
-    assert_eq!(render_hash(&[], &events[..8]), OLD_EQ_HASH);
-    assert_eq!(render_hash(&[], &events[1..9]), OLD_EQ_HASH);
 }
 
 #[test]

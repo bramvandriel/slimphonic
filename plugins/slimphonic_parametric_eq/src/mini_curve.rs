@@ -2,7 +2,8 @@
 //! Hz) as one static curve, for the host to draw small (Slimphonic's
 //! effect slot). Rendered on the main thread from the band atomics with
 //! `biquad::eq_curve_db`, the function the host's EQ panel draws its
-//! curve with, plus the Output Gain. When a band or the Output Gain moves
+//! curve with, plus the Output Gain and Mid Gain (a Side band is left out:
+//! it is what a mono listener does not hear). When a band or the Output Gain moves
 //! (in `process`, a `params.flush` or a state load), the curve is marked dirty and the host asked for
 //! `on_main_thread` (`request_callback`, once until served), which tells
 //! the host `changed` (`[main-thread]`), and only while it observes the
@@ -53,13 +54,17 @@ pub(crate) unsafe fn on_main_thread(plugin: *const ClapPlugin) {
         .on_main_thread(Plugin::host_of(plugin));
 }
 
-/// Every band that isn't Off, from its atomics, as the curve takes it.
+/// Every band that isn't Off and doesn't filter the Side, from its atomics, as
+/// the curve takes it: the curve is what a mono listener hears.
 fn curve_bands(shared: &Shared) -> Vec<biquad::EqCurveBand> {
     shared
         .band_params
         .iter()
-        .filter_map(
-            |p| match BandType::from_param_value(p.band_type.get() as f64) {
+        .filter_map(|p| {
+            if Channel::from_param_value(p.channel.get()) == Channel::Side {
+                return None;
+            }
+            match BandType::from_param_value(p.band_type.get() as f64) {
                 BandType::Off => None,
                 BandType::Filter(kind) => Some(biquad::EqCurveBand {
                     params: biquad::FilterParams {
@@ -75,8 +80,8 @@ fn curve_bands(shared: &Shared) -> Vec<biquad::EqCurveBand> {
                         .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32)
                         as usize,
                 }),
-            },
-        )
+            }
+        })
         .collect()
 }
 
@@ -88,7 +93,7 @@ pub(crate) fn curve_freq(hints: &ClapMiniCurveDisplayCurveHints, i: usize, n: us
     (lo * (hi / lo).powf(t)) as f32
 }
 
-/// The total response (bands plus Output Gain) at each of `freqs`, in dB.
+/// The total response (bands, Mid Gain and Output Gain) at each of `freqs`, in dB.
 pub(crate) fn response_db(shared: &Shared, freqs: &[f32]) -> Vec<f32> {
     let mut db = vec![0.0; freqs.len()];
     biquad::eq_curve_db(
@@ -97,9 +102,9 @@ pub(crate) fn response_db(shared: &Shared, freqs: &[f32]) -> Vec<f32> {
         freqs,
         &mut db,
     );
-    let output_gain = shared.output_gain_db.get();
+    let gain = shared.output_gain_db.get() + shared.mid_gain_db.get();
     for value in &mut db {
-        *value += output_gain;
+        *value += gain;
     }
     db
 }
@@ -238,6 +243,53 @@ mod tests {
         let expected_4db = 1.0 + (16.0 / 24.0) * 65533.0;
         assert!((f64::from(curve[at_1k]) - expected_4db).abs() < 400.0);
         assert!(curve[0] < 1_000, "the high pass pulls 20 Hz to the floor");
+    }
+
+    /// What a mono listener hears: the Stereo and Mid bands and Mid Gain; a
+    /// Side band is left out.
+    #[test]
+    fn the_mini_curve_shows_stereo_and_mid_bands_and_mid_gain() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let bell = |band, freq, gain, channel| {
+            [
+                (
+                    band_param_id(band, SLOT_TYPE),
+                    type_value(FilterKind::Peaking),
+                ),
+                (band_param_id(band, SLOT_FREQ), freq),
+                (band_param_id(band, SLOT_GAIN), gain),
+                (band_param_id(band, SLOT_Q), 1.0),
+                (band_param_id(band, SLOT_CHANNEL), channel),
+            ]
+        };
+        let mut values: Vec<(u32, f64)> = (0..BAND_COUNT)
+            .map(|band| (band_param_id(band, SLOT_TYPE), 0.0))
+            .collect();
+        values.extend(bell(1, 300.0, 6.0, 0.0));
+        values.extend(bell(2, 1_000.0, -5.0, 1.0));
+        values.extend(bell(3, 3_000.0, 9.0, 2.0));
+        values.push((PARAM_MID_GAIN, 3.0));
+        values.push((PARAM_SIDE_GAIN, -12.0));
+        plugin.flush_values(&values);
+        let n = 200;
+        let (_, _, curve) = render_curve(&plugin, n);
+        let band = |freq_hz, gain_db| biquad::EqCurveBand {
+            params: biquad::FilterParams {
+                kind: FilterKind::Peaking,
+                freq_hz,
+                gain_db,
+                q: 1.0,
+            },
+            slope_stages: 1,
+        };
+        let bands = [band(300.0, 6.0), band(1_000.0, -5.0)];
+        for i in (0..n).step_by(13) {
+            let freq = curve_freq(&TEST_CURVE_HINTS, i, n);
+            let mut db = [0.0];
+            biquad::eq_curve_db(&bands, 48_000.0, &[freq], &mut db);
+            let expected = curve_value(&TEST_CURVE_HINTS, db[0] + 3.0);
+            assert_eq!(curve[i], expected, "value {i} at {freq} Hz");
+        }
     }
 
     /// While observed, a band moving in `process` asks for

@@ -43,6 +43,8 @@ Letters are chronological. **Done** (`plans/done/`):
   Since 2026-11-23 the parameters are regrouped (six per band with a
   Channel, then Output, Mid and Side Gain; state v3): lanes and
   controller links saved on the EQ now point elsewhere, accepted.
+  Mid/side engine (same day): a band's Channel (Stereo, Mid, Side) picks what it filters and Mid Gain and
+  Side Gain scale the lanes after the bands; a Channel change fades the band out and in over 5 ms each, per path.
 - **G. Better Sampler** — `crates/resampling` (voices, cubic/sinc
   interpolation, AHDSR with the same tension curve as the Triadic
   Synth's) and
