@@ -4,39 +4,39 @@ use xorshift::XorShift64Star;
 #[global_allocator]
 static ALLOCATOR: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
-const SR: f32 = 48_000.0;
+pub(super) const SR: f32 = 48_000.0;
 
-fn noise(seed: u64, frames: usize, amp: f32) -> Vec<f32> {
+pub(super) fn noise(seed: u64, frames: usize, amp: f32) -> Vec<f32> {
     let mut rng = XorShift64Star::new(seed);
     (0..frames)
         .map(|_| amp * rng.next_bipolar() as f32)
         .collect()
 }
 
-fn sine(hz: f32, frames: usize, amp: f32, sr: f32) -> Vec<f32> {
+pub(super) fn sine(hz: f32, frames: usize, amp: f32, sr: f32) -> Vec<f32> {
     (0..frames)
         .map(|n| amp * (std::f32::consts::TAU * hz * n as f32 / sr).sin())
         .collect()
 }
 
 /// Processes `l`/`r` in place in blocks of `block` frames.
-fn run(c: &mut Chorus, l: &mut [f32], r: &mut [f32], mix: f32, block: usize) {
+pub(super) fn run(c: &mut Chorus, l: &mut [f32], r: &mut [f32], mix: f32, block: usize) {
     for (l, r) in l.chunks_mut(block).zip(r.chunks_mut(block)) {
         c.process_stereo(l, r, mix);
     }
 }
 
-fn chorus_with(sr: f32, settings: &ChorusSettings) -> Chorus {
+pub(super) fn chorus_with(sr: f32, settings: &ChorusSettings) -> Chorus {
     let mut c = Chorus::new(sr);
     c.set(settings);
     c
 }
 
-fn power(v: &[f32]) -> f64 {
+pub(super) fn power(v: &[f32]) -> f64 {
     v.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / v.len() as f64
 }
 
-fn db(a: f64, b: f64) -> f64 {
+pub(super) fn db(a: f64, b: f64) -> f64 {
     10.0 * (a / b).log10()
 }
 
@@ -101,7 +101,7 @@ fn up_crossings(d: &[f32], centre: f32) -> Vec<f32> {
         .collect()
 }
 
-fn bits_equal(a: &[f32], b: &[f32]) -> bool {
+pub(super) fn bits_equal(a: &[f32], b: &[f32]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
@@ -291,6 +291,7 @@ fn set_clamps_to_what_the_line_holds() {
         base_delay_ms: 1e6,
         depth_ms: 1e6,
         stereo_phase_deg: 450.0,
+        voicing: Voicing::default(),
     };
     c.set(&s);
     let got = *c.settings();
