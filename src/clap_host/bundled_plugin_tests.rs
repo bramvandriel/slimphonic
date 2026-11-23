@@ -38,9 +38,14 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
     let cases = [
         (
             bundled("slimphonic_parametric_eq", "parametric_eq.clap"),
-            // 7 bands x (Type, Freq, Gain, Q, Slope) + Output Gain.
-            36,
-            names(&["Band 1 Freq", "Band 7 Slope", "Output Gain"]),
+            crate::ui::parametric_eq_ui::PARAM_COUNT,
+            names(&[
+                "Band 1 Freq",
+                "Band 7 Channel",
+                "Output Gain",
+                "Mid Gain",
+                "Side Gain",
+            ]),
         ),
         (
             bundled("slimphonic_gate", "gate.clap"),
@@ -192,30 +197,38 @@ mod parametric_eq_hosting_tests {
         super::bundled("slimphonic_parametric_eq", "parametric_eq.clap")
     }
 
-    /// `ui/parametric_eq_ui.rs` indexes `controls[band*5+slot]` directly,
+    /// `ui/parametric_eq_ui.rs` indexes `controls` by `control_index(band, slot)`,
     /// so the host's control order is the real contract.
     #[test]
     fn controls_follow_the_panels_band_layout() {
         let info = find_parametric_eq();
         let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
-        for band in 0..7 {
-            let expect = |slot: usize, suffix: &str| {
+        use crate::ui::parametric_eq_ui::*;
+        let slots = [
+            (SLOT_TYPE, "Type"),
+            (SLOT_FREQ, "Freq"),
+            (SLOT_GAIN, "Gain"),
+            (SLOT_Q, "Q"),
+            (SLOT_SLOPE, "Slope"),
+            (SLOT_CHANNEL, "Channel"),
+        ];
+        assert_eq!(slots.len(), SLOTS_PER_BAND);
+        for band in 0..BAND_COUNT {
+            for (slot, suffix) in slots {
+                let index = control_index(band, slot);
                 assert_eq!(
-                    &*controls[band * 5 + slot].name(),
+                    &*controls[index].name(),
                     format!("Band {} {suffix}", band + 1),
-                    "controls[{}] (band {}, slot {slot})",
-                    band * 5 + slot,
+                    "controls[{index}] (band {}, slot {slot})",
                     band + 1
-                )
-            };
-            expect(0, "Type");
-            expect(1, "Freq");
-            expect(2, "Gain");
-            expect(3, "Q");
-            expect(4, "Slope");
+                );
+            }
         }
-        assert_eq!(&*controls[35].name(), "Output Gain");
+        assert_eq!(controls.len(), PARAM_COUNT);
+        assert_eq!(&*controls[PARAM_MID_GAIN_INDEX - 1].name(), "Output Gain");
+        assert_eq!(&*controls[PARAM_MID_GAIN_INDEX].name(), "Mid Gain");
+        assert_eq!(&*controls[PARAM_SIDE_GAIN_INDEX].name(), "Side Gain");
     }
 
     /// A fresh instance's template: Off / Peaking x4 / High Shelf / Off (bands 1 and 7 wait
@@ -229,7 +242,7 @@ mod parametric_eq_hosting_tests {
         // Peaking=5, LowShelf=6, HighShelf=7.
         let expected_type_param_value = [0.0, 5.0, 5.0, 5.0, 5.0, 7.0, 0.0];
         for (band, &expected) in expected_type_param_value.iter().enumerate() {
-            let type_control = &controls[band * 5];
+            let type_control = &controls[crate::ui::parametric_eq_ui::control_index(band, 0)];
             assert_eq!(&*type_control.name(), format!("Band {} Type", band + 1));
             assert_eq!(
                 type_control.default(),

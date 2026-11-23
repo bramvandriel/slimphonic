@@ -40,6 +40,9 @@ Letters are chronological. **Done** (`plans/done/`):
   not processed, but every block hands its plugin the pending param
   changes (CLAP `params.flush`, VST3 a zero-sample `process`;
   `Effect::deliver_pending_params`), so its state and curve follow.
+  Since 2026-11-23 the parameters are regrouped (six per band with a
+  Channel, then Output, Mid and Side Gain; state v3): lanes and
+  controller links saved on the EQ now point elsewhere, accepted.
 - **G. Better Sampler** — `crates/resampling` (voices, cubic/sinc
   interpolation, AHDSR with the same tension curve as the Triadic
   Synth's) and

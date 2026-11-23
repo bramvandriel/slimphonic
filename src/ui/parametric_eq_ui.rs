@@ -2,7 +2,7 @@
 //! graph with a draggable token per band, a readout for the selected
 //! band, and the Output Gain knob. An ordinary egui panel over the
 //! same `EffectControl` atomics as the generic panel. Each band's (type,
-//! freq, gain, Q, slope) lives at `band * 5 + <0..5>`, mirroring the
+//! freq, gain, Q, slope, channel) lives at `band * 6 + <0..6>`, then Output, Mid and Side Gain, mirroring the
 //! plugin's layout by convention (a cdylib can't be imported); never
 //! reorder `FILTER_KIND_ORDER` here without reordering it there.
 
@@ -25,13 +25,15 @@ use super::widgets::{
     KnobFormat, KnobSize, WidgetState,
 };
 
-const BAND_COUNT: usize = 7;
-const SLOT_TYPE: usize = 0;
-const SLOT_FREQ: usize = 1;
-const SLOT_GAIN: usize = 2;
-const SLOT_Q: usize = 3;
-const SLOT_SLOPE: usize = 4;
-const SLOTS_PER_BAND: usize = 5;
+pub(crate) const BAND_COUNT: usize = 7;
+pub(crate) const SLOT_TYPE: usize = 0;
+pub(crate) const SLOT_FREQ: usize = 1;
+pub(crate) const SLOT_GAIN: usize = 2;
+pub(crate) const SLOT_Q: usize = 3;
+pub(crate) const SLOT_SLOPE: usize = 4;
+/// Stereo, Mid or Side; the panel does not draw it yet.
+pub(crate) const SLOT_CHANNEL: usize = 5;
+pub(crate) const SLOTS_PER_BAND: usize = SLOT_CHANNEL + 1;
 
 /// Column width for the selected band's Freq/Gain/Q/Out knobs ("Freq"/
 /// "Gain" at `KnobSize::L`, measured).
@@ -291,8 +293,13 @@ struct BandValues {
     slope_stages: usize,
 }
 
+/// The `controls` index of a band's parameter.
+pub(crate) const fn control_index(band: usize, slot: usize) -> usize {
+    band * SLOTS_PER_BAND + slot
+}
+
 fn band_control(controls: &[EffectControl], band: usize, slot: usize) -> &EffectControl {
-    &controls[band * SLOTS_PER_BAND + slot]
+    &controls[control_index(band, slot)]
 }
 
 /// What the graph and readout draw: the heard values while an Add or Multiply lane moves
@@ -868,9 +875,12 @@ fn draw_heatmap(painter: &egui::Painter, rect: egui::Rect, history: &HeatmapHist
     }
 }
 
-/// `controls` index past the bands: Output Gain, the plugin's one
-/// global param.
-const PARAM_OUTPUT_GAIN_INDEX: usize = BAND_COUNT * SLOTS_PER_BAND;
+/// `controls` indices past the bands: the plugin's three global params.
+const PARAM_OUTPUT_GAIN_INDEX: usize = control_index(BAND_COUNT, 0);
+pub(crate) const PARAM_MID_GAIN_INDEX: usize = PARAM_OUTPUT_GAIN_INDEX + 1;
+pub(crate) const PARAM_SIDE_GAIN_INDEX: usize = PARAM_MID_GAIN_INDEX + 1;
+/// How many parameters the plugin lists.
+pub(crate) const PARAM_COUNT: usize = PARAM_SIDE_GAIN_INDEX + 1;
 
 /// Returns the content height actually laid out (how far the cursor
 /// advanced: a panel's `min_rect` is the whole panel), which
@@ -883,7 +893,7 @@ pub(crate) fn draw_panel(
     spectrum_tap: Option<&Arc<SpectrumTap>>,
 ) -> f32 {
     let top = ui.cursor().top();
-    if controls.len() < BAND_COUNT * SLOTS_PER_BAND + 1 {
+    if controls.len() < PARAM_COUNT {
         // Only if the plugin's param list drifts from this panel; the host
         // tests guard the shipped plugin.
         ui.weak("This plugin's parameter list doesn't match what this panel expects.");
@@ -1040,7 +1050,7 @@ pub(crate) fn measure_panel_height() -> f32 {
 /// range: the knob's narrower per-type span depends on the band's Type,
 /// which the automation pass doesn't know.
 pub(crate) fn tapered_knob_format(index: usize) -> Option<KnobFormat> {
-    if index >= BAND_COUNT * SLOTS_PER_BAND {
+    if index >= PARAM_OUTPUT_GAIN_INDEX {
         return None;
     }
     match index % SLOTS_PER_BAND {
@@ -1057,7 +1067,7 @@ const Q_KNOB_FORMAT: KnobFormat = KnobFormat::LogRaw {
 };
 
 /// A synthetic control list in the plugin's own layout (7 bands x Type/
-/// Freq/Gain/Q/Slope, then Output Gain), for the headless measure.
+/// Freq/Gain/Q/Slope/Channel, then Output, Mid and Side Gain), for the headless measure.
 fn probe_controls() -> Vec<EffectControl> {
     // The plugin's own per-band seeds (`slimphonic_parametric_eq`'s
     // `DEFAULT_BAND_FREQS_HZ`/`DEFAULT_BAND_KINDS`/`DEFAULT_BAND_ON`/`DEFAULT_BAND_SLOPES`).
@@ -1091,8 +1101,12 @@ fn probe_controls() -> Vec<EffectControl> {
             biquad::eq_default_q(kind),
         ));
         specs.push((format!("Band {band} Slope"), 1.0, 4.0, SLOPES[i]));
+        specs.push((format!("Band {band} Channel"), 0.0, 2.0, 0.0));
     }
     specs.push(("Output Gain".to_string(), GAIN_MIN_DB, GAIN_MAX_DB, 0.0));
+    for name in ["Mid Gain", "Side Gain"] {
+        specs.push((name.to_string(), -16.0, 16.0, 0.0));
+    }
     probe_controls_from(specs)
 }
 
@@ -2114,7 +2128,15 @@ mod taper_tests {
                 },
             );
         }
-        for control in &controls {
+        // Channel, Mid Gain and Side Gain are not drawn until the panel gets them.
+        let drawn =
+            |index: usize| index < PARAM_MID_GAIN_INDEX && index % SLOTS_PER_BAND != SLOT_CHANNEL;
+        for control in controls
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| drawn(i))
+            .map(|p| p.1)
+        {
             assert!(
                 control.range.declared_taper().is_some(),
                 "'{}': every control is a knob, and every knob declares its taper",

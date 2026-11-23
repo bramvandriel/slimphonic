@@ -21,6 +21,8 @@
 
 mod mini_curve;
 mod oversample;
+#[cfg(test)]
+mod param_tests;
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
@@ -175,42 +177,76 @@ const SLOT_FREQ: u32 = 1;
 const SLOT_GAIN: u32 = 2;
 const SLOT_Q: u32 = 3;
 const SLOT_SLOPE: u32 = 4;
-const BAND_SLOT_COUNT: u32 = 5;
+const SLOT_CHANNEL: u32 = 5;
+const BAND_SLOT_COUNT: u32 = 6;
+
+/// A band's Channel values: which part of the stereo image it filters.
+const CHANNEL_LABELS: [&str; 3] = ["Stereo", "Mid", "Side"];
 
 fn band_param_id(band: usize, slot: u32) -> u32 {
     band as u32 * 10 + slot
 }
 
-/// The one global parameter, with an id well past any band's range.
+/// The global parameters, with ids well past any band's range.
 const PARAM_OUTPUT_GAIN: u32 = 1000;
-const GLOBAL_PARAM_IDS: [u32; 1] = [PARAM_OUTPUT_GAIN];
+const PARAM_MID_GAIN: u32 = 1001;
+const PARAM_SIDE_GAIN: u32 = 1002;
+const GLOBAL_PARAM_IDS: [u32; 3] = [PARAM_OUTPUT_GAIN, PARAM_MID_GAIN, PARAM_SIDE_GAIN];
+/// Mid Gain and Side Gain's range, in dB either way.
+const MID_SIDE_GAIN_RANGE_DB: f64 = 16.0;
 
 const TOTAL_PARAM_COUNT: u32 =
     (BAND_COUNT as u32) * BAND_SLOT_COUNT + GLOBAL_PARAM_IDS.len() as u32;
 
-/// A flat `0..TOTAL_PARAM_COUNT` index to the actual param id, the
-/// inverse of the id layout, kept in one place.
-fn param_id_at_index(index: u32) -> Option<u32> {
-    if index < BAND_COUNT as u32 * BAND_SLOT_COUNT {
-        let band = (index / BAND_SLOT_COUNT) as usize;
-        let slot = index % BAND_SLOT_COUNT;
-        Some(band_param_id(band, slot))
-    } else {
-        GLOBAL_PARAM_IDS
-            .get((index - BAND_COUNT as u32 * BAND_SLOT_COUNT) as usize)
-            .copied()
+/// What a parameter id names: the one place an id is split into its parts.
+#[derive(Clone, Copy)]
+enum Param {
+    Band { band: usize, slot: u32 },
+    OutputGain,
+    MidGain,
+    SideGain,
+}
+
+/// The parameter an id names; `None` for an unknown id. The globals are
+/// matched first, so their ids never read as a band's `id / 10`.
+fn locate(id: u32) -> Option<Param> {
+    match id {
+        PARAM_OUTPUT_GAIN => Some(Param::OutputGain),
+        PARAM_MID_GAIN => Some(Param::MidGain),
+        PARAM_SIDE_GAIN => Some(Param::SideGain),
+        _ => {
+            let (band, slot) = ((id / 10) as usize, id % 10);
+            (band < BAND_COUNT && slot < BAND_SLOT_COUNT).then_some(Param::Band { band, slot })
+        }
     }
 }
 
-/// Every parameter's description, by id: the global Output Gain, then
-/// each band's five, named per band and grouped under its zone.
-fn param_spec(id: u32) -> Option<ParamSpec> {
-    if id == PARAM_OUTPUT_GAIN {
-        return Some(ParamSpec::new("Output Gain", GAIN_MIN_DB, GAIN_MAX_DB, 0.0));
+/// A flat `0..TOTAL_PARAM_COUNT` index to the actual param id, the
+/// inverse of the id layout, kept in one place.
+fn param_id_at_index(index: u32) -> Option<u32> {
+    let bands = BAND_COUNT as u32 * BAND_SLOT_COUNT;
+    if index < bands {
+        Some(band_param_id(
+            (index / BAND_SLOT_COUNT) as usize,
+            index % BAND_SLOT_COUNT,
+        ))
+    } else {
+        GLOBAL_PARAM_IDS.get((index - bands) as usize).copied()
     }
-    let band = (id / 10) as usize;
-    let zone = *BAND_ZONE_NAMES.get(band)?;
-    let (slot_name, spec) = match id % 10 {
+}
+
+/// Every parameter's description, by id: each band's six, named per band
+/// and grouped under its zone, then the three globals.
+fn param_spec(id: u32) -> Option<ParamSpec> {
+    let (band, slot) = match locate(id)? {
+        Param::OutputGain => {
+            return Some(ParamSpec::new("Output Gain", GAIN_MIN_DB, GAIN_MAX_DB, 0.0))
+        }
+        Param::MidGain => return Some(mid_side_gain_spec("Mid Gain")),
+        Param::SideGain => return Some(mid_side_gain_spec("Side Gain")),
+        Param::Band { band, slot } => (band, slot),
+    };
+    let (slot_name, spec) = match slot {
         SLOT_TYPE => {
             let default = default_band_type(band).to_param_value();
             let max = FILTER_KIND_ORDER.len() as f64;
@@ -233,12 +269,19 @@ fn param_spec(id: u32) -> Option<ParamSpec> {
             let spec = ParamSpec::new("", MIN_SLOPE_STAGES, MAX_SLOPE_STAGES, default).stepped();
             ("Slope", spec)
         }
-        _ => return None,
+        _ => {
+            let max = (CHANNEL_LABELS.len() - 1) as f64;
+            ("Channel", ParamSpec::new("", 0.0, max, 0.0).stepped())
+        }
     };
     Some(
         spec.with_name(format!("Band {} {slot_name}", band + 1))
-            .with_module(zone),
+            .with_module(BAND_ZONE_NAMES[band]),
     )
+}
+
+fn mid_side_gain_spec(name: &'static str) -> ParamSpec {
+    ParamSpec::new(name, -MID_SIDE_GAIN_RANGE_DB, MID_SIDE_GAIN_RANGE_DB, 0.0)
 }
 
 // Plugin state
@@ -251,6 +294,9 @@ struct BandParams {
     gain_db: AtomicF32,
     q: AtomicF32,
     slope_stages: AtomicF32,
+    /// An index into `CHANNEL_LABELS`; stored for the mid/side engine, which
+    /// does not read it yet.
+    channel: AtomicF32,
 }
 
 impl BandParams {
@@ -263,6 +309,7 @@ impl BandParams {
             gain_db: AtomicF32::new(0.0),
             q: AtomicF32::new(biquad::eq_default_q(kind)),
             slope_stages: AtomicF32::new(DEFAULT_BAND_SLOPES[band]),
+            channel: AtomicF32::new(0.0),
         }
     }
 }
@@ -280,6 +327,9 @@ struct Shared {
     derived_dirty: AtomicBool,
     band_params: [BandParams; BAND_COUNT],
     output_gain_db: AtomicF32,
+    /// Stored for the mid/side engine, which does not read them yet.
+    mid_gain_db: AtomicF32,
+    side_gain_db: AtomicF32,
     /// The session rate `activate` was given, for the mini curve (main
     /// thread), which computes the response the audio path runs.
     sample_rate: AtomicF32,
@@ -320,6 +370,33 @@ impl PluginLatency for Shared {
     }
 }
 
+impl Shared {
+    /// The atomic that holds parameter `param`'s value.
+    fn atomic(&self, param: Param) -> Option<&AtomicF32> {
+        Some(match param {
+            Param::OutputGain => &self.output_gain_db,
+            Param::MidGain => &self.mid_gain_db,
+            Param::SideGain => &self.side_gain_db,
+            Param::Band { band, slot } => {
+                let p = &self.band_params[band];
+                match slot {
+                    SLOT_TYPE => &p.band_type,
+                    SLOT_FREQ => &p.freq_hz,
+                    SLOT_GAIN => &p.gain_db,
+                    SLOT_Q => &p.q,
+                    SLOT_SLOPE => &p.slope_stages,
+                    SLOT_CHANNEL => &p.channel,
+                    _ => return None,
+                }
+            }
+        })
+    }
+}
+
+fn channel_label(value: f64) -> &'static str {
+    CHANNEL_LABELS[(value.round().max(0.0) as usize).min(CHANNEL_LABELS.len() - 1)]
+}
+
 impl PluginParams for Shared {
     const COUNT: u32 = TOTAL_PARAM_COUNT;
 
@@ -334,56 +411,39 @@ impl PluginParams for Shared {
     /// Applies one `clap.params` value change, shared by the in-block
     /// event stream and `params.flush`.
     fn set_value(&self, param_id: u32, value: f64) {
-        if param_id == PARAM_OUTPUT_GAIN {
-            self.output_gain_db.set(value as f32);
-            return;
-        }
-        let band = (param_id / 10) as usize;
-        let Some(p) = self.band_params.get(band) else {
-            return;
-        };
-        match param_id % 10 {
-            SLOT_TYPE => p.band_type.set(value as f32),
-            SLOT_FREQ => p.freq_hz.set(value as f32),
-            SLOT_GAIN => p.gain_db.set(value as f32),
-            SLOT_Q => p.q.set(value as f32),
-            SLOT_SLOPE => p.slope_stages.set(value as f32),
-            _ => {}
+        if let Some(atomic) = locate(param_id).and_then(|p| self.atomic(p)) {
+            atomic.set(value as f32);
         }
     }
 
     fn value(&self, param_id: u32) -> Option<f64> {
-        if param_id == PARAM_OUTPUT_GAIN {
-            return Some(self.output_gain_db.get() as f64);
-        }
-        let band = (param_id / 10) as usize;
-        let p = self.band_params.get(band)?;
-        Some(match param_id % 10 {
-            SLOT_TYPE => p.band_type.get() as f64,
-            SLOT_FREQ => p.freq_hz.get() as f64,
-            SLOT_GAIN => p.gain_db.get() as f64,
-            SLOT_Q => p.q.get() as f64,
-            SLOT_SLOPE => p.slope_stages.get() as f64,
-            _ => return None,
-        })
+        Some(self.atomic(locate(param_id)?)?.get() as f64)
     }
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
-        Some(if id == PARAM_OUTPUT_GAIN {
-            format!("{value:+.1} dB")
-        } else if id % 10 == SLOT_TYPE {
-            BandType::from_param_value(value).label().to_string()
-        } else if id % 10 == SLOT_FREQ {
-            format!("{value:.1} Hz")
-        } else if id % 10 == SLOT_GAIN {
-            format!("{value:+.1} dB")
-        } else if id % 10 == SLOT_Q {
-            format!("{value:.2}")
-        } else if id % 10 == SLOT_SLOPE {
-            format!("{} dB/oct", (value.round() as i32) * 12)
-        } else {
-            return None;
+        Some(match locate(id)? {
+            Param::OutputGain | Param::MidGain | Param::SideGain => format!("{value:+.1} dB"),
+            Param::Band { slot, .. } => match slot {
+                SLOT_TYPE => BandType::from_param_value(value).label().to_string(),
+                SLOT_FREQ => format!("{value:.1} Hz"),
+                SLOT_GAIN => format!("{value:+.1} dB"),
+                SLOT_Q => format!("{value:.2}"),
+                SLOT_SLOPE => format!("{} dB/oct", (value.round() as i32) * 12),
+                _ => channel_label(value).to_string(),
+            },
         })
+    }
+
+    fn text_to_value(id: u32, text: &str) -> Option<f64> {
+        match locate(id)? {
+            Param::Band {
+                slot: SLOT_CHANNEL, ..
+            } => CHANNEL_LABELS
+                .iter()
+                .position(|l| l.eq_ignore_ascii_case(text.trim()))
+                .map(|i| i as f64),
+            _ => clap_plugin_support::parse_leading_number(text),
+        }
     }
 
     /// No events carry a flush or a preset load: `process` then
@@ -575,8 +635,11 @@ impl AudioState {
         // (and saved), where left alone it re-applies next block.
         for &(_, id, value) in &self.events[params.start + reapplied..params.end] {
             shared.set_value(id, value);
-            let band = id as usize / 10;
-            if band < BAND_COUNT && matches!(id % 10, SLOT_TYPE | SLOT_SLOPE) {
+            if let Some(Param::Band {
+                band,
+                slot: SLOT_TYPE | SLOT_SLOPE,
+            }) = locate(id)
+            {
                 changed[band] = true;
             }
         }
@@ -738,6 +801,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             derived_dirty: AtomicBool::new(false),
             band_params: std::array::from_fn(BandParams::new),
             output_gain_db: AtomicF32::new(0.0),
+            mid_gain_db: AtomicF32::new(0.0),
+            side_gain_db: AtomicF32::new(0.0),
             sample_rate: AtomicF32::new(48_000.0),
             curve: clap_plugin_support::MiniCurveHost::new(),
         },
@@ -768,18 +833,20 @@ fn band_events(
     events: &[clap_plugin_support::ParamEvent],
     band: usize,
 ) -> impl Iterator<Item = ParamEvent> + '_ {
-    events.iter().filter_map(move |&(_, id, value)| {
-        if id as usize / 10 != band {
-            return None;
-        }
-        decode_band_event(id, 0, value)
-    })
+    events
+        .iter()
+        .filter_map(move |&(_, id, value)| match locate(id)? {
+            Param::Band { band: b, .. } if b == band => decode_band_event(id, 0, value),
+            _ => None,
+        })
 }
 
 /// A CLAP param event as a `biquad::ParamEvent` if it targets Freq/Gain/Q
 /// (Type and Slope have no glide and are handled separately).
 fn decode_band_event(param_id: u32, sample_offset: usize, value: f64) -> Option<ParamEvent> {
-    let slot = param_id % 10;
+    let Some(Param::Band { slot, .. }) = locate(param_id) else {
+        return None;
+    };
     let kind = match slot {
         SLOT_FREQ => ParamEventKind::Freq,
         SLOT_GAIN => ParamEventKind::Gain,
@@ -989,8 +1056,8 @@ unsafe extern "C" fn params_flush(
 // `param_id_at_index` order.
 
 const STATE_MAGIC: u32 = 0x5350_4551; // "SPEQ"
-/// 2: Input Gain, Mode and Precision left the param list (and its order).
-const STATE_VERSION: u32 = 2;
+/// 3: Channel per band and Mid/Side Gain joined the param list (and its order).
+const STATE_VERSION: u32 = 3;
 
 /// The generic f64 state, with `load` also marking the curve (a preset
 /// loaded into a bypassed slot).
