@@ -59,6 +59,9 @@ mod ep_listen_tests;
 #[cfg(test)]
 mod equal_power_tests;
 #[cfg(test)]
+mod expression_tests;
+
+#[cfg(test)]
 mod frame_queue_tests;
 #[cfg(test)]
 mod golden_tests;

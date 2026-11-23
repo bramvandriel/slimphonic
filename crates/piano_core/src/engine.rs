@@ -4,7 +4,7 @@
 //! `render` allocate nothing and take no lock.
 //!
 //! Calling rules, for every event method that takes a frame (`note_on`, `note_off`,
-//! `hold_silently`, `set_pedal`, `set_sostenuto`; `set_soft` takes none, only a note-on reads
+//! `hold_silently`, `set_pedal`, `set_sostenuto`, `express`; `set_soft` takes none, only a note-on reads
 //! it): `frame` is an offset into the next `render` block, and events must come in order of
 //! frame, across all kinds; a later call with an earlier frame is applied at the later one. A
 //! key above 127 does nothing. `set_width` snaps to its value while nothing has been rendered
@@ -13,6 +13,7 @@
 use crate::ageing::{self, Rate};
 use crate::damper::{self, PedalLane};
 use crate::ep_fx::EpFx;
+use crate::frame_queue::{FrameQueue, Overflow};
 use crate::grid;
 use crate::keymap::{self, KeyPlan};
 use crate::manifest::{Decay, SetKind};
@@ -28,6 +29,7 @@ use crate::voice::{Pair, Role, Start, Voice};
 use crate::width::{self, Smoother};
 use biquad::BiquadCoeffs;
 use decibel::db_to_gain_f64;
+use note_expression::{Kind, NoteExpressions};
 use std::sync::Arc;
 
 /// The most notes the engine can hold at once.
@@ -78,6 +80,10 @@ pub struct Engine {
     /// The soft pedal as the last `set_soft` left it: it is read only when a note starts.
     soft: f32,
     lane: PedalLane,
+    /// Note expressions waiting for their frame, each already addressed to a note's age.
+    expressions: FrameQueue<PendingExpression, EXPRESSION_CAPACITY>,
+    /// What a voice's expressions are at its note-on, made for the host's rate.
+    neutral_expressions: NoteExpressions,
     clock: u64,
     touch: f64,
     /// -1..=1: moves the morph position along the layers (brighter above 0).
@@ -114,6 +120,30 @@ pub struct Engine {
     /// The electric piano's Drive, Chorus and Tremolo, run on the output; `None` unless the set
     /// says it is an electric one.
     fx: Option<EpFx>,
+}
+
+/// Expression events the engine holds for a block (the plugin's note event capacity); one past
+/// it is dropped.
+const EXPRESSION_CAPACITY: usize = 1024;
+
+/// One expression for the voices of the note struck at `age` on `key`.
+#[derive(Clone, Copy)]
+struct PendingExpression {
+    key: u8,
+    age: u64,
+    kind: Kind,
+    value: f64,
+}
+
+impl Default for PendingExpression {
+    fn default() -> Self {
+        Self {
+            key: 0,
+            age: 0,
+            kind: Kind::Pan,
+            value: 0.0,
+        }
+    }
 }
 
 /// What the voices of one struck note share.
@@ -184,6 +214,8 @@ impl Engine {
             pedal_ahead: 0.0,
             soft: 0.0,
             lane: PedalLane::new(),
+            expressions: FrameQueue::new(Overflow::Drop),
+            neutral_expressions: NoteExpressions::new(sample_rate as f32),
             clock: 0,
             touch: touch::TOUCH_DEFAULT,
             tone: 0.0,
@@ -633,6 +665,7 @@ impl Engine {
             tilt: (db_to_gain_f64(part.tilt_db) - 1.0) as f32,
             high_pass: self.high_pass,
             pair,
+            expressions: self.neutral_expressions,
         });
         self.tally.add(&self.voices[slot]);
     }
@@ -659,6 +692,28 @@ impl Engine {
             if v.active && !v.stolen && v.key == key {
                 v.note_off(frame);
             }
+        }
+    }
+
+    /// One expression (`note_expression::NoteExpressions::set`'s values) for the newest note
+    /// struck on `key`, at `frame` of the next block: every voice of that note takes it (a blend
+    /// pair's, the unison's), an older note of the key in its release does not. The resonance
+    /// bank and the noises ignore it. With no note on the key nothing happens.
+    pub fn express(&mut self, key: u8, kind: Kind, value: f64, frame: usize) {
+        let newest = self
+            .voices
+            .iter()
+            .filter(|v| v.active && v.key == key)
+            .map(|v| v.age)
+            .max();
+        if let Some(age) = newest {
+            let event = PendingExpression {
+                key,
+                age,
+                kind,
+                value,
+            };
+            self.expressions.push(self.clock + frame as u64, event);
         }
     }
 
@@ -717,6 +772,13 @@ impl Engine {
             while let Some((_, value)) = self.lane.pop_before(now + 1) {
                 self.apply_pedal(value);
             }
+            while let Some((_, e)) = self.expressions.pop_before(now + 1) {
+                for v in self.voices.iter_mut() {
+                    if v.active && v.key == e.key && v.age == e.age {
+                        v.express(e.kind, e.value);
+                    }
+                }
+            }
             self.resonance.apply_due(now);
             if let Some(noise) = &mut self.noise {
                 noise.start_due(now);
@@ -729,9 +791,13 @@ impl Engine {
                 self.resonance.refresh(&self.voices, self.pedal);
             }
             let mut stop = end;
-            for next in [self.lane.next_frame(), self.resonance.next_event()]
-                .into_iter()
-                .flatten()
+            for next in [
+                self.lane.next_frame(),
+                self.resonance.next_event(),
+                self.expressions.next_frame(),
+            ]
+            .into_iter()
+            .flatten()
             {
                 stop = stop.min(next.max(now + 1));
             }
@@ -806,6 +872,7 @@ impl Engine {
         self.pedal_ahead = 0.0;
         self.soft = 0.0;
         self.lane.clear();
+        self.expressions.clear();
         if let Some(noise) = &mut self.noise {
             noise.reset();
         }

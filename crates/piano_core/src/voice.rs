@@ -9,6 +9,7 @@ use crate::grid::GRID_LEN;
 use crate::set::SetSample;
 use crate::width::{self, Ramp};
 use biquad::{Biquad, BiquadCoeffs};
+use note_expression::{Kind, NoteExpressions};
 use resampling::{cubic_interpolate_at, PlaybackSource};
 
 /// What a voice is to its note.
@@ -148,6 +149,8 @@ pub struct Start {
     pub role: Role,
     /// Where a mono set's voice sits across the stereo field, -0.5..=0.5 (0: centred, no pan).
     pub pan_x: f32,
+    /// Neutral expressions made for the host's rate: the note's own start.
+    pub expressions: NoteExpressions,
 }
 
 /// A slot of the engine's fixed voice array. `start_in` and `release_in` count frames from the
@@ -171,6 +174,8 @@ pub struct Voice {
     step: f64,
     tilt: f32,
     high_pass: [Biquad; 2],
+    /// The note's own pan, tuning, pressure and brightness; neutral costs the frame nothing.
+    expressions: NoteExpressions,
     blend: Option<Blend>,
     start_in: usize,
     /// A steal's or re-strike's fade-out, and the note-off's damper release.
@@ -201,6 +206,7 @@ impl Voice {
             step: 0.0,
             tilt: 0.0,
             high_pass: [Biquad::default(); 2],
+            expressions: NoteExpressions::default(),
             blend: None,
             start_in: 0,
             release_in: None,
@@ -221,6 +227,7 @@ impl Voice {
         self.start_in = s.start_in;
         self.tilt = s.tilt;
         self.high_pass = [Biquad::new(s.high_pass); 2];
+        self.expressions = s.expressions;
         self.blend = s.pair.map(|p| Blend::new(p, s.role));
         self.role = s.role;
         self.pan_x = s.pan_x;
@@ -260,6 +267,11 @@ impl Voice {
     /// The key comes up at `frame` of the next block: the damper takes over.
     pub(crate) fn note_off(&mut self, frame: usize) {
         self.off_in = Some(self.off_in.map_or(frame, |r| r.min(frame)));
+    }
+
+    /// One of the note's expressions, from the next frame rendered on.
+    pub(crate) fn express(&mut self, kind: Kind, value: f64) {
+        self.expressions.set(kind, value);
     }
 
     /// The pedal now stands at `pedal`; a released voice re-derives its fall.
@@ -306,6 +318,11 @@ impl Voice {
         let loop_span = sample.loop_points.map(|l| (l.start as i64, l.end as i64));
         let first = self.start_in.min(n);
         self.start_in -= first;
+        if first < n {
+            self.expressions.begin_playing();
+        }
+        // Tuning is a step change, set between renders: constant over this call.
+        let step = self.step * f64::from(self.expressions.tune_ratio());
         let release_at = self.release_in.unwrap_or(usize::MAX);
         let off_at = self.off_in.unwrap_or(usize::MAX);
         for i in first..n {
@@ -368,9 +385,21 @@ impl Voice {
             if let Some(a) = self.ageing.as_mut().filter(|a| a.has_loop()) {
                 (l, r) = a.filter(l, r);
             }
-            if self.tilt != 0.0 {
-                l += self.tilt * self.high_pass[0].process(l);
-                r += self.tilt * self.high_pass[1].process(r);
+            // Brightness joins the voice's own tilt in its one filter: the two gains multiply.
+            let tilt = if self.expressions.brightness_is_neutral() {
+                self.tilt
+            } else {
+                self.expressions.next_brightness();
+                (1.0 + self.tilt) * self.expressions.tilt_gain() - 1.0
+            };
+            if tilt != 0.0 {
+                l += tilt * self.high_pass[0].process(l);
+                r += tilt * self.high_pass[1].process(r);
+            }
+            if !self.expressions.gains_are_unity() {
+                let (gain_l, gain_r) = self.expressions.next_gains();
+                l *= gain_l;
+                r *= gain_r;
             }
             if shaped {
                 let t = widths.t(i);
@@ -380,7 +409,7 @@ impl Voice {
                 left[i] += l * gain;
                 right[i] += r * gain;
             }
-            self.pos += self.step;
+            self.pos += step;
         }
         if let Some(r) = &mut self.release_in {
             *r = r.saturating_sub(n);

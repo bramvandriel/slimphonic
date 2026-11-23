@@ -10,7 +10,7 @@
 
 mod tilt;
 
-pub use tilt::Tilt;
+pub use tilt::{Tilt, TILT_CORNER_HZ};
 
 /// The four expressions an instrument can answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

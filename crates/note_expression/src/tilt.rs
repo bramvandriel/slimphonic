@@ -1,7 +1,7 @@
 use biquad::{Biquad, BiquadCoeffs};
 
-/// The corner of the tilt: a first-order high-pass at 2 kHz, as the Slim Piano's voice shelf
-/// (`piano_core`, `morph::TILT_CORNER_HZ`), whose form this copies.
+/// The corner of the tilt: a first-order high-pass at 2 kHz, the Slim Piano's voice shelf's
+/// too (`piano_core::morph::TILT_CORNER_HZ` takes it from here).
 pub const TILT_CORNER_HZ: f32 = 2000.0;
 
 /// A voice's brightness tilt: `x + (g - 1) * highpass(x)`, so frequencies well above 2 kHz

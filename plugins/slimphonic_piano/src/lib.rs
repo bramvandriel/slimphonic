@@ -267,6 +267,9 @@ mod test_set;
 mod alloc_tests;
 
 #[cfg(test)]
+mod expression_tests;
+
+#[cfg(test)]
 mod plugin_tests;
 
 #[cfg(test)]

@@ -1,0 +1,305 @@
+//! A note's own pan, tuning, pressure and brightness on the engine: neutral values change
+//! nothing (bit for bit), each kind lands on its frame, reaches every voice of the note it
+//! addresses (a blend pair's, the unison's) and only the newest note of a key, holds through the
+//! release, and no block cut shows. The pan tests read the right channel with Resonance and
+//! Mechanics at their default 0 and Width at its default 1, so only the voices sound and the
+//! side stage leaves a hard-left note exactly left.
+
+use crate::test_support::{render, ToneSet};
+use crate::{Caps, Engine, SetKind, SoundSet};
+use note_expression::Kind;
+use std::sync::Arc;
+
+const RATE: u32 = 48_000;
+/// The expression frame of the "from here on" tests.
+const AT: usize = 1500;
+/// A hard-left pan has settled this many frames after its event (5 ms is 240).
+const RAMP: usize = 300;
+const TOTAL: usize = 12_000;
+
+/// A stereo set like the grand's shape: roots a minor third apart, two layers centred at 30 and
+/// 60, every file the same 220 Hz tone, so a note between the layers blends two voices and a
+/// grand note gets its unison.
+fn grand() -> Arc<SoundSet> {
+    let mut tones = ToneSet::new(RATE, 2, 4, 2);
+    tones.hz = Some(220.0);
+    tones.load(|m| {
+        for (r, root) in m.roots.iter_mut().enumerate() {
+            root.midi = 36 + 3 * r as u8;
+        }
+    })
+}
+
+fn mono() -> Arc<SoundSet> {
+    let mut tones = ToneSet::new(RATE, 1, 4, 2);
+    tones.hz = Some(220.0);
+    tones.load(|_| {})
+}
+
+fn electric() -> Arc<SoundSet> {
+    let mut tones = ToneSet::new(RATE, 1, 4, 2);
+    tones.hz = Some(220.0);
+    tones.load(|m| m.kind = SetKind::Electric)
+}
+
+fn engine(set: &Arc<SoundSet>) -> Engine {
+    let caps = Caps {
+        polyphony: 16,
+        unison: true,
+        variation: false,
+    };
+    Engine::new(set.clone(), caps, f64::from(RATE))
+}
+
+#[derive(Clone, Copy)]
+enum Ev {
+    On(u8, f64),
+    Off(u8),
+    Pedal(f64),
+    Express(u8, Kind, f64),
+}
+
+/// `events` at their frames, rendered in blocks cut at `cuts` (the rest in one last block): each
+/// block's events are given to the engine, at their offsets, before it renders.
+fn play(set: &Arc<SoundSet>, events: &[(usize, Ev)], cuts: &[usize]) -> (Vec<f32>, Vec<f32>) {
+    let mut engine = engine(set);
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    let mut start = 0;
+    for end in cuts.iter().copied().chain([TOTAL]) {
+        for &(frame, ev) in events.iter().filter(|(f, _)| (start..end).contains(f)) {
+            let at = frame - start;
+            match ev {
+                Ev::On(key, velocity) => engine.note_on(key, velocity, at),
+                Ev::Off(key) => engine.note_off(key, 0.0, at),
+                Ev::Pedal(value) => engine.set_pedal(value, at),
+                Ev::Express(key, kind, value) => engine.express(key, kind, value, at),
+            }
+        }
+        let (l, r) = render(&mut engine, end - start);
+        left.extend(l);
+        right.extend(r);
+        start = end;
+    }
+    (left, right)
+}
+
+fn on_pan_off(key: u8, velocity: f64, extra: &[(usize, Ev)]) -> Vec<(usize, Ev)> {
+    let mut events = vec![(0, Ev::On(key, velocity))];
+    events.extend_from_slice(extra);
+    events
+}
+
+const NEUTRAL: [(Kind, f64); 4] = [
+    (Kind::Pan, 0.5),
+    (Kind::Tuning, 0.0),
+    (Kind::Pressure, 0.0),
+    (Kind::Brightness, 0.5),
+];
+
+const KINDS: [(Kind, f64); 4] = [
+    (Kind::Pan, 0.0),
+    (Kind::Tuning, 5.0),
+    (Kind::Pressure, 1.0),
+    (Kind::Brightness, 1.0),
+];
+
+#[test]
+fn neutral_values_sent_explicitly_render_bit_for_bit_as_none() {
+    for set in [grand(), mono(), electric()] {
+        // Velocity 45 sits between the layers: a blend pair (and a unison on the stereo set).
+        let plain = play(&set, &on_pan_off(37, 45.0, &[]), &[]);
+        for at in [0, AT] {
+            let sent: Vec<_> = NEUTRAL
+                .iter()
+                .map(|&(kind, value)| (at, Ev::Express(37, kind, value)))
+                .collect();
+            let got = play(&set, &on_pan_off(37, 45.0, &sent), &[]);
+            assert!(
+                got == plain,
+                "neutral values at frame {at} changed the output"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_expression_changes_the_output_from_its_frame_and_not_before() {
+    let set = grand();
+    let plain = play(&set, &on_pan_off(37, 45.0, &[]), &[]);
+    for (kind, value) in KINDS {
+        let got = play(
+            &set,
+            &on_pan_off(37, 45.0, &[(AT, Ev::Express(37, kind, value))]),
+            &[],
+        );
+        assert!(
+            got.0[..AT] == plain.0[..AT] && got.1[..AT] == plain.1[..AT],
+            "{kind:?} before its frame"
+        );
+        assert!(
+            got.0[AT..] != plain.0[AT..] || got.1[AT..] != plain.1[AT..],
+            "{kind:?} after its frame"
+        );
+    }
+}
+
+#[test]
+fn pan_hard_left_silences_the_right_after_its_ramp_and_leaves_the_left() {
+    let set = grand();
+    let plain = play(&set, &on_pan_off(40, 100.0, &[]), &[]);
+    let got = play(
+        &set,
+        &on_pan_off(40, 100.0, &[(AT, Ev::Express(40, Kind::Pan, 0.0))]),
+        &[],
+    );
+    assert!(plain.1[AT + RAMP..].iter().any(|&s| s != 0.0));
+    assert!(got.1[AT + RAMP..].iter().all(|&s| s == 0.0));
+    let worst = got.0[AT + RAMP..]
+        .iter()
+        .zip(&plain.0[AT + RAMP..])
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(worst < 1e-5, "the left moved by {worst}");
+}
+
+#[test]
+fn a_notes_blend_partner_and_unison_voice_take_the_expression_too() {
+    let set = grand();
+    let mut e = engine(&set);
+    e.note_on(37, 45.0, 0);
+    assert_eq!(e.blend_pairs(), 1);
+    assert_eq!(e.unisons_of(37), 1);
+    assert_eq!(e.voices_of(37), 2);
+    // Right silent after the ramp means no voice of the note was missed: the partner is
+    // sounding through the blend (0.3 s) and the unison reads the channels swapped.
+    let got = play(
+        &set,
+        &on_pan_off(37, 45.0, &[(0, Ev::Express(37, Kind::Pan, 0.0))]),
+        &[],
+    );
+    assert!(got.1[RAMP..].iter().all(|&s| s == 0.0));
+    assert!(got.0[RAMP..].iter().any(|&s| s != 0.0));
+}
+
+#[test]
+fn the_newest_note_on_a_key_takes_the_expression_and_an_older_one_in_its_release_does_not() {
+    let set = grand();
+    let held = [
+        (0, Ev::Pedal(1.0)),
+        (0, Ev::On(40, 100.0)),
+        (1000, Ev::Off(40)),
+    ];
+    let both = |extra: &[(usize, Ev)]| {
+        let mut events = held.to_vec();
+        events.push((2000, Ev::On(40, 100.0)));
+        events.extend_from_slice(extra);
+        play(&set, &events, &[])
+    };
+    // The first note rings on under the pedal. Alone, its right channel is the reference.
+    let old_alone = play(&set, &held, &[]);
+    let panned = both(&[(2000, Ev::Express(40, Kind::Pan, 0.0))]);
+    let from = 2000 + RAMP;
+    assert!(old_alone.1[from..].iter().any(|&s| s != 0.0));
+    let worst = panned.1[from..]
+        .iter()
+        .zip(&old_alone.1[from..])
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(
+        worst < 1e-5,
+        "the right is the old note's alone, differing by {worst}"
+    );
+}
+
+#[test]
+fn an_expression_for_a_key_with_no_note_does_nothing() {
+    let set = grand();
+    let plain = play(&set, &on_pan_off(40, 100.0, &[]), &[]);
+    let got = play(
+        &set,
+        &on_pan_off(40, 100.0, &[(AT, Ev::Express(41, Kind::Pan, 0.0))]),
+        &[],
+    );
+    assert!(got == plain);
+}
+
+#[test]
+fn a_value_holds_through_the_release_tail() {
+    let set = grand();
+    let got = play(
+        &set,
+        &on_pan_off(
+            40,
+            100.0,
+            &[(AT, Ev::Express(40, Kind::Pan, 0.0)), (3000, Ev::Off(40))],
+        ),
+        &[],
+    );
+    assert!(got.0[3300..].iter().any(|&s| s != 0.0), "the tail sounds");
+    assert!(got.1[AT + RAMP..].iter().all(|&s| s == 0.0));
+}
+
+#[test]
+fn tuning_twelve_semitones_at_the_note_on_plays_an_octave_up() {
+    let set = mono();
+    let crossings = |x: &[f32]| x.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+    let plain = play(&set, &on_pan_off(40, 100.0, &[]), &[]);
+    let up = play(
+        &set,
+        &on_pan_off(40, 100.0, &[(0, Ev::Express(40, Kind::Tuning, 12.0))]),
+        &[],
+    );
+    // 0.1 s of a 220 Hz tone: 22 rising crossings; an octave up, 44.
+    let (a, b) = (crossings(&plain.0[..4800]), crossings(&up.0[..4800]));
+    assert!(matches!(a, 21..=23), "{a} crossings");
+    assert!(matches!(b, 43..=45), "{b} crossings");
+}
+
+#[test]
+fn blocks_cut_anywhere_render_the_same_samples_with_expressions_in_them() {
+    let set = grand();
+    let events = [
+        (0, Ev::On(37, 45.0)),
+        (AT, Ev::Express(37, Kind::Pan, 0.2)),
+        (AT, Ev::Express(37, Kind::Brightness, 0.9)),
+        (AT + 7, Ev::Express(37, Kind::Pressure, 0.6)),
+        (2600, Ev::On(44, 90.0)),
+        (2600, Ev::Express(44, Kind::Tuning, -3.0)),
+        (2601, Ev::Express(44, Kind::Pan, 1.0)),
+        (4000, Ev::Off(37)),
+        (4100, Ev::Express(37, Kind::Brightness, 0.1)),
+    ];
+    let whole = play(&set, &events, &[]);
+    for cuts in [
+        vec![AT],
+        vec![AT - 1, AT],
+        vec![AT + 1, 2600, 2601],
+        vec![1, 7, 333, 2599, 4100, 9999],
+        vec![4001, 4100, 4101],
+    ] {
+        assert!(play(&set, &events, &cuts) == whole, "cuts {cuts:?} differ");
+    }
+}
+
+#[test]
+fn dense_expression_events_allocate_nothing() {
+    let mut engine = engine(&grand());
+    let (mut left, mut right) = (vec![0.0; 512], vec![0.0; 512]);
+    engine.note_on(37, 45.0, 0);
+    engine.render(&mut left, &mut right);
+    let (allocs, frees) = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    for round in 0..8 {
+        // More than the engine's queue holds: the rest is dropped.
+        for i in 0..2000 {
+            let (kind, value) = KINDS[i % 4];
+            engine.express(37, kind, value * (i % 7) as f64 / 7.0, i * 512 / 2000);
+        }
+        engine.note_on(40 + round, 70.0, 3);
+        engine.render(&mut left, &mut right);
+    }
+    assert_eq!(alloc_counter::thread_alloc_count(), allocs);
+    assert_eq!(alloc_counter::thread_free_count(), frees);
+}

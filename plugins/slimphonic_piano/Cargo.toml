@@ -15,6 +15,7 @@ clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 decibel = { path = "../../crates/decibel" }
 piano_core = { path = "../../crates/piano_core" }
+note_expression = { path = "../../crates/note_expression" }
 
 [dev-dependencies]
 alloc_counter = { path = "../../crates/alloc_counter" }

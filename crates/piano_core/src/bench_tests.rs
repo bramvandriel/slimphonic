@@ -11,6 +11,7 @@
 
 use crate::test_support::render;
 use crate::{Caps, Engine, SoundSet};
+use note_expression::Kind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -23,6 +24,13 @@ const CYCLE: usize = 48;
 
 /// The 64 keys of `worst`: from A1 (the lowest with a unison) up.
 const WORST_KEYS: std::ops::Range<u8> = 33..97;
+/// A note's four expressions, all off neutral, given at its note-on by the `expressive` cases.
+const EXPRESSIONS: [(Kind, f64); 4] = [
+    (Kind::Pan, 0.3),
+    (Kind::Tuning, 0.5),
+    (Kind::Pressure, 0.5),
+    (Kind::Brightness, 0.8),
+];
 /// The ten-note chord of `chord10`.
 const CHORD: [u8; 10] = [48, 52, 55, 60, 64, 67, 72, 76, 79, 84];
 
@@ -88,6 +96,8 @@ struct Case {
     scene: Scene,
     blend: f64,
     plain: f64,
+    /// Every note struck also gets `EXPRESSIONS`.
+    expressive: bool,
     times: Vec<f64>,
 }
 
@@ -111,6 +121,7 @@ impl Case {
             scene,
             blend: f64::from(blend),
             plain: f64::from(plain),
+            expressive: false,
             times: Vec::new(),
         }
     }
@@ -125,6 +136,9 @@ impl Case {
                     e.set_pedal(0.0, 0);
                     for (i, key) in WORST_KEYS.enumerate() {
                         e.note_on(key, if i % 2 == 0 { self.blend } else { self.plain }, 0);
+                        if self.expressive {
+                            express_all(e, key);
+                        }
                     }
                 }
                 // 16 of the plain keys let go with the pedal up: 16 release noises.
@@ -145,6 +159,9 @@ impl Case {
                     e.set_pedal(0.0, 0);
                     for key in CHORD {
                         e.note_on(key, self.blend, 0);
+                        if self.expressive {
+                            express_all(e, key);
+                        }
                     }
                     e.set_pedal(1.0, 16);
                 }
@@ -162,6 +179,12 @@ impl Case {
         if timed {
             self.times.push(start.elapsed().as_secs_f64() * 1e6);
         }
+    }
+}
+
+fn express_all(engine: &mut Engine, key: u8) {
+    for (kind, value) in EXPRESSIONS {
+        engine.express(key, kind, value, 0);
     }
 }
 
@@ -307,6 +330,15 @@ fn bench_piano_engine_costs() {
         Scene::Chord10,
         none,
     ));
+    // N5: the same two scenes with all four expressions on every note.
+    for (name, scene) in [
+        ("worst expressive", Scene::Worst),
+        ("chord10 expressive", Scene::Chord10),
+    ] {
+        let mut case = Case::new(name, &grand, scene, none);
+        case.expressive = true;
+        cases.push(case);
+    }
     run(&mut cases);
     for case in &mut cases {
         let budget = match case.name.as_str() {

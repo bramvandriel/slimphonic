@@ -25,7 +25,7 @@ use std::f64::consts::FRAC_PI_2;
 /// The most a voice is tilted, in dB at high frequencies, either way.
 pub const TILT_DB: f64 = 6.0;
 /// The corner of the tilt's first-order shelf.
-pub const TILT_CORNER_HZ: f32 = 2000.0;
+pub const TILT_CORNER_HZ: f32 = note_expression::TILT_CORNER_HZ;
 /// How far Tone at 1 moves the position, as a fraction of the layer range (`n - 1` layers).
 pub const TONE_SHIFT: f64 = 0.25;
 /// Two voices play where the position is this far (in layers) from both centres.

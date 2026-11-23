@@ -44,8 +44,8 @@ const NOTE_EVENT_CAPACITY: usize = 1024;
 const GRID: u64 = 64;
 const LEVEL_GLIDE_SECS: f64 = 0.010;
 const RESONANCE_GLIDE_SECS: f64 = 0.020;
-/// A release velocity of 0 is "not sensed", which the engine plays as 64. The piano does not
-/// read the release velocity `NoteEvent::Off` carries yet.
+/// A release velocity of 0 is "not sensed", which the engine plays as 64: what a note-off
+/// without one (and a choke) sends.
 pub(crate) const RELEASE_VELOCITY_NOT_SENSED: f64 = 0.0;
 
 const CC_SUSTAIN: u8 = 64;
@@ -58,7 +58,8 @@ enum Event {
     Note(NoteEvent),
 }
 
-/// CLAP's velocity (0..1) as the engine's (MIDI scale 1..=127): 1.0 is 127, any note-on at least 1.
+/// CLAP's velocity (0..1) as the engine's (MIDI scale 1..=127): 1.0 is 127, any note-on at least 1;
+/// a release velocity too (below 1 the engine would take it for "not sensed").
 pub(crate) fn engine_velocity(clap_velocity: f64) -> f64 {
     (clap_velocity * 127.0).clamp(1.0, 127.0)
 }
@@ -370,29 +371,43 @@ impl AudioState {
                     engine.note_on(key, engine_velocity(velocity), 0);
                 }
             }
+            Event::Note(NoteEvent::Off {
+                note,
+                release_velocity,
+            }) => self.release(
+                note.key,
+                release_velocity.map_or(RELEASE_VELOCITY_NOT_SENSED, engine_velocity),
+            ),
             // The engine has no hard stop for one key: a choke is a release.
-            Event::Note(NoteEvent::Off { note, .. } | NoteEvent::Choke(note)) => {
-                self.release(note.key)
+            Event::Note(NoteEvent::Choke(note)) => {
+                self.release(note.key, RELEASE_VELOCITY_NOT_SENSED)
             }
             Event::Note(NoteEvent::Midi(data)) => self.midi(data),
-            Event::Note(NoteEvent::Expression { .. }) => {}
+            Event::Note(NoteEvent::Expression { note, kind, value }) => {
+                if let Some(kind) = kind.known() {
+                    self.express(note.key, kind, value);
+                }
+            }
         }
     }
 
     /// Releases `key`, or with a wildcard every key that sounds, on every set: the note may
     /// have started on the sound that was current before a switch.
-    fn release(&mut self, key: Option<u8>) {
+    fn release(&mut self, key: Option<u8>, release_velocity: f64) {
         for engine in self.engines.iter_mut().flatten() {
-            match key {
-                Some(key) => engine.note_off(key, RELEASE_VELOCITY_NOT_SENSED, 0),
-                None => {
-                    for key in 0..128 {
-                        if engine.is_sounding(key) {
-                            engine.note_off(key, RELEASE_VELOCITY_NOT_SENSED, 0);
-                        }
-                    }
-                }
-            }
+            for_addressed(engine, key, |engine, key| {
+                engine.note_off(key, release_velocity, 0)
+            });
+        }
+    }
+
+    /// One note expression for the newest note on `key` (a wildcard: on every key that sounds),
+    /// on every set, like a release.
+    fn express(&mut self, key: Option<u8>, kind: note_expression::Kind, value: f64) {
+        for engine in self.engines.iter_mut().flatten() {
+            for_addressed(engine, key, |engine, key| {
+                engine.express(key, kind, value, 0)
+            });
         }
     }
 
@@ -413,6 +428,20 @@ impl AudioState {
                 CC_SOSTENUTO => engine.set_sostenuto(value, 0),
                 CC_SOFT => engine.set_soft(value),
                 _ => {}
+            }
+        }
+    }
+}
+
+/// Runs `act` on `key`, or with a wildcard on every key that sounds.
+fn for_addressed(engine: &mut Engine, key: Option<u8>, mut act: impl FnMut(&mut Engine, u8)) {
+    match key {
+        Some(key) => act(engine, key),
+        None => {
+            for key in 0..128 {
+                if engine.is_sounding(key) {
+                    act(engine, key);
+                }
             }
         }
     }
