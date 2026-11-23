@@ -51,17 +51,18 @@ fn run_schedule(settings: &ChorusSettings, cut: Option<usize>) -> (Vec<f32>, Vec
     (l, r)
 }
 
-fn the_three_settings() -> [ChorusSettings; 3] {
+fn every_voicing() -> [ChorusSettings; 4] {
     [
         ChorusSettings::electric_piano(),
         ChorusSettings::classic(),
         ChorusSettings::wide(),
+        ChorusSettings::ensemble(),
     ]
 }
 
 #[test]
 fn process_stereo_equals_begin_render_mix() {
-    for s in the_three_settings() {
+    for s in every_voicing() {
         let (rl, rr) = run_schedule(&s, None);
         for cut in CUTS {
             let (l, r) = run_schedule(&s, Some(cut));
@@ -74,8 +75,8 @@ fn process_stereo_equals_begin_render_mix() {
 }
 
 #[test]
-fn classic_and_wide_give_the_same_bits_under_any_block_cut() {
-    for s in [ChorusSettings::classic(), ChorusSettings::wide()] {
+fn every_new_voicing_gives_the_same_bits_under_any_block_cut() {
+    for s in every_voicing() {
         let whole = run_schedule(&s, Some(6500));
         for cut in CUTS {
             let (l, r) = run_schedule(&s, Some(cut));
@@ -88,9 +89,9 @@ fn classic_and_wide_give_the_same_bits_under_any_block_cut() {
 }
 
 #[test]
-fn classic_and_wide_allocate_nothing_after_new() {
+fn every_voicing_allocates_nothing_after_new() {
     let events = || alloc_counter::thread_alloc_count() + alloc_counter::thread_free_count();
-    for s in [ChorusSettings::classic(), ChorusSettings::wide()] {
+    for s in every_voicing() {
         let mut c = Chorus::new(SR);
         let (mut l, mut r) = (noise(11, 512, 0.5), noise(12, 512, 0.5));
         let (mut wl, mut wr) = (vec![0.0; 512], vec![0.0; 512]);
@@ -111,22 +112,22 @@ fn classic_and_wide_allocate_nothing_after_new() {
     }
 }
 
-/// Zero crossings (going up) of a 1 kHz sine's wet, as the pitch in cents over each stretch of
+/// Zero crossings (going up) of a sine's wet, as the pitch in cents over each stretch of
 /// `SPAN` periods (one period alone is too coarse for a fraction of a cent).
 const SPAN: usize = 4;
 
-fn cents(y: &[f32], from: usize) -> Vec<f32> {
+pub(super) fn cents(y: &[f32], from: usize, hz: f32) -> Vec<f32> {
     let crossings: Vec<f32> = (from..y.len() - 1)
         .filter(|&n| y[n] < 0.0 && y[n + 1] >= 0.0)
         .map(|n| n as f32 + -y[n] / (y[n + 1] - y[n]))
         .collect();
     crossings
         .windows(SPAN + 1)
-        .map(|w| 1200.0 * (SR * SPAN as f32 / (w[SPAN] - w[0]) / 1000.0).log2())
+        .map(|w| 1200.0 * (SR * SPAN as f32 / (w[SPAN] - w[0]) / hz).log2())
         .collect()
 }
 
-fn peak(v: &[f32]) -> f32 {
+pub(super) fn peak(v: &[f32]) -> f32 {
     v.iter().fold(0.0, |m, x| m.max(x.abs()))
 }
 
@@ -136,7 +137,7 @@ fn classic_peaks_at_5_2_cents_at_its_default() {
     let mut c = chorus_with(SR, &ChorusSettings::classic());
     let (wl, wr) = wet_of(&mut c, &x, &x);
     for y in [wl, wr] {
-        let p = peak(&cents(&y, 4800));
+        let p = peak(&cents(&y, 4800, 1000.0));
         assert!((p - 5.2).abs() < 0.3, "peak {p} cents");
     }
 }
@@ -201,7 +202,7 @@ fn depth_run(from: f32, to: f32, at: usize) -> Vec<f32> {
     wl
 }
 
-fn largest_step(y: &[f32], from: usize) -> f32 {
+pub(super) fn largest_step(y: &[f32], from: usize) -> f32 {
     y[from..]
         .windows(2)
         .fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
@@ -243,25 +244,37 @@ fn a_rate_jump_across_2_hz_does_not_swing_the_pitch() {
     let mut full = ChorusSettings::classic();
     full.depth_ms = 3.0;
     full.rate_hz = 2.0;
-    let steady = peak(&cents(&wet_of(&mut chorus_with(SR, &full), &x, &x).0, 4800));
-    // The caller glides the rate: 1 -> 8 Hz over 4 s (the scale's own slope adds to the pitch swing, so a faster glide would exceed the bound), a set per block of 16.
-    let mut c = chorus_with(
-        SR,
-        &ChorusSettings {
-            rate_hz: 1.0,
-            ..full
-        },
+    let steady_wet = wet_of(&mut chorus_with(SR, &full), &x, &x).0;
+    let (steady, steady_step) = (
+        peak(&cents(&steady_wet, 4800, 1000.0)),
+        largest_step(&steady_wet, 4800),
     );
-    let mut wet = vec![0.0; x.len()];
-    let mut scratch = vec![0.0; 16];
-    for (i, (xb, wb)) in x.chunks(16).zip(wet.chunks_mut(16)).enumerate() {
-        full.rate_hz = (1.0 + 7.0 * (i as f32 * 16.0 / 192_000.0)).min(8.0);
-        c.set(&full);
-        c.render_wet(xb, xb, wb, &mut scratch);
+    // 1 Hz, 2.25 to 3 turns in at the jump (a quarter turn apart); 8 Hz after it.
+    for jump in [108_000, 120_000, 132_000, 144_000] {
+        full.rate_hz = 1.0;
+        let mut c = chorus_with(SR, &full);
+        let mut wet = vec![0.0; jump + 48_000];
+        let mut scratch = vec![0.0; wet.len()];
+        for (i, at) in [0, jump].into_iter().enumerate() {
+            let end = if i == 0 { jump } else { wet.len() };
+            full.rate_hz = if i == 0 { 1.0 } else { 8.0 };
+            c.set(&full);
+            c.render_wet(
+                &x[at..end],
+                &x[at..end],
+                &mut wet[at..end],
+                &mut scratch[..end - at],
+            );
+        }
+        let step = largest_step(&wet[jump - 100..], 0);
+        assert!(
+            step <= steady_step * 1.5,
+            "jump {jump}: step {step}, steady {steady_step}"
+        );
+        let swung = peak(&cents(&wet[..jump + 48_000], jump + 1920, 1000.0));
+        assert!(
+            swung <= steady * 1.1,
+            "jump {jump}: swung {swung} cents, steady 2 Hz {steady}"
+        );
     }
-    let swung = peak(&cents(&wet, 4800));
-    assert!(
-        swung <= steady * 1.1,
-        "swung {swung} cents, steady 2 Hz {steady}"
-    );
 }

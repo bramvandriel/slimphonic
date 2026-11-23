@@ -59,3 +59,46 @@ fn listen_a_rhodes_like_phrase_through_the_chorus() {
     .unwrap();
     println!("written to {}", dir.display());
 }
+
+/// The three Types on the phrase (looped to 10 s), wet at mix 0.5, 16-bit stereo under
+/// `~/.cache/slimphonic/live/chorus-listen/`. Files only.
+#[test]
+#[ignore]
+fn listen_the_three_types() {
+    let dry: Vec<f32> = rhodes_phrase()
+        .into_iter()
+        .cycle()
+        .take(10 * SR as usize)
+        .collect();
+    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap())
+        .join(".cache/slimphonic/live/chorus-listen");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, s) in [
+        ("classic.wav", ChorusSettings::classic()),
+        ("ensemble.wav", ChorusSettings::ensemble()),
+        ("wide.wav", ChorusSettings::wide()),
+    ] {
+        let mut c = Chorus::new(SR);
+        c.set(&s);
+        let (mut l, mut r) = (dry.clone(), dry.clone());
+        for (l, r) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+            c.process_stereo(l, r, 0.5);
+        }
+        let pcm: Vec<i32> = l
+            .iter()
+            .zip(&r)
+            .flat_map(|(a, b)| [a, b])
+            .map(|s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i32)
+            .collect();
+        wav_writer::write_wav_pcm(
+            &dir.join(name),
+            2,
+            SR as u32,
+            16,
+            &pcm,
+            &wav_writer::WavTags::default(),
+        )
+        .unwrap();
+    }
+    println!("written to {}", dir.display());
+}

@@ -22,7 +22,7 @@ look, not one large file.
 | `crates/biquad/` | Biquad filter DSP (RBJ cookbook): coefficients, single section, cascades; no CLAP or GUI. |
 | `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and their Chaos (analog character, `analog.rs`). |
 | `crates/chords/` | Chord identification: `identify` names the chord sounding notes form (a jazz table of kinds, alterations on top, a scored reading, key-aware ties, `fallback`), and the inverse (`Chord::pitch_classes`, `role_of`, `notes_in`, `canonical`, `all_chords`); chord names (`Chord::name`, `parse`) and the one letter spelling of notes (`SpellingKey`, `Spelling`, `note_name`) the app's note names use. |
-| `crates/chorus/` | A stereo chorus in the shape of `warmth::Warmth` (`new`, `set`, `process_stereo(l, r, mix)`, `reset`, `advance`): two modulated `delay_line` taps, the right LFO a stereo phase ahead, mixed by the house `mix_law` under a 10 ms mix ramp; `ChorusSettings` is `#[non_exhaustive]` (`Default` or `electric_piano()`, the Slim Piano's voicing; `classic()` and `wide()`, triangle sweeps with a `Voicing` of N taps and a cross-feed); the block is also four steps (`begin`, `render_wet` or `skip_wet`, `mix`) for a plugin with its own wet chain. Detail below. |
+| `crates/chorus/` | A stereo chorus in the shape of `warmth::Warmth` (`new`, `set`, `process_stereo(l, r, mix)`, `reset`, `advance`): two modulated `delay_line` taps, the right LFO a stereo phase ahead, mixed by the house `mix_law` under a 10 ms mix ramp; `ChorusSettings` is `#[non_exhaustive]` (`Default` or `electric_piano()`, the Slim Piano's voicing; `classic()`, `wide()` and `ensemble()`, a `Voicing` of N taps with a sweep shape, a cross-feed, a loudness trim and a 6 Hz shimmer; `switch_to` crossfades to another voicing over 20 ms); the block is also four steps (`begin`, `render_wet` or `skip_wet`, `mix`) for a plugin with its own wet chain. Detail below. |
 | `crates/clap_abi/` | The raw CLAP C ABI: `#[repr(C)]` structs, vtables, extension ids and event constants, written once. |
 | `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`; `param_events.rs`, a block's parameter events in a fixed-capacity list that never grows on the audio thread, and `SegmentWalker`, which cuts a block at those events so each value lands on its own frame; `note_events.rs`, a block's note events decoded once (`NoteEvent`: on, off with its release velocity (`None` when not sensed), choke, expression with a typed `ExpressionKind` (pan, tuning, pressure, brightness, `Other(id)`), MIDI notes folded in, `-1` wildcards as `NoteMatch` `None`s); `note_out.rs`, a note effect's `clap.note-ports` table (`PluginNotePorts`, `Instance::note_ports_ext`) and its outgoing notes at a frame (`push_note_on`, `push_note_off`); `swing_ext`/`host_swing`, the song's swing from the app's `com.slimphonic.swing`. |
 | `crates/clap_test_host/` | Test-only: a minimal in-process CLAP host driving a plugin through its real C ABI; a dev-dependency. |
@@ -149,11 +149,16 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   discarding, cell by cell), then its filters on the wet, then `mix(l, r, wet_l, wet_r)`
   (the ramped blend, a no-op when idle). A `Voicing` (`ChorusSettings::voicing`) gives up to
   `MAX_TAPS` taps per side (`Tap`: offset from the base, phase), a `Shape` (sine or
-  triangle), a `cross_feed` (L = wL - g wR; `WIDE_CROSS_FEED` is Wide's 0.5) and a `trim`.
-  Only the one-tap sine voicing keeps `delay_line::Lfo`'s bits (the piano); any other sweeps
-  from one `f64` phase, scales its depth by `min(1, 2 Hz / rate)` (glide the rate you set:
-  its own slope adds to the pitch swing) and glides a changed depth over 20 ms (a depth set
-  before any audio snaps). `advance` alone uses the closed-form skip.
+  triangle), a `cross_feed` (L = wL - g wR; `WIDE_CROSS_FEED` is Wide's 0.5), a `trim` (the
+  three Types' wets match within 0.5 dB on pink noise) and a `shimmer_ms` (`SHIMMER_HZ` = 6,
+  free-running, at any Depth; Ensemble's 0.15). Only the plain one-tap sine voicing keeps
+  `delay_line::Lfo`'s bits (the piano); any other sweeps from one `f64` phase and glides its
+  depth target, `depth * min(1, 2 Hz / rate)`, over 20 ms (a rate that jumps is as safe as a
+  depth that does; a depth set before any audio snaps). `set` edits the current voicing in
+  place (knobs); `switch_to(&settings)` (the plugin's Type change) fades the new voicing in
+  and the old out over `SWITCH_MS` (equal power, up to `MAX_LAYERS` = 3 at once, one render
+  loop and one set of phases, frame-counted so block cuts stay exact); one voicing alone is
+  bit for bit what it was. `advance` alone uses the closed-form skip.
 - `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs
   both hosts (`clap_host.rs`/`vst3_host.rs`) *and* every bundled Rust
   CLAP plugin build against — one shared, byte-for-byte-correct

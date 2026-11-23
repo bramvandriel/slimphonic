@@ -82,7 +82,12 @@ pub(crate) fn rhodes_phrase() -> Vec<f32> {
 /// The delay in samples each channel applies, read off a linear ramp: linear interpolation of
 /// a straight line is exact, so `n - y[n] / slope` is the delay at frame `n`. Frames before
 /// `skip` (the line filling, the mix ramp) are left out.
-fn delays(settings: &ChorusSettings, sr: f32, frames: usize, skip: usize) -> [Vec<f32>; 2] {
+pub(super) fn delays(
+    settings: &ChorusSettings,
+    sr: f32,
+    frames: usize,
+    skip: usize,
+) -> [Vec<f32>; 2] {
     const SLOPE: f32 = 1e-3;
     let mut c = chorus_with(sr, settings);
     let mut l: Vec<f32> = (0..frames).map(|n| n as f32 * SLOPE).collect();
