@@ -31,7 +31,7 @@ pub(crate) const SLOT_FREQ: usize = 1;
 pub(crate) const SLOT_GAIN: usize = 2;
 pub(crate) const SLOT_Q: usize = 3;
 pub(crate) const SLOT_SLOPE: usize = 4;
-/// Stereo, Mid or Side; the panel does not draw it yet.
+/// Stereo, Mid or Side.
 pub(crate) const SLOT_CHANNEL: usize = 5;
 pub(crate) const SLOTS_PER_BAND: usize = SLOT_CHANNEL + 1;
 
@@ -41,6 +41,8 @@ const BAND_KNOB_WIDTH_FACTOR: f32 = 1.3;
 /// Column width for the Type and Slope knobs, whose titles are the
 /// current setting ("High Shelf", "-48 dB/oct").
 const NAMED_KNOB_WIDTH_FACTOR: f32 = 2.6;
+/// Column width for the Channel knob ("Channel" over "Stereo", measured).
+const CHANNEL_KNOB_WIDTH_FACTOR: f32 = 2.0;
 /// `KnobFormat::StepLabels` tables for the Type knob (indexed by the
 /// param value: 0 = Off, then `FILTER_KIND_ORDER`) and the Slope knob
 /// (indexed by stage count, so index 0 is never shown).
@@ -54,6 +56,8 @@ const TYPE_LABELS: [&str; 8] = [
     "Low Shelf",
     "High Shelf",
 ];
+/// The Channel knob's steps (the parameter's values 0, 1, 2).
+const CHANNEL_LABELS: [&str; 3] = ["Stereo", "Mid", "Side"];
 const SLOPE_LABELS: [&str; 5] = ["", "-12 dB/oct", "-24 dB/oct", "-36 dB/oct", "-48 dB/oct"];
 
 const FREQ_MIN_HZ: f32 = 20.0;
@@ -882,6 +886,23 @@ pub(crate) const PARAM_SIDE_GAIN_INDEX: usize = PARAM_MID_GAIN_INDEX + 1;
 /// How many parameters the plugin lists.
 pub(crate) const PARAM_COUNT: usize = PARAM_SIDE_GAIN_INDEX + 1;
 
+/// Whether the graph shows Mid and Side apart: any band's Channel base value (an Off band
+/// counts) is not Stereo, or Mid or Side Gain's is not 0, or an Absolute automation lane
+/// covers one of those controls (it writes the value itself; Add and Multiply leave the base
+/// alone). Reads bases and lane coverage only, never the heard value, so automation moving a
+/// control never flips the layout mid-pass.
+// 2.2b's graph calls it; until then only the tests do.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn graph_is_split(controls: &[EffectControl]) -> bool {
+    let channels = (0..BAND_COUNT).map(|band| band_control(controls, band, SLOT_CHANNEL));
+    let gains = [PARAM_MID_GAIN_INDEX, PARAM_SIDE_GAIN_INDEX].map(|i| &controls[i]);
+    channels.clone().any(|c| c.value.get().round() != 0.0)
+        || gains.iter().any(|g| g.value.get() != 0.0)
+        || channels
+            .chain(gains)
+            .any(|c| c.heard.lanes() & crate::atomic_value::LANE_ABSOLUTE != 0)
+}
+
 /// Returns the content height actually laid out (how far the cursor
 /// advanced: a panel's `min_rect` is the whole panel), which
 /// `measure_panel_height` sizes the editor window from.
@@ -1505,10 +1526,14 @@ fn band_label_column(ui: &mut egui::Ui, band: usize, kind: BandType) {
     );
 }
 
+const CHANNEL_HINT: &str = "Stereo: the band filters both sides alike. Mid: only what left and right share. Side: only their difference.";
+const MID_GAIN_HINT: &str = "Level of what left and right share.";
+const SIDE_GAIN_HINT: &str = "Level of the difference between left and right: the stereo width.";
+
 /// The selected band's control row: "Band N", a Type knob whose title
-/// is the current type, a Slope knob (Low/High Pass only, its column
+/// is the current type, a Channel knob (Stereo, Mid, Side), a Slope knob (Low/High Pass only, its column
 /// kept so the row doesn't reflow) titled with the current slope, then
-/// Freq/Gain/Q, then the plugin's Output Gain as "Out" on the far right.
+/// Freq/Gain/Q, then Mid and Side Gain and the plugin's Output Gain ("Out") on the far right.
 /// Every knob reads its control each frame, so a token drag on the graph
 /// moves them live; Type and Slope are stepped knobs (`knob_control_ui`).
 fn draw_band_readout(
@@ -1545,6 +1570,24 @@ fn draw_band_readout(
             if type_resp.changed() && new_kind != values.kind {
                 reseed_q_after_type_change(controls, band, values.kind, new_kind);
             }
+
+            // Inert for an Off band, like its Gain: the band does nothing to route.
+            widget_state_scope(
+                ui,
+                WidgetState::active_if(values.kind != BandType::Off),
+                |ui| {
+                    labeled_column(ui, "Channel", CHANNEL_KNOB_WIDTH_FACTOR, |ui| {
+                        knob_control_ui(
+                            ui,
+                            egui::Id::new(("eq_band_channel", band)),
+                            band_control(controls, band, SLOT_CHANNEL),
+                            KnobSize::L,
+                            KnobFormat::StepLabels(&CHANNEL_LABELS),
+                        )
+                    })
+                    .on_hover_text(CHANNEL_HINT);
+                },
+            );
 
             let slope_control = band_control(controls, band, SLOT_SLOPE);
             let slope_label = SLOPE_LABELS[values.slope_stages.min(SLOPE_LABELS.len() - 1)];
@@ -1609,15 +1652,25 @@ fn draw_band_readout(
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(8.0);
-                labeled_knob_control_sized(
-                    ui,
-                    "Out",
-                    ("eq_output_gain", slot_id),
-                    &controls[PARAM_OUTPUT_GAIN_INDEX],
-                    KnobSize::L,
-                    db_format(1),
-                    BAND_KNOB_WIDTH_FACTOR,
-                );
+                // Right to left: Out sits far right, Mid and Side before it.
+                for (label, index, hint) in [
+                    ("Out", PARAM_OUTPUT_GAIN_INDEX, None),
+                    ("Side", PARAM_SIDE_GAIN_INDEX, Some(SIDE_GAIN_HINT)),
+                    ("Mid", PARAM_MID_GAIN_INDEX, Some(MID_GAIN_HINT)),
+                ] {
+                    let knob = labeled_column(ui, label, BAND_KNOB_WIDTH_FACTOR, |ui| {
+                        knob_control_ui(
+                            ui,
+                            egui::Id::new(("eq_output_gain", slot_id, index)),
+                            &controls[index],
+                            KnobSize::L,
+                            db_format(1),
+                        )
+                    });
+                    if let Some(hint) = hint {
+                        knob.on_hover_text(hint);
+                    }
+                }
             });
         },
     );
@@ -1727,6 +1780,8 @@ mod band_tests {
 
 #[cfg(test)]
 mod analyzer_tests;
+#[cfg(test)]
+mod channel_tests;
 
 #[cfg(test)]
 mod heard_tests;
@@ -2128,15 +2183,7 @@ mod taper_tests {
                 },
             );
         }
-        // Channel, Mid Gain and Side Gain are not drawn until the panel gets them.
-        let drawn =
-            |index: usize| index < PARAM_MID_GAIN_INDEX && index % SLOTS_PER_BAND != SLOT_CHANNEL;
-        for control in controls
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| drawn(i))
-            .map(|p| p.1)
-        {
+        for control in &controls {
             assert!(
                 control.range.declared_taper().is_some(),
                 "'{}': every control is a knob, and every knob declares its taper",

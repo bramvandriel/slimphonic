@@ -178,6 +178,7 @@ Paths are relative to `src/`.
 | `ui/effects_ui/effects_ui_tests.rs` | Test-only: undo events from the effects pane, and a pane knob's drag as one main-window undo step. |
 | `ui/effects_ui/native_gui_service_tests.rs` | Test-only: the native GUI service. |
 | `ui/parametric_eq_ui/analyzer_tests.rs` | Test-only: the EQ analyzer draws continuously across the FFT crossover and band-width seams. |
+| `ui/parametric_eq_ui/channel_tests.rs` | Test-only: the EQ's Channel and Mid/Side Gain knobs sit beside Type and Out, and the split-graph rule. |
 | `ui/parametric_eq_ui/heard_tests.rs` | Test-only: the EQ draws a band's heard value while an Add/Multiply lane is current, falls back to the set value after, and a token drag edits from the base. |
 | `ui/parametric_eq_ui/heatmap_tests.rs` | Test-only: the EQ heatmap's image is rebuilt per row, not per frame, and a removed slot frees it. |
 | `ui/chorus_ui/tests.rs` | Test-only: the Chorus panel headless: every control and pane drawn, Hz free and the division synced, one row in signal order, the three Type pills, a double-click reset, the measured size, tapers, borderless pills, the probe against the bundled plugin. |

@@ -971,7 +971,7 @@ dropdowns in the clip Arp's words and Range and Gate knobs, no spectrum or sidec
 `chorus_ui.rs` ("The Chorus's panel" above), `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs` ("The Drum Kit's panel" above),
 `gate_ui.rs`, `limiter_ui.rs`, `luthier_ui.rs` (with `luthier_ui/`: the
 top-view `canvas.rs`, its gestures in `top_view.rs`, the string
-`ruler.rs`), `parametric_eq_ui.rs`, `piano_ui.rs` ("The Piano's panel" above),
+`ruler.rs`), `parametric_eq_ui.rs` (the selected band's row: Type, Channel (Stereo, Mid, Side, a stepped knob like Type, inert for an Off band), Slope, Freq, Gain, Q; Mid, Side and Out gain knobs at the right; `graph_is_split` says whether any Channel base or Mid/Side Gain base is off its default or an Absolute lane covers one), `piano_ui.rs` ("The Piano's panel" above),
 `reverb_ui.rs`, `sampler_ui.rs` ("The Sampler's panel" above), `saturation_ui.rs`,
 `transient_shaper_ui.rs` (a scrolling scope over four panes: Shape, Release,
 Bands, Out; the scope is `widgets::dynamics::dynamics_scroll_scope`, which
