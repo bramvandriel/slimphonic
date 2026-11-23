@@ -594,6 +594,9 @@ pub struct EqBand {
     q: OnePoleSmoother,
     filter: BiquadCascade,
     sample_rate: f32,
+    /// Samples until the next scheduled coefficient recompute (0: the next
+    /// sample's), kept here so where a caller cuts its blocks never moves it.
+    recoeff_countdown: usize,
 }
 
 impl EqBand {
@@ -614,6 +617,7 @@ impl EqBand {
             q: OnePoleSmoother::new(q, smoothing_time_constant_ms, sample_rate),
             filter: BiquadCascade::new(BiquadCoeffs::default(), 1),
             sample_rate,
+            recoeff_countdown: 0,
         };
         band.recompute_coeffs();
         band
@@ -622,6 +626,7 @@ impl EqBand {
     /// Takes effect at the next recompute, like [`EqBand::set_kind`].
     pub fn set_stage_count(&mut self, stage_count: usize) {
         self.slope_stages = stage_count;
+        self.recoeff_countdown = 0;
     }
 
     pub fn kind(&self) -> FilterKind {
@@ -632,6 +637,7 @@ impl EqBand {
     /// between shapes).
     pub fn set_kind(&mut self, kind: FilterKind) {
         self.kind = kind;
+        self.recoeff_countdown = 0;
     }
 
     fn apply_event(&mut self, event: &ParamEvent) {
@@ -668,6 +674,7 @@ impl EqBand {
 
     pub fn reset(&mut self) {
         self.filter.reset();
+        self.recoeff_countdown = 0;
     }
 }
 
@@ -687,17 +694,17 @@ pub fn process_block_events(
     events: impl Iterator<Item = ParamEvent>,
 ) {
     let mut events = events.peekable();
-    let mut next_scheduled_recoeff = 0usize;
     for (i, sample) in block.iter_mut().enumerate() {
-        let mut force_recoeff = i == next_scheduled_recoeff;
+        let mut force_recoeff = band.recoeff_countdown == 0;
         while let Some(event) = events.next_if(|e| e.sample_offset == i) {
             band.apply_event(&event);
             force_recoeff = true;
         }
         if force_recoeff {
             band.recompute_coeffs();
-            next_scheduled_recoeff = i + RECOEFF_INTERVAL;
+            band.recoeff_countdown = RECOEFF_INTERVAL;
         }
+        band.recoeff_countdown -= 1;
         *sample = band.process_sample(*sample);
     }
 }
@@ -1391,6 +1398,38 @@ mod tests {
             10_000.0,
             "by the event's own sample, its target must already have taken effect"
         );
+    }
+
+    #[test]
+    fn a_gliding_band_renders_the_same_bits_whatever_the_cuts() {
+        let input: Vec<f32> = (0..4_096u32)
+            .map(|i| ((i * 7919) % 211) as f32 / 211.0 - 0.5)
+            .collect();
+        let events = [
+            ParamEvent {
+                sample_offset: 0,
+                kind: ParamEventKind::Freq,
+                value: 3_000.0,
+            },
+            ParamEvent {
+                sample_offset: 0,
+                kind: ParamEventKind::Gain,
+                value: 9.0,
+            },
+        ];
+        let render = |cut: usize| {
+            let mut band = EqBand::new(FilterKind::Peaking, 500.0, 0.0, 1.0, 1, SR, 10.0);
+            let mut out = input.clone();
+            for (n, piece) in out.chunks_mut(cut).enumerate() {
+                let now: &[ParamEvent] = if n == 0 { &events } else { &[] };
+                process_block(&mut band, piece, now);
+            }
+            out
+        };
+        let whole = render(input.len());
+        for cut in [1, 53, 700] {
+            assert!(render(cut) == whole, "cut every {cut} frames differs");
+        }
     }
 
     #[test]

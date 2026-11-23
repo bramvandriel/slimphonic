@@ -21,6 +21,8 @@
 
 mod bands;
 #[cfg(test)]
+mod fade_tests;
+#[cfg(test)]
 mod mid_side_tests;
 mod mini_curve;
 mod oversample;
@@ -134,7 +136,6 @@ struct AudioState {
     /// `set_kind`/`set_stage_count` on an actual change (a type change has
     /// no glide).
     last_band_type: [BandType; BAND_COUNT],
-    last_slope_stages: [usize; BAND_COUNT],
     /// The 2x-oversampling stage, one per channel.
     oversample_l: Oversample2x,
     oversample_r: Oversample2x,
@@ -196,12 +197,6 @@ impl AudioState {
         for i in 0..BAND_COUNT {
             self.last_band_type[i] =
                 BandType::from_param_value(shared.band_params[i].band_type.get() as f64);
-            self.last_slope_stages[i] = shared.band_params[i]
-                .slope_stages
-                .get()
-                .round()
-                .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32)
-                as usize;
         }
     }
 
@@ -235,12 +230,14 @@ impl AudioState {
     /// Freq/Gain/Q from its atomics, at frame 0. Returns how many.
     fn push_reapply(&mut self, shared: &Shared) -> usize {
         for (band, p) in shared.band_params.iter().enumerate() {
-            let base = band as u32 * 10;
-            self.events
-                .push((0, base + SLOT_FREQ, p.freq_hz.get() as f64));
-            self.events
-                .push((0, base + SLOT_GAIN, p.gain_db.get() as f64));
-            self.events.push((0, base + SLOT_Q, p.q.get() as f64));
+            for (slot, value) in [
+                (SLOT_FREQ, p.freq_hz.get()),
+                (SLOT_GAIN, p.gain_db.get()),
+                (SLOT_Q, p.q.get()),
+            ] {
+                self.events
+                    .push((0, band_param_id(band, slot), value as f64));
+            }
         }
         self.events.len()
     }
@@ -274,7 +271,6 @@ impl AudioState {
                 .clamp(1.0, biquad::MAX_CASCADE_STAGES as f32) as usize;
             let was_off = self.last_band_type[band] == BandType::Off;
             self.last_band_type[band] = band_type;
-            self.last_slope_stages[band] = stages;
             if let Some(paths) = self.paths.as_mut() {
                 for path in paths.iter_mut() {
                     path.apply_band(shared, band, (band_type, stages), was_off);
@@ -287,6 +283,32 @@ impl AudioState {
             // The whole plugin goes in or out of 2x as band frequencies cross
             // ~fs/4 (with hysteresis), crossfading between the two paths.
             self.switch_oversampling(shared, wants);
+        }
+    }
+
+    /// A block: `self.events` (sorted, the first `reapplied` a re-apply's) cut
+    /// into segments, each applied and then rendered.
+    fn render_block(
+        &mut self,
+        shared: &Shared,
+        input: (&[f32], &[f32]),
+        out: (&mut [f32], &mut [f32]),
+        mut reapplied: usize,
+    ) {
+        let mut walk = SegmentWalker::new(input.0.len());
+        while let Some(segment) = walk.next(&self.events) {
+            self.apply_params(
+                shared,
+                segment.params.clone(),
+                std::mem::take(&mut reapplied),
+            );
+            let f = segment.frames;
+            self.render_segment(
+                shared,
+                (&input.0[f.clone()], &input.1[f.clone()]),
+                (&mut out.0[f.clone()], &mut out.1[f]),
+                segment.params,
+            );
         }
     }
 
@@ -349,14 +371,16 @@ impl AudioState {
             }
         }
         if crossfading {
-            let len = self.crossfade_len as f32;
-            for i in 0..n {
-                let done = self.crossfade_len - self.crossfade_remaining.saturating_sub(i);
-                let t = (done as f32 / len).min(1.0);
-                out_l[i] = self.crossfade_l[i] + (out_l[i] - self.crossfade_l[i]) * t;
-                out_r[i] = self.crossfade_r[i] + (out_r[i] - self.crossfade_r[i]) * t;
-            }
-            self.crossfade_remaining = self.crossfade_remaining.saturating_sub(n);
+            // Only the frames the fade still covers are blended: one at full weight
+            // would differ from the plain frame in its last bit, and so by the cuts.
+            let (len, remaining) = (self.crossfade_len, self.crossfade_remaining);
+            let k = remaining.min(n);
+            blend(
+                (&mut out_l[..k], &mut out_r[..k]),
+                (&self.crossfade_l[..k], &self.crossfade_r[..k]),
+                |i| (len - (remaining - i)) as f32 / len as f32,
+            );
+            self.crossfade_remaining = remaining - k;
         }
         self.apply_mid_side_gains(shared, out_l, out_r);
         let out_gain = decibel::db_to_gain(shared.output_gain_db.get());
@@ -385,9 +409,10 @@ impl AudioState {
             *s *= self.side_gain.tick();
         }
         decode_mid_side(l, r);
-        // The exponential's last ulp never closes; stop short of it.
+        // The exponential stalls some hundred ulps short of its target (its step
+        // rounds away: 3e-5 of it at 10 ms): within 1e-4 of it, it has arrived.
         for g in [&mut self.mid_gain, &mut self.side_gain] {
-            if (g.value() - g.target()).abs() < 1e-6 {
+            if (g.value() - g.target()).abs() <= 1e-4 * g.target() {
                 g.snap(g.target());
             }
         }
@@ -459,7 +484,6 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             sample_rate: 48_000.0,
             paths: None,
             last_band_type: std::array::from_fn(|i| BandType::Filter(DEFAULT_BAND_KINDS[i])),
-            last_slope_stages: [1; BAND_COUNT],
             oversample_l: Oversample2x::new(),
             oversample_r: Oversample2x::new(),
             oversampling_active: false,
@@ -533,7 +557,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // re-apply is the block's first `reapplied` events, at frame 0 (the
         // sort is stable, so they stay first).
         inst.events.clear();
-        let mut reapplied = if shared.derived_dirty.swap(false, Ordering::AcqRel) {
+        let reapplied = if shared.derived_dirty.swap(false, Ordering::AcqRel) {
             inst.push_reapply(shared)
         } else {
             0
@@ -568,21 +592,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
         let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
-        let mut walk = SegmentWalker::new(frame_count);
-        while let Some(segment) = walk.next(&inst.events) {
-            inst.apply_params(
-                shared,
-                segment.params.clone(),
-                std::mem::take(&mut reapplied),
-            );
-            let f = segment.frames;
-            inst.render_segment(
-                shared,
-                (&in_l[f.clone()], &in_r[f.clone()]),
-                (&mut out_l[f.clone()], &mut out_r[f]),
-                segment.params,
-            );
-        }
+        inst.render_block(shared, (in_l, in_r), (out_l, out_r), reapplied);
         shared.latency.publish(host, inst.current_latency_samples());
 
         // Nothing here outlasts its input by more than its filters'

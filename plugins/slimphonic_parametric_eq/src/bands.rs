@@ -22,19 +22,15 @@ pub(crate) struct ChannelFade {
 /// A fade's wet weight over a piece: `pos / fade_len` at the piece's first frame,
 /// moving one frame's step per frame (down while fading out, up while fading in).
 #[derive(Clone, Copy)]
-pub(crate) struct Ramp {
+struct Ramp {
     pos: usize,
     up: bool,
     len: usize,
 }
 
 impl Ramp {
-    pub(crate) fn at(&self, i: usize) -> f32 {
-        let pos = if self.up {
-            (self.pos + i).min(self.len)
-        } else {
-            self.pos - i
-        };
+    fn at(&self, i: usize) -> f32 {
+        let pos = if self.up { self.pos + i } else { self.pos - i };
         pos as f32 / self.len as f32
     }
 }
@@ -50,9 +46,10 @@ pub(crate) struct BandSet {
     /// `CHANNEL_FADE_MS` in this path's frames: each path counts its own.
     fade_len: usize,
     fades: [ChannelFade; BAND_COUNT],
-    /// A band just switched on from Off, which dropped its Freq/Gain/Q events
-    /// meanwhile: its next render starts by gliding to the atomics.
-    catch_up: [bool; BAND_COUNT],
+    /// Whether this path has rendered a frame since it was last built or reset:
+    /// until it has, a Channel the stored one differs from is taken at once,
+    /// where a fade would blend a state nobody has heard.
+    rendered: bool,
     /// A fading band's input, to blend its output with.
     band_in_l: Vec<f32>,
     band_in_r: Vec<f32>,
@@ -67,7 +64,7 @@ impl BandSet {
             r: std::array::from_fn(|i| shared.build_band(i, rate)),
             rate,
             fade_len,
-            catch_up: [false; BAND_COUNT],
+            rendered: false,
             fades: [ChannelFade {
                 channel: Channel::Stereo,
                 target: Channel::Stereo,
@@ -82,7 +79,7 @@ impl BandSet {
 
     /// Band `band` rebuilt from its atomics, both instances current, with
     /// fresh state and no fade, at the stored Channel.
-    pub(crate) fn rebuild_band(&mut self, shared: &Shared, band: usize) {
+    fn rebuild_band(&mut self, shared: &Shared, band: usize) {
         self.l[band] = shared.build_band(band, self.rate);
         self.r[band] = shared.build_band(band, self.rate);
         let channel = Channel::from_param_value(shared.band_params[band].channel.get());
@@ -95,14 +92,17 @@ impl BandSet {
 
     /// Every band rebuilt from its atomics, with fresh state.
     pub(crate) fn rebuild(&mut self, shared: &Shared) {
+        self.rendered = false;
         for band in 0..BAND_COUNT {
             self.rebuild_band(shared, band);
         }
     }
 
     /// Band `band` after a Type, Slope or Channel change (or a re-apply): its
-    /// kind and stages, a switched-on Off band marked to catch up with the
-    /// atomics, and the Channel it fades towards. An Off band has nothing to fade.
+    /// kind and stages and the Channel it fades towards. An Off band has nothing
+    /// to do: switched on, it is rebuilt from the atomics (what its events
+    /// missed meanwhile) and fades in from bypass; on a path that has rendered
+    /// nothing yet it is rebuilt at its stored Channel, no fade.
     pub(crate) fn apply_band(
         &mut self,
         shared: &Shared,
@@ -110,27 +110,26 @@ impl BandSet {
         (band_type, stages): (BandType, usize),
         was_off: bool,
     ) {
-        if let BandType::Filter(kind) = band_type {
-            for bands in [&mut self.l, &mut self.r] {
-                bands[band].set_kind(kind);
-                bands[band].set_stage_count(stages);
+        let BandType::Filter(kind) = band_type else {
+            return;
+        };
+        if !self.rendered || was_off {
+            self.rebuild_band(shared, band);
+            if self.rendered {
+                self.fades[band].pos = 0;
             }
+            return;
         }
-        self.catch_up[band] |= was_off && band_type != BandType::Off;
-        let channel = Channel::from_param_value(shared.band_params[band].channel.get());
-        let fade = &mut self.fades[band];
-        fade.target = channel;
-        if band_type == BandType::Off {
-            *fade = ChannelFade {
-                channel,
-                target: channel,
-                pos: self.fade_len,
-            };
+        for bands in [&mut self.l, &mut self.r] {
+            bands[band].set_kind(kind);
+            bands[band].set_stage_count(stages);
         }
+        self.fades[band].target = Channel::from_param_value(shared.band_params[band].channel.get());
     }
 
     /// Clears every band's state and ends every fade at the stored Channel.
     pub(crate) fn reset(&mut self, shared: &Shared) {
+        self.rendered = false;
         for band in 0..BAND_COUNT {
             let stored = Channel::from_param_value(shared.band_params[band].channel.get());
             if self.fades[band].channel == stored {
@@ -146,8 +145,8 @@ impl BandSet {
 
     /// Runs every band that isn't Off over `l`/`r` in place. `events` are
     /// the ones landing on the first frame (a segment's own). A band whose
-    /// Channel is changing is cut at the frame its fade reaches bypass; the
-    /// second piece gets no events.
+    /// Channel is changing is cut where its fade reaches bypass and again where
+    /// it reaches full weight; only the first piece gets the events.
     pub(crate) fn process(
         &mut self,
         shared: &Shared,
@@ -164,11 +163,14 @@ impl BandSet {
             while start < l.len() {
                 let fade = self.fades[band];
                 let switching = fade.channel != fade.target;
-                let end = if switching {
-                    (start + fade.pos).min(l.len())
-                } else {
-                    l.len()
-                };
+                // A piece ends where its fade does (to bypass, or to full weight), so
+                // no frame past a fade is blended: the cuts never show in the bits.
+                let end = match (switching, fade.pos < self.fade_len) {
+                    (true, _) => start + fade.pos,
+                    (false, true) => start + self.fade_len - fade.pos,
+                    (false, false) => l.len(),
+                }
+                .min(l.len());
                 if end > start {
                     let steady = !switching && fade.pos == self.fade_len;
                     let ramp = (!steady).then_some(Ramp {
@@ -177,7 +179,6 @@ impl BandSet {
                         len: self.fade_len,
                     });
                     self.render_band(
-                        shared,
                         band,
                         fade.channel,
                         (&mut l[start..end], &mut r[start..end]),
@@ -206,15 +207,15 @@ impl BandSet {
                 start = end;
             }
         }
+        self.rendered |= !l.is_empty();
     }
 
     /// One band over a piece at `channel`: Stereo filters left and right, Mid
     /// and Side encode (mid = (L + R) / 2, side = (L - R) / 2), filter that
     /// lane and decode. With a `ramp` the output is blended with the input,
     /// `in + w * (band - in)`.
-    pub(crate) fn render_band(
+    fn render_band(
         &mut self,
-        shared: &Shared,
         band: usize,
         channel: Channel,
         (l, r): (&mut [f32], &mut [f32]),
@@ -226,23 +227,7 @@ impl BandSet {
             self.band_in_l[..n].copy_from_slice(l);
             self.band_in_r[..n].copy_from_slice(r);
         }
-        let p = &shared.band_params[band];
-        let catch_up = std::mem::take(&mut self.catch_up[band]);
-        let band_events = || {
-            let catch_up = [
-                (ParamEventKind::Freq, p.freq_hz.get()),
-                (ParamEventKind::Gain, p.gain_db.get()),
-                (ParamEventKind::Q, p.q.get()),
-            ]
-            .into_iter()
-            .filter(move |_| catch_up)
-            .map(|(kind, value)| ParamEvent {
-                sample_offset: 0,
-                kind,
-                value,
-            });
-            catch_up.chain(band_events(events, band))
-        };
+        let band_events = || band_events(events, band);
         match channel {
             Channel::Stereo => {
                 biquad::process_block_events(&mut self.l[band], l, band_events());
@@ -259,12 +244,25 @@ impl BandSet {
             }
         }
         if let Some(ramp) = ramp {
-            for i in 0..n {
-                let w = ramp.at(i);
-                l[i] = self.band_in_l[i] + w * (l[i] - self.band_in_l[i]);
-                r[i] = self.band_in_r[i] + w * (r[i] - self.band_in_r[i]);
-            }
+            blend((l, r), (&self.band_in_l[..n], &self.band_in_r[..n]), |i| {
+                ramp.at(i)
+            });
         }
+    }
+}
+
+/// `out` moved towards itself from `from`: `from + w(i) * (out - from)` per
+/// frame, so w = 1 leaves `out` and w = 0 gives `from`. The Channel fade and the
+/// path crossfade are both this.
+pub(crate) fn blend(
+    (out_l, out_r): (&mut [f32], &mut [f32]),
+    (from_l, from_r): (&[f32], &[f32]),
+    weight: impl Fn(usize) -> f32,
+) {
+    for i in 0..out_l.len() {
+        let w = weight(i);
+        out_l[i] = from_l[i] + w * (out_l[i] - from_l[i]);
+        out_r[i] = from_r[i] + w * (out_r[i] - from_r[i]);
     }
 }
 
@@ -286,7 +284,7 @@ pub(crate) fn decode_mid_side(m: &mut [f32], s: &mut [f32]) {
 
 /// The Freq/Gain/Q events of `band` in `events`, all on the first frame (a
 /// segment starts where its events land; Type and Slope have no glide).
-pub(crate) fn band_events(
+fn band_events(
     events: &[clap_plugin_support::ParamEvent],
     band: usize,
 ) -> impl Iterator<Item = ParamEvent> + '_ {
@@ -300,11 +298,7 @@ pub(crate) fn band_events(
 
 /// A CLAP param event as a `biquad::ParamEvent` if it targets Freq/Gain/Q
 /// (Type and Slope have no glide and are handled separately).
-pub(crate) fn decode_band_event(
-    param_id: u32,
-    sample_offset: usize,
-    value: f64,
-) -> Option<ParamEvent> {
+fn decode_band_event(param_id: u32, sample_offset: usize, value: f64) -> Option<ParamEvent> {
     let Some(Param::Band { slot, .. }) = locate(param_id) else {
         return None;
     };

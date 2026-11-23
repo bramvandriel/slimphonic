@@ -2,28 +2,28 @@
 //! click-free Channel change. Every test runs the real plugin through
 //! `clap_test_host`; none writes a file.
 
-use super::param_tests::{channel_id, render_hash, OLD_EQ_HASH};
+use super::param_tests::{channel_id, render_hash, EQ_REFERENCE_HASH};
 use super::*;
 use clap_test_host::{TestPlugin, TimedEvent};
 
-const SR: f64 = 48_000.0;
-const STEREO: f64 = 0.0;
-const MID: f64 = 1.0;
-const SIDE: f64 = 2.0;
+pub(crate) const SR: f64 = 48_000.0;
+pub(crate) const STEREO: f64 = 0.0;
+pub(crate) const MID: f64 = 1.0;
+pub(crate) const SIDE: f64 = 2.0;
 
-type Stereo = (Vec<f32>, Vec<f32>);
+pub(crate) type Stereo = (Vec<f32>, Vec<f32>);
 
-fn plugin() -> TestPlugin {
+pub(crate) fn plugin() -> TestPlugin {
     TestPlugin::new(&clap_entry, PLUGIN_ID)
 }
 
-fn tone(frames: usize, hz: f64, amp: f64, phase: f64) -> Vec<f32> {
+pub(crate) fn tone(frames: usize, hz: f64, amp: f64, phase: f64) -> Vec<f32> {
     (0..frames)
         .map(|i| (amp * (2.0 * std::f64::consts::PI * hz * i as f64 / SR + phase).sin()) as f32)
         .collect()
 }
 
-fn noise(frames: usize, seed: u32, amp: f32) -> Vec<f32> {
+pub(crate) fn noise(frames: usize, seed: u32, amp: f32) -> Vec<f32> {
     let mut state = seed;
     (0..frames)
         .map(|_| {
@@ -35,7 +35,7 @@ fn noise(frames: usize, seed: u32, amp: f32) -> Vec<f32> {
 
 /// A stereo signal with different content in the two channels, so mid and
 /// side both carry energy.
-fn stereo_signal(frames: usize) -> Stereo {
+pub(crate) fn stereo_signal(frames: usize) -> Stereo {
     let n = noise(frames, 0x1234_5678, 0.2);
     let l: Vec<f32> = tone(frames, 1_000.0, 0.3, 0.0)
         .iter()
@@ -50,8 +50,17 @@ fn stereo_signal(frames: usize) -> Stereo {
     (l, r)
 }
 
+/// Two different tones, no noise: what the step tests need, so a click smaller
+/// than a noise step cannot hide.
+pub(crate) fn stereo_tones(frames: usize) -> Stereo {
+    (
+        tone(frames, 1_000.0, 0.3, 0.0),
+        tone(frames, 1_300.0, 0.15, 1.0),
+    )
+}
+
 /// Every band's type set to Off, then `bands` as peaking/shelf/filter bands.
-fn only(bands: &[(usize, FilterKind, f64, f64, f64, f64)]) -> Vec<(u32, f64)> {
+pub(crate) fn only(bands: &[(usize, FilterKind, f64, f64, f64, f64)]) -> Vec<(u32, f64)> {
     let mut values: Vec<(u32, f64)> = (0..BAND_COUNT)
         .map(|b| (band_param_id(b, SLOT_TYPE), 0.0))
         .collect();
@@ -72,7 +81,12 @@ fn only(bands: &[(usize, FilterKind, f64, f64, f64, f64)]) -> Vec<(u32, f64)> {
 
 /// `input` through `plugin` in blocks of `block` frames, with `events`
 /// (absolute frame, id, value, sorted) on their own frames.
-fn run(plugin: &TestPlugin, input: &Stereo, events: &[(usize, u32, f64)], block: usize) -> Stereo {
+pub(crate) fn run(
+    plugin: &TestPlugin,
+    input: &Stereo,
+    events: &[(usize, u32, f64)],
+    block: usize,
+) -> Stereo {
     let frames = input.0.len();
     let (mut out_l, mut out_r) = (vec![0.0f32; frames], vec![0.0f32; frames]);
     let mut start = 0;
@@ -94,23 +108,23 @@ fn run(plugin: &TestPlugin, input: &Stereo, events: &[(usize, u32, f64)], block:
     (out_l, out_r)
 }
 
-fn peak(a: &[f32]) -> f32 {
+pub(crate) fn peak(a: &[f32]) -> f32 {
     a.iter().fold(0.0, |m, &x| m.max(x.abs()))
 }
 
-fn max_diff(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn max_diff(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).fold(0.0, |m, (x, y)| m.max((x - y).abs()))
 }
 
-fn max_step(a: &[f32]) -> f32 {
+pub(crate) fn max_step(a: &[f32]) -> f32 {
     a.windows(2).fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
 }
 
-fn db(ratio: f32) -> f32 {
+pub(crate) fn db(ratio: f32) -> f32 {
     20.0 * ratio.max(1e-12).log10()
 }
 
-fn rms(a: &[f32]) -> f32 {
+pub(crate) fn rms(a: &[f32]) -> f32 {
     (a.iter().map(|&x| x * x).sum::<f32>() / a.len() as f32).sqrt()
 }
 
@@ -122,20 +136,20 @@ fn side_of(s: &Stereo) -> Vec<f32> {
     s.0.iter().zip(&s.1).map(|(l, r)| (l - r) * 0.5).collect()
 }
 
-fn bell(band: usize, channel: f64) -> (usize, FilterKind, f64, f64, f64, f64) {
+pub(crate) fn bell(band: usize, channel: f64) -> (usize, FilterKind, f64, f64, f64, f64) {
     (band, FilterKind::Peaking, 1_000.0, 12.0, 1.0, channel)
 }
 
 #[test]
-fn all_stereo_with_zero_gains_is_bit_for_bit_the_old_eq() {
-    assert_eq!(render_hash(&[], &[]), OLD_EQ_HASH);
+fn all_stereo_with_zero_gains_renders_the_reference_bits() {
+    assert_eq!(render_hash(&[], &[]), EQ_REFERENCE_HASH);
     // The same three event frames, now carrying values that change nothing.
     let events = [
         (channel_id(2), STEREO),
         (PARAM_MID_GAIN, 0.0),
         (PARAM_SIDE_GAIN, 0.0),
     ];
-    assert_eq!(render_hash(&[], &events), OLD_EQ_HASH);
+    assert_eq!(render_hash(&[], &events), EQ_REFERENCE_HASH);
 }
 
 #[test]
@@ -224,22 +238,27 @@ fn mid_gain_and_side_gain_change_only_their_lane() {
 
 #[test]
 fn a_mid_or_side_gain_step_has_no_step() {
-    let input = stereo_signal(9_600);
+    let input = stereo_tones(9_600);
+    let steps = |s: &Stereo| max_step(&s.0).max(max_step(&s.1));
     for (id, to) in [
         (PARAM_MID_GAIN, 16.0),
         (PARAM_MID_GAIN, -16.0),
         (PARAM_SIDE_GAIN, 16.0),
         (PARAM_SIDE_GAIN, -16.0),
     ] {
-        let plugin = plugin();
-        plugin.flush_values(&only(&[]));
-        let out = run(&plugin, &input, &[(4_000, id, to)], 256);
-        // The signal's own step at the louder of the two settings.
-        let gain = decibel::db_to_gain(to as f32).max(1.0);
-        let own = max_step(&input.0).max(max_step(&input.1)) * gain;
-        let step = max_step(&out.0).max(max_step(&out.1));
-        println!("{id} to {to:+}: step {step:.4}, own {own:.4}");
-        assert!(step < 1.5 * own);
+        let render = |events: &[(usize, u32, f64)], setting: Option<f64>| {
+            let plugin = plugin();
+            plugin.flush_values(&only(&[]));
+            if let Some(db) = setting {
+                plugin.flush_values(&[(id, db)]);
+            }
+            steps(&run(&plugin, &input, events, 256))
+        };
+        // What the signal steps by at either steady gain: a click is far past it.
+        let own = render(&[], None).max(render(&[], Some(to)));
+        let step = render(&[(4_000, id, to)], None);
+        println!("{id} to {to:+}: step {step:.4}, steady {own:.4}");
+        assert!(step < 1.15 * own, "{id} to {to:+}: step {step} over {own}");
     }
 }
 
@@ -312,7 +331,7 @@ fn a_preset_load_or_a_repeated_same_channel_resets_nothing() {
 
 #[test]
 fn a_channel_change_steps_no_more_than_the_fade() {
-    let input = stereo_signal(12_288);
+    let input = stereo_tones(12_288);
     let steps = |p: &TestPlugin, events: &[(usize, u32, f64)]| {
         let out = run(p, &input, events, 256);
         max_step(&out.0[6_000..]).max(max_step(&out.1[6_000..]))
@@ -506,50 +525,6 @@ fn process_allocates_nothing() {
         ),
         (0, 0)
     );
-}
-
-/// Where the EQ's output depends on how its processing is cut (pre-existing,
-/// all-Stereo): the same input whole, cut every 53 frames and every frame, at 1x
-/// and with the 2x path active, settled and with a band gliding.
-/// `cargo test --release block_cut -- --ignored --nocapture`
-#[test]
-#[ignore = "a measurement, printed"]
-fn block_cut_measurement() {
-    let frames = 8_192;
-    let input = stereo_signal(frames);
-    let warm = (vec![0.0f32; 20_000], vec![0.0f32; 20_000]);
-    for (label, high) in [("1x", 3_000.0), ("2x", 15_000.0)] {
-        for (glide, events) in [
-            ("settled", vec![]),
-            (
-                "gliding",
-                vec![
-                    (0, band_param_id(2, SLOT_GAIN), 6.0),
-                    (0, band_param_id(3, SLOT_FREQ), 1_600.0),
-                ],
-            ),
-        ] {
-            let render = |cut: usize| {
-                let plugin = plugin();
-                plugin.flush_values(&super::param_tests::band_settings());
-                plugin.flush_values(&[(band_param_id(6, SLOT_FREQ), high)]);
-                run(&plugin, &warm, &[], 20_000);
-                run(&plugin, &input, &events, cut)
-            };
-            let whole = render(frames);
-            let level = peak(&whole.0).max(peak(&whole.1));
-            for cut in [53, 1] {
-                let cut_out = render(cut);
-                let diff = max_diff(&whole.0, &cut_out.0).max(max_diff(&whole.1, &cut_out.1));
-                println!(
-                    "{label} {glide} cut {cut}: max diff {diff:.3e}, {:.1} dB under the output peak {level:.4}, {:.1} dB under the input peak {:.2}",
-                    db(diff / level),
-                    db(diff / peak(&input.0)),
-                    peak(&input.0)
-                );
-            }
-        }
-    }
 }
 
 /// Seven bands all fading during a path crossfade against seven steady Stereo

@@ -1,5 +1,5 @@
-//! The parameter layout, its texts and state, and the old EQ's pinned render
-//! (`OLD_EQ_HASH`, checked in `mid_side_tests.rs`).
+//! The parameter layout, its texts and state, and the reference render's pinned
+//! hash (`EQ_REFERENCE_HASH`, checked in `mid_side_tests.rs`).
 
 use super::*;
 use clap_test_host::{TestPlugin, TimedEvent};
@@ -69,9 +69,9 @@ pub(crate) fn render_hash(extra_setup: &[(u32, f64)], extra_events: &[(u32, f64)
     hash
 }
 
-/// The hash `render_hash(&[], &[])` gave on the code before Channel, Mid Gain
-/// and Side Gain existed.
-pub(crate) const OLD_EQ_HASH: u64 = 0x7098_89e9_c7d1_04e8;
+/// The hash `render_hash(&[], &[])` gives: every band Stereo, both gains at 0 dB.
+/// Re-pin it only when the EQ's sound is meant to change.
+pub(crate) const EQ_REFERENCE_HASH: u64 = 0x5d69_58c0_13a2_eae9;
 
 pub(crate) fn channel_id(band: usize) -> u32 {
     band_param_id(band, SLOT_CHANNEL)

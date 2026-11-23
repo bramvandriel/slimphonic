@@ -226,7 +226,7 @@ mod parametric_eq_hosting_tests {
             }
         }
         assert_eq!(controls.len(), PARAM_COUNT);
-        assert_eq!(&*controls[PARAM_MID_GAIN_INDEX - 1].name(), "Output Gain");
+        assert_eq!(&*controls[PARAM_OUTPUT_GAIN_INDEX].name(), "Output Gain");
         assert_eq!(&*controls[PARAM_MID_GAIN_INDEX].name(), "Mid Gain");
         assert_eq!(&*controls[PARAM_SIDE_GAIN_INDEX].name(), "Side Gain");
     }

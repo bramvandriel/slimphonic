@@ -880,7 +880,7 @@ fn draw_heatmap(painter: &egui::Painter, rect: egui::Rect, history: &HeatmapHist
 }
 
 /// `controls` indices past the bands: the plugin's three global params.
-const PARAM_OUTPUT_GAIN_INDEX: usize = control_index(BAND_COUNT, 0);
+pub(crate) const PARAM_OUTPUT_GAIN_INDEX: usize = control_index(BAND_COUNT, 0);
 pub(crate) const PARAM_MID_GAIN_INDEX: usize = PARAM_OUTPUT_GAIN_INDEX + 1;
 pub(crate) const PARAM_SIDE_GAIN_INDEX: usize = PARAM_MID_GAIN_INDEX + 1;
 /// How many parameters the plugin lists.

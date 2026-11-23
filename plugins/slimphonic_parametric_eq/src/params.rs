@@ -345,7 +345,8 @@ impl PluginParams for Shared {
             } => CHANNEL_LABELS
                 .iter()
                 .position(|l| l.eq_ignore_ascii_case(text.trim()))
-                .map(|i| i as f64),
+                .map(|i| i as f64)
+                .or_else(|| clap_plugin_support::parse_leading_number(text)),
             _ => clap_plugin_support::parse_leading_number(text),
         }
     }
