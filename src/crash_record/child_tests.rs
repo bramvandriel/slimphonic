@@ -27,6 +27,7 @@ fn crash_child_entry() {
     let (Ok(mode), Ok(file)) = (std::env::var(MODE), std::env::var(FILE)) else {
         return;
     };
+    crate::platform::process::no_core_dumps();
     install_crash_recorder(Path::new(&file));
     let marker = std::env::var_os(MARKER).map(PathBuf::from);
     install_exit_recorder(marker.as_deref());
@@ -73,6 +74,11 @@ fn crash_child_entry() {
         }
         // The app's own end: `main` returned.
         "ended" => crate::platform::signals::mark_run_ended(),
+        // Whether this child could leave a core, reported as its exit code.
+        "dumpable" => {
+            crate::platform::signals::mark_run_ended();
+            std::process::exit(crate::platform::process::is_dumpable() as i32)
+        }
         other => panic!("unknown crash mode {other}"),
     }
     std::process::exit(0);
@@ -361,4 +367,25 @@ fn the_exit_hook_allocates_and_frees_nothing() {
         "the stack from the hook up was copied"
     );
     assert!(!record.maps.is_empty(), "the maps text was copied");
+}
+
+/// Every test child that is crashed on purpose is not dumpable (systemd-coredump
+/// wrote a 0.9 MB dump per crash, 4 GB in all): this file's own children are measured, the
+/// other kinds' entries must call the same function.
+#[test]
+fn a_child_crashed_on_purpose_leaves_no_core_dump() {
+    let dir = Scratch::new("dumpable");
+    let out = run_raw(child_invocation("dumpable", &dir.0.join("child.crash"))).unwrap();
+    assert_eq!(out.status.code(), Some(0), "the child is not dumpable");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for (file, entry) in [
+        ("plugin_sandbox/tests.rs", "fn host_child_entry"),
+        ("web_catalog/probe_tests.rs", "fn probe_child_entry"),
+        ("app_supervisor_tests.rs", "fn child_rig"),
+    ] {
+        let text = std::fs::read_to_string(src.join(file)).unwrap();
+        let body = &text[text.find(entry).unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(body.contains("no_core_dumps()"), "{file}: {entry}");
+    }
 }

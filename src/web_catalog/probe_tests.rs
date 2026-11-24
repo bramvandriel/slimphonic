@@ -10,6 +10,10 @@ use super::tools::Invocation;
 /// the harness prints anything else.
 #[test]
 fn probe_child_entry() {
+    if std::env::var_os(super::probe::PROBE_ENV).is_some() {
+        // The crash fixture aborts this child on purpose.
+        crate::platform::process::no_core_dumps();
+    }
     if let Some(code) = child_mode_entry() {
         std::process::exit(code);
     }

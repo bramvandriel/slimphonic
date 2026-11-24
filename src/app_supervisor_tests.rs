@@ -58,6 +58,8 @@ fn spawn_role(role: &str) -> std::io::Result<std::process::Child> {
 /// The scratch folder of the child test running as `role`, under the supervisor that spawned
 /// it. The supervisor's rig owns the folder, so this handle never deletes it.
 fn child_rig(role: &str) -> std::mem::ManuallyDrop<Rig> {
+    // Several of these children abort on purpose.
+    crate::platform::process::no_core_dumps();
     let parent = std::os::unix::process::parent_id();
     // Every test process has a temp root of its own (`platform/test_tmp.rs`), made inside its
     // parent's: the parent's is this root's parent.

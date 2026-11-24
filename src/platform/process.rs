@@ -4,6 +4,24 @@
 use std::path::PathBuf;
 use std::process::ExitStatus;
 
+/// For a child process a test crashes on purpose: the kernel hands no core to
+/// systemd-coredump (which wrote one per crash, about 0.9 MB each) when the process is not
+/// dumpable. `RLIMIT_CORE` 0 is not enough: with a piped `core_pattern` the kernel ignores
+/// that limit. The process still dies by its signal. Tests call it in their child entry;
+/// production never does, so a real crash keeps its dump.
+#[cfg(all(target_os = "linux", test))]
+pub(crate) fn no_core_dumps() {
+    // SAFETY: PR_SET_DUMPABLE takes a plain integer and only affects this process.
+    unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
+}
+
+/// Whether this process may be dumped, for the test that proves `no_core_dumps`.
+#[cfg(all(target_os = "linux", test))]
+pub(crate) fn is_dumpable() -> bool {
+    // SAFETY: PR_GET_DUMPABLE takes no argument.
+    unsafe { libc::prctl(libc::PR_GET_DUMPABLE) == 1 }
+}
+
 /// Whether a process with this id exists (a lock owner, an install's leftovers).
 #[cfg(target_os = "linux")]
 pub(crate) fn is_alive(pid: u32) -> bool {
