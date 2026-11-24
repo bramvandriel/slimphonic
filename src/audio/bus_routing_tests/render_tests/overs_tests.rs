@@ -120,3 +120,32 @@ fn playback_fills_no_pre_clip_tap() {
     assert!(driver.output().iter().any(|&s| s != 0.0));
     assert!(engine.shared.render.pre_clip_samples().is_empty());
 }
+
+#[test]
+fn an_over_after_a_skipped_pre_clip_append_is_still_on_its_true_frame() {
+    let (mut engine, _driver) = fake_engine();
+    over_track(&engine, 2.0, 0);
+    // One block's append is lost, as a failed try_lock loses it: the tap is short for it.
+    engine.shared.render.skip_pre_clip_append_for_test(3);
+    let dir = TempDir::new("overs-skipped");
+    let overs = overs_of(&mut engine, job(0.0, 3.0, TailMode::Cut, &dir));
+    assert_eq!(overs.frames, 1);
+    assert_eq!(overs.first_frame, Some(2 * BEAT));
+}
+
+#[test]
+fn an_over_in_a_ring_out_tail_is_counted_and_placed() {
+    let (mut engine, _driver) = fake_engine();
+    // One over inside the range keeps the tail running; the louder one is the impulse of
+    // beat 0.9 behind a plugin delay of a fifth of a beat that is not reported, so it comes
+    // out at beat 1.1: past the range's end.
+    over_track(&engine, 0.8, 0);
+    let late = over_track(&engine, 0.9, BEAT as usize / 5);
+    late.instrument_latency.store(0, Ordering::Relaxed);
+    late.set_output_gain(800.0);
+    let dir = TempDir::new("overs-tail");
+    let overs = overs_of(&mut engine, job(0.0, 1.0, TailMode::RingOut, &dir));
+    assert_eq!(overs.frames, 2);
+    assert_eq!(overs.first_frame, Some(BEAT * 4 / 5));
+    assert_eq!(overs.worst_frame, Some(BEAT * 11 / 10));
+}

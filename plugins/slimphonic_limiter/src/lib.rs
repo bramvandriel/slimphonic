@@ -48,8 +48,11 @@ const PARAM_MATCH: u32 = 8;
 const PARAM_DELTA_MONITOR: u32 = 9;
 const PARAM_COUNT: u32 = 10;
 
+/// The Gain parameter's range in dB, also what the stage clamps what it reads to.
+const GAIN_RANGE_DB: (f64, f64) = (0.0, 24.0);
+
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
-    ParamSpec::new("Gain", 0.0, 24.0, 0.0),
+    ParamSpec::new("Gain", GAIN_RANGE_DB.0, GAIN_RANGE_DB.1, 0.0),
     ParamSpec::new("Ceiling", -3.0, 0.0, -1.0),
     ParamSpec::new("Knee", 0.0, 12.0, 1.0),
     ParamSpec::new("Lookahead", 0.0, 10.0, 3.0),
@@ -272,6 +275,18 @@ impl AudioState {
         }
     }
 
+    /// The status a block that rendered fine ends with: the plugin stays awake until it
+    /// has asked for the restart a Lookahead change needs (asleep, its settle count would
+    /// never complete), and may sleep once the gain is back at rest.
+    fn status_when_idle(&self, shared: &Shared) -> i32 {
+        let restart_pending = !self.asked && self.wanted_latency(shared) != self.active_latency();
+        if restart_pending || shared.last_gain_reduction_db.get().abs() > GAIN_AT_REST_DB {
+            CLAP_PROCESS_CONTINUE
+        } else {
+            CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
+        }
+    }
+
     fn active_latency(&self) -> u32 {
         latency_frames(self.n)
     }
@@ -341,14 +356,15 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     })
 }
 
+const CLAP_PROCESS_CONTINUE: i32 = 1;
+const CLAP_PROCESS_CONTINUE_IF_NOT_QUIET: i32 = 2;
+
 /// How close to its rest the gain must be before `process` lets the host
 /// sleep the plugin (`CLAP_PROCESS_CONTINUE_IF_NOT_QUIET`).
 const GAIN_AT_REST_DB: f32 = 0.01;
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
-        const CLAP_PROCESS_CONTINUE: i32 = 1;
-        const CLAP_PROCESS_CONTINUE_IF_NOT_QUIET: i32 = 2;
         let host = Plugin::host_of(plugin);
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
@@ -435,14 +451,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         inst.deepest_db = 0.0;
         inst.ask_for_restart_on_lookahead_change(host, shared, frame_count);
 
-        // Once the gain is back at rest (no reduction), quiet in and out is
-        // all the host needs to stop calling; asleep mid-release, it would
-        // wake to a stale gain reduction.
-        if shared.last_gain_reduction_db.get().abs() <= GAIN_AT_REST_DB {
-            CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
-        } else {
-            CLAP_PROCESS_CONTINUE
-        }
+        // Asleep mid-release, the host would wake the plugin to a stale gain reduction.
+        inst.status_when_idle(shared)
     })
 }
 

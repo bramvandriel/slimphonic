@@ -313,7 +313,8 @@ pub struct Measured {
     pub loudest_window_frame: Option<u64>,
 }
 
-/// The levels of the file Normalise wrote: the mix's, moved by the gain.
+/// The levels of the file Normalise wrote: the mix's, moved by the gain. Exact before
+/// encoding: a lossy file's decoded peak differs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Levels {
     pub sample_peak_db: f64,

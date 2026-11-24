@@ -405,17 +405,10 @@ impl AudioState {
         }
         encode_mid_side(l, r);
         for (m, s) in l.iter_mut().zip(r.iter_mut()) {
-            *m *= self.mid_gain.tick();
-            *s *= self.side_gain.tick();
+            *m *= self.mid_gain.tick_arriving();
+            *s *= self.side_gain.tick_arriving();
         }
         decode_mid_side(l, r);
-        // The exponential stalls some hundred ulps short of its target (its step
-        // rounds away: 3e-5 of it at 10 ms): within 1e-4 of it, it has arrived.
-        for g in [&mut self.mid_gain, &mut self.side_gain] {
-            if (g.value() - g.target()).abs() <= 1e-4 * g.target() {
-                g.snap(g.target());
-            }
-        }
     }
 
     /// Runs path `oversampled` over `l`/`r` in place; the events in `params`

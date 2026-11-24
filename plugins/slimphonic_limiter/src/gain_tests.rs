@@ -3,6 +3,7 @@
 
 use super::ceiling_tests::*;
 use super::*;
+use clap_test_host::param_event;
 
 const RATE: f64 = 48_000.0;
 /// Lookahead 3 ms at 48 kHz: the audio is this many frames late.
@@ -404,4 +405,81 @@ fn an_older_state_is_refused() {
     let old = state_blob(1, &[-1.0, 100.0, 0.0, 3.0, 1.0, 100.0, 1.0, 0.0, 0.0, 0.0]);
     assert!(!rig.plugin.load(&old));
     assert_eq!(rig.plugin.get_value(PARAM_GAIN), Some(5.0));
+}
+
+/// A Gain below its range, set through a raw parameter event, reads as the range's floor:
+/// Match's factor never exceeds 1, so the ceiling holds and the output is the Gain 0 one.
+#[test]
+fn a_negative_gain_is_read_as_the_floor_of_its_range() {
+    let ceiling = ceiling_linear(CEILING_DB);
+    let rows = with(base(), &[(PARAM_MATCH, 1.0)]);
+    for (name, input) in signals(RATE) {
+        let input = with_tail(input);
+        let below = Rig::new(RATE, &rows).run(&input, 480, &[(0, PARAM_GAIN, -12.0)]);
+        let peak = sample_peak(&below);
+        assert!(peak <= ceiling + TOLERANCE, "{name}: {peak}");
+        let zero = Rig::new(RATE, &rows).run(&input, 480, &[]);
+        assert_eq!(bits(&below), bits(&zero), "{name}");
+    }
+}
+
+/// DC below the ceiling, Match on, Gain 0 -> 18 dB at the frame the input steps: the output
+/// is the input delayed by exactly the latency, unchanged by the Gain pushed and taken off.
+#[test]
+fn match_takes_the_gain_off_the_audio_it_was_pushed_with_to_the_frame() {
+    const STEP: usize = 12_000;
+    let (low, high) = (0.05f32, 0.1f32);
+    let input = |value: f32| vec![value; 24_000];
+    let mut left = input(low);
+    left[STEP..].fill(high);
+    let input = (left.clone(), left);
+    let rows = with(base(), &[(PARAM_MATCH, 1.0)]);
+    let out = Rig::new(RATE, &rows).run(&input, 480, &[(STEP, PARAM_GAIN, 18.0)]);
+    let first_changed = (DELAY..out.0.len())
+        .find(|&i| (out.0[i] - low).abs() > 1e-6)
+        .expect("the output follows the input");
+    let worst = (DELAY..out.0.len())
+        .map(|i| (out.0[i] - input.0[i - DELAY]).abs())
+        .fold(0.0, f32::max);
+    println!(
+        "[match] first changed frame {first_changed} (want {}), worst {worst:e}",
+        STEP + DELAY
+    );
+    assert_eq!(first_changed, STEP + DELAY);
+    assert!(worst <= 1e-6, "{worst}");
+}
+
+/// The host sleeps a plugin that answered `CONTINUE_IF_NOT_QUIET` on a silent block while
+/// no event is pending: a Lookahead change made then still gets its restart asked for.
+#[test]
+fn a_lookahead_change_while_the_plugin_sleeps_asks_for_a_restart_without_audio() {
+    const BLOCK: usize = 240;
+    let silence = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+    let process = |rig: &Rig, events: &[ClapEventParamValue]| {
+        let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
+        rig.plugin
+            .process_params(Some((&silence.0, &silence.1)), &mut l, &mut r, events)
+    };
+    let rig = Rig::new(RATE, &base());
+    let start = rig.plugin.restart_requests();
+    assert_eq!(
+        process(&rig, &[]),
+        CLAP_PROCESS_CONTINUE_IF_NOT_QUIET,
+        "nothing pending: the plugin goes to sleep"
+    );
+    // The change arrives as an event (which wakes the host's call); after it, the host calls
+    // again only while the plugin asked to be called.
+    let mut status = process(&rig, &[param_event(0, PARAM_LOOKAHEAD, 7.0)]);
+    let mut frames = BLOCK;
+    while status == CLAP_PROCESS_CONTINUE && frames < 2 * 12_000 {
+        status = process(&rig, &[]);
+        frames += BLOCK;
+    }
+    println!("[restart] asked after {frames} frames, status {status}");
+    assert_eq!(rig.plugin.restart_requests(), start + 1);
+    assert!(frames <= 12_000 + 2 * BLOCK, "{frames}");
+    assert_eq!(
+        status, CLAP_PROCESS_CONTINUE_IF_NOT_QUIET,
+        "once asked, it may sleep again"
+    );
 }

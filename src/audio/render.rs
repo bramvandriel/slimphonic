@@ -40,6 +40,12 @@ pub(crate) struct RenderMode {
     /// The track id of a through-master stem pass (`NO_STEM` otherwise):
     /// Master's input is then that track's tap alone.
     through_master: AtomicU64,
+    /// Tests: the pre-clip append with this index (the run's calls counted from 0) is
+    /// dropped, as a failed `try_lock` drops one.
+    #[cfg(test)]
+    skip_pre_clip_append: AtomicU64,
+    #[cfg(test)]
+    pre_clip_appends: AtomicU64,
 }
 
 const NO_STEM: u64 = u64::MAX;
@@ -68,7 +74,18 @@ impl RenderMode {
             stop_beats: AtomicU64::new(0),
             taps: Mutex::new(None),
             through_master: AtomicU64::new(NO_STEM),
+            #[cfg(test)]
+            skip_pre_clip_append: AtomicU64::new(u64::MAX),
+            #[cfg(test)]
+            pre_clip_appends: AtomicU64::new(0),
         }
+    }
+
+    /// Tests: drops the `index`th pre-clip append of the next render.
+    #[cfg(test)]
+    pub(super) fn skip_pre_clip_append_for_test(&self, index: u64) {
+        self.pre_clip_appends.store(0, Ordering::Relaxed);
+        self.skip_pre_clip_append.store(index, Ordering::Relaxed);
     }
 
     pub(super) fn through_master_stem(&self) -> Option<u64> {
@@ -209,6 +226,12 @@ impl RenderMode {
     /// a master has that tap, and playback never calls this: nothing is copied or scanned
     /// outside one.
     pub(super) fn record_pre_clip(&self, block: &[f32]) {
+        #[cfg(test)]
+        if self.pre_clip_appends.fetch_add(1, Ordering::Relaxed)
+            == self.skip_pre_clip_append.load(Ordering::Relaxed)
+        {
+            return;
+        }
         self.record_tap(PRE_CLIP_TAP, TapPoint::PreClip, block, 0);
     }
 
@@ -702,6 +725,15 @@ impl OverScan {
     }
 }
 
+/// Moves a tap's samples into `block`, padded with silence or cut to `len` (a track that was
+/// not rendered, or an append that was skipped, leaves the tap short), and empties the tap.
+fn drain_to_block(tap: &mut Vec<f32>, len: usize, block: &mut Vec<f32>) {
+    block.clear();
+    block.extend_from_slice(tap);
+    block.resize(len, 0.0);
+    tap.clear();
+}
+
 /// Runs on the render thread after each block: see the module doc.
 struct RenderSink {
     shared: Arc<EngineShared>,
@@ -808,10 +840,7 @@ impl RenderSink {
                     // The tap holds what the callback's chunks appended; a
                     // track that was not rendered leaves it short.
                     let mut tap = self.taps.taps[i].samples.lock_ignore_poison();
-                    self.stem_block.clear();
-                    self.stem_block.extend_from_slice(&tap);
-                    self.stem_block.resize(master.len(), 0.0);
-                    tap.clear();
+                    drain_to_block(&mut tap, master.len(), &mut self.stem_block);
                     &self.stem_block
                 }
             };
@@ -829,16 +858,14 @@ impl RenderSink {
             output.written += take as u64;
         }
         if let Some(scan) = &mut self.overs {
-            let tap = self.taps.taps[scan.tap].samples.lock_ignore_poison();
-            let frames = tap.len() / channels.max(1);
+            let mut tap = self.taps.taps[scan.tap].samples.lock_ignore_poison();
+            // Padded or cut to the master block like a stem, so one skipped append cannot
+            // shift every later position.
+            drain_to_block(&mut tap, master.len(), &mut self.stem_block);
+            drop(tap);
             let skip = (scan.trim.saturating_sub(self.rendered) as usize).min(frames);
             let take = ((frames - skip) as u64).min(limit - scan.written) as usize;
-            scan.scan(&tap, channels, skip, take);
-            drop(tap);
-            self.taps.taps[scan.tap]
-                .samples
-                .lock_ignore_poison()
-                .clear();
+            scan.scan(&self.stem_block, channels, skip, take);
         }
         self.rendered += frames as u64;
         let least = self.outputs.iter().map(|o| o.written).min().unwrap_or(0);

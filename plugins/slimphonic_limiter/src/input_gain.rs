@@ -10,9 +10,6 @@ use delay_line::DelayLine;
 
 /// Both the Gain and the Match ramp take this long (the 63 % time constant).
 const SMOOTH_MS: f32 = 10.0;
-/// A smoother's exponential stalls short of its target: this close, it has arrived, and
-/// the stage rests exactly (a Gain of 0 dB is the factor 1, skipped bit for bit).
-const ARRIVED: f32 = 1e-4;
 
 pub struct InputGain {
     /// The linear factor pushed into the limiter, 1 or more.
@@ -42,6 +39,8 @@ impl InputGain {
     }
 
     pub fn set_targets(&mut self, gain_db: f32, matched: bool) {
+        // The parameter's own range: a negative Gain would make Match's factor exceed 1.
+        let gain_db = gain_db.clamp(crate::GAIN_RANGE_DB.0 as f32, crate::GAIN_RANGE_DB.1 as f32);
         self.gain.set_target(decibel::db_to_gain(gain_db));
         self.matched.set_target(f32::from(u8::from(matched)));
     }
@@ -61,19 +60,9 @@ impl InputGain {
     /// (the audio now leaving), at most 1.
     #[inline]
     pub fn next(&mut self) -> (f32, f32) {
-        let push = Self::step(&mut self.gain);
+        let push = self.gain.tick_arriving();
         self.taken_off.write(1.0 - 1.0 / push);
-        let amount = Self::step(&mut self.matched);
+        let amount = self.matched.tick_arriving();
         (push, 1.0 - amount * self.taken_off.read_int(self.delay + 1))
-    }
-
-    fn step(smoother: &mut OnePoleSmoother) -> f32 {
-        let value = smoother.tick();
-        let target = smoother.target();
-        if (value - target).abs() <= ARRIVED * target.max(1.0) {
-            smoother.snap(target);
-            return target;
-        }
-        value
     }
 }

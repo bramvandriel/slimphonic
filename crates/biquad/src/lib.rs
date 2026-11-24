@@ -346,6 +346,10 @@ pub struct OnePoleSmoother {
     coeff: f32,
 }
 
+/// How close, relative to the target (at least 1, so a target of 0 arrives too), a
+/// smoother counts as having reached it ([`OnePoleSmoother::tick_arriving`]).
+pub const ARRIVED: f32 = 1e-4;
+
 impl OnePoleSmoother {
     /// `time_constant_ms` is the 63% time constant; 5–20ms kills zipper
     /// noise without sluggishness.
@@ -396,6 +400,19 @@ impl OnePoleSmoother {
     pub fn tick(&mut self) -> f32 {
         self.current = self.target + (self.current - self.target) * self.coeff;
         self.current
+    }
+
+    /// [`Self::tick`], except within [`ARRIVED`] of the target it snaps there and returns
+    /// it: the exponential stalls some hundred ulps short of its target, so a stage that
+    /// skips its work at rest (a gain of exactly 1) would never see it arrive.
+    #[inline]
+    pub fn tick_arriving(&mut self) -> f32 {
+        let value = self.tick();
+        if (value - self.target).abs() <= ARRIVED * self.target.abs().max(1.0) {
+            self.snap(self.target);
+            return self.target;
+        }
+        value
     }
 
     /// [`Self::tick`] with the per-sample step capped at `max_step`.
@@ -1314,6 +1331,30 @@ mod tests {
             5.0,
             "a snapped smoother must not glide away from the value it was just snapped to"
         );
+    }
+
+    #[test]
+    fn tick_arriving_reaches_a_target_that_is_not_zero_and_stays_exactly_on_it() {
+        let mut smoother = OnePoleSmoother::new(1.0, 10.0, SR);
+        smoother.set_target(4.0);
+        let mut last = 0.0;
+        for _ in 0..20_000 {
+            last = smoother.tick_arriving();
+        }
+        assert_eq!(last, 4.0);
+        assert_eq!(smoother.tick_arriving(), 4.0);
+    }
+
+    #[test]
+    fn tick_arriving_reaches_a_target_of_zero_and_stays_exactly_on_it() {
+        let mut smoother = OnePoleSmoother::new(1.0, 10.0, SR);
+        smoother.set_target(0.0);
+        let mut last = 1.0;
+        for _ in 0..20_000 {
+            last = smoother.tick_arriving();
+        }
+        assert_eq!(last, 0.0);
+        assert_eq!(smoother.tick_arriving(), 0.0);
     }
 
     #[test]
