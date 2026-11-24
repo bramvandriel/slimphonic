@@ -18,7 +18,7 @@
 //! [`DEPTH_GLIDE_MS`] (the first depth, set before any audio, snaps).
 //!
 //! [`Chorus::set_clock`] gives the main sweep an external tempo line ([`Clock`]: cycles at the
-//! next frame and per frame, set once per segment): the phase follows it, a difference (play
+//! next frame and per frame, set at each cell start: [`Chorus::frames_to_next_cell`]): the phase follows it, a difference (play
 //! start, a seek) is chased the shortest way round at 0.75 to 1.25 times the clock's rate and
 //! never stepped, and the shimmer ignores it.
 //!
@@ -31,6 +31,7 @@
 
 use delay_line::DelayLine;
 use mix_law::dry_wet_gains;
+pub use sweep::CELL;
 use sweep::{Ramp, Sweep};
 
 mod sweep;
@@ -366,6 +367,13 @@ impl Chorus {
     /// rate.
     pub fn set_clock(&mut self, clock: Option<Clock>) {
         self.sweep.set_clock(clock);
+    }
+
+    /// Frames until the sweep reads its next cell (1 to [`CELL`]; `CELL` on a cell's first
+    /// frame). The sweep's cells run across calls, so a caller that sets a [`Clock`] at each cell
+    /// start gives it the same lines whatever the block cuts.
+    pub fn frames_to_next_cell(&self) -> u32 {
+        self.sweep.frames_to_next_cell()
     }
 
     /// The current voicing's settings as they were clamped.

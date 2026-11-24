@@ -273,7 +273,7 @@ pub(crate) struct Sweep {
     glide_cells: u32,
 }
 
-const CELL: u32 = 16;
+pub const CELL: u32 = 16;
 
 impl Sweep {
     pub(crate) fn new(sample_rate: f32, settings: ChorusSettings) -> Self {
@@ -444,6 +444,11 @@ impl Sweep {
             l.push_cell(next);
         }
         self.pos = 0;
+    }
+
+    /// Frames until the next cell is read: 1 to [`CELL`], `CELL` on a cell's first frame.
+    pub(crate) fn frames_to_next_cell(&self) -> u32 {
+        CELL - self.pos
     }
 
     pub(crate) fn ensure_primed(&mut self) {

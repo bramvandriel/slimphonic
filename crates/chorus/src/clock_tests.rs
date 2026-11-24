@@ -279,3 +279,19 @@ fn a_clock_changing_every_block_allocates_nothing() {
     c.advance(100_000);
     assert_eq!(events(), before);
 }
+
+/// The distance to the next cell read counts down by frame, restarts at a full cell and holds
+/// across calls, so a caller can cut where the cells start.
+#[test]
+fn the_cell_boundary_accessor_counts_down_and_wraps() {
+    let mut c = chorus_with(SR, &ChorusSettings::classic());
+    assert_eq!(c.frames_to_next_cell(), CELL);
+    let (mut l, mut r) = (vec![0.0f32; 1], vec![0.0f32; 1]);
+    for n in 1..=3 * CELL {
+        c.process_stereo(&mut l, &mut r, 1.0);
+        assert_eq!(c.frames_to_next_cell(), CELL - n % CELL, "after {n} frames");
+    }
+    let (mut l, mut r) = (vec![0.0f32; 5], vec![0.0f32; 5]);
+    c.process_stereo(&mut l, &mut r, 1.0);
+    assert_eq!(c.frames_to_next_cell(), CELL - 5);
+}

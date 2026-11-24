@@ -20,7 +20,7 @@ mod tests;
 #[cfg(test)]
 mod tone_tests;
 
-use chorus::{Chorus, ChorusSettings, Clock};
+use chorus::{Chorus, ChorusSettings, Clock, CELL};
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, host_transport, param_values, returns_true, tail_frames,
@@ -191,10 +191,6 @@ const LOW_CUT_RING: f64 = 3.4;
 /// same 130 dB: `ln(10^6.5) / (2 pi 10 Hz)`, about 0.24 s, whatever the Low cut.
 const COLOUR_DC_RING_S: f64 = 6.5 * std::f64::consts::LN_10 / (std::f64::consts::TAU * 10.0);
 
-/// The frames one straight clock line covers: the sweep's cell, so the line's bend inside a
-/// piece is far below what a delay of 1e-5 samples hears.
-const CLOCK_STEP: usize = 16;
-
 /// What only the audio-thread callbacks touch (see `Instance::audio_of`).
 struct AudioState {
     sample_rate: f32,
@@ -277,9 +273,10 @@ impl AudioState {
 
     /// One segment: `l` and `r` hold the dry and leave as the mix. The wet chain rests once a
     /// Mix of 0 has faded out (the chorus counts the frame, so block cuts never change a bit).
-    /// A locked chorus follows the song's line in pieces of [`CLOCK_STEP`] frames: a tempo ramp
-    /// bends the line, and one straight clock per segment would put the sweep where the cuts
-    /// are.
+    /// A locked chorus follows the song's line one sweep cell at a time: the segment is cut where
+    /// the sweep's cells start and each cell's clock is the line from that cell's first frame, so
+    /// a tempo ramp's bend is sampled on the same frames whatever the host's block cuts. A cell
+    /// the segment starts inside keeps the clock its first frame got in the block before.
     fn process_segment(&mut self, shared: &Shared, start: usize, l: &mut [f32], r: &mut [f32]) {
         let cycle = self.configure(shared);
         let mix = shared.params[PARAM_MIX as usize].get() / 100.0;
@@ -287,14 +284,15 @@ impl AudioState {
             shared.params[PARAM_COLOUR as usize].get() / 100.0,
             shared.params[PARAM_WIDTH as usize].get() / 100.0,
         );
-        let step = if cycle.is_some() { CLOCK_STEP } else { l.len() };
-        for (i, (l, r)) in l.chunks_mut(step).zip(r.chunks_mut(step)).enumerate() {
-            if let Some(cycle) = cycle {
-                let sr = self.sample_rate as f64;
+        let (mut l, mut r, mut done) = (l, r, 0);
+        while !l.is_empty() {
+            let to_cell = self.chorus.frames_to_next_cell() as usize;
+            let len = if cycle.is_some() { to_cell } else { l.len() }.min(l.len());
+            if let (Some(cycle), true) = (cycle, to_cell == CELL as usize) {
                 let (cycles, cycles_per_frame) = self.transport.clock(
-                    start + i * CLOCK_STEP,
-                    l.len(),
-                    sr,
+                    start + done,
+                    CELL as usize,
+                    self.sample_rate as f64,
                     self.tempo_bpm,
                     cycle,
                 );
@@ -303,6 +301,10 @@ impl AudioState {
                     cycles_per_frame,
                 }));
             }
+            let (head_l, rest_l) = l.split_at_mut(len);
+            let (head_r, rest_r) = r.split_at_mut(len);
+            (l, r, done) = (rest_l, rest_r, done + len);
+            let (l, r) = (head_l, head_r);
             let tone = &mut self.tone;
             self.chorus.process_with(l, r, mix, |wet_l, wet_r, woke| {
                 if woke {

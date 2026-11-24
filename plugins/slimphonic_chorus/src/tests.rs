@@ -420,19 +420,16 @@ fn ramping_song(start_beat: f64, tempo: f64, inc: f64) -> impl FnMut(&TestPlugin
 const DYADIC_BPM: f64 = 60.0 * SR / 32_768.0;
 const RAMP_BPM_PER_FRAME: f64 = 60.0 * SR / 2_147_483_648.0;
 
-/// Synced, where the host cuts its blocks leaves the wet the same: at a constant tempo to -100
-/// dB (bit for bit here), down a tempo ramp of 64 BPM a second to -55 dB. The ramp bends the
-/// song's line, and the clock follows it in pieces of 16 frames from each segment's start: a cut
-/// that moves the pieces moves each straight line by about 1e-9 cycles, which is below any
-/// audible effect but flips an f32 delay now and then (-62 to -67 dB measured); cuts on the
-/// 16-frame grid are bit for bit.
+/// Synced, where the host cuts its blocks leaves the wet the same to -100 dB, at a constant
+/// tempo and down a tempo ramp of 64 BPM a second alike. The ramp bends the song's line, and the
+/// clock is read at the sweep's own cell starts, so no cut moves a sample of it.
 #[test]
 fn synced_whole_and_split_agree_within_minus_100_db() {
     let frames = 48_000;
     let x = noise(21, frames);
     let mut events = at_start(WET);
     events.push(TimedEvent::Param(0, PARAM_SYNC, 1.0));
-    for (inc, bound) in [(0.0, -100.0), (RAMP_BPM_PER_FRAME, -55.0)] {
+    for (inc, bound) in [(0.0, -100.0), (RAMP_BPM_PER_FRAME, -100.0)] {
         let run = |cuts: &[usize]| {
             let song = ramping_song(8.5, DYADIC_BPM, inc);
             render_with(&plugin(), (&x, &x), &events, cuts, song)
@@ -444,8 +441,24 @@ fn synced_whole_and_split_agree_within_minus_100_db() {
             vec![16],
             vec![17],
             vec![64],
+            vec![53],
             vec![700],
+            every(1, frames),
+            every(15, frames),
+            every(17, frames),
+            every(53, frames),
             every(512, frames),
+            // The block size changes mid-run.
+            [
+                (17, 0, 10_000),
+                (1, 10_000, 10_500),
+                (53, 10_500, 20_000),
+                (16, 20_000, 30_000),
+                (700, 30_000, frames),
+            ]
+            .iter()
+            .flat_map(|&(block, from, to)| (from..to).step_by(block).skip(1))
+            .collect(),
         ] {
             let split = run(&cuts);
             let (mut err, mut sig) = (0.0f64, 0.0f64);
