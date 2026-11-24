@@ -647,25 +647,11 @@ impl SlimphonicApp {
             many => format!("Bake {} tracks?", many.len()),
         };
         let lines: Vec<String> = pending.shown.iter().map(|c| c.line(self)).collect();
-        crate::ui::window_placement::note_modal_dialog(ctx);
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::new("bake_dialog_backdrop"))
-            .order(crate::ui::widgets::DIALOG_ORDER)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
-            });
         let (mut go, mut cancel) = (false, escape);
-        egui::Window::new(title)
-            .id(egui::Id::new("bake_dialog"))
-            .order(crate::ui::widgets::DIALOG_ORDER)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
+        crate::ui::widgets::modal_window(ctx, egui::Id::new("bake_dialog"), title).show(
+            ctx,
+            |ui| {
                 ui.label("Baking cuts these connections:");
                 for line in &lines {
                     ui.label(format!("\u{2022} {line}"));
@@ -675,7 +661,8 @@ impl SlimphonicApp {
                     go = crate::ui::pill_button(ui, "Continue").clicked();
                     cancel |= crate::ui::pill_button(ui, "Cancel").clicked();
                 });
-            });
+            },
+        );
         if cancel {
             self.answer_bake(false);
         } else if go {
@@ -898,6 +885,30 @@ mod tests {
         let names = r.samples();
         assert_eq!(names.len(), 1, "{names:?}");
         r.dir.join("samples").join(&names[0])
+    }
+
+    #[test]
+    fn a_click_outside_the_bake_dialog_changes_nothing_and_its_buttons_still_answer() {
+        use crate::ui::widgets::modal_tests::{Screen, OUTSIDE};
+        fn bake_frame(app: &mut SlimphonicApp) -> impl FnMut(&mut egui::Ui) + '_ {
+            move |ui| {
+                let ctx = ui.ctx().clone();
+                app.draw_bake_dialog(&ctx)
+            }
+        }
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.bake.pending = Some(PendingBake {
+            targets: vec![(1, "Lead".to_string(), TapPoint::Wet)],
+            shown: Vec::new(),
+            ready: None,
+            notes: Vec::new(),
+        });
+        let screen = Screen::new();
+        screen.settle(&mut bake_frame(&mut app));
+        screen.click(OUTSIDE, &mut bake_frame(&mut app));
+        assert!(app.bake.pending.is_some(), "a click beside it answered");
+        screen.click_text("Cancel", &mut bake_frame(&mut app));
+        assert!(app.bake.pending.is_none(), "its Cancel button answers");
     }
 
     #[test]

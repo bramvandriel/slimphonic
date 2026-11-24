@@ -2693,6 +2693,27 @@ mod quit_tests {
         assert!(cancels_close(&frame(&mut app, &ctx, true)), "asks again");
     }
 
+    fn quit_frame(app: &mut SlimphonicApp) -> impl FnMut(&mut egui::Ui) + '_ {
+        move |ui| {
+            let ctx = ui.ctx().clone();
+            app.handle_quit_request(&ctx)
+        }
+    }
+
+    #[test]
+    fn a_click_outside_the_quit_dialog_changes_nothing_and_its_buttons_still_answer() {
+        use crate::ui::widgets::modal_tests::{Screen, OUTSIDE};
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_empty_instrument_track();
+        app.dialogs.quit_dialog_open = true;
+        let screen = Screen::new();
+        screen.settle(&mut quit_frame(&mut app));
+        screen.click(OUTSIDE, &mut quit_frame(&mut app));
+        assert!(app.dialogs.quit_dialog_open, "a click beside it closed it");
+        screen.click_text("Cancel", &mut quit_frame(&mut app));
+        assert!(!app.dialogs.quit_dialog_open && !app.save.quit_allowed);
+    }
+
     fn ask_frame(app: &mut SlimphonicApp, ctx: &egui::Context, key: Option<egui::Key>) {
         let mut input = egui::RawInput::default();
         if let Some(key) = key {

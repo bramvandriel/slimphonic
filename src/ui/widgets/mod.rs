@@ -44,6 +44,8 @@ mod knob_link_tests;
 pub(crate) mod look;
 mod loudness_chart;
 mod mini_curve;
+#[cfg(test)]
+pub(crate) mod modal_tests;
 mod name_field;
 #[cfg(test)]
 mod name_field_tests;

@@ -1061,16 +1061,6 @@ impl SlimphonicApp {
             return;
         };
         let info = self.export_context();
-        crate::ui::window_placement::note_modal_dialog(ctx);
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::new("export_dialog_backdrop"))
-            .order(crate::ui::widgets::DIALOG_ORDER)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
-            });
 
         // The replace prompt takes Escape for itself.
         let mut action = None;
@@ -1169,12 +1159,7 @@ impl SlimphonicApp {
             ..
         } = dlg;
         *probe = Probe::default();
-        let shown = egui::Window::new("Export")
-            .id(egui::Id::new("export_dialog"))
-            .order(crate::ui::widgets::DIALOG_ORDER)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
+        let shown = crate::ui::widgets::modal_window(ctx, egui::Id::new("export_dialog"), "Export")
             .show(ctx, |ui| {
                 let m = Metrics::new(ui, choices, info);
                 ui.set_width(m.pane_w);
@@ -2566,6 +2551,53 @@ mod tests {
             assert!(!app.audio.as_ref().unwrap().is_rendering());
             assert_eq!(std::fs::read(out.join("short.wav")).unwrap(), b"old");
             std::fs::remove_dir_all(&out).ok();
+        });
+    }
+
+    fn export_frame(app: &mut SlimphonicApp) -> impl FnMut(&mut egui::Ui) + '_ {
+        move |ui| {
+            let ctx = ui.ctx().clone();
+            app.draw_export_dialog(&ctx)
+        }
+    }
+
+    #[test]
+    fn a_click_outside_the_export_dialog_changes_nothing_and_its_buttons_still_answer() {
+        use crate::ui::widgets::modal_tests::{Screen, OUTSIDE};
+        crate::settings::with_temp_config_home(|| {
+            let mut app = short_song_app();
+            app.open_export_dialog();
+            let screen = Screen::new();
+            screen.settle(&mut export_frame(&mut app));
+            screen.click(OUTSIDE, &mut export_frame(&mut app));
+            assert!(app.export_dialog.is_some(), "a click beside it closed it");
+            screen.click_text("Cancel", &mut export_frame(&mut app));
+            assert!(app.export_dialog.is_none(), "its Cancel button answers");
+        });
+    }
+
+    #[test]
+    fn the_replace_prompt_answers_before_the_export_dialog_under_it() {
+        use crate::ui::widgets::modal_tests::{Screen, OUTSIDE};
+        crate::settings::with_temp_config_home(|| {
+            let mut app = short_song_app();
+            app.open_export_dialog();
+            let screen = Screen::new();
+            screen.settle(&mut export_frame(&mut app));
+            // As in use: the prompt comes up over a dialog already shown.
+            app.export_dialog.as_mut().unwrap().stage = Stage::Replace(1);
+            screen.settle(&mut export_frame(&mut app));
+            screen.click(OUTSIDE, &mut export_frame(&mut app));
+            assert!(matches!(
+                app.export_dialog.as_ref().unwrap().stage,
+                Stage::Replace(1)
+            ));
+            // Both dialogs have a Cancel; the prompt's is the upper one.
+            screen.click_text("Cancel", &mut export_frame(&mut app));
+            let dlg = app.export_dialog.as_ref().expect("only the prompt closed");
+            assert!(matches!(dlg.stage, Stage::Setup));
+            screen.click_text("Cancel", &mut export_frame(&mut app));
+            assert!(app.export_dialog.is_none(), "now the export dialog answers");
         });
     }
 

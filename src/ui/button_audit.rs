@@ -197,6 +197,51 @@ fn no_second_pill_painter() {
     );
 }
 
+/// Marks a full-screen click-sensing layer that is deliberately not a modal's backdrop.
+const NOT_A_MODAL: &str = "// not a modal:";
+
+/// Every modal's backdrop comes from `widgets::modal_window`: a hand-built one (an `Area` with
+/// a "backdrop" id, or a screen-sized `Sense::click()` allocation) is raised over its own
+/// dialog by the first click on it and then takes every click, disabling the dialog.
+#[test]
+fn no_second_modal_backdrop() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    collect(&root.join("src"), &mut files);
+    let mut bad = Vec::new();
+    for path in files {
+        let rel = crate::source_audit::rel_slash(&path, &root);
+        let name = path.file_name().unwrap().to_string_lossy();
+        if rel == "src/ui/widgets/popups.rs" || name == "button_audit.rs" || name.contains("tests")
+        {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let numbered = crate::source_audit::production_lines(&source);
+        let lines: Vec<&str> = numbered.iter().map(|l| l.1).collect();
+        for (i, line) in lines.iter().enumerate() {
+            let named = line.contains("backdrop\"");
+            let to = (i + 2).min(lines.len() - 1);
+            let screen_wide = line.contains("allocate_exact_size(")
+                && line.contains(".size()")
+                && lines[i..=to].iter().any(|l| l.contains("Sense::click()"));
+            if !(named || screen_wide) {
+                continue;
+            }
+            let from = i.saturating_sub(3);
+            if !lines[from..=i].iter().any(|l| l.contains(NOT_A_MODAL)) {
+                bad.push(format!("{rel}:{}: {}", numbered[i].0, line.trim()));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "a second modal backdrop: build the dialog on widgets::modal_window, or mark a layer \
+         that is not a modal's with `{NOT_A_MODAL} <why>`:\n{}",
+        bad.join("\n")
+    );
+}
+
 /// A widget that is off is inactive (`widget_state_scope`), never egui's faded
 /// `add_enabled_ui`. A justified use marks itself `// not inactive: <why>` within three lines
 /// above.

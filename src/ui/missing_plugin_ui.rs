@@ -305,26 +305,15 @@ impl SlimphonicApp {
                     .iter()
                     .map(|c| c.line(self))
                     .collect();
-                crate::ui::window_placement::note_modal_dialog(ctx);
-                let screen = ctx.content_rect();
-                egui::Area::new(egui::Id::new("replace_missing_backdrop"))
-                    .order(crate::ui::widgets::DIALOG_ORDER)
-                    .fixed_pos(screen.min)
-                    .show(ctx, |ui| {
-                        let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                        ui.painter()
-                            .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
-                    });
-                egui::Window::new(format!(
-                    "Replace {} with {}?",
-                    missing.display_name,
-                    plugin.display_name()
-                ))
-                .id(egui::Id::new("replace_missing_plugin_confirm"))
-                .order(crate::ui::widgets::DIALOG_ORDER)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .collapsible(false)
-                .resizable(false)
+                crate::ui::widgets::modal_window(
+                    ctx,
+                    egui::Id::new("replace_missing_plugin_confirm"),
+                    format!(
+                        "Replace {} with {}?",
+                        missing.display_name,
+                        plugin.display_name()
+                    ),
+                )
                 .show(ctx, |ui| {
                     ui.label("Its saved settings cannot carry over to another plugin.");
                     if lines.is_empty() {

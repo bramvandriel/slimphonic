@@ -1134,23 +1134,8 @@ impl SlimphonicApp {
         let Some(run) = &mut self.freeze.run else {
             return;
         };
-        crate::ui::window_placement::note_modal_dialog(ctx);
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::new("freeze_dialog_backdrop"))
-            .order(crate::ui::widgets::DIALOG_ORDER)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
-            });
         let mut cancel = escape;
-        egui::Window::new(run.purpose.noun())
-            .id(egui::Id::new("freeze_dialog"))
-            .order(crate::ui::widgets::DIALOG_ORDER)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
+        crate::ui::widgets::modal_window(ctx, egui::Id::new("freeze_dialog"), run.purpose.noun())
             .show(ctx, |ui| {
                 let what = if run.taps.iter().all(|t| *t == TapPoint::Wet) {
                     "with effects"
@@ -2060,6 +2045,36 @@ mod tests {
         r.app.refresh_frozen_audio();
         assert_eq!(r.app.freeze.published[&r.id].start_sample, 192_000);
         assert_eq!(r.app.freeze.decodes, 0, "the cached buffer was reused");
+    }
+
+    #[test]
+    fn a_click_outside_the_freeze_dialog_changes_nothing_and_its_buttons_still_answer() {
+        use crate::ui::widgets::modal_tests::{Screen, OUTSIDE};
+        fn freeze_frame(app: &mut SlimphonicApp) -> impl FnMut(&mut egui::Ui) + '_ {
+            move |ui| {
+                let ctx = ui.ctx().clone();
+                app.draw_freeze_dialog(&ctx)
+            }
+        }
+        let mut r = rig();
+        r.app.begin_freeze(&[r.id], TapPoint::Dry);
+        // The engine stays out of the app while the dialog is drawn, so the per-frame poll
+        // cannot end the run under the clicks.
+        let engine = r.app.audio.take();
+        let screen = Screen::new();
+        screen.settle(&mut freeze_frame(&mut r.app));
+        screen.click(OUTSIDE, &mut freeze_frame(&mut r.app));
+        assert!(
+            !r.app.freeze.run.as_ref().unwrap().cancelling,
+            "a click beside it cancelled"
+        );
+        screen.click_text("Cancel", &mut freeze_frame(&mut r.app));
+        assert!(
+            r.app.freeze.run.as_ref().unwrap().cancelling,
+            "its Cancel button answers"
+        );
+        r.app.audio = engine;
+        finish(&mut r.app);
     }
 
     #[test]

@@ -368,6 +368,38 @@ fn replace_lists_and_removes_the_automation_and_links_after_continue() {
 }
 
 #[test]
+fn a_click_outside_the_replace_prompt_changes_nothing_and_its_buttons_still_answer() {
+    use crate::ui::widgets::modal_tests::{Screen, OUTSIDE};
+    fn replace_frame(app: &mut SlimphonicApp) -> impl FnMut(&mut egui::Ui) + '_ {
+        move |ui| {
+            let ctx = ui.ctx().clone();
+            app.draw_missing_plugin_dialogs(&ctx)
+        }
+    }
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("replace_prompt");
+        let target = rig.effect(1);
+        rig.app.missing_dialogs.replace = Some(super::ReplaceDialog {
+            target,
+            chosen: Some(probe()),
+        });
+        let screen = Screen::new();
+        screen.settle(&mut replace_frame(&mut rig.app));
+        screen.click(OUTSIDE, &mut replace_frame(&mut rig.app));
+        assert!(
+            rig.app.missing_dialogs.replace.is_some(),
+            "a click beside it closed it"
+        );
+        screen.click_text("Cancel", &mut replace_frame(&mut rig.app));
+        assert!(
+            rig.app.missing_dialogs.replace.is_none(),
+            "its Cancel button answers"
+        );
+        assert!(rig.app.missing_at(target).is_some(), "nothing was replaced");
+    });
+}
+
+#[test]
 fn remove_takes_the_placeholder_away_in_one_undo_step() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new("remove");

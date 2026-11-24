@@ -2286,8 +2286,10 @@ impl eframe::App for SlimphonicApp {
 
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
 
+        // A modal dialog answers the keys: nothing behind it reacts to a shortcut.
+        let keys_free = !ui::window_placement::modal_dialog_showing(ctx);
         // App-level undo/redo, main window only (a piano roll has its own).
-        if !ctx.egui_wants_keyboard_input() {
+        if keys_free && !ctx.egui_wants_keyboard_input() {
             let (undo_pressed, redo_pressed) = ctx.input(|i| {
                 let ctrl = i.modifiers.command;
                 (
@@ -2302,11 +2304,13 @@ impl eframe::App for SlimphonicApp {
                 self.redo();
             }
         }
-        self.handle_export_shortcut(ctx);
-        self.handle_rename_shortcut(ctx);
-        self.handle_group_shortcuts(ctx);
-        self.handle_link_shortcut(ctx);
-        self.handle_fixed_keys(ctx);
+        if keys_free {
+            self.handle_export_shortcut(ctx);
+            self.handle_rename_shortcut(ctx);
+            self.handle_group_shortcuts(ctx);
+            self.handle_link_shortcut(ctx);
+            self.handle_fixed_keys(ctx);
+        }
 
         // Computer keyboard as a scale-locked MIDI keyboard
         // (`plans/20260923.ComputerKeyboardAsMidi.md`). Targets
@@ -2315,7 +2319,7 @@ impl eframe::App for SlimphonicApp {
         // the same per-track live-event queue (`TrackHandle::note_on`/
         // `note_off`), so a real MIDI keyboard and this one coexist
         // with nothing to coordinate.
-        let main_focused_now = ctx.input(|i| i.focused);
+        let main_focused_now = keys_free && ctx.input(|i| i.focused);
         self.computer_keys.keyboard_feed.feed(
             ctx,
             self.computer_keys.keyboard_as_midi_enabled,
@@ -2419,7 +2423,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_shortcuts_help(ctx);
         // The one editor policy (`app_tracks.rs`): Escape in the root window is read here,
         // applied after every window drew, so an open this frame wins over it.
-        let close_editor = self.editor_close_requests(ctx);
+        let close_editor = keys_free && self.editor_close_requests(ctx);
 
         // `draw_instrument_windows` needs first crack at `self.dragging`
         // while it's still valid: on the exact frame the button is

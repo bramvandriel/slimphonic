@@ -806,6 +806,39 @@ fn dialog_top_left(
 /// rather than to the screen (`StyleGuideAndTips.md` section 1).
 const CONFIRM_MODAL_WIDTH: f32 = 380.0;
 
+/// The one shell of every modal: a dimmed full-screen backdrop and a centred, fixed `Window`
+/// the caller fills with `.show(ctx, ..)`. The backdrop is painted only (not interactable), so
+/// a click can never raise it over its dialog; what lies beneath is made inert by egui's modal
+/// layer (`Memory::set_modal_layer`: no layer under the window takes a click, scroll or focus,
+/// while dropdowns and popups opened later, which sit above it, still work). Two stacked modals:
+/// the one shown last, which lies higher, answers. A click outside changes nothing.
+pub(crate) fn modal_window(
+    ctx: &egui::Context,
+    id: egui::Id,
+    title: impl Into<egui::WidgetText>,
+) -> egui::Window<'static> {
+    // The open plugin editor stops staying on top meanwhile.
+    crate::ui::window_placement::note_modal_dialog(ctx);
+    let screen = ctx.content_rect();
+    egui::Area::new(id.with("backdrop"))
+        .order(DIALOG_ORDER)
+        .fixed_pos(screen.min)
+        .interactable(false)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
+        });
+    let layer = egui::LayerId::new(DIALOG_ORDER, id);
+    ctx.memory_mut(|m| m.set_modal_layer(layer));
+    egui::Window::new(title)
+        .id(id)
+        .order(DIALOG_ORDER)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+}
+
 /// A question as a modal: a centered window titled `title` over a
 /// backdrop that swallows clicks, so nothing behind it can be used until
 /// it's answered. `buttons` left to right; returns the index of the one
@@ -830,37 +863,20 @@ pub(crate) fn confirm_modal_with(
     cancel: usize,
     extra: impl FnOnce(&mut egui::Ui),
 ) -> Option<usize> {
-    // The open plugin editor stops staying on top meanwhile.
-    crate::ui::window_placement::note_modal_dialog(ctx);
-    let screen = ctx.content_rect();
-    egui::Area::new(egui::Id::new(("confirm_modal_backdrop", title)))
-        .order(DIALOG_ORDER)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-            ui.painter()
-                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
-        });
     let mut answer = None;
-    egui::Window::new(title)
-        .id(egui::Id::new(("confirm_modal", title)))
-        .order(DIALOG_ORDER)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.set_max_width(CONFIRM_MODAL_WIDTH);
-            ui.label(message);
-            extra(ui);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                for (i, label) in buttons.iter().enumerate() {
-                    if pill_button(ui, label).clicked() {
-                        answer = Some(i);
-                    }
+    modal_window(ctx, egui::Id::new(("confirm_modal", title)), title).show(ctx, |ui| {
+        ui.set_max_width(CONFIRM_MODAL_WIDTH);
+        ui.label(message);
+        extra(ui);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            for (i, label) in buttons.iter().enumerate() {
+                if pill_button(ui, label).clicked() {
+                    answer = Some(i);
                 }
-            });
+            }
         });
+    });
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         answer = Some(cancel);
     }
