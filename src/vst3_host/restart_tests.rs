@@ -458,6 +458,44 @@ fn a_restart_storm_is_limited_and_recovers() {
     assert_eq!(state.count("component.setActive(1)"), cycles + 1);
 }
 
+/// Four latency changes in a burst: the fourth is refused, yet once the
+/// plugin has been quiet the slot ends on the latency it last asked for.
+#[test]
+fn the_owed_restart_latches_the_latency_the_plugin_last_asked_for() {
+    let state = fake(true);
+    let slot = slot_for(&state);
+    for latency in [10, 20, 30, 40] {
+        state.latency.store(latency, Ordering::SeqCst);
+        state.request_restart(RESTART_LATENCY_CHANGED);
+        serve(&slot);
+    }
+    assert_eq!(
+        slot.latency.load(Ordering::Relaxed),
+        30,
+        "the fourth was refused"
+    );
+    let frame = || {
+        slot.with_native_gui_mut(|gui| gui.raise_owed_restart());
+        // As the per-frame pass: only an attention bit gets a restart served.
+        (slot.readouts.attention_pending() & ATTENTION_RESTART != 0)
+            .then(|| serve(&slot))
+            .flatten()
+    };
+    assert_eq!(frame(), None, "not quiet yet");
+    slot.with_native_gui_mut(|gui| {
+        gui.as_vst3_gui_mut()
+            .unwrap()
+            .restart_limiter
+            .age(QUIET_TO_RECOVER)
+    })
+    .unwrap();
+    let cycles = state.count("component.setActive(1)");
+    assert_eq!(frame(), restarted(40));
+    assert_eq!(slot.latency.load(Ordering::Relaxed), 40);
+    assert_eq!(frame(), None, "once");
+    assert_eq!(state.count("component.setActive(1)"), cycles + 1);
+}
+
 /// A refused reactivation leaves the plugin inactive (E4): the effect
 /// passes dry, nothing is called, the status bar says so; a later restart
 /// that succeeds brings it back.

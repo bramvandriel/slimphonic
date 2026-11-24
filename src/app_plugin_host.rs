@@ -46,6 +46,7 @@ fn service_slot(
     let news = slot.with_native_gui_mut(|gui| gui.take_child_news());
     let fallback = "it now plays dry. Restart it from its slot";
     count_child_news(news, &slot.display_name, fallback, dropouts, failures);
+    slot.with_native_gui_mut(|gui| gui.raise_owed_restart());
     let bits = slot.readouts.take_attention();
     if bits & !ATTENTION_RESTART != 0 {
         slot.with_native_gui_mut(|gui| gui.service_attention(bits & !ATTENTION_RESTART));
@@ -192,6 +193,9 @@ impl SlimphonicApp {
             let news = track.track.with_native_gui_mut(|gui| gui.take_child_news());
             let fallback = "it is now silent. Restart it from its editor window";
             count_child_news(news, name, fallback, dropouts, &mut failures);
+            track
+                .track
+                .with_native_gui_mut(|gui| gui.raise_owed_restart());
             let bits = track.track.instrument_readouts().take_attention();
             if bits & !ATTENTION_RESTART != 0 {
                 track

@@ -1014,6 +1014,13 @@ pub struct SamplerSlices {
 }
 
 impl crate::plugin_gui::NativeGui for ClapMainThread {
+    fn raise_owed_restart(&mut self) {
+        if self.restart_limiter.owed(std::time::Instant::now()) {
+            (self.core.host_data.readouts)
+                .request_attention(crate::plugin_readouts::ATTENTION_RESTART);
+        }
+    }
+
     fn adopt_param_value(
         &mut self,
         index: usize,

@@ -277,7 +277,10 @@ whether there can be any, and a slot without one passes its input through.
   echo and dropped; after 3 restarts in 10 s a plugin's requests are
   ignored until it goes 10 s without asking (`QUIET_TO_RECOVER`: a
   loop never does, a user stepping through presets that change the
-  latency does once they pause), one status line per such episode; a
+  latency does once they pause), one status line per such episode; the
+  last refused request is owed: the per-frame pass (`NativeGui::
+  raise_owed_restart`, `RestartLimiter::owed`; in a sandbox the child's
+  own `tick`) restarts the plugin once it has been quiet; a
   successful restart says "<plugin> restarted." in the status bar, at
   most every 2 s (`RESTART_NOTICE_INTERVAL`); a refused activate
   leaves it inactive, never called from the audio thread, with a

@@ -282,6 +282,15 @@ impl RestartLimiter {
         Ok(())
     }
 
+    /// Whether a refused request is still owed its restart: the plugin has
+    /// not asked again for `QUIET_TO_RECOVER`, so its last request is the one
+    /// to honour (the latency it ended on). A plugin that keeps asking keeps
+    /// moving `refused_at` and is never owed.
+    pub(crate) fn owed(&self, now: std::time::Instant) -> bool {
+        self.refused_at
+            .is_some_and(|last| now.saturating_duration_since(last) >= QUIET_TO_RECOVER)
+    }
+
     pub(crate) fn record(&mut self, at: std::time::Instant) {
         self.recent.push_back(at);
     }
@@ -300,7 +309,7 @@ impl RestartLimiter {
             Err(true) => {
                 eprintln!(
                     "[{format}] {name}: asked to restart more than {MAX_RESTARTS} times in {} s; \
-                     ignoring its requests until it has been quiet for {} s",
+                     it will be restarted once it has been quiet for {} s",
                     RESTART_WINDOW.as_secs(),
                     QUIET_TO_RECOVER.as_secs()
                 );

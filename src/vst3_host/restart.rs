@@ -194,12 +194,17 @@ impl Vst3Gui {
             .swap(0, std::sync::atomic::Ordering::AcqRel)
     }
 
-    /// Puts flags back, for a restart that couldn't start this frame.
-    fn return_restart_flags(&self, flags: i32) {
+    /// Puts flags back without asking for a frame.
+    fn keep_restart_flags(&self, flags: i32) {
         let handler = unsafe { &*(self.host_handler_ptr as *const HostComponentHandlerObj) };
         handler
             .restart_flags
             .fetch_or(flags, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// Puts flags back, for a restart that couldn't start this frame.
+    fn return_restart_flags(&self, flags: i32) {
+        self.keep_restart_flags(flags);
         self.readouts
             .request_attention(crate::plugin_readouts::ATTENTION_RESTART);
     }
@@ -377,6 +382,8 @@ impl Vst3Gui {
         // A synthetic GUI with no plugin behind it has nothing to cycle.
         let core = self.core.clone()?;
         if let Err(report) = self.restart_limiter.admit_or_report("vst3", &self.name) {
+            // Kept for the owed restart (no attention: that would count as asking again).
+            self.keep_restart_flags(cycle_bits);
             return report;
         }
         let reload = cycle_bits & RESTART_RELOAD_COMPONENT != 0;

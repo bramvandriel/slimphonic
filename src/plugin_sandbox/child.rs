@@ -559,6 +559,9 @@ impl Kept {
         if self.native_gui.is_none() {
             return;
         }
+        if let Some(gui) = self.native_gui.as_mut() {
+            gui.raise_owed_restart();
+        }
         let bits = self.readouts.take_attention();
         if bits & !ATTENTION_RESTART != 0 {
             if let Some(gui) = self.native_gui.as_mut() {

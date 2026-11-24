@@ -377,6 +377,81 @@ fn a_plugin_that_keeps_asking_stays_refused() {
     );
 }
 
+/// A refused request is owed a restart once the plugin has been quiet, once.
+#[test]
+fn a_refused_request_is_owed_after_the_quiet_period_and_only_once() {
+    let mut limiter = RestartLimiter::default();
+    let start = std::time::Instant::now();
+    let at = |secs: u64| start + std::time::Duration::from_secs(secs);
+    for _ in 0..MAX_RESTARTS {
+        assert_eq!(limiter.admit(at(0)), Ok(()));
+        limiter.record(at(0));
+    }
+    assert!(!limiter.owed(at(1)), "nothing refused yet");
+    assert_eq!(limiter.admit(at(1)), Err(true));
+    assert!(!limiter.owed(at(1) + QUIET_TO_RECOVER / 2), "not quiet yet");
+    let quiet = at(1) + QUIET_TO_RECOVER;
+    assert!(limiter.owed(quiet));
+    assert_eq!(limiter.admit(quiet), Ok(()), "the owed restart runs");
+    assert!(
+        !limiter.owed(quiet + QUIET_TO_RECOVER),
+        "and ends the episode"
+    );
+}
+
+/// A plugin that asks without pause keeps moving the quiet period away.
+#[test]
+fn a_plugin_that_keeps_asking_is_never_owed() {
+    let mut limiter = RestartLimiter::default();
+    let start = std::time::Instant::now();
+    let at = |secs: u64| start + std::time::Duration::from_secs(secs);
+    for _ in 0..MAX_RESTARTS {
+        limiter.record(at(0));
+    }
+    for s in 1..60 {
+        assert!(limiter.admit(at(s)).is_err());
+        assert!(!limiter.owed(at(s)), "at {s} s");
+    }
+}
+
+#[test]
+fn an_admitted_request_owes_nothing() {
+    let mut limiter = RestartLimiter::default();
+    let now = std::time::Instant::now();
+    assert_eq!(limiter.admit(now), Ok(()));
+    limiter.record(now);
+    assert!(!limiter.owed(now + QUIET_TO_RECOVER * 5));
+}
+
+/// The per-frame pass's poll raises the restart a refusal left owed, the
+/// restart runs, and nothing is owed after it.
+#[test]
+fn the_owed_restart_runs_once_the_plugin_has_been_quiet() {
+    let fx = fake(true, 0.0);
+    let slot = slot_for(&fx);
+    let frame = || {
+        slot.with_native_gui_mut(|gui| gui.raise_owed_restart());
+        let bits = slot.readouts.take_attention();
+        (bits & ATTENTION_RESTART != 0)
+            .then(|| slot.service_restart(None))
+            .flatten()
+    };
+    for _ in 0..=MAX_RESTARTS {
+        fx.request_restart();
+        slot.readouts.take_attention();
+        slot.service_restart(None);
+    }
+    let activates = fx.activates.load(Ordering::Relaxed);
+    assert_eq!(activates, 1 + MAX_RESTARTS, "the fourth was refused");
+    assert_eq!(frame(), None, "not quiet yet");
+    slot.with_clap_main_thread(|main| main.restart_limiter.age(QUIET_TO_RECOVER))
+        .expect("a CLAP slot");
+    assert!(frame().is_some(), "owed, so restarted");
+    assert_eq!(fx.activates.load(Ordering::Relaxed), activates + 1);
+    assert_eq!(frame(), None, "once");
+    no_bad_calls(&fx);
+}
+
 /// A successful restart says so in the status bar ("<plugin> restarted."),
 /// at most once per `RESTART_NOTICE_SECS`, so a run of restarts doesn't
 /// flicker over whatever else the bar says.

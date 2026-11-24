@@ -627,6 +627,12 @@ impl Vst3Gui {
 }
 
 impl crate::plugin_gui::NativeGui for Vst3Gui {
+    fn raise_owed_restart(&mut self) {
+        if self.restart_limiter.owed(std::time::Instant::now()) {
+            (self.readouts).request_attention(crate::plugin_readouts::ATTENTION_RESTART);
+        }
+    }
+
     fn adopt_param_value(
         &mut self,
         index: usize,

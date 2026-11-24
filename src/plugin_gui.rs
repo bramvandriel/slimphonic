@@ -98,6 +98,10 @@ pub(crate) trait NativeGui: Send {
     fn service_restart(&mut self, _ctx: &RestartContext) -> Option<RestartReport> {
         None
     }
+    /// Once per GUI frame, before the attention bits are taken: raises
+    /// `ATTENTION_RESTART` when a restart the host refused is owed
+    /// (`RestartLimiter::owed`).
+    fn raise_owed_restart(&mut self) {}
     /// Export: switches the plugin to its offline render mode (`offline`) or
     /// back to real time (CLAP `clap.render.set`; VST3 `kOffline` through the
     /// restart cycle, which needs `ctx`). A call that changes nothing does
