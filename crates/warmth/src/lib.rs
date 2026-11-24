@@ -116,7 +116,9 @@ fn residual_antiderivative(u: f64, tanh_bias: f64, slope: f64) -> f64 {
 struct Coeffs {
     amount: f32,
     tilt: f32,
-    dc_pole: f32,
+    /// f64 like the blocker's state: a 10 Hz pole sits at 1 - 1e-3 and f32 rounding of it is
+    /// low-frequency noise.
+    dc_pole: f64,
     detector: f32,
     /// The energy and gain one-poles' coefficients for one grid step (`MAKEUP_GRID` frames of a
     /// constant input).
@@ -133,7 +135,8 @@ impl Coeffs {
         Self {
             amount: time_coeff(AMOUNT_SMOOTH_MS, sample_rate),
             tilt: 1.0 - (-std::f32::consts::TAU * TILT_HZ / sample_rate).exp(),
-            dc_pole: (-std::f32::consts::TAU * DC_BLOCK_HZ / sample_rate).exp(),
+            dc_pole: (-std::f64::consts::TAU * f64::from(DC_BLOCK_HZ) / f64::from(sample_rate))
+                .exp(),
             detector: 1.0 - (-std::f32::consts::TAU * DETECTOR_HZ / sample_rate).exp(),
             level: grid_coeff(time_coeff(LEVEL_MS, sample_rate)),
             gain: grid_coeff(time_coeff(GAIN_MS, sample_rate)),
@@ -151,8 +154,8 @@ struct Channel {
     /// `residual_antiderivative(u_prev)`, so each sample evaluates it once.
     anti_prev: f64,
     primed: bool,
-    dc_x1: f32,
-    dc_y1: f32,
+    dc_x1: f64,
+    dc_y1: f64,
     dry_detector_lp: f32,
     wet_detector_lp: f32,
 }
@@ -180,10 +183,11 @@ impl Channel {
             ),
         };
 
+        let shaped = f64::from(shaped);
         let blocked = shaped - self.dc_x1 + c.dc_pole * self.dc_y1;
         self.dc_x1 = shaped;
         self.dc_y1 = blocked;
-        dry + blocked
+        dry + blocked as f32
     }
 
     /// The nonlinear residual of `t` through first-order ADAA, scaled to

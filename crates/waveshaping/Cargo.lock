@@ -5,9 +5,16 @@ version = 4
 [[package]]
 name = "biquad"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]
 
 [[package]]
 name = "curve"
+version = "0.1.0"
+
+[[package]]
+name = "decibel"
 version = "0.1.0"
 
 [[package]]

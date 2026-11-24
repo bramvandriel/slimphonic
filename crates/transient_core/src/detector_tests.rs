@@ -83,8 +83,8 @@ fn hit_peaks(trace: &[f32], lead_ms: f32, gap_ms: f32, n: usize) -> Vec<f32> {
 
 /// Hashes taken on the detector before `MAX_RISE_DB` existed: a rise under the bound must
 /// not move by a bit.
-const EIGHTHS_HITS_2_ON: u64 = 0x0c3e5a77c471d93f;
-const PAD_LOOP: u64 = 0x05f56b5561174b7d;
+const EIGHTHS_HITS_2_ON: u64 = 0x73aa23edad62d6f6;
+const PAD_LOOP: u64 = 0xfed2544d2f59281b;
 
 #[test]
 fn the_first_hit_after_2_s_of_silence_reads_within_1_db_of_the_next_eighth_note_hit() {
@@ -208,14 +208,14 @@ fn low_band_hit_gain_db(attack: f32, low: f32) -> f32 {
 /// Hashes of `shape(params(a, s, 0.0), kick_loop(1000, 250, 8, 0))` taken before the high
 /// band's attack drove the low band: at Low 0 the low band has no gain at all.
 const LOW_0_HASHES: [(f32, f32, bool, u64); 8] = [
-    (100.0, 0.0, false, 0x1cfe73faa1a2ce7d),
-    (100.0, 0.0, true, 0xc9b1a179654249d7),
-    (0.0, 100.0, false, 0x178d3097c953792d),
-    (0.0, 100.0, true, 0x3333a3e6d98f3db0),
-    (100.0, 100.0, false, 0x703a2c75956568d0),
-    (100.0, 100.0, true, 0x69b09d9c31e5471d),
-    (-100.0, 50.0, false, 0x8a1d4a1a500101b5),
-    (-100.0, 50.0, true, 0x4ced2772c9befd98),
+    (100.0, 0.0, false, 0x84fc8e32bcc3b35f),
+    (100.0, 0.0, true, 0x097c0f19df03abe3),
+    (0.0, 100.0, false, 0xa0313b61c3b8f905),
+    (0.0, 100.0, true, 0xf4c2ef6b2a146e5b),
+    (100.0, 100.0, false, 0x312e5aba67481950),
+    (100.0, 100.0, true, 0x253cc8d85b0af050),
+    (-100.0, 50.0, false, 0x3b4ede8bc7320183),
+    (-100.0, 50.0, true, 0x3580b8eb3d0554ad),
 ];
 
 #[test]

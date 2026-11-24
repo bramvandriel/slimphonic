@@ -269,8 +269,8 @@ fn e6_and_f_sharp_6_render_as_they_did_before_the_half_damper() {
         e.set_pedal(0.7, 1_000);
         bits_hash(&render(&mut e, 24_000).0)
     };
-    assert_eq!(play(88), 0x9c1c91ad5e21bcd7);
-    assert_eq!(play(90), 0x58e39ef79787558c);
+    assert_eq!(play(88), 0x4c22ee741fc86bec);
+    assert_eq!(play(90), 0x257d8195228e4ada);
 }
 
 #[test]

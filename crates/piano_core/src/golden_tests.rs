@@ -40,6 +40,13 @@
 //! and the damper pins reproduce the values they had before the first fix, bit for bit. The
 //! chorus pin did not move.
 
+//! `biquad`'s section went to f64 coefficients and state (and `warmth`'s DC blocker to f64
+//! state), which removed the f32 rounding noise a low corner added: all seven pins and the E6
+//! and F#6 pins of `damper_tests` moved. Rendered before and after, the four grand renders
+//! differ by at most -128 dB re peak, the mono grand ones by -119 dB, the piano's chorus voicing
+//! by -94 dB and the two electric ones by -87 dB rms re signal (their largest single sample
+//! -54 dB re peak, in a few isolated samples).
+
 use crate::manifest::SetKind;
 use crate::test_support::{NoiseSpec, ToneSet};
 use crate::{Caps, Engine, SoundSet};
@@ -189,29 +196,29 @@ fn render_kind(file_rate: u32, channels: u16, host_rate: u32, kind: SetKind) -> 
 
 #[test]
 fn the_stereo_48_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(48_000, 2, 44_100), 0x10de2cf91f70c106);
+    assert_eq!(render_scenario(48_000, 2, 44_100), 0x31c22ff729161f0f);
 }
 
 #[test]
 fn the_stereo_48_khz_set_at_48_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(48_000, 2, 48_000), 0x1c33334688232059);
+    assert_eq!(render_scenario(48_000, 2, 48_000), 0x81882042fac4bee0);
 }
 
 #[test]
 fn the_mono_32_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(32_000, 1, 44_100), 0x3286b45da389b3dd);
+    assert_eq!(render_scenario(32_000, 1, 44_100), 0x4896eb99374aefec);
 }
 
 #[test]
 fn the_mono_32_khz_set_at_48_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(32_000, 1, 48_000), 0xbfff427d37571e18);
+    assert_eq!(render_scenario(32_000, 1, 48_000), 0x5bcbe136fa414fa3);
 }
 
 #[test]
 fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 44_100, SetKind::Electric),
-        0xdb0d2c06346b8434
+        0x9e942e6546831c1f
     );
 }
 
@@ -219,7 +226,7 @@ fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits
 fn the_mono_32_khz_set_as_an_electric_one_at_48_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 48_000, SetKind::Electric),
-        0x71c1c42310ca981
+        0x62205d56cfeb79b3
     );
 }
 
@@ -241,5 +248,5 @@ fn the_pianos_chorus_voicing_renders_to_its_pinned_bits() {
     for (l, r) in left.chunks_mut(256).zip(right.chunks_mut(256)) {
         fx.process(l, r);
     }
-    assert_eq!(hash(&left, &right), 0xf29e61468bf83bf9);
+    assert_eq!(hash(&left, &right), 0xa791d4e0b4e4dbd4);
 }

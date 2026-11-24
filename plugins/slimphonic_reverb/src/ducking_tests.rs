@@ -292,7 +292,8 @@ fn the_reverb_renders_bit_identical_after_the_ducker_moved() {
     assert_eq!(sum, EXPECTED_SUM, "checksum {sum:#x}");
 }
 
-const EXPECTED_SUM: u64 = 0x7a6a_1a39_2d66_6aa0;
+/// Re-pinned when `biquad`'s sections went to f64 (its damping shelves): -76 dB rms re the render.
+const EXPECTED_SUM: u64 = 0x681d_f38e_9fc8_d91f;
 
 /// A render through the two `DelayLine::read` callers the ducked pin never reaches: a predelay
 /// of 13.3 ms (638.4 samples, a fractional delay) and the shimmer's pitch-shifting taps.
@@ -313,4 +314,4 @@ fn the_predelay_and_shimmer_reads_render_bit_identical() {
     assert_eq!(sum, EXPECTED_READ_SUM, "checksum {sum:#x}");
 }
 
-const EXPECTED_READ_SUM: u64 = 0x786e_c990_e63b_d35a;
+const EXPECTED_READ_SUM: u64 = 0x7205_f346_7150_0658;

@@ -138,31 +138,31 @@ const NO_STEAL_RENDERS: [(InterpolationQuality, bool, bool, u64); 5] = [
         InterpolationQuality::Cubic,
         false,
         false,
-        0x1661_3f30_9b0c_13db,
+        0x1a40_56e7_46c7_3d5b,
     ),
     (
         InterpolationQuality::Cubic,
         false,
         true,
-        0x59b1_c0fc_872b_a0d9,
+        0xe429_39ec_78a2_14a8,
     ),
     (
         InterpolationQuality::Sinc,
         true,
         false,
-        0x9068_ac17_063c_d600,
+        0x66f4_0e07_fd72_fb2a,
     ),
     (
         InterpolationQuality::Sinc,
         true,
         true,
-        0x6fe4_58c7_0675_4b8e,
+        0xc814_e804_2175_1463,
     ),
     (
         InterpolationQuality::Sinc,
         false,
         true,
-        0x9db5_4b2b_4e8a_fe39,
+        0x8360_31c9_3a05_1c3b,
     ),
 ];
 
@@ -174,31 +174,31 @@ const STEAL_RENDERS: [(InterpolationQuality, bool, bool, u64); 5] = [
         InterpolationQuality::Cubic,
         false,
         false,
-        0x66d0_87cb_c6ab_c2a6,
+        0x50c5_8d1c_15fe_42b5,
     ),
     (
         InterpolationQuality::Cubic,
         false,
         true,
-        0xc611_930e_02d9_3796,
+        0x7e62_ed3f_8ea1_abc5,
     ),
     (
         InterpolationQuality::Sinc,
         true,
         false,
-        0xa5af_1417_2141_5973,
+        0x1b18_6f32_a163_2314,
     ),
     (
         InterpolationQuality::Sinc,
         true,
         true,
-        0x047b_f2bd_e296_5151,
+        0xec07_f289_60ac_6e04,
     ),
     (
         InterpolationQuality::Sinc,
         false,
         true,
-        0x75d1_b503_f2da_2ce8,
+        0xaeba_6c8e_f247_967b,
     ),
 ];
 

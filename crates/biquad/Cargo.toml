@@ -9,7 +9,6 @@ publish = false
 decibel = { path = "../decibel" }
 
 [dev-dependencies]
-fft = { path = "../fft" }
 xorshift = { path = "../xorshift" }
 
 # Standalone workspace root: referenced by path from the main binary and

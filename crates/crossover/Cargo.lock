@@ -9,6 +9,9 @@ version = "0.1.0"
 [[package]]
 name = "biquad"
 version = "0.1.0"
+dependencies = [
+ "decibel",
+]
 
 [[package]]
 name = "crossover"
@@ -17,3 +20,7 @@ dependencies = [
  "alloc_counter",
  "biquad",
 ]
+
+[[package]]
+name = "decibel"
+version = "0.1.0"

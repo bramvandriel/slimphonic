@@ -8,6 +8,8 @@
 //! meter, the Compressor's makeup and the Triadic Synth's loudness balance
 //! all run [`KWeighting`], built from it.
 
+use crate::{Biquad, BiquadCoeffs};
+
 /// The two stages' `(b, a)` coefficients at `sample_rate`, normalised so
 /// `a[0] == 1`: the shelf first, then the high-pass.
 pub fn k_weighting_coeffs(sample_rate: f64) -> [([f64; 3], [f64; 3]); 2] {
@@ -49,41 +51,16 @@ pub fn k_weighting_coeffs(sample_rate: f64) -> [([f64; 3], [f64; 3]); 2] {
     [shelf, high_pass]
 }
 
-/// One stage as a Direct Form II Transposed section, `a0 == 1`, f64 state:
-/// the high-pass sits near z = 1, where f32 state loses its bass.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Stage {
-    b: [f64; 3],
-    a: [f64; 2],
-    s: [f64; 2],
-}
-
-impl Stage {
-    fn new((b, a): ([f64; 3], [f64; 3])) -> Self {
-        Self {
-            b,
-            a: [a[1], a[2]],
-            s: [0.0; 2],
-        }
-    }
-
-    #[inline]
-    fn process(&mut self, x: f64) -> f64 {
-        let y = self.b[0] * x + self.s[0];
-        self.s[0] = self.b[1] * x - self.a[0] * y + self.s[1];
-        self.s[1] = self.b[2] * x - self.a[1] * y;
-        y
-    }
-
-    /// |H|² at the frequency whose cos(ω) is `c`.
-    fn power_at(&self, c: f64) -> f64 {
-        let [b0, b1, b2] = self.b;
-        let [a1, a2] = self.a;
-        let c2 = 2.0 * c * c - 1.0;
-        let num = b0 * b0 + b1 * b1 + b2 * b2 + 2.0 * (b0 * b1 + b1 * b2) * c + 2.0 * b0 * b2 * c2;
-        let den = 1.0 + a1 * a1 + a2 * a2 + 2.0 * (a1 + a1 * a2) * c + 2.0 * a2 * c2;
-        num / den
-    }
+/// One stage as the crate's section, `a0 == 1`: its f64 state matters most
+/// for the high-pass near z = 1, where f32 state loses its bass.
+fn stage((b, a): ([f64; 3], [f64; 3])) -> Biquad {
+    Biquad::new(BiquadCoeffs {
+        b0: b[0],
+        b1: b[1],
+        b2: b[2],
+        a1: a[1],
+        a2: a[2],
+    })
 }
 
 /// A running K-weighting filter for one channel at any sample rate: two
@@ -92,13 +69,13 @@ impl Stage {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KWeighting {
     sample_rate: f64,
-    shelf: Stage,
-    high_pass: Stage,
+    shelf: Biquad,
+    high_pass: Biquad,
 }
 
 impl KWeighting {
     pub fn new(sample_rate: f64) -> Self {
-        let [shelf, high_pass] = k_weighting_coeffs(sample_rate).map(Stage::new);
+        let [shelf, high_pass] = k_weighting_coeffs(sample_rate).map(stage);
         Self {
             sample_rate,
             shelf,
@@ -113,18 +90,18 @@ impl KWeighting {
 
     #[inline]
     pub fn process_f64(&mut self, x: f64) -> f64 {
-        self.high_pass.process(self.shelf.process(x))
+        self.high_pass.process_f64(self.shelf.process_f64(x))
     }
 
     pub fn reset(&mut self) {
-        self.shelf.s = [0.0; 2];
-        self.high_pass.s = [0.0; 2];
+        self.shelf.reset();
+        self.high_pass.reset();
     }
 
     /// |K|² at `hz`, the analytic power response.
     pub fn power_at(&self, hz: f64) -> f64 {
         let c = (2.0 * std::f64::consts::PI * hz / self.sample_rate).cos();
-        self.shelf.power_at(c) * self.high_pass.power_at(c)
+        self.shelf.coeffs().power_at_cos(c) * self.high_pass.coeffs().power_at_cos(c)
     }
 
     /// `x` K-weighted from rest; allocates, for offline measuring.

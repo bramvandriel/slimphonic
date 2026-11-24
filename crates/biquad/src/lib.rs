@@ -7,7 +7,7 @@
 //! sample-accurate [`ParamEvent`]s). [`KWeighting`] is BS.1770's
 //! loudness weighting built from two sections.
 
-use std::f32::consts::PI;
+use std::f64::consts::PI;
 
 mod k_weighting;
 pub use k_weighting::{k_weighting_coeffs, KWeighting};
@@ -51,11 +51,11 @@ pub struct FilterParams {
 /// One second-order section's coefficients, normalized so `a0 == 1`.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct BiquadCoeffs {
-    pub b0: f32,
-    pub b1: f32,
-    pub b2: f32,
-    pub a1: f32,
-    pub a2: f32,
+    pub b0: f64,
+    pub b1: f64,
+    pub b2: f64,
+    pub a1: f64,
+    pub a2: f64,
 }
 
 /// The Butterworth Q: a 2-pole low/high-pass at this Q is maximally
@@ -68,11 +68,14 @@ impl BiquadCoeffs {
     /// formulas, one per filter type as the cookbook specifies.
     /// `sample_rate` must be positive.
     pub fn from_params(params: &FilterParams, sample_rate: f32) -> Self {
-        let w0 = 2.0 * PI * params.freq_hz / sample_rate;
+        // Everything in f64 from the first multiplication: a corner far
+        // below the sample rate puts the poles at 1 - 1e-3 or closer, and
+        // f32 coefficients cannot place them.
+        let w0 = 2.0 * PI * f64::from(params.freq_hz) / f64::from(sample_rate);
         let (sin_w0, cos_w0) = w0.sin_cos();
         // A Q of 0 would divide by zero; clamped, not asserted. Any
         // musical range is the caller's (see `eq_q_range`).
-        let q = params.q.max(f32::EPSILON);
+        let q = f64::from(params.q.max(f32::EPSILON));
         let alpha = sin_w0 / (2.0 * q);
 
         match params.kind {
@@ -152,7 +155,7 @@ impl BiquadCoeffs {
     /// cutoff prewarped; `high` picks the high-pass. `sample_rate` must be
     /// positive.
     pub fn first_order(high: bool, freq_hz: f32, sample_rate: f32) -> Self {
-        let k = (PI * freq_hz / sample_rate).tan();
+        let k = (PI * f64::from(freq_hz) / f64::from(sample_rate)).tan();
         let a1 = (k - 1.0) / (k + 1.0);
         let (b0, b1) = if high {
             (1.0 / (1.0 + k), -1.0 / (1.0 + k))
@@ -168,7 +171,7 @@ impl BiquadCoeffs {
         }
     }
 
-    fn normalize(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Self {
+    fn normalize(b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) -> Self {
         Self {
             b0: b0 / a0,
             b1: b1 / a0,
@@ -182,7 +185,7 @@ impl BiquadCoeffs {
     /// on the unit circle with plain real/imaginary arithmetic; used by
     /// the tests and by the EQ's graph.
     pub fn magnitude_response_db(&self, freq_hz: f32, sample_rate: f32) -> f32 {
-        let w = 2.0 * PI * freq_hz / sample_rate;
+        let w = 2.0 * PI * f64::from(freq_hz) / f64::from(sample_rate);
         // z^-1 = e^{-jw} = cos(w) - j*sin(w)
         let (sin_w, cos_w) = w.sin_cos();
         let re_z1 = cos_w;
@@ -203,18 +206,28 @@ impl BiquadCoeffs {
         // 10Hz is around 4e-9); clamping there drops the gain ~15dB below
         // ~100Hz.
         let den_mag_sq = (den_re * den_re + den_im * den_im).max(1e-24);
-        10.0 * (num_mag_sq / den_mag_sq).log10()
+        (10.0 * (num_mag_sq / den_mag_sq).log10()) as f32
+    }
+
+    /// |H|² at the frequency whose cos(ω) is `c`.
+    pub fn power_at_cos(&self, c: f64) -> f64 {
+        let (b0, b1, b2) = (self.b0, self.b1, self.b2);
+        let (a1, a2) = (self.a1, self.a2);
+        let c2 = 2.0 * c * c - 1.0;
+        let num = b0 * b0 + b1 * b1 + b2 * b2 + 2.0 * (b0 * b1 + b1 * b2) * c + 2.0 * b0 * b2 * c2;
+        let den = 1.0 + a1 * a1 + a2 * a2 + 2.0 * (a1 + a1 * a2) * c + 2.0 * a2 * c2;
+        num / den
     }
 }
 
 /// The cookbook's shelving/peaking gain term `A = 10^(dBgain/40)`: a
 /// quarter divisor because `A` enters the formulas squared.
-fn db_to_cookbook_a(gain_db: f32) -> f32 {
-    decibel::db_to_gain(gain_db * 0.5)
+fn db_to_cookbook_a(gain_db: f32) -> f64 {
+    decibel::db_to_gain_f64(f64::from(gain_db) * 0.5)
 }
 
-/// Below this magnitude, filter state is flushed to exact `0.0` (see
-/// [`Biquad::process`]). `pub`, with [`flush_denormal`], so
+/// Below this magnitude, f32 filter state is flushed to exact `0.0` (see
+/// [`Biquad::process_f64`] for the f64 state's own floor). `pub`, with [`flush_denormal`], so
 /// `dynamics_core` reuses the same technique.
 pub const DENORMAL_FLOOR: f32 = 1e-15;
 
@@ -227,13 +240,32 @@ pub fn flush_denormal(x: f32) -> f32 {
     }
 }
 
+/// The f64 state's floor: far above f64's denormals (2e-308), far below f32's (1e-45). A flush
+/// is an error injected into the state, and a corner near DC multiplies it by the section's DC
+/// gain (1e4 at 38 Hz / 48 kHz, 1e7 at 10 Hz / 192 kHz): at 1e-15 a silent input would leave a
+/// stuck output near 1e-13. At 1e-60 that error stays under f32's range, so a decaying tail
+/// reaches exact digital silence at the f32 output before the flush ever acts.
+pub const DENORMAL_FLOOR_F64: f64 = 1e-60;
+
+#[inline]
+fn flush_denormal_f64(x: f64) -> f64 {
+    if x.abs() < DENORMAL_FLOOR_F64 {
+        0.0
+    } else {
+        x
+    }
+}
+
 /// One running section: coefficients plus the two Direct Form II
-/// Transposed state samples (better numerics than Direct Form I).
-#[derive(Clone, Copy, Default)]
+/// Transposed state samples (better numerics than Direct Form I), both in
+/// f64: with f32 state a corner near 20 Hz adds rounding noise at -50 to
+/// -75 dB re the input, nearly all of it below 40 Hz. Audio in and out
+/// stays f32.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Biquad {
     coeffs: BiquadCoeffs,
-    z1: f32,
-    z2: f32,
+    z1: f64,
+    z2: f64,
 }
 
 impl Biquad {
@@ -253,16 +285,23 @@ impl Biquad {
         self.coeffs
     }
 
+    /// One f32 sample through [`Biquad::process_f64`]: the one widening and
+    /// the one narrowing of the section.
+    #[inline]
+    pub fn process(&mut self, x: f32) -> f32 {
+        self.process_f64(f64::from(x)) as f32
+    }
+
     /// One sample of the standard DF2T recursion. State is flushed to
-    /// exact `0.0` below [`DENORMAL_FLOOR`]: a filter fed silence decays
+    /// exact `0.0` below [`DENORMAL_FLOOR_F64`]: a filter fed silence decays
     /// through the denormal range, which is catastrophically slow and a
     /// classic cause of dropouts after minutes of quiet. Portable and
     /// inaudible, unlike CPU flush-to-zero flags.
     #[inline]
-    pub fn process(&mut self, x: f32) -> f32 {
+    pub fn process_f64(&mut self, x: f64) -> f64 {
         let y = self.coeffs.b0 * x + self.z1;
-        self.z1 = flush_denormal(self.coeffs.b1 * x - self.coeffs.a1 * y + self.z2);
-        self.z2 = flush_denormal(self.coeffs.b2 * x - self.coeffs.a2 * y);
+        self.z1 = flush_denormal_f64(self.coeffs.b1 * x - self.coeffs.a1 * y + self.z2);
+        self.z2 = flush_denormal_f64(self.coeffs.b2 * x - self.coeffs.a2 * y);
         y
     }
 
@@ -319,13 +358,14 @@ impl BiquadCascade {
         self.stage_count
     }
 
+    /// The stages hand each other f64, so only the cascade's ends round.
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        let mut y = x;
+        let mut y = f64::from(x);
         for stage in &mut self.stages[..self.stage_count] {
-            y = stage.process(y);
+            y = stage.process_f64(y);
         }
-        y
+        y as f32
     }
 
     pub fn reset(&mut self) {
@@ -536,7 +576,8 @@ pub fn eq_stage_coeffs(
         let stage_q = match params.kind {
             FilterKind::LowPass | FilterKind::HighPass => {
                 let n = stages as f32;
-                let butterworth = 1.0 / (2.0 * ((2 * k + 1) as f32 * PI / (4.0 * n)).sin());
+                let butterworth =
+                    1.0 / (2.0 * ((2 * k + 1) as f32 * std::f32::consts::PI / (4.0 * n)).sin());
                 if k == 0 {
                     butterworth * q / BUTTERWORTH_Q
                 } else {
@@ -746,7 +787,7 @@ mod tests {
 
     impl SineGen {
         fn new(freq_hz: f32, sample_rate: f32) -> Self {
-            let (step_im, step_re) = (2.0 * PI * freq_hz / sample_rate).sin_cos();
+            let (step_im, step_re) = (2.0 * std::f32::consts::PI * freq_hz / sample_rate).sin_cos();
             Self {
                 re: 1.0,
                 im: 0.0,
@@ -860,8 +901,11 @@ mod tests {
         for params in cases {
             let coeffs = BiquadCoeffs::from_params(&params, SR);
             for test_freq in [50.0, 200.0, 1000.0, 3000.0, 10_000.0] {
-                let measured = measure_response_db(coeffs, test_freq, SR);
-                let analytical = coeffs.magnitude_response_db(test_freq, SR);
+                // The f32 sine source and the f32 output cannot show a null
+                // deeper than this (an exact notch is -280 dB).
+                const FLOOR_DB: f32 = -100.0;
+                let measured = measure_response_db(coeffs, test_freq, SR).max(FLOOR_DB);
+                let analytical = coeffs.magnitude_response_db(test_freq, SR).max(FLOOR_DB);
                 assert_close_db(
                     measured,
                     analytical,
@@ -921,6 +965,23 @@ mod tests {
                 &format!("{kind:?}"),
             );
         }
+    }
+
+    /// f64 coefficients place a very low corner exactly; with f32 ones the
+    /// poles' rounding moved it by tenths of a dB.
+    #[test]
+    fn a_20_hz_high_pass_at_192_khz_has_its_corner_where_asked() {
+        let params = FilterParams {
+            freq_hz: 20.0,
+            ..eq_params(FilterKind::HighPass, BUTTERWORTH_Q, 0.0)
+        };
+        let c = BiquadCoeffs::from_params(&params, 192_000.0);
+        assert_close_db(
+            c.magnitude_response_db(20.0, 192_000.0),
+            -3.01,
+            0.1,
+            "20 Hz corner",
+        );
     }
 
     /// Every slope is a real Butterworth at the Butterworth Q: -3 dB at

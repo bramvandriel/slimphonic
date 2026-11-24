@@ -447,14 +447,13 @@ fn synced_whole_and_split_agree_within_minus_100_db() {
     }
 }
 
-/// Measurement, not a guard: whole-vs-split at an ordinary 120 BPM (constant, and +30 BPM over
-/// the run, the host's own 2^-31 beat rounding) and on the dyadic song (cuts then move no
-/// phase), for the Low cut at 20 Hz (the default of `WET`), 200 Hz and 1000 Hz (its top; the
-/// parameter has no bypass). Prints the worst and the cut-1/17/53/700 levels.
-/// Run: `cargo test --release ordinary_tempo_whole_vs_split -- --ignored --nocapture`.
+/// Whole-vs-split at an ordinary 120 BPM (constant, and +30 BPM over the run, the host's own
+/// 2^-31 beat rounding) and on the dyadic song (cuts then move no phase), for the Low cut at 20 Hz
+/// (the default of `WET`), 200 Hz and 1000 Hz (its top; the parameter has no bypass): every
+/// hostile cut stays within -100 dB. The Low cut's f64 sections measure -114 dB at worst (the
+/// ramp), -121 dB at constant tempo (with f32 sections the 20 Hz row was -69 and -72 dB).
 #[test]
-#[ignore = "measurement: prints"]
-fn ordinary_tempo_whole_vs_split_by_low_cut() {
+fn at_every_low_cut_an_ordinary_tempo_renders_the_same_whole_or_split_within_100_db() {
     let frames = 48_000;
     let x = noise(22, frames);
     for low_cut in [20.0, 200.0, 1000.0] {
@@ -484,6 +483,10 @@ fn ordinary_tempo_whole_vs_split_by_low_cut() {
                 }
             }
             println!("low cut {low_cut:>6} Hz, {label:<17}: worst {worst:.1} dB;{line}");
+            assert!(
+                worst <= -100.0,
+                "low cut {low_cut} Hz, {label}: worst {worst:.1} dB"
+            );
         }
     }
 }
