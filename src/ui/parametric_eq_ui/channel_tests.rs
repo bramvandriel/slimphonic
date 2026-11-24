@@ -46,12 +46,19 @@ fn knob_under(shapes: &[egui::Shape], label: &str) -> egui::Pos2 {
     )
 }
 
-fn wheel(ctx: &egui::Context, controls: &[EffectControl], at: egui::Pos2, points: f32) {
-    row_frame(ctx, controls, 1, vec![egui::Event::PointerMoved(at)]);
+/// The wheel turned `points` over `at` in `band`'s row.
+fn wheel(
+    ctx: &egui::Context,
+    controls: &[EffectControl],
+    band: usize,
+    at: egui::Pos2,
+    points: f32,
+) {
+    row_frame(ctx, controls, band, vec![egui::Event::PointerMoved(at)]);
     row_frame(
         ctx,
         controls,
-        1,
+        band,
         vec![egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, points),
@@ -115,17 +122,33 @@ fn mid_and_side_gain_sit_beside_output_gain() {
 fn the_channel_control_selects_stereo_mid_side() {
     let ctx = crate::fonts::context();
     let controls = probe_controls();
-    // Band 2 is live in the probe; an Off band's Channel is inert.
     let channel = band_control(&controls, 1, SLOT_CHANNEL);
     let at = knob_under(&row_frame(&ctx, &controls, 1, vec![]), "Channel");
     let mut seen = vec![channel.value.get()];
     for _ in 0..2 {
-        wheel(&ctx, &controls, at, 500.0);
+        wheel(&ctx, &controls, 1, at, 500.0);
         seen.push(channel.value.get());
     }
     assert_eq!(seen, [0.0, 1.0, 2.0]);
-    wheel(&ctx, &controls, at, -500.0);
+    wheel(&ctx, &controls, 1, at, -500.0);
     assert_eq!(channel.value.get(), 1.0);
+}
+
+#[test]
+fn an_off_bands_channel_can_be_turned_and_un_splits_the_graph() {
+    let ctx = crate::fonts::context();
+    let controls = probe_controls();
+    // Band 1 is Off in the probe: its Channel still splits the graph, so it must still turn.
+    let channel = band_control(&controls, 0, SLOT_CHANNEL);
+    channel.value.set(2.0);
+    assert!(graph_is_split(&controls));
+    let at = knob_under(&row_frame(&ctx, &controls, 0, vec![]), "Channel");
+    wheel(&ctx, &controls, 0, at, 500.0);
+    assert_eq!(channel.value.get(), 2.0, "already at the last step");
+    wheel(&ctx, &controls, 0, at, -500.0);
+    wheel(&ctx, &controls, 0, at, -500.0);
+    assert_eq!(channel.value.get(), 0.0);
+    assert!(!graph_is_split(&controls));
 }
 
 #[test]

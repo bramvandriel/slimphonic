@@ -181,6 +181,8 @@ Paths are relative to `src/`.
 | `ui/parametric_eq_ui/channel_tests.rs` | Test-only: the EQ's Channel and Mid/Side Gain knobs sit beside Type and Out, and the split-graph rule. |
 | `ui/parametric_eq_ui/heard_tests.rs` | Test-only: the EQ draws a band's heard value while an Add/Multiply lane is current, falls back to the set value after, and a token drag edits from the base. |
 | `ui/parametric_eq_ui/heatmap_tests.rs` | Test-only: the EQ heatmap's image is rebuilt per row, not per frame, and a removed slot frees it. |
+| `ui/parametric_eq_ui/lane.rs` | One graph of the EQ panel (`Lane`: the single graph, the Mid half or the Side half; `GraphLane`: its bands, gain and analyzer data). |
+| `ui/parametric_eq_ui/shape_tests.rs` | Test-only: a hash of every shape the EQ's single graph paints, in each Display mode. |
 | `ui/parametric_eq_ui/split_tests.rs` | Test-only: the EQ's split graph: when it appears, the heading pills, each half's curve, spectra and tokens, size and axis labels. |
 | `ui/chorus_ui/tests.rs` | Test-only: the Chorus panel headless: every control and pane drawn, Hz free and the division synced, one row in signal order, the three Type pills, a double-click reset, the measured size, tapers, borderless pills, the probe against the bundled plugin. |
 | `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input, the history and the window size. |

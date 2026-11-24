@@ -587,8 +587,9 @@ pub const CLAP_EXT_DYNAMICS_METER: &[u8] = b"com.slimphonic.dynamics.meter\0";
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ClapDynamicsMeter {
-    /// The current smoothed reduction in dB, averaged across channels,
-    /// always `<= 0.0`.
+    /// The current smoothed reduction in dB, always `<= 0.0`. Each plugin
+    /// says what it reduces over: the Compressor averages its channels,
+    /// the Limiter reports the block's deepest reduction.
     pub gain_reduction_db: f32,
     /// The detector's linked level in dB (before the gain curve), the
     /// block's highest; `f32::NEG_INFINITY` = not reported.

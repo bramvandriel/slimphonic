@@ -1754,6 +1754,7 @@ impl SpectrumTap {
 
     /// GUI: the latest pairs, oldest first, both channels over one and
     /// the same span of time; returns how many were available.
+    #[cfg(test)]
     pub fn copy_latest(&self, pre_out: &mut [f32], post_out: &mut [f32]) -> usize {
         let mut history = self.history.lock_ignore_poison();
         self.drain(&mut history);
@@ -1761,20 +1762,25 @@ impl SpectrumTap {
     }
 
     /// GUI: `copy_latest` plus the side signals, `(L - R) / 2` of pre and of post, over the
-    /// same span (the first two outputs are the mono ones, `(L + R) / 2`). Only a `Stereo`
-    /// tap has two channels to difference: any other layout gives zeros.
+    /// same span (the first two outputs are the mono ones, `(L + R) / 2`). An output left
+    /// `None` is not read; the count is the shortest given (a side output needs its mono
+    /// partner to set the span). Only a `Stereo` tap has two channels to difference: any other
+    /// layout gives zeros.
     pub fn copy_latest_mid_side(
         &self,
-        pre_out: &mut [f32],
-        post_out: &mut [f32],
-        pre_side_out: &mut [f32],
-        post_side_out: &mut [f32],
+        pre_out: Option<&mut [f32]>,
+        post_out: Option<&mut [f32]>,
+        pre_side_out: Option<&mut [f32]>,
+        post_side_out: Option<&mut [f32]>,
     ) -> usize {
         let mut history = self.history.lock_ignore_poison();
         self.drain(&mut history);
-        let n = history.copy_latest(Some(pre_out), Some(post_out), None);
-        let n = n.min(pre_side_out.len()).min(post_side_out.len());
+        let mut n = history.copy_latest(pre_out, post_out, None);
+        for out in [&pre_side_out, &post_side_out].into_iter().flatten() {
+            n = n.min(out.len());
+        }
         for (pair, out) in [((0, 1), pre_side_out), ((2, 3), post_side_out)] {
+            let Some(out) = out else { continue };
             if self.layout == TapLayout::Stereo {
                 history.copy_side(pair, out, n);
             } else {
@@ -1902,8 +1908,12 @@ mod spectrum_tap_tests {
         tap.push_post(&post, channels);
         let [mut mid_pre, mut mid_post, mut side_pre, mut side_post] = [[0.0f32; 48]; 4];
         let allocs = alloc_counter::thread_alloc_count();
-        let n =
-            tap.copy_latest_mid_side(&mut mid_pre, &mut mid_post, &mut side_pre, &mut side_post);
+        let n = tap.copy_latest_mid_side(
+            Some(&mut mid_pre),
+            Some(&mut mid_post),
+            Some(&mut side_pre),
+            Some(&mut side_post),
+        );
         assert_eq!(
             alloc_counter::thread_alloc_count(),
             allocs,
@@ -1928,8 +1938,34 @@ mod spectrum_tap_tests {
         let one: Vec<f32> = (0..frames).map(|f| (f as f32 * 0.21).sin()).collect();
         tap.capture_pre(&one, 1);
         tap.push_post(&one, 1);
-        tap.copy_latest_mid_side(&mut mid_pre, &mut mid_post, &mut side_pre, &mut side_post);
+        tap.copy_latest_mid_side(
+            Some(&mut mid_pre),
+            Some(&mut mid_post),
+            Some(&mut side_pre),
+            Some(&mut side_post),
+        );
         assert!(side_pre.iter().chain(&side_post).all(|&v| v == 0.0));
+    }
+
+    /// An output left `None` is not read: the others still come back whole.
+    #[test]
+    fn the_mid_side_reader_skips_outputs_it_is_not_given() {
+        let tap = SpectrumTap::new(TapLayout::Stereo);
+        let block = interleaved(64, 2, |f, c| (f as f32 * 0.3 + c as f32).sin());
+        tap.capture_pre(&block, 2);
+        tap.push_post(&block, 2);
+        let mut post = [0.0f32; 16];
+        assert_eq!(
+            tap.copy_latest_mid_side(None, Some(&mut post), None, None),
+            16
+        );
+        assert!(post.iter().any(|&v| v != 0.0));
+        let mut side = [0.0f32; 16];
+        assert_eq!(
+            tap.copy_latest_mid_side(None, Some(&mut post), None, Some(&mut side)),
+            16
+        );
+        assert!(side.iter().any(|&v| v != 0.0));
     }
 
     /// The capture loop and the transfer allocate nothing on the audio side.

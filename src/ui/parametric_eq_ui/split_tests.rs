@@ -20,6 +20,19 @@ fn panel_frame(
     tap: Option<&Arc<SpectrumTap>>,
     events: Vec<egui::Event>,
 ) -> (Vec<egui::Shape>, f32) {
+    panel_frame_in(ctx, slot, controls, tap, events, f32::INFINITY)
+}
+
+/// `panel_frame` with the panel no wider than `max_width` (a window's width, as the user
+/// sets it).
+fn panel_frame_in(
+    ctx: &egui::Context,
+    slot: u64,
+    controls: &[EffectControl],
+    tap: Option<&Arc<SpectrumTap>>,
+    events: Vec<egui::Event>,
+    max_width: f32,
+) -> (Vec<egui::Shape>, f32) {
     let input = egui::RawInput {
         events,
         ..Default::default()
@@ -28,7 +41,11 @@ fn panel_frame(
     let out = crate::headless_frame::run_frame(ctx, input, |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             ui.set_width(PANEL_WIDTH);
-            height = draw_panel(ui, slot, controls, SR, tap);
+            let room = egui::vec2(max_width.min(ui.available_width()), ui.available_height());
+            let area = egui::Rect::from_min_size(ui.cursor().min, room);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                height = draw_panel(ui, slot, controls, SR, tap);
+            });
         });
     });
     (flatten(&out), height)
@@ -232,11 +249,12 @@ fn each_halfs_curve_is_the_eq_curve_of_its_bands_plus_its_gain() {
     controls[PARAM_SIDE_GAIN_INDEX].value.set(-3.0);
     let bands: [BandValues; BAND_COUNT] = std::array::from_fn(|i| read_band(&controls, i));
     let rect = egui::Rect::from_min_size(egui::pos2(10.0, 30.0), egui::vec2(377.0, 300.0));
-    for (index, (members, gain)) in [(vec![1, 2, 4, 5], 2.0), (vec![1, 3, 5], -3.0)]
-        .into_iter()
-        .enumerate()
-    {
-        let lane = GraphLane::half(&bands, &controls, index);
+    for (lane, (members, gain)) in [
+        (Lane::Mid, (vec![1, 2, 4, 5], 2.0)),
+        (Lane::Side, (vec![1, 3, 5], -3.0)),
+    ] {
+        let index = lane.index();
+        let lane = GraphLane::new(lane, &bands, &controls, Default::default());
         let drawn = response_points(&controls, &lane, rect);
         // Bands 1 and 7 are Off: absent from both curves whatever their Channel.
         let expected: Vec<biquad::EqCurveBand> = curve_bands(&std::array::from_fn(|i| {
@@ -262,6 +280,45 @@ fn each_halfs_curve_is_the_eq_curve_of_its_bands_plus_its_gain() {
     }
 }
 
+/// A left-button drag of `dx` pixels from `start`, one frame per step, each inside the
+/// undo history's scope as the editor window runs it.
+fn drag_through_undo(
+    ctx: &egui::Context,
+    slot: u64,
+    controls: &[EffectControl],
+    undo: &mut crate::param_undo::ParamUndo,
+    start: egui::Pos2,
+    by: egui::Vec2,
+) {
+    use crate::param_undo::GestureInput;
+    let button = |pressed| egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut frames = vec![
+        (vec![egui::Event::PointerMoved(start)], false),
+        (vec![button(true)], true),
+    ];
+    for step in 1..=4 {
+        let to = start + by * (step as f32 / 4.0);
+        frames.push((vec![egui::Event::PointerMoved(to)], true));
+    }
+    frames.push((vec![button(false)], false));
+    frames.push((Vec::new(), false));
+    for (now, (events, pointer_down)) in frames.into_iter().enumerate() {
+        let input = GestureInput {
+            pointer_down,
+            now: now as f64,
+            ..Default::default()
+        };
+        undo.frame(controls, input, || {
+            panel_frame(ctx, slot, controls, None, events);
+        });
+    }
+}
+
 #[test]
 fn a_stereo_band_has_a_token_in_both_halves_and_dragging_either_moves_one_band_in_one_undo_step() {
     let ctx = crate::fonts::context();
@@ -280,42 +337,19 @@ fn a_stereo_band_has_a_token_in_both_halves_and_dragging_either_moves_one_band_i
         freq_to_x(1000.0, right)
     ));
 
-    // Drag the Side half's token to the right.
+    let mut undo = crate::param_undo::ParamUndo::default();
+    undo.bind(&controls);
+    // Drag the Side half's token right, then the Mid half's further: one entry each.
+    let by = egui::vec2(80.0, 0.0);
     let start = egui::pos2(freq_to_x(1000.0, right), db_to_y(0.0, right));
-    let scope = crate::param_undo::EditScope::enter();
-    let button = |pressed| egui::Event::PointerButton {
-        pos: start,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    panel_frame(
-        &ctx,
-        9_104,
-        &controls,
-        None,
-        vec![egui::Event::PointerMoved(start)],
-    );
-    panel_frame(&ctx, 9_104, &controls, None, vec![button(true)]);
-    for step in 1..=4 {
-        let to = start + egui::vec2(20.0 * step as f32, 0.0);
-        panel_frame(
-            &ctx,
-            9_104,
-            &controls,
-            None,
-            vec![egui::Event::PointerMoved(to)],
-        );
-    }
-    panel_frame(&ctx, 9_104, &controls, None, vec![button(false)]);
-    let edits = scope.finish();
-    let moved: Vec<_> = edits.iter().filter(|e| e.changed()).collect();
-    assert!(!moved.is_empty(), "the drag edited");
-    assert!(
-        moved.iter().all(|e| Arc::ptr_eq(e.cell(), &freq.value)),
-        "only that band's Freq changed"
-    );
-    assert!(freq.value.get() > 1000.0);
+    drag_through_undo(&ctx, 9_104, &controls, &mut undo, start, by);
+    assert_eq!(undo.pushed(), 1, "the Side token's drag is one undo step");
+    let after_side = freq.value.get();
+    assert!(after_side > 1000.0);
+    let start = egui::pos2(freq_to_x(after_side, left), db_to_y(0.0, left));
+    drag_through_undo(&ctx, 9_104, &controls, &mut undo, start, by);
+    assert_eq!(undo.pushed(), 2, "the Mid token's drag is one more");
+    assert!(freq.value.get() > after_side);
     let (shapes, _) = panel_frame(&ctx, 9_104, &controls, None, vec![]);
     let x = freq.value.get();
     assert!(
@@ -326,6 +360,8 @@ fn a_stereo_band_has_a_token_in_both_halves_and_dragging_either_moves_one_band_i
         has_token_at(&tokens_in(&shapes, right), freq_to_x(x, right)),
         "Side token followed"
     );
+    assert!(undo.undo(&controls, None));
+    assert_eq!(freq.value.get(), after_side, "undo steps back one drag");
 }
 
 #[test]
@@ -481,42 +517,197 @@ fn the_panel_keeps_its_size_when_split() {
     );
 }
 
-#[test]
-fn axis_labels_do_not_overlap_at_half_width() {
-    let ctx = crate::fonts::context();
-    let controls = probe_controls();
-    set_channel(&controls, 2, 1.0);
-    let (shapes, _) = panel_frame(&ctx, 9_110, &controls, None, vec![]);
-    let [left, right] = halves_of(&shapes);
+/// The frequency axis labels along the bottom of `half`, left to right.
+fn axis_labels(shapes: &[egui::Shape], half: egui::Rect) -> Vec<egui::Rect> {
     let axis = [
         "20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k",
     ];
-    for half in [left, right] {
-        let mut rects: Vec<egui::Rect> = shapes
-            .iter()
-            .filter_map(|s| match s {
-                egui::Shape::Text(t)
-                    if axis.contains(&t.galley.text())
-                        && t.pos.y > half.bottom() - 20.0
-                        && t.pos.y < half.bottom()
-                        && half.contains(t.pos) =>
-                {
-                    Some(t.visual_bounding_rect())
-                }
-                _ => None,
-            })
-            .collect();
-        rects.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
-        assert!(rects.len() >= 5, "labels remain: {}", rects.len());
-        for pair in rects.windows(2) {
-            assert!(
-                pair[0].right() < pair[1].left(),
-                "{:?} touches {:?}",
-                pair[0],
-                pair[1]
+    let mut rects: Vec<egui::Rect> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t)
+                if axis.contains(&t.galley.text())
+                    && t.pos.y > half.bottom() - 20.0
+                    && t.pos.y < half.bottom()
+                    && half.contains(t.pos) =>
+            {
+                Some(t.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .collect();
+    rects.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+    rects
+}
+
+#[test]
+fn axis_labels_do_not_overlap_at_half_width_even_in_the_narrowest_window() {
+    // The closest pair leaves 11 px at the default width and 6 px at the narrowest.
+    const MIN_GAP: f32 = 4.0;
+    let ctx = crate::fonts::context();
+    let controls = probe_controls();
+    set_channel(&controls, 2, 1.0);
+    // The window's content width: its default, and its narrowest (`MIN_WRAPPER_WIDTH`, 450).
+    let mut shown = vec![];
+    for width in [PANEL_WIDTH, 430.0] {
+        let (shapes, _) = panel_frame_in(&ctx, 9_110, &controls, None, vec![], width);
+        let [left, right] = halves_of(&shapes);
+        for half in [left, right] {
+            let rects = axis_labels(&shapes, half);
+            for pair in rects.windows(2) {
+                assert!(
+                    pair[1].left() - pair[0].right() >= MIN_GAP,
+                    "{width}: {:?} nearly touches {:?}",
+                    pair[0],
+                    pair[1]
+                );
+            }
+            eprintln!(
+                "width {width}: {} labels, half {}",
+                rects.len(),
+                half.width()
             );
+            shown.push(rects.len());
         }
     }
+    // None is left out, the "20k" one aside: it starts past the graph's right edge.
+    assert_eq!(shown, [9; 4]);
+}
+
+/// One band alone on the graph: every other band Off, band `band` a Peaking bell.
+fn only_a_bell(controls: &[EffectControl], band: usize, freq: f32, gain: f32) {
+    for i in 0..BAND_COUNT {
+        let kind = if i == band {
+            BandType::Filter(FilterKind::Peaking)
+        } else {
+            BandType::Off
+        };
+        band_control(controls, i, SLOT_TYPE)
+            .value
+            .set(kind.to_param_value());
+    }
+    band_control(controls, band, SLOT_FREQ).value.set(freq);
+    band_control(controls, band, SLOT_GAIN).value.set(gain);
+}
+
+#[test]
+fn a_token_in_a_half_sits_on_its_curve_and_a_drag_sets_the_bands_own_gain() {
+    let ctx = crate::fonts::context();
+    let controls = probe_controls();
+    only_a_bell(&controls, 3, 1000.0, 3.0);
+    controls[PARAM_MID_GAIN_INDEX].value.set(6.0);
+    let slot = 9_111;
+    let (shapes, _) = panel_frame(&ctx, slot, &controls, None, vec![]);
+    let [left, _] = halves_of(&shapes);
+    let token = *tokens_in(&shapes, left)
+        .iter()
+        .find(|t| (t.x - freq_to_x(1000.0, left)).abs() < 1.0)
+        .expect("the Mid half's token");
+    let curve = shapes
+        .iter()
+        .find_map(|s| match s {
+            egui::Shape::Path(p) if p.points.len() == 480 && left.contains(p.points[0]) => {
+                Some(p.points.clone())
+            }
+            _ => None,
+        })
+        .expect("the Mid curve");
+    let on_curve = curve
+        .iter()
+        .min_by(|a, b| (a.x - token.x).abs().total_cmp(&(b.x - token.x).abs()))
+        .unwrap();
+    assert!(
+        (token.y - on_curve.y).abs() < 0.5,
+        "token {} against curve {}",
+        token.y,
+        on_curve.y
+    );
+    assert!(
+        (token.y - db_to_y(9.0, left)).abs() < 0.5,
+        "3 dB bell + 6 dB lane"
+    );
+
+    // Up by the pixels of 2 dB: the band's own Gain goes from 3 to about 5 (egui keeps the
+    // first few pixels of a drag as a click's slack), not to 3 + 2 - 6 or 11.
+    let mut undo = crate::param_undo::ParamUndo::default();
+    undo.bind(&controls);
+    let up = db_to_y(11.0, left) - db_to_y(9.0, left);
+    drag_through_undo(&ctx, slot, &controls, &mut undo, token, egui::vec2(0.0, up));
+    let gain = band_control(&controls, 3, SLOT_GAIN).value.get();
+    assert!((gain - 5.0).abs() < 0.7, "Gain is {gain}");
+}
+
+#[test]
+fn a_mid_tokens_readout_is_painted_after_the_side_half() {
+    let ctx = crate::fonts::context();
+    let controls = probe_controls();
+    // A Mid band at the top of the range: its token sits on the left half's right edge, so
+    // its readout reaches into the Side half.
+    only_a_bell(&controls, 6, 20_000.0, 0.0);
+    set_channel(&controls, 6, 1.0);
+    let slot = 9_112;
+    let (shapes, _) = panel_frame(&ctx, slot, &controls, None, vec![]);
+    let [left, right] = halves_of(&shapes);
+    let token = tokens_in(&shapes, left)
+        .into_iter()
+        .max_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("the token");
+    panel_frame(
+        &ctx,
+        slot,
+        &controls,
+        None,
+        vec![egui::Event::PointerMoved(token)],
+    );
+    let (shapes, _) = panel_frame(&ctx, slot, &controls, None, vec![]);
+    let bg = ctx.global_style().visuals.extreme_bg_color;
+    let index_of = |fill: egui::Color32, wide: bool| {
+        shapes.iter().rposition(|s| match s {
+            egui::Shape::Rect(r) => {
+                r.fill == fill && (r.rect.width() > 300.0) == wide && r.rect.intersects(right)
+            }
+            _ => false,
+        })
+    };
+    let side_background = index_of(bg, true).expect("the Side half's background");
+    let readout = index_of(bg.gamma_multiply(0.95), false).expect("the readout box");
+    assert!(
+        readout > side_background,
+        "the readout is painted over the Side half"
+    );
+}
+
+#[test]
+fn a_side_spectrum_does_not_outlive_the_split() {
+    let ctx = crate::fonts::context();
+    let slot = 9_113;
+    let controls = probe_controls();
+    ctx.memory_mut(|m| {
+        m.data.insert_temp(
+            analyzer_toggles_id(slot),
+            AnalyzerToggles {
+                pre: false,
+                post: true,
+            },
+        )
+    });
+    let side = || -> Vec<f32> {
+        ctx.memory(|m| m.data.get_temp(smoothed_spectrum_id((slot, 1), false)))
+            .unwrap_or_default()
+    };
+    let loud = fed_tap(SPECTRUM_LOW_FFT_SIZE + 1024, |f| (tone(f), -tone(f)));
+    set_channel(&controls, 2, 1.0);
+    panel_frame(&ctx, slot, &controls, Some(&loud), vec![]);
+    let floor = silence_floor();
+    assert!(side().iter().cloned().fold(f32::MIN, f32::max) > floor[0] + 40.0);
+    // One frame as a single graph, then split again over silence.
+    set_channel(&controls, 2, 0.0);
+    panel_frame(&ctx, slot, &controls, Some(&loud), vec![]);
+    assert!(side().is_empty(), "the Side half's memory is gone");
+    set_channel(&controls, 2, 1.0);
+    let silent = fed_tap(SPECTRUM_LOW_FFT_SIZE + 1024, |_| (0.0, 0.0));
+    panel_frame(&ctx, slot, &controls, Some(&silent), vec![]);
+    assert_eq!(side(), floor, "the new split starts at the floor");
 }
 
 /// Mean time of one panel frame, single graph against split, analyzer on in Curve mode.
