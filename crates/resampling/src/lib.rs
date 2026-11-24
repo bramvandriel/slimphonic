@@ -1386,14 +1386,6 @@ impl VoicePool {
         }
     }
 
-    /// The newest voice of `note` takes `pan` (-1 left to 1 right) as its own pan, as an SFZ
-    /// region's, right after its note-on; a later pan expression replaces it.
-    pub fn pan_newest(&mut self, note: u8, pan: f32) {
-        if let Some(voice) = self.newest_mut(note) {
-            voice.express(ExpressionKind::Pan, (f64::from(pan) + 1.0) / 2.0);
-        }
-    }
-
     /// Every voice whose `(note, note_id)` `pick` accepts takes one note expression (a host's
     /// wildcard-addressed expression), as [`Self::express_newest`]. No allocation.
     pub fn express_where(
@@ -1770,7 +1762,7 @@ mod tests {
         pool.note_on(5, 2, 1.0, AdsrParams::default(), 1.0);
         pool.express_newest(0, ExpressionKind::Tuning, 24.0);
         pool.express_newest(0, ExpressionKind::Tuning, 12.0);
-        pool.pan_newest(0, 0.75);
+        pool.express_newest(0, ExpressionKind::Pan, 0.875);
         let ratios: Vec<f32> = pool.voices.iter().map(|v| v.ratio()).collect();
         assert_eq!(ratios, [1.0, 2.0, 1.0], "a later tuning replaces the first");
         let pans: Vec<(f32, f32)> = pool

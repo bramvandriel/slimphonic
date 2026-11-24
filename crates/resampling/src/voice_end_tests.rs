@@ -56,7 +56,7 @@ fn feature_render(quality: InterpolationQuality, bank: bool, stereo: bool, steal
                 pool.note_on_at(60, 1, 0.7, short, 100.0, 0.8);
                 pool.note_on_at(64, 2, 1.0, AdsrParams::default(), 0.0, 1.0);
                 pool.express_newest(64, ExpressionKind::Tuning, 12.0);
-                pool.pan_newest(64, 0.6);
+                pool.express_newest(64, ExpressionKind::Pan, 0.8);
             }
             3 => {
                 pool.note_on_at(67, 3, 1.5, short, 2_000.0, 0.5);

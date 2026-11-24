@@ -298,7 +298,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   own voice architecture. A voice carries a `note_expression::NoteExpressions` (a note's
   pan, tuning, pressure and brightness, all neutral, so bit for bit as before and no work,
   until set): `VoicePool::express_newest` (how the Drum Kit applies a note expression to the hit its
-  note-on just started) and `pan_newest` set them on the newest voice of a note,
+  note-on just started) sets them on the newest voice of a note,
   `express_where(pick, kind, value)` on every voice a host's address picks. A voice may also carry its own
   filters (`VoiceFilter`, up to nine `biquad` sections, `filter_newest`; without one no
   filter code runs). `delay_newest` holds

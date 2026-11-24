@@ -134,7 +134,7 @@ Letters are chronological. **Done** (`plans/done/`):
   sfzinstruments drum kits (`tools/sfz_corpus/fetch.py`): 1,808 files parse.
   State version 8 (version 7 still loads). Before that: one sample per pad, no velocity layers. Since 2026-10-25 a note's
   Tuning and Pan expressions retune and place the hit its note-on started
-  (`resampling::VoicePool::tune_newest`/`pan_newest`; older hits still ringing on
+  (`resampling::VoicePool::express_newest`; older hits still ringing on
   the pad keep theirs), for the Groovebox's per-step pitch and pan; the bench shows
   the kit bit-identical without expressions and its cost within noise. Since 2026-11-23 a layer's own pan and width are baked into its pool's sample at build (SFZ's order: pan, then width; a placed mono sample becomes stereo, pools keyed by file, end, pan and width), so a note's Pan (`position`) combines with them and no longer erases the layer's pan; the "first layer's width wins" quirk is gone. A panned mono layer is held as a stereo copy (twice its size), and layers of one file with different placements each get their own pool and so their own voice capacity (a fast roll across velocity layers with different pans can overlap more tails than before); the file is decoded once however many placements bake from it. Since 2026-10-01 the
   Warmth is `crates/warmth` (level-matched; the old `saturation::warm`
