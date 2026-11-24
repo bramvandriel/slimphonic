@@ -55,6 +55,7 @@ dependencies = [
  "clap_abi",
  "decibel",
  "note_expression",
+ "note_values",
 ]
 
 [[package]]
@@ -128,6 +129,10 @@ dependencies = [
  "biquad",
  "decibel",
 ]
+
+[[package]]
+name = "note_values"
+version = "0.1.0"
 
 [[package]]
 name = "onsets"

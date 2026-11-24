@@ -22,6 +22,7 @@
 
 use chaos_osc::basic::{hash_bipolar, smooth_noise, waveform_sample, BasicWave};
 use clap_plugin_support::HostTransport;
+use note_values::Length;
 
 use crate::dsp::pow2;
 use crate::params::{
@@ -351,9 +352,6 @@ pub(crate) struct SyncClock {
 }
 
 impl SyncClock {
-    /// The tempo when the host gives none.
-    const FALLBACK_BPM: f64 = 120.0;
-
     /// LFO cycles at `frame` of the sub-block: the song position (wrapped
     /// at the loop's end when `wrap`) over the division.
     fn cycles_at(&self, frame: f64, wrap: bool) -> f64 {
@@ -361,8 +359,12 @@ impl SyncClock {
         if !wrap {
             transport.loop_beats = None;
         }
-        let beat = transport.beat_at(self.offset + frame, self.sample_rate, Self::FALLBACK_BPM);
-        beat / self.beats_per_cycle
+        transport.cycles_at(
+            self.offset + frame,
+            self.sample_rate,
+            120.0,
+            Length::Quarters(self.beats_per_cycle),
+        )
     }
 }
 

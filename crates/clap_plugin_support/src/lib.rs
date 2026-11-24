@@ -93,7 +93,7 @@ pub use sleep::{
 };
 pub use state::{apply_f64_values, load_f64_params, read_f64_values, save_f64_params};
 pub use stream::{stream_read_exact, stream_write_all};
-pub use transport::{host_transport, Bar, Cycle, HostTransport};
+pub use transport::{host_transport, Bar, HostTransport};
 
 use std::ffi::c_char;
 

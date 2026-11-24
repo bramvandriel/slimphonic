@@ -24,8 +24,8 @@ use chorus::{Chorus, ChorusSettings, Clock, CELL};
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, host_transport, param_values, returns_true, tail_frames,
-    write_c_string, Cycle, HostTransport, Instance, ParamEvents, ParamSpec, PluginInfo,
-    PluginParams, PluginRender, PluginTail, RenderMode, SegmentWalker, SleepGap, TailCell,
+    write_c_string, HostTransport, Instance, ParamEvents, ParamSpec, PluginInfo, PluginParams,
+    PluginRender, PluginTail, RenderMode, SegmentWalker, SleepGap, TailCell,
 };
 use note_values::{Length, CHORUS, CHORUS_LABELS};
 use std::ffi::{c_char, c_void, CStr};
@@ -241,7 +241,7 @@ impl AudioState {
     /// Gives the chorus and the tone chain what the atomics say for the next segment. Returns
     /// the cycle the song's line is followed in when the chorus is locked to it (Sync on, the
     /// song playing), else lets it run free.
-    fn configure(&mut self, shared: &Shared) -> Option<Cycle> {
+    fn configure(&mut self, shared: &Shared) -> Option<Length> {
         let p = |id: u32| shared.params[id as usize].get();
         let kind = p(PARAM_TYPE) as usize;
         let sync = p(PARAM_SYNC) >= 0.5;
@@ -265,10 +265,7 @@ impl AudioState {
         if !locked {
             self.chorus.set_clock(None);
         }
-        locked.then_some(match division.length {
-            Length::Quarters(q) => Cycle::Quarters(q),
-            Length::Bars(n) => Cycle::Bars(n),
-        })
+        locked.then_some(division.length)
     }
 
     /// One segment: `l` and `r` hold the dry and leave as the mix. The wet chain rests once a

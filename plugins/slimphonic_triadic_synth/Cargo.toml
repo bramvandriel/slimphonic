@@ -17,6 +17,7 @@ chaos_osc = { path = "../../crates/chaos_osc" }
 envelope = { path = "../../crates/envelope" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
+note_values = { path = "../../crates/note_values" }
 note_expression = { path = "../../crates/note_expression" }
 xorshift = { path = "../../crates/xorshift" }
 

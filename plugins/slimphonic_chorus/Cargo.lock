@@ -32,6 +32,7 @@ dependencies = [
  "clap_abi",
  "decibel",
  "note_expression",
+ "note_values",
 ]
 
 [[package]]
