@@ -9,6 +9,7 @@ use crate::lock::LockIgnorePoison;
 use crate::midi_clip::{
     ContentSegment, ExpandedNote, LoopRegion, MidiNote, NoteExpressionKind, NoteKey,
 };
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};
@@ -32,8 +33,6 @@ pub(crate) const VELOCITY_RANGE: RangeInclusive<f32> = 0.0..=2.0;
 pub(crate) const VELOCITY_RANGE_DEFAULT: f32 = 1.0;
 /// Velocity's Offset, added after the Range.
 pub(crate) const VELOCITY_OFFSET: RangeInclusive<i8> = -64..=64;
-/// A stored centre lies within the velocities a note can have; a fraction, as an average is.
-pub(crate) const VELOCITY_CENTRE: RangeInclusive<f32> = 1.0..=127.0;
 
 /// Humanize's amounts, each "either way" (a note moves up to the amount in both directions).
 /// Timing: % of the 1/4 step ([`QUARTER_STEP`]).
@@ -276,10 +275,6 @@ pub(crate) struct Velocity {
     pub(crate) range: f32,
     /// Within [`VELOCITY_OFFSET`].
     pub(crate) offset: i8,
-    /// `None`: the average velocity of the clip's written notes ([`Self::centre`]). `Some`
-    /// (within [`VELOCITY_CENTRE`]) only on a printed copy, which keeps its original's exact
-    /// centre though Chance removed notes.
-    pub(crate) centre: Option<f32>,
 }
 
 impl Default for Velocity {
@@ -287,7 +282,6 @@ impl Default for Velocity {
         Self {
             range: VELOCITY_RANGE_DEFAULT,
             offset: 0,
-            centre: None,
         }
     }
 }
@@ -298,18 +292,9 @@ impl Velocity {
         self.range == 1.0 && self.offset == 0
     }
 
-    /// The centre the Range works around: the stored one, else the written notes' mean.
-    pub(crate) fn centre(&self, written: &[MidiNote]) -> f32 {
-        self.centre.unwrap_or_else(|| mean_velocity(written))
-    }
-
     fn hash_into(&self, hasher: &mut impl Hasher) {
-        let Self {
-            range,
-            offset,
-            centre,
-        } = self;
-        (range.to_bits(), offset, centre.map(f32::to_bits)).hash(hasher);
+        let Self { range, offset } = self;
+        (range.to_bits(), offset).hash(hasher);
     }
 }
 
@@ -373,12 +358,6 @@ impl Performance {
         !self.is_neutral()
     }
 
-    /// Print without Arp is offered: the Arp is on, and every pass skips alike, so one copy
-    /// of the written notes can hold what Chance decided.
-    pub(crate) fn offers_print_without_arp(&self) -> bool {
-        self.enabled && !self.arp.is_neutral() && !self.vary_per_pass
-    }
-
     /// What the clip plays depends on the project's key: Protect root names chords in it.
     /// The one rule for every cache and digest the key joins ([`Self::hash_key_into`]).
     pub(crate) fn reads_key(&self) -> bool {
@@ -397,7 +376,7 @@ impl Performance {
 
 /// The notes `expanded` (one placement's [`crate::midi_clip::expand_notes`] of `written`
 /// over `segments`, its [`crate::midi_clip::content_segments`], in a window of `window_len`
-/// beats) play under `performance`: each section in the plan's fixed order, a section
+/// beats) play under `performance`: Arp, Chance, Velocity, Strum, Flam, Humanize, a section
 /// switched off passing its input through. `roots` marks each written note that is the root of
 /// its chord ([`root_flags`]); Protect root needs it, so `None` protects nothing. Pure, so a
 /// clip placed twice performs alike.
@@ -417,21 +396,14 @@ pub(crate) fn perform(
         segments,
         window_len,
     };
-    let expanded = chance(expanded, &dice, roots, &performance.chance);
+    // Chance reads the chords as the placement's written notes stand, before the Arp.
+    let ranks = tone_ranks(&expanded, &performance.chance);
     let expanded = arp(expanded, &dice, &edges, &performance.arp);
+    let expanded = chance(expanded, &ranks, &dice, roots, &performance.chance);
+    let expanded = velocity(expanded, written, &performance.velocity);
     let expanded = strum(expanded, &edges, &performance.strum);
     let (expanded, grace) = flam(expanded, &performance.flam);
-    let expanded = humanize(expanded, &grace, &dice, &edges, &performance.humanize);
-    velocity(expanded, written, &performance.velocity)
-}
-
-/// The pane's Print entries (`app_midi/print.rs` writes them).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PrintKind {
-    /// Every note the placement plays, as performed, into plain notes.
-    Flat,
-    /// The written notes Chance keeps; the Arp and the sections after it stay live.
-    WithoutArp,
+    humanize(expanded, &grace, &dice, &edges, &performance.humanize)
 }
 
 /// How one written note first plays (`played_notes` in `main.rs`): what the piano roll's
@@ -650,20 +622,14 @@ pub(crate) fn chords(notes: &[ExpandedNote]) -> Chords {
     Chords { order, bounds }
 }
 
-/// Chance: each tone plays when its draw is under its [`Chance::probability`], `t` its place
-/// among its chord's tones low to high; a skipped note is removed. With Protect root on, a
-/// note `roots` marks always plays.
-fn chance(
-    expanded: Vec<ExpandedNote>,
-    dice: &Dice,
-    roots: Option<&[bool]>,
-    section: &Chance,
-) -> Vec<ExpandedNote> {
+/// Where each written note stands in its chord, per pass: `(source, pass)` to `t`, 0 the
+/// lowest tone, 1 the highest, 0.5 a single note. Empty while `section` changes nothing.
+fn tone_ranks(expanded: &[ExpandedNote], section: &Chance) -> HashMap<(usize, u32), f32> {
+    let mut ranks = HashMap::new();
     if section.is_neutral() {
-        return expanded;
+        return ranks;
     }
-    let mut plays = vec![false; expanded.len()];
-    for tones in chords(&expanded).iter() {
+    for tones in chords(expanded).iter() {
         let last = tones.len().saturating_sub(1);
         for (k, &i) in tones.iter().enumerate() {
             let n = &expanded[i];
@@ -672,15 +638,34 @@ fn chance(
             } else {
                 k as f32 / last as f32
             };
-            let protected = section.protect_root
-                && roots.is_some_and(|r| r.get(n.source).copied().unwrap_or(false));
-            plays[i] = protected || dice.unit(n, Draw::Chance) < section.probability(t);
+            ranks.insert((n.source, n.pass), t);
         }
+    }
+    ranks
+}
+
+/// Chance: each note plays when its draw is under its [`Chance::probability`], `t` the place
+/// of its written note among its chord's tones (`ranks`, [`tone_ranks`]), so an arpeggio
+/// loses single steps and the draw keys on the step (`ExpandedNote::step`). A skipped note
+/// is removed. With Protect root on, every note of a written note `roots` marks plays.
+fn chance(
+    expanded: Vec<ExpandedNote>,
+    ranks: &HashMap<(usize, u32), f32>,
+    dice: &Dice,
+    roots: Option<&[bool]>,
+    section: &Chance,
+) -> Vec<ExpandedNote> {
+    if section.is_neutral() {
+        return expanded;
     }
     expanded
         .into_iter()
-        .zip(plays)
-        .filter_map(|(n, plays)| plays.then_some(n))
+        .filter(|n| {
+            let protected = section.protect_root
+                && roots.is_some_and(|r| r.get(n.source).copied().unwrap_or(false));
+            let t = ranks.get(&(n.source, n.pass)).copied().unwrap_or(0.5);
+            protected || dice.unit(n, Draw::Chance) < section.probability(t)
+        })
         .collect()
 }
 
@@ -750,33 +735,6 @@ fn written_by_zone(written: &[MidiNote], region: Option<LoopRegion>) -> Vec<Expa
             added: false,
         })
         .collect()
-}
-
-/// Which written notes (indexed as `written`) Chance skips with every pass drawing alike
-/// (Vary per pass off): chords grouped by their written starts as [`root_flags`] groups them,
-/// `roots` as [`perform`] takes them. All `false` while Chance changes nothing. Print without
-/// Arp leaves these notes out.
-pub(crate) fn chance_skips(
-    written: &[MidiNote],
-    region: Option<LoopRegion>,
-    performance: &Performance,
-    roots: Option<&[bool]>,
-) -> Vec<bool> {
-    let mut skipped = vec![false; written.len()];
-    if !performance.enabled || performance.chance.is_neutral() {
-        return skipped;
-    }
-    skipped.fill(true);
-    let dice = Dice::new(written, performance);
-    for n in chance(
-        written_by_zone(written, region),
-        &dice,
-        roots,
-        &performance.chance,
-    ) {
-        skipped[n.source] = false;
-    }
-    skipped
 }
 
 /// A clip's [`root_flags`], kept between builds (`MidiClip::root_flags`) so a chord is named
@@ -1096,8 +1054,8 @@ fn shifted(kind: NoteExpressionKind, value: f32, shift: f32) -> f32 {
     (value + shift).clamp(lo, hi)
 }
 
-/// Velocity: every note's velocity moved by the Range around the centre
-/// ([`Velocity::centre`]), then the Offset,
+/// Velocity: every note's velocity moved by the Range around the centre, the mean velocity of
+/// all written notes (not the window's, the pass's or what Chance skipped), then the Offset,
 /// rounded and kept to 1..=127. Release velocities and expressions are left alone.
 fn velocity(
     mut expanded: Vec<ExpandedNote>,
@@ -1107,7 +1065,7 @@ fn velocity(
     if section.is_neutral() {
         return expanded;
     }
-    let centre = section.centre(written);
+    let centre = mean_velocity(written);
     for n in &mut expanded {
         let moved =
             centre + (f32::from(n.velocity) - centre) * section.range + f32::from(section.offset);

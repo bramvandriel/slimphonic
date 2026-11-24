@@ -55,14 +55,10 @@ fn written(velocities: &[u8]) -> Vec<MidiNote> {
         .collect()
 }
 
-fn velocity_on(range: f32, offset: i8, centre: Option<u8>) -> Performance {
+fn velocity_on(range: f32, offset: i8) -> Performance {
     let mut p = Performance::new(1);
     p.enabled = true;
-    p.velocity = Velocity {
-        range,
-        offset,
-        centre: centre.map(f32::from),
-    };
+    p.velocity = Velocity { range, offset };
     p
 }
 
@@ -78,8 +74,8 @@ fn performed(written: &[MidiNote], performance: &Performance) -> Vec<u8> {
 #[test]
 fn range_zero_sets_every_note_to_the_centre_plus_the_offset() {
     let notes = written(&[40, 80, 120]);
-    assert_eq!(performed(&notes, &velocity_on(0.0, 0, None)), vec![80; 3]);
-    assert_eq!(performed(&notes, &velocity_on(0.0, -10, None)), vec![70; 3]);
+    assert_eq!(performed(&notes, &velocity_on(0.0, 0)), vec![80; 3]);
+    assert_eq!(performed(&notes, &velocity_on(0.0, -10)), vec![70; 3]);
 }
 
 #[test]
@@ -87,7 +83,7 @@ fn range_one_and_offset_zero_changes_nothing() {
     let mut notes = written(&[1, 33, 64, 100, 127]);
     notes[2].release_velocity = 10;
     let expanded = expand_notes(&notes, 0.0, 5.0, None);
-    let out = perform_over(expanded.clone(), &notes, 5.0, &velocity_on(1.0, 0, None));
+    let out = perform_over(expanded.clone(), &notes, 5.0, &velocity_on(1.0, 0));
     assert_eq!(out, expanded);
 }
 
@@ -98,17 +94,15 @@ fn no_result_leaves_one_to_127_at_the_extremes_of_range_and_offset() {
     let (down, up) = (*VELOCITY_OFFSET.start(), *VELOCITY_OFFSET.end());
     for range in [lo, hi] {
         for offset in [down, 0, up] {
-            for centre in [None, Some(1), Some(127)] {
-                let out = performed(&notes, &velocity_on(range, offset, centre));
-                assert!(
-                    out.iter().all(|v| (1..=127).contains(v)),
-                    "range {range}, offset {offset}, centre {centre:?}: {out:?}"
-                );
-            }
+            let out = performed(&notes, &velocity_on(range, offset));
+            assert!(
+                out.iter().all(|v| (1..=127).contains(v)),
+                "range {range}, offset {offset}: {out:?}"
+            );
         }
     }
-    assert_eq!(performed(&notes, &velocity_on(hi, up, None))[4], 127);
-    assert_eq!(performed(&notes, &velocity_on(hi, down, None))[0], 1);
+    assert_eq!(performed(&notes, &velocity_on(hi, up))[4], 127);
+    assert_eq!(performed(&notes, &velocity_on(hi, down))[0], 1);
 }
 
 #[test]
@@ -117,22 +111,8 @@ fn the_centre_is_the_mean_of_all_written_notes_even_when_only_some_are_expanded(
     let notes = written(&[20, 60, 100]);
     let expanded = expand_notes(&notes, 0.0, 1.0, None);
     assert_eq!(expanded.len(), 1);
-    let out = perform_over(expanded, &notes, 1.0, &velocity_on(0.0, 0, None));
+    let out = perform_over(expanded, &notes, 1.0, &velocity_on(0.0, 0));
     assert_eq!(out[0].velocity, 60, "not the cropped note's own 20");
-}
-
-#[test]
-fn a_stored_centre_wins_over_the_mean() {
-    let notes = written(&[20, 60, 100]);
-    assert_eq!(
-        performed(&notes, &velocity_on(0.0, 0, Some(90))),
-        vec![90; 3]
-    );
-    // Range 0.5 around 90: 20 -> 55, 60 -> 75, 100 -> 95.
-    assert_eq!(
-        performed(&notes, &velocity_on(0.5, 0, Some(90))),
-        vec![55, 75, 95]
-    );
 }
 
 #[test]
@@ -141,7 +121,7 @@ fn an_empty_clip_uses_64_as_its_centre() {
     // An expanded note with no written notes behind it (a stale source) still has a centre.
     let lone = written(&[100]);
     let expanded = expand_notes(&lone, 0.0, 1.0, None);
-    let out = perform_over(expanded, &[], 1.0, &velocity_on(0.0, 0, None));
+    let out = perform_over(expanded, &[], 1.0, &velocity_on(0.0, 0));
     assert_eq!(out[0].velocity, 64);
 }
 
@@ -866,17 +846,40 @@ fn a_hundred_flam_builds_are_equal() {
 }
 
 #[test]
-fn the_velocity_section_moves_grace_notes_around_the_written_notes_mean() {
-    let notes = written(&[40, 80]);
+fn velocity_range_moves_main_notes_and_grace_follows_at_level() {
+    // Notes at beats 1 and 2 (a note at 0 has no room for a grace note); the mean is 80.
+    let notes = vec![note(1.0, 60), note(2.0, 100)];
     let mut p = flam_on(12, 50, 0);
+    let velocities = |p: &Performance| -> Vec<u8> {
+        let out = played(&notes, 4.0, None, p);
+        // Each grace note first, then its note: grace, 60-note, grace, 100-note.
+        assert_eq!(out.len(), 4, "{out:?}");
+        out.iter().map(|n| n.velocity).collect()
+    };
+    // Range 0: the mains meet at the centre 80, each grace is 50 % of its note's 80.
     p.velocity = Velocity {
         range: 0.0,
         offset: 0,
-        centre: None,
     };
-    let out = played(&notes, 4.0, None, &p);
-    // Range 0 puts every note on the centre: the mean of 40 and 80, not of the grace notes.
-    assert!(out.iter().all(|n| n.velocity == 60), "{out:?}");
+    assert_eq!(velocities(&p), [40, 80, 40, 80]);
+    // Range 2: 80 + (60 - 80) x 2 = 40 and 80 + (100 - 80) x 2 = 120; graces 20 and 60.
+    p.velocity.range = 2.0;
+    assert_eq!(velocities(&p), [20, 40, 60, 120]);
+}
+
+#[test]
+fn humanize_velocity_survives_a_velocity_range_of_zero() {
+    let notes = written(&[100; 16]);
+    let mut p = humanize_on(3, [0, 0, 20, 0, 0, 0]);
+    p.velocity = Velocity {
+        range: 0.0,
+        offset: 0,
+    };
+    let out = played(&notes, 16.0, None, &p);
+    let first = out[0].velocity;
+    assert!(out.iter().any(|n| n.velocity != first), "{out:?}");
+    // Every note sits within the amount of the centre 100.
+    assert!(out.iter().all(|n| (80..=120).contains(&n.velocity)));
 }
 
 #[test]
@@ -1103,7 +1106,6 @@ fn velocitys_centre_ignores_what_chance_skipped() {
     p.velocity = Velocity {
         range: 0.0,
         offset: 0,
-        centre: None,
     };
     let out = played(&notes, 16.0, None, &p);
     assert_eq!(out.len(), 16, "only the low tones play");
@@ -1755,7 +1757,6 @@ fn a_neutral_section_is_bit_identical_to_no_section() {
             p.velocity = Velocity {
                 range: 1.0,
                 offset: 0,
-                centre: Some(100.0),
             }
         }),
     ];
@@ -1801,4 +1802,110 @@ fn a_flam_time_of_1_keeps_its_grace_note_before_its_note() {
             );
         }
     }
+}
+
+/// `chance_on` with `seed`, over `arp_on`'s Arp.
+fn arp_with_chance(seed: u64, chance: u8, skew: i8, protect_root: bool) -> Performance {
+    let mut p = chance_on(chance, skew, protect_root);
+    p.seed = seed;
+    p.arp = arp_on(arp_patterns::Pattern::Up, 4, 1).arp;
+    p
+}
+
+fn count_of(out: &[ExpandedNote], pitch: u8) -> usize {
+    out.iter().filter(|n| n.note == pitch).count()
+}
+
+#[test]
+fn chance_protects_arp_steps_of_the_root() {
+    // C-E-G held one beat, Arp Up at 4 steps a beat: C E G C.
+    let notes = c_e_g(0.0, 1.0);
+    let (mut e_dropped, mut e_kept) = (0, 0);
+    for seed in 0..200 {
+        let out = played_with_roots(&notes, 1.0, None, &arp_with_chance(seed, 50, 0, true));
+        assert_eq!(count_of(&out, 60), 2, "seed {seed}: every C step plays");
+        e_dropped += usize::from(count_of(&out, 64) == 0);
+        e_kept += count_of(&out, 64);
+    }
+    assert!(
+        e_dropped > 50 && e_kept > 50,
+        "{e_dropped} dropped, {e_kept} kept"
+    );
+}
+
+#[test]
+fn chance_draws_per_arp_step_deterministically() {
+    // Held four beats: 16 steps, the E on steps 1, 4, 7, 10 and 13.
+    let notes = c_e_g(0.0, 4.0);
+    let mut partial = false;
+    for seed in 0..50 {
+        let p = arp_with_chance(seed, 50, 0, false);
+        let out = played(&notes, 4.0, None, &p);
+        assert_eq!(out, played(&notes, 4.0, None, &p), "seed {seed}");
+        let es = count_of(&out, 64);
+        partial |= (1..5).contains(&es);
+    }
+    assert!(partial, "some E steps play and some drop under one seed");
+}
+
+#[test]
+fn skew_reads_the_written_chord_under_an_arp() {
+    // Skew +60 at 50 %: the lowest written tone plays at 80 %, the highest at 20 %. Each
+    // arp step holds one tone, so a skew read among the step's tones would treat all alike.
+    let notes = c_e_g(0.0, 4.0);
+    let (mut low, mut high) = (0, 0);
+    for seed in 0..100 {
+        let out = played(&notes, 4.0, None, &arp_with_chance(seed, 50, 60, false));
+        low += count_of(&out, 60);
+        high += count_of(&out, 67);
+    }
+    // 100 seeds x 6 C steps (80 %) and 5 G steps (20 %): about 480 against 100.
+    assert!(low > 3 * high, "{low} C steps against {high} G steps");
+}
+
+#[test]
+fn same_seed_same_notes_across_windows() {
+    // Four one-beat arpeggios, each inside one window of either split.
+    let notes: Vec<MidiNote> = (0..4).flat_map(|i| c_e_g(i as f32, 1.0)).collect();
+    let p = arp_with_chance(7, 50, 20, false);
+    let window = |trim: f32, len: f32| -> Vec<(u8, i32, usize)> {
+        let expanded = expand_notes(&notes, trim, len, None);
+        let segments = content_segments(trim, len, None);
+        perform(expanded, &notes, &segments, len, &p, None)
+            .iter()
+            .map(|n| {
+                (
+                    n.note,
+                    ((n.offset + trim) * 1000.0).round() as i32,
+                    n.source,
+                )
+            })
+            .collect()
+    };
+    let mut whole = window(0.0, 4.0);
+    let mut parts = window(0.0, 2.0);
+    parts.extend(window(2.0, 2.0));
+    whole.sort_unstable();
+    parts.sort_unstable();
+    assert!(
+        !whole.is_empty() && whole.len() < 16,
+        "Chance dropped some steps"
+    );
+    assert_eq!(whole, parts);
+}
+
+#[test]
+fn chance_without_an_arp_behaves_as_before_for_plain_notes() {
+    // Recorded on the code before Chance moved behind the Arp: the written notes that
+    // survive Chance 50, Skew 40, Protect root over twelve chords of four tones (0..48)
+    // and twelve single notes (48..60).
+    const BEFORE: [usize; 41] = [
+        0, 1, 2, 4, 5, 8, 9, 10, 12, 13, 14, 16, 17, 20, 21, 24, 25, 26, 28, 29, 30, 32, 33, 36,
+        37, 40, 41, 44, 45, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,
+    ];
+    let mut notes = repeated_chord(&[48, 60, 64, 67], 12);
+    notes.extend((0..12).map(|i| pitched(72, 12.0 + i as f32, 0.5)));
+    let out = played_with_roots(&notes, 24.0, None, &chance_on(50, 40, true));
+    let sources: Vec<usize> = out.iter().map(|n| n.source).collect();
+    assert_eq!(sources, BEFORE);
 }

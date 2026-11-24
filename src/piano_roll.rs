@@ -503,9 +503,9 @@ pub struct PanelResult {
     /// caller sounds it and releases whatever it held before, so a closed
     /// window or a changed instrument can't strand a note.
     pub held_piano_key: Option<u8>,
-    /// A Print entry the performance pane's foot picked: the caller writes the printed clip
-    /// after its window loop (`print_midi_clip`), as it touches the library.
-    pub print: Option<crate::midi_performance::PrintKind>,
+    /// The performance pane's Print was clicked: the caller writes the printed clip after its
+    /// window loop (`print_midi_clip`), as it touches the library.
+    pub print: bool,
 }
 
 /// How long an edit's note preview rings before being released; a new

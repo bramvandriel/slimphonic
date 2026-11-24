@@ -5,11 +5,11 @@
 
 use crate::edit_history::{GestureEdge, WorkingCopy};
 use crate::midi_performance::{
-    MidiEffects, Performance, PrintKind, StrumDirection, ARP_RANGE, CHANCE, CHANCE_DEFAULT,
-    CHANCE_SKEW, FLAM_ABOVE, FLAM_LEVEL, FLAM_LEVEL_DEFAULT, FLAM_TIME, FLAM_TIME_DEFAULT,
-    HUMANIZE_LENGTH, HUMANIZE_PAN, HUMANIZE_RELEASE_VELOCITY, HUMANIZE_TIMING, HUMANIZE_TUNING,
-    HUMANIZE_VELOCITY, QUARTER_STEP, STRUM_SPEED, STRUM_SPEED_DEFAULT, VELOCITY_OFFSET,
-    VELOCITY_RANGE, VELOCITY_RANGE_DEFAULT,
+    MidiEffects, Performance, StrumDirection, ARP_RANGE, CHANCE, CHANCE_DEFAULT, CHANCE_SKEW,
+    FLAM_ABOVE, FLAM_LEVEL, FLAM_LEVEL_DEFAULT, FLAM_TIME, FLAM_TIME_DEFAULT, HUMANIZE_LENGTH,
+    HUMANIZE_PAN, HUMANIZE_RELEASE_VELOCITY, HUMANIZE_TIMING, HUMANIZE_TUNING, HUMANIZE_VELOCITY,
+    QUARTER_STEP, STRUM_SPEED, STRUM_SPEED_DEFAULT, VELOCITY_OFFSET, VELOCITY_RANGE,
+    VELOCITY_RANGE_DEFAULT,
 };
 use crate::ui::widgets::{
     checkbox_ui, dropdown, pill_button, pill_toggle, styled_pane, widget_state_scope_why,
@@ -43,12 +43,12 @@ pub(super) struct PaneView<'a> {
 }
 
 /// What the pane hands back: an edit of the clip's settings, the Played view toggle's
-/// state after this frame (view state: no undo step, no edit) and a Print entry picked (the
-/// app writes the printed clip; the pane changes nothing for it).
+/// state after this frame (view state: no undo step, no edit) and whether Print was clicked
+/// (the app writes the printed clip; the pane changes nothing for it).
 pub(super) struct PaneOutput {
     pub(super) edit: Option<PaneEdit>,
     pub(super) played_view: bool,
-    pub(super) print: Option<PrintKind>,
+    pub(super) print: bool,
 }
 
 /// The settings after this frame's edits, and how they were reached: `Begin` or `Instant`
@@ -179,7 +179,7 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
     let checkbox_room = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
     let pane_height = (ui.available_height() - checkbox_room).max(0.0);
     let mut played_view = view.played_view;
-    let mut print = None;
+    let mut print = false;
     styled_pane(ui, pane_height, Some(PANE_WIDTH), |ui| {
         ui.vertical(|ui| {
             // So the rows span the fixed-width pane.
@@ -680,13 +680,8 @@ impl Amount<'_> {
 
 /// The pane's foot, two lines at its bottom: Vary per pass and the dice, which rolls a new
 /// seed, then the Played view toggle (how the grid draws, not a setting) and the Print
-/// dropdown, both inactive while the panel leaves the notes as written.
-fn foot(
-    ui: &mut egui::Ui,
-    editor: &mut Editor,
-    played_view: &mut bool,
-    print: &mut Option<PrintKind>,
-) {
+/// pill, both inactive while the panel leaves the notes as written.
+fn foot(ui: &mut egui::Ui, editor: &mut Editor, played_view: &mut bool, print: &mut bool) {
     let vary = editor.performance.vary_per_pass;
     let neutral = editor.performance.is_neutral();
     // Laid out from the bottom up, under the rows' scroll area.
@@ -709,7 +704,7 @@ fn foot(
             if toggle.clicked() {
                 *played_view = !shown;
             }
-            print_dropdown(ui, &editor.performance, print);
+            print_button(ui, &editor.performance, print);
         });
         let settings_line = ui.horizontal(|ui| {
             let toggle = pill_toggle(ui, "Vary per pass", vary).on_hover_text(
@@ -736,68 +731,28 @@ fn foot(
     GEOMETRY.note(ui.ctx(), "foot", _foot.inner);
 }
 
-/// The Print dropdown: "Print" writes the clip as it plays into plain notes, "Print without
-/// Arp" only what Chance decided (offered while the Arp is on and Vary per pass off).
-fn print_dropdown(ui: &mut egui::Ui, performance: &Performance, print: &mut Option<PrintKind>) {
-    let without_arp_why = if performance.arp.is_neutral() {
-        "The Arp is off: Print writes everything the panel plays"
-    } else {
-        "Vary per pass is on: each pass skips other notes, so no one copy holds them"
-    };
+/// The Print pill: writes the clip as it plays into plain notes, inactive while the panel
+/// leaves the notes as written.
+fn print_button(ui: &mut egui::Ui, performance: &Performance, print: &mut bool) {
     widget_state_scope_why(
         ui,
         WidgetState::active_if(performance.offers_print()),
         "The panel changes no note: there is nothing to print",
         |ui| {
-            let _dropdown = dropdown(ui, "print", DropdownOpts::new("Print"), |ui| {
-                let flat = ui.selectable_label(false, "Print").on_hover_text(
-                    "Write this clip as it plays into a new clip of plain notes, played here \
-                     instead (the original stays in the Clips tab)",
-                );
-                #[cfg(test)]
-                GEOMETRY.note(ui.ctx(), "print_flat", flat.rect);
-                if flat.clicked() {
-                    *print = Some(PrintKind::Flat);
-                }
-                let without_arp = widget_state_scope_why(
-                    ui,
-                    WidgetState::active_if(performance.offers_print_without_arp()),
-                    without_arp_why,
-                    |ui| {
-                        ui.selectable_label(false, "Print without Arp")
-                            .on_hover_text(
-                            "Write the notes Chance keeps into a new clip, played here instead; \
-                             the Arp and the sections after it stay live",
-                        )
-                    },
-                );
-                #[cfg(test)]
-                GEOMETRY.note(ui.ctx(), "print_without_arp", without_arp.rect);
-                if without_arp.clicked() {
-                    *print = Some(PrintKind::WithoutArp);
-                }
-            })
-            .response
-            .on_hover_text("Print: turn what the panel plays into notes of a new clip");
+            let _print = pill_button(ui, "Print").on_hover_text(
+                "Write this clip as it plays into a new clip of plain notes, played here \
+                 instead (the original stays in the Clips tab)",
+            );
             #[cfg(test)]
-            GEOMETRY.note(ui.ctx(), "print", _dropdown.rect);
+            GEOMETRY.note(ui.ctx(), "print", _print.rect);
+            *print |= _print.clicked();
         },
     );
 }
 
-/// Velocity: Range around the clip's average velocity (or its stored centre, with a Reset
-/// centre pill on a line of its own), then Offset.
+/// Velocity: Range around the clip's average velocity, then Offset.
 fn velocity_row(ui: &mut egui::Ui, editor: &mut Editor) {
     let section = editor.performance.velocity;
-    let range_hover = match section.centre {
-        Some(centre) => format!(
-            "Range: how far each velocity moves from the centre, fixed at {centre:.1} (0% makes \
-             them all equal, 200% doubles their spread)"
-        ),
-        None => "Range: how far each velocity moves from the clip's average (0% makes them all \
-                 equal, 200% doubles their spread)"
-            .to_string(),
-    };
     section_row(
         ui,
         "Velocity",
@@ -811,7 +766,9 @@ fn velocity_row(ui: &mut egui::Ui, editor: &mut Editor) {
                 format: KnobFormat::Percent {
                     hundred_percent_at: 1.0,
                 },
-                hover: range_hover.as_str(),
+                hover:
+                    "Range: how far each velocity moves from the clip's average (0% makes them all \
+                        equal, 200% doubles their spread)",
                 accent: ui.visuals().selection.bg_fill,
                 size: KNOB_SIZE,
                 value_in_centre: true,
@@ -847,18 +804,6 @@ fn velocity_row(ui: &mut egui::Ui, editor: &mut Editor) {
             }
         },
     );
-    if let Some(centre) = section.centre {
-        continuation_line(ui, |ui| {
-            let reset = pill_button(ui, "Reset centre").on_hover_text(format!(
-                "Use the average velocity of this clip's notes again; now fixed at {centre:.1}"
-            ));
-            #[cfg(test)]
-            GEOMETRY.note(ui.ctx(), "reset_centre", reset.rect);
-            if reset.clicked() {
-                editor.change(GestureEdge::Instant, |p, _| p.velocity.centre = None);
-            }
-        });
-    }
 }
 
 /// One section's row: its title (hovering says what the section does) and its `controls` on

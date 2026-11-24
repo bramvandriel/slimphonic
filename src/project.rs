@@ -813,7 +813,6 @@ pub struct HumanizeData {
 pub struct VelocityData {
     pub range: f32,
     pub offset: i32,
-    pub centre: Option<f32>,
 }
 
 /// One expression of one note; see `midi_clip::NoteExpression`. `note_id`
@@ -1919,11 +1918,7 @@ fn clamp_warn(value: i32, min: i32, max: i32, what: &str, warnings: &mut LoadWar
 }
 
 pub(crate) fn performance_to_data(p: &Performance) -> PerformanceData {
-    let Velocity {
-        range,
-        offset,
-        centre,
-    } = p.velocity;
+    let Velocity { range, offset } = p.velocity;
     let Humanize {
         timing,
         length,
@@ -1951,7 +1946,6 @@ pub(crate) fn performance_to_data(p: &Performance) -> PerformanceData {
         velocity: VelocityData {
             range,
             offset: offset.into(),
-            centre,
         },
     }
 }
@@ -1967,7 +1961,6 @@ pub(crate) fn performance_from_data(
     let v = d.velocity;
     let range = &midi_performance::VELOCITY_RANGE;
     let offset = &midi_performance::VELOCITY_OFFSET;
-    let centre = &midi_performance::VELOCITY_CENTRE;
     let h = d.humanize;
     let humanize_what = |value: &str| format!("MIDI clip {clip:?}: Humanize {value}");
     let amount = |value: i32, range: &RangeInclusive<u8>, name: &str, w: &mut LoadWarnings| {
@@ -2117,11 +2110,6 @@ pub(crate) fn performance_from_data(
                 warnings,
             ),
             offset: int_in(v.offset, offset.clone(), &what("offset"), warnings),
-            centre: v.centre.map(|c| {
-                // 64: an empty clip's centre, for a value that is no number.
-                let bounds = (*centre.start(), *centre.end());
-                lfo_number(c, bounds, 64.0, &what("centre"), warnings)
-            }),
         },
     }
 }

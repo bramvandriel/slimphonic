@@ -6,7 +6,7 @@ use super::*;
 use crate::audio::CurvedNote;
 use crate::clip_placement::PlacementLength;
 use crate::midi_clip::{ExpressionPoint, MidiNote, NoteExpression, NoteExpressionKind};
-use crate::midi_performance::{self, MidiEffects, Performance, PrintKind};
+use crate::midi_performance::{self, MidiEffects, Performance};
 
 fn app() -> SlimphonicApp {
     SlimphonicApp::new(egui::Context::default(), None, None)
@@ -195,7 +195,7 @@ fn print_of_a_clip_with_every_section_on_publishes_the_same_notes_and_writes_a_n
     assert!(before.len() > 20, "the panel plays {} notes", before.len());
     let source = rig.clip(CLIP).performance.clone();
 
-    rig.app.print_midi_clip(CLIP, PrintKind::Flat);
+    rig.app.print_midi_clip(CLIP);
 
     let printed = rig.printed_id();
     assert_ne!(printed, CLIP);
@@ -226,7 +226,7 @@ fn print_of_a_looped_cropped_placement_writes_every_pass_without_loop_markers_at
     let before = rig.published();
     let start = rig.placement().start_beat;
 
-    rig.app.print_midi_clip(CLIP, PrintKind::Flat);
+    rig.app.print_midi_clip(CLIP);
 
     assert_same_sound(&before, &rig.published());
     let printed = rig.clip(rig.printed_id());
@@ -254,7 +254,7 @@ fn only_the_editors_placement_switches_and_the_original_stays_in_the_library() {
     rig.app.create_midi_instance(rig.track, CLIP, 40.0);
     let other_before = published(&rig.app, other);
 
-    rig.app.print_midi_clip(CLIP, PrintKind::Flat);
+    rig.app.print_midi_clip(CLIP);
 
     let printed = rig.printed_id();
     assert_ne!(printed, CLIP);
@@ -278,7 +278,7 @@ fn print_is_one_undo_step_that_undo_and_redo_take_back_and_bring_back() {
     let clips = rig.app.midi_library.len();
     let depth = rig.app.undo.undo_stack.len();
 
-    rig.app.print_midi_clip(CLIP, PrintKind::Flat);
+    rig.app.print_midi_clip(CLIP);
     let printed = rig.printed_id();
     assert_eq!(rig.app.undo.undo_stack.len(), depth + 1, "one step");
     assert_eq!(rig.app.midi_library.len(), clips + 1);
@@ -316,7 +316,7 @@ fn passes_rig(count: usize) -> Rig {
 #[test]
 fn three_thousand_notes_over_64_passes_print_and_five_thousand_refuse_with_the_count() {
     let mut rig = passes_rig(3000);
-    rig.app.print_midi_clip(CLIP, PrintKind::Flat);
+    rig.app.print_midi_clip(CLIP);
     let printed = rig.clip(rig.printed_id());
     assert_eq!(printed.notes.len(), 192_000);
     assert!(printed.notes.len() <= PRINT_NOTE_LIMIT);
@@ -324,7 +324,7 @@ fn three_thousand_notes_over_64_passes_print_and_five_thousand_refuse_with_the_c
     let mut rig = passes_rig(5000);
     let clips = rig.app.midi_library.len();
     let depth = rig.app.undo.undo_stack.len();
-    rig.app.print_midi_clip(CLIP, PrintKind::Flat);
+    rig.app.print_midi_clip(CLIP);
     assert_eq!(
         rig.app.status.text(),
         Some("Print would write 320,000 notes; the limit is 200,000")
@@ -333,95 +333,6 @@ fn three_thousand_notes_over_64_passes_print_and_five_thousand_refuse_with_the_c
     assert_eq!(rig.app.midi_library.len(), clips);
     assert_eq!(rig.app.undo.undo_stack.len(), depth);
     assert!(rig.clip(CLIP).show_piano_roll, "the editor stays open");
-}
-
-/// Velocities 70, 71 and 71 by turns, a mean of a fraction (70.65 over the 20 notes), so
-/// a centre stored rounded would sound different at Range 55 %.
-fn without_arp_rig() -> Rig {
-    let mut notes = song_notes();
-    for (i, n) in notes.iter_mut().enumerate() {
-        n.velocity = if i % 3 == 0 { 70 } else { 71 };
-    }
-    let mut rig = rig(notes, (0.0, 8.0), 2.0, Some(30.0));
-    let clip = rig
-        .app
-        .midi_library
-        .iter_mut()
-        .find(|c| c.id == CLIP)
-        .unwrap();
-    let mean = clip
-        .notes
-        .iter()
-        .map(|n| f32::from(n.velocity))
-        .sum::<f32>()
-        / 20.0;
-    assert_ne!(mean, mean.round(), "a mean between two velocities");
-    clip.performance.chance.chance = 55;
-    rig
-}
-
-#[test]
-fn print_without_arp_keeps_loop_and_trim_drops_what_chance_skips_stores_the_centre_and_sounds_the_same(
-) {
-    let mut rig = without_arp_rig();
-    let before = rig.published();
-    let source = rig.clip(CLIP).snapshot_clone();
-    let skips = midi_performance::chance_skips(
-        &source.notes,
-        source.loop_region(),
-        &source.performance,
-        None,
-    );
-    let kept: Vec<MidiNote> = source
-        .notes
-        .iter()
-        .zip(&skips)
-        .filter(|(_, s)| !**s)
-        .map(|(n, _)| n.clone())
-        .collect();
-    assert!(
-        !kept.is_empty() && kept.len() < source.notes.len(),
-        "Chance skips some notes"
-    );
-
-    rig.app.print_midi_clip(CLIP, PrintKind::WithoutArp);
-
-    let printed = rig.clip(rig.printed_id());
-    assert_eq!(*printed.notes, kept);
-    assert_eq!(printed.loop_markers(), (0.0, 8.0));
-    assert_eq!(rig.placement().trim_start, 2.0);
-    let p = &printed.performance;
-    assert!(!p.arp.is_neutral() && p.chance.is_neutral());
-    assert_eq!(p.seed, source.performance.seed);
-    let centre = p.velocity.centre.expect("a stored centre");
-    assert_eq!(centre, source.performance.velocity.centre(&source.notes));
-    assert_ne!(centre, centre.round(), "the exact mean, {centre}");
-    assert_eq!(p.velocity.range, 0.55);
-    assert_eq!(p.strum, source.performance.strum);
-    assert_same_sound(&before, &rig.published());
-}
-
-#[test]
-fn print_without_arp_is_not_offered_with_vary_per_pass_on_or_the_arp_off() {
-    for change in [
-        (|p: &mut Performance| p.vary_per_pass = true) as fn(&mut Performance),
-        |p| p.arp.pattern = None,
-    ] {
-        let mut rig = without_arp_rig();
-        let clip = rig
-            .app
-            .midi_library
-            .iter_mut()
-            .find(|c| c.id == CLIP)
-            .unwrap();
-        change(&mut clip.performance);
-        assert!(!clip.performance.offers_print_without_arp());
-        let (clips, depth) = (rig.app.midi_library.len(), rig.app.undo.undo_stack.len());
-        rig.app.print_midi_clip(CLIP, PrintKind::WithoutArp);
-        assert_eq!(rig.printed_id(), CLIP);
-        assert_eq!(rig.app.midi_library.len(), clips);
-        assert_eq!(rig.app.undo.undo_stack.len(), depth);
-    }
 }
 
 #[test]
@@ -433,7 +344,7 @@ fn an_unplaced_clip_prints_to_a_new_unplaced_clip_and_the_editor_moves_to_it() {
     app.midi_library.push(clip);
     app.open_midi_clip_piano_roll(CLIP, None);
 
-    app.print_midi_clip(CLIP, PrintKind::Flat);
+    app.print_midi_clip(CLIP);
 
     let printed = app.midi_library.last().unwrap();
     assert_ne!(printed.id, CLIP);
@@ -441,47 +352,4 @@ fn an_unplaced_clip_prints_to_a_new_unplaced_clip_and_the_editor_moves_to_it() {
     assert!(printed.show_piano_roll && printed.editor_instance.is_none());
     assert!(app.tracks.iter().all(|t| t.midi_instances.is_empty()));
     assert!(!app.midi_library[0].show_piano_roll);
-}
-
-/// A folder for one save, removed when the test ends however it ends.
-struct TempProject(std::path::PathBuf);
-
-impl TempProject {
-    fn new(name: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("slimphonic_print_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for TempProject {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-#[test]
-fn a_clip_printed_without_arp_saved_and_reopened_plays_the_same_with_its_exact_centre() {
-    crate::settings::with_temp_config_home(|| {
-        let mut rig = without_arp_rig();
-        rig.app.print_midi_clip(CLIP, PrintKind::WithoutArp);
-        let centre = rig.clip(rig.printed_id()).performance.velocity.centre;
-        assert!(centre.is_some_and(|c| c != c.round()), "{centre:?}");
-        let before = rig.published();
-        let dir = TempProject::new("reopen");
-        rig.app.save_project_as(dir.0.clone()).expect("save as");
-
-        let mut reopened = app();
-        reopened.open_project(dir.0.clone()).expect("open");
-        let after = published(&reopened, rig.track);
-        assert_eq!(after, before);
-        let printed = reopened
-            .midi_library
-            .iter()
-            .find(|c| c.name == "Riff printed")
-            .unwrap();
-        assert_eq!(printed.performance.velocity.centre, centre);
-    });
 }
