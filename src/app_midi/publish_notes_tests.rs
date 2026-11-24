@@ -290,7 +290,6 @@ fn equalised_track(offset: i8) -> (SlimphonicApp, usize) {
     }
     let p = &mut app.midi_library[0].performance;
     p.enabled = true;
-    p.velocity.enabled = true;
     p.velocity.range = 0.0;
     p.velocity.offset = offset;
     (app, idx)
@@ -306,8 +305,7 @@ fn a_neutral_clip_publishes_the_written_notes_bit_for_bit() {
     // The master switch on with every section off is still neutral, as is the reverse.
     for (master, velocity) in [(false, false), (true, false), (false, true)] {
         app.midi_library[0].performance.enabled = master;
-        app.midi_library[0].performance.velocity.enabled = velocity;
-        app.midi_library[0].performance.velocity.range = 0.0;
+        app.midi_library[0].performance.velocity.range = if velocity { 0.0 } else { 1.0 };
         let inst = &app.tracks[idx].midi_instances[0];
         let performed = crate::instance_performed_notes(inst, &app.midi_library, 4.0, app.key);
         assert_eq!(
@@ -378,7 +376,6 @@ fn the_same_clip_placed_twice_humanizes_alike_pass_for_pass() {
     let p = &mut clip.performance;
     p.enabled = true;
     p.vary_per_pass = true;
-    p.humanize.enabled = true;
     p.humanize.timing = *crate::midi_performance::HUMANIZE_TIMING.end();
     p.humanize.velocity = *crate::midi_performance::HUMANIZE_VELOCITY.end();
     for inst in &mut app.tracks[idx].midi_instances {
@@ -468,7 +465,7 @@ fn changing_one_clips_settings_performs_only_that_clips_placements_again() {
     app.publish_midi_notes(4.0);
     let first = placement_performs();
     app.midi_library[0].performance.enabled = true;
-    app.midi_library[0].performance.velocity.enabled = true;
+    app.midi_library[0].performance.velocity.offset = 5;
     app.publish_midi_notes(4.0);
     assert_eq!(
         placement_performs() - first,
@@ -505,8 +502,7 @@ fn a_strummed_chord_reaches_the_song_build_with_shifted_starts_and_the_views_kee
     }
     let p = &mut app.midi_library[0].performance;
     p.enabled = true;
-    p.strum.enabled = true;
-    p.strum.direction = StrumDirection::Up;
+    p.strum.direction = Some(StrumDirection::Up);
     p.strum.speed = 40;
     app.publish_midi_notes(4.0);
     let step = 0.4 * QUARTER_STEP;
@@ -534,7 +530,6 @@ fn the_song_build_holds_the_grace_notes_and_the_views_do_not() {
     let (mut app, idx) = one_track(&[1.0, 2.0]);
     let p = &mut app.midi_library[0].performance;
     p.enabled = true;
-    p.flam.enabled = true;
     p.flam.time = 20;
     app.publish_midi_notes(4.0);
     let mut played = starts(&app, idx);
@@ -564,8 +559,7 @@ fn the_song_build_holds_the_arpeggiated_steps_and_the_views_keep_the_written_not
     }
     let p = &mut app.midi_library[0].performance;
     p.enabled = true;
-    p.arp.enabled = true;
-    p.arp.pattern = arp_patterns::Pattern::Up;
+    p.arp.pattern = Some(arp_patterns::Pattern::Up);
     p.arp.rate = 4;
     app.publish_midi_notes(4.0);
     let mut played: Vec<(f32, u8, f32)> = app.tracks[idx].track.midi_notes.with_published(|s| {
@@ -602,7 +596,6 @@ fn a_key_change_republishes_a_clip_that_protects_roots_and_no_other() {
         let (mut app, _) = one_track(&[0.0, 0.0, 0.0]);
         let chance = &mut app.midi_library[0].performance;
         chance.enabled = true;
-        chance.chance.enabled = true;
         chance.chance.chance = 50;
         chance.chance.protect_root = protects;
         app.publish_midi_notes(4.0);

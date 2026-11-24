@@ -698,7 +698,6 @@ pub struct PerformanceData {
 /// Mirrors `midi_performance::Chance`.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct ChanceData {
-    pub enabled: bool,
     pub chance: i32,
     pub skew: i32,
     pub protect_root: bool,
@@ -712,24 +711,23 @@ impl Default for ChanceData {
 
 fn chance_to_data(c: Chance) -> ChanceData {
     let Chance {
-        enabled,
         chance,
         skew,
         protect_root,
     } = c;
     ChanceData {
-        enabled,
         chance: chance.into(),
         skew: skew.into(),
         protect_root,
     }
 }
 
-/// Mirrors `midi_performance::Arp`; the pattern by its `arp_patterns::Pattern::id`.
+/// Mirrors `midi_performance::Arp`; the pattern by its `arp_patterns::Pattern::id`, absent
+/// for Off.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ArpData {
-    pub enabled: bool,
-    pub pattern: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
     pub rate: i64,
     pub range: i32,
 }
@@ -742,24 +740,23 @@ impl Default for ArpData {
 
 fn arp_to_data(a: Arp) -> ArpData {
     let Arp {
-        enabled,
         pattern,
         rate,
         range,
     } = a;
     ArpData {
-        enabled,
-        pattern: pattern.id().to_string(),
+        pattern: pattern.map(|p| p.id().to_string()),
         rate: rate.into(),
         range: range.into(),
     }
 }
 
-/// Mirrors `midi_performance::Strum`; the direction by its `StrumDirection::id`.
+/// Mirrors `midi_performance::Strum`; the direction by its `StrumDirection::id`, absent
+/// for Off.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct StrumData {
-    pub enabled: bool,
-    pub direction: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
     pub speed: i32,
 }
 
@@ -770,14 +767,9 @@ impl Default for StrumData {
 }
 
 fn strum_to_data(s: Strum) -> StrumData {
-    let Strum {
-        enabled,
-        direction,
-        speed,
-    } = s;
+    let Strum { direction, speed } = s;
     StrumData {
-        enabled,
-        direction: direction.id().to_string(),
+        direction: direction.map(|d| d.id().to_string()),
         speed: speed.into(),
     }
 }
@@ -785,7 +777,6 @@ fn strum_to_data(s: Strum) -> StrumData {
 /// Mirrors `midi_performance::Flam`.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct FlamData {
-    pub enabled: bool,
     pub time: i32,
     pub level: i32,
     pub above: i32,
@@ -798,14 +789,8 @@ impl Default for FlamData {
 }
 
 fn flam_to_data(f: Flam) -> FlamData {
-    let Flam {
-        enabled,
-        time,
-        level,
-        above,
-    } = f;
+    let Flam { time, level, above } = f;
     FlamData {
-        enabled,
         time: time.into(),
         level: level.into(),
         above: above.into(),
@@ -815,7 +800,6 @@ fn flam_to_data(f: Flam) -> FlamData {
 /// Mirrors `midi_performance::Humanize`.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct HumanizeData {
-    pub enabled: bool,
     pub timing: i32,
     pub length: i32,
     pub velocity: i32,
@@ -827,7 +811,6 @@ pub struct HumanizeData {
 /// Mirrors `midi_performance::Velocity`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct VelocityData {
-    pub enabled: bool,
     pub range: f32,
     pub offset: i32,
     pub centre: Option<f32>,
@@ -1937,13 +1920,11 @@ fn clamp_warn(value: i32, min: i32, max: i32, what: &str, warnings: &mut LoadWar
 
 pub(crate) fn performance_to_data(p: &Performance) -> PerformanceData {
     let Velocity {
-        enabled,
         range,
         offset,
         centre,
     } = p.velocity;
     let Humanize {
-        enabled: humanize_on,
         timing,
         length,
         velocity,
@@ -1960,7 +1941,6 @@ pub(crate) fn performance_to_data(p: &Performance) -> PerformanceData {
         strum: strum_to_data(p.strum),
         flam: flam_to_data(p.flam),
         humanize: HumanizeData {
-            enabled: humanize_on,
             timing: timing.into(),
             length: length.into(),
             velocity: velocity.into(),
@@ -1969,7 +1949,6 @@ pub(crate) fn performance_to_data(p: &Performance) -> PerformanceData {
             tuning: tuning.into(),
         },
         velocity: VelocityData {
-            enabled,
             range,
             offset: offset.into(),
             centre,
@@ -1995,7 +1974,6 @@ pub(crate) fn performance_from_data(
         int_in(value, range.clone(), &humanize_what(name), w)
     };
     let humanize = Humanize {
-        enabled: h.enabled,
         timing: amount(
             h.timing,
             &midi_performance::HUMANIZE_TIMING,
@@ -2031,7 +2009,6 @@ pub(crate) fn performance_from_data(
     let chance_what = |value: &str| format!("MIDI clip {clip:?}: Chance {value}");
     let c = d.chance;
     let chance = Chance {
-        enabled: c.enabled,
         chance: int_in(
             c.chance,
             midi_performance::CHANCE,
@@ -2048,13 +2025,15 @@ pub(crate) fn performance_from_data(
     };
     let arp_what = |value: &str| format!("MIDI clip {clip:?}: Arp {value}");
     let a = d.arp;
-    let pattern = arp_patterns::Pattern::from_id(&a.pattern).unwrap_or_else(|| {
-        warnings.push(format!(
-            "{} \"{}\", using Up",
-            arp_what("has an unknown pattern"),
-            a.pattern
-        ));
-        arp_patterns::Pattern::Up
+    let pattern = a.pattern.as_deref().and_then(|id| {
+        let pattern = arp_patterns::Pattern::from_id(id);
+        if pattern.is_none() {
+            warnings.push(format!(
+                "{} \"{id}\", using Off",
+                arp_what("has an unknown pattern")
+            ));
+        }
+        pattern
     });
     let rate = crate::GRID_OPTIONS
         .into_iter()
@@ -2069,7 +2048,6 @@ pub(crate) fn performance_from_data(
             midi_performance::ARP_RATE_DEFAULT
         });
     let arp = Arp {
-        enabled: a.enabled,
         pattern,
         rate,
         range: int_in(
@@ -2080,16 +2058,17 @@ pub(crate) fn performance_from_data(
         ),
     };
     let strum_what = |value: &str| format!("MIDI clip {clip:?}: Strum {value}");
-    let direction = StrumDirection::from_id(&d.strum.direction).unwrap_or_else(|| {
-        warnings.push(format!(
-            "{} \"{}\", using Up",
-            strum_what("has an unknown direction"),
-            d.strum.direction
-        ));
-        StrumDirection::Up
+    let direction = d.strum.direction.as_deref().and_then(|id| {
+        let direction = StrumDirection::from_id(id);
+        if direction.is_none() {
+            warnings.push(format!(
+                "{} \"{id}\", using Off",
+                strum_what("has an unknown direction")
+            ));
+        }
+        direction
     });
     let strum = Strum {
-        enabled: d.strum.enabled,
         direction,
         speed: int_in(
             d.strum.speed,
@@ -2101,7 +2080,6 @@ pub(crate) fn performance_from_data(
     let flam_what = |value: &str| format!("MIDI clip {clip:?}: Flam {value}");
     let f = d.flam;
     let flam = Flam {
-        enabled: f.enabled,
         time: int_in(
             f.time,
             midi_performance::FLAM_TIME,
@@ -2131,7 +2109,6 @@ pub(crate) fn performance_from_data(
         flam,
         humanize,
         velocity: Velocity {
-            enabled: v.enabled,
             range: lfo_number(
                 v.range,
                 (*range.start(), *range.end()),

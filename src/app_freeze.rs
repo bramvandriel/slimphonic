@@ -2594,7 +2594,6 @@ mod tests {
             let mut r = rig();
             let chance = &mut r.app.midi_library[0].performance;
             chance.enabled = true;
-            chance.chance.enabled = true;
             chance.chance.chance = 50;
             chance.chance.protect_root = protects;
             r.freeze(TapPoint::Dry);

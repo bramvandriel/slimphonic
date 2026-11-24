@@ -102,7 +102,7 @@ impl SlimphonicApp {
                 );
                 let mut performance = clip.performance.clone();
                 // Applied: the notes it skipped are gone.
-                performance.chance.enabled = false;
+                performance.chance.chance = midi_performance::CHANCE_DEFAULT;
                 // The removed notes would move the average Velocity works around.
                 performance.velocity.centre = Some(performance.velocity.centre(&clip.notes));
                 Printed {

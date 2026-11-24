@@ -69,14 +69,12 @@ fn song_notes() -> Vec<MidiNote> {
 /// Every section on, with Velocity's Range off 100 % so the centre matters.
 fn every_section(performance: &mut Performance) {
     performance.enabled = true;
-    performance.chance.enabled = true;
     performance.chance.chance = 70;
     performance.chance.skew = 30;
-    performance.arp.enabled = true;
-    performance.strum.enabled = true;
-    performance.flam.enabled = true;
+    performance.arp.pattern = Some(arp_patterns::Pattern::Up);
+    performance.strum.direction = Some(midi_performance::StrumDirection::Up);
+    performance.flam.time = 12;
     performance.humanize = midi_performance::Humanize {
-        enabled: true,
         timing: 10,
         length: 10,
         velocity: 10,
@@ -84,7 +82,6 @@ fn every_section(performance: &mut Performance) {
         pan: 20,
         tuning: 10,
     };
-    performance.velocity.enabled = true;
     performance.velocity.range = 0.55;
     performance.velocity.offset = 3;
 }
@@ -312,7 +309,6 @@ fn passes_rig(count: usize) -> Rig {
         .unwrap();
     clip.performance = Performance::new(CLIP);
     clip.performance.enabled = true;
-    clip.performance.velocity.enabled = true;
     clip.performance.velocity.offset = 1;
     rig
 }
@@ -395,7 +391,7 @@ fn print_without_arp_keeps_loop_and_trim_drops_what_chance_skips_stores_the_cent
     assert_eq!(printed.loop_markers(), (0.0, 8.0));
     assert_eq!(rig.placement().trim_start, 2.0);
     let p = &printed.performance;
-    assert!(p.arp.enabled && !p.chance.enabled);
+    assert!(!p.arp.is_neutral() && p.chance.is_neutral());
     assert_eq!(p.seed, source.performance.seed);
     let centre = p.velocity.centre.expect("a stored centre");
     assert_eq!(centre, source.performance.velocity.centre(&source.notes));
@@ -409,7 +405,7 @@ fn print_without_arp_keeps_loop_and_trim_drops_what_chance_skips_stores_the_cent
 fn print_without_arp_is_not_offered_with_vary_per_pass_on_or_the_arp_off() {
     for change in [
         (|p: &mut Performance| p.vary_per_pass = true) as fn(&mut Performance),
-        |p| p.arp.enabled = false,
+        |p| p.arp.pattern = None,
     ] {
         let mut rig = without_arp_rig();
         let clip = rig

@@ -57,11 +57,11 @@ pub(crate) const CHORD_WINDOW: f32 = 0.25 * QUARTER_STEP;
 /// Strum's Speed: % of the 1/4 step each tone starts after the one before it.
 pub(crate) const STRUM_SPEED: RangeInclusive<u8> = 1..=50;
 pub(crate) const STRUM_SPEED_DEFAULT: u8 = 10;
-/// Flam's Time: % of the 1/4 step a grace note starts before its note.
-pub(crate) const FLAM_TIME: RangeInclusive<u8> = 4..=32;
-pub(crate) const FLAM_TIME_DEFAULT: u8 = 12;
-/// Flam's Grace level: % of its note's velocity a grace note plays at.
-pub(crate) const FLAM_LEVEL: RangeInclusive<u8> = 10..=90;
+/// Flam's Time: % of the 1/4 step a grace note starts before its note (0: no Flam).
+pub(crate) const FLAM_TIME: RangeInclusive<u8> = 0..=32;
+pub(crate) const FLAM_TIME_DEFAULT: u8 = 0;
+/// Flam's Grace level: % of its note's velocity a grace note plays at (0: no Flam).
+pub(crate) const FLAM_LEVEL: RangeInclusive<u8> = 0..=90;
 pub(crate) const FLAM_LEVEL_DEFAULT: u8 = 50;
 /// Flam's Above: only notes with a velocity above it get a grace note (0: every note).
 pub(crate) const FLAM_ABOVE: RangeInclusive<u8> = 0..=127;
@@ -88,7 +88,6 @@ pub(crate) struct Performance {
 /// Chance: each note plays with a chance, a chord's high or low tones first by the Skew.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Chance {
-    pub(crate) enabled: bool,
     /// Within [`CHANCE`].
     pub(crate) chance: u8,
     /// Within [`CHANCE_SKEW`].
@@ -100,7 +99,6 @@ pub(crate) struct Chance {
 impl Default for Chance {
     fn default() -> Self {
         Self {
-            enabled: false,
             chance: CHANCE_DEFAULT,
             skew: 0,
             protect_root: false,
@@ -110,8 +108,8 @@ impl Default for Chance {
 
 impl Chance {
     /// Every note would play: at 100 % no Skew lowers a tone's chance.
-    fn is_neutral(&self) -> bool {
-        !self.enabled || self.chance == 100
+    pub(crate) fn is_neutral(&self) -> bool {
+        self.chance == 100
     }
 
     /// The chance a tone at `t` in its chord (0 the lowest, 1 the highest, 0.5 a single
@@ -128,8 +126,8 @@ impl Chance {
 /// `1/rate` beat over `range` octaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Arp {
-    pub(crate) enabled: bool,
-    pub(crate) pattern: arp_patterns::Pattern,
+    /// `None`: Off.
+    pub(crate) pattern: Option<arp_patterns::Pattern>,
     /// One of `GRID_OPTIONS`.
     pub(crate) rate: u32,
     /// Within [`ARP_RANGE`].
@@ -139,19 +137,25 @@ pub(crate) struct Arp {
 impl Default for Arp {
     fn default() -> Self {
         Self {
-            enabled: false,
-            pattern: arp_patterns::Pattern::Up,
+            pattern: None,
             rate: ARP_RATE_DEFAULT,
             range: *ARP_RANGE.start(),
         }
     }
 }
 
+impl Arp {
+    /// Off: no pattern is chosen.
+    pub(crate) fn is_neutral(&self) -> bool {
+        self.pattern.is_none()
+    }
+}
+
 /// Strum: the tones of each chord start one after the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Strum {
-    pub(crate) enabled: bool,
-    pub(crate) direction: StrumDirection,
+    /// `None`: Off.
+    pub(crate) direction: Option<StrumDirection>,
     /// Within [`STRUM_SPEED`].
     pub(crate) speed: u8,
 }
@@ -159,10 +163,16 @@ pub(crate) struct Strum {
 impl Default for Strum {
     fn default() -> Self {
         Self {
-            enabled: false,
-            direction: StrumDirection::Up,
+            direction: None,
             speed: STRUM_SPEED_DEFAULT,
         }
+    }
+}
+
+impl Strum {
+    /// Off: no direction is chosen.
+    pub(crate) fn is_neutral(&self) -> bool {
+        self.direction.is_none()
     }
 }
 
@@ -207,7 +217,6 @@ impl StrumDirection {
 /// Flam: a short, softer grace note just before each note, as a drummer plays a flam.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Flam {
-    pub(crate) enabled: bool,
     /// Within [`FLAM_TIME`].
     pub(crate) time: u8,
     /// Within [`FLAM_LEVEL`].
@@ -219,7 +228,6 @@ pub(crate) struct Flam {
 impl Default for Flam {
     fn default() -> Self {
         Self {
-            enabled: false,
             time: FLAM_TIME_DEFAULT,
             level: FLAM_LEVEL_DEFAULT,
             above: 0,
@@ -227,11 +235,17 @@ impl Default for Flam {
     }
 }
 
+impl Flam {
+    /// No grace note comes of it: a Time or a Level of 0.
+    pub(crate) fn is_neutral(&self) -> bool {
+        self.time == 0 || self.level == 0
+    }
+}
+
 /// Humanize: small seeded changes to each note, every amount within its `HUMANIZE_*` range
 /// (all 0 by default).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Humanize {
-    pub(crate) enabled: bool,
     pub(crate) timing: u8,
     pub(crate) length: u8,
     pub(crate) velocity: u8,
@@ -242,9 +256,8 @@ pub(crate) struct Humanize {
 
 impl Humanize {
     /// No amount would move anything.
-    fn is_neutral(&self) -> bool {
+    pub(crate) fn is_neutral(&self) -> bool {
         let Self {
-            enabled,
             timing,
             length,
             velocity,
@@ -252,14 +265,13 @@ impl Humanize {
             pan,
             tuning,
         } = *self;
-        !enabled || [timing, length, velocity, release_velocity, pan, tuning] == [0; 6]
+        [timing, length, velocity, release_velocity, pan, tuning] == [0; 6]
     }
 }
 
 /// Velocity: new = centre + (v - centre) x range + offset.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Velocity {
-    pub(crate) enabled: bool,
     /// Within [`VELOCITY_RANGE`].
     pub(crate) range: f32,
     /// Within [`VELOCITY_OFFSET`].
@@ -273,7 +285,6 @@ pub(crate) struct Velocity {
 impl Default for Velocity {
     fn default() -> Self {
         Self {
-            enabled: false,
             range: VELOCITY_RANGE_DEFAULT,
             offset: 0,
             centre: None,
@@ -282,6 +293,11 @@ impl Default for Velocity {
 }
 
 impl Velocity {
+    /// No velocity would move: a Range of 1 and an Offset of 0.
+    pub(crate) fn is_neutral(&self) -> bool {
+        self.range == 1.0 && self.offset == 0
+    }
+
     /// The centre the Range works around: the stored one, else the written notes' mean.
     pub(crate) fn centre(&self, written: &[MidiNote]) -> f32 {
         self.centre.unwrap_or_else(|| mean_velocity(written))
@@ -289,12 +305,11 @@ impl Velocity {
 
     fn hash_into(&self, hasher: &mut impl Hasher) {
         let Self {
-            enabled,
             range,
             offset,
             centre,
         } = self;
-        (enabled, range.to_bits(), offset, centre.map(f32::to_bits)).hash(hasher);
+        (range.to_bits(), offset, centre.map(f32::to_bits)).hash(hasher);
     }
 }
 
@@ -318,10 +333,10 @@ impl Performance {
     pub(crate) fn is_neutral(&self) -> bool {
         !self.enabled
             || (self.chance.is_neutral()
-                && !self.arp.enabled
-                && !self.strum.enabled
-                && !self.flam.enabled
-                && !self.velocity.enabled
+                && self.arp.is_neutral()
+                && self.strum.is_neutral()
+                && self.flam.is_neutral()
+                && self.velocity.is_neutral()
                 && self.humanize.is_neutral())
     }
 
@@ -361,13 +376,13 @@ impl Performance {
     /// Print without Arp is offered: the Arp is on, and every pass skips alike, so one copy
     /// of the written notes can hold what Chance decided.
     pub(crate) fn offers_print_without_arp(&self) -> bool {
-        self.enabled && self.arp.enabled && !self.vary_per_pass
+        self.enabled && !self.arp.is_neutral() && !self.vary_per_pass
     }
 
     /// What the clip plays depends on the project's key: Protect root names chords in it.
     /// The one rule for every cache and digest the key joins ([`Self::hash_key_into`]).
     pub(crate) fn reads_key(&self) -> bool {
-        self.enabled && self.chance.enabled && self.chance.protect_root
+        self.enabled && !self.chance.is_neutral() && self.chance.protect_root
     }
 
     /// Streams `key` into `hasher` when [`Self::reads_key`], nothing otherwise: a key change
@@ -817,9 +832,9 @@ fn arp(
     use arp_patterns::{Tone, MAX_STEP_TONES};
     // Room for f32 rounding of the step times, far below a step.
     const ROUNDING: f32 = 1e-4;
-    if !section.enabled {
+    let Some(pattern) = section.pattern else {
         return expanded;
-    }
+    };
     let step_len = 1.0 / section.rate.max(1) as f32;
     let range = u16::from(crate::piano_roll::LOW_NOTE)..=u16::from(crate::piano_roll::HIGH_NOTE);
     let end_of = |i: usize| expanded[i].offset + expanded[i].length_beats;
@@ -870,7 +885,7 @@ fn arp(
             let key = *key_tone.get_or_insert(held[0]);
             let random = dice.arp_random(&expanded[key], step);
             let count = arp_patterns::step(
-                section.pattern,
+                pattern,
                 step,
                 held.len(),
                 section.range,
@@ -912,9 +927,9 @@ fn arp(
 /// Alternate turns between them chord by chord, starting Up at each pass; single notes stay
 /// and do not count for Alternate.
 fn strum(mut expanded: Vec<ExpandedNote>, edges: &Edges<'_>, section: &Strum) -> Vec<ExpandedNote> {
-    if !section.enabled {
+    let Some(direction) = section.direction else {
         return expanded;
-    }
+    };
     let step = f32::from(section.speed) / 100.0 * QUARTER_STEP;
     let chords = chords(&expanded);
     let mut pass = None;
@@ -925,7 +940,7 @@ fn strum(mut expanded: Vec<ExpandedNote>, edges: &Edges<'_>, section: &Strum) ->
             pass = Some(this_pass);
             next_up = true;
         }
-        let up = match section.direction {
+        let up = match direction {
             StrumDirection::Up => true,
             StrumDirection::Down => false,
             StrumDirection::Alternate => {
@@ -949,7 +964,7 @@ fn strum(mut expanded: Vec<ExpandedNote>, edges: &Edges<'_>, section: &Strum) ->
 /// curves. A grace note that would start before the placement is dropped; its note plays.
 /// Also which notes are grace notes (empty with Flam off): the Arp adds notes too.
 fn flam(expanded: Vec<ExpandedNote>, section: &Flam) -> (Vec<ExpandedNote>, Vec<bool>) {
-    if !section.enabled {
+    if section.is_neutral() {
         return (expanded, Vec::new());
     }
     let time = f32::from(section.time) / 100.0 * QUARTER_STEP;
@@ -1052,7 +1067,8 @@ fn humanize(
 /// the same pitch. Each grace note's note is the next one ([`flam`]); one walk, in place.
 /// `grace` marks the grace notes, indexed as `notes` before the walk.
 fn keep_grace_notes_before_their_notes(notes: &mut Vec<ExpandedNote>, grace: &[bool]) {
-    let shortest = 0.5 * f32::from(*FLAM_TIME.start()) / 100.0 * QUARTER_STEP;
+    // An active Time is at least 1 %.
+    let shortest = 0.5 / 100.0 * QUARTER_STEP;
     let mut kept = 0;
     for i in 0..notes.len() {
         if grace[i] {
@@ -1088,7 +1104,7 @@ fn velocity(
     written: &[MidiNote],
     section: &Velocity,
 ) -> Vec<ExpandedNote> {
-    if !section.enabled {
+    if section.is_neutral() {
         return expanded;
     }
     let centre = section.centre(written);

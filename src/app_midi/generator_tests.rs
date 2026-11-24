@@ -441,7 +441,6 @@ fn a_duplicate_keeps_the_performance_settings_the_seed_and_the_midi_effects_choi
     let id = app.create_midi_clip(None);
     let source = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     source.performance.enabled = true;
-    source.performance.velocity.enabled = true;
     source.performance.velocity.range = 0.25;
     source.midi_effects = crate::midi_performance::MidiEffects::Bypass;
     let depth = app.undo.undo_stack.len();

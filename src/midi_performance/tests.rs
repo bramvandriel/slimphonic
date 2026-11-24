@@ -59,7 +59,6 @@ fn velocity_on(range: f32, offset: i8, centre: Option<u8>) -> Performance {
     let mut p = Performance::new(1);
     p.enabled = true;
     p.velocity = Velocity {
-        enabled: true,
         range,
         offset,
         centre: centre.map(f32::from),
@@ -173,7 +172,6 @@ fn humanize_on(seed: u64, amounts: [u8; 6]) -> Performance {
     p.enabled = true;
     p.seed = seed;
     p.humanize = Humanize {
-        enabled: true,
         timing,
         length,
         velocity,
@@ -568,8 +566,7 @@ fn strum_on(direction: StrumDirection, speed: u8) -> Performance {
     let mut p = Performance::new(1);
     p.enabled = true;
     p.strum = Strum {
-        enabled: true,
-        direction,
+        direction: Some(direction),
         speed,
     };
     p
@@ -669,8 +666,7 @@ fn strum_then_humanize_is_deterministic_over_100_builds() {
     notes.extend(chord_notes(&[(70, 1.0), (74, 1.02), (77, 1.0)]));
     let mut p = every_amount_at_its_maximum(21);
     p.strum = Strum {
-        enabled: true,
-        direction: StrumDirection::Alternate,
+        direction: Some(StrumDirection::Alternate),
         speed: 30,
     };
     let first = played(&notes, 8.0, None, &p);
@@ -684,7 +680,7 @@ fn with_strum_off_or_the_master_off_nothing_moves() {
     let notes = chord_notes(&[(60, 1.0), (64, 1.0), (67, 1.0)]);
     let written = expand_notes(&notes, 0.0, 4.0, None);
     let mut section_off = strum_on(StrumDirection::Down, 50);
-    section_off.strum.enabled = false;
+    section_off.strum.direction = None;
     let mut master_off = strum_on(StrumDirection::Down, 50);
     master_off.enabled = false;
     for p in [section_off, master_off] {
@@ -718,12 +714,7 @@ fn the_played_view_shows_a_strummed_tone_where_it_plays() {
 fn flam_on(time: u8, level: u8, above: u8) -> Performance {
     let mut p = Performance::new(1);
     p.enabled = true;
-    p.flam = Flam {
-        enabled: true,
-        time,
-        level,
-        above,
-    };
+    p.flam = Flam { time, level, above };
     p
 }
 
@@ -786,7 +777,7 @@ fn with_above_at_100_only_notes_louder_than_100_get_a_grace_note() {
 #[test]
 fn a_grace_notes_velocity_is_never_under_1() {
     let notes = written(&[1, 1, 3, 5]);
-    let out = played(&notes, 4.0, None, &flam_on(12, *FLAM_LEVEL.start(), 0));
+    let out = played(&notes, 4.0, None, &flam_on(12, 10, 0));
     let graces: Vec<u8> = out.iter().filter(|n| n.added).map(|n| n.velocity).collect();
     assert_eq!(
         graces,
@@ -855,9 +846,9 @@ fn flam_after_strum_puts_each_grace_note_before_its_strummed_tone() {
 fn with_flam_off_nothing_is_added() {
     let notes = phrase();
     let mut p = flam_on(12, 50, 0);
-    p.flam.enabled = false;
+    p.flam.time = 0;
     assert!(p.is_neutral());
-    p.velocity.enabled = true;
+    p.velocity.offset = 5;
     assert!(played(&notes, 8.0, None, &p).iter().all(|n| !n.added));
 }
 
@@ -879,7 +870,6 @@ fn the_velocity_section_moves_grace_notes_around_the_written_notes_mean() {
     let notes = written(&[40, 80]);
     let mut p = flam_on(12, 50, 0);
     p.velocity = Velocity {
-        enabled: true,
         range: 0.0,
         offset: 0,
         centre: None,
@@ -932,7 +922,6 @@ fn chance_on(chance: u8, skew: i8, protect_root: bool) -> Performance {
     let mut p = Performance::new(21);
     p.enabled = true;
     p.chance = Chance {
-        enabled: true,
         chance,
         skew,
         protect_root,
@@ -1029,7 +1018,6 @@ fn at_chance_50_and_skew_0_about_half_of_2000_single_notes_play_and_the_same_on_
 fn the_mean_chance_over_a_three_tone_chord_stays_the_chance_at_skew_50() {
     for c in 0..=100u8 {
         let section = Chance {
-            enabled: true,
             chance: c,
             skew: 50,
             protect_root: false,
@@ -1082,8 +1070,7 @@ fn strum_after_chance_strums_only_the_surviving_tones() {
     let notes = repeated_chord(&[48, 60, 64, 67, 72], count);
     let mut p = chance_on(50, 0, false);
     p.strum = Strum {
-        enabled: true,
-        direction: StrumDirection::Up,
+        direction: Some(StrumDirection::Up),
         speed: 10,
     };
     let step = 0.1 * QUARTER_STEP;
@@ -1114,7 +1101,6 @@ fn velocitys_centre_ignores_what_chance_skipped() {
     }
     let mut p = chance_on(50, 100, false);
     p.velocity = Velocity {
-        enabled: true,
         range: 0.0,
         offset: 0,
         centre: None,
@@ -1233,8 +1219,7 @@ fn arp_on(pattern: arp_patterns::Pattern, rate: u32, range: u8) -> Performance {
     let mut p = Performance::new(1);
     p.enabled = true;
     p.arp = Arp {
-        enabled: true,
-        pattern,
+        pattern: Some(pattern),
         rate,
         range,
     };
@@ -1480,7 +1465,7 @@ fn a_tone_no_step_plays_at_its_own_octave_is_listed_as_skipped() {
 fn the_arp_switched_on_makes_the_performance_not_neutral() {
     let mut p = arp_on(arp_patterns::Pattern::Up, 4, 1);
     assert!(!p.is_neutral());
-    p.arp.enabled = false;
+    p.arp.pattern = None;
     assert!(p.is_neutral());
 }
 
@@ -1704,4 +1689,116 @@ fn the_played_view_of_a_chord_change_lists_each_notes_first_step_and_the_rest_as
         .collect();
     assert_eq!(later_es, [1.0, 1.75, 2.25, 3.0, 3.75]);
     assert!(played.skipped.is_empty());
+}
+
+#[test]
+fn default_performance_is_neutral() {
+    let mut p = Performance::new(3);
+    p.enabled = true;
+    assert!(p.is_neutral(), "master on, every section at its default");
+    assert!(p.chance.is_neutral() && p.arp.is_neutral() && p.strum.is_neutral());
+    assert!(p.flam.is_neutral() && p.humanize.is_neutral() && p.velocity.is_neutral());
+}
+
+/// A chord and a run of single notes, so every stage has something it would change.
+fn chord_and_phrase() -> Vec<MidiNote> {
+    let mut notes = chord_notes(&[(60, 1.0), (64, 1.0), (67, 1.0)]);
+    notes.extend(phrase().into_iter().map(|mut n| {
+        n.start_beat += 4.0;
+        n
+    }));
+    notes
+}
+
+#[test]
+fn a_neutral_section_is_bit_identical_to_no_section() {
+    let notes = chord_and_phrase();
+    let written = expand_notes(&notes, 0.0, 16.0, None);
+    // Each stage at a value that does nothing, its other values left set to something.
+    type Set = fn(&mut Performance);
+    let neutral: [(&str, Set); 6] = [
+        ("chance", |p| {
+            p.chance = Chance {
+                chance: 100,
+                skew: 60,
+                protect_root: true,
+            }
+        }),
+        ("arp", |p| {
+            p.arp = Arp {
+                pattern: None,
+                rate: 12,
+                range: 3,
+            }
+        }),
+        ("strum", |p| {
+            p.strum = Strum {
+                direction: None,
+                speed: 50,
+            }
+        }),
+        ("flam time", |p| {
+            p.flam = Flam {
+                time: 0,
+                level: 90,
+                above: 0,
+            }
+        }),
+        ("flam level", |p| {
+            p.flam = Flam {
+                time: 30,
+                level: 0,
+                above: 0,
+            }
+        }),
+        ("velocity", |p| {
+            p.velocity = Velocity {
+                range: 1.0,
+                offset: 0,
+                centre: Some(100.0),
+            }
+        }),
+    ];
+    for (stage, set) in neutral {
+        let mut p = Performance::new(5);
+        p.enabled = true;
+        set(&mut p);
+        assert!(p.is_neutral(), "{stage}");
+        assert_eq!(played(&notes, 16.0, None, &p), written, "{stage}");
+    }
+    let p = humanize_on(5, [0; 6]);
+    assert_eq!(played(&notes, 16.0, None, &p), written, "humanize");
+}
+
+#[test]
+fn flam_time_or_level_zero_adds_no_grace_note() {
+    let notes = phrase();
+    for (time, level) in [(0, 50), (12, 0), (0, 0)] {
+        let p = flam_on(time, level, 0);
+        assert!(p.is_neutral(), "time {time}, level {level}");
+        assert!(played(&notes, 8.0, None, &p).iter().all(|n| !n.added));
+    }
+    assert!(played(&notes, 8.0, None, &flam_on(1, 1, 0))
+        .iter()
+        .any(|n| n.added));
+}
+
+#[test]
+fn a_flam_time_of_1_keeps_its_grace_note_before_its_note() {
+    let mut notes = phrase();
+    notes.push(pitched(80, 0.1, 0.25));
+    for seed in 0..50 {
+        let mut p = every_amount_at_its_maximum(seed);
+        p.flam = flam_on(1, 50, 0).flam;
+        let out = played(&notes, 8.0, None, &p);
+        let pairs = grace_pairs(&out);
+        assert!(!pairs.is_empty(), "seed {seed}: the grace notes stay");
+        for (g, n) in pairs {
+            assert!(
+                g.offset + g.length_beats <= n.offset + 1e-6,
+                "seed {seed}: the grace note of {} sounds into it",
+                n.note
+            );
+        }
+    }
 }

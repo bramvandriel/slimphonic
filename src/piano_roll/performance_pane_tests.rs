@@ -48,7 +48,7 @@ fn undo(clip: &mut MidiClip) {
 
 fn performing(clip: &mut MidiClip) {
     clip.performance.enabled = true;
-    clip.performance.velocity.enabled = true;
+    clip.performance.velocity.offset = 10;
 }
 
 /// A clip whose performance is on, with the pane drawn.
@@ -81,18 +81,6 @@ fn a_drag_on_the_range_knob_is_one_undo_step_however_many_frames_it_lasts() {
     undo(&mut clip);
     assert_eq!(clip.performance.velocity.range, 1.0);
     assert!(!clip.history.can_undo(), "the whole drag was one step");
-}
-
-#[test]
-fn the_velocity_controls_take_no_input_while_velocity_is_off() {
-    let mut clip = MidiClip::new(1, "P".to_string());
-    shown(&mut clip);
-    let mut h = rig(&mut clip);
-    drag_up(&mut h, &mut clip, "velocity_range");
-    drag_up(&mut h, &mut clip, "velocity_offset");
-    let velocity = clip.performance.velocity;
-    assert_eq!((velocity.range, velocity.offset), (1.0, 0));
-    assert!(!clip.history.can_undo());
 }
 
 #[test]
@@ -215,7 +203,7 @@ fn the_elements_of_the_velocity_row_share_one_vertical_centre() {
     performing(&mut clip);
     let h = rig(&mut clip);
     let centre = rect(&h, "row_title").center().y;
-    for part in ["row_switch", "velocity_range", "velocity_offset"] {
+    for part in ["velocity_range", "velocity_offset"] {
         let y = rect(&h, part).center().y;
         assert!(
             (y - centre).abs() <= 0.5,
@@ -241,7 +229,6 @@ fn the_dice_rolls_a_new_seed_as_one_undo_step() {
 fn a_drag_on_a_humanize_knob_is_one_undo_step() {
     let mut clip = MidiClip::new(1, "P".to_string());
     clip.performance.enabled = true;
-    clip.performance.humanize.enabled = true;
     let mut h = rig(&mut clip);
     drag_up(&mut h, &mut clip, "humanize_pan");
     assert_ne!(clip.performance.humanize.pan, 0, "the drag moved Pan");
@@ -349,7 +336,6 @@ fn with_the_played_view_on_a_click_selects_a_moved_note_by_its_outline_only() {
     let mut clip = MidiClip::new(1, "P".to_string());
     *clip.notes = vec![note(1, 60, 1.0, 1.0)];
     clip.performance.enabled = true;
-    clip.performance.humanize.enabled = true;
     clip.performance.humanize.timing = 10;
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     // Played two beats later than written.
@@ -412,23 +398,24 @@ fn a_notes_hover_names_its_played_pan_and_tuning_only_where_they_differ() {
     );
 }
 
+use crate::midi_performance::StrumDirection;
+
 fn strumming(clip: &mut MidiClip) {
     clip.performance.enabled = true;
-    clip.performance.strum.enabled = true;
+    clip.performance.strum.direction = Some(StrumDirection::Up);
 }
 
 #[test]
 fn picking_a_strum_direction_is_one_undo_step() {
-    use crate::midi_performance::StrumDirection;
     let mut clip = MidiClip::new(1, "P".to_string());
     strumming(&mut clip);
     let mut h = rig(&mut clip);
     click(&mut h, &mut clip, "strum_direction");
     h.frame(&mut clip, Vec::new());
     click(&mut h, &mut clip, "strum_down");
-    assert_eq!(clip.performance.strum.direction, StrumDirection::Down);
+    assert_eq!(clip.performance.strum.direction, Some(StrumDirection::Down));
     undo(&mut clip);
-    assert_eq!(clip.performance.strum.direction, StrumDirection::Up);
+    assert_eq!(clip.performance.strum.direction, Some(StrumDirection::Up));
     assert!(!clip.history.can_undo(), "the pick was one step");
 }
 
@@ -456,7 +443,7 @@ fn the_strum_row_fits_the_pane_and_its_elements_share_one_vertical_centre() {
     let pane = rect(&h, "pane");
     let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
     let centre = rect(&h, "Strum title").center().y;
-    for part in ["Strum switch", "strum_direction", "strum_speed"] {
+    for part in ["strum_direction", "strum_speed"] {
         let r = rect(&h, part);
         assert!(
             content.contains_rect(r),
@@ -489,7 +476,7 @@ fn the_strum_speed_hover_names_milliseconds_at_the_given_tempo() {
 
 fn flamming(clip: &mut MidiClip) {
     clip.performance.enabled = true;
-    clip.performance.flam.enabled = true;
+    clip.performance.flam.time = 12;
 }
 
 #[test]
@@ -517,7 +504,7 @@ fn the_flam_row_fits_the_pane_between_strum_and_humanize_and_its_elements_share_
     let pane = rect(&h, "pane");
     let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
     let centre = rect(&h, "Flam title").center().y;
-    for part in ["Flam switch", "flam_time", "flam_level", "flam_above"] {
+    for part in ["flam_time", "flam_level", "flam_above"] {
         let r = rect(&h, part);
         assert!(
             content.contains_rect(r),
@@ -634,7 +621,7 @@ fn a_click_on_an_added_notes_fill_selects_nothing_and_acts_as_on_the_empty_grid(
 
 fn chancing(clip: &mut MidiClip) {
     clip.performance.enabled = true;
-    clip.performance.chance.enabled = true;
+    clip.performance.chance.chance = 50;
 }
 
 #[test]
@@ -680,12 +667,7 @@ fn the_chance_row_sits_above_strum_fits_the_pane_and_its_elements_share_one_vert
     let pane = rect(&h, "pane");
     let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
     let centre = rect(&h, "Chance title").center().y;
-    for part in [
-        "Chance switch",
-        "chance",
-        "chance_skew",
-        "chance_protect_root",
-    ] {
+    for part in ["chance", "chance_skew", "chance_protect_root"] {
         let r = rect(&h, part);
         assert!(
             content.contains_rect(r),
@@ -762,49 +744,96 @@ fn a_skipped_note_is_drawn_as_its_outline_alone_and_a_note_outside_the_window_as
 
 fn arping(clip: &mut MidiClip) {
     clip.performance.enabled = true;
-    clip.performance.arp.enabled = true;
+    clip.performance.arp.pattern = Some(arp_patterns::Pattern::Up);
 }
 
 #[test]
-fn switching_the_arp_on_sets_midi_effects_to_bypass_in_the_same_undo_step_and_one_undo_restores_both(
+fn choosing_an_arp_pattern_after_off_sets_midi_effects_to_bypass_in_the_same_undo_step_and_one_undo_restores_both(
 ) {
     let mut clip = MidiClip::new(1, "P".to_string());
     clip.performance.enabled = true;
     let mut h = rig(&mut clip);
-    click(&mut h, &mut clip, "Arp switch");
-    assert!(clip.performance.arp.enabled);
+    click(&mut h, &mut clip, "arp_pattern");
+    h.frame(&mut clip, Vec::new());
+    click(&mut h, &mut clip, "arp_up");
+    assert!(!clip.performance.arp.is_neutral());
     assert_eq!(clip.midi_effects, MidiEffects::Bypass);
     undo(&mut clip);
-    assert!(!clip.performance.arp.enabled);
+    assert!(clip.performance.arp.is_neutral());
     assert_eq!(clip.midi_effects, MidiEffects::Follow);
-    assert!(!clip.history.can_undo(), "the click was one step");
+    assert!(!clip.history.can_undo(), "the pick was one step");
 }
 
 #[test]
-fn switching_the_arp_off_leaves_midi_effects_as_they_are() {
+fn choosing_off_for_the_arp_leaves_midi_effects_as_they_are() {
     let mut clip = MidiClip::new(1, "P".to_string());
     arping(&mut clip);
     let mut h = rig(&mut clip);
-    click(&mut h, &mut clip, "Arp switch");
-    assert!(!clip.performance.arp.enabled);
+    click(&mut h, &mut clip, "arp_pattern");
+    h.frame(&mut clip, Vec::new());
+    click(&mut h, &mut clip, "arp_off");
+    assert_eq!(clip.performance.arp.pattern, None);
     assert_eq!(clip.midi_effects, MidiEffects::Follow);
 }
 
 #[test]
-fn ticking_the_midi_effects_checkbox_after_switching_the_arp_on_keeps_the_arp_on() {
+fn ticking_the_midi_effects_checkbox_after_choosing_an_arp_pattern_keeps_the_arp_on() {
     let mut clip = MidiClip::new(1, "P".to_string());
     clip.performance.enabled = true;
     let mut h = rig(&mut clip);
-    click(&mut h, &mut clip, "Arp switch");
+    click(&mut h, &mut clip, "arp_pattern");
+    h.frame(&mut clip, Vec::new());
+    click(&mut h, &mut clip, "arp_up");
     click(&mut h, &mut clip, "midi_effects");
     assert_eq!(clip.midi_effects, MidiEffects::Follow);
-    assert!(clip.performance.arp.enabled);
+    assert!(!clip.performance.arp.is_neutral());
     undo(&mut clip);
     assert_eq!(
         clip.midi_effects,
         MidiEffects::Bypass,
         "the tick was its own step"
     );
+}
+
+#[test]
+fn off_is_the_first_arp_and_strum_entry() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    clip.performance.enabled = true;
+    let mut h = rig(&mut clip);
+    // A new clip shows Off on both closed dropdowns.
+    for dropdown in ["arp_pattern", "strum_direction"] {
+        let area = rect(&h, dropdown);
+        let shown = h.shapes.iter().any(|c| match &c.shape {
+            egui::Shape::Text(t) => {
+                t.galley.text() == "Off" && area.contains(t.visual_bounding_rect().center())
+            }
+            _ => false,
+        });
+        assert!(shown, "{dropdown} reads Off");
+    }
+    for (dropdown, off, next) in [
+        ("arp_pattern", "arp_off", "arp_up"),
+        ("strum_direction", "strum_off", "strum_up"),
+    ] {
+        click(&mut h, &mut clip, dropdown);
+        h.frame(&mut clip, Vec::new());
+        assert!(
+            rect(&h, off).top() < rect(&h, next).top(),
+            "{dropdown}: Off is above the first choice"
+        );
+        click(&mut h, &mut clip, next);
+        h.frame(&mut clip, Vec::new());
+    }
+    assert!(clip.performance.arp.pattern.is_some());
+    assert!(clip.performance.strum.direction.is_some());
+    for (dropdown, off) in [("arp_pattern", "arp_off"), ("strum_direction", "strum_off")] {
+        click(&mut h, &mut clip, dropdown);
+        h.frame(&mut clip, Vec::new());
+        click(&mut h, &mut clip, off);
+        h.frame(&mut clip, Vec::new());
+    }
+    assert_eq!(clip.performance.arp.pattern, None);
+    assert_eq!(clip.performance.strum.direction, None);
 }
 
 #[test]
@@ -816,7 +845,7 @@ fn picking_an_arp_pattern_and_picking_a_rate_are_one_undo_step_each() {
     click(&mut h, &mut clip, "arp_pattern");
     h.frame(&mut clip, Vec::new());
     click(&mut h, &mut clip, "arp_octave_bass");
-    assert_eq!(clip.performance.arp.pattern, Pattern::OctaveBass);
+    assert_eq!(clip.performance.arp.pattern, Some(Pattern::OctaveBass));
     h.frame(&mut clip, Vec::new());
     click(&mut h, &mut clip, "arp_rate");
     h.frame(&mut clip, Vec::new());
@@ -824,9 +853,9 @@ fn picking_an_arp_pattern_and_picking_a_rate_are_one_undo_step_each() {
     assert_eq!(clip.performance.arp.rate, 12);
     undo(&mut clip);
     assert_eq!(clip.performance.arp.rate, 4);
-    assert_eq!(clip.performance.arp.pattern, Pattern::OctaveBass);
+    assert_eq!(clip.performance.arp.pattern, Some(Pattern::OctaveBass));
     undo(&mut clip);
-    assert_eq!(clip.performance.arp.pattern, Pattern::Up);
+    assert_eq!(clip.performance.arp.pattern, Some(Pattern::Up));
     assert!(!clip.history.can_undo(), "two picks, two steps");
 }
 
@@ -878,15 +907,14 @@ fn the_arp_row_sits_between_chance_and_strum_fits_the_pane_and_its_lines_share_t
     let pane = rect(&h, "pane");
     let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
     let centre = rect(&h, "Arp title").center().y;
-    for part in ["Arp switch", "arp_pattern"] {
-        let r = rect(&h, part);
-        assert!(content.contains_rect(r), "{part} at {r:?}, {content:?}");
-        let y = r.center().y;
-        assert!(
-            (y - centre).abs() <= 0.5,
-            "{part} at {y}, the title at {centre}"
-        );
-    }
+    let part = "arp_pattern";
+    let r = rect(&h, part);
+    assert!(content.contains_rect(r), "{part} at {r:?}, {content:?}");
+    assert!(
+        (r.center().y - centre).abs() <= 0.5,
+        "{part} at {}, the title at {centre}",
+        r.center().y
+    );
     let second = rect(&h, "arp_range").center().y;
     for part in ["arp_rate", "arp_range"] {
         let r = rect(&h, part);
@@ -1192,14 +1220,14 @@ fn pane_at_rest(h: &Harness) -> egui::Rect {
 }
 
 #[test]
-fn once_slid_in_the_pane_is_the_right_264_px_of_the_grid_area_inside_the_window() {
+fn once_slid_in_the_pane_is_the_right_242_px_of_the_grid_area_inside_the_window() {
     let mut clip = MidiClip::new(1, "P".to_string());
     let mut h = rig(&mut clip);
     click(&mut h, &mut clip, "performance_toggle");
     settle(&mut h, &mut clip);
     let pane = rect(&h, "pane");
     assert_eq!(pane, pane_at_rest(&h));
-    assert_eq!(pane.width(), 264.0);
+    assert_eq!(pane.width(), 242.0);
     assert!(
         egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW_SIZE).contains_rect(pane),
         "{pane:?}"
@@ -1441,7 +1469,6 @@ fn with_the_played_view_on_the_flash_follows_the_played_start() {
     let mut clip = MidiClip::new(1, "P".to_string());
     *clip.notes = vec![note(1, 60, 1.0, 1.0)];
     clip.performance.enabled = true;
-    clip.performance.humanize.enabled = true;
     clip.performance.humanize.timing = 10;
     let mut h = rig(&mut clip);
     h.played = Some(crate::midi_performance::PlayedNotes {

@@ -688,7 +688,6 @@ mod tests {
         set_range(&mut app, clip, Some((8.0, 16.0)));
         let performance = &mut clip_mut(&mut app, clip).performance;
         performance.enabled = true;
-        performance.velocity.enabled = true;
         performance.velocity.offset = 10;
         app.ui_time = 100.0;
 

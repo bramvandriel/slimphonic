@@ -741,7 +741,6 @@ fn a_performance_switched_off_comes_back_with_its_values_and_seed() {
             let p = &mut clip.performance;
             p.seed = 12345;
             p.vary_per_pass = true;
-            p.velocity.enabled = true;
             p.velocity.range = 0.5;
             p.velocity.offset = -12;
             p.velocity.centre = Some(80.35);
@@ -871,7 +870,6 @@ fn a_clip_whose_notes_were_drawn_out_of_order_performs_bit_identically_after_sav
             p.enabled = true;
             p.vary_per_pass = true;
             p.humanize = mp::Humanize {
-                enabled: true,
                 timing: *mp::HUMANIZE_TIMING.end(),
                 length: *mp::HUMANIZE_LENGTH.end(),
                 velocity: *mp::HUMANIZE_VELOCITY.end(),
@@ -912,7 +910,7 @@ fn humanize_values_survive_save_and_reopen_and_out_of_range_ones_are_clamped_wit
     crate::settings::with_temp_config_home(|| {
         let (app, dir) = saved_with_performance("performance_humanize", |clip| {
             let h = &mut clip.performance.humanize;
-            (h.enabled, h.timing, h.length, h.velocity) = (true, 10, 20, 30);
+            (h.timing, h.length, h.velocity) = (10, 20, 30);
             (h.release_velocity, h.pan, h.tuning) = (5, 40, 15);
         });
         let (back, msg) = reopened(&dir);
@@ -947,7 +945,7 @@ fn strum_values_survive_save_and_reopen_and_out_of_range_or_unknown_ones_warn_an
     crate::settings::with_temp_config_home(|| {
         let (app, dir) = saved_with_performance("performance_strum", |clip| {
             let s = &mut clip.performance.strum;
-            (s.enabled, s.direction, s.speed) = (true, StrumDirection::Alternate, 37);
+            (s.direction, s.speed) = (Some(StrumDirection::Alternate), 37);
         });
         let (back, msg) = reopened(&dir);
         assert!(!msg.contains("issues"), "a clean load: {msg:?}");
@@ -960,21 +958,18 @@ fn strum_values_survive_save_and_reopen_and_out_of_range_or_unknown_ones_warn_an
 
         let mut file = project::read(&dir.0).unwrap();
         let strum = &mut file.midi_library[0].performance.as_mut().unwrap().strum;
-        strum.direction = "sideways".to_string();
+        strum.direction = Some("sideways".to_string());
         strum.speed = 80;
         project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).unwrap();
         let (back, msg) = reopened(&dir);
         for needle in [
-            "Strum has an unknown direction \"sideways\", using Up",
+            "Strum has an unknown direction \"sideways\", using Off",
             "Strum speed 80 clamped",
         ] {
             assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
         }
         let s = back.midi_library[0].performance.strum;
-        assert_eq!(
-            (s.enabled, s.direction, s.speed),
-            (true, StrumDirection::Up, 50)
-        );
+        assert_eq!((s.direction, s.speed), (None, 50));
 
         let mut file = project::read(&dir.0).unwrap();
         file.midi_library[0]
@@ -997,7 +992,7 @@ fn arp_values_survive_save_and_reopen_and_an_unknown_pattern_or_a_rate_off_the_g
     crate::settings::with_temp_config_home(|| {
         let (app, dir) = saved_with_performance("performance_arp", |clip| {
             let a = &mut clip.performance.arp;
-            (a.enabled, a.pattern, a.rate, a.range) = (true, Pattern::OctaveBass, 12, 3);
+            (a.pattern, a.rate, a.range) = (Some(Pattern::OctaveBass), 12, 3);
         });
         let (back, msg) = reopened(&dir);
         assert!(!msg.contains("issues"), "a clean load: {msg:?}");
@@ -1010,23 +1005,20 @@ fn arp_values_survive_save_and_reopen_and_an_unknown_pattern_or_a_rate_off_the_g
 
         let mut file = project::read(&dir.0).unwrap();
         let arp = &mut file.midi_library[0].performance.as_mut().unwrap().arp;
-        arp.pattern = "sideways".to_string();
+        arp.pattern = Some("sideways".to_string());
         arp.rate = 5;
         arp.range = 7;
         project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).unwrap();
         let (back, msg) = reopened(&dir);
         for needle in [
-            "Arp has an unknown pattern \"sideways\", using Up",
+            "Arp has an unknown pattern \"sideways\", using Off",
             "Arp rate 5 is not a grid division, using 1/4",
             "Arp range 7 clamped",
         ] {
             assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
         }
         let a = back.midi_library[0].performance.arp;
-        assert_eq!(
-            (a.enabled, a.pattern, a.rate, a.range),
-            (true, Pattern::Up, 4, 3)
-        );
+        assert_eq!((a.pattern, a.rate, a.range), (None, 4, 3));
     });
 }
 
@@ -1035,7 +1027,7 @@ fn flam_values_survive_save_and_reopen_and_out_of_range_ones_warn_and_clamp() {
     crate::settings::with_temp_config_home(|| {
         let (app, dir) = saved_with_performance("performance_flam", |clip| {
             let f = &mut clip.performance.flam;
-            (f.enabled, f.time, f.level, f.above) = (true, 21, 35, 90);
+            (f.time, f.level, f.above) = (21, 35, 90);
         });
         let (back, msg) = reopened(&dir);
         assert!(!msg.contains("issues"), "a clean load: {msg:?}");
@@ -1046,18 +1038,18 @@ fn flam_values_survive_save_and_reopen_and_out_of_range_ones_warn_and_clamp() {
 
         let mut file = project::read(&dir.0).unwrap();
         let flam = &mut file.midi_library[0].performance.as_mut().unwrap().flam;
-        (flam.time, flam.level, flam.above) = (2, 95, 200);
+        (flam.time, flam.level, flam.above) = (40, 95, 200);
         project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).unwrap();
         let (back, msg) = reopened(&dir);
         for needle in [
-            "Flam time 2 clamped to 4",
+            "Flam time 40 clamped to 32",
             "Flam level 95 clamped to 90",
             "Flam above 200 clamped to 127",
         ] {
             assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
         }
         let f = back.midi_library[0].performance.flam;
-        assert_eq!((f.enabled, f.time, f.level, f.above), (true, 4, 90, 127));
+        assert_eq!((f.time, f.level, f.above), (32, 90, 127));
     });
 }
 
@@ -1066,7 +1058,7 @@ fn chance_values_survive_save_and_reopen_and_out_of_range_ones_warn_and_clamp() 
     crate::settings::with_temp_config_home(|| {
         let (app, dir) = saved_with_performance("performance_chance", |clip| {
             let c = &mut clip.performance.chance;
-            (c.enabled, c.chance, c.skew, c.protect_root) = (true, 35, -40, true);
+            (c.chance, c.skew, c.protect_root) = (35, -40, true);
         });
         let (back, msg) = reopened(&dir);
         assert!(!msg.contains("issues"), "a clean load: {msg:?}");
@@ -1087,9 +1079,67 @@ fn chance_values_survive_save_and_reopen_and_out_of_range_ones_warn_and_clamp() 
             assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
         }
         let c = back.midi_library[0].performance.chance;
-        assert_eq!(
-            (c.enabled, c.chance, c.skew, c.protect_root),
-            (true, 100, -100, true)
-        );
+        assert_eq!((c.chance, c.skew, c.protect_root), (100, -100, true));
+    });
+}
+
+#[test]
+fn an_absent_pattern_round_trips() {
+    use crate::midi_performance::StrumDirection;
+    crate::settings::with_temp_config_home(|| {
+        for (name, pattern, direction) in [
+            ("performance_off", None, None),
+            (
+                "performance_set",
+                Some(arp_patterns::Pattern::Up),
+                Some(StrumDirection::Down),
+            ),
+        ] {
+            let (app, dir) = saved_with_performance(name, |clip| {
+                clip.performance.enabled = true;
+                clip.performance.arp.pattern = pattern;
+                clip.performance.strum.direction = direction;
+                clip.performance.velocity.offset = 5;
+            });
+            let (back, msg) = reopened(&dir);
+            assert!(!msg.contains("issues"), "a clean load: {msg:?}");
+            let back = &back.midi_library[0].performance;
+            assert_eq!(back, &app.midi_library[0].performance);
+            assert_eq!(
+                (back.arp.pattern, back.strum.direction),
+                (pattern, direction)
+            );
+            let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+            assert_eq!(json.contains("\"pattern\""), pattern.is_some(), "{name}");
+            assert_eq!(
+                json.contains("\"direction\""),
+                direction.is_some(),
+                "{name}"
+            );
+        }
+    });
+}
+
+#[test]
+fn the_project_file_has_no_section_enabled_keys() {
+    crate::settings::with_temp_config_home(|| {
+        let (_app, dir) = saved_with_performance("performance_keys", |clip| {
+            let p = &mut clip.performance;
+            p.enabled = true;
+            p.arp.pattern = Some(arp_patterns::Pattern::Up);
+            p.strum.direction = Some(crate::midi_performance::StrumDirection::Up);
+            p.flam.time = 12;
+            p.humanize.timing = 5;
+            p.velocity.offset = 5;
+            p.chance.chance = 50;
+        });
+        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let performance = &file["midi_library"][0]["performance"];
+        assert_eq!(performance["enabled"], true, "the master switch stays");
+        for section in ["chance", "arp", "strum", "flam", "humanize", "velocity"] {
+            let keys = performance[section].as_object().expect(section);
+            assert!(!keys.contains_key("enabled"), "{section}: {keys:?}");
+        }
     });
 }

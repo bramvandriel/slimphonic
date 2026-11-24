@@ -960,7 +960,6 @@ mod audition_performance_tests {
         let (mut app, clip) = auditioned(&[0.0]);
         let performance = &mut clip_mut(&mut app, clip).performance;
         performance.enabled = true;
-        performance.velocity.enabled = true;
         performance.velocity.offset = -20;
         step(&mut app, 0.0);
         assert_eq!(events(&app), [LiveEvent::note_on(60, 80, 0)]);
@@ -1063,7 +1062,6 @@ mod audition_performance_tests {
         let p = &mut c.performance;
         p.enabled = true;
         p.vary_per_pass = vary_per_pass;
-        p.humanize.enabled = true;
         p.humanize.velocity = *crate::midi_performance::HUMANIZE_VELOCITY.end();
         step(&mut app, 0.0);
         let first = cycle_velocities(&app);

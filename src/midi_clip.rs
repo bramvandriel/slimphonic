@@ -1227,12 +1227,11 @@ mod tests {
     #[test]
     fn performance_is_neutral_with_the_master_switch_off_or_every_section_off() {
         let mut p = Performance::new(7);
-        p.velocity.enabled = true;
         p.velocity.offset = 20;
         assert!(p.is_neutral(), "master switch off");
         p.enabled = true;
-        assert!(!p.is_neutral(), "master on, Velocity on");
-        p.velocity.enabled = false;
+        assert!(!p.is_neutral(), "master on, Velocity moving");
+        p.velocity.offset = 0;
         assert!(p.is_neutral(), "every section off");
     }
 
