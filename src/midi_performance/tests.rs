@@ -440,6 +440,25 @@ fn a_note_after_the_loop_end_has_no_played_note() {
     }
 }
 
+#[test]
+fn a_note_with_some_steps_playing_is_not_marked_skipped() {
+    // One note held a beat under Arp Up at 4 steps a beat and Chance 50: four steps, each
+    // rolled on its own.
+    let (mut first_dropped_later_plays, mut all_dropped) = (false, false);
+    for seed in 0..200 {
+        let mut clip = phrase_clip(arp_with_chance(seed, 50, 0, false));
+        let mut one = note(0.0, 100);
+        one.length_beats = 1.0;
+        clip.notes = vec![one].into();
+        let played = crate::played_notes(&clip, 4.0, 0, DEFAULT_KEY);
+        let plays = !played.written.is_empty() || !played.added.is_empty();
+        assert_eq!(played.skipped.contains(&1), !plays, "seed {seed}");
+        first_dropped_later_plays |= played.written.is_empty() && !played.added.is_empty();
+        all_dropped |= !plays;
+    }
+    assert!(first_dropped_later_plays && all_dropped);
+}
+
 fn played_view_builds() -> usize {
     crate::app_state::PLAYED_VIEW_BUILDS.with(|b| b.get())
 }

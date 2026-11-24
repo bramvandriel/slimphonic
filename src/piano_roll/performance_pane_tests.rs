@@ -1,15 +1,28 @@
 use super::edit_ops::tests::note;
-use super::performance_pane::{self, CELL_WIDTH, GEOMETRY, TITLE_WIDTH};
+use super::performance_pane::{self, CELL_WIDTH, GEOMETRY};
 use super::pointer_and_key_tests::{button, key, Harness};
 use super::*;
 use crate::edit_history::UndoStep;
-use crate::ui::widgets::{KNOB_SPACING, PANE_MARGIN, PANE_RIGHT_MARGIN};
 
 /// A harness at the size the window opens at, measuring with the app's fonts, after two
 /// frames so the pane's geometry is known: the pane's area spends its first frame measuring
 /// itself, unseen and taking no input, as every egui area does.
 fn rig(clip: &mut MidiClip) -> Harness {
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+    h.frame(clip, Vec::new());
+    h.frame(clip, Vec::new());
+    h
+}
+
+/// What a pane's window frame leaves for its contents.
+fn frame_content(h: &Harness, pane: egui::Rect) -> egui::Rect {
+    let frame = performance_pane::pane_frame(&h.ctx.global_style());
+    pane - frame.total_margin()
+}
+
+/// [`rig`] in a window tall enough for every row to show without scrolling.
+fn tall_rig(clip: &mut MidiClip) -> Harness {
+    let mut h = Harness::with(crate::fonts::context(), egui::vec2(WINDOW_SIZE.x, 760.0));
     h.frame(clip, Vec::new());
     h.frame(clip, Vec::new());
     h
@@ -71,7 +84,7 @@ fn clicking_performance_in_the_toolbar_turns_the_performance_on_as_one_undo_step
 fn a_drag_on_the_range_knob_is_one_undo_step_however_many_frames_it_lasts() {
     let mut clip = MidiClip::new(1, "P".to_string());
     performing(&mut clip);
-    let mut h = rig(&mut clip);
+    let mut h = tall_rig(&mut clip);
     drag_up(&mut h, &mut clip, "velocity_range");
     assert_ne!(
         clip.performance.velocity.range, 1.0,
@@ -101,7 +114,7 @@ fn the_checkbox_reads_clip_skips_other_midi_effects_and_starts_checked() {
     let h = rig(&mut clip);
     let texts = painted_texts(&h);
     assert!(
-        texts.iter().any(|t| t == "Clip skips other MIDI effects"),
+        texts.iter().any(|t| t == "Clip skips other\nMIDI effects"),
         "{texts:?}"
     );
     assert!(clip.skips_midi_effects);
@@ -124,8 +137,8 @@ fn a_note_edit_after_a_pane_edit_undoes_in_order() {
     assert!(!clip.performance.enabled);
 }
 
-/// The widest titles and captions the pane's sections will have, a third knob after the
-/// Velocity row's two, and a row of them inside the pane's frame.
+/// The widest captions the pane's sections will have, a third knob after the Velocity row's
+/// two, and a row of them inside the pane's frame: the pane is as wide as that row.
 #[test]
 fn a_section_row_of_three_knobs_fits_the_pane() {
     let mut clip = MidiClip::new(1, "P".to_string());
@@ -139,12 +152,6 @@ fn a_section_row_of_three_knobs_fits_the_pane() {
                 .x
         })
     };
-    for title in ["Chance", "Arp", "Strum", "Flam", "Humanize", "Velocity"] {
-        assert!(
-            width(title, egui::TextStyle::Body) <= TITLE_WIDTH,
-            "{title}"
-        );
-    }
     for caption in [
         "Range", "Offset", "Timing", "Length", "Velocity", "Release", "Pan", "Tuning", "Speed",
     ] {
@@ -155,45 +162,48 @@ fn a_section_row_of_three_knobs_fits_the_pane() {
     }
     // Strum's dropdown takes two cells.
     assert!(width("Direction", egui::TextStyle::Small) <= rect(&h, "strum_direction").width());
-    let content_right = rect(&h, "pane").right() - PANE_RIGHT_MARGIN;
+    let gap = crate::ui::widgets::KNOB_SPACING;
+    let content = frame_content(&h, rect(&h, "pane"));
     let third_cell_right =
-        rect(&h, "velocity_offset").center().x + CELL_WIDTH / 2.0 + KNOB_SPACING + CELL_WIDTH;
+        rect(&h, "velocity_offset").center().x + CELL_WIDTH / 2.0 + gap + CELL_WIDTH;
     assert!(
-        third_cell_right <= content_right,
-        "a third knob's cell ends at {third_cell_right}, the pane's content at {content_right}"
+        third_cell_right <= content.right(),
+        "a third knob's cell ends at {third_cell_right}, the pane's content at {}",
+        content.right()
+    );
+    assert_eq!(
+        content.width(),
+        3.0 * CELL_WIDTH + 2.0 * gap,
+        "no wider than that row"
     );
 }
 
-/// Six section rows (Humanize and the Arp on two lines each), a foot and the MIDI effects
-/// checkbox fit the pane at the window's size, with room for the Instrument row above the
-/// toolbar.
+/// In a window tall enough every section, the foot and the checkbox show without scrolling,
+/// the pane as tall as them; at the default window the rows scroll above the foot.
 #[test]
-fn six_section_rows_a_foot_and_the_checkbox_fit_the_pane_height() {
+fn the_pane_is_as_tall_as_its_contents_and_never_taller_than_the_grid_area() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    shown(&mut clip);
+    let h = tall_rig(&mut clip);
+    let (viewport, content) = (rect(&h, "rows_viewport"), rect(&h, "rows_content"));
+    assert!(
+        content.height() <= viewport.height() + 0.5,
+        "{content:?} in {viewport:?}"
+    );
+    let (pane, foot, checkbox) = (rect(&h, "pane"), rect(&h, "foot"), rect(&h, "midi_effects"));
+    assert!(
+        rect(&h, "row").bottom() <= foot.top() && foot.bottom() <= checkbox.top(),
+        "{viewport:?} {foot:?} {checkbox:?}"
+    );
+    assert!(checkbox.bottom() < pane.bottom() && pane.bottom() - checkbox.bottom() < 12.0);
+    assert!(
+        pane.bottom() < rect(&h, "grid_area").bottom(),
+        "shorter than the area"
+    );
     let mut clip = MidiClip::new(1, "P".to_string());
     shown(&mut clip);
     let h = rig(&mut clip);
-    let pane = rect(&h, "pane");
-    // The last row noted is Velocity's; the first line is Chance's, Chance a knob on it.
-    let row = rect(&h, "row");
-    let checkbox = rect(&h, "midi_effects");
-    let header = rect(&h, "chance").top() - pane.top();
-    let lines = 8.0 * (row.height() + KNOB_SPACING);
-    let checkbox_room = pane.bottom() - checkbox.top();
-    // The rows drawn so far end above the foot (two lines), the foot above the checkbox.
-    let drawn_foot = rect(&h, "foot");
-    let foot = drawn_foot.height() + PANE_MARGIN;
-    assert!(
-        row.bottom() <= drawn_foot.top(),
-        "{row:?} over {drawn_foot:?}"
-    );
-    assert!(drawn_foot.bottom() <= checkbox.top());
-    let instrument_row = 32.0;
-    let needed = header + lines + foot + checkbox_room + instrument_row;
-    assert!(
-        needed <= pane.height(),
-        "needs {needed} of {}",
-        pane.height()
-    );
+    assert!(rect(&h, "pane").bottom() <= rect(&h, "grid_area").bottom() + 0.5);
 }
 
 #[test]
@@ -209,17 +219,83 @@ fn the_grid_keeps_the_whole_width_with_the_pane_on_and_off() {
     assert_eq!(widths[0].0, whole_width(WINDOW_SIZE.x));
 }
 
+/// The controls of each line of the pane's sections that has more than one.
+const LINES: &[&[&str]] = &[
+    &["chance", "chance_skew", "chance_protect_root"],
+    &["arp_rate", "arp_range"],
+    &["strum_direction", "strum_speed"],
+    &["flam_time", "flam_level", "flam_above"],
+    &["humanize_timing", "humanize_length", "humanize_velocity"],
+    &["humanize_pan", "humanize_tuning"],
+    &["velocity_range", "velocity_offset"],
+];
+
 #[test]
-fn the_elements_of_the_velocity_row_share_one_vertical_centre() {
+fn every_line_shares_one_centre() {
     let mut clip = MidiClip::new(1, "P".to_string());
     performing(&mut clip);
     let h = rig(&mut clip);
-    let centre = rect(&h, "row_title").center().y;
-    for part in ["velocity_range", "velocity_offset"] {
-        let y = rect(&h, part).center().y;
+    for line in LINES {
+        let centre = rect(&h, line[0]).center().y;
+        for part in line.iter() {
+            let y = rect(&h, part).center().y;
+            assert!(
+                (y - centre).abs() <= 0.5,
+                "{part} at {y}, {} at {centre}",
+                line[0]
+            );
+        }
+    }
+}
+
+#[test]
+fn titles_sit_above_their_rows_left_aligned() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    shown(&mut clip);
+    let h = rig(&mut clip);
+    let left = frame_content(&h, rect(&h, "pane")).left();
+    for (title, first_part) in [
+        ("Chance", "chance"),
+        ("Arp", "arp_pattern"),
+        ("Strum", "strum_direction"),
+        ("Flam", "flam_time"),
+        ("Humanize", "humanize_timing"),
+        ("Randomize", "humanize_pan"),
+        ("Velocity", "velocity_range"),
+    ] {
+        let t = rect(&h, &format!("{title} title"));
         assert!(
-            (y - centre).abs() <= 0.5,
-            "{part} at {y}, the title at {centre}"
+            (t.left() - left).abs() <= 0.5,
+            "{title} starts at {}, the content at {left}",
+            t.left()
+        );
+        assert!(
+            t.bottom() <= rect(&h, first_part).top(),
+            "{title} over {first_part}"
+        );
+        // No title beside a knob: nothing of the row lies left of its first control's cell.
+        assert!(rect(&h, first_part).left() >= left);
+    }
+}
+
+#[test]
+fn randomize_holds_pan_and_tuning() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    shown(&mut clip);
+    let h = rig(&mut clip);
+    let (randomize, humanize) = (rect(&h, "Randomize title"), rect(&h, "Humanize title"));
+    let (pan, tuning) = (rect(&h, "humanize_pan"), rect(&h, "humanize_tuning"));
+    assert!(randomize.bottom() <= pan.top() && randomize.bottom() <= tuning.top());
+    assert!(rect(&h, "humanize_release").bottom() <= randomize.top());
+    assert!(humanize.bottom() <= rect(&h, "humanize_timing").top());
+    for caption in ["Pan caption", "Tuning caption"] {
+        assert!(rect(&h, caption).top() > randomize.bottom(), "{caption}");
+    }
+    // Humanize's own line holds Timing, Length and Velocity, with Release under it.
+    for part in ["humanize_timing", "humanize_length", "humanize_velocity"] {
+        assert!(
+            rect(&h, part).bottom() <= rect(&h, "humanize_release").top(),
+            "{part}"
         );
     }
 }
@@ -241,7 +317,7 @@ fn the_dice_rolls_a_new_seed_as_one_undo_step() {
 fn a_drag_on_a_humanize_knob_is_one_undo_step() {
     let mut clip = MidiClip::new(1, "P".to_string());
     clip.performance.enabled = true;
-    let mut h = rig(&mut clip);
+    let mut h = tall_rig(&mut clip);
     drag_up(&mut h, &mut clip, "humanize_pan");
     assert_ne!(clip.performance.humanize.pan, 0, "the drag moved Pan");
     undo(&mut clip);
@@ -250,12 +326,11 @@ fn a_drag_on_a_humanize_knob_is_one_undo_step() {
 }
 
 #[test]
-fn the_six_humanize_knobs_and_the_foot_fit_inside_the_pane() {
+fn every_control_and_the_foot_fit_inside_the_pane() {
     let mut clip = MidiClip::new(1, "P".to_string());
     shown(&mut clip);
     let h = rig(&mut clip);
-    let pane = rect(&h, "pane");
-    let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
+    let content = frame_content(&h, rect(&h, "pane"));
     let parts = [
         "humanize_timing",
         "humanize_length",
@@ -265,11 +340,15 @@ fn the_six_humanize_knobs_and_the_foot_fit_inside_the_pane() {
         "humanize_tuning",
         "vary_per_pass",
         "dice",
-        "played_view",
+        "print",
         "foot",
         "velocity_offset",
         "strum_direction",
         "strum_speed",
+        "arp_pattern",
+        "arp_rate",
+        "arp_range",
+        "midi_effects",
     ];
     for part in parts {
         let r = rect(&h, part);
@@ -277,15 +356,6 @@ fn the_six_humanize_knobs_and_the_foot_fit_inside_the_pane() {
             content.contains_rect(r),
             "{part} at {r:?}, the pane's content {content:?}"
         );
-    }
-    // Two lines of three: Release sits under Timing, Tuning under Velocity.
-    for (top, bottom) in [
-        ("humanize_timing", "humanize_release"),
-        ("humanize_velocity", "humanize_tuning"),
-    ] {
-        let (a, b) = (rect(&h, top), rect(&h, bottom));
-        assert_eq!(a.center().x, b.center().x, "{bottom} under {top}");
-        assert!(b.top() > a.bottom(), "{bottom} below {top}");
     }
 }
 
@@ -298,35 +368,14 @@ fn the_timing_hover_names_milliseconds_at_the_given_tempo() {
     assert!(!at_120.to_lowercase().contains("tick"));
 }
 
-fn expansion_key(clip: &MidiClip) -> u64 {
-    use std::hash::Hasher;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    clip.expansion_key(crate::computer_keyboard::DEFAULT_KEY, &mut hasher);
-    hasher.finish()
-}
-
 #[test]
-fn the_played_view_toggle_is_one_click_with_no_undo_step_and_no_new_expansion_key() {
+fn no_played_view_button() {
     let mut clip = MidiClip::new(1, "P".to_string());
     performing(&mut clip);
-    let key = expansion_key(&clip);
-    let mut h = rig(&mut clip);
-    assert!(clip.show_played_view, "on by default");
-    click(&mut h, &mut clip, "played_view");
-    assert!(!clip.show_played_view);
-    assert!(!clip.history.can_undo(), "view state, not an edit");
-    assert_eq!(expansion_key(&clip), key);
-    click(&mut h, &mut clip, "played_view");
-    assert!(clip.show_played_view);
-}
-
-#[test]
-fn the_played_view_toggle_takes_no_click_while_the_panel_is_neutral() {
-    let mut clip = MidiClip::new(1, "P".to_string());
-    shown(&mut clip);
-    let mut h = rig(&mut clip);
-    click(&mut h, &mut clip, "played_view");
-    assert!(clip.show_played_view);
+    let h = rig(&mut clip);
+    assert_eq!(GEOMETRY.try_get(&h.ctx, "played_view"), None);
+    assert!(!painted_texts(&h).iter().any(|t| t == "Played view"));
+    assert!(clip.show_played_view, "the grid's played view stays on");
 }
 
 /// Where content beat `beat` of `pitch`'s row is on screen, in the frame `h` drew last.
@@ -448,24 +497,20 @@ fn a_drag_on_the_strum_speed_knob_is_one_undo_step() {
 }
 
 #[test]
-fn the_strum_row_fits_the_pane_and_its_elements_share_one_vertical_centre() {
+fn the_strum_row_fits_the_pane_under_its_title() {
     let mut clip = MidiClip::new(1, "P".to_string());
     strumming(&mut clip);
     let h = rig(&mut clip);
     let pane = rect(&h, "pane");
-    let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
-    let centre = rect(&h, "Strum title").center().y;
+    let content = frame_content(&h, pane);
+    let title = rect(&h, "Strum title");
     for part in ["strum_direction", "strum_speed"] {
         let r = rect(&h, part);
         assert!(
             content.contains_rect(r),
             "{part} at {r:?}, the pane's content {content:?}"
         );
-        let y = r.center().y;
-        assert!(
-            (y - centre).abs() <= 0.5,
-            "{part} at {y}, the title at {centre}"
-        );
+        assert!(title.bottom() <= r.top(), "{part} under the title");
     }
     assert!(
         rect(&h, "strum_speed").bottom() < rect(&h, "humanize_timing").top(),
@@ -508,25 +553,20 @@ fn a_drag_on_a_flam_knob_is_one_undo_step() {
 }
 
 #[test]
-fn the_flam_row_fits_the_pane_between_strum_and_humanize_and_its_elements_share_one_vertical_centre(
-) {
+fn the_flam_row_fits_the_pane_between_strum_and_humanize_under_its_title() {
     let mut clip = MidiClip::new(1, "P".to_string());
     flamming(&mut clip);
     let h = rig(&mut clip);
     let pane = rect(&h, "pane");
-    let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
-    let centre = rect(&h, "Flam title").center().y;
+    let content = frame_content(&h, pane);
+    let title = rect(&h, "Flam title");
     for part in ["flam_time", "flam_level", "flam_above"] {
         let r = rect(&h, part);
         assert!(
             content.contains_rect(r),
             "{part} at {r:?}, the pane's content {content:?}"
         );
-        let y = r.center().y;
-        assert!(
-            (y - centre).abs() <= 0.5,
-            "{part} at {y}, the title at {centre}"
-        );
+        assert!(title.bottom() <= r.top(), "{part} under the title");
     }
     assert!(rect(&h, "strum_speed").bottom() < rect(&h, "flam_time").top());
     assert!(rect(&h, "flam_time").bottom() < rect(&h, "humanize_timing").top());
@@ -672,24 +712,20 @@ fn the_protect_root_checkbox_is_one_undo_step() {
 }
 
 #[test]
-fn the_chance_row_sits_above_strum_fits_the_pane_and_its_elements_share_one_vertical_centre() {
+fn the_chance_row_sits_above_strum_and_fits_the_pane_under_its_title() {
     let mut clip = MidiClip::new(1, "P".to_string());
     chancing(&mut clip);
     let h = rig(&mut clip);
     let pane = rect(&h, "pane");
-    let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
-    let centre = rect(&h, "Chance title").center().y;
+    let content = frame_content(&h, pane);
+    let title = rect(&h, "Chance title");
     for part in ["chance", "chance_skew", "chance_protect_root"] {
         let r = rect(&h, part);
         assert!(
             content.contains_rect(r),
             "{part} at {r:?}, the pane's content {content:?}"
         );
-        let y = r.center().y;
-        assert!(
-            (y - centre).abs() <= 0.5,
-            "{part} at {y}, the title at {centre}"
-        );
+        assert!(title.bottom() <= r.top(), "{part} under the title");
     }
     // The checkbox's caption stays inside its cell, so clear of Skew's and inside the pane.
     let caption = rect(&h, "Root caption");
@@ -820,7 +856,7 @@ fn off_is_the_first_arp_and_strum_entry() {
 }
 
 #[test]
-fn picking_an_arp_pattern_and_picking_a_rate_are_one_undo_step_each() {
+fn picking_an_arp_pattern_is_one_undo_step() {
     use arp_patterns::Pattern;
     let mut clip = MidiClip::new(1, "P".to_string());
     arping(&mut clip);
@@ -829,17 +865,9 @@ fn picking_an_arp_pattern_and_picking_a_rate_are_one_undo_step_each() {
     h.frame(&mut clip, Vec::new());
     click(&mut h, &mut clip, "arp_octave_bass");
     assert_eq!(clip.performance.arp.pattern, Some(Pattern::OctaveBass));
-    h.frame(&mut clip, Vec::new());
-    click(&mut h, &mut clip, "arp_rate");
-    h.frame(&mut clip, Vec::new());
-    click(&mut h, &mut clip, "arp_rate_12");
-    assert_eq!(clip.performance.arp.rate, 12);
-    undo(&mut clip);
-    assert_eq!(clip.performance.arp.rate, 4);
-    assert_eq!(clip.performance.arp.pattern, Some(Pattern::OctaveBass));
     undo(&mut clip);
     assert_eq!(clip.performance.arp.pattern, Some(Pattern::Up));
-    assert!(!clip.history.can_undo(), "two picks, two steps");
+    assert!(!clip.history.can_undo(), "one pick, one step");
 }
 
 #[test]
@@ -866,54 +894,85 @@ fn painted_texts(h: &Harness) -> Vec<String> {
 }
 
 #[test]
-fn the_rate_dropdown_shows_the_grids_labels() {
+fn the_rate_knob_steps_the_grid_divisions_one_undo_step() {
     let mut clip = MidiClip::new(1, "P".to_string());
     arping(&mut clip);
-    clip.performance.arp.rate = 6;
+    assert_eq!(clip.performance.arp.rate, 4, "the default rate is 1/4");
     let mut h = rig(&mut clip);
-    assert!(painted_texts(&h).contains(&crate::grid_option_label(6)));
-    click(&mut h, &mut clip, "arp_rate");
-    h.frame(&mut clip, Vec::new());
-    let texts = painted_texts(&h);
+    let from = rect(&h, "arp_rate").center();
+    h.frame(
+        &mut clip,
+        vec![egui::Event::PointerMoved(from), button(true, from)],
+    );
+    // Up through every division, then back down through every one.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut labels = std::collections::BTreeSet::new();
+    let mut at = from;
+    for step in 0..160 {
+        at.y += if step < 80 { -3.0 } else { 3.0 };
+        h.frame(&mut clip, vec![egui::Event::PointerMoved(at)]);
+        seen.insert(clip.performance.arp.rate);
+        labels.extend(
+            painted_texts(&h)
+                .into_iter()
+                .filter(|t| t.starts_with("1/")),
+        );
+    }
+    h.frame(&mut clip, vec![button(false, at)]);
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        crate::GRID_OPTIONS.to_vec(),
+        "the drag went through all seven"
+    );
     for r in crate::GRID_OPTIONS {
         let label = crate::grid_option_label(r);
-        assert!(texts.contains(&label), "{label} in {texts:?}");
-        let _ = rect(&h, &format!("arp_rate_{r}"));
+        assert!(labels.contains(&label), "{label} shown in {labels:?}");
     }
+    let end = clip.performance.arp.rate;
+    undo(&mut clip);
+    assert_eq!(
+        clip.performance.arp.rate, 4,
+        "one undo step for the gesture"
+    );
+    assert!(!clip.history.can_undo(), "the whole drag was one step");
+    assert_ne!(end, 4, "the drag ended elsewhere");
 }
 
 #[test]
-fn the_arp_row_sits_between_chance_and_strum_fits_the_pane_and_its_lines_share_their_centres() {
+fn the_grid_labels_are_the_grid_options_labels() {
+    let labels: Vec<String> = crate::GRID_OPTIONS
+        .iter()
+        .map(|&r| crate::grid_option_label(r))
+        .collect();
+    assert_eq!(labels, crate::GRID_LABELS);
+}
+
+#[test]
+fn the_arp_row_sits_between_chance_and_strum_fits_the_pane_and_has_no_pattern_caption() {
     let mut clip = MidiClip::new(1, "P".to_string());
     arping(&mut clip);
     let h = rig(&mut clip);
-    let pane = rect(&h, "pane");
-    let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
-    let centre = rect(&h, "Arp title").center().y;
-    let part = "arp_pattern";
-    let r = rect(&h, part);
-    assert!(content.contains_rect(r), "{part} at {r:?}, {content:?}");
-    assert!(
-        (r.center().y - centre).abs() <= 0.5,
-        "{part} at {}, the title at {centre}",
-        r.center().y
-    );
-    let second = rect(&h, "arp_range").center().y;
-    for part in ["arp_rate", "arp_range"] {
+    let content = frame_content(&h, rect(&h, "pane"));
+    for part in ["arp_pattern", "arp_rate", "arp_range"] {
         let r = rect(&h, part);
         assert!(content.contains_rect(r), "{part} at {r:?}, {content:?}");
-        assert!((r.center().y - second).abs() <= 0.5, "{part}");
+        assert!(rect(&h, "Arp title").bottom() <= r.top(), "{part}");
+    }
+    for part in ["arp_rate", "arp_range"] {
         assert!(
-            r.top() > rect(&h, "arp_pattern").bottom(),
-            "{part} below Pattern"
+            rect(&h, part).top() > rect(&h, "arp_pattern").bottom(),
+            "{part}"
         );
     }
     assert!(rect(&h, "chance").bottom() < rect(&h, "arp_pattern").top());
     assert!(rect(&h, "arp_range").bottom() < rect(&h, "strum_speed").top());
-    // Range under Humanize's third knob, the Pattern as wide as its longest name needs.
+    assert_eq!(GEOMETRY.try_get(&h.ctx, "Pattern caption"), None);
+    assert!(!painted_texts(&h).iter().any(|t| t == "Pattern"));
+    // Rate and Range under Humanize's first and second knobs, the Pattern as wide as its
+    // longest name needs.
     assert_eq!(
         rect(&h, "arp_range").center().x,
-        rect(&h, "humanize_velocity").center().x
+        rect(&h, "humanize_length").center().x
     );
     let font = egui::TextStyle::Button.resolve(&h.ctx.global_style());
     let widest = arp_patterns::Pattern::ALL
@@ -938,6 +997,7 @@ fn in_a_420_px_high_window_the_rows_scroll_above_a_foot_and_a_checkbox_that_stay
     arping(&mut clip);
     let mut h = Harness::with(crate::fonts::context(), size);
     h.frame(&mut clip, Vec::new());
+    h.frame(&mut clip, Vec::new());
     let (viewport, content) = (rect(&h, "rows_viewport"), rect(&h, "rows_content"));
     assert!(
         content.height() > viewport.height(),
@@ -952,7 +1012,8 @@ fn in_a_420_px_high_window_the_rows_scroll_above_a_foot_and_a_checkbox_that_stay
         );
     }
     // The wheel over the rows brings the last row into view.
-    let at = viewport.center();
+    // Over a title's row, not a knob, which would take the wheel itself.
+    let at = viewport.left_top() + egui::vec2(4.0, 4.0);
     h.frame(&mut clip, vec![egui::Event::PointerMoved(at)]);
     for _ in 0..10 {
         h.frame(
@@ -970,18 +1031,6 @@ fn in_a_420_px_high_window_the_rows_scroll_above_a_foot_and_a_checkbox_that_stay
     assert!(
         last.bottom() <= viewport.bottom() + 0.5 && last.top() >= viewport.top(),
         "{last:?} in {viewport:?}"
-    );
-}
-
-#[test]
-fn at_the_default_window_size_every_row_fits_without_scrolling() {
-    let mut clip = MidiClip::new(1, "P".to_string());
-    shown(&mut clip);
-    let h = rig(&mut clip);
-    let (viewport, content) = (rect(&h, "rows_viewport"), rect(&h, "rows_content"));
-    assert!(
-        content.height() <= viewport.height(),
-        "{content:?} past {viewport:?}"
     );
 }
 
@@ -1027,17 +1076,102 @@ fn there_is_no_print_without_arp() {
 }
 
 #[test]
-fn the_print_pill_fits_the_foot_on_the_played_view_line() {
+fn the_print_pill_sits_in_the_foot() {
     let mut clip = MidiClip::new(1, "P".to_string());
     performing(&mut clip);
     let h = rig(&mut clip);
-    let pane = rect(&h, "pane");
-    let content = pane.with_max_x(pane.right() - PANE_RIGHT_MARGIN);
-    let (print, view) = (rect(&h, "print"), rect(&h, "played_view"));
+    let content = frame_content(&h, rect(&h, "pane"));
+    let (print, foot) = (rect(&h, "print"), rect(&h, "foot"));
     assert!(content.contains_rect(print), "{print:?} in {content:?}");
-    assert!(rect(&h, "foot").contains_rect(print), "{print:?}");
-    assert!(print.left() >= view.right(), "right of Played view");
-    assert!((print.center().y - view.center().y).abs() <= 0.5);
+    assert!(foot.contains_rect(print), "{print:?} in {foot:?}");
+    // After the dice, on their line if it fits, on the next if not; never above them.
+    let dice = rect(&h, "dice");
+    assert!(
+        print.left() >= dice.right() || print.top() >= dice.bottom(),
+        "{print:?} after {dice:?}"
+    );
+    assert!(rect(&h, "midi_effects").top() >= foot.bottom());
+}
+
+#[test]
+fn the_pane_casts_a_shadow_left_and_below() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    shown(&mut clip);
+    let h = rig(&mut clip);
+    let pane = rect(&h, "pane");
+    fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| flatten(s, out)),
+            other => out.push(other.clone()),
+        }
+    }
+    let mut flat = Vec::new();
+    for c in &h.shapes {
+        flatten(&c.shape, &mut flat);
+    }
+    let shadow = flat
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Rect(r) if r.blur_width > 0.0 && r.fill.a() > 0 => Some(r.rect),
+            _ => None,
+        })
+        .expect("a blurred rectangle: the frame's shadow");
+    assert!(shadow.left() < pane.left(), "{shadow:?} left of {pane:?}");
+    assert!(shadow.bottom() > pane.bottom(), "{shadow:?} below {pane:?}");
+    // Not to the right: the pane sits against the window's edge.
+    assert!(
+        shadow.right() <= pane.right() + 0.5,
+        "{shadow:?} past {pane:?}"
+    );
+    // The pane's frame is the window frame: its fill and its stroke.
+    let frame = performance_pane::pane_frame(&h.ctx.global_style());
+    assert!(flat.iter().any(|shape| matches!(shape,
+        egui::Shape::Rect(r) if r.rect == pane && r.fill == frame.fill)));
+}
+
+#[test]
+fn the_knobs_are_mid_sized_arcs() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    performing(&mut clip);
+    clip.performance.humanize.timing = 37;
+    let h = rig(&mut clip);
+    let knob = rect(&h, "humanize_timing");
+    assert_eq!(knob.width(), crate::ui::KnobSize::M.px());
+    assert_eq!(knob.height(), crate::ui::KnobSize::M.px());
+    // The accent arc is a path inside the knob; the value is not written in its centre.
+    assert!(
+        h.shapes.iter().any(|c| matches!(&c.shape,
+            egui::Shape::Path(p) if knob.expand(1.0).contains_rect(p.visual_bounding_rect()))),
+        "an arc inside {knob:?}"
+    );
+    assert!(
+        !painted_texts(&h).iter().any(|t| t == "37%" || t == "37"),
+        "no number in the centre"
+    );
+}
+
+#[test]
+fn the_checkbox_fits_inside_the_frame() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    shown(&mut clip);
+    let h = rig(&mut clip);
+    let content = frame_content(&h, rect(&h, "pane"));
+    let checkbox = rect(&h, "midi_effects");
+    assert!(
+        content.contains_rect(checkbox),
+        "{checkbox:?} in {content:?}"
+    );
+    let label = h
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("MIDI effects") => {
+                Some(t.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .expect("the label is painted");
+    assert!(content.contains_rect(label), "{label:?} in {content:?}");
 }
 
 #[test]
@@ -1153,21 +1287,28 @@ fn settle(h: &mut Harness, clip: &mut MidiClip) {
     }
 }
 
-/// The pane's place once slid in: the right `PANE_WIDTH` of the area below the toolbar.
+/// The pane's place once slid in, as far as the area fixes it: the right `PANE_WIDTH` of the
+/// area below the toolbar (its height is its contents').
 fn pane_at_rest(h: &Harness) -> egui::Rect {
     let area = rect(h, "grid_area");
     area.with_min_x(area.right() - performance_pane::PANE_WIDTH)
 }
 
 #[test]
-fn once_slid_in_the_pane_is_the_right_242_px_of_the_grid_area_inside_the_window() {
+fn once_slid_in_the_pane_is_the_right_166_px_of_the_grid_area_inside_the_window() {
     let mut clip = MidiClip::new(1, "P".to_string());
     let mut h = rig(&mut clip);
     click(&mut h, &mut clip, "performance_toggle");
     settle(&mut h, &mut clip);
     let pane = rect(&h, "pane");
-    assert_eq!(pane, pane_at_rest(&h));
-    assert_eq!(pane.width(), 242.0);
+    let at_rest = pane_at_rest(&h);
+    assert_eq!(
+        (pane.left(), pane.right()),
+        (at_rest.left(), at_rest.right())
+    );
+    assert!((pane.top() - at_rest.top()).abs() < 0.5);
+    assert!(pane.height() <= at_rest.height(), "{pane:?} in {at_rest:?}");
+    assert_eq!(pane.width(), 166.0);
     assert!(
         egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW_SIZE).contains_rect(pane),
         "{pane:?}"
@@ -1212,7 +1353,7 @@ fn after_the_slide_out_nothing_of_the_pane_is_drawn_or_takes_a_click() {
     assert_eq!(GEOMETRY.try_get(&h.ctx, "pane"), None);
     let texts = painted_texts(&h);
     assert!(
-        !texts.iter().any(|t| t == "Clip skips other MIDI effects"),
+        !texts.iter().any(|t| t == "Clip skips other\nMIDI effects"),
         "{texts:?}"
     );
     for at in [range_knob, midi_effects] {

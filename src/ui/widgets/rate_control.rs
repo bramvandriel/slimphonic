@@ -78,6 +78,36 @@ pub(crate) fn heard_rate_state(
     }
 }
 
+/// A knob stepping through `labels` (a note division, a grid division): value in, value out,
+/// its raw position kept in `ui.memory` under `id` so a drag glides (lesson 4 of
+/// `docs/ui-lessons.md`). The state gets whole steps, the labels show on hover and drag.
+pub(crate) fn division_knob(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    division: usize,
+    labels: &'static [&'static str],
+    default: usize,
+    size: KnobSize,
+    face: KnobFace,
+) -> (egui::Response, usize) {
+    let last = labels.len().saturating_sub(1) as f32;
+    let (response, division) =
+        stepped_knob_value(ui, id, division as f32, 0.0, last, |ui, raw, min, top| {
+            knob_ui_face(
+                ui,
+                id,
+                raw,
+                min,
+                top,
+                size,
+                stepped_raw_for(default as f32),
+                KnobFormat::StepLabels(labels),
+                face,
+            )
+        });
+    (response, division as usize)
+}
+
 /// `rate_control` drawing `shown` (a heard state, `heard_rate_state`) instead of `state`;
 /// edits still start from `state`.
 pub(crate) fn rate_control_shown(
@@ -97,32 +127,21 @@ pub(crate) fn rate_control_shown(
         };
         let mut out = state;
         let response = if state.synced {
-            let last = spec.labels.len().saturating_sub(1) as f32;
+            let last = spec.labels.len().saturating_sub(1);
             let face = KnobFace {
-                shown: shown.map(|s| stepped_raw_for(s.division.min(last as usize) as f32)),
+                shown: shown.map(|s| stepped_raw_for(s.division.min(last) as f32)),
                 ..face
             };
-            let (response, division) = stepped_knob_value(
+            let (response, division) = division_knob(
                 ui,
                 id,
-                state.division as f32,
-                0.0,
-                last,
-                |ui, raw, min, top| {
-                    knob_ui_face(
-                        ui,
-                        id,
-                        raw,
-                        min,
-                        top,
-                        spec.size,
-                        stepped_raw_for(spec.division_default as f32),
-                        KnobFormat::StepLabels(spec.labels),
-                        face,
-                    )
-                },
+                state.division,
+                spec.labels,
+                spec.division_default,
+                spec.size,
+                face,
             );
-            out.division = division as usize;
+            out.division = division;
             // The readout follows the knob: the heard division unless the knob is being edited.
             let read = match shown {
                 Some(s) if !response.changed() && !response.dragged() => s.division,

@@ -3439,12 +3439,10 @@ pub fn draw_panel(
         performance: &clip.performance,
         skips_midi_effects: clip.skips_midi_effects,
         tempo_bpm,
-        played_view: clip.show_played_view,
     };
     let pane_shown = clip.generator.is_none() && clip.performance.enabled;
     let (mut body, pane_output) = performance_pane::overlay(ui, pane_view, pane_shown);
     let pane_edit = pane_output.and_then(|output| {
-        clip.show_played_view = output.played_view;
         result.print = output.print;
         output.edit
     });

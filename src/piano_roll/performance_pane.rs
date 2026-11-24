@@ -1,7 +1,8 @@
-//! The performance panel: the pane laid over the right of the piano roll's note grid where a
-//! clip's performance (`midi_performance.rs`) is set, and its MIDI effects choice made; it
-//! slides in while the toolbar's Performance toggle is on. A read-only view in, one edit out: `draw_panel` applies the edit and opens
-//! the clip-history step, so the pane never touches the clip.
+//! The performance panel: a DAW window frame (its shadow dropped to the left and below) laid
+//! over the right of the piano roll's note grid where a clip's performance
+//! (`midi_performance.rs`) is set, and its MIDI effects choice made; it slides in while the
+//! toolbar's Performance toggle is on. A read-only view in, one edit out: `draw_panel` applies
+//! the edit and opens the clip-history step, so the pane never touches the clip.
 
 use crate::edit_history::{GestureEdge, WorkingCopy};
 use crate::midi_performance::{
@@ -11,24 +12,34 @@ use crate::midi_performance::{
     STRUM_SPEED, STRUM_SPEED_DEFAULT, VELOCITY_OFFSET, VELOCITY_RANGE, VELOCITY_RANGE_DEFAULT,
 };
 use crate::ui::widgets::{
-    checkbox_ui, dropdown, pill_button, pill_toggle, styled_pane, widget_state_scope_why,
-    DropdownOpts, IntKnob, KnobFormat, KnobSize, ValueKnob, WidgetState, PANE_LEFT_MARGIN,
+    checkbox_ui, division_knob, dropdown, pill_button, pill_toggle, value_gesture_edge,
+    widget_state_scope_why, DropdownOpts, IntKnob, KnobFace, KnobFormat, KnobSize, ValueKnob,
+    WidgetState, KNOB_SPACING,
 };
 use eframe::egui;
 use std::ops::RangeInclusive;
 
-/// The pane's width, its frame included: a section row of three knobs is 216 px (title,
-/// three cells, 4 px gaps) inside the frame's 14 + 10 px margins, measured with the app's
-/// fonts (`a_section_row_of_three_knobs_fits_the_pane`).
-pub(super) const PANE_WIDTH: f32 = 242.0;
-/// The line on the pane's left edge, over the note grid.
-pub(super) const SEPARATOR_WIDTH: f32 = 1.0;
-/// A section's title column: fits the widest of the plan's titles, "Humanize" (58.8 px).
-pub(super) const TITLE_WIDTH: f32 = 60.0;
+/// The pane's width, its frame included: a section row of three knobs is 152 px (three
+/// cells, 4 px gaps) inside the window frame's margins, measured with the app's fonts
+/// (`a_section_row_of_three_knobs_fits_the_pane`).
+pub(super) const PANE_WIDTH: f32 = 166.0;
 /// One control's cell: its knob, with its caption under it; fits a caption as wide as
 /// "Velocity" or "Release" in the small font (45.8 px).
 pub(super) const CELL_WIDTH: f32 = 48.0;
-pub(super) const KNOB_SIZE: KnobSize = KnobSize::L;
+pub(super) const KNOB_SIZE: KnobSize = KnobSize::M;
+/// The Arp Rate knob's default step: the default rate's place in `GRID_OPTIONS` (1/4).
+const ARP_RATE_INDEX: usize = 3;
+
+/// The pane's frame: the DAW's window frame with its shadow mirrored to fall left and below,
+/// away from the window's edge the pane sits against.
+pub(super) fn pane_frame(style: &egui::Style) -> egui::Frame {
+    let frame = egui::Frame::window(style);
+    let shadow = frame.shadow;
+    frame.shadow(egui::Shadow {
+        offset: [-shadow.offset[0], shadow.offset[1]],
+        ..shadow
+    })
+}
 
 /// What the pane shows: the clip's settings, read-only.
 #[derive(Clone, Copy)]
@@ -37,16 +48,12 @@ pub(super) struct PaneView<'a> {
     pub(super) skips_midi_effects: bool,
     /// The song's tempo: the Timing knob's hover says its amount in milliseconds at it.
     pub(super) tempo_bpm: f32,
-    /// The "Played view" toggle: the clip's view state, not one of its settings.
-    pub(super) played_view: bool,
 }
 
-/// What the pane hands back: an edit of the clip's settings, the Played view toggle's
-/// state after this frame (view state: no undo step, no edit) and whether Print was clicked
+/// What the pane hands back: an edit of the clip's settings and whether Print was clicked
 /// (the app writes the printed clip; the pane changes nothing for it).
 pub(super) struct PaneOutput {
     pub(super) edit: Option<PaneEdit>,
-    pub(super) played_view: bool,
     pub(super) print: bool,
 }
 
@@ -89,11 +96,12 @@ pub(super) const SLIDE_SECONDS: f32 = 0.15;
 
 /// Lays the pane over the right [`PANE_WIDTH`] of what is left of `ui` below the toolbar, on
 /// a layer above the grid (`Order::Middle`, the layer rule's place for an overlay inside a
-/// window): opaque, behind a 1 px line on its left, so it hides the notes, the playhead and
-/// the lower lanes under it and takes every pointer event over it (egui's hit test and
-/// `layer_id_at` stop at the top layer). It slides in when `shown` turns on and out when it
-/// turns off; its edit is returned only while `shown`. The grid and its lanes keep the whole
-/// width: the returned `Ui` spans it, and notes under the pane are reached by scrolling.
+/// window): a window frame as tall as its contents (scrolling when the window is shorter),
+/// so it hides the notes, the playhead and the lower lanes under it and takes every pointer
+/// event over it (egui's hit test and `layer_id_at` stop at the top layer). It slides in when
+/// `shown` turns on and out when it turns off; its edit is returned only while `shown`. The
+/// grid and its lanes keep the whole width: the returned `Ui` spans it, and notes under the
+/// pane are reached by scrolling.
 pub(super) fn overlay(
     ui: &mut egui::Ui,
     view: PaneView<'_>,
@@ -112,39 +120,22 @@ pub(super) fn overlay(
             ctx.content_rect().right()..=area.right() - PANE_WIDTH,
             slid_in,
         );
-        let pane_rect = egui::Rect::from_min_size(
-            egui::pos2(left, area.top()),
-            egui::vec2(PANE_WIDTH, area.height()),
-        );
-        let cover = pane_rect.with_min_x(left - SEPARATOR_WIDTH);
         // Clipped to the window by the area's own clip rect while it slides.
         let drawn = egui::Area::new(ui.id().with("performance_pane"))
             .order(egui::Order::Middle)
-            .fixed_pos(cover.min)
-            .default_size(cover.size())
+            .fixed_pos(egui::pos2(left, area.top()))
             .constrain(false)
             .fade_in(false)
             .show(&ctx, |ui| {
-                ui.set_min_size(cover.size());
-                ui.painter()
-                    .rect_filled(cover, 0.0, ui.visuals().panel_fill);
-                ui.painter().vline(
-                    left - SEPARATOR_WIDTH / 2.0,
-                    cover.y_range(),
-                    egui::Stroke::new(
-                        SEPARATOR_WIDTH,
-                        ui.visuals().widgets.noninteractive.bg_stroke.color,
-                    ),
-                );
-                let mut pane_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .id_salt("performance_pane")
-                        .max_rect(pane_rect)
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                );
+                let frame = pane_frame(ui.style());
+                let margin = frame.total_margin().sum();
+                let framed = frame.show(ui, |ui| {
+                    ui.set_width(PANE_WIDTH - margin.x);
+                    draw(ui, view, area.height() - margin.y)
+                });
                 #[cfg(test)]
-                GEOMETRY.note(ui.ctx(), "pane", pane_rect);
-                draw(&mut pane_ui, view)
+                GEOMETRY.note(ui.ctx(), "pane", framed.response.rect);
+                framed.inner
             })
             .inner;
         output = shown.then_some(drawn);
@@ -164,49 +155,36 @@ pub(super) fn overlay(
 }
 
 /// The pane's contents, top to bottom: one row per section (scrolling when the pane is too
-/// short), the foot (Vary per pass, the dice and Played view) pinned at the pane's bottom, then
-/// the MIDI effects checkbox. It shows only while the performance is on: the toolbar's
-/// Performance toggle is its switch.
-fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
+/// short for them, `max_height` being all it may take), the foot (Vary per pass, the dice
+/// and Print), then the checkbox for the track's MIDI effects. It shows only while the
+/// performance is on: the toolbar's Performance toggle is its switch.
+fn draw(ui: &mut egui::Ui, view: PaneView<'_>, max_height: f32) -> PaneOutput {
     let mut editor = Editor(WorkingCopy::new(Settings {
         performance: view.performance.clone(),
         skips_midi_effects: view.skips_midi_effects,
     }));
-    let checkbox_room = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-    let pane_height = (ui.available_height() - checkbox_room).max(0.0);
-    let mut played_view = view.played_view;
     let mut print = false;
-    styled_pane(ui, pane_height, Some(PANE_WIDTH), |ui| {
-        ui.vertical(|ui| {
-            // So the rows span the fixed-width pane.
-            ui.set_min_width(ui.available_width());
-            // The foot first, pinned at the pane's bottom; the rows take the room above it.
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                foot(ui, &mut editor, &mut played_view, &mut print);
-                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    section_rows(ui, &mut editor, view.tempo_bpm);
-                });
-            });
-        });
-    });
+    ui.spacing_mut().item_spacing = egui::vec2(KNOB_SPACING, 2.0);
+    // The foot's and the checkbox's room, as the last frame drew them: the rows scroll in
+    // what is left. The area's first frame is unseen, so the guess of 0 is never shown.
+    let below_id = ui.id().with("below_the_rows");
+    let below: f32 = ui.data(|d| d.get_temp(below_id)).unwrap_or(0.0);
+    let rows_bottom = section_rows(ui, &mut editor, view.tempo_bpm, max_height - below);
+    foot(ui, &mut editor, &mut print);
 
     let mut skips = view.skips_midi_effects;
-    // Indented to the pane's content above it.
-    let checkbox = ui
-        .horizontal(|ui| {
-            ui.add_space(PANE_LEFT_MARGIN - ui.spacing().item_spacing.x);
-            checkbox_ui(ui, &mut skips, "Clip skips other MIDI effects")
-        })
-        .inner
-        .on_hover_text(
-            "This clip's notes go straight to the instrument, around the track's MIDI effects, \
+    // On two lines: the label is wider than the pane (a checkbox's text does not wrap itself).
+    let checkbox = checkbox_ui(ui, &mut skips, "Clip skips other\nMIDI effects").on_hover_text(
+        "This clip's notes go straight to the instrument, around the track's MIDI effects, \
              while Performance is on.",
-        );
+    );
     #[cfg(test)]
     GEOMETRY.note(ui.ctx(), "midi_effects", checkbox.rect);
     if checkbox.changed() {
         editor.change(GestureEdge::Instant, |_, m| *m = skips);
     }
+    let below = ui.min_rect().bottom() - rows_bottom;
+    ui.data_mut(|d| d.insert_temp(below_id, below));
 
     PaneOutput {
         edit: editor.0.take().map(|(s, edge)| PaneEdit {
@@ -214,17 +192,16 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
             skips_midi_effects: s.skips_midi_effects,
             edge,
         }),
-        played_view,
         print,
     }
 }
 
-/// Every section's row, top to bottom, in a vertical scroll area as the Browser's lists are:
-/// at the window's default size they all fit and no bar shows; a shorter window scrolls them
-/// under the pinned foot.
-fn section_rows(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
+/// Every section's rows, top to bottom, in a vertical scroll area as the Browser's lists are,
+/// at most `max_height` high: where they all fit no bar shows. Returns where the rows end.
+fn section_rows(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32, max_height: f32) -> f32 {
     let _scroll = egui::ScrollArea::vertical()
         .id_salt("performance_rows")
+        .max_height(max_height)
         .auto_shrink([false, true])
         .show(ui, |ui| {
             chance_row(ui, editor);
@@ -232,6 +209,7 @@ fn section_rows(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
             strum_row(ui, editor, tempo_bpm);
             flam_row(ui, editor, tempo_bpm);
             humanize_row(ui, editor, tempo_bpm);
+            randomize_row(ui, editor);
             velocity_row(ui, editor);
         });
     #[cfg(test)]
@@ -240,10 +218,10 @@ fn section_rows(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
         let content = egui::Rect::from_min_size(_scroll.inner_rect.min, _scroll.content_size);
         GEOMETRY.note(ui.ctx(), "rows_content", content);
     }
+    ui.min_rect().bottom()
 }
 
-/// Humanize: six amounts on two lines of three, Timing, Length and Velocity over Release,
-/// Pan and Tuning.
+/// Humanize: Timing, Length and Velocity on one line, Release under them.
 fn humanize_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
     let section = editor.performance.humanize;
     let timing_hover = timing_hover(section.timing, tempo_bpm);
@@ -277,35 +255,15 @@ fn humanize_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
             field: |p| &mut p.humanize.velocity,
         },
     ];
-    let second: [Amount; 3] = [
-        Amount {
-            key: "humanize_release",
-            caption: "Release",
-            range: HUMANIZE_RELEASE_VELOCITY,
-            suffix: "",
-            hover: "Release: how far each note's release velocity may move up or down",
-            default: 0,
-            field: |p| &mut p.humanize.release_velocity,
-        },
-        Amount {
-            key: "humanize_pan",
-            caption: "Pan",
-            range: HUMANIZE_PAN,
-            suffix: "%",
-            hover: "Pan: how far each note may move left or right (100% would be a whole side)",
-            default: 0,
-            field: |p| &mut p.humanize.pan,
-        },
-        Amount {
-            key: "humanize_tuning",
-            caption: "Tuning",
-            range: HUMANIZE_TUNING,
-            suffix: " ct",
-            hover: "Tuning: how far each note may go sharp or flat, in cents",
-            default: 0,
-            field: |p| &mut p.humanize.tuning,
-        },
-    ];
+    let release = Amount {
+        key: "humanize_release",
+        caption: "Release",
+        range: HUMANIZE_RELEASE_VELOCITY,
+        suffix: "",
+        hover: "Release: how far each note's release velocity may move up or down",
+        default: 0,
+        field: |p| &mut p.humanize.release_velocity,
+    };
     section_row(
         ui,
         "Humanize",
@@ -317,11 +275,39 @@ fn humanize_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
             }
         },
     );
-    continuation_line(ui, |ui| {
-        for amount in &second {
-            amount.show(ui, editor);
-        }
-    });
+    row_line(ui, |ui| release.show(ui, editor));
+}
+
+/// Randomize: Pan and Tuning (Humanize's, in the model), one line.
+fn randomize_row(ui: &mut egui::Ui, editor: &mut Editor) {
+    let pan = Amount {
+        key: "humanize_pan",
+        caption: "Pan",
+        range: HUMANIZE_PAN,
+        suffix: "%",
+        hover: "Pan: how far each note may move left or right (100% would be a whole side)",
+        default: 0,
+        field: |p| &mut p.humanize.pan,
+    };
+    let tuning = Amount {
+        key: "humanize_tuning",
+        caption: "Tuning",
+        range: HUMANIZE_TUNING,
+        suffix: " ct",
+        hover: "Tuning: how far each note may go sharp or flat, in cents",
+        default: 0,
+        field: |p| &mut p.humanize.tuning,
+    };
+    section_row(
+        ui,
+        "Randomize",
+        "Randomize: each note's pan and tuning move by a small random amount, the same on \
+         every playback; the dice below rolls new ones",
+        |ui| {
+            pan.show(ui, editor);
+            tuning.show(ui, editor);
+        },
+    );
 }
 
 /// The Timing knob's hover: its amount as a share of the 1/4 step and as a time at the song's
@@ -388,7 +374,7 @@ fn chance_row(ui: &mut egui::Ui, editor: &mut Editor) {
                     0 the low ones",
                 accent: ui.visuals().selection.bg_fill,
                 size: KNOB_SIZE,
-                value_in_centre: true,
+                value_in_centre: false,
             };
             let (changed, _rect) =
                 knob_cell(ui, "Skew", |ui| skew.show(ui, i32::from(section.skew)));
@@ -417,22 +403,19 @@ fn chance_row(ui: &mut egui::Ui, editor: &mut Editor) {
     );
 }
 
-/// Arp: the Pattern dropdown ("Off" first) across the row's three cells (as wide as "Octave
-/// bass" needs), then the Rate dropdown and the Range knob on a second line under it.
-/// Choosing a pattern after Off also sets the clip's notes to bypass the track's MIDI
-/// effects, in the same step.
+/// Arp: the pattern dropdown ("Off" first, no caption) across the row's three cells (as wide
+/// as "Octave bass" needs), then the Rate and Range knobs on a second line under it.
 fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
     let section = editor.performance.arp;
     let gap = ui.spacing().item_spacing.x;
     section_row(
         ui,
         "Arp",
-        "Arp: each chord is played as a pattern of steps while its tones are held; choosing \
-         a pattern also unchecks MIDI effects below",
+        "Arp: each chord is played as a pattern of steps while its tones are held",
         |ui| {
             let width = 3.0 * CELL_WIDTH + 2.0 * gap;
             let mut pattern = section.pattern;
-            let _rect = cell(ui, width, width, "Pattern", |ui| {
+            let _rect = cell(ui, width, width, "", |ui| {
                 dropdown(
                     ui,
                     "arp_pattern",
@@ -462,31 +445,35 @@ fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
             }
         },
     );
-    continuation_line(ui, |ui| {
-        // Two knob cells wide, as Strum's Direction, so Range sits under the third column.
-        let width = 2.0 * CELL_WIDTH + gap;
-        let mut rate = section.rate;
-        let _rect = cell(ui, width, width, "Rate", |ui| {
-            dropdown(
+    row_line(ui, |ui| {
+        let index = crate::GRID_OPTIONS
+            .iter()
+            .position(|&r| r == section.rate)
+            .unwrap_or(ARP_RATE_INDEX);
+        let id = ui.id().with("arp_rate");
+        let face = KnobFace {
+            fill: Some(egui::Color32::BLACK),
+            ring_accent: Some(ui.visuals().selection.bg_fill),
+            ..KnobFace::default()
+        };
+        let (response, picked) = knob_cell(ui, "Rate", |ui| {
+            let (response, picked) = division_knob(
                 ui,
-                "arp_rate",
-                DropdownOpts::new(crate::grid_option_label(section.rate)).width(width),
-                |ui| {
-                    for r in crate::GRID_OPTIONS {
-                        let _entry = ui.selectable_value(&mut rate, r, crate::grid_option_label(r));
-                        #[cfg(test)]
-                        GEOMETRY.note(ui.ctx(), format!("arp_rate_{r}"), _entry.rect);
-                    }
-                },
-            )
-            .response
-            .on_hover_text("Rate: how often a step plays, as the grid's division of a beat")
-            .rect
+                id,
+                index,
+                &crate::GRID_LABELS,
+                ARP_RATE_INDEX,
+                KNOB_SIZE,
+                face,
+            );
+            let response = response
+                .on_hover_text("Rate: how often a step plays, as the grid's division of a beat");
+            (response, picked)
         });
         #[cfg(test)]
-        GEOMETRY.note(ui.ctx(), "arp_rate", _rect);
-        if rate != section.rate {
-            editor.change(GestureEdge::Instant, |p, _| p.arp.rate = rate);
+        GEOMETRY.note(ui.ctx(), "arp_rate", response.rect);
+        if let Some(edge) = value_gesture_edge(ui, id, &response, picked != index) {
+            editor.change(edge, |p, _| p.arp.rate = crate::GRID_OPTIONS[picked]);
         }
 
         let range = IntKnob {
@@ -499,7 +486,7 @@ fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
             hover: "Range: how many octaves the pattern climbs through",
             accent: ui.visuals().selection.bg_fill,
             size: KNOB_SIZE,
-            value_in_centre: true,
+            value_in_centre: false,
         };
         let (changed, _rect) =
             knob_cell(ui, "Range", |ui| range.show(ui, i32::from(section.range)));
@@ -563,7 +550,7 @@ fn strum_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
                 hover: &hover,
                 accent: ui.visuals().selection.bg_fill,
                 size: KNOB_SIZE,
-                value_in_centre: true,
+                value_in_centre: false,
             };
             let (changed, _rect) =
                 knob_cell(ui, "Speed", |ui| speed.show(ui, i32::from(section.speed)));
@@ -649,7 +636,7 @@ impl Amount<'_> {
             hover: self.hover,
             accent: ui.visuals().selection.bg_fill,
             size: KNOB_SIZE,
-            value_in_centre: true,
+            value_in_centre: false,
         };
         let (changed, _rect) = knob_cell(ui, self.caption, |ui| knob.show(ui, i32::from(value)));
         #[cfg(test)]
@@ -662,57 +649,33 @@ impl Amount<'_> {
     }
 }
 
-/// The pane's foot, two lines at its bottom: Vary per pass and the dice, which rolls a new
-/// seed, then the Played view toggle (how the grid draws, not a setting) and the Print
-/// pill, both inactive while the panel leaves the notes as written.
-fn foot(ui: &mut egui::Ui, editor: &mut Editor, played_view: &mut bool, print: &mut bool) {
+/// The pane's foot: Vary per pass and the dice (which rolls a new seed) on one line, the Print
+/// pill on the next (the three together are wider than the pane).
+fn foot(ui: &mut egui::Ui, editor: &mut Editor, print: &mut bool) {
     let vary = editor.performance.vary_per_pass;
-    let neutral = editor.performance.is_neutral();
-    // Laid out from the bottom up, under the rows' scroll area.
-    let _foot = ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-        let view_line = ui.horizontal(|ui| {
-            let shown = *played_view;
-            let toggle = widget_state_scope_why(
-                ui,
-                WidgetState::active_if(!neutral),
-                "The panel changes no note: they play as written",
-                |ui| {
-                    pill_toggle(ui, "Played view", shown).on_hover_text(
-                        "On: each note's fill shows where and how it plays, its outline where \
-                         it is written",
-                    )
-                },
-            );
-            #[cfg(test)]
-            GEOMETRY.note(ui.ctx(), "played_view", toggle.rect);
-            if toggle.clicked() {
-                *played_view = !shown;
-            }
-            print_button(ui, &editor.performance, print);
-        });
-        let settings_line = ui.horizontal(|ui| {
-            let toggle = pill_toggle(ui, "Vary per pass", vary).on_hover_text(
-                "On: each loop pass gets its own random changes. Off: every pass plays \
-                 like the first",
-            );
-            #[cfg(test)]
-            GEOMETRY.note(ui.ctx(), "vary_per_pass", toggle.rect);
-            if toggle.clicked() {
-                editor.change(GestureEdge::Instant, |p, _| p.vary_per_pass = !vary);
-            }
-            let dice = pill_button(ui, "Dice").on_hover_text(
-                "Roll new random changes for this clip (the old ones come back with undo)",
-            );
-            #[cfg(test)]
-            GEOMETRY.note(ui.ctx(), "dice", dice.rect);
-            if dice.clicked() {
-                editor.change(GestureEdge::Instant, |p, _| p.seed = xorshift::mix(p.seed));
-            }
-        });
-        view_line.response.rect.union(settings_line.response.rect)
+    let _foot = ui.horizontal_wrapped(|ui| {
+        let toggle = pill_toggle(ui, "Vary per pass", vary).on_hover_text(
+            "On: each loop pass gets its own random changes. Off: every pass plays \
+             like the first",
+        );
+        #[cfg(test)]
+        GEOMETRY.note(ui.ctx(), "vary_per_pass", toggle.rect);
+        if toggle.clicked() {
+            editor.change(GestureEdge::Instant, |p, _| p.vary_per_pass = !vary);
+        }
+        let dice = pill_button(ui, "Dice").on_hover_text(
+            "Roll new random changes for this clip (the old ones come back with undo)",
+        );
+        #[cfg(test)]
+        GEOMETRY.note(ui.ctx(), "dice", dice.rect);
+        if dice.clicked() {
+            editor.change(GestureEdge::Instant, |p, _| p.seed = xorshift::mix(p.seed));
+        }
+        ui.end_row();
+        print_button(ui, &editor.performance, print);
     });
     #[cfg(test)]
-    GEOMETRY.note(ui.ctx(), "foot", _foot.inner);
+    GEOMETRY.note(ui.ctx(), "foot", _foot.response.rect);
 }
 
 /// The Print pill: writes the clip as it plays into plain notes, inactive while the panel
@@ -755,7 +718,7 @@ fn velocity_row(ui: &mut egui::Ui, editor: &mut Editor) {
                         equal, 200% doubles their spread)",
                 accent: ui.visuals().selection.bg_fill,
                 size: KNOB_SIZE,
-                value_in_centre: true,
+                value_in_centre: false,
                 label: None,
             };
             let (changed, _rect) = knob_cell(ui, "Range", |ui| range_knob.show(ui, section.range));
@@ -775,7 +738,7 @@ fn velocity_row(ui: &mut egui::Ui, editor: &mut Editor) {
                 hover: "Offset: added to every velocity after the Range",
                 accent: ui.visuals().selection.bg_fill,
                 size: KNOB_SIZE,
-                value_in_centre: true,
+                value_in_centre: false,
             };
             let (changed, _rect) = knob_cell(ui, "Offset", |ui| {
                 offset.show(ui, i32::from(section.offset))
@@ -790,56 +753,21 @@ fn velocity_row(ui: &mut egui::Ui, editor: &mut Editor) {
     );
 }
 
-/// One section's row: its title (hovering says what the section does) and its `controls` on
-/// one line.
+/// One section: its title above (hovering says what the section does), then its `controls`
+/// on one line.
 fn section_row(ui: &mut egui::Ui, title: &str, hover: &str, controls: impl FnOnce(&mut egui::Ui)) {
-    row_line(
-        ui,
-        |ui| {
-            let line_height = KNOB_SIZE.px();
-            let _title = ui
-                .allocate_ui_with_layout(
-                    egui::vec2(TITLE_WIDTH, line_height),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_min_size(egui::vec2(TITLE_WIDTH, line_height));
-                        ui.label(title).on_hover_text(hover).rect
-                    },
-                )
-                .inner;
-            #[cfg(test)]
-            {
-                GEOMETRY.note(ui.ctx(), "row_title", _title);
-                GEOMETRY.note(ui.ctx(), format!("{title} title"), _title);
-            }
-        },
-        controls,
-    );
+    let _title = ui.label(title).on_hover_text(hover).rect;
+    #[cfg(test)]
+    {
+        GEOMETRY.note(ui.ctx(), "row_title", _title);
+        GEOMETRY.note(ui.ctx(), format!("{title} title"), _title);
+    }
+    row_line(ui, controls);
 }
 
-/// A further line of the section row above it: its `controls` under that row's, indented
-/// past the title.
-fn continuation_line(ui: &mut egui::Ui, controls: impl FnOnce(&mut egui::Ui)) {
-    row_line(
-        ui,
-        |ui| {
-            // The title's room, allocated as it is so the gaps match.
-            ui.allocate_exact_size(
-                egui::vec2(TITLE_WIDTH, KNOB_SIZE.px()),
-                egui::Sense::hover(),
-            );
-        },
-        controls,
-    );
-}
-
-/// One line of a section: `lead` (a title, or the room it takes), then `controls`, with room
-/// below for the knobs' captions.
-fn row_line(
-    ui: &mut egui::Ui,
-    lead: impl FnOnce(&mut egui::Ui),
-    controls: impl FnOnce(&mut egui::Ui),
-) {
+/// One line of a section: its `controls` side by side on one centre line, with room below
+/// for the knobs' captions.
+fn row_line(ui: &mut egui::Ui, controls: impl FnOnce(&mut egui::Ui)) {
     let line_height = KNOB_SIZE.px();
     let caption_height = ui.text_style_height(&egui::TextStyle::Small);
     let width = ui.available_width();
@@ -848,7 +776,6 @@ fn row_line(
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.set_min_height(line_height);
-            lead(ui);
             controls(ui);
         },
     );

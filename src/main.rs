@@ -252,6 +252,8 @@ const TIME_SIG_PRESETS: [(u32, u32); 7] = [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8
 /// Snap-grid resolutions, "1/N" (binary for straight, others for
 /// triplets). Shared with the piano roll.
 pub(crate) const GRID_OPTIONS: [u32; 7] = [1, 2, 3, 4, 6, 8, 12];
+/// [`grid_option_label`] of each of [`GRID_OPTIONS`], for a knob stepping them.
+pub(crate) const GRID_LABELS: [&str; 7] = ["1/1", "1/2", "1/3", "1/4", "1/6", "1/8", "1/12"];
 /// The grid a new project or a fresh start opens with: one beat (Bram, 2026-10-30).
 pub(crate) const DEFAULT_GRID_DIVISION: u32 = 1;
 /// Buffer sizes offered in the Audio popup; `None` = device default.
@@ -2622,8 +2624,8 @@ fn performed_expanded(
 /// How `clip`'s written notes play on pass `pass`, for the piano roll's played view: a window
 /// from content beat 0 to the loop end (the whole clip without a loop), performed as that
 /// pass, each written note's first occurrence by its id. A note the window does not play
-/// (one after the loop end) has none; one in the window that Chance skipped is listed as
-/// skipped. Every note the panel added in the window is listed too. `key` is the project's.
+/// (one after the loop end) has none; one in the window none of whose notes plays (Chance
+/// dropped them all) is listed as skipped. Every note the panel added in the window is listed too. `key` is the project's.
 fn played_notes(
     clip: &crate::midi_clip::MidiClip,
     beats_per_bar: f32,
@@ -2633,7 +2635,12 @@ fn played_notes(
     let region = clip.loop_region();
     let window = region.map_or_else(|| clip.length_beats(beats_per_bar), |r| r.end);
     let mut played = crate::midi_performance::PlayedNotes::default();
+    // Every written note any of whose generated notes plays, an Arp's later steps included.
+    let mut playing = std::collections::HashSet::new();
     for n in performed_expanded(clip, 0.0, window, region, pass, key) {
+        if let Some(written) = clip.notes.get(n.source) {
+            playing.insert(written.id);
+        }
         if n.added {
             played.added.push(crate::midi_performance::AddedNote {
                 start: n.offset,
@@ -2657,12 +2664,12 @@ fn played_notes(
                 tuning: n.expressions.tuning,
             });
     }
-    // A written note in the window with no occurrence was skipped: by Chance, or by an Arp
-    // whose steps never played it at its own octave.
+    // A written note in the window none of whose generated notes plays was skipped: by Chance
+    // on every one of its steps.
     played.skipped = crate::midi_clip::expand_notes(&clip.notes, 0.0, window, region)
         .iter()
         .filter_map(|n| clip.notes.get(n.source).map(|w| w.id))
-        .filter(|id| !played.written.contains_key(id))
+        .filter(|id| !playing.contains(id))
         .collect();
     played
 }
