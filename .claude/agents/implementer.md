@@ -79,8 +79,9 @@ turn it into one clean commit, cheaply.
    a brief that says nothing:** `scripts/ritual.sh --auto --no-smoke` (always `--no-smoke`,
    even if a brief says "full ritual": the smoke run plays out loud and belongs to the
    managing session) from the worktree root with the brief's `CARGO_TARGET_DIR` exported. It
-   picks the tier from the branch's whole diff (docs, normal or full; a changed crate or
-   plugin adds its own run) and prints it: report the printed tier with the summary line. A
+   picks the tier from the branch's whole diff (docs, plugin, normal or full; a changed crate or
+   plugin adds its own run; plugin is only crates the app does not link and plugins: their own
+   runs plus the app tests that load the `.clap` files) and prints it: report the printed tier with the summary line. A
    failure there that an EARLIER unit of the branch caused is yours to fix when it is small
    (a stale test, a lint) and to report verbatim when it is not. Read
    `scripts/ritual.sh --help` only if a flag is unclear.

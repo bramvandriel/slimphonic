@@ -87,6 +87,8 @@ jobs:
         with:
           workspaces: ". -> target-shared"
           key: ${{ hashFiles('crates/*/Cargo.lock', 'plugins/*/Cargo.lock') }}
+      - name: The ritual's tier decisions
+        run: scripts/ritual.sh --self-test
       - name: Test every crate on its own
         run: |
           set -euo pipefail

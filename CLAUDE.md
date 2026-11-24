@@ -252,7 +252,9 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   options; an implementer's unit chained on a worktree branch runs the lighter unit checks, and the
   full ritual runs once on the branch tip before anything reaches `master`:
   `.claude/skills/subagents-manager/SKILL.md` section 8). It picks a tier from the changed files and prints it, the deciding file and the
-  steps: **docs** (`*.md`, `docs/`, `.claude/`) runs the source-reading audits; **normal**
+  steps: **docs** (`*.md`, `docs/`, `.claude/`) runs the source-reading audits; **plugin** (only
+  files of a `crates/<x>` the app does not compile, or of a `plugins/<x>`) runs each project's own
+  ritual, the app tests that load the `.clap` files, no whole-app suite; **normal**
   (`src/ui/`, `fonts.rs`, `theme.rs`, `assets/` but presets, the palette) runs build, the
   whole test suite, clippy on stable, fmt and licences; **full** (every other path, and any
   doubt) is the whole ritual: build, test, clippy with warnings denied on stable and on

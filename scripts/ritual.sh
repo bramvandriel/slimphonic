@@ -35,22 +35,39 @@
 #                                          which steps run:
 #                                            docs    only *.md, docs/, .claude/, top-level LICENSE*:
 #                                                    the audits that read source and doc text
+#                                            plugin  only files of crates/<x> or plugins/<x> that the
+#                                                    app does not compile (the root package's own
+#                                                    `cargo tree`, dev and target-specific
+#                                                    dependencies included; a plugin never is one),
+#                                                    next to docs: each changed project's own run
+#                                                    (test, clippy x2, fmt), for a changed crate also
+#                                                    every bundled plugin that compiles it, the app
+#                                                    tests that load the committed .clap files
+#                                                    (PLUGIN_APP_TESTS), the docs audits when docs
+#                                                    changed too, licences; no app build beyond
+#                                                    that, no app clippy, no smoke. A crate the app
+#                                                    links, or a tree cargo cannot compute: full.
 #                                            normal  only src/ui/, src/fonts.rs, src/theme.rs,
 #                                                    assets/ (not assets/presets/), config/palette.json:
 #                                                    build, the whole test suite, clippy on stable,
 #                                                    fmt, licences; no pinned-toolchain clippy, no
-#                                                    smoke run (CI runs the pinned clippy)
+#                                                    smoke run (CI runs the pinned clippy); a changed
+#                                                    crate or plugin next to it adds its own run
 #                                            full    anything else, and any doubt (no master, a git
 #                                                    error, a merge or rebase under way): the default
 #                                                    ritual, plus --crate/--plugin for each changed
-#                                                    crates/<x> or plugins/<x>. The two lower tiers
+#                                                    crates/<x> or plugins/<x>. The lower tiers
 #                                                    are allow-lists: an unknown path is full.
+#                                          order docs < plugin < normal < full; the highest wins
 #                                          --base <ref> replaces the merge base; --dry-run only
 #                                          prints the decision; --no-smoke applies as always
 #   scripts/ritual.sh --merge-check        the managing session's step on master after a
 #                                          cherry-pick: the tier over origin/master..HEAD; the
-#                                          release build and both smoke runs only when it is
-#                                          full, else a note and success (--dry-run applies)
+#                                          release build and both smoke runs when it is full or
+#                                          plugin (the committed .clap is what the song plays),
+#                                          else a note and success (--dry-run applies)
+#   scripts/ritual.sh --self-test          decide_tier over fixed lists of changed paths, nothing
+#                                          built (CI runs it); run it after editing tier_of_path
 #
 # A plugin is named by its directory (slimphonic_reverb) or without the
 # prefix (reverb). Every step runs even after one fails; the last line is a
@@ -76,7 +93,7 @@ export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
 
 usage() {
-    sed -n '2,64p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,83p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -314,6 +331,9 @@ tier_of_path() {
         assets/presets/*) echo full ;; # plugins load presets
         *.md | docs/* | .claude/* | LICENSE*) echo docs ;;
         src/ui/* | src/fonts.rs | src/theme.rs | assets/* | config/palette.json) echo normal ;;
+        # A file inside one crate or plugin project (its .clap binary included): plugin, unless
+        # decide_tier finds the crate in the app's dependency tree.
+        crates/*/* | plugins/*/*) echo plugin ;;
         *) echo full ;;
     esac
 }
@@ -325,6 +345,19 @@ DOCS_AUDITS=(
     no_glyph_literal_outside_icons_rs only_tools_rs_spawns_processes
     only_platform_names_os_scheduling_calls process_memory_mb_lives_in_platform
     the_automation_points_and_the_clip_handles_use_one_painter
+)
+
+# The app tests that load the committed .clap binaries (found with `rg -l 'bundled_plugin_path|
+# bundled_clap' src`), as cargo test filters: what a plugin-tier run adds to the project runs,
+# because only these see the binary the app plays. Left out on purpose: the UI, project-file and
+# undo tests that merely load one bundled plugin as a fixture (and ui::native_gui_live, which opens a window) (a plugin change does not move what
+# they assert; the contract goldens catch a changed descriptor, port or parameter), the web
+# catalogue tests (their .clap is a fixture archive), and the ignored benchmarks.
+PLUGIN_APP_TESTS=(
+    clap_host::contract_tests clap_host::bundled_plugin_tests clap_host::bundled_sleep_tests
+    clap_host::test_probe_tests clap_host::concurrency_tests clap_host::stop_tests
+    clap_host::restart:: clap_host::live_host_ext_tests plugin_sandbox:: app_smoke::
+    every_bundled_plugin_is_committed_for_this_target
 )
 
 # Fills CHANGED from `git diff --name-only` of <base> against <head> (the working tree when
@@ -347,13 +380,39 @@ changed_files() {
     rm -f "$list"
 }
 
-# Sets TIER (docs, normal or full), DECIDER (the file that set it) and FULL_FILES (every
-# changed file that needs full). The highest tier any file needs wins.
+# The crates/<x> and plugins/<x> directories (repo-relative, one per line) that the project in
+# <dir> compiles, tests included, taken from cargo's own resolution rather than a hand list.
+# Fails (no output) when cargo cannot say.
+path_deps_of() {
+    local out
+    out="$(cd "$1" && cargo tree -e normal,build,dev --target all --prefix none --offline 2>/dev/null)" \
+        || return 1
+    sed -n 's#.*(.*/\(\(crates\|plugins\)/[^/)]*\)).*#\1#p' <<<"$out" | sort -u
+}
+
+# Fills APP_CRATES with every crates/<x> the app compiles (a plugin is a cdylib the app loads
+# as a file, never a dependency). Returns 1 when the tree cannot be computed.
+app_tree_crates() {
+    local deps
+    deps="$(path_deps_of "$REPO")" || return 1
+    mapfile -t APP_CRATES <<<"$deps"
+    [[ ${#APP_CRATES[@]} -gt 0 && -n "${APP_CRATES[0]}" ]]
+}
+
+# Sets TIER (docs, plugin, normal or full), DECIDER (the file that set it), FULL_FILES (every
+# changed file that needs full), PLUGIN_FILES (every changed file of a crate or plugin the app
+# does not compile) and HAS_DOCS. Order: docs < plugin < normal < full; the highest tier any
+# file needs wins. A plugin file next to a normal one gives normal: the whole app suite runs,
+# which includes every test the plugin tier would add, and the plugin's own project runs are
+# still added by add_changed_projects.
 decide_tier() {
-    local rank=0 f r
+    local rank=0 f r tree=unknown project
     TIER=docs
     DECIDER="(no tracked file changed)"
     FULL_FILES=()
+    PLUGIN_FILES=()
+    HAS_DOCS=0
+    APP_CRATES=()
     if ! changed_files "$@"; then
         TIER=full
         DECIDER="(git could not name the changed files: failing safe)"
@@ -361,34 +420,114 @@ decide_tier() {
     fi
     for f in "${CHANGED[@]}"; do
         case "$(tier_of_path "$f")" in
-            docs) r=1 ;;
-            normal) r=2 ;;
-            *) r=3; FULL_FILES+=("$f") ;;
+            docs) r=1; HAS_DOCS=1 ;;
+            plugin)
+                project="$(cut -d/ -f1,2 <<<"$f")"
+                if [[ $tree == unknown ]]; then
+                    if app_tree_crates; then tree=ok; else tree=failed; fi
+                fi
+                if [[ $tree == failed ]]; then
+                    r=4
+                    FULL_FILES+=("$f")
+                    DECIDER="$f (the app's dependency tree is unavailable: failing safe)"
+                elif [[ " ${APP_CRATES[*]} " == *" $project "* ]]; then
+                    r=4
+                    FULL_FILES+=("$f")
+                else
+                    r=2
+                    PLUGIN_FILES+=("$f")
+                fi
+                ;;
+            normal) r=3 ;;
+            *) r=4; FULL_FILES+=("$f") ;;
         esac
         if ((r > rank)); then
             rank=$r
-            DECIDER="$f"
-            case $r in 1) TIER=docs ;; 2) TIER=normal ;; *) TIER=full ;; esac
+            [[ $r == 4 && $tree == failed ]] || DECIDER="$f"
+            case $r in 1) TIER=docs ;; 2) TIER=plugin ;; 3) TIER=normal ;; *) TIER=full ;; esac
         fi
     done
 }
 
-# Each changed crates/<x> or plugins/<x> with a Cargo.toml (full-tier files only) is also
-# checked as its own project, as the convention requires.
+# The plugins/<x> (one per line) whose own dependency tree contains the crate <dir>.
+plugins_compiling() {
+    local plugin
+    for plugin in "$REPO"/plugins/slimphonic_*/; do
+        plugin="plugins/$(basename "$plugin")"
+        if path_deps_of "$REPO/$plugin" | grep -qxF "$1"; then echo "$plugin"; fi
+    done
+}
+
+# Each changed crates/<x> or plugins/<x> with a Cargo.toml (full- and plugin-tier files) is also
+# checked as its own project, as the convention requires. A changed plugin-tier crate adds every
+# bundled plugin that compiles it, since those tests are the ones it can break.
 add_changed_projects() {
-    local f seen=" " dir
-    for f in "${FULL_FILES[@]}"; do
-        case "$f" in
-            crates/*/* | plugins/*/*) dir="$(cut -d/ -f1,2 <<<"$f")" ;;
-            *) continue ;;
+    local f seen=" " dir plugin
+    add_project() {
+        [[ "$seen" == *" $1 "* || ! -f "$REPO/$1/Cargo.toml" ]] && return
+        seen+="$1 "
+        case "$1" in
+            crates/*) projects+=("$(crate_dir "$1")") ;;
+            *) projects+=("$(plugin_dir "$1")") ;;
         esac
-        [[ "$seen" == *" $dir "* || ! -f "$REPO/$dir/Cargo.toml" ]] && continue
-        seen+="$dir "
-        case "$dir" in
-            crates/*) projects+=("$(crate_dir "$dir")") ;;
-            *) projects+=("$(plugin_dir "$dir")") ;;
+    }
+    for f in "${FULL_FILES[@]}" "${PLUGIN_FILES[@]}"; do
+        case "$f" in
+            crates/*/* | plugins/*/*) add_project "$(cut -d/ -f1,2 <<<"$f")" ;;
         esac
     done
+    for f in "${PLUGIN_FILES[@]}"; do
+        dir="$(cut -d/ -f1,2 <<<"$f")"
+        [[ "$dir" == crates/* ]] || continue
+        for plugin in $(plugins_compiling "$dir"); do add_project "$plugin"; done
+    done
+}
+
+# --self-test: decide_tier over fixed lists of changed paths, nothing built (a few `cargo tree`
+# runs, offline). Run it after any change to tier_of_path or decide_tier; CI runs it too.
+self_test() {
+    local bad=0 expected_tier expected_projects got compiling
+    expect() {
+        expected_tier="$1" expected_projects="$2"
+        shift 2
+        CASE_FILES=("$@")
+        projects=()
+        decide_tier base
+        add_changed_projects
+        got="$(for dir in "${projects[@]}"; do echo "${dir#"$REPO"/}"; done | sort | tr '\n' ' ')"
+        got="${got% }"
+        if [[ "$TIER" == "$expected_tier" && "$got" == "$expected_projects" ]]; then
+            echo "ok   $expected_tier [$got] <- $*"
+        else
+            echo "FAIL want $expected_tier [$expected_projects], got $TIER [$got] <- $*"
+            bad=1
+        fi
+    }
+    changed_files() { CHANGED=("${CASE_FILES[@]}"); }
+    expect plugin plugins/slimphonic_chorus plugins/slimphonic_chorus/src/lib.rs
+    expect plugin plugins/slimphonic_chorus plugins/slimphonic_chorus/src/lib.rs \
+        plugins/slimphonic_chorus/x86_64-unknown-linux-gnu/slimphonic_chorus.clap
+    expect plugin plugins/slimphonic_chorus plugins/slimphonic_chorus/src/lib.rs docs/x.md
+    expect docs "" docs/x.md CLAUDE.md
+    expect normal plugins/slimphonic_chorus plugins/slimphonic_chorus/src/lib.rs src/ui/delay_ui.rs
+    expect full plugins/slimphonic_chorus plugins/slimphonic_chorus/src/lib.rs src/main.rs
+    expect full "" assets/presets/x
+    expect full "" Cargo.lock
+    expect full "" scripts/ritual.sh
+    expect full crates/biquad crates/biquad/src/lib.rs
+    expect full crates/clap_abi crates/clap_abi/src/lib.rs
+    # crates/chorus is compiled by no app tree: its own run plus every plugin that compiles it.
+    expect plugin "crates/chorus plugins/slimphonic_chorus plugins/slimphonic_piano" \
+        crates/chorus/src/sweep.rs
+    # Nearly every plugin compiles clap_plugin_support: all of them run, and nothing else does.
+    compiling="$(plugins_compiling crates/clap_plugin_support | tr '\n' ' ')"
+    expect plugin "crates/clap_plugin_support ${compiling% }" crates/clap_plugin_support/src/params.rs
+    # An unavailable tree sends every crate or plugin file to full.
+    app_tree_crates() { return 1; }
+    expect full plugins/slimphonic_chorus plugins/slimphonic_chorus/src/lib.rs
+    [[ $bad == 0 ]] || { echo "ritual: self-test FAILED"; exit 1; }
+    echo "ritual: self-test OK"
+    exit 0
 }
 
 projects=()
@@ -416,6 +555,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --app) run_app=1; shift ;;
         --windows-check) windows_check ;;
+        --self-test) self_test ;;
         --no-smoke) smoke=0; shift ;;
         --smoke-only) smoke_only=1; shift ;;
         --auto) auto=1; shift ;;
@@ -442,7 +582,8 @@ announce() {
 
 if [[ $merge_check == 1 ]]; then
     decide_tier origin/master HEAD
-    if [[ $TIER == full ]]; then
+    # A plugin-tier range keeps the smoke runs: the committed .clap is what the song plays.
+    if [[ $TIER == full || $TIER == plugin ]]; then
         announce "app release build, smoke (cpal), smoke (jack)"
         [[ $dry_run == 1 ]] && exit 0
         smoke_only=1
@@ -455,8 +596,19 @@ elif [[ $auto == 1 ]]; then
     decide_tier "${base_ref:-$(git -C "$REPO" merge-base HEAD master 2>/dev/null)}"
     case "$TIER" in
         docs) announce "docs audits (cargo test ${DOCS_AUDITS[*]})" ;;
+        plugin)
+            add_changed_projects
+            steps="app tests that load the .clap files (cargo test ${PLUGIN_APP_TESTS[*]})"
+            [[ $HAS_DOCS == 1 ]] && steps+=", docs audits"
+            steps+=", licences"
+            for dir in "${projects[@]}"; do steps+="; ${dir#"$REPO"/}: test, clippy x2, fmt"; done
+            announce "$steps"
+            ;;
         normal)
-            announce "app build, test, clippy (stable), fmt, licences"
+            add_changed_projects
+            steps="app build, test, clippy (stable), fmt, licences"
+            for dir in "${projects[@]}"; do steps+="; ${dir#"$REPO"/}: test, clippy x2, fmt"; done
+            announce "$steps"
             pinned=0
             smoke=0
             ;;
@@ -472,8 +624,9 @@ elif [[ $auto == 1 ]]; then
     [[ $dry_run == 1 ]] && exit 0
 fi
 if [[ $auto == 1 ]]; then
-    # Below full nothing else is named; at full, a changed crate adds its own run to the app's.
-    [[ $TIER == docs ]] || run_app=1
+    # Docs and plugin run no whole-app build; at normal and full a changed crate or plugin adds
+    # its own run to the app's.
+    [[ $TIER == docs || $TIER == plugin ]] || run_app=1
 else
     [[ ${#projects[@]} -eq 0 ]] && run_app=1
 fi
@@ -563,13 +716,16 @@ smoke_run() {
 
 if [[ $auto == 1 && $TIER == docs ]]; then
     step "docs audits" "$REPO" cargo test --quiet -- "${DOCS_AUDITS[@]}"
+elif [[ $auto == 1 && $TIER == plugin ]]; then
+    step "app tests that load the .clap files" "$REPO" cargo test --quiet -- "${PLUGIN_APP_TESTS[@]}"
+    [[ $HAS_DOCS == 1 ]] && step "docs audits" "$REPO" cargo test --quiet -- "${DOCS_AUDITS[@]}"
 elif [[ $smoke_only == 1 ]]; then
     smoke_run
 elif [[ $run_app == 1 ]]; then
     check_project "$REPO" app 1
     [[ $smoke == 1 ]] && smoke_run
 fi
-if [[ $run_app == 1 ]]; then
+if [[ $run_app == 1 || ( $auto == 1 && $TIER == plugin ) ]]; then
     if command -v cargo-about >/dev/null 2>&1; then
         step "licences" "$REPO" licenses_check
     else
@@ -577,6 +733,8 @@ if [[ $run_app == 1 ]]; then
         skipped+=("licences")
     fi
 fi
+# Each project's own ritual is the whole one, whatever the app's tier skips.
+pinned=1
 for dir in "${projects[@]}"; do
     check_project "$dir" "${dir#"$REPO"/}" 0
 done

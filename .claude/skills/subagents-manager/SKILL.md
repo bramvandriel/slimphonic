@@ -84,8 +84,9 @@ in this order, and keep the whole brief under about a page:
    --no-smoke` on its commit. If master did not move since the agent's base, the
    cherry-picked tree is exactly the tree it checked (`git diff <agent-commit> HEAD` is
    empty): run `scripts/ritual.sh --merge-check` on master. It takes the tier over the
-   unpushed commits (`origin/master..HEAD`): full gets the release build and both smoke runs
-   (audible, the managing session's alone); docs and normal print "no smoke needed" and pass
+   unpushed commits (`origin/master..HEAD`): full and plugin get the release build and both smoke runs
+   (audible, the managing session's alone; a plugin-tier range keeps them because the committed
+   `.clap` is what the song plays); docs and normal print "no smoke needed" and pass
    (`--dry-run` shows the decision first; `--smoke-only` still forces the smoke runs).
    If master moved, or the diff is not empty, run `scripts/ritual.sh --auto` on master.
    `ritual.sh` holds a machine-wide lock (`/tmp/slimphonic-smoke.lock`) around the smoke
