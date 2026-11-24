@@ -1,6 +1,6 @@
 use super::*;
 use crate::ui::panel_probe::{probe_frame, walk, MEASURED_SIZE_SAFETY_MARGIN};
-use crate::ui::widgets::{amplitude_columns, AmplitudeColumns, DYNAMICS_TOP_ROW_HEIGHT};
+use crate::ui::widgets::{amplitude_columns, DYNAMICS_TOP_ROW_HEIGHT};
 
 const RATE: u32 = 48_000;
 
@@ -103,63 +103,10 @@ fn the_limiter_panel_has_no_gain_reduction_meter() {
     assert!(graph.right() < chart.left(), "{graph:?} {chart:?}");
 }
 
-/// A deterministic signal whose level changes slowly, by absolute frame.
-fn signal(at: u64) -> f32 {
-    let level = 0.1 + 0.4 * ((at as f32) * 0.00002).sin().abs();
-    level * (at as f32 * 0.05).sin()
-}
-
-fn slice_ending_at(end: u64, len: usize) -> effects::SpectrumSlice {
-    let post: Vec<f32> = (end - len as u64..end).map(signal).collect();
-    effects::SpectrumSlice {
-        pre: post.clone(),
-        post,
-        sidechain: Vec::new(),
-        stereo: None,
-        newest_stamp: end,
-    }
-}
-
-fn lufs_columns(end: u64) -> AmplitudeColumns {
-    let (window, width) = (15 * 8192, 300);
-    let slice = slice_ending_at(end, 131_000);
-    let mut columns = amplitude_columns(&slice, window, 0, width, None);
-    columns.add_lufs(&slice, RATE);
-    columns
-}
-
-/// The same absolute frames give a column the same LUFS whatever the
-/// scroll: read again some frames later (not a column's multiple), every
-/// complete column both reads hold agrees, and the LUFS columns are the
-/// level columns' ones.
-#[test]
-fn the_lufs_trace_scrolls_with_the_waveform_columns() {
-    let a = lufs_columns(400_000);
-    let b = lufs_columns(400_000 + 1_234);
-    assert_eq!(a.frames, b.frames);
-    assert_ne!(a.end % a.frames, b.end % b.frames, "a different scroll");
-    assert!(!a.lufs_db.is_empty());
-    assert_eq!(a.lufs_from + a.lufs_db.len(), a.post_db.len());
-    // Columns lacking the full 400 ms behind them are the leftmost ones.
-    assert!(a.lufs_from > 0 && a.lufs_from < a.post_db.len() / 4);
-    // Each read's newest column may still be filling.
-    let complete = |c: &AmplitudeColumns| {
-        let first = c.first + c.lufs_from as u64;
-        first..c.first + c.post_db.len() as u64 - 1
-    };
-    let shared: Vec<u64> = complete(&a).filter(|k| complete(&b).contains(k)).collect();
-    assert!(shared.len() > 150, "{}", shared.len());
-    for k in shared {
-        let x = a.lufs_db[(k - a.first) as usize - a.lufs_from];
-        let y = b.lufs_db[(k - b.first) as usize - b.lufs_from];
-        assert!((x - y).abs() < 0.01, "column {k}: {x} vs {y}");
-    }
-}
-
 /// A steady sine of amplitude `a` reads -0.691 + 10 log10(a^2 / 2) LUFS
 /// near 1 kHz (the K-weighting is about flat there, +0.7 dB).
 #[test]
-fn the_lufs_columns_read_a_sine_at_its_loudness() {
+fn the_lufs_number_reads_a_sine_at_its_loudness() {
     let len = 131_000usize;
     let post: Vec<f32> = (0..len)
         .map(|i| 0.25 * (std::f32::consts::TAU * 1000.0 * i as f32 / RATE as f32).sin())
@@ -174,14 +121,14 @@ fn the_lufs_columns_read_a_sine_at_its_loudness() {
     let mut columns = amplitude_columns(&slice, 15 * 8192, 0, 300, None);
     columns.add_lufs(&slice, RATE);
     let expected = -0.691 + 10.0 * (0.25f32 * 0.25 / 2.0).log10() + 0.7;
-    let last = *columns.lufs_db.last().unwrap();
+    let last = columns.lufs.unwrap();
     assert!((last - expected).abs() < 0.5, "{last} vs {expected}");
 }
 
-/// The LUFS line's newest value after `seconds` of a 1 kHz tone at -23 LUFS
+/// The LUFS number after `seconds` of a 1 kHz tone at -23 LUFS
 /// by `loudness`'s own definition (every channel the same), fed through a
 /// real Stereo tap as `channels`-channel blocks, the second channel times `right_sign`.
-fn tone_lufs_line(channels: usize, seconds: f64, right_sign: f32) -> f32 {
+fn tone_lufs(channels: usize, seconds: f64, right_sign: f32) -> f32 {
     let tone = |amplitude: f32, i: usize| {
         amplitude * (std::f32::consts::TAU * 1000.0 * i as f32 / RATE as f32).sin()
     };
@@ -211,26 +158,26 @@ fn tone_lufs_line(channels: usize, seconds: f64, right_sign: f32) -> f32 {
     let slice = tap.read_since(0, frames);
     let mut columns = amplitude_columns(&slice, 15 * 8192, 0, 300, None);
     columns.add_lufs(&slice, RATE);
-    *columns.lufs_db.last().unwrap()
+    columns.lufs.unwrap()
 }
 
 #[test]
-fn a_minus_23_lufs_stereo_tone_reads_minus_23() {
-    let last = tone_lufs_line(2, 2.0, 1.0);
+fn the_lufs_number_still_reads_minus_23_for_a_minus_23_tone() {
+    let last = tone_lufs(2, 2.0, 1.0);
     assert!((last + 23.0).abs() < 0.1, "{last}");
 }
 
 /// The channels' powers add: a mono downmix of L = -R would read silence.
 #[test]
 fn an_anti_phase_stereo_tone_reads_its_true_loudness() {
-    let last = tone_lufs_line(2, 2.0, -1.0);
+    let last = tone_lufs(2, 2.0, -1.0);
     assert!((last + 23.0).abs() < 0.1, "{last}");
 }
 
 /// One channel counts once: the same -23 LUFS by `loudness`, no doubled power.
 #[test]
 fn a_mono_track_is_not_doubled() {
-    let last = tone_lufs_line(1, 2.0, 1.0);
+    let last = tone_lufs(1, 2.0, 1.0);
     assert!((last + 23.0).abs() < 0.1, "{last}");
 }
 
@@ -333,4 +280,312 @@ fn the_measured_size_is_the_drawn_panels() {
         measured.x >= lower.x.max(GRAPH_SIZE.x) - 0.5,
         "{measured:?}"
     );
+}
+
+/// What the Limiter's chart painted for a tapped slot whose tap holds a
+/// -6 dBFS stereo tone and whose gain ring holds a dip: the chart's frame,
+/// the accent polylines and every text.
+struct Chart {
+    frame: egui::Rect,
+    accent: Vec<Vec<egui::Pos2>>,
+    texts: Vec<String>,
+}
+
+/// `dip_db` of reduction for the blocks from `dip_from` on of 60 blocks of
+/// 256 frames (0 dB before), a tone fed through the Stereo tap alongside.
+fn chart_with_dip(dip_db: f32, dip_from: usize) -> Chart {
+    let slot = tapped_slot();
+    let tap = slot.spectrum_tap.clone().expect("a tapped slot");
+    // 1.6 s: 400 ms of loudness and the settling run, and more than a window.
+    for block in 0..300usize {
+        let samples: Vec<f32> = (0..256)
+            .flat_map(|i| {
+                let at = block * 256 + i;
+                let v = 0.5 * (std::f32::consts::TAU * 1000.0 * at as f32 / RATE as f32).sin();
+                [v, v]
+            })
+            .collect();
+        tap.capture_pre(&samples, 2);
+        tap.push_post(&samples, 2);
+        let reduction = if block >= dip_from { dip_db } else { 0.0 };
+        slot.readouts.push_gain(tap.frames_pushed(), reduction);
+        tap.read_since(0, 0);
+    }
+    let ctx = crate::fonts::context();
+    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            draw_panel(ui, &slot, RATE);
+        });
+    });
+    let accent = ctx.global_style().visuals.selection.bg_fill;
+    let mut chart = Chart {
+        frame: egui::Rect::NOTHING,
+        accent: Vec::new(),
+        texts: Vec::new(),
+    };
+    let mut paths = Vec::new();
+    for clipped in &out.shapes {
+        walk(&clipped.shape, &mut |shape| match shape {
+            egui::Shape::Path(p) if p.stroke.color == egui::epaint::ColorMode::Solid(accent) => {
+                paths.push(p.points.clone());
+            }
+            egui::Shape::Text(t) => chart.texts.push(t.galley.text().to_string()),
+            egui::Shape::Rect(r)
+                if (r.rect.height() - DYNAMICS_TOP_ROW_HEIGHT).abs() < 0.01
+                    && r.rect.width() > GRAPH_SIZE.x + 20.0 =>
+            {
+                chart.frame = r.rect;
+            }
+            _ => {}
+        });
+    }
+    // The graph's curve and the knobs' arcs are accent too: the chart's own are inside it.
+    chart.accent = paths
+        .into_iter()
+        .filter(|p| p.iter().all(|pt| chart.frame.expand(1.0).contains(*pt)))
+        .collect();
+    chart
+}
+
+#[test]
+fn the_limiter_chart_draws_the_gain_reduction_and_no_lufs_line() {
+    let chart = chart_with_dip(-6.0, 150);
+    assert_eq!(chart.accent.len(), 1, "one accent line: the gain reduction");
+    let line = &chart.accent[0];
+    let floor = WaveformOverlay::levels_with_lufs_number(RATE)
+        .gain_floor_db
+        .unwrap();
+    let rest = crate::ui::widgets::gain_line_y(chart.frame, 0.0, floor);
+    let dipped = crate::ui::widgets::gain_line_y(chart.frame, -6.0, floor);
+    // The newest blocks sit on the dip, the oldest on the top edge.
+    let newest = line.iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    let oldest = line.iter().min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    assert!((newest.y - dipped).abs() < 0.5, "{newest:?} vs {dipped}");
+    assert!((oldest.y - rest).abs() < 0.5, "{oldest:?} vs {rest}");
+    assert!(
+        chart.texts.iter().any(|t| t.ends_with(" LUFS")),
+        "{:?}",
+        chart.texts
+    );
+}
+
+/// A 3 dB limiter reduction is at least 20 px deep on the 150 px chart (25 px at the
+/// -18 dB floor; the Compressor's -48 dB axis would give 9).
+#[test]
+fn a_three_db_reduction_is_clearly_visible() {
+    let chart = chart_with_dip(-3.0, 150);
+    let line = &chart.accent[0];
+    let top = line.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    let bottom = line.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+    assert!(bottom - top >= 20.0, "{} px", bottom - top);
+}
+
+/// One panel in one context across frames, so a click lands on what the
+/// last frame drew.
+struct Rig {
+    ctx: egui::Context,
+    slot: Arc<effects::EffectSlot>,
+    time: f64,
+    shapes: Vec<egui::epaint::ClippedShape>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let mut rig = Self {
+            ctx: crate::fonts::context(),
+            slot: slot(),
+            time: 0.0,
+            shapes: Vec::new(),
+        };
+        rig.frame(Vec::new());
+        rig
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) {
+        self.time += 0.01;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1500.0, 1000.0),
+            )),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let slot = self.slot.clone();
+        let out = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                draw_panel(ui, &slot, RATE);
+            });
+        });
+        self.shapes = out.shapes;
+    }
+
+    fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// The black knob face under the lowest text reading `label`.
+    fn knob_under(&self, label: &str) -> egui::Pos2 {
+        let mut labels = Vec::new();
+        let mut faces = Vec::new();
+        for s in &self.shapes {
+            walk(&s.shape, &mut |shape| match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    labels.push(egui::Rect::from_min_size(t.pos, t.galley.size()));
+                }
+                egui::Shape::Circle(c) if c.fill == egui::Color32::BLACK => faces.push(c.center),
+                _ => {}
+            });
+        }
+        let label = labels
+            .into_iter()
+            .max_by(|a, b| a.top().total_cmp(&b.top()));
+        let label = label.unwrap_or_else(|| panic!("no {label:?} drawn"));
+        faces
+            .into_iter()
+            .filter(|f| f.y > label.bottom())
+            .min_by(|a, b| {
+                (*a - label.center())
+                    .length()
+                    .total_cmp(&(*b - label.center()).length())
+            })
+            .expect("a knob under the label")
+    }
+
+    fn double_click(&mut self, at: egui::Pos2) {
+        self.frame(vec![egui::Event::PointerMoved(at)]);
+        for _ in 0..2 {
+            self.frame(vec![Self::button(at, true)]);
+            self.frame(vec![Self::button(at, false)]);
+        }
+        self.frame(Vec::new());
+    }
+
+    fn value(&self, name: &str) -> f32 {
+        find(&self.slot.controls, name).unwrap().shown_value()
+    }
+}
+
+/// The Gain pane is the panel's last: its title, Match above the Gain knob,
+/// all right of the Detect pane's Link knob. Match sits in the pane, over
+/// the knob as Auto does over Release's, so the panel gains no row and
+/// every pane keeps one pill row over one knob floor.
+#[test]
+fn the_gain_pane_holds_gain_and_match() {
+    let rig = Rig::new();
+    let find_all = |label: &str| {
+        let mut found = Vec::new();
+        for s in &rig.shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    if t.galley.text() == label {
+                        found.push(egui::Rect::from_min_size(t.pos, t.galley.size()));
+                    }
+                }
+            });
+        }
+        found
+    };
+    let title = find_all("GAIN");
+    assert_eq!(title.len(), 1, "the pane's title");
+    let knob_label = find_all("Gain");
+    assert_eq!(knob_label.len(), 1, "the knob's label");
+    let (title, knob_label) = (title[0].top(), knob_label[0].top());
+    let matched = find_all(MATCH_LABEL);
+    assert_eq!(matched.len(), 1);
+    assert!(title < matched[0].top() && matched[0].bottom() < knob_label);
+    let link = find_all("Link")[0];
+    assert!(matched[0].left() > link.right());
+    // The Auto pill sits on the same row as Match.
+    let auto = find_all(AUTO_LABEL)[0];
+    assert!((auto.center().y - matched[0].center().y).abs() < 0.5);
+}
+
+#[test]
+fn the_match_pill_toggles_the_parameter() {
+    let mut rig = Rig::new();
+    let mut label = None;
+    for s in &rig.shapes {
+        walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Text(t) = shape {
+                if t.galley.text() == MATCH_LABEL {
+                    label = Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center());
+                }
+            }
+        });
+    }
+    let at = label.expect("the Match pill");
+    assert_eq!(rig.value("Match"), 0.0);
+    for expected in [1.0, 0.0] {
+        rig.frame(vec![egui::Event::PointerMoved(at)]);
+        rig.frame(vec![Rig::button(at, true)]);
+        rig.frame(vec![Rig::button(at, false)]);
+        rig.frame(Vec::new());
+        assert_eq!(rig.value("Match"), expected);
+    }
+}
+
+#[test]
+fn a_double_click_resets_gain() {
+    let mut rig = Rig::new();
+    find(&rig.slot.controls, "Gain").unwrap().value.set(9.0);
+    rig.frame(Vec::new());
+    assert_eq!(rig.value("Gain"), 9.0);
+    let knob = rig.knob_under("Gain");
+    rig.double_click(knob);
+    assert_eq!(rig.value("Gain"), 0.0);
+}
+
+/// A -30 dBFS tone's input fill reaches well above the chart's floor: on the
+/// 0 to -48 dB level axis it tops out about 55 px above the bottom (on the
+/// reduction's -18 dB axis it would have sat on the floor).
+#[test]
+fn a_quiet_input_still_shows_in_the_limiter_chart() {
+    let slot = tapped_slot();
+    let tap = slot.spectrum_tap.clone().expect("a tapped slot");
+    let tone = 10f32.powf(-30.0 / 20.0);
+    for block in 0..300usize {
+        let samples: Vec<f32> = (0..256)
+            .flat_map(|i| {
+                let at = block * 256 + i;
+                let v = tone * (std::f32::consts::TAU * 1000.0 * at as f32 / RATE as f32).sin();
+                [v, v]
+            })
+            .collect();
+        tap.capture_pre(&samples, 2);
+        tap.push_post(&samples, 2);
+        tap.read_since(0, 0);
+    }
+    let ctx = crate::fonts::context();
+    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            draw_panel(ui, &slot, RATE);
+        });
+    });
+    let mut frame = egui::Rect::NOTHING;
+    let mut top = f32::INFINITY;
+    for clipped in &out.shapes {
+        walk(&clipped.shape, &mut |shape| match shape {
+            egui::Shape::Rect(r)
+                if (r.rect.height() - DYNAMICS_TOP_ROW_HEIGHT).abs() < 0.01
+                    && r.rect.width() > GRAPH_SIZE.x + 20.0 =>
+            {
+                frame = r.rect;
+            }
+            egui::Shape::Mesh(m) => {
+                for v in &m.vertices {
+                    top = top.min(v.pos.y);
+                }
+            }
+            _ => {}
+        });
+    }
+    let height = frame.bottom() - top;
+    assert!((height - 55.0).abs() < 3.0, "{height} px above the floor");
 }

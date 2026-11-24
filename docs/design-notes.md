@@ -183,7 +183,8 @@ Letters are chronological. **Done** (`plans/done/`):
   Dither is gone (Bram), parameters regrouped in signal order with ids renumbered and
   `STATE_VERSION` 2, nothing kept for old states or lanes; the restart for a Lookahead change
   waits until the wish has rested 250 ms, so a drag costs one restart and its final value
-  always latches; the gain-reduction readout is the block's deepest reduction);
+  always latches; the gain-reduction readout is the block's deepest reduction; 2.1b: the chart's
+  accent line is that reduction on a 0 to -18 dB axis, the LUFS line is gone and only its number stays);
   shared transfer-curve graph and gain-reduction meter widgets; `com.slimphonic.dynamics.meter`.
   Gate review (Bram, 2026-10-31: hard to get it to remove a noise floor):
   its Attack and Release were swapped (the shared follower's "attack"

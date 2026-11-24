@@ -1,8 +1,8 @@
 //! The Limiter's dedicated editor panel, laid out like the Compressor's
 //! and the Gate's: the transfer graph at the left, then one level chart
 //! (the shared `WaveformOverlay`, so it scrolls at their speed) with the
-//! output's momentary LUFS drawn over it on the same dB axis, no
-//! gain-reduction meter. Params are looked up by name, with no
+//! gain reduction as its accent line on a magnified 0 to -18 dB axis (the levels keep 0 to -48) and the output's
+//! momentary LUFS written at its top left, no gain-reduction meter. Params are looked up by name, with no
 //! Attack/Ratio knobs (fixed in the plugin). Four panes, all as tall as
 //! the tallest, their knobs on the floor (`on_floor`).
 
@@ -13,9 +13,9 @@ use eframe::egui;
 use super::panel_probe::{probe_controls_from, probe_effect_slot, PerScale};
 use super::widgets::{db_format, ms_format, ms_time_format, KnobFormat, PERCENT_FORMAT};
 use super::widgets::{
-    dynamics_knob as knob, dynamics_top_row_with, measure_dynamics_panel, on_floor, pane_probe,
-    pill_width_for, titled_pane, toggle_pill, DynamicsGraph, LevelDot, WaveformOverlay,
-    PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
+    dynamics_knob as knob, dynamics_knob_sized, dynamics_top_row_with, measure_dynamics_panel,
+    on_floor, pane_probe, pill_width_for, titled_pane, toggle_pill, DynamicsGraph, KnobSize,
+    LevelDot, WaveformOverlay, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -72,7 +72,7 @@ pub(crate) fn draw_panel(
         slot,
         salt,
         graph,
-        WaveformOverlay::levels_with_lufs(sample_rate),
+        WaveformOverlay::levels_with_lufs_number(sample_rate),
         |_| {},
     );
     ui.horizontal(|ui| {
@@ -184,13 +184,20 @@ fn draw_gain_pane(
     titled_pane(ui, PANE_TITLES[3], height, None, |ui| {
         if let Some(ctrl) = find(c, "Match") {
             toggle_pill(ui, ctrl, MATCH_LABEL, width).on_hover_text(
-                "Match: lower the output by Gain, so pushing Gain changes how hard the limiter \
-                 works, not how loud the result is",
+                "Takes the Gain off again at the output, so you hear the limiting and not the \
+                 loudness.",
             );
         }
         on_floor(ui, salt, |ui, salt| {
             ui.horizontal(|ui| {
-                knob(ui, c, salt, "Gain", "Gain", db_format(1), 2.2);
+                if let Some(response) =
+                    dynamics_knob_sized(ui, c, salt, "Gain", "Gain", KnobSize::M, db_format(1), 2.2)
+                {
+                    response.on_hover_text(
+                        "Pushes the signal into the limiter. Louder and denser the further you \
+                         turn it.",
+                    );
+                }
             });
         });
     })
