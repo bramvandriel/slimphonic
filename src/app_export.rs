@@ -6,7 +6,8 @@ use crate::audio::{RenderError, RenderJob};
 use crate::export_pipeline::ExportRequest;
 use crate::export_pipeline::{ExportInputs, ExportJob};
 use crate::ui::export_ui::{
-    ConvertRun, DoneReport, ExportChoices, ExportContext, ExportDialog, PassRun, RenderRun, Stage,
+    ConvertRun, DoneReport, ExportChoices, ExportContext, ExportDialog, PassRun, RenderRun,
+    ReportSpot, Stage,
 };
 use crate::SlimphonicApp;
 
@@ -147,7 +148,6 @@ impl SlimphonicApp {
     /// dialog at setup with the reason.
     pub(crate) fn begin_export_from(&mut self, dlg: &mut ExportDialog, info: &ExportContext) {
         let request = dlg.choices.request(info);
-        let (start_beats, end_beats) = dlg.choices.range_beats(info);
         // Remembered whether or not the render goes through.
         if let Err(e) = crate::settings::save_export_settings(&dlg.choices.to_settings()) {
             eprintln!("[export] settings not saved: {e}");
@@ -161,6 +161,30 @@ impl SlimphonicApp {
             ));
             return;
         }
+        self.begin_run(dlg, info, request);
+    }
+
+    /// The Check button: the export's own job with no formats, no stems and the master on, so
+    /// the render is measured and nothing is written. Its scratch folder is in the system's
+    /// temp folder, never the user's output folder, and goes when the check ends, however.
+    pub(crate) fn begin_check_from(&mut self, dlg: &mut ExportDialog, info: &ExportContext) {
+        let scratch = check_scratch_dir();
+        let mut request = dlg.choices.request(info);
+        request.formats.clear();
+        request.stems.clear();
+        request.master = true;
+        request.out_dir = scratch.clone();
+        dlg.check_scratch = Some(scratch);
+        self.begin_run(dlg, info, request);
+        if matches!(dlg.stage, Stage::Setup) {
+            dlg.clear_check_scratch();
+        }
+    }
+
+    /// The stages after the request is made: the real-time pass when the dialog asks for it,
+    /// else the render.
+    fn begin_run(&mut self, dlg: &mut ExportDialog, info: &ExportContext, request: ExportRequest) {
+        let (start_beats, end_beats) = dlg.choices.range_beats(info);
         self.stop_all();
         self.close_editor();
         let live = self.live_input_buses();
@@ -207,14 +231,20 @@ impl SlimphonicApp {
         } else {
             None
         };
+        // A check has no stems, whatever the checklist says.
+        let with_stems = !request.stems.is_empty();
         let job = RenderJob {
             start_beats,
             end_beats,
             tail: dlg.choices.tail,
             temp_dir: crate::audio::render_temp_dir(&request.out_dir),
             master: request.master,
-            stems: dlg.choices.stem_tracks(),
-            stems_through_master: dlg.choices.stems_through_master,
+            stems: if with_stems {
+                dlg.choices.stem_tracks()
+            } else {
+                Vec::new()
+            },
+            stems_through_master: dlg.choices.stems_through_master && with_stems,
             paced_by,
         };
         let started = self
@@ -226,6 +256,7 @@ impl SlimphonicApp {
                 Stage::Rendering(RenderRun {
                     progress,
                     request,
+                    start_beats,
                     offline_plugins,
                     cancelling: false,
                     pass,
@@ -293,6 +324,9 @@ impl SlimphonicApp {
             Stage::Converting(run) => Self::poll_convert_stage(&mut dlg, run),
             other => other,
         };
+        if matches!(dlg.stage, Stage::Setup | Stage::Done(_)) {
+            dlg.clear_check_scratch();
+        }
         self.export_dialog = Some(dlg);
     }
 
@@ -335,6 +369,7 @@ impl SlimphonicApp {
                     rendered,
                     lost_blocks,
                     request: run.request,
+                    start_beats: run.start_beats,
                     cancelling: false,
                 })
             }
@@ -347,6 +382,8 @@ impl SlimphonicApp {
                 error: Some(format!("The render failed: {why}")),
                 lost_blocks,
                 folder,
+                start_beats: run.start_beats,
+                render_rate: 0,
             }),
         }
     }
@@ -356,12 +393,6 @@ impl SlimphonicApp {
             return Stage::Converting(run);
         };
         run.rendered.remove_files();
-        if result.measured_after_clipping() {
-            eprintln!(
-                "[export] {} frames above full scale before the clip (first at file frame {:?}, worst {:.2}x)",
-                result.overs.frames, result.overs.first_frame, result.overs.worst_peak
-            );
-        }
         if result.cancelled {
             dlg.notice = Some("Export cancelled.".to_string());
             return Stage::Setup;
@@ -371,7 +402,34 @@ impl SlimphonicApp {
             error: None,
             lost_blocks: run.lost_blocks,
             folder: run.request.out_dir,
+            start_beats: run.start_beats,
+            render_rate: run.rendered.sample_rate,
         })
+    }
+
+    /// A click on a report value: the playhead goes to `frame` of the render, which began at
+    /// the range start and ran at the render's rate (the song's seconds, so the engine's rate
+    /// does not matter), and the Status bar says where.
+    pub(crate) fn jump_to_export_frame(
+        &mut self,
+        report: &DoneReport,
+        info: &ExportContext,
+        spot: ReportSpot,
+        frame: u64,
+    ) {
+        let map = self.project_map();
+        let secs =
+            map.seconds_at(report.start_beats) + frame as f64 / report.render_rate.max(1) as f64;
+        let beat = map.beat_at(secs);
+        self.seek_transport(beat as f32);
+        let bar = (beat / info.bar_beats.max(0.01) as f64).floor();
+        let in_bar = beat - bar * info.bar_beats as f64;
+        self.status.info(format!(
+            "Playhead at {}, bar {}, beat {}",
+            spot.name(),
+            bar as i64 + 1,
+            in_bar.floor() as i64 + 1
+        ));
     }
 
     /// Why Export can't start now, if it can't: a take records (or the
@@ -388,6 +446,13 @@ impl SlimphonicApp {
         }
         None
     }
+}
+
+/// Where a check's temporary render goes: a folder of its own in the system's temp folder.
+pub(crate) fn check_scratch_dir() -> std::path::PathBuf {
+    static CHECKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("slimphonic-check-{}-{n}", std::process::id()))
 }
 
 /// How long a quit waits for a cancelled export to wind down.
@@ -762,6 +827,7 @@ mod tests {
         let mut dlg = ExportDialog::new(&Default::default(), &app.export_context());
         dlg.stage = Stage::Rendering(RenderRun {
             progress,
+            start_beats: 0.0,
             request: crate::export_pipeline::ExportRequest {
                 formats: Vec::new(),
                 sample_rate: 48_000,

@@ -23,6 +23,12 @@ use crate::export_pipeline::{
 use crate::settings::{stored_choice, ExportSettings, StoredId};
 use crate::SlimphonicApp;
 
+mod report;
+pub(crate) use report::ReportSpot;
+use report::{draw_measurement, Jump, ReportView};
+#[cfg(test)]
+mod report_tests;
+
 /// The four format families the Format pane lights, each with its depth row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Family {
@@ -457,14 +463,19 @@ impl ExportChoices {
         }
     }
 
-    /// Why Export is disabled, if it is.
-    pub(crate) fn blocked_reason(&self, info: &ExportContext) -> Option<String> {
+    /// Why Check is disabled, if it is: only the render's own conditions, no format needed.
+    pub(crate) fn check_blocked_reason(&self, info: &ExportContext) -> Option<String> {
         if let Some(reason) = info.blocked {
             return Some(reason.to_string());
         }
         let (start, end) = self.range_beats(info);
-        if end <= start {
-            return Some("Nothing to export: the song is empty.".to_string());
+        (end <= start).then(|| "Nothing to export: the song is empty.".to_string())
+    }
+
+    /// Why Export is disabled, if it is.
+    pub(crate) fn blocked_reason(&self, info: &ExportContext) -> Option<String> {
+        if let Some(reason) = self.check_blocked_reason(info) {
+            return Some(reason);
         }
         if !self.lit.iter().any(|l| *l) {
             return Some("Light at least one format.".to_string());
@@ -598,6 +609,7 @@ fn khz(rate: u32) -> String {
 pub(crate) struct RenderRun {
     pub progress: Arc<RenderProgress>,
     pub request: ExportRequest,
+    pub start_beats: f64,
     /// Plugins were switched to their offline mode (`prepare_render`).
     pub offline_plugins: bool,
     pub cancelling: bool,
@@ -622,6 +634,7 @@ pub(crate) struct ConvertRun {
     pub rendered: RenderedAudio,
     pub lost_blocks: u64,
     pub request: ExportRequest,
+    pub start_beats: f64,
     pub cancelling: bool,
 }
 
@@ -631,6 +644,10 @@ pub(crate) struct DoneReport {
     pub error: Option<String>,
     pub lost_blocks: u64,
     pub folder: PathBuf,
+    /// Where the render began on the timeline, and the rate its frames count in: what the
+    /// report's positions are read against.
+    pub start_beats: f64,
+    pub render_rate: u32,
 }
 
 pub(crate) enum Stage {
@@ -653,6 +670,8 @@ pub(crate) struct ExportDialog {
     pub probe: Probe,
     /// The window's rect as last drawn.
     pub window_rect: Option<egui::Rect>,
+    /// A running check's temporary folder, removed when the check ends.
+    pub check_scratch: Option<PathBuf>,
 }
 
 impl ExportDialog {
@@ -663,6 +682,14 @@ impl ExportDialog {
             notice: None,
             probe: Probe::default(),
             window_rect: None,
+            check_scratch: None,
+        }
+    }
+
+    /// Removes a check's temporary folder (its render files are gone by now).
+    pub(crate) fn clear_check_scratch(&mut self) {
+        if let Some(dir) = self.check_scratch.take() {
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
@@ -678,6 +705,8 @@ impl ExportDialog {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Action {
     Export,
+    Check,
+    Jump(Jump),
     CloseDialog,
     CancelRun,
     ChooseFolder,
@@ -773,6 +802,7 @@ impl Metrics {
             .map(|l| text(l))
             .chain(Family::ALL.iter().map(|f| text(f.label()) + check))
             .chain(["Name", "Title", "Artist"].iter().map(|l| text(l)))
+            .chain(report::LABELS.iter().map(|l| text(l)))
             .fold(0.0_f32, f32::max)
             .ceil()
             + 8.0;
@@ -1092,6 +1122,19 @@ impl SlimphonicApp {
                     }
                 }
             }
+            Some(Action::Check) => {
+                if let Some(reason) = dlg.choices.check_blocked_reason(&info) {
+                    dlg.notice = Some(reason);
+                } else {
+                    dlg.notice = None;
+                    self.begin_check_from(&mut dlg, &info);
+                }
+            }
+            Some(Action::Jump(jump)) => {
+                if let Stage::Done(report) = &dlg.stage {
+                    self.jump_to_export_frame(report, &info, jump.spot, jump.frame);
+                }
+            }
             Some(Action::CloseDialog) => keep = false,
             Some(Action::CancelRun) => self.cancel_export_run(&mut dlg),
             Some(Action::ChooseFolder) => {
@@ -1123,6 +1166,7 @@ impl SlimphonicApp {
             notice,
             probe,
             window_rect,
+            ..
         } = dlg;
         *probe = Probe::default();
         let shown = egui::Window::new("Export")
@@ -1493,6 +1537,14 @@ fn draw_footer(
                 if super::widgets::pill_button_enabled(ui, "Export", ready).clicked() {
                     action = Some(Action::Export);
                 }
+                let checkable =
+                    matches!(stage, Stage::Setup) && c.check_blocked_reason(info).is_none();
+                if super::widgets::pill_button_enabled(ui, "Check", checkable)
+                    .on_hover_text("Renders the range and measures it. Writes no file.")
+                    .clicked()
+                {
+                    action = Some(Action::Check);
+                }
                 if super::widgets::pill_button(ui, "Cancel").clicked() {
                     action = Some(Action::CloseDialog);
                 }
@@ -1556,7 +1608,9 @@ fn draw_footer(
             });
         }
         Stage::Done(report) => {
-            draw_report(ui, report);
+            if let Some(jump) = draw_report(ui, m, report) {
+                action = Some(Action::Jump(jump));
+            }
             buttons(ui, &mut |ui| {
                 if super::widgets::pill_button(ui, "Close").clicked() {
                     action = Some(Action::CloseDialog);
@@ -1605,14 +1659,12 @@ fn progress_row(
     }
 }
 
-fn draw_report(ui: &mut egui::Ui, report: &DoneReport) {
+fn draw_report(ui: &mut egui::Ui, m: &Metrics, report: &DoneReport) -> Option<Jump> {
     let warn = ui.visuals().warn_fg_color;
     if let Some(error) = &report.error {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
-    let Some(result) = &report.result else {
-        return;
-    };
+    let result = report.result.as_ref()?;
     if let Some(error) = &result.error {
         ui.colored_label(ui.visuals().error_fg_color, error);
     }
@@ -1642,15 +1694,7 @@ fn draw_report(ui: &mut egui::Ui, report: &DoneReport) {
             );
         }
     }
-    if let Some(m) = &result.measured {
-        ui.label(format!(
-            "Peak {:.1} dBFS · True peak {:.1} dBTP · {:.1} LUFS-I",
-            m.sample_peak_db, m.true_peak_dbtp, m.lufs
-        ));
-    }
-    if result.gain_db != 0.0 {
-        ui.label(format!("Normalised by {:+.1} dB.", result.gain_db));
-    }
+    let jump = ReportView::of(result).and_then(|view| draw_measurement(ui, m, &view));
     if let Some(note) = &result.normalise_note {
         ui.label(note);
     }
@@ -1666,6 +1710,7 @@ fn draw_report(ui: &mut egui::Ui, report: &DoneReport) {
             ),
         );
     }
+    jump
 }
 
 /// 74.6 seconds as "1:14.6".
@@ -1679,7 +1724,7 @@ mod tests {
     use super::*;
     use crate::audio_backend::fake::FakeBackend;
 
-    fn info() -> ExportContext {
+    pub(super) fn info() -> ExportContext {
         ExportContext {
             song_beats: 4.0 * 38.0,
             loop_range: None,
@@ -1699,7 +1744,7 @@ mod tests {
     }
 
     /// The text the frame painted, tooltips included.
-    fn painted_text(out: &egui::FullOutput) -> String {
+    pub(super) fn painted_text(out: &egui::FullOutput) -> String {
         let mut text = String::new();
         for clipped in &out.shapes {
             crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
@@ -1922,7 +1967,7 @@ mod tests {
         assert!(request.target_paths()[1].ends_with("My Song.flac"));
     }
 
-    fn run_frame(
+    pub(super) fn run_frame(
         ctx: &egui::Context,
         app: &mut SlimphonicApp,
         size: egui::Vec2,
@@ -1946,7 +1991,7 @@ mod tests {
     }
 
     /// A one-bar song: 2 s at 120 bpm.
-    fn short_song_app() -> SlimphonicApp {
+    pub(super) fn short_song_app() -> SlimphonicApp {
         let mut app = test_app();
         let idx = app.add_track(crate::InstrumentKind::Bus);
         let clip = app.add_midi_clip_at(idx, 0.0);
@@ -2138,7 +2183,11 @@ mod tests {
         target
     }
 
-    fn click_event(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    pub(super) fn click_event(
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+        pressed: bool,
+    ) -> egui::Event {
         egui::Event::PointerButton {
             pos,
             button,
@@ -2323,7 +2372,7 @@ mod tests {
 
     /// Frames until the export is over (done or back at setup), at most
     /// `limit` of them.
-    fn pump(ctx: &egui::Context, app: &mut SlimphonicApp) {
+    pub(super) fn pump(ctx: &egui::Context, app: &mut SlimphonicApp) {
         for _ in 0..4000 {
             run_frame(ctx, app, egui::vec2(1024.0, 900.0), vec![]);
             let dlg = app.export_dialog.as_ref().unwrap();
@@ -2335,7 +2384,7 @@ mod tests {
         panic!("the export did not finish");
     }
 
-    fn temp_out(name: &str) -> PathBuf {
+    pub(super) fn temp_out(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "slimphonic-export-ui-{name}-{}",
             std::process::id()
@@ -2344,7 +2393,7 @@ mod tests {
         dir
     }
 
-    fn start_with(app: &mut SlimphonicApp, out: &std::path::Path, formats: &[Family]) {
+    pub(super) fn start_with(app: &mut SlimphonicApp, out: &std::path::Path, formats: &[Family]) {
         app.open_export_dialog();
         let dlg = app.export_dialog.as_mut().unwrap();
         dlg.choices.lit = Family::ALL.map(|f| formats.contains(&f));
@@ -2355,7 +2404,7 @@ mod tests {
         dlg.choices.name = "short".to_string();
     }
 
-    fn click_export(ctx: &egui::Context, app: &mut SlimphonicApp) {
+    pub(super) fn click_export(ctx: &egui::Context, app: &mut SlimphonicApp) {
         // Find the Export button by pressing it: the footer's rect is the
         // window's bottom-right area.
         let screen = egui::vec2(1024.0, 900.0);
@@ -2367,7 +2416,7 @@ mod tests {
     }
 
     impl SlimphonicApp {
-        fn export_action_for_test(&mut self, action: Action) {
+        pub(super) fn export_action_for_test(&mut self, action: Action) {
             let mut dlg = self.export_dialog.take().unwrap();
             let info = self.export_context();
             match action {
@@ -2380,6 +2429,7 @@ mod tests {
                         dlg.stage = Stage::Replace(existing.len());
                     }
                 }
+                Action::Check => self.begin_check_from(&mut dlg, &info),
                 Action::CancelRun => self.cancel_export_run(&mut dlg),
                 _ => {}
             }

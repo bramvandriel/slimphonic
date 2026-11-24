@@ -755,6 +755,19 @@ record in real time first". Ticked, the footer runs the real-time pass first (it
 Bus passes the live input to Master meanwhile) and then the render; unticked, a warning line
 "External hardware is not in the file" shows under it and the render is the offline one.
 
+**The Export dialog's Check and report.** A **Check** pill beside Export renders the dialog's range
+and rate with no formats and no stems and writes no file: its render goes to a scratch folder in the
+system's temp folder (never the output folder, which is not made), removed when the check ends, is
+cancelled or fails. The done stage, after a check and after any export with a master, shows a block
+(`ui/export_ui/report.rs`, a read-only view in, a `Jump` out): Loudness (integrated), Loudest 3 s
+(max short-term), Range (LRA, a dash under 3 s), True peak, Overs ("none" or "N samples above full
+scale", with "Measured after clipping." under the block). With Normalise's gain the block is headed
+"The mix, before Normalise" and a last line gives "Written file: -14.0 LUFS, -1.0 dBTP (gain +2.3 dB)".
+True peak, Loudest 3 s and the overs count are clickable when a position exists: the playhead goes to
+the range start plus that frame (in the render's rate, converted through the tempo map), the dialog
+stays open and the Status bar says "Playhead at the true peak, bar 17, beat 2". No verdicts, colours
+or targets.
+
 ## The piano roll's performance panel
 
 The model, the order of the sections, their rules and Print: `docs/session-model.md`, "MIDI

@@ -129,6 +129,7 @@ fn a_running_export_holds_the_system_awake_until_it_ends() {
     let mut dlg = ExportDialog::new(&Default::default(), &app.export_context());
     dlg.stage = Stage::Rendering(RenderRun {
         progress,
+        start_beats: 0.0,
         request: crate::export_pipeline::ExportRequest {
             formats: Vec::new(),
             sample_rate: 48_000,

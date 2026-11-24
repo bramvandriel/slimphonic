@@ -174,6 +174,11 @@ Letters are chronological. **Done** (`plans/done/`):
   bus left out (a test-only `voices_only`), and the default-envelope test
   also the whole output, bit for bit, against the old voice through a
   neutral `DrumPunch`. Cost: about 5.5 µs per 256-frame block.
+- **Mastering plan 2.3b, Export Check (2026-11-24)** — the Export dialog's Check button (the export
+  job with no formats, stems or files, its scratch in the system temp folder) and the measurement
+  report after a check and after every export with a master; a click on the true peak, the loudest
+  3 s or the first over moves the playhead there (`app_export.rs`'s `jump_to_export_frame`). The
+  report is the mix before Normalise, plus the written file's line when a gain applied.
 - **O. Dynamics** — `crates/dynamics_core` shared by Gate (with a
   hysteresis/hold state machine), Compressor (since 20261018 nine params:
   a Knee knob centred on the Threshold, program-dependent release, calculated makeup, an Output knob, a fixed
