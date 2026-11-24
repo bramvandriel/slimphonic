@@ -145,7 +145,7 @@ impl ActiveCurve {
     fn new(kind: CurveKind) -> Self {
         match kind {
             CurveKind::Tube => ActiveCurve::Tube(Adaa::new(AsymmetricTube::default())),
-            CurveKind::Tape => ActiveCurve::Tape(Adaa::new(TanhSaturate)),
+            CurveKind::Tape => ActiveCurve::Tape(Adaa::new(TanhSaturate::default())),
             CurveKind::Transistor => ActiveCurve::Transistor(Adaa::new(SoftClipCubic)),
             CurveKind::Diode => ActiveCurve::Diode(Adaa::new(DiodeClip::default())),
             CurveKind::DigitalClip => ActiveCurve::DigitalClip(Adaa::new(HardClip)),
@@ -431,7 +431,7 @@ mod tests {
         // A fresh Tape curve's first sample matches plain `eval`.
         let y = curve.process(0.5);
         assert!(
-            (y - TanhSaturate.eval(0.5)).abs() < 1e-5,
+            (y - TanhSaturate::default().eval(0.5)).abs() < 1e-5,
             "expected a fresh switch's first sample to match plain eval, got {y}"
         );
     }

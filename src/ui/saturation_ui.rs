@@ -76,7 +76,7 @@ fn get(c: &[effects::EffectControl], name: &str, default: f32) -> f32 {
 fn character_preview_curve(character_index: i32, drive_db: f32, x: f32) -> f32 {
     match character_index {
         0 => waveshaping::AsymmetricTube::default().eval(x),
-        1 => waveshaping::TanhSaturate.eval(x),
+        1 => waveshaping::TanhSaturate::default().eval(x),
         2 => waveshaping::SoftClipCubic.eval(x),
         3 => waveshaping::DiodeClip::default().eval(x),
         4 => waveshaping::HardClip.eval(x),

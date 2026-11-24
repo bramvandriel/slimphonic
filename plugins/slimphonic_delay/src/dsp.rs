@@ -122,12 +122,16 @@ fn pre_gain(drive: f32) -> f32 {
 /// make the read position depend on the drive.
 pub struct FeedbackClip {
     adaa: Adaa<DrivenTanh>,
+    /// The gain the shaper holds; it is touched only when Drive moves it, because every touch
+    /// empties `Adaa`'s remembered antiderivative.
+    gain: f32,
 }
 
 impl Default for FeedbackClip {
     fn default() -> Self {
         Self {
             adaa: Adaa::new(DrivenTanh::new(1.0)),
+            gain: 1.0,
         }
     }
 }
@@ -140,7 +144,11 @@ impl FeedbackClip {
             self.adaa.reset();
             return x;
         }
-        self.adaa.shaper_mut().set_gain(pre_gain(drive));
+        let gain = pre_gain(drive);
+        if gain != self.gain {
+            self.adaa.shaper_mut().set_gain(gain);
+            self.gain = gain;
+        }
         self.adaa.process(x)
     }
 

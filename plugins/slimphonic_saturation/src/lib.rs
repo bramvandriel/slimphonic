@@ -1524,3 +1524,59 @@ mod thread_safety_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod render_pin_tests {
+    use super::*;
+
+    /// A 440 Hz sine at -12 dBFS through the plugin at +12 dB Drive, fully wet: 100 ms, in
+    /// blocks of 256 so the smoothers and the oversampler run as they do live.
+    fn render(character: f64) -> (Vec<f32>, Vec<f32>) {
+        let mut inst = PluginInstance::new();
+        for (id, v) in [
+            (PARAM_CHARACTER, character),
+            (PARAM_DRIVE_DB, 12.0),
+            (PARAM_MIX, 100.0),
+        ] {
+            inst.set_value(id, v);
+        }
+        inst.activate(48_000.0);
+        let x: Vec<f32> = (0..4800)
+            .map(|i| 0.251 * (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let (mut l, mut r) = (vec![0.0f32; x.len()], vec![0.0f32; x.len()]);
+        for ((xi, li), ri) in x.chunks(256).zip(l.chunks_mut(256)).zip(r.chunks_mut(256)) {
+            inst.process_block(xi, xi, li, ri);
+        }
+        (l, r)
+    }
+
+    /// What each pin below holds: the rendered bits of one mode on the fixed input above,
+    /// so a change that moves a mode's sound shows here.
+    fn hash(character: f64) -> u64 {
+        let (l, r) = render(character);
+        l.iter().chain(&r).fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+            (h ^ u64::from(v.to_bits())).wrapping_mul(0x100_0000_01b3)
+        })
+    }
+
+    #[test]
+    fn the_tube_renders_to_its_pinned_bits() {
+        assert_eq!(hash(0.0), 0x1097b7c307c0bd29);
+    }
+
+    #[test]
+    fn the_tape_renders_to_its_pinned_bits() {
+        assert_eq!(hash(1.0), 0x85bbded749d20b25);
+    }
+
+    #[test]
+    fn the_transistor_renders_to_its_pinned_bits() {
+        assert_eq!(hash(2.0), 0xfb6c33e795714069);
+    }
+
+    #[test]
+    fn the_custom_curve_renders_to_its_pinned_bits() {
+        assert_eq!(hash(6.0), 0xc477aa7f440cc4e1);
+    }
+}

@@ -16,7 +16,9 @@ pub trait Waveshaper {
     fn eval(&self, x: f32) -> f32;
     /// F(x) — `eval`'s own antiderivative, in f64: two nearby values differ in their last
     /// digits only, and an f32 ulp of F (about 3e-8 near full scale) divided by the small gap
-    /// between two samples is audible noise on a driven peak.
+    /// between two samples is audible noise on a driven peak. F(0) must be 0 and F accurate
+    /// relative to its own size near 0: an offset of 1e-16 there, divided by the gap of a
+    /// decaying tail, is a burst of noise out of silence.
     fn antiderivative(&self, x: f32) -> f64;
 }
 
@@ -27,6 +29,10 @@ pub struct Adaa<W> {
     x_prev: f32,
     /// The first sample has no previous to difference against.
     primed: bool,
+    /// F(`x_prev`) under the current shaper, kept from the last call; `None` once the shaper
+    /// may have changed (`shaper_mut`) or the last quotient did not need it. The same shaper at
+    /// the same point gives the same F, so using it is bit-identical to recomputing.
+    anti_prev: Option<f64>,
 }
 
 impl<W: Waveshaper> Adaa<W> {
@@ -35,6 +41,7 @@ impl<W: Waveshaper> Adaa<W> {
             shaper,
             x_prev: 0.0,
             primed: false,
+            anti_prev: None,
         }
     }
 
@@ -43,12 +50,19 @@ impl<W: Waveshaper> Adaa<W> {
         let y = if !self.primed {
             self.shaper.eval(x)
         } else {
-            // Exact in f64 (two f32s), so only identical samples have no quotient.
+            // Exact in f64 (two f32s), so only identical samples have no quotient. Every
+            // antiderivative is zero at 0 and accurate relative to its own size there, so the
+            // quotient needs no floor on the gap.
             let delta = f64::from(x) - f64::from(self.x_prev);
             if delta != 0.0 {
-                ((self.shaper.antiderivative(x) - self.shaper.antiderivative(self.x_prev)) / delta)
-                    as f32
+                let anti = self.shaper.antiderivative(x);
+                let prev = self
+                    .anti_prev
+                    .unwrap_or_else(|| self.shaper.antiderivative(self.x_prev));
+                self.anti_prev = Some(anti);
+                ((anti - prev) / delta) as f32
             } else {
+                self.anti_prev = None;
                 self.shaper.eval(x)
             }
         };
@@ -62,6 +76,7 @@ impl<W: Waveshaper> Adaa<W> {
     /// across it.
     pub fn reset(&mut self) {
         self.primed = false;
+        self.anti_prev = None;
     }
 
     /// The wrapped curve's plain evaluation, for a GUI preview.
@@ -73,6 +88,7 @@ impl<W: Waveshaper> Adaa<W> {
     /// be updated live without losing this `Adaa`'s history (a curve edit
     /// isn't a signal discontinuity).
     pub fn shaper_mut(&mut self) -> &mut W {
+        self.anti_prev = None;
         &mut self.shaper
     }
 }
@@ -130,55 +146,90 @@ impl Waveshaper for SoftClipCubic {
     }
 }
 
-/// Below this `ln(cosh(x))` is computed as `ln(1 + 2 sinh²(x/2))`: the large-argument form
-/// `|x| + ln(1 + e^(-2|x|)) - ln 2` cancels there to x²/2 against numbers near 0.69, which
-/// would cost a -100 dBFS signal all its digits.
-const LN_COSH_SMALL: f64 = 0.25;
+/// Terms of the power series [`tanh_series`] returns.
+const SERIES_TERMS: usize = 24;
+
+/// Below this magnitude the tanh-family antiderivatives are a power series, above it a form in
+/// `exp` and `ln`. The series is what keeps F accurate relative to its own size (about x²)
+/// near 0, where any formula that adds terms of order x and subtracts them again leaves a
+/// rounding error of order x, which the quotient divides by a gap of order x and reads out as
+/// a constant: noise out of a silent tail. It converges like (x / 1.57)^n (the nearest pole of
+/// tanh), so 24 terms reach 1e-16 at 0.3, with no `sinh` call. The exp form loses about 1e-16
+/// absolute to cancellation, against F(0.3) = 0.044 and a gap of at least an f32 ulp: under
+/// 1e-8 of the output.
+const SERIES_BELOW: f64 = 0.3;
+
+/// The coefficients `d` of `F(x) = x² (d[0] + d[1] x + ...)`, the antiderivative from 0 of
+/// `tanh(b + x) - t` with `t = tanh(b)`: tanh's Taylor coefficients `c` at `b` follow from
+/// `tanh' = 1 - tanh²` (`(n+1) c[n+1] = -sum c[k] c[n-k]`), and `d[k] = c[k+1] / (k+2)`.
+const fn tanh_series(t: f64) -> [f64; SERIES_TERMS] {
+    let mut c = [0.0; SERIES_TERMS + 1];
+    c[0] = t;
+    c[1] = 1.0 - t * t;
+    let mut n = 1;
+    while n < SERIES_TERMS {
+        let (mut sum, mut k) = (0.0, 0);
+        while k <= n {
+            sum += c[k] * c[n - k];
+            k += 1;
+        }
+        c[n + 1] = -sum / (n + 1) as f64;
+        n += 1;
+    }
+    let mut d = [0.0; SERIES_TERMS];
+    let mut k = 0;
+    while k < SERIES_TERMS {
+        d[k] = c[k + 1] / (k + 2) as f64;
+        k += 1;
+    }
+    d
+}
+
+fn series(d: &[f64; SERIES_TERMS], x: f64) -> f64 {
+    d.iter().rev().fold(0.0, |acc, &dk| acc * x + dk) * x * x
+}
+
+/// `ln(cosh(x))`'s series: [`tanh_series`] at `b = 0`.
+const LN_COSH_SERIES: [f64; SERIES_TERMS] = tanh_series(0.0);
 
 /// `ln(cosh(x))`, finite for every x (`cosh` is inf past |x| of about 89, which ADAA would
-/// turn into NaN) and accurate to f64 rounding relative to its own size below
-/// [`LN_COSH_SMALL`], to about 1e-16 absolute above it (against a quotient gap of at least
-/// an f32 ulp of the signal).
+/// turn into NaN).
 fn ln_cosh(x: f64) -> f64 {
     let a = x.abs();
-    if a < LN_COSH_SMALL {
-        let s = (0.5 * a).sinh();
-        (2.0 * s * s).ln_1p()
+    if a < SERIES_BELOW {
+        series(&LN_COSH_SERIES, a)
     } else {
-        a + (1.0 + (-2.0 * a).exp()).ln() - std::f64::consts::LN_2
+        a + (-2.0 * a).exp().ln_1p() - std::f64::consts::LN_2
     }
 }
 
-/// Plain `tanh(x)`, a neutral default. `crates/warmth` is a level-matched
-/// biased-tanh stage of its own for the Drum Kit and future instruments.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct TanhSaturate;
-
-impl Waveshaper for TanhSaturate {
-    fn eval(&self, x: f32) -> f32 {
-        x.tanh()
-    }
-    // ∫tanh(x)dx = ln(cosh(x)).
-    fn antiderivative(&self, x: f32) -> f64 {
-        ln_cosh(f64::from(x))
-    }
-}
-
-/// `tanh(gain * x) / gain`: a tanh soft clip with its makeup gain, the Delay's feedback
-/// clip. The gain may change between two samples; [`Adaa`] differences both with the
-/// current one.
+/// `tanh(gain * x) / gain`: a tanh soft clip with its makeup gain (gain 1 is plain `tanh`,
+/// [`TanhSaturate`]; the Delay's feedback clip moves it with Drive). [`Adaa`] differences both
+/// samples with the current gain.
 #[derive(Clone, Copy, Debug)]
 pub struct DrivenTanh {
     gain: f32,
 }
 
+/// Plain `tanh(x)`, a neutral default. `crates/warmth` is a level-matched
+/// biased-tanh stage of its own for the Drum Kit and future instruments.
+pub type TanhSaturate = DrivenTanh;
+
+impl Default for DrivenTanh {
+    fn default() -> Self {
+        Self::new(1.0)
+    }
+}
+
 impl DrivenTanh {
     /// `gain` must be above 0.
     pub fn new(gain: f32) -> Self {
+        debug_assert!(gain > 0.0, "gain {gain}");
         Self { gain }
     }
 
     pub fn set_gain(&mut self, gain: f32) {
+        debug_assert!(gain > 0.0, "gain {gain}");
         self.gain = gain;
     }
 }
@@ -201,6 +252,8 @@ impl Waveshaper for DrivenTanh {
 #[derive(Clone, Copy, Debug)]
 pub struct AsymmetricTube {
     bias: f32,
+    /// [`tanh_series`] at `tanh(bias)`.
+    series: [f64; SERIES_TERMS],
 }
 
 impl AsymmetricTube {
@@ -212,6 +265,7 @@ impl Default for AsymmetricTube {
     fn default() -> Self {
         Self {
             bias: Self::DEFAULT_BIAS,
+            series: tanh_series(f64::from(Self::DEFAULT_BIAS).tanh()),
         }
     }
 }
@@ -220,10 +274,19 @@ impl Waveshaper for AsymmetricTube {
     fn eval(&self, x: f32) -> f32 {
         (x + self.bias).tanh() - self.bias.tanh()
     }
-    // ∫[tanh(x+bias) - tanh(bias)]dx = ln(cosh(x+bias)) - tanh(bias)*x.
+    // F(x) = ∫₀ˣ [tanh(u+b) - tanh b] du = ln(cosh(x+b)/cosh b) - tanh(b) x, with F(0) = 0.
+    // With cosh(x+b) = cosh b (cosh x + tanh b sinh x) the logarithm is
+    // `|x| - ln 2 + ln(1 + s + e^(-2|x|)(1 - s))`, s = tanh(b) signed like x: finite for any x.
     fn antiderivative(&self, x: f32) -> f64 {
-        let (x, bias) = (f64::from(x), f64::from(self.bias));
-        ln_cosh(x + bias) - bias.tanh() * x
+        let x = f64::from(x);
+        if x.abs() < SERIES_BELOW {
+            return series(&self.series, x);
+        }
+        let tb = f64::from(self.bias).tanh();
+        let sb = tb.copysign(x);
+        let ln = x.abs() - std::f64::consts::LN_2
+            + (1.0 + sb + (-2.0 * x.abs()).exp() * (1.0 - sb)).ln();
+        ln - tb * x
     }
 }
 
@@ -355,11 +418,16 @@ impl DcBlocker {
 /// antiderivative to hand ADAA). 2⁹ + 1 is dense enough for linear
 /// interpolation except at a near-vertical corner.
 const CUSTOM_CURVE_TABLE_LEN: usize = 513;
+/// The table's centre node, input 0.
+const CENTRE: usize = CUSTOM_CURVE_TABLE_LEN / 2;
+/// One table cell's width in input units.
+const CELL_WIDTH: f64 = 1.0 / CENTRE as f64;
 
 /// A [`Waveshaper`] from a `crates/curve` point list over the bipolar
 /// `-1.0..=1.0` domain and range (`time` = input, `value` = output).
 /// Samples `evaluate_curve` into `eval_table`, integrates it by the
-/// trapezoidal rule into `antideriv_table`, and interpolates both. The
+/// trapezoidal rule into `antideriv_table`, and interpolates the curve linearly and F
+/// quadratically between nodes (exactly the integral of that interpolation). The
 /// tables are sized once and reused on every [`Self::rebuild`], since
 /// this is rebuilt on the audio thread when the user edits the curve.
 pub struct CustomCurveWaveshaper {
@@ -408,24 +476,30 @@ impl CustomCurveWaveshaper {
                 .clamp(-1.0, 1.0);
             self.eval_table.push(y);
         }
-        let dx = 2.0 / (CUSTOM_CURVE_TABLE_LEN - 1) as f64;
+        // Integrated outward from the centre node, so F(0) = 0 exactly and the values beside it
+        // are accurate relative to their own size.
+        let trapezoid = |t: &Self, i: usize| {
+            0.5 * (f64::from(t.eval_table[i]) + f64::from(t.eval_table[i + 1])) * CELL_WIDTH
+        };
         self.antideriv_table.clear();
-        self.antideriv_table.push(0.0);
-        let mut acc = 0.0;
-        for i in 1..CUSTOM_CURVE_TABLE_LEN {
-            acc += 0.5 * (f64::from(self.eval_table[i - 1]) + f64::from(self.eval_table[i])) * dx;
-            self.antideriv_table.push(acc);
+        self.antideriv_table.resize(CUSTOM_CURVE_TABLE_LEN, 0.0);
+        for i in CENTRE..CUSTOM_CURVE_TABLE_LEN - 1 {
+            self.antideriv_table[i + 1] = self.antideriv_table[i] + trapezoid(self, i);
+        }
+        for i in (0..CENTRE).rev() {
+            self.antideriv_table[i] = self.antideriv_table[i + 1] - trapezoid(self, i);
         }
     }
 
-    /// Linear interpolation in f64: the table position of an f32 `x` rounded to f32 would
-    /// move the quotient by the rounding of `pos`.
-    fn lookup<T: Copy + Into<f64>>(table: &[T], x: f32) -> f64 {
-        let x = f64::from(x.clamp(-1.0, 1.0));
-        let pos = (x + 1.0) * 0.5 * (CUSTOM_CURVE_TABLE_LEN - 1) as f64;
-        let i0 = (pos.floor() as usize).min(CUSTOM_CURVE_TABLE_LEN - 2);
-        let (a, b) = (table[i0].into(), table[i0 + 1].into());
-        a + (b - a) * (pos - i0 as f64)
+    /// The cell holding `x` (clamped to the table's range): its lower node, the distance from
+    /// that node and the distance to the upper one, both in cells. Both are exact, so a point
+    /// a hair from a node keeps its distance instead of rounding to the node.
+    fn cell(x: f32) -> (usize, f64, f64) {
+        let pos = f64::from(x.clamp(-1.0, 1.0)) * CENTRE as f64;
+        let i0 = ((pos.floor() as i64 + CENTRE as i64).clamp(0, CUSTOM_CURVE_TABLE_LEN as i64 - 2))
+            as usize;
+        let lower = i0 as f64 - CENTRE as f64;
+        (i0, pos - lower, lower + 1.0 - pos)
     }
 }
 
@@ -499,7 +573,12 @@ impl Default for CustomCurveWaveshaper {
 
 impl Waveshaper for CustomCurveWaveshaper {
     fn eval(&self, x: f32) -> f32 {
-        Self::lookup(&self.eval_table, x) as f32
+        let (i0, t, _) = Self::cell(x);
+        let (a, b) = (
+            f64::from(self.eval_table[i0]),
+            f64::from(self.eval_table[i0 + 1]),
+        );
+        (a + (b - a) * t) as f32
     }
     /// Past `±1` the curve holds its end value, so the antiderivative
     /// keeps rising linearly there; clamping it too would make ADAA's
@@ -512,7 +591,19 @@ impl Waveshaper for CustomCurveWaveshaper {
         } else if x < -1.0 {
             self.antideriv_table[0] + f64::from(self.eval_table[0]) * (f64::from(x) + 1.0)
         } else {
-            Self::lookup(&self.antideriv_table, x)
+            // The curve is linear in a cell, so F is quadratic there, measured from the nearer
+            // node (a near-zero distance keeps its own digits there; the far end of a cell
+            // beside the centre node would cancel two equal numbers).
+            let (i0, t, u) = Self::cell(x);
+            let (a, b) = (
+                f64::from(self.eval_table[i0]),
+                f64::from(self.eval_table[i0 + 1]),
+            );
+            if t <= 0.5 {
+                self.antideriv_table[i0] + CELL_WIDTH * (a * t + (b - a) * t * t * 0.5)
+            } else {
+                self.antideriv_table[i0 + 1] - CELL_WIDTH * (b * u + (a - b) * u * u * 0.5)
+            }
         }
     }
 }
@@ -836,7 +927,7 @@ mod waveshaper_tests {
     }
     #[test]
     fn tanh_saturate_antiderivative_matches_its_own_eval() {
-        assert_antiderivative_matches_eval(&TanhSaturate, &TEST_XS);
+        assert_antiderivative_matches_eval(&TanhSaturate::default(), &TEST_XS);
     }
     #[test]
     fn asymmetric_tube_antiderivative_matches_its_own_eval() {
@@ -869,7 +960,10 @@ mod waveshaper_tests {
     #[test]
     fn tanh_and_tube_antiderivatives_stay_finite_for_any_input() {
         for x in [100.0f32, -100.0, 1e4, -1e4, 1e30, -1e30] {
-            assert!(TanhSaturate.antiderivative(x).is_finite(), "tanh x={x}");
+            assert!(
+                TanhSaturate::default().antiderivative(x).is_finite(),
+                "tanh x={x}"
+            );
             assert!(
                 AsymmetricTube::default().antiderivative(x).is_finite(),
                 "tube x={x}"
@@ -880,7 +974,9 @@ mod waveshaper_tests {
     #[test]
     fn tanh_saturate_is_odd_symmetric() {
         for x in [0.1, 0.5, 1.0, 2.0] {
-            assert!((TanhSaturate.eval(-x) + TanhSaturate.eval(x)).abs() < 1e-6);
+            assert!(
+                (TanhSaturate::default().eval(-x) + TanhSaturate::default().eval(x)).abs() < 1e-6
+            );
         }
     }
 
@@ -929,8 +1025,8 @@ mod adaa_tests {
 
     #[test]
     fn the_first_sample_matches_plain_eval() {
-        let mut adaa = Adaa::new(TanhSaturate);
-        assert_eq!(adaa.process(0.3), TanhSaturate.eval(0.3));
+        let mut adaa = Adaa::new(TanhSaturate::default());
+        assert_eq!(adaa.process(0.3), TanhSaturate::default().eval(0.3));
     }
 
     #[test]
@@ -967,7 +1063,7 @@ mod adaa_tests {
                     check(Box::new(move |x| a.process(x)));
                 }
                 "tanh" => {
-                    let mut a = Adaa::new(TanhSaturate);
+                    let mut a = Adaa::new(TanhSaturate::default());
                     check(Box::new(move |x| a.process(x)));
                 }
                 "tube" => {
@@ -1130,9 +1226,12 @@ mod aliasing_tests {
     #[test]
     fn adaa_reduces_the_aliased_distortion_product_for_tanh_saturate() {
         // Driven above 1.0: undriven tanh(sin) is nearly linear.
-        let mut adaa = Adaa::new(TanhSaturate);
-        let (direct_db, adaa_db) =
-            aliased_product_db(|x| TanhSaturate.eval(x), |x| adaa.process(x), 4.0);
+        let mut adaa = Adaa::new(TanhSaturate::default());
+        let (direct_db, adaa_db) = aliased_product_db(
+            |x| TanhSaturate::default().eval(x),
+            |x| adaa.process(x),
+            4.0,
+        );
         println!("TanhSaturate @ 21kHz alias product: direct={direct_db:.1}dB, ADAA={adaa_db:.1}dB, reduction={:.1}dB", direct_db - adaa_db);
         assert!(adaa_db < direct_db - 3.0, "expected ADAA to reduce the aliased product by >3dB, got direct={direct_db}dB adaa={adaa_db}dB");
     }
