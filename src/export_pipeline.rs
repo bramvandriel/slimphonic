@@ -13,11 +13,11 @@
 //! The worker thread is [`ExportJob`]; [`run_export`] is the same work on
 //! the calling thread.
 
-use crate::audio::RenderedAudio;
+use crate::audio::{Overs, RenderedAudio};
 use crate::sndfile::{self, Encoding, Sndfile};
 use audio_decode::AudioFileDecoder;
 use dither::{NoiseShapedQuantiser, TpdfDither};
-use loudness::LoudnessMeter;
+use loudness::{LoudnessMeter, TruePeak};
 use resampling::SampleRateConverter;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -151,6 +151,8 @@ pub struct ExportTags {
 /// share a file extension (WAV 16 and WAV 24) only the first is written.
 #[derive(Clone, Debug)]
 pub struct ExportRequest {
+    /// The formats written. Empty with `master` set is a check: the render is measured and no
+    /// file is written (the dialog's Check button).
     pub formats: Vec<ExportFormat>,
     pub sample_rate: u32,
     pub dither: DitherMode,
@@ -248,6 +250,8 @@ pub struct StemInput {
 pub struct ExportInputs {
     pub master: Option<ExportSource>,
     pub stems: Vec<StemInput>,
+    /// The master's overs from the render.
+    pub overs: Overs,
 }
 
 impl From<ExportSource> for ExportInputs {
@@ -255,6 +259,7 @@ impl From<ExportSource> for ExportInputs {
         Self {
             master: Some(master),
             stems: Vec::new(),
+            overs: Overs::default(),
         }
     }
 }
@@ -284,16 +289,48 @@ impl From<&RenderedAudio> for ExportInputs {
                     source: of_stem(stem),
                 })
                 .collect(),
+            overs: audio.overs,
         }
     }
 }
 
-/// The master's levels before any gain.
+/// The master's levels before any gain, from one read of the render file. Positions are
+/// frames of that file, counted from 0 at the first frame of the range (the render's rate):
+/// the timeline position is the range start plus the frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Measured {
     pub sample_peak_db: f64,
     pub true_peak_dbtp: f64,
+    /// Integrated.
     pub lufs: f64,
+    /// The highest 3 s loudness; `-inf` under 3 s.
+    pub max_short_term_lufs: f64,
+    /// EBU Tech 3342; `None` under 3 s or when no window passes the gates.
+    pub loudness_range_lu: Option<f64>,
+    /// Where the true peak is, to within the interpolator's reach; `None` for silence.
+    pub true_peak_frame: Option<u64>,
+    /// Where the loudest 3 s window starts, to a 100 ms sub-block; `None` under 3 s.
+    pub loudest_window_frame: Option<u64>,
+}
+
+/// The levels of the file Normalise wrote: the mix's, moved by the gain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Levels {
+    pub sample_peak_db: f64,
+    pub true_peak_dbtp: f64,
+    pub lufs: f64,
+    pub max_short_term_lufs: f64,
+}
+
+impl Measured {
+    fn after_gain(&self, gain_db: f64) -> Levels {
+        Levels {
+            sample_peak_db: self.sample_peak_db + gain_db,
+            true_peak_dbtp: self.true_peak_dbtp + gain_db,
+            lufs: self.lufs + gain_db,
+            max_short_term_lufs: self.max_short_term_lufs + gain_db,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -317,8 +354,13 @@ pub struct ExportResult {
     pub files: Vec<FileOutcome>,
     /// One line each for the done panel.
     pub warnings: Vec<String>,
-    /// `None` when nothing needed measuring.
+    /// The master mix as rendered, before Normalise; `None` without a master.
     pub measured: Option<Measured>,
+    /// The written master's levels when Normalise applied a gain.
+    pub normalised: Option<Levels>,
+    /// The master's samples above full scale before the hard clip. Everything in `measured`
+    /// is of the clipped file, so with overs the report says "measured after clipping".
+    pub overs: Overs,
     /// The normalising gain applied (0 when off).
     pub gain_db: f64,
     /// For Loudness: "reached -1 dBTP at -15.2 LUFS" when the ceiling
@@ -331,6 +373,11 @@ pub struct ExportResult {
 }
 
 impl ExportResult {
+    /// Whether `measured` reads the mix after the hard clip cut samples off.
+    pub fn measured_after_clipping(&self) -> bool {
+        self.overs.frames > 0
+    }
+
     #[cfg(test)]
     pub fn all_written(&self) -> bool {
         !self.cancelled && self.error.is_none() && self.files.iter().all(|f| f.result.is_ok())
@@ -459,18 +506,27 @@ fn run_with(
     control: &Control,
     lib: &Result<Sndfile, String>,
 ) -> ExportResult {
-    let mut result = ExportResult::default();
+    let mut result = ExportResult {
+        overs: inputs.overs,
+        ..Default::default()
+    };
     let formats = request.formats_written();
-    if let Err(e) = std::fs::create_dir_all(&request.out_dir) {
+    // A check (no formats) writes nothing, so it makes no folder.
+    let folder = if formats.is_empty() {
+        Ok(())
+    } else {
+        std::fs::create_dir_all(&request.out_dir)
+    };
+    if let Err(e) = folder {
         result.error = Some(format!(
             "cannot create the folder {}: {e}",
             request.out_dir.display()
         ));
         return result;
     }
-    // Only the master is measured and normalised: stems must still sum.
-    let needs_measure = inputs.master.is_some()
-        && (request.normalise != Normalise::Off || formats.iter().any(|f| f.is_lossy()));
+    // Every master is measured, whatever is written: the report is of the mix. Only the master
+    // is normalised: stems must still sum.
+    let needs_measure = inputs.master.is_some();
     let mut total = 0;
     if let Some(master) = &inputs.master {
         total += master.frames * (needs_measure as u64 + formats.len() as u64);
@@ -497,6 +553,9 @@ fn run_with(
     let gain_db = plan_gain(request.normalise, result.measured, &mut result);
     result.gain_db = gain_db;
     let master_gain = decibel::db_to_gain_f64(gain_db) as f32;
+    if gain_db != 0.0 {
+        result.normalised = result.measured.map(|m| m.after_gain(gain_db));
+    }
 
     let outputs = inputs
         .master
@@ -656,13 +715,16 @@ fn measure(source: &ExportSource, control: &Control) -> Result<Measured, Stop> {
             .fetch_add((samples.len() / channels) as u64, Ordering::Relaxed);
         Ok(())
     })?;
-    // The true peak lags eight samples; silence behind the end lets the
-    // last ones count.
-    meter.push_interleaved(&vec![0.0; 8 * channels]);
+    // The true peak lags its sample; silence behind the end lets the last ones count.
+    meter.push_interleaved(&vec![0.0; TruePeak::GROUP_DELAY_FRAMES * channels]);
     Ok(Measured {
         sample_peak_db: meter.sample_peak_db(),
         true_peak_dbtp: meter.true_peak_dbtp(),
         lufs: meter.integrated_lufs(),
+        max_short_term_lufs: meter.max_short_term_lufs(),
+        loudness_range_lu: meter.loudness_range(),
+        true_peak_frame: meter.true_peak_frame(),
+        loudest_window_frame: meter.loudest_window_frame(),
     })
 }
 

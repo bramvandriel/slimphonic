@@ -132,7 +132,10 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   delay, into a preallocated `StemTaps` buffer (in `RenderMode`, the
   callback only `try_lock`s it); the sink writes one temp file per stem,
   trimmed by `master_path_latency` alone, and the ring-out ends only when
-  the master and every stem are quiet. `poll_render` (GUI, per frame) finishes:
+  the master and every stem are quiet. A main pass that writes a master has one more tap,
+  `TapPoint::PreClip`, filled by `render_master` at the meter point (only while rendering: a
+  playback block copies nothing); the sink counts frames above `|x| > 1.0` in it, trimmed by
+  path plus chain latency (not the hard clip's delay), as `Overs` in file frames. `poll_render` (GUI, per frame) finishes:
   the render thread joined, render mode off, the transport stopped where
   it was with every plugin reset, the device stream rebuilt, the dropout
   counters' growth reported. Meanwhile the transport commands are

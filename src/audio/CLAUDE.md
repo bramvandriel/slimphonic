@@ -45,6 +45,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/track_input_tests.rs` | Test-only: a Recording track's input from a rope in the callback: exact content at rope gain, other ropes not recorded, the latency the feed reports, no allocation. |
 | `audio/bus_routing_tests/transport_tests.rs` | Test-only: loop length, a seek with a tempo change, MIDI clock out, the block transport. |
 | `audio/bus_routing_tests/render_tests.rs` | Test-only: offline renders against the same engine on the fake backend: what is written, where it stops, the stream coming back. |
+| `audio/bus_routing_tests/render_tests/overs_tests.rs` | Test-only: the master's overs in a render: counted before the hard clip, trimmed by path and chain latency, in file frames; none from stems, freeze or bake, none in playback. |
 | `audio/bus_routing_tests/sync_latency_tests.rs` | Test-only: tempo-synced effects and sidechains behind a path with latency. |
 | `audio/dropouts.rs` | `DropoutCounters`, `DropoutSnapshot`: every way the audio thread loses a block, counted. |
 | `audio/render.rs` | Offline rendering, Export's core: the live engine pumped at full speed on an `OfflineStream` into a temporary 32-bit float WAV of the master. |

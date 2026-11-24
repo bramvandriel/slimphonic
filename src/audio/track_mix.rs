@@ -1356,6 +1356,9 @@ pub(super) fn render_master(
     ));
     master_level_lufs.set(master_meter.lufs());
     master_level_dba.set(master_meter.dba());
+    if clock.rendering {
+        shared.render.record_pre_clip(metered);
+    }
 
     // The metronome: after the meter point, before the clip. Not in an export.
     if !clock.rendering {

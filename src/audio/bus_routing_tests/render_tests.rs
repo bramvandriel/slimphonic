@@ -1045,6 +1045,10 @@ fn a_master_sidechain_block_allocates_nothing_once_warmed_up() {
 struct LateInstrument {
     inner: HeldNoteInstrument,
     line: std::collections::VecDeque<f32>,
+    /// Frames of full-scale-plus noise after each reset, a lookahead plugin's start-up garbage
+    /// inside its latency (0: none); `burst_left` counts it down.
+    burst: usize,
+    burst_left: usize,
 }
 
 impl LateInstrument {
@@ -1052,6 +1056,8 @@ impl LateInstrument {
         Self {
             inner,
             line: std::iter::repeat_n(0.0, latency * 2).collect(),
+            burst: 0,
+            burst_left: 0,
         }
     }
 }
@@ -1087,12 +1093,20 @@ impl Instrument for LateInstrument {
             gain_r,
             transport,
         );
-        for (out, s) in output.iter_mut().zip(fresh) {
-            self.line.push_back(s);
-            *out += self.line.pop_front().unwrap();
+        for (frame, s) in output
+            .chunks_mut(out_channels)
+            .zip(fresh.chunks(out_channels))
+        {
+            let noise = if self.burst_left > 0 { 2.0 } else { 0.0 };
+            self.burst_left = self.burst_left.saturating_sub(1);
+            for (out, &s) in frame.iter_mut().zip(s) {
+                self.line.push_back(s);
+                *out += self.line.pop_front().unwrap() + noise;
+            }
         }
     }
     fn reset(&mut self) {
+        self.burst_left = self.burst;
         self.inner.reset();
         let latency = self.line.len();
         self.line = std::iter::repeat_n(0.0, latency).collect();
@@ -1609,3 +1623,5 @@ fn an_offline_render_counts_a_plugin_restart_as_a_lost_block() {
         "a live-only counter is no gap"
     );
 }
+
+mod overs_tests;

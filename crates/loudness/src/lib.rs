@@ -17,7 +17,7 @@ mod true_peak;
 pub use biquad::KWeighting;
 pub use iir::IirFilter;
 pub use meter::{lufs, LoudnessMeter};
-pub use range::{loudness_range, max_short_term, short_term};
+pub use range::{loudest_window, loudness_range, max_short_term, short_term};
 pub use sub_blocks::SubBlocks;
 pub use true_peak::TruePeak;
 

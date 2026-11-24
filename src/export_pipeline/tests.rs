@@ -641,6 +641,7 @@ fn stems_are_never_normalised_but_the_master_is() {
             label: stem_label(1, "Quiet"),
             source: stem,
         }],
+        ..Default::default()
     };
     for normalise in [
         Normalise::Peak { ceiling_dbtp: -1.0 },
@@ -662,4 +663,208 @@ fn stems_are_never_normalised_but_the_master_is() {
         assert_eq!(stem_out, quiet, "the stem keeps its level");
     }
     std::fs::remove_dir_all(dir).ok();
+}
+
+// ---- The measurement and the Check (a request with no formats).
+
+/// 4 s at -30 dBFS, 3 s at -14 dBFS, 5 s at -30 dBFS, and a click at 0.95 in the last part.
+const CLICK_FRAME: usize = 6 * 48_000 + 123;
+
+fn passage_with_a_click() -> Vec<f32> {
+    let mut samples = [(4, -30.0), (3, -14.0), (5, -30.0)]
+        .iter()
+        .flat_map(|&(secs, db)| sine(db, 1000.0, RATE, secs * RATE as usize))
+        .collect::<Vec<_>>();
+    samples[CLICK_FRAME * 2] = 0.95;
+    samples[CLICK_FRAME * 2 + 1] = 0.95;
+    samples
+}
+
+fn run(request: &ExportRequest, dir: &Path, samples: &[f32]) -> ExportResult {
+    run_export(request, &source_of(dir, samples).into())
+}
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_check_writes_no_file() {
+    let dir = Dir(temp_dir("check_writes_nothing"));
+    let result = run(
+        &request(&dir.0, &[], RATE),
+        &dir.0,
+        &sine(-12.0, 1000.0, RATE, 48_000),
+    );
+    assert!(result.measured.is_some() && result.files.is_empty() && result.error.is_none());
+    assert!(!dir.0.join("out").exists(), "not even the folder");
+}
+
+#[test]
+fn a_check_reports_the_same_values_as_a_normal_export() {
+    let dir = Dir(temp_dir("check_equals_export"));
+    let samples = passage_with_a_click();
+    let checked = run(&request(&dir.0, &[], RATE), &dir.0, &samples);
+    let exported = run(
+        &request(&dir.0, &[ExportFormat::Wav24], RATE),
+        &dir.0,
+        &samples,
+    );
+    assert!(exported.all_written());
+    assert_eq!(checked.measured, exported.measured);
+}
+
+#[test]
+fn every_master_export_is_measured() {
+    let dir = Dir(temp_dir("every_master_measured"));
+    let samples = sine(-12.0, 1000.0, RATE, 48_000);
+    let result = run(
+        &request(&dir.0, &[ExportFormat::Wav16], RATE),
+        &dir.0,
+        &samples,
+    );
+    assert!(result.all_written());
+    let m = result
+        .measured
+        .expect("measured with Normalise off and a lossless format");
+    assert!((m.true_peak_dbtp + 12.0).abs() < 0.2, "{m:?}");
+    assert_eq!(result.normalised, None);
+}
+
+#[test]
+fn normalise_on_and_off_report_the_same_mix() {
+    let dir = Dir(temp_dir("normalise_same_mix"));
+    let samples = passage_with_a_click();
+    let off = run(
+        &request(&dir.0, &[ExportFormat::Wav32f], RATE),
+        &dir.0,
+        &samples,
+    );
+    let mut on = request(&dir.0, &[ExportFormat::Wav32f], RATE);
+    on.normalise = Normalise::Loudness {
+        target_lufs: -26.0,
+        ceiling_dbtp: -1.0,
+    };
+    let on = run(&on, &dir.0, &samples);
+    assert!(on.gain_db.abs() > 1.0, "a real gain: {}", on.gain_db);
+    assert_eq!(on.measured, off.measured);
+}
+
+#[test]
+fn the_written_files_numbers_follow_the_gain() {
+    let dir = Dir(temp_dir("written_numbers"));
+    let mut req = request(&dir.0, &[ExportFormat::Wav32f], RATE);
+    req.normalise = Normalise::Peak { ceiling_dbtp: -1.0 };
+    let result = run(&req, &dir.0, &passage_with_a_click());
+    let (m, n) = (result.measured.unwrap(), result.normalised.unwrap());
+    assert!((n.true_peak_dbtp + 1.0).abs() < 0.01, "{n:?}");
+    assert!((n.lufs - (m.lufs + result.gain_db)).abs() < 1e-9);
+    // The same numbers read off the file that was written.
+    let (lufs, true_peak) = measure_file(&req.target_path(ExportFormat::Wav32f));
+    assert!((lufs - n.lufs).abs() < 0.02 && (true_peak - n.true_peak_dbtp).abs() < 0.02);
+}
+
+#[test]
+fn max_short_term_and_range_match_the_loudness_crate() {
+    let dir = Dir(temp_dir("short_term_and_range"));
+    let samples = passage_with_a_click();
+    let m = run(&request(&dir.0, &[], RATE), &dir.0, &samples)
+        .measured
+        .unwrap();
+    let mut meter = LoudnessMeter::new(RATE, 2);
+    meter.push_interleaved(&samples);
+    meter.push_interleaved(&[0.0; 24]);
+    assert_eq!(m.max_short_term_lufs, meter.max_short_term_lufs());
+    assert_eq!(m.loudness_range_lu, meter.loudness_range());
+    assert!(m.max_short_term_lufs > -20.0, "{m:?}");
+    // The loud 3 s passage starts at 4 s, to within a 100 ms sub-block.
+    let loud = m.loudest_window_frame.unwrap();
+    assert!(loud.abs_diff(4 * RATE as u64) <= RATE as u64 / 10, "{loud}");
+    // The click: within the detector's group delay.
+    let click = m.true_peak_frame.unwrap();
+    assert!(click.abs_diff(CLICK_FRAME as u64) <= 12, "{click}");
+}
+
+#[test]
+fn a_silent_master_has_no_positions() {
+    let dir = Dir(temp_dir("silent_positions"));
+    let m = run(&request(&dir.0, &[], RATE), &dir.0, &vec![0.0; 2 * 48_000])
+        .measured
+        .unwrap();
+    assert_eq!((m.true_peak_frame, m.loudest_window_frame), (None, None));
+}
+
+#[test]
+fn the_progress_total_counts_the_measurement_read() {
+    let dir = Dir(temp_dir("progress_total"));
+    let samples = sine(-12.0, 1000.0, RATE, 48_000);
+    let frames = (samples.len() / 2) as u64;
+    for (formats, reads) in [(&[][..], 1), (&[ExportFormat::Wav24][..], 2)] {
+        let control = Control::new();
+        let inputs = source_of(&dir.0, &samples).into();
+        run_with(
+            &request(&dir.0, formats, RATE),
+            &inputs,
+            &control,
+            sndfile::library(),
+        );
+        assert_eq!(control.total.load(Ordering::Relaxed), reads * frames);
+        assert_eq!(control.done.load(Ordering::Relaxed), reads * frames);
+    }
+}
+
+#[test]
+fn cancel_during_the_measurement_leaves_nothing_behind() {
+    let dir = Dir(temp_dir("cancel_measure"));
+    let samples = sine(-12.0, 1000.0, RATE, 48_000);
+    for formats in [&[][..], &[ExportFormat::Wav16][..]] {
+        let control = Control::new();
+        control.cancel.store(true, Ordering::Relaxed);
+        let inputs = source_of(&dir.0, &samples).into();
+        let result = run_with(
+            &request(&dir.0, formats, RATE),
+            &inputs,
+            &control,
+            sndfile::library(),
+        );
+        assert!(result.cancelled && result.measured.is_none() && result.files.is_empty());
+        let left = std::fs::read_dir(dir.0.join("out")).map_or(0, |d| d.count());
+        assert_eq!(left, 0, "nothing in the output folder");
+    }
+}
+
+#[test]
+fn overs_travel_from_the_render_to_the_result() {
+    let dir = Dir(temp_dir("overs_travel"));
+    let mut inputs: ExportInputs = source_of(&dir.0, &sine(-12.0, 1000.0, RATE, 48_000)).into();
+    inputs.overs = Overs {
+        frames: 3,
+        first_frame: Some(10),
+        worst_frame: Some(11),
+        worst_peak: 1.5,
+    };
+    let result = run_export(&request(&dir.0, &[], RATE), &inputs);
+    assert_eq!(result.overs, inputs.overs);
+    assert!(result.measured_after_clipping());
+}
+
+/// Five minutes of stereo at 48 kHz through the measurement, timed.
+#[test]
+#[ignore = "timing: cargo test --release five_minute_measurement -- --ignored --nocapture"]
+fn five_minute_measurement_time() {
+    let dir = Dir(temp_dir("five_minutes"));
+    let samples = sine(-14.0, 220.0, RATE, 300 * RATE as usize);
+    let source = source_of(&dir.0, &samples);
+    let control = Control::new();
+    let started = std::time::Instant::now();
+    let m = measure(&source, &control).ok().unwrap();
+    println!(
+        "[bench] measure of 5 min stereo at 48 kHz: {:.2} s ({:.1} LUFS)",
+        started.elapsed().as_secs_f64(),
+        m.lufs
+    );
 }

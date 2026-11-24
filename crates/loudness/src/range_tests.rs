@@ -1,5 +1,7 @@
 use crate::meter_tests::{sequence, RATE};
-use crate::{loudness_range, lufs, max_short_term, short_term, KWeighting, LoudnessMeter};
+use crate::{
+    loudest_window, loudness_range, lufs, max_short_term, short_term, KWeighting, LoudnessMeter,
+};
 
 fn meter_of(segments: &[(f64, f64)]) -> LoudnessMeter {
     let mut meter = LoudnessMeter::new(RATE, 2);
@@ -135,4 +137,30 @@ fn loudness_range_needs_its_minimum_duration() {
     // Everything under the absolute gate leaves nothing.
     assert_eq!(loudness_range(&[1e-9; 100]), None);
     assert_eq!(meter_of(&[(2.5, -23.0)]).loudness_range(), None);
+}
+
+#[test]
+fn the_loudest_window_starts_where_the_loud_passage_does() {
+    // 4 s quiet, 3 s loud, 4 s quiet: the loud window starts at frame 4 s.
+    let m = meter_of(&[(4.0, -30.0), (3.0, -14.0), (4.0, -30.0)]);
+    let start = m.loudest_window_frame().unwrap();
+    assert!(
+        start.abs_diff(4 * u64::from(RATE)) <= u64::from(RATE) / 10,
+        "{start}"
+    );
+    assert_eq!(loudest_window(&[1.0; 29]), None);
+    assert_eq!(meter_of(&[(2.5, -23.0)]).loudest_window_frame(), None);
+}
+
+#[test]
+fn the_true_peak_is_placed_on_its_click() {
+    let mut signal = vec![0.0f32; 2 * 20_000];
+    signal[2 * 12_345] = 0.9;
+    signal[2 * 12_345 + 1] = 0.9;
+    let mut m = LoudnessMeter::new(RATE, 2);
+    m.push_interleaved(&signal);
+    m.push_interleaved(&[0.0; 2 * 12]);
+    let at = m.true_peak_frame().unwrap();
+    assert!(at.abs_diff(12_345) <= 1, "{at}");
+    assert_eq!(LoudnessMeter::new(RATE, 2).true_peak_frame(), None);
 }

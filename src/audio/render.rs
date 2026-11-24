@@ -44,6 +44,9 @@ pub(crate) struct RenderMode {
 
 const NO_STEM: u64 = u64::MAX;
 
+/// The id of the [`TapPoint::PreClip`] tap: no track has it.
+pub(super) const PRE_CLIP_TAP: u64 = u64::MAX;
+
 thread_local! {
     /// A plugin that could not deliver a block in time (a sandboxed one whose child stopped
     /// answering). A render runs every block on its own thread, the one its sink runs on, and
@@ -124,6 +127,13 @@ impl RenderMode {
         self.through_master.store(track_id, Ordering::Relaxed);
     }
 
+    /// Tests: taps installed with render mode off, as in playback.
+    #[cfg(test)]
+    pub(super) fn install_taps_for_test(&self, taps: &[(u64, TapPoint)], capacity: usize) {
+        *self.taps.lock_ignore_poison() =
+            Some(Arc::new(StemTaps::new(taps.iter().copied(), capacity)));
+    }
+
     /// Tests: empties every tap, as the sink does after a callback.
     #[cfg(test)]
     pub(super) fn clear_taps_for_test(&self) {
@@ -132,6 +142,12 @@ impl RenderMode {
                 tap.samples.lock_ignore_poison().clear();
             }
         }
+    }
+
+    /// Tests: what the `PreClip` tap holds.
+    #[cfg(test)]
+    pub(super) fn pre_clip_samples(&self) -> Vec<f32> {
+        self.tap_samples_at(PRE_CLIP_TAP, TapPoint::PreClip)
     }
 
     /// Tests: what the tap of `track_id` holds.
@@ -188,6 +204,14 @@ impl RenderMode {
         }
     }
 
+    /// Audio thread: appends the master's mix at the meter point (after the chain and the pan,
+    /// before the metronome and the hard clip) to the `PreClip` tap. Only a render that writes
+    /// a master has that tap, and playback never calls this: nothing is copied or scanned
+    /// outside one.
+    pub(super) fn record_pre_clip(&self, block: &[f32]) {
+        self.record_tap(PRE_CLIP_TAP, TapPoint::PreClip, block, 0);
+    }
+
     /// Audio thread: appends `block`, a track's signal at `point` (`Dry` or
     /// `Wet`) in one chunk, to the tap that asks for it, and notes how many
     /// frames late that signal is against song time (the sink trims that
@@ -225,6 +249,9 @@ pub enum TapPoint {
     /// After the routed-in audio and the insert chain, before the
     /// compensation delay and the fader.
     Wet,
+    /// The master's mix at the meter point, before the hard clip: where overs are counted.
+    /// One per main pass that writes a master, under no track's id.
+    PreClip,
 }
 
 /// One stem's tap: the samples its track produced in the callback that just
@@ -382,6 +409,8 @@ pub struct RenderProgress {
     started: Instant,
     cancel: AtomicBool,
     error: Mutex<Option<String>>,
+    /// The main pass's overs, stored when it completes.
+    overs: Mutex<Overs>,
 }
 
 impl RenderProgress {
@@ -399,6 +428,7 @@ impl RenderProgress {
             started: Instant::now(),
             cancel: AtomicBool::new(false),
             error: Mutex::new(None),
+            overs: Mutex::new(Overs::default()),
         }
     }
 
@@ -470,6 +500,20 @@ impl RenderProgress {
     }
 }
 
+/// The master's samples above full scale at the meter point, before the hard clip (the file's
+/// limit: `|x| > 1.0`). A frame counts once however many channels exceed. Positions are file
+/// frames: 0 is the first frame of the range, so the timeline position is the range start plus
+/// the frame. Only a main pass that writes a master counts: stems, through-master passes,
+/// freezes and bakes report none.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Overs {
+    pub frames: u64,
+    pub first_frame: Option<u64>,
+    pub worst_frame: Option<u64>,
+    /// The largest magnitude seen, linear (0 with no overs).
+    pub worst_peak: f32,
+}
+
 /// One stem's temporary file.
 #[derive(Debug)]
 pub struct RenderedStem {
@@ -501,6 +545,8 @@ pub struct RenderedAudio {
     /// [`RenderProgress::latency_frames`]).
     pub latency_frames: u32,
     pub elapsed: Duration,
+    /// The master's overs before the hard clip.
+    pub overs: Overs,
 }
 
 impl RenderedAudio {
@@ -625,12 +671,45 @@ struct SinkOutput {
     last_loud: u64,
 }
 
+/// The count of overs in the `PreClip` tap, with its own trim: the signal is late by the path and
+/// the master chain, not by the hard clip's delay the master file also drops.
+struct OverScan {
+    /// The tap's index in `StemTaps`.
+    tap: usize,
+    trim: u64,
+    /// Frames of the file scanned.
+    written: u64,
+    overs: Overs,
+}
+
+impl OverScan {
+    /// Counts `block`'s frames from `skip` on, `take` of them, as file frames from `written`.
+    fn scan(&mut self, block: &[f32], channels: usize, skip: usize, take: usize) {
+        let frames = block.chunks_exact(channels).skip(skip).take(take);
+        for (i, frame) in frames.enumerate() {
+            let peak = frame.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+            if peak > 1.0 {
+                let at = self.written + i as u64;
+                self.overs.frames += 1;
+                self.overs.first_frame.get_or_insert(at);
+                if peak > self.overs.worst_peak {
+                    self.overs.worst_peak = peak;
+                    self.overs.worst_frame = Some(at);
+                }
+            }
+        }
+        self.written += take as u64;
+    }
+}
+
 /// Runs on the render thread after each block: see the module doc.
 struct RenderSink {
     shared: Arc<EngineShared>,
     progress: Arc<RenderProgress>,
     taps: Arc<StemTaps>,
     outputs: Vec<SinkOutput>,
+    /// Counts the master's overs; `None` without a `PreClip` tap.
+    overs: Option<OverScan>,
     bytes: Vec<u8>,
     /// A stem's block, padded or cut to the callback's length.
     stem_block: Vec<f32>,
@@ -684,21 +763,25 @@ impl RenderSink {
     /// own lateness.
     fn set_trims(&mut self) {
         let path = self.shared.master_path_latency.load(Ordering::Relaxed);
-        let master = path
-            .saturating_add(self.shared.master_effects.total_latency_samples())
-            .saturating_add(crate::oversampling::latency_frames(
-                RENDER_CLIP_OVERSAMPLING,
-            ));
+        let chain = path.saturating_add(self.shared.master_effects.total_latency_samples());
+        let master = chain.saturating_add(crate::oversampling::latency_frames(
+            RENDER_CLIP_OVERSAMPLING,
+        ));
         for output in &mut self.outputs {
             output.trim = match output.stem {
                 None => master,
                 Some(i) => match self.taps.taps[i].point {
                     TapPoint::PostFader => path,
+                    // Never a stem's point; its signal is as late as the chain's output.
+                    TapPoint::PreClip => chain,
                     TapPoint::Dry | TapPoint::Wet => {
                         self.taps.taps[i].lateness.load(Ordering::Relaxed)
                     }
                 },
             } as u64;
+        }
+        if let Some(scan) = &mut self.overs {
+            scan.trim = chain as u64;
         }
         let shown = if self.outputs.iter().any(|o| o.stem.is_none()) {
             master
@@ -745,6 +828,18 @@ impl RenderSink {
             }
             output.written += take as u64;
         }
+        if let Some(scan) = &mut self.overs {
+            let tap = self.taps.taps[scan.tap].samples.lock_ignore_poison();
+            let frames = tap.len() / channels.max(1);
+            let skip = (scan.trim.saturating_sub(self.rendered) as usize).min(frames);
+            let take = ((frames - skip) as u64).min(limit - scan.written) as usize;
+            scan.scan(&tap, channels, skip, take);
+            drop(tap);
+            self.taps.taps[scan.tap]
+                .samples
+                .lock_ignore_poison()
+                .clear();
+        }
         self.rendered += frames as u64;
         let least = self.outputs.iter().map(|o| o.written).min().unwrap_or(0);
         self.progress.frames_done.store(least, Ordering::Relaxed);
@@ -759,6 +854,9 @@ impl RenderSink {
                 file.truncate_frames(length)?;
                 file.flush_header()?;
             }
+        }
+        if let Some(scan) = &self.overs {
+            *self.progress.overs.lock_ignore_poison() = scan.overs;
         }
         self.progress.frames_done.store(length, Ordering::Relaxed);
         self.progress.set_phase(RenderPhase::Done);
@@ -954,13 +1052,22 @@ impl AudioEngine {
         // appending to the taps, so a tap holds up to one whole callback.
         let tap_capacity = 2 * block_frames.max(crate::effects::MAX_BLOCK_FRAMES as u32) as usize;
         let tapped = matches!(pass, Pass::Main) && !job.stems_through_master;
-        let taps = Arc::new(StemTaps::new(
-            job.stems
-                .iter()
-                .filter(|_| tapped)
-                .map(|s| (s.track_id, s.tap)),
-            tap_capacity,
-        ));
+        // Overs are counted in the main pass of a job with a master, after the stems' taps so
+        // their indices stay the stems'.
+        let counts_overs = matches!(pass, Pass::Main) && job.master;
+        let pre_clip = counts_overs.then_some((PRE_CLIP_TAP, TapPoint::PreClip));
+        let stem_taps = job
+            .stems
+            .iter()
+            .filter(|_| tapped)
+            .map(|s| (s.track_id, s.tap));
+        let taps = Arc::new(StemTaps::new(stem_taps.chain(pre_clip), tap_capacity));
+        let overs = counts_overs.then(|| OverScan {
+            tap: taps.taps.len() - 1,
+            trim: 0,
+            written: 0,
+            overs: Overs::default(),
+        });
         let range_frames = progress.range_frames;
         self.stream = None;
         *self.shared.render.taps.lock_ignore_poison() = Some(taps.clone());
@@ -985,6 +1092,7 @@ impl AudioEngine {
             progress: progress.clone(),
             taps,
             outputs,
+            overs,
             bytes: Vec::new(),
             stem_block: Vec::with_capacity(tap_capacity),
             settled: false,
@@ -1121,6 +1229,7 @@ impl AudioEngine {
                     range_frames: progress.range_frames,
                     latency_frames: progress.latency_frames(),
                     elapsed: progress.started.elapsed(),
+                    overs: *progress.overs.lock_ignore_poison(),
                 })
             }
             RenderPhase::Cancelled => Err(RenderError::Cancelled),

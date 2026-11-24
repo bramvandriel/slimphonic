@@ -1,6 +1,6 @@
 //! The streaming BS.1770-4 meter.
 
-use crate::range::{loudness_range, max_short_term, short_term};
+use crate::range::{loudest_window, loudness_range, max_short_term, short_term};
 use crate::sub_blocks::SubBlocks;
 use crate::TruePeak;
 
@@ -27,10 +27,15 @@ pub fn lufs(mean_square: f64) -> f64 {
 /// with weight 1.0 (mono and stereo; the surround weights of BS.1770 are
 /// not applied).
 pub struct LoudnessMeter {
+    sample_rate: u32,
     channels: usize,
     sub_blocks: SubBlocks,
     sample_peak: f32,
     true_peak: f32,
+    /// The input frame the highest true-peak reading was centred on (the first of equals).
+    true_peak_frame: Option<u64>,
+    /// Frames fed so far.
+    frames: u64,
     peaks: Vec<TruePeak>,
     /// Mean square (channels summed) of every 100 ms sub-block: the one
     /// history the 400 ms blocks (the mean of four in a row), short-term and range all
@@ -42,10 +47,13 @@ impl LoudnessMeter {
     pub fn new(sample_rate: u32, channels: usize) -> Self {
         assert!(sample_rate > 0 && channels > 0);
         Self {
+            sample_rate,
             channels,
             sub_blocks: SubBlocks::new(channels, sample_rate),
             sample_peak: 0.0,
             true_peak: 0.0,
+            true_peak_frame: None,
+            frames: 0,
             peaks: (0..channels).map(|_| TruePeak::new()).collect(),
             sub_means: Vec::new(),
         }
@@ -57,8 +65,14 @@ impl LoudnessMeter {
         for frame in samples.chunks_exact(self.channels) {
             for (peak, &s) in self.peaks.iter_mut().zip(frame) {
                 self.sample_peak = self.sample_peak.max(s.abs());
-                self.true_peak = self.true_peak.max(peak.push(s));
+                let reading = peak.push(s);
+                if reading > self.true_peak {
+                    self.true_peak = reading;
+                    // The reading belongs to the sample fed `GROUP_DELAY_FRAMES` ago.
+                    self.true_peak_frame = Some(self.frames.saturating_sub(GROUP_DELAY));
+                }
             }
+            self.frames += 1;
             if let Some(mean_square) = self.sub_blocks.push_frame(frame) {
                 self.sub_means.push(mean_square);
             }
@@ -113,6 +127,21 @@ impl LoudnessMeter {
         loudness_range(&self.sub_means)
     }
 
+    /// The input frame (counted from 0) the highest true-peak reading sits on, to within the
+    /// interpolator's reach; `None` for silence. Frames fed since are counted: feed
+    /// `TruePeak::GROUP_DELAY_FRAMES` of silence first for a peak at the very end.
+    pub fn true_peak_frame(&self) -> Option<u64> {
+        self.true_peak_frame
+    }
+
+    /// The input frame where the loudest 3 s window starts (to one 100 ms sub-block); `None`
+    /// before 3 s have been fed.
+    pub fn loudest_window_frame(&self) -> Option<u64> {
+        let (first, _) = loudest_window(&self.sub_means)?;
+        // Sub-block `j` starts where `j - 1` ended: frame `(j * rate + 5) / 10`.
+        Some((first as u64 * u64::from(self.sample_rate) + 5) / 10)
+    }
+
     /// Complete 400 ms blocks measured so far.
     #[cfg(test)]
     pub(crate) fn block_count(&self) -> usize {
@@ -142,6 +171,9 @@ impl LoudnessMeter {
         to_db(self.true_peak)
     }
 }
+
+/// The frames a true-peak reading lags its sample by.
+const GROUP_DELAY: u64 = TruePeak::GROUP_DELAY_FRAMES as u64;
 
 fn block_mean(sub_means: &[f64]) -> f64 {
     sub_means.iter().sum::<f64>() / SUB_BLOCKS_PER_BLOCK as f64

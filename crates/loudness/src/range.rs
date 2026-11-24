@@ -29,11 +29,21 @@ pub fn short_term(sub_blocks: &[f64]) -> f64 {
     }
 }
 
-/// The highest short-term loudness over the whole input; `-inf` under 3 s.
-pub fn max_short_term(sub_blocks: &[f64]) -> f64 {
+/// The loudest 3 s window of the whole input: the index of its first value and its loudness;
+/// the earliest of equals. `None` under 3 s.
+pub fn loudest_window(sub_blocks: &[f64]) -> Option<(usize, f64)> {
     window_mean_squares(sub_blocks)
         .map(lufs)
-        .fold(f64::NEG_INFINITY, f64::max)
+        .enumerate()
+        .fold(None, |best, (i, l)| match best {
+            Some((_, b)) if b >= l => best,
+            _ => Some((i, l)),
+        })
+}
+
+/// The highest short-term loudness over the whole input; `-inf` under 3 s.
+pub fn max_short_term(sub_blocks: &[f64]) -> f64 {
+    loudest_window(sub_blocks).map_or(f64::NEG_INFINITY, |(_, l)| l)
 }
 
 /// Loudness range in LU, EBU Tech 3342: the 3 s windows above -70 LUFS,

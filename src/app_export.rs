@@ -356,6 +356,12 @@ impl SlimphonicApp {
             return Stage::Converting(run);
         };
         run.rendered.remove_files();
+        if result.measured_after_clipping() {
+            eprintln!(
+                "[export] {} frames above full scale before the clip (first at file frame {:?}, worst {:.2}x)",
+                result.overs.frames, result.overs.first_frame, result.overs.worst_peak
+            );
+        }
         if result.cancelled {
             dlg.notice = Some("Export cancelled.".to_string());
             return Stage::Setup;
