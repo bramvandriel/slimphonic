@@ -29,6 +29,10 @@
 //! D2 re-pinned the two electric renders: their Drive (0.6) is now the soft clip in `ep_fx.rs`,
 //! not `warmth` (Bram, 2026-11-22). The four grand hashes and the chorus pin did not move.
 
+//! The soft clip's ADAA quotient lost its f32 rounding noise (the antiderivative is f64), which
+//! re-pinned the two electric renders: the difference is -100 dB RMS and -53 to -57 dB for the
+//! largest sample, re the render's peak. The four grand hashes and the chorus pin did not move.
+//!
 //! 2026-11-22 re-pinned all six: the damper T60 range (0.9 s to 0.22 s), Resonance's squared
 //! feed gain (the scenarios run it at 0.8) and Mechanics' 4 m^2 noise gain (they run it at
 //! 0.6) each change the bits. The chorus pin did not move.
@@ -211,7 +215,7 @@ fn the_mono_32_khz_set_at_48_khz_renders_to_its_pinned_bits() {
 fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 44_100, SetKind::Electric),
-        0x9e942e6546831c1f
+        0x1459856c1c1f2af1
     );
 }
 
@@ -219,7 +223,7 @@ fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits
 fn the_mono_32_khz_set_as_an_electric_one_at_48_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 48_000, SetKind::Electric),
-        0x62205d56cfeb79b3
+        0xc64546242391d66f
     );
 }
 

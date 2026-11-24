@@ -564,3 +564,87 @@ fn the_makeup_gain_ramps_between_grid_points_without_a_step() {
     assert!(biggest < 1e-3, "the gain moved {biggest} in one frame");
     assert!(last > 1.0, "the make-up never rose: {last}");
 }
+
+// ADAA precision
+
+/// `ln(cosh(v))` accurate relative to its own size near 0, the reference for the residual's
+/// antiderivative.
+fn ln_cosh_exact(v: f64) -> f64 {
+    let a = v.abs();
+    if a < 4.0 {
+        let s = (0.5 * a).sinh();
+        (2.0 * s * s).ln_1p()
+    } else {
+        a + (-2.0 * a).exp().ln_1p() - std::f64::consts::LN_2
+    }
+}
+
+/// The residual's exact divided difference, scaled as `Channel::residual` returns it, or its
+/// value at `u` where the two samples are equal.
+fn exact_residual(u: f64, u_prev: Option<f64>, c: &Coeffs, drive: f64) -> f64 {
+    let anti = |u: f64| ln_cosh_exact(u + BIAS) - c.tanh_bias * u - 0.5 * c.slope * u * u;
+    let r = match u_prev {
+        Some(p) if p != u => (anti(u) - anti(p)) / (u - p),
+        _ => residual(u, c.tanh_bias, c.slope),
+    };
+    r / (drive * c.slope)
+}
+
+/// The residual stage matches the exact quotient to the f32 output's own rounding, loud and
+/// quiet (measured about -140 dB re the signal's peak, at or below -110 required).
+#[test]
+fn the_residual_matches_the_exact_quotient_on_loud_and_quiet_signals() {
+    use std::f64::consts::TAU;
+    let sine = |hz: f64, rate: f64, amplitude: f64| -> Vec<f32> {
+        (0..rate as usize)
+            .map(|n| (amplitude * (TAU * hz * n as f64 / rate).sin()) as f32)
+            .collect()
+    };
+    let mut white = Noise(0x2468_ace1);
+    let noise: Vec<f32> = (0..96_000).map(|_| white.next() * 0.43).collect();
+    let cases = [
+        (
+            "sine 50 Hz full scale, 48 kHz",
+            sine(50.0, 48e3, 1.0),
+            -110.0,
+        ),
+        (
+            "sine 50 Hz full scale, 192 kHz",
+            sine(50.0, 192e3, 1.0),
+            -110.0,
+        ),
+        ("noise -12 dBFS", noise, -110.0),
+        ("sine 1 kHz at -40 dBFS", sine(1000.0, 48e3, 0.01), -100.0),
+        (
+            "sine 1 kHz at -40 dBFS, 192 kHz",
+            sine(1000.0, 192e3, 0.01),
+            -100.0,
+        ),
+    ];
+    let c = Coeffs::new(SR);
+    for amount in [0.25f32, 0.5, 1.0] {
+        let drive = MAX_DRIVE * f64::from(amount);
+        for (case, signal, bound) in &cases {
+            let mut channel = Channel::default();
+            let peak = signal
+                .iter()
+                .fold(0.0f64, |m, &x| m.max(f64::from(x).abs()));
+            let (mut sum_sq, mut max, mut p) = (0.0f64, 0.0f64, None);
+            for &t in signal {
+                let got = f64::from(channel.residual(t, amount, &c));
+                let u = drive * f64::from(t);
+                let e = (got - exact_residual(u, p, &c, drive)).abs();
+                sum_sq += e * e;
+                max = max.max(e);
+                p = Some(u);
+            }
+            let db = |e: f64| 20.0 * (e.max(1e-30) / peak).log10();
+            let rms_db = db((sum_sq / signal.len() as f64).sqrt());
+            println!(
+                "amount {amount:4} {case:34} rms {rms_db:7.1} dB  max {:7.1} dB",
+                db(max)
+            );
+            assert!(db(max) <= *bound, "amount {amount}, {case}: {} dB", db(max));
+        }
+    }
+}

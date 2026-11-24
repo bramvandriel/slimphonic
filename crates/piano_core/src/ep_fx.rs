@@ -120,8 +120,7 @@ impl Tremolo {
 /// and divided by `g`, so a quiet signal (the curve is `u - u³/3` there, slope 1) passes at
 /// unity whatever the Drive and a loud one is compressed, as an amp's input stage does. No
 /// make-up gain: any gain that raised the loud notes would raise the quiet ones by the same
-/// factor. Odd harmonics only: a bias for even ones would put a large offset through ADAA's f32
-/// antiderivative difference, whose rounding noise then no longer scales with a quiet tail.
+/// factor. Odd harmonics only: a bias for even ones would put a large offset through the clip.
 pub(crate) struct Drive {
     adaa: [Adaa<SoftClipCubic>; 2],
     /// The smoothed knob and what is derived from it (recomputed only while it moves).

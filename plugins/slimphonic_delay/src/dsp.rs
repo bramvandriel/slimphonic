@@ -2,6 +2,7 @@
 //! `DelayLine`/`Lfo` live in `crates/delay_line` and are re-exported.
 
 pub use delay_line::{DelayLine, Lfo};
+use waveshaping::{Adaa, DrivenTanh};
 
 /// A Schroeder all-pass section, `y[n] = -g x[n] + x[n-D] + g y[n-D]`:
 /// exactly flat in magnitude at every frequency (for `|g| < 1`), so it
@@ -83,7 +84,7 @@ impl Diffuser {
     }
 }
 
-/// The highest pre-gain [`soft_clip`] drives `tanh` with at full drive.
+/// The highest pre-gain the feedback clip drives `tanh` with at full drive.
 pub const MAX_DRIVE_PRE_GAIN: f32 = 3.0;
 
 /// Feedback-path saturation: a `tanh` soft clip pre-gained by `drive`,
@@ -93,7 +94,9 @@ pub const MAX_DRIVE_PRE_GAIN: f32 = 3.0;
 /// louder". Dividing by the raw `pre_gain` (not `tanh(pre_gain)`, an
 /// earlier attempt that let the output exceed unity at low drive) keeps
 /// the range inside `[-1, 1]`, so the loop stays self-limiting.
-/// `drive <= 0.0` is a literal bypass.
+/// `drive <= 0.0` is a literal bypass. The plain curve [`FeedbackClip`] antialiases, kept as
+/// the tests' reference.
+#[cfg(test)]
 #[inline]
 pub fn soft_clip(x: f32, drive: f32) -> f32 {
     if drive <= 0.0 {
@@ -108,31 +111,25 @@ fn pre_gain(drive: f32) -> f32 {
     1.0 + drive.clamp(0.0, 1.0) * (MAX_DRIVE_PRE_GAIN - 1.0)
 }
 
-/// `ln(cosh(u))` without overflow for large `|u|`.
-#[inline]
-fn ln_cosh(u: f32) -> f32 {
-    let a = u.abs();
-    a + (-2.0 * a).exp().ln_1p() - std::f32::consts::LN_2
-}
-
-/// Below this `|pre_gain * delta|` the ADAA difference quotient is noise;
-/// the curve at the midpoint is the limit.
-const ADAA_MIN_DELTA: f32 = 1e-4;
-
-/// [`soft_clip`] with first-order antiderivative antialiasing (the curve's
-/// antiderivative is `ln(cosh(g x)) / g^2`), one per feedback path. The
-/// gain is the current drive's for both samples of a difference, so a
-/// moving Drive stays continuous.
+/// [`soft_clip`] with first-order antiderivative antialiasing (`waveshaping::Adaa` over a
+/// [`DrivenTanh`]), one per feedback path. The gain is the current drive's for both samples of
+/// a difference, so a moving Drive stays continuous.
 ///
 /// First-order ADAA delays what it clips by about half a sample, so with
 /// Drive on each repeat lands a fraction of a sample later than the last
 /// (about 0.45 sample per pass in playback, 0.2 at Export's 2x).
 /// Inaudible, and accepted as is (Bram, 2026-10-18): compensating it would
 /// make the read position depend on the drive.
-#[derive(Default)]
 pub struct FeedbackClip {
-    x_prev: f32,
-    primed: bool,
+    adaa: Adaa<DrivenTanh>,
+}
+
+impl Default for FeedbackClip {
+    fn default() -> Self {
+        Self {
+            adaa: Adaa::new(DrivenTanh::new(1.0)),
+        }
+    }
 }
 
 impl FeedbackClip {
@@ -140,29 +137,15 @@ impl FeedbackClip {
         if drive <= 0.0 {
             // An exact bypass; the next clipped sample must not difference
             // against a stale one.
-            self.primed = false;
+            self.adaa.reset();
             return x;
         }
-        let g = pre_gain(drive);
-        let y = if self.primed && (g * (x - self.x_prev)).abs() > ADAA_MIN_DELTA {
-            (ln_cosh(g * x) - ln_cosh(g * self.x_prev)) / (g * g * (x - self.x_prev))
-        } else {
-            soft_clip(
-                if self.primed {
-                    0.5 * (x + self.x_prev)
-                } else {
-                    x
-                },
-                drive,
-            )
-        };
-        self.x_prev = x;
-        self.primed = true;
-        y
+        self.adaa.shaper_mut().set_gain(pre_gain(drive));
+        self.adaa.process(x)
     }
 
     pub fn reset(&mut self) {
-        self.primed = false;
+        self.adaa.reset();
     }
 }
 

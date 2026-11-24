@@ -14,14 +14,11 @@
 pub trait Waveshaper {
     /// f(x) — this curve's own value at `x`.
     fn eval(&self, x: f32) -> f32;
-    /// F(x) — `eval`'s own antiderivative.
-    fn antiderivative(&self, x: f32) -> f32;
+    /// F(x) — `eval`'s own antiderivative, in f64: two nearby values differ in their last
+    /// digits only, and an f32 ulp of F (about 3e-8 near full scale) divided by the small gap
+    /// between two samples is audible noise on a driven peak.
+    fn antiderivative(&self, x: f32) -> f64;
 }
-
-/// Below this gap the ADAA finite difference divides by a near-zero
-/// denominator (a spurious spike, not just imprecision); standard
-/// practice falls back to direct evaluation at the midpoint.
-const ADAA_MIN_DELTA: f32 = 1e-5;
 
 /// Wraps any [`Waveshaper`] with first-order ADAA. One instance per
 /// signal path: it carries a one-sample history.
@@ -46,11 +43,13 @@ impl<W: Waveshaper> Adaa<W> {
         let y = if !self.primed {
             self.shaper.eval(x)
         } else {
-            let delta = x - self.x_prev;
-            if delta.abs() > ADAA_MIN_DELTA {
-                (self.shaper.antiderivative(x) - self.shaper.antiderivative(self.x_prev)) / delta
+            // Exact in f64 (two f32s), so only identical samples have no quotient.
+            let delta = f64::from(x) - f64::from(self.x_prev);
+            if delta != 0.0 {
+                ((self.shaper.antiderivative(x) - self.shaper.antiderivative(self.x_prev)) / delta)
+                    as f32
             } else {
-                self.shaper.eval((x + self.x_prev) * 0.5)
+                self.shaper.eval(x)
             }
         };
         self.x_prev = x;
@@ -91,11 +90,10 @@ impl Waveshaper for HardClip {
     }
     // F is the running integral of clamp, continuous at ±1 with the x²/2
     // middle branch.
-    fn antiderivative(&self, x: f32) -> f32 {
-        if x > 1.0 {
-            x - 0.5
-        } else if x < -1.0 {
-            -x - 0.5
+    fn antiderivative(&self, x: f32) -> f64 {
+        let x = f64::from(x);
+        if x.abs() > 1.0 {
+            x.abs() - 0.5
         } else {
             x * x * 0.5
         }
@@ -119,8 +117,9 @@ impl Waveshaper for SoftClipCubic {
         }
     }
     // Middle: x²/2 - x⁴/12; outer branches linear, continuous at ±1.
-    fn antiderivative(&self, x: f32) -> f32 {
-        const F_AT_ONE: f32 = 5.0 / 12.0;
+    fn antiderivative(&self, x: f32) -> f64 {
+        const F_AT_ONE: f64 = 5.0 / 12.0;
+        let x = f64::from(x);
         if x >= 1.0 {
             F_AT_ONE + (2.0 / 3.0) * (x - 1.0)
         } else if x <= -1.0 {
@@ -131,11 +130,23 @@ impl Waveshaper for SoftClipCubic {
     }
 }
 
-/// `ln(cosh(x))` without `cosh` overflowing (it is inf past |x| of about 89, which ADAA
-/// turns into NaN): `|x| + ln(1 + e^(-2|x|)) - ln 2`, exact in the limit and finite for all x.
-fn ln_cosh(x: f32) -> f32 {
+/// Below this `ln(cosh(x))` is computed as `ln(1 + 2 sinh²(x/2))`: the large-argument form
+/// `|x| + ln(1 + e^(-2|x|)) - ln 2` cancels there to x²/2 against numbers near 0.69, which
+/// would cost a -100 dBFS signal all its digits.
+const LN_COSH_SMALL: f64 = 0.25;
+
+/// `ln(cosh(x))`, finite for every x (`cosh` is inf past |x| of about 89, which ADAA would
+/// turn into NaN) and accurate to f64 rounding relative to its own size below
+/// [`LN_COSH_SMALL`], to about 1e-16 absolute above it (against a quotient gap of at least
+/// an f32 ulp of the signal).
+fn ln_cosh(x: f64) -> f64 {
     let a = x.abs();
-    a + (-2.0 * a).exp().ln_1p() - std::f32::consts::LN_2
+    if a < LN_COSH_SMALL {
+        let s = (0.5 * a).sinh();
+        (2.0 * s * s).ln_1p()
+    } else {
+        a + (1.0 + (-2.0 * a).exp()).ln() - std::f64::consts::LN_2
+    }
 }
 
 /// Plain `tanh(x)`, a neutral default. `crates/warmth` is a level-matched
@@ -148,8 +159,38 @@ impl Waveshaper for TanhSaturate {
         x.tanh()
     }
     // ∫tanh(x)dx = ln(cosh(x)).
-    fn antiderivative(&self, x: f32) -> f32 {
-        ln_cosh(x)
+    fn antiderivative(&self, x: f32) -> f64 {
+        ln_cosh(f64::from(x))
+    }
+}
+
+/// `tanh(gain * x) / gain`: a tanh soft clip with its makeup gain, the Delay's feedback
+/// clip. The gain may change between two samples; [`Adaa`] differences both with the
+/// current one.
+#[derive(Clone, Copy, Debug)]
+pub struct DrivenTanh {
+    gain: f32,
+}
+
+impl DrivenTanh {
+    /// `gain` must be above 0.
+    pub fn new(gain: f32) -> Self {
+        Self { gain }
+    }
+
+    pub fn set_gain(&mut self, gain: f32) {
+        self.gain = gain;
+    }
+}
+
+impl Waveshaper for DrivenTanh {
+    fn eval(&self, x: f32) -> f32 {
+        (x * self.gain).tanh() / self.gain
+    }
+    // ∫tanh(g x)/g dx = ln(cosh(g x)) / g².
+    fn antiderivative(&self, x: f32) -> f64 {
+        let g = f64::from(self.gain);
+        ln_cosh(g * f64::from(x)) / (g * g)
     }
 }
 
@@ -180,8 +221,9 @@ impl Waveshaper for AsymmetricTube {
         (x + self.bias).tanh() - self.bias.tanh()
     }
     // ∫[tanh(x+bias) - tanh(bias)]dx = ln(cosh(x+bias)) - tanh(bias)*x.
-    fn antiderivative(&self, x: f32) -> f32 {
-        ln_cosh(x + self.bias) - self.bias.tanh() * x
+    fn antiderivative(&self, x: f32) -> f64 {
+        let (x, bias) = (f64::from(x), f64::from(self.bias));
+        ln_cosh(x + bias) - bias.tanh() * x
     }
 }
 
@@ -216,15 +258,17 @@ impl Waveshaper for DiodeClip {
     }
     // `HardClip::antiderivative` generalized to two thresholds: x²/2 in
     // the middle, t*x - t²/2 beyond threshold t.
-    fn antiderivative(&self, x: f32) -> f32 {
+    fn antiderivative(&self, x: f32) -> f64 {
+        let beyond = |t: f32| {
+            let t = f64::from(t);
+            t * f64::from(x) - t * t * 0.5
+        };
         if x > self.positive_threshold {
-            let t = self.positive_threshold;
-            t * x - t * t * 0.5
+            beyond(self.positive_threshold)
         } else if x < self.negative_threshold {
-            let t = self.negative_threshold;
-            t * x - t * t * 0.5
+            beyond(self.negative_threshold)
         } else {
-            x * x * 0.5
+            f64::from(x) * f64::from(x) * 0.5
         }
     }
 }
@@ -320,7 +364,9 @@ const CUSTOM_CURVE_TABLE_LEN: usize = 513;
 /// this is rebuilt on the audio thread when the user edits the curve.
 pub struct CustomCurveWaveshaper {
     eval_table: Vec<f32>,
-    antideriv_table: Vec<f32>,
+    /// f64 like the antiderivative itself: a table rounded to f32 would step the quotient
+    /// by its own rounding noise.
+    antideriv_table: Vec<f64>,
 }
 
 impl CustomCurveWaveshaper {
@@ -362,22 +408,24 @@ impl CustomCurveWaveshaper {
                 .clamp(-1.0, 1.0);
             self.eval_table.push(y);
         }
-        let dx = 2.0 / (CUSTOM_CURVE_TABLE_LEN - 1) as f32;
+        let dx = 2.0 / (CUSTOM_CURVE_TABLE_LEN - 1) as f64;
         self.antideriv_table.clear();
         self.antideriv_table.push(0.0);
         let mut acc = 0.0;
         for i in 1..CUSTOM_CURVE_TABLE_LEN {
-            acc += 0.5 * (self.eval_table[i - 1] + self.eval_table[i]) * dx;
+            acc += 0.5 * (f64::from(self.eval_table[i - 1]) + f64::from(self.eval_table[i])) * dx;
             self.antideriv_table.push(acc);
         }
     }
 
-    fn lookup(table: &[f32], x: f32) -> f32 {
-        let x = x.clamp(-1.0, 1.0);
-        let pos = (x + 1.0) * 0.5 * (CUSTOM_CURVE_TABLE_LEN - 1) as f32;
+    /// Linear interpolation in f64: the table position of an f32 `x` rounded to f32 would
+    /// move the quotient by the rounding of `pos`.
+    fn lookup<T: Copy + Into<f64>>(table: &[T], x: f32) -> f64 {
+        let x = f64::from(x.clamp(-1.0, 1.0));
+        let pos = (x + 1.0) * 0.5 * (CUSTOM_CURVE_TABLE_LEN - 1) as f64;
         let i0 = (pos.floor() as usize).min(CUSTOM_CURVE_TABLE_LEN - 2);
-        let frac = pos - i0 as f32;
-        table[i0] + (table[i0 + 1] - table[i0]) * frac
+        let (a, b) = (table[i0].into(), table[i0 + 1].into());
+        a + (b - a) * (pos - i0 as f64)
     }
 }
 
@@ -451,18 +499,18 @@ impl Default for CustomCurveWaveshaper {
 
 impl Waveshaper for CustomCurveWaveshaper {
     fn eval(&self, x: f32) -> f32 {
-        Self::lookup(&self.eval_table, x)
+        Self::lookup(&self.eval_table, x) as f32
     }
     /// Past `±1` the curve holds its end value, so the antiderivative
     /// keeps rising linearly there; clamping it too would make ADAA's
     /// difference quotient read silence for any driven signal that stays
     /// beyond the range for two samples.
-    fn antiderivative(&self, x: f32) -> f32 {
+    fn antiderivative(&self, x: f32) -> f64 {
         let last = CUSTOM_CURVE_TABLE_LEN - 1;
         if x > 1.0 {
-            self.antideriv_table[last] + self.eval_table[last] * (x - 1.0)
+            self.antideriv_table[last] + f64::from(self.eval_table[last]) * (f64::from(x) - 1.0)
         } else if x < -1.0 {
-            self.antideriv_table[0] + self.eval_table[0] * (x + 1.0)
+            self.antideriv_table[0] + f64::from(self.eval_table[0]) * (f64::from(x) + 1.0)
         } else {
             Self::lookup(&self.antideriv_table, x)
         }
@@ -753,6 +801,9 @@ impl Default for Oversampler4x {
 }
 
 #[cfg(test)]
+mod adaa_precision_tests;
+
+#[cfg(test)]
 mod waveshaper_tests {
     use super::*;
 
@@ -762,10 +813,10 @@ mod waveshaper_tests {
         const H: f32 = 1e-3;
         for &x in xs {
             let numeric_derivative =
-                (shaper.antiderivative(x + H) - shaper.antiderivative(x - H)) / (2.0 * H);
+                (shaper.antiderivative(x + H) - shaper.antiderivative(x - H)) / f64::from(2.0 * H);
             let direct = shaper.eval(x);
             assert!(
-                (numeric_derivative - direct).abs() < 1e-2,
+                (numeric_derivative - f64::from(direct)).abs() < 1e-2,
                 "x={x}: F'(x)={numeric_derivative} vs f(x)={direct}"
             );
         }
@@ -809,7 +860,7 @@ mod waveshaper_tests {
             let x = i as f32 * 0.05;
             let naive = (x as f64).cosh().ln();
             assert!(
-                (ln_cosh(x) as f64 - naive).abs() < 2e-6 * (1.0 + naive),
+                (ln_cosh(x as f64) - naive).abs() < 1e-12 * (1.0 + naive),
                 "x={x}"
             );
         }
@@ -1376,10 +1427,10 @@ mod custom_curve_tests {
         const H: f32 = 1e-3;
         for x in [-0.9, -0.4, 0.0, 0.3, 0.6, 0.9] {
             let numeric_derivative =
-                (shaper.antiderivative(x + H) - shaper.antiderivative(x - H)) / (2.0 * H);
+                (shaper.antiderivative(x + H) - shaper.antiderivative(x - H)) / f64::from(2.0 * H);
             let direct = shaper.eval(x);
             assert!(
-                (numeric_derivative - direct).abs() < 0.05,
+                (numeric_derivative - f64::from(direct)).abs() < 0.05,
                 "x={x}: F'(x)={numeric_derivative} vs f(x)={direct}"
             );
         }

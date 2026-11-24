@@ -7,7 +7,7 @@
 //!
 //! Free-ms or tempo-synced time per channel, independent feedback,
 //! Ping-Pong, low/high cut on the repeats, feedback saturation
-//! (`dsp::soft_clip`), tape-style modulation (`dsp::Lfo`, channels 90°
+//! (`dsp::FeedbackClip`), tape-style modulation (`dsp::Lfo`, channels 90°
 //! apart, up to +-3 ms), Diffusion (`dsp::Diffuser`, level-neutral all-pass
 //! sections) and Ducking of the wet (`ducker::Ducker`, as the Reverb has it;
 //! the repeats keep running underneath). Freeze and Reverse were scoped out. Every parameter is a plain atomic read fresh each
@@ -26,6 +26,8 @@ mod dsp;
 
 #[cfg(test)]
 mod character_tests;
+#[cfg(test)]
+mod dsp_precision_tests;
 
 use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, OnePoleSmoother, BUTTERWORTH_Q};
 use clap_abi::*;
@@ -1541,9 +1543,10 @@ mod playback_identity_tests {
 
     /// Pinned by a checksum: the oversampler left playback as it was. Retaken
     /// when the diffuser became level-neutral all-pass sections and Drive and
-    /// Mod Depth lost range (the plugin's sound changed on purpose), and again when
+    /// Mod Depth lost range (the plugin's sound changed on purpose), when
     /// `DelayLine::read` stopped quantising its fraction (peak difference -64 dBFS
-    /// relative to the render's peak).
+    /// relative to the render's peak), and when the Drive clip's quotient lost its
+    /// rounding noise (RMS difference -107 dB, largest sample -70 dB re the peak).
     #[test]
     fn the_playback_output_is_bit_identical_to_the_one_before_oversampling_existed() {
         let mut inst = PluginInstance::new();
@@ -1575,7 +1578,7 @@ mod playback_identity_tests {
             (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
         });
         // Pins the playback render of the tone bursts above.
-        assert_eq!(hash, 0xca8d_3b0b_98d0_fb4c);
+        assert_eq!(hash, 0x3add_7a2f_c21f_e4dd);
     }
 }
 
@@ -1708,9 +1711,7 @@ mod offline_render_tests {
     /// With Drive on, each pass through the clip's ADAA delays a repeat by a fraction of a
     /// sample (about 0.45 at the playback rate, 0.2 at 2x), so the offline repeats sit closer to
     /// the nominal times than the playback ones, and drift by under a quarter of a sample a
-    /// repeat. The quietest repeat (the fourth) is given more: its centroid is limited by the
-    /// rounding noise of the Drive clip's ADAA quotient, and its bound returns to a quarter when
-    /// that quotient is computed without cancellation.
+    /// repeat.
     #[test]
     fn offline_repeats_with_drive_on_sit_closer_to_the_nominal_times_than_playback_s() {
         let nominal = repeat_times(0.0);
@@ -1721,9 +1722,8 @@ mod offline_render_tests {
                 b - n < a - n,
                 "repeat {repeat}: offline {b}, playback {a}, nominal {n}"
             );
-            let per_repeat = if repeat == 4 { 0.3 } else { 0.25 };
             assert!(
-                (b - n).abs() < per_repeat * repeat as f64 + 0.1,
+                (b - n).abs() < 0.25 * repeat as f64 + 0.1,
                 "repeat {repeat}: offline {b} vs nominal {n}"
             );
         }
