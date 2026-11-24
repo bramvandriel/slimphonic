@@ -3239,3 +3239,27 @@ release tag whose source includes the vendored Link, asio and the shim.
   maximum depth, the shimmer's amount, Wide at cross-feed 0.5 against 1.0, Colour's strength (Warmth
   was tuned on drums), the Low cut default, the Type trims. Review findings (engine and plugin
   reviews, no Major) are queued as C1d.
+- **20261123. Performance pane rework** (`plans/20261123.PerformancePane.md` v01; units P1 `345c9705`,
+  P2 `0c1f9f63`, P3 `5fc3e685`, P4 `924424ce`, P4b `4147a5f1`, P5 these docs; built 2026-11-24 on
+  branch `performance-pane`; all of it shipped). The ask (Bram, after playing with it): a narrower
+  pane without the on/off buttons, Velocity that no longer moves Flam's grace notes alone, Chance on
+  the Arp's steps rather than on the long notes under them, a standard DAW frame, and no Played view
+  button. Decided (Bram, 2026-11-23): off is a value of each section (Arp and Strum with "Off"
+  first, Flam Time or Level 0), so every section switch and its project key leave; the chain runs
+  Arp, Chance, Velocity, Strum, Flam, Humanize (velocity jitter survives a Range of 0); Chance Skew
+  and Protect root read the written chord and each Arp step rolls on its own; Print without Arp,
+  the stored Velocity centre and the Reset centre pill are removed (Chance can no longer be
+  printed from the written notes); layout B, titles above the rows, about 170 px (166 built);
+  Pan and Tuning get a Randomize row; the Arp Rate is a knob through the shared `division_knob`;
+  the pane is a window frame with its shadow to the left and below, and the Played view button
+  goes (the view stays on). Decided (Bram, 2026-11-24, replacing the plan's first answer on
+  "Clip skips other MIDI effects"): the pane's visibility must never decide whether an effect
+  plays, so `Performance::enabled` stays in the model, on, written by nothing in the UI, and the
+  toolbar button only shows or hides the pane (`MidiClip::show_performance_pane`); the checkbox
+  defaults to unchecked, saved only when ticked, so no track surprises anyone; a section at its
+  default costs no CPU, which is why "nothing is on" is derived (`Performance::is_neutral()`, the
+  first line of `perform`) and not stored. Built otherwise than the plan says: the Arp's pattern
+  dropdown spans the row with Rate and Range on a line under it; the Arp Rate knob shows no value
+  inside, its caption reads the division; the default piano roll window is 760 x 640 so the pane
+  needs no scroll. Account: `docs/session-model.md`, "MIDI clip performance"; `docs/ui-layout.md`,
+  "The piano roll's performance panel".
