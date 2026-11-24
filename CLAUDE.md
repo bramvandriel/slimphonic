@@ -249,7 +249,9 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   restructure or remove outright when it makes the code cleaner; no
   deprecated aliases, no migration layers "just in case". Revisit at v1.0.
 - **Before every commit:** `scripts/ritual.sh --auto` (`--help` for the tiers and the other
-  options). It picks a tier from the changed files and prints it, the deciding file and the
+  options; an implementer's unit chained on a worktree branch runs the lighter unit checks, and the
+  full ritual runs once on the branch tip before anything reaches `master`:
+  `.claude/skills/subagents-manager/SKILL.md` section 8). It picks a tier from the changed files and prints it, the deciding file and the
   steps: **docs** (`*.md`, `docs/`, `.claude/`) runs the source-reading audits; **normal**
   (`src/ui/`, `fonts.rs`, `theme.rs`, `assets/` but presets, the palette) runs build, the
   whole test suite, clippy on stable, fmt and licences; **full** (every other path, and any

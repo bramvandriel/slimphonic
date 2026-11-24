@@ -61,7 +61,8 @@ in this order, and keep the whole brief under about a page:
   symlink makes it readable).
 - **Reading list**: the files above plus at most one area `CLAUDE.md` or `docs/` file,
   then the words "nothing else".
-- **Proof**: the filtered test commands, then `scripts/ritual.sh --auto --no-smoke` (never
+- **Ritual**: one line, `Ritual: unit checks` or `Ritual: full` (section 8 says which).
+- **Proof**: the filtered test commands, then for a full-ritual unit `scripts/ritual.sh --auto --no-smoke` (never
   the full ritual: the smoke run plays the song out loud, and only the managing
   session runs it, once, on `master` after the merge; Bram, 2026-10-18)
   (`--crate`/`--plugin` for a crate or plugin). Name every test case to write.
@@ -105,3 +106,48 @@ calls of its transcript: nearly always it read the long instructions and whole f
 never edited. Fix the brief or the agent definition, not the agent. The implementer's
 report ends with what it had to read that the brief should have named; fold that into
 the next brief.
+
+## 7. Watch for stalls
+
+Nothing reports a hung agent: a stalled implementer looks exactly like a busy one, and the
+whole queue waits behind it (eight hours on 2026-11-24, found only when Bram asked).
+
+- A unit normally takes 20 to 50 minutes, and its longest silent stretch is one ritual
+  run (about seven minutes). When you spawn or resume an implementer, note the time. If
+  no report has arrived after **45 minutes**, check, in this order: the worktree
+  (`git -C <worktree> log -1`, `git -C <worktree> status --short`), the processes
+  (`ps -eo pid,etime,args | grep -E "cargo|rustc|ritual" | grep -v grep`), and the
+  age of the agent's output file (`ls -l`, never read it).
+- Edits or a commit and a live cargo process: it is working; check again in 15 minutes.
+- No cargo process and an output file older than 15 minutes: it has stalled. Resume it
+  with `SendMessage` ("continue from your uncommitted edits; rerun any lost command in
+  the foreground"), and end by pid any shell of its own that has been waiting for hours.
+- In a background session with no user turn to wake you, schedule the check yourself when
+  you spawn (a one-shot scheduled wakeup 45 minutes out); cancel or ignore it once the
+  report is in. Every status message to Bram while an agent runs says when it last
+  showed life.
+- The implementer's side of this is "Never stall" and "Fail fast" in
+  `.claude/agents/implementer.md`: do not repeat those rules in a brief.
+
+## 8. The full ritual once per branch, not once per unit
+
+Bram, 2026-11-24. A whole-app ritual is about seven minutes; six chained units paid it six
+times (and most twice) for one feature.
+
+- **Units chained on one branch:** every unit but the last gets `Ritual: unit checks` in its
+  brief: the implementer's fail-fast set (fmt, clippy with warnings denied, the tests of the
+  modules it changed and of the modules that read what it changed) plus the own ritual of each
+  crate or plugin it touched. You still read each commit before the next unit builds on it.
+- **The last unit of the branch, and any single-unit branch:** `Ritual: full`, which is
+  `scripts/ritual.sh --auto --no-smoke` over the branch's whole diff. A docs unit at the end
+  of a branch is a fine carrier for it.
+- **Nothing reaches `master` without it:** before the cherry-pick, the branch tip must have
+  a clean full ritual in its implementer's report; then `--merge-check` on `master` as in
+  section 5. If you add a fix commit after the last unit, the ritual runs again on the new tip
+  (run it yourself in the worktree with the agent target, or brief it).
+- **When the end-of-branch ritual fails,** the failing test names the module; `git log
+  --oneline master..HEAD -- <file>` names the unit. Small breakage is fixed by the last
+  implementer; anything else goes back as its own fix unit.
+- **Keep the per-unit full ritual** for a unit that changes a schema, an audit test, a
+  shared widget or a type many files read (the cases where a far-away test breaks): say so
+  in the brief with `Ritual: full`.

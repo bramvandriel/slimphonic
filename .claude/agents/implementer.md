@@ -62,15 +62,49 @@ turn it into one clean commit, cheaply.
 ## How you prove it
 
 1. The brief's filtered test commands first (fast, targeted).
-2. Then `scripts/ritual.sh --auto --no-smoke` (always `--no-smoke`, even if a brief says
-   "full ritual": the smoke run plays out loud and belongs to the managing session) from the
-   worktree root with the brief's `CARGO_TARGET_DIR` exported. It picks the tier from your diff
-   (docs, normal or full; a changed crate or plugin adds its own run) and prints it: report the
-   printed tier with the summary line. Add `--crate <path>` / `--plugin <name>` only for a
-   project your diff does not touch. Read `scripts/ritual.sh --help` only
-   if a flag is unclear.
-3. A failure you did not cause: report it verbatim and move on after one retry. Do not
+2. **Fail fast, before the ritual** (a ritual run is about seven minutes and tests come before
+   clippy in it; in five of six units on 2026-11-24 the first run died on a lint in a new test
+   or one stale test, and the fix cost a second full run). In this order, each fixed before the
+   next: `cargo fmt` (in the app and in each crate or plugin you touched); `cargo clippy --quiet
+   --all-targets -- -D warnings` (it also compiles every test, so a broken test file shows
+   here); then one `cargo test --quiet <filter>` per module you changed AND per module that
+   reads what you changed (`rg` the changed type, field or function names under `src/` and run
+   the test modules of the files that hit: a changed default or a removed field breaks tests
+   far from your diff). The aim is that the ritual runs once.
+3. Then the ritual the brief names. **Chained unit** (the brief says "Ritual: unit checks",
+   because more units follow on the same branch): no whole-app ritual. Step 2 is the proof,
+   plus `scripts/ritual.sh --crate <path>` / `--plugin <name>` for each crate or plugin your
+   diff touches (each is its own small project and takes a minute or two). Report exactly
+   which commands ran and their last lines. **Last unit of a branch, a single-unit branch, or
+   a brief that says nothing:** `scripts/ritual.sh --auto --no-smoke` (always `--no-smoke`,
+   even if a brief says "full ritual": the smoke run plays out loud and belongs to the
+   managing session) from the worktree root with the brief's `CARGO_TARGET_DIR` exported. It
+   picks the tier from the branch's whole diff (docs, normal or full; a changed crate or
+   plugin adds its own run) and prints it: report the printed tier with the summary line. A
+   failure there that an EARLIER unit of the branch caused is yours to fix when it is small
+   (a stale test, a lint) and to report verbatim when it is not. Read
+   `scripts/ritual.sh --help` only if a flag is unclear.
+4. A failure you did not cause: report it verbatim and move on after one retry. Do not
    loop on it. A failure you did cause: fix it, rerun.
+
+## Never stall
+
+A shell left waiting on a build that never returned kept one unit silent for eight hours on
+2026-11-24: nothing reports a hung agent, so the queue simply stops.
+
+- Every cargo and ritual command runs in the FOREGROUND, with an explicit timeout (600000 ms
+  for the ritual and for a cold build), and with its output redirected to a file you read
+  afterwards. Never `&`, never `nohup`, never a second shell that waits for the first
+  (`wait`, `tail --pid`, `until`/`while` loops, `sleep`, `pgrep` loops: a `pgrep -f` loop
+  matches itself).
+- If the harness moves a command to the background, do nothing until its completion
+  notice arrives; then read the output file. Do not start anything else meanwhile.
+- A command that hits its timeout: do not wait on it and do not start it again beside
+  itself. Report it (the command, how long it ran, the last lines of its output file) and
+  stop. A release test build of the app (`cargo test --release`) can take longer than ten
+  minutes cold: run one only when the brief asks for it.
+- Before reporting, `ps -eo pid,etime,args | grep -E "cargo|rustc|ritual" | grep -v grep`
+  must show nothing of yours; name any process you could not account for in the report.
 
 ## How you finish
 
