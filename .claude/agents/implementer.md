@@ -97,8 +97,10 @@ A shell left waiting on a build that never returned kept one unit silent for eig
   afterwards. Never `&`, never `nohup`, never a second shell that waits for the first
   (`wait`, `tail --pid`, `until`/`while` loops, `sleep`, `pgrep` loops: a `pgrep -f` loop
   matches itself).
-- If the harness moves a command to the background, do nothing until its completion
-  notice arrives; then read the output file. Do not start anything else meanwhile.
+- If the harness moves a command to the background, you are NOT done and you do not
+  report: end your turn with one line ("waiting for the ritual") and no hand-back. The
+  completion notice wakes you; then read the output file and carry on to the commit and the
+  one report. Start nothing else meanwhile.
 - A command that hits its timeout: do not wait on it and do not start it again beside
   itself. Report it (the command, how long it ran, the last lines of its output file) and
   stop. A release test build of the app (`cargo test --release`) can take longer than ten
