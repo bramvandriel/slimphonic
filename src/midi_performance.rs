@@ -70,7 +70,9 @@ pub(crate) const MIN_NOTE_BEATS: f32 = 1.0 / 64.0;
 /// A clip's performance settings. A new clip's are all off ([`Performance::new`]).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Performance {
-    /// The master switch: off, the clip plays as written whatever the sections say.
+    /// A master switch kept for later use: on for every clip, and nothing in the UI changes
+    /// it (the pane's visibility is view state, `MidiClip::show_performance_pane`). Off, the
+    /// clip plays as written whatever the sections say.
     pub(crate) enabled: bool,
     /// Every random draw of the clip derives from it; kept by a copy, so the copy plays alike.
     pub(crate) seed: u64,
@@ -302,7 +304,7 @@ impl Performance {
     /// Every section off; the seed mixed from the clip's id, so two clips never vary alike.
     pub(crate) fn new(clip_id: u64) -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             seed: xorshift::mix(clip_id),
             vary_per_pass: false,
             chance: Chance::default(),
@@ -388,7 +390,7 @@ pub(crate) fn perform(
     performance: &Performance,
     roots: Option<&[bool]>,
 ) -> Vec<ExpandedNote> {
-    if !performance.enabled {
+    if performance.is_neutral() {
         return expanded;
     }
     let dice = Dice::new(written, performance);
@@ -480,8 +482,16 @@ struct Dice {
     keys: Vec<[u64; 3]>,
 }
 
+// Tests: how many `Dice` this thread built, the first thing a performing clip's chain makes.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DICE_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Dice {
     fn new(written: &[MidiNote], performance: &Performance) -> Self {
+        #[cfg(test)]
+        DICE_BUILT.with(|c| c.set(c.get() + 1));
         let order: Vec<_> = written
             .iter()
             .map(crate::midi_file::clip_note_order_key)

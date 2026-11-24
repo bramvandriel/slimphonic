@@ -117,6 +117,10 @@ fn is_true(b: &bool) -> bool {
     *b
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 fn default_follow() -> String {
     "off".to_string()
 }
@@ -679,15 +683,16 @@ pub struct MidiLibraryData {
     /// (`Performance::new` of its id); never on a generator clip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub performance: Option<PerformanceData>,
-    /// Written only when false; absent means the clip skips the track's MIDI effects while its
-    /// performance is on.
-    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    /// Written only when true; absent means the clip goes through the track's MIDI effects.
+    #[serde(default, skip_serializing_if = "is_false")]
     pub skips_midi_effects: bool,
 }
 
 /// Mirrors `midi_performance::Performance`; every value is checked on load.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PerformanceData {
+    /// Written only when false (nothing in the UI switches it off); absent reads as on.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
     pub seed: u64,
     pub vary_per_pass: bool,
@@ -2196,7 +2201,7 @@ mod tests {
                 generator: None,
                 note_expressions: Vec::new(),
                 performance: None,
-                skips_midi_effects: true,
+                skips_midi_effects: false,
                 automation_lanes: vec![MidiAutomationLaneData {
                     target: MidiAutomationTargetData::Cc { number: 74 },
                     instances: vec![AutomationInstanceData {

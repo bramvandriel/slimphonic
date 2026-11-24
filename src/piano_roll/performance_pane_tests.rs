@@ -59,25 +59,59 @@ fn undo(clip: &mut MidiClip) {
 }
 
 fn performing(clip: &mut MidiClip) {
-    clip.performance.enabled = true;
+    clip.show_performance_pane = true;
     clip.performance.velocity.offset = 10;
 }
 
 /// A clip whose performance is on, with the pane drawn.
 fn shown(clip: &mut MidiClip) {
-    clip.performance.enabled = true;
+    clip.show_performance_pane = true;
 }
 
 #[test]
-fn clicking_performance_in_the_toolbar_turns_the_performance_on_as_one_undo_step_and_undo_turns_it_off_again(
-) {
+fn the_performance_button_shows_and_hides_the_pane_and_changes_no_note() {
     let mut clip = MidiClip::new(1, "P".to_string());
+    *clip.notes = vec![note(1, 60, 0.0, 1.0), note(2, 64, 0.0, 1.0)];
+    clip.performance.arp.pattern = Some(arp_patterns::Pattern::Up);
+    let key = crate::computer_keyboard::DEFAULT_KEY;
+    let played = |clip: &MidiClip| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        clip.expansion_key(key, &mut hasher);
+        let notes = crate::performed_curved_notes(clip, 0.0, 4.0, None, 0, 0.0, key);
+        (std::hash::Hasher::finish(&hasher), notes)
+    };
     let mut h = rig(&mut clip);
+    let hidden = played(&clip);
+    assert!(clip.performance.enabled && !clip.show_performance_pane);
+    assert_eq!(GEOMETRY.try_get(&h.ctx, "pane"), None, "hidden at first");
     click(&mut h, &mut clip, "performance_toggle");
+    settle(&mut h, &mut clip);
+    assert!(clip.show_performance_pane && GEOMETRY.try_get(&h.ctx, "pane").is_some());
+    let shown = played(&clip);
+    assert_eq!(hidden.0, shown.0, "the expansion key is the same");
+    assert!(hidden.1.len() > 2, "the Arp plays, pane or not");
+    assert_eq!(hidden.1.len(), shown.1.len());
+    for (a, b) in hidden.1.iter().zip(&shown.1) {
+        assert_eq!(a.note, b.note);
+    }
+    click(&mut h, &mut clip, "performance_toggle");
+    settle(&mut h, &mut clip);
+    assert!(!clip.show_performance_pane && clip.performance.enabled);
+    assert_eq!(GEOMETRY.try_get(&h.ctx, "pane"), None, "hidden again");
+    assert!(
+        !clip.history.can_undo(),
+        "showing and hiding is no undo step"
+    );
+}
+
+#[test]
+fn a_new_clip_has_performance_on_and_the_pane_hidden() {
+    let clip = MidiClip::new(1, "P".to_string());
     assert!(clip.performance.enabled);
-    undo(&mut clip);
-    assert!(!clip.performance.enabled);
-    assert!(!clip.history.can_undo(), "the click was one step");
+    assert!(!clip.show_performance_pane);
+    assert!(clip.performance.is_neutral(), "on, and every section off");
+    let h = rig(&mut MidiClip::new(1, "P".to_string()));
+    assert_eq!(GEOMETRY.try_get(&h.ctx, "pane"), None);
 }
 
 #[test]
@@ -96,19 +130,19 @@ fn a_drag_on_the_range_knob_is_one_undo_step_however_many_frames_it_lasts() {
 }
 
 #[test]
-fn unchecking_is_one_undo_step() {
+fn ticking_is_one_undo_step() {
     let mut clip = MidiClip::new(1, "P".to_string());
     shown(&mut clip);
     let mut h = rig(&mut clip);
     click(&mut h, &mut clip, "midi_effects");
-    assert!(!clip.skips_midi_effects);
-    undo(&mut clip);
     assert!(clip.skips_midi_effects);
+    undo(&mut clip);
+    assert!(!clip.skips_midi_effects);
     assert!(!clip.history.can_undo());
 }
 
 #[test]
-fn the_checkbox_reads_clip_skips_other_midi_effects_and_starts_checked() {
+fn the_checkbox_reads_clip_skips_other_midi_effects_and_starts_unchecked() {
     let mut clip = MidiClip::new(1, "P".to_string());
     shown(&mut clip);
     let h = rig(&mut clip);
@@ -117,7 +151,7 @@ fn the_checkbox_reads_clip_skips_other_midi_effects_and_starts_checked() {
         texts.iter().any(|t| t == "Clip skips other\nMIDI effects"),
         "{texts:?}"
     );
-    assert!(clip.skips_midi_effects);
+    assert!(!clip.skips_midi_effects);
 }
 
 #[test]
@@ -125,16 +159,17 @@ fn a_note_edit_after_a_pane_edit_undoes_in_order() {
     let mut clip = MidiClip::new(1, "P".to_string());
     *clip.notes = vec![note(1, 60, 0.0, 1.0)];
     clip.selected_notes = [1u64].into_iter().collect();
+    shown(&mut clip);
     let mut h = rig(&mut clip);
-    click(&mut h, &mut clip, "performance_toggle");
+    click(&mut h, &mut clip, "midi_effects");
     h.frame(&mut clip, vec![key(egui::Key::Delete)]);
-    assert!(clip.notes.is_empty() && clip.performance.enabled);
+    assert!(clip.notes.is_empty() && clip.skips_midi_effects);
     undo(&mut clip);
     assert_eq!(clip.notes.len(), 1, "the note step undoes first");
-    assert!(clip.performance.enabled, "and keeps the pane's value");
+    assert!(clip.skips_midi_effects, "and keeps the pane's value");
     undo(&mut clip);
     assert_eq!(clip.notes.len(), 1, "the pane step keeps the note");
-    assert!(!clip.performance.enabled);
+    assert!(!clip.skips_midi_effects);
 }
 
 /// The widest captions the pane's sections will have, a third knob after the Velocity row's
@@ -179,7 +214,7 @@ fn a_section_row_of_three_knobs_fits_the_pane() {
 }
 
 /// In a window tall enough every section, the foot and the checkbox show without scrolling,
-/// the pane as tall as them; at the default window the rows scroll above the foot.
+/// the pane as tall as them; in a smaller window the rows scroll above the foot.
 #[test]
 fn the_pane_is_as_tall_as_its_contents_and_never_taller_than_the_grid_area() {
     let mut clip = MidiClip::new(1, "P".to_string());
@@ -211,7 +246,7 @@ fn the_grid_keeps_the_whole_width_with_the_pane_on_and_off() {
     let mut widths = Vec::new();
     for on in [false, true] {
         let mut clip = MidiClip::new(1, "P".to_string());
-        clip.performance.enabled = on;
+        clip.show_performance_pane = on;
         let h = rig(&mut clip);
         widths.push((clip.last_grid_width_px, rect(&h, "note_grid").width()));
     }
@@ -303,7 +338,7 @@ fn randomize_holds_pan_and_tuning() {
 #[test]
 fn the_dice_rolls_a_new_seed_as_one_undo_step() {
     let mut clip = MidiClip::new(1, "P".to_string());
-    clip.performance.enabled = true;
+    clip.show_performance_pane = true;
     let seed = clip.performance.seed;
     let mut h = rig(&mut clip);
     click(&mut h, &mut clip, "dice");
@@ -316,7 +351,7 @@ fn the_dice_rolls_a_new_seed_as_one_undo_step() {
 #[test]
 fn a_drag_on_a_humanize_knob_is_one_undo_step() {
     let mut clip = MidiClip::new(1, "P".to_string());
-    clip.performance.enabled = true;
+    clip.show_performance_pane = true;
     let mut h = tall_rig(&mut clip);
     drag_up(&mut h, &mut clip, "humanize_pan");
     assert_ne!(clip.performance.humanize.pan, 0, "the drag moved Pan");
@@ -396,7 +431,7 @@ fn click_at(h: &mut Harness, clip: &mut MidiClip, at: egui::Pos2) {
 fn with_the_played_view_on_a_click_selects_a_moved_note_by_its_outline_only() {
     let mut clip = MidiClip::new(1, "P".to_string());
     *clip.notes = vec![note(1, 60, 1.0, 1.0)];
-    clip.performance.enabled = true;
+    clip.show_performance_pane = true;
     clip.performance.humanize.timing = 10;
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     // Played two beats later than written.
@@ -462,7 +497,7 @@ fn a_notes_hover_names_its_played_pan_and_tuning_only_where_they_differ() {
 use crate::midi_performance::StrumDirection;
 
 fn strumming(clip: &mut MidiClip) {
-    clip.performance.enabled = true;
+    clip.show_performance_pane = true;
     clip.performance.strum.direction = Some(StrumDirection::Up);
 }
 
@@ -532,7 +567,7 @@ fn the_strum_speed_hover_names_milliseconds_at_the_given_tempo() {
 }
 
 fn flamming(clip: &mut MidiClip) {
-    clip.performance.enabled = true;
+    clip.show_performance_pane = true;
     clip.performance.flam.time = 12;
 }
 
@@ -672,7 +707,7 @@ fn a_click_on_an_added_notes_fill_selects_nothing_and_acts_as_on_the_empty_grid(
 }
 
 fn chancing(clip: &mut MidiClip) {
-    clip.performance.enabled = true;
+    clip.show_performance_pane = true;
     clip.performance.chance.chance = 50;
 }
 
@@ -791,7 +826,7 @@ fn a_skipped_note_is_drawn_as_its_outline_alone_and_a_note_outside_the_window_as
 }
 
 fn arping(clip: &mut MidiClip) {
-    clip.performance.enabled = true;
+    clip.show_performance_pane = true;
     clip.performance.arp.pattern = Some(arp_patterns::Pattern::Up);
 }
 
@@ -799,7 +834,7 @@ fn arping(clip: &mut MidiClip) {
 fn choosing_an_arp_pattern_leaves_the_flag_alone() {
     for skips in [true, false] {
         let mut clip = MidiClip::new(1, "P".to_string());
-        clip.performance.enabled = true;
+        clip.show_performance_pane = true;
         clip.skips_midi_effects = skips;
         let mut h = rig(&mut clip);
         click(&mut h, &mut clip, "arp_pattern");
@@ -817,7 +852,7 @@ fn choosing_an_arp_pattern_leaves_the_flag_alone() {
 #[test]
 fn off_is_the_first_arp_and_strum_entry() {
     let mut clip = MidiClip::new(1, "P".to_string());
-    clip.performance.enabled = true;
+    clip.show_performance_pane = true;
     let mut h = rig(&mut clip);
     // A new clip shows Off on both closed dropdowns.
     for dropdown in ["arp_pattern", "strum_direction"] {
@@ -891,6 +926,24 @@ fn painted_texts(h: &Harness) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn the_arp_rate_shows_its_value_at_rest() {
+    for (rate, text) in [(4, "1/4"), (2, "1/2"), (12, "1/12")] {
+        let mut clip = MidiClip::new(1, "P".to_string());
+        arping(&mut clip);
+        clip.performance.arp.rate = rate;
+        let h = rig(&mut clip);
+        let texts = painted_texts(&h);
+        assert!(texts.iter().any(|t| t == text), "{text}: {texts:?}");
+        assert!(
+            !texts.iter().any(|t| t == "Rate"),
+            "the name is in the hover"
+        );
+        let caption = rect(&h, "Rate caption");
+        assert!(caption.width() <= CELL_WIDTH, "{caption:?} fits the cell");
+    }
 }
 
 #[test]
@@ -1252,15 +1305,15 @@ fn the_pane_has_no_master_switch() {
 }
 
 #[test]
-fn the_window_keeps_its_size_when_the_pane_slides_in_and_out_also_after_undo() {
+fn the_window_keeps_its_size_when_the_pane_slides_in_and_out() {
     let mut clip = MidiClip::new(1, "P".to_string());
     let mut h = rig(&mut clip);
     let grid = clip.last_grid_width_px;
     click(&mut h, &mut clip, "performance_toggle");
     settle(&mut h, &mut clip);
-    assert!(clip.performance.enabled);
+    assert!(clip.show_performance_pane);
     assert_eq!(clip.last_grid_width_px, grid, "the grid kept its pixels");
-    undo(&mut clip);
+    click(&mut h, &mut clip, "performance_toggle");
     settle(&mut h, &mut clip);
     assert_eq!(clip.last_grid_width_px, grid);
     assert!(h.size_requests.is_empty(), "{:?}", h.size_requests);
@@ -1269,14 +1322,26 @@ fn the_window_keeps_its_size_when_the_pane_slides_in_and_out_also_after_undo() {
 
 #[test]
 fn a_window_opens_at_one_size_whether_its_clips_performance_is_on_or_off() {
-    assert_eq!(WINDOW_SIZE, egui::vec2(760.0, 560.0));
+    assert_eq!(WINDOW_SIZE, egui::vec2(760.0, 640.0));
     for on in [false, true] {
         let mut clip = MidiClip::new(1, "P".to_string());
-        clip.performance.enabled = on;
+        clip.show_performance_pane = on;
         let mut h = rig(&mut clip);
         h.frame(&mut clip, Vec::new());
         assert!(h.size_requests.is_empty(), "performance {on}");
     }
+}
+
+#[test]
+fn at_the_default_window_size_the_pane_does_not_scroll() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    shown(&mut clip);
+    let h = rig(&mut clip);
+    let (viewport, content) = (rect(&h, "rows_viewport"), rect(&h, "rows_content"));
+    assert!(
+        content.height() <= viewport.height() + 0.5,
+        "{content:?} scrolls in {viewport:?}"
+    );
 }
 
 /// Frames enough for the slide to finish.
@@ -1332,7 +1397,7 @@ fn halfway_through_the_slide_the_panes_left_edge_is_between_the_windows_edge_and
     }
     assert!(seen_in, "a frame drew the pane on its way in");
     click(&mut h, &mut clip, "performance_toggle");
-    assert!(!clip.performance.enabled);
+    assert!(!clip.show_performance_pane);
     let mut seen_out = between(&h);
     for _ in 0..6 {
         h.frame(&mut clip, Vec::new());
@@ -1360,10 +1425,10 @@ fn after_the_slide_out_nothing_of_the_pane_is_drawn_or_takes_a_click() {
         click_at(&mut h, &mut clip, at);
     }
     assert!(
-        clip.skips_midi_effects,
+        !clip.skips_midi_effects,
         "the click on the checkbox did nothing"
     );
-    assert!(!clip.performance.enabled);
+    assert!(!clip.show_performance_pane);
 }
 
 /// A clip whose performance is on, with one note left of the pane (id 1, beat 1) and one
@@ -1555,7 +1620,7 @@ fn a_note_whose_pitch_sounds_but_whose_start_the_playhead_has_not_just_passed_ke
 fn with_the_played_view_on_the_flash_follows_the_played_start() {
     let mut clip = MidiClip::new(1, "P".to_string());
     *clip.notes = vec![note(1, 60, 1.0, 1.0)];
-    clip.performance.enabled = true;
+    clip.show_performance_pane = true;
     clip.performance.humanize.timing = 10;
     let mut h = rig(&mut clip);
     h.played = Some(crate::midi_performance::PlayedNotes {

@@ -57,7 +57,6 @@ fn written(velocities: &[u8]) -> Vec<MidiNote> {
 
 fn velocity_on(range: f32, offset: i8) -> Performance {
     let mut p = Performance::new(1);
-    p.enabled = true;
     p.velocity = Velocity { range, offset };
     p
 }
@@ -149,7 +148,6 @@ fn phrase() -> Vec<MidiNote> {
 fn humanize_on(seed: u64, amounts: [u8; 6]) -> Performance {
     let [timing, length, velocity, release_velocity, pan, tuning] = amounts;
     let mut p = Performance::new(1);
-    p.enabled = true;
     p.seed = seed;
     p.humanize = Humanize {
         timing,
@@ -370,9 +368,9 @@ fn phrase_clip(performance: Performance) -> crate::midi_clip::MidiClip {
 
 #[test]
 fn the_played_notes_of_a_neutral_clip_are_the_written_ones() {
-    let mut master_on = Performance::new(9);
-    master_on.enabled = true;
-    for performance in [Performance::new(9), master_on] {
+    let mut master_off = Performance::new(9);
+    master_off.enabled = false;
+    for performance in [Performance::new(9), master_off] {
         let clip = phrase_clip(performance);
         let played = crate::played_notes(&clip, 4.0, 0, DEFAULT_KEY);
         assert_eq!(played.written.len(), clip.notes.len());
@@ -563,7 +561,6 @@ fn groups_never_span_passes_even_when_their_starts_touch() {
 /// Strum on in `direction` at `speed`, every other section off.
 fn strum_on(direction: StrumDirection, speed: u8) -> Performance {
     let mut p = Performance::new(1);
-    p.enabled = true;
     p.strum = Strum {
         direction: Some(direction),
         speed,
@@ -712,7 +709,6 @@ fn the_played_view_shows_a_strummed_tone_where_it_plays() {
 /// Flam on at `time`, `level` and `above`, every other section off.
 fn flam_on(time: u8, level: u8, above: u8) -> Performance {
     let mut p = Performance::new(1);
-    p.enabled = true;
     p.flam = Flam { time, level, above };
     p
 }
@@ -942,7 +938,6 @@ fn flam_and_humanize_over_5000_notes_and_8_passes_keep_each_grace_note_directly_
 /// Chance on at `chance` % and `skew`, Protect root as given, every other section off.
 fn chance_on(chance: u8, skew: i8, protect_root: bool) -> Performance {
     let mut p = Performance::new(21);
-    p.enabled = true;
     p.chance = Chance {
         chance,
         skew,
@@ -1238,7 +1233,6 @@ fn a_played_view_is_rebuilt_for_a_key_change_only_while_its_clip_protects_roots(
 /// The Arp on with `pattern`, `rate` steps a beat and `range` octaves, every other section off.
 fn arp_on(pattern: arp_patterns::Pattern, rate: u32, range: u8) -> Performance {
     let mut p = Performance::new(1);
-    p.enabled = true;
     p.arp = Arp {
         pattern: Some(pattern),
         rate,
@@ -1714,8 +1708,7 @@ fn the_played_view_of_a_chord_change_lists_each_notes_first_step_and_the_rest_as
 
 #[test]
 fn default_performance_is_neutral() {
-    let mut p = Performance::new(3);
-    p.enabled = true;
+    let p = Performance::new(3);
     assert!(p.is_neutral(), "master on, every section at its default");
     assert!(p.chance.is_neutral() && p.arp.is_neutral() && p.strum.is_neutral());
     assert!(p.flam.is_neutral() && p.humanize.is_neutral() && p.velocity.is_neutral());
@@ -1781,7 +1774,6 @@ fn a_neutral_section_is_bit_identical_to_no_section() {
     ];
     for (stage, set) in neutral {
         let mut p = Performance::new(5);
-        p.enabled = true;
         set(&mut p);
         assert!(p.is_neutral(), "{stage}");
         assert_eq!(played(&notes, 16.0, None, &p), written, "{stage}");
@@ -1927,4 +1919,106 @@ fn chance_without_an_arp_behaves_as_before_for_plain_notes() {
     let out = played_with_roots(&notes, 24.0, None, &chance_on(50, 40, true));
     let sources: Vec<usize> = out.iter().map(|n| n.source).collect();
     assert_eq!(sources, BEFORE);
+}
+
+#[test]
+fn a_neutral_performance_returns_its_input_without_building_anything() {
+    let written = chord_and_phrase();
+    let segments = content_segments(0.0, 8.0, None);
+    let built = DICE_BUILT.with(|c| c.get());
+    let mut master_off = Performance::new(4);
+    master_off.enabled = false;
+    master_off.velocity.offset = 9;
+    for performance in [Performance::new(4), master_off] {
+        let expanded = expand_notes(&written, 0.0, 8.0, None);
+        let (pointer, capacity) = (expanded.as_ptr(), expanded.capacity());
+        let back = perform(expanded, &written, &segments, 8.0, &performance, None);
+        assert_eq!((back.as_ptr(), back.capacity()), (pointer, capacity));
+    }
+    assert_eq!(DICE_BUILT.with(|c| c.get()), built, "no Dice built");
+    let mut moving = Performance::new(4);
+    moving.velocity.offset = 9;
+    let expanded = expand_notes(&written, 0.0, 8.0, None);
+    perform(expanded, &written, &segments, 8.0, &moving, None);
+    assert_eq!(
+        DICE_BUILT.with(|c| c.get()),
+        built + 1,
+        "a moving one builds"
+    );
+}
+
+#[test]
+fn a_neutral_clip_names_no_chords() {
+    let mut clip = crate::midi_clip::MidiClip::new(5, "Chords".to_string());
+    clip.notes = chord_notes(&[(60, 1.0), (64, 1.0), (67, 1.0)]).into();
+    // Protect root is set but Chance is at 100 %: nothing to protect from.
+    clip.performance.chance.protect_root = true;
+    assert!(clip.performance.is_neutral());
+    let first = chords_named();
+    crate::performed_curved_notes(&clip, 0.0, 4.0, None, 0, 0.0, DEFAULT_KEY);
+    crate::played_notes(&clip, 4.0, 0, DEFAULT_KEY);
+    assert_eq!(chords_named(), first);
+}
+
+#[test]
+fn a_neutral_clip_has_no_played_view_work() {
+    let mut cache = crate::app_state::PerformedNotes::new();
+    let clip = phrase_clip(Performance::new(3));
+    assert!(clip.performance.is_neutral());
+    let first = played_view_builds();
+    // What the piano roll windows ask for: only clips whose panel changes notes.
+    cache.refresh_played_views(
+        [(&clip, 0)]
+            .into_iter()
+            .filter(|(c, _)| !c.performance.is_neutral()),
+        4.0,
+        DEFAULT_KEY,
+    );
+    assert_eq!(played_view_builds(), first);
+    assert_eq!(cache.played_view(clip.id), None);
+}
+
+/// Publishing a 2,000-note clip, as the song build does: a performance that is on with every
+/// section off against one switched off must cost the same. Run with
+/// `cargo test bench_a_neutral_performance -- --ignored --nocapture` (the debug build is warm; the ratio is what counts).
+#[test]
+#[ignore]
+fn bench_a_neutral_performance_costs_what_a_switched_off_one_does() {
+    let mut clip = crate::midi_clip::MidiClip::new(5, "Big".to_string());
+    clip.notes = (0..2000)
+        .map(|i| MidiNote {
+            id: i as u64 + 1,
+            ..pitched(36 + (i % 48) as u8, i as f32 * 0.25, 0.25)
+        })
+        .collect::<Vec<_>>()
+        .into();
+    let time = |clip: &crate::midi_clip::MidiClip| {
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            std::hint::black_box(crate::performed_curved_notes(
+                clip,
+                0.0,
+                500.0,
+                None,
+                0,
+                0.0,
+                DEFAULT_KEY,
+            ));
+        }
+        start.elapsed()
+    };
+    let mut off = clip.snapshot_clone();
+    off.performance.enabled = false;
+    // A copy of the neutral clip too: what two clips that are alike differ by.
+    let twin = clip.snapshot_clone();
+    let mut best = [std::time::Duration::MAX; 3];
+    for _ in 0..7 {
+        for (best, clip) in best.iter_mut().zip([&clip, &off, &twin]) {
+            *best = (*best).min(time(clip));
+        }
+    }
+    eprintln!(
+        "neutral on: {:?}, switched off: {:?}, neutral twin: {:?} (200 publishes, best of 7)",
+        best[0], best[1], best[2]
+    );
 }

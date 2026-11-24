@@ -177,8 +177,9 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
 
 /// The piano roll window's inner size, whether or not the performance pane shows (it lies over
 /// the grid): 760 px for the grid and its key column (Bram, 2026-11-14), which the toolbar
-/// fits with its glyph mode pills.
-pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(760.0, 560.0);
+/// fits with its glyph mode pills; 640 px high so the performance pane's rows, foot and
+/// checkbox show without scrolling (a 1366 x 768 screen still holds it with its title bar).
+pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(760.0, 640.0);
 
 const ROW_H: f32 = 14.0;
 const KEY_COL_WIDTH: f32 = 44.0;
@@ -595,12 +596,10 @@ fn draw_toolbar(
         history,
         ghost_notes,
         show_shortcuts_help,
-        performance,
+        show_performance_pane,
         ..
     } = clip;
     let mut history_step = None;
-    let performance_on = performance.enabled;
-    let mut performance_clicked = false;
     ui.horizontal(|ui| {
         draw_mode_pills(ui, mode);
         ui.separator();
@@ -638,13 +637,16 @@ fn draw_toolbar(
         history_step = undo_redo.inner;
         // At the window's right edge, above the pane it shows.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let toggle = crate::ui::pill_toggle(ui, "Performance", performance_on).on_hover_text(
-                "Performance: play this clip's notes through the panel's sections (off: \
-                     as written, panel hidden)",
-            );
+            let toggle = crate::ui::pill_toggle(ui, "Performance", *show_performance_pane)
+                .on_hover_text(
+                    "Performance: show or hide the pane (the sections play whether it shows or \
+                     not)",
+                );
             #[cfg(test)]
             performance_pane::GEOMETRY.note(ui.ctx(), "performance_toggle", toggle.rect);
-            performance_clicked = toggle.clicked();
+            if toggle.clicked() {
+                *show_performance_pane = !*show_performance_pane;
+            }
         });
     });
     ui.separator();
@@ -655,11 +657,6 @@ fn draw_toolbar(
     draw_shortcuts_help(ui.ctx(), show_shortcuts_help);
     if let Some(step) = history_step {
         clip.step_history(step);
-    }
-    if performance_clicked {
-        let before = clip.history_entry();
-        clip.history.push(before);
-        clip.performance.enabled = !performance_on;
     }
 }
 
@@ -3440,7 +3437,7 @@ pub fn draw_panel(
         skips_midi_effects: clip.skips_midi_effects,
         tempo_bpm,
     };
-    let pane_shown = clip.generator.is_none() && clip.performance.enabled;
+    let pane_shown = clip.generator.is_none() && clip.show_performance_pane;
     let (mut body, pane_output) = performance_pane::overlay(ui, pane_view, pane_shown);
     let pane_edit = pane_output.and_then(|output| {
         result.print = output.print;

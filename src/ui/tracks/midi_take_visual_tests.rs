@@ -135,12 +135,6 @@ fn a_clip_whose_panel_changes_its_notes_wears_the_performed_mark_and_a_neutral_o
     let clip_rect = egui::Rect::from_min_size(egui::pos2(100.0, 20.0), egui::vec2(80.0, 30.0));
     let mut clip = crate::midi_clip::MidiClip::new(1, "C".to_string());
     assert_eq!(super::lane_draw::performed_mark(clip_rect, &clip), None);
-    clip.performance.enabled = true;
-    assert_eq!(
-        super::lane_draw::performed_mark(clip_rect, &clip),
-        None,
-        "the master switch alone changes nothing"
-    );
     clip.performance.velocity.offset = 10;
     let mark = super::lane_draw::performed_mark(clip_rect, &clip).expect("a mark");
     assert!(
@@ -212,7 +206,6 @@ fn painted_midi_instance(
 #[test]
 fn the_performed_mark_is_a_p_in_the_names_font_and_colour_at_the_top_right_with_no_bars() {
     let mut clip = crate::midi_clip::MidiClip::new(1, "Chords".to_string());
-    clip.performance.enabled = true;
     clip.performance.velocity.offset = 10;
     let (texts, rects) = painted_midi_instance(clip.clone());
     let name = texts.iter().find(|t| t.0 == "Chords").expect("the name");

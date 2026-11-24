@@ -456,20 +456,24 @@ fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
             ring_accent: Some(ui.visuals().selection.bg_fill),
             ..KnobFace::default()
         };
-        let (response, picked) = knob_cell(ui, "Rate", |ui| {
-            let (response, picked) = division_knob(
-                ui,
-                id,
-                index,
-                &crate::GRID_LABELS,
-                ARP_RATE_INDEX,
-                KNOB_SIZE,
-                face,
-            );
-            let response = response
-                .on_hover_text("Rate: how often a step plays, as the grid's division of a beat");
-            (response, picked)
-        });
+        // The value reads where the other knobs' name does; the name is in the hover.
+        let reading = crate::GRID_LABELS[index];
+        let (response, picked) =
+            cell_reading(ui, CELL_WIDTH, KNOB_SIZE.px(), "Rate", reading, |ui| {
+                let (response, picked) = division_knob(
+                    ui,
+                    id,
+                    index,
+                    &crate::GRID_LABELS,
+                    ARP_RATE_INDEX,
+                    KNOB_SIZE,
+                    face,
+                );
+                let response = response.on_hover_text(
+                    "Rate: how often a step plays, as the grid's division of a beat",
+                );
+                (response, picked)
+            });
         #[cfg(test)]
         GEOMETRY.note(ui.ctx(), "arp_rate", response.rect);
         if let Some(edge) = value_gesture_edge(ui, id, &response, picked != index) {
@@ -809,6 +813,19 @@ fn cell<R>(
     caption: &str,
     control: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    cell_reading(ui, width, control_width, caption, caption, control)
+}
+
+/// [`cell`] whose caption line reads `text` while `caption` names the cell (its id and its
+/// test geometry): a knob that shows its value at rest in place of its name.
+fn cell_reading<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    control_width: f32,
+    caption: &str,
+    text: &str,
+    control: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let line_height = KNOB_SIZE.px();
     let (cell, _) = ui.allocate_exact_size(egui::vec2(width, line_height), egui::Sense::hover());
     let control_rect =
@@ -823,7 +840,7 @@ fn cell<R>(
     let _caption = ui.painter().text(
         egui::pos2(cell.center().x, cell.bottom()),
         egui::Align2::CENTER_TOP,
-        caption,
+        text,
         egui::TextStyle::Small.resolve(ui.style()),
         ui.visuals().weak_text_color(),
     );

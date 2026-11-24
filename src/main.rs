@@ -2586,8 +2586,9 @@ fn performed_curved_notes(
         start_beat,
         performed_expanded(clip, trim, window_len, region, first_pass, key),
     );
-    let bypass = clip.bypasses_midi_effects();
-    notes.iter_mut().for_each(|c| c.note.bypass = bypass);
+    if clip.bypasses_midi_effects() {
+        notes.iter_mut().for_each(|c| c.note.bypass = true);
+    }
     notes
 }
 

@@ -2611,7 +2611,7 @@ mod tests {
     #[test]
     fn a_midi_effects_change_on_a_frozen_tracks_clip_marks_it_stale() {
         let mut r = frozen_rig(TapPoint::Dry);
-        r.app.midi_library[0].skips_midi_effects = false;
+        r.app.midi_library[0].skips_midi_effects = true;
         assert!(goes_stale(&mut r.app, r.id));
     }
 

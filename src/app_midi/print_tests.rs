@@ -68,7 +68,6 @@ fn song_notes() -> Vec<MidiNote> {
 
 /// Every section on, with Velocity's Range off 100 % so the centre matters.
 fn every_section(performance: &mut Performance) {
-    performance.enabled = true;
     performance.chance.chance = 70;
     performance.chance.skew = 30;
     performance.arp.pattern = Some(arp_patterns::Pattern::Up);
@@ -106,7 +105,6 @@ fn rig(notes: Vec<MidiNote>, loop_markers: (f32, f32), trim: f32, length: Option
     *clip.notes_mut() = notes;
     clip.set_loop_markers(loop_markers.0, loop_markers.1);
     every_section(&mut clip.performance);
-    clip.skips_midi_effects = false;
     app.midi_library.push(clip);
     app.create_midi_instance(track, CLIP, 2.0);
     let inst = app.tracks[track].midi_instances.last_mut().unwrap();
@@ -203,7 +201,7 @@ fn print_of_a_clip_with_every_section_on_publishes_the_same_notes_and_writes_a_n
     eprintln!("largest length rounding: {worst:e} beats");
     let clip = rig.clip(printed);
     assert_eq!(clip.name, "Riff printed");
-    assert!(clip.performance.is_neutral() && !clip.performance.enabled);
+    assert!(clip.performance.is_neutral());
     assert_eq!(
         clip.performance,
         Performance {
@@ -308,7 +306,6 @@ fn passes_rig(count: usize) -> Rig {
         .find(|c| c.id == CLIP)
         .unwrap();
     clip.performance = Performance::new(CLIP);
-    clip.performance.enabled = true;
     clip.performance.velocity.offset = 1;
     rig
 }

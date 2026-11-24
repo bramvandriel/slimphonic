@@ -928,7 +928,7 @@ mod audition_performance_tests {
             let (mut app, clip) = auditioned(&[0.0]);
             let clip = clip_mut(&mut app, clip);
             if bypass {
-                clip.performance.enabled = true;
+                clip.skips_midi_effects = true;
             }
             let mut notes = Vec::clone(&clip.notes);
             notes[0].set_expression(NoteExpressionKind::Pan, 0.5);
@@ -958,9 +958,7 @@ mod audition_performance_tests {
     #[test]
     fn the_audition_plays_the_performed_velocity() {
         let (mut app, clip) = auditioned(&[0.0]);
-        let performance = &mut clip_mut(&mut app, clip).performance;
-        performance.enabled = true;
-        performance.velocity.offset = -20;
+        clip_mut(&mut app, clip).performance.velocity.offset = -20;
         step(&mut app, 0.0);
         assert_eq!(events(&app), [LiveEvent::note_on(60, 80, 0)]);
     }

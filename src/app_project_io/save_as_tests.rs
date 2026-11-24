@@ -739,6 +739,7 @@ fn a_performance_switched_off_comes_back_with_its_values_and_seed() {
     crate::settings::with_temp_config_home(|| {
         let (app, dir) = saved_with_performance("performance_off", |clip| {
             let p = &mut clip.performance;
+            p.enabled = false;
             p.seed = 12345;
             p.vary_per_pass = true;
             p.velocity.range = 0.5;
@@ -756,7 +757,6 @@ fn a_performance_switched_off_comes_back_with_its_values_and_seed() {
 fn the_project_file_has_no_velocity_centre() {
     crate::settings::with_temp_config_home(|| {
         let (_app, dir) = saved_with_performance("performance_no_centre", |clip| {
-            clip.performance.enabled = true;
             clip.performance.velocity.range = 0.5;
         });
         let text = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
@@ -774,7 +774,7 @@ fn a_new_clips_performance_writes_no_block() {
         let (app, dir) = saved_with_performance("performance_default", |_| {});
         let file = project::read(&dir.0).unwrap();
         assert!(file.midi_library[0].performance.is_none());
-        assert!(file.midi_library[0].skips_midi_effects);
+        assert!(!file.midi_library[0].skips_midi_effects);
         let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
         assert!(!json.contains("\"performance\"") && !json.contains("skips_midi_effects"));
         let (back, _) = reopened(&dir);
@@ -789,7 +789,7 @@ fn a_new_clips_performance_writes_no_block() {
 fn out_of_range_performance_values_are_clamped_with_one_warning_each() {
     crate::settings::with_temp_config_home(|| {
         let (_app, dir) = saved_with_performance("performance_bad", |clip| {
-            clip.performance.enabled = true;
+            clip.performance.velocity.offset = 5;
         });
         let mut file = project::read(&dir.0).unwrap();
         let velocity = &mut file.midi_library[0].performance.as_mut().unwrap().velocity;
@@ -817,8 +817,7 @@ fn a_performance_block_on_a_generator_clip_warns_and_is_dropped() {
         app.save_project_as(dir.0.clone()).expect("save as");
         let mut file = project::read(&dir.0).unwrap();
         assert!(file.midi_library[0].performance.is_none());
-        let mut performance = crate::midi_performance::Performance::new(id);
-        performance.enabled = true;
+        let performance = crate::midi_performance::Performance::new(id);
         file.midi_library[0].performance = Some(project::performance_to_data(&performance));
         project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).unwrap();
 
@@ -832,26 +831,52 @@ fn a_performance_block_on_a_generator_clip_warns_and_is_dropped() {
 }
 
 #[test]
-fn the_flag_round_trips_and_is_saved_only_when_false() {
+fn the_flag_is_saved_only_when_true() {
     crate::settings::with_temp_config_home(|| {
-        let (_app, dir) = saved_with_performance("flag_false", |clip| {
-            clip.skips_midi_effects = false;
+        let (_app, dir) = saved_with_performance("flag_true", |clip| {
+            clip.skips_midi_effects = true;
         });
         let file = project::read(&dir.0).unwrap();
         assert!(file.midi_library[0].performance.is_none());
-        assert!(!file.midi_library[0].skips_midi_effects);
+        assert!(file.midi_library[0].skips_midi_effects);
         let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
-        assert!(json.contains("\"skips_midi_effects\": false"), "{json}");
+        assert!(json.contains("\"skips_midi_effects\": true"), "{json}");
         let (back, msg) = reopened(&dir);
         assert!(!msg.contains("issues"), "a clean load: {msg:?}");
-        assert!(!back.midi_library[0].skips_midi_effects);
+        assert!(back.midi_library[0].skips_midi_effects);
     });
     crate::settings::with_temp_config_home(|| {
-        let (_app, dir) = saved_with_performance("flag_true", |_| {});
+        let (_app, dir) = saved_with_performance("flag_false", |_| {});
         let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
-        assert!(!json.contains("skips_midi_effects"), "true is not written");
+        assert!(!json.contains("skips_midi_effects"), "false is not written");
         let (back, _) = reopened(&dir);
-        assert!(back.midi_library[0].skips_midi_effects);
+        assert!(!back.midi_library[0].skips_midi_effects);
+    });
+}
+
+#[test]
+fn enabled_is_saved_only_when_false() {
+    crate::settings::with_temp_config_home(|| {
+        let (_app, dir) = saved_with_performance("enabled_true", |clip| {
+            clip.performance.velocity.offset = 5;
+        });
+        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        assert!(
+            json.contains("\"performance\"") && !json.contains("\"enabled\""),
+            "{json}"
+        );
+        let (back, msg) = reopened(&dir);
+        assert!(!msg.contains("issues"), "a clean load: {msg:?}");
+        assert!(back.midi_library[0].performance.enabled);
+    });
+    crate::settings::with_temp_config_home(|| {
+        let (_app, dir) = saved_with_performance("enabled_false", |clip| {
+            clip.performance.enabled = false;
+        });
+        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        assert!(json.contains("\"enabled\": false"), "{json}");
+        let (back, _) = reopened(&dir);
+        assert!(!back.midi_library[0].performance.enabled);
     });
 }
 
@@ -859,7 +884,7 @@ fn the_flag_round_trips_and_is_saved_only_when_false() {
 fn the_project_file_has_no_midi_effects_string() {
     crate::settings::with_temp_config_home(|| {
         let (_app, dir) = saved_with_performance("no_midi_effects_string", |clip| {
-            clip.skips_midi_effects = false;
+            clip.skips_midi_effects = true;
         });
         let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
         assert!(
@@ -1131,7 +1156,6 @@ fn an_absent_pattern_round_trips() {
             ),
         ] {
             let (app, dir) = saved_with_performance(name, |clip| {
-                clip.performance.enabled = true;
                 clip.performance.arp.pattern = pattern;
                 clip.performance.strum.direction = direction;
                 clip.performance.velocity.offset = 5;
@@ -1171,7 +1195,10 @@ fn the_project_file_has_no_section_enabled_keys() {
         let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
         let file: serde_json::Value = serde_json::from_str(&json).unwrap();
         let performance = &file["midi_library"][0]["performance"];
-        assert_eq!(performance["enabled"], true, "the master switch stays");
+        assert!(
+            performance.get("enabled").is_none(),
+            "the master switch is on"
+        );
         for section in ["chance", "arp", "strum", "flam", "humanize", "velocity"] {
             let keys = performance[section].as_object().expect(section);
             assert!(!keys.contains_key("enabled"), "{section}: {keys:?}");

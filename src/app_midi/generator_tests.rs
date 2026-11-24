@@ -440,9 +440,8 @@ fn a_duplicate_keeps_the_performance_settings_the_seed_and_the_midi_effects_choi
     let mut app = app();
     let id = app.create_midi_clip(None);
     let source = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
-    source.performance.enabled = true;
     source.performance.velocity.range = 0.25;
-    source.skips_midi_effects = false;
+    source.skips_midi_effects = true;
     let depth = app.undo.undo_stack.len();
     app.clone_midi_clip(id);
 

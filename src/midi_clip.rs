@@ -359,6 +359,9 @@ pub struct MidiClip {
     /// Whether the piano roll fills each note where and how it plays (the performance
     /// panel's "Played view"); view state, never saved or undone.
     pub show_played_view: bool,
+    /// Whether the piano roll shows its performance pane (the toolbar's Performance button);
+    /// view state like `show_played_view`: never saved, undone or copied into what plays.
+    pub show_performance_pane: bool,
     /// The loop's end marker in beats from the clip's start; `0.0` means
     /// no loop. See [`MidiClip::loop_region`] for what a placed instance
     /// plays with it.
@@ -410,7 +413,7 @@ pub struct MidiClip {
     /// How the written notes are played (`midi_performance.rs`).
     pub(crate) performance: Performance,
     /// Whether the notes skip the track's MIDI effects; read only while the performance is on
-    /// ([`Self::bypasses_midi_effects`]).
+    /// ([`Self::bypasses_midi_effects`]). Off by default: the track's effects apply.
     pub(crate) skips_midi_effects: bool,
     /// Which written notes are the root of their chord, for Protect root ([`Self::root_flags`]).
     pub(crate) root_cache: crate::midi_performance::RootCache,
@@ -579,6 +582,7 @@ impl MidiClip {
             selected_notes: self.selected_notes.clone(),
             ghost_notes: self.ghost_notes,
             show_played_view: self.show_played_view,
+            show_performance_pane: self.show_performance_pane,
             loop_end: self.loop_end,
             loop_start: self.loop_start,
             discard_if_closed_empty: self.discard_if_closed_empty,
@@ -620,6 +624,7 @@ impl MidiClip {
             selected_notes: HashSet::new(),
             ghost_notes: GhostNotes::default(),
             show_played_view: true,
+            show_performance_pane: false,
             loop_end: 0.0,
             loop_start: 0.0,
             discard_if_closed_empty: false,
@@ -635,7 +640,7 @@ impl MidiClip {
             generator_meter: TimeSignature::COMMON,
             generator_history: crate::edit_history::EditHistory::new(),
             performance: Performance::new(id),
-            skips_midi_effects: true,
+            skips_midi_effects: false,
             root_cache: Default::default(),
         }
     }
@@ -1229,16 +1234,18 @@ mod tests {
         assert!(a.performance.is_neutral());
         assert_ne!(a.performance.seed, b.performance.seed);
         assert_eq!(a.performance, Performance::new(1));
-        assert!(a.skips_midi_effects);
+        assert!(!a.skips_midi_effects);
     }
 
     #[test]
     fn performance_is_neutral_with_the_master_switch_off_or_every_section_off() {
         let mut p = Performance::new(7);
+        assert!(p.enabled, "a new clip's performance is on");
         p.velocity.offset = 20;
+        assert!(!p.is_neutral(), "master on, Velocity moving");
+        p.enabled = false;
         assert!(p.is_neutral(), "master switch off");
         p.enabled = true;
-        assert!(!p.is_neutral(), "master on, Velocity moving");
         p.velocity.offset = 0;
         assert!(p.is_neutral(), "every section off");
     }
@@ -1258,7 +1265,7 @@ mod tests {
     fn a_skip_flag_change_moves_the_expansion_key() {
         let mut clip = MidiClip::new(1, "a".into());
         let before = key_of(&clip);
-        clip.skips_midi_effects = false;
+        clip.skips_midi_effects = true;
         assert_ne!(key_of(&clip), before);
     }
 
@@ -1268,14 +1275,13 @@ mod tests {
         let mut clip = MidiClip::new(1, "a".into());
         let before = clip.history_entry();
         clip.history.push(before);
-        clip.performance.enabled = true;
         clip.performance.velocity.offset = -30;
-        clip.skips_midi_effects = false;
+        clip.skips_midi_effects = true;
         let changed = (clip.performance.clone(), clip.skips_midi_effects);
 
         clip.step_history(UndoStep::Undo);
         assert_eq!(clip.performance, Performance::new(1));
-        assert!(clip.skips_midi_effects);
+        assert!(!clip.skips_midi_effects);
         clip.step_history(UndoStep::Redo);
         assert_eq!((clip.performance.clone(), clip.skips_midi_effects), changed);
     }
@@ -1299,10 +1305,10 @@ mod tests {
     fn snapshot_clone_carries_the_performance_and_the_skip_flag() {
         let mut clip = MidiClip::new(1, "a".into());
         clip.performance.vary_per_pass = true;
-        clip.skips_midi_effects = false;
+        clip.skips_midi_effects = true;
         let copy = clip.snapshot_clone();
         assert_eq!(copy.performance, clip.performance);
-        assert!(!copy.skips_midi_effects);
+        assert!(copy.skips_midi_effects);
     }
 
     #[test]

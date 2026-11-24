@@ -686,9 +686,7 @@ mod tests {
         let (mut app, _driver, ctx) = app_on_fake();
         let clip = placed_clip(&mut app, &[8.0, 12.0], 0.0, PlacementLength::Pinned(4.0));
         set_range(&mut app, clip, Some((8.0, 16.0)));
-        let performance = &mut clip_mut(&mut app, clip).performance;
-        performance.enabled = true;
-        performance.velocity.offset = 10;
+        clip_mut(&mut app, clip).performance.velocity.offset = 10;
         app.ui_time = 100.0;
 
         app.toggle_clip_play(clip);
@@ -708,7 +706,7 @@ mod tests {
             let clip = placed_clip(&mut app, &[8.0, 12.0], 0.0, PlacementLength::Pinned(4.0));
             set_range(&mut app, clip, Some((8.0, 16.0)));
             if bypass {
-                clip_mut(&mut app, clip).performance.enabled = true;
+                clip_mut(&mut app, clip).skips_midi_effects = true;
             }
             app.ui_time = 100.0;
             app.toggle_clip_play(clip);
