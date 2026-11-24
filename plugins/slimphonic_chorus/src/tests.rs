@@ -447,6 +447,47 @@ fn synced_whole_and_split_agree_within_minus_100_db() {
     }
 }
 
+/// Measurement, not a guard: whole-vs-split at an ordinary 120 BPM (constant, and +30 BPM over
+/// the run, the host's own 2^-31 beat rounding) and on the dyadic song (cuts then move no
+/// phase), for the Low cut at 20 Hz (the default of `WET`), 200 Hz and 1000 Hz (its top; the
+/// parameter has no bypass). Prints the worst and the cut-1/17/53/700 levels.
+/// Run: `cargo test --release ordinary_tempo_whole_vs_split -- --ignored --nocapture`.
+#[test]
+#[ignore = "measurement: prints"]
+fn ordinary_tempo_whole_vs_split_by_low_cut() {
+    let frames = 48_000;
+    let x = noise(22, frames);
+    for low_cut in [20.0, 200.0, 1000.0] {
+        let mut events = at_start(WET);
+        events.push(TimedEvent::Param(0, PARAM_LOW_CUT, low_cut));
+        events.push(TimedEvent::Param(0, PARAM_SYNC, 1.0));
+        let cases: [(&str, f64, f64); 3] = [
+            ("120 BPM constant", 120.0, 0.0),
+            ("120 BPM +30 ramp", 120.0, 30.0 / frames as f64),
+            ("dyadic constant", DYADIC_BPM, 0.0),
+        ];
+        for (label, tempo, inc) in cases {
+            let run = |cuts: &[usize]| {
+                let song = ramping_song(8.5, tempo, inc);
+                render_with(&plugin(), (&x, &x), &events, cuts, song)
+            };
+            let whole = run(&[]);
+            let mut worst = f64::NEG_INFINITY;
+            let mut line = String::new();
+            for cuts in hostile_cuts(frames) {
+                let level = error_db(&whole.0, &run(&cuts).0);
+                worst = worst.max(level);
+                if let [c] = cuts.as_slice() {
+                    if [1, 17, 53, 700].contains(c) {
+                        line += &format!(" {c}: {level:.1}");
+                    }
+                }
+            }
+            println!("low cut {low_cut:>6} Hz, {label:<17}: worst {worst:.1} dB;{line}");
+        }
+    }
+}
+
 /// The cuts a host might make: single cuts around a cell edge, every 1, 15, 17, 53 or 512
 /// frames, and a block size that changes mid-run.
 fn hostile_cuts(frames: usize) -> Vec<Vec<usize>> {

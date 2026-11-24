@@ -7,8 +7,18 @@ name = "biquad"
 version = "0.1.0"
 dependencies = [
  "decibel",
+ "fft",
+ "xorshift",
 ]
 
 [[package]]
 name = "decibel"
+version = "0.1.0"
+
+[[package]]
+name = "fft"
+version = "0.1.0"
+
+[[package]]
+name = "xorshift"
 version = "0.1.0"

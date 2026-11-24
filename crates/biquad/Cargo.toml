@@ -8,6 +8,10 @@ publish = false
 [dependencies]
 decibel = { path = "../decibel" }
 
+[dev-dependencies]
+fft = { path = "../fft" }
+xorshift = { path = "../xorshift" }
+
 # Standalone workspace root: referenced by path from the main binary and
 # from the bundled plugins, which are separate Cargo projects.
 [workspace]
