@@ -84,7 +84,13 @@ turn it into one clean commit, cheaply.
    failure there that an EARLIER unit of the branch caused is yours to fix when it is small
    (a stale test, a lint) and to report verbatim when it is not. Read
    `scripts/ritual.sh --help` only if a flag is unclear.
-4. A failure you did not cause: report it verbatim and move on after one retry. Do not
+4. **No benchmarks.** Never run `cargo test --release bench_...` or any other release build of
+   the app's tests (over ten minutes from cold; it has hit the timeout and stalled units): the
+   managing session runs the offline benchmarks once per branch at the merge. A crate's or a
+   plugin's own small ignored bench (seconds to build, in that project's directory) is fine when
+   the brief asks for it. If your change could cost CPU on the audio thread, say so in the
+   report, with where.
+5. A failure you did not cause: report it verbatim and move on after one retry. Do not
    loop on it. A failure you did cause: fix it, rerun.
 
 ## Never stall

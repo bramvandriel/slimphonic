@@ -151,3 +151,23 @@ times (and most twice) for one feature.
 - **Keep the per-unit full ritual** for a unit that changes a schema, an audit test, a
   shared widget or a type many files read (the cases where a far-away test breaks): say so
   in the brief with `Ritual: full`.
+
+## 9. Benchmarks once per branch, by the managing session
+
+Bram, 2026-11-24. An implementer's benchmark needs a release build of the app's tests in the
+agents' build folder: over ten minutes from cold, twice (before and after), and it has timed
+out and stalled units. The main checkout's release build is warm from the merge check.
+
+- A brief never asks an implementer for `bench_mix_callback`, `bench_clap_host` or any other
+  app benchmark. It may ask for a crate's or plugin's own small ignored bench.
+- For a branch that changes DSP or the audio path, run the benchmarks yourself on `master`
+  after the cherry-pick and before the push, while no agent is building:
+  `cargo test --release bench_ -- --ignored --nocapture --test-threads=1`, old against new
+  in one process (`SLIMPHONIC_BENCH_BASELINE=<dir of the old .clap files>`, taken from
+  `git show origin/master:<path>` into a scratch folder; `SLIMPHONIC_BENCH_COMPARE=1` to
+  bit-compare), with `powerprofilesctl get` noted. Separate-binary old/new of
+  `bench_mix_callback` has about 2.5 % folder bias and bimodal runs on this laptop: under
+  about 4 % is noise.
+- A regression found there goes back as a fix unit before the push (reset the pick with
+  `git reset --hard origin/master` only when nothing else is unpushed; otherwise revert).
+- Report the figures to Bram with the merge.

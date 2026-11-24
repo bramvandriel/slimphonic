@@ -264,7 +264,9 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   `crates/*` and `plugins/*` project separately, with warnings denied
   through `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`, so a crate's own
   tests must keep compiling even when only the app uses it.
-- **A change to DSP or the audio path also gets the offline benchmarks:**
+- **A change to DSP or the audio path also gets the offline benchmarks, once per branch, run by
+  the managing session at the merge** (never by an implementer: a cold release build of the app's
+  tests takes over ten minutes; `.claude/skills/subagents-manager/SKILL.md` section 9):
   `cargo test --release bench_ -- --ignored --nocapture --test-threads=1`
   (`clap_host/bench.rs`, `audio.rs`'s `bench_mix_callback`). Old vs new must
   run in one process, interleaved: `SLIMPHONIC_BENCH_BASELINE=<dir of the old
