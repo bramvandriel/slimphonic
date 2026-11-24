@@ -1086,7 +1086,7 @@ the Groovebox song pattern stay on written notes (`instance_notes`, `instance_cu
 Clip play outside the placement and the audition use one builder,
 `SlimphonicApp::clip_alone_notes` (`app_clip_preview.rs`): a window of the intro and one loop
 cycle (the whole clip without a loop) from content beat 0, performed and swung as a placement at
-song beat 0 under the start tempo; each wrap with Vary per pass on plays the next passes
+song beat 0 under the start tempo; each wrap with each pass (`vary_per_pass`) on plays the next passes
 (`AloneNotes::wrapped`). It is cached in `AloneNotes` and rebuilt only when its key changes
 (`refresh_alone_notes`). The song build memoizes performed placements in
 `app_state/performed_notes.rs` (`PlacementBuild`, keyed on instance id, placement and the clip's
@@ -1148,7 +1148,7 @@ tick in that order), because note ids are renumbered on every load. `pass` count
 per pass on (otherwise every pass draws as the first), `kind` keeps a note's draws of different
 kinds independent, and `step` gives each Arp step its own. So save and reopen, a copy and a Print
 draw alike; moving or re-pitching a note rerolls that note alone (and an exact duplicate's rank);
-the Dice (`seed = xorshift::mix(seed)`, one undo step) rerolls everything, and Vary per pass
+Rand (`seed = xorshift::mix(seed)`, one undo step) rerolls everything, and each pass
 changes what the later passes draw.
 
 *Print* (`app_midi/print.rs`, `print_midi_clip`). One entry, the pane's Print pill (active while

@@ -778,8 +778,8 @@ only shows or hides the pane (`MidiClip::show_performance_pane`, view state: not
 undone). It never switches the clip's performance on or off: the sections play whether the pane
 shows or not, and a section left at its off value changes nothing. When shown, the pane lies over
 the right `PANE_WIDTH` (166 px) of the note grid (from below the toolbar to the window's foot, the
-lower lanes included). The window keeps one size, `piano_roll::WINDOW_SIZE` (760 x 640, which
-fits the whole pane without a scroll), with the pane on or off: the grid, its rulers, lanes and
+lower lanes included). The window keeps one size, `piano_roll::WINDOW_SIZE` (760 x 664, which
+fits the whole pane without a scroll, and leaves 104 px on a 1366 x 768 screen), with the pane on or off: the grid, its rulers, lanes and
 key column always span the whole width, and notes under the pane are reached by scrolling. The
 pane is opaque, on its own `Order::Middle` area (`performance_pane::overlay`), so it hides the
 notes, the playhead and the lanes under it and takes every pointer event over it: egui's hit test
@@ -803,27 +803,36 @@ explanation on the title's hover. Every control is a house widget: mid-sized arc
 (`KnobSize::M`, 20 px) with the value on hover and while dragging, a caption under each, 48 px
 cells (`CELL_WIDTH`) in rows of up to three, `widgets::dropdown`, `pill_toggle`, `pill_button`.
 Top to bottom:
-- **Chance**: Chance and Skew knobs and a **Root** checkbox (Protect root).
 - **Arp**: a pattern dropdown across the row with **Off** as its first entry and no caption, then
   a line with the **Rate** knob and the Range knob. Rate steps through the grid's divisions
   (`GRID_LABELS`, 1/1 to 1/12) through `division_knob`, the one stepping knob the Arp and the
   rate controls share (`ui/widgets/rate_control.rs`); no value shows in the knob, so its caption
   reads the current division and the hover and drag name it. A turn is one clip-history step.
+- **Chance** (directly under Arp, no ruler between: Chance acts on the Arp's notes): Chance and
+  Skew knobs and a **Root** checkbox (Protect root).
 - **Strum**: a direction dropdown with **Off** first, and the Speed knob.
 - **Flam**: Time, Level and Above. A Time or a Level of 0 is off.
-- **Humanize**: Timing, Length, Velocity and Release knobs.
-- **Randomize**: Pan and Tuning. They are Humanize's amounts in the model (`Humanize::pan`,
-  `tuning`); the pane titles them apart.
+- **Humanize**: Timing, Length and Release.
+- **Randomize**: Velocity, Pan and Tuning. All three are Humanize's amounts in the model
+  (`Humanize::velocity`, `pan`, `tuning`); the pane titles them apart.
 - **Velocity**: Range and Offset.
+
+A thin horizontal ruler (`ui.separator()`) lies between every two blocks: after Arp and Chance,
+Strum, Flam, Humanize, Randomize and Velocity, after the Rand line and after Init; none above
+the first block. Every knob resets to its section's default on a double-click, one undo step
+(the house knob's; a right-click types a value, as on every knob).
 
 There is no power switch on any row: a section is off when its values say so (Chance 100, Arp
 and Strum Off, Flam Time or Level 0, Humanize and Randomize all 0, Velocity 100 % and 0).
 Timing amounts read as a percentage, the hover adding the time: "12% of a 1/4 step (= 15 ms at
 120 BPM)". The rows sit in a vertical scroll area: in the default window they all fit, a shorter
-window scrolls them above the **foot**, pinned at the pane's bottom: **Vary per pass** and the
-**Dice** (a new seed, one step) on one line, the **Print** pill on the line under it (inactive
-while the performance changes no note), and under the foot the checkbox **Clip skips other MIDI
-effects**: ticked, this clip's notes go around the track's MIDI effects. It is unchecked by
+window scrolls them above the **foot**, pinned at the pane's bottom: **Rand** (a new seed, one step) and
+**each pass** (a different random result on every loop pass, a toggle) on one line, a ruler,
+then **Print** (inactive while the performance changes no note) and **Init** (every section back
+to its default in one undo step, leaving the seed, each pass and the checkbox; inactive while
+every section already is) as wide as the Arp dropdown, one under the other, a ruler, and under
+the foot the checkbox **Ignore other MIDI effects**: ticked, this clip's notes go around the
+track's MIDI effects. It is unchecked by
 default (`MidiClip::skips_midi_effects`) and applies only while the performance is on. There is no
 Played view button: the played view below is always on.
 
@@ -833,7 +842,7 @@ where and how it plays (start, length, velocity). A note none of whose generated
 its Arp steps dropped by Chance) is its outline alone; a note the panel added (an Arp step beyond
 a tone's first, a grace note) is a fill alone at half opacity, under the written notes. The hover
 names a played pan or tuning that differs from the written one. Clicks and drags edit the
-outline: hit-testing never reads the played view. With Vary per pass on and the song playing, it
+outline: hit-testing never reads the played view. With each pass on and the song playing, it
 shows the pass the song plays under the editor's placement, otherwise the first. Fills are not
 swung, and ghost notes of other clips stay written. The view is kept per open piano roll in
 `app_state/performed_notes.rs`, rebuilt only when the clip, the pass or the bar length changes.

@@ -3,6 +3,7 @@ use super::performance_pane::{self, CELL_WIDTH, GEOMETRY};
 use super::pointer_and_key_tests::{button, key, Harness};
 use super::*;
 use crate::edit_history::UndoStep;
+use crate::midi_performance::{Performance, Strum};
 
 /// A harness at the size the window opens at, measuring with the app's fonts, after two
 /// frames so the pane's geometry is known: the pane's area spends its first frame measuring
@@ -142,13 +143,13 @@ fn ticking_is_one_undo_step() {
 }
 
 #[test]
-fn the_checkbox_reads_clip_skips_other_midi_effects_and_starts_unchecked() {
+fn the_checkbox_reads_ignore_other_midi_effects_and_starts_unchecked() {
     let mut clip = MidiClip::new(1, "P".to_string());
     shown(&mut clip);
     let h = rig(&mut clip);
     let texts = painted_texts(&h);
     assert!(
-        texts.iter().any(|t| t == "Clip skips other\nMIDI effects"),
+        texts.iter().any(|t| t == "Ignore other MIDI effects"),
         "{texts:?}"
     );
     assert!(!clip.skips_midi_effects);
@@ -256,12 +257,12 @@ fn the_grid_keeps_the_whole_width_with_the_pane_on_and_off() {
 
 /// The controls of each line of the pane's sections that has more than one.
 const LINES: &[&[&str]] = &[
-    &["chance", "chance_skew", "chance_protect_root"],
     &["arp_rate", "arp_range"],
+    &["chance", "chance_skew", "chance_protect_root"],
     &["strum_direction", "strum_speed"],
     &["flam_time", "flam_level", "flam_above"],
-    &["humanize_timing", "humanize_length", "humanize_velocity"],
-    &["humanize_pan", "humanize_tuning"],
+    &["humanize_timing", "humanize_length", "humanize_release"],
+    &["randomize_velocity", "humanize_pan", "humanize_tuning"],
     &["velocity_range", "velocity_offset"],
 ];
 
@@ -290,12 +291,12 @@ fn titles_sit_above_their_rows_left_aligned() {
     let h = rig(&mut clip);
     let left = frame_content(&h, rect(&h, "pane")).left();
     for (title, first_part) in [
-        ("Chance", "chance"),
         ("Arp", "arp_pattern"),
+        ("Chance", "chance"),
         ("Strum", "strum_direction"),
         ("Flam", "flam_time"),
         ("Humanize", "humanize_timing"),
-        ("Randomize", "humanize_pan"),
+        ("Randomize", "randomize_velocity"),
         ("Velocity", "velocity_range"),
     ] {
         let t = rect(&h, &format!("{title} title"));
@@ -314,34 +315,48 @@ fn titles_sit_above_their_rows_left_aligned() {
 }
 
 #[test]
-fn randomize_holds_pan_and_tuning() {
+fn humanize_holds_timing_length_release() {
     let mut clip = MidiClip::new(1, "P".to_string());
     shown(&mut clip);
     let h = rig(&mut clip);
-    let (randomize, humanize) = (rect(&h, "Randomize title"), rect(&h, "Humanize title"));
-    let (pan, tuning) = (rect(&h, "humanize_pan"), rect(&h, "humanize_tuning"));
-    assert!(randomize.bottom() <= pan.top() && randomize.bottom() <= tuning.top());
-    assert!(rect(&h, "humanize_release").bottom() <= randomize.top());
-    assert!(humanize.bottom() <= rect(&h, "humanize_timing").top());
-    for caption in ["Pan caption", "Tuning caption"] {
-        assert!(rect(&h, caption).top() > randomize.bottom(), "{caption}");
+    let (humanize, randomize) = (rect(&h, "Humanize title"), rect(&h, "Randomize title"));
+    let parts = ["humanize_timing", "humanize_length", "humanize_release"];
+    for part in parts {
+        assert!(humanize.bottom() <= rect(&h, part).top(), "{part}");
+        assert!(rect(&h, part).bottom() <= randomize.top(), "{part}");
     }
-    // Humanize's own line holds Timing, Length and Velocity, with Release under it.
-    for part in ["humanize_timing", "humanize_length", "humanize_velocity"] {
-        assert!(
-            rect(&h, part).bottom() <= rect(&h, "humanize_release").top(),
-            "{part}"
-        );
-    }
+    assert!(rect(&h, "humanize_timing").center().x < rect(&h, "humanize_length").center().x);
+    assert!(rect(&h, "humanize_length").center().x < rect(&h, "humanize_release").center().x);
 }
 
 #[test]
-fn the_dice_rolls_a_new_seed_as_one_undo_step() {
+fn randomize_holds_velocity_pan_tuning_in_that_order() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    shown(&mut clip);
+    clip.performance.humanize.velocity = 0;
+    let mut h = tall_rig(&mut clip);
+    let randomize = rect(&h, "Randomize title");
+    let parts = ["randomize_velocity", "humanize_pan", "humanize_tuning"];
+    for part in parts {
+        assert!(randomize.bottom() <= rect(&h, part).top(), "{part}");
+    }
+    assert!(rect(&h, parts[0]).center().x < rect(&h, parts[1]).center().x);
+    assert!(rect(&h, parts[1]).center().x < rect(&h, parts[2]).center().x);
+    for caption in ["Velocity caption", "Pan caption", "Tuning caption"] {
+        assert!(rect(&h, caption).top() > randomize.bottom(), "{caption}");
+    }
+    // The Velocity knob here edits Humanize's velocity amount in the model.
+    drag_up(&mut h, &mut clip, "randomize_velocity");
+    assert_ne!(clip.performance.humanize.velocity, 0);
+}
+
+#[test]
+fn rand_rolls_the_seed_as_one_undo_step() {
     let mut clip = MidiClip::new(1, "P".to_string());
     clip.show_performance_pane = true;
     let seed = clip.performance.seed;
     let mut h = rig(&mut clip);
-    click(&mut h, &mut clip, "dice");
+    click(&mut h, &mut clip, "rand");
     assert_ne!(clip.performance.seed, seed);
     undo(&mut clip);
     assert_eq!(clip.performance.seed, seed);
@@ -369,13 +384,14 @@ fn every_control_and_the_foot_fit_inside_the_pane() {
     let parts = [
         "humanize_timing",
         "humanize_length",
-        "humanize_velocity",
+        "randomize_velocity",
         "humanize_release",
         "humanize_pan",
         "humanize_tuning",
-        "vary_per_pass",
-        "dice",
+        "each_pass",
+        "rand",
         "print",
+        "init",
         "foot",
         "velocity_offset",
         "strum_direction",
@@ -554,7 +570,7 @@ fn the_strum_row_fits_the_pane_under_its_title() {
     // Speed under Humanize's third knob.
     assert_eq!(
         rect(&h, "strum_speed").center().x,
-        rect(&h, "humanize_velocity").center().x
+        rect(&h, "humanize_release").center().x
     );
 }
 
@@ -609,7 +625,7 @@ fn the_flam_row_fits_the_pane_between_strum_and_humanize_under_its_title() {
     for (flam, humanize) in [
         ("flam_time", "humanize_timing"),
         ("flam_level", "humanize_length"),
-        ("flam_above", "humanize_velocity"),
+        ("flam_above", "humanize_release"),
     ] {
         assert_eq!(rect(&h, flam).center().x, rect(&h, humanize).center().x);
     }
@@ -747,7 +763,7 @@ fn the_protect_root_checkbox_is_one_undo_step() {
 }
 
 #[test]
-fn the_chance_row_sits_above_strum_and_fits_the_pane_under_its_title() {
+fn the_chance_row_sits_under_arp_above_strum_and_fits_the_pane_under_its_title() {
     let mut clip = MidiClip::new(1, "P".to_string());
     chancing(&mut clip);
     let h = rig(&mut clip);
@@ -780,7 +796,7 @@ fn the_chance_row_sits_above_strum_and_fits_the_pane_under_its_title() {
     for (chance, humanize) in [
         ("chance", "humanize_timing"),
         ("chance_skew", "humanize_length"),
-        ("chance_protect_root", "humanize_velocity"),
+        ("chance_protect_root", "humanize_release"),
     ] {
         assert_eq!(rect(&h, chance).center().x, rect(&h, humanize).center().x);
     }
@@ -1001,7 +1017,7 @@ fn the_grid_labels_are_the_grid_options_labels() {
 }
 
 #[test]
-fn the_arp_row_sits_between_chance_and_strum_fits_the_pane_and_has_no_pattern_caption() {
+fn the_arp_row_sits_above_chance_fits_the_pane_and_has_no_pattern_caption() {
     let mut clip = MidiClip::new(1, "P".to_string());
     arping(&mut clip);
     let h = rig(&mut clip);
@@ -1017,8 +1033,7 @@ fn the_arp_row_sits_between_chance_and_strum_fits_the_pane_and_has_no_pattern_ca
             "{part}"
         );
     }
-    assert!(rect(&h, "chance").bottom() < rect(&h, "arp_pattern").top());
-    assert!(rect(&h, "arp_range").bottom() < rect(&h, "strum_speed").top());
+    assert!(rect(&h, "arp_range").bottom() < rect(&h, "chance").top());
     assert_eq!(GEOMETRY.try_get(&h.ctx, "Pattern caption"), None);
     assert!(!painted_texts(&h).iter().any(|t| t == "Pattern"));
     // Rate and Range under Humanize's first and second knobs, the Pattern as wide as its
@@ -1129,21 +1144,116 @@ fn there_is_no_print_without_arp() {
 }
 
 #[test]
-fn the_print_pill_sits_in_the_foot() {
+fn rand_then_each_pass_share_one_line() {
     let mut clip = MidiClip::new(1, "P".to_string());
     performing(&mut clip);
     let h = rig(&mut clip);
+    let (rand, each) = (rect(&h, "rand"), rect(&h, "each_pass"));
+    assert!(rand.right() <= each.left(), "{rand:?} then {each:?}");
+    assert!((rand.center().y - each.center().y).abs() <= 0.5);
     let content = frame_content(&h, rect(&h, "pane"));
-    let (print, foot) = (rect(&h, "print"), rect(&h, "foot"));
-    assert!(content.contains_rect(print), "{print:?} in {content:?}");
-    assert!(foot.contains_rect(print), "{print:?} in {foot:?}");
-    // After the dice, on their line if it fits, on the next if not; never above them.
-    let dice = rect(&h, "dice");
+    assert!(content.contains_rect(rand) && content.contains_rect(each));
+    let texts = painted_texts(&h);
+    for old in ["Dice", "Vary per pass"] {
+        assert!(!texts.iter().any(|t| t == old), "{old}");
+    }
+}
+
+#[test]
+fn print_and_init_are_as_wide_as_the_arp_dropdown() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    performing(&mut clip);
+    let h = rig(&mut clip);
+    let (print, init, arp) = (rect(&h, "print"), rect(&h, "init"), rect(&h, "arp_pattern"));
+    for (name, r) in [("print", print), ("init", init)] {
+        assert!(
+            (r.width() - arp.width()).abs() <= 0.5,
+            "{name} {r:?} vs {arp:?}"
+        );
+        assert!((r.left() - arp.left()).abs() <= 0.5, "{name}");
+    }
+    assert!(print.bottom() <= init.top(), "Init under Print");
     assert!(
-        print.left() >= dice.right() || print.top() >= dice.bottom(),
-        "{print:?} after {dice:?}"
+        rect(&h, "rand").bottom() <= print.top(),
+        "Print under the Rand line"
     );
+    let (foot, content) = (rect(&h, "foot"), frame_content(&h, rect(&h, "pane")));
+    assert!(foot.contains_rect(print) && foot.contains_rect(init));
+    assert!(content.contains_rect(print) && content.contains_rect(init));
     assert!(rect(&h, "midi_effects").top() >= foot.bottom());
+}
+
+/// A clip with every section on, its seed rolled and each pass and the checkbox set.
+fn everything_on(clip: &mut MidiClip) {
+    shown(clip);
+    let p = &mut clip.performance;
+    p.arp.pattern = Some(arp_patterns::Pattern::Up);
+    p.arp.rate = 12;
+    p.arp.range = 3;
+    p.strum.direction = Some(StrumDirection::Down);
+    p.strum.speed = 30;
+    p.chance = crate::midi_performance::Chance {
+        chance: 40,
+        skew: 20,
+        protect_root: true,
+    };
+    p.flam.time = 20;
+    p.flam.level = 80;
+    p.flam.above = 50;
+    p.humanize.timing = 10;
+    p.humanize.velocity = 10;
+    p.humanize.pan = 10;
+    p.velocity.range = 1.5;
+    p.velocity.offset = 12;
+    p.vary_per_pass = true;
+    clip.skips_midi_effects = true;
+}
+
+#[test]
+fn init_sets_every_section_to_neutral_in_one_undo_step() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    everything_on(&mut clip);
+    let before = clip.performance.clone();
+    let mut h = rig(&mut clip);
+    click(&mut h, &mut clip, "init");
+    assert!(clip.performance.is_neutral());
+    let mut defaults = before.clone();
+    defaults.reset_sections();
+    assert_eq!(clip.performance, defaults);
+    assert_eq!(clip.performance.seed, before.seed);
+    assert!(clip.performance.vary_per_pass && clip.skips_midi_effects);
+    undo(&mut clip);
+    assert_eq!(clip.performance, before);
+    assert!(!clip.history.can_undo(), "Init was one step");
+}
+
+#[test]
+fn init_is_inactive_on_a_neutral_performance() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    shown(&mut clip);
+    let mut h = rig(&mut clip);
+    click(&mut h, &mut clip, "init");
+    assert!(
+        !clip.history.can_undo(),
+        "no undo step on a neutral performance"
+    );
+    // Its look is the inactive pill's: not the face it has with a section on.
+    let face = |h: &Harness| {
+        h.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Init" => Some((
+                t.override_text_color,
+                t.galley.job.sections[0].format.color,
+                t.opacity_factor,
+            )),
+            _ => None,
+        })
+    };
+    let neutral = face(&h);
+    let mut on = MidiClip::new(1, "P".to_string());
+    everything_on(&mut on);
+    let active = rig(&mut on);
+    assert!(neutral.is_some() && face(&active).is_some());
+    assert_ne!(neutral, face(&active));
 }
 
 #[test]
@@ -1301,7 +1411,7 @@ fn the_pane_has_no_master_switch() {
         "{texts_in_pane:?}"
     );
     // The first section's row starts at the pane's top, under no heading.
-    assert!(rect(&h, "chance").top() - pane.top() < 30.0);
+    assert!(rect(&h, "arp_pattern").top() - pane.top() < 30.0);
 }
 
 #[test]
@@ -1322,7 +1432,7 @@ fn the_window_keeps_its_size_when_the_pane_slides_in_and_out() {
 
 #[test]
 fn a_window_opens_at_one_size_whether_its_clips_performance_is_on_or_off() {
-    assert_eq!(WINDOW_SIZE, egui::vec2(760.0, 640.0));
+    assert_eq!(WINDOW_SIZE, egui::vec2(760.0, 664.0));
     for on in [false, true] {
         let mut clip = MidiClip::new(1, "P".to_string());
         clip.show_performance_pane = on;
@@ -1342,6 +1452,8 @@ fn at_the_default_window_size_the_pane_does_not_scroll() {
         content.height() <= viewport.height() + 0.5,
         "{content:?} scrolls in {viewport:?}"
     );
+    // A 1366 x 768 screen keeps 100 px beside the window.
+    const { assert!(WINDOW_SIZE.y <= 768.0 - 100.0) };
 }
 
 /// Frames enough for the slide to finish.
@@ -1418,7 +1530,7 @@ fn after_the_slide_out_nothing_of_the_pane_is_drawn_or_takes_a_click() {
     assert_eq!(GEOMETRY.try_get(&h.ctx, "pane"), None);
     let texts = painted_texts(&h);
     assert!(
-        !texts.iter().any(|t| t == "Clip skips other\nMIDI effects"),
+        !texts.iter().any(|t| t == "Ignore other MIDI effects"),
         "{texts:?}"
     );
     for at in [range_knob, midi_effects] {
@@ -1962,5 +2074,123 @@ fn ghost_notes_keep_their_outline_whether_in_key_or_not() {
                 "{pitch}"
             );
         }
+    }
+}
+
+/// Every knob of the pane: its geometry key, a way to turn it off its default and a check
+/// that it reads its section's default again.
+type KnobCase = (&'static str, fn(&mut Performance), fn(&Performance) -> bool);
+
+const KNOBS: &[KnobCase] = &[
+    (
+        "chance",
+        |p| p.chance.chance = 40,
+        |p| p.chance.chance == 100,
+    ),
+    (
+        "chance_skew",
+        |p| p.chance.skew = 30,
+        |p| p.chance.skew == 0,
+    ),
+    ("arp_rate", |p| p.arp.rate = 12, |p| p.arp.rate == 4),
+    ("arp_range", |p| p.arp.range = 3, |p| p.arp.range == 1),
+    (
+        "strum_speed",
+        |p| p.strum.speed = 30,
+        |p| p.strum.speed == Strum::default().speed,
+    ),
+    ("flam_time", |p| p.flam.time = 20, |p| p.flam.time == 0),
+    ("flam_level", |p| p.flam.level = 80, |p| p.flam.level == 50),
+    ("flam_above", |p| p.flam.above = 60, |p| p.flam.above == 0),
+    (
+        "humanize_timing",
+        |p| p.humanize.timing = 10,
+        |p| p.humanize.timing == 0,
+    ),
+    (
+        "humanize_length",
+        |p| p.humanize.length = 10,
+        |p| p.humanize.length == 0,
+    ),
+    (
+        "humanize_release",
+        |p| p.humanize.release_velocity = 10,
+        |p| p.humanize.release_velocity == 0,
+    ),
+    (
+        "randomize_velocity",
+        |p| p.humanize.velocity = 10,
+        |p| p.humanize.velocity == 0,
+    ),
+    (
+        "humanize_pan",
+        |p| p.humanize.pan = 10,
+        |p| p.humanize.pan == 0,
+    ),
+    (
+        "humanize_tuning",
+        |p| p.humanize.tuning = 10,
+        |p| p.humanize.tuning == 0,
+    ),
+    (
+        "velocity_range",
+        |p| p.velocity.range = 1.6,
+        |p| p.velocity.range == 1.0,
+    ),
+    (
+        "velocity_offset",
+        |p| p.velocity.offset = 20,
+        |p| p.velocity.offset == 0,
+    ),
+];
+
+#[test]
+fn a_double_click_resets_every_knob_to_its_neutral_value() {
+    for (part, turn, is_default) in KNOBS {
+        let mut clip = MidiClip::new(1, "P".to_string());
+        shown(&mut clip);
+        turn(&mut clip.performance);
+        let mut h = tall_rig(&mut clip);
+        assert!(
+            !is_default(&clip.performance),
+            "{part} starts off its default"
+        );
+        let at = rect(&h, part).center();
+        h.frame(&mut clip, vec![egui::Event::PointerMoved(at)]);
+        for _ in 0..2 {
+            h.frame(&mut clip, vec![button(true, at)]);
+            h.frame(&mut clip, vec![button(false, at)]);
+        }
+        assert!(is_default(&clip.performance), "{part} after a double-click");
+        undo(&mut clip);
+        assert!(
+            !is_default(&clip.performance),
+            "{part}: undo brings the value back"
+        );
+        assert!(!clip.history.can_undo(), "{part}: the reset was one step");
+    }
+}
+
+/// The house knob types a value on a right-click (and offers Reset in the Shift menu), so a
+/// right-click here changes nothing and makes no undo step.
+#[test]
+fn a_right_click_on_a_knob_resets_nothing_and_makes_no_undo_step() {
+    for (part, turn, is_default) in KNOBS {
+        let mut clip = MidiClip::new(1, "P".to_string());
+        shown(&mut clip);
+        turn(&mut clip.performance);
+        let mut h = tall_rig(&mut clip);
+        let at = rect(&h, part).center();
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.frame(&mut clip, vec![egui::Event::PointerMoved(at)]);
+        h.frame(&mut clip, vec![secondary(true)]);
+        h.frame(&mut clip, vec![secondary(false)]);
+        assert!(!is_default(&clip.performance), "{part}");
+        assert!(!clip.history.can_undo(), "{part}");
     }
 }

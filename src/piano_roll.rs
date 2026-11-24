@@ -177,9 +177,9 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
 
 /// The piano roll window's inner size, whether or not the performance pane shows (it lies over
 /// the grid): 760 px for the grid and its key column (Bram, 2026-11-14), which the toolbar
-/// fits with its glyph mode pills; 640 px high so the performance pane's rows, foot and
+/// fits with its glyph mode pills; 664 px high so the performance pane's rows, foot and
 /// checkbox show without scrolling (a 1366 x 768 screen still holds it with its title bar).
-pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(760.0, 640.0);
+pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(760.0, 664.0);
 
 const ROW_H: f32 = 14.0;
 const KEY_COL_WIDTH: f32 = 44.0;

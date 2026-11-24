@@ -316,6 +316,20 @@ impl Performance {
         }
     }
 
+    /// Every section back to its own default (all off); the seed, Vary per pass and the
+    /// master switch stay.
+    pub(crate) fn reset_sections(&mut self) {
+        *self = Self {
+            chance: Chance::default(),
+            arp: Arp::default(),
+            strum: Strum::default(),
+            flam: Flam::default(),
+            humanize: Humanize::default(),
+            velocity: Velocity::default(),
+            ..self.clone()
+        };
+    }
+
     /// No note would change: the master switch is off, or every section is.
     pub(crate) fn is_neutral(&self) -> bool {
         !self.enabled

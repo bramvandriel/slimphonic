@@ -12,7 +12,7 @@ use crate::midi_performance::{
     STRUM_SPEED, STRUM_SPEED_DEFAULT, VELOCITY_OFFSET, VELOCITY_RANGE, VELOCITY_RANGE_DEFAULT,
 };
 use crate::ui::widgets::{
-    checkbox_ui, division_knob, dropdown, pill_button, pill_toggle, value_gesture_edge,
+    checkbox_ui, division_knob, dropdown, pill, pill_button, pill_toggle, value_gesture_edge,
     widget_state_scope_why, DropdownOpts, IntKnob, KnobFace, KnobFormat, KnobSize, ValueKnob,
     WidgetState, KNOB_SPACING,
 };
@@ -155,8 +155,8 @@ pub(super) fn overlay(
 }
 
 /// The pane's contents, top to bottom: one row per section (scrolling when the pane is too
-/// short for them, `max_height` being all it may take), the foot (Vary per pass, the dice
-/// and Print), then the checkbox for the track's MIDI effects. It shows only while the
+/// short for them, `max_height` being all it may take), the foot (Rand and each pass, Print
+/// and Init), then the checkbox for the track's MIDI effects. It shows only while the
 /// performance is on: the toolbar's Performance toggle is its switch.
 fn draw(ui: &mut egui::Ui, view: PaneView<'_>, max_height: f32) -> PaneOutput {
     let mut editor = Editor(WorkingCopy::new(Settings {
@@ -173,8 +173,7 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>, max_height: f32) -> PaneOutput {
     foot(ui, &mut editor, &mut print);
 
     let mut skips = view.skips_midi_effects;
-    // On two lines: the label is wider than the pane (a checkbox's text does not wrap itself).
-    let checkbox = checkbox_ui(ui, &mut skips, "Clip skips other\nMIDI effects").on_hover_text(
+    let checkbox = checkbox_ui(ui, &mut skips, "Ignore other MIDI effects").on_hover_text(
         "This clip's notes go straight to the instrument, around the track's MIDI effects, \
              while Performance is on.",
     );
@@ -204,13 +203,20 @@ fn section_rows(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32, max_heig
         .max_height(max_height)
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            chance_row(ui, editor);
+            // Chance acts on the Arp's notes, so the two read as one block.
             arp_row(ui, editor);
+            chance_row(ui, editor);
+            ruler(ui, "after_chance");
             strum_row(ui, editor, tempo_bpm);
+            ruler(ui, "after_strum");
             flam_row(ui, editor, tempo_bpm);
+            ruler(ui, "after_flam");
             humanize_row(ui, editor, tempo_bpm);
+            ruler(ui, "after_humanize");
             randomize_row(ui, editor);
+            ruler(ui, "after_randomize");
             velocity_row(ui, editor);
+            ruler(ui, "after_velocity");
         });
     #[cfg(test)]
     {
@@ -221,11 +227,11 @@ fn section_rows(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32, max_heig
     ui.min_rect().bottom()
 }
 
-/// Humanize: Timing, Length and Velocity on one line, Release under them.
+/// Humanize: Timing, Length and Release on one line.
 fn humanize_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
     let section = editor.performance.humanize;
     let timing_hover = timing_hover(section.timing, tempo_bpm);
-    let first: [Amount; 3] = [
+    let knobs: [Amount; 3] = [
         Amount {
             key: "humanize_timing",
             caption: "Timing",
@@ -246,7 +252,34 @@ fn humanize_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
             field: |p| &mut p.humanize.length,
         },
         Amount {
-            key: "humanize_velocity",
+            key: "humanize_release",
+            caption: "Release",
+            range: HUMANIZE_RELEASE_VELOCITY,
+            suffix: "",
+            hover: "Release: how far each note's release velocity may move up or down",
+            default: 0,
+            field: |p| &mut p.humanize.release_velocity,
+        },
+    ];
+    section_row(
+        ui,
+        "Humanize",
+        "Humanize: small random changes to each note, the same on every playback; Rand \
+         below rolls new ones",
+        |ui| {
+            for knob in &knobs {
+                knob.show(ui, editor);
+            }
+        },
+    );
+}
+
+/// Randomize: Velocity, Pan and Tuning, one line. The model keeps all three in `Humanize`
+/// (`humanize.velocity`, `.pan`, `.tuning`); only the pane groups them here.
+fn randomize_row(ui: &mut egui::Ui, editor: &mut Editor) {
+    let knobs: [Amount; 3] = [
+        Amount {
+            key: "randomize_velocity",
             caption: "Velocity",
             range: HUMANIZE_VELOCITY,
             suffix: "",
@@ -254,58 +287,34 @@ fn humanize_row(ui: &mut egui::Ui, editor: &mut Editor, tempo_bpm: f32) {
             default: 0,
             field: |p| &mut p.humanize.velocity,
         },
-    ];
-    let release = Amount {
-        key: "humanize_release",
-        caption: "Release",
-        range: HUMANIZE_RELEASE_VELOCITY,
-        suffix: "",
-        hover: "Release: how far each note's release velocity may move up or down",
-        default: 0,
-        field: |p| &mut p.humanize.release_velocity,
-    };
-    section_row(
-        ui,
-        "Humanize",
-        "Humanize: small random changes to each note, the same on every playback; the dice \
-         below rolls new ones",
-        |ui| {
-            for amount in &first {
-                amount.show(ui, editor);
-            }
+        Amount {
+            key: "humanize_pan",
+            caption: "Pan",
+            range: HUMANIZE_PAN,
+            suffix: "%",
+            hover: "Pan: how far each note may move left or right (100% would be a whole side)",
+            default: 0,
+            field: |p| &mut p.humanize.pan,
         },
-    );
-    row_line(ui, |ui| release.show(ui, editor));
-}
-
-/// Randomize: Pan and Tuning (Humanize's, in the model), one line.
-fn randomize_row(ui: &mut egui::Ui, editor: &mut Editor) {
-    let pan = Amount {
-        key: "humanize_pan",
-        caption: "Pan",
-        range: HUMANIZE_PAN,
-        suffix: "%",
-        hover: "Pan: how far each note may move left or right (100% would be a whole side)",
-        default: 0,
-        field: |p| &mut p.humanize.pan,
-    };
-    let tuning = Amount {
-        key: "humanize_tuning",
-        caption: "Tuning",
-        range: HUMANIZE_TUNING,
-        suffix: " ct",
-        hover: "Tuning: how far each note may go sharp or flat, in cents",
-        default: 0,
-        field: |p| &mut p.humanize.tuning,
-    };
+        Amount {
+            key: "humanize_tuning",
+            caption: "Tuning",
+            range: HUMANIZE_TUNING,
+            suffix: " ct",
+            hover: "Tuning: how far each note may go sharp or flat, in cents",
+            default: 0,
+            field: |p| &mut p.humanize.tuning,
+        },
+    ];
     section_row(
         ui,
         "Randomize",
-        "Randomize: each note's pan and tuning move by a small random amount, the same on \
-         every playback; the dice below rolls new ones",
+        "Randomize: each note's velocity, pan and tuning move by a small random amount, the \
+         same on every playback; Rand below rolls new ones",
         |ui| {
-            pan.show(ui, editor);
-            tuning.show(ui, editor);
+            for knob in &knobs {
+                knob.show(ui, editor);
+            }
         },
     );
 }
@@ -359,7 +368,7 @@ fn chance_row(ui: &mut egui::Ui, editor: &mut Editor) {
         ui,
         "Chance",
         "Chance: each note plays only with the chance set here, the same on every playback; \
-         the dice below rolls new ones",
+         Rand below rolls new ones",
         |ui| {
             chance.show(ui, editor);
 
@@ -407,13 +416,12 @@ fn chance_row(ui: &mut egui::Ui, editor: &mut Editor) {
 /// as "Octave bass" needs), then the Rate and Range knobs on a second line under it.
 fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
     let section = editor.performance.arp;
-    let gap = ui.spacing().item_spacing.x;
     section_row(
         ui,
         "Arp",
         "Arp: each chord is played as a pattern of steps while its tones are held",
         |ui| {
-            let width = 3.0 * CELL_WIDTH + 2.0 * gap;
+            let width = full_width(ui);
             let mut pattern = section.pattern;
             let _rect = cell(ui, width, width, "", |ui| {
                 dropdown(
@@ -653,33 +661,69 @@ impl Amount<'_> {
     }
 }
 
-/// The pane's foot: Vary per pass and the dice (which rolls a new seed) on one line, the Print
-/// pill on the next (the three together are wider than the pane).
+/// The pane's foot: Rand (a new seed) and each pass on one line, a ruler, then Print and Init
+/// as wide as the Arp dropdown, one under the other.
 fn foot(ui: &mut egui::Ui, editor: &mut Editor, print: &mut bool) {
     let vary = editor.performance.vary_per_pass;
-    let _foot = ui.horizontal_wrapped(|ui| {
-        let toggle = pill_toggle(ui, "Vary per pass", vary).on_hover_text(
-            "On: each loop pass gets its own random changes. Off: every pass plays \
-             like the first",
-        );
+    let _top = ui.cursor().top();
+    ui.horizontal(|ui| {
+        let rand = pill_button(ui, "Rand")
+            .on_hover_text("New random seed. The old changes come back with undo.");
         #[cfg(test)]
-        GEOMETRY.note(ui.ctx(), "vary_per_pass", toggle.rect);
-        if toggle.clicked() {
-            editor.change(GestureEdge::Instant, |p, _| p.vary_per_pass = !vary);
-        }
-        let dice = pill_button(ui, "Dice").on_hover_text(
-            "Roll new random changes for this clip (the old ones come back with undo)",
-        );
-        #[cfg(test)]
-        GEOMETRY.note(ui.ctx(), "dice", dice.rect);
-        if dice.clicked() {
+        GEOMETRY.note(ui.ctx(), "rand", rand.rect);
+        if rand.clicked() {
             editor.change(GestureEdge::Instant, |p, _| p.seed = xorshift::mix(p.seed));
         }
-        ui.end_row();
-        print_button(ui, &editor.performance, print);
+        let each_pass = pill_toggle(ui, "each pass", vary).on_hover_text(
+            "A different random result on every loop pass. Off: every pass plays like the \
+             first.",
+        );
+        #[cfg(test)]
+        GEOMETRY.note(ui.ctx(), "each_pass", each_pass.rect);
+        if each_pass.clicked() {
+            editor.change(GestureEdge::Instant, |p, _| p.vary_per_pass = !vary);
+        }
     });
+    ruler(ui, "after_foot_line");
+    print_button(ui, &editor.performance, print);
+    init_button(ui, editor);
     #[cfg(test)]
-    GEOMETRY.note(ui.ctx(), "foot", _foot.response.rect);
+    GEOMETRY.note(
+        ui.ctx(),
+        "foot",
+        egui::Rect::from_min_max(
+            egui::pos2(ui.min_rect().left(), _top),
+            egui::pos2(ui.min_rect().right(), ui.min_rect().bottom()),
+        ),
+    );
+    ruler(ui, "after_init");
+}
+
+/// A thin line across the content width between two blocks (`ui.separator()`, the one the
+/// DAW's dialogs use). `_name` keys it in the tests' geometry.
+fn ruler(ui: &mut egui::Ui, _name: &str) {
+    let _line = ui.separator();
+    #[cfg(test)]
+    GEOMETRY.note(ui.ctx(), format!("ruler {_name}"), _line.rect);
+}
+
+/// The width of a section's three cells and the gaps between: the Arp dropdown's, and the
+/// Print and Init pills'.
+fn full_width(ui: &egui::Ui) -> f32 {
+    3.0 * CELL_WIDTH + 2.0 * ui.spacing().item_spacing.x
+}
+
+/// A DAW button as wide as the Arp dropdown.
+fn wide_pill(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let width = full_width(ui);
+    pill(
+        ui,
+        text,
+        Some(width),
+        false,
+        crate::theme::palette().daw_accent,
+        true,
+    )
 }
 
 /// The Print pill: writes the clip as it plays into plain notes, inactive while the panel
@@ -690,13 +734,34 @@ fn print_button(ui: &mut egui::Ui, performance: &Performance, print: &mut bool) 
         WidgetState::active_if(performance.offers_print()),
         "The panel changes no note: there is nothing to print",
         |ui| {
-            let _print = pill_button(ui, "Print").on_hover_text(
+            let _print = wide_pill(ui, "Print").on_hover_text(
                 "Write this clip as it plays into a new clip of plain notes, played here \
                  instead (the original stays in the Clips tab)",
             );
             #[cfg(test)]
             GEOMETRY.note(ui.ctx(), "print", _print.rect);
             *print |= _print.clicked();
+        },
+    );
+}
+
+/// The Init pill: every section back to its default in one undo step; the seed, each pass
+/// and the checkbox stay. Inactive while every section already is.
+fn init_button(ui: &mut egui::Ui, editor: &mut Editor) {
+    let mut reset = editor.performance.clone();
+    reset.reset_sections();
+    let changes_something = reset != editor.performance;
+    widget_state_scope_why(
+        ui,
+        WidgetState::active_if(changes_something),
+        "Every section is already off",
+        |ui| {
+            let _init = wide_pill(ui, "Init").on_hover_text("Sets every section back to off.");
+            #[cfg(test)]
+            GEOMETRY.note(ui.ctx(), "init", _init.rect);
+            if _init.clicked() {
+                editor.change(GestureEdge::Instant, |p, _| p.reset_sections());
+            }
         },
     );
 }
