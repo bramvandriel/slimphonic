@@ -701,15 +701,14 @@ mod tests {
     }
 
     #[test]
-    fn clip_play_outside_the_placement_of_a_clip_whose_midi_effects_box_is_off_bypasses_the_chain_on_and_off(
+    fn clip_play_outside_the_placement_of_a_clip_that_skips_midi_effects_bypasses_the_chain_on_and_off(
     ) {
         for bypass in [true, false] {
             let (mut app, _driver, ctx) = app_on_fake();
             let clip = placed_clip(&mut app, &[8.0, 12.0], 0.0, PlacementLength::Pinned(4.0));
             set_range(&mut app, clip, Some((8.0, 16.0)));
             if bypass {
-                clip_mut(&mut app, clip).midi_effects =
-                    crate::midi_performance::MidiEffects::Bypass;
+                clip_mut(&mut app, clip).performance.enabled = true;
             }
             app.ui_time = 100.0;
             app.toggle_clip_play(clip);

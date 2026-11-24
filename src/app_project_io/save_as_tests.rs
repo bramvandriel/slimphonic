@@ -774,9 +774,9 @@ fn a_new_clips_performance_writes_no_block() {
         let (app, dir) = saved_with_performance("performance_default", |_| {});
         let file = project::read(&dir.0).unwrap();
         assert!(file.midi_library[0].performance.is_none());
-        assert!(file.midi_library[0].midi_effects.is_none());
+        assert!(file.midi_library[0].skips_midi_effects);
         let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
-        assert!(!json.contains("\"performance\"") && !json.contains("\"midi_effects\""));
+        assert!(!json.contains("\"performance\"") && !json.contains("skips_midi_effects"));
         let (back, _) = reopened(&dir);
         assert_eq!(
             back.midi_library[0].performance,
@@ -832,17 +832,42 @@ fn a_performance_block_on_a_generator_clip_warns_and_is_dropped() {
 }
 
 #[test]
-fn bypassing_midi_effects_survives_save_and_reopen() {
-    use crate::midi_performance::MidiEffects;
+fn the_flag_round_trips_and_is_saved_only_when_false() {
     crate::settings::with_temp_config_home(|| {
-        let (_app, dir) = saved_with_performance("midi_effects_bypass", |clip| {
-            clip.midi_effects = MidiEffects::Bypass;
+        let (_app, dir) = saved_with_performance("flag_false", |clip| {
+            clip.skips_midi_effects = false;
         });
         let file = project::read(&dir.0).unwrap();
         assert!(file.midi_library[0].performance.is_none());
+        assert!(!file.midi_library[0].skips_midi_effects);
+        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        assert!(json.contains("\"skips_midi_effects\": false"), "{json}");
         let (back, msg) = reopened(&dir);
         assert!(!msg.contains("issues"), "a clean load: {msg:?}");
-        assert_eq!(back.midi_library[0].midi_effects, MidiEffects::Bypass);
+        assert!(!back.midi_library[0].skips_midi_effects);
+    });
+    crate::settings::with_temp_config_home(|| {
+        let (_app, dir) = saved_with_performance("flag_true", |_| {});
+        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        assert!(!json.contains("skips_midi_effects"), "true is not written");
+        let (back, _) = reopened(&dir);
+        assert!(back.midi_library[0].skips_midi_effects);
+    });
+}
+
+#[test]
+fn the_project_file_has_no_midi_effects_string() {
+    crate::settings::with_temp_config_home(|| {
+        let (_app, dir) = saved_with_performance("no_midi_effects_string", |clip| {
+            clip.skips_midi_effects = false;
+        });
+        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        assert!(
+            !json.contains("\"midi_effects\": \"") && !json.contains("bypass"),
+            "{json}"
+        );
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value["midi_library"][0].get("midi_effects").is_none());
     });
 }
 

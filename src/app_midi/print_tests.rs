@@ -6,7 +6,7 @@ use super::*;
 use crate::audio::CurvedNote;
 use crate::clip_placement::PlacementLength;
 use crate::midi_clip::{ExpressionPoint, MidiNote, NoteExpression, NoteExpressionKind};
-use crate::midi_performance::{self, MidiEffects, Performance};
+use crate::midi_performance::{self, Performance};
 
 fn app() -> SlimphonicApp {
     SlimphonicApp::new(egui::Context::default(), None, None)
@@ -106,7 +106,7 @@ fn rig(notes: Vec<MidiNote>, loop_markers: (f32, f32), trim: f32, length: Option
     *clip.notes_mut() = notes;
     clip.set_loop_markers(loop_markers.0, loop_markers.1);
     every_section(&mut clip.performance);
-    clip.midi_effects = MidiEffects::Bypass;
+    clip.skips_midi_effects = false;
     app.midi_library.push(clip);
     app.create_midi_instance(track, CLIP, 2.0);
     let inst = app.tracks[track].midi_instances.last_mut().unwrap();
@@ -211,7 +211,7 @@ fn print_of_a_clip_with_every_section_on_publishes_the_same_notes_and_writes_a_n
             ..Performance::new(printed)
         }
     );
-    assert_eq!(clip.midi_effects, MidiEffects::Bypass);
+    assert!(!clip.skips_midi_effects);
     assert_eq!(clip.notes.len(), before.len());
     // The editor moved to it, on the same placement.
     let track_id = rig.app.tracks[rig.track].id;

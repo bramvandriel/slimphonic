@@ -301,6 +301,8 @@ fn a_neutral_clip_publishes_the_written_notes_bit_for_bit() {
     app.midi_library[0].notes[1].velocity = 30;
     app.midi_library[0].notes[2].set_expression(midi_clip::NoteExpressionKind::Tuning, 0.5);
     app.midi_library[0].loop_end = 4.0;
+    // The written notes carry no bypass tag; the flag is not what this test compares.
+    app.midi_library[0].skips_midi_effects = false;
     app.tracks[idx].midi_instances[0].placement.length = PlacementLength::Pinned(10.0);
     // The master switch on with every section off is still neutral, as is the reverse.
     for (master, velocity) in [(false, false), (true, false), (false, true)] {
@@ -625,20 +627,39 @@ fn bypasses(app: &SlimphonicApp, idx: usize) -> Vec<(f32, bool)> {
 }
 
 #[test]
-fn a_clip_whose_midi_effects_box_is_off_publishes_its_notes_as_bypassing_and_a_toggle_republishes()
-{
-    use crate::midi_performance::MidiEffects;
-    // Clip 7 at beat 0 follows the MIDI effects; clip 8, on the same track at beat 4, does not.
+fn a_new_clip_skips_midi_effects() {
+    let (mut app, idx) = one_track(&[0.0]);
+    assert!(app.midi_library[0].skips_midi_effects);
+    app.midi_library[0].performance.enabled = true;
+    app.publish_midi_notes(4.0);
+    assert_eq!(bypasses(&app, idx), [(0.0, true)]);
+}
+
+#[test]
+fn a_clip_without_performance_goes_through_the_midi_effects_whatever_the_flag() {
+    let (mut app, idx) = one_track(&[0.0]);
+    for skips in [true, false] {
+        app.midi_library[0].skips_midi_effects = skips;
+        app.publish_midi_notes(4.0);
+        assert_eq!(bypasses(&app, idx), [(0.0, false)], "flag {skips}");
+    }
+}
+
+#[test]
+fn a_performing_clip_that_skips_midi_effects_publishes_its_notes_as_bypassing_and_a_toggle_republishes(
+) {
+    // Clip 7 at beat 0 has no Performance and so follows the MIDI effects; clip 8, on the same
+    // track at beat 4, performs and skips them.
     let (mut app, idx) = one_track(&[0.0]);
     let mut clip = midi_clip::MidiClip::new(8, "Around".to_string());
     clip.notes = vec![note(1, 0.0, 1.0)].into();
-    clip.midi_effects = MidiEffects::Bypass;
+    clip.performance.enabled = true;
     app.midi_library.push(clip);
     app.create_midi_instance(idx, 8, 4.0);
     app.publish_midi_notes(4.0);
     assert_eq!(bypasses(&app, idx), [(0.0, false), (4.0, true)]);
-    app.midi_library[0].midi_effects = MidiEffects::Bypass;
-    app.midi_library[1].midi_effects = MidiEffects::Follow;
+    app.midi_library[0].performance.enabled = true;
+    app.midi_library[1].skips_midi_effects = false;
     app.publish_midi_notes(4.0);
     assert_eq!(bypasses(&app, idx), [(0.0, true), (4.0, false)]);
 }

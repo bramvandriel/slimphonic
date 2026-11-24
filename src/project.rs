@@ -16,7 +16,7 @@ use crate::midi_generator::schrittmacher::{
 };
 use crate::midi_generator::{steps, Generator, Phase};
 use crate::midi_performance::{
-    self, Arp, Chance, Flam, Humanize, MidiEffects, Performance, Strum, StrumDirection, Velocity,
+    self, Arp, Chance, Flam, Humanize, Performance, Strum, StrumDirection, Velocity,
 };
 
 pub const DAW_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -107,6 +107,14 @@ impl Default for CountInData {
             bars: 1,
         }
     }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 fn default_follow() -> String {
@@ -671,9 +679,10 @@ pub struct MidiLibraryData {
     /// (`Performance::new` of its id); never on a generator clip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub performance: Option<PerformanceData>,
-    /// `"bypass"`; absent means the clip follows the track's MIDI effects.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub midi_effects: Option<String>,
+    /// Written only when false; absent means the clip skips the track's MIDI effects while its
+    /// performance is on.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub skips_midi_effects: bool,
 }
 
 /// Mirrors `midi_performance::Performance`; every value is checked on load.
@@ -2114,33 +2123,6 @@ pub(crate) fn performance_from_data(
     }
 }
 
-const MIDI_EFFECTS_BYPASS: &str = "bypass";
-
-pub(crate) fn midi_effects_to_data(m: MidiEffects) -> Option<String> {
-    match m {
-        MidiEffects::Follow => None,
-        MidiEffects::Bypass => Some(MIDI_EFFECTS_BYPASS.to_string()),
-    }
-}
-
-/// A file's MIDI effects choice; an unknown one follows, with a warning naming `clip`.
-pub(crate) fn midi_effects_from_data(
-    d: Option<&str>,
-    clip: &str,
-    warnings: &mut LoadWarnings,
-) -> MidiEffects {
-    match d {
-        None => MidiEffects::Follow,
-        Some(MIDI_EFFECTS_BYPASS) => MidiEffects::Bypass,
-        Some(other) => {
-            warnings.push(format!(
-                "MIDI clip {clip:?}: unknown MIDI effects choice \"{other}\", following the track's"
-            ));
-            MidiEffects::Follow
-        }
-    }
-}
-
 /// `value` clamped into `range` as a `T`, with one warning when it was outside.
 fn int_in<T: Copy + Into<i32> + TryFrom<i32>>(
     value: i32,
@@ -2214,7 +2196,7 @@ mod tests {
                 generator: None,
                 note_expressions: Vec::new(),
                 performance: None,
-                midi_effects: None,
+                skips_midi_effects: true,
                 automation_lanes: vec![MidiAutomationLaneData {
                     target: MidiAutomationTargetData::Cc { number: 74 },
                     instances: vec![AutomationInstanceData {

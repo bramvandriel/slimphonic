@@ -3,7 +3,7 @@
 //! `MidiNote`, and note naming. The audio engine, automation, MIDI I/O and
 //! the project file build on it; the editor itself is `piano_roll.rs`.
 
-use crate::midi_performance::{MidiEffects, Performance};
+use crate::midi_performance::Performance;
 use crate::time_signature::TimeSignature;
 use std::collections::HashSet;
 
@@ -409,8 +409,9 @@ pub struct MidiClip {
         crate::edit_history::EditHistory<crate::midi_generator::GeneratorEntry>,
     /// How the written notes are played (`midi_performance.rs`).
     pub(crate) performance: Performance,
-    /// Whether the notes go through the track's MIDI effects.
-    pub(crate) midi_effects: MidiEffects,
+    /// Whether the notes skip the track's MIDI effects; read only while the performance is on
+    /// ([`Self::bypasses_midi_effects`]).
+    pub(crate) skips_midi_effects: bool,
     /// Which written notes are the root of their chord, for Protect root ([`Self::root_flags`]).
     pub(crate) root_cache: crate::midi_performance::RootCache,
 }
@@ -593,7 +594,7 @@ impl MidiClip {
             generator_meter: self.generator_meter,
             generator_history: crate::edit_history::EditHistory::new(),
             performance: self.performance.clone(),
-            midi_effects: self.midi_effects,
+            skips_midi_effects: self.skips_midi_effects,
             root_cache: self.root_cache.clone(),
         }
     }
@@ -634,7 +635,7 @@ impl MidiClip {
             generator_meter: TimeSignature::COMMON,
             generator_history: crate::edit_history::EditHistory::new(),
             performance: Performance::new(id),
-            midi_effects: MidiEffects::Follow,
+            skips_midi_effects: true,
             root_cache: Default::default(),
         }
     }
@@ -708,7 +709,14 @@ impl MidiClip {
         self.generator.as_ref().map(|g| g.phase()).hash(hasher);
         self.performance.hash_into(hasher);
         self.performance.hash_key_into(key, hasher);
-        self.midi_effects.hash(hasher);
+        self.skips_midi_effects.hash(hasher);
+    }
+
+    /// Whether this clip's played notes go around the track's MIDI effects: its flag, but only
+    /// while the performance is on, so a plain clip (a generator clip among them) always goes
+    /// through them.
+    pub(crate) fn bypasses_midi_effects(&self) -> bool {
+        self.performance.enabled && self.skips_midi_effects
     }
 
     /// Whether each written note is the root of its chord in `key`
@@ -733,7 +741,7 @@ impl MidiClip {
             notes: Vec::clone(&self.notes),
             selected: self.selected_notes.clone(),
             loop_markers: Some(self.loop_markers()),
-            performance: Some((self.performance.clone(), self.midi_effects)),
+            performance: Some((self.performance.clone(), self.skips_midi_effects)),
         }
     }
 
@@ -753,9 +761,9 @@ impl MidiClip {
             self.loop_start = start;
             self.loop_end = end;
         }
-        if let Some((performance, midi_effects)) = entry.performance {
+        if let Some((performance, skips_midi_effects)) = entry.performance {
             self.performance = performance;
-            self.midi_effects = midi_effects;
+            self.skips_midi_effects = skips_midi_effects;
         }
     }
 
@@ -1080,9 +1088,9 @@ pub(crate) struct UndoSnapshot {
     /// it is undone, since every later marker edit is undone first. The
     /// current state pushed for redo always carries `Some`.
     pub(crate) loop_markers: Option<(f32, f32)>,
-    /// The performance settings and the MIDI effects choice before the edit, `None` for an
+    /// The performance settings and the skip flag before the edit, `None` for an
     /// edit that leaves them as they are (sound for the same reason as `loop_markers`).
-    pub(crate) performance: Option<(Performance, MidiEffects)>,
+    pub(crate) performance: Option<(Performance, bool)>,
 }
 
 /// Every pitch class in sharps: the spelling crate's table.
@@ -1221,7 +1229,7 @@ mod tests {
         assert!(a.performance.is_neutral());
         assert_ne!(a.performance.seed, b.performance.seed);
         assert_eq!(a.performance, Performance::new(1));
-        assert_eq!(a.midi_effects, MidiEffects::Follow);
+        assert!(a.skips_midi_effects);
     }
 
     #[test]
@@ -1247,10 +1255,10 @@ mod tests {
     }
 
     #[test]
-    fn a_midi_effects_change_moves_the_expansion_key() {
+    fn a_skip_flag_change_moves_the_expansion_key() {
         let mut clip = MidiClip::new(1, "a".into());
         let before = key_of(&clip);
-        clip.midi_effects = MidiEffects::Bypass;
+        clip.skips_midi_effects = false;
         assert_ne!(key_of(&clip), before);
     }
 
@@ -1262,14 +1270,14 @@ mod tests {
         clip.history.push(before);
         clip.performance.enabled = true;
         clip.performance.velocity.offset = -30;
-        clip.midi_effects = MidiEffects::Bypass;
-        let changed = (clip.performance.clone(), clip.midi_effects);
+        clip.skips_midi_effects = false;
+        let changed = (clip.performance.clone(), clip.skips_midi_effects);
 
         clip.step_history(UndoStep::Undo);
         assert_eq!(clip.performance, Performance::new(1));
-        assert_eq!(clip.midi_effects, MidiEffects::Follow);
+        assert!(clip.skips_midi_effects);
         clip.step_history(UndoStep::Redo);
-        assert_eq!((clip.performance.clone(), clip.midi_effects), changed);
+        assert_eq!((clip.performance.clone(), clip.skips_midi_effects), changed);
     }
 
     #[test]
@@ -1288,13 +1296,13 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_clone_carries_the_performance_and_the_midi_effects_choice() {
+    fn snapshot_clone_carries_the_performance_and_the_skip_flag() {
         let mut clip = MidiClip::new(1, "a".into());
         clip.performance.vary_per_pass = true;
-        clip.midi_effects = MidiEffects::Bypass;
+        clip.skips_midi_effects = false;
         let copy = clip.snapshot_clone();
         assert_eq!(copy.performance, clip.performance);
-        assert_eq!(copy.midi_effects, MidiEffects::Bypass);
+        assert!(!copy.skips_midi_effects);
     }
 
     #[test]

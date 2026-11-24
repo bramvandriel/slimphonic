@@ -3437,7 +3437,7 @@ pub fn draw_panel(
     draw_toolbar(ui, clip, snap_enabled, mode);
     let pane_view = performance_pane::PaneView {
         performance: &clip.performance,
-        midi_effects: clip.midi_effects,
+        skips_midi_effects: clip.skips_midi_effects,
         tempo_bpm,
         played_view: clip.show_played_view,
     };
@@ -3455,7 +3455,7 @@ pub fn draw_panel(
             clip.history.push(before);
         }
         clip.performance = edit.performance;
-        clip.midi_effects = edit.midi_effects;
+        clip.skips_midi_effects = edit.skips_midi_effects;
     }
     // The played view only while it is on and the panel changes notes.
     let played = played.filter(|_| clip.show_played_view && !clip.performance.is_neutral());

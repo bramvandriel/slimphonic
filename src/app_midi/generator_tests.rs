@@ -442,7 +442,7 @@ fn a_duplicate_keeps_the_performance_settings_the_seed_and_the_midi_effects_choi
     let source = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     source.performance.enabled = true;
     source.performance.velocity.range = 0.25;
-    source.midi_effects = crate::midi_performance::MidiEffects::Bypass;
+    source.skips_midi_effects = false;
     let depth = app.undo.undo_stack.len();
     app.clone_midi_clip(id);
 
@@ -450,7 +450,7 @@ fn a_duplicate_keeps_the_performance_settings_the_seed_and_the_midi_effects_choi
     let (source, copy) = (&app.midi_library[0], &app.midi_library[1]);
     assert_ne!(copy.id, source.id);
     assert_eq!(copy.performance, source.performance, "the seed included");
-    assert_eq!(copy.midi_effects, source.midi_effects);
+    assert_eq!(copy.skips_midi_effects, source.skips_midi_effects);
 }
 
 #[test]

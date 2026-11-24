@@ -1083,11 +1083,3 @@ fn mean_velocity(written: &[MidiNote]) -> f32 {
     let sum: u32 = written.iter().map(|n| u32::from(n.velocity)).sum();
     sum as f32 / written.len() as f32
 }
-
-/// Whether a clip's notes go through its track's MIDI effects.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum MidiEffects {
-    #[default]
-    Follow,
-    Bypass,
-}

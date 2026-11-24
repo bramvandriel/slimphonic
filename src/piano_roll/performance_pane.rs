@@ -5,11 +5,10 @@
 
 use crate::edit_history::{GestureEdge, WorkingCopy};
 use crate::midi_performance::{
-    MidiEffects, Performance, StrumDirection, ARP_RANGE, CHANCE, CHANCE_DEFAULT, CHANCE_SKEW,
-    FLAM_ABOVE, FLAM_LEVEL, FLAM_LEVEL_DEFAULT, FLAM_TIME, FLAM_TIME_DEFAULT, HUMANIZE_LENGTH,
-    HUMANIZE_PAN, HUMANIZE_RELEASE_VELOCITY, HUMANIZE_TIMING, HUMANIZE_TUNING, HUMANIZE_VELOCITY,
-    QUARTER_STEP, STRUM_SPEED, STRUM_SPEED_DEFAULT, VELOCITY_OFFSET, VELOCITY_RANGE,
-    VELOCITY_RANGE_DEFAULT,
+    Performance, StrumDirection, ARP_RANGE, CHANCE, CHANCE_DEFAULT, CHANCE_SKEW, FLAM_ABOVE,
+    FLAM_LEVEL, FLAM_LEVEL_DEFAULT, FLAM_TIME, FLAM_TIME_DEFAULT, HUMANIZE_LENGTH, HUMANIZE_PAN,
+    HUMANIZE_RELEASE_VELOCITY, HUMANIZE_TIMING, HUMANIZE_TUNING, HUMANIZE_VELOCITY, QUARTER_STEP,
+    STRUM_SPEED, STRUM_SPEED_DEFAULT, VELOCITY_OFFSET, VELOCITY_RANGE, VELOCITY_RANGE_DEFAULT,
 };
 use crate::ui::widgets::{
     checkbox_ui, dropdown, pill_button, pill_toggle, styled_pane, widget_state_scope_why,
@@ -35,7 +34,7 @@ pub(super) const KNOB_SIZE: KnobSize = KnobSize::L;
 #[derive(Clone, Copy)]
 pub(super) struct PaneView<'a> {
     pub(super) performance: &'a Performance,
-    pub(super) midi_effects: MidiEffects,
+    pub(super) skips_midi_effects: bool,
     /// The song's tempo: the Timing knob's hover says its amount in milliseconds at it.
     pub(super) tempo_bpm: f32,
     /// The "Played view" toggle: the clip's view state, not one of its settings.
@@ -55,15 +54,15 @@ pub(super) struct PaneOutput {
 /// opens one undo step, `Continue` extends the open one.
 pub(super) struct PaneEdit {
     pub(super) performance: Performance,
-    pub(super) midi_effects: MidiEffects,
+    pub(super) skips_midi_effects: bool,
     pub(super) edge: GestureEdge,
 }
 
-/// What the pane edits: the performance and whether the clip follows the track's MIDI effects.
+/// What the pane edits: the performance and whether the clip skips the track's MIDI effects.
 #[derive(Clone, PartialEq)]
 struct Settings {
     performance: Performance,
-    midi_effects: MidiEffects,
+    skips_midi_effects: bool,
 }
 
 /// The working copy of this frame's edits, changed through the two-argument closures the
@@ -71,13 +70,10 @@ struct Settings {
 struct Editor(WorkingCopy<Settings>);
 
 impl Editor {
-    fn change(
-        &mut self,
-        edge: GestureEdge,
-        change: impl FnOnce(&mut Performance, &mut MidiEffects),
-    ) {
-        self.0
-            .change(edge, |s| change(&mut s.performance, &mut s.midi_effects));
+    fn change(&mut self, edge: GestureEdge, change: impl FnOnce(&mut Performance, &mut bool)) {
+        self.0.change(edge, |s| {
+            change(&mut s.performance, &mut s.skips_midi_effects)
+        });
     }
 }
 
@@ -174,7 +170,7 @@ pub(super) fn overlay(
 fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
     let mut editor = Editor(WorkingCopy::new(Settings {
         performance: view.performance.clone(),
-        midi_effects: view.midi_effects,
+        skips_midi_effects: view.skips_midi_effects,
     }));
     let checkbox_room = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
     let pane_height = (ui.available_height() - checkbox_room).max(0.0);
@@ -194,34 +190,28 @@ fn draw(ui: &mut egui::Ui, view: PaneView<'_>) -> PaneOutput {
         });
     });
 
-    let mut follow = view.midi_effects == MidiEffects::Follow;
+    let mut skips = view.skips_midi_effects;
     // Indented to the pane's content above it.
     let checkbox = ui
         .horizontal(|ui| {
             ui.add_space(PANE_LEFT_MARGIN - ui.spacing().item_spacing.x);
-            checkbox_ui(ui, &mut follow, "MIDI effects")
+            checkbox_ui(ui, &mut skips, "Clip skips other MIDI effects")
         })
         .inner
         .on_hover_text(
-            "Unchecked: this clip's notes skip the track's MIDI effects. Takes effect once \
-             MIDI effects exist.",
+            "This clip's notes go straight to the instrument, around the track's MIDI effects, \
+             while Performance is on.",
         );
     #[cfg(test)]
     GEOMETRY.note(ui.ctx(), "midi_effects", checkbox.rect);
     if checkbox.changed() {
-        editor.change(GestureEdge::Instant, |_, m| {
-            *m = if follow {
-                MidiEffects::Follow
-            } else {
-                MidiEffects::Bypass
-            }
-        });
+        editor.change(GestureEdge::Instant, |_, m| *m = skips);
     }
 
     PaneOutput {
         edit: editor.0.take().map(|(s, edge)| PaneEdit {
             performance: s.performance,
-            midi_effects: s.midi_effects,
+            skips_midi_effects: s.skips_midi_effects,
             edge,
         }),
         played_view,
@@ -468,13 +458,7 @@ fn arp_row(ui: &mut egui::Ui, editor: &mut Editor) {
             #[cfg(test)]
             GEOMETRY.note(ui.ctx(), "arp_pattern", _rect);
             if pattern != section.pattern {
-                let switched_on = section.pattern.is_none();
-                editor.change(GestureEdge::Instant, |p, m| {
-                    p.arp.pattern = pattern;
-                    if switched_on {
-                        *m = MidiEffects::Bypass;
-                    }
-                });
+                editor.change(GestureEdge::Instant, |p, _| p.arp.pattern = pattern);
             }
         },
     );

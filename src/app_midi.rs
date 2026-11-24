@@ -875,7 +875,7 @@ impl SlimphonicApp {
         clip.default_velocity = source.default_velocity;
         clip.grid_division = source.grid_division;
         clip.performance = source.performance.clone();
-        clip.midi_effects = source.midi_effects;
+        clip.skips_midi_effects = source.skips_midi_effects;
         self.midi_library.push(clip);
         Some(id)
     }

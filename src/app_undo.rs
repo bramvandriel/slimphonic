@@ -53,7 +53,7 @@ struct MidiClipSnapshot {
     generator: Option<crate::project::GeneratorData>,
     /// How the notes are played: a change is an edit, and moves a freeze's digest.
     performance: crate::project::PerformanceData,
-    midi_effects: Option<String>,
+    skips_midi_effects: bool,
 }
 
 type NoteSnapshot = (u8, f32, f32, u8, u8, Vec<(String, Vec<(f32, f32)>)>);
@@ -102,7 +102,7 @@ fn midi_clip_snapshot(c: &midi_clip::MidiClip) -> MidiClipSnapshot {
             .collect(),
         generator: c.generator.as_ref().map(crate::project::generator_to_data),
         performance: crate::project::performance_to_data(&c.performance),
-        midi_effects: crate::project::midi_effects_to_data(c.midi_effects),
+        skips_midi_effects: c.skips_midi_effects,
     }
 }
 

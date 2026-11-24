@@ -959,7 +959,7 @@ impl SlimphonicApp {
             let abs = dir.join(&mld.midi_file);
             let automation_lanes_data = mld.automation_lanes;
             let note_expressions_data = mld.note_expressions;
-            let (performance_data, midi_effects_data) = (mld.performance, mld.midi_effects);
+            let performance_data = mld.performance;
             let meter = self.time_sig();
             let smf = midi_file::read_smf(&abs);
             let mut clip = match (mld.generator, smf) {
@@ -1049,11 +1049,7 @@ impl SlimphonicApp {
                     midi_clip::MidiAutomationLane { target, instances }
                 })
                 .collect();
-            clip.midi_effects = project::midi_effects_from_data(
-                midi_effects_data.as_deref(),
-                &clip.name,
-                &mut warnings,
-            );
+            clip.skips_midi_effects = mld.skips_midi_effects;
             match performance_data {
                 Some(_) if clip.generator.is_some() => warnings.push(format!(
                     "MIDI clip {:?}: a generator clip has no performance settings; dropped",
@@ -2426,7 +2422,7 @@ impl SlimphonicApp {
                 performance: (clip.generator.is_none()
                     && clip.performance != Performance::new(clip.id))
                 .then(|| project::performance_to_data(&clip.performance)),
-                midi_effects: project::midi_effects_to_data(clip.midi_effects),
+                skips_midi_effects: clip.skips_midi_effects,
             });
         }
         let sample_library_data: Vec<project::SampleLibraryData> = self

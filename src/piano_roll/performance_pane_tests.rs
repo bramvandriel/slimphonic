@@ -3,7 +3,6 @@ use super::performance_pane::{self, CELL_WIDTH, GEOMETRY, TITLE_WIDTH};
 use super::pointer_and_key_tests::{button, key, Harness};
 use super::*;
 use crate::edit_history::UndoStep;
-use crate::midi_performance::MidiEffects;
 use crate::ui::widgets::{KNOB_SPACING, PANE_MARGIN, PANE_RIGHT_MARGIN};
 
 /// A harness at the size the window opens at, measuring with the app's fonts, after two
@@ -84,15 +83,28 @@ fn a_drag_on_the_range_knob_is_one_undo_step_however_many_frames_it_lasts() {
 }
 
 #[test]
-fn unchecking_midi_effects_sets_bypass_as_one_undo_step() {
+fn unchecking_is_one_undo_step() {
     let mut clip = MidiClip::new(1, "P".to_string());
     shown(&mut clip);
     let mut h = rig(&mut clip);
     click(&mut h, &mut clip, "midi_effects");
-    assert_eq!(clip.midi_effects, MidiEffects::Bypass);
+    assert!(!clip.skips_midi_effects);
     undo(&mut clip);
-    assert_eq!(clip.midi_effects, MidiEffects::Follow);
+    assert!(clip.skips_midi_effects);
     assert!(!clip.history.can_undo());
+}
+
+#[test]
+fn the_checkbox_reads_clip_skips_other_midi_effects_and_starts_checked() {
+    let mut clip = MidiClip::new(1, "P".to_string());
+    shown(&mut clip);
+    let h = rig(&mut clip);
+    let texts = painted_texts(&h);
+    assert!(
+        texts.iter().any(|t| t == "Clip skips other MIDI effects"),
+        "{texts:?}"
+    );
+    assert!(clip.skips_midi_effects);
 }
 
 #[test]
@@ -748,51 +760,22 @@ fn arping(clip: &mut MidiClip) {
 }
 
 #[test]
-fn choosing_an_arp_pattern_after_off_sets_midi_effects_to_bypass_in_the_same_undo_step_and_one_undo_restores_both(
-) {
-    let mut clip = MidiClip::new(1, "P".to_string());
-    clip.performance.enabled = true;
-    let mut h = rig(&mut clip);
-    click(&mut h, &mut clip, "arp_pattern");
-    h.frame(&mut clip, Vec::new());
-    click(&mut h, &mut clip, "arp_up");
-    assert!(!clip.performance.arp.is_neutral());
-    assert_eq!(clip.midi_effects, MidiEffects::Bypass);
-    undo(&mut clip);
-    assert!(clip.performance.arp.is_neutral());
-    assert_eq!(clip.midi_effects, MidiEffects::Follow);
-    assert!(!clip.history.can_undo(), "the pick was one step");
-}
-
-#[test]
-fn choosing_off_for_the_arp_leaves_midi_effects_as_they_are() {
-    let mut clip = MidiClip::new(1, "P".to_string());
-    arping(&mut clip);
-    let mut h = rig(&mut clip);
-    click(&mut h, &mut clip, "arp_pattern");
-    h.frame(&mut clip, Vec::new());
-    click(&mut h, &mut clip, "arp_off");
-    assert_eq!(clip.performance.arp.pattern, None);
-    assert_eq!(clip.midi_effects, MidiEffects::Follow);
-}
-
-#[test]
-fn ticking_the_midi_effects_checkbox_after_choosing_an_arp_pattern_keeps_the_arp_on() {
-    let mut clip = MidiClip::new(1, "P".to_string());
-    clip.performance.enabled = true;
-    let mut h = rig(&mut clip);
-    click(&mut h, &mut clip, "arp_pattern");
-    h.frame(&mut clip, Vec::new());
-    click(&mut h, &mut clip, "arp_up");
-    click(&mut h, &mut clip, "midi_effects");
-    assert_eq!(clip.midi_effects, MidiEffects::Follow);
-    assert!(!clip.performance.arp.is_neutral());
-    undo(&mut clip);
-    assert_eq!(
-        clip.midi_effects,
-        MidiEffects::Bypass,
-        "the tick was its own step"
-    );
+fn choosing_an_arp_pattern_leaves_the_flag_alone() {
+    for skips in [true, false] {
+        let mut clip = MidiClip::new(1, "P".to_string());
+        clip.performance.enabled = true;
+        clip.skips_midi_effects = skips;
+        let mut h = rig(&mut clip);
+        click(&mut h, &mut clip, "arp_pattern");
+        h.frame(&mut clip, Vec::new());
+        click(&mut h, &mut clip, "arp_up");
+        assert!(!clip.performance.arp.is_neutral());
+        assert_eq!(clip.skips_midi_effects, skips);
+        undo(&mut clip);
+        assert!(clip.performance.arp.is_neutral());
+        assert_eq!(clip.skips_midi_effects, skips);
+        assert!(!clip.history.can_undo(), "the pick was one step");
+    }
 }
 
 #[test]
@@ -1022,11 +1005,11 @@ fn a_neutral_panel_asks_for_no_print() {
 fn a_print_click_returns_the_request_and_changes_nothing_in_the_pane() {
     let mut clip = MidiClip::new(1, "P".to_string());
     arping(&mut clip);
-    let (performance, effects) = (clip.performance.clone(), clip.midi_effects);
+    let (performance, effects) = (clip.performance.clone(), clip.skips_midi_effects);
     let mut h = rig(&mut clip);
     assert!(click_for_print(&mut h, &mut clip));
     assert_eq!(
-        (clip.performance.clone(), clip.midi_effects),
+        (clip.performance.clone(), clip.skips_midi_effects),
         (performance, effects)
     );
     assert!(!clip.history.can_undo(), "no clip-history step");
@@ -1228,11 +1211,17 @@ fn after_the_slide_out_nothing_of_the_pane_is_drawn_or_takes_a_click() {
     settle(&mut h, &mut clip);
     assert_eq!(GEOMETRY.try_get(&h.ctx, "pane"), None);
     let texts = painted_texts(&h);
-    assert!(!texts.iter().any(|t| t == "MIDI effects"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|t| t == "Clip skips other MIDI effects"),
+        "{texts:?}"
+    );
     for at in [range_knob, midi_effects] {
         click_at(&mut h, &mut clip, at);
     }
-    assert_eq!(clip.midi_effects, MidiEffects::Follow);
+    assert!(
+        clip.skips_midi_effects,
+        "the click on the checkbox did nothing"
+    );
     assert!(!clip.performance.enabled);
 }
 

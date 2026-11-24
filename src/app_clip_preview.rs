@@ -922,13 +922,13 @@ mod audition_performance_tests {
     }
 
     #[test]
-    fn the_audition_of_a_clip_whose_midi_effects_box_is_off_sends_on_expression_and_off_around_the_chain(
-    ) {
+    fn the_audition_of_a_clip_that_skips_midi_effects_sends_on_expression_and_off_around_the_chain()
+    {
         for bypass in [true, false] {
             let (mut app, clip) = auditioned(&[0.0]);
             let clip = clip_mut(&mut app, clip);
             if bypass {
-                clip.midi_effects = crate::midi_performance::MidiEffects::Bypass;
+                clip.performance.enabled = true;
             }
             let mut notes = Vec::clone(&clip.notes);
             notes[0].set_expression(NoteExpressionKind::Pan, 0.5);
