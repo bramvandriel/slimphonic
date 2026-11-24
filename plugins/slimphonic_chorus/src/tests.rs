@@ -296,8 +296,9 @@ fn sync_follows_the_song_position() {
 }
 
 /// A sine through a synced Classic chorus, the song jumping by `jump` beats a second in; the
-/// largest sample step after the start against the same run without the jump.
-fn steps_across_a_jump(jump: f64) -> (f32, f32, bool) {
+/// largest sample step after the start against the same run without the jump, the host's
+/// blocks `block` frames long.
+fn steps_across_a_jump(jump: f64, block: usize) -> (f32, f32, bool) {
     let frames = 96_000;
     let x = sine(1000.0, 0.5, frames);
     let run = |jump: f64| {
@@ -308,7 +309,7 @@ fn steps_across_a_jump(jump: f64) -> (f32, f32, bool) {
             &p,
             (&x, &x),
             &events,
-            &every(512, frames),
+            &every(block, frames),
             song(8.0, 120.0, 48_000, jump),
         )
         .0
@@ -325,14 +326,14 @@ fn steps_across_a_jump(jump: f64) -> (f32, f32, bool) {
 /// followed by chasing, not by a step in the delay.
 #[test]
 fn a_loop_wrap_does_not_step_the_delay() {
-    let (steady, jumped, differs) = steps_across_a_jump(-3.0);
+    let (steady, jumped, differs) = steps_across_a_jump(-3.0, 512);
     assert!(differs, "the wrap is heard");
     assert!(jumped < 1.5 * steady, "{jumped} against {steady}");
 }
 
 #[test]
 fn a_seek_does_not_step_the_delay() {
-    let (steady, jumped, differs) = steps_across_a_jump(1.5);
+    let (steady, jumped, differs) = steps_across_a_jump(1.5, 512);
     assert!(differs, "the seek is heard");
     assert!(jumped < 1.5 * steady, "{jumped} against {steady}");
 }
@@ -435,44 +436,122 @@ fn synced_whole_and_split_agree_within_minus_100_db() {
             render_with(&plugin(), (&x, &x), &events, cuts, song)
         };
         let whole = run(&[]);
-        for cuts in [
-            vec![1],
-            vec![15],
-            vec![16],
-            vec![17],
-            vec![64],
-            vec![53],
-            vec![700],
-            every(1, frames),
-            every(15, frames),
-            every(17, frames),
-            every(53, frames),
-            every(512, frames),
-            // The block size changes mid-run.
-            [
-                (17, 0, 10_000),
-                (1, 10_000, 10_500),
-                (53, 10_500, 20_000),
-                (16, 20_000, 30_000),
-                (700, 30_000, frames),
-            ]
-            .iter()
-            .flat_map(|&(block, from, to)| (from..to).step_by(block).skip(1))
-            .collect(),
-        ] {
-            let split = run(&cuts);
-            let (mut err, mut sig) = (0.0f64, 0.0f64);
-            for (w, s) in whole.0.iter().zip(&split.0) {
-                err += ((w - s) as f64).powi(2);
-                sig += (*w as f64).powi(2);
-            }
-            let level = db((err / sig).sqrt());
+        for cuts in hostile_cuts(frames) {
+            let level = error_db(&whole.0, &run(&cuts).0);
             assert!(
                 level < bound,
                 "ramp {inc}, cuts {:?}: {level:.1} dB",
                 &cuts[..cuts.len().min(3)]
             );
         }
+    }
+}
+
+/// The cuts a host might make: single cuts around a cell edge, every 1, 15, 17, 53 or 512
+/// frames, and a block size that changes mid-run.
+fn hostile_cuts(frames: usize) -> Vec<Vec<usize>> {
+    vec![
+        vec![1],
+        vec![15],
+        vec![16],
+        vec![17],
+        vec![64],
+        vec![53],
+        vec![700],
+        every(1, frames),
+        every(15, frames),
+        every(17, frames),
+        every(53, frames),
+        every(512, frames),
+        [
+            (17, 0, 10_000),
+            (1, 10_000, 10_500),
+            (53, 10_500, 20_000),
+            (16, 20_000, 30_000),
+            (700, 30_000, frames),
+        ]
+        .iter()
+        .flat_map(|&(block, from, to)| (from..to).step_by(block).skip(1))
+        .collect(),
+    ]
+}
+
+/// The error of `split` against `whole` relative to `whole`, in dB.
+fn error_db(whole: &[f32], split: &[f32]) -> f64 {
+    let (mut err, mut sig) = (0.0f64, 0.0f64);
+    for (w, s) in whole.iter().zip(split) {
+        err += ((w - s) as f64).powi(2);
+        sig += (*w as f64).powi(2);
+    }
+    db((err / sig).sqrt())
+}
+
+/// Blocks of 53 frames: the first block at or after the jump starts at frame 48 018, 2 frames
+/// into a 16-frame cell, so the jump is met mid-cell. The largest sample step stays what the
+/// same passage has without the jump.
+#[test]
+fn a_seek_that_lands_mid_cell_makes_no_step() {
+    assert_ne!(48_018 % 16, 0);
+    let (steady, jumped, differs) = steps_across_a_jump(1.5, 53);
+    println!("seek mid-cell: largest step {jumped} against {steady} without the jump");
+    assert!(differs, "the seek is heard");
+    assert!(jumped < 1.5 * steady, "{jumped} against {steady}");
+}
+
+/// The song wraps back 3 beats at frame 24 007 (7 frames into a cell), where the host starts a
+/// block (the tempo on the 2^-31 grid, as in the ramp case above, so no cut moves a position by
+/// a rounding). Cut the same run any other way around that block and the wet agrees to -100 dB.
+#[test]
+fn a_loop_wrap_inside_a_block_agrees_with_the_same_wrap_at_a_block_start() {
+    let (frames, wrap) = (48_000, 24_007);
+    let x = noise(23, frames);
+    let mut events = at_start(WET);
+    events.push(TimedEvent::Param(0, PARAM_SYNC, 1.0));
+    let run = |cuts: &[usize]| {
+        let mut cuts = cuts.to_vec();
+        cuts.push(wrap);
+        cuts.sort_unstable();
+        let song = song(8.5, DYADIC_BPM, wrap, -3.0);
+        render_with(&plugin(), (&x, &x), &events, &cuts, song)
+    };
+    let reference = run(&[]);
+    for cuts in hostile_cuts(frames) {
+        let level = error_db(&reference.0, &run(&cuts).0);
+        println!(
+            "wrap mid-cell, cuts {:?}: {level:.1} dB",
+            &cuts[..cuts.len().min(3)]
+        );
+        assert!(
+            level < -100.0,
+            "cuts {:?}: {level:.1} dB",
+            &cuts[..cuts.len().min(3)]
+        );
+    }
+}
+
+/// Sync switched on by an event at frame 24 007 (7 frames into a cell) while the song plays.
+#[test]
+fn sync_switched_on_mid_cell_agrees_whole_and_split() {
+    let frames = 48_000;
+    let x = noise(24, frames);
+    let mut events = at_start(WET);
+    events.push(TimedEvent::Param(24_007, PARAM_SYNC, 1.0));
+    let run = |cuts: &[usize]| {
+        let song = song(8.5, 120.0, usize::MAX, 0.0);
+        render_with(&plugin(), (&x, &x), &events, cuts, song)
+    };
+    let whole = run(&[]);
+    for cuts in hostile_cuts(frames) {
+        let level = error_db(&whole.0, &run(&cuts).0);
+        println!(
+            "sync on mid-cell, cuts {:?}: {level:.1} dB",
+            &cuts[..cuts.len().min(3)]
+        );
+        assert!(
+            level < -100.0,
+            "cuts {:?}: {level:.1} dB",
+            &cuts[..cuts.len().min(3)]
+        );
     }
 }
 

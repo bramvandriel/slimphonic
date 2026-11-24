@@ -18,9 +18,9 @@
 //! [`DEPTH_GLIDE_MS`] (the first depth, set before any audio, snaps).
 //!
 //! [`Chorus::set_clock`] gives the main sweep an external tempo line ([`Clock`]: cycles at the
-//! next frame and per frame, set at each cell start: [`Chorus::frames_to_next_cell`]): the phase follows it, a difference (play
-//! start, a seek) is chased the shortest way round at 0.75 to 1.25 times the clock's rate and
-//! never stepped, and the shimmer ignores it.
+//! next frame and per frame, set at each cell start: [`Chorus::frames_to_next_cell`]): the
+//! phase follows it, a difference (play start, a seek) is chased the shortest way round at 0.75
+//! to 1.25 times the clock's rate and never stepped, and the shimmer ignores it.
 //!
 //! [`Chorus::set`] edits the voicing of the same Type in place (the knobs) and fades to another
 //! Type: up to [`MAX_LAYERS`] voicings sound at once, each with a gain moving to 1 (the
@@ -351,8 +351,8 @@ impl Chorus {
         self.sweep.set(settings.clamped());
     }
 
-    /// Makes the main LFO follow `clock` (the plugin calls it once per segment, before
-    /// [`Self::process_with`] of that segment's frames), or run free at
+    /// Makes the main LFO follow `clock` (the caller sets it at each cell start, when
+    /// [`Self::frames_to_next_cell`] is [`CELL`], and processes from there), or run free at
     /// `rate_hz` again with `None`, from the phase it has reached, so nothing steps.
     ///
     /// While a clock is set the phase of each cell is the clock's line. A difference between the
@@ -360,11 +360,11 @@ impl Chorus {
     /// that is not a whole number of cycles) is chased the shortest way round at 0.75 to 1.25
     /// times the clock's rate, never stepped: half a cycle takes two cycles of the LFO. The
     /// depth scale reads the clock's rate, clamped to [`CLOCK_RATE_RANGE`]; above 40 Hz the phase
-    /// cannot keep up (it runs at most 50 Hz) and never locks. The clock is re-anchored each
-    /// call, so block cuts differ only by the `f64` rounding of the caller's line. The shimmer
-    /// ignores the clock. A clock that is not a finite forward line counts as `None`. Before any audio
-    /// the first clock just sets the phase. [`Self::advance`] moves the phase on at the clock's
-    /// rate.
+    /// cannot keep up (it runs at most 50 Hz) and never locks. A clock set at each cell start
+    /// makes block cuts drop out: only the `f64` rounding of the caller's line differs. The
+    /// shimmer ignores the clock. A clock that is not a finite forward line counts as `None`.
+    /// Before any audio the first clock just sets the phase. [`Self::advance`] moves the phase on
+    /// at the clock's rate.
     pub fn set_clock(&mut self, clock: Option<Clock>) {
         self.sweep.set_clock(clock);
     }

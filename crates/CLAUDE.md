@@ -159,8 +159,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   old out over `SWITCH_MS` (up to `MAX_LAYERS` = 3 at once, one render loop and one set of
   phases, frame-counted so block cuts stay exact; a fourth Type takes a silent layer, else the
   quietest). `advance` alone uses the closed-form skip. The sweep lives in
-  `sweep.rs`. `set_clock(Option<Clock>)`, once per segment before `process_with`
-  (`Clock`: LFO cycles at the segment's first frame, cycles per frame; a rate clamped to
+  `sweep.rs`. `set_clock(Option<Clock>)`, called at each cell start (`frames_to_next_cell() == CELL`), so
+  block cuts drop out (`Clock`: LFO cycles at the next frame, cycles per frame; a rate clamped to
   `CLOCK_RATE_RANGE` 0.01..40 Hz, which also bounds `rate_hz`, so a stopped synced plugin free-runs at its division's rate above 10 Hz): each cell's phase is the
   line's; a difference to the running phase (first clock after free-running, a seek, a loop
   wrap) is chased the shortest way at 0.75..1.25 x the rate, never stepped (half a cycle in two
