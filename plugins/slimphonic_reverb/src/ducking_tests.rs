@@ -292,7 +292,6 @@ fn the_reverb_renders_bit_identical_after_the_ducker_moved() {
     assert_eq!(sum, EXPECTED_SUM, "checksum {sum:#x}");
 }
 
-/// Re-pinned when `biquad`'s sections went to f64 (its damping shelves): -76 dB rms re the render.
 const EXPECTED_SUM: u64 = 0x681d_f38e_9fc8_d91f;
 
 /// A render through the two `DelayLine::read` callers the ducked pin never reaches: a predelay

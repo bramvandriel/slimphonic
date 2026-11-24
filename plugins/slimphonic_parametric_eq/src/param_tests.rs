@@ -70,9 +70,7 @@ pub(crate) fn render_hash(extra_setup: &[(u32, f64)], extra_events: &[(u32, f64)
 }
 
 /// The hash `render_hash(&[], &[])` gives: every band Stereo, both gains at 0 dB.
-/// Re-pin it only when the EQ's sound is meant to change. Last re-pinned when `biquad` went
-/// to f64 coefficients and state: the render moved by -73 dB re its RMS, the rounding noise of
-/// the old f32 sections.
+/// Re-pin it only when the EQ's sound is meant to change.
 pub(crate) const EQ_REFERENCE_HASH: u64 = 0x2ffe_35b1_2ac3_2918;
 
 pub(crate) fn channel_id(band: usize) -> u32 {

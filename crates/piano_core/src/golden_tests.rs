@@ -40,13 +40,6 @@
 //! and the damper pins reproduce the values they had before the first fix, bit for bit. The
 //! chorus pin did not move.
 
-//! `biquad`'s section went to f64 coefficients and state (and `warmth`'s DC blocker to f64
-//! state), which removed the f32 rounding noise a low corner added: all seven pins and the E6
-//! and F#6 pins of `damper_tests` moved. Rendered before and after, the four grand renders
-//! differ by at most -128 dB re peak, the mono grand ones by -119 dB, the piano's chorus voicing
-//! by -94 dB and the two electric ones by -87 dB rms re signal (their largest single sample
-//! -54 dB re peak, in a few isolated samples).
-
 use crate::manifest::SetKind;
 use crate::test_support::{NoiseSpec, ToneSet};
 use crate::{Caps, Engine, SoundSet};

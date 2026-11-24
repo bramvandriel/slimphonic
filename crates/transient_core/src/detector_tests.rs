@@ -208,14 +208,14 @@ fn low_band_hit_gain_db(attack: f32, low: f32) -> f32 {
 /// Hashes of `shape(params(a, s, 0.0), kick_loop(1000, 250, 8, 0))` taken before the high
 /// band's attack drove the low band: at Low 0 the low band has no gain at all.
 const LOW_0_HASHES: [(f32, f32, bool, u64); 8] = [
-    (100.0, 0.0, false, 0x84fc8e32bcc3b35f),
-    (100.0, 0.0, true, 0x097c0f19df03abe3),
-    (0.0, 100.0, false, 0xa0313b61c3b8f905),
-    (0.0, 100.0, true, 0xf4c2ef6b2a146e5b),
-    (100.0, 100.0, false, 0x312e5aba67481950),
-    (100.0, 100.0, true, 0x253cc8d85b0af050),
-    (-100.0, 50.0, false, 0x3b4ede8bc7320183),
-    (-100.0, 50.0, true, 0x3580b8eb3d0554ad),
+    (100.0, 0.0, false, 0x8106d931fdb44571),
+    (100.0, 0.0, true, 0x35def7366d4f49e4),
+    (0.0, 100.0, false, 0x8e8728365bcfffef),
+    (0.0, 100.0, true, 0xb41671f489582aef),
+    (100.0, 100.0, false, 0xf788e044aa9d4622),
+    (100.0, 100.0, true, 0x93e51f675da44bf7),
+    (-100.0, 50.0, false, 0xb5ec53a662268028),
+    (-100.0, 50.0, true, 0x9095a3e5afee3172),
 ];
 
 #[test]

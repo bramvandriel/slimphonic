@@ -371,8 +371,7 @@ fn the_playback_stage_is_bit_identical_to_the_one_before_oversampling_existed() 
     let mut w = Warmth::new(SR);
     process_blocks(&mut w, &mut l, &mut r, 0.7);
     // Hash of the output of the stage (re-pinned: warmth's make-up moved to a 32-frame grid
-    // (Bram, 2026-11-22); the per-sample follower's output differed by at most 1e-4 here; and the DC
-    // blocker's state went to f64, which moved the output by at most -133 dB re peak).
+    // (Bram, 2026-11-22); the per-sample follower's output differed by at most 1e-4 here).
     assert_eq!(fnv1a(&l, &r), 0x31956542e3a3c789);
 }
 

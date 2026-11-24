@@ -1062,12 +1062,16 @@ impl VoiceFilter {
 
     #[inline]
     fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let (mut l, mut r) = (l, r);
+        // f64 between the sections, so only the chain's two ends round.
+        let (mut l, mut r) = (f64::from(l), f64::from(r));
         for i in 0..self.count {
-            l = self.left[i].process(l);
-            r = self.right[i].process(r);
+            l = self.left[i].process_f64(l);
+            r = self.right[i].process_f64(r);
         }
-        (l, r)
+        (
+            biquad::narrow_without_subnormals(l),
+            biquad::narrow_without_subnormals(r),
+        )
     }
 }
 
@@ -1628,6 +1632,62 @@ impl VoicePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The nine sections of a voice's chain against an f64 direct-form-I chain of the same
+    /// coefficients: only the f32 audio at its two ends may differ.
+    #[test]
+    fn a_voice_filter_matches_an_f64_reference() {
+        let rate = 48_000.0;
+        let section = |kind, freq_hz, gain_db| {
+            BiquadCoeffs::from_params(
+                &FilterParams {
+                    kind,
+                    freq_hz,
+                    gain_db,
+                    q: biquad::BUTTERWORTH_Q,
+                },
+                rate,
+            )
+        };
+        let sections = [
+            section(FilterKind::HighPass, 20.0, 0.0),
+            section(FilterKind::HighPass, 30.0, 0.0),
+            section(FilterKind::LowShelf, 40.0, 6.0),
+            section(FilterKind::Peaking, 30.0, 6.0),
+            section(FilterKind::HighPass, 25.0, 0.0),
+            section(FilterKind::LowPass, 8_000.0, 0.0),
+            section(FilterKind::Peaking, 1_000.0, -4.0),
+            section(FilterKind::HighShelf, 6_000.0, 3.0),
+            section(FilterKind::LowPass, 12_000.0, 0.0),
+        ];
+        let mut filter = VoiceFilter::new(&sections);
+        // Direct form I, f64: one x history and one y history per section.
+        let mut history = [[0.0f64; 4]; VOICE_FILTER_SECTIONS];
+        let mut noise = 0x2545_f491_4f6c_dd1du64;
+        let (mut err, mut level) = (0.0f64, 0.0f64);
+        for i in 0..rate as usize {
+            noise ^= noise << 13;
+            noise ^= noise >> 7;
+            noise ^= noise << 17;
+            let x = ((noise >> 11) as f64 / (1u64 << 53) as f64 - 0.5) as f32;
+            let (out, _) = filter.process(x, x);
+            let mut v = f64::from(x);
+            for (c, h) in sections.iter().zip(&mut history) {
+                let y = c.b0 * v + c.b1 * h[0] + c.b2 * h[1] - c.a1 * h[2] - c.a2 * h[3];
+                *h = [v, h[0], y, h[2]];
+                v = y;
+            }
+            if i >= 24_000 {
+                err += (f64::from(out) - v).powi(2);
+                level += f64::from(x).powi(2);
+            }
+        }
+        let db = 10.0 * (err / level).log10();
+        assert!(
+            db <= -130.0,
+            "the voice filter's error is {db:.1} dB re the input"
+        );
+    }
 
     #[test]
     fn a_voice_filter_filters_only_its_own_voice() {

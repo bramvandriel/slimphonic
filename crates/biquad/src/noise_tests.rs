@@ -196,6 +196,30 @@ fn the_old_f32_section_would_fail_these_tests() {
     assert!(db > -80.0, "the f32 form's error is {db:.1} dB");
 }
 
+#[test]
+fn a_filter_fed_silence_emits_no_f32_subnormal() {
+    for (kind, freq_hz) in [(FilterKind::HighPass, 20.0), (FilterKind::LowPass, 20.0)] {
+        let mut f = Biquad::new(coeffs(kind, freq_hz, 0.0, 48_000.0));
+        f.process(1.0);
+        for i in 0..200_000 {
+            let y = f.process(0.0);
+            assert!(y == 0.0 || y.is_normal(), "{kind:?} sample {i}: {y:e}");
+        }
+        assert_eq!(
+            (f.z1, f.z2),
+            (0.0, 0.0),
+            "{kind:?}: the state never reaches zero"
+        );
+    }
+    // The cascade's narrowing does the same.
+    let mut band = BiquadCascade::new(coeffs(FilterKind::HighPass, 20.0, 0.0, 48_000.0), 4);
+    band.process(1.0);
+    for _ in 0..400_000 {
+        let y = band.process(0.0);
+        assert!(y == 0.0 || y.is_normal(), "{y:e}");
+    }
+}
+
 /// ns per sample: the old f32 form against the crate's section, 1e7 samples of noise, 20 Hz
 /// high-pass at 48 kHz, best of 5.
 #[test]

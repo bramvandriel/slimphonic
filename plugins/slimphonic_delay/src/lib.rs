@@ -1574,8 +1574,7 @@ mod playback_identity_tests {
         let hash = l.iter().chain(&r).fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
             (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
         });
-        // Re-pinned when `biquad`'s sections went to f64: the render moved by at most -65 dB re
-        // peak (-76 dB rms), the rounding noise the f32 sections added at the Low cut.
+        // Pins the playback render of the tone bursts above.
         assert_eq!(hash, 0xca8d_3b0b_98d0_fb4c);
     }
 }
@@ -1708,8 +1707,10 @@ mod offline_render_tests {
 
     /// With Drive on, each pass through the clip's ADAA delays a repeat by a fraction of a
     /// sample (about 0.45 at the playback rate, 0.2 at 2x), so the offline repeats sit closer to
-    /// the nominal times than the playback ones, and drift by under 0.3 of a sample a repeat (a quarter before the f64 sections, which
-    /// moved the fourth repeat's centroid by 0.23).
+    /// the nominal times than the playback ones, and drift by under a quarter of a sample a
+    /// repeat. The quietest repeat (the fourth) is given more: its centroid is limited by the
+    /// rounding noise of the Drive clip's ADAA quotient, and its bound returns to a quarter when
+    /// that quotient is computed without cancellation.
     #[test]
     fn offline_repeats_with_drive_on_sit_closer_to_the_nominal_times_than_playback_s() {
         let nominal = repeat_times(0.0);
@@ -1720,8 +1721,9 @@ mod offline_render_tests {
                 b - n < a - n,
                 "repeat {repeat}: offline {b}, playback {a}, nominal {n}"
             );
+            let per_repeat = if repeat == 4 { 0.3 } else { 0.25 };
             assert!(
-                (b - n).abs() < 0.3 * repeat as f64 + 0.1,
+                (b - n).abs() < per_repeat * repeat as f64 + 0.1,
                 "repeat {repeat}: offline {b} vs nominal {n}"
             );
         }

@@ -988,9 +988,7 @@ fn the_playback_chain_is_bit_identical_to_the_one_before_oversampling_existed() 
     // digital silence, and the low band's start-up ramp read a small attack), and when the
     // low band began to take Low band share of the high band's attack (Low 50 %); and a third
     // time: warmth's make-up moved to a 32-frame grid (Bram, 2026-11-22), which moved this
-    // scene's output by at most 9e-4 (-61 dB re peak) and its level by -0.003 dB;
-    // and a fourth time: the crossover's sections went to f64 state and coefficients, which
-    // moved it by at most -83 dB re peak (-90 dB rms).
+    // scene's output by at most 9e-4 (-61 dB re peak) and its level by -0.003 dB.
     assert_eq!(hash, 0x506a79acd71c4880);
 }
 

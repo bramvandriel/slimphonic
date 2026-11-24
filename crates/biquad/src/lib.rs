@@ -240,19 +240,22 @@ pub fn flush_denormal(x: f32) -> f32 {
     }
 }
 
-/// The f64 state's floor: far above f64's denormals (2e-308), far below f32's (1e-45). A flush
-/// is an error injected into the state, and a corner near DC multiplies it by the section's DC
-/// gain (1e4 at 38 Hz / 48 kHz, 1e7 at 10 Hz / 192 kHz): at 1e-15 a silent input would leave a
-/// stuck output near 1e-13. At 1e-60 that error stays under f32's range, so a decaying tail
-/// reaches exact digital silence at the f32 output before the flush ever acts.
+/// The f64 state's floor: far above f64's denormals (2e-308), far below f32's (1e-45).
+/// A section fed silence rings down to it and is then set to exact zero. Flushing ONE state
+/// alone would leave the other as the whole filter state, and near the floor that is a limit
+/// cycle (with silence in, `z2 = -a2 * y` and `z1` taken from it grow `y` by about 2 each
+/// step instead of decaying), so the pair is flushed together, only once both are below.
 pub const DENORMAL_FLOOR_F64: f64 = 1e-60;
 
+/// `y` as the f32 a caller receives: a magnitude below f32's smallest normal is exactly 0.0,
+/// so a host without flush-to-zero never hands an f32 subnormal downstream (one is a slow
+/// operand for every multiply after it).
 #[inline]
-fn flush_denormal_f64(x: f64) -> f64 {
-    if x.abs() < DENORMAL_FLOOR_F64 {
+pub fn narrow_without_subnormals(y: f64) -> f32 {
+    if y.abs() < f64::from(f32::MIN_POSITIVE) {
         0.0
     } else {
-        x
+        y as f32
     }
 }
 
@@ -289,19 +292,20 @@ impl Biquad {
     /// the one narrowing of the section.
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        self.process_f64(f64::from(x)) as f32
+        narrow_without_subnormals(self.process_f64(f64::from(x)))
     }
 
-    /// One sample of the standard DF2T recursion. State is flushed to
-    /// exact `0.0` below [`DENORMAL_FLOOR_F64`]: a filter fed silence decays
-    /// through the denormal range, which is catastrophically slow and a
-    /// classic cause of dropouts after minutes of quiet. Portable and
-    /// inaudible, unlike CPU flush-to-zero flags.
+    /// One sample of the standard DF2T recursion. The state is set to exact `0.0` once both
+    /// halves are below [`DENORMAL_FLOOR_F64`]: a filter fed silence would otherwise decay
+    /// through f64's denormal range, which is slow and a classic cause of dropouts after
+    /// minutes of quiet. Inaudible, and it does not depend on a CPU flush-to-zero flag.
     #[inline]
     pub fn process_f64(&mut self, x: f64) -> f64 {
         let y = self.coeffs.b0 * x + self.z1;
-        self.z1 = flush_denormal_f64(self.coeffs.b1 * x - self.coeffs.a1 * y + self.z2);
-        self.z2 = flush_denormal_f64(self.coeffs.b2 * x - self.coeffs.a2 * y);
+        let z1 = self.coeffs.b1 * x - self.coeffs.a1 * y + self.z2;
+        let z2 = self.coeffs.b2 * x - self.coeffs.a2 * y;
+        let quiet = z1.abs() < DENORMAL_FLOOR_F64 && z2.abs() < DENORMAL_FLOOR_F64;
+        (self.z1, self.z2) = if quiet { (0.0, 0.0) } else { (z1, z2) };
         y
     }
 
@@ -365,7 +369,7 @@ impl BiquadCascade {
         for stage in &mut self.stages[..self.stage_count] {
             y = stage.process_f64(y);
         }
-        y as f32
+        narrow_without_subnormals(y)
     }
 
     pub fn reset(&mut self) {

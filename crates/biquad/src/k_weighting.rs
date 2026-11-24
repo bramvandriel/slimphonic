@@ -85,7 +85,7 @@ impl KWeighting {
 
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        self.process_f64(x as f64) as f32
+        crate::narrow_without_subnormals(self.process_f64(x as f64))
     }
 
     #[inline]
