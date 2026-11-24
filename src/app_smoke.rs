@@ -597,7 +597,11 @@ mod tests {
     const BLOCK: usize = 512;
 
     fn app_on_fake() -> (SlimphonicApp, FakeDriver) {
-        let (backend, driver) = FakeBackend::new((48_000, 48_000));
+        app_on_fake_at(48_000)
+    }
+
+    fn app_on_fake_at(rate: u32) -> (SlimphonicApp, FakeDriver) {
+        let (backend, driver) = FakeBackend::new((rate, rate));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         (
             SlimphonicApp::new(egui::Context::default(), Some(engine), None),
@@ -640,24 +644,42 @@ mod tests {
         blocks_per_frame: usize,
         frames_after_play: bool,
     ) -> Measured {
-        let (mut app, driver) = app_on_fake();
+        smoke_run_at(
+            48_000,
+            BLOCK,
+            idle_before_build,
+            idle_before_play,
+            blocks_per_frame,
+            frames_after_play,
+        )
+    }
+
+    fn smoke_run_at(
+        rate: u32,
+        block: usize,
+        idle_before_build: usize,
+        idle_before_play: usize,
+        blocks_per_frame: usize,
+        frames_after_play: bool,
+    ) -> Measured {
+        let (mut app, driver) = app_on_fake_at(rate);
         let ctx = egui::Context::default();
         app.smoke = Some(SmokeRun::new(TEST_SECS));
         let shared = app.smoke.as_ref().unwrap().shared.clone();
-        driver.pump_blocks(idle_before_build, BLOCK);
+        driver.pump_blocks(idle_before_build, block);
         frame(&mut app, &ctx);
         assert_eq!(stage(&app), Stage::Built);
-        driver.pump_blocks(idle_before_play, BLOCK);
+        driver.pump_blocks(idle_before_play, block);
         frame(&mut app, &ctx);
         assert!(app.playing);
-        let (from, until) = measured_span(48_000, TEST_SECS);
+        let (from, until) = measured_span(rate, TEST_SECS);
         let (mut played, mut truth, mut blocks) = (0u64, 0.0f32, 0usize);
         while !shared.finished.load(Ordering::SeqCst) {
-            assert!(driver.pump(BLOCK));
+            assert!(driver.pump(block));
             if (from..until).contains(&played) {
                 truth = truth.max(crate::metering::linear_peak(&driver.output()));
             }
-            played += BLOCK as u64;
+            played += block as u64;
             blocks += 1;
             if blocks % blocks_per_frame == 0 {
                 if frames_after_play {
@@ -666,7 +688,7 @@ mod tests {
                     shared.finish_without_frames(Duration::ZERO);
                 }
             }
-            assert!(played < until + 200 * BLOCK as u64, "the run never ended");
+            assert!(played < until + 200 * block as u64, "the run never ended");
         }
         let ending = shared.ending.get().expect("the run ended with a summary");
         assert!(ending.line.contains("playing=true"), "{}", ending.line);
@@ -679,6 +701,21 @@ mod tests {
         Measured {
             peak_dbfs: ending.peak_dbfs,
             truth_dbfs: decibel::gain_to_db(truth),
+        }
+    }
+
+    /// Prints the smoke song's peak per block size and rate (run by hand).
+    #[test]
+    #[ignore]
+    fn print_the_smoke_peak_by_block_size_and_rate() {
+        for rate in [44_100u32, 48_000] {
+            for block in [256usize, 512, 1024] {
+                let m = smoke_run_at(rate, block, 0, 0, 1, true);
+                println!(
+                    "PEAK rate={rate} block={block} peak={:.2} truth={:.2}",
+                    m.peak_dbfs, m.truth_dbfs
+                );
+            }
         }
     }
 
