@@ -846,6 +846,8 @@ pub struct EffectSlot {
     /// `process()` — the GUI reads these instead of locking `processor`
     /// every frame (see `plugin_readouts`).
     pub readouts: Arc<crate::plugin_readouts::PluginReadouts>,
+    /// What the plugin's output is checked with after each `process()`.
+    pub audio_guard: crate::plugin_readouts::AudioGuard,
     /// Fixed capabilities of the hosted plugin, read once at
     /// construction so per-frame GUI code never locks `processor` for
     /// them. All `false` for a non-CLAP processor. The sidechain port
@@ -963,6 +965,7 @@ impl EffectSlot {
             note_input_busy: AtomicBool::new(false),
             restarts: AtomicU32::new(0),
             readouts: facts.readouts,
+            audio_guard: Default::default(),
             has_sidechain_port: AtomicBool::new(facts.has_sidechain_port),
             has_note_port: AtomicBool::new(facts.has_note_port),
             loads_files: facts.loads_files,
@@ -2108,6 +2111,8 @@ pub struct NoteTaps<'a> {
     pub lookup: &'a mut dyn FnMut(u64, &mut Vec<crate::note_log::TapEvent>) -> Option<u32>,
     /// `DropoutCounters::midi_events_dropped`.
     pub dropped: &'a AtomicU64,
+    /// `DropoutCounters::plugin_bad_audio`.
+    pub bad_audio: &'a AtomicU64,
     /// Changes on a Stop or a panic (`reset_generation + panic_generation`).
     pub epoch: u64,
     /// A seek was applied at the start of this block.
@@ -2496,6 +2501,7 @@ impl EffectChain {
             &mut NoteTaps {
                 lookup: &mut |_, _| None,
                 dropped: &UNCOUNTED_DROPS,
+                bad_audio: &UNCOUNTED_DROPS,
                 epoch: 0,
                 seeked: false,
             },
@@ -2594,6 +2600,13 @@ impl EffectChain {
                     run.timed(|processor| {
                         processor.process_with_sidechain(buffer, sidechain, channels, sample_rate)
                     });
+                    if slot
+                        .audio_guard
+                        .silence_if_not_finite(buffer, taps.bad_audio)
+                    {
+                        // The plugin's state may hold the NaN; the same reset a Stop gives.
+                        run.processor.reset();
+                    }
                     true
                 }
                 SlotVisit::Missed(_) => {

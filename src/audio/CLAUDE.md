@@ -36,6 +36,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/metering_tests.rs` | Test-only: level meters and the metronome: per-channel readings, clicks, count-in, the master chain. |
 | `audio/bus_routing_tests/note_timing_tests.rs` | Test-only: when notes reach an instrument: sample offsets, retriggers, catch-up onsets, live events, the segment scan. |
 | `audio/bus_routing_tests/realtime_safety_tests.rs` | Test-only: caught panics, dropout counters and no allocation on the audio thread. |
+| `audio/bus_routing_tests/bad_audio_tests.rs` | Test-only: a NaN or infinity from a plugin is silenced, counted (`plugin_bad_audio`) and the plugin reset. |
 | `audio/bus_routing_tests/reset_tests.rs` | Test-only: the reset handshake: a Stop resets every instrument, the acks the GUI waits for. |
 | `audio/bus_routing_tests/routing_tests.rs` | Test-only: the track graph: buses, fan-out, mute, edge gains, clipping, a reroute published with a removal. |
 | `audio/bus_routing_tests/tempo_map_tests.rs` | Test-only: the engine on a ramp map installed by the test: notes, loop wraps, installs, muted tracks, clock ticks and delayed transports at the frames `seconds_at` gives, serial and parallel. |
@@ -142,6 +143,13 @@ thread" means the callback and the graph's workers alike ("The parallel track
 graph" below):
 
 - The extra-output write of an Output Bus and the note forward of a MIDI Output Bus (`audio/hardware_bus.rs`) are loops over preallocated buffers (`ExtraOutputs`, `TaskScratch::note_scratch`, the wait-free `NoteOutQueue`), reading their `Published` targets by `try_lock` and borrowing them, never cloning an `Arc`.
+- A plugin's output is checked once where it comes back, never anywhere else: after an instrument's
+  `render` (`track_mix.rs`) and after an effect slot's `process_with_sidechain`
+  (`EffectChain::process_with_notes`), whatever the format and sandboxed or not. A NaN or an
+  infinity silences that plugin's whole block (not the dry input: a broken effect passing dry would
+  hide the fault and jump the level), counts `plugin_bad_audio` and calls the plugin's own `reset`
+  (`plugin_readouts::AudioGuard`); the Status bar says it once per run of bad blocks. The app's own
+  mixing, gains and clipping need no check: finite input gives finite output.
 - Song time (beats, seconds, frames) is converted only in `src/time.rs`, the one place that
   holds the rounding rule: a position in frames is the exact frame rounded half down, a
   length the difference of two rounded edges, floor only for a superset window.

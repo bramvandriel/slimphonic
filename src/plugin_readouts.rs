@@ -90,6 +90,61 @@ impl HostCalls {
     }
 }
 
+/// The host's check on what a plugin wrote: a NaN or an infinity must not travel on (into
+/// the next effect's feedback tank, a bus, the meters, a file). One per hosted instrument
+/// (`TrackHandle`) and per effect slot (`EffectSlot`), which is where every plugin's
+/// output, of every format and sandboxed or not, passes exactly once.
+#[derive(Default)]
+pub struct AudioGuard {
+    /// The last checked block was bad: a run of bad blocks is one episode.
+    in_episode: AtomicBool,
+    /// An episode began and the GUI has not reported it yet.
+    unreported: AtomicBool,
+}
+
+impl AudioGuard {
+    /// Audio thread, after the plugin wrote `block`: whether every sample is finite. One
+    /// pass the compiler vectorises: `x * 0.0` is 0 for a finite `x` and NaN otherwise,
+    /// and a NaN stays in the lane's sum.
+    pub fn is_finite(block: &[f32]) -> bool {
+        let mut lanes = [0.0f32; 8];
+        let (chunks, rest) = block.as_chunks::<8>();
+        for chunk in chunks {
+            for (lane, x) in lanes.iter_mut().zip(chunk) {
+                *lane += x * 0.0;
+            }
+        }
+        let tail: f32 = rest.iter().map(|x| x * 0.0).sum();
+        lanes.iter().sum::<f32>() + tail == 0.0
+    }
+
+    /// Audio thread, after the plugin wrote `block`: when a sample is not finite the whole
+    /// block becomes silence and `true` comes back, for the caller to reset the plugin
+    /// (its state, a delay's tank, may hold the NaN). Silence, not the dry input: a broken
+    /// effect that passed dry would hide the fault and jump the level. Counts the block in
+    /// `bad_blocks`; the first of a run of bad blocks also owes the user a message
+    /// (`take_report`). Allocates nothing, takes no lock.
+    pub fn silence_if_not_finite(&self, block: &mut [f32], bad_blocks: &AtomicU64) -> bool {
+        if Self::is_finite(block) {
+            if self.in_episode.load(Ordering::Relaxed) {
+                self.in_episode.store(false, Ordering::Relaxed);
+            }
+            return false;
+        }
+        block.fill(0.0);
+        bad_blocks.fetch_add(1, Ordering::Relaxed);
+        if !self.in_episode.swap(true, Ordering::Relaxed) {
+            self.unreported.store(true, Ordering::Release);
+        }
+        true
+    }
+
+    /// GUI thread: whether an episode began since the last call; reads and clears.
+    pub fn take_report(&self) -> bool {
+        self.unreported.swap(false, Ordering::AcqRel)
+    }
+}
+
 #[derive(Default)]
 pub struct PluginReadouts {
     /// The plugin's host callbacks so far (`HostCalls`).
@@ -903,6 +958,49 @@ impl DirtyParamCursor {
 
 #[cfg(test)]
 mod tests {
+    use super::AudioGuard;
+
+    #[test]
+    fn a_nan_or_an_infinity_at_any_position_is_not_finite() {
+        for len in [1usize, 7, 8, 9, 16, 21, 1024] {
+            assert!(AudioGuard::is_finite(&vec![0.25; len]));
+            for at in 0..len {
+                for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                    let mut block = vec![0.25; len];
+                    block[at] = bad;
+                    assert!(!AudioGuard::is_finite(&block), "{bad} at {at} of {len}");
+                }
+            }
+        }
+        assert!(AudioGuard::is_finite(&[]));
+    }
+
+    #[test]
+    fn finite_audio_passes_the_guard_bit_for_bit() {
+        let edge = [
+            0.0,
+            -0.0,
+            f32::MAX,
+            f32::MIN,
+            f32::MIN_POSITIVE,
+            1e-40,
+            -1e-40,
+            1.0,
+            -0.3,
+        ];
+        let original: Vec<f32> = (0..517)
+            .map(|i| edge[i % edge.len()] * [1.0, 0.5][i % 2])
+            .collect();
+        let mut block = original.clone();
+        let bad_blocks = AtomicU64::new(0);
+        let guard = AudioGuard::default();
+        assert!(!guard.silence_if_not_finite(&mut block, &bad_blocks));
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&block), bits(&original));
+        assert_eq!(bad_blocks.load(Ordering::Relaxed), 0);
+        assert!(!guard.take_report());
+    }
+
     #[test]
     fn host_call_rates_cover_the_last_full_second_and_stay_quiet_at_zero() {
         use super::{HostCall, HostCalls};

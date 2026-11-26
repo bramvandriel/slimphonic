@@ -385,6 +385,8 @@ pub struct TrackHandle {
     /// playhead). Replaced only by `set_instrument`; the audio thread
     /// never touches this mutex.
     pub(super) readouts: Mutex<Arc<crate::plugin_readouts::PluginReadouts>>,
+    /// What the instrument's output is checked with after each render.
+    pub audio_guard: crate::plugin_readouts::AudioGuard,
     /// The instrument's latency in samples, which the audio thread reads
     /// for delay compensation without any lock. Set before a new
     /// instrument is published (`set_instrument`) and refreshed through the
@@ -590,6 +592,7 @@ impl TrackHandle {
             host: Default::default(),
             live_events: crate::live_events::LiveEventQueue::new(),
             readouts: Mutex::new(Arc::new(Default::default())),
+            audio_guard: Default::default(),
             instrument_latency: AtomicU32::new(0),
             instrument_loads_files: AtomicBool::new(false),
             last_gain_l_bits: AtomicU32::new(f32::NAN.to_bits()),

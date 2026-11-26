@@ -179,12 +179,7 @@ impl RunShared {
                 line: format!("[smoke] no audio device; played nothing ({} s)", self.secs),
             };
         };
-        let counters: Vec<String> = engine
-            .dropouts()
-            .snapshot()
-            .iter()
-            .map(|(counter, value)| format!("{}={value}", counter.name))
-            .collect();
+        let counters = counter_fields(engine.dropouts());
         let peak_dbfs = engine.take_master_peak_hold_dbfs();
         let line = smoke_line(
             self.secs,
@@ -504,6 +499,15 @@ impl SlimphonicApp {
 }
 
 /// The `[smoke]` line; the backend leads the counters.
+/// Every dropout counter as `name=value`, the line's tail.
+fn counter_fields(dropouts: &crate::audio::DropoutCounters) -> Vec<String> {
+    dropouts
+        .snapshot()
+        .iter()
+        .map(|(counter, value)| format!("{}={value}", counter.name))
+        .collect()
+}
+
 fn smoke_line(
     secs: f64,
     playing: bool,
@@ -525,6 +529,14 @@ mod tests {
     fn the_smoke_line_names_the_backend() {
         let line = smoke_line(20.0, true, -6.0, "fake", &["late=0".to_string()]);
         assert!(line.contains("backend=fake late=0"), "{line}");
+    }
+
+    #[test]
+    fn the_smoke_line_lists_the_plugin_bad_audio_counter() {
+        let counters = crate::audio::DropoutCounters::default();
+        counters.plugin_bad_audio.store(3, Ordering::Relaxed);
+        let line = smoke_line(20.0, true, -6.0, "fake", &counter_fields(&counters));
+        assert!(line.contains("plugin_bad_audio=3"), "{line}");
     }
 
     #[test]

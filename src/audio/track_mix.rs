@@ -892,6 +892,13 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                     1.0,
                     &transport,
                 );
+                // Silence, not a dry pass (an instrument has none), and a reset like a Stop's.
+                if track
+                    .audio_guard
+                    .silence_if_not_finite(track_scratch, &dropouts.plugin_bad_audio)
+                {
+                    instrument.reset();
+                }
                 DropoutCounters::add(
                     &dropouts.midi_events_dropped,
                     instrument.take_dropped_events().min(u64::from(u32::MAX)) as u32,
@@ -1117,6 +1124,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             &mut crate::effects::NoteTaps {
                 lookup: &mut note_lookup,
                 dropped: &dropouts.midi_events_dropped,
+                bad_audio: &dropouts.plugin_bad_audio,
                 epoch: reset_generation.wrapping_add(panic_generation),
                 seeked,
             },
@@ -1322,6 +1330,7 @@ pub(super) fn render_master(
         &mut crate::effects::NoteTaps {
             lookup: &mut note_lookup,
             dropped: &dropouts.midi_events_dropped,
+            bad_audio: &dropouts.plugin_bad_audio,
             epoch: clock.reset_generation.wrapping_add(clock.panic_generation),
             seeked: clock.seeked,
         },

@@ -83,10 +83,14 @@ pub struct DropoutCounters {
     /// Calls a sandboxed plugin's slot did not send its host child, which was a whole ring
     /// behind; their frames play as input. Added by the GUI, as above.
     pub sandbox_skipped_calls: AtomicU64,
+    /// Blocks in which a plugin (an instrument or an effect, whatever its format) wrote a
+    /// NaN or an infinity: that plugin's whole block was silenced and the plugin reset
+    /// (`plugin_readouts::AudioGuard`).
+    pub plugin_bad_audio: AtomicU64,
 }
 
 /// How many counters there are; `named` returns exactly this many.
-const COUNTER_COUNT: usize = 22;
+const COUNTER_COUNT: usize = 23;
 
 /// What the CPU popup's four default readings are called and mean.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -292,6 +296,10 @@ impl DropoutCounters {
             (
                 Counter::new("sandbox_skipped_calls", Loss(OtherAudio)),
                 &self.sandbox_skipped_calls,
+            ),
+            (
+                Counter::new("plugin_bad_audio", Loss(OtherAudio)).gap_offline(),
+                &self.plugin_bad_audio,
             ),
         ]
     }

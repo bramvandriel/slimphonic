@@ -46,6 +46,7 @@ fn service_slot(
     let news = slot.with_native_gui_mut(|gui| gui.take_child_news());
     let fallback = "it now plays dry. Restart it from its slot";
     count_child_news(news, &slot.display_name, fallback, dropouts, failures);
+    report_bad_audio(&slot.audio_guard, &slot.display_name, failures);
     slot.with_native_gui_mut(|gui| gui.raise_owed_restart());
     let bits = slot.readouts.take_attention();
     if bits & !ATTENTION_RESTART != 0 {
@@ -76,6 +77,20 @@ fn count_child_news(
     }
     if let Some(failure) = news.failed {
         failures.push(format!("{name} {}; {fallback}.", failure.describe()));
+    }
+}
+
+/// A plugin whose output had a NaN or an infinity: the audio thread silenced it and reset it
+/// (`AudioGuard`); said once per episode, never once per block.
+fn report_bad_audio(
+    guard: &crate::plugin_readouts::AudioGuard,
+    name: &str,
+    failures: &mut Vec<String>,
+) {
+    if guard.take_report() {
+        failures.push(format!(
+            "{name} produced invalid audio; it was silenced and reset."
+        ));
     }
 }
 
@@ -193,6 +208,7 @@ impl SlimphonicApp {
             let news = track.track.with_native_gui_mut(|gui| gui.take_child_news());
             let fallback = "it is now silent. Restart it from its editor window";
             count_child_news(news, name, fallback, dropouts, &mut failures);
+            report_bad_audio(&track.track.audio_guard, name, &mut failures);
             track
                 .track
                 .with_native_gui_mut(|gui| gui.raise_owed_restart());
@@ -424,6 +440,27 @@ mod tests {
     use super::*;
     use crate::{clap_host, effects, AnyPluginInfo, InstrumentKind};
     use std::sync::Arc;
+
+    #[test]
+    fn the_status_line_reports_it_once_per_episode() {
+        let guard = crate::plugin_readouts::AudioGuard::default();
+        let bad_blocks = AtomicU64::new(0);
+        let mut failures = Vec::new();
+        for _ in 0..5 {
+            guard.silence_if_not_finite(&mut [f32::NAN, 1.0], &bad_blocks);
+            report_bad_audio(&guard, "Echo", &mut failures);
+        }
+        assert_eq!(bad_blocks.load(Ordering::Relaxed), 5);
+        assert_eq!(
+            failures,
+            ["Echo produced invalid audio; it was silenced and reset."]
+        );
+        // A clean block ends the episode; the next bad one is a new report.
+        guard.silence_if_not_finite(&mut [0.5, 1.0], &bad_blocks);
+        guard.silence_if_not_finite(&mut [f32::INFINITY], &bad_blocks);
+        report_bad_audio(&guard, "Echo", &mut failures);
+        assert_eq!(failures.len(), 2);
+    }
 
     /// A synth parameter an Automation track targets is PRESENT while
     /// stopped, PLAYING while playing, OVERRIDING once the user takes it

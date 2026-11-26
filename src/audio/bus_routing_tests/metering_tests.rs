@@ -524,8 +524,10 @@ fn the_master_meter_recovers_after_inf_and_nan() {
     for kind in [1, 2] {
         glitch.store(kind, Ordering::Relaxed);
         render_many(&harness, 256, 30);
-        assert!(harness.master_level_dbfs.get().is_finite(), "kind {kind}");
-        assert!(harness.master_level_lufs.get().is_finite(), "kind {kind}");
+        // The host silences the plugin's block (`AudioGuard`), so the Master hears silence:
+        // a very low reading, never a NaN.
+        assert!(!harness.master_level_dbfs.get().is_nan(), "kind {kind}");
+        assert!(!harness.master_level_lufs.get().is_nan(), "kind {kind}");
     }
     glitch.store(0, Ordering::Relaxed);
     render_many(&harness, 256, 400);
