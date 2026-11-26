@@ -81,7 +81,7 @@ conversation, not ad hoc descriptions like "the left panel":
   (no separator) over four tabs on `widgets::tab_strip` (touching, one
   shared border between neighbours; the top of the strip level with the
   Tracks pane's separator line): Samples, Instruments (its "Discovered" grouped by
-  `PluginCategory`, "Native" flat), Effects (grouped by CLAP category, after a flat "MIDI
+  `PluginCategory`, "Native" flat), Effects (grouped by `EffectGroup`, Vocal among them, the user's choice else the CLAP category, after a flat "MIDI
   effects" section ahead of Native: every installed plugin `PluginPrefs::kind_of` calls a MIDI
   effect, the bundled Arpeggiatore and third-party alike; its From web lists `midi-effect`
   entries too; a filter flattens both), Clips (every droppable library
@@ -128,8 +128,8 @@ conversation, not ad hoc descriptions like "the left panel":
   a file adds a track with it (`with_sample_tree` finds a folder's tree, library or service).
   A From web row whose plugin is installed (an update waiting) drags onto a track like
   Instruments/Effects rows do (`web_tab.rs`). Both tabs draw through one path: `PluginSection { title,
-  plugins, grouped }` per section, `Grouping { labels, group_of }` per tab (Effects: CLAP
-  category, both sections; Instruments: `plugin_prefs::PluginPrefs::category_of`, Discovered
+  plugins, grouped }` per section, `Grouping { labels, group_of }` per tab (Effects:
+  `PluginPrefs::effect_group_of`, both sections; Instruments: `plugin_prefs::PluginPrefs::category_of`, Discovered
   only), `PluginListCtx` for the shared arguments, header ids salted per tab; the UI only
   calls the resolver. The Instruments and Effects tabs list "Native" (a plugin loaded from a
   bundled plugin's own directory, `AnyPluginInfo::is_bundled`, never by its "Slim " name),
@@ -152,7 +152,7 @@ conversation, not ad hoc descriptions like "the left panel":
   submenu on a non-bundled plugin (Instrument, Audio effect, MIDI effect, the current one
   checked, and "Use default (<label>)" while the user's own choice is set: for a plugin the
   scan files under the wrong kind, as a VST3 MIDI effect), a Category
-  submenu on a non-bundled instrument (every category, the current one checked, and "Use
+  submenu on a non-bundled instrument or audio effect (every category or effect group, the current one checked, and "Use
   default (<label>)" while the user's own choice is set; a deferred `PluginRowActions`
   action like Hide), plus Uninstall when Slimphonic installed it (`WebCatalog::record_for_path`); the Manual/Website/Support
   links left these tabs. Neither tab browses folders: the scan, the catalogue installer and

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::platform::os::Os;
+use crate::plugin_category::EffectGroup;
 use crate::plugin_format::{HostedKind, InFileId, PluginFormat, ScannedPlugin};
 use crate::plugin_library::{LibraryScan, ScanCache, ScanSafety};
 use crate::plugin_source::PluginSource;
@@ -157,7 +158,7 @@ impl ClapPluginInfo {
         let categories: Vec<String> = self
             .features
             .iter()
-            .filter(|f| CATEGORY_FEATURES.contains(&f.as_str()))
+            .filter(|f| is_category_feature(f))
             .map(|f| f.replace('-', " "))
             .collect();
         if categories.is_empty() {
@@ -177,7 +178,7 @@ impl ClapPluginInfo {
         self.features
             .iter()
             .map(String::as_str)
-            .find(|f| CATEGORY_FEATURES.contains(f))
+            .find(|f| is_category_feature(f))
     }
 }
 
@@ -218,7 +219,7 @@ impl ScannedPlugin for ClapPluginInfo {
     fn features(&self) -> &[String] {
         &self.features
     }
-    fn effect_group(&self) -> &'static str {
+    fn effect_group(&self) -> EffectGroup {
         category_group_label(self.category())
     }
 }
@@ -261,47 +262,44 @@ pub const CATEGORY_FEATURES: &[&str] = &[
     "mastering",
 ];
 
-/// The group labels `category_group_label` can return, in the order the
-/// Effects tab lists them.
-pub const CATEGORY_GROUPS: &[&str] = &[
-    "Reverb",
-    "Delay",
-    "EQ and filters",
-    "Dynamics",
-    "Distortion",
-    "Modulation",
-    "Pitch and time",
-    "Utility and mixing",
-    "Other",
-];
+/// Features seen in the wild that CLAP's header does not list but that say what a plugin
+/// does (TAL-Vocoder declares "vocoder"). Accepted beside `CATEGORY_FEATURES`, which stays the
+/// header's mirror.
+const EXTRA_CATEGORY_FEATURES: &[&str] = &["vocoder"];
 
-/// The Browser's Effects-tab section a category belongs to, so a dozen
+fn is_category_feature(feature: &str) -> bool {
+    CATEGORY_FEATURES.contains(&feature) || EXTRA_CATEGORY_FEATURES.contains(&feature)
+}
+
+/// The Browser's Effects-tab group a category belongs to, so a dozen
 /// features do not become a dozen one-plugin sections. Plugins without a
-/// category are "Other".
-pub fn category_group_label(category: Option<&str>) -> &'static str {
+/// category are Other.
+pub(crate) fn category_group_label(category: Option<&str>) -> EffectGroup {
     match category {
-        Some("reverb") => "Reverb",
-        Some("delay") => "Delay",
-        Some("equalizer") | Some("filter") | Some("de-esser") => "EQ and filters",
+        Some("reverb") => EffectGroup::Reverb,
+        Some("delay") => EffectGroup::Delay,
+        Some("equalizer") | Some("filter") => EffectGroup::EqAndFilters,
         Some("compressor")
         | Some("expander")
         | Some("gate")
         | Some("limiter")
-        | Some("transient-shaper") => "Dynamics",
-        Some("distortion") | Some("glitch") => "Distortion",
-        Some("chorus") | Some("flanger") | Some("phaser") | Some("tremolo") => "Modulation",
+        | Some("transient-shaper") => EffectGroup::Dynamics,
+        Some("distortion") | Some("glitch") => EffectGroup::Distortion,
+        Some("chorus") | Some("flanger") | Some("phaser") | Some("tremolo") => {
+            EffectGroup::Modulation
+        }
         Some("pitch-shifter")
-        | Some("pitch-correction")
         | Some("frequency-shifter")
         | Some("phase-vocoder")
-        | Some("granular") => "Pitch and time",
+        | Some("granular") => EffectGroup::PitchAndTime,
+        Some("vocoder") | Some("pitch-correction") | Some("de-esser") => EffectGroup::Vocal,
         Some("utility")
         | Some("analyzer")
         | Some("restoration")
         | Some("mixing")
         | Some("mastering")
-        | Some("multi-effects") => "Utility and mixing",
-        _ => "Other",
+        | Some("multi-effects") => EffectGroup::UtilityAndMixing,
+        _ => EffectGroup::Other,
     }
 }
 
@@ -598,12 +596,30 @@ mod tests {
 
     #[test]
     fn every_category_maps_to_a_listed_group() {
-        for category in CATEGORY_FEATURES {
+        for category in CATEGORY_FEATURES.iter().chain(EXTRA_CATEGORY_FEATURES) {
             let group = category_group_label(Some(category));
-            assert!(CATEGORY_GROUPS.contains(&group), "{category} -> {group}");
+            assert!(EffectGroup::ALL.contains(&group), "{category} -> {group:?}");
         }
-        assert_eq!(category_group_label(None), "Other");
-        assert_eq!(CATEGORY_GROUPS.last(), Some(&"Other"));
+        assert_eq!(category_group_label(None), EffectGroup::Other);
+        assert_eq!(EffectGroup::ALL.last(), Some(&EffectGroup::Other));
+    }
+
+    #[test]
+    fn a_vocoder_pitch_corrector_and_de_esser_list_under_vocal() {
+        let group = |features: &[&str]| {
+            ClapPluginInfo {
+                features: features.iter().map(|f| f.to_string()).collect(),
+                ..Default::default()
+            }
+            .effect_group()
+        };
+        assert_eq!(group(&["audio-effect", "vocoder"]), EffectGroup::Vocal);
+        assert_eq!(
+            group(&["audio-effect", "mono", "stereo", "pitch-correction"]),
+            EffectGroup::Vocal
+        );
+        assert_eq!(group(&["audio-effect", "de-esser"]), EffectGroup::Vocal);
+        assert_eq!(group(&["audio-effect", "reverb"]), EffectGroup::Reverb);
     }
 
     #[test]

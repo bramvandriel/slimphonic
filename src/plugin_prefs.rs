@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::app_web_catalog::dedupe_formats;
-use crate::plugin_category::{metadata_category, resolve, PluginCategory};
+use crate::plugin_category::{metadata_category, resolve, EffectGroup, PluginCategory};
 use crate::plugin_format::{HostedKind, PluginFormat};
 use crate::plugin_key::PluginKey;
 use crate::settings;
@@ -62,6 +62,8 @@ pub(crate) struct PluginPrefs {
     curated: HashMap<PluginKey, PluginCategory>,
     /// The user's own category choices, stored under the key of the row they were made on.
     overrides: HashMap<PluginKey, PluginCategory>,
+    /// The user's own Effects-tab group choices, stored under the key of the row they were made on.
+    effect_overrides: HashMap<PluginKey, EffectGroup>,
     /// The catalogue's curated kinds: its `midi-effect` entries, which a scan cannot always
     /// tell (a VST3 has no MIDI effect class).
     curated_kinds: HashMap<PluginKey, HostedKind>,
@@ -133,6 +135,11 @@ impl PluginPrefs {
             .iter()
             .filter_map(|(key, id)| Some((PluginKey::parse(key)?, PluginCategory::from_id(id)?)))
             .collect();
+        self.effect_overrides = saved
+            .effect_categories
+            .iter()
+            .filter_map(|(key, id)| Some((PluginKey::parse(key)?, EffectGroup::from_id(id)?)))
+            .collect();
         self.kind_overrides = saved
             .kinds
             .iter()
@@ -165,6 +172,14 @@ impl PluginPrefs {
                 .iter()
                 .filter(|(key, id)| {
                     PluginKey::parse(key).is_none() || PluginCategory::from_id(id).is_none()
+                })
+                .map(|(key, id)| (key.clone(), id.clone()))
+                .collect(),
+            effect_categories: saved
+                .effect_categories
+                .iter()
+                .filter(|(key, id)| {
+                    PluginKey::parse(key).is_none() || EffectGroup::from_id(id).is_none()
                 })
                 .map(|(key, id)| (key.clone(), id.clone()))
                 .collect(),
@@ -207,6 +222,12 @@ impl PluginPrefs {
                 .iter()
                 .map(|(key, category)| (key.to_string(), category.id().to_string())),
         );
+        let mut effect_categories = self.unread.effect_categories.clone();
+        effect_categories.extend(
+            self.effect_overrides
+                .iter()
+                .map(|(key, group)| (key.to_string(), group.id().to_string())),
+        );
         let mut kinds = self.unread.kinds.clone();
         kinds.extend(
             self.kind_overrides
@@ -223,6 +244,7 @@ impl PluginPrefs {
             hidden: sorted(&self.user_hidden, &self.unread.hidden),
             unhidden: sorted(&self.unhidden, &self.unread.unhidden),
             categories,
+            effect_categories,
             kinds,
             gui_scales,
             keys_to_plugin: sorted(&self.keys_to_plugin, &self.unread.keys_to_plugin),
@@ -332,6 +354,38 @@ impl PluginPrefs {
             None => self.overrides.remove(key),
         };
         self.save()
+    }
+
+    /// Files the effect with this key under `group`, or with `None` back under its default
+    /// (both of its keys' choices go), saved at once.
+    pub(crate) fn set_effect_group(
+        &mut self,
+        key: &PluginKey,
+        group: Option<EffectGroup>,
+    ) -> Result<(), String> {
+        if let Some(alias) = self.aliases.alias(key) {
+            self.unread.effect_categories.remove(&alias.to_string());
+            self.effect_overrides.remove(&alias);
+        }
+        // A newer build's group for this plugin is replaced by this choice.
+        self.unread.effect_categories.remove(&key.to_string());
+        match group {
+            Some(g) => self.effect_overrides.insert(key.clone(), g),
+            None => self.effect_overrides.remove(key),
+        };
+        self.save()
+    }
+
+    /// The user's own Effects-tab group for this plugin, if they picked one.
+    pub(crate) fn effect_group_override(&self, plugin: &AnyPluginInfo) -> Option<EffectGroup> {
+        self.lookup(|k| self.effect_overrides.get(k), &plugin.key())
+            .copied()
+    }
+
+    /// The group an effect is listed under: the user's choice, else its metadata's.
+    pub(crate) fn effect_group_of(&self, plugin: &AnyPluginInfo) -> EffectGroup {
+        self.effect_group_override(plugin)
+            .unwrap_or_else(|| plugin.effect_group())
     }
 
     /// The user's own category for this plugin, if they picked one.
@@ -718,6 +772,83 @@ mod tests {
         });
     }
 
+    fn surge_vst3_effect() -> AnyPluginInfo {
+        AnyPluginInfo::from_arc(Arc::new(crate::vst3_host::Vst3PluginInfo {
+            so_path: "/usr/lib/vst3/Surge XT.vst3".into(),
+            class_id: SURGE_VST3,
+            name: "Surge XT".into(),
+            is_instrument: false,
+            sub_categories: "Fx".into(),
+            replaces: Vec::new(),
+        }))
+    }
+
+    #[test]
+    fn a_vst3_effect_can_be_filed_under_a_group() {
+        crate::settings::with_temp_config_home(|| {
+            let mut prefs = prefs();
+            let vst3 = surge_vst3_effect();
+            let clap = clap(SURGE_CLAP, &["audio-effect"]);
+            assert_eq!(prefs.effect_group_of(&vst3), EffectGroup::Other);
+            prefs
+                .set_effect_group(&vst3.key(), Some(EffectGroup::Vocal))
+                .unwrap();
+            assert_eq!(prefs.effect_group_of(&vst3), EffectGroup::Vocal);
+            assert_eq!(
+                prefs.effect_group_of(&clap),
+                EffectGroup::Vocal,
+                "the other face"
+            );
+            assert_eq!(
+                crate::settings::load_plugin_prefs().effect_categories.len(),
+                1
+            );
+            // A choice on the CLAP face replaces the VST3 face's.
+            prefs
+                .set_effect_group(&clap.key(), Some(EffectGroup::Reverb))
+                .unwrap();
+            assert_eq!(prefs.effect_group_of(&vst3), EffectGroup::Reverb);
+            assert_eq!(
+                crate::settings::load_plugin_prefs().effect_categories.len(),
+                1
+            );
+            prefs.set_effect_group(&vst3.key(), None).unwrap();
+            assert_eq!(prefs.effect_group_override(&clap), None);
+            assert!(crate::settings::load_plugin_prefs()
+                .effect_categories
+                .is_empty());
+        });
+    }
+
+    #[test]
+    fn saved_effect_rows_with_an_unknown_group_survive_a_save() {
+        crate::settings::with_temp_config_home(|| {
+            let mut prefs = prefs();
+            prefs.apply_saved(&settings::PluginPrefsState {
+                effect_categories: [
+                    ("clap:org.x.z".to_string(), "karaoke".to_string()),
+                    ("clap:org.x.y".to_string(), "reverb".to_string()),
+                ]
+                .into(),
+                ..Default::default()
+            });
+            assert_eq!(prefs.effect_overrides.len(), 1);
+            prefs
+                .set_hidden(&clap("org.q.r", &["audio-effect"]).key(), true)
+                .unwrap();
+            let file = crate::settings::load_plugin_prefs();
+            assert_eq!(file.effect_categories["clap:org.x.z"], "karaoke");
+            assert_eq!(file.effect_categories["clap:org.x.y"], "reverb");
+            // A choice made here replaces the row it was made on.
+            let newer = clap("org.x.z", &["audio-effect"]);
+            prefs
+                .set_effect_group(&newer.key(), Some(EffectGroup::Vocal))
+                .unwrap();
+            let file = crate::settings::load_plugin_prefs();
+            assert_eq!(file.effect_categories["clap:org.x.z"], "vocal");
+        });
+    }
+
     #[test]
     fn saved_overrides_load_and_bad_rows_are_ignored() {
         let mut prefs = prefs();
@@ -756,6 +887,7 @@ mod tests {
                     ("clap:org.x.y".to_string(), "keys".to_string()),
                 ]
                 .into(),
+                effect_categories: Default::default(),
                 kinds: [("lv2:urn:k".to_string(), "effect".to_string())].into(),
                 gui_scales: [("lv2:urn:z".to_string(), 125)].into(),
                 keys_to_plugin: vec!["lv2:urn:k".to_string()],

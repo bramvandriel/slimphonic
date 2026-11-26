@@ -3263,3 +3263,13 @@ release tag whose source includes the vendored Link, asio and the shim.
   inside, its caption reads the division; the default piano roll window is 760 x 640 so the pane
   needs no scroll. Account: `docs/session-model.md`, "MIDI clip performance"; `docs/ui-layout.md`,
   "The piano roll's performance panel".
+
+## Effects "Vocal" group and effect categories
+
+Decided (Bram, 2026-11-26): TAL-Vocoder and Graillon were lost in Other, so the Effects tab has a
+Vocal group (`EffectGroup`, `plugin_category.rs`) for `vocoder` (a non-standard CLAP feature
+TAL declares, kept in `EXTRA_CATEGORY_FEATURES` beside the header mirror), `pitch-correction` and
+`de-esser`. Any non-bundled audio effect, CLAP, VST3 or LADSPA, takes the same right-click
+Category menu as instruments (one generic `category_menu`); the choice is saved in
+`settings.json` as `plugin_effect_categories`, aliases and unread rows handled as for
+instruments. No catalogue curation for effects.

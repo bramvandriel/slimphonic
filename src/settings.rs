@@ -105,6 +105,9 @@ struct SettingsFile {
     /// The user's own category per plugin (`PluginKey` string to `PluginCategory` id).
     #[serde(default)]
     plugin_categories: std::collections::BTreeMap<String, String>,
+    /// The user's own Effects-tab group per effect (`PluginKey` string to `EffectGroup` id).
+    #[serde(default)]
+    plugin_effect_categories: std::collections::BTreeMap<String, String>,
     /// The user's own kind per plugin (`PluginKey` string to `HostedKind::label`), for a
     /// plugin the scan files under the wrong one.
     #[serde(default)]
@@ -380,6 +383,7 @@ pub(crate) struct PluginPrefsState {
     pub hidden: Vec<String>,
     pub unhidden: Vec<String>,
     pub categories: std::collections::BTreeMap<String, String>,
+    pub effect_categories: std::collections::BTreeMap<String, String>,
     pub kinds: std::collections::BTreeMap<String, String>,
     pub gui_scales: std::collections::BTreeMap<String, u16>,
     pub keys_to_plugin: Vec<String>,
@@ -1223,6 +1227,7 @@ pub(crate) fn load_plugin_prefs() -> PluginPrefsState {
         hidden: file.hidden_plugins,
         unhidden: file.unhidden_plugins,
         categories: file.plugin_categories,
+        effect_categories: file.plugin_effect_categories,
         kinds: file.plugin_kinds,
         gui_scales: file.plugin_gui_scales,
         keys_to_plugin: file.plugin_keys_to_plugin,
@@ -1250,6 +1255,7 @@ pub(crate) fn save_plugin_prefs(state: &PluginPrefsState) -> Result<(), String> 
         file.hidden_plugins = state.hidden.clone();
         file.unhidden_plugins = state.unhidden.clone();
         file.plugin_categories = state.categories.clone();
+        file.plugin_effect_categories = state.effect_categories.clone();
         file.plugin_kinds = state.kinds.clone();
         file.plugin_gui_scales = state.gui_scales.clone();
         file.plugin_keys_to_plugin = state.keys_to_plugin.clone();
@@ -1784,6 +1790,7 @@ mod tests {
                 hidden: vec!["clap:com.example.a".into(), "ladspa:1773".into()],
                 unhidden: vec!["ladspa:2601".into()],
                 categories: [("clap:com.example.b".to_string(), "fm".to_string())].into(),
+                effect_categories: [("clap:com.example.h".to_string(), "vocal".to_string())].into(),
                 kinds: [("clap:com.example.g".to_string(), "midi-effect".to_string())].into(),
                 gui_scales: [("vst3:00112233445566778899aabbccddeeff".to_string(), 125)].into(),
                 keys_to_plugin: vec!["clap:com.example.c".into()],

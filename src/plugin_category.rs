@@ -94,6 +94,92 @@ impl PluginCategory {
     }
 }
 
+/// One Effects-tab group. A CLAP feature maps to one (`clap_host::category_group_label`); VST3
+/// and LADSPA effects start in Other, and the user can re-file any non-bundled effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum EffectGroup {
+    Reverb,
+    Delay,
+    EqAndFilters,
+    Dynamics,
+    Distortion,
+    Modulation,
+    PitchAndTime,
+    Vocal,
+    UtilityAndMixing,
+    Other,
+}
+
+impl EffectGroup {
+    /// Every group in Browser order.
+    pub(crate) const ALL: [EffectGroup; 10] = [
+        EffectGroup::Reverb,
+        EffectGroup::Delay,
+        EffectGroup::EqAndFilters,
+        EffectGroup::Dynamics,
+        EffectGroup::Distortion,
+        EffectGroup::Modulation,
+        EffectGroup::PitchAndTime,
+        EffectGroup::Vocal,
+        EffectGroup::UtilityAndMixing,
+        EffectGroup::Other,
+    ];
+
+    /// `ALL`'s labels, the Effects tab's group headers in order.
+    pub(crate) const LABELS: [&'static str; 10] = {
+        let mut labels = [""; 10];
+        let mut i = 0;
+        while i < labels.len() {
+            labels[i] = Self::ALL[i].label();
+            i += 1;
+        }
+        labels
+    };
+
+    /// The stable id the settings file uses.
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            EffectGroup::Reverb => "reverb",
+            EffectGroup::Delay => "delay",
+            EffectGroup::EqAndFilters => "eq-and-filters",
+            EffectGroup::Dynamics => "dynamics",
+            EffectGroup::Distortion => "distortion",
+            EffectGroup::Modulation => "modulation",
+            EffectGroup::PitchAndTime => "pitch-and-time",
+            EffectGroup::Vocal => "vocal",
+            EffectGroup::UtilityAndMixing => "utility-and-mixing",
+            EffectGroup::Other => "other",
+        }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            EffectGroup::Reverb => "Reverb",
+            EffectGroup::Delay => "Delay",
+            EffectGroup::EqAndFilters => "EQ and filters",
+            EffectGroup::Dynamics => "Dynamics",
+            EffectGroup::Distortion => "Distortion",
+            EffectGroup::Modulation => "Modulation",
+            EffectGroup::PitchAndTime => "Pitch and time",
+            EffectGroup::Vocal => "Vocal",
+            EffectGroup::UtilityAndMixing => "Utility and mixing",
+            EffectGroup::Other => "Other",
+        }
+    }
+
+    pub(crate) fn from_id(id: &str) -> Option<EffectGroup> {
+        Self::ALL.into_iter().find(|g| g.id() == id)
+    }
+
+    /// Position in `ALL`, for grouping.
+    pub(crate) fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|&g| g == self)
+            .unwrap_or(Self::ALL.len() - 1)
+    }
+}
+
 /// What a source says, in the order the rules are tried (first match wins).
 enum Says {
     Clap(&'static [&'static str]),

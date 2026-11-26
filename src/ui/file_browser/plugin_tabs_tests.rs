@@ -997,8 +997,8 @@ mod effects_grouping {
             }))
         };
         let effects = Grouping {
-            labels: crate::clap_host::CATEGORY_GROUPS,
-            group_of: &effect_group_of,
+            labels: &EffectGroup::LABELS,
+            group_of: &|p| p.effect_group().index(),
         };
         let groups = plugins_by_group(
             &[
@@ -1030,10 +1030,7 @@ mod effects_grouping {
         app.left_tab = LeftTab::Instruments;
         let texts = frame(&mut app, &ctx, Vec::new());
         // "Other" is a label both tabs have.
-        for group in crate::clap_host::CATEGORY_GROUPS
-            .iter()
-            .filter(|g| **g != "Other")
-        {
+        for group in EffectGroup::LABELS.iter().filter(|g| **g != "Other") {
             assert!(!texts.iter().any(|(t, _)| t == group), "{group}: {texts:?}");
         }
     }
@@ -1275,6 +1272,62 @@ mod instrument_grouping {
             assert!(under(&texts, "Other", "Mystery"), "{texts:?}");
             assert_eq!(header_y(&texts, "Wavetable"), None);
             assert!(crate::settings::load_plugin_prefs().categories.is_empty());
+        });
+    }
+
+    #[test]
+    fn the_effect_category_menu_moves_a_row_and_use_default_brings_it_back() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            app.left_tab = LeftTab::Effects;
+            assert!(lists(&frame(&mut app, &ctx, Vec::new()), "Odd Fx"));
+
+            pick_category(&mut app, &ctx, "Odd Fx", "Vocal");
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(under(&texts, "Vocal", "Odd Fx"), "{texts:?}");
+            let saved = crate::settings::load_plugin_prefs();
+            assert_eq!(
+                saved.effect_categories,
+                [("clap:org.b.odd".to_string(), "vocal".to_string())].into()
+            );
+            assert!(
+                saved.categories.is_empty(),
+                "the instrument rows are untouched"
+            );
+
+            pick_category(&mut app, &ctx, "Odd Fx", "Use default (Other)");
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert_eq!(header_y(&texts, "Vocal"), None, "{texts:?}");
+            assert!(crate::settings::load_plugin_prefs()
+                .effect_categories
+                .is_empty());
+        });
+    }
+
+    #[test]
+    fn a_midi_effect_and_a_native_effect_offer_no_category_menu() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            app.available_plugins.push(clap(
+                "Arp Thing",
+                "org.c.arp",
+                &["note-effect"],
+                "/arp.clap",
+            ));
+            app.left_tab = LeftTab::Effects;
+            let midi = open_menu(&mut app, &ctx, "Arp Thing");
+            assert!(
+                lists(&midi, "Hide") && !lists(&midi, "Category"),
+                "{midi:?}"
+            );
+            frame(&mut app, &ctx, vec![escape()]);
+            let native = open_menu(&mut app, &ctx, "Gate");
+            assert!(
+                lists(&native, "Hide") && !lists(&native, "Category"),
+                "{native:?}"
+            );
         });
     }
 

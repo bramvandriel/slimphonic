@@ -39,6 +39,8 @@ pub(super) struct PluginRowActions {
     pub(super) uninstall: Option<String>,
     /// File the plugin with this key under a category, or (`None`) back under its default.
     pub(super) category: Option<(PluginKey, Option<PluginCategory>)>,
+    /// The same for an effect's Effects-tab group.
+    pub(super) effect_group: Option<(PluginKey, Option<EffectGroup>)>,
     /// List the plugin with this key as a kind, or (`None`) back as its default.
     pub(super) kind: Option<(PluginKey, Option<HostedKind>)>,
 }
@@ -138,8 +140,29 @@ pub(super) fn plugin_row_ui(
         }
         if !is_native(plugin) {
             kind_menu(ui, plugin, env);
-            if kind == HostedKind::Instrument {
-                category_menu(ui, plugin, env);
+            let prefs = &env.catalog.prefs;
+            match kind {
+                HostedKind::Instrument => category_menu(
+                    ui,
+                    &plugin.key(),
+                    (
+                        prefs.category_of(plugin),
+                        prefs.category_override(plugin),
+                        prefs.default_category_of(plugin),
+                    ),
+                    &mut env.actions.category,
+                ),
+                HostedKind::Effect => category_menu(
+                    ui,
+                    &plugin.key(),
+                    (
+                        prefs.effect_group_of(plugin),
+                        prefs.effect_group_override(plugin),
+                        plugin.effect_group(),
+                    ),
+                    &mut env.actions.effect_group,
+                ),
+                HostedKind::MidiEffect => {}
             }
         }
         // A plugin the project uses is not offered for removal (Bram, 2026-10-10).
@@ -195,16 +218,6 @@ pub(super) struct Grouping<'a> {
     pub(super) group_of: &'a dyn Fn(&AnyPluginInfo) -> usize,
 }
 
-/// The Effects tab's groups: each plugin's `effect_group` in `CATEGORY_GROUPS`, "Other" last.
-/// Only CLAP descriptors name a category.
-pub(super) fn effect_group_of(plugin: &AnyPluginInfo) -> usize {
-    let groups = crate::clap_host::CATEGORY_GROUPS;
-    groups
-        .iter()
-        .position(|g| *g == plugin.effect_group())
-        .unwrap_or(groups.len() - 1)
-}
-
 /// The rows of one plugin list, each appended to `order` in visual sequence.
 fn draw_plugin_rows(
     ui: &mut egui::Ui,
@@ -223,18 +236,43 @@ fn draw_plugin_rows(
     }
 }
 
-/// The Category submenu: every category with the current one checked, and "Use default
-/// (<label>)" while the user's own choice is set. Recorded, applied after the rows.
-fn category_menu(ui: &mut egui::Ui, plugin: &AnyPluginInfo, env: &mut PluginRowEnv<'_>) {
-    let prefs = &env.catalog.prefs;
-    let current = prefs.category_of(plugin);
-    let chosen = prefs.category_override(plugin);
-    let default = prefs.default_category_of(plugin);
+/// A set of groups a plugin can be filed under: instrument categories or effect groups.
+pub(super) trait FileUnder: Copy + PartialEq + 'static {
+    fn options() -> &'static [Self];
+    fn label(self) -> &'static str;
+}
+
+impl FileUnder for PluginCategory {
+    fn options() -> &'static [Self] {
+        &Self::ALL
+    }
+    fn label(self) -> &'static str {
+        PluginCategory::label(self)
+    }
+}
+
+impl FileUnder for EffectGroup {
+    fn options() -> &'static [Self] {
+        &Self::ALL
+    }
+    fn label(self) -> &'static str {
+        EffectGroup::label(self)
+    }
+}
+
+/// The Category submenu: every group with the current one checked, and "Use default
+/// (<label>)" while the user's own choice is set. Recorded in `slot`, applied after the rows.
+fn category_menu<T: FileUnder>(
+    ui: &mut egui::Ui,
+    key: &PluginKey,
+    (current, chosen, default): (T, Option<T>, T),
+    slot: &mut Option<(PluginKey, Option<T>)>,
+) {
     ui.menu_button("Category", |ui| {
-        for category in PluginCategory::ALL {
+        for &group in T::options() {
             // not a pill: Category submenu entry
-            if ui.radio(category == current, category.label()).clicked() {
-                env.actions.category = Some((plugin.key(), Some(category)));
+            if ui.radio(group == current, group.label()).clicked() {
+                *slot = Some((key.clone(), Some(group)));
                 ui.close();
             }
         }
@@ -245,7 +283,7 @@ fn category_menu(ui: &mut egui::Ui, plugin: &AnyPluginInfo, env: &mut PluginRowE
                 .button(format!("Use default ({})", default.label()))
                 .clicked()
             {
-                env.actions.category = Some((plugin.key(), None));
+                *slot = Some((key.clone(), None));
                 ui.close();
             }
         }

@@ -79,11 +79,12 @@ impl SlimphonicApp {
             in_use: &in_use,
         };
         let salt = if instruments { "insts" } else { "effects" };
-        // Effects group both sections by CLAP category; instruments group "Discovered" by
+        // Effects group both sections by `EffectGroup` (the user's choice, else the CLAP category); instruments group "Discovered" by
         // `PluginCategory` and keep the bundled "Native" ones flat. A query flattens every
         // section (a collapsed group would hide matches), as the Samples tab does.
         let prefs = &self.web_catalog.prefs;
         let instrument_group_of = |p: &AnyPluginInfo| prefs.category_of(p).index();
+        let effect_group_of = |p: &AnyPluginInfo| prefs.effect_group_of(p).index();
         let grouping = if instruments {
             Grouping {
                 labels: &PluginCategory::LABELS,
@@ -91,7 +92,7 @@ impl SlimphonicApp {
             }
         } else {
             Grouping {
-                labels: crate::clap_host::CATEGORY_GROUPS,
+                labels: &EffectGroup::LABELS,
                 group_of: &effect_group_of,
             }
         };
@@ -162,6 +163,12 @@ impl SlimphonicApp {
             if let Err(e) = self.web_catalog.prefs.set_category(&key, category) {
                 self.status
                     .error(format!("Could not save the plugin category: {e}"));
+            }
+        }
+        if let Some((key, group)) = row_actions.effect_group.take() {
+            if let Err(e) = self.web_catalog.prefs.set_effect_group(&key, group) {
+                self.status
+                    .error(format!("Could not save the effect category: {e}"));
             }
         }
         if let Some((key, kind)) = row_actions.kind.take() {

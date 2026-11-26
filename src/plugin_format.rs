@@ -15,6 +15,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::platform::os::Os;
+use crate::plugin_category::EffectGroup;
 use crate::plugin_key::PluginKey;
 use crate::plugin_library::ScanSafety;
 use crate::plugin_source::PluginSource;
@@ -289,9 +290,9 @@ pub(crate) trait ScannedPlugin: Send + Sync + 'static {
     fn sub_categories(&self) -> Option<&str> {
         None
     }
-    /// The Effects tab's group (one of `clap_host::CATEGORY_GROUPS`).
-    fn effect_group(&self) -> &'static str {
-        "Other"
+    /// The Effects tab's group before the user's choice.
+    fn effect_group(&self) -> EffectGroup {
+        EffectGroup::Other
     }
 }
 

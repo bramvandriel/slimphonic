@@ -15,7 +15,7 @@ use super::widgets::{tab_strip, RenameEvent, TAB_STRIP_HEIGHT};
 use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::app_web_catalog::WebCatalog;
 use crate::midi_generator::GeneratorTemplate;
-use crate::plugin_category::PluginCategory;
+use crate::plugin_category::{EffectGroup, PluginCategory};
 use crate::plugin_format::UnloadablePlugin;
 use crate::plugin_key::PluginKey;
 use crate::plugin_prefs::HiddenBy;
