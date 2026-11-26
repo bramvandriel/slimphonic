@@ -900,6 +900,84 @@ fn the_context_lock_audit_flags_the_deadlock_shape_and_only_it() {
     assert!(flagged("let a = ui.memory(|m| m.focused()).then(|| ui.ctx().clone());").is_none());
 }
 
+/// The places a thread is started: the lines naming `thread::spawn`, a `thread::Builder` or a
+/// scope's `spawn`, each without the `inherit_test_root` or the `no settings on this thread`
+/// marker in the three lines above to the twelve below it.
+fn spawns_without_the_test_root(files: &[(String, String)]) -> Vec<String> {
+    let mut hits = Vec::new();
+    for (path, source) in files {
+        let lines: Vec<&str> = source.lines().collect();
+        for (number, line) in production_lines(source) {
+            let code = line.split("//").next().unwrap_or("");
+            let starts_thread = code.contains("thread::spawn(")
+                || code.contains("thread::Builder::new")
+                || code.contains("scope.spawn(")
+                || code.contains("s.spawn(");
+            if !starts_thread {
+                continue;
+            }
+            let from = number.saturating_sub(4);
+            let to = (number + 12).min(lines.len());
+            let marked = lines[from..to].iter().any(|l| {
+                l.contains("inherit_test_root") || l.contains("// no settings on this thread:")
+            });
+            if !marked {
+                hits.push(format!("{path}:{number}"));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn every_spawned_thread_inherits_the_test_settings_root() {
+    let hits = spawns_without_the_test_root(&production_files());
+    assert!(
+        hits.is_empty(),
+        "a thread that can reach settings_dir()/state_dir()/data_dir() applies \
+         settings::inherit_test_root() (taken before the spawn) first; one that cannot says \
+         `// no settings on this thread: <why>`: {hits:?}"
+    );
+}
+
+#[test]
+fn the_spawn_audit_flags_an_unmarked_spawn_and_only_that() {
+    let files = [(
+        "x.rs".to_string(),
+        [
+            "fn a() { std::thread::spawn(|| work()); }",
+            "// padding",
+            "// padding",
+            "// padding",
+            "// padding",
+            "// padding",
+            "// padding",
+            "// padding",
+            "// padding",
+            "// padding",
+            "// padding",
+            "// padding",
+            "// padding",
+            "// padding",
+            "// padding",
+            "fn b() {",
+            "    // no settings on this thread: pure DSP",
+            "    std::thread::spawn(|| work());",
+            "}",
+            "fn c() {",
+            "    let root = settings::inherit_test_root();",
+            "    std::thread::Builder::new().spawn(move || { root.apply(); });",
+            "}",
+            "#[cfg(test)]",
+            "mod tests {",
+            "    fn d() { std::thread::spawn(|| work()); }",
+            "}",
+        ]
+        .join("\n"),
+    )];
+    assert_eq!(spawns_without_the_test_root(&files), ["x.rs:1"]);
+}
+
 /// Link's own headers that carry no licence text upstream (the tag's files, unmodified).
 const LINK_HEADERS_WITHOUT_LICENCE_TEXT: [&str; 2] = [
     "include/ableton/util/Log.hpp",

@@ -14,6 +14,7 @@
 /// the plugin `f` touches meanwhile.
 pub(crate) fn run_as_audio_role<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     std::thread::scope(
+        // no settings on this thread: runs audio-role code only
         |scope| match scope.spawn(|| crate::lock::as_audio_thread(f)).join() {
             Ok(result) => result,
             Err(panic) => std::panic::resume_unwind(panic),

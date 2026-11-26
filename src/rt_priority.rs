@@ -297,6 +297,7 @@ pub(crate) fn raise_audio_thread_priority_async(
     tid_rx: std::sync::mpsc::Receiver<i32>,
     priority_hint: Option<std::sync::Arc<crate::audio_backend::worker_context::CallbackPriority>>,
 ) {
+    // no settings on this thread: raises one thread's priority
     std::thread::spawn(move || {
         let Ok(tid) = tid_rx.recv() else { return };
         let outcome = found_or_raised(tid, RtRole::AudioCallback, None);

@@ -136,6 +136,7 @@ impl AudioStream for OfflineStream {
             self.format.out_channels,
             self.format.sample_rate,
         );
+        // no settings on this thread: renders audio
         let thread = std::thread::Builder::new()
             .name("slimphonic-render".to_string())
             .spawn(move || {

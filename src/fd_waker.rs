@@ -148,6 +148,7 @@ mod imp {
                 entries: Mutex::new(HashMap::new()),
                 next_token: AtomicU64::new(1),
             }));
+            // no settings on this thread: polls plugin fds
             let spawned = std::thread::Builder::new()
                 .name("fd-waker".into())
                 .spawn(move || run(waker));

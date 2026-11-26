@@ -159,6 +159,7 @@ impl TakeWriter {
             frame_limit: AtomicU64::new(u64::MAX),
         });
         let thread_writer = writer.clone();
+        // no settings on this thread: writes the take to the path it is given
         let spawned = std::thread::Builder::new()
             .name("take-writer".to_string())
             .spawn(move || run_writer(capture, thread_writer, sink, channels));

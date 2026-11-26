@@ -77,6 +77,7 @@ pub(crate) fn download(
     let too_big = AtomicBool::new(false);
 
     let outcome = std::thread::scope(|scope| {
+        // no settings on this thread: runs curl on the paths it is given
         let worker = scope.spawn(|| curl_ctx.run(curl));
         let mut last_poll = Instant::now() - POLL;
         while !worker.is_finished() {

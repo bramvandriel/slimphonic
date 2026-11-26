@@ -408,6 +408,7 @@ struct Captured {
 
 /// Drains `reader` to the end, keeping only the last `cap` bytes.
 fn spawn_drain<R: Read + Send + 'static>(mut reader: R, cap: usize) -> JoinHandle<Captured> {
+    // no settings on this thread: drains a child's pipe
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         let mut truncated = false;
@@ -1194,6 +1195,7 @@ pub(crate) fn show_folder(dir: &Path) -> Result<(), ToolError> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let mut child = spawn_retrying(&mut cmd)?;
+    // no settings on this thread: waits for a child process
     std::thread::spawn(move || child.wait());
     Ok(())
 }

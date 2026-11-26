@@ -187,10 +187,7 @@ pub(crate) fn load_threads() -> Threads {
     // user's real choice, nor the Auto default: every `SlimphonicApp` a test
     // builds would render on the global pool.
     #[cfg(test)]
-    if TEST_SETTINGS_DIR_OVERRIDE
-        .get()
-        .is_none_or(|dir| dir.lock().unwrap_or_else(|e| e.into_inner()).is_none())
-    {
+    if !in_temp_config_home() {
         return Threads::Off;
     }
     stored_choice(
@@ -637,25 +634,50 @@ pub(crate) struct PresetLibraryEntry {
     pub(crate) path: PathBuf,
 }
 
-/// Lets tests redirect `settings_dir()` without touching the real
-/// environment.
 #[cfg(test)]
-static TEST_SETTINGS_DIR_OVERRIDE: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> =
-    std::sync::OnceLock::new();
+thread_local! {
+    /// The folder this thread's test redirected `settings_dir()` into (`with_temp_config_home`),
+    /// one per test, so redirected tests run side by side. A thread the app spawns carries it
+    /// over with `inherit_test_root`.
+    static TEST_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn test_root() -> Option<PathBuf> {
+    TEST_ROOT.with_borrow(Clone::clone)
+}
+
+/// The test's settings root, taken on the spawning thread and applied first on the new one;
+/// zero-sized outside tests. Every spawn in `src/` applies it or says why not
+/// (`source_audit::every_spawned_thread_inherits_the_test_settings_root`).
+#[derive(Clone)]
+pub(crate) struct TestRoot {
+    #[cfg(test)]
+    root: Option<PathBuf>,
+}
+
+pub(crate) fn inherit_test_root() -> TestRoot {
+    TestRoot {
+        #[cfg(test)]
+        root: test_root(),
+    }
+}
+
+impl TestRoot {
+    pub(crate) fn apply(self) {
+        #[cfg(test)]
+        TEST_ROOT.set(self.root);
+    }
+}
 
 pub(crate) fn settings_dir() -> Option<PathBuf> {
-    // Tests override this via a private static rather than
+    // Tests override this via a thread-local rather than
     // `std::env::set_var`: unrelated tests construct `SlimphonicApp`
     // concurrently and read the real env, and racing `set_var` is a data
     // race that lost writes here.
     #[cfg(test)]
     {
-        if let Some(dir) = TEST_SETTINGS_DIR_OVERRIDE
-            .get_or_init(|| std::sync::Mutex::new(None))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
+        if let Some(dir) = test_root() {
             return Some(dir.join("slimphonic"));
         }
         // A test that did not redirect still never reaches the user's real settings: the
@@ -698,7 +720,7 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
 /// A folder beside the settings folder a test works in, or beside the shared unredirected one.
 #[cfg(test)]
 fn test_sibling_dir(name: &str) -> Option<PathBuf> {
-    let base = if IN_TEMP_CONFIG_HOME.get() {
+    let base = if in_temp_config_home() {
         settings_dir()?
     } else {
         unredirected_test_settings_dir()
@@ -711,7 +733,7 @@ fn test_sibling_dir(name: &str) -> Option<PathBuf> {
 /// test's would be reopened by the next test's app.
 pub(crate) fn sessions_dir() -> Option<PathBuf> {
     #[cfg(test)]
-    if !IN_TEMP_CONFIG_HOME.get() {
+    if !in_temp_config_home() {
         return None;
     }
     state_dir().map(|dir| dir.join("sessions"))
@@ -801,8 +823,8 @@ pub(crate) fn prune_old_unsaved_projects() -> usize {
 }
 
 #[cfg(test)]
-thread_local! {
-    static IN_TEMP_CONFIG_HOME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+fn in_temp_config_home() -> bool {
+    TEST_ROOT.with_borrow(Option::is_some)
 }
 
 /// Where a test's settings go when it did not redirect them (`with_temp_config_home`).
@@ -828,11 +850,18 @@ struct SettingsNotices {
     after_write: Option<String>,
 }
 
-static NOTICES: std::sync::Mutex<Option<SettingsNotices>> = std::sync::Mutex::new(None);
+/// One set per test root (`None` outside tests), so a notice one test raised never shows in
+/// another.
+static NOTICES: std::sync::Mutex<std::collections::BTreeMap<Option<PathBuf>, SettingsNotices>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 fn with_notices<T>(f: impl FnOnce(&mut SettingsNotices) -> T) -> T {
+    #[cfg(test)]
+    let key = test_root();
+    #[cfg(not(test))]
+    let key = None;
     let mut guard = NOTICES.lock().unwrap_or_else(|e| e.into_inner());
-    f(guard.get_or_insert_with(SettingsNotices::default))
+    f(guard.entry(key).or_default())
 }
 
 /// Tells the user, once per key and value, that a stored value was reset to its default.
@@ -1040,7 +1069,7 @@ fn update(kind: WriteKind, change: impl FnOnce(&mut SettingsFile)) -> Result<Sav
     let written = write_settings_file(&file);
     if let Some(path) = settings_path() {
         SETTINGS_CACHE.lock_ignore_poison().invalidate(&path);
-        RECENT_CACHE.lock_ignore_poison().clear();
+        RECENT_CACHE.lock_ignore_poison().invalidate(&path);
     }
     written.map(|()| Saved::Written)
 }
@@ -1242,7 +1271,7 @@ pub(crate) fn load_plugin_prefs() -> PluginPrefsState {
 /// a Slicer setting one of them remembered must not reach another's new Sampler.
 fn remembered_in_this_test<T>(value: Option<T>) -> Option<T> {
     #[cfg(test)]
-    if !IN_TEMP_CONFIG_HOME.get() {
+    if !in_temp_config_home() {
         return None;
     }
     value
@@ -1531,40 +1560,48 @@ pub(crate) fn remember_recent_project(dir: &Path) -> Result<(), String> {
 /// thread: another test's scan must not arm markers in a redirect that is not its own.
 #[cfg(test)]
 pub(crate) fn test_settings_dir_redirected() -> bool {
-    IN_TEMP_CONFIG_HOME.get()
+    in_temp_config_home()
 }
 
-/// Tests reuse one temp path and write the file behind the cache's back.
+/// For a test that writes the file behind the cache's back.
 #[cfg(test)]
 fn forget_cached_files() {
-    SETTINGS_CACHE.lock_ignore_poison().clear();
-    RECENT_CACHE.lock_ignore_poison().clear();
+    if let Some(path) = settings_path() {
+        SETTINGS_CACHE.lock_ignore_poison().invalidate(&path);
+        RECENT_CACHE.lock_ignore_poison().invalidate(&path);
+    }
 }
 
-/// Serializes every test that touches the settings file and redirects it
-/// to a temp dir. Any test that saves or opens a project must use this:
-/// a test that skipped it once wiped the user's real settings.
+/// Runs `f` with `settings_dir()`, `state_dir()` and `data_dir()` in a folder of its own, so
+/// redirected tests run side by side; the folder, its cache entries and its notices go when
+/// `f` ends or panics. Any test that saves or opens a project must use this: a test that
+/// skipped it once wiped the user's real settings. A thread `f` spawns reads the folder only
+/// if the spawn carries `inherit_test_root()`.
 #[cfg(test)]
 pub(crate) fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
-    use std::sync::Mutex;
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("slimphonic_settings_test_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    struct Redirect(PathBuf);
+    impl Drop for Redirect {
+        fn drop(&mut self) {
+            forget_cached_files();
+            NOTICES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&Some(self.0.clone()));
+            TEST_ROOT.set(None);
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "slimphonic_settings_test_{}_{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
-    *NOTICES.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    forget_cached_files();
-    let slot = TEST_SETTINGS_DIR_OVERRIDE.get_or_init(|| Mutex::new(None));
-    let prev = slot
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .replace(dir.clone());
-    IN_TEMP_CONFIG_HOME.set(true);
-    let result = f();
-    IN_TEMP_CONFIG_HOME.set(false);
-    *slot.lock().unwrap_or_else(|e| e.into_inner()) = prev;
-    std::fs::remove_dir_all(&dir).ok();
-    result
+    TEST_ROOT.set(Some(dir.clone()));
+    let _redirect = Redirect(dir);
+    f()
 }
 
 #[cfg(test)]
@@ -1573,11 +1610,104 @@ mod tests {
 
     #[test]
     fn a_test_never_reaches_the_users_real_settings() {
-        // Without `with_temp_config_home` (unless another test redirected meanwhile, then
-        // into its temp dir): never the user's config folder.
+        // Without `with_temp_config_home`: never the user's config folder.
         let real = dirs::config_dir().map(|dir| dir.join("slimphonic"));
         assert_ne!(settings_dir(), real);
         assert!(settings_dir().unwrap().starts_with(std::env::temp_dir()));
+    }
+
+    #[test]
+    fn two_redirected_tests_running_at_once_keep_their_own_settings() {
+        // The barrier is passed only if both closures are inside `with_temp_config_home` at
+        // the same time: a lock held for the whole closure would deadlock here.
+        let both_inside = std::sync::Barrier::new(2);
+        let (a, b) = std::thread::scope(|scope| {
+            let run = |choice: Threads| {
+                let both_inside = &both_inside;
+                move || {
+                    with_temp_config_home(|| {
+                        save_threads(choice).unwrap();
+                        both_inside.wait();
+                        let root = inherit_test_root();
+                        let worker = std::thread::spawn(move || {
+                            root.apply();
+                            load_threads()
+                        });
+                        (load_threads(), worker.join().unwrap(), settings_dir())
+                    })
+                }
+            };
+            let a = scope.spawn(run(Threads::Off));
+            let b = scope.spawn(run(Threads::Auto));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_eq!((a.0, a.1), (Threads::Off, Threads::Off));
+        assert_eq!((b.0, b.1), (Threads::Auto, Threads::Auto));
+        assert_ne!(a.2, b.2);
+    }
+
+    #[test]
+    fn a_thread_spawned_inside_a_redirected_test_reads_that_tests_root() {
+        with_temp_config_home(|| {
+            let mine = settings_dir();
+            let root = inherit_test_root();
+            let seen = std::thread::spawn(move || {
+                root.apply();
+                (settings_dir(), test_settings_dir_redirected())
+            })
+            .join()
+            .unwrap();
+            assert_eq!(seen, (mine, true));
+            // One that did not carry the root is not redirected.
+            let bare = std::thread::spawn(test_settings_dir_redirected)
+                .join()
+                .unwrap();
+            assert!(!bare);
+        });
+    }
+
+    #[test]
+    fn a_panicking_redirected_test_removes_its_directory() {
+        let seen = std::sync::Mutex::new(None);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_temp_config_home(|| {
+                let dir = settings_dir().unwrap();
+                save_threads(Threads::Off).unwrap();
+                assert!(dir.exists());
+                *seen.lock().unwrap() = Some(dir);
+                panic!("the test fails on purpose");
+            })
+        }));
+        assert!(outcome.is_err());
+        let dir = seen.lock().unwrap().take().unwrap();
+        assert!(!dir.exists() && !dir.parent().unwrap().exists());
+        assert!(!test_settings_dir_redirected());
+    }
+
+    #[test]
+    fn a_notice_raised_in_one_redirected_test_is_not_seen_by_another() {
+        let raised = std::sync::Barrier::new(2);
+        let (mine, other) = std::thread::scope(|scope| {
+            let raiser = scope.spawn(|| {
+                with_temp_config_home(|| {
+                    report_invalid_value("threads", "bogus");
+                    raised.wait();
+                    raised.wait();
+                    take_startup_notices()
+                })
+            });
+            let watcher = scope.spawn(|| {
+                with_temp_config_home(|| {
+                    raised.wait();
+                    let seen = take_startup_notices();
+                    raised.wait();
+                    seen
+                })
+            });
+            (raiser.join().unwrap(), watcher.join().unwrap())
+        });
+        assert_eq!(mine.len(), 1);
+        assert!(other.is_empty());
     }
 
     /// The settings, state and data folders are where users' files already are; a `dirs` bump
@@ -1639,10 +1769,12 @@ mod tests {
         with_temp_config_home(|| {
             let (read_tx, read_rx) = std::sync::mpsc::channel();
             let (saved_tx, saved_rx) = std::sync::mpsc::channel::<()>();
+            let root = inherit_test_root();
             std::thread::scope(|scope| {
                 // Between its read and its write until the other save is done, or 200 ms (a
                 // save that waits for this one is never done meanwhile).
                 scope.spawn(move || {
+                    root.apply();
                     save(WriteKind::Automatic, |file| {
                         read_tx.send(()).unwrap();
                         let _ = saved_rx.recv_timeout(std::time::Duration::from_millis(200));

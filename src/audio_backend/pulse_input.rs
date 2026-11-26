@@ -90,6 +90,7 @@ fn open_device(
     producer: DeviceProducer,
 ) -> Result<Box<dyn Send + Sync>, String> {
     let simple = open_record_stream(source_id, source_channels, rate)?;
+    // no settings on this thread: captures audio
     let handle = std::thread::Builder::new()
         .name("audio-input-capture".to_string())
         .spawn(move || capture_thread_body(simple, producer, source_channels.max(1) as usize))

@@ -34,6 +34,7 @@ pub(crate) fn on_terminate(callback: impl Fn() + Send + 'static) {
         }
         let (read_end, write_end) = (fds[0], fds[1]);
         WRITE_END.store(write_end, Ordering::Relaxed);
+        // no settings on this thread: waits for a terminate signal
         let spawned = std::thread::Builder::new()
             .name("terminate-signals".to_string())
             .spawn(move || loop {

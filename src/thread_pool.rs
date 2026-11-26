@@ -269,6 +269,7 @@ impl ThreadPool {
         let workers = (0..worker_count)
             .map(|i| {
                 let shared = shared.clone();
+                // no settings on this thread: runs plugin work only
                 std::thread::Builder::new()
                     .name(format!("clap-thread-pool-{i}"))
                     .spawn(move || {

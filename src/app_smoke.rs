@@ -273,6 +273,7 @@ impl SmokeRun {
     pub(crate) fn guard(&self, ctx: egui::Context) {
         let shared = self.shared.clone();
         let deadline = Instant::now() + SETTLE + Duration::from_secs_f64(shared.secs) + FRAME_GRACE;
+        // no settings on this thread: a release smoke-run guard
         let spawned = std::thread::Builder::new()
             .name("smoke-guard".to_string())
             .spawn(move || loop {

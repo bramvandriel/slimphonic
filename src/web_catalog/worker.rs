@@ -314,9 +314,13 @@ impl Drop for WebCatalogWorker {
 fn spawn() -> Live {
     let (jobs, job_rx) = channel::<Job>();
     let (reply_tx, replies) = channel::<Reply>();
+    let root = crate::settings::inherit_test_root();
     let handle = std::thread::Builder::new()
         .name("web-catalog".into())
-        .spawn(move || run(job_rx, reply_tx))
+        .spawn(move || {
+            root.apply();
+            run(job_rx, reply_tx)
+        })
         .expect("spawning the web-catalog thread");
     Live {
         handle,

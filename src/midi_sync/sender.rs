@@ -129,6 +129,7 @@ impl SenderThread {
         let stop = Arc::new(AtomicBool::new(false));
         let release = Arc::new(AtomicBool::new(false));
         let (thread_stop, thread_release) = (stop.clone(), release.clone());
+        // no settings on this thread: sends MIDI clock
         let thread = std::thread::Builder::new()
             .name(name.to_string())
             .spawn(move || run(&mut sink, &queue, &thread_stop, &thread_release))

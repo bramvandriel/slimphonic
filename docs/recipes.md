@@ -6,7 +6,7 @@ Guards that can trip a change: `docs/guards.md`.
 ## Tests
 
 - Report a save/load warning: `plugin_files::warn(message)` (`src/plugin_files.rs`).
-- Isolate settings (`settings.json`) in a test: `settings::with_temp_config_home(|| ...)` (`src/settings.rs`).
+- Isolate settings (`settings.json`) in a test: `settings::with_temp_config_home(|| ...)` (`src/settings.rs`). Each call has its own folder (`slimphonic_settings_test_<pid>_<n>`, with its own cache entries and notices, removed when the closure ends or panics), so redirected tests run side by side and nothing global is held. A thread the test spawns reads that folder only through `settings::inherit_test_root()` (before the spawn) and `.apply()` (first in the thread); `OneShot`, `WorkerThread`, the web catalogue's and online libraries' threads do it already. A test sharing another fixed resource (a temp file name, a global flag) with a sibling needs a unique name or its own flag now.
 - Run the engine in a test: `audio_backend::fake` (`FakeDriver::pump`, `pump_blocks`, `output`); see `src/audio/bus_routing_tests/graph_fixture.rs` for graph rigs and `src/audio/test_signal.rs` for test signals.
 - Build an instrument slot with a private `InstrumentHandle`: tests inside `src/main.rs` (it is private there), e.g. `last_touched_parameter_tests`, with a `fake_instrument`.
 - A fake CLAP plugin: `clap_host/fake_plugin.rs` (`fake_instrument`, `fake_effect`, `FakeState`, `SeenNoteEvent` records the notes it received; with `clap.preset-load/2` in `answers` it loads a file of `preset_extension` as `preset`, refuses others, calls `on_error` with `preset_error`, records `preset_calls`).

@@ -132,8 +132,11 @@ impl Rig {
         crate::headless_frame::draw_viewports_in_the_frame(&ctx);
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         let idx = app.add_track(crate::InstrumentKind::Sampler);
+        // A counter too: two tests may share a tag, and they now run side by side.
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let wav = std::env::temp_dir().join(format!(
-            "slimphonic_test_slicer_panel_{tag}_{}.wav",
+            "slimphonic_test_slicer_panel_{tag}_{}_{n}.wav",
             std::process::id()
         ));
         wav_writer::write_wav_f32(&wav, 1, 48_000, samples).unwrap();

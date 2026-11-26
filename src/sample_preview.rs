@@ -307,6 +307,7 @@ impl PreviewDecoder {
         let stream = Arc::new(PreviewStream::new(STREAM_RING_FRAMES * 2));
         let producer = stream.clone();
         let display = path.display().to_string();
+        // no settings on this thread: decodes the file it is given
         std::thread::Builder::new()
             .name("sample-preview-stream".into())
             .spawn(move || run_streamer(decoder, producer, sample_rate))

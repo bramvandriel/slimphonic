@@ -11,6 +11,7 @@ pub(crate) fn after_unless(
     is_done: impl Fn() -> bool + Send + 'static,
     on_stuck: impl FnOnce() + Send + 'static,
 ) {
+    // no settings on this thread: sleeps, then calls its callback
     let spawned = std::thread::Builder::new()
         .name("frame-watchdog".to_string())
         .spawn(move || {

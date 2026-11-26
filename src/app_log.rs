@@ -148,6 +148,7 @@ fn capture(stream: Stream, to_terminal: bool, log: &SharedLog) -> std::io::Resul
         Stream::Stdout => "log-stdout",
         Stream::Stderr => "log-stderr",
     };
+    // no settings on this thread: drains a pipe into the log it is given
     std::thread::Builder::new()
         .name(name.into())
         .spawn(move || drain(redirected.pipe, terminal, &log))?;

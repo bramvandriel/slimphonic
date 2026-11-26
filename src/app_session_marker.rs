@@ -48,11 +48,21 @@ pub(crate) fn request_terminate(
     grace: std::time::Duration,
     give_up: impl FnOnce() + Send + 'static,
 ) {
-    TERMINATE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    raise_terminate(&TERMINATE_REQUESTED, grace, give_up);
+}
+
+/// `request_terminate` on a given flag: a test watches its own, since any app frame another
+/// test pumps takes the shared one.
+pub(crate) fn raise_terminate(
+    flag: &'static std::sync::atomic::AtomicBool,
+    grace: std::time::Duration,
+    give_up: impl FnOnce() + Send + 'static,
+) {
+    flag.store(true, std::sync::atomic::Ordering::SeqCst);
     crate::fd_waker::request_repaint();
     crate::frame_watchdog::after_unless(
         grace,
-        || !TERMINATE_REQUESTED.load(std::sync::atomic::Ordering::SeqCst),
+        || !flag.load(std::sync::atomic::Ordering::SeqCst),
         give_up,
     );
 }

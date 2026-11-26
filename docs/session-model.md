@@ -2031,7 +2031,7 @@ start that finds a `Reopening` marker (the app died while reopening) stays blank
 and says so, so a project that kills the app cannot loop; older crashed markers are deleted,
 their projects stay in Open Recent. Opening a folder a live marker (another pid) names is
 refused with "<name> is open in another Slimphonic window". Tests get a markers folder only
-inside `with_temp_config_home`.
+inside `with_temp_config_home` (a per-test settings folder; a spawned thread carries it with `settings::inherit_test_root`).
 
 The terminate path: a logout, `kill` or Ctrl-C (SIGTERM, SIGHUP, SIGINT) reaches
 `platform::signals::on_terminate`, whose callback sets `TERMINATE_REQUESTED` and wakes the GUI;

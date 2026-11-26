@@ -165,6 +165,7 @@ pub(super) fn run(config: &serde_json::Value) -> i32 {
     let audio_half = Arc::new(AudioMutex::new(None));
     let for_audio = audio_half.clone();
     let audio_wire = wire.clone();
+    // no settings on this thread: the sandbox child's audio loop
     let spawned = std::thread::Builder::new()
         .name("sandbox-audio".to_string())
         .spawn(move || {

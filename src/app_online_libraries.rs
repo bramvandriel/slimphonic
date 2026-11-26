@@ -181,9 +181,13 @@ impl Link {
 }
 
 fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) {
+    let root = crate::settings::inherit_test_root();
     std::thread::Builder::new()
         .name(name.into())
-        .spawn(f)
+        .spawn(move || {
+            root.apply();
+            f()
+        })
         .expect("spawning an online-libraries thread");
 }
 

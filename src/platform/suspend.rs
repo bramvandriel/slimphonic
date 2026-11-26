@@ -158,6 +158,7 @@ impl SuspendInhibitor {
             let lock = self.lock.take()?;
             let (tx, rx) = mpsc::channel();
             let (done_tx, done) = mpsc::channel();
+            // no settings on this thread: holds the suspend inhibitor
             let spawned = std::thread::Builder::new()
                 .name("suspend-inhibit".to_string())
                 .spawn(move || run_worker(lock, rx, done_tx));

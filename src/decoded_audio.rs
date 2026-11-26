@@ -457,6 +457,7 @@ fn spawn(ctx: Option<egui::Context>, hook: Arc<hook::Hook>) -> Live {
     let (reply_tx, reply_rx) = std::sync::mpsc::channel::<Decoded>();
     let new_request = Arc::new(AtomicBool::new(false));
     let flag = new_request.clone();
+    // no settings on this thread: decodes the files it is sent
     let spawned = std::thread::Builder::new()
         .name("clip-decode".into())
         .spawn(move || worker_loop(req_rx, reply_tx, ctx, flag, hook));

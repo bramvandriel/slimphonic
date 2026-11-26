@@ -436,6 +436,7 @@ impl ExportJob {
     pub fn start(request: ExportRequest, inputs: ExportInputs) -> Self {
         let control = Arc::new(Control::new());
         let worker = control.clone();
+        // no settings on this thread: the export writes to the folder it is given
         let thread = std::thread::Builder::new()
             .name("export-pipeline".into())
             .spawn(move || run_with(&request, &inputs, &worker, sndfile::library()))

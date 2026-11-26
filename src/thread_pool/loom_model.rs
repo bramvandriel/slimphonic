@@ -122,6 +122,7 @@ fn explore(g: Graph, panics: Option<usize>, workers: usize, bound: usize) -> usi
         let threads: Vec<_> = (1..=workers)
             .map(|slot| {
                 let (d, start) = (d.clone(), start.clone());
+                // no settings on this thread: a loom model of the pool
                 loom::thread::spawn(move || {
                     while start.load(Ordering::Acquire) == 0 {
                         loom::thread::yield_now();

@@ -487,6 +487,7 @@ impl CostLog {
         let stop = Arc::new(AtomicBool::new(false));
         let thread = spawn.then(|| {
             let (drainer, stop) = (drainer.clone(), stop.clone());
+            // no settings on this thread: drains a log into the file it is given
             std::thread::Builder::new()
                 .name("cost-log".into())
                 .spawn(move || {

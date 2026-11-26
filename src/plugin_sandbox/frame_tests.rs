@@ -291,6 +291,12 @@ fn readouts_flowing_back_allocate_free_and_wait_on_nothing_on_the_audio_thread()
     }
     assert_eq!(counts(), before);
     assert!(started.elapsed() < Duration::from_secs(2), "a call waited");
+    // They come back from the child's process, which a busy machine may run late.
+    let until = Instant::now() + Duration::from_secs(10);
+    while loaded.facts.readouts.gain_reduction_db().is_none() && Instant::now() < until {
+        call(&mut loaded.plugin);
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(
         loaded.facts.readouts.gain_reduction_db().is_some(),
         "they flowed"

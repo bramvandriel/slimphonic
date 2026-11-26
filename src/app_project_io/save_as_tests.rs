@@ -3,8 +3,13 @@ use crate::InstrumentKind;
 use eframe::egui;
 
 fn empty_dir(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("slimphonic_save_as_{name}_{}", std::process::id()));
+    // A counter too: two tests may share a name, and they now run side by side.
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "slimphonic_save_as_{name}_{}_{n}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir

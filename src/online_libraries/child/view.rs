@@ -283,6 +283,7 @@ unsafe extern "C" fn on_destroy(_widget: GPointer, _data: GPointer) {
 
 /// The stdin reader: one thread reading command lines, each handed to the main thread.
 fn start_stdin_reader(web: &'static Web) {
+    // no settings on this thread: the child process's stdin reader
     std::thread::Builder::new()
         .name("web-stdin".into())
         .spawn(move || {

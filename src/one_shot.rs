@@ -34,9 +34,11 @@ impl<T: Send + 'static> OneShot<T> {
         job: impl FnOnce() -> T + Send + 'static,
     ) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel();
+        let root = crate::settings::inherit_test_root();
         std::thread::Builder::new()
             .name(name.to_string())
             .spawn(move || {
+                root.apply();
                 if let Ok(value) = catch_unwind(AssertUnwindSafe(job)) {
                     let _ = tx.send(value);
                 }
@@ -88,9 +90,13 @@ impl<Req: Send + 'static, Rep: Send + 'static> WorkerThread<Req, Rep> {
     ) -> Self {
         let (tx, req_rx) = mpsc::channel();
         let (reply_tx, rx) = mpsc::channel();
+        let root = crate::settings::inherit_test_root();
         let handle = std::thread::Builder::new()
             .name(name.to_string())
-            .spawn(move || body(req_rx, reply_tx))
+            .spawn(move || {
+                root.apply();
+                body(req_rx, reply_tx)
+            })
             .inspect_err(|e| eprintln!("could not start the {name} thread: {e}"))
             .ok();
         Self { tx, rx, handle }
