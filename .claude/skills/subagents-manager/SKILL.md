@@ -35,15 +35,26 @@ rebuilt every dependency for both toolchains). The path stays the same from unit
 so cargo's fingerprints keep matching and only the changed crate rebuilds.
 
 ```
-git worktree add -b <unit> .claude/worktrees/agent master
-ln -s <main>/plans .claude/worktrees/agent/plans   # gitignored, never committed
+git worktree add -b <unit> .claude/worktrees/agent2 master
+ln -s <main>/plans .claude/worktrees/agent2/plans   # gitignored, never committed
 ```
 
-Give the agent `.claude/worktrees/agent`, `CARGO_TARGET_DIR=~/.cache/slimphonic/agent-target`
-and `CARGO_INCREMENTAL=1` (spelled out), and say the target is shared: never clean it.
-About 4 GB stays there between units, but its `debug/incremental` grows without bound (15 GB filled the disk on 2026-11-06): before each unit check `df -h /`, and under about 15 GB free delete `~/.cache/slimphonic/agent-target/debug/incremental` and `release/` (ours; the compiled dependencies stay). Never let two worktrees build in it at once: cargo
-can call the other one's build fresh and run its code. A second implementer running in
-parallel (a catalogue-only unit) gets its own path and target under `$CLAUDE_JOB_DIR/tmp/`.
+Give the agent `.claude/worktrees/agent2`, `CARGO_TARGET_DIR=~/.cache/slimphonic/agent2-target`,
+`CARGO_INCREMENTAL=1` and `CARGO_BUILD_JOBS=6` (all spelled out in the brief's command prefix),
+and say the target is shared: never clean it.
+
+**Incremental compilation is ON for agents** (measured 2026-11-26, power-saver, one-line edit in
+`src/piano_roll/`, then `cargo test --no-run`): 27-32 s with `CARGO_INCREMENTAL=1` against 78-108 s
+with 0; an edit plus one test filter 33 s against 87 s. A cold build is slower with it on (148 s
+against 111 s) and the folder is bigger (8 GB against 3 GB after one cycle; it grows without bound:
+15 GB filled the disk on 2026-11-06), which is why it was off while the disk was at 3-5 GB. The disk
+has about 80 GB free since 2026-11-25, so: before each unit check `df -h /` and
+`du -sh ~/.cache/slimphonic/agent2-target`; when the folder is past about 30 GB or the disk under
+about 25 GB free, delete `~/.cache/slimphonic/agent2-target/debug/incremental` (ours; the compiled
+dependencies stay). No other pruning is needed. Memory, not disk, is the limit on this machine
+(14 GB): never let two builds of the app run at once (two were killed on 2026-11-24), and never let
+two worktrees build in one target: cargo can call the other one's build fresh and run its code. A
+second implementer running in parallel (a catalogue-only unit) gets its own path and target.
 
 ## 4. The brief
 

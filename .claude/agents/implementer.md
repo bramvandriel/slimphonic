@@ -21,7 +21,7 @@ turn it into one clean commit, cheaply.
   implementers' shared warm build folder: never `cargo clean` it. Only a target the brief
   calls your own is cleaned when you are done. A cargo command without that
   `CARGO_TARGET_DIR` builds a fresh 3 GB `target/` in the worktree: never. Check `df -h /`
-  before the ritual; under 3 GB free, stop and report instead of building.
+  before the ritual; under 10 GB free, stop and report instead of building.
 - Never leave a build behind: no cargo, rustc or test process of yours may still be
   running when you report (no backgrounded `cargo`, no `&`). Tests you write remove
   every file and folder they create (a `Drop` on the rig, not a cleanup line a
