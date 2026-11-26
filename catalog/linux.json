@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-11-20",
+  "generated_at": "2026-11-26",
   "min_app_version": "0.7.2",
   "plugins": [
     {
@@ -3762,7 +3762,7 @@
       "source": null,
       "github": null,
       "score": {
-        "editors_pick": false,
+        "editors_pick": true,
         "note": "Free from TAL Software; the download link has no version, so it can change under the pinned checksum.",
         "tested_with": null
       },
@@ -4124,7 +4124,7 @@
         "url": "https://www.auburnsounds.com/terms.html",
         "kind": "free-closed-source"
       },
-      "description": "A vocal pitch shifter and corrector: pitch correction to a scale, pitch and formant shifting, a bitcrusher, and a preamp with compression; no added latency. The free edition lacks the full edition's microtuning, vocal doubler and pitch-tracking modulation. Its correction can follow notes sent over MIDI, but Slimphonic does not route MIDI to effects yet. Free, closed source.",
+      "description": "A vocal pitch shifter and corrector: pitch correction to a scale, pitch and formant shifting, a bitcrusher, and a preamp with compression; no added latency. The free edition lacks the full edition's microtuning, vocal doubler and pitch-tracking modulation. Its correction can follow notes sent over MIDI (turn on MIDI in on its window). Free, closed source.",
       "image": null,
       "homepage": "https://www.auburnsounds.com/products/Graillon.html",
       "source": null,

@@ -1324,10 +1324,10 @@ mod tests {
             .filter(|e| e.score.editors_pick)
             .count();
         assert_eq!(
-            picks, 28,
+            picks, 29,
             "the 12 of decision 1 less master_me, Vital, Aeolus, RipplerX, ChowKick, Terrain, \
              BYOD, Chow Multi Tool, Chow Tape Model and Sunset Circuits, plus the four u-he \
-             freeware synths, sforzando, KR-106, Charlatan 3, TeAr and LibreArp"
+             freeware synths, sforzando, KR-106, Charlatan 3, TeAr, LibreArp and TAL-Vocoder"
         );
         let experimental: Vec<_> = catalog
             .plugins
@@ -1406,9 +1406,11 @@ mod tests {
             // Charlatan 3 keeps its presets in the data home (`XdgData`); an editor's pick (Bram, 2026-11-10).
             let charlatan = e.catalog_id == "charlatan3";
             assert_eq!(install.data.is_some(), uhe || charlatan, "{}", e.catalog_id);
+            // TAL-Vocoder: an editor's pick (Bram, 2026-11-26).
+            let tal_vocoder = e.catalog_id == "tal-vocoder";
             assert_eq!(
                 e.score.editors_pick,
-                uhe || link || charlatan,
+                uhe || link || charlatan || tal_vocoder,
                 "{}",
                 e.catalog_id
             );
