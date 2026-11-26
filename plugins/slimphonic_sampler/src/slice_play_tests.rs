@@ -11,7 +11,8 @@ use sample_asset::{SliceMethod, SliceTable, SLICE_FADE_OUT_SECS};
 
 /// Stereo noise, the same every run: left and right differ.
 pub(crate) fn noise_pcm(frames: u32) -> Vec<u8> {
-    let mut bytes = frames.to_le_bytes().to_vec();
+    let mut bytes = CLAP_SAMPLER_SAMPLE_MAGIC.to_le_bytes().to_vec();
+    bytes.extend_from_slice(&frames.to_le_bytes());
     let mut seed = 0x2468_ace1u32;
     for _ in 0..frames * 2 {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);

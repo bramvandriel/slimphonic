@@ -496,6 +496,14 @@ pub struct ClapPluginSamplerPlayhead {
 pub const CLAP_EXT_SAMPLER_SLICES: &[u8] = b"com.slimphonic.sampler.slices\0";
 /// The most slices a table plays (`sample_asset::MAX_SLICES`).
 pub const CLAP_SAMPLER_MAX_SLICES: u32 = 64;
+/// First word of the message the host sends the bundled Sampler through `clap.state.load` when
+/// a sample is dropped: `[magic][frame_count: u32 LE][frame_count * 2 interleaved f32 LE]`.
+/// Host and plugin read it from here, so they cannot disagree ("SMPD").
+pub const CLAP_SAMPLER_SAMPLE_MAGIC: u32 = 0x534d_5044;
+/// The most frames that message may claim: 30 minutes at 192 kHz (2.8 GB as stereo `f32`),
+/// far above any sample worth loading, far below a corrupt count's 32 GiB. The host refuses
+/// a longer sample, the plugin a longer claim.
+pub const CLAP_SAMPLER_MAX_SAMPLE_FRAMES: u32 = 192_000 * 60 * 30;
 
 /// One slice as the Sampler plays it. Positions are fractions of the
 /// edit-applied, unstretched sample, as the marker params are.

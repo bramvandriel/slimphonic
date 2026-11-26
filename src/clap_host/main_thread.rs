@@ -691,13 +691,17 @@ impl ClapMainThread {
         true
     }
 
-    /// Loads `buffer` via `clap.state.load()` (the bundled Sampler's raw
-    /// PCM form); `false` without the extension.
+    /// Loads `buffer` via `clap.state.load()` (the bundled Sampler's sample message); `false`
+    /// without the extension or for a sample longer than the Sampler accepts.
     pub fn load_sample(&mut self, buffer: &audio::AudioBuffer) -> bool {
         let Some(state_ext) = self.core.state_ext else {
             return false;
         };
-        let mut bytes = Vec::with_capacity(4 + buffer.samples.len() * 4);
+        if buffer.frames > CLAP_SAMPLER_MAX_SAMPLE_FRAMES as usize {
+            return false;
+        }
+        let mut bytes = Vec::with_capacity(8 + buffer.samples.len() * 4);
+        bytes.extend_from_slice(&CLAP_SAMPLER_SAMPLE_MAGIC.to_le_bytes());
         bytes.extend_from_slice(&(buffer.frames as u32).to_le_bytes());
         for s in &buffer.samples {
             bytes.extend_from_slice(&s.to_le_bytes());

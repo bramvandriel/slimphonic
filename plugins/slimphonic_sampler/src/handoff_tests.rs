@@ -339,7 +339,8 @@ fn a_choke_ends_its_voices_and_reports_note_end() {
 
 /// Stereo white-ish noise as raw PCM, `frames` long.
 fn noise_pcm(frames: u32) -> Vec<u8> {
-    let mut bytes = frames.to_le_bytes().to_vec();
+    let mut bytes = CLAP_SAMPLER_SAMPLE_MAGIC.to_le_bytes().to_vec();
+    bytes.extend_from_slice(&frames.to_le_bytes());
     let mut seed = 0x1234_5678u32;
     for _ in 0..frames * 2 {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -367,7 +368,8 @@ fn process_until(plugin: &Plugin, keys: &[i16], done: impl Fn(&AudioState) -> bo
 
 /// The raw-PCM `state_load` format: frame count, then stereo `value`s.
 pub(crate) fn raw_pcm(frames: u32, value: f32) -> Vec<u8> {
-    let mut bytes = frames.to_le_bytes().to_vec();
+    let mut bytes = CLAP_SAMPLER_SAMPLE_MAGIC.to_le_bytes().to_vec();
+    bytes.extend_from_slice(&frames.to_le_bytes());
     for _ in 0..frames * 2 {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
@@ -708,7 +710,8 @@ fn a_note_starts_on_its_own_frame() {
 
 /// Stereo PCM of `frames` frames, `value_at(i)` on both channels.
 pub(crate) fn shaped_pcm(frames: u32, value_at: impl Fn(u32) -> f32) -> Vec<u8> {
-    let mut bytes = frames.to_le_bytes().to_vec();
+    let mut bytes = CLAP_SAMPLER_SAMPLE_MAGIC.to_le_bytes().to_vec();
+    bytes.extend_from_slice(&frames.to_le_bytes());
     for i in 0..frames {
         for _ in 0..2 {
             bytes.extend_from_slice(&value_at(i).to_le_bytes());

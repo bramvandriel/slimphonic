@@ -11,7 +11,8 @@ const BLOCK: usize = 256;
 
 /// Stereo raw PCM of `frames` frames, `value_at(i)` on both channels.
 fn pcm_of(frames: u32, mut value_at: impl FnMut(u32) -> f32) -> Vec<u8> {
-    let mut bytes = frames.to_le_bytes().to_vec();
+    let mut bytes = CLAP_SAMPLER_SAMPLE_MAGIC.to_le_bytes().to_vec();
+    bytes.extend_from_slice(&frames.to_le_bytes());
     for i in 0..frames {
         for _ in 0..2 {
             bytes.extend_from_slice(&value_at(i).to_le_bytes());

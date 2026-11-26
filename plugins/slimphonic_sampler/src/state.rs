@@ -1,6 +1,6 @@
 //! `clap.state`: magic, version, every param's f64 in id order, the sample path, then the
-//! slice table; the raw-PCM blob a dropped file sends. Only this version loads: the host
-//! brings an older state's params back by name and the sample as raw PCM.
+//! slice table; the sample message a dropped file sends. Only this version loads: the host
+//! brings an older state's params back by name and the sample as a sample message.
 
 use crate::derive::lock;
 use crate::params::PARAM_COUNT;
@@ -44,27 +44,40 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
     })
 }
 
-/// The live in-session sample format `ClapInstrument::load_sample`
-/// sends: `[frame_count: u32 LE][frame_count*2 interleaved f32]`, no
-/// magic or params. Used whenever a `.wav` is dropped on a track, so
-/// `state_load` must keep recognizing it. The host pre-resamples to the
-/// session rate, so the asset's rate is the current session rate.
-pub(crate) unsafe fn state_load_raw_pcm(
-    inst: &Shared,
-    stream: *const ClapIStream,
-    frame_count: u32,
-) -> bool {
-    let frame_count = frame_count as usize;
-    let mut byte_buf = vec![0u8; frame_count * 2 * 4];
-    if !stream_read_exact(stream, &mut byte_buf) {
+/// Bytes read from the stream per step: memory follows what arrives, never the claimed count.
+pub(crate) const SAMPLE_CHUNK_BYTES: usize = 1 << 16;
+
+/// The live sample message `ClapMainThread::load_sample` sends after `CLAP_SAMPLER_SAMPLE_MAGIC`
+/// (read by the caller): `[frame_count: u32 LE][frame_count*2 interleaved f32 LE]`, no params.
+/// The host pre-resamples to the session rate, so the asset's rate is the current one. A count
+/// over `CLAP_SAMPLER_MAX_SAMPLE_FRAMES`, a failed reservation or a stream that ends early
+/// refuses the load with the instance untouched.
+unsafe fn state_load_sample(inst: &Shared, stream: *const ClapIStream) -> bool {
+    let mut count_buf = [0u8; 4];
+    if !stream_read_exact(stream, &mut count_buf) {
         return false;
     }
-    let data: Vec<f32> = byte_buf
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&c| f32::from_le_bytes(c))
-        .collect();
+    let frame_count = u32::from_le_bytes(count_buf);
+    if frame_count > CLAP_SAMPLER_MAX_SAMPLE_FRAMES {
+        return false;
+    }
+    let mut remaining = frame_count as usize * 2 * 4;
+    let mut data: Vec<f32> = Vec::new();
+    let mut chunk = [0u8; SAMPLE_CHUNK_BYTES];
+    while remaining > 0 {
+        let n = remaining.min(SAMPLE_CHUNK_BYTES);
+        if !stream_read_exact(stream, &mut chunk[..n]) || data.try_reserve(n / 4).is_err() {
+            return false;
+        }
+        data.extend(
+            chunk[..n]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&c| f32::from_le_bytes(c)),
+        );
+        remaining -= n;
+    }
     let rate = inst.sample_rate().max(1.0) as u32;
     inst.offer_asset(SampleAsset::new(2, rate, data));
     *inst.sample_path.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -140,8 +153,11 @@ pub(crate) unsafe fn state_load_inner(
             return false;
         }
         let first_u32 = u32::from_le_bytes(first4);
+        if first_u32 == CLAP_SAMPLER_SAMPLE_MAGIC {
+            return state_load_sample(inst, stream);
+        }
         if first_u32 != STATE_MAGIC {
-            return state_load_raw_pcm(inst, stream, first_u32);
+            return false;
         }
         let mut version_buf = [0u8; 4];
         if !stream_read_exact(stream, &mut version_buf) {

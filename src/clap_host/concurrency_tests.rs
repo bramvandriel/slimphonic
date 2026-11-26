@@ -21,7 +21,8 @@ const TRIADIC_SYNTH_ID: &str = "com.slimphonic.triadic_synth";
 /// short ramp whose length varies by round.
 fn sampler_raw_pcm(round: u32) -> Vec<u8> {
     let frames = 1_000 + round % 500;
-    let mut bytes = Vec::with_capacity(4 + frames as usize * 8);
+    let mut bytes = Vec::with_capacity(8 + frames as usize * 8);
+    bytes.extend_from_slice(&CLAP_SAMPLER_SAMPLE_MAGIC.to_le_bytes());
     bytes.extend_from_slice(&frames.to_le_bytes());
     for i in 0..frames {
         let s = (i as f32 / frames as f32 * 0.5).to_le_bytes();
