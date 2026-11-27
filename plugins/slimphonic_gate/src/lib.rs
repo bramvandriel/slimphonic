@@ -481,6 +481,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     .set((gain_l.gain_db + gain_r.gain_db) * 0.5);
                 // Dry and wet both come out of the lookahead, so Mix blends in phase.
                 let mix = inst.mix.tick();
+                // Linear crossfade on purpose: the wet is the dry, gained (not `mix_law`).
                 out_l[i] = dl * (1.0 - mix) + dl * gain_l.gain_linear * mix;
                 out_r[i] = dr * (1.0 - mix) + dr * gain_r.gain_linear * mix;
             }

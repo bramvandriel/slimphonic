@@ -146,15 +146,6 @@ impl SleepGap {
     }
 }
 
-/// A phase in cycles (0..1) moved on by `frames` at `hz`: a
-/// free-running LFO catching up the time it slept.
-pub fn advance_phase(phase: f64, hz: f64, sample_rate: f64, frames: u64) -> f64 {
-    if sample_rate <= 0.0 || !hz.is_finite() {
-        return phase;
-    }
-    (phase + hz * frames as f64 / sample_rate).rem_euclid(1.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,15 +188,5 @@ mod tests {
         assert_eq!(gap.skipped(100, 64), 0, "went back");
         gap.forget();
         assert_eq!(gap.skipped(9000, 64), 0, "forgotten on reset");
-    }
-
-    #[test]
-    fn a_phase_catches_up_as_if_it_had_run() {
-        let mut stepped = 0.25f64;
-        for _ in 0..48_123 {
-            stepped = (stepped + 3.0 / 48_000.0).rem_euclid(1.0);
-        }
-        let jumped = advance_phase(0.25, 3.0, 48_000.0, 48_123);
-        assert!((stepped - jumped).abs() < 1e-9, "{stepped} {jumped}");
     }
 }

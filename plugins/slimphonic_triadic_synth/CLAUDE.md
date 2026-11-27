@@ -36,8 +36,8 @@ Preset management"). The design, from its record (plan A and later):
   Hénon and Noise last (Lorenz and Logistic followed Chua and the Standard map out in the Wilco feedback round, 2026-10-23: the list
   renumbered, saved songs shift, the factory presets using them are voiced on
   Rössler and Hénon). A chaos generator is one per voice, X left and Y right (levelled
-  to the middle, Duffing's turned 45°: `crates/chaos_osc`), Pan a
-  balance, feeding cross-mod with its mid; Freedom is its tuned-to-free
+  to the middle, Duffing's turned 45°: `crates/chaos_osc`), Pan equal-power
+  (`dsp::pan_gains`; only the LFO's Pan row is a balance), feeding cross-mod with its mid; Freedom is its tuned-to-free
   blend, and a basic waveform's Chaos, its analog character (since
   2026-11-02, replacing the skew; `chaos_osc::analog`; 0 bit-identical):
   `Voice::analog` holds one state per oscillator and unison voice, drawn
@@ -200,8 +200,8 @@ Preset management"). The design, from its record (plan A and later):
   tempo ramps and loop wraps are followed); Free reads the song position
   (wrapped at the loop's end) over the division, Retrig runs at the
   synced rate from note-on, and only the depth phases in. With the song
-  stopped the Free cursor runs at the division's rate from the last tempo
-  (120 BPM without one). Under a ramp the host's per-block positions differ
+  stopped the Free cursor runs at the division's rate at the host's
+  tempo (120 BPM whenever the host sends none). Under a ramp the host's per-block positions differ
   in the last bits with the buffer size, so the synced tests hold within
   -100 dB (`lfo_tests.rs`); unsynced stays bit for bit.
   Filter Chaos (U5, param 66, `filter_chaos.rs`, plan section 8, Bram:

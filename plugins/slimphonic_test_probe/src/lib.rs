@@ -843,7 +843,7 @@ static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
 // clap.state
 
 const STATE_MAGIC: u32 = 0x424F_5250; // "PROB"
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     clap_abi::ffi_guard(false, || {
@@ -883,6 +883,9 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
             return false;
         }
         if !stream_read_exact(stream, &mut word) || u32::from_le_bytes(word) != STATE_VERSION {
+            return false;
+        }
+        if !stream_read_exact(stream, &mut word) || u32::from_le_bytes(word) != Shared::COUNT {
             return false;
         }
         let Some(values) = read_f64_values::<Shared>(stream) else {

@@ -121,7 +121,7 @@ pub(crate) fn poly_blamp(t: f64, dt: f64) -> f64 {
     }
 }
 
-/// A value in [-1, 1) from any 64 bits (splitmix64's finalizer): every
+/// A value in [-1, 1) from any 64 bits (MurmurHash3's fmix64 finalizer): every
 /// input bit moves every output bit. Noise hashes its phase with it, the
 /// LFO's sample-and-hold and smooth noise their cycle number.
 #[inline(always)]

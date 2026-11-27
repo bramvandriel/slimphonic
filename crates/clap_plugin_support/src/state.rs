@@ -1,6 +1,6 @@
 //! The params-only `clap.state` format most bundled effects use: a u32
-//! magic, a u32 version, then every parameter in id order as an f64, all
-//! little-endian. A host that tracks params itself never needs it; it is
+//! magic, a u32 version, a u32 parameter count, then every parameter in id
+//! order as an f64, all little-endian. A host that tracks params itself never needs it; it is
 //! there for one that doesn't.
 
 use crate::{stream_read_exact, stream_write_all, Instance, PluginParams};
@@ -18,6 +18,7 @@ pub unsafe fn save_f64_params<P: PluginParams>(
 ) -> bool {
     if !stream_write_all(stream, &magic.to_le_bytes())
         || !stream_write_all(stream, &version.to_le_bytes())
+        || !stream_write_all(stream, &P::COUNT.to_le_bytes())
     {
         return false;
     }
@@ -34,8 +35,9 @@ pub unsafe fn save_f64_params<P: PluginParams>(
 
 /// Reads the format above into `params`, then calls
 /// `after_flush_or_load`. Nothing is applied unless the whole blob reads:
-/// a wrong magic or version, or a blob cut short, returns `false` with
-/// `params` untouched. Each value goes through [`apply_f64_values`].
+/// a wrong magic or version, a count that is not `P::COUNT`, a blob cut
+/// short or one with bytes left over returns `false` with `params`
+/// untouched (a build with other parameters would load onto the wrong ones). Each value goes through [`apply_f64_values`].
 ///
 /// # Safety
 /// `stream` must be a valid host input stream for the call.
@@ -52,9 +54,16 @@ pub unsafe fn load_f64_params<P: PluginParams>(
     if !stream_read_exact(stream, &mut word) || u32::from_le_bytes(word) != version {
         return false;
     }
+    if !stream_read_exact(stream, &mut word) || u32::from_le_bytes(word) != P::COUNT {
+        return false;
+    }
     let Some(values) = read_f64_values::<P>(stream) else {
         return false;
     };
+    let mut extra = [0u8; 1];
+    if stream_read_exact(stream, &mut extra) {
+        return false;
+    }
     apply_f64_values(params, &values);
     params.after_flush_or_load();
     true
@@ -184,6 +193,7 @@ mod tests {
         let mut expected = Vec::new();
         expected.extend_from_slice(&MAGIC.to_le_bytes());
         expected.extend_from_slice(&VERSION.to_le_bytes());
+        expected.extend_from_slice(&3u32.to_le_bytes());
         for v in [1.5f64, -2.0, 0.25] {
             expected.extend_from_slice(&v.to_le_bytes());
         }
@@ -215,6 +225,34 @@ mod tests {
     }
 
     #[test]
+    fn a_state_with_another_parameter_count_is_refused_and_changes_nothing() {
+        let mut bytes = blob([4.0, 5.0, 6.0]);
+        bytes[8..12].copy_from_slice(&4u32.to_le_bytes());
+        bytes.extend_from_slice(&7.0f64.to_le_bytes());
+        let target = params([1.0; 3]);
+        assert!(!load(&target, bytes));
+        assert_eq!(values(&target), [1.0; 3]);
+    }
+
+    #[test]
+    fn a_state_cut_short_is_refused() {
+        let mut bytes = blob([4.0, 5.0, 6.0]);
+        bytes.truncate(bytes.len() - 8);
+        let target = params([1.0; 3]);
+        assert!(!load(&target, bytes));
+        assert_eq!(values(&target), [1.0; 3]);
+    }
+
+    #[test]
+    fn a_state_with_bytes_left_over_is_refused() {
+        let mut bytes = blob([4.0, 5.0, 6.0]);
+        bytes.push(0);
+        let target = params([1.0; 3]);
+        assert!(!load(&target, bytes));
+        assert_eq!(values(&target), [1.0; 3]);
+    }
+
+    #[test]
     fn short_blob_fails() {
         let mut bytes = save(&params([1.0, 2.0, 3.0]));
         bytes.truncate(bytes.len() - 1);
@@ -227,6 +265,7 @@ mod tests {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&MAGIC.to_le_bytes());
         bytes.extend_from_slice(&VERSION.to_le_bytes());
+        bytes.extend_from_slice(&3u32.to_le_bytes());
         for v in values {
             bytes.extend_from_slice(&v.to_le_bytes());
         }

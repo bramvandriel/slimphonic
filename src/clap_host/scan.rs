@@ -12,27 +12,10 @@ use std::borrow::Cow;
 /// there, not installed in a system CLAP dir). The test probe is
 /// deliberately not scanned.
 fn bundled_plugin_dirs() -> Vec<PathBuf> {
-    [
-        "slimphonic_sampler",
-        "slimphonic_triadic_synth",
-        "slimphonic_luthier",
-        "slimphonic_parametric_eq",
-        "slimphonic_delay",
-        "slimphonic_reverb",
-        "slimphonic_drumkit",
-        "slimphonic_gate",
-        "slimphonic_compressor",
-        "slimphonic_limiter",
-        "slimphonic_wummsgeber",
-        "slimphonic_saturation",
-        "slimphonic_transient_shaper",
-        "slimphonic_chorus",
-        "slimphonic_arpeggiatore",
-        "slimphonic_piano",
-    ]
-    .iter()
-    .map(|name| crate::plugin_library::bundled_plugin_dir(name))
-    .collect()
+    crate::plugin_library::BUNDLED
+        .iter()
+        .map(|plugin| crate::plugin_library::bundled_plugin_dir(plugin.dir))
+        .collect()
 }
 
 /// Whether `path` is one of the bundled plugins' own binaries: it lies in

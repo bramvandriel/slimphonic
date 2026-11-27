@@ -154,7 +154,7 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   compensation delays a track feeding a Bus or Group to that sum's
   latest input, and the tracks going to Master to the latest path
   there, `compute_latency_compensation_into`), transport, and the
-  oversampled hard-clip on the master bus (`oversampling.rs` — clips
+  oversampled hard-clip on the master bus (`oversampling.rs`, on `waveshaping::HalfbandStage` — clips
   at a higher rate than the output, then filters back down, so the
   clip's own harmonics don't fold back as aliasing; every block, clipping
   or not, leaves it `oversampling::latency_frames` late: 7, 11, 13 frames at

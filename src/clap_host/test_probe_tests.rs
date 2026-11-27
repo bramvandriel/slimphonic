@@ -12,7 +12,7 @@ const RECORD_BLOCK: u16 = 0xF001;
 const RECORD_BYTES: usize = 60;
 const RECORD_TRANSPORT: u16 = 0xF003;
 /// The f64-per-parameter state header: magic, version, every parameter.
-const STATE_HEADER_BYTES: usize = 8 + 17 * 8;
+const STATE_HEADER_BYTES: usize = 12 + 17 * 8;
 
 pub(crate) fn probe_info() -> ClapPluginInfo {
     let path = crate::plugin_library::bundled_clap("slimphonic_test_probe", "test_probe.clap");

@@ -1295,16 +1295,16 @@ fn pad_peaks(
         .with_clap_main_thread(|main| main.drum_pad_path(pad as u32))
         .flatten()?;
     let cache_id = egui::Id::new(("groovebox_pad_peaks", path.as_str()));
-    let slot = ctx
-        .data(|d| d.get_temp::<PeaksSlot>(cache_id))
-        .unwrap_or_else(|| start_pad_peaks(ctx, path));
-    let slot = match slot {
-        PeaksSlot::Pending(job) => match job.poll() {
+    // A job started this frame is not polled until the next: a fast worker would
+    // otherwise land its peaks inside the very call that spawned it.
+    let slot = match ctx.data(|d| d.get_temp::<PeaksSlot>(cache_id)) {
+        None => start_pad_peaks(ctx, path),
+        Some(PeaksSlot::Pending(job)) => match job.poll() {
             JobPoll::Done(found) => PeaksSlot::Done(found),
             JobPoll::Lost => PeaksSlot::Done(None),
             JobPoll::Pending => PeaksSlot::Pending(job),
         },
-        done => done,
+        Some(done) => done,
     };
     ctx.data_mut(|d| d.insert_temp(cache_id, slot.clone()));
     match slot {

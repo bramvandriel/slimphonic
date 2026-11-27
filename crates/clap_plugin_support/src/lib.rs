@@ -10,7 +10,7 @@
 //! - [`ParamSpec`] and [`PluginParams`], from which [`Instance::params_ext`]
 //!   builds a whole `clap.params`;
 //! - [`save_f64_params`]/[`load_f64_params`] and
-//!   [`Instance::f64_state_ext`]: magic, version, then one f64 per
+//!   [`Instance::f64_state_ext`]: magic, version, parameter count, then one f64 per
 //!   parameter;
 //! - [`param_values`] and [`ParamEvents`]: a block's parameter events decoded
 //!   once, into a fixed-capacity list that never grows on the audio thread,
@@ -88,8 +88,8 @@ pub use param_events::{
 pub use params::{assert_param_text_round_trips, parse_leading_number, ParamSpec, PluginParams};
 pub use render::{PluginRender, RenderMode};
 pub use sleep::{
-    advance_phase, is_quiet, passes_to_fall, request_process, tail_frames, PluginTail, SleepGap,
-    TailCell, INFINITE_TAIL, QUIET_PEAK,
+    is_quiet, passes_to_fall, request_process, tail_frames, PluginTail, SleepGap, TailCell,
+    INFINITE_TAIL, QUIET_PEAK,
 };
 pub use state::{apply_f64_values, load_f64_params, read_f64_values, save_f64_params};
 pub use stream::{stream_read_exact, stream_write_all};

@@ -431,25 +431,12 @@ fn bundled_plugin_paths_go_through_one_function() {
 
 #[test]
 fn every_bundled_plugin_is_committed_for_this_target() {
-    let committed = [
-        ("slimphonic_arpeggiatore", "arpeggiatore.clap"),
-        ("slimphonic_chorus", "chorus.clap"),
-        ("slimphonic_compressor", "compressor.clap"),
-        ("slimphonic_delay", "delay.clap"),
-        ("slimphonic_drumkit", "drumkit.clap"),
-        ("slimphonic_gate", "gate.clap"),
-        ("slimphonic_limiter", "limiter.clap"),
-        ("slimphonic_luthier", "luthier.clap"),
-        ("slimphonic_parametric_eq", "parametric_eq.clap"),
-        ("slimphonic_piano", "piano.clap"),
-        ("slimphonic_reverb", "reverb.clap"),
-        ("slimphonic_sampler", "sampler.clap"),
-        ("slimphonic_saturation", "saturation.clap"),
-        ("slimphonic_test_probe", "test_probe.clap"),
-        ("slimphonic_transient_shaper", "transient_shaper.clap"),
-        ("slimphonic_triadic_synth", "triadic_synth.clap"),
-        ("slimphonic_wummsgeber", "wummsgeber.clap"),
-    ];
+    // The test probe is not bundled, but its binary is committed too.
+    let probe = [("slimphonic_test_probe", "test_probe.clap")];
+    let committed = crate::plugin_library::BUNDLED
+        .iter()
+        .map(|plugin| (plugin.dir, plugin.file))
+        .chain(probe);
     for (dir, file) in committed {
         let path = crate::plugin_library::bundled_clap(dir, file);
         assert!(path.is_file(), "{} is not committed", path.display());

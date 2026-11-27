@@ -141,7 +141,7 @@ next note, param change, input or transport change (`docs/plugin-hosting.md`,
 plugin side: `is_quiet`/`QUIET_PEAK` (-120 dBFS), `TailCell` with
 `PluginTail` and `Instance::tail_ext()` for `clap.tail`, `passes_to_fall`
 and `tail_frames` to work a tail out, `SleepGap` for how long it slept
-(from `steady_time`), `advance_phase` (and `delay_line::Lfo::advance`) for
+(from `steady_time`), `delay_line::Lfo::advance` (the Triadic's `LfoCursor::advance`) for
 a free-running LFO to catch up on that time, and `Instance::
 request_process` to be woken after handing `process` something through a
 mailbox (the Sampler's and Drum Kit's state loads and pad loads, the

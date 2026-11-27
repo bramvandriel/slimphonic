@@ -12,6 +12,10 @@ pub struct Compressor {
     /// The detector's smoothed level in dB; attack/release is applied
     /// here (a peak-follower design), then gain is computed from it.
     envelope_db: f32,
+    /// The attack's and the release's last `(time_ms, coefficient)`: the times are
+    /// fixed or change rarely, so the `exp` runs when one changes, not every frame.
+    attack: (f32, f32),
+    release: (f32, f32),
 }
 
 impl Compressor {
@@ -19,6 +23,8 @@ impl Compressor {
         Self {
             sample_rate,
             envelope_db: SILENCE_FLOOR_DB,
+            attack: (f32::NAN, 0.0),
+            release: (f32::NAN, 0.0),
         }
     }
 
@@ -36,12 +42,20 @@ impl Compressor {
 
     /// The one-pole coefficient for `time_ms` (`exp(-1 / (tau * sr))`);
     /// `<= 0.0` means instant.
-    fn smoothing_coeff(&self, time_ms: f32) -> f32 {
+    fn smoothing_coeff(sample_rate: f32, time_ms: f32) -> f32 {
         if time_ms <= 0.0 {
             return 0.0;
         }
         let tau_secs = time_ms * 0.001;
-        (-1.0 / (tau_secs * self.sample_rate.max(1.0))).exp()
+        (-1.0 / (tau_secs * sample_rate.max(1.0))).exp()
+    }
+
+    /// `cache`'s coefficient for `time_ms`, worked out again only when the time moved.
+    fn cached_coeff(sample_rate: f32, cache: &mut (f32, f32), time_ms: f32) -> f32 {
+        if cache.0 != time_ms {
+            *cache = (time_ms, Self::smoothing_coeff(sample_rate, time_ms));
+        }
+        cache.1
     }
 
     /// Processes one stereo frame in place. `threshold_db` is where
@@ -68,9 +82,9 @@ impl Compressor {
 
         // Attack while rising toward a louder input, release while falling.
         let coeff = if input_db > self.envelope_db {
-            self.smoothing_coeff(attack_ms)
+            Self::cached_coeff(self.sample_rate, &mut self.attack, attack_ms)
         } else {
-            self.smoothing_coeff(release_ms)
+            Self::cached_coeff(self.sample_rate, &mut self.release, release_ms)
         };
         self.envelope_db = input_db + coeff * (self.envelope_db - input_db);
 
@@ -82,6 +96,7 @@ impl Compressor {
         let wet_l = dry_l * gain;
         let wet_r = dry_r * gain;
         let mix = mix.clamp(0.0, 1.0);
+        // Linear crossfade on purpose: the wet is the dry, gained (not `mix_law`).
         *l = dry_l * (1.0 - mix) + wet_l * mix;
         *r = dry_r * (1.0 - mix) + wet_r * mix;
     }

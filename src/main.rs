@@ -563,45 +563,45 @@ enum DragPayload {
 /// The bundled instruments' paths, baked in from the source tree; a
 /// distributed build would resolve these relative to the install.
 fn bundled_sampler_path() -> PathBuf {
-    plugin_library::bundled_clap("slimphonic_sampler", "sampler.clap")
+    plugin_library::bundled_plugin("slimphonic_sampler").path()
 }
-const BUNDLED_SAMPLER_ID: &str = "com.slimphonic.sampler";
+const BUNDLED_SAMPLER_ID: &str = plugin_library::bundled_id("slimphonic_sampler");
 fn bundled_triadic_synth_path() -> PathBuf {
-    plugin_library::bundled_clap("slimphonic_triadic_synth", "triadic_synth.clap")
+    plugin_library::bundled_plugin("slimphonic_triadic_synth").path()
 }
 // Unchanged from the old "TriWave" name: a display rename doesn't move a
 // stable id.
-const BUNDLED_TRIADIC_SYNTH_ID: &str = "com.slimphonic.triadic_synth";
+const BUNDLED_TRIADIC_SYNTH_ID: &str = plugin_library::bundled_id("slimphonic_triadic_synth");
 /// Slim Luthier, the physical-modelling string instrument. Found by the
 /// generic plugin scan like TriadicSynth (its directory is in
 /// `clap_host::scan_roots`); the path is for loading it
 /// directly (the tests).
 #[cfg(test)]
 fn bundled_luthier_path() -> PathBuf {
-    plugin_library::bundled_clap("slimphonic_luthier", "luthier.clap")
+    plugin_library::bundled_plugin("slimphonic_luthier").path()
 }
-const BUNDLED_LUTHIER_ID: &str = "com.slimphonic.luthier";
+const BUNDLED_LUTHIER_ID: &str = plugin_library::bundled_id("slimphonic_luthier");
 /// Bundled effect/instrument ids, used for the dedicated-panel dispatch in
 /// `ui/effects_ui.rs`. Each must match `PLUGIN_ID` in that plugin's
 /// `src/lib.rs`.
-const BUNDLED_PARAMETRIC_EQ_ID: &str = "com.slimphonic.parametric-eq";
-const BUNDLED_DELAY_ID: &str = "com.slimphonic.delay";
-const BUNDLED_REVERB_ID: &str = "com.slimphonic.reverb";
-const BUNDLED_DRUMKIT_ID: &str = "com.slimphonic.drumkit";
+const BUNDLED_PARAMETRIC_EQ_ID: &str = plugin_library::bundled_id("slimphonic_parametric_eq");
+const BUNDLED_DELAY_ID: &str = plugin_library::bundled_id("slimphonic_delay");
+const BUNDLED_REVERB_ID: &str = plugin_library::bundled_id("slimphonic_reverb");
+const BUNDLED_DRUMKIT_ID: &str = plugin_library::bundled_id("slimphonic_drumkit");
 /// The Slim Groovebox: the Drum Kit's own `.clap` and engine under a second id, so the
 /// host can give it the step-sequencer panel; its kits are the Drum Kit's.
 const BUNDLED_GROOVEBOX_ID: &str = "com.slimphonic.groovebox";
 /// The Slim Piano: found by this id, however it was loaded (it is not in the bundled dirs).
-const BUNDLED_PIANO_ID: &str = "com.slimphonic.piano";
-const BUNDLED_GATE_ID: &str = "com.slimphonic.gate";
-const BUNDLED_COMPRESSOR_ID: &str = "com.slimphonic.compressor";
-const BUNDLED_LIMITER_ID: &str = "com.slimphonic.limiter";
-const BUNDLED_WUMMSGEBER_ID: &str = "com.slimphonic.wummsgeber";
-const BUNDLED_SATURATION_ID: &str = "com.slimphonic.saturation";
-const BUNDLED_TRANSIENT_SHAPER_ID: &str = "com.slimphonic.transient_shaper";
-const BUNDLED_CHORUS_ID: &str = "com.slimphonic.chorus";
+const BUNDLED_PIANO_ID: &str = plugin_library::bundled_id("slimphonic_piano");
+const BUNDLED_GATE_ID: &str = plugin_library::bundled_id("slimphonic_gate");
+const BUNDLED_COMPRESSOR_ID: &str = plugin_library::bundled_id("slimphonic_compressor");
+const BUNDLED_LIMITER_ID: &str = plugin_library::bundled_id("slimphonic_limiter");
+const BUNDLED_WUMMSGEBER_ID: &str = plugin_library::bundled_id("slimphonic_wummsgeber");
+const BUNDLED_SATURATION_ID: &str = plugin_library::bundled_id("slimphonic_saturation");
+const BUNDLED_TRANSIENT_SHAPER_ID: &str = plugin_library::bundled_id("slimphonic_transient_shaper");
+const BUNDLED_CHORUS_ID: &str = plugin_library::bundled_id("slimphonic_chorus");
 /// A MIDI effect: on a track's MIDI effects chain, notes in and notes out.
-const BUNDLED_ARPEGGIATORE_ID: &str = "com.slimphonic.arpeggiatore";
+const BUNDLED_ARPEGGIATORE_ID: &str = plugin_library::bundled_id("slimphonic_arpeggiatore");
 
 /// The "Basic" entries quick-added from the Instruments tab. Sampler/
 /// TriadicSynth are real bundled CLAP plugins; `Bus`/`Sample` load no

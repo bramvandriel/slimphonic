@@ -73,18 +73,28 @@ fn get(c: &[effects::EffectControl], name: &str, default: f32) -> f32 {
 /// (hold/downsample are time-domain); approximated as bit-depth
 /// quantization, enough to read as a staircase. Custom is drawn by
 /// `draw_custom_curve` instead.
-fn character_preview_curve(character_index: i32, drive_db: f32, x: f32) -> f32 {
+fn character_preview_curve(character_index: i32, drive_db: f32) -> Box<dyn Fn(f32) -> f32> {
+    // Built once per draw, not per point: the Tube's constructor works out its series.
     match character_index {
-        0 => waveshaping::AsymmetricTube::default().eval(x),
-        1 => waveshaping::TanhSaturate::default().eval(x),
-        2 => waveshaping::SoftClipCubic.eval(x),
-        3 => waveshaping::DiodeClip::default().eval(x),
-        4 => waveshaping::HardClip.eval(x),
+        0 => {
+            let shaper = waveshaping::AsymmetricTube::default();
+            Box::new(move |x| shaper.eval(x))
+        }
+        1 => {
+            let shaper = waveshaping::TanhSaturate::default();
+            Box::new(move |x| shaper.eval(x))
+        }
+        2 => Box::new(|x| waveshaping::SoftClipCubic.eval(x)),
+        3 => {
+            let shaper = waveshaping::DiodeClip::default();
+            Box::new(move |x| shaper.eval(x))
+        }
+        4 => Box::new(|x| waveshaping::HardClip.eval(x)),
         _ => {
             let drive_norm = (drive_db / 24.0).clamp(0.0, 1.0);
             let bit_depth = 16.0 - drive_norm * 13.0;
             let levels = 2f32.powf(bit_depth);
-            (x * levels).round() / levels
+            Box::new(move |x| (x * levels).round() / levels)
         }
     }
 }
@@ -215,11 +225,11 @@ fn saturation_curve_graph(
         _ => {
             let drive_db = get(c, "Drive", 0.0);
             let steps = (plot.width().round() as usize).max(2);
+            let curve = character_preview_curve(character_index, drive_db);
             let curve_line: Vec<egui::Pos2> = (0..=steps)
                 .map(|i| {
                     let x_v = -1.0 + 2.0 * i as f32 / steps as f32;
-                    let y_v =
-                        character_preview_curve(character_index, drive_db, x_v).clamp(-1.0, 1.0);
+                    let y_v = curve(x_v).clamp(-1.0, 1.0);
                     egui::pos2(to_x(x_v), to_y(y_v))
                 })
                 .collect();

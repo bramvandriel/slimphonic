@@ -1,7 +1,7 @@
 use super::*;
 use clap_test_host::{TestPlugin, TimedEvent};
 
-const STATE_HEADER_BYTES: usize = 8 + 8 * PARAM_COUNT as usize;
+const STATE_HEADER_BYTES: usize = 12 + 8 * PARAM_COUNT as usize;
 
 fn probe() -> TestPlugin {
     TestPlugin::new(&clap_entry, PLUGIN_ID)

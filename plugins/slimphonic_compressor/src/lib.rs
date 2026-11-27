@@ -480,6 +480,7 @@ impl AudioState {
         let mix = self.mix.tick();
         Frame {
             out: (
+                // Linear crossfade on purpose: the wet is the dry, gained (not `mix_law`).
                 (dry_l * (1.0 - mix) + wet_l * makeup * mix) * output,
                 (dry_r * (1.0 - mix) + wet_r * makeup * mix) * output,
             ),

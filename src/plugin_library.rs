@@ -318,6 +318,139 @@ impl<T: Clone> ScanCache<T> {
     }
 }
 
+/// One bundled plugin: its folder under `plugins/`, its committed `.clap` and its CLAP id.
+pub(crate) struct BundledPlugin {
+    pub dir: &'static str,
+    pub file: &'static str,
+    pub id: &'static str,
+}
+
+/// Every bundled plugin, the one table the scan, `main.rs`'s id constants and the
+/// committed-binary audit read. A new bundled plugin is added here and in
+/// `tools/install_clap_plugins.sh`; a test checks both against `plugins/`. The test probe is
+/// deliberately absent (never scanned), and so is the Groovebox: the Drum Kit's binary under a
+/// second id.
+pub(crate) const BUNDLED: &[BundledPlugin] = &[
+    BundledPlugin {
+        dir: "slimphonic_arpeggiatore",
+        file: "arpeggiatore.clap",
+        id: "com.slimphonic.arpeggiatore",
+    },
+    BundledPlugin {
+        dir: "slimphonic_chorus",
+        file: "chorus.clap",
+        id: "com.slimphonic.chorus",
+    },
+    BundledPlugin {
+        dir: "slimphonic_compressor",
+        file: "compressor.clap",
+        id: "com.slimphonic.compressor",
+    },
+    BundledPlugin {
+        dir: "slimphonic_delay",
+        file: "delay.clap",
+        id: "com.slimphonic.delay",
+    },
+    BundledPlugin {
+        dir: "slimphonic_drumkit",
+        file: "drumkit.clap",
+        id: "com.slimphonic.drumkit",
+    },
+    BundledPlugin {
+        dir: "slimphonic_gate",
+        file: "gate.clap",
+        id: "com.slimphonic.gate",
+    },
+    BundledPlugin {
+        dir: "slimphonic_limiter",
+        file: "limiter.clap",
+        id: "com.slimphonic.limiter",
+    },
+    BundledPlugin {
+        dir: "slimphonic_luthier",
+        file: "luthier.clap",
+        id: "com.slimphonic.luthier",
+    },
+    BundledPlugin {
+        dir: "slimphonic_parametric_eq",
+        file: "parametric_eq.clap",
+        id: "com.slimphonic.parametric-eq",
+    },
+    BundledPlugin {
+        dir: "slimphonic_piano",
+        file: "piano.clap",
+        id: "com.slimphonic.piano",
+    },
+    BundledPlugin {
+        dir: "slimphonic_reverb",
+        file: "reverb.clap",
+        id: "com.slimphonic.reverb",
+    },
+    BundledPlugin {
+        dir: "slimphonic_sampler",
+        file: "sampler.clap",
+        id: "com.slimphonic.sampler",
+    },
+    BundledPlugin {
+        dir: "slimphonic_saturation",
+        file: "saturation.clap",
+        id: "com.slimphonic.saturation",
+    },
+    BundledPlugin {
+        dir: "slimphonic_transient_shaper",
+        file: "transient_shaper.clap",
+        id: "com.slimphonic.transient_shaper",
+    },
+    BundledPlugin {
+        dir: "slimphonic_triadic_synth",
+        file: "triadic_synth.clap",
+        id: "com.slimphonic.triadic_synth",
+    },
+    BundledPlugin {
+        dir: "slimphonic_wummsgeber",
+        file: "wummsgeber.clap",
+        id: "com.slimphonic.wummsgeber",
+    },
+];
+
+/// The bundled plugin in folder `dir`; a compile error in a `const` when `BUNDLED` has none.
+pub(crate) const fn bundled_plugin(dir: &str) -> &'static BundledPlugin {
+    let mut i = 0;
+    while i < BUNDLED.len() {
+        if bytes_equal(BUNDLED[i].dir.as_bytes(), dir.as_bytes()) {
+            return &BUNDLED[i];
+        }
+        i += 1;
+    }
+    panic!("no such bundled plugin")
+}
+
+/// The CLAP id of the bundled plugin in folder `dir`.
+pub(crate) const fn bundled_id(dir: &str) -> &'static str {
+    bundled_plugin(dir).id
+}
+
+impl BundledPlugin {
+    /// Its committed binary for this system.
+    pub(crate) fn path(&self) -> std::path::PathBuf {
+        bundled_clap(self.dir, self.file)
+    }
+}
+
+const fn bytes_equal(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// The `plugins/` folder of the source tree.
 pub(crate) fn bundled_plugins_root() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins")
@@ -423,6 +556,43 @@ fn vst3_binaries_with(os: Os, bundle: &std::path::Path) -> Vec<std::path::PathBu
 #[cfg(test)]
 mod bundle_tests {
     use super::*;
+
+    #[test]
+    fn the_bundled_table_matches_the_plugins_folder_and_the_install_script() {
+        let mut on_disk: Vec<String> = std::fs::read_dir(bundled_plugins_root())
+            .expect("the plugins folder")
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.starts_with("slimphonic_") && name != "slimphonic_test_probe")
+            .collect();
+        on_disk.sort();
+        let mut in_table: Vec<&str> = BUNDLED.iter().map(|plugin| plugin.dir).collect();
+        in_table.sort();
+        assert_eq!(
+            on_disk, in_table,
+            "plugins/ and plugin_library::BUNDLED disagree"
+        );
+
+        let script = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/install_clap_plugins.sh"),
+        )
+        .expect("the install script");
+        for plugin in BUNDLED {
+            let line = format!("\"{0}:lib{0}.so:{1}\"", plugin.dir, plugin.file);
+            assert!(
+                script.contains(&line),
+                "install_clap_plugins.sh lacks {line}"
+            );
+            let source =
+                std::fs::read_to_string(bundled_plugins_root().join(plugin.dir).join("src/lib.rs"))
+                    .expect("the plugin's lib.rs");
+            assert!(
+                source.contains(&format!("\"{}\"", plugin.id)),
+                "{} does not carry the id {}",
+                plugin.dir,
+                plugin.id
+            );
+        }
+    }
 
     #[test]
     fn bundled_clap_joins_crate_target_and_file() {

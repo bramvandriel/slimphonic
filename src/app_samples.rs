@@ -895,11 +895,20 @@ impl SlimphonicApp {
         let Some(track) = self.tracks.get(idx) else {
             return false;
         };
+        let too_long = buffer.frames > clap_abi::CLAP_SAMPLER_MAX_SAMPLE_FRAMES as usize;
         if !track.track.instrument_load_sample(buffer) {
-            self.status.warn(format!(
-                "{} can't load samples — drop a WAV on an empty track or the + slot instead.",
-                track.name
-            ));
+            self.status.warn(if too_long {
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                format!("{name} is longer than the Sampler can hold (30 min at 192 kHz).")
+            } else {
+                format!(
+                    "{} can't load samples — drop a WAV on an empty track or the + slot instead.",
+                    track.name
+                )
+            });
             self.select_track(idx);
             return false;
         }
