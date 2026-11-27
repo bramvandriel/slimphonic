@@ -7,6 +7,9 @@
 //! [`DcBlocker`] removes the DC the asymmetric curves add. No Drive is
 //! baked into any curve; the caller applies pre-gain to `x`.
 
+mod sparse_halfband;
+pub use sparse_halfband::{HalfbandStage, SparseHalfband, STAGE_LATENCY_FRAMES};
+
 // The Waveshaper trait + ADAA wrapper
 
 /// One waveshaping curve: `eval` plus its antiderivative, needed by

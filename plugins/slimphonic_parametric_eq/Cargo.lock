@@ -36,6 +36,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "curve"
+version = "0.1.0"
+
+[[package]]
 name = "decibel"
 version = "0.1.0"
 
@@ -61,4 +65,13 @@ dependencies = [
  "clap_plugin_support",
  "clap_test_host",
  "decibel",
+ "waveshaping",
+]
+
+[[package]]
+name = "waveshaping"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "curve",
 ]

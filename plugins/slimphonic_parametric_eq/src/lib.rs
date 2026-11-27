@@ -6,7 +6,7 @@
 //!   scripts/ritual.sh rebuild-clap parametric_eq
 //!
 //! Whenever an active band's frequency crosses roughly a quarter of the
-//! session rate the whole cascade runs at 2x (`oversample.rs`); the
+//! session rate the whole cascade runs at 2x (`waveshaping::HalfbandStage`); the
 //! added latency is reported via `clap.latency` and `request_restart`
 //! asks the host to re-query. Minimum-phase IIR only, no linear-phase
 //! FFT mode: at the 512-2048-tap impulse lengths one could afford, it
@@ -25,7 +25,6 @@ mod fade_tests;
 #[cfg(test)]
 mod mid_side_tests;
 mod mini_curve;
-mod oversample;
 #[cfg(test)]
 mod param_tests;
 mod params;
@@ -36,9 +35,9 @@ mod params;
 static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
 use biquad::{EqBand, FilterKind, OnePoleSmoother};
-use oversample::{Oversample2x, OVERSAMPLE_LATENCY_SAMPLES};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
+use waveshaping::{HalfbandStage, STAGE_LATENCY_FRAMES as OVERSAMPLE_LATENCY_SAMPLES};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
@@ -137,8 +136,8 @@ struct AudioState {
     /// no glide).
     last_band_type: [BandType; BAND_COUNT],
     /// The 2x-oversampling stage, one per channel.
-    oversample_l: Oversample2x,
-    oversample_r: Oversample2x,
+    oversample_l: HalfbandStage,
+    oversample_r: HalfbandStage,
     /// Whether the 2x path is the active one; also what `clap.latency`
     /// reports off.
     oversampling_active: bool,
@@ -477,8 +476,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             sample_rate: 48_000.0,
             paths: None,
             last_band_type: std::array::from_fn(|i| BandType::Filter(DEFAULT_BAND_KINDS[i])),
-            oversample_l: Oversample2x::new(),
-            oversample_r: Oversample2x::new(),
+            oversample_l: HalfbandStage::new(),
+            oversample_r: HalfbandStage::new(),
             oversampling_active: false,
             crossfade_remaining: 0,
             crossfade_len: 1,

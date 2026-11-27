@@ -392,3 +392,51 @@ fn a_state_restored_after_activate_plays_at_its_channel_from_the_first_frame() {
         assert!(db(diff / 0.5) < -120.0, "warmed {warmed}");
     }
 }
+
+/// FNV-1a over the bit patterns: any one-ulp change moves it.
+fn bits_hash(blocks: &[&[f32]]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &x in blocks.iter().flat_map(|b| b.iter()) {
+        hash = (hash ^ u64::from(x.to_bits())).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+#[test]
+fn the_oversampled_eq_renders_the_same_bits() {
+    // Noise then a sweep to Nyquist, through a band at 0.4 of the rate so the 2x path
+    // is the active one; any change to the halfband taps or arithmetic moves the hash.
+    let mut hashes = Vec::new();
+    for rate in [44_100.0, 192_000.0] {
+        let frames = 4096usize;
+        let mut sweep_phase = 0.0f64;
+        let sweep: Vec<f32> = (0..frames)
+            .map(|i| {
+                sweep_phase += std::f64::consts::PI * (i as f64 / frames as f64) * 0.9;
+                (0.5 * sweep_phase.sin()) as f32
+            })
+            .collect();
+        let mut left = noise(frames, 7, 0.4);
+        left[frames / 2..].copy_from_slice(&sweep[frames / 2..]);
+        let right = noise(frames, 11, 0.4);
+        let mut rig = Rig::new(rate);
+        rig.set(&only(&[
+            (3, FilterKind::LowShelf, 5_000.0, 12.0, 0.7, MID),
+            (6, FilterKind::Peaking, 0.4 * rate, 9.0, 1.2, MID),
+            (5, FilterKind::HighShelf, 0.3 * rate, -6.0, 0.7, SIDE),
+        ]));
+        let (mut out_l, mut out_r) = (Vec::new(), Vec::new());
+        for start in (0..frames).step_by(256) {
+            let end = (start + 256).min(frames);
+            let (l, r) = rig.render(
+                &(left[start..end].to_vec(), right[start..end].to_vec()),
+                &[],
+            );
+            out_l.extend(l);
+            out_r.extend(r);
+        }
+        hashes.push(bits_hash(&[&out_l, &out_r]));
+    }
+    // Recorded on the code before the halfband moved to `waveshaping`, at 7bdc931e.
+    assert_eq!(hashes, [0xd2297ac4c65f19c7, 0x947bd938b220e621]);
+}

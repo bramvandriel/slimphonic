@@ -3,109 +3,9 @@
 //! land above the original Nyquist and are removed instead of aliasing.
 //! Only the master clip is oversampled (per-plugin oversampling would
 //! mean re-activating every plugin at another rate). Each doubling stage
-//! is a symmetric halfband FIR, run one sample at a time on a circular
-//! delay line — nothing allocates per callback.
+//! is the shared `waveshaping::HalfbandStage`, nothing allocates per callback.
 
-/// Taps per halfband stage (odd). 15 gives roughly -50dB stopband with a
-/// Blackman window.
-const HALFBAND_TAPS: usize = 15;
-
-/// Nonzero taps for `HALFBAND_TAPS = 15`: the center plus 8 odd offsets.
-/// `HalfbandFilter::new` asserts the count.
-const ACTIVE_HALFBAND_TAPS: usize = 9;
-
-/// Halfband coefficients; `gain` is 2.0 for an upsample stage (zero-
-/// stuffing halves the average) or 1.0 for a downsample stage.
-fn halfband_coefficients(gain: f32) -> [f32; HALFBAND_TAPS] {
-    let mut taps = [0.0_f32; HALFBAND_TAPS];
-    let center = (HALFBAND_TAPS / 2) as i32;
-    // Blackman window.
-    let window = |i: i32| -> f32 {
-        let n = i + center;
-        let m = (HALFBAND_TAPS - 1) as f32;
-        0.42 - 0.5 * (2.0 * std::f32::consts::PI * n as f32 / m).cos()
-            + 0.08 * (4.0 * std::f32::consts::PI * n as f32 / m).cos()
-    };
-    for i in 0..HALFBAND_TAPS as i32 {
-        let k = i - center;
-        let tap = if k == 0 {
-            0.5
-        } else if k % 2 == 0 {
-            // Even offsets of an ideal halfband sinc are zero.
-            0.0
-        } else {
-            // sin(pi*k/2) for odd k alternates +1, -1, -1, +1, +1, -1, ...
-            let sign = if (k / 2 + if k > 0 { 0 } else { 1 }) % 2 == 0 {
-                1.0
-            } else {
-                -1.0
-            };
-            sign / (std::f32::consts::PI * k as f32 / 2.0) * 0.5
-        };
-        taps[i as usize] = tap * window(k) * gain;
-    }
-    taps
-}
-
-/// One halfband filter's state: a circular delay line plus only the
-/// nonzero taps as `(offset, coefficient)`.
-struct HalfbandFilter {
-    active_taps: [(usize, f32); ACTIVE_HALFBAND_TAPS],
-    delay: [f32; HALFBAND_TAPS],
-    pos: usize,
-}
-
-impl HalfbandFilter {
-    fn new(gain: f32) -> Self {
-        let taps = halfband_coefficients(gain);
-        let mut active_taps = [(0usize, 0.0f32); ACTIVE_HALFBAND_TAPS];
-        let mut count = 0;
-        for (offset, &coeff) in taps.iter().enumerate() {
-            if coeff != 0.0 {
-                assert!(count < ACTIVE_HALFBAND_TAPS, "more nonzero halfband taps than ACTIVE_HALFBAND_TAPS expects — update the constant");
-                active_taps[count] = (offset, coeff);
-                count += 1;
-            }
-        }
-        assert_eq!(
-            count, ACTIVE_HALFBAND_TAPS,
-            "fewer nonzero halfband taps than ACTIVE_HALFBAND_TAPS expects — update the constant"
-        );
-        Self {
-            active_taps,
-            delay: [0.0; HALFBAND_TAPS],
-            pos: 0,
-        }
-    }
-
-    #[inline]
-    fn process(&mut self, x: f32) -> f32 {
-        self.delay[self.pos] = x;
-        let mut acc = 0.0_f32;
-        for &(offset, coeff) in &self.active_taps {
-            // `offset` steps back from `pos`, wrapping.
-            let idx = (self.pos + HALFBAND_TAPS - offset) % HALFBAND_TAPS;
-            acc += coeff * self.delay[idx];
-        }
-        self.pos = (self.pos + 1) % HALFBAND_TAPS;
-        acc
-    }
-}
-
-/// One doubling stage: an upsample filter and a downsample filter.
-struct Stage {
-    up: HalfbandFilter,
-    down: HalfbandFilter,
-}
-
-impl Stage {
-    fn new() -> Self {
-        Self {
-            up: HalfbandFilter::new(2.0),
-            down: HalfbandFilter::new(1.0),
-        }
-    }
-}
+use waveshaping::HalfbandStage;
 
 /// Oversampled clip state for one channel: a de-interleaving buffer and
 /// the cascade itself, kept as two fields so both can be borrowed at once
@@ -160,7 +60,7 @@ const HISTORY: usize = 32;
 /// Up to three doubling stages plus scratch sized for the largest block
 /// and factor.
 struct Cascade {
-    stages: [Stage; 3],
+    stages: [HalfbandStage; 3],
     /// Scratch for the oversampled signal at each doubling.
     scratch: [Vec<f32>; 3],
     /// The block length the scratch is sized for.
@@ -182,7 +82,11 @@ impl ChannelOversampler {
         Self {
             mono: vec![0.0; max_block_frames],
             cascade: Cascade {
-                stages: [Stage::new(), Stage::new(), Stage::new()],
+                stages: [
+                    HalfbandStage::new(),
+                    HalfbandStage::new(),
+                    HalfbandStage::new(),
+                ],
                 scratch: [
                     vec![0.0; max_block_frames * 2],
                     vec![0.0; max_block_frames * 4],
@@ -274,8 +178,7 @@ impl Cascade {
     /// nearly unclipped.)
     fn prime(&mut self, stages: usize) {
         for stage in self.stages[..stages].iter_mut() {
-            stage.up.delay = [0.0; HALFBAND_TAPS];
-            stage.down.delay = [0.0; HALFBAND_TAPS];
+            stage.reset();
         }
         self.padding = [0.0; MAX_PADDING];
         self.padding_pos = 0;
@@ -298,22 +201,16 @@ impl Cascade {
 
     /// Upsample, clip at the top rate, pad to a whole frame, downsample;
     /// in place, `samples` no longer than the scratch's block length.
-    // `j` indexes several arrays at once.
-    #[allow(clippy::needless_range_loop)]
     fn run_cascade(&mut self, samples: &mut [f32], stages: usize) {
         let n = samples.len();
         // Upsample: zero-stuff then lowpass (gain 2.0 restores the level).
         let mut cur_len = n;
         for (i, stage) in self.stages[..stages].iter_mut().enumerate() {
-            let src_is_input = i == 0;
-            for j in 0..cur_len {
-                let x = if src_is_input {
-                    samples[j]
-                } else {
-                    self.scratch[i - 1][j]
-                };
-                self.scratch[i][2 * j] = stage.up.process(x);
-                self.scratch[i][2 * j + 1] = stage.up.process(0.0);
+            if i == 0 {
+                stage.upsample(&samples[..cur_len], &mut self.scratch[0][..2 * cur_len]);
+            } else {
+                let (lower, upper) = self.scratch.split_at_mut(i);
+                stage.upsample(&lower[i - 1][..cur_len], &mut upper[0][..2 * cur_len]);
             }
             cur_len *= 2;
         }
@@ -332,15 +229,11 @@ impl Cascade {
         // Downsample: lowpass then decimate, in reverse stage order.
         for i in (0..stages).rev() {
             let stage = &mut self.stages[i];
-            let dst_is_output = i == 0;
-            for j in 0..cur_len / 2 {
-                let filtered = stage.down.process(self.scratch[i][2 * j]);
-                let _ = stage.down.process(self.scratch[i][2 * j + 1]);
-                if dst_is_output {
-                    samples[j] = filtered;
-                } else {
-                    self.scratch[i - 1][j] = filtered;
-                }
+            if i == 0 {
+                stage.downsample(&self.scratch[0][..cur_len], &mut samples[..cur_len / 2]);
+            } else {
+                let (lower, upper) = self.scratch.split_at_mut(i);
+                stage.downsample(&upper[0][..cur_len], &mut lower[i - 1][..cur_len / 2]);
             }
             cur_len /= 2;
         }
@@ -580,6 +473,53 @@ mod tests {
             let out = run_blocks(factor, &input, 16);
             assert!(out[100..].iter().all(|&s| s == 0.0), "factor {factor}");
         }
+    }
+
+    /// FNV-1a over the bit patterns: any one-ulp change moves it.
+    fn bits_hash(samples: &[f32]) -> u64 {
+        samples.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, x| {
+            (hash ^ u64::from(x.to_bits())).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    }
+
+    #[test]
+    fn the_master_clip_renders_the_same_bits() {
+        // A swelling sine that crosses the ceiling, then a loud noise burst, then quiet:
+        // every factor, in blocks of 16 and 100, through the interleaved entry point.
+        let mut state = 99u32;
+        let mut input = swelling_sine(3000);
+        input.extend((0..500).map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((state >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 6.0
+        }));
+        input.extend((0..500).map(|i| 0.3 * (i as f32 * 0.2).sin()));
+        let mut hashes = Vec::new();
+        for factor in [1, 2, 4, 8] {
+            for block in [16, 100] {
+                let mut ch = ChannelOversampler::new(block);
+                let mut out = Vec::new();
+                for piece in input.chunks(block) {
+                    let mut interleaved: Vec<f32> = piece.iter().flat_map(|&s| [s, 0.1]).collect();
+                    ch.process_clip_interleaved(&mut interleaved, 0, 2, factor);
+                    out.extend(interleaved.chunks(2).map(|f| f[0]));
+                }
+                hashes.push(bits_hash(&out));
+            }
+        }
+        // Recorded on the code before the halfband moved to `waveshaping`, at 7bdc931e.
+        assert_eq!(
+            hashes,
+            [
+                0x90d63dd6e6f4bf63,
+                0x90d63dd6e6f4bf63,
+                0x1a23c9cbc2a7d2e,
+                0xece28eac02b57a5a,
+                0xfbbe7feda695400e,
+                0x18c061a60911f89f,
+                0x3fe19dcc15173626,
+                0xc0402475f18b4501,
+            ]
+        );
     }
 
     #[test]
