@@ -641,7 +641,7 @@ fn a_glide_under_a_millisecond_is_off() {
 
 #[test]
 fn the_glide_and_voice_mode_params() {
-    assert_eq!(PARAM_SPECS[PARAM_GLIDE].name.as_ref(), "Glide");
+    assert_eq!(PARAM_SPECS[PARAM_GLIDE].name, "Glide");
     assert_eq!(
         (
             PARAM_SPECS[PARAM_GLIDE].max,
@@ -649,7 +649,7 @@ fn the_glide_and_voice_mode_params() {
         ),
         (2000.0, 0.0)
     );
-    assert_eq!(PARAM_SPECS[PARAM_VOICE_MODE].name.as_ref(), "Voice Mode");
+    assert_eq!(PARAM_SPECS[PARAM_VOICE_MODE].name, "Voice Mode");
     assert_eq!(PARAM_SPECS[PARAM_VOICE_MODE].default, 0.0);
     assert_eq!(VoiceMode::from_value(0.0), VoiceMode::Poly);
     assert_eq!(VoiceMode::from_value(1.0), VoiceMode::Mono);

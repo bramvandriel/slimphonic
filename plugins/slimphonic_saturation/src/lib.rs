@@ -26,6 +26,7 @@ use clap_plugin_support::{
     RenderMode, SegmentWalker, SleepGap,
 };
 use dsp::{Character, CurveKind, Oversampling, RmsFollower, SaturationChannel};
+use std::borrow::Cow;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, Ordering};
 use waveshaping::{
@@ -97,20 +98,25 @@ static PARAM_SPECS: [ParamSpec; PARAM_CUSTOM_SLOT_BASE as usize] = [
     .stepped(),
 ];
 
-/// Every parameter: the fixed table, then the Custom curve's point
-/// slots, named per slot.
+/// Every parameter: the fixed table, then the Custom curve's point slots (named per slot in
+/// `Shared::names`).
 fn param_spec(id: u32) -> Option<ParamSpec> {
     let Some((slot, field)) = custom_slot_param(id) else {
         return PARAM_SPECS.get(id as usize).cloned();
     };
     let (input, output, tension) = default_custom_curve_slot(slot);
-    let n = slot + 1;
-    let (name, default) = match field {
-        SlotField::In => (format!("Curve Point {n} In"), input),
-        SlotField::Out => (format!("Curve Point {n} Out"), output),
-        SlotField::Tension => (format!("Curve Point {n} Tension"), tension),
+    let default = match field {
+        SlotField::In => input,
+        SlotField::Out => output,
+        SlotField::Tension => tension,
     };
-    Some(ParamSpec::in_module("Custom Curve", "", -1.0, 1.0, default as f64).with_name(name))
+    Some(ParamSpec::in_module(
+        "Custom Curve",
+        "",
+        -1.0,
+        1.0,
+        default as f64,
+    ))
 }
 
 const DRIVE_MIN_DB: f64 = 0.0;
@@ -195,12 +201,20 @@ impl PluginParams for Shared {
         param_spec(id)
     }
 
-    /// The Custom curve's point slots are named per slot (an allocation) and never stepped.
-    fn step_range(id: u32) -> Option<(f64, f64)> {
-        PARAM_SPECS
-            .get(id as usize)
-            .filter(|s| s.is_stepped())
-            .map(|s| (s.min, s.max))
+    fn names(id: u32) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
+        let Some((slot, field)) = custom_slot_param(id) else {
+            let spec = param_spec(id)?;
+            return Some((spec.name.into(), spec.module.into()));
+        };
+        let what = match field {
+            SlotField::In => "In",
+            SlotField::Out => "Out",
+            SlotField::Tension => "Tension",
+        };
+        Some((
+            format!("Curve Point {} {what}", slot + 1).into(),
+            "Custom Curve".into(),
+        ))
     }
 
     fn set_value(&self, id: u32, value: f64) {
@@ -881,7 +895,7 @@ mod tests {
         assert_eq!(custom_slot_param(TOTAL_PARAM_COUNT), None);
         assert_eq!(custom_slot_param(PARAM_CUSTOM_POINTS), None);
         assert_eq!(
-            param_spec(TOTAL_PARAM_COUNT - 1).unwrap().name,
+            Shared::names(TOTAL_PARAM_COUNT - 1).unwrap().0,
             "Curve Point 16 Tension"
         );
     }
@@ -1470,13 +1484,13 @@ mod alloc_tests {
     #[global_allocator]
     static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
-    /// Once warmed up, `process` neither allocates nor frees, with every
-    /// param moving mid-block.
     #[test]
     fn every_parameter_text_round_trips() {
         clap_plugin_support::assert_param_text_round_trips::<super::Shared>();
     }
 
+    /// Once warmed up, `process` neither allocates nor frees, with every
+    /// param moving mid-block.
     #[test]
     fn process_neither_allocates_nor_frees() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);

@@ -872,3 +872,55 @@ fn the_generic_tab_row_glows_behind_its_handle() {
         .expect("the slider handle is painted after the glow, at its centre");
     assert!(handle > glow[5]);
 }
+
+/// What the Generic tab reads from `text` typed into the bundled Delay's parameter `name`,
+/// with the real plugin behind the row.
+fn typed_into_the_delay(name: &str, text: &str) -> Option<f64> {
+    use crate::audio_backend::fake::FakeBackend;
+    let (backend, _driver) = FakeBackend::new((48_000, 48_000));
+    let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+    let mut app = crate::SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+    let track = app.add_empty_instrument_track();
+    let chain = app.tracks[track].track.clone();
+    let path = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
+    let info = crate::clap_host::plugins_in_file(&path)
+        .expect("the bundled plugin scans")
+        .remove(0);
+    app.add_effect_to_chain(
+        &chain.effects,
+        &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+    );
+    let slot = chain.effects.snapshot().remove(0);
+    let index = slot
+        .controls
+        .iter()
+        .position(|c| &*c.name() == name)
+        .expect("the Delay has this parameter");
+    let call_main = |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
+        slot.host.with_clap_main_thread(|main| f(main));
+    };
+    let row = PluginRow {
+        index,
+        call_main: &call_main,
+        context_menu: false,
+    };
+    let stepped = row_kind(slot.controls[index].flags()) == RowKind::Stepped;
+    typed_value(Some(row), stepped, text)
+}
+
+/// "3" typed into the Delay's Div L is the plugin's to refuse: the app must not read it as a
+/// number and clamp it onto the last division.
+#[test]
+fn a_number_typed_into_a_choice_on_the_generic_tab_changes_nothing() {
+    assert_eq!(typed_into_the_delay("Div L", "3"), None);
+    assert_eq!(typed_into_the_delay("Sync", "1"), None);
+    assert_eq!(typed_into_the_delay("Sync", "Free"), Some(0.0));
+    assert!(typed_into_the_delay("Div L", "1/8").is_some());
+}
+
+#[test]
+fn a_number_typed_into_a_continuous_parameter_without_a_unit_is_read() {
+    assert_eq!(typed_into_the_delay("Time L", "250"), Some(250.0));
+    assert_eq!(typed_into_the_delay("Time L", "250 ms"), Some(250.0));
+    assert_eq!(typed_into_the_delay("Time L", "loud"), None);
+}

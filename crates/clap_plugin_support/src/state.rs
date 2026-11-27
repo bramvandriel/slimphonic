@@ -75,8 +75,8 @@ pub unsafe fn read_f64_values<P: PluginParams>(stream: *const ClapIStream) -> Op
 }
 
 /// Applies `values` (one per parameter, in index order) to `params`, each
-/// clamped to its spec's range (a stepped one rounded: `apply_value`); a NaN or infinite one (a corrupt state)
-/// sets the default instead. Main thread: `spec` may allocate.
+/// clamped to its spec's range (a stepped one rounded: `apply_value`); a NaN or infinite one
+/// (a corrupt state) sets the default instead.
 pub fn apply_f64_values<P: PluginParams>(params: &P, values: &[f64]) {
     for (index, &value) in (0..P::COUNT).zip(values) {
         let Some(id) = P::id_at(index) else {

@@ -653,6 +653,23 @@ impl TestPlugin {
         }
     }
 
+    /// The id of every stepped parameter.
+    pub fn stepped_params(&self) -> Vec<u32> {
+        unsafe {
+            let Some(ext) = self.extension::<ClapPluginParams>(CLAP_EXT_PARAMS) else {
+                return Vec::new();
+            };
+            (0..(ext.count)(self.ptr))
+                .filter_map(|i| {
+                    let mut info: ClapParamInfo = std::mem::zeroed();
+                    ((ext.get_info)(self.ptr, i, &mut info)
+                        && info.flags & CLAP_PARAM_IS_STEPPED != 0)
+                        .then_some(info.id)
+                })
+                .collect()
+        }
+    }
+
     pub fn get_value(&self, id: u32) -> Option<f64> {
         unsafe {
             let ext = self.extension::<ClapPluginParams>(CLAP_EXT_PARAMS)?;
@@ -665,15 +682,21 @@ impl TestPlugin {
     /// main-thread call only while inactive; while active it belongs to
     /// the processing thread, between `process` calls, never alongside one.
     pub fn flush_values(&self, values: &[(u32, f64)]) {
+        let events: Vec<ClapEventParamValue> = values
+            .iter()
+            .map(|&(id, value)| param_event(0, id, value))
+            .collect();
+        self.flush_events(&events);
+    }
+
+    /// [`Self::flush_values`] with the events already built, so a flush that allocates is the
+    /// plugin's.
+    pub fn flush_events(&self, events: &[ClapEventParamValue]) {
         unsafe {
             let Some(ext) = self.extension::<ClapPluginParams>(CLAP_EXT_PARAMS) else {
                 return;
             };
-            let events: Vec<ClapEventParamValue> = values
-                .iter()
-                .map(|&(id, value)| param_event(0, id, value))
-                .collect();
-            let list = ParamList(&events);
+            let list = ParamList(events);
             let in_events = ClapInputEvents {
                 ctx: &list as *const ParamList as *mut c_void,
                 size: param_list_size,
@@ -998,8 +1021,11 @@ pub fn whole_and_split(
 /// allocates nor frees on the processing thread, over blocks of noise
 /// input (an effect) or note-ons (an instrument) in which every parameter
 /// moves mid-block, alternating between its default and 70 % of its
-/// range, and a `reset` now and then. An instrument also gets blocks of
-/// note-offs, a choke, a mod-wheel CC and a pitch bend.
+/// range, a `params.flush` between blocks and a `reset` now and then. An
+/// instrument also gets blocks of note-offs, a choke, a mod-wheel CC and a
+/// pitch bend. After a block of 70 % events every stepped parameter reads back
+/// a whole number in its range: the event loop stored it through `apply_value`,
+/// not the raw `set_value`.
 ///
 /// The calling test binary must install `alloc_counter::CountingAllocator`
 /// as its global allocator; this checks that it counts.
@@ -1049,6 +1075,11 @@ pub fn assert_process_never_allocates_with_tempo(
         .enumerate()
         .map(|(i, &(id, min, max))| param_event(at(i), id, min + (max - min) * 0.7))
         .collect();
+    let stepped: Vec<(u32, f64, f64)> = plugin
+        .stepped_params()
+        .into_iter()
+        .filter_map(|id| params.iter().copied().find(|p| p.0 == id))
+        .collect();
     let mut seed = 0x9e37_79b9u32;
     let input: Vec<f32> = (0..BLOCK)
         .map(|_| {
@@ -1080,11 +1111,28 @@ pub fn assert_process_never_allocates_with_tempo(
                 &to_moved
             };
             plugin.process_params(input, &mut l, &mut r, events);
+            if !n.is_multiple_of(2) {
+                for &(id, min, max) in &stepped {
+                    let value = plugin.get_value(id).expect("get_value");
+                    assert!(
+                        value.fract() == 0.0 && (min..=max).contains(&value),
+                        "stepped parameter {id} reads {value} after 70 % of its range: \
+                         the event loop must store through `apply_value`"
+                    );
+                }
+            }
         }
         assert!(
             l.iter().chain(&r).all(|s| s.is_finite()),
             "non-finite output in block {n}"
         );
+        if n % 7 == 3 {
+            plugin.flush_events(if n.is_multiple_of(2) {
+                &to_defaults
+            } else {
+                &to_moved
+            });
+        }
         if n % 29 == 28 {
             plugin.reset();
         }

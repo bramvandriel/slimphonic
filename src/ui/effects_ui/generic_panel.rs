@@ -269,6 +269,24 @@ fn glow_behind_handle(
     );
 }
 
+/// What typed `text` reads as: the plugin's own reading. A bare number is the app's to read
+/// only for a parameter that is not stepped: a stepped one's text is the plugin's to accept
+/// or refuse ("3" on a choice), and the app must not undo a refusal.
+pub(super) fn typed_value(plugin: Option<PluginRow>, stepped: bool, text: &str) -> Option<f64> {
+    let mut value = None;
+    if let Some(plugin) = plugin {
+        (plugin.call_main)(&mut |gui| {
+            value = gui.param_value_from_text(plugin.index, text);
+        });
+    }
+    let value = value.map(f64::from);
+    if stepped {
+        value
+    } else {
+        value.or_else(|| text.trim().parse().ok())
+    }
+}
+
 /// A generic panel's row for `control`: its name left-aligned (truncated to the room
 /// left), the widget its flags call for (`row_kind`) in a fixed column flush right,
 /// committed as a user edit (drag edges latch it user-controlled). With `plugin`, a value
@@ -286,15 +304,8 @@ pub(super) fn generic_control_row(
         (plugin.call_main)(&mut |gui| text = gui.param_text(plugin.index, value));
         text
     };
-    let value_of = |text: &str| -> Option<f64> {
-        let mut value = None;
-        if let Some(plugin) = plugin {
-            (plugin.call_main)(&mut |gui| {
-                value = gui.param_value_from_text(plugin.index, text);
-            });
-        }
-        value.map(f64::from).or_else(|| text.trim().parse().ok())
-    };
+    let stepped = row_kind(control.flags()) == RowKind::Stepped;
+    let value_of = |text: &str| typed_value(plugin, stepped, text);
     let row = ui.horizontal(|ui| {
         let height = ui.spacing().interact_size.y;
         let column_width = generic_widget_column_width(ui);

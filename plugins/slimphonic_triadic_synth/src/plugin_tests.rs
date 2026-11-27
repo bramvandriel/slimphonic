@@ -158,12 +158,12 @@ fn every_choice_shows_a_name_not_a_number() {
         if !spec.is_stepped() {
             continue;
         }
-        if spec.labels.is_empty() {
+        if spec.labels().is_empty() {
             plain.push(spec.name.to_string());
             continue;
         }
-        assert_eq!(spec.labels.len() as f64, spec.max + 1.0, "{}", spec.name);
-        for (value, label) in spec.labels.iter().enumerate() {
+        assert_eq!(spec.labels().len() as f64, spec.max + 1.0, "{}", spec.name);
+        for (value, label) in spec.labels().iter().enumerate() {
             assert_eq!(text(id, value as f64), *label, "{}", spec.name);
             assert!(label.parse::<f64>().is_err(), "{}: {label}", spec.name);
         }
@@ -849,7 +849,7 @@ fn the_waveforms_are_the_shared_list_and_osc_3_has_five() {
     assert_eq!(osc_waveform(2, 8.0), OscWave::Basic(BasicWave::SawBlock));
     assert_eq!(SINE_WAVE, 0.0);
     assert_eq!(SAW_WAVE, 3.0);
-    let names: Vec<&str> = PARAM_SPECS.iter().map(|s| s.name.as_ref()).collect();
+    let names: Vec<&str> = PARAM_SPECS.iter().map(|s| s.name).collect();
     assert!(names
         .iter()
         .all(|n| !n.starts_with("Osc 1 Unison") && !n.starts_with("Osc 2 Unison")));

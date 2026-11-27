@@ -355,7 +355,7 @@ fn the_parameters_are_in_signal_order() {
         assert_eq!(id as usize, position, "{name}");
         let spec = Shared::spec(id).expect("a spec");
         assert_eq!(
-            (spec.name.as_ref(), spec.min, spec.max, spec.default),
+            (spec.name, spec.min, spec.max, spec.default),
             (name, min, max, default)
         );
         assert_eq!(spec.flags & CLAP_PARAM_IS_STEPPED != 0, stepped, "{name}");

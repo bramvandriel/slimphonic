@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "alloc_counter"
+version = "0.1.0"
+
+[[package]]
 name = "biquad"
 version = "0.1.0"
 dependencies = [
@@ -17,6 +21,7 @@ version = "0.1.0"
 name = "clap_plugin_support"
 version = "0.1.0"
 dependencies = [
+ "alloc_counter",
  "clap_abi",
  "decibel",
  "note_expression",

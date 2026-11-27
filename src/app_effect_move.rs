@@ -346,9 +346,9 @@ mod tests {
         app.add_effect_to_chain(&chain.effects, &clap("slimphonic_gate", "gate.clap"));
         let slots = chain.effects.snapshot();
         let last = slots[1].controls.len() - 1;
-        slots[0].controls[0]
-            .value
-            .set((slots[0].controls[0].max() * 0.37).round());
+        // The Delay's Time L: a number, so a fraction of its range is stored as set.
+        let time_l = &slots[0].controls[1];
+        time_l.value.set(time_l.max() * 0.37);
         slots[1].controls[last]
             .value
             .set(slots[1].controls[last].max() * 0.61);

@@ -58,7 +58,7 @@ fn the_switches_read_their_names_back_in_any_case() {
     for id in [PARAM_SIDECHAIN, PARAM_IGNORE_BASS] {
         assert_eq!(parse(id, " on "), Some(1.0));
         assert_eq!(parse(id, "Off"), Some(0.0));
-        assert_eq!(parse(id, "1"), Some(1.0));
+        assert_eq!(parse(id, "1"), None, "a bare number is no switch word");
     }
     for id in 0..PARAM_COUNT {
         let spec = &PARAM_SPECS[id as usize];

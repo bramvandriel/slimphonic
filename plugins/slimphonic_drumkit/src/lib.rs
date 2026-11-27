@@ -46,6 +46,7 @@ use state::STATE_EXT;
 use state::{
     read_state_bytes, state_load, state_save, MAX_STATE_STRING_BYTES, STATE_MAGIC, STATE_VERSION,
 };
+use std::borrow::Cow;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 use xorshift::XorShift64Star;
@@ -271,18 +272,12 @@ fn mode_param(id: u32) -> Option<usize> {
 /// Every parameter's description, by id: four per pad, Glue and Warmth,
 /// each pad's Mode, then each pad's envelope, then Transients.
 fn param_spec(id: u32) -> Option<ParamSpec> {
-    let (spec, name) = bare_spec(id)?;
-    Some(match name {
-        None => spec,
-        Some((pad, what)) => spec
-            .with_name(format!("Pad {pad} {what}"))
-            .with_module(format!("Pad {pad}")),
-    })
+    Some(param_parts(id)?.0)
 }
 
-/// A parameter's range, flags and default without its names: no allocation, so `step_range`
-/// can read it on the audio thread. A pad's parameter also returns its `(pad number, name)`.
-fn bare_spec(id: u32) -> Option<(ParamSpec, Option<(usize, &'static str)>)> {
+/// A parameter's spec, nameless when it is a pad's: that one also returns its
+/// `(pad number, name)`, which `Shared::names` formats.
+fn param_parts(id: u32) -> Option<(ParamSpec, Option<(usize, &'static str)>)> {
     if let Some(pad) = mode_param(id) {
         // Automatable: letting a pad ring out or stop with the key is a
         // performance move.
@@ -905,9 +900,14 @@ impl PluginParams for Shared {
         })
     }
 
-    fn step_range(id: u32) -> Option<(f64, f64)> {
-        let spec = bare_spec(id)?.0;
-        spec.is_stepped().then_some((spec.min, spec.max))
+    fn names(id: u32) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
+        Some(match param_parts(id)? {
+            (spec, None) => (spec.name.into(), spec.module.into()),
+            (_, Some((pad, what))) => (
+                format!("Pad {pad} {what}").into(),
+                format!("Pad {pad}").into(),
+            ),
+        })
     }
 
     fn set_value(&self, id: u32, value: f64) {
@@ -1862,13 +1862,13 @@ mod groovebox_entry_tests {
 
 #[cfg(test)]
 mod alloc_tests {
-    /// Once warmed up, `process` neither allocates nor frees, with notes
-    /// and every param moving mid-block.
     #[test]
     fn every_parameter_text_round_trips() {
         clap_plugin_support::assert_param_text_round_trips::<super::Shared>();
     }
 
+    /// Once warmed up, `process` neither allocates nor frees, with notes
+    /// and every param moving mid-block.
     #[test]
     fn process_neither_allocates_nor_frees() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, true);
@@ -3498,7 +3498,11 @@ mod handoff_tests {
         assert_eq!(Shared::value_to_text(id, 2.0).as_deref(), Some("Envelope"));
         assert_eq!(Shared::text_to_value(id, "gate"), Some(1.0));
         assert_eq!(Shared::text_to_value(id, "Envelope"), Some(2.0));
-        assert_eq!(Shared::text_to_value(id, "2"), Some(2.0));
+        assert_eq!(
+            Shared::text_to_value(id, "2"),
+            None,
+            "a bare number is no mode"
+        );
         let spec = param_spec(id).unwrap();
         assert_eq!((spec.min, spec.max, spec.default), (0.0, 2.0, 0.0));
         let kit = new_instance(std::ptr::null());

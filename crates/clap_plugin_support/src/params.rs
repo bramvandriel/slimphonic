@@ -9,28 +9,28 @@ use clap_abi::{
 use std::borrow::Cow;
 use std::ffi::{c_char, CStr};
 
-/// One parameter as `params.get_info` reports it. `name`/`module` are
-/// `Cow` so a table can be a plain `static` and a computed spec can
-/// format its name per id.
+/// One parameter as `params.get_info` reports it. Everything in it is static, so building one
+/// never allocates (`apply_value` reads it on the audio thread); a name formatted per id
+/// (a pad's, a band's) comes from [`PluginParams::names`] instead.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParamSpec {
-    pub name: Cow<'static, str>,
-    pub module: Cow<'static, str>,
+    pub name: &'static str,
+    pub module: &'static str,
     pub min: f64,
     pub max: f64,
     pub default: f64,
     /// The full `CLAP_PARAM_IS_*` set.
     pub flags: u32,
-    /// The words of a choice or switch, one per integer value from `min`; empty for a number.
-    pub labels: &'static [&'static str],
+    /// The words of a choice or switch, one per integer value from 0; empty for a number.
+    labels: &'static [&'static str],
 }
 
 impl ParamSpec {
     /// An automatable, continuous parameter with no module.
     pub const fn new(name: &'static str, min: f64, max: f64, default: f64) -> Self {
         Self {
-            name: Cow::Borrowed(name),
-            module: Cow::Borrowed(""),
+            name,
+            module: "",
             min,
             max,
             default,
@@ -46,7 +46,9 @@ impl ParamSpec {
         labels: &'static [&'static str],
         default_index: usize,
     ) -> Self {
-        Self::choice_in("", name, labels, default_index)
+        let mut spec = Self::new(name, 0.0, (labels.len() - 1) as f64, default_index as f64);
+        spec.labels = labels;
+        spec.stepped()
     }
 
     /// [`Self::choice`], grouped under `module`.
@@ -56,15 +58,7 @@ impl ParamSpec {
         labels: &'static [&'static str],
         default_index: usize,
     ) -> Self {
-        let mut spec = Self::in_module(
-            module,
-            name,
-            0.0,
-            (labels.len() - 1) as f64,
-            default_index as f64,
-        );
-        spec.labels = labels;
-        spec.stepped()
+        Self::choice(name, labels, default_index).with_module(module)
     }
 
     /// A choice of `Off` and `On`.
@@ -74,7 +68,7 @@ impl ParamSpec {
 
     /// [`Self::switch`], grouped under `module`.
     pub const fn switch_in(module: &'static str, name: &'static str, default_on: bool) -> Self {
-        Self::choice_in(module, name, &["Off", "On"], default_on as usize)
+        Self::switch(name, default_on).with_module(module)
     }
 
     /// Like [`Self::new`], grouped under `module` (a const table can't
@@ -87,8 +81,8 @@ impl ParamSpec {
         default: f64,
     ) -> Self {
         Self {
-            name: Cow::Borrowed(name),
-            module: Cow::Borrowed(module),
+            name,
+            module,
             min,
             max,
             default,
@@ -103,20 +97,25 @@ impl ParamSpec {
         self
     }
 
-    /// Replaces the whole flag set.
+    /// Replaces the whole flag set (a choice stays stepped).
     pub const fn with_flags(mut self, flags: u32) -> Self {
+        assert!(
+            self.labels.is_empty() || flags & CLAP_PARAM_IS_STEPPED != 0,
+            "a labelled parameter is stepped"
+        );
         self.flags = flags;
         self
     }
 
-    pub fn with_name(mut self, name: impl Into<Cow<'static, str>>) -> Self {
-        self.name = name.into();
+    /// Groups the parameter under `module`.
+    pub const fn with_module(mut self, module: &'static str) -> Self {
+        self.module = module;
         self
     }
 
-    pub fn with_module(mut self, module: impl Into<Cow<'static, str>>) -> Self {
-        self.module = module.into();
-        self
+    /// The words of a choice or switch, indexed from 0; empty for a number.
+    pub const fn labels(&self) -> &'static [&'static str] {
+        self.labels
     }
 
     pub fn is_stepped(&self) -> bool {
@@ -136,29 +135,24 @@ impl ParamSpec {
         }
     }
 
-    /// The value `text` names: a choice's word (any case) or its index, a stepped number's
-    /// integer, a number's leading digits. `None` for text it cannot read.
+    /// The value `text` names: a choice's word (any case, never its index), otherwise the
+    /// number at the start of the text (a stepped one's integer). `None` for text it cannot
+    /// read.
     pub fn value_of(&self, text: &str) -> Option<f64> {
         let text = text.trim();
         if self.labels.is_empty() {
             return parse_leading_number(text);
         }
-        let by_word = self
-            .labels
+        self.labels
             .iter()
-            .position(|l| l.eq_ignore_ascii_case(text));
-        by_word.map(|i| i as f64).or_else(|| {
-            text.parse::<f64>()
-                .ok()
-                .filter(|n| (0.0..self.labels.len() as f64).contains(n))
-        })
+            .position(|l| l.eq_ignore_ascii_case(text))
+            .map(|i| i as f64)
     }
 }
 
 /// What a plugin's shared state implements for [`Instance::params_ext`]
-/// (and the f64 state format). `spec` and the text conversions run on
-/// the main thread and may allocate; `value`/`set_value` may run on any
-/// thread alongside `process`.
+/// (and the f64 state format). The text conversions and `names` run on the main thread and
+/// may allocate; `spec`, `value` and `set_value` may run on any thread alongside `process`.
 pub trait PluginParams {
     /// How many parameters there are (indices `0..COUNT`).
     const COUNT: u32;
@@ -169,8 +163,8 @@ pub trait PluginParams {
         (index < Self::COUNT).then_some(index)
     }
 
-    /// The description of the parameter with this id; `None` for an
-    /// unknown id.
+    /// The description of the parameter with this id; `None` for an unknown id. Never
+    /// allocates: `apply_value` calls it on the audio thread.
     fn spec(id: u32) -> Option<ParamSpec>;
 
     /// The current value; `None` for an unknown id.
@@ -180,13 +174,11 @@ pub trait PluginParams {
     /// outside goes through [`Self::apply_value`] instead.
     fn set_value(&self, id: u32, value: f64);
 
-    /// The `(min, max)` of a stepped parameter, `None` for any other or an unknown id. The
-    /// default reads `spec`; a plugin whose `spec` builds names (an allocation) answers it
-    /// without, as `apply_value` runs on the audio thread.
-    fn step_range(id: u32) -> Option<(f64, f64)> {
-        Self::spec(id)
-            .filter(ParamSpec::is_stepped)
-            .map(|s| (s.min, s.max))
+    /// The `(name, module)` `params.get_info` reports, main thread only. By default the
+    /// spec's own; a plugin that formats them per id (a pad's, a band's) overrides it.
+    fn names(id: u32) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
+        let spec = Self::spec(id)?;
+        Some((spec.name.into(), spec.module.into()))
     }
 
     /// The one write a value from outside takes (`params.flush`, a block's param events, a
@@ -194,9 +186,9 @@ pub trait PluginParams {
     /// range, once per event, so `value` is always an integer a plugin can index with whatever
     /// the host or an automation lane sent.
     fn apply_value(&self, id: u32, value: f64) {
-        let value = match Self::step_range(id) {
-            Some((min, max)) => value.round().clamp(min, max),
-            None => value,
+        let value = match Self::spec(id) {
+            Some(spec) if spec.is_stepped() => value.round().clamp(spec.min, spec.max),
+            _ => value,
         };
         self.set_value(id, value);
     }
@@ -208,8 +200,7 @@ pub trait PluginParams {
     }
 
     /// Parses text back to a value, `None` when it cannot (never a wrong number). By default
-    /// the spec's: a choice's word or index, otherwise the leading number, ignoring any unit
-    /// suffix.
+    /// the spec's: a choice's word, otherwise the leading number, ignoring any unit suffix.
     fn text_to_value(id: u32, text: &str) -> Option<f64> {
         Self::spec(id)?.value_of(text)
     }
@@ -232,12 +223,17 @@ pub fn parse_leading_number(text: &str) -> Option<f64> {
 /// The shared test every plugin's `every_parameter_text_round_trips` calls: at the lowest,
 /// highest and default value and three between, a parameter's text reads back to a value that
 /// (clamped to the range) shows the same text again (a stepped one: the very value), so a typed "1/8" or
-/// "50%" cannot read as another number, and no value shows no text.
+/// "50%" cannot read as another number, and no value shows no text. A labelled parameter must be stepped.
 pub fn assert_param_text_round_trips<P: PluginParams>() {
     for index in 0..P::COUNT {
         let id = P::id_at(index).expect("id_at covers every index below COUNT");
         let spec = P::spec(id).unwrap_or_else(|| panic!("no spec for id {id}"));
         let at = |t: f64| spec.min + (spec.max - spec.min) * t;
+        assert!(
+            spec.labels().is_empty() || spec.is_stepped(),
+            "{} (id {id}): a labelled parameter is stepped",
+            spec.name
+        );
         for raw in [
             spec.min,
             spec.max,
@@ -248,6 +244,7 @@ pub fn assert_param_text_round_trips<P: PluginParams>() {
         ] {
             let value = if spec.is_stepped() { raw.round() } else { raw };
             let what = format!("{} (id {id}) at {value}", spec.name);
+
             let text = P::value_to_text(id, value).unwrap_or_else(|| panic!("{what}: no text"));
             let back = P::text_to_value(id, &text)
                 .unwrap_or_else(|| panic!("{what}: its own text {text:?} is refused"));
@@ -302,8 +299,11 @@ impl<S: PluginParams, A> Instance<S, A> {
             let info = &mut *info;
             info.id = id;
             info.cookie = std::ptr::null_mut();
-            write_c_string(&mut info.name, &spec.name);
-            write_c_string(&mut info.module, &spec.module);
+            let Some((name, module)) = S::names(id) else {
+                return false;
+            };
+            write_c_string(&mut info.name, &name);
+            write_c_string(&mut info.module, &module);
             info.flags = spec.flags;
             info.min_value = spec.min;
             info.max_value = spec.max;
@@ -397,6 +397,9 @@ mod tests {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    #[global_allocator]
+    static ALLOCATOR: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
+
     struct Value(AtomicU64);
     impl PluginParams for Value {
         const COUNT: u32 = 1;
@@ -480,14 +483,12 @@ mod tests {
         assert!(S.is_stepped());
         let s = ParamSpec::new("Level", 0.0, 1.0, 0.0)
             .with_flags(0)
-            .with_name(format!("Pad {} Level", 3))
             .with_module("Pad 3");
         assert_eq!(s.flags, 0);
-        assert_eq!(s.name, "Pad 3 Level");
-        assert_eq!(s.module, "Pad 3");
+        assert_eq!((s.name, s.module), ("Level", "Pad 3"));
 
         const T: ParamSpec = ParamSpec::in_module("Time", "Sync", 0.0, 1.0, 1.0).stepped();
-        assert_eq!((T.module.as_ref(), T.name.as_ref()), ("Time", "Sync"));
+        assert_eq!((T.module, T.name), ("Time", "Sync"));
         assert!(T.is_stepped());
     }
 
@@ -528,7 +529,6 @@ mod tests {
         assert_eq!(Mixed::value_to_text(0, 9.0).as_deref(), Some("Square"));
         assert_eq!(Mixed::text_to_value(0, " saw "), Some(1.0));
         assert_eq!(Mixed::text_to_value(0, "SQUARE"), Some(2.0));
-        assert_eq!(Mixed::text_to_value(0, "2"), Some(2.0));
         assert_eq!(
             Mixed::spec(0).map(|s| (s.min, s.max, s.default)),
             Some((0.0, 2.0, 1.0))
@@ -563,8 +563,9 @@ mod tests {
         assert_eq!((p.value(0), p.value(2)), (Some(0.0), Some(8.0)));
     }
 
-    #[test]
-    fn params_flush_stores_a_stepped_value_rounded() {
+    /// Flushes one event at `id` into a fresh `Mixed` plugin; returns its stored value and
+    /// how many allocations the flush made.
+    fn flush_into_mixed(id: u32, value: f64) -> (Option<f64>, usize) {
         type Test = Instance<Mixed, ()>;
         let data = Test::new(std::ptr::null::<ClapHost>(), mixed(), ()).into_plugin_data();
         let plugin = ClapPlugin {
@@ -585,8 +586,8 @@ mod tests {
             CLAP_CORE_EVENT_SPACE_ID,
             CLAP_EVENT_PARAM_VALUE,
             0,
-            2,
-            3.6,
+            id,
+            value,
         )];
         let in_events = list(&events);
         let out_events = ClapOutputEvents {
@@ -594,10 +595,26 @@ mod tests {
             try_push,
         };
         unsafe {
+            let before = alloc_counter::thread_alloc_count();
             (Test::params_ext().flush)(&plugin, &in_events, &out_events);
-            assert_eq!(Test::shared_of(&plugin).value(2), Some(4.0));
+            let allocations = alloc_counter::thread_alloc_count() - before;
+            let stored = Test::shared_of(&plugin).value(id);
             drop(Box::from_raw(data as *mut Test));
+            (stored, allocations)
         }
+    }
+
+    #[test]
+    fn params_flush_stores_a_stepped_value_rounded() {
+        assert_eq!(flush_into_mixed(2, 3.6).0, Some(4.0));
+        assert_eq!(flush_into_mixed(0, 1.4).0, Some(1.0));
+    }
+
+    #[test]
+    fn a_flush_on_an_inactive_plugin_allocates_nothing() {
+        // A choice, which `apply_value` reads the spec of to round.
+        assert_eq!(flush_into_mixed(0, 1.4).1, 0);
+        assert_eq!(flush_into_mixed(3, 0.5).1, 0);
     }
 
     #[test]
@@ -611,7 +628,28 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_stepped_parameter_round_trips_as_an_integer() {
+    fn a_bare_number_typed_into_a_choice_is_refused() {
+        for text in ["0", "1", "2", "3", "1.0", "-1"] {
+            assert_eq!(Mixed::text_to_value(0, text), None, "{text:?} on a choice");
+            assert_eq!(Mixed::text_to_value(1, text), None, "{text:?} on a switch");
+        }
+    }
+
+    #[test]
+    fn a_label_typed_in_any_case_is_accepted() {
+        assert_eq!(Mixed::text_to_value(0, "sQuArE"), Some(2.0));
+        assert_eq!(Mixed::text_to_value(0, "  SINE"), Some(0.0));
+        assert_eq!(Mixed::text_to_value(1, "oN"), Some(1.0));
+    }
+
+    #[test]
+    #[should_panic(expected = "a labelled parameter is stepped")]
+    fn a_choice_cannot_lose_its_stepped_flag() {
+        let _ = ParamSpec::switch("Sync", false).with_flags(CLAP_PARAM_IS_AUTOMATABLE);
+    }
+
+    #[test]
+    fn a_plain_stepped_parameter_still_reads_an_integer() {
         assert_eq!(Mixed::value_to_text(2, 5.0).as_deref(), Some("5"));
         assert_eq!(Mixed::text_to_value(2, "5"), Some(5.0));
         assert_eq!(Mixed::text_to_value(2, "5 voices"), Some(5.0));

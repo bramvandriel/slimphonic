@@ -855,13 +855,13 @@ clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)
 
 #[cfg(test)]
 mod alloc_tests {
-    /// Once warmed up, `process` neither allocates nor frees, with every
-    /// param moving mid-block.
     #[test]
     fn every_parameter_text_round_trips() {
         clap_plugin_support::assert_param_text_round_trips::<super::Shared>();
     }
 
+    /// Once warmed up, `process` neither allocates nor frees, with every
+    /// param moving mid-block.
     #[test]
     fn process_neither_allocates_nor_frees() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);

@@ -807,7 +807,7 @@ unsafe extern "C" fn params_get_info(
         info.id = index;
         info.cookie = std::ptr::null_mut();
         write_c_string(&mut info.name, &Plugin::shared_of(plugin).param_name(index));
-        write_c_string(&mut info.module, &spec.module);
+        write_c_string(&mut info.module, spec.module);
         info.flags = spec.flags;
         info.min_value = spec.min;
         info.max_value = spec.max;

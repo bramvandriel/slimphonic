@@ -31,6 +31,7 @@ use clap_plugin_support::{
     ParamEvents, ParamSpec, PluginInfo, PluginParams, SegmentWalker,
 };
 use crossover::Lr4Crossover;
+use std::borrow::Cow;
 use std::ffi::{c_char, c_void, CStr};
 use wummsgeber_core::{
     cycle_beats_for_rate_index, default_shape_slot, mix_text, WummsgeberEngine, DEFAULT_MIX_DB,
@@ -116,9 +117,9 @@ fn shape_param_id(slot: usize, field: ShapeField) -> u32 {
         }
 }
 
-/// The fixed parameters' descriptions: no allocation, so `step_range` can read them on the
-/// audio thread.
-fn fixed_spec(id: u32) -> Option<ParamSpec> {
+/// One parameter's description, the single source every `params_*` function and the defaults
+/// read. A shape slot's name is formatted per slot in `Shared::names`.
+fn param_spec(id: u32) -> Option<ParamSpec> {
     Some(match id {
         PARAM_RATE => ParamSpec::choice("Rate", &RATE_LABELS, 2),
         PARAM_MIX => ParamSpec::new("Mix", 0.0, MAX_MIX_DB as f64, DEFAULT_MIX_DB as f64),
@@ -151,26 +152,17 @@ fn fixed_spec(id: u32) -> Option<ParamSpec> {
             LOWS_FREQ_MAX_HZ,
             LOWS_FREQ_DEFAULT_HZ,
         ),
-        _ => return None,
+        _ => {
+            let (slot, field) = shape_param(id)?;
+            let (time, level, tension) = default_shape_slot(slot);
+            let (min, max, default) = match field {
+                ShapeField::Time => (0.0, 1.0, time),
+                ShapeField::Level => (0.0, 100.0, level),
+                ShapeField::Tension => (-1.0, 1.0, tension),
+            };
+            ParamSpec::new("", min, max, default as f64)
+        }
     })
-}
-
-/// One parameter's description, the single source every `params_*`
-/// function and the defaults read. The shape slots' names are formatted per slot, so
-/// this allocates for them: main thread only.
-fn param_spec(id: u32) -> Option<ParamSpec> {
-    if let Some(spec) = fixed_spec(id) {
-        return Some(spec);
-    }
-    let (slot, field) = shape_param(id)?;
-    let (time, level, tension) = default_shape_slot(slot);
-    let n = slot + 1;
-    let (what, min, max, default) = match field {
-        ShapeField::Time => ("Time", 0.0, 1.0, time),
-        ShapeField::Level => ("Level", 0.0, 100.0, level),
-        ShapeField::Tension => ("Tension", -1.0, 1.0, tension),
-    };
-    Some(ParamSpec::new("", min, max, default as f64).with_name(format!("Shape Point {n} {what}")))
 }
 
 /// 0 = 1/1 ... 5 = 1/32.
@@ -223,10 +215,17 @@ impl PluginParams for Shared {
         self.params.get(id as usize).map(|p| p.get() as f64)
     }
 
-    fn step_range(id: u32) -> Option<(f64, f64)> {
-        fixed_spec(id)
-            .filter(|s| s.is_stepped())
-            .map(|s| (s.min, s.max))
+    fn names(id: u32) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
+        let Some((slot, field)) = shape_param(id) else {
+            let spec = param_spec(id)?;
+            return Some((spec.name.into(), spec.module.into()));
+        };
+        let what = match field {
+            ShapeField::Time => "Time",
+            ShapeField::Level => "Level",
+            ShapeField::Tension => "Tension",
+        };
+        Some((format!("Shape Point {} {what}", slot + 1).into(), "".into()))
     }
 
     fn set_value(&self, id: u32, value: f64) {
@@ -826,18 +825,15 @@ mod param_tests {
         let mut names = std::collections::HashSet::new();
         for id in 0..PARAM_COUNT {
             let spec = param_spec(id).unwrap_or_else(|| panic!("no spec for {id}"));
-            assert!(names.insert(spec.name.clone()), "duplicate {}", spec.name);
-            assert!(
-                (spec.min..=spec.max).contains(&spec.default),
-                "{}",
-                spec.name
-            );
+            let name = Shared::names(id).unwrap().0.into_owned();
+            assert!(names.insert(name.clone()), "duplicate {name}");
+            assert!((spec.min..=spec.max).contains(&spec.default), "{name}");
         }
         assert!(param_spec(PARAM_COUNT).is_none());
         assert_eq!(
-            param_spec(shape_param_id(2, ShapeField::Level))
+            Shared::names(shape_param_id(2, ShapeField::Level))
                 .unwrap()
-                .name,
+                .0,
             "Shape Point 3 Level"
         );
     }
@@ -880,7 +876,7 @@ mod mix_and_state_tests {
     #[test]
     fn mix_replaces_depth_and_output_gain() {
         let names: Vec<String> = (0..PARAM_COUNT)
-            .map(|id| param_spec(id).unwrap().name.to_string())
+            .map(|id| Shared::names(id).unwrap().0.to_string())
             .collect();
         assert!(!names.iter().any(|n| n == "Output Gain" || n == "Depth"));
         let mix = param_spec(PARAM_MIX).unwrap();

@@ -4,6 +4,7 @@
 use crate::*;
 use biquad::FilterKind;
 use clap_plugin_support::{ParamSpec, PluginParams};
+use std::borrow::Cow;
 
 // Band layout, defaults, and parameter identity
 
@@ -113,7 +114,6 @@ pub(crate) const SLOT_SLOPE: u32 = 4;
 pub(crate) const SLOT_CHANNEL: u32 = 5;
 pub(crate) const BAND_SLOT_COUNT: u32 = 6;
 
-/// A band's Channel values: which part of the stereo image it filters.
 /// The Type choice's words: `BandType`'s integer encoding, Off first.
 pub(crate) const TYPE_LABELS: [&str; 8] = [
     "Off",
@@ -126,6 +126,7 @@ pub(crate) const TYPE_LABELS: [&str; 8] = [
     "High Shelf",
 ];
 
+/// A band's Channel values: which part of the stereo image it filters.
 pub(crate) const CHANNEL_LABELS: [&str; 3] = ["Stereo", "Mid", "Side"];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -197,8 +198,8 @@ pub(crate) fn param_id_at_index(index: u32) -> Option<u32> {
     }
 }
 
-/// Every parameter's description, by id: each band's six, named per band
-/// and grouped under its zone, then the three globals.
+/// Every parameter's description, by id: each band's six, grouped under its zone, then the
+/// three globals. A band's names are formatted per band in `Shared::names`.
 pub(crate) fn param_spec(id: u32) -> Option<ParamSpec> {
     let (band, slot) = match locate(id)? {
         Param::OutputGain => {
@@ -208,16 +209,11 @@ pub(crate) fn param_spec(id: u32) -> Option<ParamSpec> {
         Param::SideGain => return Some(mid_side_gain_spec("Side Gain")),
         Param::Band { band, slot } => (band, slot),
     };
-    let (slot_name, spec) = band_slot_spec(band, slot);
-    Some(
-        spec.with_name(format!("Band {} {slot_name}", band + 1))
-            .with_module(BAND_ZONE_NAMES[band]),
-    )
+    Some(band_slot(band, slot).1.with_module(BAND_ZONE_NAMES[band]))
 }
 
-/// A band slot's name and spec, nameless and ungrouped: no allocation, so `step_range` can
-/// read it on the audio thread.
-fn band_slot_spec(band: usize, slot: u32) -> (&'static str, ParamSpec) {
+/// A band slot's name and nameless spec.
+fn band_slot(band: usize, slot: u32) -> (&'static str, ParamSpec) {
     match slot {
         SLOT_TYPE => {
             let default = default_band_type(band).to_param_value() as usize;
@@ -309,16 +305,19 @@ impl PluginParams for Shared {
         param_spec(id)
     }
 
-    /// Applies one `clap.params` value change, shared by the in-block
-    /// event stream and `params.flush`.
-    fn step_range(id: u32) -> Option<(f64, f64)> {
-        let Param::Band { band, slot } = locate(id)? else {
-            return None;
-        };
-        let spec = band_slot_spec(band, slot).1;
-        spec.is_stepped().then_some((spec.min, spec.max))
+    fn names(id: u32) -> Option<(Cow<'static, str>, Cow<'static, str>)> {
+        let spec = param_spec(id)?;
+        Some(match locate(id)? {
+            Param::Band { band, slot } => (
+                format!("Band {} {}", band + 1, band_slot(band, slot).0).into(),
+                spec.module.into(),
+            ),
+            _ => (spec.name.into(), spec.module.into()),
+        })
     }
 
+    /// Applies one `clap.params` value change, shared by the in-block
+    /// event stream and `params.flush`.
     fn set_value(&self, param_id: u32, value: f64) {
         if let Some(atomic) = locate(param_id).and_then(|p| self.atomic(p)) {
             atomic.set(value as f32);

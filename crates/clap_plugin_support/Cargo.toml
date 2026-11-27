@@ -14,6 +14,9 @@ clap_abi = { path = "../clap_abi" }
 note_expression = { path = "../note_expression" }
 note_values = { path = "../note_values" }
 
+[dev-dependencies]
+alloc_counter = { path = "../alloc_counter" }
+
 # Standalone workspace root: referenced by path from the bundled plugins,
 # which are separate Cargo projects.
 [workspace]

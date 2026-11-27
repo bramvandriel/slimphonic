@@ -1024,14 +1024,14 @@ mod tests {
         inst
     }
 
-    /// With Mod Depth up, the modulation starts at the same phase after
-    /// every reset: two renders of the same input, each after a reset,
-    /// are identical sample for sample.
     #[test]
     fn every_parameter_text_round_trips() {
         clap_plugin_support::assert_param_text_round_trips::<Shared>();
     }
 
+    /// With Mod Depth up, the modulation starts at the same phase after
+    /// every reset: two renders of the same input, each after a reset,
+    /// are identical sample for sample.
     #[test]
     fn the_delay_reset_restores_its_lfo_phase() {
         let mut inst = instance_with_params(

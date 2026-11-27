@@ -85,12 +85,13 @@ fn the_parameters_are_grouped_six_per_band_then_the_three_globals() {
     let slots = ["Type", "Freq", "Gain", "Q", "Slope", "Channel"];
     for (position, &(id, min, max)) in listed.iter().enumerate() {
         let spec = param_spec(id).expect("every listed id has a spec");
+        let shown = Shared::names(id).expect("every listed id has a name").0;
         assert_eq!((min, max), (spec.min, spec.max));
         assert!(spec.default >= min && spec.default <= max);
         if position < 42 {
             let (band, slot) = (position / 6, position % 6);
             assert_eq!(id, (band * 10 + slot) as u32, "position {position}");
-            assert_eq!(spec.name, format!("Band {} {}", band + 1, slots[slot]));
+            assert_eq!(shown, format!("Band {} {}", band + 1, slots[slot]));
             assert_eq!(spec.module, BAND_ZONE_NAMES[band]);
             let stepped = matches!(slot, 0 | 4 | 5);
             assert_eq!(spec.is_stepped(), stepped, "position {position}");
@@ -107,7 +108,7 @@ fn the_parameters_are_grouped_six_per_band_then_the_three_globals() {
                 (1001, "Mid Gain", 16.0),
                 (1002, "Side Gain", 16.0),
             ][position - 42];
-            assert_eq!((id, spec.name.as_ref()), (want_id, name));
+            assert_eq!((id, shown.as_ref()), (want_id, name));
             assert_eq!(
                 (min, max, spec.default),
                 (-range.min(GAIN_MAX_DB), range, 0.0)
