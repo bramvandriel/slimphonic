@@ -151,7 +151,7 @@ fn opening_a_project_opens_no_instrument_editor() {
 /// A Sampler's sample with NaN in it plays as silence, and opening the
 /// project says so, as loading it the first time did.
 #[test]
-fn non_finite_samples_in_a_sampler_sample_are_reported_on_open() {
+fn invalid_samples_in_a_sampler_sample_are_reported_on_open() {
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_track(crate::InstrumentKind::Sampler);
@@ -167,7 +167,7 @@ fn non_finite_samples_in_a_sampler_sample_are_reported_on_open() {
         let reopened = save_and_reopen(&mut app, &dir);
         let msg = reopened.status.text().unwrap_or_default();
         assert!(
-            msg.contains("track 1") && msg.contains("1 invalid (NaN or infinite) samples"),
+            msg.contains("track 1") && msg.contains("1 invalid samples were replaced by silence"),
             "got: {msg:?}"
         );
         std::fs::remove_dir_all(&dir).ok();

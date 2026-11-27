@@ -94,6 +94,68 @@ fn a_crash_leaves_the_slot_playing_its_input_at_its_latency_and_the_next_check_s
     assert!(started.elapsed() < Duration::from_millis(100), "no wait");
 }
 
+/// The probe's "NaN" fault writes a NaN into every block it plays. The host's guard silences
+/// the slot and resets the plugin once; that reset voids the frames in flight, and a void frame
+/// plays the input, so only the guard's silence for the whole episode keeps the slot quiet.
+#[test]
+fn a_sandboxed_effect_stuck_on_nan_stays_silent() {
+    let loaded = sandboxed_of(&probe(), DELAY as u32, None);
+    let nan = control(&loaded.controls, "NaN").clone();
+    let slot = EffectSlot::from_parts(
+        "Probe".to_string(),
+        probe(),
+        loaded.controls,
+        loaded.plugin,
+        loaded.native_gui,
+        loaded.facts,
+        None,
+    );
+    let chain = crate::effects::EffectChain::new();
+    chain.edit(|slots| slots.push(slot.clone()));
+    let transport = crate::instrument::TransportInfo::default();
+    let input = signal(DELAY);
+    let block = || {
+        // The child answers in real time: a block's audio is back by the next call.
+        std::thread::sleep(Duration::from_millis(5));
+        let mut buffer = input.clone();
+        let mut scratch = Vec::new();
+        crate::lock::as_audio_thread(|| {
+            chain.process(
+                &mut buffer,
+                CHANNELS,
+                48_000,
+                &transport,
+                0,
+                crate::effects::InputLateness::NONE,
+                &mut scratch,
+                &mut |_, _| None,
+            )
+        });
+        buffer
+    };
+    for _ in 0..6 {
+        block();
+    }
+    assert!(block().iter().any(|x| x.abs() > 0.01), "it plays");
+    assert!(!slot.audio_guard.take_report());
+    nan.value.set(1.0);
+    let played: Vec<Vec<f32>> = (0..40).map(|_| block()).collect();
+    assert!(played.iter().flatten().all(|x| x.is_finite()));
+    let first_silent = played
+        .iter()
+        .position(|b| b.iter().all(|x| *x == 0.0))
+        .expect("the guard silenced it");
+    assert!(first_silent < 8, "silent at block {first_silent}");
+    assert!(
+        played[first_silent..]
+            .iter()
+            .all(|b| b.iter().all(|x| *x == 0.0)),
+        "never the input again while the plugin is stuck"
+    );
+    assert!(slot.audio_guard.take_report(), "told once");
+    assert!(!slot.audio_guard.take_report());
+}
+
 #[test]
 fn a_hang_is_killed_two_to_three_seconds_after_its_last_finished_job_and_stopped_responding() {
     let mut loaded = sandboxed_of(&probe(), DELAY as u32, None);

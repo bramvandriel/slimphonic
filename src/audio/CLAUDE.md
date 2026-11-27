@@ -145,11 +145,22 @@ graph" below):
 - The extra-output write of an Output Bus and the note forward of a MIDI Output Bus (`audio/hardware_bus.rs`) are loops over preallocated buffers (`ExtraOutputs`, `TaskScratch::note_scratch`, the wait-free `NoteOutQueue`), reading their `Published` targets by `try_lock` and borrowing them, never cloning an `Arc`.
 - A plugin's output is checked once where it comes back, never anywhere else: after an instrument's
   `render` (`track_mix.rs`) and after an effect slot's `process_with_sidechain`
-  (`EffectChain::process_with_notes`), whatever the format and sandboxed or not. A NaN or an
-  infinity silences that plugin's whole block (not the dry input: a broken effect passing dry would
-  hide the fault and jump the level), counts `plugin_bad_audio` and calls the plugin's own `reset`
-  (`plugin_readouts::AudioGuard`); the Status bar says it once per run of bad blocks. The app's own
-  mixing, gains and clipping need no check: finite input gives finite output.
+  (`EffectChain::process_with_notes`), whatever the format and sandboxed or not
+  (`plugin_readouts::AudioGuard`). A NaN, an infinity or a magnitude above +120 dBFS (1e6, a finite
+  1e38 overflows in the host's own sums) begins an episode: that plugin's block is silence (not the
+  dry input: a broken effect passing dry would hide the fault and jump the level), `plugin_bad_audio`
+  counts it, and the plugin's own `reset` runs on the episode's FIRST bad block only. The plugin stays
+  silent, whatever it returns, until it has written `CLEAN_RUN_FRAMES` (half a second) of clean
+  blocks since its last bad one; that holds over a sandboxed effect's reset, which voids its frames
+  in flight and plays the input for them. It then returns with a linear fade-in over one block. The
+  Status bar says "<name> produced invalid audio; it was silenced." once per episode, an offline
+  render says it in its own words (`RenderEnd::bad_audio_blocks`). The check reads only: sane
+  audio is bit-identical. It covers plugins, not the rest of the engine: a NaN that enters from
+  elsewhere reaches the meters as the meters' own robustness handles it
+  (`the_master_meter_recovers_after_inf_and_nan`); audio files cannot bring one in, because
+  `audio_decode` replaces every invalid sample by silence off the audio thread and the loader says
+  how many (`invalid_samples_warning`). The app's own mixing, gains and clipping need no check of
+  their own: sane input gives sane output.
 - Song time (beats, seconds, frames) is converted only in `src/time.rs`, the one place that
   holds the rounding rule: a position in frames is the exact frame rounded half down, a
   length the difference of two rounded edges, floor only for a superset window.

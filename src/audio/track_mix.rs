@@ -892,10 +892,11 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                     1.0,
                     &transport,
                 );
-                // Silence, not a dry pass (an instrument has none), and a reset like a Stop's.
+                // Silence, not a dry pass (an instrument has none), and a reset like a Stop's on
+                // the first bad block of an episode.
                 if track
                     .audio_guard
-                    .silence_if_not_finite(track_scratch, &dropouts.plugin_bad_audio)
+                    .screen(track_scratch, out_channels, &dropouts.plugin_bad_audio)
                 {
                     instrument.reset();
                 }
@@ -1121,7 +1122,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
             },
             sidechain_scratch,
             &mut sidechain_lookup,
-            &mut crate::effects::NoteTaps {
+            &mut crate::effects::ChainTaps {
                 lookup: &mut note_lookup,
                 dropped: &dropouts.midi_events_dropped,
                 bad_audio: &dropouts.plugin_bad_audio,
@@ -1327,7 +1328,7 @@ pub(super) fn render_master(
                 dropouts,
             )
         },
-        &mut crate::effects::NoteTaps {
+        &mut crate::effects::ChainTaps {
             lookup: &mut note_lookup,
             dropped: &dropouts.midi_events_dropped,
             bad_audio: &dropouts.plugin_bad_audio,

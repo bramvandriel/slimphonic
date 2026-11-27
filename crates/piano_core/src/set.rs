@@ -395,10 +395,10 @@ fn decode_one(path: &Path, job: &FileJob, treat: &LoopTreatment) -> Result<Audio
             decoded.sample_rate, job.rate
         ));
     }
-    if decoded.non_finite_samples > 0 {
+    if decoded.invalid_samples > 0 {
         return Err(format!(
-            "holds {} non-finite samples",
-            decoded.non_finite_samples
+            "holds {} invalid samples (NaN, infinite or absurdly large)",
+            decoded.invalid_samples
         ));
     }
     let frames = decoded.samples.len() / channels;

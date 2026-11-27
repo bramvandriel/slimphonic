@@ -1017,7 +1017,7 @@ impl EffectSlot {
         &self,
         processor: &mut dyn Effect,
         block: &crate::note_input::NoteBlock,
-        taps: &mut NoteTaps,
+        taps: &mut ChainTaps,
         misaligned: &AtomicU64,
     ) {
         let Ok(mut guard) = self.note_input.try_lock_ignore_poison() else {
@@ -2100,9 +2100,9 @@ pub struct InputLateness {
     pub frames_since_wrap: u64,
 }
 
-/// What a chain needs to give its slots the notes of another track
-/// (`EffectChain::process_with_notes`).
-pub struct NoteTaps<'a> {
+/// What a chain needs besides its audio (`EffectChain::process_with_notes`): the notes of
+/// another track for its slots, and the counters it adds to.
+pub struct ChainTaps<'a> {
     /// Fills the scratch with the block's notes of the track with that id
     /// and returns how late they are against the song (the MIDI chains they
     /// went through, `TrackHandle::copy_note_log`), as `sidechain_lookup`
@@ -2498,7 +2498,7 @@ impl EffectChain {
             lateness,
             sidechain_scratch,
             sidechain_lookup,
-            &mut NoteTaps {
+            &mut ChainTaps {
                 lookup: &mut |_, _| None,
                 dropped: &UNCOUNTED_DROPS,
                 bad_audio: &UNCOUNTED_DROPS,
@@ -2527,7 +2527,7 @@ impl EffectChain {
     /// `DropoutCounters::lost_effect_lock`; the chain itself holds no
     /// shared counter.
     ///
-    /// A slot with a MIDI source gets that track's notes (`NoteTaps`),
+    /// A slot with a MIDI source gets that track's notes (`ChainTaps`),
     /// delayed by its own `slot_late` less the notes' own lateness, as the
     /// sidechain is (`note_input`); a source later than the slot counts in
     /// `sidechain_misaligned_blocks` too.
@@ -2543,7 +2543,7 @@ impl EffectChain {
         lateness: InputLateness,
         sidechain_scratch: &mut Vec<f32>,
         sidechain_lookup: &mut dyn FnMut(u64, &mut Vec<f32>) -> Option<u32>,
-        taps: &mut NoteTaps,
+        taps: &mut ChainTaps,
     ) -> u32 {
         let block = ChainBlock {
             frames: buffer.len().checked_div(channels).unwrap_or(0),
@@ -2600,11 +2600,9 @@ impl EffectChain {
                     run.timed(|processor| {
                         processor.process_with_sidechain(buffer, sidechain, channels, sample_rate)
                     });
-                    if slot
-                        .audio_guard
-                        .silence_if_not_finite(buffer, taps.bad_audio)
-                    {
-                        // The plugin's state may hold the NaN; the same reset a Stop gives.
+                    if slot.audio_guard.screen(buffer, channels, taps.bad_audio) {
+                        // The first bad block of an episode: the plugin's state may hold the
+                        // NaN; the same reset a Stop gives.
                         run.processor.reset();
                     }
                     true

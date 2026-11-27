@@ -72,8 +72,8 @@ pub struct AudioFileDecoder {
     /// Vorbis stream's last packet decodes whole, past the length its
     /// final granule position declares (a 635-frame tail on a loop).
     frames_out: u64,
-    /// Non-finite samples replaced with silence so far.
-    non_finite_samples: u64,
+    /// Invalid samples (`silence_invalid`) replaced with silence so far.
+    invalid_samples: u64,
 }
 
 impl AudioFileDecoder {
@@ -132,7 +132,7 @@ impl AudioFileDecoder {
             header_channels,
             frame_count,
             frames_out: 0,
-            non_finite_samples: 0,
+            invalid_samples: 0,
         })
     }
 
@@ -154,9 +154,9 @@ impl AudioFileDecoder {
         self.frame_count
     }
 
-    /// How many NaN or infinite samples have decoded as silence so far.
-    pub fn non_finite_samples(&self) -> u64 {
-        self.non_finite_samples
+    /// How many invalid samples (NaN, infinite or absurdly large) have decoded as silence so far.
+    pub fn invalid_samples(&self) -> u64 {
+        self.invalid_samples
     }
 
     /// Decodes the next packet of the track and hands it to `visit`;
@@ -192,7 +192,7 @@ impl AudioFileDecoder {
             self.channels.get_or_insert(spec.channels.count() as u16);
             let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
             sample_buf.copy_interleaved_ref(decoded);
-            self.non_finite_samples += zero_non_finite(sample_buf.samples_mut());
+            self.invalid_samples += silence_invalid(sample_buf.samples_mut());
             let channels = spec.channels.count().max(1);
             let mut frames = sample_buf.samples().len() / channels;
             if let Some(n) = self.frame_count {
@@ -228,10 +228,19 @@ impl AudioFileDecoder {
     }
 }
 
-/// Zeroes every NaN or infinite sample in `samples`; returns how many.
-fn zero_non_finite(samples: &mut [f32]) -> u64 {
+/// The largest magnitude a sample may have: +120 dBFS. A finite 1e38 from a corrupt float
+/// file overflows in any sum the engine makes of it, so it is as invalid as a NaN
+/// (the engine's own check of what plugins write uses the same bound).
+pub const MAX_SAMPLE_MAGNITUDE: f32 = 1.0e6;
+
+/// Zeroes every sample that is NaN, infinite or above `MAX_SAMPLE_MAGNITUDE`; returns how
+/// many.
+fn silence_invalid(samples: &mut [f32]) -> u64 {
     let mut count = 0;
-    for s in samples.iter_mut().filter(|s| !s.is_finite()) {
+    for s in samples
+        .iter_mut()
+        .filter(|s| !s.is_finite() || s.abs() > MAX_SAMPLE_MAGNITUDE)
+    {
         *s = 0.0;
         count += 1;
     }
@@ -268,7 +277,7 @@ pub fn decode_audio_file_cancellable(
         channels: 2,
         sample_rate: src_rate,
         samples: stereo_src,
-        non_finite_samples: decoder.non_finite_samples(),
+        invalid_samples: decoder.invalid_samples(),
     })
 }
 
@@ -288,8 +297,8 @@ pub struct DecodedAudio {
     pub sample_rate: u32,
     /// Interleaved at `channels`; never empty from `decode_mono_or_stereo`.
     pub samples: Vec<f32>,
-    /// NaN or infinite samples in the file, decoded as silence.
-    pub non_finite_samples: u64,
+    /// Samples that were NaN, infinite or above `MAX_SAMPLE_MAGNITUDE`, decoded as silence.
+    pub invalid_samples: u64,
 }
 
 /// Decodes a whole file keeping a mono file mono; 3+ channels keep only
@@ -338,7 +347,7 @@ pub fn decode_mono_or_stereo(path: &Path) -> Result<DecodedAudio, String> {
         channels: channels.unwrap_or(1) as u16,
         sample_rate: src_rate,
         samples: interleaved,
-        non_finite_samples: decoder.non_finite_samples(),
+        invalid_samples: decoder.invalid_samples(),
     })
 }
 
@@ -470,16 +479,16 @@ mod tests {
     }
 
     #[test]
-    fn non_finite_samples_decode_as_silence() {
+    fn invalid_samples_decode_as_silence() {
         let dir = TestDir::new("audio_decode");
         let frames = [0.5, f32::NAN, f32::INFINITY, -0.25, f32::NEG_INFINITY, 0.1];
         let path = dir.join("non_finite.wav");
         wav_writer::write_wav_f32(&path, 2, 48_000, &frames).unwrap();
         let expected = [0.5, 0.0, 0.0, -0.25, 0.0, 0.1];
         let d = decode_mono_or_stereo(&path).unwrap();
-        assert_eq!((d.samples, d.non_finite_samples), (expected.to_vec(), 3));
+        assert_eq!((d.samples, d.invalid_samples), (expected.to_vec(), 3));
         let d = decode_audio_file(&path).unwrap();
-        assert_eq!((d.samples, d.non_finite_samples), (expected.to_vec(), 3));
+        assert_eq!((d.samples, d.invalid_samples), (expected.to_vec(), 3));
     }
 
     #[test]

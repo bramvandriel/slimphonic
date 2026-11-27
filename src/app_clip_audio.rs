@@ -474,6 +474,12 @@ impl SlimphonicApp {
         if decoded.original_frames > 0 && matches!(decoded.result, DecodeResult::Ok(_)) {
             entry.original_frames = Some((decoded.rate, decoded.original_frames));
         }
+        if decoded.invalid_samples > 0 {
+            self.status.warn(crate::audio::invalid_samples_warning(
+                &decoded.path,
+                decoded.invalid_samples,
+            ));
+        }
         match decoded.result {
             DecodeResult::Ok(buffer) => {
                 let complete = audio.cache.get(&key, decoded.rate).is_some()
@@ -533,6 +539,11 @@ mod tests {
     /// An app on the fake backend with one Samples track holding a clip of a two-second
     /// wav at beat 4. The wav is the caller's to delete.
     fn app_with_clip(name: &str) -> (SlimphonicApp, PathBuf) {
+        app_with_clip_of(name, &test_signal::stereo(2 * RATE as usize))
+    }
+
+    /// `app_with_clip` with a wav of the given interleaved stereo `samples`.
+    fn app_with_clip_of(name: &str, samples: &[f32]) -> (SlimphonicApp, PathBuf) {
         let (backend, _driver) = FakeBackend::new((RATE, RATE));
         let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
@@ -541,10 +552,39 @@ mod tests {
             "slimphonic_clip_audio_{name}_{}.wav",
             std::process::id()
         ));
-        let samples = test_signal::stereo(2 * RATE as usize);
-        wav_writer::write_wav_f32(&path, 2, RATE, &samples).unwrap();
+        wav_writer::write_wav_f32(&path, 2, RATE, samples).unwrap();
         app.create_sample_instance(idx, &path, 4.0);
         (app, path)
+    }
+
+    #[test]
+    fn a_float_wav_with_nan_loads_with_those_samples_silenced_and_a_warning_names_the_file() {
+        let mut samples = test_signal::stereo(RATE as usize);
+        samples[10] = f32::NAN;
+        samples[11] = f32::INFINITY;
+        samples[200] = 1.0e30;
+        let clean = samples.clone();
+        let (mut app, path) = app_with_clip_of("nan", &samples);
+        app.settle_clip_audio();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let said = app.status.text().unwrap_or_default();
+        assert!(
+            said.contains(&format!(
+                "{name}: 3 invalid samples were replaced by silence."
+            )),
+            "{said}"
+        );
+        let id = app.sample_library[0].id;
+        let buffer = app.clip_audio.cache.get(&one(id), RATE).unwrap().clone();
+        assert!(buffer
+            .samples
+            .iter()
+            .all(|s| s.is_finite() && s.abs() < 1.0e6));
+        assert_eq!(&buffer.samples[10..12], [0.0, 0.0]);
+        assert_eq!(buffer.samples[200], 0.0);
+        // Everything else is the file's own.
+        assert_eq!(buffer.samples[12..200], clean[12..200]);
+        std::fs::remove_file(path).ok();
     }
 
     /// The file as it is.
@@ -1121,6 +1161,7 @@ mod tests {
             path: entry.path.clone(),
             quality,
             original_frames: 0,
+            invalid_samples: 0,
             result,
         };
         app.clip_audio.pending.insert((key, RATE));

@@ -618,6 +618,16 @@ impl RenderEnd {
             .map(|(_, n)| n)
             .sum()
     }
+
+    /// Blocks in which a plugin wrote invalid audio and was silenced (`AudioGuard`): the file
+    /// is finite, a plugin's sound is missing from it, and rendering again does not help.
+    pub fn bad_audio_blocks(&self) -> u64 {
+        self.dropouts
+            .iter()
+            .filter(|(counter, _)| counter.name == super::dropouts::PLUGIN_BAD_AUDIO)
+            .map(|(_, n)| n)
+            .sum()
+    }
 }
 
 /// The temporary files and folder of a render not handed over yet: removed

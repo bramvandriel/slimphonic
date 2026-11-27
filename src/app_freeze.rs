@@ -661,6 +661,7 @@ impl SlimphonicApp {
                 .error(format!("The audio device could not be reopened: {e}"));
         }
         let lost = end.lost_blocks();
+        let bad_audio = end.bad_audio_blocks();
         let message = match end.result {
             Err(RenderError::Cancelled) => format!("{} cancelled.", run.purpose.noun()),
             Err(RenderError::Failed(why)) => format!("{} failed: {why}", run.purpose.noun()),
@@ -677,14 +678,19 @@ impl SlimphonicApp {
                     self.finish_freeze(&run, &rendered.stems)
                 };
                 rendered.remove_files();
+                let mut message = message;
                 if lost > 0 && !edited {
-                    format!(
+                    message = format!(
                         "{message} ({lost} blocks were lost while rendering; {} again.)",
                         run.purpose.lower()
-                    )
-                } else {
-                    message
+                    );
                 }
+                if bad_audio > 0 && !edited {
+                    message = format!(
+                        "{message} (A plugin produced invalid audio while rendering; it was silenced.)"
+                    );
+                }
+                message
             }
         };
         self.status.error(message);
@@ -783,7 +789,7 @@ impl SlimphonicApp {
             let _ = std::fs::remove_file(&dest);
             return Err("there is no audio engine".to_string());
         };
-        let buffer = match audio::load_audio_file_resampled(&dest, rate) {
+        let buffer = match self.read_frozen_file(&dest, rate) {
             Ok(buffer) => buffer,
             Err(e) => {
                 let _ = std::fs::remove_file(&dest);
@@ -848,12 +854,24 @@ impl SlimphonicApp {
             return Ok(buffer.clone());
         }
         let path = self.frozen_path(track_id, render);
-        let buffer = audio::load_audio_file_resampled(&path, rate)
+        let buffer = self
+            .read_frozen_file(&path, rate)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         self.freeze.decodes += 1;
         self.freeze
             .cache
             .insert((track_id, render), rate, buffer.clone());
+        Ok(buffer)
+    }
+
+    /// A frozen file decoded at `rate`. Invalid samples in it (a swapped-in file; the freeze
+    /// itself writes none) were replaced with silence at decode: the Status bar names the file.
+    fn read_frozen_file(&mut self, path: &Path, rate: u32) -> Result<Arc<AudioBuffer>, String> {
+        let (buffer, invalid) = audio::load_resampled(path, rate, None)?;
+        if invalid > 0 {
+            self.status
+                .warn(audio::invalid_samples_warning(path, invalid));
+        }
         Ok(buffer)
     }
 
@@ -1101,7 +1119,8 @@ impl SlimphonicApp {
             return Err(format!("{} is far longer than the song", path.display()));
         }
         if let Some(device_rate) = self.audio.as_ref().map(|a| a.sample_rate) {
-            let buffer = audio::load_audio_file_resampled(&path, device_rate)
+            let buffer = self
+                .read_frozen_file(&path, device_rate)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             self.freeze.decodes += 1;
             self.freeze
@@ -1857,6 +1876,28 @@ mod tests {
             .samples
             .iter()
             .fold(0.0, |m, s| m.max(s.abs()))
+    }
+
+    #[test]
+    fn a_frozen_file_with_nan_reads_back_silenced_and_the_status_names_it() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+            app.freeze.dir = temp_dir("frozen-nan");
+            let path = app.frozen_path(7, 1);
+            let samples = [0.5, f32::NAN, f32::INFINITY, -0.5, 1.0e30, 0.25];
+            wav_writer::write_wav_f32(&path, 2, 48_000, &samples).unwrap();
+            let buffer = app.frozen_buffer(7, 1, 48_000).unwrap();
+            assert_eq!(buffer.samples, [0.5, 0.0, 0.0, -0.5, 0.0, 0.25]);
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            let said = app.status.text().unwrap_or_default();
+            assert!(
+                said.contains(&format!(
+                    "{name}: 3 invalid samples were replaced by silence."
+                )),
+                "{said}"
+            );
+            std::fs::remove_dir_all(&app.freeze.dir).ok();
+        });
     }
 
     #[test]

@@ -633,6 +633,7 @@ pub(crate) struct ConvertRun {
     pub job: ExportJob,
     pub rendered: RenderedAudio,
     pub lost_blocks: u64,
+    pub bad_audio_blocks: u64,
     pub request: ExportRequest,
     pub start_beats: f64,
     pub cancelling: bool,
@@ -643,6 +644,8 @@ pub(crate) struct DoneReport {
     pub result: Option<ExportResult>,
     pub error: Option<String>,
     pub lost_blocks: u64,
+    /// Blocks a plugin wrote invalid audio in; the host silenced it.
+    pub bad_audio_blocks: u64,
     pub folder: PathBuf,
     /// Where the render began on the timeline, and the rate its frames count in: what the
     /// report's positions are read against.
@@ -1692,6 +1695,15 @@ fn draw_report(ui: &mut egui::Ui, m: &Metrics, report: &DoneReport) -> Option<Ju
             format!(
                 "{} blocks were lost while rendering (a plugin was busy): render again.",
                 report.lost_blocks
+            ),
+        );
+    }
+    if report.bad_audio_blocks > 0 {
+        ui.colored_label(
+            warn,
+            format!(
+                "A plugin produced invalid audio while rendering ({} blocks); it was silenced.",
+                report.bad_audio_blocks
             ),
         );
     }

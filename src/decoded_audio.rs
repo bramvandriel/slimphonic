@@ -108,6 +108,10 @@ pub(crate) struct Decoded {
     pub quality: Quality,
     /// Frames of the decoded original the render came from (`Ok` only).
     pub original_frames: usize,
+    /// Invalid samples (NaN, infinite, absurdly large) this job's decode of the file replaced
+    /// with silence; 0 when the job found the original already decoded, so a file is told
+    /// once.
+    pub invalid_samples: u64,
     pub result: DecodeResult,
 }
 
@@ -228,7 +232,13 @@ struct State {
 }
 
 impl State {
-    fn reply(&self, key: &WantedKey, quality: Quality, frames: usize, result: DecodeResult) {
+    fn reply(
+        &self,
+        key: &WantedKey,
+        quality: Quality,
+        (frames, invalid_samples): (usize, u64),
+        result: DecodeResult,
+    ) {
         let reply = Decoded {
             sample_id: key.sample_id,
             ratio_q: key.ratio_q,
@@ -236,6 +246,7 @@ impl State {
             path: key.path.clone(),
             quality,
             original_frames: frames,
+            invalid_samples,
             result,
         };
         // A gone receiver means the app is closing; the loop ends at its next recv.
@@ -265,7 +276,7 @@ impl State {
             for key in dropped {
                 // The running job answers for its key when it ends.
                 if self.running.as_ref() != Some(&key) {
-                    self.reply(&key, Quality::Full, 0, DecodeResult::Superseded);
+                    self.reply(&key, Quality::Full, (0, 0), DecodeResult::Superseded);
                 }
             }
             let mut known: HashSet<WantedKey> = self
@@ -314,28 +325,30 @@ impl State {
     }
 }
 
-/// The decoded original of `key`, from the worker's keep or the file.
+/// The decoded original of `key`, from the worker's keep or the file, with the count of
+/// invalid samples that decode replaced (0 from the keep: it was told when decoded).
 fn original_of(
     state: &RefCell<State>,
     key: &WantedKey,
     hook: &hook::Hook,
-) -> Result<Arc<AudioBuffer>, String> {
+) -> Result<(Arc<AudioBuffer>, u64), String> {
     let at = (key.path.clone(), key.rate);
     if let Some(original) = state.borrow().originals.get(&at) {
-        return Ok(original.clone());
+        return Ok((original.clone(), 0));
     }
     hook.decoded();
     // A decoder that panics on a corrupt file is that file's failure only.
-    let original =
-        std::panic::catch_unwind(|| audio::load_audio_file_resampled(&key.path, key.rate))
+    let (original, invalid) =
+        std::panic::catch_unwind(|| audio::load_resampled(&key.path, key.rate, None))
             .unwrap_or_else(|_| Err("the decoder failed".to_string()))?;
     state.borrow_mut().originals.insert(at, original.clone());
-    Ok(original)
+    Ok((original, invalid))
 }
 
 /// What a job came to.
 enum Outcome {
-    Done(Result<Arc<AudioBuffer>, String>, usize),
+    /// The result, the original's frames and the invalid samples its decode replaced.
+    Done(Result<Arc<AudioBuffer>, String>, (usize, u64)),
     /// A full render stopped for a new quick job: queue it again.
     Yielded,
 }
@@ -347,11 +360,11 @@ fn run_job(
     hook: &hook::Hook,
     job: &Job,
 ) -> Outcome {
-    let original = match original_of(state, &job.key, hook) {
+    let (original, invalid) = match original_of(state, &job.key, hook) {
         Ok(original) => original,
-        Err(e) => return Outcome::Done(Err(e), 0),
+        Err(e) => return Outcome::Done(Err(e), (0, 0)),
     };
-    let original_frames = original.frames;
+    let original_frames = (original.frames, invalid);
     if job.key.is_plain() {
         return Outcome::Done(Ok(original), original_frames);
     }
@@ -435,16 +448,16 @@ fn worker_loop(
         s.absorb(None, &req_rx);
         s.running = None;
         if !s.wanted.contains(&job.key) {
-            s.reply(&job.key, job.quality, 0, DecodeResult::Superseded);
+            s.reply(&job.key, job.quality, (0, 0), DecodeResult::Superseded);
         } else {
             match outcome {
                 Outcome::Yielded => s.full.push_back(job),
-                Outcome::Done(result, frames) => {
+                Outcome::Done(result, counts) => {
                     let result = match result {
                         Ok(buffer) => DecodeResult::Ok(buffer),
                         Err(e) => DecodeResult::Err(e),
                     };
-                    s.reply(&job.key, job.quality, frames, result);
+                    s.reply(&job.key, job.quality, counts, result);
                 }
             }
         }

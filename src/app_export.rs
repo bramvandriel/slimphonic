@@ -353,7 +353,7 @@ impl SlimphonicApp {
             self.status
                 .error(format!("The audio device could not be reopened: {e}"));
         }
-        let lost_blocks = end.lost_blocks();
+        let (lost_blocks, bad_audio_blocks) = (end.lost_blocks(), end.bad_audio_blocks());
         match end.result {
             Ok(rendered) => {
                 eprintln!(
@@ -368,6 +368,7 @@ impl SlimphonicApp {
                     job,
                     rendered,
                     lost_blocks,
+                    bad_audio_blocks,
                     request: run.request,
                     start_beats: run.start_beats,
                     cancelling: false,
@@ -381,6 +382,7 @@ impl SlimphonicApp {
                 result: None,
                 error: Some(format!("The render failed: {why}")),
                 lost_blocks,
+                bad_audio_blocks,
                 folder,
                 start_beats: run.start_beats,
                 render_rate: 0,
@@ -401,6 +403,7 @@ impl SlimphonicApp {
             result: Some(result),
             error: None,
             lost_blocks: run.lost_blocks,
+            bad_audio_blocks: run.bad_audio_blocks,
             folder: run.request.out_dir,
             start_beats: run.start_beats,
             render_rate: run.rendered.sample_rate,

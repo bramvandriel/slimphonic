@@ -90,58 +90,114 @@ impl HostCalls {
     }
 }
 
-/// The host's check on what a plugin wrote: a NaN or an infinity must not travel on (into
-/// the next effect's feedback tank, a bus, the meters, a file). One per hosted instrument
-/// (`TrackHandle`) and per effect slot (`EffectSlot`), which is where every plugin's
-/// output, of every format and sandboxed or not, passes exactly once.
+/// The largest magnitude the host accepts from a plugin (and from a decoded file): +120 dBFS.
+/// A finite 1e38 overflows in the host's own sums, so it is as bad as a NaN.
+pub const MAX_SANE_SAMPLE: f32 = audio_decode::MAX_SAMPLE_MAGNITUDE;
+
+/// How many frames of clean blocks end an episode: half a second at 48 kHz. Counted in
+/// frames, so the block size does not matter.
+pub const CLEAN_RUN_FRAMES: u32 = 24_000;
+
+/// The host's check on what a plugin wrote: a NaN, an infinity or an absurd magnitude must
+/// not travel on (into the next effect's feedback tank, a bus, the meters, a file). One per
+/// hosted instrument (`TrackHandle`) and per effect slot (`EffectSlot`), which is where every
+/// plugin's output, of every format and sandboxed or not, passes exactly once.
+///
+/// A bad block starts an episode. The plugin is reset once, on that first block, and every
+/// block of it is silent for as long as the episode lasts, whatever the plugin returns (a
+/// sandboxed effect's reset voids its frames in flight, and a void frame plays the input: the
+/// guard's silence holds over that). The episode ends when the plugin has written
+/// `CLEAN_RUN_FRAMES` of clean blocks since its last bad one; the next block returns with a
+/// linear fade-in.
 #[derive(Default)]
 pub struct AudioGuard {
-    /// The last checked block was bad: a run of bad blocks is one episode.
+    /// A bad block was seen and no long enough clean run has followed.
     in_episode: AtomicBool,
+    /// Frames of clean blocks since the episode's last bad block.
+    clean_frames: AtomicU32,
     /// An episode began and the GUI has not reported it yet.
     unreported: AtomicBool,
 }
 
 impl AudioGuard {
-    /// Audio thread, after the plugin wrote `block`: whether every sample is finite. One
-    /// pass the compiler vectorises: `x * 0.0` is 0 for a finite `x` and NaN otherwise,
-    /// and a NaN stays in the lane's sum.
-    pub fn is_finite(block: &[f32]) -> bool {
-        let mut lanes = [0.0f32; 8];
+    /// Audio thread, after the plugin wrote `block`: whether every sample is finite and at
+    /// most `MAX_SANE_SAMPLE`. One pass the compiler vectorises: `x * 0.0` is 0 for a finite
+    /// `x` and NaN otherwise, and a NaN stays in the lane's sum; the lanes' running maximum
+    /// of `|x|` catches a finite value that is too large (an infinity is caught by both).
+    pub fn is_sane(block: &[f32]) -> bool {
+        let mut sums = [0.0f32; 8];
+        let mut peaks = [0.0f32; 8];
         let (chunks, rest) = block.as_chunks::<8>();
         for chunk in chunks {
-            for (lane, x) in lanes.iter_mut().zip(chunk) {
-                *lane += x * 0.0;
+            for ((sum, peak), x) in sums.iter_mut().zip(&mut peaks).zip(chunk) {
+                *sum += x * 0.0;
+                let magnitude = x.abs();
+                *peak = if magnitude > *peak { magnitude } else { *peak };
             }
         }
-        let tail: f32 = rest.iter().map(|x| x * 0.0).sum();
-        lanes.iter().sum::<f32>() + tail == 0.0
+        let mut tail_sum = 0.0f32;
+        let mut tail_peak = 0.0f32;
+        for x in rest {
+            tail_sum += x * 0.0;
+            tail_peak = tail_peak.max(x.abs());
+        }
+        let peak = peaks.iter().fold(tail_peak, |m, p| m.max(*p));
+        sums.iter().sum::<f32>() + tail_sum == 0.0 && peak <= MAX_SANE_SAMPLE
     }
 
-    /// Audio thread, after the plugin wrote `block`: when a sample is not finite the whole
-    /// block becomes silence and `true` comes back, for the caller to reset the plugin
-    /// (its state, a delay's tank, may hold the NaN). Silence, not the dry input: a broken
-    /// effect that passed dry would hide the fault and jump the level. Counts the block in
-    /// `bad_blocks`; the first of a run of bad blocks also owes the user a message
-    /// (`take_report`). Allocates nothing, takes no lock.
-    pub fn silence_if_not_finite(&self, block: &mut [f32], bad_blocks: &AtomicU64) -> bool {
-        if Self::is_finite(block) {
-            if self.in_episode.load(Ordering::Relaxed) {
-                self.in_episode.store(false, Ordering::Relaxed);
+    /// Audio thread, after the plugin wrote `block` of `channels` interleaved channels: a bad
+    /// block, and every block while the episode lasts, becomes silence (not the dry input: a
+    /// broken effect that passed dry would hide the fault and jump the level). Returns `true`
+    /// on the first bad block of an episode only, for the caller to reset the plugin (its
+    /// state, a delay's tank, may hold the NaN). Counts every bad block in `bad_blocks`; an
+    /// episode also owes the user one message (`take_report`). Allocates nothing, takes no
+    /// lock.
+    pub fn screen(&self, block: &mut [f32], channels: usize, bad_blocks: &AtomicU64) -> bool {
+        let sane = Self::is_sane(block);
+        if !self.in_episode.load(Ordering::Relaxed) {
+            if sane {
+                return false;
             }
+            block.fill(0.0);
+            bad_blocks.fetch_add(1, Ordering::Relaxed);
+            self.clean_frames.store(0, Ordering::Relaxed);
+            self.in_episode.store(true, Ordering::Relaxed);
+            self.unreported.store(true, Ordering::Release);
+            return true;
+        }
+        let frames = (block.len() / channels.max(1)) as u32;
+        let clean_before = self.clean_frames.load(Ordering::Relaxed);
+        if !sane {
+            bad_blocks.fetch_add(1, Ordering::Relaxed);
+            self.clean_frames.store(0, Ordering::Relaxed);
+        } else if clean_before >= CLEAN_RUN_FRAMES {
+            self.in_episode.store(false, Ordering::Relaxed);
+            fade_in(block, channels);
             return false;
+        } else {
+            self.clean_frames
+                .store(clean_before.saturating_add(frames), Ordering::Relaxed);
         }
         block.fill(0.0);
-        bad_blocks.fetch_add(1, Ordering::Relaxed);
-        if !self.in_episode.swap(true, Ordering::Relaxed) {
-            self.unreported.store(true, Ordering::Release);
-        }
-        true
+        false
     }
 
     /// GUI thread: whether an episode began since the last call; reads and clears.
     pub fn take_report(&self) -> bool {
         self.unreported.swap(false, Ordering::AcqRel)
+    }
+}
+
+/// A linear ramp from silence to the block's own level over the block, so a plugin's return
+/// from an episode does not click.
+fn fade_in(block: &mut [f32], channels: usize) {
+    let channels = channels.max(1);
+    let frames = (block.len() / channels).max(1) as f32;
+    for (n, frame) in block.chunks_mut(channels).enumerate() {
+        let gain = (n + 1) as f32 / frames;
+        for x in frame {
+            *x *= gain;
+        }
     }
 }
 
@@ -961,18 +1017,43 @@ mod tests {
     use super::AudioGuard;
 
     #[test]
-    fn a_nan_or_an_infinity_at_any_position_is_not_finite() {
+    fn a_nan_or_an_infinity_at_any_position_is_not_sane() {
         for len in [1usize, 7, 8, 9, 16, 21, 1024] {
-            assert!(AudioGuard::is_finite(&vec![0.25; len]));
+            assert!(AudioGuard::is_sane(&vec![0.25; len]));
             for at in 0..len {
                 for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
                     let mut block = vec![0.25; len];
                     block[at] = bad;
-                    assert!(!AudioGuard::is_finite(&block), "{bad} at {at} of {len}");
+                    assert!(!AudioGuard::is_sane(&block), "{bad} at {at} of {len}");
                 }
             }
         }
-        assert!(AudioGuard::is_finite(&[]));
+        assert!(AudioGuard::is_sane(&[]));
+    }
+
+    #[test]
+    fn a_value_above_plus_120_dbfs_trips_the_guard_and_a_loud_valid_block_does_not() {
+        // 0 dBFS, ten passes: a full-scale block is nowhere near the bound.
+        let loud: Vec<f32> = (0..64)
+            .map(|i| if i % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
+        let (guard, bad_blocks) = (AudioGuard::default(), AtomicU64::new(0));
+        for _ in 0..10 {
+            let mut block = loud.clone();
+            assert!(!guard.screen(&mut block, 2, &bad_blocks));
+            assert_eq!(block, loud);
+        }
+        assert_eq!(bad_blocks.load(Ordering::Relaxed), 0);
+        for at in [0, 5, 63] {
+            for bad in [1.0e38, -1.0e38, MAX_SANE_SAMPLE * 1.01] {
+                let mut block = loud.clone();
+                block[at] = bad;
+                assert!(!AudioGuard::is_sane(&block), "{bad} at {at}");
+            }
+        }
+        let mut at_bound = loud.clone();
+        at_bound[7] = MAX_SANE_SAMPLE;
+        assert!(AudioGuard::is_sane(&at_bound), "the bound itself is valid");
     }
 
     #[test]
@@ -980,8 +1061,8 @@ mod tests {
         let edge = [
             0.0,
             -0.0,
-            f32::MAX,
-            f32::MIN,
+            MAX_SANE_SAMPLE,
+            -MAX_SANE_SAMPLE,
             f32::MIN_POSITIVE,
             1e-40,
             -1e-40,
@@ -994,7 +1075,7 @@ mod tests {
         let mut block = original.clone();
         let bad_blocks = AtomicU64::new(0);
         let guard = AudioGuard::default();
-        assert!(!guard.silence_if_not_finite(&mut block, &bad_blocks));
+        assert!(!guard.screen(&mut block, 2, &bad_blocks));
         let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&block), bits(&original));
         assert_eq!(bad_blocks.load(Ordering::Relaxed), 0);

@@ -44,6 +44,7 @@ fn done_app(result: ExportResult) -> SlimphonicApp {
         result: Some(result),
         error: None,
         lost_blocks: 0,
+        bad_audio_blocks: 0,
         folder: PathBuf::new(),
         start_beats: 2.0,
         render_rate: 96_000,

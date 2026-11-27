@@ -118,18 +118,24 @@ fn streaming_resampler_matches_the_whole_buffer_reference() {
 }
 
 #[test]
-fn a_user_load_reports_non_finite_samples_played_as_silence() {
+fn a_user_load_names_the_file_and_counts_the_invalid_samples_it_silenced() {
     let path = std::env::temp_dir().join(format!(
         "slimphonic_test_non_finite_{}.wav",
         std::process::id()
     ));
-    let interleaved = [0.5, f32::NAN, f32::INFINITY, -0.5];
+    let interleaved = [0.5, f32::NAN, f32::INFINITY, -0.5, 1.0e30, 0.25];
     wav_writer::write_wav_f32(&path, 2, 44100, &interleaved).unwrap();
     let mut warnings = crate::load_safety::LoadWarnings::default();
     let buffer = load_audio_file_resampled_reporting(&path, 44100, &mut warnings).unwrap();
-    assert_eq!(buffer.samples, [0.5, 0.0, 0.0, -0.5]);
+    assert_eq!(buffer.samples, [0.5, 0.0, 0.0, -0.5, 0.0, 0.25]);
     let message = warnings.into_status_message("Loaded x").unwrap();
-    assert!(message.contains("2 invalid"), "{message}");
+    let name = path.file_name().unwrap().to_string_lossy();
+    assert!(
+        message.contains(&format!(
+            "{name}: 3 invalid samples were replaced by silence."
+        )),
+        "{message}"
+    );
     std::fs::remove_file(&path).ok();
 }
 

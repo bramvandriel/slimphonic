@@ -405,14 +405,13 @@ fn the_metronome_click_lands_with_the_music_whatever_the_master_chain_latency() 
 
 /// What the Master meter tests play: a 1 kHz tone or uncorrelated low-passed noise, the same on
 /// both channels' level but not their samples, written without the track's gains so the amplitude
-/// is the one the test names. `glitch` makes each block's first frame non-finite (1 inf, 2 NaN).
+/// is the one the test names.
 struct SignalInstrument {
     noise: bool,
     amplitude: f32,
     frame: u64,
     rng: [u32; 2],
     low: [f32; 2],
-    glitch: Arc<std::sync::atomic::AtomicU8>,
 }
 impl SignalInstrument {
     fn new(noise: bool, amplitude: f32) -> Self {
@@ -422,7 +421,6 @@ impl SignalInstrument {
             frame: 0,
             rng: [0x1234_5678, 0x9e37_79b9],
             low: [0.0; 2],
-            glitch: Arc::default(),
         }
     }
 }
@@ -438,8 +436,7 @@ impl Instrument for SignalInstrument {
         _gain_r: f32,
         _transport: &crate::instrument::TransportInfo,
     ) {
-        let glitch = self.glitch.load(Ordering::Relaxed);
-        for (i, frame) in output.chunks_mut(out_channels).enumerate() {
+        for frame in output.chunks_mut(out_channels) {
             for (ch, s) in frame.iter_mut().take(2).enumerate() {
                 let v = if self.noise {
                     let r = &mut self.rng[ch];
@@ -455,9 +452,6 @@ impl Instrument for SignalInstrument {
                     phase.sin() as f32
                 };
                 *s += v * self.amplitude;
-            }
-            if i == 0 && glitch != 0 {
-                frame[0] = if glitch == 1 { f32::INFINITY } else { f32::NAN };
             }
             self.frame += 1;
         }
@@ -514,39 +508,62 @@ fn the_master_lufs_equals_the_loudness_meters_momentary() {
     }
 }
 
+/// A track playing a sample clip of a 0.1 tone at 1 kHz whose first frame of each of the first 30
+/// blocks is `bad`. No plugin is in the way: the clip player hands the bad samples to the
+/// Master meter as a buffer built by hand would (a file's own are silenced when decoded).
+fn track_playing_clip_with(bad: Option<f32>) -> MixHarness {
+    use super::clip_player_tests::{input, schedule_at, track_with};
+    let mut samples: Vec<f32> = (0..120_000)
+        .flat_map(|n| {
+            let tone = (2.0 * std::f32::consts::PI * 1000.0 * n as f32 / 48_000.0).sin() * 0.1;
+            [tone, tone]
+        })
+        .collect();
+    if let Some(bad) = bad {
+        for block in 0..30 {
+            samples[block * 256 * 2] = bad;
+        }
+    }
+    let buffer = Arc::new(AudioBuffer {
+        samples,
+        frames: 120_000,
+    });
+    // 120 BPM: 2 beats a second, so 5 beats hold the 2.5 s of the buffer.
+    let clips = [(input(1, 0.0, 5.0, &buffer), buffer)];
+    let harness = MixHarness::new(vec![track_with(schedule_at(120.0, true, &clips))]);
+    harness.song_end_beats.set(32.0);
+    harness.playing.store(true, Ordering::Relaxed);
+    harness
+}
+
 #[test]
 fn the_master_meter_recovers_after_inf_and_nan() {
-    let clean = MixHarness::new(vec![signal_track(SignalInstrument::new(false, 0.1))]);
-    render_many(&clean, 256, 400);
-    let instrument = SignalInstrument::new(false, 0.1);
-    let glitch = instrument.glitch.clone();
-    let harness = MixHarness::new(vec![signal_track(instrument)]);
-    for kind in [1, 2] {
-        glitch.store(kind, Ordering::Relaxed);
+    let clean = track_playing_clip_with(None);
+    render_many(&clean, 256, 430);
+    assert!(clean.master_level_lufs.get() > -40.0, "the clip sounds");
+    for bad in [f32::INFINITY, f32::NAN] {
+        let harness = track_playing_clip_with(Some(bad));
         render_many(&harness, 256, 30);
-        // The host silences the plugin's block (`AudioGuard`), so the Master hears silence:
-        // a very low reading, never a NaN.
-        assert!(!harness.master_level_dbfs.get().is_nan(), "kind {kind}");
-        assert!(!harness.master_level_lufs.get().is_nan(), "kind {kind}");
-    }
-    glitch.store(0, Ordering::Relaxed);
-    render_many(&harness, 256, 400);
-    for (name, read, expected) in [
-        (
-            "LUFS",
-            harness.master_level_lufs.get(),
-            clean.master_level_lufs.get(),
-        ),
-        (
-            "dB(A)",
-            harness.master_level_dba.get(),
-            clean.master_level_dba.get(),
-        ),
-    ] {
-        assert!(
-            read.is_finite() && (read - expected).abs() < 0.1,
-            "{name} after the glitch {read}, clean {expected}"
-        );
+        assert!(harness.master_level_dbfs.get().is_finite(), "{bad}");
+        assert!(harness.master_level_lufs.get().is_finite(), "{bad}");
+        render_many(&harness, 256, 400);
+        for (name, read, expected) in [
+            (
+                "LUFS",
+                harness.master_level_lufs.get(),
+                clean.master_level_lufs.get(),
+            ),
+            (
+                "dB(A)",
+                harness.master_level_dba.get(),
+                clean.master_level_dba.get(),
+            ),
+        ] {
+            assert!(
+                read.is_finite() && (read - expected).abs() < 0.1,
+                "{name} after the {bad} glitch {read}, clean {expected}"
+            );
+        }
     }
 }
 

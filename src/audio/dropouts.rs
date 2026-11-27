@@ -84,10 +84,14 @@ pub struct DropoutCounters {
     /// behind; their frames play as input. Added by the GUI, as above.
     pub sandbox_skipped_calls: AtomicU64,
     /// Blocks in which a plugin (an instrument or an effect, whatever its format) wrote a
-    /// NaN or an infinity: that plugin's whole block was silenced and the plugin reset
-    /// (`plugin_readouts::AudioGuard`).
+    /// NaN, an infinity or an absurd magnitude: that plugin's whole block was silenced
+    /// (`plugin_readouts::AudioGuard`). Not a gap that rendering again would close: an
+    /// offline render reports it apart from the lost blocks (`RenderEnd::bad_audio_blocks`).
     pub plugin_bad_audio: AtomicU64,
 }
+
+/// The name of `DropoutCounters::plugin_bad_audio`.
+pub const PLUGIN_BAD_AUDIO: &str = "plugin_bad_audio";
 
 /// How many counters there are; `named` returns exactly this many.
 const COUNTER_COUNT: usize = 23;
@@ -298,7 +302,7 @@ impl DropoutCounters {
                 &self.sandbox_skipped_calls,
             ),
             (
-                Counter::new("plugin_bad_audio", Loss(OtherAudio)).gap_offline(),
+                Counter::new(PLUGIN_BAD_AUDIO, Loss(OtherAudio)),
                 &self.plugin_bad_audio,
             ),
         ]

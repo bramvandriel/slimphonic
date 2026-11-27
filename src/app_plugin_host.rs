@@ -80,17 +80,15 @@ fn count_child_news(
     }
 }
 
-/// A plugin whose output had a NaN or an infinity: the audio thread silenced it and reset it
-/// (`AudioGuard`); said once per episode, never once per block.
+/// A plugin whose output was invalid (a NaN, an infinity, an absurd level): the audio thread
+/// silenced it (`AudioGuard`); said once per episode, never once per block.
 fn report_bad_audio(
     guard: &crate::plugin_readouts::AudioGuard,
     name: &str,
     failures: &mut Vec<String>,
 ) {
     if guard.take_report() {
-        failures.push(format!(
-            "{name} produced invalid audio; it was silenced and reset."
-        ));
+        failures.push(format!("{name} produced invalid audio; it was silenced."));
     }
 }
 
@@ -447,17 +445,16 @@ mod tests {
         let bad_blocks = AtomicU64::new(0);
         let mut failures = Vec::new();
         for _ in 0..5 {
-            guard.silence_if_not_finite(&mut [f32::NAN, 1.0], &bad_blocks);
+            guard.screen(&mut [f32::NAN, 1.0], 2, &bad_blocks);
             report_bad_audio(&guard, "Echo", &mut failures);
         }
         assert_eq!(bad_blocks.load(Ordering::Relaxed), 5);
-        assert_eq!(
-            failures,
-            ["Echo produced invalid audio; it was silenced and reset."]
-        );
-        // A clean block ends the episode; the next bad one is a new report.
-        guard.silence_if_not_finite(&mut [0.5, 1.0], &bad_blocks);
-        guard.silence_if_not_finite(&mut [f32::INFINITY], &bad_blocks);
+        assert_eq!(failures, ["Echo produced invalid audio; it was silenced."]);
+        // A clean run long enough ends the episode; the next bad block is a new report.
+        let frames = crate::plugin_readouts::CLEAN_RUN_FRAMES as usize;
+        guard.screen(&mut vec![0.5; frames * 2], 2, &bad_blocks);
+        guard.screen(&mut [0.5, 1.0], 2, &bad_blocks);
+        guard.screen(&mut [f32::INFINITY, 0.0], 2, &bad_blocks);
         report_bad_audio(&guard, "Echo", &mut failures);
         assert_eq!(failures.len(), 2);
     }

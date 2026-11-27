@@ -76,9 +76,10 @@
 //! The fault triggers, for the app's sandbox tests (`plugin_sandbox`): in
 //! `process`, "Crash" at or above 0.5 writes through a null pointer, "Hang"
 //! at or above 0.5 never returns, and "Stall" moving to a value above 0
-//! sleeps that many milliseconds, once. They act only inside a plugin host
-//! child (the process has [`HOST_CHILD_ENV`] set): a test that hosts the
-//! probe in-process, or sweeps every parameter, never takes itself down.
+//! sleeps that many milliseconds, once, and "NaN" at or above 0.5 writes a NaN into the
+//! first sample of the main output (the host's audio guard is the test). They act only
+//! inside a plugin host child (the process has [`HOST_CHILD_ENV`] set): a test that hosts
+//! the probe in-process, or sweeps every parameter, never takes itself down.
 
 use clap_abi::*;
 use clap_plugin_support::{
@@ -127,7 +128,9 @@ pub const PARAM_HANG: u32 = 14;
 pub const PARAM_STALL: u32 = 15;
 /// The longest Stall, in milliseconds.
 pub const MAX_STALL_MS: f64 = 10_000.0;
-const PARAM_COUNT: u32 = 16;
+/// At or above 0.5, `process` writes a NaN into the main output's first sample.
+pub const PARAM_NAN: u32 = 16;
+const PARAM_COUNT: u32 = 17;
 
 /// Set in a plugin host child's environment by the app (`plugin_sandbox::HOST_ENV`): the
 /// fault triggers act only there.
@@ -174,6 +177,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::in_module("Probe/Fault", "Crash", 0.0, 1.0, 0.0).stepped(),
     ParamSpec::in_module("Probe/Fault", "Hang", 0.0, 1.0, 0.0).stepped(),
     ParamSpec::in_module("Probe/Fault", "Stall", 0.0, MAX_STALL_MS, 0.0).stepped(),
+    ParamSpec::in_module("Probe/Fault", "NaN", 0.0, 1.0, 0.0).stepped(),
 ];
 
 /// What `clap.tail` reports.
@@ -364,6 +368,11 @@ impl Shared {
         }
     }
 
+    /// "NaN" is on, in a host child only.
+    fn nan_armed(&self) -> bool {
+        self.faults_armed && self.value(PARAM_NAN).unwrap_or(0.0) >= 0.5
+    }
+
     fn update_latency(&self) {
         let silent = self.value(PARAM_SILENT_LATENCY).unwrap_or(0.0) as u32;
         self.latency
@@ -524,7 +533,8 @@ impl PluginParams for Shared {
             | PARAM_RESTART_TRIGGER
             | PARAM_CRASH
             | PARAM_HANG
-            | PARAM_STALL => Some(format!("{}", value.round() as i64)),
+            | PARAM_STALL
+            | PARAM_NAN => Some(format!("{}", value.round() as i64)),
             _ => Self::spec(id).map(|_| format!("{value:.2}")),
         }
     }
@@ -719,6 +729,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         None => std::ptr::write_bytes(dst, 0, frames),
                     }
                 }
+            }
+        }
+        if shared.nan_armed() && frames > 0 && proc.audio_outputs_count >= 1 {
+            if let Some(&dst) = channels(&*proc.audio_outputs).and_then(|out| out.first()) {
+                *dst = f32::NAN;
             }
         }
         // Aux output: the ramp, only into a buffer the host gave us.

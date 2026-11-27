@@ -397,6 +397,39 @@ fn a_render_is_bit_identical_to_playing_the_range_from_a_stop() {
     assert!(!dir.0.exists(), "the temporary folder goes with its file");
 }
 
+/// Writes a NaN into every block it processes.
+struct NanEffect;
+
+impl crate::effects::Effect for NanEffect {
+    fn process(&mut self, buffer: &mut [f32], _channels: usize, _sample_rate: u32) {
+        buffer[0] = f32::NAN;
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+#[test]
+fn an_offline_render_with_a_bad_plugin_reports_it_and_writes_a_finite_file() {
+    let (mut engine, _driver) = fake_engine();
+    let (track, _log) = add_track(&engine, song(), 0.9995, false);
+    add_effect(&track.effects, Box::new(NanEffect), 0);
+    let dir = TempDir::new("bad-plugin");
+    let (samples, audio, end) = render(&mut engine, job(0.5, 3.0, TailMode::Cut, &dir));
+    assert!(!samples.is_empty());
+    assert!(samples.iter().all(|s| s.is_finite()), "the file is finite");
+    assert!(
+        end.bad_audio_blocks() > 0,
+        "the render says a plugin was bad"
+    );
+    assert_eq!(
+        end.lost_blocks(),
+        0,
+        "no gap that rendering again would close"
+    );
+    audio.remove_files();
+}
+
 #[test]
 fn two_renders_of_the_same_range_are_bit_identical() {
     let (mut engine, driver) = fake_engine();

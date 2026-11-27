@@ -713,7 +713,7 @@ impl SlimphonicApp {
     /// `params` when the plugin takes it; `params` are the fallback.
     /// `sample` is a sample to load after it (the project's own copy wins
     /// over any path inside the state) and the warnings its decode reports
-    /// into (non-finite samples played as silence). The track becomes an
+    /// into (invalid samples played as silence). The track becomes an
     /// Instrument track.
     /// Never opens the editor (project open and undo must not pop one up);
     /// a user pick follows it with `open_editor_after_pick`. `None` if it

@@ -439,11 +439,12 @@ mod generic_control_list {
                 (12, Slider),
                 (13, Stepped),
                 (14, Stepped),
-                (15, Stepped)
+                (15, Stepped),
+                (16, Stepped)
             ],
             "index 1 (Hidden) is absent, every other row keeps its index"
         );
-        assert_eq!(controls.len(), 16);
+        assert_eq!(controls.len(), 17);
         assert_eq!(&*controls[1].name(), "Hidden");
         assert_eq!(&*controls[6].name(), "Shape");
     }

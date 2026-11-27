@@ -172,25 +172,32 @@ pub fn load_audio_file_resampled_cancellable(
     load_resampled(path, target_sample_rate, cancel).map(|(buffer, _)| buffer)
 }
 
-/// `load_audio_file_resampled` for a load the user asked for: the NaN or
-/// infinite samples decoding replaced with silence go into `warnings`.
+/// What a file with `count` invalid samples (NaN, infinite or absurdly large, replaced by
+/// silence at decode) is told to the user as.
+pub(crate) fn invalid_samples_warning(path: &Path, count: u64) -> String {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into(),
+    );
+    format!("{name}: {count} invalid samples were replaced by silence.")
+}
+
+/// `load_audio_file_resampled` for a load the user asked for: the invalid samples decoding
+/// replaced with silence go into `warnings`, naming the file.
 pub(crate) fn load_audio_file_resampled_reporting(
     path: &Path,
     target_sample_rate: u32,
     warnings: &mut crate::load_safety::LoadWarnings,
 ) -> Result<Arc<AudioBuffer>, String> {
-    let (buffer, non_finite) = load_resampled(path, target_sample_rate, None)?;
-    if non_finite > 0 {
-        warnings.push(format!(
-            "{non_finite} invalid (NaN or infinite) samples play as silence"
-        ));
+    let (buffer, invalid) = load_resampled(path, target_sample_rate, None)?;
+    if invalid > 0 {
+        warnings.push(invalid_samples_warning(path, invalid));
     }
     Ok(buffer)
 }
 
-/// The loaded buffer plus the count of non-finite samples decoding
-/// replaced.
-pub(super) fn load_resampled(
+/// The loaded buffer plus the count of invalid samples decoding replaced.
+pub(crate) fn load_resampled(
     path: &Path,
     target_sample_rate: u32,
     cancel: Option<&AtomicBool>,
@@ -223,7 +230,7 @@ pub(super) fn load_resampled(
         samples: resampled,
         frames,
     });
-    Ok((buffer, decoded.non_finite_samples))
+    Ok((buffer, decoded.invalid_samples))
 }
 
 #[cfg(test)]
