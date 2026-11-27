@@ -113,12 +113,14 @@ The host schedules every event sample-accurately (root `CLAUDE.md`,
   to that event's `header.time` (clamped to the block); apply it; after
   the last event, render the rest. Note-on, note-off, param changes
   and MIDI all land on their own frame that way, at no extra cost, since
-  `render` works on any sub-slice of the block. For parameters the walk is
+  `render` works on any sub-slice of the block. An instrument walks with
+  `clap_plugin_support::event_walk` (`Step::Render`, `Param`, `Note`: both event kinds merged
+  lazily, a parameter before a note at one frame, nothing collected or capped; the Triadic
+  Synth is on it, the other instruments are moving). For an effect's parameters the walk is
   `clap_plugin_support::SegmentWalker` over the sorted `ParamEvents`: each
   segment hands back the events to apply (`set_value` each, then re-derive
   everything computed from the atomics) and the frames to render after them.
-  Every bundled effect uses it (the Triadic Synth walks `param_values` by
-  hand); the EQ hands each segment's events to its bands on the segment's first
+  Every bundled effect uses it; the EQ hands each segment's events to its bands on the segment's first
   frame, and renders a segment longer than its scratch buffers in chunks. Setting
   every atomic before the loop, then re-deriving at event times, does not work:
   the atomics already hold the block's last values, so the change lands at

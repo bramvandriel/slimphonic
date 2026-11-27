@@ -1319,3 +1319,82 @@ fn a_choke_ends_its_voices() {
     );
     assert!(sounding_keys_after(&synth, &[TimedEvent::Choke(0, -1)]).is_empty());
 }
+
+/// FNV-1a over the bits of every sample.
+fn hash_bits(samples: &[f32]) -> u64 {
+    samples.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, s| {
+        (h ^ u64::from(s.to_bits())).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Notes and parameter changes at mixed frames, several on one frame, render to exactly these
+/// bits: the event walk moved no event to another frame or order.
+#[test]
+fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
+    let synth = new_synth();
+    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    let blocks = [
+        vec![
+            param(PARAM_LFO_PITCH_DEPTH, 40.0),
+            param(osc_level(0), 0.7),
+            TimedEvent::On(0, 60, 0.9),
+            TimedEvent::On(0, 64, 0.5),
+            param(osc_wave(0), 2.0).at(17),
+            TimedEvent::On(17, 67, 0.8),
+            TimedEvent::Midi(40, 0xE0, 0, 100),
+            param(PARAM_FILTER_CUTOFF, 900.0).at(40),
+            param(PARAM_FILTER_RESONANCE, 50.0).at(40),
+            TimedEvent::Off(90, 64),
+            TimedEvent::On(90, 72, 0.6),
+            param(PARAM_VOICES, 2.0).at(150),
+            TimedEvent::Off(150, 60),
+            TimedEvent::Expression(200, 67, 1, 0.3),
+            TimedEvent::Off(255, 67),
+        ],
+        vec![
+            TimedEvent::On(3, 48, 1.0),
+            param(PARAM_RELEASE, 30.0).at(3),
+            param(osc_level(0), 0.4).at(130),
+            TimedEvent::Off(130, 72),
+            TimedEvent::Off(131, 48),
+        ],
+    ];
+    let mut out = Vec::new();
+    for events in &blocks {
+        synth.process_events(None, &mut l, &mut r, &EventList::new(events));
+        out.extend_from_slice(&l);
+        out.extend_from_slice(&r);
+    }
+    assert!(out.iter().any(|s| s.abs() > 0.001), "the block sounds");
+    assert_eq!(hash_bits(&out), 0xd1e5_3bd0_b388_6cfe);
+}
+
+/// Every note-on of a dense block has its note-off in the same block: no event is dropped, so
+/// once the release has run out nothing sounds.
+#[test]
+fn ten_thousand_events_in_one_block_leave_no_voice_sounding() {
+    let synth = new_synth();
+    let frames = 4096;
+    let (mut l, mut r) = (vec![0.0f32; frames], vec![0.0f32; frames]);
+    let mut events = vec![param(PARAM_RELEASE, 5.0)];
+    for i in 0..5_000u32 {
+        let key = 36 + (i % 60) as i16;
+        let frame = i * 3 / 10;
+        events.push(TimedEvent::On(frame, key, 0.7));
+        events.push(TimedEvent::Off(frame + 1, key));
+    }
+    events.sort_by_key(TimedEvent::frame);
+    assert_ne!(
+        synth.process_events(None, &mut l, &mut r, &EventList::new(&events)),
+        CLAP_PROCESS_ERROR
+    );
+    let quiet = EventList::new(&[]);
+    // 5 ms of release is 240 frames; a second is far past it.
+    for _ in 0..12 {
+        synth.process_events(None, &mut l, &mut r, &quiet);
+    }
+    assert!(
+        l.iter().chain(&r).all(|&s| s == 0.0),
+        "a note-off was lost: a voice still sounds"
+    );
+}

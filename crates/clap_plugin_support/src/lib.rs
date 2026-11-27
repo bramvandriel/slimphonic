@@ -16,6 +16,8 @@
 //!   once, into a fixed-capacity list that never grows on the audio thread,
 //!   sorted without allocating; [`SegmentWalker`] cuts a block at those events so
 //!   each value lands on its own frame;
+//! - [`event_walk`]: an instrument's block as [`Step`]s, its parameter and note events merged
+//!   in time order with the renders between them: nothing collected, sorted or capped;
 //! - [`note_events`]: a block's note events decoded once ([`NoteEvent`]: note on/off/
 //!   choke/expression, MIDI notes folded in, `-1` wildcards as [`NoteMatch`] `None`s);
 //! - a note effect's `clap.note-ports` table ([`NotePort`], [`PluginNotePorts`],
@@ -48,6 +50,7 @@
 //! plugins' own are, so a panic never unwinds into the host.
 
 mod entry;
+mod event_walk;
 mod extension;
 mod host;
 mod instance;
@@ -70,6 +73,7 @@ pub use entry::{
     descriptor, does_nothing, entry_deinit, entry_init, factory_for_id, plugin_id_matches,
     plugin_path, returns_true, PluginInfo,
 };
+pub use event_walk::{event_walk, EventWalk, Step};
 pub use extension::{ext, ext_lookup};
 pub use host::{
     absolute_state_path, abstract_state_path, host_extension, host_swing, request_callback,

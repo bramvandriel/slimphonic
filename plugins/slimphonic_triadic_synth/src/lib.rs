@@ -104,9 +104,9 @@ mod voice;
 use chaos_osc::Calibrations;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, host_transport, note_events, param_values, returns_true,
-    write_c_string, HostTransport, Instance, NoteEvent, ParamSpec, PluginInfo, PluginParams,
-    SleepGap, VoiceInfoHost,
+    does_nothing, event_walk, ext, ext_lookup, host_transport, returns_true, write_c_string,
+    HostTransport, Instance, NoteEvent, ParamSpec, PluginInfo, PluginParams, SleepGap, Step,
+    VoiceInfoHost,
 };
 use comb::{CombLines, CombSettings};
 use dsp::{pow2, FadeSettings, NoiseSlope};
@@ -526,43 +526,27 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 )
             })
         };
-        // Events land on their own frame: the block is rendered up to each
-        // one's `time` before it applies (CLAP delivers them time-ordered).
-        let mut rendered = 0usize;
-        // Params and notes are two time-ordered streams; walk them as one, a
-        // param before a note of the same frame, so the note plays with it.
-        let mut params = param_values(proc.in_events).peekable();
-        let mut notes = note_events(proc.in_events).peekable();
-        loop {
-            let time = match (params.peek(), notes.peek()) {
-                (None, None) => break,
-                (Some(p), Some(n)) => p.0.min(n.0),
-                (Some(p), None) => p.0,
-                (None, Some(n)) => n.0,
-            };
-            if let Some((out_l, out_r)) = output.as_mut() {
-                let at = (time as usize).clamp(rendered, out_l.len());
-                if at > rendered {
-                    inst.render(&mut out_l[rendered..at], &mut out_r[rendered..at]);
-                    rendered = at;
-                }
-            }
-            if params.peek().is_some_and(|p| p.0 == time) {
-                let Some((_, id, value)) = params.next() else {
-                    continue;
-                };
-                if let Some(slot) = inst.p.get_mut(id as usize) {
-                    shared.apply_value(id, value);
-                    // What the DSP reads is what was stored: a stepped value rounded.
-                    *slot = shared.value(id).unwrap_or(value);
-                    match id as usize {
-                        PARAM_VOICES => inst.enforce_voice_limit(),
-                        PARAM_VOICE_MODE => inst.follow_voice_mode(),
-                        _ => {}
+        // Events land on their own frame: the walk renders the block up to each one's time.
+        for step in event_walk(proc.in_events, proc.frames_count as usize) {
+            match step {
+                Step::Render(range) => {
+                    if let Some((out_l, out_r)) = output.as_mut() {
+                        inst.render(&mut out_l[range.clone()], &mut out_r[range]);
                     }
                 }
-            } else if let Some((_, event)) = notes.next() {
-                match event {
+                Step::Param(id, value) => {
+                    if let Some(slot) = inst.p.get_mut(id as usize) {
+                        shared.apply_value(id, value);
+                        // What the DSP reads is what was stored: a stepped value rounded.
+                        *slot = shared.value(id).unwrap_or(value);
+                        match id as usize {
+                            PARAM_VOICES => inst.enforce_voice_limit(),
+                            PARAM_VOICE_MODE => inst.follow_voice_mode(),
+                            _ => {}
+                        }
+                    }
+                }
+                Step::Note(event) => match event {
                     NoteEvent::On { key, velocity, .. } => inst.note_on(key, velocity),
                     NoteEvent::Off { note, .. } => inst.note_off(note.key),
                     NoteEvent::Choke(note) => inst.choke(note.key),
@@ -572,14 +556,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                             inst.express(note.key, kind, value);
                         }
                     }
-                }
-            }
-        }
-
-        if let Some((out_l, out_r)) = output {
-            let end = out_l.len();
-            if end > rendered {
-                inst.render(&mut out_l[rendered..end], &mut out_r[rendered..end]);
+                },
             }
         }
         shared.request_voice_info_report();
