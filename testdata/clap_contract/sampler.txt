@@ -15,7 +15,7 @@ params 36
      text_to_value(text(default)) = 60.0
   #1 id=1 name="Keyboard Tracking" module="" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "Off" / "On" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 1.0
   #2 id=2 name="Coarse Tune" module="" min=-48.0 max=48.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "-48 st" / "+0 st" / "+48 st"
      text_to_value(text(default)) = 0.0
@@ -24,7 +24,7 @@ params 36
      text_to_value(text(default)) = 0.0
   #4 id=4 name="Interpolation" module="" min=0.0 max=2.0 default=2.0 flags=0x21 value=2.0
      text min/default/max: "None" / "Sinc" / "Sinc"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 2.0
   #5 id=5 name="Polyphony" module="" min=1.0 max=128.0 default=64.0 flags=0x21 value=64.0
      text min/default/max: "1" / "64" / "128"
      text_to_value(text(default)) = 64.0
@@ -45,7 +45,7 @@ params 36
      text_to_value(text(default)) = 0.0
   #11 id=11 name="Sustain" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 100.0
+     text_to_value(text(default)) = 1.0
   #12 id=12 name="Release" module="" min=0.0 max=32000.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "0.0 ms" / "10.0 ms" / "32000.0 ms"
      text_to_value(text(default)) = 10.0
@@ -54,28 +54,28 @@ params 36
      text_to_value(text(default)) = 0.0
   #14 id=14 name="Loop Mode" module="" min=0.0 max=3.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "Until Release"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #15 id=15 name="Loop Start" module="" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.0%" / "0.0%" / "100.0%"
      text_to_value(text(default)) = 0.0
   #16 id=16 name="Loop End" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "0.0%" / "100.0%" / "100.0%"
-     text_to_value(text(default)) = 100.0
+     text_to_value(text(default)) = 1.0
   #17 id=17 name="Loop Crossfade" module="" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.0%" / "0.0%" / "100.0%"
      text_to_value(text(default)) = 0.0
   #18 id=18 name="Reverse" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #19 id=19 name="Swap Stereo" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #20 id=20 name="Remove DC Offset" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #21 id=21 name="Normalize" module="" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "RMS"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #22 id=22 name="Output Gain" module="" min=-12.0 max=6.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-12.0 dB" / "+0.0 dB" / "+6.0 dB"
      text_to_value(text(default)) = 0.0
@@ -84,40 +84,40 @@ params 36
      text_to_value(text(default)) = 0.0
   #24 id=24 name="Envelope" module="" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "Off" / "On" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 1.0
   #25 id=25 name="Play End" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "0.0%" / "100.0%" / "100.0%"
-     text_to_value(text(default)) = 100.0
+     text_to_value(text(default)) = 1.0
   #26 id=26 name="Stretch" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #27 id=27 name="Sample Tempo" module="" min=40.0 max=300.0 default=120.0 flags=0x20 value=120.0
      text min/default/max: "40.0 BPM" / "120.0 BPM" / "300.0 BPM"
      text_to_value(text(default)) = 120.0
   #28 id=28 name="Keep Onsets" module="" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "Off" / "On" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 1.0
   #29 id=29 name="Keys Keep Tempo" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #30 id=30 name="Envelope Curve" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Lin" / "Lin" / "Exp"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #31 id=31 name="Start Delay" module="" min=0.0 max=1000.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.0 ms" / "0.0 ms" / "1000.0 ms"
      text_to_value(text(default)) = 0.0
   #32 id=32 name="Slice Trigger" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "One-shot" / "One-shot" / "Gate"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #33 id=33 name="Slice Voices" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Poly" / "Poly" / "Mono"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #34 id=34 name="Play Through" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #35 id=35 name="Mode" module="" min=0.0 max=1.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "Playback" / "Playback" / "Slicer"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
 state_default 325 bytes
     4c504d53060000000000000000004e40000000000000f03f0000000000000000
     0000000000000000000000000000004000000000000050400000000000000000

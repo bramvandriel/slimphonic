@@ -71,7 +71,7 @@ impl Pattern {
     ];
 
     /// Its name for a user.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Up => "Up",
             Self::Down => "Down",

@@ -44,9 +44,8 @@
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, param_values, parse_leading_number, returns_true,
-    write_c_string, Instance, LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams,
-    SegmentWalker,
+    does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
+    LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams, SegmentWalker,
 };
 use dynamics_core::{
     amount_to_ratio, level_db, ChannelGain, DetectorMode, DynamicsProcessor, GainComputer,
@@ -88,9 +87,9 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Attack", 0.1, 100.0, 10.0),
     ParamSpec::new("Release", 20.0, 2000.0, 150.0),
     ParamSpec::new("Mix", 0.0, 100.0, 100.0),
-    ParamSpec::new(IGNORE_BASS_NAME, 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::switch(IGNORE_BASS_NAME, false),
     ParamSpec::new("Bass Freq", 40.0, 400.0, 120.0),
-    ParamSpec::new(SIDECHAIN_NAME, 0.0, 1.0, 0.0)
+    ParamSpec::switch(SIDECHAIN_NAME, false)
         .with_flags(CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_HIDDEN),
     ParamSpec::new("Output", -24.0, 24.0, 0.0),
 ];
@@ -292,28 +291,8 @@ impl PluginParams for Shared {
             PARAM_MIX => format!("{value:.0}%"),
             PARAM_OUTPUT => format!("{value:+.1} dB"),
             PARAM_BASS_FREQ => format!("{value:.0} Hz"),
-            PARAM_SIDECHAIN | PARAM_IGNORE_BASS => {
-                if is_on(value) { "On" } else { "Off" }.to_string()
-            }
-            _ => return None,
+            _ => Self::spec(id)?.text(value),
         })
-    }
-
-    /// The switches also take their names back (any case); everything
-    /// else reads its leading number.
-    fn text_to_value(id: u32, text: &str) -> Option<f64> {
-        let text = text.trim();
-        let named = |names: &[&str]| {
-            names
-                .iter()
-                .position(|n| n.eq_ignore_ascii_case(text))
-                .map(|i| i as f64)
-        };
-        match id {
-            PARAM_SIDECHAIN | PARAM_IGNORE_BASS => named(&["Off", "On"]),
-            _ => None,
-        }
-        .or_else(|| parse_leading_number(text))
     }
 }
 
@@ -398,7 +377,7 @@ impl AudioState {
     fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>) -> bool {
         let mut curve_moved = false;
         for &(_, id, value) in &self.events[params] {
-            shared.set_value(id, value);
+            shared.apply_value(id, value);
             curve_moved |= mini_curve::moves_curve(id);
         }
         self.apply_derived_state(shared);
@@ -878,6 +857,11 @@ clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)
 mod alloc_tests {
     /// Once warmed up, `process` neither allocates nor frees, with every
     /// param moving mid-block.
+    #[test]
+    fn every_parameter_text_round_trips() {
+        clap_plugin_support::assert_param_text_round_trips::<super::Shared>();
+    }
+
     #[test]
     fn process_neither_allocates_nor_frees() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);

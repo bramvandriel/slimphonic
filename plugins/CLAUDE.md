@@ -201,7 +201,18 @@ The host side of this section is in `src/clap_host/CLAUDE.md`.
   goes in a `MainThreadCell` inside `Shared`). `impl PluginParams for
   Shared` plus a `ParamSpec` table gives the whole `clap.params`
   (`Instance::params_ext()`) and, for a params-only state,
-  `Instance::f64_state_ext::<MAGIC, VERSION>()`.
+  `Instance::f64_state_ext::<MAGIC, VERSION>()`. A choice or switch is
+  `ParamSpec::choice(name, labels, default_index)` / `::switch` (`choice_in`,
+  `switch_in` with a module): the default `value_to_text`/`text_to_value` show and
+  parse its words (any case, or the index), a plain stepped parameter shows an
+  integer, and only a continuous parameter's unit text is the plugin's own override
+  (one that reads text back in another scale, "50%" for 0.5, scales it back).
+  A value from outside is stored through `PluginParams::apply_value` (flush, state
+  load and the plugin's own event loop call it), which rounds and clamps a stepped
+  one so `value(id)` is always a step; a plugin whose `spec` builds names
+  (an allocation) overrides `step_range` to answer without. Every plugin's tests call
+  `clap_plugin_support::assert_param_text_round_trips::<Shared>()`
+  (`every_parameter_text_round_trips`).
   `single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)` writes
   the descriptor, factory and `clap_entry` (`plugin_entry!(plugins: [(INFO, create), ..])`
   for a `.clap` holding several, as the Drum Kit's does). Every callback it provides

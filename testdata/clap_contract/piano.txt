@@ -35,10 +35,10 @@ params 14
      text_to_value(text(default)) = 64.0
   #8 id=8 name="Pedal" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Continuous" / "Continuous" / "Switch"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #9 id=9 name="Sound" module="" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Grand" / "Grand" / "Electric"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #10 id=10 name="Tremolo" module="" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.00" / "0.00" / "1.00"
      text_to_value(text(default)) = 0.0

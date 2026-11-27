@@ -154,7 +154,7 @@ pub const fn waveforms(with_chaos: bool) -> &'static [Waveform] {
 }
 
 /// The names, in the list's order, for a widget that wants plain labels.
-static NAMES: [&str; WAVEFORMS.len()] = {
+const NAMES: [&str; WAVEFORMS.len()] = {
     let mut names = [""; WAVEFORMS.len()];
     let mut i = 0;
     while i < WAVEFORMS.len() {
@@ -165,8 +165,9 @@ static NAMES: [&str; WAVEFORMS.len()] = {
 };
 
 /// [`waveforms`]' names.
-pub fn names(with_chaos: bool) -> &'static [&'static str] {
-    &NAMES[..waveforms(with_chaos).len()]
+pub const fn names(with_chaos: bool) -> &'static [&'static str] {
+    let all: &'static [&'static str] = &NAMES;
+    all.split_at(waveforms(with_chaos).len()).0
 }
 
 /// What Waveform `value` plays on an oscillator that reaches

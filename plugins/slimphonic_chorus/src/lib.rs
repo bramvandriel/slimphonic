@@ -57,16 +57,10 @@ const DEFAULT_DIVISION: f64 = 2.0;
 /// The ranges that are logarithmic (Rate, both cuts) are linear here: the host's knob taper is
 /// the panel's business.
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
-    ParamSpec::new("Type", 0.0, (TYPE_NAMES.len() - 1) as f64, 0.0).stepped(),
+    ParamSpec::choice("Type", &TYPE_NAMES, 0),
     ParamSpec::new("Rate", 0.05, 10.0, 0.5),
-    ParamSpec::new("Sync", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::new(
-        "Rate Division",
-        0.0,
-        (CHORUS.len() - 1) as f64,
-        DEFAULT_DIVISION,
-    )
-    .stepped(),
+    ParamSpec::switch("Sync", false),
+    ParamSpec::choice("Rate Division", CHORUS_LABELS, DEFAULT_DIVISION as usize),
     ParamSpec::new("Depth", 0.0, 100.0, 50.0),
     ParamSpec::new("Width", 0.0, 100.0, 100.0),
     ParamSpec::new("Low cut", 20.0, 1000.0, 150.0),
@@ -111,51 +105,29 @@ impl PluginParams for Shared {
         self.params.get(id as usize).map(|p| p.get() as f64)
     }
 
-    /// A stepped value is rounded, every value clamped into its range: a loaded state may hold
-    /// anything.
+    /// Every value is clamped into its range: a loaded state may hold anything.
     fn set_value(&self, id: u32, value: f64) {
         let (Some(p), Some(spec)) = (self.params.get(id as usize), PARAM_SPECS.get(id as usize))
         else {
             return;
         };
         if value.is_finite() {
-            let value = if spec.is_stepped() {
-                value.round()
-            } else {
-                value
-            };
             p.set(value.clamp(spec.min, spec.max) as f32);
         }
     }
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
-        let index = |len: usize| (value.round().max(0.0) as usize).min(len - 1);
         Some(match id {
-            PARAM_TYPE => TYPE_NAMES[index(TYPE_NAMES.len())].to_string(),
             PARAM_RATE => format!("{value:.2} Hz"),
-            PARAM_SYNC => if value >= 0.5 { "On" } else { "Off" }.to_string(),
-            PARAM_DIVISION => CHORUS_LABELS[index(CHORUS_LABELS.len())].to_string(),
             PARAM_DEPTH | PARAM_WIDTH | PARAM_COLOUR | PARAM_MIX => format!("{value:.0}%"),
             PARAM_LOW_CUT => format!("{value:.0} Hz"),
             PARAM_HIGH_CUT => format!("{:.1} kHz", value / 1000.0),
-            _ => return None,
+            _ => Self::spec(id)?.text(value),
         })
     }
 
     fn text_to_value(id: u32, text: &str) -> Option<f64> {
-        let labels: &[&str] = match id {
-            PARAM_TYPE => &TYPE_NAMES,
-            PARAM_DIVISION => CHORUS_LABELS,
-            PARAM_SYNC => &["Off", "On"],
-            _ => &[],
-        };
-        if let Some(i) = labels
-            .iter()
-            .position(|l| l.eq_ignore_ascii_case(text.trim()))
-        {
-            return Some(i as f64);
-        }
-        let number = clap_plugin_support::parse_leading_number(text)?;
+        let number = Self::spec(id)?.value_of(text)?;
         let khz = id == PARAM_HIGH_CUT && text.to_ascii_lowercase().contains('k');
         Some(if khz { number * 1000.0 } else { number })
     }
@@ -221,7 +193,7 @@ impl AudioState {
 
     fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>) {
         for &(_, id, value) in &self.events[params] {
-            shared.set_value(id, value);
+            shared.apply_value(id, value);
         }
     }
 

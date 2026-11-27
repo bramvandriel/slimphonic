@@ -80,20 +80,13 @@ fn custom_slot_param(id: u32) -> Option<(usize, SlotField)> {
 /// point slots): name, module, range and default.
 static PARAM_SPECS: [ParamSpec; PARAM_CUSTOM_SLOT_BASE as usize] = [
     // Tape (index 1), a neutral default.
-    ParamSpec::in_module(
-        "Character",
-        "Character",
-        0.0,
-        (dsp::CHARACTER_COUNT - 1) as f64,
-        1.0,
-    )
-    .stepped(),
+    ParamSpec::choice_in("Character", "Character", &dsp::CHARACTER_NAMES, 1),
     ParamSpec::in_module("Character", "Drive", DRIVE_MIN_DB, DRIVE_MAX_DB, 6.0),
     ParamSpec::in_module("Output", "Tone", -100.0, 100.0, 0.0),
     ParamSpec::in_module("Output", "Mix", 0.0, 100.0, 100.0),
     ParamSpec::in_module("Output", "Output", OUTPUT_MIN_DB, OUTPUT_MAX_DB, 0.0),
-    ParamSpec::in_module("Output", "Auto-Gain", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::in_module("Character", "Punish", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::switch_in("Output", "Auto-Gain", false),
+    ParamSpec::switch_in("Character", "Punish", false),
     ParamSpec::in_module(
         "Custom Curve",
         "Curve Points",
@@ -202,6 +195,14 @@ impl PluginParams for Shared {
         param_spec(id)
     }
 
+    /// The Custom curve's point slots are named per slot (an allocation) and never stepped.
+    fn step_range(id: u32) -> Option<(f64, f64)> {
+        PARAM_SPECS
+            .get(id as usize)
+            .filter(|s| s.is_stepped())
+            .map(|s| (s.min, s.max))
+    }
+
     fn set_value(&self, id: u32, value: f64) {
         match id {
             PARAM_CHARACTER => self.character.set(value as f32),
@@ -246,19 +247,10 @@ impl PluginParams for Shared {
             return Some(format!("{value:.2}"));
         }
         Some(match id {
-            PARAM_CHARACTER => Character::from_param(value as f32).name().to_string(),
             PARAM_DRIVE_DB | PARAM_OUTPUT_DB => format!("{value:+.1} dB"),
             PARAM_TONE => format!("{value:+.0}"),
             PARAM_MIX => format!("{value:.0}%"),
-            PARAM_AUTO_GAIN | PARAM_PUNISH => {
-                if value >= 0.5 {
-                    "On".to_string()
-                } else {
-                    "Off".to_string()
-                }
-            }
-            PARAM_CUSTOM_POINTS => format!("{}", value.round() as i64),
-            _ => return None,
+            _ => Self::spec(id)?.text(value),
         })
     }
 }
@@ -297,7 +289,7 @@ impl AudioState {
     /// Applies `params` (indices into this block's events) to the atomics.
     fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>) {
         for &(_, id, value) in &self.events[params] {
-            shared.set_value(id, value);
+            shared.apply_value(id, value);
         }
     }
 
@@ -1480,6 +1472,11 @@ mod alloc_tests {
 
     /// Once warmed up, `process` neither allocates nor frees, with every
     /// param moving mid-block.
+    #[test]
+    fn every_parameter_text_round_trips() {
+        clap_plugin_support::assert_param_text_round_trips::<super::Shared>();
+    }
+
     #[test]
     fn process_neither_allocates_nor_frees() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);

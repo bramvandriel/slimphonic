@@ -26,7 +26,7 @@ params 11
      text_to_value(text(default)) = 150.0
   #5 id=5 name="Ratio" module="" min=1.0 max=20.0 default=4.0 flags=0x20 value=4.0
      text min/default/max: "1:1.0" / "1:4.0" / "1:20.0"
-     text_to_value(text(default)) = 1.0
+     text_to_value(text(default)) = 4.0
   #6 id=6 name="Knee" module="" min=0.0 max=24.0 default=3.0 flags=0x20 value=3.0
      text min/default/max: "0.0 dB" / "3.0 dB" / "24.0 dB"
      text_to_value(text(default)) = 3.0
@@ -38,7 +38,7 @@ params 11
      text_to_value(text(default)) = 20000.0
   #9 id=9 name="Sidechain" module="" min=0.0 max=1.0 default=0.0 flags=0x5 value=0.0
      text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #10 id=10 name="Mix" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
      text min/default/max: "0 %" / "100 %" / "100 %"
      text_to_value(text(default)) = 100.0

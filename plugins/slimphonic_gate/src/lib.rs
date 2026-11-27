@@ -128,7 +128,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Knee", 0.0, 24.0, 3.0),
     ParamSpec::new("Sidechain HP", 20.0, 2000.0, 20.0),
     ParamSpec::new("Sidechain LP", 200.0, 20_000.0, 20_000.0),
-    ParamSpec::new(SIDECHAIN_NAME, 0.0, 1.0, 0.0)
+    ParamSpec::switch(SIDECHAIN_NAME, false)
         .with_flags(CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_HIDDEN),
     ParamSpec::new("Mix", 0.0, 100.0, 100.0),
 ];
@@ -180,15 +180,18 @@ impl PluginParams for Shared {
             PARAM_RATIO => format!("1:{value:.1}"),
             PARAM_SIDECHAIN_HP | PARAM_SIDECHAIN_LP => format!("{value:.0} Hz"),
             PARAM_MIX => format!("{value:.0} %"),
-            PARAM_SIDECHAIN => {
-                if value >= 0.5 {
-                    "On".to_string()
-                } else {
-                    "Off".to_string()
-                }
-            }
-            _ => return None,
+            _ => Self::spec(id)?.text(value),
         })
+    }
+
+    /// The Ratio shows as "1:4.0", so the "1:" is dropped before the number is read.
+    fn text_to_value(id: u32, text: &str) -> Option<f64> {
+        let text = text.trim();
+        let text = match id {
+            PARAM_RATIO => text.strip_prefix("1:").unwrap_or(text),
+            _ => text,
+        };
+        Self::spec(id)?.value_of(text)
     }
 }
 
@@ -214,7 +217,7 @@ impl AudioState {
     /// then re-derives from them.
     fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>) {
         for &(_, id, value) in &self.events[params] {
-            shared.set_value(id, value);
+            shared.apply_value(id, value);
         }
         self.apply_derived_state(shared);
     }
@@ -637,6 +640,11 @@ clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)
 mod alloc_tests {
     /// Once warmed up, `process` neither allocates nor frees, with every
     /// param moving mid-block.
+    #[test]
+    fn every_parameter_text_round_trips() {
+        clap_plugin_support::assert_param_text_round_trips::<super::Shared>();
+    }
+
     #[test]
     fn process_neither_allocates_nor_frees() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);

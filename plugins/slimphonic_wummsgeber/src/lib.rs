@@ -27,8 +27,8 @@ mod mini_curve;
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, param_values, parse_leading_number, returns_true,
-    write_c_string, Instance, ParamEvents, ParamSpec, PluginInfo, PluginParams, SegmentWalker,
+    does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
+    ParamEvents, ParamSpec, PluginInfo, PluginParams, SegmentWalker,
 };
 use crossover::Lr4Crossover;
 use std::ffi::{c_char, c_void, CStr};
@@ -116,81 +116,64 @@ fn shape_param_id(slot: usize, field: ShapeField) -> u32 {
         }
 }
 
-/// One parameter's description, the single source every `params_*`
-/// function and the defaults read. Built on demand, main thread only:
-/// the shape slots' names are formatted per slot.
-fn param_spec(id: u32) -> Option<ParamSpec> {
-    let spec = |name: &str, min: f64, max: f64, default: f64, stepped: bool| {
-        let spec = ParamSpec::new("", min, max, default).with_name(name.to_string());
-        Some(if stepped { spec.stepped() } else { spec })
-    };
-    match id {
-        // 0 = 1/1 ... 5 = 1/32 — see `RATE_LABELS` below for display text.
-        PARAM_RATE => spec("Rate", 0.0, 5.0, 2.0, true),
-        PARAM_MIX => spec("Mix", 0.0, MAX_MIX_DB as f64, DEFAULT_MIX_DB as f64, false),
-        PARAM_TRIGGER_MODE => spec("Trigger Mode", 0.0, 1.0, 0.0, true),
-        PARAM_SENSITIVITY => spec("Sensitivity", -40.0, 0.0, -20.0, false),
-        PARAM_SMOOTH => spec(
+/// The fixed parameters' descriptions: no allocation, so `step_range` can read them on the
+/// audio thread.
+fn fixed_spec(id: u32) -> Option<ParamSpec> {
+    Some(match id {
+        PARAM_RATE => ParamSpec::choice("Rate", &RATE_LABELS, 2),
+        PARAM_MIX => ParamSpec::new("Mix", 0.0, MAX_MIX_DB as f64, DEFAULT_MIX_DB as f64),
+        PARAM_TRIGGER_MODE => ParamSpec::choice("Trigger Mode", &["Sync", "Audio"], 0),
+        PARAM_SENSITIVITY => ParamSpec::new("Sensitivity", -40.0, 0.0, -20.0),
+        PARAM_SMOOTH => ParamSpec::new(
             "Smooth",
             0.1,
             50.0,
             wummsgeber_core::DEFAULT_SMOOTH_MS as f64,
-            false,
         ),
-        PARAM_RETRIGGER_GUARD => spec(
+        PARAM_RETRIGGER_GUARD => ParamSpec::new(
             "Retrigger Guard",
             0.0,
             200.0,
             wummsgeber_core::DEFAULT_RETRIGGER_GUARD_MS as f64,
-            false,
         ),
-        PARAM_SHAPE_POINTS => spec(
+        PARAM_SHAPE_POINTS => ParamSpec::new(
             "Shape Points",
             MIN_SHAPE_POINTS as f64,
             MAX_SHAPE_POINTS as f64,
             DEFAULT_SHAPE.len() as f64,
-            true,
-        ),
-        PARAM_OFFSET => spec("Offset", 0.0, 50.0, 0.0, false),
-        PARAM_LOWS_ONLY => spec("Lows Only", 0.0, 1.0, 0.0, true),
-        PARAM_LOWS_FREQ => spec(
+        )
+        .stepped(),
+        PARAM_OFFSET => ParamSpec::new("Offset", 0.0, 50.0, 0.0),
+        PARAM_LOWS_ONLY => ParamSpec::switch("Lows Only", false),
+        PARAM_LOWS_FREQ => ParamSpec::new(
             "Lows Freq",
             LOWS_FREQ_MIN_HZ,
             LOWS_FREQ_MAX_HZ,
             LOWS_FREQ_DEFAULT_HZ,
-            false,
         ),
-        _ => {
-            let (slot, field) = shape_param(id)?;
-            let (time, level, tension) = default_shape_slot(slot);
-            let n = slot + 1;
-            match field {
-                ShapeField::Time => spec(
-                    &format!("Shape Point {n} Time"),
-                    0.0,
-                    1.0,
-                    time as f64,
-                    false,
-                ),
-                ShapeField::Level => spec(
-                    &format!("Shape Point {n} Level"),
-                    0.0,
-                    100.0,
-                    level as f64,
-                    false,
-                ),
-                ShapeField::Tension => spec(
-                    &format!("Shape Point {n} Tension"),
-                    -1.0,
-                    1.0,
-                    tension as f64,
-                    false,
-                ),
-            }
-        }
-    }
+        _ => return None,
+    })
 }
 
+/// One parameter's description, the single source every `params_*`
+/// function and the defaults read. The shape slots' names are formatted per slot, so
+/// this allocates for them: main thread only.
+fn param_spec(id: u32) -> Option<ParamSpec> {
+    if let Some(spec) = fixed_spec(id) {
+        return Some(spec);
+    }
+    let (slot, field) = shape_param(id)?;
+    let (time, level, tension) = default_shape_slot(slot);
+    let n = slot + 1;
+    let (what, min, max, default) = match field {
+        ShapeField::Time => ("Time", 0.0, 1.0, time),
+        ShapeField::Level => ("Level", 0.0, 100.0, level),
+        ShapeField::Tension => ("Tension", -1.0, 1.0, tension),
+    };
+    Some(ParamSpec::new("", min, max, default as f64).with_name(format!("Shape Point {n} {what}")))
+}
+
+/// 0 = 1/1 ... 5 = 1/32.
 const RATE_LABELS: [&str; 6] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/32"];
 
 /// What both threads touch: atomics only.
@@ -240,6 +223,12 @@ impl PluginParams for Shared {
         self.params.get(id as usize).map(|p| p.get() as f64)
     }
 
+    fn step_range(id: u32) -> Option<(f64, f64)> {
+        fixed_spec(id)
+            .filter(|s| s.is_stepped())
+            .map(|s| (s.min, s.max))
+    }
+
     fn set_value(&self, id: u32, value: f64) {
         if let Some(p) = self.params.get(id as usize) {
             p.set(value as f32);
@@ -248,31 +237,17 @@ impl PluginParams for Shared {
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
         Some(match id {
-            PARAM_RATE => RATE_LABELS
-                .get(value.round().clamp(0.0, 5.0) as usize)
-                .map(|s| s.to_string())
-                .unwrap_or_default(),
             PARAM_MIX => mix_text(value as f32),
             PARAM_SENSITIVITY => format!("{value:.1} dB"),
-            PARAM_SHAPE_POINTS => format!("{}", value.round()),
-            PARAM_TRIGGER_MODE => {
-                if value >= 0.5 {
-                    "Audio".to_string()
-                } else {
-                    "Sync".to_string()
-                }
-            }
             PARAM_SMOOTH | PARAM_RETRIGGER_GUARD => format!("{value:.1} ms"),
             PARAM_OFFSET => format!("{value:.1}%"),
-            PARAM_LOWS_ONLY => if value >= 0.5 { "On" } else { "Off" }.to_string(),
             PARAM_LOWS_FREQ => format!("{value:.0} Hz"),
             _ => match shape_param(id) {
                 // A plain fraction of the cycle, so `text_to_value` reads it
                 // straight back.
                 Some((_, ShapeField::Time)) => format!("{value:.3}"),
                 Some((_, ShapeField::Level)) => format!("{value:.0}%"),
-                Some((_, ShapeField::Tension)) => format!("{value:.2}"),
-                None => return None,
+                Some((_, ShapeField::Tension)) | None => Self::spec(id)?.text(value),
             },
         })
     }
@@ -280,7 +255,7 @@ impl PluginParams for Shared {
     /// Mix reads "-12 dB" as the amount 12, so "-12", "12" and "-12 dB"
     /// all land on the same value.
     fn text_to_value(id: u32, text: &str) -> Option<f64> {
-        let value = parse_leading_number(text.trim())?;
+        let value = Self::spec(id)?.value_of(text)?;
         Some(if id == PARAM_MIX { value.abs() } else { value })
     }
 }
@@ -315,7 +290,7 @@ impl AudioState {
             return;
         }
         for &(_, id, value) in &self.events[params] {
-            shared.set_value(id, value);
+            shared.apply_value(id, value);
         }
         self.apply_derived_state(shared);
         self.apply_lows(shared);
@@ -842,6 +817,11 @@ mod param_tests {
     use super::*;
 
     #[test]
+    fn every_parameter_text_round_trips() {
+        clap_plugin_support::assert_param_text_round_trips::<super::Shared>();
+    }
+
+    #[test]
     fn every_param_id_has_a_unique_named_in_range_spec() {
         let mut names = std::collections::HashSet::new();
         for id in 0..PARAM_COUNT {
@@ -969,7 +949,11 @@ mod mix_and_state_tests {
         let values: Vec<(u32, f64)> = plugin
             .params()
             .into_iter()
-            .map(|(id, min, max)| (id, min + (max - min) * ((id % 7) as f64 + 1.0) / 9.0))
+            .map(|(id, min, max)| {
+                let value = min + (max - min) * ((id % 7) as f64 + 1.0) / 9.0;
+                let stepped = param_spec(id).is_some_and(|s| s.is_stepped());
+                (id, if stepped { value.round() } else { value })
+            })
             .collect();
         plugin.flush_values(&values);
         let bytes = plugin.save().expect("save");

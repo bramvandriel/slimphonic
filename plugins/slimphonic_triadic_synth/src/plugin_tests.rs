@@ -126,6 +126,92 @@ fn render(blocks: &[EventList]) -> Vec<f32> {
 }
 
 #[test]
+fn every_parameter_text_round_trips() {
+    clap_plugin_support::assert_param_text_round_trips::<Shared>();
+}
+
+#[test]
+fn every_choice_shows_a_name_not_a_number() {
+    let text = |id: usize, value: f64| Shared::value_to_text(id as u32, value).unwrap();
+    assert_eq!(text(osc_wave(0), SAW_WAVE), "Saw");
+    assert_eq!(text(osc_wave(0), NOISE_WAVE), "Noise");
+    assert_eq!(text(osc_wave(2), 4.0), "Saw-Block");
+    assert_eq!(text(PARAM_FILTER_TYPE, FILTER_C1_TWICE as f64), "C1 x2");
+    assert_eq!(text(PARAM_VOICE_MODE, 2.0), "Legato");
+    assert_eq!(text(mod_type(1), MOD_RM as f64), "RM");
+    assert_eq!(text(PARAM_OSC_LFO_DIVISION, 7.0), "1/4");
+    assert_eq!(text(osc_lfo_target(2), 6.0), "Width");
+
+    // The words follow the enums they name.
+    assert_eq!(MOD_ROW_TARGET_LABELS.len(), lfo::OscTarget::MOD_ROW.len());
+    assert_eq!(
+        UNISON_ROW_TARGET_LABELS.len(),
+        lfo::OscTarget::UNISON_ROW.len()
+    );
+    assert_eq!(LFO_SHAPE_LABELS.len(), lfo::LfoShape::ALL.len());
+    assert_eq!(FILTER_TYPE_LABELS.len(), FILTER_C2_TWICE as usize + 1);
+
+    // Every stepped parameter but the plain counts and semitones is a choice with a word per
+    // value, and no word is a number.
+    let mut plain = Vec::new();
+    for (id, spec) in PARAM_SPECS.iter().enumerate() {
+        if !spec.is_stepped() {
+            continue;
+        }
+        if spec.labels.is_empty() {
+            plain.push(spec.name.to_string());
+            continue;
+        }
+        assert_eq!(spec.labels.len() as f64, spec.max + 1.0, "{}", spec.name);
+        for (value, label) in spec.labels.iter().enumerate() {
+            assert_eq!(text(id, value as f64), *label, "{}", spec.name);
+            assert!(label.parse::<f64>().is_err(), "{}: {label}", spec.name);
+        }
+    }
+    assert_eq!(
+        plain,
+        [
+            "Osc 1 Coarse",
+            "Osc 2 Coarse",
+            "Osc 3 Coarse",
+            "Osc 3 Unison Voices",
+            "Filter Fade In Semitones",
+            "Filter Fade Out Semitones",
+            "Voices",
+        ]
+    );
+}
+
+#[test]
+fn a_fractional_filter_type_plays_the_choice_it_shows() {
+    let note = |filter: f64| {
+        let blocks: Vec<EventList> = (0..4)
+            .map(|block| {
+                let mut events = vec![param(PARAM_FILTER_CUTOFF, 900.0)];
+                if block == 0 {
+                    events.push(param(PARAM_FILTER_TYPE, filter));
+                    events.push(TimedEvent::On(0, 57, 0.8));
+                }
+                EventList::new(&events)
+            })
+            .collect();
+        render(&blocks)
+    };
+    // 3.6 is the C1 comb (4), not the band-pass (3) a truncation plays.
+    assert_eq!(note(3.6), note(FILTER_C1 as f64));
+    assert_ne!(note(3.6), note(3.0));
+
+    let synth = new_synth();
+    synth.flush_values(&[(PARAM_FILTER_TYPE as u32, 3.6)]);
+    let shown = synth.get_value(PARAM_FILTER_TYPE as u32).unwrap();
+    assert_eq!(shown, FILTER_C1 as f64);
+    assert_eq!(
+        Shared::value_to_text(PARAM_FILTER_TYPE as u32, shown).as_deref(),
+        Some("C1")
+    );
+}
+
+#[test]
 fn a_note_sounds_then_releases_to_silence() {
     let synth = new_synth();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
@@ -262,7 +348,17 @@ fn the_state_round_trips_every_parameter() {
     let values: Vec<(u32, f64)> = plugin
         .params()
         .into_iter()
-        .map(|(id, min, max)| (id, min + (max - min) * ((id % 7) as f64 + 1.0) / 9.0))
+        .map(|(id, min, max)| {
+            let value = min + (max - min) * ((id % 7) as f64 + 1.0) / 9.0;
+            (
+                id,
+                if PARAM_SPECS[id as usize].is_stepped() {
+                    value.round()
+                } else {
+                    value
+                },
+            )
+        })
         .collect();
     plugin.flush_values(&values);
     let bytes = plugin.save().expect("save");

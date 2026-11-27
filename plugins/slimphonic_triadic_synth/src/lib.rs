@@ -552,8 +552,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     continue;
                 };
                 if let Some(slot) = inst.p.get_mut(id as usize) {
-                    *slot = value;
-                    shared.set_value(id, value);
+                    shared.apply_value(id, value);
+                    // What the DSP reads is what was stored: a stepped value rounded.
+                    *slot = shared.value(id).unwrap_or(value);
                     match id as usize {
                         PARAM_VOICES => inst.enforce_voice_limit(),
                         PARAM_VOICE_MODE => inst.follow_voice_mode(),

@@ -85,7 +85,7 @@ pub use note_out::{push_note_off, push_note_on, NotePort, OutNote, PluginNotePor
 pub use param_events::{
     param_values, ParamEvent, ParamEvents, Segment, SegmentWalker, PARAM_EVENT_CAPACITY,
 };
-pub use params::{parse_leading_number, ParamSpec, PluginParams};
+pub use params::{assert_param_text_round_trips, parse_leading_number, ParamSpec, PluginParams};
 pub use render::{PluginRender, RenderMode};
 pub use sleep::{
     advance_phase, is_quiet, passes_to_fall, request_process, tail_frames, PluginTail, SleepGap,

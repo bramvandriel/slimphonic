@@ -1873,3 +1873,40 @@ mod piano_hosting_tests {
         }
     }
 }
+
+/// What the Generic tab does with a typed value: `param_value_from_text` on the plugin's own
+/// `text_to_value`, so the plugin must read its own words (not the number it starts with).
+#[cfg(test)]
+mod typed_value_tests {
+    use super::*;
+
+    #[test]
+    fn typing_a_division_on_the_delays_generic_tab_reads_the_division_not_its_first_number() {
+        let info = super::bundled("slimphonic_delay", "delay.clap");
+        let (mut effect, controls) = instantiate(&info, 48_000, 512)
+            .expect("hosting our own plugin through our own host must succeed");
+        let index = |name: &str| controls.iter().position(|c| c.has_name(name)).unwrap();
+        let clap_effect = effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .expect("the Delay is a real ClapEffect");
+        let main = clap_effect
+            .main_thread_mut()
+            .expect("not taken in this test");
+
+        let div = index("Div L");
+        assert_eq!(main.param_value_from_text(div, "1/8"), Some(8.0));
+        assert_eq!(main.param_text(div, 8.0).as_deref(), Some("1/8"));
+        assert_eq!(main.param_value_from_text(div, "1/4 "), Some(5.0));
+        assert_eq!(
+            main.param_value_from_text(div, "1/7"),
+            None,
+            "refused, not read as 1"
+        );
+        assert_eq!(main.param_value_from_text(index("Sync"), "free"), Some(0.0));
+        assert_eq!(
+            main.param_value_from_text(index("Ping-Pong"), "On"),
+            Some(1.0)
+        );
+    }
+}

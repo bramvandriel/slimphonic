@@ -116,7 +116,8 @@ fn a_synth_window_undo_and_redo_reach_the_plugin() {
     let handle = clap_handle(&app, idx);
     let control = &handle.controls[0];
     let original = control.value.get();
-    let edited = control.min() + (control.max() - control.min()) * 0.37;
+    // Waveform is stepped: a whole step other than the default.
+    let edited = (control.min() + (control.max() - control.min()) * 0.62).round();
     assert!((edited - original).abs() > 1e-3, "a real change");
     let plugin_value = |app: &SlimphonicApp| {
         let track = &app.tracks[idx].track;

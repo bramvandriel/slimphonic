@@ -188,3 +188,8 @@ fn an_older_state_is_refused() {
         .collect();
     assert_eq!(before, after);
 }
+
+#[test]
+fn every_parameter_text_round_trips() {
+    clap_plugin_support::assert_param_text_round_trips::<Shared>();
+}

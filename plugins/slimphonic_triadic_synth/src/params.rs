@@ -2,7 +2,7 @@
 //! `params_*` function and the initial values read, and what a Waveform
 //! value plays.
 
-use chaos_osc::waveform::{waveform_at, waveforms, OscWave, DEFAULT_WAVE};
+use chaos_osc::waveform::{self, waveform_at, OscWave, DEFAULT_WAVE};
 use clap_plugin_support::ParamSpec;
 
 use crate::balance::{DEFAULT_OUTPUT_GAIN_DB, MAX_OUTPUT_GAIN_DB, MIN_OUTPUT_GAIN_DB};
@@ -34,12 +34,6 @@ pub(crate) fn osc_waveform(o: usize, value: f64) -> OscWave {
     waveform_at(with_chaos(o), value)
 }
 
-/// Oscillator `o`'s Waveform range: one step per waveform it reaches.
-const fn wave_max(o: usize) -> f64 {
-    (waveforms(with_chaos(o)).len() - 1) as f64
-}
-/// The default, Saw.
-const DEFAULT_WAVE_VALUE: f64 = DEFAULT_WAVE.index() as f64;
 /// Waveform values, for the tests.
 #[cfg(test)]
 pub(crate) const fn wave_value(wave: OscWave) -> f64 {
@@ -48,7 +42,7 @@ pub(crate) const fn wave_value(wave: OscWave) -> f64 {
 #[cfg(test)]
 pub(crate) const SINE_WAVE: f64 = wave_value(OscWave::Basic(chaos_osc::basic::BasicWave::Sine));
 #[cfg(test)]
-pub(crate) const SAW_WAVE: f64 = DEFAULT_WAVE_VALUE;
+pub(crate) const SAW_WAVE: f64 = DEFAULT_WAVE.index() as f64;
 
 pub(crate) const MOD_FM: i32 = 1;
 pub(crate) const MOD_AM: i32 = 2;
@@ -149,8 +143,18 @@ pub(crate) const LFO_DIVISIONS: [(&str, f64); 18] = [
     ("1/32", 0.125),
     ("1/32T", 1.0 / 12.0),
 ];
+/// `LFO_DIVISIONS`' words, the Division choice's labels.
+const LFO_DIVISION_LABELS: [&str; LFO_DIVISIONS.len()] = {
+    let mut labels = [""; LFO_DIVISIONS.len()];
+    let mut i = 0;
+    while i < labels.len() {
+        labels[i] = LFO_DIVISIONS[i].0;
+        i += 1;
+    }
+    labels
+};
 /// The default division, 1/4.
-const DEFAULT_LFO_DIVISION: f64 = 7.0;
+const DEFAULT_LFO_DIVISION: usize = 7;
 
 /// The beats per cycle a Division value plays.
 pub(crate) fn lfo_division_beats(value: f64) -> f64 {
@@ -303,32 +307,26 @@ pub(crate) const DEFAULT_DETUNE_CENTS: f64 = 40.0;
 /// One entry per parameter in id order, the single table every
 /// `params_*` function and the initial values read.
 pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
-    ParamSpec::in_module(
+    ParamSpec::choice_in(
         "Osc 1",
         "Osc 1 Waveform",
-        0.0,
-        wave_max(0),
-        DEFAULT_WAVE_VALUE,
-    )
-    .stepped(),
+        waveform::names(with_chaos(0)),
+        DEFAULT_WAVE.index(),
+    ),
     ParamSpec::in_module("Osc 1", "Osc 1 Level", 0.0, 1.0, 1.0),
-    ParamSpec::in_module(
+    ParamSpec::choice_in(
         "Osc 2",
         "Osc 2 Waveform",
-        0.0,
-        wave_max(1),
-        DEFAULT_WAVE_VALUE,
-    )
-    .stepped(),
+        waveform::names(with_chaos(1)),
+        DEFAULT_WAVE.index(),
+    ),
     ParamSpec::in_module("Osc 2", "Osc 2 Level", 0.0, 1.0, 0.0),
-    ParamSpec::in_module(
+    ParamSpec::choice_in(
         "Osc 3",
         "Osc 3 Waveform",
-        0.0,
-        wave_max(2),
-        DEFAULT_WAVE_VALUE,
-    )
-    .stepped(),
+        waveform::names(with_chaos(2)),
+        DEFAULT_WAVE.index(),
+    ),
     ParamSpec::in_module("Osc 3", "Osc 3 Level", 0.0, 1.0, 0.0),
     ParamSpec::in_module("Amp envelope", "Attack", 0.0, MAX_STAGE_MS, 5.0),
     ParamSpec::in_module("Amp envelope", "Attack Tension", -1.0, 1.0, 0.0),
@@ -358,14 +356,14 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
         DEFAULT_DETUNE_CENTS,
     ),
     ParamSpec::in_module("Osc 3", "Osc 3 Unison Width", 0.0, 100.0, 100.0),
-    ParamSpec::in_module("Mix", "Mod Osc 1 -> Osc 2 Type", 0.0, 3.0, 0.0).stepped(),
+    ParamSpec::choice_in("Mix", "Mod Osc 1 -> Osc 2 Type", &MOD_TYPE_LABELS, 0),
     ParamSpec::in_module("Mix", "Mod Osc 1 -> Osc 2 Amount", 0.0, 1.0, 0.0),
-    ParamSpec::in_module("Mix", "Mod Osc 1 -> Osc 2 Mod Wheel", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::in_module("Mix", "Mod Osc 2 -> Osc 3 Type", 0.0, 3.0, 0.0).stepped(),
+    ParamSpec::switch_in("Mix", "Mod Osc 1 -> Osc 2 Mod Wheel", false),
+    ParamSpec::choice_in("Mix", "Mod Osc 2 -> Osc 3 Type", &MOD_TYPE_LABELS, 0),
     ParamSpec::in_module("Mix", "Mod Osc 2 -> Osc 3 Amount", 0.0, 1.0, 0.0),
-    ParamSpec::in_module("Mix", "Mod Osc 2 -> Osc 3 Mod Wheel", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::switch_in("Mix", "Mod Osc 2 -> Osc 3 Mod Wheel", false),
     // Off and fully open by default.
-    ParamSpec::in_module("Filter", "Filter Type", 0.0, FILTER_C2_TWICE as f64, 0.0).stepped(),
+    ParamSpec::choice_in("Filter", "Filter Type", &FILTER_TYPE_LABELS, 0),
     ParamSpec::in_module("Filter", "Filter Cutoff", 20.0, 20_000.0, 20_000.0),
     ParamSpec::in_module("Filter", "Filter Resonance", 0.0, 100.0, 0.0),
     ParamSpec::in_module("Filter", "Filter Keytrack", 0.0, 100.0, 0.0),
@@ -392,7 +390,7 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     .stepped(),
     ParamSpec::in_module("Filter", "Filter Mix", 0.0, 100.0, 100.0),
     ParamSpec::in_module("Voice", "Glide", 0.0, MAX_GLIDE_MS, 0.0),
-    ParamSpec::in_module("Voice", "Voice Mode", 0.0, 2.0, 0.0).stepped(),
+    ParamSpec::choice_in("Voice", "Voice Mode", &VOICE_MODE_LABELS, 0),
     ParamSpec::in_module(
         "Output",
         "Output Gain",
@@ -400,44 +398,48 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
         MAX_OUTPUT_GAIN_DB,
         DEFAULT_OUTPUT_GAIN_DB,
     ),
-    ParamSpec::in_module("LFO→Osc", "Osc LFO Shape", 0.0, LFO_SHAPE_MAX, 0.0).stepped(),
+    ParamSpec::choice_in("LFO→Osc", "Osc LFO Shape", &LFO_SHAPE_LABELS, 0),
     ParamSpec::in_module("LFO→Osc", "Osc LFO Rate", 0.05, 20.0, 2.0),
-    ParamSpec::in_module("LFO→Osc", "Osc LFO Retrig", 0.0, 1.0, 1.0).stepped(),
+    ParamSpec::choice_in("LFO→Osc", "Osc LFO Retrig", &["Free", "Retrig"], 1),
     ParamSpec::in_module("LFO→Osc", "Osc LFO Phase In", 0.0, MAX_STAGE_MS, 0.0),
     ParamSpec::in_module("LFO→Osc", "Osc LFO Phase Out", 0.0, MAX_STAGE_MS, 0.0),
-    ParamSpec::in_module("LFO→Osc", "Osc 1 LFO Target", 0.0, MOD_ROW_TARGET_MAX, 0.0).stepped(),
-    ParamSpec::in_module("LFO→Osc", "Osc 2 LFO Target", 0.0, MOD_ROW_TARGET_MAX, 0.0).stepped(),
+    ParamSpec::choice_in("LFO→Osc", "Osc 1 LFO Target", &MOD_ROW_TARGET_LABELS, 0),
+    ParamSpec::choice_in("LFO→Osc", "Osc 2 LFO Target", &MOD_ROW_TARGET_LABELS, 0),
     // Osc 3 sends no cross-mod; it has Detune and Width instead.
-    ParamSpec::in_module(
-        "LFO→Osc",
-        "Osc 3 LFO Target",
-        0.0,
-        UNISON_ROW_TARGET_MAX,
-        0.0,
-    )
-    .stepped(),
+    ParamSpec::choice_in("LFO→Osc", "Osc 3 LFO Target", &UNISON_ROW_TARGET_LABELS, 0),
     ParamSpec::in_module("LFO→Osc", "Osc 1 LFO Depth", -100.0, 100.0, 0.0),
     ParamSpec::in_module("LFO→Osc", "Osc 2 LFO Depth", -100.0, 100.0, 0.0),
     ParamSpec::in_module("LFO→Osc", "Osc 3 LFO Depth", -100.0, 100.0, 0.0),
     ParamSpec::in_module("LFO→Osc", "Osc LFO Jitter", 0.0, 1.0, 0.0),
-    ParamSpec::in_module("LFO→Osc", "Osc LFO Sync", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::in_module(
+    ParamSpec::choice_in("LFO→Osc", "Osc LFO Sync", &["Free", "Sync"], 0),
+    ParamSpec::choice_in(
         "LFO→Osc",
         "Osc LFO Division",
-        0.0,
-        (LFO_DIVISIONS.len() - 1) as f64,
+        &LFO_DIVISION_LABELS,
         DEFAULT_LFO_DIVISION,
-    )
-    .stepped(),
+    ),
     ParamSpec::in_module("Filter", "Filter Chaos", 0.0, 1.0, 0.0),
     ParamSpec::in_module("LFO→Osc", "Osc LFO Phase", -50.0, 50.0, 0.0),
 ];
 
-/// The LFO -> Osc's Shape and Target ranges: one step per entry of
-/// `lfo::LfoShape::ALL` and the oscillator's `lfo::OscTarget` row.
-const LFO_SHAPE_MAX: f64 = (crate::lfo::LfoShape::ALL.len() - 1) as f64;
-const MOD_ROW_TARGET_MAX: f64 = (crate::lfo::OscTarget::MOD_ROW.len() - 1) as f64;
-const UNISON_ROW_TARGET_MAX: f64 = (crate::lfo::OscTarget::UNISON_ROW.len() - 1) as f64;
+// The choices' words, the ones the panel shows (`ui/triadic_synth_ui.rs`, `lfo_pane.rs`: its
+// pills and Target menus), one per value; `plugin_tests` keeps their lengths those of the
+// enums they name.
+
+/// Mod type: none, frequency, amplitude or ring modulation.
+pub(crate) const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
+/// Filter Type's values 0..=7; the comb pills cycle off, once, twice.
+pub(crate) const FILTER_TYPE_LABELS: [&str; 8] =
+    ["Off", "LP", "HP", "BP", "C1", "C1 x2", "C2", "C2 x2"];
+/// `VoiceMode`'s variants in order.
+pub(crate) const VOICE_MODE_LABELS: [&str; 3] = ["Poly", "Mono", "Legato"];
+/// `lfo::LfoShape::ALL`'s shapes in order.
+pub(crate) const LFO_SHAPE_LABELS: [&str; 6] = ["SIN", "TRI", "SAW", "SQR", "RND1", "RND2"];
+/// `lfo::OscTarget::MOD_ROW` (Osc 1 and 2) and `UNISON_ROW` (Osc 3).
+pub(crate) const MOD_ROW_TARGET_LABELS: [&str; 6] =
+    ["None", "Chaos", "Level", "Pan", "Fine", "Mod amt"];
+pub(crate) const UNISON_ROW_TARGET_LABELS: [&str; 7] =
+    ["None", "Chaos", "Level", "Pan", "Fine", "Detune", "Width"];
 
 /// The SVF's quality at Filter Resonance `resonance` (0..100): 0.5 to 8.
 pub(crate) fn filter_q(resonance: f64) -> f64 {

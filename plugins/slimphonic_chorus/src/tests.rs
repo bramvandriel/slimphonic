@@ -166,6 +166,11 @@ mod shared_checks {
     }
 
     #[test]
+    fn every_parameter_text_round_trips() {
+        clap_plugin_support::assert_param_text_round_trips::<Shared>();
+    }
+
+    #[test]
     fn process_while_loading_states() {
         clap_test_host::process_while_loading_states(
             &clap_entry,

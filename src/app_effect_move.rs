@@ -348,7 +348,7 @@ mod tests {
         let last = slots[1].controls.len() - 1;
         slots[0].controls[0]
             .value
-            .set(slots[0].controls[0].max() * 0.37);
+            .set((slots[0].controls[0].max() * 0.37).round());
         slots[1].controls[last]
             .value
             .set(slots[1].controls[last].max() * 0.61);

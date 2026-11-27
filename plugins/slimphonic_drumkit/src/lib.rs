@@ -32,10 +32,9 @@ use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     absolute_state_path, abstract_state_path, apply_f64_values, does_nothing, ext, ext_lookup,
-    note_events, param_values, parse_leading_number, returns_true, stream_read_exact,
-    stream_write_all, write_c_string, ExpressionKind, Instance, LatencyCell, NoteEvent, NoteMatch,
-    NoteNameHost, ParamSpec, PluginInfo, PluginLatency, PluginParams, PluginRender, RenderMode,
-    SleepGap,
+    note_events, param_values, returns_true, stream_read_exact, stream_write_all, write_c_string,
+    ExpressionKind, Instance, LatencyCell, NoteEvent, NoteMatch, NoteNameHost, ParamSpec,
+    PluginInfo, PluginLatency, PluginParams, PluginRender, RenderMode, SleepGap,
 };
 use note_expression::balance_gains;
 use pad::{LayerRules, LayerSpec, PadVoice};
@@ -272,40 +271,43 @@ fn mode_param(id: u32) -> Option<usize> {
 /// Every parameter's description, by id: four per pad, Glue and Warmth,
 /// each pad's Mode, then each pad's envelope, then Transients.
 fn param_spec(id: u32) -> Option<ParamSpec> {
+    let (spec, name) = bare_spec(id)?;
+    Some(match name {
+        None => spec,
+        Some((pad, what)) => spec
+            .with_name(format!("Pad {pad} {what}"))
+            .with_module(format!("Pad {pad}")),
+    })
+}
+
+/// A parameter's range, flags and default without its names: no allocation, so `step_range`
+/// can read it on the audio thread. A pad's parameter also returns its `(pad number, name)`.
+fn bare_spec(id: u32) -> Option<(ParamSpec, Option<(usize, &'static str)>)> {
     if let Some(pad) = mode_param(id) {
-        let pad = pad + 1;
         // Automatable: letting a pad ring out or stop with the key is a
         // performance move.
-        return Some(
-            ParamSpec::new("", 0.0, 2.0, PadMode::Run.value() as f64)
-                .stepped()
-                .with_name(format!("Pad {pad} Mode"))
-                .with_module(format!("Pad {pad}")),
-        );
+        let spec = ParamSpec::choice("", &PAD_MODE_NAMES, PadMode::Run.value() as usize);
+        return Some((spec, Some((pad + 1, "Mode"))));
     }
     if let Some((pad, slot)) = envelope_param(id) {
         let (name, min, max, default) = ENVELOPE_SLOTS[slot as usize];
-        let pad = pad + 1;
-        return Some(
-            ParamSpec::new("", min, max, default)
-                .with_name(format!("Pad {pad} {name}"))
-                .with_module(format!("Pad {pad}")),
-        );
+        return Some((ParamSpec::new("", min, max, default), Some((pad + 1, name))));
     }
+    let named = |spec| Some((spec, None));
     if id == GLUE_PARAM_ID {
-        return Some(ParamSpec::new("Glue", 0.0, 100.0, 0.0));
+        return named(ParamSpec::new("Glue", 0.0, 100.0, 0.0));
     }
     if id == WARMTH_PARAM_ID {
-        return Some(ParamSpec::new("Warmth", 0.0, 100.0, 0.0));
+        return named(ParamSpec::new("Warmth", 0.0, 100.0, 0.0));
     }
     if id == TRANSIENTS_PARAM_ID {
-        return Some(ParamSpec::new("Transients", 0.0, 100.0, NEUTRAL_TRANSIENTS));
+        return named(ParamSpec::new("Transients", 0.0, 100.0, NEUTRAL_TRANSIENTS));
     }
     if id >= TOTAL_PARAM_COUNT {
         return None;
     }
-    let pad = id / SLOTS_PER_PAD + 1;
-    let (slot_name, spec) = match id % SLOTS_PER_PAD {
+    let pad = (id / SLOTS_PER_PAD) as usize + 1;
+    let (what, spec) = match id % SLOTS_PER_PAD {
         SLOT_VOLUME_DB => (
             "Volume",
             ParamSpec::new("", VOLUME_MIN_DB, VOLUME_MAX_DB, 0.0),
@@ -322,10 +324,7 @@ fn param_spec(id: u32) -> Option<ParamSpec> {
         ),
         _ => return None,
     };
-    Some(
-        spec.with_name(format!("Pad {pad} {slot_name}"))
-            .with_module(format!("Pad {pad}")),
-    )
+    Some((spec, Some((pad, what))))
 }
 
 // Pad state
@@ -906,6 +905,11 @@ impl PluginParams for Shared {
         })
     }
 
+    fn step_range(id: u32) -> Option<(f64, f64)> {
+        let spec = bare_spec(id)?.0;
+        spec.is_stepped().then_some((spec.min, spec.max))
+    }
+
     fn set_value(&self, id: u32, value: f64) {
         let shared = self;
         let v = value as f32;
@@ -947,9 +951,7 @@ impl PluginParams for Shared {
             SLOT_TUNE_SEMITONES => pad
                 .tune_semitones
                 .set(v.clamp(TUNE_MIN_SEMITONES as f32, TUNE_MAX_SEMITONES as f32)),
-            SLOT_CHOKE_GROUP => pad
-                .choke_group
-                .set(v.round().clamp(0.0, MAX_CHOKE_GROUP as f32)),
+            SLOT_CHOKE_GROUP => pad.choke_group.set(v),
             _ => {}
         }
     }
@@ -962,42 +964,36 @@ impl PluginParams for Shared {
                 _ => format!("{value:+.2}"),
             });
         }
-        Some(
-            if id == GLUE_PARAM_ID || id == WARMTH_PARAM_ID || id == TRANSIENTS_PARAM_ID {
-                format!("{value:.0}%")
-            } else if mode_param(id).is_some() {
-                PAD_MODE_NAMES[PadMode::from_value(value as f32) as usize].to_string()
-            } else {
-                match id % SLOTS_PER_PAD {
-                    SLOT_VOLUME_DB => format!("{value:+.1} dB"),
-                    SLOT_PAN => format!("{value:+.2}"),
-                    SLOT_TUNE_SEMITONES => format!("{value:+.0} st"),
-                    SLOT_CHOKE_GROUP => {
-                        if value <= 0.0 {
-                            "None".to_string()
-                        } else {
-                            format!("Group {}", value.round() as i32)
-                        }
-                    }
-                    _ => return None,
-                }
-            },
-        )
+        if id == GLUE_PARAM_ID || id == WARMTH_PARAM_ID || id == TRANSIENTS_PARAM_ID {
+            return Some(format!("{value:.0}%"));
+        }
+        if id >= GLUE_PARAM_ID {
+            return Some(Self::spec(id)?.text(value));
+        }
+        Some(match id % SLOTS_PER_PAD {
+            SLOT_VOLUME_DB => format!("{value:+.1} dB"),
+            SLOT_PAN => format!("{value:+.2}"),
+            SLOT_TUNE_SEMITONES => format!("{value:+.0} st"),
+            SLOT_CHOKE_GROUP if value <= 0.0 => "None".to_string(),
+            SLOT_CHOKE_GROUP => format!("Group {}", value.round() as i32),
+            _ => return None,
+        })
     }
 
-    /// The leading number, except Sustain, shown as a percent of its
-    /// `0..1` range, reads one back the same way, and a Mode reads its
-    /// name (any case) or its number.
+    /// Sustain is shown as a percent of its `0..1` range and reads one back the same way; a
+    /// Choke Group reads "None" or "Group N".
     fn text_to_value(id: u32, text: &str) -> Option<f64> {
-        if mode_param(id).is_some() {
-            if let Some(index) = PAD_MODE_NAMES
-                .iter()
-                .position(|name| name.eq_ignore_ascii_case(text.trim()))
-            {
-                return Some(index as f64);
+        let text = text.trim();
+        if id < GLUE_PARAM_ID && id % SLOTS_PER_PAD == SLOT_CHOKE_GROUP {
+            if text.eq_ignore_ascii_case("none") {
+                return Some(0.0);
             }
+            let words = text
+                .split_once(' ')
+                .filter(|(w, _)| w.eq_ignore_ascii_case("group"));
+            return Self::spec(id)?.value_of(words.map_or(text, |(_, n)| n));
         }
-        let value = parse_leading_number(text)?;
+        let value = Self::spec(id)?.value_of(text)?;
         Some(match envelope_param(id) {
             Some((_, ENV_SUSTAIN)) => value / 100.0,
             _ => value,
@@ -1116,7 +1112,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             } else {
                 // Never grown for a param: one past the capacity lands at
                 // the block's start.
-                shared.set_value(id, value);
+                shared.apply_value(id, value);
             }
         }
         for (time, event) in note_events(proc.in_events) {
@@ -1245,7 +1241,7 @@ fn apply_event(inst: &mut AudioState, shared: &Shared, time: u32, event: PadEven
             }
         }
         PadEvent::Param { id, value } => {
-            shared.set_value(id, value);
+            shared.apply_value(id, value);
             if id == TRANSIENTS_PARAM_ID {
                 let value = shared.transients_amount.get();
                 let changes = &mut inst.transients_changes;
@@ -1868,6 +1864,11 @@ mod groovebox_entry_tests {
 mod alloc_tests {
     /// Once warmed up, `process` neither allocates nor frees, with notes
     /// and every param moving mid-block.
+    #[test]
+    fn every_parameter_text_round_trips() {
+        clap_plugin_support::assert_param_text_round_trips::<super::Shared>();
+    }
+
     #[test]
     fn process_neither_allocates_nor_frees() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, true);

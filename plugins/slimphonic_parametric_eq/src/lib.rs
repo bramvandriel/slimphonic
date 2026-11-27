@@ -252,7 +252,7 @@ impl AudioState {
         // written back: a state load or flush landing since would be undone
         // (and saved), where left alone it re-applies next block.
         for &(_, id, value) in &self.events[params.start + reapplied..params.end] {
-            shared.set_value(id, value);
+            shared.apply_value(id, value);
             if let Some(Param::Band {
                 band,
                 slot: SLOT_TYPE | SLOT_SLOPE | SLOT_CHANNEL,

@@ -102,19 +102,6 @@ impl BandType {
             }
         }
     }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            BandType::Off => "Off",
-            BandType::Filter(FilterKind::LowPass) => "Low Pass",
-            BandType::Filter(FilterKind::HighPass) => "High Pass",
-            BandType::Filter(FilterKind::BandPass) => "Band Pass",
-            BandType::Filter(FilterKind::Notch) => "Notch",
-            BandType::Filter(FilterKind::Peaking) => "Peaking",
-            BandType::Filter(FilterKind::LowShelf) => "Low Shelf",
-            BandType::Filter(FilterKind::HighShelf) => "High Shelf",
-        }
-    }
 }
 
 /// Which of a band's parameters: the low digit of its ids.
@@ -127,6 +114,18 @@ pub(crate) const SLOT_CHANNEL: u32 = 5;
 pub(crate) const BAND_SLOT_COUNT: u32 = 6;
 
 /// A band's Channel values: which part of the stereo image it filters.
+/// The Type choice's words: `BandType`'s integer encoding, Off first.
+pub(crate) const TYPE_LABELS: [&str; 8] = [
+    "Off",
+    "Low Pass",
+    "High Pass",
+    "Band Pass",
+    "Notch",
+    "Peaking",
+    "Low Shelf",
+    "High Shelf",
+];
+
 pub(crate) const CHANNEL_LABELS: [&str; 3] = ["Stereo", "Mid", "Side"];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -209,11 +208,20 @@ pub(crate) fn param_spec(id: u32) -> Option<ParamSpec> {
         Param::SideGain => return Some(mid_side_gain_spec("Side Gain")),
         Param::Band { band, slot } => (band, slot),
     };
-    let (slot_name, spec) = match slot {
+    let (slot_name, spec) = band_slot_spec(band, slot);
+    Some(
+        spec.with_name(format!("Band {} {slot_name}", band + 1))
+            .with_module(BAND_ZONE_NAMES[band]),
+    )
+}
+
+/// A band slot's name and spec, nameless and ungrouped: no allocation, so `step_range` can
+/// read it on the audio thread.
+fn band_slot_spec(band: usize, slot: u32) -> (&'static str, ParamSpec) {
+    match slot {
         SLOT_TYPE => {
-            let default = default_band_type(band).to_param_value();
-            let max = FILTER_KIND_ORDER.len() as f64;
-            ("Type", ParamSpec::new("", 0.0, max, default).stepped())
+            let default = default_band_type(band).to_param_value() as usize;
+            ("Type", ParamSpec::choice("", &TYPE_LABELS, default))
         }
         SLOT_FREQ => {
             let default = DEFAULT_BAND_FREQS_HZ[band] as f64;
@@ -232,15 +240,8 @@ pub(crate) fn param_spec(id: u32) -> Option<ParamSpec> {
             let spec = ParamSpec::new("", MIN_SLOPE_STAGES, MAX_SLOPE_STAGES, default).stepped();
             ("Slope", spec)
         }
-        _ => {
-            let max = (CHANNEL_LABELS.len() - 1) as f64;
-            ("Channel", ParamSpec::new("", 0.0, max, 0.0).stepped())
-        }
-    };
-    Some(
-        spec.with_name(format!("Band {} {slot_name}", band + 1))
-            .with_module(BAND_ZONE_NAMES[band]),
-    )
+        _ => ("Channel", ParamSpec::choice("", &CHANNEL_LABELS, 0)),
+    }
 }
 
 pub(crate) fn mid_side_gain_spec(name: &'static str) -> ParamSpec {
@@ -297,10 +298,6 @@ impl Shared {
     }
 }
 
-pub(crate) fn channel_label(value: f64) -> &'static str {
-    CHANNEL_LABELS[(value.round().max(0.0) as usize).min(CHANNEL_LABELS.len() - 1)]
-}
-
 impl PluginParams for Shared {
     const COUNT: u32 = TOTAL_PARAM_COUNT;
 
@@ -314,6 +311,14 @@ impl PluginParams for Shared {
 
     /// Applies one `clap.params` value change, shared by the in-block
     /// event stream and `params.flush`.
+    fn step_range(id: u32) -> Option<(f64, f64)> {
+        let Param::Band { band, slot } = locate(id)? else {
+            return None;
+        };
+        let spec = band_slot_spec(band, slot).1;
+        spec.is_stepped().then_some((spec.min, spec.max))
+    }
+
     fn set_value(&self, param_id: u32, value: f64) {
         if let Some(atomic) = locate(param_id).and_then(|p| self.atomic(p)) {
             atomic.set(value as f32);
@@ -326,29 +331,31 @@ impl PluginParams for Shared {
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
         Some(match locate(id)? {
-            Param::OutputGain | Param::MidGain | Param::SideGain => format!("{value:+.1} dB"),
-            Param::Band { slot, .. } => match slot {
-                SLOT_TYPE => BandType::from_param_value(value).label().to_string(),
-                SLOT_FREQ => format!("{value:.1} Hz"),
-                SLOT_GAIN => format!("{value:+.1} dB"),
-                SLOT_Q => format!("{value:.2}"),
-                SLOT_SLOPE => format!("{} dB/oct", (value.round() as i32) * 12),
-                _ => channel_label(value).to_string(),
-            },
+            Param::OutputGain
+            | Param::MidGain
+            | Param::SideGain
+            | Param::Band {
+                slot: SLOT_GAIN, ..
+            } => format!("{value:+.1} dB"),
+            Param::Band {
+                slot: SLOT_FREQ, ..
+            } => format!("{value:.1} Hz"),
+            Param::Band {
+                slot: SLOT_SLOPE, ..
+            } => format!("{} dB/oct", (value.round() as i32) * 12),
+            _ => Self::spec(id)?.text(value),
         })
     }
 
+    /// The Slope shows 12 dB per stage, so a typed "24 dB/oct" is two stages.
     fn text_to_value(id: u32, text: &str) -> Option<f64> {
-        match locate(id)? {
+        let value = Self::spec(id)?.value_of(text)?;
+        Some(match locate(id)? {
             Param::Band {
-                slot: SLOT_CHANNEL, ..
-            } => CHANNEL_LABELS
-                .iter()
-                .position(|l| l.eq_ignore_ascii_case(text.trim()))
-                .map(|i| i as f64)
-                .or_else(|| clap_plugin_support::parse_leading_number(text)),
-            _ => clap_plugin_support::parse_leading_number(text),
-        }
+                slot: SLOT_SLOPE, ..
+            } => value / 12.0,
+            _ => value,
+        })
     }
 
     /// No events carry a flush or a preset load: `process` then

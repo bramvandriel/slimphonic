@@ -10,19 +10,19 @@ note_ports in 1
 note_ports out 0
 params 68
   #0 id=0 name="Osc 1 Waveform" module="Osc 1" min=0.0 max=8.0 default=3.0 flags=0x21 value=3.0
-     text min/default/max: "0.00" / "3.00" / "8.00"
+     text min/default/max: "Sine" / "Saw" / "Noise"
      text_to_value(text(default)) = 3.0
   #1 id=1 name="Osc 1 Level" module="Osc 1" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "0.00" / "1.00" / "1.00"
      text_to_value(text(default)) = 1.0
   #2 id=2 name="Osc 2 Waveform" module="Osc 2" min=0.0 max=8.0 default=3.0 flags=0x21 value=3.0
-     text min/default/max: "0.00" / "3.00" / "8.00"
+     text min/default/max: "Sine" / "Saw" / "Noise"
      text_to_value(text(default)) = 3.0
   #3 id=3 name="Osc 2 Level" module="Osc 2" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.00" / "0.00" / "1.00"
      text_to_value(text(default)) = 0.0
   #4 id=4 name="Osc 3 Waveform" module="Osc 3" min=0.0 max=4.0 default=3.0 flags=0x21 value=3.0
-     text min/default/max: "0.00" / "3.00" / "4.00"
+     text min/default/max: "Sine" / "Saw" / "Saw-Block"
      text_to_value(text(default)) = 3.0
   #5 id=5 name="Osc 3 Level" module="Osc 3" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.00" / "0.00" / "1.00"
@@ -52,7 +52,7 @@ params 68
      text min/default/max: "-1.00" / "0.00" / "1.00"
      text_to_value(text(default)) = 0.0
   #14 id=14 name="Osc 1 Coarse" module="Osc 1" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24.00" / "0.00" / "24.00"
+     text min/default/max: "-24" / "0" / "24"
      text_to_value(text(default)) = 0.0
   #15 id=15 name="Osc 1 Fine" module="Osc 1" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100.00" / "0.00" / "100.00"
@@ -61,7 +61,7 @@ params 68
      text min/default/max: "-1.00" / "0.00" / "1.00"
      text_to_value(text(default)) = 0.0
   #17 id=17 name="Osc 2 Coarse" module="Osc 2" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24.00" / "0.00" / "24.00"
+     text min/default/max: "-24" / "0" / "24"
      text_to_value(text(default)) = 0.0
   #18 id=18 name="Osc 2 Fine" module="Osc 2" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100.00" / "0.00" / "100.00"
@@ -70,7 +70,7 @@ params 68
      text min/default/max: "-1.00" / "0.00" / "1.00"
      text_to_value(text(default)) = 0.0
   #20 id=20 name="Osc 3 Coarse" module="Osc 3" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24.00" / "0.00" / "24.00"
+     text min/default/max: "-24" / "0" / "24"
      text_to_value(text(default)) = 0.0
   #21 id=21 name="Osc 3 Fine" module="Osc 3" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100.00" / "0.00" / "100.00"
@@ -79,7 +79,7 @@ params 68
      text min/default/max: "-1.00" / "0.00" / "1.00"
      text_to_value(text(default)) = 0.0
   #23 id=23 name="Osc 3 Unison Voices" module="Osc 3" min=1.0 max=7.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "1.00" / "1.00" / "7.00"
+     text min/default/max: "1" / "1" / "7"
      text_to_value(text(default)) = 1.0
   #24 id=24 name="Osc 3 Unison Detune" module="Osc 3" min=0.0 max=100.0 default=40.0 flags=0x20 value=40.0
      text min/default/max: "0.00" / "40.00" / "100.00"
@@ -88,25 +88,25 @@ params 68
      text min/default/max: "0.00" / "100.00" / "100.00"
      text_to_value(text(default)) = 100.0
   #26 id=26 name="Mod Osc 1 -> Osc 2 Type" module="Mix" min=0.0 max=3.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "0.00" / "0.00" / "3.00"
+     text min/default/max: "Off" / "Off" / "RM"
      text_to_value(text(default)) = 0.0
   #27 id=27 name="Mod Osc 1 -> Osc 2 Amount" module="Mix" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.00" / "0.00" / "1.00"
      text_to_value(text(default)) = 0.0
   #28 id=28 name="Mod Osc 1 -> Osc 2 Mod Wheel" module="Mix" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "0.00" / "0.00" / "1.00"
+     text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = 0.0
   #29 id=29 name="Mod Osc 2 -> Osc 3 Type" module="Mix" min=0.0 max=3.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "0.00" / "0.00" / "3.00"
+     text min/default/max: "Off" / "Off" / "RM"
      text_to_value(text(default)) = 0.0
   #30 id=30 name="Mod Osc 2 -> Osc 3 Amount" module="Mix" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.00" / "0.00" / "1.00"
      text_to_value(text(default)) = 0.0
   #31 id=31 name="Mod Osc 2 -> Osc 3 Mod Wheel" module="Mix" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "0.00" / "0.00" / "1.00"
+     text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = 0.0
   #32 id=32 name="Filter Type" module="Filter" min=0.0 max=7.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "0.00" / "0.00" / "7.00"
+     text min/default/max: "Off" / "Off" / "C2 x2"
      text_to_value(text(default)) = 0.0
   #33 id=33 name="Filter Cutoff" module="Filter" min=20.0 max=20000.0 default=20000.0 flags=0x20 value=20000.0
      text min/default/max: "20.00" / "20000.00" / "20000.00"
@@ -121,13 +121,13 @@ params 68
      text min/default/max: "0.00" / "200.00" / "32000.00"
      text_to_value(text(default)) = 200.0
   #37 id=37 name="Filter Fade In Semitones" module="Filter" min=-48.0 max=48.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-48.00" / "0.00" / "48.00"
+     text min/default/max: "-48" / "0" / "48"
      text_to_value(text(default)) = 0.0
   #38 id=38 name="Filter Fade Out Time" module="Filter" min=0.0 max=32000.0 default=200.0 flags=0x20 value=200.0
      text min/default/max: "0.00" / "200.00" / "32000.00"
      text_to_value(text(default)) = 200.0
   #39 id=39 name="Filter Fade Out Semitones" module="Filter" min=-48.0 max=48.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-48.00" / "0.00" / "48.00"
+     text min/default/max: "-48" / "0" / "48"
      text_to_value(text(default)) = 0.0
   #40 id=40 name="LFO Rate" module="Filter LFO" min=0.05 max=20.0 default=2.0 flags=0x20 value=2.0
      text min/default/max: "0.05" / "2.00" / "20.00"
@@ -151,7 +151,7 @@ params 68
      text min/default/max: "0.00" / "0.00" / "1.00"
      text_to_value(text(default)) = 0.0
   #47 id=47 name="Voices" module="Voice" min=1.0 max=16.0 default=8.0 flags=0x21 value=8.0
-     text min/default/max: "1.00" / "8.00" / "16.00"
+     text min/default/max: "1" / "8" / "16"
      text_to_value(text(default)) = 8.0
   #48 id=48 name="Filter Mix" module="Filter" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
      text min/default/max: "0.00" / "100.00" / "100.00"
@@ -160,19 +160,19 @@ params 68
      text min/default/max: "0.00" / "0.00" / "2000.00"
      text_to_value(text(default)) = 0.0
   #50 id=50 name="Voice Mode" module="Voice" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "0.00" / "0.00" / "2.00"
+     text min/default/max: "Poly" / "Poly" / "Legato"
      text_to_value(text(default)) = 0.0
   #51 id=51 name="Output Gain" module="Output" min=-24.0 max=12.0 default=-9.0 flags=0x20 value=-9.0
      text min/default/max: "-24.00" / "-9.00" / "12.00"
      text_to_value(text(default)) = -9.0
   #52 id=52 name="Osc LFO Shape" module="LFO→Osc" min=0.0 max=5.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "0.00" / "0.00" / "5.00"
+     text min/default/max: "SIN" / "SIN" / "RND2"
      text_to_value(text(default)) = 0.0
   #53 id=53 name="Osc LFO Rate" module="LFO→Osc" min=0.05 max=20.0 default=2.0 flags=0x20 value=2.0
      text min/default/max: "0.05" / "2.00" / "20.00"
      text_to_value(text(default)) = 2.0
   #54 id=54 name="Osc LFO Retrig" module="LFO→Osc" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "0.00" / "1.00" / "1.00"
+     text min/default/max: "Free" / "Retrig" / "Retrig"
      text_to_value(text(default)) = 1.0
   #55 id=55 name="Osc LFO Phase In" module="LFO→Osc" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.00" / "0.00" / "32000.00"
@@ -181,13 +181,13 @@ params 68
      text min/default/max: "0.00" / "0.00" / "32000.00"
      text_to_value(text(default)) = 0.0
   #57 id=57 name="Osc 1 LFO Target" module="LFO→Osc" min=0.0 max=5.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "0.00" / "0.00" / "5.00"
+     text min/default/max: "None" / "None" / "Mod amt"
      text_to_value(text(default)) = 0.0
   #58 id=58 name="Osc 2 LFO Target" module="LFO→Osc" min=0.0 max=5.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "0.00" / "0.00" / "5.00"
+     text min/default/max: "None" / "None" / "Mod amt"
      text_to_value(text(default)) = 0.0
   #59 id=59 name="Osc 3 LFO Target" module="LFO→Osc" min=0.0 max=6.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "0.00" / "0.00" / "6.00"
+     text min/default/max: "None" / "None" / "Width"
      text_to_value(text(default)) = 0.0
   #60 id=60 name="Osc 1 LFO Depth" module="LFO→Osc" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100.00" / "0.00" / "100.00"
@@ -202,10 +202,10 @@ params 68
      text min/default/max: "0.00" / "0.00" / "1.00"
      text_to_value(text(default)) = 0.0
   #64 id=64 name="Osc LFO Sync" module="LFO→Osc" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "0.00" / "0.00" / "1.00"
+     text min/default/max: "Free" / "Free" / "Sync"
      text_to_value(text(default)) = 0.0
   #65 id=65 name="Osc LFO Division" module="LFO→Osc" min=0.0 max=17.0 default=7.0 flags=0x21 value=7.0
-     text min/default/max: "0.00" / "7.00" / "17.00"
+     text min/default/max: "4/1" / "1/4" / "1/32T"
      text_to_value(text(default)) = 7.0
   #66 id=66 name="Filter Chaos" module="Filter" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.00" / "0.00" / "1.00"

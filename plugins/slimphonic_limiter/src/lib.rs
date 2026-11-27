@@ -57,11 +57,11 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Knee", 0.0, 12.0, 1.0),
     ParamSpec::new("Lookahead", 0.0, 10.0, 3.0),
     ParamSpec::new("Release", 1.0, 2000.0, 100.0),
-    ParamSpec::new("Auto Release", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::switch("Auto Release", false),
     ParamSpec::new("Stereo Link", 0.0, 100.0, 100.0),
-    ParamSpec::new("True Peak", 0.0, 1.0, 1.0).stepped(),
-    ParamSpec::new("Match", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::new("Delta Monitor", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::switch("True Peak", true),
+    ParamSpec::switch("Match", false),
+    ParamSpec::switch("Delta Monitor", false),
 ];
 
 /// The longest Lookahead parameter value, in ms.
@@ -125,14 +125,7 @@ impl PluginParams for Shared {
             PARAM_GAIN | PARAM_CEILING | PARAM_KNEE => format!("{value:+.2} dB"),
             PARAM_RELEASE | PARAM_LOOKAHEAD => format!("{value:.1} ms"),
             PARAM_STEREO_LINK => format!("{value:.0}%"),
-            PARAM_AUTO_RELEASE | PARAM_TRUE_PEAK | PARAM_MATCH | PARAM_DELTA_MONITOR => {
-                if value >= 0.5 {
-                    "On".to_string()
-                } else {
-                    "Off".to_string()
-                }
-            }
-            _ => return None,
+            _ => Self::spec(id)?.text(value),
         })
     }
 }
@@ -217,7 +210,7 @@ impl AudioState {
     /// then re-derives from them.
     fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>) {
         for &(_, id, value) in &self.events[params] {
-            shared.set_value(id, value);
+            shared.apply_value(id, value);
         }
         self.apply_derived_state(shared);
     }
@@ -579,6 +572,11 @@ mod gain_tests;
 mod alloc_tests {
     /// Once warmed up, `process` neither allocates nor frees, with every
     /// param moving mid-block.
+    #[test]
+    fn every_parameter_text_round_trips() {
+        clap_plugin_support::assert_param_text_round_trips::<super::Shared>();
+    }
+
     #[test]
     fn process_neither_allocates_nor_frees() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);

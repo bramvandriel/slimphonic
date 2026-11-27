@@ -28,9 +28,9 @@ mod engine;
 use arp_patterns::Pattern;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, host_swing, note_events, param_values, parse_leading_number,
-    push_note_off, push_note_on, returns_true, swing_ext, Instance, NoteEvent, NoteMatch, NotePort,
-    OutNote, ParamEvents, ParamSpec, PluginInfo, PluginNotePorts, PluginParams,
+    does_nothing, ext, ext_lookup, host_swing, note_events, param_values, push_note_off,
+    push_note_on, returns_true, swing_ext, Instance, NoteEvent, NoteMatch, NotePort, OutNote,
+    ParamEvents, ParamSpec, PluginInfo, PluginNotePorts, PluginParams,
 };
 use engine::{Arp, Settings, Sink, Timeline};
 use std::ffi::{c_char, c_void, CStr};
@@ -46,15 +46,23 @@ const PARAM_COUNT: u32 = 4;
 const RATES: [u32; 7] = [1, 2, 3, 4, 6, 8, 12];
 /// 1/4 of a beat.
 const DEFAULT_RATE_INDEX: f64 = 3.0;
+/// `RATES` as the grid names them: one step is 1/N of a whole note.
+const RATE_LABELS: [&str; RATES.len()] = ["1/1", "1/2", "1/3", "1/4", "1/6", "1/8", "1/12"];
+/// The Pattern's choice labels: its names in `Pattern::ALL` order.
+const PATTERN_NAMES: [&str; Pattern::ALL.len()] = {
+    let mut names = [""; Pattern::ALL.len()];
+    let mut i = 0;
+    while i < names.len() {
+        names[i] = Pattern::ALL[i].name();
+        i += 1;
+    }
+    names
+};
 
 fn param_spec(id: u32) -> Option<ParamSpec> {
     Some(match id {
-        PARAM_PATTERN => {
-            ParamSpec::new("Pattern", 0.0, (Pattern::ALL.len() - 1) as f64, 0.0).stepped()
-        }
-        PARAM_RATE => {
-            ParamSpec::new("Rate", 0.0, (RATES.len() - 1) as f64, DEFAULT_RATE_INDEX).stepped()
-        }
+        PARAM_PATTERN => ParamSpec::choice("Pattern", &PATTERN_NAMES, 0),
+        PARAM_RATE => ParamSpec::choice("Rate", &RATE_LABELS, DEFAULT_RATE_INDEX as usize),
         PARAM_RANGE => {
             ParamSpec::new("Range", 1.0, f64::from(arp_patterns::MAX_RANGE), 1.0).stepped()
         }
@@ -110,34 +118,13 @@ impl PluginParams for Shared {
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
         Some(match id {
-            PARAM_PATTERN => Pattern::ALL[index(value, Pattern::ALL.len())]
-                .name()
-                .to_string(),
-            PARAM_RATE => format!("1/{}", RATES[index(value, RATES.len())]),
             PARAM_RANGE => match value.round() as i64 {
                 1 => "1 octave".to_string(),
                 n => format!("{n} octaves"),
             },
             PARAM_GATE => format!("{value:.0}%"),
-            _ => return None,
+            _ => Self::spec(id)?.text(value),
         })
-    }
-
-    /// A pattern by its name, a Rate as "1/N" of the grid's list, the rest by their number.
-    fn text_to_value(id: u32, text: &str) -> Option<f64> {
-        let text = text.trim();
-        match id {
-            PARAM_PATTERN => Pattern::ALL
-                .iter()
-                .position(|p| p.name().eq_ignore_ascii_case(text))
-                .map(|i| i as f64)
-                .or_else(|| parse_leading_number(text)),
-            PARAM_RATE => {
-                let steps: u32 = text.strip_prefix("1/")?.trim().parse().ok()?;
-                RATES.iter().position(|&r| r == steps).map(|i| i as f64)
-            }
-            _ => parse_leading_number(text),
-        }
     }
 }
 
@@ -341,7 +328,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 if t.min(last).max(cursor) != at {
                     break;
                 }
-                shared.set_value(id, value);
+                shared.apply_value(id, value);
                 next_param += 1;
                 moved = true;
             }

@@ -13,7 +13,7 @@ params 15
      text_to_value(text(default)) = 20.0
   #1 id=1 name="Size" module="Space" min=0.30000001192092896 max=3.0 default=1.0 flags=0x20 value=1.0
      text min/default/max: "30%" / "100%" / "300%"
-     text_to_value(text(default)) = 100.0
+     text_to_value(text(default)) = 1.0
   #2 id=2 name="Decay" module="Space" min=0.2 max=30.0 default=2.5 flags=0x20 value=2.5
      text min/default/max: "0.2 s" / "2.5 s" / "30.0 s"
      text_to_value(text(default)) = 2.5

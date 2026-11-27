@@ -663,7 +663,7 @@ unsafe fn handle_event(shared: &Shared, header: *const ClapEventHeader) {
                 record.key = p.key;
                 record.value = p.value;
                 if p.value.is_finite() {
-                    shared.set_value(p.param_id, p.value);
+                    shared.apply_value(p.param_id, p.value);
                 }
             }
         }

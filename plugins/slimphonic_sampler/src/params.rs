@@ -146,11 +146,11 @@ pub(crate) const DEFAULT_ROOT_KEY: f32 = 60.0;
 /// table `clap.params` and `Params::new` read.
 pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Root Key", 0.0, 127.0, DEFAULT_ROOT_KEY as f64).stepped(),
-    ParamSpec::new("Keyboard Tracking", 0.0, 1.0, 1.0).stepped(),
+    ParamSpec::switch("Keyboard Tracking", true),
     ParamSpec::new("Coarse Tune", -48.0, 48.0, 0.0).stepped(),
     ParamSpec::new("Fine Tune", -100.0, 100.0, 0.0),
-    // 0=None (nearest-neighbor), 1=Cubic, 2=Sinc.
-    ParamSpec::new("Interpolation", 0.0, 2.0, 2.0).stepped(),
+    // None is nearest-neighbor.
+    ParamSpec::choice("Interpolation", &["None", "Cubic", "Sinc"], 2),
     ParamSpec::new("Polyphony", 1.0, MAX_POLYPHONY, DEFAULT_POLYPHONY).stepped(),
     // Attack/Hold/Decay/Release in milliseconds (what the shared knob
     // cluster assumes), converted at the DSP boundary. The maxima (32s,
@@ -166,36 +166,39 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Sustain", 0.0, 1.0, 1.0),
     ParamSpec::new("Release", 0.0, 32_000.0, 10.0),
     ParamSpec::new("Release Tension", -1.0, 1.0, 0.0),
-    // 0=Off, 1=Forward, 2=PingPong, 3=UntilRelease.
-    ParamSpec::new("Loop Mode", 0.0, 3.0, 0.0).stepped(),
+    ParamSpec::choice(
+        "Loop Mode",
+        &["Off", "Forward", "Ping-Pong", "Until Release"],
+        0,
+    ),
     // A normalized fraction of the loaded sample's length, since a fixed
     // CLAP range can't depend on which sample is loaded.
     ParamSpec::new("Loop Start", 0.0, 1.0, 0.0),
     ParamSpec::new("Loop End", 0.0, 1.0, 1.0),
     ParamSpec::new("Loop Crossfade", 0.0, 1.0, 0.0),
-    ParamSpec::new("Reverse", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::new("Swap Stereo", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::new("Remove DC Offset", 0.0, 1.0, 0.0).stepped(),
-    // 0=Off, 1=Peak (-0.1dBFS), 2=RMS (-18dBFS), fixed targets.
-    ParamSpec::new("Normalize", 0.0, 2.0, 0.0).stepped(),
+    ParamSpec::switch("Reverse", false),
+    ParamSpec::switch("Swap Stereo", false),
+    ParamSpec::switch("Remove DC Offset", false),
+    // Peak is -0.1 dBFS, RMS -18 dBFS: fixed targets.
+    ParamSpec::choice("Normalize", &["Off", "Peak", "RMS"], 0),
     ParamSpec::new("Output Gain", -12.0, 6.0, 0.0),
     ParamSpec::new("Play Start", 0.0, 1.0, 0.0),
-    ParamSpec::new("Envelope", 0.0, 1.0, 1.0).stepped(),
+    ParamSpec::switch("Envelope", true),
     ParamSpec::new("Play End", 0.0, 1.0, 1.0),
     // Play the sample at the song's tempo, given the tempo it was made at.
-    ParamSpec::new("Stretch", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::switch("Stretch", false),
     ParamSpec::new("Sample Tempo", 40.0, 300.0, 120.0),
-    ParamSpec::new("Keep Onsets", 0.0, 1.0, 1.0).stepped(),
+    ParamSpec::switch("Keep Onsets", true),
     // With Stretch on, every key plays at the song tempo at its own pitch (adds latency).
-    ParamSpec::new("Keys Keep Tempo", 0.0, 1.0, 0.0).stepped(),
-    // 0=Lin, 1=Exp (how Decay and Release fall); Lin by default, set on the Generic tab.
-    ParamSpec::new("Envelope Curve", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::switch("Keys Keep Tempo", false),
+    // How Decay and Release fall; Lin by default, set on the Generic tab.
+    ParamSpec::choice("Envelope Curve", &["Lin", "Exp"], 0),
     // Hold's knob curve over a 1 s ceiling.
     ParamSpec::new("Start Delay", 0.0, 1_000.0, 0.0),
-    ParamSpec::new("Slice Trigger", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::new("Slice Voices", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::new("Play Through", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::new("Mode", 0.0, 1.0, 0.0).with_flags(CLAP_PARAM_IS_STEPPED),
+    ParamSpec::choice("Slice Trigger", &["One-shot", "Gate"], 0),
+    ParamSpec::choice("Slice Voices", &["Poly", "Mono"], 0),
+    ParamSpec::switch("Play Through", false),
+    ParamSpec::choice("Mode", &["Playback", "Slicer"], 0).with_flags(CLAP_PARAM_IS_STEPPED),
 ];
 
 impl Params {
@@ -391,7 +394,7 @@ impl Params {
             PARAM_SAMPLE_TEMPO => self.sample_tempo.set(v),
             PARAM_KEEP_ONSETS => self.keep_onsets.set(v),
             PARAM_KEYS_KEEP_TEMPO => self.keys_keep_tempo.set(v),
-            PARAM_ENVELOPE_CURVE => self.envelope_curve.set(v.round().clamp(0.0, 1.0)),
+            PARAM_ENVELOPE_CURVE => self.envelope_curve.set(v),
             PARAM_START_DELAY => self.start_delay.set(v.max(0.0)),
             PARAM_SLICE_TRIGGER => self.slice_trigger.set(v),
             PARAM_SLICE_VOICES => self.slice_voices.set(v),
@@ -402,54 +405,38 @@ impl Params {
     }
 }
 
-/// The text a host shows for param `id` at `value`.
+/// The fractions the host shows as percents (value times 100), so a typed percent is scaled back.
+pub(crate) fn is_shown_as_percent(id: u32) -> bool {
+    matches!(
+        id,
+        PARAM_SUSTAIN
+            | PARAM_LOOP_START
+            | PARAM_LOOP_END
+            | PARAM_LOOP_CROSSFADE
+            | PARAM_PLAY_START
+            | PARAM_PLAY_END
+    )
+}
+
+/// The text a host shows for the numeric param `id` at `value`; a choice shows its label
+/// (`ParamSpec::text`).
 pub(crate) fn value_to_text(id: u32, value: f64) -> Option<String> {
     Some(match id {
-        PARAM_ROOT_KEY => format!("{}", value.round() as i32),
-        PARAM_KEYBOARD_TRACKING
-        | PARAM_REVERSE
-        | PARAM_SWAP_STEREO
-        | PARAM_REMOVE_DC
-        | PARAM_ENVELOPE_ACTIVE
-        | PARAM_STRETCH
-        | PARAM_KEEP_ONSETS
-        | PARAM_KEYS_KEEP_TEMPO
-        | PARAM_PLAY_THROUGH => if value >= 0.5 { "On" } else { "Off" }.to_string(),
-        PARAM_SLICE_TRIGGER => if value >= 0.5 { "Gate" } else { "One-shot" }.to_string(),
-        PARAM_SLICE_VOICES => if value >= 0.5 { "Mono" } else { "Poly" }.to_string(),
-        PARAM_MODE => if value >= 0.5 { "Slicer" } else { "Playback" }.to_string(),
         PARAM_COARSE_TUNE => format!("{:+} st", value.round() as i32),
         PARAM_FINE_TUNE => format!("{value:+.0} ct"),
-        PARAM_INTERP_QUALITY => ["None", "Cubic", "Sinc"]
-            .get(value.round() as usize)
-            .copied()
-            .unwrap_or("?")
-            .to_string(),
-        PARAM_POLYPHONY => format!("{}", value.round() as i32),
         PARAM_ATTACK | PARAM_HOLD | PARAM_DECAY | PARAM_RELEASE | PARAM_START_DELAY => {
             format!("{value:.1} ms")
         }
-        PARAM_ENVELOPE_CURVE => if value >= 0.5 { "Exp" } else { "Lin" }.to_string(),
         PARAM_ATTACK_TENSION | PARAM_DECAY_TENSION | PARAM_RELEASE_TENSION => {
             format!("{value:+.2}")
         }
         PARAM_SUSTAIN => format!("{:.0}%", value * 100.0),
-        PARAM_LOOP_MODE => ["Off", "Forward", "Ping-Pong", "Until Release"]
-            .get(value.round() as usize)
-            .copied()
-            .unwrap_or("?")
-            .to_string(),
         PARAM_LOOP_START | PARAM_LOOP_END | PARAM_LOOP_CROSSFADE | PARAM_PLAY_START
         | PARAM_PLAY_END => {
             format!("{:.1}%", value * 100.0)
         }
-        PARAM_NORMALIZE_MODE => ["Off", "Peak", "RMS"]
-            .get(value.round() as usize)
-            .copied()
-            .unwrap_or("?")
-            .to_string(),
         PARAM_OUTPUT_GAIN => format!("{value:+.1} dB"),
         PARAM_SAMPLE_TEMPO => format!("{value:.1} BPM"),
-        _ => return None,
+        _ => PARAM_SPECS.get(id as usize)?.text(value),
     })
 }

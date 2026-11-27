@@ -25,19 +25,19 @@ params 10
      text_to_value(text(default)) = 100.0
   #5 id=5 name="Auto Release" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #6 id=6 name="Stereo Link" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
      text min/default/max: "0%" / "100%" / "100%"
      text_to_value(text(default)) = 100.0
   #7 id=7 name="True Peak" module="" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "Off" / "On" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 1.0
   #8 id=8 name="Match" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
   #9 id=9 name="Delta Monitor" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = <refused>
+     text_to_value(text(default)) = 0.0
 state_default 88 bytes
     544d494c020000000000000000000000000000000000f0bf000000000000f03f
     0000000000000840000000000000594000000000000000000000000000005940

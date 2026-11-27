@@ -56,8 +56,8 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Level", -24.0, 6.0, 0.0),
     ParamSpec::new("Tune", -50.0, 50.0, 0.0),
     ParamSpec::new("Polyphony", MIN_POLYPHONY, MAX_POLYPHONY, DEFAULT_POLYPHONY).stepped(),
-    ParamSpec::new("Pedal", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::new("Sound", SOUND_GRAND, SOUND_ELECTRIC, SOUND_GRAND).stepped(),
+    ParamSpec::choice("Pedal", &["Continuous", "Switch"], 0),
+    ParamSpec::choice("Sound", &SOUND_NAMES, SOUND_GRAND as usize),
     ParamSpec::new("Tremolo", 0.0, 1.0, 0.0),
     ParamSpec::new("Chorus", 0.0, 1.0, 0.0),
     ParamSpec::new("Drive", 0.0, 1.0, 0.0),
@@ -77,11 +77,7 @@ pub(crate) fn value_text(id: usize, value: f64) -> String {
     match id {
         PARAM_LEVEL => format!("{value:.1} dB"),
         PARAM_TUNE => format!("{value:.0} ct"),
-        PARAM_POLYPHONY => format!("{}", polyphony_of(value)),
-        PARAM_PEDAL if value >= PEDAL_SWITCH => "Switch".into(),
-        PARAM_PEDAL => "Continuous".into(),
-        PARAM_SOUND => SOUND_NAMES[sound_of(value)].into(),
         PARAM_TREMOLO_RATE => format!("{value:.1} Hz"),
-        _ => format!("{value:.2}"),
+        _ => PARAM_SPECS[id].text(value),
     }
 }

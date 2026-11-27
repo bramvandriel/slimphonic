@@ -68,6 +68,12 @@ pub(crate) fn engine_velocity(clap_velocity: f64) -> f64 {
 fn sanitized(id: usize, value: f64) -> f64 {
     let spec = &PARAM_SPECS[id];
     if value.is_finite() {
+        // The engine reads this copy, so it is rounded the way `set_value` stores it.
+        let value = if spec.is_stepped() {
+            value.round()
+        } else {
+            value
+        };
         value.clamp(spec.min, spec.max)
     } else {
         spec.default
@@ -365,7 +371,7 @@ impl AudioState {
             Event::Param(id, value) => {
                 let id = id as usize;
                 self.p[id] = sanitized(id, value);
-                shared.set_value(id as u32, self.p[id]);
+                shared.apply_value(id as u32, self.p[id]);
                 self.push_to_engine(id);
                 if id == PARAM_POLYPHONY {
                     shared.check_polyphony();

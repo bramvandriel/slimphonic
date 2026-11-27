@@ -55,18 +55,6 @@ impl Character {
         }
     }
 
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Character::Tube => "Tube",
-            Character::Tape => "Tape",
-            Character::Transistor => "Transistor",
-            Character::Diode => "Diode",
-            Character::DigitalClip => "Digital Clip",
-            Character::Crush => "Crush",
-            Character::Custom => "Custom",
-        }
-    }
-
     /// Whether this curve can be asymmetric and needs [`DcBlocker`]
     /// downstream (a free-drawn curve may be anything).
     pub(crate) fn needs_dc_block(self) -> bool {
@@ -75,6 +63,17 @@ impl Character {
 }
 
 pub(crate) const CHARACTER_COUNT: usize = 7;
+
+/// The Character choice's words, in `from_param` order.
+pub(crate) const CHARACTER_NAMES: [&str; CHARACTER_COUNT] = [
+    "Tube",
+    "Tape",
+    "Transistor",
+    "Diode",
+    "Digital Clip",
+    "Crush",
+    "Custom",
+];
 
 /// The fixed oversampling factor: 2x in playback, 4x when the host renders offline.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -54,8 +54,8 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Drive", 0.0, 100.0, 0.0),
     ParamSpec::new("Mix", 0.0, 100.0, 100.0),
     ParamSpec::new("Output", -12.0, 12.0, 0.0),
-    ParamSpec::new("Auto level", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::new("Ceiling", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::switch("Auto level", false),
+    ParamSpec::switch("Ceiling", false),
 ];
 
 /// What both threads touch: atomics only.
@@ -108,8 +108,7 @@ impl PluginParams for Shared {
             PARAM_RELEASE => format!("{value:.0} ms"),
             PARAM_SPLIT => format!("{value:.0} Hz"),
             PARAM_OUTPUT => format!("{value:+.1} dB"),
-            PARAM_LINK | PARAM_CLIP => if value >= 0.5 { "On" } else { "Off" }.to_string(),
-            _ => return None,
+            _ => Self::spec(id)?.text(value),
         })
     }
 }
@@ -128,7 +127,7 @@ impl AudioState {
     /// then re-derives from them.
     fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>) {
         for &(_, id, value) in &self.events[params] {
-            shared.set_value(id, value);
+            shared.apply_value(id, value);
         }
         self.apply_derived_state(shared);
     }
@@ -403,6 +402,11 @@ clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)
 mod alloc_tests {
     /// Once warmed up, `process` neither allocates nor frees, with every param moving
     /// mid-block.
+    #[test]
+    fn every_parameter_text_round_trips() {
+        clap_plugin_support::assert_param_text_round_trips::<super::Shared>();
+    }
+
     #[test]
     fn assert_process_never_allocates() {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);

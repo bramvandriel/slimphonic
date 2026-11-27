@@ -101,7 +101,8 @@ fn adding_an_effect_is_one_undo_step() {
         assert_eq!(app.undo.undo_stack.len(), 3, "one step per add");
         assert_eq!(names(chain), ["Gate", "Delay", "Reverb"]);
         let added = chain.snapshot()[1].clone();
-        let set_to = (added.controls[0].min() * 2.0 + added.controls[0].max()) / 3.0;
+        // Sync is stepped: a whole step.
+        let set_to = ((added.controls[0].min() * 2.0 + added.controls[0].max()) / 3.0).round();
         added.controls[0].value.set(set_to);
 
         app.undo();

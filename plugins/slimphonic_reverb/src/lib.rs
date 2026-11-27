@@ -268,6 +268,16 @@ impl PluginParams for Shared {
             _ => return None,
         })
     }
+
+    /// Size shows as a percent of 1.0, so a typed percent is scaled back.
+    fn text_to_value(id: u32, text: &str) -> Option<f64> {
+        let value = Self::spec(id)?.value_of(text)?;
+        Some(if id == PARAM_SIZE {
+            value / 100.0
+        } else {
+            value
+        })
+    }
 }
 
 /// What only the audio-thread callbacks touch (see `Instance::audio_of`).
@@ -312,7 +322,7 @@ impl AudioState {
     /// Applies `params` (indices into this block's events) to the atomics.
     fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>) {
         for &(_, id, value) in &self.events[params] {
-            shared.set_value(id, value);
+            shared.apply_value(id, value);
         }
     }
 
@@ -889,6 +899,11 @@ mod tests {
         }
         inst.activate(sample_rate);
         inst
+    }
+
+    #[test]
+    fn every_parameter_text_round_trips() {
+        clap_plugin_support::assert_param_text_round_trips::<Shared>();
     }
 
     #[test]

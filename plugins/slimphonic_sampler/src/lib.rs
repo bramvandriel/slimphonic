@@ -149,6 +149,15 @@ impl PluginParams for Shared {
     fn value_to_text(id: u32, value: f64) -> Option<String> {
         params::value_to_text(id, value)
     }
+
+    fn text_to_value(id: u32, text: &str) -> Option<f64> {
+        let value = Self::spec(id)?.value_of(text)?;
+        Some(if params::is_shown_as_percent(id) {
+            value / 100.0
+        } else {
+            value
+        })
+    }
 }
 
 /// The worker is stopped and joined before the rest of the instance is
@@ -411,7 +420,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // Every param event is applied now, so every segment sees the
         // block's final param state.
         for (_, id, value) in param_values(proc.in_events) {
-            params.set_value(id, value);
+            shared.apply_value(id, value);
         }
         shared.request_resolve_if_stale();
         // A Mode change fades every sounding voice, in both directions; no slice clicks (B23).

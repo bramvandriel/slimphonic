@@ -413,6 +413,11 @@ fn the_four_params_show_in_the_grids_words() {
 }
 
 #[test]
+fn every_parameter_text_round_trips() {
+    clap_plugin_support::assert_param_text_round_trips::<Shared>();
+}
+
+#[test]
 fn with_c_e_g_held_at_120_bpm_up_at_1_4_the_steps_are_c_e_g_c_on_the_step_lines() {
     let mut rig = Rig::new();
     let out = rig.run(4 * STEP, 512, &c_e_g(0), steady(120.0));

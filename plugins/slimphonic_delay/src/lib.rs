@@ -61,6 +61,17 @@ const DIVISIONS: &[(&str, f32)] = &[
     ("1/16T", 1.0 / 6.0),
 ];
 
+/// `DIVISIONS`' words, the choice's labels.
+const DIVISION_LABELS: [&str; DIVISIONS.len()] = {
+    let mut labels = [""; DIVISIONS.len()];
+    let mut i = 0;
+    while i < labels.len() {
+        labels[i] = DIVISIONS[i].0;
+        i += 1;
+    }
+    labels
+};
+
 const TIME_MIN_MS: f64 = 1.0;
 const TIME_MAX_MS: f64 = 2000.0;
 const LOW_CUT_MIN_HZ: f64 = 20.0;
@@ -98,15 +109,15 @@ const TOTAL_PARAM_COUNT: u32 = 18;
 /// table `clap.params` and the initial values read.
 static PARAM_SPECS: [ParamSpec; TOTAL_PARAM_COUNT as usize] = [
     // Synced by default.
-    ParamSpec::in_module("Time", "Sync", 0.0, 1.0, 1.0).stepped(),
+    ParamSpec::choice_in("Time", "Sync", &["Free", "Synced"], 1),
     ParamSpec::in_module("Time", "Time L", TIME_MIN_MS, TIME_MAX_MS, 350.0),
     ParamSpec::in_module("Time", "Time R", TIME_MIN_MS, TIME_MAX_MS, 350.0),
     // Default index 8 is "1/8".
-    ParamSpec::in_module("Time", "Div L", 0.0, (DIVISIONS.len() - 1) as f64, 8.0).stepped(),
-    ParamSpec::in_module("Time", "Div R", 0.0, (DIVISIONS.len() - 1) as f64, 8.0).stepped(),
+    ParamSpec::choice_in("Time", "Div L", &DIVISION_LABELS, 8),
+    ParamSpec::choice_in("Time", "Div R", &DIVISION_LABELS, 8),
     ParamSpec::in_module("Feedback", "Feedback L", 0.0, 100.0, 35.0),
     ParamSpec::in_module("Feedback", "Feedback R", 0.0, 100.0, 35.0),
-    ParamSpec::in_module("Feedback", "Ping-Pong", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::switch_in("Feedback", "Ping-Pong", false),
     // Both cuts default to effectively off.
     ParamSpec::in_module("Filter", "Low Cut", LOW_CUT_MIN_HZ, LOW_CUT_MAX_HZ, 20.0),
     ParamSpec::in_module(
@@ -354,33 +365,15 @@ impl PluginParams for Shared {
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
         Some(match id {
-            PARAM_SYNC => {
-                if value >= 0.5 {
-                    "Synced".to_string()
-                } else {
-                    "Free".to_string()
-                }
-            }
             PARAM_TIME_L_MS | PARAM_TIME_R_MS => format!("{value:.0} ms"),
-            PARAM_DIVISION_L | PARAM_DIVISION_R => {
-                let index = (value.round() as usize).min(DIVISIONS.len() - 1);
-                DIVISIONS[index].0.to_string()
-            }
             PARAM_FEEDBACK_L | PARAM_FEEDBACK_R | PARAM_DRIVE | PARAM_MOD_DEPTH
             | PARAM_DIFFUSION | PARAM_MIX => format!("{value:.0}%"),
-            PARAM_PING_PONG => {
-                if value >= 0.5 {
-                    "On".to_string()
-                } else {
-                    "Off".to_string()
-                }
-            }
             PARAM_LOW_CUT_HZ | PARAM_HIGH_CUT_HZ => format!("{value:.0} Hz"),
             PARAM_MOD_RATE_HZ => format!("{value:.2} Hz"),
             PARAM_DUCK_AMOUNT_DB => format!("{value:.1} dB"),
             PARAM_DUCK_ATTACK_MS => format!("{value:.1} ms"),
             PARAM_DUCK_RELEASE_MS => format!("{value:.0} ms"),
-            _ => return None,
+            _ => Self::spec(id)?.text(value),
         })
     }
 }
@@ -415,7 +408,7 @@ impl AudioState {
     /// Applies `params` (indices into this block's events) to the atomics.
     fn apply_params(&mut self, shared: &Shared, params: std::ops::Range<usize>) {
         for &(_, id, value) in &self.events[params] {
-            shared.set_value(id, value);
+            shared.apply_value(id, value);
         }
     }
 
@@ -1034,6 +1027,11 @@ mod tests {
     /// With Mod Depth up, the modulation starts at the same phase after
     /// every reset: two renders of the same input, each after a reset,
     /// are identical sample for sample.
+    #[test]
+    fn every_parameter_text_round_trips() {
+        clap_plugin_support::assert_param_text_round_trips::<Shared>();
+    }
+
     #[test]
     fn the_delay_reset_restores_its_lfo_phase() {
         let mut inst = instance_with_params(

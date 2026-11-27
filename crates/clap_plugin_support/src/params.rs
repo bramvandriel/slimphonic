@@ -21,6 +21,8 @@ pub struct ParamSpec {
     pub default: f64,
     /// The full `CLAP_PARAM_IS_*` set.
     pub flags: u32,
+    /// The words of a choice or switch, one per integer value from `min`; empty for a number.
+    pub labels: &'static [&'static str],
 }
 
 impl ParamSpec {
@@ -33,7 +35,46 @@ impl ParamSpec {
             max,
             default,
             flags: CLAP_PARAM_IS_AUTOMATABLE,
+            labels: &[],
         }
+    }
+
+    /// A stepped parameter whose values `0..labels.len()` are the `labels`: the host shows and
+    /// parses the words, and the value is stored rounded.
+    pub const fn choice(
+        name: &'static str,
+        labels: &'static [&'static str],
+        default_index: usize,
+    ) -> Self {
+        Self::choice_in("", name, labels, default_index)
+    }
+
+    /// [`Self::choice`], grouped under `module`.
+    pub const fn choice_in(
+        module: &'static str,
+        name: &'static str,
+        labels: &'static [&'static str],
+        default_index: usize,
+    ) -> Self {
+        let mut spec = Self::in_module(
+            module,
+            name,
+            0.0,
+            (labels.len() - 1) as f64,
+            default_index as f64,
+        );
+        spec.labels = labels;
+        spec.stepped()
+    }
+
+    /// A choice of `Off` and `On`.
+    pub const fn switch(name: &'static str, default_on: bool) -> Self {
+        Self::choice(name, &["Off", "On"], default_on as usize)
+    }
+
+    /// [`Self::switch`], grouped under `module`.
+    pub const fn switch_in(module: &'static str, name: &'static str, default_on: bool) -> Self {
+        Self::choice_in(module, name, &["Off", "On"], default_on as usize)
     }
 
     /// Like [`Self::new`], grouped under `module` (a const table can't
@@ -52,6 +93,7 @@ impl ParamSpec {
             max,
             default,
             flags: CLAP_PARAM_IS_AUTOMATABLE,
+            labels: &[],
         }
     }
 
@@ -80,6 +122,37 @@ impl ParamSpec {
     pub fn is_stepped(&self) -> bool {
         self.flags & CLAP_PARAM_IS_STEPPED != 0
     }
+
+    /// The text a host shows for `value`: a choice's word, a stepped number as an integer,
+    /// anything else with two decimals.
+    pub fn text(&self, value: f64) -> String {
+        if let Some(last) = self.labels.len().checked_sub(1) {
+            let index = value.round().clamp(0.0, last as f64) as usize;
+            self.labels[index].to_string()
+        } else if self.is_stepped() {
+            format!("{value:.0}")
+        } else {
+            format!("{value:.2}")
+        }
+    }
+
+    /// The value `text` names: a choice's word (any case) or its index, a stepped number's
+    /// integer, a number's leading digits. `None` for text it cannot read.
+    pub fn value_of(&self, text: &str) -> Option<f64> {
+        let text = text.trim();
+        if self.labels.is_empty() {
+            return parse_leading_number(text);
+        }
+        let by_word = self
+            .labels
+            .iter()
+            .position(|l| l.eq_ignore_ascii_case(text));
+        by_word.map(|i| i as f64).or_else(|| {
+            text.parse::<f64>()
+                .ok()
+                .filter(|n| (0.0..self.labels.len() as f64).contains(n))
+        })
+    }
 }
 
 /// What a plugin's shared state implements for [`Instance::params_ext`]
@@ -103,18 +176,42 @@ pub trait PluginParams {
     /// The current value; `None` for an unknown id.
     fn value(&self, id: u32) -> Option<f64>;
 
-    /// Stores a new value; an unknown id is ignored.
+    /// Stores a value as given; an unknown id is ignored. Every path that takes a value from
+    /// outside goes through [`Self::apply_value`] instead.
     fn set_value(&self, id: u32, value: f64);
 
-    /// Display text for `value`; `None` for an unknown id.
-    fn value_to_text(id: u32, value: f64) -> Option<String> {
-        Self::spec(id).map(|_| format!("{value:.2}"))
+    /// The `(min, max)` of a stepped parameter, `None` for any other or an unknown id. The
+    /// default reads `spec`; a plugin whose `spec` builds names (an allocation) answers it
+    /// without, as `apply_value` runs on the audio thread.
+    fn step_range(id: u32) -> Option<(f64, f64)> {
+        Self::spec(id)
+            .filter(ParamSpec::is_stepped)
+            .map(|s| (s.min, s.max))
     }
 
-    /// Parses text back to a value; by default the leading number,
-    /// ignoring any unit suffix.
-    fn text_to_value(_id: u32, text: &str) -> Option<f64> {
-        parse_leading_number(text)
+    /// The one write a value from outside takes (`params.flush`, a block's param events, a
+    /// state load): a stepped parameter is rounded to its nearest step and clamped to its
+    /// range, once per event, so `value` is always an integer a plugin can index with whatever
+    /// the host or an automation lane sent.
+    fn apply_value(&self, id: u32, value: f64) {
+        let value = match Self::step_range(id) {
+            Some((min, max)) => value.round().clamp(min, max),
+            None => value,
+        };
+        self.set_value(id, value);
+    }
+
+    /// Display text for `value`; `None` for an unknown id. By default the spec's own: a
+    /// choice's word, a stepped number as an integer.
+    fn value_to_text(id: u32, value: f64) -> Option<String> {
+        Self::spec(id).map(|s| s.text(value))
+    }
+
+    /// Parses text back to a value, `None` when it cannot (never a wrong number). By default
+    /// the spec's: a choice's word or index, otherwise the leading number, ignoring any unit
+    /// suffix.
+    fn text_to_value(id: u32, text: &str) -> Option<f64> {
+        Self::spec(id)?.value_of(text)
     }
 
     /// Runs after `params.flush` or a complete f64 state load has written
@@ -130,6 +227,42 @@ pub fn parse_leading_number(text: &str) -> Option<f64> {
         .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
         .unwrap_or(text.len());
     text[..end].parse().ok()
+}
+
+/// The shared test every plugin's `every_parameter_text_round_trips` calls: at the lowest,
+/// highest and default value and three between, a parameter's text reads back to a value that
+/// (clamped to the range) shows the same text again (a stepped one: the very value), so a typed "1/8" or
+/// "50%" cannot read as another number, and no value shows no text.
+pub fn assert_param_text_round_trips<P: PluginParams>() {
+    for index in 0..P::COUNT {
+        let id = P::id_at(index).expect("id_at covers every index below COUNT");
+        let spec = P::spec(id).unwrap_or_else(|| panic!("no spec for id {id}"));
+        let at = |t: f64| spec.min + (spec.max - spec.min) * t;
+        for raw in [
+            spec.min,
+            spec.max,
+            spec.default,
+            at(0.25),
+            at(0.5),
+            at(0.75),
+        ] {
+            let value = if spec.is_stepped() { raw.round() } else { raw };
+            let what = format!("{} (id {id}) at {value}", spec.name);
+            let text = P::value_to_text(id, value).unwrap_or_else(|| panic!("{what}: no text"));
+            let back = P::text_to_value(id, &text)
+                .unwrap_or_else(|| panic!("{what}: its own text {text:?} is refused"));
+            if spec.is_stepped() {
+                assert_eq!(back, value, "{what}: text {text:?} reads as another step");
+            }
+            // What a host stores is `back` clamped to the range: it must show the same text.
+            let stored = back.clamp(spec.min, spec.max);
+            assert_eq!(
+                P::value_to_text(id, stored).as_deref(),
+                Some(text.as_str()),
+                "{what}: text {text:?} reads as {back}, which shows differently"
+            );
+        }
+    }
 }
 
 impl<S: PluginParams, A> Instance<S, A> {
@@ -237,10 +370,9 @@ impl<S: PluginParams, A> Instance<S, A> {
         })
     }
 
-    /// Either thread; only `set_value` (the plugin's `process` picks the
-    /// new values up itself). A NaN or infinite value is dropped; the
-    /// plugins clamp finite ones where they read them. No range clamp
-    /// here: `spec` may allocate, and this may run on the audio thread.
+    /// Either thread; only `apply_value` (the plugin's `process` picks the
+    /// new values up itself). A NaN or infinite value is
+    /// dropped; the plugins clamp a continuous one where they read it.
     unsafe extern "C" fn params_flush(
         plugin: *const ClapPlugin,
         in_events: *const ClapInputEvents,
@@ -249,7 +381,7 @@ impl<S: PluginParams, A> Instance<S, A> {
         ffi_guard((), || {
             let shared = Self::shared_of(plugin);
             for (_, param_id, value) in param_values(in_events) {
-                shared.set_value(param_id, value);
+                shared.apply_value(param_id, value);
             }
             shared.after_flush_or_load();
         })
@@ -259,6 +391,7 @@ impl<S: PluginParams, A> Instance<S, A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::apply_f64_values;
     use crate::param_events::test_events::{event, list};
     use clap_abi::{ClapHost, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE};
     use std::ffi::c_void;
@@ -356,5 +489,137 @@ mod tests {
         const T: ParamSpec = ParamSpec::in_module("Time", "Sync", 0.0, 1.0, 1.0).stepped();
         assert_eq!((T.module.as_ref(), T.name.as_ref()), ("Time", "Sync"));
         assert!(T.is_stepped());
+    }
+
+    /// A choice, a switch, a plain stepped value and a number, stored as given.
+    struct Mixed([AtomicU64; 4]);
+    const SHAPES: [&str; 3] = ["Sine", "Saw", "Square"];
+    impl PluginParams for Mixed {
+        const COUNT: u32 = 4;
+        fn spec(id: u32) -> Option<ParamSpec> {
+            Some(match id {
+                0 => ParamSpec::choice("Shape", &SHAPES, 1),
+                1 => ParamSpec::switch("Sync", true),
+                2 => ParamSpec::new("Voices", 1.0, 8.0, 4.0).stepped(),
+                3 => ParamSpec::new("Level", -1.0, 1.0, 0.0),
+                _ => return None,
+            })
+        }
+        fn value(&self, id: u32) -> Option<f64> {
+            self.0
+                .get(id as usize)
+                .map(|v| f64::from_bits(v.load(Ordering::Relaxed)))
+        }
+        fn set_value(&self, id: u32, value: f64) {
+            if let Some(v) = self.0.get(id as usize) {
+                v.store(value.to_bits(), Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn mixed() -> Mixed {
+        Mixed(std::array::from_fn(|_| AtomicU64::new(0)))
+    }
+
+    #[test]
+    fn a_choice_shows_and_parses_its_labels() {
+        assert_eq!(Mixed::value_to_text(0, 2.0).as_deref(), Some("Square"));
+        assert_eq!(Mixed::value_to_text(0, 1.6).as_deref(), Some("Square"));
+        assert_eq!(Mixed::value_to_text(0, 9.0).as_deref(), Some("Square"));
+        assert_eq!(Mixed::text_to_value(0, " saw "), Some(1.0));
+        assert_eq!(Mixed::text_to_value(0, "SQUARE"), Some(2.0));
+        assert_eq!(Mixed::text_to_value(0, "2"), Some(2.0));
+        assert_eq!(
+            Mixed::spec(0).map(|s| (s.min, s.max, s.default)),
+            Some((0.0, 2.0, 1.0))
+        );
+        assert!(Mixed::spec(0).unwrap().is_stepped());
+    }
+
+    #[test]
+    fn a_switch_shows_off_and_on() {
+        assert_eq!(Mixed::value_to_text(1, 0.0).as_deref(), Some("Off"));
+        assert_eq!(Mixed::value_to_text(1, 1.0).as_deref(), Some("On"));
+        assert_eq!(Mixed::text_to_value(1, "on"), Some(1.0));
+        assert_eq!(Mixed::text_to_value(1, "Off"), Some(0.0));
+        assert_eq!(Mixed::spec(1).map(|s| s.default), Some(1.0));
+    }
+
+    #[test]
+    fn a_stepped_value_is_stored_rounded_and_clamped() {
+        let p = mixed();
+        for (sent, stored) in [(3.6, 4.0), (-1.0, 1.0), (99.0, 8.0), (2.4, 2.0)] {
+            // The write a block's events, a flush and a state load all take.
+            p.apply_value(2, sent);
+            assert_eq!(p.value(2), Some(stored), "apply_value({sent})");
+        }
+        p.apply_value(3, 5.5);
+        assert_eq!(p.value(3), Some(5.5), "a number is stored as given");
+
+        // A state load clamps, then writes through the same path.
+        apply_f64_values(&p, &[2.7, 0.0, 3.6, 0.25]);
+        assert_eq!((p.value(0), p.value(2)), (Some(2.0), Some(4.0)));
+        apply_f64_values(&p, &[-3.0, 0.0, 99.0, 0.25]);
+        assert_eq!((p.value(0), p.value(2)), (Some(0.0), Some(8.0)));
+    }
+
+    #[test]
+    fn params_flush_stores_a_stepped_value_rounded() {
+        type Test = Instance<Mixed, ()>;
+        let data = Test::new(std::ptr::null::<ClapHost>(), mixed(), ()).into_plugin_data();
+        let plugin = ClapPlugin {
+            desc: std::ptr::null(),
+            plugin_data: data,
+            init: crate::returns_true,
+            destroy: Test::destroy,
+            activate,
+            deactivate: returns_nothing,
+            start_processing: crate::returns_true,
+            stop_processing: returns_nothing,
+            reset: returns_nothing,
+            process,
+            get_extension: no_extension,
+            on_main_thread: returns_nothing,
+        };
+        let events = vec![event(
+            CLAP_CORE_EVENT_SPACE_ID,
+            CLAP_EVENT_PARAM_VALUE,
+            0,
+            2,
+            3.6,
+        )];
+        let in_events = list(&events);
+        let out_events = ClapOutputEvents {
+            ctx: std::ptr::null_mut(),
+            try_push,
+        };
+        unsafe {
+            (Test::params_ext().flush)(&plugin, &in_events, &out_events);
+            assert_eq!(Test::shared_of(&plugin).value(2), Some(4.0));
+            drop(Box::from_raw(data as *mut Test));
+        }
+    }
+
+    #[test]
+    fn an_unknown_text_is_refused_not_misread() {
+        assert_eq!(Mixed::text_to_value(0, "Triangle"), None);
+        assert_eq!(Mixed::text_to_value(0, "3"), None);
+        assert_eq!(Mixed::text_to_value(0, "1/8"), None);
+        assert_eq!(Mixed::text_to_value(1, ""), None);
+        assert_eq!(Mixed::text_to_value(3, "loud"), None);
+        assert_eq!(Mixed::text_to_value(9, "1"), None);
+    }
+
+    #[test]
+    fn a_plain_stepped_parameter_round_trips_as_an_integer() {
+        assert_eq!(Mixed::value_to_text(2, 5.0).as_deref(), Some("5"));
+        assert_eq!(Mixed::text_to_value(2, "5"), Some(5.0));
+        assert_eq!(Mixed::text_to_value(2, "5 voices"), Some(5.0));
+        assert_eq!(Mixed::value_to_text(3, 0.5).as_deref(), Some("0.50"));
+    }
+
+    #[test]
+    fn the_round_trip_helper_accepts_a_sound_table() {
+        assert_param_text_round_trips::<Mixed>();
     }
 }
