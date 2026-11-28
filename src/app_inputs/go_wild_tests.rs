@@ -243,3 +243,58 @@ fn a_stop_in_the_count_ins_last_block_is_not_followed_by_a_start() {
         assert!(!app.playing, "a Stop was followed by a start");
     });
 }
+
+/// One real GUI frame while a count-in runs: a block, then the recording pass (which polls
+/// the count-in every time).
+fn count_in_then_start(app: &mut SlimphonicApp, driver: &FakeDriver) {
+    let mut frames = 0;
+    while counting_in(app) {
+        frame(app, driver, 1);
+        frames += 1;
+        assert!(frames < 2_000, "the count-in never ended");
+    }
+    for _ in 0..4 {
+        frame(app, driver, 1);
+    }
+}
+
+#[test]
+fn record_with_the_daw_counts_in_then_records() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, driver, idx) = rig("with-daw");
+        let guard = Cleanup(&mut app);
+        let app = &mut *guard.0;
+        let capture = FakeCapture::with_rate(48_000);
+        app.tracks[idx].track.set_input(Some(capture.clone()));
+        app.set_track_arm(idx, ArmState::WithDaw);
+        app.recording = true;
+        app.toggle_playback();
+        assert!(counting_in(app) && !app.playing);
+        count_in_then_start(app, &driver);
+        assert!(app.playing, "the transport started after the count-in");
+        assert!(app.takes.take_running());
+        capture.take.push(&[0.5; 6000]);
+        frame(app, &driver, 2);
+        app.stop_all();
+        frame(app, &driver, 2);
+        crate::app_inputs::take_tests::update_until_no_take(app);
+        assert!(
+            !app.tracks[idx].sample_instances.is_empty(),
+            "the take ended as a clip"
+        );
+    });
+}
+
+#[test]
+fn play_with_count_in_on_play_starts_after_the_count_in() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, driver, _idx) = rig("on-play");
+        let guard = Cleanup(&mut app);
+        let app = &mut *guard.0;
+        app.count_in.on_play = true;
+        app.toggle_playback();
+        assert!(counting_in(app) && !app.playing);
+        count_in_then_start(app, &driver);
+        assert!(app.playing, "the transport started after the count-in");
+    });
+}

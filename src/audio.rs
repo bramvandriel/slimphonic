@@ -1300,11 +1300,12 @@ impl AudioEngine {
     /// Whether a count-in just finished, cleared on read. The GUI's
     /// response is simply to start playback for real (`set_playing(true)`). A finish the
     /// GUI cancelled or stopped since the count-in began (the callback's last block can
-    /// still report it) reads as false.
+    /// still report it) reads as false. The mark is consumed only when a finish is reported:
+    /// the GUI polls every frame, and a poll during the count-in must leave it standing; a
+    /// cancel clears it, so a late finish reads false.
     pub fn take_count_in_finished(&self) -> bool {
-        let finished = self.shared.count_in_finished.swap(false, Ordering::Relaxed);
-        let wanted = self.shared.count_in_wanted.swap(false, Ordering::Relaxed);
-        finished && wanted
+        self.shared.count_in_finished.swap(false, Ordering::Relaxed)
+            && self.shared.count_in_wanted.swap(false, Ordering::Relaxed)
     }
 
     /// What the callback's last block does when it ends a count-in the GUI just cancelled.
