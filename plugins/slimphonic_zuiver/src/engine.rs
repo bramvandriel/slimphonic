@@ -9,11 +9,12 @@
 //! so the outputs never depend on the host's block size.
 
 use crate::correction::{
-    ratio_of, Correction, CorrectionParams, FAST_MAX_CENTS, PRECISE_MAX_CENTS,
+    high_fade, ratio_of, Correction, CorrectionParams, FAST_MAX_CENTS, HIGH_ZONE_ENTER_HZ,
+    HIGH_ZONE_LEAVE_HZ, PRECISE_MAX_CENTS,
 };
 use crate::midi_targets::MidiTargets;
 use crate::ring::EstimateRing;
-use pitch_detect::{Follow, PitchTracker};
+use pitch_detect::{Follow, PitchTracker, CEILING_MARGIN};
 use stretch::pitch::PitchShifter;
 
 /// The most frames a tracker + shifter call takes.
@@ -22,6 +23,9 @@ pub const CHUNK: usize = 1024;
 const FAST_FLOOR_HZ: f32 = 100.0;
 const PRECISE_FLOOR_HZ: f32 = 70.0;
 const CEILING_HZ: f32 = 1000.0;
+/// The highest pitch the tracker reports; the Fast shifter is built for it, so no period the
+/// tracker voices is clamped.
+const TRACKER_EDGE_HZ: f32 = CEILING_HZ * CEILING_MARGIN;
 /// The largest host block the ring is sized for besides the shifters' reach (8192 frames at
 /// 96 kHz). The chunking means a block never has to fit, so this is margin.
 const LARGEST_HOST_BLOCK: usize = 8192;
@@ -73,6 +77,8 @@ pub struct Engine {
     tracker: PitchTracker,
     follow: Follow,
     correction: Correction,
+    /// The voice is above the high zone's entry and has not come back under its exit.
+    high: bool,
     midi: MidiTargets,
     sample_rate: f32,
     shifter: Shifter,
@@ -88,11 +94,11 @@ pub struct Engine {
     latencies: [u32; 2],
 }
 
-fn fast_config(sample_rate: u32, tracker: &PitchTracker) -> psola::Config {
+pub(crate) fn fast_config(sample_rate: u32, tracker: &PitchTracker) -> psola::Config {
     psola::Config {
         sample_rate,
         floor_hz: FAST_FLOOR_HZ,
-        ceiling_hz: CEILING_HZ,
+        ceiling_hz: TRACKER_EDGE_HZ,
         hop_frames: tracker.hop_frames(),
         decimation: tracker.decimation(),
         estimate_lag_frames: tracker.estimate_lag_frames(),
@@ -138,6 +144,7 @@ impl Engine {
             tracker,
             follow: Follow::new(),
             correction: Correction::default(),
+            high: false,
             midi: MidiTargets::new(f64::from(sample_rate)),
             sample_rate: sample_rate as f32,
             shifter,
@@ -171,11 +178,17 @@ impl Engine {
         self.ring.capacity()
     }
 
+    #[cfg(test)]
+    pub fn ring(&self) -> &EstimateRing {
+        &self.ring
+    }
+
     /// Tracker, shifter and ring back to a new engine's state, frames from 0.
     pub fn reset(&mut self) {
         self.tracker.reset();
         self.follow.reset();
         self.correction.reset();
+        self.high = false;
         self.midi.reset();
         match &mut self.shifter {
             Shifter::Fast(s) => s.reset(),
@@ -229,10 +242,31 @@ impl Engine {
             Mode::Precise => PRECISE_MAX_CENTS,
         };
         let ring = &mut self.ring;
-        let (follow, correction, sample_rate) =
-            (&mut self.follow, &mut self.correction, self.sample_rate);
+        let (follow, correction, high, sample_rate) = (
+            &mut self.follow,
+            &mut self.correction,
+            &mut self.high,
+            self.sample_rate,
+        );
         let (midi, lag) = (&self.midi, self.tracker.estimate_lag_frames() as u64);
         self.tracker.process(mono, |e| {
+            // A voiced estimate decides the zone; an unvoiced one (the tracker flipping at its
+            // own edge among them) leaves it alone.
+            if e.voiced {
+                if e.f0_hz > HIGH_ZONE_ENTER_HZ {
+                    *high = true;
+                } else if e.f0_hz < HIGH_ZONE_LEAVE_HZ {
+                    *high = false;
+                }
+            }
+            if *high {
+                // The shifter's exact dry path, and a correction that starts again from
+                // nothing on the way out (its glide from 0, the note chosen afresh).
+                follow.reset();
+                correction.reset();
+                ring.push(e.frame, 1.0, e.f0_hz, false, e.voiced);
+                return;
+            }
             // An estimate is made the moment the newest sample it needed arrived, `lag`
             // frames after the frame it describes: the notes played up to that moment
             // choose its target (a later note cannot be known), so a note-on changes the
@@ -245,7 +279,7 @@ impl Engine {
             // exact-identity path.
             ring.push(
                 e.frame,
-                ratio_of(applied),
+                ratio_of(applied * high_fade(e.f0_hz)),
                 e.f0_hz,
                 followed.current_note.is_some(),
                 e.voiced,

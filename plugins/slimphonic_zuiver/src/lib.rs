@@ -18,6 +18,8 @@ mod correction;
 #[cfg(test)]
 mod correction_tests;
 mod engine;
+#[cfg(test)]
+mod high_zone_tests;
 mod midi_targets;
 #[cfg(test)]
 mod midi_targets_tests;

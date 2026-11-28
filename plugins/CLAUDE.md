@@ -95,6 +95,13 @@ the detector's lag (about 85 ms in Precise, 15 ms in Fast) and the panel's trian
 Known limits, for a maintainer not to rediscover:
 - Fast's floor is 100 Hz (D-F): a voice below it is unvoiced and passes untouched, never tracked at
   its octave. Fast clamps the correction to +-400 cents (D-L); Precise's floor is 70 Hz.
+- No correction above about 940 Hz (A#5), fading out from 830 Hz (G#5): the tracker's edge is
+  1060 Hz and a voice with vibrato there flipped voiced and unvoiced about 11 times a second (a
+  crossfade and reseeded marks each time). `correction::high_fade` scales the applied cents; above
+  950 Hz (`HIGH_ZONE_ENTER_HZ`) until it is under 900 Hz again (`HIGH_ZONE_LEAVE_HZ`) the engine
+  writes the ring unvoiced at ratio 1 (the shifter's exact dry path) and resets `Follow` and
+  `Correction`, so the way out glides from nothing. Fast's shifter is built for the tracker's edge
+  (`CEILING_MARGIN`), not 1000 Hz.
 - The tracker: a fundamental more than about 17 dB under the second harmonic can lock an octave up
   (a test is ignored); a voice with real alternation may lock an octave down, harmless for
   pitch-class correction.

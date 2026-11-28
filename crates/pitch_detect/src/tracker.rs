@@ -45,7 +45,7 @@ const MIN_WINDOW_SECONDS: f32 = 0.004;
 const LAG_MARGIN: f32 = 1.06;
 /// The shortest lag searched is the ceiling's period over this, the floor's 6 % the other
 /// way: a soprano's C6 (1047 Hz) is voiced under a ceiling of 1000.
-const CEILING_MARGIN: f32 = 1.06;
+pub const CEILING_MARGIN: f32 = 1.06;
 
 /// A dip counts at or below this CMNDF depth (YIN's absolute threshold).
 const DIP_THRESHOLD: f32 = 0.12;

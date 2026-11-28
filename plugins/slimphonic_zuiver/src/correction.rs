@@ -45,6 +45,17 @@ const ARRIVAL_RATE: f32 = 5.0;
 /// must not leap the state).
 const MAX_STEP_S: f32 = 0.05;
 
+/// The tracker's upper edge is 1060 Hz and a vibrato of a semitone either way swings a voice
+/// 6 % around its centre, so a voice that sits in the edge's reach flips voiced and unvoiced
+/// there. The correction is therefore faded out from `HIGH_FADE_FROM_HZ` (G#5) to nothing at
+/// `HIGH_FADE_TO_HZ` (A#5), well under the edge, and above `HIGH_ZONE_ENTER_HZ` the voice is
+/// handed over to the untouched signal until it comes back under `HIGH_ZONE_LEAVE_HZ`: the
+/// gap between the two is wider than a vibrato, so the hand-over does not chatter.
+pub const HIGH_FADE_FROM_HZ: f32 = 830.0;
+pub const HIGH_FADE_TO_HZ: f32 = 940.0;
+pub const HIGH_ZONE_ENTER_HZ: f32 = 950.0;
+pub const HIGH_ZONE_LEAVE_HZ: f32 = 900.0;
+
 /// What a correction reads from the parameters, taken once per chunk.
 #[derive(Clone, Copy, Debug)]
 pub struct CorrectionParams {
@@ -118,6 +129,12 @@ fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
     }
     let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// The share of the correction that is kept at the heard pitch `f0_hz`: 1 up to
+/// `HIGH_FADE_FROM_HZ`, 0 from `HIGH_FADE_TO_HZ`.
+pub fn high_fade(f0_hz: f32) -> f32 {
+    1.0 - smoothstep(HIGH_FADE_FROM_HZ, HIGH_FADE_TO_HZ, f0_hz)
 }
 
 /// The shifter's ratio for `cents` of correction.

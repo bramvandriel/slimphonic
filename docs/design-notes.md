@@ -3312,6 +3312,11 @@ within two periods); a note onset obeys Glide; the arrival rule (a quick centre 
 note change, see the open decisions); a chord held into play start ends in that block
 (`NoteInput::live_held`); Zuiver sleeps when idle; Fast works at 16 to 192 kHz.
 
+High notes (H1, Bram 2026-11-28): no correction above about 940 Hz (A#5), faded out from 830 Hz
+(G#5), the voice handed to the untouched signal from 950 Hz until it is under 900 Hz again; it
+ends the tracker's chatter at its 1060 Hz edge (a singer loses the correction on the top octave
+of a soprano's range, not the voice).
+
 Open decisions for the owner (Backlog, `plans/20261109.Backlog.md`):
 - **Fast latency about 20 ms** instead of 30: use the newest stamped estimate instead of waiting for
   the tracker's worst-case lag (R2), pick the mark after the segment length is known (R1) and

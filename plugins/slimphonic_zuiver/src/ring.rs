@@ -51,6 +51,17 @@ impl EstimateRing {
         self.entries.len()
     }
 
+    /// Every live entry, oldest first: `(frame, ratio, f0_hz, voiced, detected)`.
+    #[cfg(test)]
+    pub fn live_entries(&self) -> Vec<(u64, f32, f32, bool, bool)> {
+        (0..self.live_len())
+            .map(|i| {
+                let e = self.live(i);
+                (e.frame, e.ratio, e.f0_hz, e.voiced, e.detected)
+            })
+            .collect()
+    }
+
     /// Appends the estimate stamped `frame` (strictly after the previous one's): the ratio
     /// applied, the pitch, `voiced` (a voice with a note to pull to) and `detected` (a voice).
     pub fn push(&mut self, frame: u64, ratio: f32, f0_hz: f32, voiced: bool, detected: bool) {
