@@ -88,6 +88,12 @@ fn ten_thousand_events_in_one_block_lose_none() {
     plugin.process_events(None, &mut l, &mut r, &list);
     assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
     assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
+    // The notes sound to the end of the event span: a dropped note-on would leave it silent.
+    let span_end = events.last().unwrap().frame() as usize;
+    assert!(
+        (span_end.saturating_sub(100)..span_end).any(|i| l[i].abs() > 0.001 || r[i].abs() > 0.001),
+        "the dense block sounds in its last 100 frames"
+    );
     let quiet = EventList::new(&[]);
     for _ in 0..12 {
         plugin.process_events(None, &mut l, &mut r, &quiet);
@@ -153,6 +159,8 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
             Expression(30, 60, CLAP_NOTE_EXPRESSION_TUNING, 3.0),
             Midi(40, 0xE0, 0, 100),
             On(100, 72, 0.6),
+            Off(150, 60),
+            On(150, 60, 0.5),
             Off(200, 64),
         ],
         1 => vec![
@@ -176,5 +184,5 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
         _ => vec![],
     });
     assert!(l.iter().any(|s| s.abs() > 0.01), "the render sounds");
-    assert_eq!(hash(&l) ^ hash(&r).rotate_left(1), 0xf8f0_ec25_8c39_f871);
+    assert_eq!(hash(&l) ^ hash(&r).rotate_left(1), 0x4bc1_53c9_5a3c_95cf);
 }

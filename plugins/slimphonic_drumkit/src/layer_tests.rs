@@ -1005,6 +1005,12 @@ fn ten_thousand_events_in_one_block_lose_none() {
     plugin.process_events(None, &mut l, &mut r, &list);
     assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
     assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
+    // The notes sound to the end of the event span: a dropped note-on would leave it silent.
+    let span_end = events.last().unwrap().frame() as usize;
+    assert!(
+        (span_end.saturating_sub(100)..span_end).any(|i| l[i].abs() > 0.001 || r[i].abs() > 0.001),
+        "the dense block sounds in its last 100 frames"
+    );
     let quiet = EventList::new(&[]);
     for _ in 0..4 {
         plugin.process_events(None, &mut l, &mut r, &quiet);

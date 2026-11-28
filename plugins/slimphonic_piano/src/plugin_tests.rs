@@ -766,6 +766,8 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
         vec![
             TimedEvent::On(3, 48, 1.0),
             param(PARAM_TREMOLO, 0.7).at(3),
+            TimedEvent::Off(50, 60),
+            TimedEvent::On(50, 60, 0.6),
             param(PARAM_LEVEL, -9.0).at(130),
             TimedEvent::Off(130, 72),
             TimedEvent::Choke(131, 48),
@@ -786,14 +788,18 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
         out.extend_from_slice(&r);
     }
     assert!(out.iter().any(|s| s.abs() > 0.001), "the blocks sound");
-    assert_eq!(hash_bits(&out), 0xd544_fb05_ef6b_cfd1);
+    assert_eq!(hash_bits(&out), 0xb4ba_dc09_5847_869f);
 }
 
 /// `events` (time-sorted, as CLAP delivers them) in one block that allocates nothing, then
 /// blocks of nothing until the release has run out: whether the output is exactly silent.
-/// (Dozens of distinct keys struck within a few frames leave sound hanging in the engine's own
-/// voice stealing, not in the event walk: not this test's subject.)
-fn silent_after(piano: &TestPlugin, events: &[TimedEvent], frames: usize) -> bool {
+/// Also the first block's left and right channels, to check the events sounded. (Keys above 88
+/// have no damper and ring for seconds: a test that wants silence stays at or below key 88.)
+fn silent_after(
+    piano: &TestPlugin,
+    events: &[TimedEvent],
+    frames: usize,
+) -> (bool, Vec<f32>, Vec<f32>) {
     let (mut l, mut r) = (vec![0.0f32; frames], vec![0.0f32; frames]);
     let list = EventList::new(events);
     let allocs = alloc_counter::thread_alloc_count();
@@ -804,11 +810,19 @@ fn silent_after(piano: &TestPlugin, events: &[TimedEvent], frames: usize) -> boo
     );
     assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
     assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
+    let first = (l.clone(), r.clone());
     let quiet = EventList::new(&[]);
     for _ in 0..40 {
         piano.process_events(None, &mut l, &mut r, &quiet);
     }
-    l.iter().chain(&r).all(|&s| s == 0.0)
+    let silent = l.iter().chain(&r).all(|&s| s == 0.0);
+    (silent, first.0, first.1)
+}
+
+/// Whether anything sounds in the 100 frames before `span_end`.
+fn sounds_before(l: &[f32], r: &[f32], span_end: usize) -> bool {
+    let from = span_end.saturating_sub(100);
+    (from..span_end).any(|i| l[i].abs() > 1e-6 || r[i].abs() > 1e-6)
 }
 
 /// Every note-on of a dense block has its note-off in the same block: no event is dropped, so
@@ -823,10 +837,29 @@ fn ten_thousand_events_in_one_block_lose_none() {
         events.push(TimedEvent::Off(frame + 1, key));
     }
     events.sort_by_key(TimedEvent::frame);
+    let span_end = events.last().unwrap().frame() as usize;
+    let (silent, l, r) = silent_after(&new_piano(), &events, 4096);
+    assert!(silent, "a note-off was lost: a voice still sounds");
     assert!(
-        silent_after(&new_piano(), &events, 4096),
-        "a note-off was lost: a voice still sounds"
+        sounds_before(&l, &r, span_end),
+        "the dense block sounds to its last events: a note-on was lost"
     );
+}
+
+/// 60 distinct keys, all with a damper, each struck and released at once: once the release has
+/// run out the output is exactly silent, so a block of 60 or more keys hangs nothing.
+#[test]
+fn sixty_damped_keys_struck_at_once_end_silent() {
+    let mut events = vec![param(PARAM_MECHANICS, 0.0), param(PARAM_RESONANCE, 0.0)];
+    for key in 29..89i16 {
+        events.push(TimedEvent::On(0, key, 0.7));
+    }
+    for key in 29..89i16 {
+        events.push(TimedEvent::Off(200, key));
+    }
+    let (silent, l, r) = silent_after(&new_piano(), &events, 4096);
+    assert!(silent, "a damped key still sounds after its release");
+    assert!(sounds_before(&l, &r, 200), "the keys sounded");
 }
 
 /// A note-off after more events than the old event list held (5,120) still ends its note.
@@ -843,7 +876,7 @@ fn a_note_off_past_the_old_capacity_still_ends_its_note() {
     }
     events.push(TimedEvent::Off(2_000, 60));
     assert!(
-        silent_after(&new_piano(), &events, 4096),
+        silent_after(&new_piano(), &events, 4096).0,
         "the note-off was dropped: the note hangs"
     );
 }

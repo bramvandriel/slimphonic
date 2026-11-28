@@ -54,23 +54,27 @@ impl<P: Iterator<Item = ParamEvent>, N: Iterator<Item = TimedNoteEvent>> Iterato
     type Item = Step;
 
     fn next(&mut self) -> Option<Step> {
-        let time = match (self.params.peek(), self.notes.peek()) {
+        // Late and early events are clamped before they are compared, so a parameter and a note
+        // that both land on one frame keep the parameter-first rule whatever their raw times.
+        let (rendered, end) = (self.rendered, self.frame_count);
+        let clamp = |time: u32| (time as usize).clamp(rendered, end);
+        let param_at = self.params.peek().map(|p| clamp(p.0));
+        let note_at = self.notes.peek().map(|n| clamp(n.0));
+        let at = match (param_at, note_at) {
             (None, None) => {
                 // The rest of the block.
                 let from = std::mem::replace(&mut self.rendered, self.frame_count);
                 return (self.frame_count > from).then_some(Step::Render(from..self.frame_count));
             }
-            (Some(p), Some(n)) => p.0.min(n.0),
-            (Some(p), None) => p.0,
-            (None, Some(n)) => n.0,
+            (Some(p), Some(n)) => p.min(n),
+            (Some(t), None) | (None, Some(t)) => t,
         };
-        let at = (time as usize).clamp(self.rendered, self.frame_count);
         if at > self.rendered {
             let from = std::mem::replace(&mut self.rendered, at);
             return Some(Step::Render(from..at));
         }
         // Everything up to this event is rendered: the event is next.
-        if self.params.peek().is_some_and(|p| p.0 == time) {
+        if param_at == Some(at) {
             let (_, id, value) = self.params.next()?;
             Some(Step::Param(id, value))
         } else {
@@ -174,6 +178,14 @@ mod tests {
         assert_eq!(tags(&steps), [None, Some(7), Some(1060), None]);
         assert_eq!(steps[0], Step::Render(0..10));
         assert_eq!(steps[3], Step::Render(10..32));
+    }
+
+    #[test]
+    fn of_two_events_clamped_to_the_block_end_the_parameter_comes_first() {
+        // Both are stamped past the end and land on frame 20; the note's raw time is earlier.
+        let events = vec![param(99, 1), note(CLAP_EVENT_NOTE_ON, 30, 60)];
+        let steps = walk(&events, 20);
+        assert_eq!(tags(&steps), [None, Some(1), Some(1060)]);
     }
 
     #[test]

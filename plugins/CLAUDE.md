@@ -118,12 +118,12 @@ The host schedules every event sample-accurately (root `CLAUDE.md`,
   lazily, a parameter before a note at one frame, nothing collected or capped; the Triadic
   Synth, the Piano, the Drum Kit and the Sampler walk with it: the Sampler too applies a
   parameter change at its frame, the output gain per rendered range; an event stamped out
-  of order is applied late, so a test's event list is time-sorted as CLAP delivers it). For an effect's parameters the walk is
-  `clap_plugin_support::SegmentWalker` over the sorted `ParamEvents`: each
+  of order is applied late, so a test's event list is time-sorted as CLAP delivers it). For an
+  effect's parameters the walk is `clap_plugin_support::SegmentWalker` over the sorted `ParamEvents`: each
   segment hands back the events to apply (`set_value` each, then re-derive
   everything computed from the atomics) and the frames to render after them.
-  Every bundled effect uses it; the EQ hands each segment's events to its bands on the segment's first
-  frame, and renders a segment longer than its scratch buffers in chunks. Setting
+  Every bundled effect uses it; the EQ hands each segment's events to its bands on the segment's
+  first frame, and renders a segment longer than its scratch buffers in chunks. Setting
   every atomic before the loop, then re-deriving at event times, does not work:
   the atomics already hold the block's last values, so the change lands at
   frame 0. Proof: `clap_test_host::assert_param_step_lands_on_its_frame`
