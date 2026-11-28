@@ -805,6 +805,30 @@ fn output_pitches(out: &[f32], latency: usize) -> Vec<(f64, f64)> {
 }
 
 #[test]
+fn fast_is_untouched_by_the_slew_limit() {
+    // Fast's output bits for the sung line, hashed (FNV-1a), as they were before Precise's
+    // slew limit existed.
+    let seconds = LINE_NOTE_SECONDS * LINE.len() as f64 + 0.3;
+    let x = vowel_at(SRF, (SRF * seconds) as usize, |t| midi_hz(sung_line(t)));
+    let p = plugin();
+    set(&p, &[(PARAM_MODE, 0.0)]);
+    restart(&p, SRF);
+    set(
+        &p,
+        &[
+            (PARAM_NOTES, LINE_NOTES),
+            (PARAM_MIDI, 0.0),
+            (PARAM_VIBRATO, 0.0),
+            (PARAM_GLIDE, 25.0),
+        ],
+    );
+    let hash = mono(&x, &p).iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+        (h ^ u64::from(v.to_bits())).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    assert_eq!(hash, 0x4ae9_a3f8_af8d_a97e, "{hash:#x}");
+}
+
+#[test]
 fn a_sung_style_line_is_corrected_in_fast_and_in_precise() {
     let seconds = LINE_NOTE_SECONDS * LINE.len() as f64 + 0.3;
     let x = vowel_at(SRF, (SRF * seconds) as usize, |t| midi_hz(sung_line(t)));

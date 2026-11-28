@@ -3313,6 +3313,8 @@ within two periods); a note onset obeys Glide; the arrival rule (a quick centre 
 note change, see the open decisions); a chord held into play start ends in that block
 (`NoteInput::live_held`); Zuiver sleeps when idle; Fast works at 16 to 192 kHz.
 
+Precise's slew limit (Bram 2026-11-28): the applied correction changes by at most 700 cents per second (`PRECISE_MAX_CENTS_PER_S`; a semitone takes 143 ms, a hard-tuned 50 cent vibrato is only partly followed), because overlapping 85 ms blocks cancel across a faster change; lowest 5 ms level on a high glide with vibrato 0.55 / 0.74 -> 0.83 / 0.85 (hard-tune / defaults). Fast has no limit.
+
 High notes (H1, Bram 2026-11-28): no correction above about 940 Hz (A#5), faded out from 830 Hz
 (G#5), the voice handed to the untouched signal from 950 Hz until it is under 900 Hz again; it
 ends the tracker's chatter at its 1060 Hz edge (a singer loses the correction on the top octave

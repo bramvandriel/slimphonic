@@ -4,6 +4,7 @@
 
 use crate::correction::{
     high_fade, ratio_of, Correction, CorrectionParams, FAST_MAX_CENTS, HIGH_FADE_FROM_HZ,
+    PRECISE_MAX_CENTS_PER_S,
 };
 use crate::engine::{fast_config, Engine, Heard, Mode};
 use crate::ring::EstimateRing;
@@ -192,7 +193,7 @@ fn precise_keeps_its_level_on_a_high_glide_with_vibrato() {
     // block to block.
     let x = vowel(2 * RATE as usize, |t| vibrato(600.0 + 150.0 * t, 50.0, t));
     let (from, to) = (RATE as usize / 2, RATE as usize * 13 / 10);
-    for (name, glide, hold, bar) in [("hard-tune", 0.0, 0.0, 0.5), ("defaults", 25.0, 30.0, 0.7)] {
+    for (name, glide, hold, bar) in [("hard-tune", 0.0, 0.0, 0.8), ("defaults", 25.0, 30.0, 0.8)] {
         let r = run_with(
             Mode::Precise,
             &x,
@@ -202,6 +203,45 @@ fn precise_keeps_its_level_on_a_high_glide_with_vibrato() {
         println!("{name}: lowest 5 ms level {lo:.3}, highest {hi:.3}");
         assert!(lo > bar, "{name}: lowest level {lo}");
     }
+}
+
+#[test]
+fn precise_limits_how_fast_its_correction_changes() {
+    // A voice on A3 that jumps a semitone up under a set of A alone, Glide 0: the target step
+    // is 100 cents at once, and the ratio written to the ring must ramp at the limit.
+    let x = vowel(RATE as usize, |t| {
+        if t < 0.5 {
+            220.0
+        } else {
+            220.0 * 2f64.powf(1.0 / 12.0)
+        }
+    });
+    let p = CorrectionParams::new(1 << 9, 0.0, 100.0, 0.0, 100.0, 0.0);
+    let r = run_with(Mode::Precise, &x, &p);
+    let cents = |ratio: f32| 1200.0 * ratio.log2();
+    let mut fastest = 0.0f32;
+    let mut last = None;
+    for pair in r.estimates.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if a.3 && b.3 {
+            let dt = (b.0 - a.0) as f32 / RATE as f32;
+            fastest = fastest.max((cents(b.1) - cents(a.1)).abs() / dt);
+        }
+        if b.3 {
+            last = Some(cents(b.1));
+        }
+    }
+    println!("fastest change of the written ratio: {fastest:.0} cents/s");
+    assert!(
+        fastest <= PRECISE_MAX_CENTS_PER_S * 1.001,
+        "changed at {fastest} cents/s"
+    );
+    assert!(
+        fastest > 0.9 * PRECISE_MAX_CENTS_PER_S,
+        "never ramped: {fastest}"
+    );
+    let last = last.unwrap();
+    assert!((last + 100.0).abs() < 8.0, "ended {last} cents");
 }
 
 #[test]
@@ -280,7 +320,14 @@ fn below_the_fade_nothing_changes() {
             rms: 0.1,
         };
         let followed = follow.step(&e, p.notes, p.notes, p.hold);
-        let applied = correction.step(frame, RATE as f32, &followed, &p, FAST_MAX_CENTS);
+        let applied = correction.step(
+            frame,
+            RATE as f32,
+            &followed,
+            &p,
+            FAST_MAX_CENTS,
+            f32::INFINITY,
+        );
         if detected {
             assert_eq!(
                 ratio.to_bits(),

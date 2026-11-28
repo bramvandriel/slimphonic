@@ -13,6 +13,14 @@ use pitch_detect::Followed;
 pub const FAST_MAX_CENTS: f32 = 400.0;
 /// Precise has no clamp of its own; its shifter holds the ratio to its range.
 pub const PRECISE_MAX_CENTS: f32 = 2400.0;
+/// How fast Precise's applied correction may change, in cents per second. Overlapping blocks
+/// (85 ms each) cannot stay coherent across a faster change: they partly cancel. Measured on a
+/// vowel gliding 600 to 950 Hz with a 50 cent vibrato, lowest 5 ms level at Glide 0 / at the
+/// defaults: none 0.55 / 0.74, 1200 0.79 / 0.78, 800 0.78 / 0.82, 700 0.83 / 0.85, 600 0.85 / 0.86.
+/// A semitone takes 143 ms at 700.
+pub const PRECISE_MAX_CENTS_PER_S: f32 = 700.0;
+/// Fast has no limit on its rate.
+pub const FAST_MAX_CENTS_PER_S: f32 = f32::INFINITY;
 
 /// Pitch classes, bit 0 = C.
 pub const ALL_NOTES: u16 = 0xFFF;
@@ -120,6 +128,8 @@ pub struct Correction {
     held_s: f32,
     /// Seconds left of the quick centre after a moved note change.
     arriving_s: f32,
+    /// The last value returned, the start of the next step's slew.
+    out: f32,
 }
 
 /// 0 at `lo` and below, 1 at `hi` and above, smooth between; a step at `lo` when `hi <= lo`.
@@ -149,7 +159,8 @@ impl Correction {
 
     /// The correction in cents (to add to the heard pitch) for the estimate stamped `frame`
     /// that [`pitch_detect::Follow`] gave `followed`, limited to `max_cents` each way (the
-    /// Mode's clamp). 0 without a note.
+    /// Mode's clamp), and moving at most `max_cents_per_s` (an infinite one is no limit; a
+    /// note's first estimate starts from 0). 0 without a note.
     pub fn step(
         &mut self,
         frame: u64,
@@ -157,6 +168,7 @@ impl Correction {
         followed: &Followed,
         params: &CorrectionParams,
         max_cents: f32,
+        max_cents_per_s: f32,
     ) -> f32 {
         let Some(note) = followed.current_note else {
             self.reset();
@@ -185,6 +197,7 @@ impl Correction {
                 glide: 0.0,
                 held_s: 0.0,
                 arriving_s: 0.0,
+                out: 0.0,
             };
         } else {
             if followed.note_changed && note != self.last_note {
@@ -236,10 +249,19 @@ impl Correction {
         let smooth = self.glide + (params.vibrato - 1.0) * wobble;
         let snap = (params.glide_ms / SNAP_BELOW_MS).clamp(0.0, 1.0);
         let applied = params.amount * (snap * smooth - (1.0 - snap) * d);
-        if applied.is_finite() {
+        let applied = if applied.is_finite() {
             applied.clamp(-max_cents, max_cents)
         } else {
             0.0
-        }
+        };
+        // The slew limits the correction itself; the engine's high-zone fade then scales it
+        // at the voice's own pace.
+        self.out = if max_cents_per_s.is_finite() {
+            let step = max_cents_per_s * dt;
+            self.out + (applied - self.out).clamp(-step, step)
+        } else {
+            applied
+        };
+        self.out
     }
 }

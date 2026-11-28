@@ -9,8 +9,8 @@
 //! so the outputs never depend on the host's block size.
 
 use crate::correction::{
-    high_fade, ratio_of, Correction, CorrectionParams, FAST_MAX_CENTS, HIGH_ZONE_ENTER_HZ,
-    HIGH_ZONE_LEAVE_HZ, PRECISE_MAX_CENTS,
+    high_fade, ratio_of, Correction, CorrectionParams, FAST_MAX_CENTS, FAST_MAX_CENTS_PER_S,
+    HIGH_ZONE_ENTER_HZ, HIGH_ZONE_LEAVE_HZ, PRECISE_MAX_CENTS, PRECISE_MAX_CENTS_PER_S,
 };
 use crate::midi_targets::MidiTargets;
 use crate::ring::EstimateRing;
@@ -237,9 +237,9 @@ impl Engine {
             *m = 0.5 * (l + r);
         }
 
-        let max_cents = match self.mode {
-            Mode::Fast => FAST_MAX_CENTS,
-            Mode::Precise => PRECISE_MAX_CENTS,
+        let (max_cents, max_cents_per_s) = match self.mode {
+            Mode::Fast => (FAST_MAX_CENTS, FAST_MAX_CENTS_PER_S),
+            Mode::Precise => (PRECISE_MAX_CENTS, PRECISE_MAX_CENTS_PER_S),
         };
         let ring = &mut self.ring;
         let (follow, correction, high, sample_rate) = (
@@ -274,7 +274,14 @@ impl Engine {
             let ahead = (e.frame + lag) as i64 - midi.frame() as i64;
             let (attract, keep) = midi.masks_at(ahead).unwrap_or((params.notes, params.notes)); // None: MIDI Off;
             let followed = follow.step(&e, attract, keep, params.hold);
-            let applied = correction.step(e.frame, sample_rate, &followed, params, max_cents);
+            let applied = correction.step(
+                e.frame,
+                sample_rate,
+                &followed,
+                params,
+                max_cents,
+                max_cents_per_s,
+            );
             // No note (unvoiced, or an empty set) is no correction: the shifter takes its
             // exact-identity path.
             ring.push(

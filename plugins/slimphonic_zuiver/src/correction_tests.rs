@@ -3,6 +3,7 @@
 
 use crate::correction::{
     ratio_of, Correction, CorrectionParams, FAST_MAX_CENTS, PRECISE_MAX_CENTS,
+    PRECISE_MAX_CENTS_PER_S,
 };
 use pitch_detect::{Estimate, Follow, Followed};
 use std::f64::consts::TAU;
@@ -108,7 +109,8 @@ fn run_gapped(
                 rms: 0.1,
             };
             let followed = follow.step(&e, p.notes, p.notes, p.hold);
-            let applied = correction.step(frame, rate as f32, &followed, &p, max_cents);
+            let applied =
+                correction.step(frame, rate as f32, &followed, &p, max_cents, f32::INFINITY);
             Hop {
                 t,
                 pitch,
@@ -212,7 +214,10 @@ fn a_target_change_under_a_steady_voice_glides_over_speed() {
             } else {
                 followed(69, -30.0, false)
             };
-            applied.push((i * hop, c.step(i * hop, 48_000.0, &f, &p, 1000.0)));
+            applied.push((
+                i * hop,
+                c.step(i * hop, 48_000.0, &f, &p, 1000.0, f32::INFINITY),
+            ));
         }
         let at = 3 * 48_000;
         let from = applied.iter().rev().find(|a| a.0 < at).unwrap().1;
@@ -532,6 +537,56 @@ fn the_correction_is_the_same_at_44100_48000_and_96000() {
     assert!(settled < 1.5, "{settled}");
 }
 
+/// Steps one note with the voice `cents` off it from the first estimate, one per 128 frames,
+/// at Glide 0 and Precise's limit; the applied correction after each.
+fn onset_run(cents: f32, estimates: u64) -> Vec<f32> {
+    let p = params(
+        ONLY_A,
+        Knobs {
+            speed: 0.0,
+            ..DEFAULTS
+        },
+    );
+    let mut c = Correction::default();
+    (0..estimates)
+        .map(|i| {
+            c.step(
+                i * 128,
+                48_000.0,
+                &followed(57, cents, i == 0),
+                &p,
+                PRECISE_MAX_CENTS,
+                PRECISE_MAX_CENTS_PER_S,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_note_onset_in_precise_ramps_from_zero() {
+    let applied = onset_run(100.0, 100);
+    assert_eq!(applied[0], 0.0);
+    // 128 frames at 48 kHz is 2.667 ms: 1.87 cents per estimate at 700 cents/s.
+    let per_estimate = PRECISE_MAX_CENTS_PER_S * 128.0 / 48_000.0;
+    assert!((applied[1] + per_estimate).abs() < 1e-3, "{}", applied[1]);
+    assert!(applied[99] < -100.0 + 1e-3 && applied[99] > -100.0 - 1e-3);
+    let arrived = applied.iter().position(|a| *a <= -99.99).unwrap();
+    println!(
+        "100 cents reached at estimate {arrived} ({:.0} ms)",
+        arrived as f32 * 2.667
+    );
+    assert!((50..=56).contains(&arrived), "{arrived}");
+}
+
+#[test]
+fn precise_moves_its_applied_correction_at_most_its_limit_per_estimate() {
+    let applied = onset_run(-100.0, 100);
+    let per_estimate = PRECISE_MAX_CENTS_PER_S * 128.0 / 48_000.0;
+    for pair in applied.windows(2) {
+        assert!((pair[1] - pair[0]).abs() <= per_estimate + 1e-3);
+    }
+}
+
 #[test]
 fn hostile_deviations_and_parameters_give_no_correction() {
     let p = params(ONLY_A, DEFAULTS);
@@ -546,6 +601,7 @@ fn hostile_deviations_and_parameters_give_no_correction() {
             &followed(57, cents, false),
             &p,
             400.0,
+            f32::INFINITY,
         );
         assert!(
             applied.is_finite() && applied.abs() <= 400.0,
@@ -558,7 +614,10 @@ fn hostile_deviations_and_parameters_give_no_correction() {
         note_changed: true,
         voicing_ended: true,
     };
-    assert_eq!(c.step(10_000, 48_000.0, &none, &p, 400.0), 0.0);
+    assert_eq!(
+        c.step(10_000, 48_000.0, &none, &p, 400.0, f32::INFINITY),
+        0.0
+    );
     // A non-finite knob is its safe value: Vibrato 100, the rest 0.
     let bad = CorrectionParams::new(u32::MAX, f32::NAN, f32::NAN, f32::NAN, f32::NAN, f32::NAN);
     assert_eq!(
