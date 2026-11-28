@@ -13,7 +13,11 @@ pub(crate) const SNAP_PERIODS: f32 = 0.25;
 pub(crate) const CORR_HALF_PERIODS: f32 = 0.4;
 /// How far past the mark the window reaches, in periods: far enough to hold the pulse the mark
 /// sits on (a window ending at the mark would see only what rings before it, and place the
-/// mark by the rounding of that).
+/// mark by the rounding of that) and about a cycle of the first formant's ringing after it
+/// (0.12 to 0.33 periods for 300 to 800 Hz formants on 100 to 200 Hz voices). The search
+/// reach, and with it the latency, grows with this past 0.22: that is the longest window
+/// that costs nothing, and the best of 0.18 to 0.22 on breathy and jittery vowels over 12
+/// noise seeds (`marks_on_a_breathy_vowel_do_not_hunt`).
 const CORR_AHEAD_PERIODS: f32 = 0.22;
 /// The full-rate pass searches this many lags either side of the coarse winner: the coarse
 /// search steps `decimation` frames, so the true lag lies up to half a step from its winner.

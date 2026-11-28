@@ -73,7 +73,7 @@ decisions: `docs/design-notes.md`, "Zuiver pitch-correct".
 Order per chunk (at most `Engine::chunk()` frames: 1024, or the tracker's `max_call_frames` when
 lower; the output never depends on the host's block size, 16 to 192 kHz): mono sum -> tracker ->
 each estimate through `Follow` (the note) and `Correction` (the glide, the target set read at the
-moment the estimate was made, so a played note is heard about 15 ms later in Fast, 85 ms in Precise)
+moment the estimate was made, so a played note is heard about 5 ms later in Fast, 85 ms in Precise; a low voice's correction lands later, up to about 11 ms at 100 Hz, 2.5 ms at 200 Hz and none above about 414 Hz, because the grain spacing is decided one period before the grain sounds)
 -> `EstimateRing` -> shifter with a lookup `input frame -> (ratio, f0, voiced)` over the ring. The
 ring's contract: stamps strictly increase, a frame between two stamps takes the NEWER estimate, a
 frame no estimate covers (past the newest, before the first, older than the window) reads

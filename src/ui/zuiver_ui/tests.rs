@@ -1003,7 +1003,7 @@ fn pane_of(rig: &Rig, title: &str) -> egui::Rect {
 #[test]
 fn the_mode_pills_sit_side_by_side_and_the_pane_keeps_its_width_in_both_modes() {
     let mut widths = Vec::new();
-    for (mode, latency, text) in [(0.0, 1440, "latency 30 ms"), (1.0, 5136, "latency 107 ms")] {
+    for (mode, latency, text) in [(0.0, 970, "latency 20 ms"), (1.0, 5136, "latency 107 ms")] {
         let slot = slot();
         control(&slot, "Mode").value.set(mode);
         slot.latency
