@@ -201,6 +201,41 @@ fn a_master_effects_midi_source_survives_save_and_reload() {
     });
 }
 
+/// "This track" (an effect's MIDI source is its own track) survives save and reload, the id
+/// remapped onto the reloaded track, which then has a listener.
+#[test]
+fn an_effects_own_track_midi_pick_survives_save_and_reload() {
+    crate::settings::with_temp_config_home(|| {
+        let on_fake = || {
+            let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+            let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+            SlimphonicApp::new(egui::Context::default(), Some(engine), None)
+        };
+        let mut app = on_fake();
+        let track = app.add_track(InstrumentKind::Bus);
+        app.tracks[track].kind = crate::TrackKind::Instrument;
+        let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
+        let info = crate::clap_host::plugins_in_file(&path)
+            .expect("the bundled gate scans")
+            .remove(0);
+        let chain = app.tracks[track].track.clone();
+        app.add_effect_to_chain(
+            &chain.effects,
+            &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+        );
+        chain.effects.snapshot()[0].set_midi_source(Some(app.tracks[track].id));
+
+        let dir = empty_dir("own_track_midi_source");
+        app.save_project_as(dir.clone()).expect("save as");
+        let mut reopened = on_fake();
+        reopened.open_project(dir.clone()).expect("open");
+        let back = reopened.tracks[0].track.effects.snapshot();
+        assert_eq!(back[0].midi_source(), Some(reopened.tracks[0].id));
+        assert_eq!(reopened.tracks[0].track.note_listeners(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    });
+}
+
 /// Opening a project replaces the Master chain instead of stacking the
 /// loaded slots under the old ones.
 #[test]

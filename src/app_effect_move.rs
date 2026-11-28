@@ -197,10 +197,10 @@ impl SlimphonicApp {
         // A slot in a MIDI effects chain takes no sidechain and no MIDI source.
         let takes_sources = to.role() == effects::EffectRole::Audio;
         let sidechain = takes_sources
-            .then(|| self.connectable_source(SlotInput::Sidechain, &original, target))
+            .then(|| self.connectable_source(SlotInput::Sidechain, &original, from, target))
             .flatten();
         let midi = takes_sources
-            .then(|| self.connectable_source(SlotInput::Midi, &original, target))
+            .then(|| self.connectable_source(SlotInput::Midi, &original, from, target))
             .flatten();
 
         let saved = self.capture_effect(&original);
@@ -241,6 +241,11 @@ impl SlimphonicApp {
             let Some(source) = source else {
                 continue;
             };
+            if target == RouteTarget::Track(source) {
+                // "This track": the notes of the track the copy sits on, no rope.
+                copy.set_source(kind, Some(source));
+                continue;
+            }
             let added = self.connect_route(source, target, 0.0);
             if self.routes_between(source, target) {
                 copy.set_source(kind, Some(source));
@@ -277,12 +282,15 @@ impl SlimphonicApp {
     }
 
     /// The track `original` takes its input of `kind` from, if the copy on
-    /// `target` can keep it: not the target itself, not downstream of it
-    /// (that would loop), and a kind the input offers.
+    /// `target` can keep it: not downstream of it (that would loop) and a kind the input
+    /// offers. A note source that is the original's own track ("This track") becomes the
+    /// target's own track when that plays notes, and is dropped otherwise; a note source that
+    /// is the target itself is its own track too.
     fn connectable_source(
         &self,
         kind: SlotInput,
         original: &effects::EffectSlot,
+        from: EffectChainId,
         target: RouteTarget,
     ) -> Option<u64> {
         let source = match kind {
@@ -291,6 +299,18 @@ impl SlimphonicApp {
         }?;
         if !offers(kind, self.kind_of(source)?) {
             return None;
+        }
+        if kind == SlotInput::Midi {
+            let own = from.track_id() == Some(source);
+            if own || target == RouteTarget::Track(source) {
+                return match target {
+                    RouteTarget::Track(to) => self
+                        .kind_of(to)
+                        .is_some_and(|k| k.plays_notes())
+                        .then_some(to),
+                    RouteTarget::Master => None,
+                };
+            }
         }
         match target {
             RouteTarget::Master => Some(source),
@@ -494,10 +514,35 @@ mod tests {
         gate.set_midi_source(Some(bus_id));
         assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
         assert_eq!(r.slots(track(b)).pop().unwrap().midi_source(), None);
-        // Nor the target itself.
+        // The target itself is its own track ("This track"): no rope.
         gate.set_midi_source(Some(b));
         assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
-        assert_eq!(r.slots(track(b)).pop().unwrap().midi_source(), None);
+        assert_eq!(r.slots(track(b)).pop().unwrap().midi_source(), Some(b));
+        assert!(!r.app.routes_between(b, RouteTarget::Track(b)));
+    }
+
+    #[test]
+    fn this_track_means_the_new_tracks_own_notes_after_a_copy_or_a_move() {
+        let (mut r, [a, b, _]) = rig();
+        let gate = r.slots(track(a))[1].clone();
+        gate.set_midi_source(Some(a));
+        assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
+        let copy = r.slots(track(b)).pop().unwrap();
+        assert_eq!(copy.midi_source(), Some(b), "the new track's own notes");
+        assert!(!r.app.routes_between(a, RouteTarget::Track(b)), "no rope");
+        assert_eq!(gate.midi_source(), Some(a), "the original keeps its own");
+        // A track that plays no notes, and Master, cannot keep it.
+        let bus = r.app.add_track(InstrumentKind::Bus);
+        let bus_id = r.app.tracks[bus].id;
+        assert!(r.app.copy_effect_to(track(a), gate.id, track(bus_id)));
+        assert_eq!(r.slots(track(bus_id)).pop().unwrap().midi_source(), None);
+        assert!(r
+            .app
+            .copy_effect_to(track(a), gate.id, EffectChainId::Master));
+        let master = r.app.effect_chain(EffectChainId::Master).unwrap();
+        assert_eq!(master.snapshot().pop().unwrap().midi_source(), None);
+        assert!(r.app.move_effect_to(track(a), gate.id, track(b)));
+        assert_eq!(r.slots(track(b)).pop().unwrap().midi_source(), Some(b));
     }
 
     #[test]

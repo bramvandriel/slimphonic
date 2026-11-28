@@ -1188,6 +1188,16 @@ Bus, Group and Automation tracks are not. Instruments are not offered MIDI
 from ropes in the interface; the code does not block it
 (`TapEvent::replay`'s test feeds an Instrument track from another's log).
 
+**"This track"** (Bram, 2026-11-28). On a track that plays notes (`TrackKind::plays_notes`: Instrument,
+Midi) the MIDI-in list's first entry after None is "This track": the effect takes the notes its own
+track plays, live keys and clips, after the track's MIDI effects. It is stored as the slot's `midi`
+source with the track's own id (no new field), needs no rope (`sync_midi_inputs` keeps it and counts
+the track as a listener; `render_track`'s `note_lookup` accepts the owner), and is aligned like any
+source (`slot_late` less the MIDI chain's lateness). Copying or moving the effect to another track
+makes it that track's own notes when it plays notes, else the pick is dropped. A Midi track has no
+audio effects, so there it exists only in the list's rules. A Group is not offered (its own notes are
+those of its members' clips).
+
 An effect slot has inputs from tracks: `EffectSlot::sidechain` and
 `EffectSlot::midi`, each a `SlotSource { id, cleared }` (`effects.rs`) with
 shared helpers (`get`, `set`, `disconnect_from`, `relink_target`,

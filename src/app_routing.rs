@@ -994,6 +994,36 @@ mod tests {
         });
     }
 
+    /// "This track" is the slot's own track as its MIDI source: no rope is needed, a route
+    /// commit keeps it and counts the track as its listener, and a track that plays no notes
+    /// loses it.
+    #[test]
+    fn an_own_track_pick_needs_no_rope_and_counts_its_track_as_a_listener() {
+        crate::settings::with_temp_config_home(|| {
+            let mut rig = rig();
+            let a_idx = idx(&rig.app, rig.a);
+            rig.app.tracks[a_idx].kind = crate::TrackKind::Instrument;
+            let a_track = rig.app.tracks[a_idx].track.clone();
+            let own = gate_slot_on(&mut rig.app, &a_track.effects);
+            own.set_midi_source(Some(rig.a));
+            let x_track = rig.app.tracks[idx(&rig.app, rig.x)].track.clone();
+            let bus = gate_slot_on(&mut rig.app, &x_track.effects);
+            bus.set_midi_source(Some(rig.x));
+            rig.app.stage_routes();
+            assert_eq!(own.midi_source(), Some(rig.a));
+            assert_eq!(listeners(&rig.app, rig.a), 1);
+            assert_eq!(bus.midi_source(), None, "a Bus plays no notes of its own");
+
+            rig.app.set_routes(vec![(rig.a, Vec::new())]);
+            assert_eq!(own.midi_source(), Some(rig.a), "no route to anything");
+            assert_eq!(listeners(&rig.app, rig.a), 1);
+            own.set_midi_source(None);
+            rig.app.stage_routes();
+            assert_eq!(listeners(&rig.app, rig.a), 0);
+            rig.app.graceful_shutdown_plugins();
+        });
+    }
+
     /// Erasing the rope (here `remove_route` under a checkpoint, what the
     /// eraser does) clears the pick on the next route commit; one undo
     /// brings the rope and the pick back.

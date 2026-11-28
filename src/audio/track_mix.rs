@@ -1100,11 +1100,11 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         }
         // The notes a slot takes from another track: only from a track
         // that routes to this one (the rope is the route), is not muted
-        // and is listened to.
+        // and is listened to; or this track's own, logged above before its chain runs.
         let routed_here = ctx.out_edges;
         let mut note_lookup = |source_id: u64, scratch: &mut Vec<crate::note_log::TapEvent>| {
             let src = tracks.iter().position(|t| t.id() == source_id)?;
-            if !routed_here[src].contains(&i) {
+            if src != i && !routed_here[src].contains(&i) {
                 return None;
             }
             copy_note_log(&tracks[src], ctx.block_serial, scratch, dropouts)

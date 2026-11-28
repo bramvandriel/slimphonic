@@ -169,6 +169,31 @@ fn the_midi_rows_hold_only_instrument_tracks() {
     );
 }
 
+/// "This track" is the first row after None on an Instrument or a Midi track's MIDI list, never
+/// on a Recording, Sample, Bus or Master one, and never in the sidechain list.
+#[test]
+fn the_midi_rows_start_with_this_track_only_for_a_track_that_plays_notes() {
+    let rows = |kind: TrackKind, owner: RouteTarget, input| {
+        let picks = vec![pick(9, kind, &[]), pick(1, TrackKind::Instrument, &[9])];
+        let selection = SidechainSelection::None;
+        let rows = slot_source_rows(&picks, owner, input, &selection);
+        rows.contains(&SidechainRow::OwnTrack)
+            .then(|| rows.iter().position(|r| *r == SidechainRow::OwnTrack))
+    };
+    let own = RouteTarget::Track(9);
+    for kind in [TrackKind::Instrument, TrackKind::Midi] {
+        assert_eq!(rows(kind, own, SlotInput::Midi), Some(Some(1)), "{kind:?}");
+    }
+    for kind in [TrackKind::Recording, TrackKind::Sample, TrackKind::Bus] {
+        assert_eq!(rows(kind, own, SlotInput::Midi), None, "{kind:?}");
+    }
+    assert_eq!(
+        rows(TrackKind::Instrument, RouteTarget::Master, SlotInput::Midi),
+        None
+    );
+    assert_eq!(rows(TrackKind::Instrument, own, SlotInput::Sidechain), None);
+}
+
 #[test]
 fn a_new_sidechain_input_adds_a_silent_route_and_the_source_in_one_undo_step() {
     let path = crate::plugin_library::bundled_clap("slimphonic_wummsgeber", "wummsgeber.clap");

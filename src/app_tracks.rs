@@ -2651,13 +2651,20 @@ impl SlimphonicApp {
     /// The rope is the route for MIDI: clears every slot's MIDI source whose
     /// track no longer routes to the slot's owner (flagged, so undo of the
     /// route's removal brings the pick back with it), and tells each source
-    /// track how many slots listen to it. Runs with every route commit.
+    /// track how many slots listen to it. A track that plays notes is the source of
+    /// its own effects without a rope ("This track"). Runs with every route commit.
     pub(crate) fn sync_midi_inputs(&self) {
         let routes_to = |source: u64, owner: RouteTarget| {
             self.tracks
                 .iter()
                 .find(|t| t.id == source)
-                .is_some_and(|t| t.route_targets.iter().any(|e| e.target == owner))
+                .is_some_and(|t| {
+                    if owner == RouteTarget::Track(source) {
+                        t.kind.plays_notes()
+                    } else {
+                        t.route_targets.iter().any(|e| e.target == owner)
+                    }
+                })
         };
         let mut listeners: Vec<(u64, u32)> = Vec::new();
         let mut visit = |owner: RouteTarget, slots: &[Arc<effects::EffectSlot>]| {

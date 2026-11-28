@@ -4,7 +4,8 @@ use super::*;
 
 /// The wrapper bar's "Sidechain: [source]" or "MIDI in: [source]" dropdown
 /// (`kind`): which track feeds this slot's sidechain, or sends it notes.
-/// The MIDI one lists only Instrument tracks (a Schrittmacher on one
+/// The MIDI one starts with "This track" when the effect's own track plays notes, then lists
+/// the Instrument tracks routed in (a Schrittmacher on one
 /// qualifies), has no "(not routed)" row (a pick without its rope is
 /// cleared, `sync_midi_inputs`), and says "New MIDI input:". The sidechain
 /// one lists the tracks routed into `owner`, then
@@ -31,6 +32,7 @@ pub(super) fn draw_slot_source_picker(
     if let (SlotInput::Midi, SidechainSelection::NotRouted(_)) = (kind, &selection) {
         selection = SidechainSelection::None;
     }
+    let own = own_note_source(picks, owner, kind);
     let rows = slot_source_rows(picks, owner, kind, &selection);
     let warn = ui.visuals().warn_fg_color;
     let weak = ui.visuals().weak_text_color();
@@ -44,6 +46,9 @@ pub(super) fn draw_slot_source_picker(
     let not_routed_text =
         |t: &SidechainPick| egui::RichText::new(format!("{} (not routed)", t.name)).color(warn);
     let (selected_text, selected_color) = match selection {
+        SidechainSelection::None if own.is_some() && current == own => {
+            (THIS_TRACK.to_string(), None)
+        }
         SidechainSelection::None => ("None".to_string(), None),
         SidechainSelection::Routed(t) => (t.name.clone(), t.color),
         SidechainSelection::NotRouted(t) => (format!("{} (not routed)", t.name), Some(warn)),
@@ -67,6 +72,7 @@ pub(super) fn draw_slot_source_picker(
         .iter()
         .map(|row| match row {
             SidechainRow::None => PickerItem::new("None", current.is_none()),
+            SidechainRow::OwnTrack => PickerItem::new(THIS_TRACK, current == own),
             SidechainRow::Routed(t) | SidechainRow::New(t) => {
                 PickerItem::new(pick_text(t), current == Some(t.id))
             }
@@ -100,6 +106,10 @@ pub(super) fn draw_slot_source_picker(
             steps.push(EffectStep::Source(slot.id, kind, current));
             slot.set_source(kind, Some(t.id))
         }
+        Some(SidechainRow::OwnTrack) => {
+            steps.push(EffectStep::Source(slot.id, kind, current));
+            slot.set_source(kind, own)
+        }
         Some(SidechainRow::New(t)) => new_source = Some(t.id),
         _ => {}
     }
@@ -112,6 +122,7 @@ pub(super) fn draw_slot_source_picker(
             for (row, rect) in rows.iter().zip(probed.unwrap_or_default()) {
                 match row {
                     SidechainRow::None => record_sidechain_probe(ui.ctx(), None, rect),
+                    SidechainRow::OwnTrack => record_sidechain_probe(ui.ctx(), own, rect),
                     SidechainRow::Routed(t) | SidechainRow::New(t) => {
                         record_sidechain_probe(ui.ctx(), Some(t.id), rect)
                     }
@@ -121,10 +132,11 @@ pub(super) fn draw_slot_source_picker(
         }
     }
     let hover = match (kind, selection) {
-        (SlotInput::Midi, _) => "Instrument tracks routed into this one send it their \
-              notes, in step with its audio. A track under \"New MIDI input\" gets \
-              a silent (0 %) route into this one when picked; erasing the cable \
-              clears the choice."
+        (SlotInput::Midi, _) => "\"This track\" sends this effect the notes its own track plays, \
+              live keys and clips, after the track's MIDI effects. Instrument tracks routed \
+              into this one send theirs, in step with its audio. A track under \"New MIDI \
+              input\" gets a silent (0 %) route into this one when picked; erasing the \
+              cable clears the choice."
             .to_string(),
         (_, SidechainSelection::NotRouted(t)) => format!(
             "{} still feeds this sidechain but is no longer routed into this \
@@ -398,6 +410,23 @@ pub(super) fn slot_source_options(
         .collect()
 }
 
+/// The row naming the effect's own track as its note source.
+const THIS_TRACK: &str = "This track";
+
+/// The track id "This track" stands for: the owner itself, when it plays notes and the input is
+/// MIDI. The pick is stored as that track's id, like any other source.
+fn own_note_source(
+    picks: &[SidechainPick],
+    owner: crate::RouteTarget,
+    kind: SlotInput,
+) -> Option<u64> {
+    let crate::RouteTarget::Track(id) = owner else {
+        return None;
+    };
+    let plays = picks.iter().any(|t| t.id == id && offers(kind, t.kind));
+    (kind == SlotInput::Midi && plays).then_some(id)
+}
+
 /// Whether a track of `track_kind` can be a source of `kind`: the sidechain
 /// takes any audio-making track, MIDI only the kinds that play notes (Groups are
 /// not offered in v1).
@@ -429,6 +458,8 @@ fn slot_source_new(
 #[derive(Debug, PartialEq)]
 pub(super) enum SidechainRow<'a> {
     None,
+    /// The effect's own track (notes only).
+    OwnTrack,
     Routed(&'a SidechainPick),
     /// The selected source that is no longer routed in; only to read.
     NotRouted(&'a SidechainPick),
@@ -446,12 +477,16 @@ pub(super) fn slot_source_rows<'a>(
     selection: &SidechainSelection<'a>,
 ) -> Vec<SidechainRow<'a>> {
     let mut rows = vec![SidechainRow::None];
+    let has_own = own_note_source(picks, owner, kind).is_some();
+    if has_own {
+        rows.push(SidechainRow::OwnTrack);
+    }
     let options = slot_source_options(picks, owner, kind);
     rows.extend(options.iter().map(|&t| SidechainRow::Routed(t)));
     if let SidechainSelection::NotRouted(t) = selection {
         rows.push(SidechainRow::NotRouted(t));
     }
-    if options.is_empty() {
+    if options.is_empty() && !has_own {
         rows.push(SidechainRow::NoneYet);
     }
     let new = slot_source_new(picks, owner, kind);

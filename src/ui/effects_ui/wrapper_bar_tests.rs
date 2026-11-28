@@ -1003,6 +1003,53 @@ mod gui_scale {
         assert!(text_rect(&out, "Loops").is_some());
     }
 
+    /// "This track" heads the MIDI-in list of an effect on a track that plays notes, picking it
+    /// stores the owner's own id as the source and the closed dropdown names it; the sidechain
+    /// list has no such entry.
+    #[test]
+    fn this_track_heads_the_midi_in_list_and_sets_the_owners_own_id() {
+        let (slot, picks) = sidechain_setup();
+        let ctx = crate::fonts::context();
+        let open = |ctx: &egui::Context, kind| {
+            let (_, combo, _) = source_frame(ctx, &slot, &picks, DOCKED, vec![], kind);
+            for pressed in [true, false] {
+                source_frame(
+                    ctx,
+                    &slot,
+                    &picks,
+                    DOCKED,
+                    press(combo.center(), pressed),
+                    kind,
+                );
+            }
+            source_frame(ctx, &slot, &picks, DOCKED, vec![], kind).2
+        };
+        let out = open(&ctx, SlotInput::Midi);
+        let own = text_rect(&out, "This track").expect("offered");
+        let kick = text_rect(&out, "Kick").expect("routed in");
+        assert!(own.center().y < kick.center().y, "first after None");
+        for pressed in [true, false] {
+            source_frame(
+                &ctx,
+                &slot,
+                &picks,
+                DOCKED,
+                press(own.center(), pressed),
+                SlotInput::Midi,
+            );
+        }
+        assert_eq!(slot.midi_source(), Some(1));
+        let (_, _, closed) = source_frame(&ctx, &slot, &picks, DOCKED, vec![], SlotInput::Midi);
+        assert!(
+            text_rect(&closed, "This track").is_some(),
+            "shown as the pick"
+        );
+
+        let ctx2 = crate::fonts::context();
+        let out = open(&ctx2, SlotInput::Sidechain);
+        assert!(text_rect(&out, "This track").is_none());
+    }
+
     /// The colour `text` was laid out in.
     fn text_color(out: &egui::FullOutput, text: &str) -> Option<egui::Color32> {
         let mut found = None;
