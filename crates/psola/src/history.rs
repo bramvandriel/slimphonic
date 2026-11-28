@@ -51,7 +51,10 @@ impl PlaybackSource for View<'_> {
 }
 
 /// The decimator's group delay in decimated samples, rounded up (three Butterworth stages at
-/// 0.35 of the decimated rate delay 1.93 samples at any sample rate).
+/// 0.35 of the decimated rate delay 1.93 samples at any sample rate). The history is filled
+/// by whole calls up to the tracker's newest true frame, which trails the input by that
+/// delay; `decimated_at` reads only samples at least this far behind the shifter's own
+/// newest frame, so a sample is there however short the calls were (whole and cut agree).
 const DECIMATED_LAG_SAMPLES: u64 = 2;
 
 pub(crate) struct History {

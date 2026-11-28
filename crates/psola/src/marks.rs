@@ -91,7 +91,8 @@ pub(crate) fn next_mark(h: &History, prev: f64, period: f32) -> f64 {
     let half_d = (half / dec).max(2);
     let anchor = prev.round() as i64;
     let anchor_d = (anchor + dec / 2) / dec;
-    let mut best = (f32::MIN, None);
+    // Start at zero: no positive correlation (silence, anti-phase) leaves the nominal mark.
+    let mut best = (0.0f32, None);
     for lag in (step - spread) / dec..=(step + spread + dec - 1) / dec {
         let s = ncc(
             |k| h.decimated_at(anchor_d + k),

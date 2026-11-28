@@ -13,6 +13,20 @@
 //!
 //! Real-time: everything is sized in [`Shifter::new`]; `process` allocates nothing and its
 //! output does not depend on how the stream is cut into blocks.
+//!
+//! Calls: the caller feeds the tracker and then the shifter the same frames, in calls of at
+//! most [`Config::max_call_frames`] (`PitchTracker::max_call_frames()`), so the tracker's
+//! decimated history reaches back to the previous call. A longer call is a `debug_assert!`
+//! failure in debug builds and a zero-filled gap in the coarse mark search in release.
+//! The lookup is asked, in order, about every frame the grains and marks need, so it must be
+//! a pure function of the frame for frames the tracker has already stamped; a frame between
+//! two stamps takes the newer estimate (`pitch_detect`'s module doc).
+//!
+//! Delay of the voiced path: the latency, plus a constant-per-seed offset within plus or
+//! minus half a period, because each output grain takes the mark nearest its nominal input
+//! position and a mark is repeated or skipped whenever the ratio is not 1 (inherent to
+//! PSOLA). The 5 ms voicing crossfade mixes the voiced and the unvoiced stream, whose copies
+//! of the input are offset by up to that much.
 
 mod history;
 mod marks;
@@ -31,16 +45,8 @@ pub const MAX_CORRECTION_CENTS: f32 = 400.0;
 /// Character's range in semitones, either way.
 pub const MAX_CHARACTER_ST: f32 = 6.0;
 
-/// The frames the tracker's newest estimate lags the input by, in periods of the floor: its
-/// analysed span is centred about this far behind its newest sample (the acquiring window
-/// plus the longest lag, halved: 1.47), the decimator's group delay included.
-const ESTIMATE_LAG_PERIODS: f32 = 1.5;
 /// The cubic interpolator reads two frames past the one it floors to.
 const CUBIC_AHEAD: u64 = 2;
-/// Input frames to subtract from the decimated history's stamp. 0: the tracker's
-/// `decimated_history` already returns the true input frame of its newest sample (its
-/// decimator's group delay subtracted, as `Estimate::frame` does).
-const DECIMATED_STAMP_DELAY_FRAMES: u64 = 0;
 const CROSSFADE_SECONDS: f32 = 0.005;
 /// Half an unvoiced grain, and how far its centre may jitter, as a share of that half.
 const UNVOICED_HALF_SECONDS: f32 = 0.004;
@@ -59,6 +65,10 @@ pub struct Config {
     pub hop_frames: usize,
     /// `PitchTracker::decimation()`.
     pub decimation: usize,
+    /// `PitchTracker::estimate_lag_frames()`: how far its newest stamp trails the input.
+    pub estimate_lag_frames: usize,
+    /// `PitchTracker::max_call_frames()`: the longest call `process` accepts.
+    pub max_call_frames: usize,
 }
 
 impl Config {
@@ -82,8 +92,7 @@ fn output_periods(cfg: &Config) -> (f64, f64) {
 
 /// The frames the newest estimate trails the newest input by, hop included.
 fn lookup_lag_frames(cfg: &Config) -> u64 {
-    let (_, pmax) = cfg.periods();
-    (ESTIMATE_LAG_PERIODS * pmax).ceil() as u64 + cfg.hop_frames as u64
+    cfg.estimate_lag_frames as u64 + cfg.hop_frames as u64
 }
 
 /// The two bounds the latency is the larger of, in frames: what the lookup needs, and what
@@ -122,8 +131,8 @@ pub struct Input<'a> {
     pub left: &'a [f32],
     pub right: &'a [f32],
     /// `PitchTracker::decimated_history()` after the tracker has processed these frames. It
-    /// must reach back to the previous call's end, so keep a call's frames under the
-    /// history's length (a gap reads as silence for the coarse search only).
+    /// must reach back to the previous call's end, which holds while a call's frames are at
+    /// most [`Config::max_call_frames`] (a gap reads as silence for the coarse search only).
     pub decimated: &'a [f32],
     /// The input frame of the newest decimated sample (the second value of the same call).
     pub decimated_newest_frame: u64,
@@ -141,6 +150,9 @@ struct Grain {
     /// The input frame of the grain's centre, and the output frame it lands on.
     m: f64,
     t_c: f64,
+    /// The read speed (`2^(Character / 12)`) the grain started with: a Character change
+    /// leaves the grains already sounding alone and shapes the next ones.
+    a: f64,
 }
 
 /// Two grains crossing over one segment: the first falls and the second rises over the
@@ -157,14 +169,14 @@ struct Pair {
 }
 
 impl Pair {
-    fn sample(&self, h: &History, filtered: bool, a: f64, t: u64) -> [f32; 2] {
+    fn sample(&self, h: &History, t: u64) -> [f32; 2] {
         if !self.active {
             return [0.0; 2];
         }
         let tf = t as f64;
         let u = ((tf - self.start) / (self.end - self.start)).clamp(0.0, 1.0);
         let w = (0.5 - 0.5 * (PI * u).cos()) as f32;
-        let read = |g: Grain| h.read(g.m + a * (tf - g.t_c), filtered);
+        let read = |g: Grain| h.read(g.m + g.a * (tf - g.t_c), g.a > 1.0);
         match (self.cur.map(read), self.next.map(read)) {
             (Some(c), Some(n)) => [(1.0 - w) * c[0] + w * n[0], (1.0 - w) * c[1] + w * n[1]],
             // The first grain after a gap has no rising half, the last no falling one:
@@ -198,6 +210,7 @@ pub struct Shifter {
     l_max: f64,
     latency: u64,
     lookup_lag: u64,
+    max_call: usize,
     decimation: usize,
     crossfade_step: f32,
     unvoiced_half: f64,
@@ -206,7 +219,10 @@ pub struct Shifter {
     voiced: Pair,
     unvoiced: Pair,
     rng: XorShift64Star,
-    last_period: f32,
+    /// The period of the newest lookup that had a usable f0, held through unvoiced frames
+    /// (the voiced stream's grains go on at it while it fades out). The lookups run in
+    /// frame order whatever the block cut, so what it holds does not depend on the cut.
+    held_period: f32,
     gain: f32,
     character_bits: u32,
     a: f64,
@@ -240,6 +256,7 @@ impl Shifter {
             l_max,
             latency,
             lookup_lag: lookup_lag_frames(&cfg),
+            max_call: cfg.max_call_frames,
             decimation: cfg.decimation.max(1),
             crossfade_step: 1.0 / (CROSSFADE_SECONDS * sr),
             unvoiced_half: (UNVOICED_HALF_SECONDS * sr).round() as f64,
@@ -248,7 +265,7 @@ impl Shifter {
             voiced: Pair::default(),
             unvoiced: Pair::default(),
             rng: XorShift64Star::new(JITTER_SEED),
-            last_period: pmax,
+            held_period: pmax,
             gain: 0.0,
             character_bits: 0f32.to_bits(),
             a: 1.0,
@@ -259,6 +276,11 @@ impl Shifter {
         self.latency as usize
     }
 
+    /// The longest call `process` accepts (the tracker's, as given in the `Config`).
+    pub fn max_call_frames(&self) -> usize {
+        self.max_call
+    }
+
     /// Back to the state of a new shifter; frames count from 0 again.
     pub fn reset(&mut self) {
         self.h.reset();
@@ -266,7 +288,7 @@ impl Shifter {
         self.voiced = Pair::default();
         self.unvoiced = Pair::default();
         self.rng = XorShift64Star::new(JITTER_SEED);
-        self.last_period = self.pmax;
+        self.held_period = self.pmax;
         self.gain = 0.0;
         self.set_character(0.0);
     }
@@ -284,17 +306,19 @@ impl Shifter {
             .min(input.right.len())
             .min(out_l.len())
             .min(out_r.len());
-        let stamp = input
-            .decimated_newest_frame
-            .saturating_sub(DECIMATED_STAMP_DELAY_FRAMES);
-        self.h.ingest(input.decimated, stamp);
+        debug_assert!(
+            n <= self.max_call,
+            "a call of {n} frames is past max_call_frames {}",
+            self.max_call
+        );
+        self.h.ingest(input.decimated, input.decimated_newest_frame);
         self.set_character(input.character_st);
         for i in 0..n {
             self.h.push(input.left[i], input.right[i]);
             let t = self.h.newest();
             self.step_voiced(lookup, t);
             self.step_unvoiced(t);
-            let v = self.voiced.sample(&self.h, self.a > 1.0, self.a, t);
+            let v = self.voiced.sample(&self.h, t);
             let u = self.unvoiced_sample(t);
             self.fade(lookup, t);
             let g = self.gain;
@@ -328,7 +352,6 @@ impl Shifter {
             2f64.powf(st as f64 / 12.0)
         };
         self.h.retune(anti_alias(self.a as f32, self.sample_rate));
-        self.unvoiced = Pair::default();
     }
 
     /// The lookup at `frame`, sanitised.
@@ -336,7 +359,7 @@ impl Shifter {
         let (ratio, f0, voiced) = lookup(frame);
         let have_period = f0.is_finite() && f0 > 0.0;
         if have_period {
-            self.last_period = (self.sample_rate / f0).clamp(self.pmin, self.pmax);
+            self.held_period = (self.sample_rate / f0).clamp(self.pmin, self.pmax);
         }
         let voiced = voiced && have_period;
         let ratio = if voiced && ratio.is_finite() && ratio > 0.0 {
@@ -346,7 +369,7 @@ impl Shifter {
         };
         Look {
             ratio,
-            period: self.last_period,
+            period: self.held_period,
             voiced,
         }
     }
@@ -361,7 +384,7 @@ impl Shifter {
             q: 0,
             l,
             voiced: false,
-            period: self.last_period,
+            period: self.held_period,
         };
         for _ in 0..passes {
             let q = start + l - self.latency as f64;
@@ -421,7 +444,7 @@ impl Shifter {
                 let t_c = tf + plan.l;
                 self.voiced = Pair {
                     cur: None,
-                    next: Some(Grain { m, t_c }),
+                    next: Some(Grain { m, t_c, a: self.a }),
                     start: tf,
                     end: t_c,
                     active: true,
@@ -448,7 +471,7 @@ impl Shifter {
         if plan.voiced || self.gain > 0.0 {
             let m = self.choose_mark(plan.q, plan.period);
             let t_c = start + plan.l;
-            self.voiced.next = Some(Grain { m, t_c });
+            self.voiced.next = Some(Grain { m, t_c, a: self.a });
             self.voiced.end = t_c;
         } else {
             self.voiced.next = None;
@@ -461,6 +484,8 @@ impl Shifter {
     /// unvoiced stream is the delayed input itself).
     fn step_unvoiced(&mut self, t: u64) {
         if self.a == 1.0 {
+            // The stream is the delayed input; a pair left over would restart from the past.
+            self.unvoiced = Pair::default();
             return;
         }
         let tf = t as f64;
@@ -478,6 +503,7 @@ impl Shifter {
         let grain = Grain {
             m: t_c - self.latency as f64 + jitter,
             t_c,
+            a: self.a,
         };
         self.unvoiced = Pair {
             cur: self.unvoiced.next,
@@ -496,7 +522,7 @@ impl Shifter {
                 None => [0.0; 2],
             };
         }
-        self.unvoiced.sample(&self.h, self.a > 1.0, self.a, t)
+        self.unvoiced.sample(&self.h, t)
     }
 
     /// Moves the crossfade toward the voicing of the input frame now being output.

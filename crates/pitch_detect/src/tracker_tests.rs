@@ -853,3 +853,51 @@ fn bench_one_hop() {
         );
     }
 }
+
+#[test]
+fn the_call_and_lag_limits_are_the_stated_values_at_each_rate_and_floor() {
+    // (rate, floor, max_call_frames, estimate_lag_frames), as the doc comments state them.
+    for (sr, floor, call, lag) in [
+        (44_100, 100.0, 1320, 668),
+        (44_100, 70.0, 1888, 952),
+        (48_000, 100.0, 1436, 726),
+        (48_000, 70.0, 2056, 1036),
+        (96_000, 100.0, 2872, 1452),
+        (96_000, 70.0, 4112, 2072),
+    ] {
+        let t = PitchTracker::new(sr, floor, 1000.0);
+        assert_eq!(
+            (t.max_call_frames(), t.estimate_lag_frames()),
+            (call, lag),
+            "{sr} Hz, floor {floor}"
+        );
+    }
+}
+
+#[test]
+fn no_stamp_trails_the_input_by_more_than_the_estimate_lag() {
+    for floor in FLOORS {
+        for sr in [44_100u32, 48_000, 96_000] {
+            let rate = sr as f32;
+            // A voice that starts, leaps, glides and stops, so the windows acquire and track.
+            let len = (rate * 1.5) as usize;
+            let x = voice_at(rate, len, &[1.0, 0.5, 0.3], |i| {
+                if i < len / 3 {
+                    130.0
+                } else {
+                    130.0 * 2f32.powf((i - len / 3) as f32 / rate * 0.4)
+                }
+            });
+            let mut t = PitchTracker::new(sr, floor, 1000.0);
+            let mut worst = 0i64;
+            for (i, &s) in x.iter().enumerate() {
+                t.process(&[s], |e| worst = worst.max(i as i64 - e.frame as i64));
+            }
+            println!(
+                "{sr} Hz, floor {floor}: worst trail {worst} of {}",
+                t.estimate_lag_frames()
+            );
+            assert!(worst <= t.estimate_lag_frames() as i64, "{worst}");
+        }
+    }
+}

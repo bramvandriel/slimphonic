@@ -251,6 +251,26 @@ impl PitchTracker {
         (&self.hist[..self.fill], newest)
     }
 
+    /// The longest `process` call, in input frames, after which `decimated_history` still
+    /// reaches back to the end of the previous call: the history keeps at least the
+    /// acquiring span (3 floor periods) after every call, and a call adds at most one
+    /// sample per `decimation` frames. A consumer of the history (the Fast shifter) chunks
+    /// tracker-then-shifter at or under this. At floor 100 / 70 Hz: 1320 / 1888 frames at
+    /// 44.1 kHz, 1436 / 2056 at 48 kHz, 2872 / 4112 at 96 kHz.
+    pub fn max_call_frames(&self) -> usize {
+        (self.hist.len() / 4 - 1) * self.decimation
+    }
+
+    /// The most input frames by which the newest estimate's stamp trails the newest input
+    /// frame at the moment the estimate is made: the analysed span's centre is that far
+    /// behind its newest sample (the acquiring window plus the longest lag, halved), and the
+    /// decimator's group delay comes on top. Estimates arrive every `hop_frames()`, which a
+    /// consumer adds itself.
+    pub fn estimate_lag_frames(&self) -> usize {
+        let span = (self.acquire_window + self.tau_max) as f32;
+        ((span - 1.0) * 0.5 * self.decimation as f32 + self.group_delay).ceil() as usize
+    }
+
     fn push(&mut self, y: f32) {
         if self.fill == self.hist.len() {
             let keep = self.hist.len() / 4;

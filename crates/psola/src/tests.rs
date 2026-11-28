@@ -1,4 +1,6 @@
 use super::*;
+use crate::history::History;
+use crate::marks::next_mark;
 use pitch_detect::PitchTracker;
 use std::cell::Cell;
 use std::f64::consts::TAU;
@@ -25,6 +27,8 @@ fn config(tracker: &PitchTracker, sr: u32, floor: f32) -> Config {
         ceiling_hz: 1000.0,
         hop_frames: tracker.hop_frames(),
         decimation: tracker.decimation(),
+        estimate_lag_frames: tracker.estimate_lag_frames(),
+        max_call_frames: tracker.max_call_frames(),
     }
 }
 
@@ -52,6 +56,18 @@ impl Rig {
         lookup: Lookup,
         chunk: usize,
     ) -> (Vec<f32>, Vec<f32>) {
+        self.run_with(left, right, &|_| character_st, lookup, chunk)
+    }
+
+    /// As `run`, with Character taken from `character_at(first frame of the call)`.
+    fn run_with(
+        &mut self,
+        left: &[f32],
+        right: &[f32],
+        character_at: &dyn Fn(usize) -> f32,
+        lookup: Lookup,
+        chunk: usize,
+    ) -> (Vec<f32>, Vec<f32>) {
         let (mut ol, mut or) = (vec![0.0; left.len()], vec![0.0; left.len()]);
         let mut from = 0;
         while from < left.len() {
@@ -65,7 +81,7 @@ impl Rig {
                     right: &right[from..to],
                     decimated,
                     decimated_newest_frame: newest,
-                    character_st,
+                    character_st: character_at(from),
                 },
                 lookup,
                 &mut ol[from..to],
@@ -264,22 +280,50 @@ fn character_moves_the_envelope() {
     }
 }
 
+/// The output's RMS in each 5 ms window from `from` on, in dB re the mean of those windows.
+fn window_levels_db(out: &[f32], from: usize) -> Vec<f64> {
+    let window = SR as usize / 200;
+    let rms: Vec<f64> = out[from..]
+        .chunks_exact(window)
+        .map(|w| (w.iter().map(|&s| s as f64 * s as f64).sum::<f64>() / window as f64).sqrt())
+        .collect();
+    let mean = rms.iter().sum::<f64>() / rms.len() as f64;
+    rms.iter().map(|&r| db(r / mean)).collect()
+}
+
 #[test]
-fn overlap_add_ripple_is_under_half_a_db_at_character_6() {
-    let dc = vec![0.5f32; SR as usize];
-    for st in [-6.0f32, 6.0] {
-        for ratio in [0.8f32, 1.0, 1.25] {
-            let look = move |_: u64| (ratio, 140.0, true);
-            let (out, _) = rig().run(&dc, &dc, st, &look, CHUNK);
-            let steady = &out[20_000..];
-            let (lo, hi) = steady
-                .iter()
-                .fold((f32::MAX, f32::MIN), |(l, h), &s| (l.min(s), h.max(s)));
-            let ripple = db((hi / lo) as f64);
-            println!("{st:+} st, ratio {ratio}: ripple {ripple:.6} dB");
-            assert!(ripple < 0.5 && lo > 0.0, "ripple {ripple} dB");
-        }
+fn overlap_add_of_white_noise_holds_its_level_within_the_stated_db_across_period_and_ratio_steps() {
+    // The dry noise's own 5 ms windows (240 frames) wander by this much around their mean;
+    // the shifter must add no more than `EXTRA_DB` to it (measured 1.2 dB: two uncorrelated grains
+    // sum to 3 dB less power at a crossover when the ratio is not 1).
+    const EXTRA_DB: f64 = 1.5;
+    let x = noise(SR as usize * 3, 11);
+    let control = window_levels_db(&x, 20_000)
+        .iter()
+        .fold(0.0f64, |m, d| m.max(d.abs()));
+    // The period steps every 0.2 s and the ratio every 0.13 s, in input frames.
+    let f0s = [100.0f32, 140.0, 200.0, 300.0, 500.0, 140.0];
+    let ratios = [0.8f32, 1.0, 1.25, 1.0, 0.9, 1.1];
+    let look = move |f: u64| {
+        (
+            ratios[(f / 6240) as usize % ratios.len()],
+            f0s[(f / 9600) as usize % f0s.len()],
+            true,
+        )
+    };
+    let mut worst = 0.0f64;
+    for st in [-6.0f32, 0.0, 6.0] {
+        let (out, _) = rig().run(&x, &x, st, &look, CHUNK);
+        let ripple = window_levels_db(&out, 20_000)
+            .iter()
+            .fold(0.0f64, |m, d| m.max(d.abs()));
+        println!("Character {st:+}: worst 5 ms window {ripple:.2} dB from the mean (dry noise {control:.2} dB)");
+        worst = worst.max(ripple);
     }
+    assert!(
+        worst < control + EXTRA_DB,
+        "{worst} dB against {control} dB"
+    );
 }
 
 #[test]
@@ -496,57 +540,73 @@ fn the_output_stays_finite_and_under_plus_12_db_for_any_ratio_period_and_voicing
     println!("loudest output {worst:.3} (full-scale input)");
 }
 
-#[test]
-fn an_octave_slip_held_for_8_hops_stays_bounded() {
+/// A 200 Hz pulse train whose lookup says `wrong` Hz for 8 hops: the output's peak during the
+/// slip against the steady peak, and how far the pulse spacing after recovery is from the
+/// expected one (the input period over `ratio`).
+fn octave_slip(ratio: f32, wrong: f32) -> (f32, f64) {
     let f0 = 200.0;
     let period = SR as f64 / f0;
     let x = pulses(f0, 60_000, flat);
     let hop = 128u64;
     let slip_from = 30_000u64;
     let slip_to = slip_from + 8 * hop;
-    let mut level_ratio = Vec::new();
-    for wrong in [100.0f32, 400.0] {
-        let look = move |f: u64| {
-            let f0_est = if (slip_from..slip_to).contains(&f) {
-                wrong
-            } else {
-                f0 as f32
-            };
-            (1.0f32, f0_est, true)
+    let out_period = period / ratio as f64;
+    let look = move |f: u64| {
+        let f0_est = if (slip_from..slip_to).contains(&f) {
+            wrong
+        } else {
+            f0 as f32
         };
-        let mut rig = rig();
-        let d = rig.latency();
-        let (out, _) = rig.run(&x, &x, 0.0, &look, CHUNK);
-        assert!(out.iter().all(|s| s.is_finite()));
-        let reference = out[20_000..28_000]
-            .iter()
-            .fold(0.0f32, |m, s| m.max(s.abs()));
-        let peak =
-            |from: usize, to: usize| out[from..to].iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        let during = peak(
-            slip_from as usize + d,
-            slip_to as usize + d + 2 * period as usize,
-        );
-        // Two periods after the lookup corrects.
-        let after_from = slip_to as usize + d + 2 * period as usize;
-        let p = pulse_positions(&out[after_from..after_from + 12_000]);
-        let intervals: Vec<f64> = p.windows(2).map(|w| w[1] - w[0]).collect();
-        let worst_interval = intervals
-            .iter()
-            .fold(0.0f64, |m, i| m.max((i - period).abs()));
-        println!(
-            "lookup says {wrong} Hz for 8 hops: peak {:.2}x the steady peak ({:.1} dB), \
-             pulse spacing after recovery within {worst_interval:.2} frames of {period:.0}",
-            during / reference,
-            db((during / reference) as f64)
-        );
+        (ratio, f0_est, true)
+    };
+    let mut rig = rig();
+    let d = rig.latency();
+    let (out, _) = rig.run(&x, &x, 0.0, &look, CHUNK);
+    assert!(out.iter().all(|s| s.is_finite()));
+    let peak = |from: usize, to: usize| out[from..to].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let reference = peak(20_000, 28_000);
+    let during = peak(
+        slip_from as usize + d,
+        slip_to as usize + d + 2 * period as usize,
+    );
+    // Two periods after the lookup corrects.
+    let after_from = slip_to as usize + d + 2 * period as usize;
+    let p = pulse_positions(&out[after_from..after_from + 12_000]);
+    let worst_interval = p
+        .windows(2)
+        .fold(0.0f64, |m, w| m.max((w[1] - w[0] - out_period).abs()));
+    println!(
+        "ratio {ratio}, lookup says {wrong} Hz for 8 hops: peak {:.2}x the steady peak ({:.1} dB), \
+         pulse spacing after recovery within {worst_interval:.2} frames of {out_period:.1}",
+        during / reference,
+        db((during / reference) as f64)
+    );
+    (during / reference, worst_interval)
+}
+
+#[test]
+fn an_octave_slip_held_for_8_hops_stays_bounded_and_recovers_at_ratio_1_and_at_ratio_1_26() {
+    for (ratio, wrong) in [(1.0f32, 100.0f32), (1.0, 400.0), (1.26, 100.0)] {
+        let (level, worst_interval) = octave_slip(ratio, wrong);
         // A period-doubled (or halved) grain train sums grains of two periods' content: at
         // most twice a pulse's amplitude where two pulses coincide.
-        assert!(during <= 2.0 * reference, "{during} vs steady {reference}");
-        assert!(worst_interval < 2.0, "not recovered: {worst_interval}");
-        level_ratio.push(during / reference);
+        assert!(
+            level <= 2.0,
+            "ratio {ratio}, {wrong} Hz: {level}x the steady peak"
+        );
+        assert!(
+            worst_interval < 2.0,
+            "ratio {ratio}, {wrong} Hz: not recovered: {worst_interval}"
+        );
     }
-    println!("slip levels {level_ratio:?}");
+}
+
+#[test]
+#[ignore = "known defect: after a halved-period slip at ratio 1.26 the marks stay half a period off the pulses"]
+fn an_octave_slip_up_at_ratio_1_26_leaves_the_marks_on_the_pulses() {
+    let (level, worst_interval) = octave_slip(1.26, 400.0);
+    assert!(level <= 2.0, "{level}x the steady peak");
+    assert!(worst_interval < 2.0, "not recovered: {worst_interval}");
 }
 
 #[test]
@@ -564,6 +624,219 @@ fn a_tone_near_nyquist_does_not_fold_back_at_character_6() {
     let alias = db(folded / 0.5);
     println!("folded tone at {alias:.1} dB re the input");
     assert!(alias < -40.0, "{alias} dB");
+}
+
+#[test]
+fn the_period_and_ratio_changing_between_extremes_never_read_past_the_newest_input() {
+    let (r_lo, r_hi) = ratio_range();
+    for sr in [44_100u32, 48_000, 96_000] {
+        let x = noise(sr as usize / 2, 5);
+        for character in [-6.0f32, 6.0] {
+            // The period flips between the ceiling's and the floor's every `flip` frames, the
+            // ratio between the clamp's ends at a different pace; flips also fall inside the
+            // shifter's own look-ahead.
+            for flip in [64u64, 700, 3001] {
+                let look = move |f: u64| {
+                    let hz = if (f / flip).is_multiple_of(2) {
+                        1000.0
+                    } else {
+                        FLOOR
+                    };
+                    let r = if (f / (flip + 37)).is_multiple_of(2) {
+                        r_lo
+                    } else {
+                        r_hi
+                    };
+                    (r, hz, true)
+                };
+                let mut rig = rig_at(sr, FLOOR);
+                let mut late = 0;
+                for chunk in x.chunks(64) {
+                    rig.run(chunk, chunk, character, &look, 64);
+                    late = rig.shifter.reads_past_newest();
+                }
+                println!("{sr} Hz, Character {character:+}, flip {flip}: {late} late reads");
+                assert_eq!(late, 0, "{sr} Hz, Character {character}, flip {flip}");
+            }
+        }
+    }
+}
+
+#[test]
+fn chunks_at_the_call_limit_are_identical_to_chunks_of_53() {
+    for (sr, floor) in [(44_100u32, 100.0f32), (48_000, 70.0), (96_000, 100.0)] {
+        let f0 = 130.0;
+        let frames = sr as usize / 2;
+        let x: Vec<f32> = pulses(f0, frames, envelope);
+        let look = |f: u64| (1.05f32, f0 as f32, f % 9000 < 7000);
+        let max = rig_at(sr, floor).shifter.max_call_frames();
+        let at_limit = rig_at(sr, floor).run(&x, &x, 2.0, &look, max);
+        let small = rig_at(sr, floor).run(&x, &x, 2.0, &look, 53);
+        println!("{sr} Hz, floor {floor}: max_call_frames {max}");
+        assert!(at_limit == small, "{sr} Hz, floor {floor}: chunks of {max}");
+        assert!(at_limit.0.iter().any(|s| s.abs() > 0.01));
+    }
+}
+
+#[test]
+fn marks_over_silence_sit_at_the_nominal_position() {
+    let sr = SR as f32;
+    let mut h = History::new(8192, 4, anti_alias(1.0, sr));
+    for _ in 0..4000 {
+        h.push(0.0, 0.0);
+    }
+    for period in [120.0f32, 333.3, 480.0] {
+        assert_eq!(next_mark(&h, 1000.0, period), 1000.0 + period as f64);
+    }
+    // Anti-phase channels sum to silence in the mono the search reads.
+    let mut h = History::new(8192, 4, anti_alias(1.0, sr));
+    for n in 0..4000 {
+        let s = (n as f32 * 0.1).sin();
+        h.push(s, -s);
+    }
+    assert_eq!(next_mark(&h, 1000.0, 200.0), 1200.0);
+}
+
+/// The largest sample-to-sample jump of the left channel from `from` on.
+fn largest_jump(x: &[f32], from: usize) -> f32 {
+    x[from..]
+        .windows(2)
+        .fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
+}
+
+#[test]
+fn sweeping_character_over_unvoiced_noise_and_a_voiced_tone_makes_no_step() {
+    // Smooth noise (a one-pole low-pass of white), so a step shows against its own slope.
+    let mut y = 0.0f32;
+    let smooth: Vec<f32> = noise(SR as usize * 2, 21)
+        .iter()
+        .map(|&w| {
+            y += 0.05 * (w - y);
+            4.0 * y
+        })
+        .collect();
+    let tone = pulses(150.0, SR as usize * 2, envelope);
+    let cases: [(&str, &Vec<f32>, BoxedLookup); 2] = [
+        ("unvoiced noise", &smooth, Box::new(|_| (1.0, 0.0, false))),
+        ("voiced tone", &tone, Box::new(|_| (1.0, 150.0, true))),
+    ];
+    // Moved every 64 frames from -6 to +6 over one second; never exactly 0, where the
+    // unvoiced stream is by design the bit-exact delayed input.
+    let blocks = SR as usize / 64;
+    let sweep = move |from: usize| -> f32 {
+        let k = (from / 64).min(blocks) as f32 + 0.5;
+        -6.0 + 12.0 * k / blocks as f32
+    };
+    for (name, x, look) in cases {
+        let from = 12_000;
+        let (swept, _) = rig().run_with(x, x, &sweep, look.as_ref(), 64);
+        let (fixed, _) = rig().run(x, x, 6.0, look.as_ref(), 64);
+        let (swept, fixed) = (
+            largest_jump(&swept[..SR as usize], from),
+            largest_jump(&fixed, from),
+        );
+        println!("{name}: largest jump {swept:.4} swept, {fixed:.4} at a fixed Character +6");
+        assert!(swept <= 1.5 * fixed, "{name}: {swept} against {fixed}");
+    }
+}
+
+/// A vowel: an impulse train whose spacing follows `f0_at(seconds)` with `jitter` (a share of
+/// each period, drawn per period), through three formant resonators.
+fn vowel(frames: usize, f0_at: impl Fn(f64) -> f64, jitter: f64, seed: u64) -> Vec<f32> {
+    let mut rng = XorShift64Star::new(seed);
+    let sr = SR as f64;
+    let mut res: Vec<(f64, f64, f64, f64)> = [(700.0, 130.0), (1200.0, 70.0), (2600.0, 160.0)]
+        .iter()
+        .map(|&(f, bw)| {
+            let r = (-std::f64::consts::PI * bw / sr).exp();
+            (2.0 * r * (TAU * f / sr).cos(), -r * r, 0.0, 0.0)
+        })
+        .collect();
+    let (mut phase, mut wobble) = (0.0f64, 0.0f64);
+    let mut out: Vec<f32> = (0..frames)
+        .map(|n| {
+            phase += f0_at(n as f64 / sr) * (1.0 + wobble) / sr;
+            let pulse = if phase >= 1.0 {
+                phase -= 1.0;
+                wobble = jitter * rng.next_bipolar();
+                1.0
+            } else {
+                0.0
+            };
+            res.iter_mut()
+                .map(|(a1, a2, y1, y2)| {
+                    let y = pulse + *a1 * *y1 + *a2 * *y2;
+                    *y2 = *y1;
+                    *y1 = y;
+                    y
+                })
+                .sum::<f64>() as f32
+        })
+        .collect();
+    let top = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    out.iter_mut().for_each(|s| *s *= 0.5 / top);
+    out
+}
+
+fn estimates(x: &[f32]) -> Vec<pitch_detect::Estimate> {
+    let mut t = PitchTracker::new(SR, FLOOR, 1000.0);
+    let mut out = Vec::new();
+    for chunk in x.chunks(CHUNK) {
+        t.process(chunk, |e| out.push(e));
+    }
+    out
+}
+
+#[test]
+fn the_real_trackers_pitch_through_the_shifter_lands_within_10_cents_on_a_jittery_vibrato_vowel() {
+    // 1 % jitter, 6 Hz vibrato of +-30 cents around 160 Hz.
+    let x = vowel(
+        SR as usize * 2,
+        |t| 160.0 * 2f64.powf(0.25 * (TAU * 6.0 * t).sin() / 12.0),
+        0.01,
+        4,
+    );
+    let heard = estimates(&x);
+    let lookup_for = |ratio: f32| {
+        let heard = heard.clone();
+        move |frame: u64| {
+            // The newer estimate of the two around the frame (the tracker's module doc).
+            let i = heard
+                .partition_point(|e| e.frame < frame)
+                .min(heard.len() - 1);
+            (ratio, heard[i].f0_hz, heard[i].voiced)
+        }
+    };
+    for ratio in [0.9f32, 1.1] {
+        let look = lookup_for(ratio);
+        let mut rig = rig();
+        let d = rig.latency() as u64;
+        let (out, _) = rig.run(&x, &x, 0.0, &look, CHUNK);
+        let mut errors: Vec<f64> = estimates(&out)
+            .iter()
+            .filter(|e| e.voiced && e.frame > 24_000 + d)
+            .filter_map(|e| {
+                let i = heard
+                    .partition_point(|h| h.frame < e.frame - d)
+                    .min(heard.len() - 1);
+                heard[i]
+                    .voiced
+                    .then(|| cents(e.f0_hz as f64, heard[i].f0_hz as f64 * ratio as f64))
+            })
+            .map(f64::abs)
+            .collect();
+        errors.sort_by(f64::total_cmp);
+        let (median, p95, worst) = (
+            errors[errors.len() / 2],
+            errors[errors.len() * 95 / 100],
+            errors[errors.len() - 1],
+        );
+        println!(
+            "ratio {ratio}: {} estimates, error median {median:.2}, 95th percentile {p95:.2}, worst {worst:.2} cents",
+            errors.len()
+        );
+        assert!(p95 < 10.0, "{p95} cents at the 95th percentile");
+    }
 }
 
 #[test]
