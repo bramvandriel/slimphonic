@@ -18,7 +18,7 @@ pub(crate) fn set(p: &TestPlugin, values: &[(u32, f64)]) {
 }
 
 /// The host's restart: what it does after `request_restart`.
-fn restart(p: &TestPlugin, sample_rate: f64) {
+pub(crate) fn restart(p: &TestPlugin, sample_rate: f64) {
     unsafe {
         let raw = p.ptr();
         ((*raw).stop_processing)(raw);

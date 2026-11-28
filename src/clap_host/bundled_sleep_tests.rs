@@ -468,11 +468,12 @@ fn waking_with_a_latched_chord_while_stopped_gives_the_same_output_as_never_slee
     });
 }
 
-/// Found by this test: in Precise a woken Zuiver with a chord latched plays a step of 0.12
-/// about 53 ms after the wake where a never-sleeping one has none above 0.06 (the level
-/// matches). The cause is open, so the case waits here until it is settled.
+/// A shifted Precise voice woken from a sleep differs from a never-sleeping one in phase (its
+/// overlapping blocks are cut from the voice at another offset when the sleep was not a whole
+/// number of 1024-frame intervals long), never in level or by a click: the largest step is the
+/// voice's own onset, after the latency, in both. `plugins/slimphonic_zuiver/src/pause_tests.rs`
+/// shows the whole-interval sleeps bit-identical.
 #[test]
-#[ignore = "open finding: Precise with a latched chord glitches after a sleep"]
 fn waking_with_a_latched_chord_in_precise_gives_the_same_output_as_never_sleeping() {
     zuiver_wakes_like_it_never_slept(WakeCase {
         precise: true,

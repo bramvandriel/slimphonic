@@ -84,7 +84,7 @@ floor's period bound), Precise 5120 frames (106.7 ms: one 0.08 s block plus one 
 change restarts the plugin once (`clap.latency` changed). Idle sleep: with no key held, no linger
 running and no latch in a playing song (`MidiTargets::is_idle`) `process` answers
 `CONTINUE_IF_NOT_QUIET`, else `CONTINUE`; a latch sleeps only while stopped (a latched chord that
-slept through a playing song would read the song's advance as a seek). The readout extension is
+slept through a playing song would read the song's advance as a seek). A sleep leaves no stale state (the plugin is fully settled after the host's quiet second); it moves the stream position, so a shifted Precise voice differs from a never-sleeping one in phase unless the sleep was a whole number of 1024-frame intervals, never in level (`pause_tests.rs`). The readout extension is
 filled once per block (heard and output Hz, voiced, held, latched, 12 linger shares as 0..255) and
 polled by the host into `PluginReadouts::zuiver` (`docs/plugin-hosting.md`). Heard and output Hz
 (the output is heard x the ratio applied, 0 with no note to pull to) describe the audio the user hears

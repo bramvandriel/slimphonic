@@ -25,6 +25,8 @@ mod midi_targets;
 mod midi_targets_tests;
 #[cfg(test)]
 mod midi_tests;
+#[cfg(test)]
+mod pause_tests;
 mod readouts;
 mod ring;
 #[cfg(test)]
