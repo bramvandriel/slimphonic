@@ -6,8 +6,12 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+biquad = { path = "../biquad" }
 decibel = { path = "../decibel" }
 fft = { path = "../fft" }
+
+[dev-dependencies]
+alloc_counter = { path = "../alloc_counter" }
 
 # Standalone workspace root, like the other crates.
 [workspace]

@@ -1,6 +1,12 @@
 //! Monophonic pitch estimate of a sample (YIN, de Cheveigne & Kawahara
-//! 2002), used to set a Sampler's root key. Offline and allocation-happy:
-//! never call it from the audio thread.
+//! 2002), used to set a Sampler's root key. `detect_root` is offline and
+//! allocation-happy: never call it from the audio thread. [`PitchTracker`] runs the
+//! same YIN core as a stream, allocation-free after `new`.
+
+mod tracker;
+mod yin;
+
+pub use tracker::{Estimate, PitchTracker};
 
 /// Integration window of one YIN frame, in samples.
 const WINDOW: usize = 2048;
@@ -75,7 +81,7 @@ pub fn detect_root(mono: &[f32], sample_rate: u32) -> Option<Detected> {
     let count = (((ANALYSED_SECONDS * sr) as usize).saturating_sub(WINDOW) / hop + 1)
         .min(rms.len() - first);
 
-    let mut scratch = Scratch::new(WINDOW + tau_max + 1);
+    let mut scratch = Scratch::new(WINDOW + tau_max + 1, tau_max);
     let mut freqs = Vec::new();
     for k in first..first + count {
         let start = k * hop;
@@ -114,10 +120,11 @@ struct Scratch {
     b_re: Vec<f32>,
     b_im: Vec<f32>,
     d: Vec<f32>,
+    dn: Vec<f32>,
 }
 
 impl Scratch {
-    fn new(len: usize) -> Self {
+    fn new(len: usize, tau_max: usize) -> Self {
         let size = fft::next_pow2(len);
         Scratch {
             size,
@@ -125,7 +132,8 @@ impl Scratch {
             a_im: vec![0.0; size],
             b_re: vec![0.0; size],
             b_im: vec![0.0; size],
-            d: Vec::new(),
+            d: Vec::with_capacity(tau_max + 1),
+            dn: vec![1.0; tau_max + 1],
         }
     }
 
@@ -162,43 +170,9 @@ impl Scratch {
             self.d.push(v as f32);
         }
 
-        // Cumulative mean normalised difference.
-        let mut running = 0.0f32;
-        let mut dn = vec![1.0f32; tau_max + 1];
-        for (tau, (out, &d)) in dn.iter_mut().zip(&self.d).enumerate().skip(1) {
-            running += d;
-            *out = if running > 0.0 {
-                d * tau as f32 / running
-            } else {
-                1.0
-            };
-        }
-
-        let mut tau = tau_min;
-        while tau < tau_max {
-            if dn[tau] < THRESHOLD {
-                while tau + 1 < tau_max && dn[tau + 1] < dn[tau] {
-                    tau += 1;
-                }
-                return Some(parabolic(&dn, tau));
-            }
-            tau += 1;
-        }
-        None
-    }
-}
-
-/// The vertex of the parabola through the minimum and its neighbours.
-fn parabolic(dn: &[f32], tau: usize) -> f32 {
-    if tau == 0 || tau + 1 >= dn.len() {
-        return tau as f32;
-    }
-    let (a, b, c) = (dn[tau - 1], dn[tau], dn[tau + 1]);
-    let denom = a - 2.0 * b + c;
-    if denom.abs() < 1e-12 {
-        tau as f32
-    } else {
-        tau as f32 + 0.5 * (a - c) / denom
+        yin::cmndf(&self.d, &mut self.dn);
+        let tau = yin::next_dip(&self.dn, tau_min, tau_max, THRESHOLD)?;
+        Some(yin::parabolic(&self.dn, tau))
     }
 }
 
