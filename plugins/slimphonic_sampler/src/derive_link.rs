@@ -182,6 +182,31 @@ impl Shared {
         None
     }
 
+    /// Audio thread, offline only, after a note event: asks for the build the new note needs
+    /// and waits for it right here (`install_derived`), so the note's first frame already
+    /// plays the band-limited copy and the render is the same at any block size. Voices
+    /// sounding switch copies at this frame, a hard switch between two copies of one sample
+    /// at the same position: the switch the live path makes whenever the worker is done, and
+    /// the block-start one made. Live: nothing at all. Returns whether a build was installed
+    /// (the caller's cached render settings are stale then). A busy request slot, a worker
+    /// that gave up or one that failed leaves it to the block end and the next block start,
+    /// as before.
+    pub(crate) fn offline_derive_at_event(
+        &self,
+        audio: &mut AudioState,
+        quality: InterpolationQuality,
+    ) -> bool {
+        if !self.render.is_offline() {
+            return false;
+        }
+        self.request_derive(audio, quality);
+        let asked = audio.requested.is_some();
+        if asked {
+            self.install_derived(audio);
+        }
+        asked && audio.requested.is_none()
+    }
+
     /// Audio thread, at block end: asks the worker for the edit toggles
     /// the params now set and, on the cubic path above the root pitch, the
     /// band-limit cutoff the fastest voice needs, unless that is already
@@ -227,9 +252,14 @@ impl Shared {
         if audio.requested == Some(want) {
             return;
         }
+        // Offline the slot is waited for (the worker holds it a moment): a missed try would
+        // move the request to the next block, and the render would depend on the worker's timing.
         let mut slot = match self.derive.request.try_lock() {
             Ok(slot) => slot,
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) if self.render.is_offline() => {
+                crate::derive::lock(&self.derive.request)
+            }
             Err(TryLockError::WouldBlock) => return,
         };
         *slot = Some(want);

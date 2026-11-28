@@ -526,6 +526,12 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     follow_slicer_mode(inst, params);
                     inst.apply(params, pending);
                     collect_finished(&mut inst.finished_voices, &mut finished_notes, at);
+                    // Offline, the filtered copy a new note needs is here before its first
+                    // frame renders, not a block later.
+                    let quality = interp_quality_from_param(params.interp_quality.get());
+                    if shared.offline_derive_at_event(inst, quality) {
+                        render_settings = None;
+                    }
                 }
             }
         }
@@ -708,6 +714,8 @@ mod keep_tempo_tests;
 mod loop_tests;
 #[cfg(test)]
 mod mirror_tests;
+#[cfg(test)]
+mod offline_first_frame_tests;
 #[cfg(test)]
 mod offline_wait_tests;
 #[cfg(test)]

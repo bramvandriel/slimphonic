@@ -425,10 +425,9 @@ pub(crate) fn derive_worker(shared: Arc<DeriveShared>, host: WorkerHost) {
                 // publishes a result whole, so a failed one leaves nothing half written.
                 let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     #[cfg(test)]
-                    if PANIC_BUILDS
-                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                        .is_ok()
-                    {
+                    // Only this thread writes the counter while a test runs.
+                    if PANIC_BUILDS.load(Ordering::SeqCst) > 0 {
+                        PANIC_BUILDS.fetch_sub(1, Ordering::SeqCst);
                         panic!("a build made to fail by a test");
                     }
                     build_derived(request, &asset, &waiting)
