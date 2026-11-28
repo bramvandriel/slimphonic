@@ -9,7 +9,7 @@ audio_ports out 1
 note_ports in 1
   id=0 dialects=1 preferred=1 name="Notes in"
 note_ports out 0
-latency 1461
+latency 970
 params 10
   #0 id=0 name="Notes" module="" min=0.0 max=4095.0 default=1717.0 flags=0x1 value=1717.0
      text min/default/max: "0" / "1717" / "4095"
