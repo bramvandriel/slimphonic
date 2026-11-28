@@ -1173,9 +1173,6 @@ mod publish_notes_tests;
 mod claim_tests;
 
 #[cfg(test)]
-mod live_effect_tests;
-
-#[cfg(test)]
 mod slice_clip_tests;
 
 #[cfg(test)]

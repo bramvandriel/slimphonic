@@ -25,7 +25,6 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/midi_stage_tests.rs` | Test-only: a track's MIDI effects stage in the callback: transposed notes at their offsets, slot order, the pass-through slots, bypass-flagged events merged, live flags, missed locks, the log after the chain (no instrument, frozen), mute, no allocation, parallel equals serial. |
 | `audio/bus_routing_tests/midi_stage_tests/group_chain_tests.rs` | Test-only: a Group's MIDI chain in the pre-pass: its output on every member at the written offsets, once per block, before the member's own chain, live keys recorded once as played, the path switch, mute, freeze, missed locks, a member back from a mute or a freeze chasing the Group's sounding notes, no allocation, parallel equals serial. |
 | `audio/bus_routing_tests/live_hold_tests.rs` | Test-only: the live hold in the drain by a test rule: a held note's off and expressions shifted alike, controllers not, at-once and deviceless sources, no stale shift, a held note sounding with no new key, a same-key re-press, a missed lock, Stop, panic, reset, seek, wrap, mute, freeze, render, a swap, each route, the recorder's beat, a full line, no allocation, parallel equals serial; then by the real grid: every zone straight and swung in 4/4 and 7/8, the cycle at a loop range, the song end and with a take running, a key after a wrap, never held while stopped, counting in, rendering or off, a held key's length, no allocation with swing, parallel equals serial; and Latch with Grid assist: a latch release's offs and the new key on one frame, offs first, held early, at once late and with assist off, through a MIDI chain, the key's shift ended, an unflagged off at once. |
-| `audio/bus_routing_tests/live_into_effect_tests.rs` | Test-only: notes played live into an effect slot with no cable: their frame, the slot's lateness, serial equals parallel, the merge with the cable in due order, held notes, no allocation, the bundled Zuiver's held mask. |
 | `audio/bus_routing_tests/midi_capture_tests.rs` | Test-only: the audio-thread capture of live MIDI events for the recorder (lane and song beat). |
 | `audio/bus_routing_tests/note_expression_tests.rs` | Test-only: placed notes' expressions and release velocity on their way to the instrument. |
 | `audio/bus_routing_tests/automation_tests.rs` | Test-only: automation through the callback: clip-bound lanes, user overrides, plugin-parameter targets, knob tapers. |
@@ -237,8 +236,7 @@ graph" below):
   render lock; `lock_discipline_tests.rs` proves it by holding every render
   lock while the GUI paths run. Live note/CC/pitch-bend events from the
   MIDI thread and the GUI go through `live_events.rs` (a wait-free
-  single-consumer ring the callback drains while it holds the instrument; an effect slot with a
-  note port can be a live target too, its consumer whoever holds the slot's note-input lock),
+  single-consumer ring the callback drains while it holds the instrument),
   and per-frame GUI readouts (gain reduction, sampler playhead, Luthier
   readouts) come from `plugin_readouts.rs` (atomics the plugin wrapper
   publishes after each `process`).

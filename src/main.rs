@@ -1879,17 +1879,6 @@ impl SlimphonicApp {
         }
     }
 
-    /// The main window's key events for the computer keyboard, if it has the focus and no
-    /// modal dialog is up (a dialog answers the keys; MIDI devices are not gated by it).
-    fn feed_main_window_keys(&mut self, ctx: &egui::Context) {
-        let focused = !ui::window_placement::modal_dialog_showing(ctx) && ctx.input(|i| i.focused);
-        self.computer_keys.keyboard_feed.feed(
-            ctx,
-            self.computer_keys.keyboard_as_midi_enabled,
-            focused,
-        );
-    }
-
     /// The computer keyboard as MIDI: the key events every window fed
     /// this frame (`KeyboardFeed`) become note-ons, and graced releases
     /// become note-offs. Runs once per frame, after the main window, the
@@ -1898,7 +1887,12 @@ impl SlimphonicApp {
     fn apply_keyboard_events(&mut self, ctx: &egui::Context) {
         let feed = std::mem::take(&mut self.computer_keys.keyboard_feed);
         let keyboard_target = self.midi.keyboard().targets();
-        let keyboard_target_changed = keyboard_target != self.computer_keys.keyboard_target_tracks;
+        let keyboard_target_changed = keyboard_target.len()
+            != self.computer_keys.keyboard_target_tracks.len()
+            || keyboard_target
+                .iter()
+                .zip(&self.computer_keys.keyboard_target_tracks)
+                .any(|(a, b)| !Arc::ptr_eq(a, b));
         if keyboard_target_changed {
             // The tracks about to stop being the target -- not the new
             // ones -- own whatever notes are still held, so switching
@@ -2297,7 +2291,12 @@ impl eframe::App for SlimphonicApp {
         // the same per-track live-event queue (`TrackHandle::note_on`/
         // `note_off`), so a real MIDI keyboard and this one coexist
         // with nothing to coordinate.
-        self.feed_main_window_keys(ctx);
+        let main_focused_now = keys_free && ctx.input(|i| i.focused);
+        self.computer_keys.keyboard_feed.feed(
+            ctx,
+            self.computer_keys.keyboard_as_midi_enabled,
+            main_focused_now,
+        );
 
         // Escape and the live Move/Copy cursor of a carried effect; the rows
         // that refuse it set NoDrop later in the frame.

@@ -12,7 +12,6 @@ use std::time::Instant;
 
 use eframe::egui;
 
-#[cfg(test)]
 use crate::audio::TrackHandle;
 use crate::computer_keyboard::{HeldKeys, KeyPress};
 use crate::live_events::{LiveEvent, LiveSource};
@@ -23,7 +22,7 @@ pub(crate) use devices::{
 use devices::{PortSource, KEYBOARD_INDEX};
 use held::{DownKeys, Released};
 use mpe::{MpeInput, MpeOut};
-use routing::{LiveRoutes, LiveTarget};
+use routing::LiveRoutes;
 
 use crate::midi_links::{LastMoved, LastMovedCc, LinkedCcEvent};
 use rt_handoff::BoundedMpsc;
@@ -142,7 +141,7 @@ impl LiveTargets {
         channel: u8,
         note: u8,
         instrument_channel: u8,
-    ) -> Vec<(LiveTarget, LiveSource)> {
+    ) -> Vec<(Arc<TrackHandle>, LiveSource)> {
         let routed: Vec<_> = routing::route(&self.routes, device, channel).collect();
         Self::send_offs(
             self.held
@@ -188,8 +187,8 @@ impl KeyboardNotes {
         }
     }
 
-    /// What a key press would reach now: tracks, or an open effect's note input.
-    pub(crate) fn targets(&self) -> Vec<LiveTarget> {
+    /// The tracks a key press would reach now.
+    pub fn targets(&self) -> Vec<Arc<TrackHandle>> {
         let targets = self.targets.lock_ignore_poison();
         routing::route(&targets.routes, KEYBOARD_INDEX, 0)
             .map(|(track, _)| track)
@@ -550,10 +549,7 @@ impl MidiManager {
             .routes
             .pool
             .first()
-            .and_then(|d| match &d.target {
-                LiveTarget::Track(track) => Some(track.note_names_cached()),
-                LiveTarget::Slot(_) => None,
-            })
+            .map(|d| d.handle.note_names_cached())
             .unwrap_or_default();
         activity_order(&events)
             .into_iter()
@@ -962,7 +958,7 @@ mod tests {
         );
         let routed: Vec<_> = routing::route(&targets.routes, 5, msg.channel).collect();
         assert_eq!(routed.len(), 2);
-        assert!(routed[0].0.is_track(&a) && routed[1].0.is_track(&b));
+        assert!(Arc::ptr_eq(&routed[0].0, &a) && Arc::ptr_eq(&routed[1].0, &b));
         let expected = LiveSource {
             device: 5,
             channel: 3,
@@ -1109,9 +1105,7 @@ mod tests {
         // Live events are queued for the audio thread, not applied
         // synchronously — a render drains them.
         let track = active_tracks.lock_ignore_poison().routes.pool[0]
-            .target
-            .track()
-            .unwrap()
+            .handle
             .clone();
         track.render_for_test(&mut [0.0; 64], 2, 48_000, 1.0, 1.0);
         assert_eq!(*bends.lock_ignore_poison(), vec![8192, 16383]);

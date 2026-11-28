@@ -843,11 +843,6 @@ pub struct EffectSlot {
     /// notes to end, so a slot without a pick and without notes in flight
     /// is not even looked at.
     pub note_input_busy: AtomicBool,
-    /// Notes played live into this slot while its editor window is open and the transport
-    /// stopped (`live_queue`); made by the GUI at the first such play, kept for the slot's
-    /// life, so the audio thread only ever reads a set cell. Consumed by whoever holds
-    /// `note_input` (`NoteInput::take_live`).
-    live_notes: std::sync::OnceLock<Arc<crate::live_events::LiveEventQueue>>,
     /// Bumped by every restart cycle the plugin went through (and a re-activation): its
     /// held notes are gone, which a MIDI effects stage reads in `EffectChain::note_shape`.
     restarts: AtomicU32,
@@ -972,7 +967,6 @@ impl EffectSlot {
             midi_epoch: AtomicU32::new(0),
             note_input: Mutex::new(None),
             note_input_busy: AtomicBool::new(false),
-            live_notes: std::sync::OnceLock::new(),
             restarts: AtomicU32::new(0),
             readouts: facts.readouts,
             audio_guard: Default::default(),
@@ -1036,15 +1030,6 @@ impl EffectSlot {
         let Some(input) = guard.as_mut() else {
             return;
         };
-        if let Some(live) = self.live_notes.get() {
-            input.take_live(
-                live,
-                &taps.live_timing,
-                block.frame_clock,
-                block.slot_late,
-                taps.dropped,
-            );
-        }
         let due = input.block(block, &mut *taps.lookup, taps.dropped, misaligned);
         processor.set_notes(due);
         self.note_input_busy.store(input.busy(), Ordering::Relaxed);
@@ -1054,40 +1039,16 @@ impl EffectSlot {
     /// passes dry): what is queued is dropped, and the notes the plugin
     /// holds end with the next call.
     fn suspend_notes(&self) {
-        if self.midi.get().is_none()
-            && !self.note_input_busy.load(Ordering::Relaxed)
-            && !self.live_pending()
-        {
+        if self.midi.get().is_none() && !self.note_input_busy.load(Ordering::Relaxed) {
             return;
         }
         let Ok(mut guard) = self.note_input.try_lock_ignore_poison() else {
             return;
         };
-        if let Some(live) = self.live_notes.get() {
-            live.discard_all();
-        }
         if let Some(input) = guard.as_mut() {
             input.flush();
             self.note_input_busy.store(input.busy(), Ordering::Relaxed);
         }
-    }
-
-    /// The queue live notes are pushed into while this slot is the live target. GUI thread;
-    /// the first call also makes the slot's `NoteInput` (the audio thread only `try_lock`s it).
-    pub fn live_queue(&self) -> Arc<crate::live_events::LiveEventQueue> {
-        self.live_notes
-            .get_or_init(|| {
-                self.note_input
-                    .lock_ignore_poison()
-                    .get_or_insert_with(|| Box::new(crate::note_input::NoteInput::new()));
-                Arc::new(crate::live_events::LiveEventQueue::new())
-            })
-            .clone()
-    }
-
-    /// Whether a live note waits for the slot's next block.
-    fn live_pending(&self) -> bool {
-        self.live_notes.get().is_some_and(|q| q.has_pending())
     }
 
     /// Whether the plugin has a note input now.
@@ -2160,9 +2121,6 @@ pub struct ChainTaps<'a> {
     pub epoch: u64,
     /// A seek was applied at the start of this block.
     pub seeked: bool,
-    /// Where this block's live events land (`LiveTiming`): the notes played into an open
-    /// effect window.
-    pub live_timing: crate::live_events::LiveTiming,
 }
 
 /// One block as a chain's slots see it (`EffectChain::walk_slots`).
@@ -2551,7 +2509,6 @@ impl EffectChain {
                 bad_audio: &UNCOUNTED_DROPS,
                 epoch: 0,
                 seeked: false,
-                live_timing: crate::live_events::LiveTiming::IMMEDIATE,
             },
         )
     }
@@ -2609,10 +2566,7 @@ impl EffectChain {
             let processed = match visit {
                 SlotVisit::Run(mut run) => {
                     let slot_late = run.slot_late;
-                    if slot.midi.get().is_some()
-                        || slot.note_input_busy.load(Ordering::Relaxed)
-                        || slot.live_pending()
-                    {
+                    if slot.midi.get().is_some() || slot.note_input_busy.load(Ordering::Relaxed) {
                         let block = crate::note_input::NoteBlock {
                             source: slot.midi.get(),
                             pick_epoch: slot.midi_epoch.load(Ordering::Relaxed),

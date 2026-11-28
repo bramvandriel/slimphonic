@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::devices::DeviceId;
 use crate::audio::TrackHandle;
-use crate::live_events::{LiveEvent, LiveEventQueue, LiveSource};
+use crate::live_events::LiveSource;
 
 /// One device an Instrument track always hears.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,53 +74,12 @@ pub(crate) fn claim_summary(claims: &[MidiClaim]) -> String {
     }
 }
 
-/// What a live event is pushed to: a track's instruments, or the note input of an audio effect
-/// whose editor window is open while the transport is stopped (`EffectSlot::live_queue`).
-#[derive(Clone)]
-pub(crate) enum LiveTarget {
-    Track(Arc<TrackHandle>),
-    Slot(Arc<LiveEventQueue>),
-}
-
-impl LiveTarget {
-    /// Queues `event` for the audio thread, tagged with `source`.
-    pub(crate) fn push_live(&self, event: LiveEvent, source: LiveSource) {
-        match self {
-            Self::Track(track) => track.push_live(event, source),
-            Self::Slot(queue) => queue.push_from(event, source),
-        }
-    }
-
-    /// The track, for a track target.
-    pub(crate) fn track(&self) -> Option<&Arc<TrackHandle>> {
-        match self {
-            Self::Track(track) => Some(track),
-            Self::Slot(_) => None,
-        }
-    }
-
-    /// Whether this is `track`'s own instrument input.
-    pub(crate) fn is_track(&self, track: &Arc<TrackHandle>) -> bool {
-        self.track().is_some_and(|t| Arc::ptr_eq(t, track))
-    }
-}
-
-impl PartialEq for LiveTarget {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Track(a), Self::Track(b)) => Arc::ptr_eq(a, b),
-            (Self::Slot(a), Self::Slot(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        }
-    }
-}
-
-/// A target a live event reaches, with the tag its events carry. A `source`
+/// A track a live event reaches, with the tag its events carry. A `source`
 /// device of 0 means "not recordable" and stays 0; any other value is
 /// replaced by the event's device when it is routed.
 #[derive(Clone)]
 pub(crate) struct Destination {
-    pub target: LiveTarget,
+    pub handle: Arc<TrackHandle>,
     pub source: LiveSource,
 }
 
@@ -131,7 +90,7 @@ impl Destination {
     /// Recordable on `record_lane` (a Group's id), or on the track's own lane.
     pub(crate) fn recordable(handle: Arc<TrackHandle>, record_lane: Option<u64>) -> Self {
         Self {
-            target: LiveTarget::Track(handle),
+            handle,
             source: LiveSource {
                 device: RECORDABLE,
                 channel: 0,
@@ -145,15 +104,7 @@ impl Destination {
     /// Plays but never records (a Group's other copies).
     pub(crate) fn unrecorded(handle: Arc<TrackHandle>) -> Self {
         Self {
-            target: LiveTarget::Track(handle),
-            source: LiveSource::NONE,
-        }
-    }
-
-    /// An effect slot's note input: plays, never records.
-    pub(crate) fn slot(queue: Arc<LiveEventQueue>) -> Self {
-        Self {
-            target: LiveTarget::Slot(queue),
+            handle,
             source: LiveSource::NONE,
         }
     }
@@ -161,7 +112,7 @@ impl Destination {
 
 impl PartialEq for Destination {
     fn eq(&self, other: &Self) -> bool {
-        self.target == other.target && self.source == other.source
+        Arc::ptr_eq(&self.handle, &other.handle) && self.source == other.source
     }
 }
 
@@ -189,25 +140,24 @@ impl LiveRoutes {
         self.claims.iter().any(|(d, _)| *d == device)
     }
 
-    /// The pool's targets (tracks or an open effect's note input), for telling whether a
-    /// retarget really happened.
+    /// The pool's tracks, for telling whether a retarget really happened.
     pub(crate) fn pool_handles_differ(&self, other: &LiveRoutes) -> bool {
         self.pool.len() != other.pool.len()
             || self
                 .pool
                 .iter()
                 .zip(&other.pool)
-                .any(|(a, b)| a.target != b.target)
+                .any(|(a, b)| !Arc::ptr_eq(&a.handle, &b.handle))
     }
 }
 
-/// Every target an event on `channel0` of `device` goes to: each claim on the
+/// Every track an event on `channel0` of `device` goes to: each claim on the
 /// device, plus the pool when no claim does.
 pub(crate) fn route(
     routes: &LiveRoutes,
     device: u16,
     channel0: u8,
-) -> impl Iterator<Item = (LiveTarget, LiveSource)> + '_ {
+) -> impl Iterator<Item = (Arc<TrackHandle>, LiveSource)> + '_ {
     let claimed = routes.is_claimed(device);
     let tagged = move |dest: &Destination| {
         let source = LiveSource {
@@ -217,7 +167,7 @@ pub(crate) fn route(
             bypass_midi_effects: false,
             latch_release: false,
         };
-        (dest.target.clone(), source)
+        (dest.handle.clone(), source)
     };
     let from_claims = routes
         .claims
@@ -241,9 +191,7 @@ mod tests {
     }
 
     fn reached(routes: &LiveRoutes, device: u16, channel0: u8) -> Vec<Arc<TrackHandle>> {
-        route(routes, device, channel0)
-            .filter_map(|(h, _)| h.track().cloned())
-            .collect()
+        route(routes, device, channel0).map(|(h, _)| h).collect()
     }
 
     fn claim(device: u16, handle: &Arc<TrackHandle>) -> (u16, Destination) {

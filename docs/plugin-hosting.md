@@ -208,17 +208,10 @@ notes go through the instrument's `EventListObj`; CC, pitch bend and
 expressions are not sent to a VST3 effect (it has no controller map).
 LADSPA: nothing.
 
-A slot whose editor window is open while the transport is stopped also takes the notes
-played live (`docs/session-model.md`, "Live input"): `EffectSlot::live_notes` is a
-`LiveEventQueue` made on first use (`live_queue`), `NoteInput::take_live` moves its notes
-into a second preallocated queue (`LIVE_DELAY_CAPACITY`, due at the block's frame clock plus
-`slot_late` plus the offset a live event gets, so a live key is as late as the cable's notes),
-and the drain merges the two queues in due order, the cable first on a tie. Cable and live
-notes share one `HeldNotes`: on the same channel and key the first note-off ends both. The gate
-that decides whether the slot is fed is `midi || busy || live_pending()`. At play start the live
-queue is emptied and the live-held keys end in that block, so the GUI's late note-offs find
-nothing held. The live queue has one consumer, whoever holds the slot's note-input lock;
-two would split a note-on from its off. Bend and controllers are dropped.
+An effect takes notes from the source selected in its MIDI-in list only: another track (a rope
+into the owner) or "This track" (the owner's own log, `docs/session-model.md`, "Cables carry MIDI"),
+so live keys reach it while the transport is stopped as they reach the track's instruments: through
+the track's note log, once. Live keys never go to an effect directly.
 
 The bundled Zuiver also reports through `com.slimphonic.zuiver.readouts` (`ClapZuiverReadouts`:
 voiced, heard and output Hz (the pitch moved to, for the audio heard now), held and latched pitch-class masks, 12 linger shares): the host polls

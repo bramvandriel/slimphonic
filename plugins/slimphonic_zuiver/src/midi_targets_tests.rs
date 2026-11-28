@@ -291,7 +291,7 @@ fn the_note_offs_a_stop_sends_start_no_linger_and_no_latch() {
 }
 
 #[test]
-fn a_start_clears_what_an_auditioned_chord_left() {
+fn a_start_clears_what_a_chord_played_while_stopped_left() {
     let mut m = rig(250.0);
     let stopped = HostTransport {
         playing: false,
@@ -301,7 +301,7 @@ fn a_start_clears_what_an_auditioned_chord_left() {
     on(&mut m, 60);
     off(&mut m, 60);
     block(&mut m, &stopped, 512, |_| {});
-    assert_ne!(m.masks_at(0), NOTHING, "audition lingers while stopped");
+    assert_ne!(m.masks_at(0), NOTHING, "a chord lingers while stopped");
     block(&mut m, &playing(120.0), 512, |_| {});
     assert_eq!(m.masks_at(0), NOTHING);
 }

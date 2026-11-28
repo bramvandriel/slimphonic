@@ -15,11 +15,7 @@
 //! small mutex that the audio thread never takes. The consumer role
 //! belongs to whoever holds `TrackHandle::instrument`: the callback
 //! normally, or `TrackHandle::reset_offline` at shutdown, which
-//! discards stale events under that same lock. An audio effect slot has one too
-//! (`EffectSlot::live_queue`, notes played into its open editor while the transport
-//! is stopped): its single consumer is whoever holds the slot's `note_input`
-//! (`NoteInput::take_live`), which the audio thread only ever `try_lock`s, so one
-//! worker or the callback at a time, whichever renders that track.
+//! discards stale events under that same lock.
 
 use crate::lock::LockIgnorePoison;
 use std::cell::UnsafeCell;
@@ -599,11 +595,6 @@ impl LiveEventQueue {
         let event = unsafe { *self.slots[head % SLOTS].get() };
         self.head.store(head.wrapping_add(1), Ordering::Release);
         Some(event)
-    }
-
-    /// Whether an event waits (any thread: two atomic loads).
-    pub fn has_pending(&self) -> bool {
-        self.head.load(Ordering::Acquire) != self.tail.load(Ordering::Acquire)
     }
 
     /// Consumer side: throws away everything queued so far.

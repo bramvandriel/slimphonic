@@ -87,7 +87,6 @@ Paths are relative to `src/`.
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove; `place_new_midi_clip` (a new clip placed for one pass, one undo step: Groovebox Bake MIDI and the Slicer's To MIDI clip), `slice_clip_notes` and `slices_to_midi_clip`. |
 | `app_midi/slice_clip_tests.rs` | Test-only: "To MIDI clip" from the Sampler's Slicer: the notes a slice table gives (one a beat on a two-bar loop, Play Start, White keys only, keys above 127 left out, a reversed slice) and the placed clip (the bar under the playhead, selected, over a clip already there, one undo step). |
 | `app_midi/claim_tests.rs` | Test-only: devices, claims and pool routing through the real app (two devices, pads to a Drum Kit, reconnect, save/load, undo). |
-| `app_midi/live_effect_tests.rs` | Test-only: live play into an open audio effect while stopped: where the focus lane goes, the notes that end when it moves, claims and record-now lanes, the modal dialog's gate. |
 | `app_midi_links.rs` | Controller links on the session: the mailbox drained per frame into knob moves, the Latch automation recorder. |
 | `app_midi_record.rs` | MIDI recording, GUI side: captured events become per-track takes that Stop turns into clips in one undo step, then the record Strength's second step (`record_quantize`). |
 | `app_midi_record/live_group_tests.rs` | Test-only: live keys recorded through the MIDI thread's routing and held table, the capture rule and the recorder: a Group's take gets each note once with its off, expressions and latched offs on the same lane; a frozen first member, every member frozen, a frozen instrument. |
@@ -1265,17 +1264,7 @@ tracks through one route table, never through a per-device target list.
   (`MidiManager::poll_hotplug`, once a frame, throttled: idle, or 250 ms
   while a take runs). Every live note-on and note-off goes through
   `LiveTargets::start_note` / `end_note`, every off through `send_offs`.
-- **Live play into an open effect** (`app_tracks::live_effect_target`). While the transport is
-  stopped (a count-in counts as playing) and the open editor window is an audio-role effect with a
-  note port (any chain, Master's included; never a MIDI effect or a plugin without a note
-  port), the pool's focus lane goes to that slot (`LiveTarget::Slot`, the slot's own live queue,
-  `Destination::slot`: it plays, never records). Claims are unchanged, so a
-  claiming track keeps hearing its device. The override ends at play start (the live-held notes end
-  in that very block, `docs/plugin-hosting.md`, "Notes into an effect"), when the window closes
-  and when another editor opens; the instrument's held notes end when the window opens, the
-  slot's when it closes. A modal dialog gates the computer keyboard (`feed_main_window_keys`) but
-  not MIDI devices. Only notes reach the effect: a bend or controller is dropped at `take_live`.
-  Zuiver's Notes start from the song key at insert (`add_effect_to_chain_at`, between `load_effect`
+- **Zuiver's Notes** start from the song key at insert (`add_effect_to_chain_at`, between `load_effect`
   and the undo checkpoint, so the insert's own undo step holds them; paste, duplicate, undo and a
   project load restore the slot's own notes) and again from a right-click on the panel's Fixed pill, one
   undo step each, never automatically (`app_tracks/zuiver_insert_tests.rs`).

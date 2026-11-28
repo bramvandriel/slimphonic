@@ -3297,8 +3297,7 @@ step; paste, duplicate, undo and project load restore the slot's own notes) and 
 D minor. MIDI On replaces Notes by the played notes (held chord; a released note lingers for Linger
 sixteenths, 0..16, 16 is Latch; with nothing held, lingering or latched, nothing is corrected: since 2026-11-28 there is no fallback to Notes, MIDI Off alone is the Notes set); the
 clears (stop, start, seek, MIDI Off) run after the block's events; a loop wrap clears nothing.
-Live play: while the transport is stopped, the keys played into an open effect window reach that
-effect (`docs/session-model.md`, "Live input"; `docs/plugin-hosting.md`, "Notes into an effect").
+Live play into an open effect window (a live queue on the slot, a `LiveTarget` on the route): built 2026-11-28 and removed the same week, in favour of "This track" and routed sources (Bram): an effect gets notes only from its selected source, and live keys always go to the focus track's instruments.
 
 Built otherwise than the plan says: Fast's latency is 30.4 ms (1461 frames at 48 kHz, 4 to 8 ms
 over the plan's 22 to 26 ms estimate, inside the 31 ms stop rule) and Precise's 106.7 ms (5120
@@ -3308,8 +3307,7 @@ was split in three (correction, MIDI and Linger, Precise wired in) and the dedic
 last. Review-driven changes: Precise turns the phase per peak, not per bin, and resets its turns
 only after a quiet window; Fast reseeds a mark that lies off the pulses (an octave slip recovers
 within two periods); a note onset obeys Glide; the arrival rule (a quick centre for 150 ms after a
-note change, see the open decisions); a chord held into play start ends in that block
-(`NoteInput::live_held`); Zuiver sleeps when idle; Fast works at 16 to 192 kHz.
+note change, see the open decisions); Zuiver sleeps when idle; Fast works at 16 to 192 kHz.
 
 Precise's slew limit (Bram 2026-11-28): the applied correction changes by at most 700 cents per second (`PRECISE_MAX_CENTS_PER_S`; a semitone takes 143 ms, a hard-tuned 50 cent vibrato is only partly followed), because overlapping 85 ms blocks cancel across a faster change; lowest 5 ms level on a high glide with vibrato 0.55 / 0.74 -> 0.83 / 0.85 (hard-tune / defaults). Fast has no limit.
 

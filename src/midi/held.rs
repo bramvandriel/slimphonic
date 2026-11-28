@@ -5,15 +5,17 @@
 //! notes. Lives under the `LiveTargets` lock, on the MIDI thread, which may
 //! allocate.
 
-use super::routing::LiveTarget;
-use crate::live_events::LiveSource;
 use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::audio::TrackHandle;
+use crate::live_events::LiveSource;
 
 type Key = (u16, u8, u8);
 
-/// One target (a track, or an open effect's note input) a note-on reached, with the source it was routed with: every later event of
+/// One track a note-on reached, with the source it was routed with: every later event of
 /// that note goes there tagged the same (`LiveSource::for_held_note`).
-pub(crate) type HeldCopy = (LiveTarget, LiveSource);
+pub(crate) type HeldCopy = (Arc<TrackHandle>, LiveSource);
 
 /// A note to end, with the copies it is sounding as.
 pub(crate) struct Released {
@@ -78,7 +80,11 @@ impl DownKeys {
         entry.instrument_channel = instrument_channel;
         entry.down = true;
         for (handle, source) in copies {
-            match entry.copies.iter_mut().find(|(h, _)| h == handle) {
+            match entry
+                .copies
+                .iter_mut()
+                .find(|(h, _)| Arc::ptr_eq(h, handle))
+            {
                 Some(copy) => copy.1 = *source,
                 None => entry.copies.push((handle.clone(), *source)),
             }
