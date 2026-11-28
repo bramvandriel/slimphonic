@@ -5,8 +5,7 @@ fn process_neither_allocates_nor_frees() {
     clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, true);
 }
 
-/// A block of 5000 param events allocates nothing: the event list was built with its capacity
-/// and the rest is dropped.
+/// A block of 5000 param events allocates nothing.
 #[test]
 fn process_with_5000_param_events_allocates_nothing() {
     clap_test_host::assert_dense_param_events_never_allocate(

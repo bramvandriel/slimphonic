@@ -83,28 +83,6 @@ fn mid_block_events_match_a_block_split_at_their_frames() {
     assert_eq!(whole, split);
 }
 
-/// A host may interleave its events out of order: they still apply in frame order.
-#[test]
-fn events_arriving_out_of_frame_order_apply_in_frame_order() {
-    let in_order = [
-        TimedEvent::On(0, 57, 0.8),
-        pedal(30, 127),
-        TimedEvent::Off(70, 57),
-        param(PARAM_LEVEL, -6.0).at(120),
-        pedal(200, 0),
-    ];
-    let shuffled = [
-        in_order[4],
-        in_order[2],
-        in_order[0],
-        in_order[3],
-        in_order[1],
-    ];
-    let ordered = play(&[], &in_order, 4800);
-    assert!(ordered.0.iter().any(|s| s.abs() > 0.001));
-    assert_eq!(play(&[], &shuffled, 4800), ordered);
-}
-
 /// The sustain pedal coming up at frame k damps the released note from frame k, not before.
 #[test]
 fn a_sustain_pedal_up_at_frame_k_damps_from_frame_k() {
@@ -482,9 +460,7 @@ fn a_note_after_the_switch_plays_on_the_new_set_beside_the_old_note() {
         for to in SOUNDS.into_iter().filter(|to| *to != from) {
             let old_alone = play(&on_sound(from, &[]), &old, 6000);
             let new_alone = play(&on_sound(to, &[]), &new, 6000);
-            let mut both = old.to_vec();
-            both.push(param(PARAM_SOUND, to).at(300));
-            both.extend_from_slice(&new);
+            let both = [old[0], param(PARAM_SOUND, to).at(300), new[0], old[1]];
             let both = play(&on_sound(from, &[]), &both, 6000);
             assert_eq!(both.0, sum(&old_alone.0, &new_alone.0), "{from} to {to}");
             assert_eq!(both.1, sum(&old_alone.1, &new_alone.1), "{from} to {to}");
@@ -750,4 +726,124 @@ fn a_sound_switch_with_the_pedal_down_releases_it_with_one_noise() {
     assert!(rms(&alone) > 0.01, "the noise must sound");
     let diff = db_between(&both, &alone);
     assert!(diff.abs() < 0.5, "{diff} dB against one engine");
+}
+
+/// FNV-1a over the bits of every sample.
+fn hash_bits(samples: &[f32]) -> u64 {
+    samples.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, s| {
+        (h ^ u64::from(s.to_bits())).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Notes, expressions, the three pedals and parameter changes at mixed frames (several on one
+/// frame, some at frame 0) over three blocks render to exactly these bits: the event walk moved
+/// no event to another frame or order.
+#[test]
+fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
+    let piano = new_piano();
+    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    let blocks = [
+        vec![
+            param(PARAM_RESONANCE, 0.6),
+            param(PARAM_LEVEL, -3.0),
+            TimedEvent::On(0, 60, 0.9),
+            TimedEvent::On(0, 64, 0.5),
+            pedal(0, 127),
+            param(PARAM_WIDTH, 0.4).at(17),
+            TimedEvent::On(17, 67, 0.8),
+            TimedEvent::Expression(30, 60, 0, 0.2),
+            param(PARAM_TONE, 0.9).at(40),
+            param(PARAM_TOUCH, 0.3).at(40),
+            cc(60, 66, 127),
+            TimedEvent::Off(90, 64),
+            TimedEvent::On(90, 72, 0.6),
+            param(PARAM_SOUND, SOUND_ELECTRIC).at(150),
+            TimedEvent::On(150, 55, 0.7),
+            cc(180, 67, 127),
+            TimedEvent::Expression(200, 67, 1, 3.0),
+            TimedEvent::Off(255, 67),
+        ],
+        vec![
+            TimedEvent::On(3, 48, 1.0),
+            param(PARAM_TREMOLO, 0.7).at(3),
+            param(PARAM_LEVEL, -9.0).at(130),
+            TimedEvent::Off(130, 72),
+            TimedEvent::Choke(131, 48),
+            pedal(200, 0),
+        ],
+        vec![
+            param(PARAM_SOUND, SOUND_UPRIGHT),
+            TimedEvent::On(10, 62, 0.4),
+            cc(100, 66, 0),
+            TimedEvent::Off(120, 62),
+            TimedEvent::Off(120, 60),
+        ],
+    ];
+    let mut out = Vec::new();
+    for events in &blocks {
+        piano.process_events(None, &mut l, &mut r, &EventList::new(events));
+        out.extend_from_slice(&l);
+        out.extend_from_slice(&r);
+    }
+    assert!(out.iter().any(|s| s.abs() > 0.001), "the blocks sound");
+    assert_eq!(hash_bits(&out), 0xd544_fb05_ef6b_cfd1);
+}
+
+/// `events` (time-sorted, as CLAP delivers them) in one block that allocates nothing, then
+/// blocks of nothing until the release has run out: whether the output is exactly silent.
+/// (Dozens of distinct keys struck within a few frames leave sound hanging in the engine's own
+/// voice stealing, not in the event walk: not this test's subject.)
+fn silent_after(piano: &TestPlugin, events: &[TimedEvent], frames: usize) -> bool {
+    let (mut l, mut r) = (vec![0.0f32; frames], vec![0.0f32; frames]);
+    let list = EventList::new(events);
+    let allocs = alloc_counter::thread_alloc_count();
+    let frees = alloc_counter::thread_free_count();
+    assert_ne!(
+        piano.process_events(None, &mut l, &mut r, &list),
+        CLAP_PROCESS_ERROR
+    );
+    assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
+    assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
+    let quiet = EventList::new(&[]);
+    for _ in 0..40 {
+        piano.process_events(None, &mut l, &mut r, &quiet);
+    }
+    l.iter().chain(&r).all(|&s| s == 0.0)
+}
+
+/// Every note-on of a dense block has its note-off in the same block: no event is dropped, so
+/// once the release has run out nothing sounds.
+#[test]
+fn ten_thousand_events_in_one_block_lose_none() {
+    let mut events = vec![param(PARAM_MECHANICS, 0.0), param(PARAM_RESONANCE, 0.0)];
+    for i in 0..5_000u32 {
+        let key = 40 + (i % 12) as i16;
+        let frame = i * 3 / 10;
+        events.push(TimedEvent::On(frame, key, 0.7));
+        events.push(TimedEvent::Off(frame + 1, key));
+    }
+    events.sort_by_key(TimedEvent::frame);
+    assert!(
+        silent_after(&new_piano(), &events, 4096),
+        "a note-off was lost: a voice still sounds"
+    );
+}
+
+/// A note-off after more events than the old event list held (5,120) still ends its note.
+#[test]
+fn a_note_off_past_the_old_capacity_still_ends_its_note() {
+    let mut events = vec![
+        param(PARAM_MECHANICS, 0.0),
+        param(PARAM_RESONANCE, 0.0),
+        TimedEvent::On(0, 60, 0.8),
+    ];
+    for i in 0..6_000u32 {
+        let value = if i % 2 == 0 { -3.0 } else { -6.0 };
+        events.push(param(PARAM_LEVEL, value).at(1 + i / 4));
+    }
+    events.push(TimedEvent::Off(2_000, 60));
+    assert!(
+        silent_after(&new_piano(), &events, 4096),
+        "the note-off was dropped: the note hangs"
+    );
 }

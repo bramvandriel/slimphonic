@@ -128,10 +128,11 @@ fn a_block_cut_at_an_expression_frame_renders_as_the_whole_block() {
 #[test]
 fn dense_expression_events_allocate_nothing() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    const EVENTS: usize = 2_048;
     let plugin = sampler(&noise_pcm(48_000), &[]);
-    let events: Vec<TimedEvent> = (0..SEGMENTS_CAPACITY * 4)
+    let events: Vec<TimedEvent> = (0..EVENTS)
         .map(|i| {
-            let time = (i * 256 / (SEGMENTS_CAPACITY * 4)) as u32;
+            let time = (i * 256 / EVENTS) as u32;
             match i % 6 {
                 0 => On(time, KEY, 0.8),
                 1 => Expression(time, KEY, PAN, (i % 10) as f64 / 10.0),

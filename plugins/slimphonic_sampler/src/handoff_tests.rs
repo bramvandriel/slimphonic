@@ -937,9 +937,8 @@ fn a_mid_block_release_matches_a_block_split_at_its_frame() {
     assert_eq!(whole, split);
 }
 
-/// The same with a param change: it should land on its own frame too.
+/// The same with a param change: it lands on its own frame too.
 #[test]
-#[ignore = "the Sampler applies every param event at the block's start, not on its frame"]
 fn mid_block_events_match_a_block_split_at_their_frames() {
     use clap_test_host::TimedEvent::{Off, On, Param};
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -949,4 +948,26 @@ fn mid_block_events_match_a_block_split_at_their_frames() {
         &[Off(70, 57), Param(190, PARAM_OUTPUT_GAIN, -6.0)],
     );
     assert_eq!(whole, split);
+}
+
+/// A level change at frame 100 leaves the 100 frames before it as they were and turns the rest
+/// down from its frame, not from the block's start.
+#[test]
+fn a_parameter_change_mid_block_lands_at_its_frame() {
+    use clap_test_host::TimedEvent::{On, Param};
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let play = |events: &[clap_test_host::TimedEvent]| {
+        let plugin = sampler_with_noise();
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        plugin.process_timed(None, &mut l, &mut r, events);
+        (l, r)
+    };
+    let plain = play(&[On(0, 57, 0.8)]);
+    let turned = play(&[On(0, 57, 0.8), Param(100, PARAM_OUTPUT_GAIN, -120.0)]);
+    assert_eq!(plain.0[..100], turned.0[..100]);
+    assert!(plain.0[..100].iter().any(|s| s.abs() > 0.001));
+    assert!(
+        turned.0[100..].iter().all(|s| s.abs() < 1e-4),
+        "quiet from frame 100"
+    );
 }

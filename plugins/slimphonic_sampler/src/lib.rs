@@ -59,9 +59,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, note_events, param_values, returns_true, transport_tempo,
-    Instance, LatencyCell, MainThreadReport, NoteEvent, NoteNameHost, ParamSpec, PluginInfo,
-    PluginLatency, PluginParams, VoiceInfoHost,
+    does_nothing, event_walk, ext, ext_lookup, returns_true, transport_tempo, Instance,
+    LatencyCell, MainThreadReport, NoteEvent, NoteNameHost, ParamSpec, PluginInfo, PluginLatency,
+    PluginParams, Step, VoiceInfoHost,
 };
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -210,19 +210,12 @@ struct AudioState {
     /// Builds this instance installed, so a test can count them.
     #[cfg(test)]
     installed_builds: u64,
-    /// Per-block scratch for `plugin_process` -- persisted and fully
-    /// drained (never reallocated) each call. `segments` holds
-    /// `(time, arrival order, event)`, so an unstable in-place sort keeps
-    /// same-time events in order.
-    segments: Vec<(u32, u32, Pending)>,
     finished_notes: Vec<(u32, u8, i64)>,
     /// Voices that finished in one segment, before they get a time.
     finished_voices: Vec<(u8, i64)>,
 }
 
-/// Starting capacities for `AudioState`'s scratch `Vec`s, so they don't
-/// grow on a first busy block.
-const SEGMENTS_CAPACITY: usize = 512;
+/// Starting capacity of `AudioState`'s scratch `Vec`, so it doesn't grow on a first busy block.
 const FINISHED_CAPACITY: usize = MAX_POLYPHONY as usize * 2;
 
 /// The instance behind `plugin_data`: `Shared` for every callback,
@@ -285,7 +278,6 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             slicer_mode: false,
             #[cfg(test)]
             installed_builds: 0,
-            segments: Vec::with_capacity(SEGMENTS_CAPACITY),
             finished_notes: Vec::with_capacity(FINISHED_CAPACITY),
             finished_voices: Vec::with_capacity(FINISHED_CAPACITY),
         },
@@ -370,6 +362,17 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     })
 }
 
+/// A Mode change fades every sounding voice, in both directions; no slice clicks (B23). Asked
+/// before a render or a note, so a Mode change lands ahead of what follows it on its frame.
+fn follow_slicer_mode(inst: &mut AudioState, params: &Params) {
+    let slicer = params.slicer_mode();
+    if slicer != inst.slicer_mode {
+        inst.slicer_mode = slicer;
+        let frames = inst.fade_frames(MODE_FADE_SECS);
+        inst.voice_pool.fade_out_all(frames);
+    }
+}
+
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
@@ -413,113 +416,81 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         out_l.fill(0.0);
         out_r.fill(0.0);
 
-        // Bucket every event by sample offset so the block renders in
-        // offset-aligned segments: a note starts or stops at its exact
-        // sample. `inst.segments` is always fully drained below, so it's
-        // already empty here on every call -- no separate clear needed.
-        // Every param event is applied now, so every segment sees the
-        // block's final param state.
-        for (_, id, value) in param_values(proc.in_events) {
-            shared.apply_value(id, value);
+        // `(finish offset, note, note_id)` so `NOTE_END` carries the real finish time.
+        //
+        // `finished_notes` is moved out of `inst` (`mem::take`) rather than borrowed in
+        // place: `render_segment` takes `&mut inst` as a whole, which the borrow checker
+        // can't reconcile with a live borrow of one of its fields across that call. It is
+        // moved back at the end, drained, with its capacity intact.
+        let mut finished_notes = std::mem::take(&mut inst.finished_notes);
+        // Read when a render needs them, again after a parameter changed.
+        let mut render_settings = None;
+        // Events land on their own frame, the block rendered in between, so a note starts or
+        // stops at its exact sample and a parameter holds from its frame.
+        let mut at = 0u32;
+        for step in event_walk(proc.in_events, frame_count) {
+            match step {
+                Step::Render(range) => {
+                    follow_slicer_mode(inst, params);
+                    let (interp_quality, loop_settings) =
+                        *render_settings.get_or_insert_with(|| {
+                            (
+                                interp_quality_from_param(params.interp_quality.get()),
+                                inst.loop_settings(params),
+                            )
+                        });
+                    render_segment(
+                        inst,
+                        interp_quality,
+                        loop_settings,
+                        out_l,
+                        out_r,
+                        range.start,
+                        range.end,
+                    );
+                    at = range.end as u32;
+                    collect_finished(&mut inst.finished_voices, &mut finished_notes, at);
+                    let gain = decibel::db_to_gain(params.output_gain_db.get());
+                    if gain != 1.0 {
+                        for i in range {
+                            out_l[i] *= gain;
+                            out_r[i] *= gain;
+                        }
+                    }
+                }
+                Step::Param(id, value) => {
+                    shared.apply_value(id, value);
+                    render_settings = None;
+                }
+                Step::Note(event) => {
+                    let pending = match event {
+                        NoteEvent::On {
+                            key,
+                            note_id,
+                            velocity,
+                            ..
+                        } => Pending::NoteOn {
+                            key,
+                            note_id: note_id.map_or(-1, i64::from),
+                            velocity: velocity as f32,
+                        },
+                        NoteEvent::Off { note, .. } => Pending::NoteOff(note),
+                        NoteEvent::Choke(note) => Pending::Choke(note),
+                        NoteEvent::Expression { note, kind, value } => match kind.known() {
+                            Some(kind) => Pending::Expression { note, kind, value },
+                            None => continue,
+                        },
+                        NoteEvent::Midi(_) => continue,
+                    };
+                    follow_slicer_mode(inst, params);
+                    inst.apply(params, pending);
+                    collect_finished(&mut inst.finished_voices, &mut finished_notes, at);
+                }
+            }
         }
         shared.request_resolve_if_stale();
-        // A Mode change fades every sounding voice, in both directions; no slice clicks (B23).
-        let slicer = params.slicer_mode();
-        if slicer != inst.slicer_mode {
-            inst.slicer_mode = slicer;
-            let frames = inst.fade_frames(MODE_FADE_SECS);
-            inst.voice_pool.fade_out_all(frames);
-        }
-        let mut order = 0u32;
-        for (time, event) in note_events(proc.in_events) {
-            let pending = match event {
-                NoteEvent::On {
-                    key,
-                    note_id,
-                    velocity,
-                    ..
-                } => Pending::NoteOn {
-                    key,
-                    note_id: note_id.map_or(-1, i64::from),
-                    velocity: velocity as f32,
-                },
-                NoteEvent::Off { note, .. } => Pending::NoteOff(note),
-                NoteEvent::Choke(note) => Pending::Choke(note),
-                NoteEvent::Expression { note, kind, value } => match kind.known() {
-                    Some(kind) => Pending::Expression { note, kind, value },
-                    None => continue,
-                },
-                NoteEvent::Midi(_) => continue,
-            };
-            if inst.segments.len() < SEGMENTS_CAPACITY {
-                order += 1;
-                inst.segments.push((time, order, pending));
-            } else {
-                // Past the room for this block's events (no allocation in
-                // `process`): applied at the block's start instead.
-                inst.apply(params, pending);
-                collect_finished(&mut inst.finished_voices, &mut inst.finished_notes, 0);
-            }
-        }
-        // In place, no allocation (a stable sort may allocate a buffer).
-        inst.segments
-            .sort_unstable_by_key(|(time, order, _)| (*time, *order));
-
         shared.sync_latency();
-
         let interp_quality = interp_quality_from_param(params.interp_quality.get());
-        let loop_settings = inst.loop_settings(params);
-
-        let mut cursor = 0u32;
-        // `(finish offset, note, note_id)` so `NOTE_END` carries the real
-        // finish time.
-        //
-        // Both `segments` and `finished_notes` are moved out of `inst` here
-        // (`mem::take`, leaving a fresh empty placeholder behind) rather
-        // than borrowed in place: `render_segment` below takes `&mut inst`
-        // as a whole, which the borrow checker can't reconcile with also
-        // holding a live borrow into one of its own fields (e.g. a `Vec::
-        // drain` iterator over `inst.segments`) across that same call. Fully
-        // owning them locally for the rest of this function sidesteps that;
-        // they're moved back into `inst` at the end, by then drained empty
-        // again but with whatever capacity they grew to still intact -- the
-        // property that actually matters for not reallocating next block.
-        let mut segments = std::mem::take(&mut inst.segments);
-        let mut finished_notes = std::mem::take(&mut inst.finished_notes);
-        for (time, _, pending) in segments.drain(..) {
-            let time = time.min(frame_count as u32);
-            if time > cursor {
-                render_segment(
-                    inst,
-                    interp_quality,
-                    loop_settings,
-                    out_l,
-                    out_r,
-                    cursor as usize,
-                    time as usize,
-                );
-                collect_finished(&mut inst.finished_voices, &mut finished_notes, time);
-            }
-            inst.apply(params, pending);
-            collect_finished(&mut inst.finished_voices, &mut finished_notes, time);
-            cursor = time;
-        }
-        if (cursor as usize) < frame_count {
-            render_segment(
-                inst,
-                interp_quality,
-                loop_settings,
-                out_l,
-                out_r,
-                cursor as usize,
-                frame_count,
-            );
-            collect_finished(
-                &mut inst.finished_voices,
-                &mut finished_notes,
-                frame_count as u32,
-            );
-        }
 
         for (time, note, note_id) in finished_notes.drain(..) {
             send_note_end(
@@ -530,17 +501,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             );
         }
 
-        let gain = decibel::db_to_gain(params.output_gain_db.get());
-        if gain != 1.0 {
-            for i in 0..frame_count {
-                out_l[i] *= gain;
-                out_r[i] *= gain;
-            }
-        }
-
-        // Both fully drained by now; moved back so next block's growth (if
-        // any) builds on today's capacity instead of starting from zero.
-        inst.segments = segments;
+        // Drained by now; moved back so next block's growth (if any) builds on today's
+        // capacity instead of starting from zero.
         inst.finished_notes = finished_notes;
         shared.request_derive(inst, interp_quality);
 

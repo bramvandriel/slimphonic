@@ -31,10 +31,10 @@
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
-    absolute_state_path, abstract_state_path, apply_f64_values, does_nothing, ext, ext_lookup,
-    note_events, param_values, returns_true, stream_read_exact, stream_write_all, write_c_string,
-    ExpressionKind, Instance, LatencyCell, NoteEvent, NoteMatch, NoteNameHost, ParamSpec,
-    PluginInfo, PluginLatency, PluginParams, PluginRender, RenderMode, SleepGap,
+    absolute_state_path, abstract_state_path, apply_f64_values, does_nothing, event_walk, ext,
+    ext_lookup, returns_true, stream_read_exact, stream_write_all, write_c_string, ExpressionKind,
+    Instance, LatencyCell, NoteEvent, NoteMatch, NoteNameHost, ParamSpec, PluginInfo,
+    PluginLatency, PluginParams, PluginRender, RenderMode, SleepGap, Step,
 };
 use note_expression::balance_gains;
 use pad::{LayerRules, LayerSpec, PadVoice};
@@ -464,16 +464,7 @@ impl Drop for PadSwap {
     }
 }
 
-/// `AudioState::segments`' capacity: room for every param twice plus a
-/// busy block's notes, so a first busy block doesn't grow it on the audio
-/// thread. A param event past it lands at the block's start instead
-/// (`plugin_process`), so params never grow it.
-const SEGMENTS_CAPACITY: usize = 2 * TOTAL_PARAM_COUNT as usize + 512;
-
-/// One bucketed note event within a block, kept alongside its own
-/// sample offset (`AudioState::segments`) so the block renders in
-/// offset-aligned segments. Module scope so `segments` can persist and be
-/// drained rather than reallocated every block.
+/// One note event of a block as `apply_event` plays it, its key already mapped to a pad.
 enum PadEvent {
     // The note's normalized velocity, carried to the voice's gain.
     NoteOn {
@@ -499,10 +490,6 @@ enum PadEvent {
     /// The pad's voices end now; `None` addresses every pad.
     Choke {
         pad: Option<usize>,
-    },
-    Param {
-        id: u32,
-        value: f64,
     },
 }
 
@@ -578,11 +565,6 @@ struct AudioState {
     voices_only: bool,
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
-    /// Per-block scratch for `plugin_process` -- persisted and fully
-    /// drained (never reallocated) each call via `mem::take` and back.
-    /// `(time, arrival order, event)`, so an unstable in-place sort keeps
-    /// same-time events in order.
-    segments: Vec<(u32, u32, PadEvent)>,
     /// `(frame, key)` of each pad a choke cut this block, for the
     /// note-ends; fixed capacity, drained every block (one past it is not
     /// reported).
@@ -662,7 +644,6 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             voices_only: false,
             scratch_l: vec![0.0; MAX_BLOCK_FRAMES],
             scratch_r: vec![0.0; MAX_BLOCK_FRAMES],
-            segments: Vec::with_capacity(SEGMENTS_CAPACITY),
             choked_keys: Vec::with_capacity(CHOKED_KEYS_CAPACITY),
         },
     )
@@ -1097,93 +1078,68 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         out_l.fill(0.0);
         out_r.fill(0.0);
 
-        // Note and param events bucketed by sample offset, applied between
-        // render segments. `inst.segments` is always fully drained below,
-        // so it's already empty here on every call -- no separate clear
-        // needed.
-        // A param sorts before a note of the same frame, so the note plays
-        // with the new value.
-        let mut order = 0u32;
-        for (time, id, value) in param_values(proc.in_events) {
-            order += 1;
-            let event = PadEvent::Param { id, value };
-            if inst.segments.len() < SEGMENTS_CAPACITY {
-                inst.segments.push((time, order, event));
-            } else {
-                // Never grown for a param: one past the capacity lands at
-                // the block's start.
-                shared.apply_value(id, value);
-            }
-        }
-        for (time, event) in note_events(proc.in_events) {
-            let event = match event {
-                NoteEvent::On { key, velocity, .. } => {
-                    let Some(pad_index) = shared.pad_for_key(key.into()) else {
-                        continue;
-                    };
-                    PadEvent::NoteOn {
-                        pad_index,
-                        velocity: velocity as f32,
-                    }
-                }
-                NoteEvent::Off { note, .. } => match shared.addressed_pad(note) {
-                    Some(pad) => PadEvent::NoteOff { pad },
-                    None => continue,
-                },
-                NoteEvent::Choke(note) => match shared.addressed_pad(note) {
-                    Some(pad) => PadEvent::Choke { pad },
-                    None => continue,
-                },
-                NoteEvent::Expression { note, kind, value } => match shared.addressed_pad(note) {
-                    Some(pad) => PadEvent::Expression { pad, kind, value },
-                    None => continue,
-                },
-                NoteEvent::Midi([status, cc, value]) if status & 0xF0 == 0xB0 => {
-                    PadEvent::Controller {
-                        cc: cc & 127,
-                        value: value & 127,
-                    }
-                }
-                NoteEvent::Midi(_) => continue,
-            };
-            order += 1;
-            if inst.segments.len() < SEGMENTS_CAPACITY {
-                inst.segments.push((time, order, event));
-            } else {
-                // Past the room for this block's events (no allocation in
-                // `process`): applied at the block's start instead.
-                apply_event(inst, shared, 0, event);
-            }
-        }
-        // In place, no allocation (a stable sort may allocate a buffer).
-        inst.segments
-            .sort_unstable_by_key(|(time, order, _)| (*time, *order));
-        // After any param that landed at the block's start above; the
-        // block's own Transients events follow in `transients_changes`.
+        // The Transients knob as the block starts; its changes follow in `transients_changes`.
         let transients_at_start = shared.transients_amount.get();
         inst.transients_changes.clear();
 
-        let mut cursor = 0u32;
-        // Moved out of `inst` for the rest of this function -- see the
-        // Sampler's own identical `mem::take` reasoning (`render_pads_
-        // segment` below takes `&mut AudioState` as a whole, which the
-        // borrow checker can't reconcile with also holding a live borrow
-        // into `inst.segments` across that call).
-        let mut segments = std::mem::take(&mut inst.segments);
-        for (time, _, event) in segments.drain(..) {
-            let time = time.min(frame_count as u32);
-            if time > cursor {
-                render_pads_segment(inst, shared, cursor as usize, time as usize, out_l, out_r);
+        // Events land on their own frame: a parameter before a note of the same frame, so the
+        // note plays with the new value. `at` is where the walk has rendered to.
+        let mut at = 0u32;
+        for step in event_walk(proc.in_events, frame_count) {
+            match step {
+                Step::Render(range) => {
+                    at = range.end as u32;
+                    render_pads_segment(inst, shared, range.start, range.end, out_l, out_r);
+                }
+                Step::Param(id, value) => {
+                    shared.apply_value(id, value);
+                    if id == TRANSIENTS_PARAM_ID {
+                        let value = shared.transients_amount.get();
+                        let changes = &mut inst.transients_changes;
+                        if changes.len() < changes.capacity() {
+                            changes.push((at, value));
+                        } else if let Some(last) = changes.last_mut() {
+                            last.1 = value;
+                        }
+                    }
+                }
+                Step::Note(event) => {
+                    let event = match event {
+                        NoteEvent::On { key, velocity, .. } => {
+                            let Some(pad_index) = shared.pad_for_key(key.into()) else {
+                                continue;
+                            };
+                            PadEvent::NoteOn {
+                                pad_index,
+                                velocity: velocity as f32,
+                            }
+                        }
+                        NoteEvent::Off { note, .. } => match shared.addressed_pad(note) {
+                            Some(pad) => PadEvent::NoteOff { pad },
+                            None => continue,
+                        },
+                        NoteEvent::Choke(note) => match shared.addressed_pad(note) {
+                            Some(pad) => PadEvent::Choke { pad },
+                            None => continue,
+                        },
+                        NoteEvent::Expression { note, kind, value } => {
+                            match shared.addressed_pad(note) {
+                                Some(pad) => PadEvent::Expression { pad, kind, value },
+                                None => continue,
+                            }
+                        }
+                        NoteEvent::Midi([status, cc, value]) if status & 0xF0 == 0xB0 => {
+                            PadEvent::Controller {
+                                cc: cc & 127,
+                                value: value & 127,
+                            }
+                        }
+                        NoteEvent::Midi(_) => continue,
+                    };
+                    apply_event(inst, shared, at, event);
+                }
             }
-            apply_event(inst, shared, time, event);
-            cursor = time;
         }
-        if (cursor as usize) < frame_count {
-            render_pads_segment(inst, shared, cursor as usize, frame_count, out_l, out_r);
-        }
-        // Fully drained by now; moved back so next block's growth (if any)
-        // builds on today's capacity instead of starting from zero.
-        inst.segments = segments;
 
         for (time, key) in inst.choked_keys.drain(..) {
             send_note_end(proc.out_events, time, key);
@@ -1238,18 +1194,6 @@ fn apply_event(inst: &mut AudioState, shared: &Shared, time: u32, event: PadEven
             };
             for pad_index in addressed_pads(pad) {
                 inst.pads[pad_index].express(kind, value);
-            }
-        }
-        PadEvent::Param { id, value } => {
-            shared.apply_value(id, value);
-            if id == TRANSIENTS_PARAM_ID {
-                let value = shared.transients_amount.get();
-                let changes = &mut inst.transients_changes;
-                if changes.len() < changes.capacity() {
-                    changes.push((time, value));
-                } else if let Some(last) = changes.last_mut() {
-                    last.1 = value;
-                }
             }
         }
         PadEvent::Choke { pad } => {
@@ -1874,8 +1818,7 @@ mod alloc_tests {
         clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, true);
     }
 
-    /// A block of 5000 param events allocates nothing: the event list was
-    /// built with its capacity and the rest is dropped.
+    /// A block of 5000 param events allocates nothing.
     #[test]
     fn process_with_5000_param_events_allocates_nothing() {
         clap_test_host::assert_dense_param_events_never_allocate(
@@ -1909,8 +1852,7 @@ mod untrusted_tests {
     use super::*;
     use clap_test_host::TestPlugin;
 
-    /// The first block with events doesn't allocate: `segments` is
-    /// pre-sized, not grown on the audio thread at a new high-water mark.
+    /// The first block with events doesn't allocate.
     #[test]
     fn the_first_block_with_events_does_not_allocate() {
         let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
@@ -2988,6 +2930,67 @@ mod handoff_tests {
             l[100..].iter().any(|s| s.abs() > 0.001),
             "sounds from frame 100"
         );
+    }
+
+    /// FNV-1a over the bits of every sample.
+    fn hash_bits(samples: &[f32]) -> u64 {
+        samples.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, s| {
+            (h ^ u64::from(s.to_bits())).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    }
+
+    /// Hits, releases, a choke, expressions, controllers, a key with no pad and parameter
+    /// changes (the bus's too) at mixed frames, several on one frame, over three blocks render
+    /// to exactly these bits: the event walk moved no event to another frame or order.
+    #[test]
+    fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
+        use clap_test_host::{
+            EventList,
+            TimedEvent::{Choke, Expression, Midi, Off, On, Param},
+        };
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = kit_with_noise();
+        let pad = FIRST_PAD_NOTE as i16;
+        let blocks = [
+            vec![
+                Param(0, SLOT_VOLUME_DB, -3.0),
+                Param(0, TRANSIENTS_PARAM_ID, 70.0),
+                On(0, pad, 0.9),
+                On(0, pad + 1, 0.5),
+                Midi(0, 0xB0, 1, 90),
+                Param(17, SLOT_PAN, 0.2),
+                On(17, pad, 0.4),
+                Expression(30, pad, CLAP_NOTE_EXPRESSION_TUNING, 7.0),
+                Param(40, GLUE_PARAM_ID, 30.0),
+                Param(40, WARMTH_PARAM_ID, 20.0),
+                Midi(50, 0xE0, 0, 100),
+                On(60, 20, 1.0),
+                Param(100, MODE_BASE_ID, 2.0),
+                Off(100, pad),
+                On(100, pad, 0.7),
+                Param(150, TRANSIENTS_PARAM_ID, 30.0),
+                Param(150, TOTAL_PARAM_COUNT, 1.0),
+                Expression(200, pad, CLAP_NOTE_EXPRESSION_PAN, 0.8),
+                Off(255, pad),
+            ],
+            vec![
+                On(3, pad, 1.0),
+                Param(3, envelope_id(0, ENV_RELEASE), 40.0),
+                Param(130, TRANSIENTS_PARAM_ID, 55.0),
+                Choke(131, pad),
+                On(131, pad, 0.3),
+            ],
+            vec![Param(0, MODE_BASE_ID, 0.0), Off(120, pad), Choke(200, -1)],
+        ];
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        let mut out = Vec::new();
+        for events in &blocks {
+            plugin.process_events(None, &mut l, &mut r, &EventList::new(events));
+            out.extend_from_slice(&l);
+            out.extend_from_slice(&r);
+        }
+        assert!(out.iter().any(|s| s.abs() > 0.001), "the blocks sound");
+        assert_eq!(hash_bits(&out), 0xffa9_ff0e_b7b7_cbe4);
     }
 
     /// A second hit mid-block renders exactly as if the block had been

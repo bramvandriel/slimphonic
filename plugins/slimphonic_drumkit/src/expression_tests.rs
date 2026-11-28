@@ -185,11 +185,12 @@ fn a_block_cut_at_an_expression_frame_renders_as_the_whole_block() {
 
 #[test]
 fn dense_expression_events_allocate_nothing() {
+    const EVENTS: usize = 4_000;
     let dir = temp_dir("dense");
     let plugin = noise_kit(&dir, false);
-    let events: Vec<TimedEvent> = (0..SEGMENTS_CAPACITY * 4)
+    let events: Vec<TimedEvent> = (0..EVENTS)
         .map(|i| {
-            let time = (i * 256 / (SEGMENTS_CAPACITY * 4)) as u32;
+            let time = (i * 256 / EVENTS) as u32;
             match i % 6 {
                 0 => On(time, KEY, 0.8),
                 1 => Expression(time, KEY, PAN, (i % 10) as f64 / 10.0),

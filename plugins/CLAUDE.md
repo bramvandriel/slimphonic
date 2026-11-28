@@ -116,7 +116,9 @@ The host schedules every event sample-accurately (root `CLAUDE.md`,
   `render` works on any sub-slice of the block. An instrument walks with
   `clap_plugin_support::event_walk` (`Step::Render`, `Param`, `Note`: both event kinds merged
   lazily, a parameter before a note at one frame, nothing collected or capped; the Triadic
-  Synth is on it, the other instruments are moving). For an effect's parameters the walk is
+  Synth, the Piano, the Drum Kit and the Sampler walk with it: the Sampler too applies a
+  parameter change at its frame, the output gain per rendered range; an event stamped out
+  of order is applied late, so a test's event list is time-sorted as CLAP delivers it). For an effect's parameters the walk is
   `clap_plugin_support::SegmentWalker` over the sorted `ParamEvents`: each
   segment hands back the events to apply (`set_value` each, then re-derive
   everything computed from the atomics) and the frames to render after them.

@@ -917,20 +917,20 @@ fn a_choke_ends_its_voices_and_reports_note_end() {
     assert!(ends(&[Choke(0, -1)], &mut l, &mut r).is_empty());
 }
 
-/// More note events than a block has room for are applied at the block's
-/// start, never pushed past the scratch list: `process` allocates nothing.
+/// A block of thousands of note events allocates nothing: none is collected.
 #[test]
-fn a_block_with_more_events_than_capacity_allocates_nothing() {
+fn a_block_with_thousands_of_events_allocates_nothing() {
     use clap_test_host::{EventList, TimedEvent};
     const BLOCK: usize = 256;
+    const EVENTS: usize = 4_000;
     let dir = temp_dir("dense_notes");
     let wav = dc_wav(&dir, 0.3);
     let plugin = kit();
     load(&plugin, 0, &[layer(&wav)]);
     let key = FIRST_PAD_NOTE as i16;
-    let events: Vec<TimedEvent> = (0..SEGMENTS_CAPACITY * 4)
+    let events: Vec<TimedEvent> = (0..EVENTS)
         .map(|i| {
-            let time = (i * BLOCK / (SEGMENTS_CAPACITY * 4)) as u32;
+            let time = (i * BLOCK / EVENTS) as u32;
             match i % 3 {
                 0 => TimedEvent::On(time, key, 0.8),
                 1 => TimedEvent::Choke(time, key),
@@ -951,4 +951,66 @@ fn a_block_with_more_events_than_capacity_allocates_nothing() {
     }
     assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
     assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
+}
+
+/// Thousands of events in a block stay on their frames: the one hit sounds from its frame, no
+/// event is moved to the block's start.
+#[test]
+fn thousands_of_events_in_a_block_stay_on_their_frames() {
+    use clap_test_host::{EventList, TimedEvent};
+    let dir = temp_dir("dense_late");
+    let wav = dc_wav(&dir, 0.3);
+    let plugin = kit();
+    load(&plugin, 0, &[layer(&wav)]);
+    let key = FIRST_PAD_NOTE as i16;
+    // Releases and chokes of a pad that is not sounding do nothing; the only hit is at frame 200.
+    let mut events: Vec<TimedEvent> = (0..4_000u32)
+        .map(|i| match i % 2 {
+            0 => TimedEvent::Choke(1 + i / 40, key),
+            _ => TimedEvent::Off(1 + i / 40, key),
+        })
+        .collect();
+    events.push(TimedEvent::On(200, key, 0.8));
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    plugin.process_events(None, &mut l, &mut r, &EventList::new(&events));
+    assert!(l[..200].iter().chain(&r[..200]).all(|&s| s == 0.0));
+    assert!(
+        l[200..].iter().any(|&s| s.abs() > 0.1),
+        "the hit sounds from frame 200"
+    );
+}
+
+/// Every hit of a dense Gate block has its release in the same block: no event is dropped, so
+/// once the 3 ms release has run out nothing sounds, and the block allocates nothing.
+#[test]
+fn ten_thousand_events_in_one_block_lose_none() {
+    use clap_test_host::{EventList, TimedEvent};
+    const FRAMES: usize = 4096;
+    let dir = temp_dir("ten_thousand");
+    let wav = dc_wav(&dir, 0.3);
+    let plugin = kit();
+    load(&plugin, 0, &[layer(&wav)]);
+    let key = FIRST_PAD_NOTE as i16;
+    let mut events = vec![TimedEvent::Param(0, MODE_BASE_ID, 1.0)];
+    for i in 0..5_000u32 {
+        let frame = i * 3 / 10;
+        events.push(TimedEvent::On(frame, key, 0.7));
+        events.push(TimedEvent::Off(frame + 1, key));
+    }
+    events.sort_by_key(TimedEvent::frame);
+    let list = EventList::new(&events);
+    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    let allocs = alloc_counter::thread_alloc_count();
+    let frees = alloc_counter::thread_free_count();
+    plugin.process_events(None, &mut l, &mut r, &list);
+    assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
+    assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
+    let quiet = EventList::new(&[]);
+    for _ in 0..4 {
+        plugin.process_events(None, &mut l, &mut r, &quiet);
+    }
+    assert!(
+        l.iter().chain(&r).all(|&s| s == 0.0),
+        "a release was lost: a voice still sounds"
+    );
 }

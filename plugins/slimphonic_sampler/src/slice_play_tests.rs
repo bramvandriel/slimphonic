@@ -50,7 +50,7 @@ pub(crate) fn render(
 }
 
 /// FNV-1a over every sample's bits.
-fn hash(samples: &[f32]) -> u64 {
+pub(crate) fn hash(samples: &[f32]) -> u64 {
     samples.iter().fold(0xcbf2_9ce4_8422_2325, |h, s| {
         (h ^ u64::from(s.to_bits())).wrapping_mul(0x0100_0000_01b3)
     })

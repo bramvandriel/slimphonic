@@ -11,7 +11,7 @@ file; every file opens with what it owns and what it does not.
 
 | File | Owns |
 |---|---|
-| `src/lib.rs` | `Shared`, `AudioState`, `process` (events bucketed by frame, rendered in segments), `activate`/`reset`, latency, the extension lookup, the descriptor. Plugin-specific glue. |
+| `src/lib.rs` | `Shared`, `AudioState`, `process` (`event_walk`: events applied on their frame, rendered in between), `activate`/`reset`, latency, the extension lookup, the descriptor. Plugin-specific glue. |
 | `src/params.rs` | Param ids, the one `PARAM_SPECS` table, the `Params` atomics, `envelope_params`, value-to-enum conversions, `value_to_text`. |
 | `src/notes.rs` | `Pending` events, which voices an address names, `AudioState::apply` (note-on at a start frame, off, choke; in Slicer mode a key's slice with its end and fades, One-shot or Gate, Mono, and a choke that fades), a key's playback ratio, `NOTE_END` events. |
 | `src/note_names.rs` | `clap.note-name`: "Slice 1" .. "Slice N" on the keys that hold a slice in Slicer mode, none in Playback; the host's `changed` once per change of the named keys. |

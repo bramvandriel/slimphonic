@@ -30,16 +30,11 @@ use crate::loader::Sets;
 use crate::params::*;
 use crate::Shared;
 use clap_abi::{ClapProcess, CLAP_PROCESS_CONTINUE, CLAP_PROCESS_CONTINUE_IF_NOT_QUIET};
-use clap_plugin_support::{
-    note_events, param_values, NoteEvent, PluginParams, SleepGap, PARAM_EVENT_CAPACITY,
-};
+use clap_plugin_support::{event_walk, NoteEvent, PluginParams, SleepGap, Step};
 use decibel::db_to_gain_f64;
 use piano_core::{Caps, Engine, SoundSet};
 use std::sync::Arc;
 
-/// Note and controller events a block can carry past its parameter events; the rest are dropped,
-/// never a reallocation on the audio thread.
-const NOTE_EVENT_CAPACITY: usize = 1024;
 /// Frames between the glides' steps.
 const GRID: u64 = 64;
 const LEVEL_GLIDE_SECS: f64 = 0.010;
@@ -51,12 +46,6 @@ pub(crate) const RELEASE_VELOCITY_NOT_SENSED: f64 = 0.0;
 const CC_SUSTAIN: u8 = 64;
 const CC_SOSTENUTO: u8 = 66;
 const CC_SOFT: u8 = 67;
-
-#[derive(Clone, Copy)]
-enum Event {
-    Param(u32, f64),
-    Note(NoteEvent),
-}
 
 /// CLAP's velocity (0..1) as the engine's (MIDI scale 1..=127): 1.0 is 127, any note-on at least 1;
 /// a release velocity too (below 1 the engine would take it for "not sensed").
@@ -80,20 +69,6 @@ fn sanitized(id: usize, value: f64) -> f64 {
     }
 }
 
-/// A stable sort by frame that allocates nothing (`sort_by_key` does, past 20 events).
-fn sort_by_frame(events: &mut [(u32, Event)]) {
-    if events.is_sorted_by_key(|e| e.0) {
-        return;
-    }
-    for i in 1..events.len() {
-        let mut j = i;
-        while j > 0 && events[j - 1].0 > events[j].0 {
-            events.swap(j - 1, j);
-            j -= 1;
-        }
-    }
-}
-
 pub(crate) struct AudioState {
     /// One engine per sound, in the order of `SOUND_NAMES`; `None`: that set was not found,
     /// notes sent to it play silence.
@@ -114,7 +89,6 @@ pub(crate) struct AudioState {
     p: [f64; PARAM_COUNT],
     /// What the engine was last given per parameter (NaN: nothing yet).
     applied: [f64; PARAM_COUNT],
-    events: Vec<(u32, Event)>,
     /// Frames rendered since `activate` or `reset`: the glides' grid.
     frames: u64,
     resonance: f64,
@@ -134,7 +108,6 @@ impl AudioState {
             sets: [const { None }; SOUND_COUNT],
             p: std::array::from_fn(|i| PARAM_SPECS[i].default),
             applied: [f64::NAN; PARAM_COUNT],
-            events: Vec::with_capacity(PARAM_EVENT_CAPACITY + NOTE_EVENT_CAPACITY),
             frames: 0,
             resonance: PARAM_SPECS[PARAM_RESONANCE].default,
             resonance_coeff: 1.0,
@@ -303,14 +276,13 @@ impl AudioState {
         }
     }
 
-    /// One block: its events decoded, put in frame order and applied each on its own frame,
-    /// the audio rendered in between.
+    /// One block: its events applied each on its own frame (`event_walk`), the audio rendered
+    /// in between.
     ///
     /// # Safety
     /// `proc` is the host's `clap_process` for this call.
     pub(crate) unsafe fn process(&mut self, shared: &Shared, proc: &ClapProcess) -> i32 {
         self.load_params(shared);
-        self.collect_events(proc);
         let frames = proc.frames_count as usize;
         let slept = self.sleep_gap.skipped(proc.steady_time, frames as u32);
         if slept > 0 {
@@ -329,18 +301,20 @@ impl AudioState {
                 )
             })
         };
-        let mut rendered = 0;
-        for i in 0..self.events.len() {
-            let (time, event) = self.events[i];
-            let at = (time as usize).clamp(rendered, frames);
-            if let (Some((left, right)), true) = (output.as_mut(), at > rendered) {
-                self.render(&mut left[rendered..at], &mut right[rendered..at]);
+        for step in event_walk(proc.in_events, frames) {
+            match step {
+                Step::Render(range) => {
+                    if let Some((left, right)) = output.as_mut() {
+                        self.render(&mut left[range.clone()], &mut right[range]);
+                    }
+                }
+                Step::Param(id, value) => {
+                    if (id as usize) < PARAM_COUNT {
+                        self.apply_param(shared, id as usize, value);
+                    }
+                }
+                Step::Note(event) => self.apply_note(event),
             }
-            rendered = at;
-            self.apply(shared, event);
-        }
-        if let Some((left, right)) = output.as_mut() {
-            self.render(&mut left[rendered..], &mut right[rendered..]);
         }
         if self.is_idle() {
             CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
@@ -349,53 +323,34 @@ impl AudioState {
         }
     }
 
-    /// The block's parameter events, then its note events, stably sorted by frame: at one frame
-    /// a parameter lands before a note, so the note plays with it.
-    unsafe fn collect_events(&mut self, proc: &ClapProcess) {
-        self.events.clear();
-        for (time, id, value) in param_values(proc.in_events) {
-            if (id as usize) < PARAM_COUNT && self.events.len() < PARAM_EVENT_CAPACITY {
-                self.events.push((time, Event::Param(id, value)));
-            }
+    fn apply_param(&mut self, shared: &Shared, id: usize, value: f64) {
+        self.p[id] = sanitized(id, value);
+        shared.apply_value(id as u32, self.p[id]);
+        self.push_to_engine(id);
+        if id == PARAM_POLYPHONY {
+            shared.check_polyphony();
         }
-        for (time, note) in note_events(proc.in_events) {
-            if self.events.len() < PARAM_EVENT_CAPACITY + NOTE_EVENT_CAPACITY {
-                self.events.push((time, Event::Note(note)));
-            }
-        }
-        sort_by_frame(&mut self.events);
     }
 
-    fn apply(&mut self, shared: &Shared, event: Event) {
+    fn apply_note(&mut self, event: NoteEvent) {
         match event {
-            Event::Param(id, value) => {
-                let id = id as usize;
-                self.p[id] = sanitized(id, value);
-                shared.apply_value(id as u32, self.p[id]);
-                self.push_to_engine(id);
-                if id == PARAM_POLYPHONY {
-                    shared.check_polyphony();
-                }
-            }
-            Event::Note(NoteEvent::On { key, velocity, .. }) => {
+            NoteEvent::On { key, velocity, .. } => {
                 self.key_sound[usize::from(key & 0x7F)] = self.sound as u8;
                 if let Some(engine) = &mut self.engines[self.sound] {
                     engine.note_on(key, engine_velocity(velocity), 0);
                 }
             }
-            Event::Note(NoteEvent::Off {
+            NoteEvent::Off {
                 note,
                 release_velocity,
-            }) => self.release(
+            } => self.release(
                 note.key,
                 release_velocity.map_or(RELEASE_VELOCITY_NOT_SENSED, engine_velocity),
             ),
             // The engine has no hard stop for one key: a choke is a release.
-            Event::Note(NoteEvent::Choke(note)) => {
-                self.release(note.key, RELEASE_VELOCITY_NOT_SENSED)
-            }
-            Event::Note(NoteEvent::Midi(data)) => self.midi(data),
-            Event::Note(NoteEvent::Expression { note, kind, value }) => {
+            NoteEvent::Choke(note) => self.release(note.key, RELEASE_VELOCITY_NOT_SENSED),
+            NoteEvent::Midi(data) => self.midi(data),
+            NoteEvent::Expression { note, kind, value } => {
                 if let Some(kind) = kind.known() {
                     self.express(note.key, kind, value);
                 }
