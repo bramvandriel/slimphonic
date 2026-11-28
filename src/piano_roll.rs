@@ -4,15 +4,20 @@ use crate::ui::icons;
 use std::collections::HashSet;
 
 mod edit_ops;
+mod key_rows;
 mod performance_pane;
+mod pitch_axis;
 mod played_view;
 
 use crate::midi_clip::{
-    note_name_in_key, note_name_override, pitch_class_name_in_key, GhostNotes, LowerLane,
-    MidiAutomationLane, MidiAutomationTarget, MidiClip, MidiNote, NoteExpression,
-    NoteExpressionKind, UndoSnapshot,
+    note_name_override, pitch_class_name_in_key, GhostNotes, LowerLane, MidiAutomationLane,
+    MidiAutomationTarget, MidiClip, MidiNote, NoteExpression, NoteExpressionKind, UndoSnapshot,
 };
 use edit_ops::*;
+use key_rows::{draw_held_key, draw_key_row, KeyRowLook, SoundingTint};
+use pitch_axis::PitchAxis;
+#[cfg(test)]
+use pitch_axis::ROW_H;
 
 use eframe::egui;
 
@@ -181,7 +186,6 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
 /// checkbox show without scrolling (a 1366 x 768 screen still holds it with its title bar).
 pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(760.0, 664.0);
 
-const ROW_H: f32 = 14.0;
 const KEY_COL_WIDTH: f32 = 44.0;
 const VELOCITY_LANE_HEIGHT: f32 = 64.0;
 /// Velocity units per wheel notch (`velocity_scroll_targets`'s own
@@ -203,8 +207,6 @@ const AUTOMATION_LANE_HEIGHT: f32 = 200.0;
 /// Visible pitch range: C0 up to MIDI's ceiling (127, G9).
 pub(crate) const LOW_NOTE: u8 = 12; // C0
 pub(crate) const HIGH_NOTE: u8 = 127; // G9, the actual top of standard MIDI
-
-use crate::ui::{is_black_key, BLACK_KEY, WHITE_KEY};
 
 /// `notes` reordered so every selected note is drawn last -- an
 /// overlapping selected note's own fill/outline/velocity bar must never
@@ -334,15 +336,15 @@ fn cut_with_undo(
 
 /// Scrolls vertically by the minimum needed to reveal `note`'s row;
 /// `viewport_h` approximates the scroll area's visible height.
-fn scroll_to_reveal(ui: &egui::Ui, note: u8, viewport_h: f32) {
+fn scroll_to_reveal(ui: &egui::Ui, axis: PitchAxis, note: u8, viewport_h: f32) {
     let scroll_id = ui.make_persistent_id("piano_roll_scroll");
     if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), scroll_id) {
-        let row_top = (HIGH_NOTE as i32 - note as i32) as f32 * ROW_H;
-        if row_top < state.offset.y {
-            state.offset.y = row_top;
+        let (top, bottom) = axis.span(note);
+        if top < state.offset.y {
+            state.offset.y = top;
             state.store(ui.ctx(), scroll_id);
-        } else if row_top + ROW_H > state.offset.y + viewport_h {
-            state.offset.y = row_top + ROW_H - viewport_h;
+        } else if bottom > state.offset.y + viewport_h {
+            state.offset.y = bottom - viewport_h;
             state.store(ui.ctx(), scroll_id);
         }
     }
@@ -382,11 +384,7 @@ fn held_key_pitch(
     keys_top: f32,
 ) -> Option<u8> {
     let pos = pointer.filter(|p| pressed_on_keys && keys_visible.contains(*p))?;
-    let row = ((pos.y - keys_top) / ROW_H).floor() as i32;
-    let note = HIGH_NOTE as i32 - row;
-    (LOW_NOTE as i32..=HIGH_NOTE as i32)
-        .contains(&note)
-        .then_some(note as u8)
+    PitchAxis::Piano.pitch_at_y_on_grid(pos.y - keys_top)
 }
 
 #[derive(Clone)]
@@ -872,9 +870,9 @@ fn handle_edit_shortcuts(
     } else if down_pressed {
         Some(-1)
     } else if octave_up {
-        Some(12)
+        Some(PitchAxis::Piano.octave_rows())
     } else if octave_down {
-        Some(-12)
+        Some(-PitchAxis::Piano.octave_rows())
     } else {
         None
     };
@@ -889,7 +887,7 @@ fn handle_edit_shortcuts(
             pitches.first()
         };
         if let Some(&edge) = edge {
-            scroll_to_reveal(ui, edge, viewport_h);
+            scroll_to_reveal(ui, PitchAxis::Piano, edge, viewport_h);
         }
         // Only a lone moved note sounds, the rule the mouse drag follows.
         if pitches.len() == 1 {
@@ -1152,36 +1150,6 @@ fn ghost_rows(pitch: u8, state: GhostNotes) -> impl Iterator<Item = (u8, bool)> 
     }))
 }
 
-/// What a sounding pitch tints its row with, all from the colour the notes are drawn in: the
-/// grid row and a black key take it muted as a track row's tint, a white key a little more of
-/// it, so the two keys stay apart; a key held down with the mouse more of it (a white key
-/// less than a black one, which is already dark), so a press reads as a press.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct SoundingTint {
-    row: egui::Color32,
-    black_key: egui::Color32,
-    white_key: egui::Color32,
-    pressed_white_key: egui::Color32,
-    pressed_black_key: egui::Color32,
-}
-
-/// How much of the note colour a mouse-held white / black key takes.
-const PRESSED_WHITE_KEY_BLEND: f32 = 0.35;
-const PRESSED_BLACK_KEY_BLEND: f32 = 0.7;
-
-impl SoundingTint {
-    fn of(note_color: egui::Color32) -> Self {
-        let row = crate::theme::muted_accent(note_color);
-        Self {
-            row,
-            black_key: row,
-            white_key: crate::blend_color(row, note_color, 0.2),
-            pressed_white_key: crate::blend_color(row, note_color, PRESSED_WHITE_KEY_BLEND),
-            pressed_black_key: crate::blend_color(row, note_color, PRESSED_BLACK_KEY_BLEND),
-        }
-    }
-}
-
 /// Everything the note grid reads or writes, gathered so `draw_note_grid`
 /// can be a plain function; it unpacks back into the same names
 /// `draw_panel` itself uses.
@@ -1265,7 +1233,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         sounding,
         release_at,
     } = ctx;
-    let content_height = (HIGH_NOTE - LOW_NOTE + 1) as f32 * ROW_H;
+    let axis = PitchAxis::Piano;
+    let content_height = axis.content_height();
     let (full_rect, _) = ui.allocate_exact_size(
         egui::vec2(content_width, content_height),
         egui::Sense::hover(),
@@ -1278,94 +1247,44 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     );
     #[cfg(test)]
     performance_pane::GEOMETRY.note(ui.ctx(), "note_grid", grid_rect);
+    // The y extent (top, bottom) on screen of a note of `note`.
+    let note_y = |note: u8| {
+        let (top, bottom) = axis.span(note);
+        let y = full_rect.top() + top;
+        (y, y + (bottom - top))
+    };
 
     let visuals = ui.visuals().clone();
 
     let painter = ui.painter();
 
     // Row backgrounds: real piano-key coloring in the keys column.
-    let white_key_color = WHITE_KEY;
-    let black_key_color = BLACK_KEY;
-    let row_tint = SoundingTint::of(crate::theme::palette().clip_fill);
+    let look = KeyRowLook {
+        axis,
+        visuals: &visuals,
+        tint: SoundingTint::of(crate::theme::palette().clip_fill),
+        note_key,
+    };
     for note in LOW_NOTE..=HIGH_NOTE {
-        let row_top = full_rect.top() + (HIGH_NOTE as i32 - note as i32) as f32 * ROW_H;
-        let key_rect = egui::Rect::from_min_size(
-            egui::pos2(full_rect.left(), row_top),
-            egui::vec2(KEY_COL_WIDTH, ROW_H),
+        let (top, bottom) = note_y(note);
+        let key_rect = egui::Rect::from_min_max(
+            egui::pos2(full_rect.left(), top),
+            egui::pos2(keys_rect.right(), bottom),
         );
-        let grid_row_rect = egui::Rect::from_min_size(
-            egui::pos2(keys_rect.right(), row_top),
-            egui::vec2(full_rect.right() - keys_rect.right(), ROW_H),
+        let grid_row_rect = egui::Rect::from_min_max(
+            egui::pos2(keys_rect.right(), top),
+            egui::pos2(full_rect.right(), bottom),
         );
-        let black = is_black_key(note);
-
-        painter.rect_filled(
+        let name = note_name_override(note, note_name_overrides);
+        draw_key_row(
+            painter,
             key_rect,
-            0.0,
-            if black {
-                black_key_color
-            } else {
-                white_key_color
-            },
-        );
-        painter.rect_filled(
             grid_row_rect,
-            0.0,
-            if black {
-                visuals.extreme_bg_color
-            } else {
-                visuals.faint_bg_color
-            },
+            note,
+            &look,
+            is_note_active(note),
+            name,
         );
-
-        if is_note_active(note) {
-            let key = if black {
-                row_tint.black_key
-            } else {
-                row_tint.white_key
-            };
-            painter.rect_filled(key_rect, 0.0, key);
-            painter.rect_filled(grid_row_rect, 0.0, row_tint.row);
-        }
-        // A mid-gray separator under every key, so adjacent white
-        // keys don't fuse.
-        painter.line_segment(
-            [
-                egui::pos2(key_rect.left(), key_rect.bottom()),
-                egui::pos2(key_rect.right(), key_rect.bottom()),
-            ],
-            egui::Stroke::new(1.0_f32, egui::Color32::from_gray(140)),
-        );
-        // A `clap.note-name` label replaces the row's own label on
-        // every named row; `key == -1` is the wildcard, port/channel
-        // are ignored.
-        let override_name = note_name_override(note, note_name_overrides);
-        if note % 12 == 0 {
-            painter.line_segment(
-                [
-                    egui::pos2(full_rect.left(), row_top),
-                    egui::pos2(full_rect.right(), row_top),
-                ],
-                egui::Stroke::new(1.0_f32, visuals.weak_text_color()),
-            );
-        }
-        if note % 12 == 0 || override_name.is_some() {
-            // An override can land on a black key; keep it legible.
-            let label_color = if black {
-                egui::Color32::from_gray(180)
-            } else {
-                egui::Color32::from_gray(25)
-            };
-            painter.text(
-                egui::pos2(full_rect.left() + 4.0, row_top + 1.0),
-                egui::Align2::LEFT_TOP,
-                override_name
-                    .map(str::to_string)
-                    .unwrap_or_else(|| note_name_in_key(note, note_key)),
-                crate::fonts::small_font(),
-                label_color,
-            );
-        }
     }
     painter.line_segment(
         [
@@ -1411,21 +1330,16 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         }
     }
 
-    let note_to_y = |note: u8| full_rect.top() + (HIGH_NOTE as i32 - note as i32) as f32 * ROW_H;
-    let y_to_note = |y: f32| {
-        (HIGH_NOTE as f32 - ((y - full_rect.top()) / ROW_H).floor())
-            .clamp(LOW_NOTE as f32, HIGH_NOTE as f32) as u8
-    };
-
-    let note_rect = |n: &MidiNote| {
+    let y_to_note = |y: f32| axis.pitch_at_y(y - full_rect.top());
+    // A note's rect: from `start` for `length` beats, on the rows of `pitch`.
+    let beats_rect = |start: f32, length: f32, pitch: u8| {
+        let (top, bottom) = note_y(pitch);
         egui::Rect::from_min_max(
-            egui::pos2(view.beat_to_x(grid_rect, n.start_beat), note_to_y(n.note)),
-            egui::pos2(
-                view.beat_to_x(grid_rect, n.start_beat + n.length_beats),
-                note_to_y(n.note) + ROW_H,
-            ),
+            egui::pos2(view.beat_to_x(grid_rect, start), top),
+            egui::pos2(view.beat_to_x(grid_rect, start + length), bottom),
         )
     };
+    let note_rect = |n: &MidiNote| beats_rect(n.start_beat, n.length_beats, n.note);
     let hit_test =
         |pos: egui::Pos2, notes: &[MidiNote]| notes.iter().position(|n| note_rect(n).contains(pos));
     // Where a paint drag may lay a note: the grid's whole span, as a click may place one.
@@ -1452,13 +1366,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             for gn in &ghost.notes {
                 let shifted_start = gn.start_beat + ghost.transpose_beats;
                 for (pitch, dim) in ghost_rows(gn.note, *ghost_notes) {
-                    let r = egui::Rect::from_min_max(
-                        egui::pos2(view.beat_to_x(grid_rect, shifted_start), note_to_y(pitch)),
-                        egui::pos2(
-                            view.beat_to_x(grid_rect, shifted_start + gn.length_beats),
-                            note_to_y(pitch) + ROW_H,
-                        ),
-                    );
+                    let r = beats_rect(shifted_start, gn.length_beats, pitch);
                     if r.right() <= grid_rect.left() || r.left() >= grid_rect.right() {
                         continue;
                     }
@@ -1484,24 +1392,14 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     // tints its row, above.
     let bar_beats = meter.bar_beats();
     let note_fill = |pitch: u8, velocity: u8, start: f32| {
-        let off = if is_black_key(pitch) {
-            visuals.extreme_bg_color
-        } else {
-            visuals.faint_bg_color
-        };
+        let off = crate::ui::widgets::row_background(pitch, &visuals);
         let fill = crate::ui::widgets::level_fill(velocity, 100, off, key_fill(pitch, project_key));
         let flash = note_flash(playhead_beat, start, bar_beats);
         crate::blend_color(fill, egui::Color32::WHITE, flash)
     };
     // The notes the panel added, under the written ones; never hit-tested.
     for a in played.map_or(&[][..], |p| p.added.as_slice()) {
-        let r = egui::Rect::from_min_max(
-            egui::pos2(view.beat_to_x(grid_rect, a.start), note_to_y(a.pitch)),
-            egui::pos2(
-                view.beat_to_x(grid_rect, a.start + a.length),
-                note_to_y(a.pitch) + ROW_H,
-            ),
-        );
+        let r = beats_rect(a.start, a.length, a.pitch);
         if r.intersects(visible) {
             grid_painter.add(played_view::added_note_shape(
                 r,
@@ -1599,19 +1497,12 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         full_rect.top(),
     );
     if let Some(note) = held_key {
-        let row_top = full_rect.top() + (HIGH_NOTE as i32 - note as i32) as f32 * ROW_H;
-        ui.painter().rect_filled(
-            egui::Rect::from_min_size(
-                egui::pos2(full_rect.left(), row_top),
-                egui::vec2(KEY_COL_WIDTH, ROW_H),
-            ),
-            0.0,
-            if crate::ui::is_black_key(note) {
-                row_tint.pressed_black_key
-            } else {
-                row_tint.pressed_white_key
-            },
+        let (top, bottom) = note_y(note);
+        let key_rect = egui::Rect::from_min_max(
+            egui::pos2(full_rect.left(), top),
+            egui::pos2(keys_rect.right(), bottom),
         );
+        draw_held_key(ui.painter(), key_rect, note, &look.tint);
     }
 
     // The loop bars across the grid; their handles are in the ruler. The
@@ -1680,10 +1571,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     let paint_cut_line = |beat: f32, high: u8, low: u8| {
         let x = view.beat_to_x(grid_rect, beat);
         grid_painter.line_segment(
-            [
-                egui::pos2(x, note_to_y(high)),
-                egui::pos2(x, note_to_y(low) + ROW_H),
-            ],
+            [egui::pos2(x, note_y(high).0), egui::pos2(x, note_y(low).1)],
             cut_stroke, // line, not a border: the cut line
         );
     };
@@ -2077,7 +1965,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                             let move_y = !axis_locked || ay > ax;
 
                             let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
-                            let delta_rows = (delta.y / ROW_H).round() as i32;
+                            let delta_rows = axis.rows_in(delta.y);
                             let starts = if move_x {
                                 let originals: Vec<(u64, f32)> =
                                     move_set.iter().map(|(id, s, _)| (*id, *s)).collect();
@@ -2098,9 +1986,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                                         .find(|(sid, _)| sid == id)
                                         .map_or(*orig_start, |(_, s)| *s);
                                     let pitch = if move_y {
-                                        (*orig_note as i32 - delta_rows)
-                                            .clamp(LOW_NOTE as i32, HIGH_NOTE as i32)
-                                            as u8
+                                        axis.shift_clamped(*orig_note, -delta_rows)
                                     } else {
                                         *orig_note
                                     };
@@ -2234,19 +2120,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     // start point.
                     let hit_ids: Vec<u64> = notes
                         .iter()
-                        .filter(|n| {
-                            let note_rect = egui::Rect::from_two_pos(
-                                egui::pos2(
-                                    view.beat_to_x(grid_rect, n.start_beat),
-                                    note_to_y(n.note),
-                                ),
-                                egui::pos2(
-                                    view.beat_to_x(grid_rect, n.start_beat + n.length_beats),
-                                    note_to_y(n.note) + ROW_H,
-                                ),
-                            );
-                            box_rect.intersects(note_rect)
-                        })
+                        .filter(|n| box_rect.intersects(note_rect(n)))
                         .map(|n| n.id)
                         .collect();
                     if toggle_held {
@@ -3366,7 +3240,7 @@ fn draw_editor_ruler(ui: &mut egui::Ui, ctx: EditorRulerCtx<'_>) -> egui::Rect {
 /// The scroll offset that puts `bottom`'s row at the viewport's bottom edge
 /// (0 when the viewport is taller than the rows above it).
 fn bottom_row_offset(bottom: u8, viewport_h: f32) -> f32 {
-    ((HIGH_NOTE as i32 - bottom as i32 + 1) as f32 * ROW_H - viewport_h).max(0.0)
+    (PitchAxis::Piano.span(bottom).1 - viewport_h).max(0.0)
 }
 
 /// The note whose row is the bottom of an empty clip's first view: the C of
@@ -3703,8 +3577,7 @@ pub fn draw_panel(
                                 / first.len().max(1) as u32) as u8
                         })
                         .unwrap_or(67);
-                    ((HIGH_NOTE as i32 - center_note as i32) as f32 * ROW_H - viewport_h / 2.0)
-                        .max(0.0)
+                    (PitchAxis::Piano.span(center_note).0 - viewport_h / 2.0).max(0.0)
                 };
                 scroll_area = scroll_area.vertical_scroll_offset(default_offset);
                 *needs_scroll_reset = false;

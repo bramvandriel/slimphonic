@@ -3,7 +3,9 @@
 
 use std::collections::HashSet;
 
-use super::{HIGH_NOTE, LOW_NOTE};
+use super::PitchAxis;
+#[cfg(test)]
+use super::HIGH_NOTE;
 use crate::midi_clip::{ExpressionPoint, MidiNote, NoteExpression};
 use crate::span_edit::{self, SnapGrid};
 
@@ -428,8 +430,7 @@ pub(super) fn selection_fits_pitch_shift(
     let mut any = false;
     let fits = notes.iter().filter(|n| selected.contains(&n.id)).all(|n| {
         any = true;
-        let moved = n.note as i32 + delta;
-        moved >= LOW_NOTE as i32 && moved <= HIGH_NOTE as i32
+        PitchAxis::Piano.shift(n.note, delta).is_some()
     });
     any && fits
 }

@@ -917,6 +917,160 @@ fn the_waveform_height_audit_lets_a_half_height_be_defined_divided_or_marked_per
     assert_eq!(half_height_scalings_without_the_law(&files), ["ui/x.rs:6"]);
 }
 
+/// The marker that lets a line of the piano roll do `ROW_H` arithmetic outside `pitch_axis.rs`.
+const NOT_A_ROW_POSITION: &str = "// not a row position:";
+
+/// Whether `line` is a `use` declaration (any visibility).
+fn is_use_line(line: &str) -> bool {
+    let t = line.trim_start();
+    let t = t.strip_prefix("pub(crate) ").unwrap_or(t);
+    let t = t.strip_prefix("pub(super) ").unwrap_or(t);
+    let t = t.strip_prefix("pub ").unwrap_or(t);
+    t.starts_with("use ")
+}
+
+/// Whether `code` names the identifier `word` (not as part of a longer one).
+fn names_identifier(code: &str, word: &str) -> bool {
+    code.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|token| token == word)
+}
+
+/// Every production line of the piano roll (`piano_roll.rs`, `piano_roll/`) outside
+/// `piano_roll/pitch_axis.rs` that names `ROW_H`, as `path:line`: where a pitch sits in the grid
+/// is the pitch axis's to say (`span`, `row_of`, `pitch_at_row`), so a second reading of the row
+/// height cannot grow beside it. A `use` line passes, and a line (or one of the three above)
+/// carrying the marker.
+fn row_height_outside_the_axis(files: &[(String, String)]) -> Vec<String> {
+    let mut hits = Vec::new();
+    for (path, source) in files {
+        let in_roll = path == "piano_roll.rs" || path.starts_with("piano_roll/");
+        if !in_roll || path == "piano_roll/pitch_axis.rs" {
+            continue;
+        }
+        let lines = production_lines(source);
+        for (i, (n, line)) in lines.iter().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            if is_use_line(code) || !names_identifier(code, "ROW_H") {
+                continue;
+            }
+            let near = &lines[i.saturating_sub(3)..=i];
+            if !near.iter().any(|(_, l)| l.contains(NOT_A_ROW_POSITION)) {
+                hits.push(format!("{path}:{n}"));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn the_piano_rolls_row_height_is_read_only_by_the_pitch_axis() {
+    let hits = row_height_outside_the_axis(&production_files());
+    assert!(
+        hits.is_empty(),
+        "row arithmetic outside `piano_roll/pitch_axis.rs` (ask `PitchAxis::span` / `row_of` / \
+         `pitch_at_y`, or mark a line that is no row position with `{NOT_A_ROW_POSITION} <why>`): \
+         {hits:?}"
+    );
+}
+
+#[test]
+fn the_row_height_audit_flags_a_planted_use_and_honours_the_marker() {
+    let planted = "fn f() {\n    let y = top + row as f32 * ROW_H;\n}\n";
+    let marked = "fn f() {\n    // not a row position: a gap\n    let y = gap + ROW_H;\n}\n";
+    let imported = "use pitch_axis::ROW_H;\nfn f() {}\n";
+    let files = [
+        ("piano_roll.rs".to_string(), planted.to_string()),
+        ("piano_roll/edit_ops.rs".to_string(), marked.to_string()),
+        (
+            "piano_roll/played_view.rs".to_string(),
+            imported.to_string(),
+        ),
+        ("piano_roll/pitch_axis.rs".to_string(), planted.to_string()),
+        ("ui/other.rs".to_string(), planted.to_string()),
+        ("piano_roll/new.rs".to_string(), planted.to_string()),
+    ];
+    assert_eq!(
+        row_height_outside_the_axis(&files),
+        ["piano_roll.rs:2", "piano_roll/new.rs:2"]
+    );
+}
+
+/// The marker for a line that names a piano's key colours without drawing a piano.
+const NOT_A_DRAWN_PIANO: &str = "// not a drawn piano:";
+
+/// Every production line under `src/` outside `ui/widgets/piano_keys.rs` that decides how a
+/// drawn piano looks on its own, as `path:line`: `WHITE_KEY`, `BLACK_KEY` or `is_black_key`
+/// named in code (a `use` line passes), or `extreme_bg_color` and `faint_bg_color` within four
+/// lines of each other and of a `black` name (a row shaded by key colour). A piano's key colours
+/// and row shades are `key_colours` / `row_background`'s, so a look change lands on every painter.
+fn piano_looks_outside_their_home(files: &[(String, String)]) -> Vec<String> {
+    let mut hits = Vec::new();
+    for (path, source) in files {
+        if path == "ui/widgets/piano_keys.rs" {
+            continue;
+        }
+        let lines = production_lines(source);
+        let code_of = |i: usize| lines[i].1.split("//").next().unwrap_or("");
+        for (i, (n, _)) in lines.iter().enumerate() {
+            let code = code_of(i);
+            if is_use_line(code) {
+                continue;
+            }
+            let window = i.saturating_sub(4)..(i + 5).min(lines.len());
+            let names = |word: &str| window.clone().any(|j| names_identifier(code_of(j), word));
+            let black_named = window.clone().any(|j| {
+                code_of(j)
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .any(|t| t.to_lowercase().contains("black"))
+            });
+            let own_key = ["WHITE_KEY", "BLACK_KEY", "is_black_key"]
+                .iter()
+                .any(|w| names_identifier(code, w));
+            let own_shade = names_identifier(code, "extreme_bg_color")
+                && names("faint_bg_color")
+                && black_named;
+            let near = &lines[i.saturating_sub(3)..=i];
+            if (own_key || own_shade) && !near.iter().any(|(_, l)| l.contains(NOT_A_DRAWN_PIANO)) {
+                hits.push(format!("{path}:{n}"));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn a_pianos_key_colours_and_row_shades_come_from_the_piano_keys_widget_only() {
+    let hits = piano_looks_outside_their_home(&production_files());
+    assert!(
+        hits.is_empty(),
+        "a piano's look decided outside `ui/widgets/piano_keys.rs` (ask `key_colours` / \
+         `row_background`, or mark a line that draws no piano with `{NOT_A_DRAWN_PIANO} <why>`): \
+         {hits:?}"
+    );
+}
+
+#[test]
+fn the_piano_look_audit_flags_a_planted_painter_and_honours_the_marker() {
+    let key = "fn f() {\n    let c = if black { BLACK_KEY } else { WHITE_KEY };\n}\n";
+    let shade = "fn f(v: &Visuals) {\n    let black = is_dark(n);\n    let c = if black {\n        v.extreme_bg_color\n    } else {\n        v.faint_bg_color\n    };\n}\n";
+    let by_call = "fn f() {\n    let b = is_black_key(n);\n}\n";
+    let marked =
+        "fn f() {\n    // not a drawn piano: a pitch-class test\n    let b = is_black_key(n);\n}\n";
+    let unrelated = "fn f(v: &Visuals) {\n    let a = v.extreme_bg_color;\n}\nconst WHITE_KEYS_LABEL: &str = \"x\";\nuse crate::ui::widgets::{is_black_key, WHITE_KEY};\n";
+    let files = [
+        ("a.rs".to_string(), key.to_string()),
+        ("b.rs".to_string(), shade.to_string()),
+        ("c.rs".to_string(), by_call.to_string()),
+        ("d.rs".to_string(), marked.to_string()),
+        ("e.rs".to_string(), unrelated.to_string()),
+        ("ui/widgets/piano_keys.rs".to_string(), key.to_string()),
+    ];
+    assert_eq!(
+        piano_looks_outside_their_home(&files),
+        ["a.rs:2", "b.rs:4", "c.rs:2"]
+    );
+}
+
 /// The directories and files whose code the audio thread (or a capture thread feeding it) runs.
 const REALTIME_PATHS: [&str; 5] = [
     "audio.rs",

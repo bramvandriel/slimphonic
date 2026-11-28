@@ -23,6 +23,40 @@ pub(crate) fn is_black_key(note: u8) -> bool {
     matches!(note % 12, 1 | 3 | 6 | 8 | 10)
 }
 
+/// How a drawn key of one pitch looks: whether it is black, its fill and the colour of a label
+/// written on it. The one place for these, so every painter of a piano agrees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KeyColours {
+    pub black: bool,
+    pub fill: egui::Color32,
+    pub label: egui::Color32,
+}
+
+pub(crate) fn key_colours(pitch: u8) -> KeyColours {
+    if is_black_key(pitch) {
+        KeyColours {
+            black: true,
+            fill: BLACK_KEY,
+            label: egui::Color32::from_gray(180),
+        }
+    } else {
+        KeyColours {
+            black: false,
+            fill: WHITE_KEY,
+            label: egui::Color32::from_gray(25),
+        }
+    }
+}
+
+/// The shade of the grid row (or column) of `pitch`: darker behind a black note.
+pub(crate) fn row_background(pitch: u8, visuals: &egui::Visuals) -> egui::Color32 {
+    if is_black_key(pitch) {
+        visuals.extreme_bg_color
+    } else {
+        visuals.faint_bg_color
+    }
+}
+
 /// How a labelled key is named: "C4", or "C" for a strip that is one octave of pitch classes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum KeyLabels {
@@ -165,7 +199,9 @@ pub(crate) fn piano_strip_hinted(
     let painter = ui.painter_at(rect);
     let draw_key = |note: u8| {
         let (a, b) = key_x_span(note, &range, width);
-        let black = is_black_key(note);
+        let KeyColours {
+            black, fill: plain, ..
+        } = key_colours(note);
         let bottom = if black {
             rect.top() + height * BLACK_HEIGHT_SHARE
         } else {
@@ -175,7 +211,6 @@ pub(crate) fn piano_strip_hinted(
             egui::pos2(rect.left() + a, rect.top()),
             egui::pos2(rect.left() + b, bottom),
         );
-        let plain = if black { BLACK_KEY } else { WHITE_KEY };
         let base = key_tint(note).map_or(plain, |(c, share)| plain.lerp_to_gamma(c, share));
         let lit = out.held == Some(note) || hover_key == Some(note);
         let fill = if Some(note) == root {
@@ -287,8 +322,9 @@ pub(crate) fn equal_column_piano(
         .then(|| response.hover_pos().and_then(key_under))
         .flatten();
     let fill = |note: u8| {
-        let black = is_black_key(note);
-        let plain = if black { BLACK_KEY } else { WHITE_KEY };
+        let KeyColours {
+            black, fill: plain, ..
+        } = key_colours(note);
         let base = key_tint(note).map_or(plain, |(c, share)| plain.lerp_to_gamma(c, share));
         if hover_key == Some(note) {
             base.gamma_multiply(if black { 2.0 } else { 0.85 })
@@ -372,7 +408,6 @@ pub(crate) fn equal_column_scale_row(
 ) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let visuals = ui.visuals();
-    let (black_row, white_row) = (visuals.extreme_bg_color, visuals.faint_bg_color);
     let line = egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.6));
     let painter = ui.painter_at(rect);
     let column = width / 12.0;
@@ -382,15 +417,7 @@ pub(crate) fn equal_column_scale_row(
             egui::pos2(left, rect.top()),
             egui::pos2(left + column, rect.bottom()),
         );
-        painter.rect_filled(
-            cell,
-            0.0,
-            if is_black_key(first + i) {
-                black_row
-            } else {
-                white_row
-            },
-        );
+        painter.rect_filled(cell, 0.0, row_background(first + i, visuals));
         if i > 0 {
             painter.line_segment([cell.left_top(), cell.left_bottom()], line);
         }
