@@ -428,12 +428,23 @@ fn sampler_chord_subject(path: &Path, interpolation: f32) -> Subject<'static> {
     let mut samples = vec![0.0f32; frames * 2];
     noise(7, &mut samples);
     let buffer = crate::audio::AudioBuffer { samples, frames };
-    let loaded = sampler
+    let main = sampler
         .as_any_mut()
         .downcast_mut::<ClapInstrument>()
         .and_then(|s| s.main_thread_mut())
-        .map(|main| main.load_sample(&buffer));
-    assert_eq!(loaded, Some(true), "the sample loads");
+        .expect("a main-thread half");
+    assert!(main.load_sample(&buffer), "the sample loads");
+    // Offline, as Export renders: the cubic path waits for its band-limited copy instead of
+    // switching to it whenever the worker is done, so two runs compare bit for bit.
+    let with_audio_lock = |f: &mut dyn FnMut()| {
+        f();
+        true
+    };
+    let ctx = crate::plugin_gui::RestartContext {
+        heartbeat: None,
+        with_audio_lock: &with_audio_lock,
+    };
+    crate::plugin_gui::NativeGui::set_render_offline(main, true, &ctx);
     let transport = transport();
     Box::new(move |block, out| {
         if block == 0 {

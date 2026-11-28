@@ -61,7 +61,7 @@ use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, event_walk, ext, ext_lookup, returns_true, transport_tempo, Instance,
     LatencyCell, MainThreadReport, NoteEvent, NoteNameHost, ParamSpec, PluginInfo, PluginLatency,
-    PluginParams, Step, VoiceInfoHost,
+    PluginParams, PluginRender, RenderMode, Step, VoiceInfoHost,
 };
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -115,6 +115,20 @@ struct Shared {
     worker_thread: OnceLock<std::thread::Thread>,
     /// Main thread only: joined when `Shared` drops (in `destroy`).
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// Export's `clap.render` switch: an offline render waits for the builds it asks for
+    /// (`install_derived`).
+    render: RenderMode,
+}
+
+impl PluginRender for Shared {
+    fn render_mode(&self) -> &RenderMode {
+        &self.render
+    }
+
+    /// Read at every block, nothing is built from it at `activate`.
+    fn render_mode_needs_restart(&self) -> bool {
+        false
+    }
 }
 
 impl PluginLatency for Shared {
@@ -259,6 +273,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         }),
         worker_thread: OnceLock::new(),
         worker: Mutex::new(None),
+        render: RenderMode::default(),
     };
     let slices = shared.resolve_slices(0, &asset);
     Instance::new(
@@ -576,6 +591,10 @@ static VOICE_INFO_EXT: ClapPluginVoiceInfo = ClapPluginVoiceInfo {
 
 static LATENCY_EXT: ClapPluginLatency = Plugin::latency_ext();
 
+// clap.render
+
+static RENDER_EXT: ClapPluginRender = Plugin::render_ext();
+
 // clap.params
 
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
@@ -596,6 +615,7 @@ unsafe extern "C" fn plugin_get_extension(
             (CLAP_EXT_SAMPLER_PLAYHEAD, ext(&SAMPLER_PLAYHEAD_EXT)),
             (CLAP_EXT_SAMPLER_SLICES, ext(&SAMPLER_SLICES_EXT)),
             (CLAP_EXT_NOTE_NAME, ext(&NOTE_NAME_EXT)),
+            (CLAP_EXT_RENDER, ext(&RENDER_EXT)),
         ],
     )
 }
@@ -660,6 +680,8 @@ mod keep_tempo_tests;
 mod loop_tests;
 #[cfg(test)]
 mod mirror_tests;
+#[cfg(test)]
+mod repeatability_tests;
 #[cfg(test)]
 mod sample_message_tests;
 #[cfg(test)]

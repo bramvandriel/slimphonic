@@ -2,7 +2,10 @@
 //! the worker for the next one at block end, and installing a finished one at block start
 //! (voices keep their musical place). Owns no build work (`derive`).
 
-use crate::derive::{quantize_cutoff_down, DeriveRequest, EditToggles, RATIO_ONE};
+use crate::derive::{quantize_cutoff_down, DeriveRequest, Derived, EditToggles, RATIO_ONE};
+
+/// How long an offline render waits for one build.
+const OFFLINE_BUILD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 use crate::params::Params;
 use crate::{AudioState, Shared};
 use resampling::{anti_alias_cutoff_hz, InterpolationQuality};
@@ -77,7 +80,7 @@ impl Shared {
             return;
         }
         let results = &self.derive.results;
-        let Some(new) = results.take() else {
+        let Some(new) = results.take().or_else(|| self.offline_build(audio)) else {
             return;
         };
         if new.request.generation == audio.asset_generation && Some(new.request) == audio.requested
@@ -128,6 +131,28 @@ impl Shared {
         if let Some(worker) = self.worker_thread.get() {
             worker.unpark();
         }
+    }
+
+    /// An offline render (Export) waits here for the build it asked for, so the switch from the
+    /// raw sample to the band-limited copy falls on the same block every time, not on whichever
+    /// the worker happens to finish in. A build made for an older request is handed back and
+    /// the wait goes on; a worker that answers nothing in `OFFLINE_BUILD_WAIT` is given up on.
+    fn offline_build(&self, audio: &AudioState) -> Option<Box<Derived>> {
+        let wanted = audio
+            .requested
+            .filter(|w| w.generation == audio.asset_generation)?;
+        if !self.render.is_offline() {
+            return None;
+        }
+        let deadline = std::time::Instant::now() + OFFLINE_BUILD_WAIT;
+        while std::time::Instant::now() < deadline {
+            match self.derive.results.take() {
+                Some(new) if new.request == wanted => return Some(new),
+                Some(old) => self.derive.results.retire(old),
+                None => std::thread::sleep(std::time::Duration::from_micros(200)),
+            }
+        }
+        None
     }
 
     /// Audio thread, at block end: asks the worker for the edit toggles
