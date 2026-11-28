@@ -210,13 +210,23 @@ fn measure_sized(
 /// control each block. `preset` sets named controls once, up front.
 fn effect_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<'static> {
     let info = plugin_info(path);
-    let (effect, controls) = instantiate(&info, 48_000, FRAMES).expect("effect loads");
+    let (mut effect, controls) = instantiate(&info, 48_000, FRAMES).expect("effect loads");
     for &(name, value) in preset {
         let c = controls
             .iter()
             .find(|c| c.has_name(name))
             .expect("preset control exists");
         c.value.set(value);
+    }
+    if preset.iter().any(|(name, _)| *name == "Mode") {
+        // A Mode change reaches the plugin in a block, then the host restarts it.
+        let mut block = vec![0.0f32; FRAMES * 2];
+        crate::audio_role::run_as_audio_role(|| effect.process(&mut block, 2, 48_000));
+        effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .expect("a CLAP effect")
+            .run_restart_for_test();
     }
     let source = PluginSource::Clap {
         path: info.path.clone(),
@@ -735,6 +745,17 @@ fn bench_clap_host() {
             let m = pair(dir, file, &|p| effect_subject(p, moving, &[]));
             report(name, label, &m);
         }
+    }
+    // Zuiver's Precise engine (the rows above run its default, Fast); no baseline, an older
+    // build has no Mode.
+    let zuiver = plugin_path("slimphonic_zuiver", "zuiver.clap", None).expect("the current .clap");
+    for (label, moving) in [("still", false), ("moving", true)] {
+        let m = measure(
+            effect_subject(&zuiver, moving, &[("Mode", 1.0)]),
+            None,
+            false,
+        );
+        report("zuiver precise", label, &m);
     }
     // Saturation's Custom curve has its own per-block cost, off by default.
     let m = pair("slimphonic_saturation", "saturation.clap", &|p| {

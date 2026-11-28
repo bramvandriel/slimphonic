@@ -360,6 +360,35 @@ fn the_readout_shows_heard_and_target_and_dashes_when_unvoiced() {
 }
 
 #[test]
+fn a_voice_heard_with_no_target_reads_dashes_only_on_the_right() {
+    let mut r = readout();
+    r.voiced = true;
+    r.heard_hz = 218.0;
+    r.target_hz = 0.0;
+    let a3 = crate::midi_clip::note_name_in_key(57, None);
+    let arrow = crate::ui::icons::LEADS_TO;
+    assert_eq!(
+        readout_text(Some(&r)),
+        format!("heard {a3} -16c {arrow} --")
+    );
+    // Unvoiced is dashes on the left, whatever target is left behind.
+    r.voiced = false;
+    r.target_hz = 220.0;
+    assert_eq!(readout_text(Some(&r)), format!("heard -- {arrow} --"));
+}
+
+#[test]
+fn an_empty_set_says_nothing_is_corrected_and_a_set_does_not() {
+    let slot = slot();
+    control(&slot, "Notes").value.set(0.0);
+    let mut rig = Rig::with(slot.clone());
+    rig.text(NO_NOTES_LINE);
+    control(&slot, "Notes").value.set(D_MINOR as f32);
+    rig.frame(vec![]);
+    assert!(find_text(&rig.shapes, NO_NOTES_LINE).is_none());
+}
+
+#[test]
 fn speed_is_drawn_log_like_and_zero_is_reachable() {
     let slot = slot();
     let speed = control(&slot, "Speed");
@@ -588,18 +617,14 @@ fn the_measured_size_covers_every_state_the_panel_takes() {
         slot.readouts.set_zuiver(Some(r));
         crate::ui::panel_probe::probe_frame(|ui| draw_panel(ui, &slot, RATE, TEMPO, 0))
     };
-    let base = size_with(1717.0, 1.0, false);
-    assert_eq!(
-        size_with(4095.0, 1.0, false),
-        base,
-        "the set does not size it"
-    );
-    for (midi, voiced) in [(1.0, true), (0.0, false), (0.0, true)] {
-        let size = size_with(1717.0, midi, voiced);
-        assert!(
-            size.x <= measured.x && size.y <= measured.y,
-            "{size:?} in a window of {measured:?}"
-        );
+    for notes in [1717.0, 0.0, 4095.0] {
+        for (midi, voiced) in [(1.0, false), (1.0, true), (0.0, false), (0.0, true)] {
+            let size = size_with(notes, midi, voiced);
+            assert!(
+                size.x <= measured.x && size.y <= measured.y,
+                "{size:?} in a window of {measured:?} (notes {notes}, midi {midi}, voiced {voiced})"
+            );
+        }
     }
 }
 

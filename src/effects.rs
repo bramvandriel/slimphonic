@@ -2304,6 +2304,7 @@ impl EffectChain {
             for slot in slots.iter() {
                 slot.deliver_pending_params();
                 slot.suspend_notes();
+                slot.readouts.set_zuiver(None);
             }
         }
     }
@@ -2759,6 +2760,8 @@ impl EffectChain {
                 // The plugin is not called, so its notes end with the
                 // next call.
                 slot.suspend_notes();
+                // Nothing refreshes its readout now: the panel must not show a stale pitch.
+                slot.readouts.set_zuiver(None);
                 continue;
             }
             let slot_late = late;
@@ -3631,6 +3634,31 @@ mod chain_power_tests {
             assert_eq!(c.reset.load(Ordering::Relaxed), 1, "once, not every block");
             assert_eq!(c.process.load(Ordering::Relaxed), 3);
         }
+    }
+
+    #[test]
+    fn a_slot_that_is_skipped_or_frozen_leaves_no_stale_zuiver_readout() {
+        let (chain, _) = chain_of(&[0]);
+        let slot = chain.snapshot()[0].clone();
+        let fresh = || {
+            slot.readouts.set_zuiver(Some(Default::default()));
+            assert!(slot.readouts.zuiver().is_some());
+        };
+        let mut buffer = [1.0f32; 4];
+        fresh();
+        run(&chain, &mut buffer);
+        assert!(slot.readouts.zuiver().is_some(), "a running slot keeps it");
+        slot.set_bypassed(true);
+        run(&chain, &mut buffer);
+        assert!(slot.readouts.zuiver().is_none(), "a bypassed slot");
+        slot.set_bypassed(false);
+        fresh();
+        chain.skip_frozen_block();
+        assert!(slot.readouts.zuiver().is_none(), "a frozen track");
+        fresh();
+        chain.set_enabled(false);
+        run(&chain, &mut buffer);
+        assert!(slot.readouts.zuiver().is_none(), "a chain that is off");
     }
 
     #[test]

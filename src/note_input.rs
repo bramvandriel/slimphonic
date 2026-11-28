@@ -284,6 +284,10 @@ impl NoteInput {
             match event.kind {
                 TapKind::NoteOn => {
                     self.cable_notes |= from_cable;
+                    // A live key and a cable key on one channel and key share one `held`
+                    // entry, so the play-start drain ends the cable's note too (the
+                    // documented "first off ends both"); a cable on at the start block's
+                    // first frame comes after that off and sounds.
                     if !from_cable {
                         self.live_held.note_on(event.channel, event.key);
                     }

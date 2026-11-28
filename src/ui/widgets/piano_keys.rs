@@ -343,6 +343,26 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_across_keys_reports_no_click_and_the_root_strip_still_sets_its_root() {
+        let mut rig = Rig::new();
+        let (c4, d4) = (centre_of(60), centre_of(62));
+        rig.run(vec![egui::Event::PointerMoved(c4)]);
+        rig.run(vec![Rig::button(c4, egui::PointerButton::Primary, true)]);
+        rig.run(vec![egui::Event::PointerMoved(d4)]);
+        assert_eq!(rig.out.held, Some(62), "the drag plays the key it is over");
+        rig.run(vec![Rig::button(d4, egui::PointerButton::Primary, false)]);
+        assert_eq!(rig.out.clicked, None, "a drag is no click");
+        assert_eq!(rig.out.set_root, None);
+        // The strip still takes a right-click as the root after the drag.
+        let g4 = centre_of(67);
+        rig.run(vec![egui::Event::PointerMoved(g4)]);
+        rig.run(vec![Rig::button(g4, egui::PointerButton::Secondary, true)]);
+        rig.run(vec![Rig::button(g4, egui::PointerButton::Secondary, false)]);
+        assert_eq!(rig.out.set_root, Some(67));
+        assert_eq!(rig.out.clicked, None);
+    }
+
+    #[test]
     fn a_strip_without_a_root_reports_clicks_and_right_clicks_on_the_key() {
         let at = centre_of(67);
         let mut rig = Rig::new();

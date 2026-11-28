@@ -46,6 +46,7 @@ const PRECISE_LATENCY_MS: u32 = 107;
 
 const FROM_SONG_LABEL: &str = "From song";
 const ALL_KEYS_LABEL: &str = "All keys";
+const NO_NOTES_LINE: &str = "No notes: nothing corrected";
 const MIDI_OFF_LINE: &str = "MIDI Off: live keys ignored";
 /// Linger's top position (the plugin's `LINGER_LATCH`).
 const LINGER_LATCH: f32 = 16.0;
@@ -176,11 +177,7 @@ pub(crate) fn draw_panel(
         apply_zuiver_action(&slot.controls, action, &view);
     }
     // The readout moves while notes sound or a voice is heard; an idle panel asks for nothing.
-    if view
-        .readout
-        .is_some_and(|r| r.voiced || r.held != 0 || r.latched != 0 || r.lingering.contains(&1))
-        || view.plays_along()
-    {
+    if view.readout.is_some_and(|r| r.voiced) || view.plays_along() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(50));
     }
@@ -241,20 +238,23 @@ fn pane_row(
     });
 }
 
-/// "heard A3 -12c -> A3" with dashes while unvoiced.
+/// "heard A3 -12c -> A3"; dashes on the left while unvoiced, on the right while the voice has
+/// no target (an empty set, no current note).
 fn readout_text(readout: Option<&ZuiverReadout>) -> String {
-    let heard = readout
+    let arrow = super::icons::LEADS_TO;
+    let Some((r, (note, cents))) = readout
         .filter(|r| r.voiced)
-        .and_then(|r| Some((pitch_of_hz(r.heard_hz)?, pitch_of_hz(r.target_hz)?)));
-    match heard {
-        Some(((note, cents), (target, _))) => format!(
-            "heard {} {cents:+}c {} {}",
-            crate::midi_clip::note_name_in_key(note, None),
-            super::icons::LEADS_TO,
-            crate::midi_clip::note_name_in_key(target, None)
-        ),
-        None => format!("heard -- {} --", super::icons::LEADS_TO),
-    }
+        .and_then(|r| Some((r, pitch_of_hz(r.heard_hz)?)))
+    else {
+        return format!("heard -- {arrow} --");
+    };
+    let target = pitch_of_hz(r.target_hz).map_or("--".to_string(), |(target, _)| {
+        crate::midi_clip::note_name_in_key(target, None)
+    });
+    format!(
+        "heard {} {cents:+}c {arrow} {target}",
+        crate::midi_clip::note_name_in_key(note, None)
+    )
 }
 
 /// The nearest note of `hz` and the cents it is off it, `None` for a pitch that is no pitch.
@@ -294,8 +294,12 @@ fn draw_notes_row(ui: &mut egui::Ui, salt: usize, view: &ZuiverView) -> Vec<Zuiv
         ui.vertical(|ui| {
             ui.label(readout_text(view.readout.as_ref())).on_hover_text(
                 "The pitch heard (with how far off the note it is, in cents) and the note it \
-                 is pulled to. Dashes while no voice is heard.",
+                 is pulled to. Dashes on the left: no voice is heard. Dashes on the right: \
+                 there is no note to pull it to.",
             );
+            if view.notes == 0 {
+                ui.weak(NO_NOTES_LINE);
+            }
             if !view.midi_on {
                 ui.weak(MIDI_OFF_LINE);
             }
@@ -559,9 +563,12 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: PerScale<egui::Vec2> = PerScale::new();
     MEASURED.measure(|ui| {
-        // The widest state: MIDI Off adds its line beside the keyboard, and a voiced readout
-        // with sharps is the longest text.
+        // The widest state: an empty set and MIDI Off each add a line beside the keyboard, and
+        // a voiced readout with sharps is the longest text.
         let slot = probe_effect_slot("Zuiver", probe_controls());
+        if let Some(notes) = find(&slot.controls, "Notes") {
+            notes.value.set(0.0);
+        }
         if let Some(midi) = find(&slot.controls, "MIDI") {
             midi.value.set(0.0);
         }

@@ -299,28 +299,104 @@ fn largest_step(x: &[f32]) -> f32 {
         .fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
 }
 
+/// What differs between the runs of the Zuiver wake test.
+#[derive(Clone, Copy)]
+struct WakeCase {
+    /// Mode Precise (its own engine and 107 ms latency) instead of Fast.
+    precise: bool,
+    /// The transport plays through the whole run, the song position advancing.
+    playing: bool,
+    /// MIDI on with Linger at Latch: an E4 held early in the voice, then released, stays the
+    /// target (a latched chord sleeps only while stopped).
+    latched: bool,
+}
+
+/// One block of `effect` as the audio thread runs it, in a transport that plays (the song
+/// position following block `block`) or stands still, with `notes` falling due in it.
+fn process_zuiver(
+    effect: &mut Box<dyn Effect>,
+    input: &[f32],
+    block: usize,
+    playing: bool,
+    notes: &[crate::note_log::TapEvent],
+) -> Vec<f32> {
+    let mut buffer = input.to_vec();
+    let transport = TransportInfo {
+        playing,
+        song_pos_beats: if playing {
+            // 120 BPM: two beats a second.
+            (block * BLOCK) as f64 / RATE as f64 * 2.0
+        } else {
+            0.0
+        },
+        ..transport()
+    };
+    effect.set_notes(notes);
+    effect.set_transport(&transport, 0);
+    effect.process(&mut buffer, 2, RATE);
+    buffer
+}
+
 /// Zuiver asleep through a silence (nothing held) and woken by the voice again plays what a
 /// never-sleeping one plays: the same level, delayed by its latency as ever, no click from
 /// stale shifter state. It does not reset on the wake: it was quiet for a second, so its
 /// history holds nothing of the earlier voice.
-#[test]
-fn waking_after_sleep_gives_the_same_output_as_never_sleeping() {
+fn zuiver_wakes_like_it_never_slept(case: WakeCase) {
+    use crate::note_log::{TapEvent, TapKind};
     let info = bundled("slimphonic_zuiver", "zuiver.clap");
-    let (mut sleeper, _) = instantiate(&info, RATE, BLOCK).unwrap();
-    let (mut reference, _) = instantiate(&info, RATE, BLOCK).unwrap();
+    let (mut sleeper, sleeper_controls) = instantiate(&info, RATE, BLOCK).unwrap();
+    let (mut reference, reference_controls) = instantiate(&info, RATE, BLOCK).unwrap();
     clap_effect(&mut reference).forbid_sleep_for_test();
     let silence = vec![0.0f32; BLOCK * 2];
+    let set = |controls: &[crate::effects::EffectControl], name: &str, value: f32| {
+        crate::effects::find_control(controls, name)
+            .unwrap()
+            .value
+            .set(value);
+    };
+    for controls in [&sleeper_controls, &reference_controls] {
+        set(controls, "Mode", f32::from(case.precise));
+        if case.latched {
+            set(controls, "MIDI", 1.0);
+            set(controls, "Linger", 16.0);
+        }
+    }
+    let key = 64;
+    let on = [TapEvent::new(TapKind::NoteOn, key, 0, 100.0, 0)];
+    let off = [TapEvent::release(0, key)];
     crate::audio_role::run_as_audio_role(|| {
         let mut block = 0;
+        let both = |sleeper: &mut Box<dyn Effect>,
+                    reference: &mut Box<dyn Effect>,
+                    x: &[f32],
+                    block: usize| {
+            let notes: &[TapEvent] = match block {
+                _ if !case.latched => &[],
+                0 => &on,
+                100 => &off,
+                _ => &[],
+            };
+            (
+                process_zuiver(sleeper, x, block, case.playing, notes),
+                process_zuiver(reference, x, block, case.playing, notes),
+            )
+        };
+        // The Mode change reaches the plugin in a block, then the host restarts it.
+        if case.precise {
+            both(&mut sleeper, &mut reference, &silence, block);
+            clap_effect(&mut sleeper).run_restart_for_test();
+            clap_effect(&mut reference).run_restart_for_test();
+            clap_effect(&mut reference).forbid_sleep_for_test();
+        }
         for _ in 0..200 {
             let x = voice(block);
-            assert_eq!(process(&mut sleeper, &x), process(&mut reference, &x));
+            let (a, b) = both(&mut sleeper, &mut reference, &x, block);
+            assert_eq!(a, b);
             block += 1;
         }
         let mut slept = false;
         for _ in 0..(4 * RATE as usize / BLOCK) {
-            let a = process(&mut sleeper, &silence);
-            let b = process(&mut reference, &silence);
+            let (a, b) = both(&mut sleeper, &mut reference, &silence, block);
             if slept {
                 assert!(a.iter().all(|&s| s == 0.0), "asleep: silent");
                 assert!(
@@ -337,8 +413,9 @@ fn waking_after_sleep_gives_the_same_output_as_never_sleeping() {
         let (mut a_all, mut b_all) = (Vec::new(), Vec::new());
         for _ in 0..300 {
             let x = voice(block);
-            a_all.extend(process(&mut sleeper, &x));
-            b_all.extend(process(&mut reference, &x));
+            let (a, b) = both(&mut sleeper, &mut reference, &x, block);
+            a_all.extend(a);
+            b_all.extend(b);
             block += 1;
         }
         assert!(!clap_effect(&mut sleeper).is_asleep_for_test());
@@ -350,5 +427,56 @@ fn waking_after_sleep_gives_the_same_output_as_never_sleeping() {
             step_a <= 1.2 * step_b + 0.01,
             "a click: {step_a} against {step_b}"
         );
+    });
+}
+
+#[test]
+fn waking_after_sleep_gives_the_same_output_as_never_sleeping() {
+    zuiver_wakes_like_it_never_slept(WakeCase {
+        precise: false,
+        playing: false,
+        latched: false,
+    });
+}
+
+#[test]
+fn waking_after_sleep_gives_the_same_output_as_never_sleeping_in_precise() {
+    zuiver_wakes_like_it_never_slept(WakeCase {
+        precise: true,
+        playing: false,
+        latched: false,
+    });
+}
+
+#[test]
+fn waking_mid_song_gives_the_same_output_as_never_sleeping() {
+    for precise in [false, true] {
+        zuiver_wakes_like_it_never_slept(WakeCase {
+            precise,
+            playing: true,
+            latched: false,
+        });
+    }
+}
+
+#[test]
+fn waking_with_a_latched_chord_while_stopped_gives_the_same_output_as_never_sleeping() {
+    zuiver_wakes_like_it_never_slept(WakeCase {
+        precise: false,
+        playing: false,
+        latched: true,
+    });
+}
+
+/// Found by this test: in Precise a woken Zuiver with a chord latched plays a step of 0.12
+/// about 53 ms after the wake where a never-sleeping one has none above 0.06 (the level
+/// matches). The cause is open, so the case waits here until it is settled.
+#[test]
+#[ignore = "open finding: Precise with a latched chord glitches after a sleep"]
+fn waking_with_a_latched_chord_in_precise_gives_the_same_output_as_never_sleeping() {
+    zuiver_wakes_like_it_never_slept(WakeCase {
+        precise: true,
+        playing: false,
+        latched: true,
     });
 }

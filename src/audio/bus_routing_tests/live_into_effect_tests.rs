@@ -260,6 +260,40 @@ fn cable_and_live_notes_share_one_held_set() {
 }
 
 #[test]
+fn a_cable_note_on_the_start_blocks_first_frame_on_a_held_live_key_sounds_after_the_live_end() {
+    let mut input = NoteInput::new();
+    // Stopped: the live key 60 is held.
+    merged(&mut input, &[], &[(on(60), ms(1))]);
+    // Play starts: the drain ends the live key (and the cable's note on the same entry), then
+    // the cable's own note-on at frame 0 comes after that off and sounds.
+    let dropped = AtomicU64::new(0);
+    let queue = crate::live_events::LiveEventQueue::new();
+    input.take_live(&queue, &timing(), 512, 0, &dropped);
+    let playing = NoteBlock {
+        playing: true,
+        ..block(512, Some(1))
+    };
+    let got: Vec<_> = input
+        .block(
+            &playing,
+            &mut |_, scratch| {
+                scratch.clear();
+                scratch.push(cable(TapKind::NoteOn, 60, 0));
+                Some(0)
+            },
+            &dropped,
+            &AtomicU64::new(0),
+        )
+        .iter()
+        .map(|e| (e.offset_frames, e.kind, e.key))
+        .collect();
+    assert_eq!(
+        got,
+        vec![(0, TapKind::NoteOff, 60), (0, TapKind::NoteOn, 60)]
+    );
+}
+
+#[test]
 fn a_live_key_stays_held_with_no_cable_and_a_vanished_cable_ends_its_notes() {
     let mut input = NoteInput::new();
     let dropped = AtomicU64::new(0);

@@ -430,6 +430,31 @@ impl ClapEffect {
         unsafe { host_request_callback(&*self.core._host) }
     }
 
+    /// Runs the restart the plugin asked for (Zuiver's Mode change) now, as the GUI's per-frame
+    /// pass would: process one block first so the changed parameters reach the plugin.
+    #[cfg(test)]
+    pub fn run_restart_for_test(&mut self) {
+        let with_audio_lock = |f: &mut dyn FnMut()| {
+            f();
+            true
+        };
+        let ctx = crate::plugin_gui::RestartContext {
+            heartbeat: None,
+            with_audio_lock: &with_audio_lock,
+        };
+        let main = self
+            .main_thread_mut()
+            .expect("the main-thread half is here");
+        let report = crate::plugin_gui::NativeGui::service_restart(main, &ctx);
+        assert!(
+            matches!(
+                report,
+                Some(crate::plugin_gui::RestartReport::Restarted { .. })
+            ),
+            "{report:?}"
+        );
+    }
+
     /// The main-thread half while it is still here, before `EffectSlot::new`
     /// takes it: a saved state restored at load, tests that host an effect
     /// directly.

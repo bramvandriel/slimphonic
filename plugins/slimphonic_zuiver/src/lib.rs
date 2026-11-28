@@ -3,14 +3,16 @@
 //! Fast, our PSOLA (`crates/psola`, to sing through), or Precise, our phase vocoder
 //! (`crates/stretch`, `pitch`, for a recorded vocal). Implements `clap.state`,
 //! `clap.latency` (per Mode; a Mode change restarts the plugin once), `clap.note-ports`
-//! (one note input, for the MIDI option of U4c) and `com.slimphonic.zuiver.readouts`.
+//! (one note input: with MIDI on, played notes are the targets) and
+//! `com.slimphonic.zuiver.readouts`.
 //!
 //! Rebuild after editing:
 //!   scripts/ritual.sh rebuild-clap zuiver
 //!
 //! Every parameter is a plain atomic read fresh each chunk; main-thread callbacks
 //! (`state_load`, `params.*`, `latency.get`, the readouts) touch only atomics (see `Shared`).
-//! The correction is `pitch_detect::Follow` (the note) and `correction::Correction` (plan 2.5).
+//! The correction is `pitch_detect::Follow` (the note) and `correction::Correction` (the pull
+//! to it).
 
 mod correction;
 #[cfg(test)]
@@ -43,8 +45,7 @@ use std::ffi::{c_char, c_void, CStr};
 #[global_allocator]
 static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
-// Parameters (ids are saved state: never reorder). The ids U4c reads are allowed to sit
-// unread until they land.
+// Parameters (ids are saved state: never reorder).
 
 const PARAM_NOTES: u32 = 0;
 const PARAM_SPEED: u32 = 1;
@@ -59,7 +60,7 @@ const PARAM_MODE: u32 = 9;
 const PARAM_COUNT: u32 = 10;
 
 /// D minor's seven pitch classes (D E F G A Bb C), the default set in another host; the app
-/// writes the song's key at insert (plan section 3).
+/// writes the song's key into Notes when it inserts the plugin.
 const DEFAULT_NOTES: f64 = (1 << 0 | 1 << 2 | 1 << 4 | 1 << 5 | 1 << 7 | 1 << 9 | 1 << 10) as f64;
 /// Linger's top is Latch: from here the readout says so.
 const LINGER_LATCH: f64 = 16.0;

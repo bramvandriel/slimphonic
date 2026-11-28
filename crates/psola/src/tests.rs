@@ -1072,24 +1072,41 @@ fn pulled_pitch_error(sr: u32, f0: f64, cents_shift: f64) -> f64 {
     };
     let mut rig = rig_at(sr, FLOOR);
     let d = rig.latency() as u64;
-    let (out, _) = rig.run(&x, &x, 0.0, &look, CHUNK);
+    // A low rate allows shorter calls than CHUNK.
+    let call = CHUNK.min(rig.shifter.max_call_frames());
+    let (out, _) = rig.run(&x, &x, 0.0, &look, call);
     let (f0_out, _) = median_f0(sr, &out, sr as u64 + d);
     cents(f0_out, f0_heard * ratio as f64)
 }
 
 #[test]
-fn the_pulled_pitch_lands_within_2_cents_at_every_sample_rate_and_pitch() {
-    let mut worst = (0.0f64, 0u32, 0.0f64);
-    for sr in [44_100u32, 48_000, 96_000, 176_400, 192_000] {
+fn the_pulled_pitch_lands_within_2_cents_at_every_sample_rate_pitch_and_shift() {
+    let mut worst = (0.0f64, 0u32, 0.0f64, 0.0f64);
+    for sr in [
+        32_000u32, 44_100, 48_000, 64_000, 88_200, 96_000, 176_400, 192_000,
+    ] {
         for f0 in [110.0, 147.0, 220.0, 311.0, 440.0] {
-            let err = pulled_pitch_error(sr, f0, -30.0);
-            println!("{sr} Hz, {f0} Hz, 30 cents flat: {err:+.2} cents");
-            if err.abs() > worst.0.abs() {
-                worst = (err, sr, f0);
+            // The two highest rates only flat by 30: they cost the most to run.
+            let shifts: &[f64] = if sr > 100_000 {
+                &[-30.0]
+            } else {
+                &[-30.0, 30.0, -80.0]
+            };
+            for &shift in shifts {
+                let err = pulled_pitch_error(sr, f0, shift);
+                println!("{sr} Hz, {f0} Hz, {shift:+} cents: {err:+.2} cents off");
+                // At 32 kHz a 440 Hz period is 73 samples: the tracker's resolution is wider.
+                let share = err / if sr < 44_100 { 3.0 } else { 2.0 };
+                if share.abs() > worst.0.abs() {
+                    worst = (share, sr, f0, shift);
+                }
             }
         }
     }
-    assert!(worst.0.abs() < 2.0, "worst {worst:?}");
+    assert!(
+        worst.0.abs() < 1.0,
+        "worst, as a share of its bound: {worst:?}"
+    );
 }
 
 #[test]
