@@ -828,15 +828,7 @@ fn the_plugin_activates_and_corrects_at_every_common_rate() {
                 "{rate} Hz {mode:?}: chunk {}, latency {latency}, 30 cents flat -> {error:.2} cents",
                 engine.chunk()
             );
-            // Known: Fast at 176.4 kHz places its pulses coarsely (30 cents flat comes out 7.5
-            // cents flat, 40 comes out 4 sharp, 15 is exact); the same at 192 and 96 kHz is
-            // within 1 cent. It stays within 10 cents here until the psola crate is looked at.
-            let allowed = if rate == 176_400 && mode == Mode::Fast {
-                10.0
-            } else {
-                5.0
-            };
-            if error.abs() >= allowed {
+            if error.abs() >= 5.0 {
                 missed.push(format!("{rate} Hz {mode:?}: {error:.2} cents off A3"));
             }
         }

@@ -276,9 +276,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let inputs = port_channels(proc.audio_inputs, proc.audio_inputs_count, 1)
             .map(|(left, right)| (left as *const f32, right as *const f32));
 
-        inst.engine
-            .midi()
-            .begin_block(&host_transport(process), frame_count);
+        let transport = host_transport(process);
+        inst.engine.midi().begin_block(&transport, frame_count);
         for step in event_walk(proc.in_events, frame_count) {
             match step {
                 Step::Param(id, value) => shared.apply_value(id, value),
@@ -322,7 +321,15 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let midi = inst.engine.midi();
         midi.end_block();
         shared.readouts.publish_midi(&midi.readout());
-        CLAP_PROCESS_CONTINUE
+        // Idle (no key, no linger running, no latch in a playing song) the host may stop
+        // calling `process` once input and output have been quiet for a second, far more
+        // than the latency; a note, a parameter change, audio or a transport change wakes it.
+        // Keys held are also the host's to see (it keeps an effect with a held note awake).
+        if midi.is_idle(transport.playing) {
+            CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
+        } else {
+            CLAP_PROCESS_CONTINUE
+        }
     })
 }
 

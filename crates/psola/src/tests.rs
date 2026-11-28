@@ -932,9 +932,20 @@ fn vowel_with_pulses(
     jitter: f64,
     seed: u64,
 ) -> (Vec<f32>, Vec<usize>) {
+    vowel_with_pulses_at(SR, frames, f0_at, jitter, seed)
+}
+
+/// `vowel_with_pulses` at sample rate `sr`.
+fn vowel_with_pulses_at(
+    sr: u32,
+    frames: usize,
+    f0_at: impl Fn(f64) -> f64,
+    jitter: f64,
+    seed: u64,
+) -> (Vec<f32>, Vec<usize>) {
     let mut pulse_at = Vec::new();
     let mut rng = XorShift64Star::new(seed);
-    let sr = SR as f64;
+    let sr = sr as f64;
     let mut res: Vec<(f64, f64, f64, f64)> = [(700.0, 130.0), (1200.0, 70.0), (2600.0, 160.0)]
         .iter()
         .map(|&(f, bw)| {
@@ -1028,6 +1039,57 @@ fn the_real_trackers_pitch_through_the_shifter_lands_within_10_cents_on_a_jitter
         );
         assert!(p95 < 10.0, "{p95} cents at the 95th percentile");
     }
+}
+
+/// The median of the voiced estimates the real tracker makes of `x` at `sr`, from `from` on.
+fn median_f0(sr: u32, x: &[f32], from: u64) -> (f64, Vec<pitch_detect::Estimate>) {
+    let mut tracker = PitchTracker::new(sr, FLOOR, 1000.0);
+    let mut all = Vec::new();
+    for chunk in x.chunks(CHUNK) {
+        tracker.process(chunk, |e| all.push(e));
+    }
+    let mut hz: Vec<f32> = all
+        .iter()
+        .filter(|e| e.voiced && e.frame >= from)
+        .map(|e| e.f0_hz)
+        .collect();
+    hz.sort_by(f32::total_cmp);
+    (hz[hz.len() / 2] as f64, all)
+}
+
+/// A steady vowel at `sr` and `f0` pulled by `cents_shift` through the real tracker's lookup:
+/// the output's pitch (heard by the same tracker) against heard f0 times the ratio, in cents.
+fn pulled_pitch_error(sr: u32, f0: f64, cents_shift: f64) -> f64 {
+    let frames = sr as usize * 2;
+    let (x, _) = vowel_with_pulses_at(sr, frames, |_| f0, 0.0, 4);
+    let (f0_heard, heard) = median_f0(sr, &x, sr as u64 / 2);
+    let ratio = 2f64.powf(cents_shift / 1200.0) as f32;
+    let look = move |frame: u64| {
+        let i = heard
+            .partition_point(|e| e.frame < frame)
+            .min(heard.len() - 1);
+        (ratio, heard[i].f0_hz, heard[i].voiced)
+    };
+    let mut rig = rig_at(sr, FLOOR);
+    let d = rig.latency() as u64;
+    let (out, _) = rig.run(&x, &x, 0.0, &look, CHUNK);
+    let (f0_out, _) = median_f0(sr, &out, sr as u64 + d);
+    cents(f0_out, f0_heard * ratio as f64)
+}
+
+#[test]
+fn the_pulled_pitch_lands_within_2_cents_at_every_sample_rate_and_pitch() {
+    let mut worst = (0.0f64, 0u32, 0.0f64);
+    for sr in [44_100u32, 48_000, 96_000, 176_400, 192_000] {
+        for f0 in [110.0, 147.0, 220.0, 311.0, 440.0] {
+            let err = pulled_pitch_error(sr, f0, -30.0);
+            println!("{sr} Hz, {f0} Hz, 30 cents flat: {err:+.2} cents");
+            if err.abs() > worst.0.abs() {
+                worst = (err, sr, f0);
+            }
+        }
+    }
+    assert!(worst.0.abs() < 2.0, "worst {worst:?}");
 }
 
 #[test]

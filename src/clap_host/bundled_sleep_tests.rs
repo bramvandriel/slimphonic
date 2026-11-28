@@ -70,8 +70,8 @@ fn effect_sleeps_within(effect: &mut Box<dyn Effect>, limit_s: f64) -> Option<f6
 
 /// Every bundled effect sleeps once its input stopped and whatever it
 /// was still playing has died away, but those with a state that must keep
-/// running (the Wummsgeber's cycle, the Recorder's take, the Transient
-/// Shaper's level follow) never; each sleeper wakes on input again.
+/// running (the Wummsgeber's cycle, the Transient Shaper's level follow)
+/// never; each sleeper wakes on input again.
 #[test]
 fn bundled_effects_sleep_when_idle_unless_they_must_run() {
     // (dir, file, sleeps within this many seconds of silence)
@@ -88,8 +88,9 @@ fn bundled_effects_sleep_when_idle_unless_they_must_run() {
         ("slimphonic_wummsgeber", "wummsgeber.clap", None),
         ("slimphonic_transient_shaper", "transient_shaper.clap", None),
         ("slimphonic_chorus", "chorus.clap", Some(6.0)),
-        // Its linger and latch run in `process`, and the readout with them: it never sleeps.
-        ("slimphonic_zuiver", "zuiver.clap", None),
+        // Idle (no key held, no linger counting) it answers CONTINUE_IF_NOT_QUIET: a second of
+        // quiet input and output, the shifter's delay included.
+        ("slimphonic_zuiver", "zuiver.clap", Some(3.0)),
     ];
     for (dir, file, sleeps_within) in cases {
         let (mut effect, _) =
@@ -269,4 +270,85 @@ fn a_sleeping_reverb_rings_out_like_one_that_never_sleeps() {
         assert!(db.abs() < 0.1, "woken, the level is off by {db} dB");
     });
     assert!(!clap_effect(&mut sleeper).is_asleep_for_test());
+}
+
+/// Block `block` of a steady sung tone (220 Hz and seven harmonics), interleaved stereo; the
+/// phase follows the absolute block so a gap of silence leaves the tone where it would be.
+fn voice(block: usize) -> Vec<f32> {
+    (0..BLOCK)
+        .flat_map(|i| {
+            let t = (block * BLOCK + i) as f32 / RATE as f32;
+            let s: f32 = (1..=8)
+                .map(|h| (std::f32::consts::TAU * 220.0 * h as f32 * t).sin() / h as f32)
+                .sum::<f32>()
+                * 0.25;
+            [s, s]
+        })
+        .collect()
+}
+
+fn energy(x: &[f32]) -> f64 {
+    x.iter().map(|&s| s as f64 * s as f64).sum()
+}
+
+fn largest_step(x: &[f32]) -> f32 {
+    x.chunks(2)
+        .map(|f| f[0])
+        .collect::<Vec<_>>()
+        .windows(2)
+        .fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
+}
+
+/// Zuiver asleep through a silence (nothing held) and woken by the voice again plays what a
+/// never-sleeping one plays: the same level, delayed by its latency as ever, no click from
+/// stale shifter state. It does not reset on the wake: it was quiet for a second, so its
+/// history holds nothing of the earlier voice.
+#[test]
+fn waking_after_sleep_gives_the_same_output_as_never_sleeping() {
+    let info = bundled("slimphonic_zuiver", "zuiver.clap");
+    let (mut sleeper, _) = instantiate(&info, RATE, BLOCK).unwrap();
+    let (mut reference, _) = instantiate(&info, RATE, BLOCK).unwrap();
+    clap_effect(&mut reference).forbid_sleep_for_test();
+    let silence = vec![0.0f32; BLOCK * 2];
+    crate::audio_role::run_as_audio_role(|| {
+        let mut block = 0;
+        for _ in 0..200 {
+            let x = voice(block);
+            assert_eq!(process(&mut sleeper, &x), process(&mut reference, &x));
+            block += 1;
+        }
+        let mut slept = false;
+        for _ in 0..(4 * RATE as usize / BLOCK) {
+            let a = process(&mut sleeper, &silence);
+            let b = process(&mut reference, &silence);
+            if slept {
+                assert!(a.iter().all(|&s| s == 0.0), "asleep: silent");
+                assert!(
+                    b.iter().all(|&s| s.abs() <= 1.0e-6),
+                    "what it skips is quiet"
+                );
+            } else {
+                assert_eq!(a, b, "identical while awake");
+            }
+            slept |= clap_effect(&mut sleeper).is_asleep_for_test();
+            block += 1;
+        }
+        assert!(slept, "the idle plugin sleeps");
+        let (mut a_all, mut b_all) = (Vec::new(), Vec::new());
+        for _ in 0..300 {
+            let x = voice(block);
+            a_all.extend(process(&mut sleeper, &x));
+            b_all.extend(process(&mut reference, &x));
+            block += 1;
+        }
+        assert!(!clap_effect(&mut sleeper).is_asleep_for_test());
+        let db = 10.0 * (energy(&a_all) / energy(&b_all)).log10();
+        let (step_a, step_b) = (largest_step(&a_all), largest_step(&b_all));
+        println!("woken: level {db:+.3} dB, largest step {step_a:.4} against {step_b:.4}");
+        assert!(db.abs() < 0.2, "level off by {db} dB");
+        assert!(
+            step_a <= 1.2 * step_b + 0.01,
+            "a click: {step_a} against {step_b}"
+        );
+    });
 }

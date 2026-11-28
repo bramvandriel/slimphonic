@@ -19,6 +19,12 @@
 //! (`LiveTiming`), and the drain merges both queues in due order. Cable and live notes
 //! share one `HeldNotes`: on the same channel and key the first note-off ends both.
 //!
+//! A key played live is ended too when the cable that took it is lost or changed, the same
+//! way a cable's note is (no hung note). When play starts, the live queue is emptied and the
+//! live keys still held end in that block, before anything else: the GUI's own note-offs
+//! arrive blocks later (its live override ends a frame after the start) and find nothing held,
+//! so they cannot start a linger or a latch in the song that a plugin cleared at the start.
+//!
 //! Anything that breaks the line between the song and the slot's clock
 //! (stop, seek, panic, a source change, a latency change on either side, a
 //! bypass or a route going away) empties the queue and ends the notes the
@@ -76,6 +82,8 @@ pub struct NoteInput {
     /// The live notes, in due order too (`take_live`).
     live: VecDeque<(u64, TapEvent)>,
     held: HeldNotes,
+    /// The keys of `held` that came from the live queue, ended when play starts.
+    live_held: HeldNotes,
     /// A note from the cable is held, so a vanished source has notes to end.
     cable_notes: bool,
     /// The source's block, copied.
@@ -104,6 +112,7 @@ impl NoteInput {
             queue: VecDeque::with_capacity(NOTE_DELAY_CAPACITY + HELD_NOTE_SLOTS),
             live: VecDeque::with_capacity(LIVE_DELAY_CAPACITY + HELD_NOTE_SLOTS),
             held: HeldNotes::default(),
+            live_held: HeldNotes::default(),
             cable_notes: false,
             scratch: Vec::with_capacity(NOTE_LOG_ROOM),
             due: Vec::with_capacity(NOTE_EVENT_ROOM),
@@ -123,6 +132,7 @@ impl NoteInput {
     pub fn flush(&mut self) {
         self.queue.clear();
         self.live.clear();
+        self.live_held.clear();
         self.cable_notes = false;
         self.release_pending = self.held.any();
     }
@@ -210,6 +220,7 @@ impl NoteInput {
                 || (last.playing && !b.playing)
                 || read.is_some_and(|late| late != self.source_late)
         });
+        let starts = self.last.as_ref().is_some_and(|last| !last.playing) && b.playing;
         self.last = Some(Seen {
             source: b.source,
             pick_epoch: b.pick_epoch,
@@ -250,6 +261,17 @@ impl NoteInput {
                 self.due.push(TapEvent::release(channel, key));
             });
         }
+        if starts {
+            self.live.clear();
+            self.live_held.drain(|channel, key| {
+                if self.held.is_held(channel, key) {
+                    self.held.note_off(channel, key);
+                    if admit(self.due.len(), NOTE_BLOCK_CAPACITY, EventClass::Release) {
+                        self.due.push(TapEvent::release(channel, key));
+                    }
+                }
+            });
+        }
         let block_end = b.frame_clock + b.frames as u64;
         let last_offset = b.frames.saturating_sub(1) as u32;
         while let Some((due, event, from_cable)) = self.pop_due(block_end) {
@@ -262,11 +284,17 @@ impl NoteInput {
             match event.kind {
                 TapKind::NoteOn => {
                     self.cable_notes |= from_cable;
+                    if !from_cable {
+                        self.live_held.note_on(event.channel, event.key);
+                    }
                     self.held.note_on(event.channel, event.key)
                 }
                 // The end of a note a flush already ended is not sent.
                 TapKind::NoteOff if !self.held.is_held(event.channel, event.key) => continue,
-                TapKind::NoteOff => self.held.note_off(event.channel, event.key),
+                TapKind::NoteOff => {
+                    self.live_held.note_off(event.channel, event.key);
+                    self.held.note_off(event.channel, event.key)
+                }
                 _ => {}
             }
             // The source's flags are its own stage's; this slot reads none.

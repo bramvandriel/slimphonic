@@ -165,6 +165,32 @@ fn play_returns_live_keys_to_the_focus_track() {
     });
 }
 
+/// The routes sync a frame after `playing` is set: a key pressed in that frame still goes to
+/// the slot, and the sync then ends it, so the slot's notes balance and the track hears the
+/// next key.
+#[test]
+fn play_returns_live_keys_to_the_focus_track_when_the_routes_sync_a_frame_late() {
+    crate::settings::with_temp_config_home(|| {
+        let slot = effect_slot(true);
+        let mut app = app();
+        let focus = rig(&mut app, &slot);
+        open(&mut app, &slot);
+        key_down(&app);
+        app.playing = true;
+        key_down(&app);
+        sync(&app);
+        assert_eq!(
+            slot_events(&slot),
+            vec![on(), on(), off()],
+            "every note the slot got ends: no hung note"
+        );
+        assert!(instrument_events(&app, focus).is_empty());
+        key_down(&app);
+        assert_eq!(instrument_events(&app, focus), vec![on()]);
+        assert!(slot_events(&slot).is_empty());
+    });
+}
+
 #[test]
 fn closing_the_window_releases_live_notes() {
     crate::settings::with_temp_config_home(|| {

@@ -8,8 +8,11 @@ use crate::history::History;
 pub(crate) const SNAP_PERIODS: f32 = 0.25;
 /// Half the correlation window, in periods.
 pub(crate) const CORR_HALF_PERIODS: f32 = 0.4;
-/// The full-rate pass searches this many lags either side of the coarse winner.
-const FINE_LAGS: i64 = 2;
+/// The full-rate pass searches this many lags either side of the coarse winner: the coarse
+/// search steps `decimation` frames, so the true lag lies up to half a step from its winner.
+fn fine_lags(decimation: i64) -> i64 {
+    (decimation / 2).max(2)
+}
 const MARKS: usize = 8;
 /// A mark is off the pulses when the loudest sample within `ON_PULSE_REACH_PERIODS` of it is
 /// below this share of the loudest one within half a period of the nominal position: it is
@@ -65,7 +68,7 @@ pub(crate) fn corr_half(period: f32) -> i64 {
 pub(crate) fn search_reach(period: f32, decimation: usize) -> u64 {
     ((1.0 + SNAP_PERIODS) * period).ceil() as u64
         + corr_half(period) as u64
-        + FINE_LAGS as u64
+        + fine_lags(decimation as i64) as u64
         + decimation as u64
         + 2
 }
@@ -128,7 +131,8 @@ pub(crate) fn next_mark(h: &History, prev: f64, period: f32) -> f64 {
     let coarse = anchor + lag * dec;
     let score = |c: i64| ncc(|k| h.mono_at(anchor + k), |k| h.mono_at(c + k), half);
     let mut fine = (f32::MIN, coarse);
-    for c in coarse - FINE_LAGS..=coarse + FINE_LAGS {
+    let reach = fine_lags(dec);
+    for c in coarse - reach..=coarse + reach {
         let s = score(c);
         if s > fine.0 {
             fine = (s, c);

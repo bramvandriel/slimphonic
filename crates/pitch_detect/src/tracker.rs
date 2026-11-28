@@ -595,8 +595,8 @@ impl PitchTracker {
 fn running_depth(prior: Option<(f32, u32)>, depth: f32) -> (f32, u32) {
     match prior {
         Some((p, _)) if depth < DIP_THRESHOLD => (depth.max(p * DEPTH_DECAY), 0),
-        Some((p, k)) if k < KEPT_FEED_HOPS => (depth.max(p * DEPTH_DECAY), k + 1),
-        Some((p, k)) => (p * DEPTH_DECAY, k + 1),
+        Some((p, k)) if k < KEPT_FEED_HOPS => (depth.max(p * DEPTH_DECAY), k.saturating_add(1)),
+        Some((p, k)) => (p * DEPTH_DECAY, k.saturating_add(1)),
         None => (depth, 0),
     }
 }

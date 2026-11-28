@@ -304,3 +304,77 @@ fn a_note_is_heard_after_the_latency_less_the_detector_lag() {
         assert!(latency > lag, "{mode:?}");
     }
 }
+
+/// One 512-frame block of silence through `p`, with `events`; the plugin's process status.
+fn silent_block(p: &TestPlugin, events: &[TimedEvent]) -> i32 {
+    let zero = [0.0f32; 512];
+    let (mut l, mut r) = ([0.0f32; 512], [0.0f32; 512]);
+    p.process_timed(Some((&zero, &zero)), &mut l, &mut r, events)
+}
+
+#[test]
+fn silence_with_nothing_held_lets_the_plugin_sleep() {
+    let p = plugin();
+    assert_eq!(silent_block(&p, &[]), CLAP_PROCESS_CONTINUE_IF_NOT_QUIET);
+    // A held key keeps it on `CONTINUE`; the host also keeps an effect with a held note awake.
+    assert_eq!(
+        silent_block(&p, &[TimedEvent::On(0, 60, 1.0)]),
+        CLAP_PROCESS_CONTINUE
+    );
+    assert_eq!(silent_block(&p, &[]), CLAP_PROCESS_CONTINUE);
+    // Released with no Linger: nothing is left to count.
+    set(&p, &[(PARAM_LINGER, 0.0)]);
+    assert_eq!(
+        silent_block(&p, &[TimedEvent::Off(0, 60)]),
+        CLAP_PROCESS_CONTINUE_IF_NOT_QUIET,
+        "no linger, nothing held"
+    );
+}
+
+#[test]
+fn a_running_linger_keeps_it_awake() {
+    let p = plugin();
+    // Linger 2 sixteenths at the fallback 120 BPM: a quarter of a second, 12000 frames.
+    silent_block(&p, &[TimedEvent::On(0, 60, 1.0)]);
+    let mut frames = 512;
+    assert_eq!(
+        silent_block(&p, &[TimedEvent::Off(0, 60)]),
+        CLAP_PROCESS_CONTINUE
+    );
+    let mut asleep_at = None;
+    for _ in 0..80 {
+        frames += 512;
+        let status = silent_block(&p, &[]);
+        if status == CLAP_PROCESS_CONTINUE_IF_NOT_QUIET {
+            asleep_at = Some(frames);
+            break;
+        }
+        assert_eq!(status, CLAP_PROCESS_CONTINUE);
+    }
+    let at = asleep_at.expect("it may sleep once the linger ran out");
+    assert!((12_000..=13_600).contains(&at), "idle from frame {at}");
+    assert_eq!(
+        readout(&p).lingering,
+        [0; 12],
+        "nothing lingers when it may sleep"
+    );
+}
+
+#[test]
+fn a_latched_chord_sleeps_while_stopped_and_not_in_a_playing_song() {
+    for (playing, expected) in [
+        (false, CLAP_PROCESS_CONTINUE_IF_NOT_QUIET),
+        (true, CLAP_PROCESS_CONTINUE),
+    ] {
+        let p = plugin();
+        if playing {
+            p.set_transport_tempo(Some(120.0));
+        }
+        set(&p, &[(PARAM_LINGER, 16.0)]);
+        silent_block(&p, &[]);
+        silent_block(&p, &[TimedEvent::On(0, 60, 1.0)]);
+        silent_block(&p, &[TimedEvent::Off(0, 60)]);
+        assert_eq!(readout(&p).latched, 1);
+        assert_eq!(silent_block(&p, &[]), expected, "playing: {playing}");
+    }
+}

@@ -545,11 +545,25 @@ impl SlimphonicApp {
         if self.playing || self.audio.as_ref().is_some_and(|a| a.is_counting_in()) {
             return None;
         }
-        let slot = self
-            .all_effect_slots()
-            .into_iter()
-            .find(|s| s.show_editor.load(Ordering::Relaxed))?;
+        let slot = self.effect_with_open_editor()?;
         (slot.has_note_port() && !self.on_midi_effects_chain(slot.id)).then(|| slot.live_queue())
+    }
+
+    /// The effect slot whose editor window is open, found without cloning a chain: this runs
+    /// every GUI frame and finds nothing nearly always.
+    fn effect_with_open_editor(&self) -> Option<Arc<crate::effects::EffectSlot>> {
+        let open = |chain: &crate::effects::EffectChain| {
+            chain.with_slots(|slots| {
+                slots
+                    .iter()
+                    .find(|s| s.show_editor.load(Ordering::Relaxed))
+                    .cloned()
+            })
+        };
+        self.tracks
+            .iter()
+            .find_map(|t| open(&t.track.effects).or_else(|| open(&t.track.midi_effects)))
+            .or_else(|| self.audio.as_ref().and_then(|a| open(&a.master_effects)))
     }
 
     /// The table live notes are routed by (a MIDI keyboard, the computer

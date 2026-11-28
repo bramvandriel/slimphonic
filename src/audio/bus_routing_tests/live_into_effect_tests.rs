@@ -393,3 +393,43 @@ fn a_chord_played_into_open_zuiver_while_stopped_sets_its_held_mask() {
     let r = slot.readouts.zuiver().unwrap();
     assert!(r.lingering.iter().all(|&l| l == 0), "{r:?}");
 }
+
+/// The real order of a chord auditioned into an open effect and then the song started: the
+/// transport flips, and the GUI's note-offs (its live override ends a frame later) reach the
+/// slot blocks after the plugin's own start-clear. Nothing may linger or latch in the song.
+fn chord_then_play_then_late_offs(linger: f32) {
+    let (slot, _) = zuiver_slot();
+    slot.controls[8].value.set(linger);
+    let harness = MixHarness::new(vec![chain_track(1, vec![slot.clone()])]);
+    harness.render_frames(BLOCK);
+    let queue = slot.live_queue();
+    let chord = [60u8, 64, 67];
+    for key in chord {
+        queue.push_at(on(key), 1, LiveSource::NONE);
+    }
+    harness.render_frames(BLOCK);
+    harness.render_frames(BLOCK);
+    let mask = chord.iter().fold(0, |m, k| m | 1 << (k % 12));
+    assert_eq!(slot.readouts.zuiver().unwrap().held, mask);
+
+    harness.playing.store(true, Ordering::Relaxed);
+    for n in 0..8 {
+        if n == 3 {
+            for key in chord {
+                queue.push_at(off(key), 1, LiveSource::NONE);
+            }
+        }
+        harness.render_frames(BLOCK);
+        let r = slot.readouts.zuiver().unwrap();
+        assert!(
+            r.held == 0 && r.latched == 0 && r.lingering.iter().all(|&l| l == 0),
+            "linger {linger}, block {n} after the start: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn a_chord_held_into_play_start_does_not_carry_into_the_song() {
+    chord_then_play_then_late_offs(2.0);
+    chord_then_play_then_late_offs(16.0);
+}

@@ -45,6 +45,17 @@ pub const BLOCK_SECS: f64 = 0.08;
 /// This many blocks in a row with an unvoiced centre (a block and its three overlaps, so the
 /// last voiced centre lies before the newest block's window) bring the turns back to unit.
 const RESET_AFTER_UNVOICED: u32 = 4;
+/// An unvoiced stretch also has to be quiet before the turns are reset: its block's window
+/// peaks under this share of the recent voiced level, or under `SILENT_PEAK`. A consonant right
+/// after a vowel is louder than that, and resetting under it dipped its first 2048 frames by up
+/// to 2.1 dB. A phrase that never goes quiet keeps its turns: at ratio 1 the mapping then runs
+/// with no displacement, which carries the input through as every voiced block at ratio 1
+/// does, and the reset comes with the first quiet block.
+const QUIET_SHARE: f32 = 0.1;
+/// The recent voiced level falls by this each block (about 0.4 dB).
+const VOICED_LEVEL_DECAY: f32 = 0.95;
+/// A window peaking under this (-80 dBFS) is quiet whatever came before.
+const SILENT_PEAK: f32 = 1.0e-4;
 /// The correction ratio is held to this where it is read.
 pub const RATIO_RANGE: std::ops::RangeInclusive<f32> = 0.25..=4.0;
 /// Character's range in semitones, either way.
@@ -192,6 +203,11 @@ pub struct PitchShifter {
     shifted: bool,
     /// Blocks in a row (up to [`RESET_AFTER_UNVOICED`]) whose centre the lookup called unvoiced.
     unvoiced_blocks: u32,
+    /// The input's peak in each of the last four intervals, written round (`interval_peaks[
+    /// (frames / interval) % 4]` is the one being filled); their maximum is the block window's.
+    interval_peaks: [f32; 4],
+    /// The loudest block window of the recent voiced blocks, falling by `VOICED_LEVEL_DECAY`.
+    voiced_level: f32,
 }
 
 impl PitchShifter {
@@ -237,6 +253,8 @@ impl PitchShifter {
             map_eps: 0.0,
             shifted: false,
             unvoiced_blocks: 0,
+            interval_peaks: [0.0; 4],
+            voiced_level: 0.0,
         };
         // Writing every buffer maps its pages here, not on the audio thread.
         s.reset();
@@ -281,6 +299,8 @@ impl PitchShifter {
         self.map_peak = 0;
         self.shifted = false;
         self.unvoiced_blocks = 0;
+        self.interval_peaks = [0.0; 4];
+        self.voiced_level = 0.0;
     }
 
     /// Shifts one call. The four slices share a length (the shortest is used).
@@ -312,6 +332,8 @@ impl PitchShifter {
             self.in_ring[0][slot] = l;
             self.in_ring[1][slot] = r;
             self.peak = (self.peak * PEAK_DECAY).max(l.abs()).max(r.abs());
+            let filling = (self.frames / self.interval as u64) as usize % 4;
+            self.interval_peaks[filling] = self.interval_peaks[filling].max(l.abs()).max(r.abs());
             let limit = OUTPUT_LIMIT.max(2.0 * self.peak);
             for (c, out) in [&mut *out_l, &mut *out_r].into_iter().enumerate() {
                 let v = std::mem::take(&mut self.out_ring[c][self.frames as usize & self.out_mask]);
@@ -348,7 +370,16 @@ impl PitchShifter {
         } else {
             (self.unvoiced_blocks + 1).min(RESET_AFTER_UNVOICED)
         };
-        if self.unvoiced_blocks == RESET_AFTER_UNVOICED {
+        let window_peak = self.interval_peaks.iter().fold(0.0f32, |m, &p| m.max(p));
+        // The next interval starts a fresh slot (the oldest one's).
+        self.interval_peaks[(self.frames / self.interval as u64) as usize % 4] = 0.0;
+        self.voiced_level = if voiced {
+            window_peak.max(self.voiced_level * VOICED_LEVEL_DECAY)
+        } else {
+            self.voiced_level * VOICED_LEVEL_DECAY
+        };
+        let quiet = window_peak < QUIET_SHARE * self.voiced_level || window_peak < SILENT_PEAK;
+        if self.unvoiced_blocks == RESET_AFTER_UNVOICED && quiet {
             self.turned.fill(UNIT);
             self.shifted = false;
         } else if self.ratio != 1.0 {

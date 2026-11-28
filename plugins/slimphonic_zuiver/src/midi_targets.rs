@@ -320,6 +320,17 @@ impl MidiTargets {
         (masks.0 != 0).then_some(masks)
     }
 
+    /// Whether the plugin may be put to sleep: no key held, no linger still counting (the clock
+    /// only advances in processed blocks, so it must have run out first) and no chord latched
+    /// during play. A latch needs no clock and the stop, start or seek that ends it is seen at
+    /// the wake, but a latched chord that slept through a playing song would read the song's
+    /// advance as a seek and be cleared; so it sleeps only while stopped.
+    pub fn is_idle(&self, playing: bool) -> bool {
+        self.held == 0
+            && self.lingering_at(self.clock_at(0)) == 0
+            && !(playing && self.latched != 0)
+    }
+
     pub fn readout(&self) -> MidiReadout {
         if !self.midi_on {
             return MidiReadout::default();

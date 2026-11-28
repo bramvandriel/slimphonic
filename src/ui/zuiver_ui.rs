@@ -444,7 +444,9 @@ fn draw_feel_pane(
                 "Hold",
                 PERCENT_FORMAT,
                 "Hold: how firmly a note is kept before the next one takes over (up to 45 \
-                 cents of hysteresis, plus a dead zone of up to 25 cents)",
+                 cents of hysteresis). A voice off its note by less than the dead zone (up to \
+                 25 cents) is left alone, one off by twice the zone or more is fully \
+                 corrected, and in between it is corrected a little more the further off it is",
             );
         });
     })

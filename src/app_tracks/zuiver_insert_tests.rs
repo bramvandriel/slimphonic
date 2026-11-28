@@ -52,11 +52,30 @@ fn insert(app: &mut SlimphonicApp, idx: usize) -> Arc<EffectSlot> {
         .clone()
 }
 
+/// Zuiver's Notes in its own saved state (parameter 0 after the 12-byte header of magic,
+/// version and count), after the host delivered the control's value: what the plugin itself
+/// holds, not only the control's mirror.
+fn plugin_notes(slot: &EffectSlot) -> u32 {
+    let state = slot
+        .save_state(None)
+        .expect("Zuiver saves")
+        .into_clap()
+        .expect("a CLAP state");
+    f64::from_le_bytes(state[12..20].try_into().unwrap()) as u32
+}
+
+/// The control's Notes, which the plugin's own state must agree with.
 fn notes(slot: &EffectSlot) -> u32 {
-    find_control(&slot.controls, "Notes")
+    let control = find_control(&slot.controls, "Notes")
         .expect("Zuiver has Notes")
         .value
-        .get() as u32
+        .get() as u32;
+    assert_eq!(
+        plugin_notes(slot),
+        control,
+        "the plugin holds what the control says"
+    );
+    control
 }
 
 /// The pitch classes as Zuiver's Notes bits, bit 0 = C.

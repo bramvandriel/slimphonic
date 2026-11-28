@@ -786,12 +786,22 @@ fn an_input_with_vibrato_or_a_glide_shifted_stays_as_clean_as_an_ideal_glide() {
 #[test]
 fn ratio_one_is_transparent_after_two_seconds_of_shifting() {
     let latency = latency_frames(SR);
-    let (shifted, burst) = (SR as usize * 2, SR as usize / 2);
-    let mut x = pulses(120.0, shifted + burst);
-    // An "s": white noise, twice differenced (a rising spectrum).
-    let noise = white_noise(burst + 2, 11);
+    let (shifted, burst, gap, second) = (
+        SR as usize * 2,
+        SR as usize / 2,
+        SR as usize / 4,
+        SR as usize / 4,
+    );
+    let mut x = pulses(120.0, shifted + burst + gap + second);
+    // An "s": white noise, twice differenced (a rising spectrum); a quiet gap; a second one.
+    let noise = white_noise(burst + second + 4, 11);
+    let hiss = |i: usize| 0.5 * (noise[i + 2] - 2.0 * noise[i + 1] + noise[i]);
     for i in 0..burst {
-        x[shifted + i] = 0.5 * (noise[i + 2] - 2.0 * noise[i + 1] + noise[i]);
+        x[shifted + i] = hiss(i);
+    }
+    x[shifted + burst..shifted + burst + gap].fill(0.0);
+    for i in 0..second {
+        x[shifted + burst + gap + i] = hiss(burst + i);
     }
     let look = move |frame: u64| {
         if (frame as usize) < shifted {
@@ -801,52 +811,51 @@ fn ratio_one_is_transparent_after_two_seconds_of_shifting() {
         }
     };
     let out = run(&x, 1024, 0.0, &look);
-    let (mut err, mut sig) = (0.0f64, 0.0f64);
-    for t in shifted + 10_000..shifted + burst - latency {
-        let e = (out[t + latency] - x[t]) as f64;
-        err += e * e;
-        sig += (x[t] as f64).powi(2);
-    }
-    let residual = 10.0 * (err / sig).log10();
-    println!("noise burst after 2 s at ratio 1.2: residual {residual:.1} dB");
-    assert!(residual < -100.0, "residual {residual} dB");
-    // The transition itself, window by window from the end of the voicing: the burst's level
-    // in the output against the input's (a step at the turns' reset would show as a dip or a
-    // jump), and the residual, which falls to the float floor once the reset has passed.
+    let windows = |from: usize, to: usize| -> Vec<(usize, f32, f64)> {
+        (from..to)
+            .step_by(1024)
+            .map(|from| {
+                let (mut err, mut sig, mut got) = (0.0f64, 0.0f64, 0.0f64);
+                for t in from..from + 1024 {
+                    let e = (out[t + latency] - x[t]) as f64;
+                    err += e * e;
+                    sig += (x[t] as f64).powi(2);
+                    got += (out[t + latency] as f64).powi(2);
+                }
+                (from, 10.0 * (got / sig).log10() as f32, err / sig)
+            })
+            .collect()
+    };
+    // The first burst, window by window from the end of the voicing: its level in the output
+    // against the input's (a step at the turns' reset would show as a dip or a jump). A loud
+    // burst keeps the turns, because the reset waits for a quiet window: its output has the
+    // input's spectra with the shifted phases, so the level holds and the residual is the
+    // phase's, not transparency.
     let mut worst_level = 0.0f32;
-    for from in (shifted + 2048..shifted + burst - latency - 1024).step_by(1024) {
-        let (mut err, mut sig, mut got) = (0.0f64, 0.0f64, 0.0f64);
-        for t in from..from + 1024 {
-            let e = (out[t + latency] - x[t]) as f64;
-            err += e * e;
-            sig += (x[t] as f64).powi(2);
-            got += (out[t + latency] as f64).powi(2);
-        }
-        let level = 10.0 * (got / sig).log10() as f32;
+    for (from, level, residual) in windows(shifted + 2048, shifted + burst - latency - 1024) {
         println!(
             "  {:5} frames after the voicing: level {level:+.2} dB, residual {:.1} dB",
             from - shifted,
-            10.0 * (err / sig).log10()
+            10.0 * residual.log10()
         );
-        if from - shifted >= 5120 {
-            assert!(
-                err / sig < 1e-10,
-                "{} frames after: not transparent",
-                from - shifted
-            );
+        if level.abs() > worst_level.abs() {
+            worst_level = level;
         }
-        worst_level = if level.abs() > worst_level.abs() {
-            level
-        } else {
-            worst_level
-        };
     }
-    // The first windows still hold the voicing's last blocks (3 dB at most, the burst's
-    // onset under them); from 4096 frames on the level is exact.
     assert!(
-        worst_level.abs() < 2.5,
+        worst_level.abs() < 1.0,
         "the burst's level moved {worst_level} dB"
     );
+    // The gap is quiet, so the turns went back to unit there: the second burst is the input
+    // delayed by the latency to float error.
+    let start = shifted + burst + gap;
+    for (from, _, residual) in windows(start + 5120, start + second - latency - 1024) {
+        assert!(
+            residual < 1e-10,
+            "{} frames into the second burst: not transparent ({residual})",
+            from - start
+        );
+    }
 }
 
 /// `x` through a fresh shifter, voiced, the ratio alternating between `ratios` every `hold`

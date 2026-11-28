@@ -34,7 +34,11 @@ const HUMANIZE_EXTRA: f32 = 3.0;
 /// deviation from the old note's centre is more than a vibrato's: the new centre is then
 /// the new note itself (a singer arrives on it) instead of the old centre carried over.
 const MOVED_CENTS: f32 = 60.0;
-/// After a moved note change the centre follows `ARRIVAL_RATE` times as fast for `ARRIVAL_S`.
+/// After a moved note change the centre follows `ARRIVAL_RATE` times as fast for `ARRIVAL_S`,
+/// unless the voice arrives inside Hold's dead zone (nothing to correct there). Ending it
+/// when the pitch stops moving was measured and loses: a settled arrival then took 80-100 ms
+/// instead of 25-30, and a sung vibrato never reads as still, so the sung line's figures did
+/// not move.
 const ARRIVAL_S: f32 = 0.15;
 const ARRIVAL_RATE: f32 = 5.0;
 /// The longest step of time one estimate may advance the smoothing (a stalled stamp
@@ -175,7 +179,12 @@ impl Correction {
                 let moved = (d + step - self.slow).abs() > MOVED_CENTS;
                 self.slow = if moved { d } else { self.slow - step };
                 self.held_s = 0.0;
-                self.arriving_s = if moved { ARRIVAL_S } else { 0.0 };
+                let arrived_off_zone = d.abs() > params.dead_zone_cents();
+                self.arriving_s = if moved && arrived_off_zone {
+                    ARRIVAL_S
+                } else {
+                    0.0
+                };
                 self.last_note = note;
             }
             self.held_s += dt;
