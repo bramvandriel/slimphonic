@@ -540,16 +540,16 @@ fn the_output_stays_finite_and_under_plus_12_db_for_any_ratio_period_and_voicing
     println!("loudest output {worst:.3} (full-scale input)");
 }
 
-/// A 200 Hz pulse train whose lookup says `wrong` Hz for 8 hops: the output's peak during the
+/// A 200 Hz pulse train whose lookup says `wrong` Hz for `hops` hops: the output's peak during the
 /// slip against the steady peak, and how far the pulse spacing after recovery is from the
 /// expected one (the input period over `ratio`).
-fn octave_slip(ratio: f32, wrong: f32) -> (f32, f64) {
+fn octave_slip(ratio: f32, wrong: f32, hops: u64) -> (f32, f64) {
     let f0 = 200.0;
     let period = SR as f64 / f0;
     let x = pulses(f0, 60_000, flat);
     let hop = 128u64;
     let slip_from = 30_000u64;
-    let slip_to = slip_from + 8 * hop;
+    let slip_to = slip_from + hops * hop;
     let out_period = period / ratio as f64;
     let look = move |f: u64| {
         let f0_est = if (slip_from..slip_to).contains(&f) {
@@ -576,7 +576,7 @@ fn octave_slip(ratio: f32, wrong: f32) -> (f32, f64) {
         .windows(2)
         .fold(0.0f64, |m, w| m.max((w[1] - w[0] - out_period).abs()));
     println!(
-        "ratio {ratio}, lookup says {wrong} Hz for 8 hops: peak {:.2}x the steady peak ({:.1} dB), \
+        "ratio {ratio}, lookup says {wrong} Hz for {hops} hops: peak {:.2}x the steady peak ({:.1} dB), \
          pulse spacing after recovery within {worst_interval:.2} frames of {out_period:.1}",
         during / reference,
         db((during / reference) as f64)
@@ -587,7 +587,7 @@ fn octave_slip(ratio: f32, wrong: f32) -> (f32, f64) {
 #[test]
 fn an_octave_slip_held_for_8_hops_stays_bounded_and_recovers_at_ratio_1_and_at_ratio_1_26() {
     for (ratio, wrong) in [(1.0f32, 100.0f32), (1.0, 400.0), (1.26, 100.0)] {
-        let (level, worst_interval) = octave_slip(ratio, wrong);
+        let (level, worst_interval) = octave_slip(ratio, wrong, 8);
         // A period-doubled (or halved) grain train sums grains of two periods' content: at
         // most twice a pulse's amplitude where two pulses coincide.
         assert!(
@@ -602,11 +602,103 @@ fn an_octave_slip_held_for_8_hops_stays_bounded_and_recovers_at_ratio_1_and_at_r
 }
 
 #[test]
-#[ignore = "known defect: after a halved-period slip at ratio 1.26 the marks stay half a period off the pulses"]
 fn an_octave_slip_up_at_ratio_1_26_leaves_the_marks_on_the_pulses() {
-    let (level, worst_interval) = octave_slip(1.26, 400.0);
+    let (level, worst_interval) = octave_slip(1.26, 400.0, 8);
     assert!(level <= 2.0, "{level}x the steady peak");
-    assert!(worst_interval < 2.0, "not recovered: {worst_interval}");
+    // Two periods after the lookup corrects, every pulse is one output period from the last.
+    assert!(worst_interval < 1.0, "not recovered: {worst_interval}");
+}
+
+#[test]
+fn a_wrong_octave_either_way_for_1_4_or_8_hops_recovers_at_ratio_0_8_1_and_1_26() {
+    for ratio in [0.8f32, 1.0, 1.26] {
+        for wrong in [100.0f32, 400.0] {
+            for hops in [1u64, 4, 8] {
+                let (level, worst_interval) = octave_slip(ratio, wrong, hops);
+                assert!(
+                    level <= 2.0,
+                    "ratio {ratio}, {wrong} Hz, {hops} hops: {level}x the steady peak"
+                );
+                assert!(
+                    worst_interval < 1.0,
+                    "ratio {ratio}, {wrong} Hz, {hops} hops: not recovered: {worst_interval}"
+                );
+            }
+        }
+    }
+}
+
+/// Runs `x` in calls of `CHUNK` and returns every mark the chain held, in order, as the
+/// chain grew.
+fn marks_seen(rig: &mut Rig, x: &[f32], look: Lookup) -> Vec<f64> {
+    let mut seen: Vec<f64> = Vec::new();
+    for from in (0..x.len()).step_by(CHUNK) {
+        let to = (from + CHUNK).min(x.len());
+        rig.run(&x[from..to], &x[from..to], 0.0, look, CHUNK);
+        for &m in rig.shifter.marks.all() {
+            if seen.last().is_none_or(|&l| m > l) {
+                seen.push(m);
+            }
+        }
+    }
+    seen
+}
+
+#[test]
+fn marks_started_between_pulses_walk_onto_them() {
+    // 200 Hz: a pulse every 240 frames, at multiples of 240.
+    let x = pulses(200.0, 40_000, flat);
+    let look = |_: u64| (1.26f32, 200.0f32, true);
+    let mut rig = rig();
+    rig.run(&x[..8000], &x[..8000], 0.0, &look, CHUNK);
+    // Replace the chain by one mark half a period past a pulse, near where the grains read.
+    let held = rig.shifter.marks.all();
+    let on_pulse = held[held.len() - 3];
+    rig.shifter.marks.clear();
+    rig.shifter.marks.push(on_pulse + 120.0);
+    let seen = marks_seen(&mut rig, &x[8000..], &look);
+    let off = |m: f64| (m / 240.0 - (m / 240.0).round()).abs() * 240.0;
+    // The chain starts exactly half a period out; from the 2nd mark (one period) on every one
+    // is on a pulse.
+    let worst = seen.iter().skip(2).map(|&m| off(m)).fold(0.0, f64::max);
+    println!(
+        "{} marks, the worst after the 2nd {worst:.2} frames from a pulse",
+        seen.len()
+    );
+    assert!(seen.len() > 100);
+    assert!(worst < 1.5, "{worst} frames off the pulses");
+}
+
+#[test]
+fn marks_on_a_1_percent_jitter_vowel_do_not_hunt() {
+    let (x, pulse_at) = vowel_with_pulses(SR as usize * 2, |_| 160.0, 0.01, 4);
+    let heard = estimates(&x);
+    let look = move |frame: u64| {
+        let i = heard
+            .partition_point(|e| e.frame < frame)
+            .min(heard.len() - 1);
+        (1.1f32, heard[i].f0_hz, heard[i].voiced)
+    };
+    let mut rig = rig();
+    let seen = marks_seen(&mut rig, &x, &look);
+    // Offset of each mark from the pulse before it, once the voice has settled.
+    let offsets: Vec<f64> = seen
+        .iter()
+        .filter(|&&m| m > 24_000.0)
+        .map(|&m| {
+            let p = pulse_at.partition_point(|&p| (p as f64) <= m).max(1) - 1;
+            m - pulse_at[p] as f64
+        })
+        .collect();
+    let (lo, hi) = offsets
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(lo, hi), &o| (lo.min(o), hi.max(o)));
+    println!(
+        "{} marks, offset from the pulse before it {lo:.1} to {hi:.1} frames",
+        offsets.len()
+    );
+    // A hunting chain jumps up to half a period (150 frames) at a time; the settled span is 0.6.
+    assert!(hi - lo < 10.0, "offsets span {} frames", hi - lo);
 }
 
 #[test]
@@ -720,11 +812,11 @@ fn sweeping_character_over_unvoiced_noise_and_a_voiced_tone_makes_no_step() {
         ("unvoiced noise", &smooth, Box::new(|_| (1.0, 0.0, false))),
         ("voiced tone", &tone, Box::new(|_| (1.0, 150.0, true))),
     ];
-    // Moved every 64 frames from -6 to +6 over one second; never exactly 0, where the
-    // unvoiced stream is by design the bit-exact delayed input.
+    // Moved every 64 frames from -6 to +6 over one second, through exactly 0 (where the
+    // unvoiced stream settles to the bit-exact delayed input).
     let blocks = SR as usize / 64;
     let sweep = move |from: usize| -> f32 {
-        let k = (from / 64).min(blocks) as f32 + 0.5;
+        let k = (from / 64).min(blocks) as f32;
         -6.0 + 12.0 * k / blocks as f32
     };
     for (name, x, look) in cases {
@@ -743,6 +835,17 @@ fn sweeping_character_over_unvoiced_noise_and_a_voiced_tone_makes_no_step() {
 /// A vowel: an impulse train whose spacing follows `f0_at(seconds)` with `jitter` (a share of
 /// each period, drawn per period), through three formant resonators.
 fn vowel(frames: usize, f0_at: impl Fn(f64) -> f64, jitter: f64, seed: u64) -> Vec<f32> {
+    vowel_with_pulses(frames, f0_at, jitter, seed).0
+}
+
+/// A vowel and the frames its impulses fell on.
+fn vowel_with_pulses(
+    frames: usize,
+    f0_at: impl Fn(f64) -> f64,
+    jitter: f64,
+    seed: u64,
+) -> (Vec<f32>, Vec<usize>) {
+    let mut pulse_at = Vec::new();
     let mut rng = XorShift64Star::new(seed);
     let sr = SR as f64;
     let mut res: Vec<(f64, f64, f64, f64)> = [(700.0, 130.0), (1200.0, 70.0), (2600.0, 160.0)]
@@ -758,6 +861,7 @@ fn vowel(frames: usize, f0_at: impl Fn(f64) -> f64, jitter: f64, seed: u64) -> V
             phase += f0_at(n as f64 / sr) * (1.0 + wobble) / sr;
             let pulse = if phase >= 1.0 {
                 phase -= 1.0;
+                pulse_at.push(n);
                 wobble = jitter * rng.next_bipolar();
                 1.0
             } else {
@@ -775,7 +879,7 @@ fn vowel(frames: usize, f0_at: impl Fn(f64) -> f64, jitter: f64, seed: u64) -> V
         .collect();
     let top = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
     out.iter_mut().for_each(|s| *s *= 0.5 / top);
-    out
+    (out, pulse_at)
 }
 
 fn estimates(x: &[f32]) -> Vec<pitch_detect::Estimate> {

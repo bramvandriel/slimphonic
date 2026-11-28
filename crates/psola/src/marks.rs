@@ -11,6 +11,9 @@ pub(crate) const CORR_HALF_PERIODS: f32 = 0.4;
 /// The full-rate pass searches this many lags either side of the coarse winner.
 const FINE_LAGS: i64 = 2;
 const MARKS: usize = 8;
+/// A mark whose own sample is below this share of the loudest one within half a period of
+/// the nominal position is off the pulses: it is reseeded there.
+const ON_PULSE_SHARE: f32 = 0.5;
 
 /// The newest marks (input frames, fractional), oldest first.
 #[derive(Default)]
@@ -31,6 +34,11 @@ impl Marks {
         }
         self.pos[self.len] = mark;
         self.len += 1;
+    }
+
+    #[cfg(test)]
+    pub fn all(&self) -> &[f64] {
+        &self.pos[..self.len]
     }
 
     pub fn clear(&mut self) {
@@ -79,6 +87,12 @@ fn ncc(a: impl Fn(i64) -> f32, b: impl Fn(i64) -> f32, half: i64) -> f32 {
 /// The mark after `prev`, one `period` later give or take the snap. The history must hold
 /// `search_reach(period, ..)` frames past `prev`.
 ///
+/// The snap follows the previous grain, so a chain that starts off the pulses (a lookup that
+/// said half the period for a while leaves one) would stay off them: the correlation is as
+/// happy half a period out. A snapped mark that sits well below the loudest sample around the
+/// nominal position is therefore replaced by the seed rule's choice there, which walks the
+/// chain back onto a pulse; a chain on the pulses never trips it.
+///
 /// The windows sit on whole frames, but the shift that best aligns them is found to a
 /// fraction (a parabola through the correlation peak) and added to `prev` itself, so the
 /// marks follow a period that is not a whole number of frames instead of drifting by the
@@ -125,15 +139,17 @@ pub(crate) fn next_mark(h: &History, prev: f64, period: f32) -> f64 {
         0.0
     };
     let spread = spread as f64;
-    (prev + (c - anchor) as f64 + delta).clamp(nominal - spread, nominal + spread)
+    let snapped = (prev + (c - anchor) as f64 + delta).clamp(nominal - spread, nominal + spread);
+    let (top, _) = loudest(h, nominal.round() as i64, (period / 2.0).round() as i64);
+    if h.mono_at(snapped.round() as i64).abs() < ON_PULSE_SHARE * top {
+        seed_mark(h, nominal, period)
+    } else {
+        snapped
+    }
 }
 
-/// Where a new series of marks starts: the loudest frame within half a period of `q`,
-/// refined to a fraction, so the marks sit on a pulse of the waveform (the Hann window of a
-/// grain is then centred on it) rather than on an arbitrary phase of it.
-pub(crate) fn seed_mark(h: &History, q: f64, period: f32) -> f64 {
-    let centre = q.round() as i64;
-    let half = (period / 2.0).round() as i64;
+/// The loudest sample within `half` frames of `centre`: its level and frame.
+fn loudest(h: &History, centre: i64, half: i64) -> (f32, i64) {
     let mut best = (-1.0f32, centre);
     for i in centre - half..=centre + half {
         let s = h.mono_at(i).abs();
@@ -141,7 +157,14 @@ pub(crate) fn seed_mark(h: &History, q: f64, period: f32) -> f64 {
             best = (s, i);
         }
     }
-    let i = best.1;
+    best
+}
+
+/// Where a new series of marks starts: the loudest frame within half a period of `q`,
+/// refined to a fraction, so the marks sit on a pulse of the waveform (the Hann window of a
+/// grain is then centred on it) rather than on an arbitrary phase of it.
+pub(crate) fn seed_mark(h: &History, q: f64, period: f32) -> f64 {
+    let (_, i) = loudest(h, q.round() as i64, (period / 2.0).round() as i64);
     let sign = if h.mono_at(i) < 0.0 { -1.0 } else { 1.0 };
     let (a, b, c) = (
         sign * h.mono_at(i - 1),
