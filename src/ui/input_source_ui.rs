@@ -492,10 +492,15 @@ struct DevicePick<'a> {
 /// A device's picks. A lone source offers `channel_picks`. A card with several sources offers
 /// one row per source named by its port ("Mic In 1L"): the one-channel sources first, then
 /// the wider ones, each in id order (the system numbers the inputs in its ids). A wider source
-/// always offers its sides as well as the whole, labelled with its port ("Stereo Line In L+R L"). Nothing the system gives (ids, port
-/// names) reliably says which one-channel sources are a stereo source's own sides, so a card may
-/// list a side twice, but a saved one-side binding always has its row.
-fn device_picks<'a>(group: &[&'a InputSource]) -> Vec<DevicePick<'a>> {
+/// offers its sides as well as the whole, labelled with its port ("Stereo Line In L+R L"), unless
+/// the card has at least as many one-channel sources as its wider sources have channels: nothing
+/// the system gives (ids, port names) says which mono source is which side, but then every side
+/// already exists as a mono pick and only the whole is offered. A saved one-side binding always
+/// keeps its row, lit.
+fn device_picks<'a>(
+    group: &[&'a InputSource],
+    current: Option<&AudioInputBinding>,
+) -> Vec<DevicePick<'a>> {
     if let [only] = group {
         return channel_picks(only.channels)
             .into_iter()
@@ -509,6 +514,13 @@ fn device_picks<'a>(group: &[&'a InputSource]) -> Vec<DevicePick<'a>> {
     }
     let mut sorted = group.to_vec();
     sorted.sort_by(|a, b| (a.channels != 1, &a.id).cmp(&(b.channels != 1, &b.id)));
+    let mono_sources = group.iter().filter(|s| s.channels == 1).count();
+    let wide_channels: usize = group
+        .iter()
+        .filter(|s| s.channels > 1)
+        .map(|s| usize::from(s.channels))
+        .sum();
+    let sides_exist_as_mono = mono_sources >= wide_channels;
     let mut picks = Vec::new();
     for source in sorted {
         let port = source
@@ -528,15 +540,33 @@ fn device_picks<'a>(group: &[&'a InputSource]) -> Vec<DevicePick<'a>> {
                 channels,
             });
         } else {
-            picks.extend(own.into_iter().map(|(channel_label, channels)| DevicePick {
-                label: format!("{port} {channel_label}"),
-                source,
-                channel_label,
-                channels,
-            }));
+            let whole = own.len().saturating_sub(1);
+            picks.extend(
+                own.into_iter()
+                    .enumerate()
+                    .filter(|(i, (_, channels))| {
+                        !sides_exist_as_mono || *i == whole || binds(current, source, *channels)
+                    })
+                    .map(|(_, (channel_label, channels))| DevicePick {
+                        label: format!("{port} {channel_label}"),
+                        source,
+                        channel_label,
+                        channels,
+                    }),
+            );
         }
     }
     picks
+}
+
+/// Whether the saved binding reads exactly this source and channels.
+fn binds(
+    current: Option<&AudioInputBinding>,
+    source: &InputSource,
+    channels: InputChannels,
+) -> bool {
+    current
+        .is_some_and(|c| c.device_source_id() == Some(source.id.as_str()) && c.channels == channels)
 }
 
 /// One device (an interface's card or a monitor) as a folder over its picks.
@@ -548,14 +578,12 @@ fn draw_device(
     current: Option<&AudioInputBinding>,
     bound: &HashMap<(String, InputChannels), (u64, String)>,
 ) -> Option<SourceAction> {
-    let picks = device_picks(group)
+    let picks = device_picks(group, current)
         .into_iter()
         .map(|pick| {
             let id = &pick.source.id;
             Pick {
-                lit: current.is_some_and(|c| {
-                    c.device_source_id() == Some(id) && c.channels == pick.channels
-                }),
+                lit: binds(current, pick.source, pick.channels),
                 taken_by: bound
                     .get(&(id.clone(), pick.channels))
                     .filter(|(owner, _)| *owner != scope.owner)
@@ -622,7 +650,7 @@ fn device_pick_title(
     } else {
         vec![source]
     };
-    let pick = device_picks(&peers)
+    let pick = device_picks(&peers, Some(binding))
         .into_iter()
         .find(|p| p.source.id == source_id && p.channels == binding.channels)?;
     Some(format!("{}, {}", device_label(&peers), pick.label))
@@ -1610,7 +1638,10 @@ mod tests {
     }
 
     fn pick_labels(group: &[&InputSource]) -> Vec<String> {
-        device_picks(group).into_iter().map(|p| p.label).collect()
+        device_picks(group, None)
+            .into_iter()
+            .map(|p| p.label)
+            .collect()
     }
 
     #[test]
@@ -1627,14 +1658,10 @@ mod tests {
                 "Mic In 2R",
                 "Line In L",
                 "Line In R",
-                "Stereo Mic In 1L+1R L",
-                "Stereo Mic In 1L+1R R",
                 "Stereo Mic In 1L+1R L+R",
-                "Stereo Line In L+R L",
-                "Stereo Line In L+R R",
                 "Stereo Line In L+R L+R",
             ],
-            "mono sources first in channel order, then the stereo ones with their sides"
+            "four mono sources, then the two stereo ones: their sides are the mono sources"
         );
     }
 
@@ -1642,7 +1669,7 @@ mod tests {
     fn an_m4_pick_binds_the_same_source_and_channels_the_single_source_tree_did() {
         let sources = m4_and_builtin();
         let groups = device_groups(interfaces(&sources));
-        let picks = device_picks(&groups[1]);
+        let picks = device_picks(&groups[1], None);
         let mic = &picks[0];
         assert_eq!(
             (mic.source.id.as_str(), mic.channels),
@@ -1652,7 +1679,7 @@ mod tests {
             mic.channel_label, "In 1",
             "the name a track gets is unchanged"
         );
-        let stereo = &picks[6];
+        let stereo = &picks[4];
         assert_eq!(
             (stereo.source.id.as_str(), stereo.channels),
             ("m4_stereo_in_0_0_1", InputChannels::Stereo(0, 1))
@@ -1691,6 +1718,35 @@ mod tests {
                 "Line In L+R R",
                 "Line In L+R L+R"
             ]
+        );
+    }
+
+    #[test]
+    fn a_saved_side_hidden_by_the_mono_sources_still_shows_and_lights_its_row() {
+        let ctx = crate::fonts::context();
+        let sources = m4_and_builtin();
+        let groups = device_groups(interfaces(&sources));
+        let side = binding_to("m4_stereo_in_0_2_3", InputChannels::Mono(1));
+        assert_eq!(
+            device_picks(&groups[1], Some(&side))
+                .into_iter()
+                .map(|p| p.label)
+                .collect::<Vec<_>>(),
+            [
+                "Mic In 1L",
+                "Mic In 2R",
+                "Line In L",
+                "Line In R",
+                "Stereo Mic In 1L+1R L+R",
+                "Stereo Line In L+R R",
+                "Stereo Line In L+R L+R",
+            ],
+            "only the bound side comes back, in its place"
+        );
+        let (_, lit) = open_tree(&ctx, &sources, Some(&side), 0, Vec::new());
+        assert!(
+            lit.contains("Stereo Line In L+R R"),
+            "the folder opens on it"
         );
     }
 
@@ -1860,11 +1916,11 @@ mod tests {
     fn the_users_own_folding_holds_until_the_dialog_closes() {
         let ctx = crate::fonts::context();
         let sources = m4_and_builtin();
-        let current = binding_to("builtin", InputChannels::Mono(0));
+        let current = binding_to("m4_mono_in_0_1", InputChannels::Mono(0));
         let (out, shapes) = open_tree(&ctx, &sources, Some(&current), 0, Vec::new());
-        assert!(shapes.contains("L+R"));
-        // Fold the built-in card by clicking its header.
-        let header = crate::ui::panel_probe::find_text(&out, "Internal Microphone")
+        assert!(shapes.contains("Line In L"));
+        // Fold the M4 by clicking its header.
+        let header = crate::ui::panel_probe::find_text(&out, "M4")
             .unwrap()
             .center();
         let press = |pressed| egui::Event::PointerButton {
@@ -1883,12 +1939,12 @@ mod tests {
         open_tree(&ctx, &sources, Some(&current), 0, vec![press(true)]);
         open_tree(&ctx, &sources, Some(&current), 0, vec![press(false)]);
         let (_, folded) = open_tree(&ctx, &sources, Some(&current), 0, Vec::new());
-        assert!(!folded.contains("L+R"), "folded by the user");
+        assert!(!folded.contains("Line In L"), "folded by the user");
         let (_, still) = open_tree(&ctx, &sources, Some(&current), 0, Vec::new());
-        assert!(!still.contains("L+R"), "and it stays folded");
+        assert!(!still.contains("Line In L"), "and it stays folded");
         // A new opening starts from the selection again.
         let (_, reopened) = open_tree(&ctx, &sources, Some(&current), 1, Vec::new());
-        assert!(reopened.contains("L+R"));
+        assert!(reopened.contains("Line In L"));
     }
 
     #[test]
