@@ -460,12 +460,17 @@ conversation, not ad hoc descriptions like "the left panel":
   is drawn like the Master chart's loudness history, one shared drawer
   for both (`widgets::paint_filled_curve`: a thin line over a translucent
   fill down to the strip's floor). The Master chart itself is
-  `widgets::loudness_chart`, which the Recording dialog's Level row (above
-  Gain and "Arm for recording") reuses for the input's peak in dB (its readout has the Mixer meter's
-  ballistics, no hold and 24 dB/s, and sits at the newest end of the curve;
-  Master's keeps 1 s and 6 dB/s), with a light drawn like the Mixer's VU discs
-  (`vu_light_ui`, `vu_fill_and_clip`): filled by the same held reading and flickering
-  while it is at full scale. An active
+  `widgets::loudness_chart`, one widget for drawing and behaviour: the
+  reading "<value> <unit>" ("-16 LUFS") sits inside the canvas top left, the value a whole number
+  right-aligned in a slot as wide as "-88" and "-∞", so the unit never moves; a click cycles LUFS,
+  dB and dB(A) and restarts the curve (the hover text says what each measures). Per mode, the same
+  for every chart: LUFS is short-term (3 s), reading and line as measured; dB and dB(A) read with the
+  Mixer meter's ballistics (no hold, 24 dB/s) and plot with a 0.15 s release. The Master's chart spans
+  the Pan knob to the connector's right edge; its mode is not saved. The Recording dialog's and the Bus window's
+  Level row (above Gain and "Arm for recording") use it unchanged, fed by the capture's own meter
+  (dB from the per-frame peak), beside a light drawn like the Mixer's VU discs
+  (`vu_light_ui`, `vu_fill_and_clip`): filled by its own held peak (the Mixer's ballistics, in every
+  chart mode) and flickering while that is at full scale. An active
   slot's header underline, curve and knob arcs are in the track's accent (Master's selection accent on Master); a
   bypassed slot's underline is plain and its curve, knob arcs and text
   grey (`slot_look`). A slot whose plugin is not running is in the warning
@@ -695,7 +700,7 @@ row into view; the rest start closed, and the user's own folding holds until the
 The right pane's title is "(none selected)" until a source is chosen, then the tree's names
 ("Internal Microphone, L", "M4, Mic In 1L") or the roped track's name; the Level row is one state
 shared by whichever dialog is open, restarted at each opening (and the capture's peak since the last
-opening dropped). The light reads the chart's held reading (one held value for text and light); the capture
+opening dropped). The light has its own held peak, whatever the chart shows; the capture
 leaves a new capture's first 300 ms (before the saved Gain lands) out of its peak. Then a folded **Hidden** category holding the folded "Internal / computer audio",
 which also takes this app's own JACK client. An empty category keeps its header and a weak hint; fold
 state is egui memory, not saved, and starts over at every opening (`open_epoch` in the folder ids). The arm pills and "Go wild" share one width (the widest label plus 12 px

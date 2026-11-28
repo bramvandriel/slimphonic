@@ -1351,33 +1351,6 @@ pub(crate) enum WrapperTab {
     Generic,
 }
 
-/// Which measure the Master loudness chart shows; clicking cycles and
-/// clears the history.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MasterChartMode {
-    Lufs,
-    Db,
-    DbA,
-}
-
-impl MasterChartMode {
-    pub(crate) fn next(self) -> Self {
-        match self {
-            MasterChartMode::Lufs => MasterChartMode::Db,
-            MasterChartMode::Db => MasterChartMode::DbA,
-            MasterChartMode::DbA => MasterChartMode::Lufs,
-        }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            MasterChartMode::Lufs => "LUFS",
-            MasterChartMode::Db => "dB",
-            MasterChartMode::DbA => "dB(A)",
-        }
-    }
-}
-
 struct SlimphonicApp {
     /// Display names of every parameter an Automation track targets, as of
     /// the last Tracks-pane frame: `plugin_removed` runs after the plugin is

@@ -6,8 +6,8 @@ use crate::ui::widgets::MenuUntilClosedExt;
 use eframe::egui;
 
 use crate::{
-    metering, name_color, parameters, row_frame, theme, DragPayload, MasterChartMode, RouteEdge,
-    RouteTarget, SlimphonicApp, KNOB_SIZE,
+    metering, name_color, parameters, row_frame, theme, DragPayload, RouteEdge, RouteTarget,
+    SlimphonicApp, KNOB_SIZE,
 };
 
 use super::tracks::track_color;
@@ -30,7 +30,9 @@ pub(crate) const MASTER_PANE_PROBE_ID: &str = "mixer_master_pane_probe";
 /// Where the last frame drew Master's IN connector (`Option<ConnectorPos>`), for tests.
 #[cfg(test)]
 pub(crate) const MASTER_ENDPOINT_PROBE_ID: &str = "mixer_master_endpoint_probe";
-use super::widgets::{loudness_chart, vu_knob_ui, KnobSize, LoudnessChartState};
+use super::widgets::{
+    loudness_chart, vu_knob_ui, KnobSize, LoudnessChartState, LoudnessMode, LoudnessReadings,
+};
 
 /// VU fill color + clip flag + raw fraction for one channel's held
 /// reading: `hue` at brightness tracking loudness, snapped to literal
@@ -1050,7 +1052,6 @@ impl SlimphonicApp {
         }
 
         let mut master_pan_rect = egui::Rect::NOTHING;
-        let mut master_vol_rect = egui::Rect::NOTHING;
         let mut master_endpoint_rect = egui::Rect::NOTHING;
         let (pan_before, volume_before) = (self.master_pan, self.master_volume);
         let master_row_rect = row_frame(
@@ -1072,6 +1073,13 @@ impl SlimphonicApp {
                     None,
                 );
                 master_pan_rect = pan_response.rect;
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::new("master_pan").with("test_rect"),
+                        master_pan_rect,
+                    )
+                });
                 let pan_edge = super::widgets::knob_gesture_edge(
                     ui,
                     egui::Id::new("master_pan"),
@@ -1091,12 +1099,11 @@ impl SlimphonicApp {
                     false,
                     None,
                 );
-                master_vol_rect = vol_response.rect;
                 #[cfg(test)]
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(
                         egui::Id::new("master_vol").with("test_rect"),
-                        master_vol_rect,
+                        vol_response.rect,
                     )
                 });
                 let vol_edge = super::widgets::knob_gesture_edge(
@@ -1150,6 +1157,13 @@ impl SlimphonicApp {
                 frame.master_endpoint_pos = Some(pair.pos);
                 frame.needles.extend(pair.needle);
                 master_endpoint_rect = endpoint_rect;
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::new("master_endpoint").with("test_rect"),
+                        endpoint_rect,
+                    )
+                });
                 if edge_idx.is_none()
                     && connector_route_menu(
                         ui,
@@ -1175,7 +1189,7 @@ impl SlimphonicApp {
                 }
             },
         );
-        let chart_readings = MasterChartReadings {
+        let chart_readings = LoudnessReadings {
             lufs: master_lufs,
             db: master_db,
             dba: master_dba,
@@ -1185,13 +1199,11 @@ impl SlimphonicApp {
         // Master, like a click anywhere else in the pane.
         let chart_clicked = draw_master_loudness_chart(
             ui,
-            &mut self.master_meters.chart_mode,
             &mut self.master_meters.chart,
             master_dt,
             chart_time,
             chart_readings,
             master_pan_rect,
-            master_vol_rect,
             master_endpoint_rect,
         );
         // Hit-tested against the whole Master row, not just the
@@ -1748,10 +1760,8 @@ pub(crate) struct MasterMeterState {
     /// they're independent.
     vu_peak_hold_l: metering::PeakHold,
     vu_peak_hold_r: metering::PeakHold,
-    /// See `MasterChartMode`.
-    chart_mode: MasterChartMode,
-    /// The loudness chart's history, hold and ballistics; reset on a mode
-    /// change.
+    /// The Master's loudness chart: its mode, history and ballistics. Not saved: every
+    /// session starts on LUFS.
     chart: LoudnessChartState,
 }
 
@@ -1766,8 +1776,7 @@ impl MasterMeterState {
                 metering::VU_HOLD_SECONDS,
                 metering::VU_DECAY_DB_PER_SECOND,
             ),
-            chart_mode: MasterChartMode::Lufs,
-            chart: LoudnessChartState::new(),
+            chart: LoudnessChartState::new(LoudnessMode::Lufs),
         }
     }
 
@@ -1775,24 +1784,6 @@ impl MasterMeterState {
     pub(crate) fn reset_vu(&mut self) {
         self.vu_peak_hold_l.reset();
         self.vu_peak_hold_r.reset();
-    }
-}
-
-/// The three readings the Master chart can show, taken once per frame.
-#[derive(Clone, Copy)]
-struct MasterChartReadings {
-    lufs: f32,
-    db: f32,
-    dba: f32,
-}
-
-impl MasterChartReadings {
-    fn for_mode(self, mode: MasterChartMode) -> f32 {
-        match mode {
-            MasterChartMode::Lufs => self.lufs,
-            MasterChartMode::Db => self.db,
-            MasterChartMode::DbA => self.dba,
-        }
     }
 }
 
@@ -1804,53 +1795,39 @@ const MASTER_CHART_HEIGHT: f32 = 40.0;
 /// line, which egui draws at that pane's very top edge.
 const MASTER_PANE_LINE_OFFSET: f32 = 8.0 + 3.0;
 
-/// The Master loudness-history chart under the knob row, as wide as the
-/// two knobs, reading right-aligned under the endpoint. A click cycles
-/// `*mode` and restarts the chart; returns whether it was clicked.
-#[allow(clippy::too_many_arguments)]
+/// The Master loudness chart under the knob row, as wide as the two knobs and the connector
+/// together; a click on it cycles its mode (the widget's own). Returns whether it was clicked.
 fn draw_master_loudness_chart(
     ui: &mut egui::Ui,
-    mode: &mut MasterChartMode,
     chart: &mut LoudnessChartState,
     dt_seconds: f32,
     now: f64,
-    readings: MasterChartReadings,
+    readings: LoudnessReadings,
     pan_rect: egui::Rect,
-    vol_rect: egui::Rect,
     endpoint_rect: egui::Rect,
 ) -> bool {
-    if pan_rect == egui::Rect::NOTHING || vol_rect == egui::Rect::NOTHING {
+    if pan_rect == egui::Rect::NOTHING || endpoint_rect == egui::Rect::NOTHING {
         return false;
     }
-    let width = (vol_rect.max.x - pan_rect.min.x).max(1.0);
-    // Fills whatever the Master pane has left under the knob row, pinned
-    // to `pan_rect.min.x`.
-    let height = ui.available_height().max(MASTER_CHART_HEIGHT);
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(pan_rect.min.x, ui.cursor().min.y),
-        egui::vec2(width, height),
-    );
+    let rect = master_chart_rect(ui, pan_rect, endpoint_rect);
     // One fixed color regardless of mode (per-mode colors were tried),
     // the same highlight every active widget uses.
     let color = ui.visuals().selection.bg_fill;
-    let response = loudness_chart(
-        ui,
-        rect,
-        chart,
-        dt_seconds,
-        now,
-        readings.for_mode(*mode),
-        color,
-        mode.label(),
-        // Under the endpoint connector, nudged right of center.
-        endpoint_rect.center().x + 4.0,
-    );
-    if response.clicked() {
-        *mode = mode.next();
-        // A new mode has a different scale.
-        chart.reset();
-    }
-    response.clicked()
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new("master_chart").with("test_rect"), rect));
+    loudness_chart(ui, rect, chart, dt_seconds, now, readings, color).clicked()
+}
+
+/// Where the chart sits: from the Pan knob's left edge to the connector's right edge, filling
+/// whatever the Master pane has left under the knob row.
+fn master_chart_rect(ui: &egui::Ui, pan_rect: egui::Rect, endpoint_rect: egui::Rect) -> egui::Rect {
+    let width = (endpoint_rect.max.x - pan_rect.min.x).max(1.0);
+    let height = ui.available_height().max(MASTER_CHART_HEIGHT);
+    egui::Rect::from_min_size(
+        egui::pos2(pan_rect.min.x, ui.cursor().min.y),
+        egui::vec2(width, height),
+    )
 }
 
 #[cfg(test)]
@@ -2576,6 +2553,19 @@ mod knob_gesture_tests {
         app.undo();
         app.undo();
         assert_eq!(volume(&app, 1), start);
+    }
+
+    #[test]
+    fn the_master_chart_spans_the_knobs_and_the_connector() {
+        let (ctx, _app) = rig();
+        let chart = rect_of(&ctx, egui::Id::new("master_chart"));
+        let pan = rect_of(&ctx, egui::Id::new("master_pan"));
+        let connector = rect_of(&ctx, egui::Id::new("master_endpoint"));
+        assert_eq!(chart.min.x, pan.min.x, "from the Pan knob");
+        assert_eq!(
+            chart.max.x, connector.max.x,
+            "to the connector's right edge"
+        );
     }
 
     #[test]

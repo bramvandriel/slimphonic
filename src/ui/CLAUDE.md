@@ -118,7 +118,8 @@ Paths are relative to `src/`.
 | `ui/widgets/heard_knob_tests.rs` | Test-only: a parameter knob draws the heard value while an Add/Multiply lane is current, and a drag edits the set value. |
 | `ui/widgets/glow_tests.rs` | Test-only: the automation glow under knobs (`GlowSlot`), plugin, strip and Generic-tab rows, latched and adjust-only. |
 | `ui/widgets/look.rs` | The richer plugin-panel look (`Look::Rich`/`Flat`): gradient pills, pad shadow and bevel, knob arc glow, the active tab's underline; the pane grain (`pane_texture`: a lazily made, screen-anchored white-noise tile behind `pane_noise_tile`); Flat in tests so geometry assertions see the plain shapes. |
-| `ui/widgets/loudness_chart.rs` | The loudness-history chart the Mixer's Master row and the Recording dialog's Level row share: `loudness_chart` over a `LoudnessChartState` (history, reading with its own ballistics: `new` is the Master's slow one, `with_reading` another; eased-down line). |
+| `ui/widgets/loudness_chart.rs` | The one loudness chart (Mixer's Master row, the Recording dialog's and the Bus window's Level row), drawing and behaviour: `loudness_chart` over a `LoudnessChartState` that owns the `LoudnessMode` (LUFS, dB, dB(A); a click cycles it and restarts the curve), fed `LoudnessReadings`; the reading "<value> <unit>" inside the canvas top left, value right-aligned in a fixed slot; the per-mode ballistics are constants of the file, never a caller's choice. |
+| `ui/widgets/loudness_chart_tests.rs` | Test-only: the chart's readout layout, click, timings per mode, drawn through real frames. |
 | `ui/widgets/mini_curve.rs` | A plugin's mini curve display as a strip across an effect slot. |
 | `ui/widgets/mod.rs` | The widgets module root: re-exports the cross-panel widgets. |
 | `ui/widgets/note_selector.rs` | A MIDI note picker of two boxes, pitch class and octave. Also in `src/midi_generator/CLAUDE.md`. |

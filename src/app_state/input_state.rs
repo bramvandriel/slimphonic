@@ -9,6 +9,8 @@ use crate::audio_input::SourceGain;
 /// so each has its own row (`InputState::level`, `InputState::bus_level`).
 pub(crate) struct LevelRow {
     pub(crate) chart: crate::ui::widgets::LoudnessChartState,
+    /// The full-scale light's held peak, in the Mixer's ballistics, whatever the chart shows.
+    pub(crate) light: crate::metering::PeakHold,
     /// The track, input and opening the chart shows; a change restarts it.
     pub(crate) key: Option<(u64, Option<crate::InputOrigin>, u64)>,
 }
@@ -16,8 +18,11 @@ pub(crate) struct LevelRow {
 impl LevelRow {
     pub(crate) fn new() -> Self {
         Self {
-            // The Mixer meter's ballistics: the readout is the newest level, not a recent maximum.
-            chart: crate::ui::widgets::LoudnessChartState::with_reading(
+            // Gain is set by the peak: a new row starts on dB.
+            chart: crate::ui::widgets::LoudnessChartState::new(
+                crate::ui::widgets::LoudnessMode::Db,
+            ),
+            light: crate::metering::PeakHold::new(
                 crate::metering::VU_HOLD_SECONDS,
                 crate::metering::VU_DECAY_DB_PER_SECOND,
             ),

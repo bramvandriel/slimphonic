@@ -1365,7 +1365,7 @@ source deleted), finishing its take; the erasing edit's undo snapshot holds the 
 brings rope and input back together. A missing source (or rope) on load is a `LoadWarnings` line
 and the input is cleared. The dialog ("From tracks" in `ui/audio_input_ui.rs`) lists the roped
 tracks with Mono/Stereo picks (`track_input_offers`); a track is connected by pulling a rope in
-the Mixer, the one way. (The dialog's Level row reads `InputCapture::take_peak_hold`; the capture ignores the
+the Mixer, the one way. (The dialog's Level row reads `InputCapture::take_peak_hold` and the capture meter's `level_lufs`/`level_dba`; the capture ignores the
 first 300 ms of a new capture there, one atomic read and store per block. The dialog's
 device tree groups a card's sources into one folder: `ui/input_source_ui.rs`, `device_groups`.)
 A rope drawn in the Mixer into a Recording track that has

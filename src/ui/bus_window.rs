@@ -1247,6 +1247,26 @@ mod tests {
     }
 
     #[test]
+    fn the_bus_windows_level_row_is_the_shared_chart_and_a_click_cycles_its_modes() {
+        let ctx = crate::fonts::context();
+        let mut level = LevelRow::new();
+        let (app, id) = input_app();
+        let view = app.bus_view(id).unwrap();
+        // A row starts on dB; a click goes to dB(A), then LUFS, then back.
+        for (shown, next) in [("dB", "dB(A)"), ("dB(A)", "LUFS"), ("LUFS", "dB")] {
+            assert!(
+                text_of(&ctx, &view, &mut level)
+                    .lines()
+                    .any(|line| line == shown),
+                "{shown}"
+            );
+            assert!(click(&ctx, &view, &mut level, shown).is_none());
+            let text = text_of(&ctx, &view, &mut level);
+            assert!(text.lines().any(|line| line == next), "{next}: {text}");
+        }
+    }
+
+    #[test]
     fn picking_an_interface_channel_sets_the_bus_port() {
         let ctx = crate::fonts::context();
         let mut level = LevelRow::new();

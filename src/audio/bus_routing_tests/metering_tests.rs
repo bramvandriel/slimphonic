@@ -479,15 +479,15 @@ fn render_many(harness: &MixHarness, frames: usize, blocks: usize) -> Vec<f32> {
         .collect()
 }
 
-/// The momentary LUFS the Export's meter reads over `output`.
-fn momentary_of(output: &[f32], channels: usize, sample_rate: u32) -> f32 {
+/// The short-term LUFS the Export's meter reads over `output`.
+fn short_term_of(output: &[f32], channels: usize, sample_rate: u32) -> f32 {
     let mut meter = loudness::LoudnessMeter::new(sample_rate, channels);
     meter.push_interleaved(output);
-    meter.momentary_lufs().expect("a full 400 ms block") as f32
+    meter.short_term_lufs() as f32
 }
 
 #[test]
-fn the_master_lufs_equals_the_loudness_meters_momentary() {
+fn the_master_lufs_equals_the_loudness_meters_short_term() {
     // 44100 and 48000 divide by ten; 22050 and 11025 do not (a 100 ms
     // sub-block is 2205 and 1102.5 frames), so the boundary rule is the test.
     for rate in [48_000, 44_100, 22_050, 11_025] {
@@ -495,8 +495,8 @@ fn the_master_lufs_equals_the_loudness_meters_momentary() {
             for frames in [32, 333, 8192] {
                 let track = signal_track(SignalInstrument::new(noise, 0.1));
                 let harness = MixHarness::with_rate(vec![track], rate);
-                let output = render_many(&harness, frames, rate as usize * 2 / frames + 1);
-                let expected = momentary_of(&output, 2, rate);
+                let output = render_many(&harness, frames, rate as usize * 4 / frames + 1);
+                let expected = short_term_of(&output, 2, rate);
                 let read = harness.master_level_lufs.get();
                 assert!(
                     (read - expected).abs() < 0.1,
@@ -610,11 +610,11 @@ fn a_plus_3_dbfs_peak_shows_plus_3_while_the_output_is_clipped() {
 fn the_master_lufs_falls_when_the_signal_ends() {
     let track = signal_track(SignalInstrument::new(false, 0.1));
     let harness = MixHarness::new(vec![track.clone()]);
-    render_many(&harness, 256, 400);
+    render_many(&harness, 256, 700);
     let playing = harness.master_level_lufs.get();
     assert!((playing + 23.0).abs() < 0.5, "{playing}");
     track.set_muted(true);
-    render_many(&harness, 256, 400);
+    render_many(&harness, 256, 700);
     assert_eq!(harness.master_level_lufs.get(), f32::NEG_INFINITY);
 }
 
@@ -622,8 +622,8 @@ fn the_master_lufs_falls_when_the_signal_ends() {
 fn a_mono_output_is_not_doubled() {
     let harness =
         MixHarness::with_channels(vec![signal_track(SignalInstrument::new(false, 0.1))], 1);
-    let output = render_many(&harness, 256, 400);
-    let expected = momentary_of(&output, 1, 48_000);
+    let output = render_many(&harness, 256, 700);
+    let expected = short_term_of(&output, 1, 48_000);
     let read = harness.master_level_lufs.get();
     assert!(
         (read - expected).abs() < 0.1,
@@ -634,7 +634,7 @@ fn a_mono_output_is_not_doubled() {
 /// The engine fixture's instrument writes two channels, so a wider Master is driven by hand.
 #[test]
 fn a_master_with_more_than_two_outputs_shows_a_peak_on_any_channel() {
-    let mut meter = crate::metering::MasterMeter::new(4, 48_000);
+    let mut meter = crate::metering::LevelMeter::new(4, 48_000);
     let block: Vec<f32> = (0..4800)
         .flat_map(|i| {
             let v = 0.1 * (i as f32 * 0.13).sin();
@@ -648,9 +648,9 @@ fn a_master_with_more_than_two_outputs_shows_a_peak_on_any_channel() {
     );
     // Loudness reads the first pair only: the same pair on two channels agrees.
     let pair: Vec<f32> = block.chunks(4).flat_map(|f| [f[0], f[1]]).collect();
-    let mut stereo = crate::metering::MasterMeter::new(2, 48_000);
+    let mut stereo = crate::metering::LevelMeter::new(2, 48_000);
     stereo.push(&pair, 2);
-    assert_eq!(meter.lufs(), stereo.lufs());
+    assert_eq!(meter.short_term_lufs(), stereo.short_term_lufs());
 }
 
 #[test]

@@ -1366,7 +1366,7 @@ pub(super) fn render_master(
     master_level_dbfs.set(decibel::gain_to_db(
         master_meter.push(metered, out_channels),
     ));
-    master_level_lufs.set(master_meter.lufs());
+    master_level_lufs.set(master_meter.short_term_lufs());
     master_level_dba.set(master_meter.dba());
     if clock.rendering {
         shared.render.record_pre_clip(metered);

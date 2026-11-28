@@ -15,7 +15,7 @@ robustness".
 |---|---|
 | `app_inputs.rs` | Model glue for a Recording track's input and each take's life (`TakeStart`, `ActiveTake`); a saved source id another backend does not list is found by name there (`match_source_across_backends`); prose in `docs/session-model.md`. |
 | `audio_input.rs` | `InputSource`, `InputChannels`, feedback-risk checks: the backend-agnostic input traits and device registry. |
-| `audio_input/capture_core.rs` | `CaptureCore`, `History`: one track's tap on a capture device; monitor and take rings, loss counters. |
+| `audio_input/capture_core.rs` | `CaptureCore`, `History`: one track's tap on a capture device; monitor and take rings, loss counters, the level meter. |
 | `audio_input/capture_core/bench.rs` | Test-only, ignored: the take catch-up's worst call, old (uncapped) vs `take_budget`. |
 | `audio_input/device_capture.rs` | `CaptureDevice`, `DeviceTap`, `DeviceProducer`: one capture thread per device feeding a tap per bound track. |
 | `audio_input/track_feed.rs` | `TrackFeed`, `RoutedBlock`: a Recording track's input taken from one rope into it; the audio thread fills a history, the take window is cut from it by `CaptureCore`, clock = engine output frames. |
@@ -45,6 +45,7 @@ robustness".
   DSP-adjacent code, but small enough to stay a plain `src/` module; the
   model/UI glue is `app_inputs.rs`/`ui/audio_input_ui.rs`, which also
   reconnects an input whose rate no longer matches the engine's)
+- The capture's level meter: `CaptureCore::produce_monitor` runs one `metering::LevelMeter` over the picked channels (preallocated in `new`, behind a mutex only the producer `try_lock`s, fed after the settling time) and stores short-term LUFS and dB(A) in atomics (`InputCapture::level_lufs`/`level_dba`) for the Level chart; the peak stays `take_peak_hold`. Cost per block: per frame, two K-weighting biquads and a 6-pole A-weighting filter per channel, plus 30 adds and two logs; the JACK backend feeds the same `produce_monitor` from its process callback, so there it is audio-thread work.
 - `track_feed.rs` (an in-engine `InputCapture`: `render_track` calls `hand_rope_to_input` once per
   block after the routed-in sum, handing the picked edge's contribution (source output times rope
   gain; silence when the source wrote nothing) to `push_routed`, which appends it to a preallocated

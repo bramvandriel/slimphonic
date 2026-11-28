@@ -3339,3 +3339,13 @@ the piano is twelve equal columns over a semitone row shaded like the piano roll
 Known limits (not decisions): Precise's vowel colour at large shifts on higher voices, its smear of
 quick note changes, a loud burst right after a phrase not transparent until a quiet gap, the
 tracker's octave limits (`plugins/CLAUDE.md`).
+
+## Loudness chart as one widget (Bram 2026-11-28, `plans/20261109.Backlog.md`)
+
+The Master's chart and the Recording dialog's and Bus window's Level row are one widget
+(`ui/widgets/loudness_chart.rs`) that owns the mode (LUFS, dB, dB(A); a click cycles and restarts the
+curve), draws "<value> <unit>" inside the canvas (value right-aligned in a fixed slot) and fixes the
+timings per mode: no caller chooses ballistics. LUFS became short-term (3 s, `metering::LevelMeter`, thirty
+100 ms sub-blocks; the momentary value is gone, nothing else read it), dB is the momentary peak, dB(A)
+stays 400 ms. Each capture runs its own `LevelMeter`; the full-scale light keeps its own peak hold. The
+Master chart spans the knobs and the connector; the mode is not saved.

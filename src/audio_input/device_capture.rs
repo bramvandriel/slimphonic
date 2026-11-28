@@ -345,6 +345,12 @@ impl InputCapture for DeviceTap {
     fn take_peak_hold(&self) -> f32 {
         self.core.take_peak_hold()
     }
+    fn level_lufs(&self) -> f32 {
+        self.core.level_lufs()
+    }
+    fn level_dba(&self) -> f32 {
+        self.core.level_dba()
+    }
     fn sample_rate(&self) -> u32 {
         self.core.sample_rate()
     }

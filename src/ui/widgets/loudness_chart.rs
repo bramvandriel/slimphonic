@@ -1,8 +1,8 @@
-//! The loudness-history chart the Master row and the Recording dialog's
-//! Level row share: a filled dB curve over the last few seconds, the
-//! plotted line instant up and eased down, with a slowly decaying numeric
-//! reading. The caller owns what is measured (mode, source) and what a
-//! click means.
+//! The loudness chart the Master row and the Recording dialog's Level row share, drawing and
+//! behaviour in one place: a filled dB curve over the last few seconds with its reading
+//! ("<value> <unit>") inside the canvas, top left. A click cycles the measure (LUFS, dB,
+//! dB(A)) and restarts the curve. What is measured, and how fast the reading and the line
+//! follow it, is fixed per measure here, so every chart behaves alike.
 
 use std::collections::VecDeque;
 
@@ -17,41 +17,128 @@ pub(crate) const LOUDNESS_CHART_WINDOW_SECONDS: f64 = 5.0;
 pub(crate) const LOUDNESS_CHART_DB_FLOOR: f32 = -60.0;
 pub(crate) const LOUDNESS_CHART_DB_CEIL: f32 = 6.0;
 
-/// What the chart keeps across frames.
-pub(crate) struct LoudnessChartState {
-    /// The plotted readings, oldest first, as `(time, dB)`.
-    history: VecDeque<(f64, f32)>,
-    /// Slow-decaying peak hold for the numeric readout, so it can be read
-    /// at a glance.
-    reading_hold: metering::PeakHold,
-    /// The plotted line (`metering::AsymmetricSmoother`).
-    smoother: metering::AsymmetricSmoother,
-    /// The readout's last held value, which the Recording dialog's light reads too.
-    held: f32,
+/// Momentary measures (dB, dB(A)): the reading follows the newest level with the Mixer VU's
+/// ballistics, the plotted line falls with this release (rises at once).
+const MOMENTARY_LINE_RELEASE_SECONDS: f32 = 0.15;
+// Short-term LUFS is already a 3 s average (`metering::LevelMeter`): reading and line show it
+// as it is, with no further hold or smoothing.
+
+const READOUT_FONT_SIZE: f32 = 10.0;
+const READOUT_INSET: egui::Vec2 = egui::vec2(4.0, 3.0);
+/// Between the value slot and the unit.
+const READOUT_UNIT_GAP: f32 = 3.0;
+
+/// What the chart measures; a click moves to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoudnessMode {
+    /// Short-term (3 s) K-weighted loudness, EBU R128.
+    Lufs,
+    /// The newest sample peak.
+    Db,
+    /// A-weighted level over 400 ms.
+    DbA,
 }
 
-impl LoudnessChartState {
-    /// The Master row's chart: a slow readout, readable at a glance.
-    pub(crate) fn new() -> Self {
-        Self::with_reading(
-            metering::MASTER_CHART_READING_HOLD_SECONDS,
-            metering::MASTER_CHART_READING_DECAY_DB_PER_SECOND,
-        )
-    }
-
-    /// A chart whose numeric readout holds `hold_seconds`, then falls `decay_db_per_second`.
-    pub(crate) fn with_reading(hold_seconds: f32, decay_db_per_second: f32) -> Self {
-        Self {
-            history: VecDeque::new(),
-            reading_hold: metering::PeakHold::new(hold_seconds, decay_db_per_second),
-            smoother: metering::AsymmetricSmoother::new(metering::MASTER_CHART_RELEASE_SECONDS),
-            held: f32::NEG_INFINITY,
+impl LoudnessMode {
+    fn next(self) -> Self {
+        match self {
+            Self::Lufs => Self::Db,
+            Self::Db => Self::DbA,
+            Self::DbA => Self::Lufs,
         }
     }
 
-    /// The held reading as of the last frame, in dB.
-    pub(crate) fn held_reading(&self) -> f32 {
-        self.held
+    fn unit(self) -> &'static str {
+        match self {
+            Self::Lufs => "LUFS",
+            Self::Db => "dB",
+            Self::DbA => "dB(A)",
+        }
+    }
+
+    fn hover(self) -> &'static str {
+        match self {
+            Self::Lufs => {
+                "Short-term loudness (LUFS): K-weighted, averaged over 3 seconds, slow and steady. \
+                 Click for the peak level (dB), then the A-weighted level (dB(A)); the curve restarts."
+            }
+            Self::Db => {
+                "Peak level (dB): the loudest sample, reading the newest moment. \
+                 Click for the A-weighted level (dB(A)), then LUFS; the curve restarts."
+            }
+            Self::DbA => {
+                "A-weighted level (dB(A)): ear-weighted RMS over 400 ms. \
+                 Click for loudness (LUFS), then the peak level (dB); the curve restarts."
+            }
+        }
+    }
+
+    /// The readout's ballistics: `(hold seconds, decay dB per second)`, `None` for the reading
+    /// as measured.
+    fn reading_ballistics(self) -> Option<(f32, f32)> {
+        match self {
+            Self::Lufs => None,
+            Self::Db | Self::DbA => {
+                Some((metering::VU_HOLD_SECONDS, metering::VU_DECAY_DB_PER_SECOND))
+            }
+        }
+    }
+
+    /// The plotted line's release time constant, `None` for the line as measured.
+    fn line_release_seconds(self) -> Option<f32> {
+        match self {
+            Self::Lufs => None,
+            Self::Db | Self::DbA => Some(MOMENTARY_LINE_RELEASE_SECONDS),
+        }
+    }
+}
+
+/// The three readings a chart can show, in dB, taken once per frame by its caller.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LoudnessReadings {
+    pub(crate) lufs: f32,
+    pub(crate) db: f32,
+    pub(crate) dba: f32,
+}
+
+impl LoudnessReadings {
+    fn of(self, mode: LoudnessMode) -> f32 {
+        match mode {
+            LoudnessMode::Lufs => self.lufs,
+            LoudnessMode::Db => self.db,
+            LoudnessMode::DbA => self.dba,
+        }
+    }
+}
+
+/// What the chart keeps across frames.
+pub(crate) struct LoudnessChartState {
+    mode: LoudnessMode,
+    /// The plotted readings, oldest first, as `(time, dB)`.
+    history: VecDeque<(f64, f32)>,
+    /// The numeric readout's ballistics (`LoudnessMode::reading_ballistics`).
+    reading_hold: Option<metering::PeakHold>,
+    /// The plotted line (`LoudnessMode::line_release_seconds`).
+    smoother: Option<metering::AsymmetricSmoother>,
+}
+
+impl LoudnessChartState {
+    pub(crate) fn new(mode: LoudnessMode) -> Self {
+        Self {
+            mode,
+            history: VecDeque::new(),
+            reading_hold: mode
+                .reading_ballistics()
+                .map(|(hold, decay)| metering::PeakHold::new(hold, decay)),
+            smoother: mode
+                .line_release_seconds()
+                .map(metering::AsymmetricSmoother::new),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mode(&self) -> LoudnessMode {
+        self.mode
     }
 
     #[cfg(test)]
@@ -59,18 +146,18 @@ impl LoudnessChartState {
         self.history.len()
     }
 
-    /// Forgets everything shown (a new scale or a new source); the readout keeps its ballistics.
+    /// Forgets everything shown (a new source); the mode stays.
     pub(crate) fn reset(&mut self) {
-        self.history.clear();
-        self.reading_hold.reset();
-        self.held = f32::NEG_INFINITY;
-        self.smoother = metering::AsymmetricSmoother::new(metering::MASTER_CHART_RELEASE_SECONDS);
+        *self = Self::new(self.mode);
     }
 
     /// Feeds one frame's reading: the plotted point, the window trimmed;
-    /// returns the held reading for the readout.
+    /// returns the reading for the readout.
     fn update(&mut self, current_db: f32, dt_seconds: f32, now: f64) -> f32 {
-        let plotted = self.smoother.update(current_db, dt_seconds);
+        let plotted = match &mut self.smoother {
+            Some(smoother) => smoother.update(current_db, dt_seconds),
+            None => current_db,
+        };
         self.history.push_back((now, plotted));
         while self
             .history
@@ -79,30 +166,45 @@ impl LoudnessChartState {
         {
             self.history.pop_front();
         }
-        self.held = self.reading_hold.update(current_db, dt_seconds);
-        self.held
+        match &mut self.reading_hold {
+            Some(hold) => hold.update(current_db, dt_seconds),
+            None => current_db,
+        }
     }
 }
 
-/// Draws the chart in `rect` (allocated here, click-sensitive), fed
-/// `current_db` for this frame. `label` sits top left, the held reading
-/// top centre at `readout_x`.
-#[allow(clippy::too_many_arguments)]
+/// The text of a reading's value: a whole number, "-∞" when silent.
+fn value_text(reading_db: f32) -> String {
+    // Anything this quiet (or truly silent, `NEG_INFINITY`) just reads
+    // as "-∞" rather than a meaninglessly precise very-negative number.
+    if reading_db <= metering::VU_SILENT_AT_DBFS {
+        "-∞".to_string()
+    } else {
+        format!("{}", reading_db.round() as i32)
+    }
+}
+
+/// Draws the chart in `rect` (allocated here, click-sensitive), fed this frame's `readings`;
+/// a click cycles the mode and restarts the curve (the response says it was clicked). The
+/// readout "<value> <unit>" sits top left inside the canvas, the value right-aligned in a
+/// slot as wide as "-88" or "-∞", so the unit never moves.
 pub(crate) fn loudness_chart(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     state: &mut LoudnessChartState,
     dt_seconds: f32,
     now: f64,
-    current_db: f32,
+    readings: LoudnessReadings,
     color: egui::Color32,
-    label: &str,
-    readout_x: f32,
 ) -> egui::Response {
-    let held_reading = state.update(current_db, dt_seconds, now);
+    let reading = state.update(readings.of(state.mode), dt_seconds, now);
     let response = ui.allocate_rect(rect, egui::Sense::click());
+    let response = response.on_hover_text(state.mode.hover());
+    if response.clicked() {
+        *state = LoudnessChartState::new(state.mode.next());
+    }
 
-    let painter = ui.painter();
+    let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
     painter.rect_stroke(
         rect,
@@ -135,103 +237,37 @@ pub(crate) fn loudness_chart(
             )
         })
         .collect();
-    paint_filled_curve(painter, &points, rect.max.y, color);
+    paint_filled_curve(&painter, &points, rect.max.y, color);
 
+    let font = egui::FontId::proportional(READOUT_FONT_SIZE);
+    let slot_width = ["-88", "-∞"]
+        .iter()
+        .map(|widest| {
+            painter
+                .layout_no_wrap(widest.to_string(), font.clone(), color)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    let top = rect.min + READOUT_INSET;
+    let value_right = top.x + slot_width;
     painter.text(
-        rect.min + egui::vec2(4.0, 3.0),
-        egui::Align2::LEFT_TOP,
-        label,
-        egui::FontId::proportional(10.0),
+        egui::pos2(value_right, top.y),
+        egui::Align2::RIGHT_TOP,
+        value_text(reading),
+        font.clone(),
         color,
     );
-
-    // Anything this quiet (or truly silent, `NEG_INFINITY`) just reads
-    // as "-∞" rather than a meaninglessly precise very-negative number.
-    let reading_text = if held_reading <= metering::VU_SILENT_AT_DBFS {
-        "-∞".to_string()
-    } else {
-        format!("{:.0}", held_reading)
-    };
     painter.text(
-        egui::pos2(readout_x, rect.min.y + 3.0),
-        egui::Align2::CENTER_TOP,
-        reading_text,
-        egui::FontId::proportional(10.0),
+        egui::pos2(value_right + READOUT_UNIT_GAP, top.y),
+        egui::Align2::LEFT_TOP,
+        state.mode.unit(),
+        font,
         color,
     );
     response
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_history_keeps_only_the_window() {
-        let mut state = LoudnessChartState::new();
-        for step in 0..200 {
-            state.update(-20.0, 0.1, step as f64 * 0.1);
-        }
-        let first = state.history.front().unwrap().0;
-        let last = state.history.back().unwrap().0;
-        assert!(last - first <= LOUDNESS_CHART_WINDOW_SECONDS);
-        assert!(state.history.len() < 200);
-    }
-
-    /// The reading after a loud second and `quiet_seconds` of a quiet level, frame by frame.
-    fn reading_after_a_loud_moment(mut state: LoudnessChartState, quiet_seconds: f32) -> f32 {
-        let dt = 0.016;
-        let mut now = 0.0;
-        for _ in 0..60 {
-            state.update(-6.0, dt, now);
-            now += dt as f64;
-        }
-        let mut reading = 0.0;
-        for _ in 0..(quiet_seconds / dt) as usize {
-            reading = state.update(-36.0, dt, now);
-            now += dt as f64;
-        }
-        reading
-    }
-
-    #[test]
-    fn the_input_readout_follows_the_newest_level_within_a_second_and_a_half() {
-        let state = LoudnessChartState::with_reading(
-            metering::VU_HOLD_SECONDS,
-            metering::VU_DECAY_DB_PER_SECOND,
-        );
-        let reading = reading_after_a_loud_moment(state, 1.5);
-        assert!((reading - -36.0).abs() < 3.0, "reads {reading} dB");
-    }
-
-    #[test]
-    fn the_master_readout_keeps_its_slow_ballistics() {
-        // 1 s hold then 6 dB/s: 1.5 s after the loud moment it is still near -6 dB.
-        let reading = reading_after_a_loud_moment(LoudnessChartState::new(), 1.5);
-        assert!(reading > -12.0, "reads {reading} dB");
-    }
-
-    #[test]
-    fn a_reset_keeps_the_readout_ballistics() {
-        let mut state = LoudnessChartState::with_reading(0.0, 24.0);
-        state.update(-6.0, 0.016, 0.0);
-        state.reset();
-        let reading = reading_after_a_loud_moment(state, 1.5);
-        assert!((reading - -36.0).abs() < 3.0, "reads {reading} dB");
-    }
-
-    #[test]
-    fn a_reading_is_eased_down_not_up() {
-        let mut state = LoudnessChartState::new();
-        state.update(-40.0, 0.016, 0.0);
-        state.update(-6.0, 0.016, 0.016);
-        assert_eq!(
-            state.history.back().unwrap().1,
-            -6.0,
-            "a rise lands at once"
-        );
-        state.update(-40.0, 0.016, 0.032);
-        let eased = state.history.back().unwrap().1;
-        assert!(eased < -6.0 && eased > -40.0, "a drop eases: {eased}");
-    }
-}
+#[path = "loudness_chart_tests.rs"]
+mod tests;

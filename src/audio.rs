@@ -251,7 +251,7 @@ pub(crate) struct EngineShared {
     /// same treatment `TrackHandle::level_l_dbfs_bits` gives every track.
     master_level_l_dbfs: AtomicF32,
     master_level_r_dbfs: AtomicF32,
-    /// Master momentary LUFS and dB(A) over the last 400 ms, read at the same point.
+    /// Master short-term LUFS (the last 3 s) and dB(A) over the last 400 ms, read at the same point.
     master_level_lufs: AtomicF32,
     master_level_dba: AtomicF32,
     /// Every track and the connections between them, as one value (see
@@ -1596,7 +1596,7 @@ impl AudioEngine {
         self.shared.master_level_r_dbfs.get()
     }
 
-    /// Master momentary LUFS.
+    /// Master short-term LUFS (the last 3 s).
     pub fn master_level_lufs(&self) -> f32 {
         self.shared.master_level_lufs.get()
     }

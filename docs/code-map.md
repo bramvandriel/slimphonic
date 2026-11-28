@@ -98,7 +98,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `lock.rs` | Poison-tolerant `Mutex` access and `AudioMutex` (`try_lock_audio` / `lock_structural`). | `src/audio/CLAUDE.md` |
 | `loop_range.rs` | The song's loop range: a content-free placed clip on the timeline, and where Play starts. | `docs/session-model.md` |
 | `main.rs` | Type definitions (`SlimphonicApp`, `Track`, `TrackKind`, ...) and the top-level `eframe::App::ui` glue. | `docs/session-model.md` |
-| `metering.rs` | Allocation-free level metering: peak/RMS dBFS, A-weighted RMS, momentary LUFS, VU ballistics. | `src/audio/CLAUDE.md` |
+| `metering.rs` | Allocation-free level metering: peak/RMS dBFS, A-weighted RMS, `LevelMeter` (short-term LUFS, dB(A), peak: the Master's and each capture's), VU ballistics. | `src/audio/CLAUDE.md` |
+| `metering/level_meter_tests.rs` | Test-only: `LevelMeter` against BS.1770 tones, the 3 s window, no allocation. | `src/audio/CLAUDE.md` |
 | `link_sync.rs` | Ableton Link: `Link`, the safe owner of one `ableton::Link` session on Linux (create, then the `LinkSession` seam), and the off-Linux stub whose `new` fails (`UNAVAILABLE`; `build.rs` compiles the C++ shim on Linux only). The callback calls `LinkAudio`; the app side is `app_link_sync.rs`. | `docs/session-model.md` |
 | `link_sync/ffi.rs` | Hand-written declarations of the shim's C API (Linux). | `docs/session-model.md` |
 | `link_sync/shim.cpp` | The only C++ in the app: a C face over plain `ableton::Link`, one audio tick and one application tick that apply a request and read the session, every entry `noexcept` and catching everything. Audited in `third_party/ableton_link/README.md`. | `src/audio/CLAUDE.md` |

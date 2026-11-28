@@ -113,6 +113,7 @@ impl LevelInputs<'_> {
         let key = Some((scope.owner, current.map(|c| c.origin.clone()), scope.epoch));
         if self.row.key != key {
             self.row.chart.reset();
+            self.row.light.reset();
             if let Some(capture) = self.capture {
                 capture.take_peak_hold();
             }
@@ -766,15 +767,13 @@ pub(crate) fn draw_arm_pane(
 
 const CLIP_HOVER: &str = "Flickers while the input reaches full scale: turn Gain down";
 const LEVEL_CHART_HEIGHT: f32 = 40.0;
-/// Where the chart's reading sits, from its right edge: by the newest part of the curve.
-const READOUT_INSET: f32 = 16.0;
 
-/// The Level row: the input's peak history as the Master row draws its loudness, its reading
-/// at the newest end, and a light that reads like the Mixer's VU discs: filled by the held
-/// peak (the chart's reading, the Mixer's ballistics) and flickering while it is at full
-/// scale. Empty and dark without a connected input.
+/// The Level row: the input's loudness chart (the one widget the Master row uses: a click
+/// cycles LUFS, dB and dB(A)) and a light that reads like the Mixer's VU discs: filled by the
+/// held peak and flickering while it is at full scale, in every chart mode. Empty and dark
+/// without a connected input.
 fn draw_level_row(ui: &mut egui::Ui, level: &mut LevelInputs, title: &str, dt: f32, now: f64) {
-    use super::widgets::{loudness_chart, vu_light_ui, KnobSize};
+    use super::widgets::{loudness_chart, vu_light_ui, KnobSize, LoudnessReadings};
     popup_title(ui, title);
     let light = KnobSize::M.px();
     let LevelInputs { row, capture } = level;
@@ -783,22 +782,16 @@ fn draw_level_row(ui: &mut egui::Ui, level: &mut LevelInputs, title: &str, dt: f
         let width = (ui.available_width() - light - gap).max(1.0);
         let rect =
             egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, LEVEL_CHART_HEIGHT));
-        let peak_hold = capture.map_or(0.0, |c| c.take_peak_hold());
-        let db = crate::metering::dbfs_peak(&[peak_hold]);
+        let peak_db = crate::metering::dbfs_peak(&[capture.map_or(0.0, |c| c.take_peak_hold())]);
+        let readings = LoudnessReadings {
+            lufs: capture.map_or(f32::NEG_INFINITY, |c| c.level_lufs()),
+            db: peak_db,
+            dba: capture.map_or(f32::NEG_INFINITY, |c| c.level_dba()),
+        };
         let color = ui.visuals().selection.bg_fill;
-        loudness_chart(
-            ui,
-            rect,
-            &mut row.chart,
-            dt,
-            now,
-            db,
-            color,
-            "dB",
-            rect.max.x - READOUT_INSET,
-        );
+        loudness_chart(ui, rect, &mut row.chart, dt, now, readings, color);
         let (fill, over, _) = super::mixer::vu_fill_and_clip(
-            row.chart.held_reading(),
+            row.light.update(peak_db, dt),
             color,
             crate::metering::INPUT_FULL_SCALE_DBFS,
         );
@@ -2041,6 +2034,8 @@ mod tests {
     /// A capture that reports what a test sets.
     struct ClipCapture {
         peak_hold: crate::atomic_value::AtomicF32,
+        /// The real capture meter, fed by `play`.
+        core: crate::audio_input::capture_core::CaptureCore,
     }
 
     impl InputCapture for ClipCapture {
@@ -2062,6 +2057,12 @@ mod tests {
         fn take_peak_hold(&self) -> f32 {
             self.peak_hold.swap(0.0)
         }
+        fn level_lufs(&self) -> f32 {
+            self.core.level_lufs()
+        }
+        fn level_dba(&self) -> f32 {
+            self.core.level_dba()
+        }
         fn sample_rate(&self) -> u32 {
             48_000
         }
@@ -2078,8 +2079,64 @@ mod tests {
         fn new() -> Self {
             Self {
                 peak_hold: crate::atomic_value::AtomicF32::new(0.0),
+                core: crate::audio_input::capture_core::CaptureCore::new(
+                    InputChannels::Stereo(0, 1),
+                    48_000,
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                ),
             }
         }
+
+        /// `seconds` of a 997 Hz sine at `amplitude` in both channels through the capture's
+        /// own meter: 0.1 reads -20 LUFS and -23 dB(A) once three seconds have played.
+        fn play(&self, amplitude: f32, seconds: usize) {
+            let mut buf = Vec::with_capacity(960);
+            for block in 0..seconds * 100 {
+                let raw: Vec<f32> = (block * 480..(block + 1) * 480)
+                    .flat_map(|n| {
+                        let s = amplitude
+                            * (2.0 * std::f64::consts::PI * 997.0 * n as f64 / 48_000.0).sin()
+                                as f32;
+                        [s, s]
+                    })
+                    .collect();
+                self.core.produce_monitor(&raw, 2, &mut buf);
+            }
+        }
+    }
+
+    /// One frame of the Level row with `events`, `peak` the block peak the capture gathered.
+    fn level_output(
+        level: &mut LevelRow,
+        capture: &ClipCapture,
+        peak: f32,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        capture.peak_hold.set(peak);
+        // One context per test thread: a click needs the frames before it.
+        thread_local! {
+            static CTX: egui::Context = crate::fonts::context();
+        }
+        let ctx = CTX.with(|c| c.clone());
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 200.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut inputs = LevelInputs {
+            row: level,
+            capture: Some(capture),
+        };
+        crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                draw_level_row(ui, &mut inputs, "Level", 0.016, time);
+            });
+        })
     }
 
     /// One frame of the Level row, `peak` the largest block peak the capture gathered since
@@ -2090,21 +2147,7 @@ mod tests {
         peak: f32,
         time: f64,
     ) -> (bool, egui::Color32) {
-        capture.peak_hold.set(peak);
-        let ctx = crate::fonts::context();
-        let input = egui::RawInput {
-            time: Some(time),
-            ..Default::default()
-        };
-        let mut inputs = LevelInputs {
-            row: level,
-            capture: Some(capture),
-        };
-        let output = crate::headless_frame::run_frame(&ctx, input, |ui| {
-            egui::CentralPanel::default().show_inside(ui, |ui| {
-                draw_level_row(ui, &mut inputs, "Level", 0.016, time);
-            });
-        });
+        let output = level_output(level, capture, peak, time, Vec::new());
         // The light is the last circle painted with a fill; the flicker repaints it white.
         let mut fills = Vec::new();
         for clipped in &output.shapes {
@@ -2263,5 +2306,85 @@ mod tests {
             level_frame(&mut level, &capture, 0.0, frame as f64 * 0.016);
         }
         assert_eq!(level.chart.plotted_points(), 30);
+    }
+    /// Clicks the chart (on its readout's unit) and returns what the next frame prints.
+    fn click_the_chart(level: &mut LevelRow, capture: &ClipCapture, unit: &str, time: f64) {
+        let out = level_output(level, capture, 0.0, time, Vec::new());
+        let at = crate::ui::panel_probe::find_text(&out.shapes, unit)
+            .unwrap_or_else(|| panic!("no {unit:?} readout"))
+            .center();
+        let event = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for (k, events) in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![event(true)],
+            vec![event(false)],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            level_output(level, capture, 0.0, time + 0.016 * (k + 1) as f64, events);
+        }
+    }
+
+    fn unit_shown(level: &mut LevelRow, capture: &ClipCapture, time: f64) -> &'static str {
+        let out = level_output(level, capture, 0.0, time, Vec::new());
+        ["dB(A)", "LUFS", "dB"]
+            .into_iter()
+            .find(|unit| crate::ui::panel_probe::find_text(&out.shapes, unit).is_some())
+            .expect("a unit is shown")
+    }
+
+    #[test]
+    fn the_input_chart_cycles_the_same_three_modes() {
+        let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
+        let mut shown = vec![unit_shown(&mut level, &capture, 0.0)];
+        for step in 1..=3 {
+            let unit = *shown.last().unwrap();
+            click_the_chart(&mut level, &capture, unit, step as f64);
+            shown.push(unit_shown(&mut level, &capture, step as f64 + 0.5));
+        }
+        assert_eq!(shown, ["dB", "dB(A)", "LUFS", "dB"]);
+    }
+
+    #[test]
+    fn the_input_chart_reads_the_captures_loudness() {
+        use crate::ui::widgets::{LoudnessChartState, LoudnessMode};
+        let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
+        capture.play(0.1, 5);
+        for (mode, value, unit) in [
+            (LoudnessMode::Lufs, "-20", "LUFS"),
+            (LoudnessMode::DbA, "-23", "dB(A)"),
+        ] {
+            level.chart = LoudnessChartState::new(mode);
+            let out = level_output(&mut level, &capture, 0.0, 0.0, Vec::new());
+            for text in [value, unit] {
+                assert!(
+                    crate::ui::panel_probe::find_text(&out.shapes, text).is_some(),
+                    "{mode:?} shows {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_full_scale_light_follows_the_peak_in_every_mode() {
+        use crate::ui::widgets::{LoudnessChartState, LoudnessMode};
+        for mode in [LoudnessMode::Lufs, LoudnessMode::Db, LoudnessMode::DbA] {
+            let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
+            capture.play(0.1, 4);
+            level.chart = LoudnessChartState::new(mode);
+            let (flickers, _) = run_level(&mut level, &capture, 1.0, 0.0, 0.3);
+            assert!(
+                flickers,
+                "{mode:?}: the chart reads -20, the peak is full scale"
+            );
+            let (flickers, _) = run_level(&mut level, &capture, 0.0, 0.4, 0.3);
+            assert!(!flickers, "{mode:?}: dark once the peak is gone");
+        }
     }
 }

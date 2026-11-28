@@ -272,6 +272,14 @@ pub trait InputCapture: Send + Sync {
     fn take_peak_hold(&self) -> f32 {
         0.0
     }
+    /// The Level chart's loudness readings of the picked channels, in dB: the short-term LUFS
+    /// (3 s) and the A-weighted level (400 ms). Silence for a capture without a meter.
+    fn level_lufs(&self) -> f32 {
+        f32::NEG_INFINITY
+    }
+    fn level_dba(&self) -> f32 {
+        f32::NEG_INFINITY
+    }
     /// The rate this capture delivers, fixed when it was opened: a take's
     /// WAV header and length use it, and a capture at another rate than
     /// the engine's is reconnected (`app_inputs::reconcile_input_rates`).

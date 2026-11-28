@@ -18,6 +18,7 @@ use std::sync::Arc;
 use super::monitor_rate::MonitorReader;
 use super::{InputChannels, InputLosses};
 use crate::atomic_value::AtomicF32;
+use crate::metering::LevelMeter;
 
 /// Monitor ring headroom, in seconds of stereo audio, ahead of whatever
 /// `mix_callback` drains per block.
@@ -179,6 +180,12 @@ pub(crate) struct CaptureCore {
     /// a frame at 60 Hz would see only the latest block's. Blocks inside
     /// [`PEAK_SETTLE_TENTHS`] of the capture's opening are left out.
     peak_hold: AtomicF32,
+    /// The level chart's loudness meter over the picked channels, fed by the producer after
+    /// the settling time (never contended: only `produce_monitor` locks it, with `try_lock`),
+    /// and what it last read, for the GUI.
+    meter: std::sync::Mutex<LevelMeter>,
+    level_lufs: AtomicF32,
+    level_dba: AtomicF32,
     /// Frames of the settling time still to pass (producer-only; atomic for `Sync`).
     settle_frames_left: AtomicU64,
     /// The device's: false once its capture thread ended.
@@ -245,6 +252,12 @@ impl CaptureCore {
             monitor: rt_handoff::SpscRing::new(monitor_samples),
             take: rt_handoff::SpscRing::new(take_samples),
             peak_hold: AtomicF32::new(0.0),
+            meter: std::sync::Mutex::new(LevelMeter::new(
+                pick.count() as usize,
+                sample_rate.max(1),
+            )),
+            level_lufs: AtomicF32::new(f32::NEG_INFINITY),
+            level_dba: AtomicF32::new(f32::NEG_INFINITY),
             settle_frames_left: AtomicU64::new(sample_rate as u64 * PEAK_SETTLE_TENTHS / 10),
             alive,
             monitor_primed: AtomicBool::new(false),
@@ -300,6 +313,13 @@ impl CaptureCore {
                 .store(settling.saturating_sub(frames), Ordering::Relaxed);
         } else {
             self.peak_hold.fetch_max(peak);
+            // A stereo `buf` of a mono pick holds the one channel twice: the meter reads
+            // only the first, as BS.1770 reads a mono signal.
+            if let Ok(mut meter) = self.meter.try_lock() {
+                meter.push(buf, 2);
+                self.level_lufs.set(meter.short_term_lufs());
+                self.level_dba.set(meter.dba());
+            }
         }
         self.largest_block
             .fetch_max((buf.len() / 2) as u64, Ordering::Relaxed);
@@ -507,6 +527,16 @@ impl CaptureCore {
         self.peak_hold.swap(0.0)
     }
 
+    /// Short-term loudness (3 s) of the picked channels, in LUFS.
+    pub(crate) fn level_lufs(&self) -> f32 {
+        self.level_lufs.get()
+    }
+
+    /// The picked channels' A-weighted level over 400 ms, in dB.
+    pub(crate) fn level_dba(&self) -> f32 {
+        self.level_dba.get()
+    }
+
     pub(crate) fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
@@ -661,6 +691,84 @@ mod tests {
         core.produce_monitor(&[0.05], 1, &mut buf);
         assert_eq!(core.take_peak_hold(), 0.5);
         assert_eq!(core.take_peak_hold(), 0.0);
+    }
+
+    /// `blocks` blocks of `BLOCK` frames of a 997 Hz sine at `amplitude` through `core`, the
+    /// source having `channels` identical channels.
+    fn play_tone(core: &CaptureCore, amplitude: f32, channels: usize, blocks: usize) {
+        let mut buf = Vec::with_capacity(BLOCK * 2);
+        for b in 0..blocks {
+            let raw: Vec<f32> = (b * BLOCK..(b + 1) * BLOCK)
+                .flat_map(|n| {
+                    let s = amplitude
+                        * (2.0 * std::f64::consts::PI * 997.0 * n as f64 / 48_000.0).sin() as f32;
+                    std::iter::repeat_n(s, channels)
+                })
+                .collect();
+            core.produce_monitor(&raw, channels, &mut buf);
+        }
+    }
+
+    #[test]
+    fn the_capture_reads_a_known_tone_as_loudness_and_a_weighted_level() {
+        // 5 s of a 997 Hz sine at amplitude 0.1: a mono signal reads 20 log10(0.1) - 3.01 =
+        // -23.01 dB(A) (A-weighting is 0 dB there) and -23.0 LUFS (BS.1770's K gain of
+        // +0.691 cancels its offset); a stereo pick of two equal channels is 3 dB louder in
+        // LUFS (the channels add) and, as the mean of the channels, the same in dB(A).
+        let mono = CaptureCore::new(InputChannels::Mono(0), 48_000, alive());
+        play_tone(&mono, 0.1, 1, 500);
+        assert!(
+            (mono.level_lufs() - -23.0).abs() < 0.2,
+            "{}",
+            mono.level_lufs()
+        );
+        assert!(
+            (mono.level_dba() - -23.01).abs() < 0.2,
+            "{}",
+            mono.level_dba()
+        );
+        let stereo = CaptureCore::new(InputChannels::Stereo(0, 1), 48_000, alive());
+        play_tone(&stereo, 0.1, 2, 500);
+        assert!(
+            (stereo.level_lufs() - -20.0).abs() < 0.2,
+            "{}",
+            stereo.level_lufs()
+        );
+        assert!(
+            (stereo.level_dba() - -23.01).abs() < 0.2,
+            "{}",
+            stereo.level_dba()
+        );
+    }
+
+    #[test]
+    fn the_capture_meter_waits_out_the_settling_time_and_starts_silent() {
+        let core = CaptureCore::new(InputChannels::Mono(0), 48_000, alive());
+        assert_eq!(core.level_lufs(), f32::NEG_INFINITY);
+        // 0.3 s of old-volume blocks (30 of 480 frames at 48 kHz is 0.3 s): not metered.
+        play_tone(&core, 0.5, 1, 30);
+        assert_eq!(core.level_lufs(), f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn the_capture_meter_allocates_nothing() {
+        let core = CaptureCore::new(InputChannels::Stereo(0, 1), 48_000, alive());
+        play_tone(&core, 0.2, 2, 60);
+        let raw = vec![0.2f32; BLOCK * 2];
+        let mut buf = Vec::with_capacity(BLOCK * 2);
+        let before = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
+        for _ in 0..200 {
+            core.produce_monitor(&raw, 2, &mut buf);
+        }
+        let after = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
+        assert_eq!(before, after);
+        assert!(core.level_lufs().is_finite());
     }
 
     #[test]
