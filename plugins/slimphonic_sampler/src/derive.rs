@@ -271,6 +271,14 @@ pub(crate) struct DeriveShared {
     /// Builds the worker started, so a test can tell an edit started none.
     #[cfg(test)]
     pub(crate) worker_builds: AtomicU64,
+    /// The request whose build panicked last, until a later build succeeds: an offline render
+    /// does not wait for it (`offline_build`).
+    pub(crate) failed: Mutex<Option<DeriveRequest>>,
+    /// Set by the first failed build of a burst (reported once), cleared by the next success.
+    pub(crate) failure_reported: AtomicBool,
+    /// Failure lines sent to the host, so a test can tell a burst said it once.
+    #[cfg(test)]
+    pub(crate) failure_reports: AtomicU64,
 }
 
 /// The ranked onsets of one generation of the raw sample, and the generation the worker is
@@ -336,6 +344,31 @@ impl DeriveShared {
     }
 }
 
+impl DeriveShared {
+    /// A build for `request` panicked: remembered so an offline render stops waiting for it,
+    /// and said once per burst (until a build succeeds) on the host's log, which the app
+    /// shows on the Status bar. `clap.log` is `[thread-safe]`.
+    fn build_failed(&self, request: DeriveRequest, host: &WorkerHost) {
+        *lock(&self.failed) = Some(request);
+        if self.failure_reported.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        #[cfg(test)]
+        self.failure_reports.fetch_add(1, Ordering::Relaxed);
+        const TEXT: &std::ffi::CStr =
+            c"preparing the filtered sample failed; notes above the root play unfiltered";
+        // SAFETY: see `WorkerHost`.
+        unsafe {
+            if let Some(log) = clap_plugin_support::host_extension::<clap_abi::ClapHostLog>(
+                host.0,
+                clap_abi::CLAP_EXT_LOG,
+            ) {
+                (log.log)(host.0, clap_abi::CLAP_LOG_ERROR, TEXT.as_ptr());
+            }
+        }
+    }
+}
+
 /// The host, for the worker's `request_callback` (`[thread-safe]`) once onsets are found.
 pub(crate) struct WorkerHost(pub(crate) *const ClapHost);
 // SAFETY: the host outlives the plugin and its worker, which `destroy` joins; the worker only
@@ -345,6 +378,10 @@ unsafe impl Send for WorkerHost {}
 /// Builds `process` installed, so a test can prove they arrive.
 #[cfg(test)]
 pub(crate) static INSTALLED_BUILDS: AtomicU64 = AtomicU64::new(0);
+
+/// How many of the next builds a test makes panic.
+#[cfg(test)]
+pub(crate) static PANIC_BUILDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Worker threads alive, so a test can prove `destroy` joins its own.
 #[cfg(test)]
@@ -383,8 +420,27 @@ pub(crate) fn derive_worker(shared: Arc<DeriveShared>, host: WorkerHost) {
                 let waiting = || lock(&shared.request).is_some();
                 #[cfg(test)]
                 shared.worker_builds.fetch_add(1, Ordering::Relaxed);
-                if let Some(derived) = build_derived(request, &asset, &waiting) {
-                    shared.results.offer(Box::new(derived));
+                // A panic must not end the thread: later notes would play unfiltered for the
+                // rest of the session. Safe to go on: a build owns all it touches and `offer`
+                // publishes a result whole, so a failed one leaves nothing half written.
+                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    if PANIC_BUILDS
+                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                        .is_ok()
+                    {
+                        panic!("a build made to fail by a test");
+                    }
+                    build_derived(request, &asset, &waiting)
+                }));
+                match built {
+                    Ok(Some(derived)) => {
+                        shared.results.offer(Box::new(derived));
+                        shared.failure_reported.store(false, Ordering::Relaxed);
+                        *lock(&shared.failed) = None;
+                    }
+                    Ok(None) => {}
+                    Err(_) => shared.build_failed(request, &host),
                 }
             }
             // Stale: a newer asset is on its way, and `process` asks again

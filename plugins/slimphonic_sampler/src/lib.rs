@@ -282,6 +282,10 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             detector_runs: AtomicU64::new(0),
             #[cfg(test)]
             worker_builds: AtomicU64::new(0),
+            failed: Mutex::new(None),
+            failure_reported: AtomicBool::new(false),
+            #[cfg(test)]
+            failure_reports: AtomicU64::new(0),
         }),
         worker_thread: OnceLock::new(),
         worker: Mutex::new(None),
@@ -690,6 +694,8 @@ clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)
 mod alloc_tests;
 #[cfg(test)]
 mod dense_note_tests;
+#[cfg(test)]
+mod derive_failure_tests;
 #[cfg(test)]
 mod derive_install_tests;
 #[cfg(test)]

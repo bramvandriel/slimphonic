@@ -138,9 +138,9 @@ impl Shared {
     /// An offline render (Export) waits here for the build it asked for, so the switch from the
     /// raw sample to the band-limited copy falls on the same block every time, not on whichever
     /// the worker happens to finish in. A build made for an older request is handed back and
-    /// the wait goes on. It ends early when a sample swap is pending (which drops the request)
-    /// and, on a worker that answers nothing in `offline_wait`, for good: the request is
-    /// remembered as given up on, so only one block pays the bound. Only a build asked for
+    /// the wait goes on. It ends early when a sample swap is pending (which drops the request),
+    /// when the worker reports the build failed and, on a worker that answers nothing in
+    /// `offline_wait`, for good: the request is remembered as given up on, so only one block pays the bound. Only a build asked for
     /// after the mode went offline is waited for, so a live block never sleeps.
     fn offline_build(&self, audio: &mut AudioState) -> Option<Box<Derived>> {
         let wanted = audio.requested.filter(|w| {
@@ -154,6 +154,16 @@ impl Shared {
         let deadline = std::time::Instant::now() + audio.offline_wait;
         while std::time::Instant::now() < deadline {
             if self.swap.has_offer() {
+                return None;
+            }
+            // The worker's build of this request panicked: nothing is coming.
+            if self
+                .derive
+                .failed
+                .try_lock()
+                .is_ok_and(|f| *f == Some(wanted))
+            {
+                audio.gave_up = Some(wanted);
                 return None;
             }
             match self.derive.results.take() {
