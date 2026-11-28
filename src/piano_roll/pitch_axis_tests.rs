@@ -38,21 +38,56 @@ fn a_span_is_what_the_inline_row_arithmetic_gave() {
 }
 
 #[test]
-fn a_shift_is_in_semitones_and_none_past_the_grid() {
+fn a_shift_is_in_semitones_and_none_past_the_note_range() {
     for pitch in LOW_NOTE..=HIGH_NOTE {
         for by in [-130, -12, -1, 0, 1, 12, 130] {
             let moved = pitch as i32 + by;
-            let inside = (12..=127).contains(&moved);
-            assert_eq!(AXIS.shift(pitch, by), inside.then_some(moved as u8));
-            assert_eq!(AXIS.shift_clamped(pitch, by), moved.clamp(12, 127) as u8);
+            assert_eq!(
+                AXIS.shift(pitch, by),
+                (0..=255).contains(&moved).then_some(moved as u8)
+            );
         }
     }
     assert_eq!(
-        AXIS.shift_clamped(5, 0),
-        LOW_NOTE,
-        "a stray low note is pulled onto the grid"
+        AXIS.shift(5, 1),
+        Some(6),
+        "a stray low note may rise through the shift"
     );
     assert_eq!(AXIS.octave_rows(), 12);
+}
+
+#[test]
+fn a_cut_shift_stops_the_whole_set_where_its_first_note_reaches_the_edge() {
+    assert_eq!(AXIS.cut_shift([60, 64], 5), 5);
+    assert_eq!(
+        AXIS.cut_shift([120, 126], 12),
+        1,
+        "the top note ends on 127"
+    );
+    assert_eq!(
+        AXIS.cut_shift([14, 40], -12),
+        -2,
+        "the bottom note ends on 12"
+    );
+    assert_eq!(AXIS.cut_shift([127, 60], 1), 0);
+    assert_eq!(
+        AXIS.cut_shift([5, 60], -3),
+        0,
+        "a note below the grid never sinks"
+    );
+    assert_eq!(AXIS.cut_shift([5, 60], 4), 4, "but rises, the set as one");
+    assert_eq!(AXIS.cut_shift([5, 20], -9), 0);
+    assert_eq!(
+        AXIS.cut_shift([130, 60], 3),
+        0,
+        "symmetrically above the grid"
+    );
+    assert_eq!(AXIS.cut_shift([130, 60], -3), -3);
+    assert_eq!(
+        AXIS.cut_shift([], 3),
+        0,
+        "nothing selected, nothing to move"
+    );
 }
 
 #[test]

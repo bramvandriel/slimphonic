@@ -1557,6 +1557,109 @@ fn a_move_drag_still_ends_where_it_did_and_takes_one_undo_step() {
     assert_eq!(pitches(&clip)[0], before[0] - 3, "three rows down");
 }
 
+/// Presses the upper of `two_clicked_notes` and drags `rows` rows (up when negative) in one
+/// pointer jump, past the grid's edge when `rows` is large.
+fn drag_rows(h: &mut Harness, clip: &mut MidiClip, rows: f32) {
+    let from = egui::pos2(540.0, 200.0);
+    let to = from + egui::vec2(0.0, rows * ROW_H);
+    press_move_release(h, clip, from, to);
+}
+
+/// The two clicked notes, both selected, the pitches `before`.
+fn selected_chord(h: &mut Harness) -> (MidiClip, Vec<u8>) {
+    let mut clip = two_clicked_notes(h);
+    clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
+    let before = pitches(&clip);
+    (clip, before)
+}
+
+#[test]
+fn a_chord_dragged_past_the_top_keeps_its_shape() {
+    let mut h = Harness::new();
+    let (mut clip, before) = selected_chord(&mut h);
+    drag_rows(&mut h, &mut clip, -300.0);
+    let top = *before.iter().max().unwrap();
+    let lift = HIGH_NOTE - top;
+    assert_eq!(
+        pitches(&clip),
+        before.iter().map(|p| p + lift).collect::<Vec<_>>(),
+        "the top note stops on 127 and the other keeps its distance"
+    );
+}
+
+#[test]
+fn a_chord_dragged_past_the_bottom_keeps_its_shape() {
+    let mut h = Harness::new();
+    let (mut clip, before) = selected_chord(&mut h);
+    drag_rows(&mut h, &mut clip, 300.0);
+    let low = *before.iter().min().unwrap();
+    let drop = low - LOW_NOTE;
+    assert_eq!(
+        pitches(&clip),
+        before.iter().map(|p| p - drop).collect::<Vec<_>>(),
+        "the bottom note stops on 12 and the other keeps its distance"
+    );
+}
+
+#[test]
+fn undo_restores_the_pitches_after_an_edge_stopped_drag() {
+    let mut h = Harness::new();
+    let (mut clip, before) = selected_chord(&mut h);
+    drag_rows(&mut h, &mut clip, -300.0);
+    assert_ne!(pitches(&clip), before);
+    clip.step_history(crate::edit_history::UndoStep::Undo);
+    assert_eq!(pitches(&clip), before);
+}
+
+#[test]
+fn a_selection_holding_a_note_below_12_moves_up_and_not_down() {
+    let mut h = Harness::new();
+    let (mut clip, before) = selected_chord(&mut h);
+    clip.notes[1].note = 5;
+    drag_rows(&mut h, &mut clip, 3.0);
+    assert_eq!(pitches(&clip), vec![before[0], 5], "down: nothing moves");
+    drag_rows(&mut h, &mut clip, -3.0);
+    assert_eq!(
+        pitches(&clip),
+        vec![before[0] + 3, 8],
+        "up: the stray note rises with the rest"
+    );
+    clip.notes[1].note = 5;
+    clip.notes[0].note = before[0];
+    h.frame(&mut clip, vec![key(egui::Key::ArrowDown)]);
+    assert_eq!(
+        pitches(&clip),
+        vec![before[0], 5],
+        "the arrow refuses it too"
+    );
+    h.frame(&mut clip, vec![key(egui::Key::ArrowUp)]);
+    assert_eq!(pitches(&clip), vec![before[0] + 1, 6], "and moves it up");
+}
+
+#[test]
+fn the_arrow_keys_stop_the_whole_selection_at_the_edge() {
+    let mut h = Harness::new();
+    let (mut clip, _) = selected_chord(&mut h);
+    clip.notes[0].note = 120;
+    clip.notes[1].note = 114;
+    h.modifiers = holding(crate::controls::Modifier::Ctrl);
+    h.frame(&mut clip, vec![key(egui::Key::ArrowUp)]);
+    assert_eq!(
+        pitches(&clip),
+        vec![127, 121],
+        "an octave up goes as far as the whole chord can"
+    );
+    h.frame(&mut clip, vec![key(egui::Key::ArrowUp)]);
+    assert_eq!(pitches(&clip), vec![127, 121], "at the edge nothing moves");
+    h.modifiers = egui::Modifiers::NONE;
+    clip.notes[0].note = 20;
+    clip.notes[1].note = 14;
+    h.frame(&mut clip, vec![key(egui::Key::ArrowDown)]);
+    h.frame(&mut clip, vec![key(egui::Key::ArrowDown)]);
+    h.frame(&mut clip, vec![key(egui::Key::ArrowDown)]);
+    assert_eq!(pitches(&clip), vec![18, 12], "the low note stops on 12");
+}
+
 #[test]
 fn a_resize_drag_writes_the_notes_only_when_the_snapped_result_changes() {
     let mut h = Harness::new();

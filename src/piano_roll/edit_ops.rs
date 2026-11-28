@@ -420,34 +420,35 @@ pub(super) fn paste_notes(
     }
 }
 
-/// Whether shifting every selected note by `delta` semitones keeps all of
-/// them inside the keyboard. An empty selection never fits (nothing to do).
-pub(super) fn selection_fits_pitch_shift(
+/// The part of `delta` steps the whole selection can take on `axis` (0 for an empty one).
+pub(super) fn cut_pitch_shift(
     notes: &[MidiNote],
     selected: &HashSet<u64>,
+    axis: PitchAxis,
     delta: i32,
-) -> bool {
-    let mut any = false;
-    let fits = notes.iter().filter(|n| selected.contains(&n.id)).all(|n| {
-        any = true;
-        PitchAxis::Piano.shift(n.note, delta).is_some()
-    });
-    any && fits
+) -> i32 {
+    axis.cut_shift(
+        notes
+            .iter()
+            .filter(|n| selected.contains(&n.id))
+            .map(|n| n.note),
+        delta,
+    )
 }
 
-/// Shifts every selected note by `delta` semitones (the caller checked
-/// `selection_fits_pitch_shift`); returns the moved pitches, sorted and
-/// deduplicated, for previewing and scrolling to the leading edge.
+/// Shifts every selected note by `delta` steps (a `cut_pitch_shift` result); returns the moved
+/// pitches, sorted and deduplicated, for previewing and scrolling to the leading edge.
 pub(super) fn shift_selected_pitches(
     notes: &mut [MidiNote],
     selected: &HashSet<u64>,
+    axis: PitchAxis,
     delta: i32,
 ) -> Vec<u8> {
     let mut pitches: Vec<u8> = notes
         .iter_mut()
         .filter(|n| selected.contains(&n.id))
         .map(|n| {
-            n.note = (n.note as i32 + delta) as u8;
+            n.note = axis.shift(n.note, delta).unwrap_or(n.note);
             n.note
         })
         .collect();
@@ -698,8 +699,8 @@ pub(super) mod tests {
             note(3, 60, 1.0, 1.0),
         ];
         let selected: HashSet<u64> = [1, 3].into_iter().collect();
-        assert!(selection_fits_pitch_shift(&notes, &selected, 12));
-        let pitches = shift_selected_pitches(&mut notes, &selected, 12);
+        assert_eq!(cut_pitch_shift(&notes, &selected, PitchAxis::Piano, 12), 12);
+        let pitches = shift_selected_pitches(&mut notes, &selected, PitchAxis::Piano, 12);
         assert_eq!(
             pitches,
             vec![72],
@@ -712,12 +713,19 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn pitch_shift_past_the_keyboard_or_with_nothing_selected_does_not_fit() {
+    fn pitch_shift_past_the_keyboard_is_cut_and_with_nothing_selected_is_nothing() {
         let notes = vec![note(1, HIGH_NOTE, 0.0, 1.0), note(2, 60, 0.0, 1.0)];
         let top: HashSet<u64> = [1].into_iter().collect();
-        assert!(!selection_fits_pitch_shift(&notes, &top, 1));
-        assert!(selection_fits_pitch_shift(&notes, &top, -12));
-        assert!(!selection_fits_pitch_shift(&notes, &HashSet::new(), 1));
+        let cut = |sel: &HashSet<u64>, d| cut_pitch_shift(&notes, sel, PitchAxis::Piano, d);
+        assert_eq!(cut(&top, 1), 0);
+        assert_eq!(cut(&top, -12), -12);
+        assert_eq!(cut(&HashSet::new(), 1), 0);
+        let both: HashSet<u64> = [1, 2].into_iter().collect();
+        assert_eq!(
+            cut(&both, 12),
+            0,
+            "the note on 127 holds the whole selection"
+        );
     }
 
     // resize_note_left_result: the pure arithmetic.

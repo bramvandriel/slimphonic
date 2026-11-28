@@ -61,17 +61,29 @@ impl PitchAxis {
         (dy / ROW_H).round() as i32
     }
 
-    /// The pitch after moving `by` steps up (semitones), `None` when it leaves the grid.
+    /// The pitch after moving `by` steps up (semitones), `None` when no note can hold it.
+    /// A pitch already off the grid (an imported note) may move, so this is the note range, not
+    /// the grid's; [`Self::cut_shift`] decides how far a selection may go.
     pub(super) fn shift(self, pitch: u8, by: i32) -> Option<u8> {
-        let moved = pitch as i32 + by;
-        (LOW_NOTE as i32..=HIGH_NOTE as i32)
-            .contains(&moved)
-            .then_some(moved as u8)
+        u8::try_from(pitch as i32 + by).ok()
     }
 
-    /// [`Self::shift`], a pitch past the grid stopping at its edge.
-    pub(super) fn shift_clamped(self, pitch: u8, by: i32) -> u8 {
-        (pitch as i32 + by).clamp(LOW_NOTE as i32, HIGH_NOTE as i32) as u8
+    /// The largest part of `by` steps the whole of `pitches` can take: no pitch leaves the grid
+    /// further than it already is, so every note of a selection moves by the same amount and it
+    /// keeps its shape. A pitch below the grid may rise but not sink. 0 for no pitches.
+    pub(super) fn cut_shift(self, pitches: impl IntoIterator<Item = u8>, by: i32) -> i32 {
+        let (mut most_down, mut most_up, mut any) = (i32::MIN, i32::MAX, false);
+        for p in pitches {
+            any = true;
+            let p = p as i32;
+            most_down = most_down.max(p.min(LOW_NOTE as i32) - p);
+            most_up = most_up.min(p.max(HIGH_NOTE as i32) - p);
+        }
+        if any {
+            by.clamp(most_down, most_up)
+        } else {
+            0
+        }
     }
 
     /// How many steps an octave is.

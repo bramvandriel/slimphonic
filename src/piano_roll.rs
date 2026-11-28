@@ -859,7 +859,7 @@ fn handle_edit_shortcuts(
         chop_notes(notes, selected_notes, *grid_division, next_note_id);
     }
 
-    // Arrow-key nudges: whole selection, all-or-nothing, ringing the moved
+    // Arrow-key nudges: whole selection, ringing the moved
     // pitches; afterwards scroll just enough to keep the leading edge
     // visible. `available_height()` approximates the viewport.
     let viewport_h = ui.available_height();
@@ -876,11 +876,14 @@ fn handle_edit_shortcuts(
     } else {
         None
     };
-    if let Some(delta) =
-        pitch_delta.filter(|&d| selection_fits_pitch_shift(notes, selected_notes, d))
+    // The whole selection moves by the part of the delta it can all take (D5): at the edge a
+    // move is cut short, never a note on its own.
+    if let Some(delta) = pitch_delta
+        .map(|d| cut_pitch_shift(notes, selected_notes, PitchAxis::Piano, d))
+        .filter(|&d| d != 0)
     {
         push_undo(notes, selected_notes, history);
-        let pitches = shift_selected_pitches(notes, selected_notes, delta);
+        let pitches = shift_selected_pitches(notes, selected_notes, PitchAxis::Piano, delta);
         let edge = if delta > 0 {
             pitches.last()
         } else {
@@ -1965,7 +1968,10 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                             let move_y = !axis_locked || ay > ax;
 
                             let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
-                            let delta_rows = axis.rows_in(delta.y);
+                            let pitch_delta = axis.cut_shift(
+                                move_set.iter().map(|(_, _, orig_note)| *orig_note),
+                                -axis.rows_in(delta.y),
+                            );
                             let starts = if move_x {
                                 let originals: Vec<(u64, f32)> =
                                     move_set.iter().map(|(id, s, _)| (*id, *s)).collect();
@@ -1986,7 +1992,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                                         .find(|(sid, _)| sid == id)
                                         .map_or(*orig_start, |(_, s)| *s);
                                     let pitch = if move_y {
-                                        axis.shift_clamped(*orig_note, -delta_rows)
+                                        axis.shift(*orig_note, pitch_delta).unwrap_or(*orig_note)
                                     } else {
                                         *orig_note
                                     };
