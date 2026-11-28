@@ -334,6 +334,10 @@ pub(crate) struct EngineShared {
     /// and clears it (`take_count_in_finished`), then starts playback for
     /// real.
     count_in_finished: AtomicBool,
+    /// Written by the GUI only: a count-in was started and not cancelled since. The callback
+    /// can set `count_in_finished` just after a cancel (inside the count-in's last block), so
+    /// `take_count_in_finished` honours that flag only while this one stands.
+    count_in_wanted: AtomicBool,
     /// Set by the callback after `REBUILD_AFTER_CONSECUTIVE_PANICS`
     /// panicking blocks in a row; the GUI watchdog rebuilds the stream
     /// (`take_needs_rebuild`), which recreates all of the callback's state.
@@ -495,6 +499,7 @@ impl EngineShared {
             count_in_bars: AtomicU32::new(1),
             count_in_elapsed_samples: AtomicU32::new(0),
             count_in_finished: AtomicBool::new(false),
+            count_in_wanted: AtomicBool::new(false),
             needs_rebuild: AtomicBool::new(false),
             rebuild_reason: Default::default(),
             last_stream_error: Default::default(),
@@ -554,6 +559,7 @@ impl EngineShared {
         self.count_in_target_samples.store(0, Ordering::Relaxed);
         self.count_in_elapsed_samples.store(0, Ordering::Relaxed);
         self.count_in_finished.store(false, Ordering::Relaxed);
+        self.count_in_wanted.store(false, Ordering::Relaxed);
     }
 
     /// Stops the transport and puts the playhead on `beats`, resetting
@@ -1282,6 +1288,7 @@ impl AudioEngine {
         self.shared
             .count_in_finished
             .store(false, Ordering::Relaxed);
+        self.shared.count_in_wanted.store(true, Ordering::Relaxed);
         // Set last: this is what `is_counting_in` checks, so a concurrent
         // reader never sees a nonzero target before elapsed/finished are
         // already reset.
@@ -1291,9 +1298,19 @@ impl AudioEngine {
     }
 
     /// Whether a count-in just finished, cleared on read. The GUI's
-    /// response is simply to start playback for real (`set_playing(true)`).
+    /// response is simply to start playback for real (`set_playing(true)`). A finish the
+    /// GUI cancelled or stopped since the count-in began (the callback's last block can
+    /// still report it) reads as false.
     pub fn take_count_in_finished(&self) -> bool {
-        self.shared.count_in_finished.swap(false, Ordering::Relaxed)
+        let finished = self.shared.count_in_finished.swap(false, Ordering::Relaxed);
+        let wanted = self.shared.count_in_wanted.swap(false, Ordering::Relaxed);
+        finished && wanted
+    }
+
+    /// What the callback's last block does when it ends a count-in the GUI just cancelled.
+    #[cfg(test)]
+    pub(crate) fn report_count_in_finished_by_hand(&self) {
+        self.shared.count_in_finished.store(true, Ordering::Relaxed);
     }
 
     /// Ends a count-in in progress without starting or moving anything.

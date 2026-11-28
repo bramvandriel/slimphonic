@@ -226,6 +226,7 @@ impl SlimphonicApp {
             .audio
             .as_ref()
             .is_some_and(|a| a.take_count_in_finished())
+            && !self.playing
         {
             self.begin_playing();
         }

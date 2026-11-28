@@ -727,7 +727,7 @@ impl SlimphonicApp {
             ctx,
             &view,
             &mut self.window_placements,
-            &mut self.input_state.level,
+            &mut self.input_state.bus_level,
         );
         match action {
             Some(BusAction::Close) => self.close_editor(),

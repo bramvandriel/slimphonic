@@ -135,7 +135,8 @@ impl CaptureDevice {
 
     /// A new tap for `pick`, fed from the next block on.
     fn tap(self: &Arc<Self>, pick: &InputPick, keep: Arc<DeviceOwner>) -> Arc<DeviceTap> {
-        let core = CaptureCore::new(pick.channels, self.sample_rate, self.alive.clone());
+        let core = CaptureCore::new(pick.channels, self.sample_rate, self.alive.clone())
+            .settled_by(self.frames_captured.load(Ordering::Acquire));
         let core = Arc::new(self.kind_of(core));
         self.taps.edit(|taps| taps.push(core.clone()));
         Arc::new(DeviceTap { core, owner: keep })
@@ -623,6 +624,29 @@ mod tests {
             assert_eq!(tb[2 * i + 1], (frame * 10 + 3) as f32);
         }
         assert_eq!(a.clock().frames_captured, 2033);
+    }
+
+    #[test]
+    fn a_channel_pick_on_an_open_device_does_not_settle_again_but_a_new_device_does() {
+        let registry = DeviceRegistry::default();
+        let mut producers = Vec::new();
+        let first = tap(&registry, &mut producers, "m4", InputChannels::Mono(1));
+        producers[0].produce(&block(0, 256), 0, 0);
+        assert_eq!(
+            first.take_peak_hold(),
+            0.0,
+            "a new device's opening settles"
+        );
+        // 300 ms at 48 kHz is 14,400 frames: the device is long past its opening.
+        for start in (256..20_000).step_by(256) {
+            producers[0].produce(&block(start, 256), 0, 0);
+        }
+        let second = tap(&registry, &mut producers, "m4", InputChannels::Mono(2));
+        producers[0].produce(&block(20_000, 256), 0, 0);
+        assert!(
+            second.take_peak_hold() > 0.0,
+            "the pick change counts at once"
+        );
     }
 
     #[test]

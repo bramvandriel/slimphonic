@@ -170,11 +170,76 @@ fn a_count_in_that_finishes_never_disarms_a_record_now_track() {
 }
 
 #[test]
-fn the_bus_windows_go_wild_starts_at_once_with_no_count_in() {
-    let (mut app, _driver, _idx) = rig("bus");
-    let bus = app.add_track(InstrumentKind::Bus);
-    let id = app.tracks[bus].id;
-    app.apply_bus_action(id, crate::ui::bus_window::BusAction::RecordNow);
-    assert!(app.playing);
-    assert!(!counting_in(&app));
+fn the_bus_windows_go_wild_starts_at_once_with_no_count_in_and_records_a_take() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, driver, idx) = rig("bus");
+        let guard = Cleanup(&mut app);
+        let app = &mut *guard.0;
+        let binding = app.tracks[idx].audio_input.clone();
+        let bus = app.add_track(InstrumentKind::Bus);
+        let id = app.tracks[bus].id;
+        app.apply_bus_action(
+            id,
+            crate::ui::bus_window::BusAction::SetKind(Some(
+                crate::app_bus_hardware::HardwareKind::Input,
+            )),
+        );
+        app.tracks[bus].audio_input = binding;
+        let take = app
+            .ensure_child_track(id)
+            .expect("an Input Bus has a take track");
+        let take = app.tracks.iter().position(|t| t.id == take).unwrap();
+        app.tracks[take]
+            .track
+            .set_input(Some(FakeCapture::with_rate(48_000)));
+        app.apply_bus_action(id, crate::ui::bus_window::BusAction::RecordNow);
+        assert!(app.playing);
+        assert!(!counting_in(app));
+        frame(app, &driver, 2);
+        assert!(app.takes.take_running(), "the Bus's take track records");
+        assert_eq!(arm_of(app, take), ArmState::RecordNow);
+    });
+}
+
+#[test]
+fn a_count_in_finishing_after_go_wild_does_not_start_again() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, driver, idx) = rig("late-finish");
+        let guard = Cleanup(&mut app);
+        let app = &mut *guard.0;
+        app.audio.as_ref().unwrap().start_count_in(1);
+        app.record_now(idx);
+        frame(app, &driver, 1);
+        assert!(app.playing);
+        // A second start would take the transport off its start position again.
+        app.transport_start.stop();
+        // The callback's last count-in block reports its finish after the cancel.
+        app.audio
+            .as_ref()
+            .unwrap()
+            .report_count_in_finished_by_hand();
+        app.update_recording();
+        assert!(
+            app.transport_start.at_start_position,
+            "a count-in that was cancelled started the transport again"
+        );
+    });
+}
+
+#[test]
+fn a_stop_in_the_count_ins_last_block_is_not_followed_by_a_start() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, driver, _idx) = rig("stop-late-finish");
+        let guard = Cleanup(&mut app);
+        let app = &mut *guard.0;
+        app.audio.as_ref().unwrap().start_count_in(1);
+        frame(app, &driver, 1);
+        app.stop_all();
+        app.audio
+            .as_ref()
+            .unwrap()
+            .report_count_in_finished_by_hand();
+        frame(app, &driver, 1);
+        assert!(!app.playing, "a Stop was followed by a start");
+    });
 }

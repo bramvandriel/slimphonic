@@ -235,6 +235,10 @@ pub const VU_DECAY_DB_PER_SECOND: f32 = 24.0;
 /// Fully dark at -20dBFS, full at 0dBFS.
 pub const VU_DARK_AT_DBFS: f32 = -20.0;
 pub const VU_FULL_AT_DBFS: f32 = 0.0;
+/// The input dialog's full-scale light: integer audio converted to float tops at
+/// 8388607/8388608 (-1e-6 dB) on the positive side, so a light at exactly 0 dB would never
+/// show a clip there. A linear peak of 0.999.
+pub const INPUT_FULL_SCALE_DBFS: f32 = -0.01;
 /// At or below this a level is genuine silence: the OKLCH tint at `t=0`
 /// isn't exact black, so the meter needs a hard floor. Shared with the
 /// Master chart's "-∞".

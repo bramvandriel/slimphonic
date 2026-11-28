@@ -36,8 +36,13 @@ use super::widgets::{loudness_chart, vu_knob_ui, KnobSize, LoudnessChartState};
 /// reading: `hue` at brightness tracking loudness, snapped to literal
 /// black when genuinely silent (an OKLCH tint at `t=0` isn't exact
 /// black). Shared by the per-track Pan (left channel) and Gain (right
-/// channel) meters, and Master's own combined one.
-pub(crate) fn vu_fill_and_clip(held_db: f32, hue: egui::Color32) -> (egui::Color32, bool, f32) {
+/// channel) meters, and Master's own combined one. The clip flag is `held_db >= clip_at_db`:
+/// the Mixer passes `VU_FULL_AT_DBFS`, the input dialog `INPUT_FULL_SCALE_DBFS`.
+pub(crate) fn vu_fill_and_clip(
+    held_db: f32,
+    hue: egui::Color32,
+    clip_at_db: f32,
+) -> (egui::Color32, bool, f32) {
     let t = metering::vu_fraction(
         held_db,
         metering::VU_DARK_AT_DBFS,
@@ -49,7 +54,7 @@ pub(crate) fn vu_fill_and_clip(held_db: f32, hue: egui::Color32) -> (egui::Color
         name_color::scale_lightness(hue, t)
     };
     // `>=`, consistent with Master's hard-clipped reading.
-    (fill, held_db >= metering::VU_FULL_AT_DBFS, t)
+    (fill, held_db >= clip_at_db, t)
 }
 
 /// One of a track's own knobs (the Mixer's Pan and Volume, the Tracks
@@ -1030,10 +1035,16 @@ impl SlimphonicApp {
             .master_meters
             .vu_peak_hold_r
             .update(master_r, master_dt);
-        let (master_pan_vu_fill, master_pan_vu_clipping, master_pan_vu_t) =
-            vu_fill_and_clip(master_held_db_l, theme::palette().waveform_selected);
-        let (master_vol_vu_fill, master_vol_vu_clipping, master_vol_vu_t) =
-            vu_fill_and_clip(master_held_db_r, theme::palette().waveform_selected);
+        let (master_pan_vu_fill, master_pan_vu_clipping, master_pan_vu_t) = vu_fill_and_clip(
+            master_held_db_l,
+            theme::palette().waveform_selected,
+            metering::VU_FULL_AT_DBFS,
+        );
+        let (master_vol_vu_fill, master_vol_vu_clipping, master_vol_vu_t) = vu_fill_and_clip(
+            master_held_db_r,
+            theme::palette().waveform_selected,
+            metering::VU_FULL_AT_DBFS,
+        );
         if master_pan_vu_t > 0.0 || master_vol_vu_t > 0.0 {
             frame.any_vu_signal = true;
         }
@@ -1570,8 +1581,10 @@ fn draw_mixer_row(
         .view
         .vu_peak_hold_r
         .update(track.track.level_r_dbfs(), dt);
-    let (pan_vu_fill, pan_vu_clipping, pan_vu_t) = vu_fill_and_clip(held_db_l, track_color(track));
-    let (vol_vu_fill, vol_vu_clipping, vol_vu_t) = vu_fill_and_clip(held_db_r, track_color(track));
+    let (pan_vu_fill, pan_vu_clipping, pan_vu_t) =
+        vu_fill_and_clip(held_db_l, track_color(track), metering::VU_FULL_AT_DBFS);
+    let (vol_vu_fill, vol_vu_clipping, vol_vu_t) =
+        vu_fill_and_clip(held_db_r, track_color(track), metering::VU_FULL_AT_DBFS);
     if pan_vu_t > 0.0 || vol_vu_t > 0.0 {
         frame.any_vu_signal = true;
     }
@@ -3370,5 +3383,19 @@ mod knob_gesture_tests {
             (0, 0),
             "no rope at all"
         );
+    }
+}
+
+#[cfg(test)]
+mod vu_rule_tests {
+    use super::*;
+
+    #[test]
+    fn the_mixers_vu_clips_only_at_exactly_full_scale_whatever_the_inputs_threshold() {
+        let hue = egui::Color32::LIGHT_BLUE;
+        let just_under = -1e-6;
+        assert!(!vu_fill_and_clip(just_under, hue, metering::VU_FULL_AT_DBFS).1);
+        assert!(vu_fill_and_clip(0.0, hue, metering::VU_FULL_AT_DBFS).1);
+        assert!(vu_fill_and_clip(just_under, hue, metering::INPUT_FULL_SCALE_DBFS).1);
     }
 }

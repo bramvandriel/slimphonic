@@ -373,10 +373,11 @@ fn draw_pick_folder(
 /// Scrolls the lit row into view on the first pass of an opening (`scope.epoch`); the user's
 /// own scrolling is left alone afterwards.
 fn scroll_to_lit_once(ui: &egui::Ui, scope: TreeScope, row: &egui::Response) {
-    let done_id = egui::Id::new(("source_tree_scrolled", scope));
-    if !ui.data(|d| d.get_temp::<bool>(done_id).unwrap_or(false)) {
+    // One slot per owner holding the last opening scrolled, so openings do not pile up.
+    let done_id = egui::Id::new(("source_tree_scrolled", scope.owner));
+    if ui.data(|d| d.get_temp::<u64>(done_id)) != Some(scope.epoch) {
         row.scroll_to_me(Some(egui::Align::Center));
-        ui.data_mut(|d| d.insert_temp(done_id, true));
+        ui.data_mut(|d| d.insert_temp(done_id, scope.epoch));
     }
 }
 
@@ -490,8 +491,10 @@ struct DevicePick<'a> {
 
 /// A device's picks. A lone source offers `channel_picks`. A card with several sources offers
 /// one row per source named by its port ("Mic In 1L"): the one-channel sources first, then
-/// the wider ones, each in id order (the system numbers the inputs in its ids). A stereo
-/// source whose sides the card also offers as one-channel sources gets only its stereo pick.
+/// the wider ones, each in id order (the system numbers the inputs in its ids). A wider source
+/// always offers its sides as well as the whole, labelled with its port ("Stereo Line In L+R L"). Nothing the system gives (ids, port
+/// names) reliably says which one-channel sources are a stereo source's own sides, so a card may
+/// list a side twice, but a saved one-side binding always has its row.
 fn device_picks<'a>(group: &[&'a InputSource]) -> Vec<DevicePick<'a>> {
     if let [only] = group {
         return channel_picks(only.channels)
@@ -506,7 +509,6 @@ fn device_picks<'a>(group: &[&'a InputSource]) -> Vec<DevicePick<'a>> {
     }
     let mut sorted = group.to_vec();
     sorted.sort_by(|a, b| (a.channels != 1, &a.id).cmp(&(b.channels != 1, &b.id)));
-    let has_mono = sorted.iter().any(|s| s.channels == 1);
     let mut picks = Vec::new();
     for source in sorted {
         let port = source
@@ -514,8 +516,7 @@ fn device_picks<'a>(group: &[&'a InputSource]) -> Vec<DevicePick<'a>> {
             .as_deref()
             .unwrap_or(&source.display_name);
         let own = channel_picks(source.channels);
-        let whole = source.channels == 1 || (source.channels == 2 && has_mono);
-        if whole {
+        if source.channels == 1 {
             // The last pick of `channel_picks` is the whole source: "In 1" or "L+R".
             let Some((channel_label, channels)) = own.into_iter().last() else {
                 continue;
@@ -768,7 +769,11 @@ fn draw_level_row(ui: &mut egui::Ui, level: &mut LevelInputs, title: &str, dt: f
             "dB",
             rect.max.x - READOUT_INSET,
         );
-        let (fill, over, _) = super::mixer::vu_fill_and_clip(row.chart.held_reading(), color);
+        let (fill, over, _) = super::mixer::vu_fill_and_clip(
+            row.chart.held_reading(),
+            color,
+            crate::metering::INPUT_FULL_SCALE_DBFS,
+        );
         vu_light_ui(
             ui,
             egui::Id::new("input_clip_light"),
@@ -876,6 +881,7 @@ fn draw_gain_row(ui: &mut egui::Ui, state: GainRow) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::audio_input_ui::{draw_input_dialog_popup, InputDialogAction, InputDialogView};
 
     #[test]
     fn the_arm_choices_are_equal_width_pills_one_lit() {
@@ -1156,21 +1162,23 @@ mod tests {
         );
     }
 
-    /// The right pane drawn for a binding armed as `arm`: the action a click on the pill
-    /// labelled `label` returns, and whether that label was painted at all.
-    fn click_arm_pane(arm: ArmState, label: &str) -> (bool, Option<ArmPaneAction>) {
-        let (shown, action, _) = click_arm_pane_in_a_popup(arm, label);
-        (shown, action)
+    /// Where a test clicks the input dialog.
+    enum DialogClick<'a> {
+        /// The pill labelled so, inside the popup.
+        Label(&'a str),
+        /// Far from the popup.
+        Outside,
     }
 
-    /// `click_arm_pane`, with a popup held open the way the picker's is, and whether any
-    /// popup is still open after the click.
-    fn click_arm_pane_in_a_popup(
+    /// The input dialog drawn through its real popup (`draw_input_dialog_popup`) for a binding
+    /// armed as `arm`, opened as a click on its anchor does: whether the click's target was
+    /// painted, the action the click returned, and whether any popup is still open after it.
+    fn click_the_dialog(
         arm: ArmState,
-        label: &str,
-    ) -> (bool, Option<ArmPaneAction>, bool) {
+        target: DialogClick,
+    ) -> (bool, Option<InputDialogAction>, bool) {
         let ctx = crate::fonts::context();
-        let popup = egui::Id::new("arm pane popup");
+        let popup = egui::Id::new("input dialog popup");
         let binding = AudioInputBinding {
             origin: crate::InputOrigin::Device {
                 source_id: "s".to_string(),
@@ -1181,12 +1189,11 @@ mod tests {
             display_name: "Test".to_string(),
             arm,
         };
+        let sources = [source(InputSourceKind::Interface)];
+        let bound = HashMap::new();
+        let offers = no_offers();
         let mut level = LevelRow::new();
-        let mut level = LevelInputs {
-            row: &mut level,
-            capture: None,
-        };
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 800.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 900.0));
         let mut frame = |events: Vec<egui::Event>| {
             let mut action = None;
             let input = egui::RawInput {
@@ -1196,18 +1203,42 @@ mod tests {
             };
             let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
-                    action = draw_arm_pane(ui, Some(&binding), None, &mut level, "t", 0.016, 0.0);
+                    let anchor = ui.allocate_response(egui::vec2(80.0, 20.0), egui::Sense::click());
+                    let view = InputDialogView {
+                        sources: &sources,
+                        bound: &bound,
+                        offers: &offers,
+                        gain: None,
+                    };
+                    let inputs = LevelInputs {
+                        row: &mut level,
+                        capture: None,
+                    };
+                    action = draw_input_dialog_popup(
+                        ui,
+                        popup,
+                        &anchor,
+                        &view,
+                        1,
+                        Some(&binding),
+                        inputs,
+                    );
                 });
             });
             (out, action)
         };
+        egui::Popup::open_id(&ctx, popup);
+        frame(Vec::new());
         let (out, _) = frame(Vec::new());
-        let (out2, _) = frame(Vec::new());
-        let _ = out;
-        let Some(rect) = crate::ui::panel_probe::find_text(&out2.shapes, label) else {
-            return (false, None, true);
+        let pos = match target {
+            DialogClick::Label(label) => {
+                let Some(rect) = crate::ui::panel_probe::find_text(&out.shapes, label) else {
+                    return (false, None, true);
+                };
+                rect.center()
+            }
+            DialogClick::Outside => egui::pos2(880.0, 880.0),
         };
-        let pos = rect.center();
         let button = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -1216,23 +1247,36 @@ mod tests {
         };
         frame(vec![egui::Event::PointerMoved(pos)]);
         frame(vec![button(true)]);
-        // Opened in the click's own frame, which is as long as egui keeps an unshown popup.
-        egui::Popup::open_id(&ctx, popup);
         let (_, action) = frame(vec![button(false)]);
+        // One more frame: a popup closes on the click and is gone the frame after.
+        frame(Vec::new());
         (true, action, egui::Popup::is_any_open(&ctx))
+    }
+
+    fn click_arm_pane(arm: ArmState, label: &str) -> (bool, Option<InputDialogAction>) {
+        let (shown, action, _) = click_the_dialog(arm, DialogClick::Label(label));
+        (shown, action)
     }
 
     #[test]
     fn a_go_wild_click_leaves_the_dialog_open() {
-        let (shown, action, open) = click_arm_pane_in_a_popup(ArmState::Off, GO_WILD);
-        assert!(shown && matches!(action, Some(ArmPaneAction::RecordNow)));
+        let (shown, action, open) = click_the_dialog(ArmState::Off, DialogClick::Label(GO_WILD));
+        assert!(shown && matches!(action, Some(InputDialogAction::RecordNow)));
         assert!(open, "the dialog stays open behind Go wild");
     }
 
     #[test]
+    fn a_click_outside_the_dialog_closes_it() {
+        let (shown, action, open) = click_the_dialog(ArmState::Off, DialogClick::Outside);
+        assert!(shown && action.is_none());
+        assert!(!open, "the dialog closes on a click outside");
+    }
+
+    #[test]
     fn a_stop_recording_click_leaves_the_dialog_open() {
-        let (shown, action, open) = click_arm_pane_in_a_popup(ArmState::RecordNow, STOP_RECORDING);
-        assert!(shown && matches!(action, Some(ArmPaneAction::StopRecording)));
+        let (shown, action, open) =
+            click_the_dialog(ArmState::RecordNow, DialogClick::Label(STOP_RECORDING));
+        assert!(shown && matches!(action, Some(InputDialogAction::StopRecording)));
         assert!(open, "the dialog stays open behind Stop recording");
     }
 
@@ -1241,7 +1285,7 @@ mod tests {
         let (shown, action) = click_arm_pane(ArmState::RecordNow, STOP_RECORDING);
         assert!(shown);
         assert!(
-            matches!(action, Some(ArmPaneAction::StopRecording)),
+            matches!(action, Some(InputDialogAction::StopRecording)),
             "{action:?}"
         );
         let (old_label, _) = click_arm_pane(ArmState::RecordNow, GO_WILD);
@@ -1253,7 +1297,7 @@ mod tests {
         let (shown, action) = click_arm_pane(ArmState::Off, GO_WILD);
         assert!(shown);
         assert!(
-            matches!(action, Some(ArmPaneAction::RecordNow)),
+            matches!(action, Some(InputDialogAction::RecordNow)),
             "{action:?}"
         );
         let (stop_label, _) = click_arm_pane(ArmState::Off, STOP_RECORDING);
@@ -1583,10 +1627,14 @@ mod tests {
                 "Mic In 2R",
                 "Line In L",
                 "Line In R",
-                "Stereo Mic In 1L+1R",
-                "Stereo Line In L+R",
+                "Stereo Mic In 1L+1R L",
+                "Stereo Mic In 1L+1R R",
+                "Stereo Mic In 1L+1R L+R",
+                "Stereo Line In L+R L",
+                "Stereo Line In L+R R",
+                "Stereo Line In L+R L+R",
             ],
-            "mono sources first in channel order, then the stereo ones, no L/R of a stereo node"
+            "mono sources first in channel order, then the stereo ones with their sides"
         );
     }
 
@@ -1604,7 +1652,7 @@ mod tests {
             mic.channel_label, "In 1",
             "the name a track gets is unchanged"
         );
-        let stereo = &picks[4];
+        let stereo = &picks[6];
         assert_eq!(
             (stereo.source.id.as_str(), stereo.channels),
             ("m4_stereo_in_0_0_1", InputChannels::Stereo(0, 1))
@@ -1626,6 +1674,42 @@ mod tests {
             pick_labels(&groups[0]),
             ["In 1", "In 2", "In 3", "In 4", "In 1+2", "In 3+4"]
         );
+    }
+
+    #[test]
+    fn a_card_with_mono_mics_and_a_stereo_line_pair_offers_the_pairs_sides() {
+        let sources = [
+            card_source(3, "mic", "Mic In 1L", 1, InputSourceKind::Interface),
+            card_source(3, "line", "Line In L+R", 2, InputSourceKind::Interface),
+        ];
+        let groups = device_groups(interfaces(&sources));
+        assert_eq!(
+            pick_labels(&groups[0]),
+            [
+                "Mic In 1L",
+                "Line In L+R L",
+                "Line In L+R R",
+                "Line In L+R L+R"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_saved_one_side_binding_on_a_stereo_source_beside_mono_ones_lights_and_opens_its_row() {
+        let ctx = crate::fonts::context();
+        let sources = [
+            card_source(3, "mic", "Mic In 1L", 1, InputSourceKind::Interface),
+            card_source(3, "line", "Line In L+R", 2, InputSourceKind::Interface),
+        ];
+        let current = binding_to("line", InputChannels::Mono(0));
+        let (_, lit) = open_tree(&ctx, &sources, Some(&current), 0, Vec::new());
+        assert!(
+            lit.contains("Line In L+R L"),
+            "the folder is open on the side's row"
+        );
+        let other = binding_to("line", InputChannels::Stereo(0, 1));
+        let (_, whole) = open_tree(&ctx, &sources, Some(&other), 0, Vec::new());
+        assert_ne!(lit, whole, "the lit row follows the pick");
     }
 
     #[test]
@@ -1776,11 +1860,11 @@ mod tests {
     fn the_users_own_folding_holds_until_the_dialog_closes() {
         let ctx = crate::fonts::context();
         let sources = m4_and_builtin();
-        let current = binding_to("m4_mono_in_0_1", InputChannels::Mono(0));
+        let current = binding_to("builtin", InputChannels::Mono(0));
         let (out, shapes) = open_tree(&ctx, &sources, Some(&current), 0, Vec::new());
-        assert!(shapes.contains("Line In L"));
-        // Fold the M4 by clicking its header.
-        let header = crate::ui::panel_probe::find_text(&out, "M4")
+        assert!(shapes.contains("L+R"));
+        // Fold the built-in card by clicking its header.
+        let header = crate::ui::panel_probe::find_text(&out, "Internal Microphone")
             .unwrap()
             .center();
         let press = |pressed| egui::Event::PointerButton {
@@ -1799,12 +1883,12 @@ mod tests {
         open_tree(&ctx, &sources, Some(&current), 0, vec![press(true)]);
         open_tree(&ctx, &sources, Some(&current), 0, vec![press(false)]);
         let (_, folded) = open_tree(&ctx, &sources, Some(&current), 0, Vec::new());
-        assert!(!folded.contains("Line In L"), "folded by the user");
+        assert!(!folded.contains("L+R"), "folded by the user");
         let (_, still) = open_tree(&ctx, &sources, Some(&current), 0, Vec::new());
-        assert!(!still.contains("Line In L"), "and it stays folded");
+        assert!(!still.contains("L+R"), "and it stays folded");
         // A new opening starts from the selection again.
         let (_, reopened) = open_tree(&ctx, &sources, Some(&current), 1, Vec::new());
-        assert!(reopened.contains("Line In L"));
+        assert!(reopened.contains("L+R"));
     }
 
     #[test]
@@ -2020,6 +2104,16 @@ mod tests {
     }
 
     #[test]
+    fn a_peak_of_the_integer_full_scale_flickers_the_light_but_minus_a_tenth_db_does_not() {
+        let one_below_full = 1.0 - f32::EPSILON / 2.0; // 8388607 / 8388608
+        let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
+        assert!(run_level(&mut level, &capture, one_below_full, 0.0, 0.3).0);
+        let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
+        let minus_a_tenth = 10f32.powf(-0.1 / 20.0);
+        assert!(!run_level(&mut level, &capture, minus_a_tenth, 0.0, 0.3).0);
+    }
+
+    #[test]
     fn the_light_goes_out_as_the_held_peak_falls_below_full_scale() {
         // Hold 0 s and 24 dB/s (the Mixer's): the first quiet frame already takes the held
         // value under 0 dB, so the flicker lasts as long as the input stays at full scale.
@@ -2074,6 +2168,28 @@ mod tests {
             0.0,
             "drained when the dialog opened"
         );
+    }
+
+    #[test]
+    fn the_bus_window_and_a_recording_popup_open_together_each_keep_their_chart() {
+        // The Bus window stays open beside a click in the Tracks pane (`editor_close_requests`:
+        // only Escape closes), so both can follow in one frame: each has its own row.
+        let mut state = crate::app_state::InputState::new(String::new());
+        let capture = ClipCapture::new();
+        let binding = binding_to("s", InputChannels::Mono(0));
+        for frame in 0..30 {
+            for (row, owner) in [(&mut state.level, 3), (&mut state.bus_level, 9)] {
+                LevelInputs {
+                    row,
+                    capture: Some(&capture),
+                }
+                .follow(TreeScope { owner, epoch: 1 }, Some(&binding));
+            }
+            level_frame(&mut state.level, &capture, 0.0, frame as f64 * 0.016);
+            level_frame(&mut state.bus_level, &capture, 0.0, frame as f64 * 0.016);
+        }
+        assert_eq!(state.level.chart.plotted_points(), 30);
+        assert_eq!(state.bus_level.chart.plotted_points(), 30);
     }
 
     #[test]

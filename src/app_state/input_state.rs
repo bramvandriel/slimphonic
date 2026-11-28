@@ -3,8 +3,10 @@
 
 use crate::audio_input::SourceGain;
 
-/// The Level row of the one input dialog (or Bus window) that is open: its chart. Only the open
-/// dialog follows it, so two Recording tracks do not fight over it.
+/// The Level row of one input host that is open: its chart. Only the open host follows it, so
+/// two Recording tracks do not fight over it. The Bus window (an editor window, which stays open
+/// beside a click in the Tracks pane) and a Recording track's input popup can be open together,
+/// so each has its own row (`InputState::level`, `InputState::bus_level`).
 pub(crate) struct LevelRow {
     pub(crate) chart: crate::ui::widgets::LoudnessChartState,
     /// The track, input and opening the chart shows; a change restarts it.
@@ -35,8 +37,10 @@ pub(crate) struct InputState {
     pub(crate) gains: std::collections::HashMap<String, Result<SourceGain, String>>,
     /// Gain workers in flight (`app_inputs::spawn_gain_work`).
     pub(crate) gain_work: Vec<crate::one_shot::OneShot<crate::app_inputs::GainOutcome>>,
-    /// See [`LevelRow`].
+    /// The Level row of a Recording track's input popup. See [`LevelRow`].
     pub(crate) level: LevelRow,
+    /// The Level row of the Bus window.
+    pub(crate) bus_level: LevelRow,
     /// A test's stand-in for the engine's input backend (an app without an
     /// engine, or inputs the engine's backend does not carry).
     #[cfg(test)]
@@ -52,6 +56,7 @@ impl InputState {
             gains: Default::default(),
             gain_work: Vec::new(),
             level: LevelRow::new(),
+            bus_level: LevelRow::new(),
             #[cfg(test)]
             backend_override: None,
         }

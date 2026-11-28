@@ -265,6 +265,16 @@ impl CaptureCore {
         }
     }
 
+    /// A tap added to a device that has already captured `frames` frames: those count against
+    /// the settling time, since only the device's own opening runs at the old volume (a
+    /// channel pick changed on an open device is no new capture).
+    pub(crate) fn settled_by(self, frames: u64) -> Self {
+        let left = self.settle_frames_left.load(Ordering::Relaxed);
+        self.settle_frames_left
+            .store(left.saturating_sub(frames), Ordering::Relaxed);
+        self
+    }
+
     /// This tap's device is on the output's clock (see `output_clock`).
     pub(crate) fn on_output_clock(mut self) -> Self {
         self.output_clock = true;
