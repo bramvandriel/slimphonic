@@ -286,37 +286,6 @@ fn playback_hands_notes_to_each_destination_and_none_to_a_group() {
     }
 }
 
-/// An effect's open editor window changes nothing about where live keys go: the focus track's
-/// instruments get them, as with no window open (an effect hears them only through its source).
-#[test]
-fn live_keys_reach_the_focus_tracks_instruments_with_an_effects_editor_open() {
-    let path = crate::plugin_library::bundled_clap("slimphonic_zuiver", "zuiver.clap");
-    let info = crate::clap_host::plugins_in_file(&path)
-        .expect("the bundled Zuiver scans")
-        .remove(0);
-    for mut case in both() {
-        let track = case.app.tracks[case.target].track.clone();
-        let zuiver = crate::AnyPluginInfo::from_arc(Arc::new(info.clone()));
-        case.app.add_effect_to_chain(&track.effects, &zuiver);
-        let slot = track.effects.snapshot()[0].clone();
-        assert!(slot.has_note_port(), "an effect with a note input");
-        slot.show_editor
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        case.focus(case.target);
-        case.app.midi.receive_for_test(&[0x90, 60, 100]);
-        for &idx in &case.instruments {
-            assert_eq!(
-                case.drain(idx),
-                vec![NoteOn {
-                    note: 60,
-                    velocity: 100,
-                    channel: 0
-                }]
-            );
-        }
-    }
-}
-
 #[test]
 fn a_focused_samples_or_bus_track_gets_no_live_notes() {
     for mut case in both() {

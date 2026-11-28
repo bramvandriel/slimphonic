@@ -1884,6 +1884,17 @@ impl SlimphonicApp {
     /// become note-offs. Runs once per frame, after the main window, the
     /// instrument wrappers and the piano rolls have fed it; one `HeldKeys` table serves
     /// them all, so a chord that moves between windows ends cleanly.
+    /// The main window's computer-keyboard feed. A modal dialog pauses it (`keys_free` false);
+    /// MIDI devices are not gated by it.
+    fn feed_main_window_keys(&mut self, ctx: &egui::Context, keys_free: bool) {
+        let focused = keys_free && ctx.input(|i| i.focused);
+        self.computer_keys.keyboard_feed.feed(
+            ctx,
+            self.computer_keys.keyboard_as_midi_enabled,
+            focused,
+        );
+    }
+
     fn apply_keyboard_events(&mut self, ctx: &egui::Context) {
         let feed = std::mem::take(&mut self.computer_keys.keyboard_feed);
         let keyboard_target = self.midi.keyboard().targets();
@@ -2291,12 +2302,7 @@ impl eframe::App for SlimphonicApp {
         // the same per-track live-event queue (`TrackHandle::note_on`/
         // `note_off`), so a real MIDI keyboard and this one coexist
         // with nothing to coordinate.
-        let main_focused_now = keys_free && ctx.input(|i| i.focused);
-        self.computer_keys.keyboard_feed.feed(
-            ctx,
-            self.computer_keys.keyboard_as_midi_enabled,
-            main_focused_now,
-        );
+        self.feed_main_window_keys(ctx, keys_free);
 
         // Escape and the live Move/Copy cursor of a carried effect; the rows
         // that refuse it set NoDrop later in the frame.

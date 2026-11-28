@@ -3,6 +3,7 @@
 //! effects, on the frame their audio has behind the effects before the slot, and live keys too,
 //! with the transport stopped. 120 BPM at 48 kHz, 256-frame blocks.
 
+use super::midi_stage_tests::group_chain_tests::group_of;
 use super::midi_stage_tests::{note_delay_slot, transposer, NOTE_DELAY};
 use super::sync_latency_tests::{chain_track, latency_slot, slot_of};
 use super::*;
@@ -170,6 +171,41 @@ fn a_latent_midi_chain_on_the_own_track_is_allowed_for_like_the_audio_is() {
     assert_eq!(seen.audio_onset, Some(FIRST + late), "the audio");
     assert_eq!(seen.notes[0], (FIRST + late, TapKind::NoteOn, KEY));
     assert_eq!(seen.notes.len(), 2, "{:?}", seen.notes);
+}
+
+#[test]
+fn a_group_members_own_track_effect_hears_the_groups_notes_after_the_groups_midi_chain() {
+    for latency in [0, 300] {
+        let seen = Shared::default();
+        let probe = Probe::slot(&seen);
+        probe.set_midi_source(Some(1));
+        let chain = if latency > 0 {
+            vec![latency_slot(latency), probe]
+        } else {
+            vec![probe]
+        };
+        let member = instrument_track(1, chain);
+        member.set_note_listeners(1);
+        let group = group_of(&[&member]);
+        group.midi_effects.edit(|s| s.push(note_delay_slot()));
+        group.set_midi_notes(vec![placed(KEY, FIRST, 6000)]);
+        let harness = MixHarness::new(vec![member, group]);
+        play(&harness, 60);
+        let seen = seen.lock_ignore_poison();
+        // The Group's chain sends the note late, and the effect's note comes with the audio.
+        let late = u64::from(NOTE_DELAY) + u64::from(latency);
+        assert_eq!(
+            seen.audio_onset,
+            Some(FIRST + late),
+            "latency {latency}: the audio"
+        );
+        assert_eq!(
+            seen.notes[0],
+            (FIRST + late, TapKind::NoteOn, KEY),
+            "latency {latency}"
+        );
+        assert_eq!(seen.notes.len(), 2, "{:?}", seen.notes);
+    }
 }
 
 #[test]

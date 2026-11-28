@@ -211,7 +211,8 @@ LADSPA: nothing.
 An effect takes notes from the source selected in its MIDI-in list only: another track (a rope
 into the owner) or "This track" (the owner's own log, `docs/session-model.md`, "Cables carry MIDI"),
 so live keys reach it while the transport is stopped as they reach the track's instruments: through
-the track's note log, once. Live keys never go to an effect directly.
+the track's note log, once. Live keys never go to an effect directly. A dry-frozen track with a
+latent MIDI chain delivers its own notes late to an effect, the same gap a frozen routed source has.
 
 The bundled Zuiver also reports through `com.slimphonic.zuiver.readouts` (`ClapZuiverReadouts`:
 voiced, heard and output Hz (the pitch moved to, for the audio heard now), held and latched pitch-class masks, 12 linger shares): the host polls

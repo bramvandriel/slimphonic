@@ -68,15 +68,13 @@ impl Rig {
             events,
             ..Default::default()
         };
-        let (main_focused, wrapper_focused) = (main.0, wrapper.0);
+        let wrapper_focused = wrapper.0;
         let (main_raw, wrapper_raw) = (raw(main), raw(wrapper));
         let app = &mut self.app;
         let enabled = app.computer_keys.keyboard_as_midi_enabled;
         let _ = crate::headless_frame::run_frame(&self.ctx, main_raw, |ui| {
             let ctx = &ui.ctx().clone();
-            app.computer_keys
-                .keyboard_feed
-                .feed(ctx, enabled, main_focused);
+            app.feed_main_window_keys(ctx, !crate::ui::window_placement::modal_dialog_showing(ctx));
         });
         let mut wrapper_feed = computer_keyboard::KeyboardFeed::default();
         let mut text = String::new();
@@ -509,5 +507,30 @@ fn a_letter_typed_in_the_piano_rolls_name_field_plays_no_note() {
         let window = crate::editor_window::EditorWindow::PianoRoll(clip_id);
         let typed = crate::ui::widgets::TypedNames::new(&piano).take(window);
         assert!(typed.is_some_and(|t| t.ends_with('a')), "the field took it");
+    });
+}
+
+#[test]
+fn a_modal_dialog_gates_the_computer_keyboard_but_not_midi_devices() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new();
+        // A dialog noted in the last pass is showing for this frame.
+        crate::ui::window_placement::note_modal_dialog(&rig.ctx);
+        rig.frame(0.016, vec![key(Key::A, true, false)]);
+        rig.app.midi.receive_for_test(&[0x90, 60, 100]);
+        crate::ui::window_placement::note_modal_dialog(&rig.ctx);
+        rig.frame(0.016, vec![key(Key::A, false, false)]);
+        let events = rig.drain();
+        assert_eq!(
+            ons(&events),
+            vec![60],
+            "only the MIDI device's note: {events:?}"
+        );
+
+        // With the dialog answered the same key plays.
+        rig.quiet_frames(3);
+        rig.frame(0.016, vec![key(Key::A, true, false)]);
+        let after = ons(&rig.drain());
+        assert_eq!(after, notes(&rig, &[Key::A]), "the key plays again");
     });
 }

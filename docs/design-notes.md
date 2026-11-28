@@ -3297,7 +3297,7 @@ step; paste, duplicate, undo and project load restore the slot's own notes) and 
 D minor. MIDI On replaces Notes by the played notes (held chord; a released note lingers for Linger
 sixteenths, 0..16, 16 is Latch; with nothing held, lingering or latched, nothing is corrected: since 2026-11-28 there is no fallback to Notes, MIDI Off alone is the Notes set); the
 clears (stop, start, seek, MIDI Off) run after the block's events; a loop wrap clears nothing.
-Live play into an open effect window (a live queue on the slot, a `LiveTarget` on the route): built 2026-11-28 and removed the same week, in favour of "This track" and routed sources (Bram): an effect gets notes only from its selected source, and live keys always go to the focus track's instruments.
+Live play into an open effect window (a live queue on the slot, a `LiveTarget` on the route): built 2026-11-28 and removed the same day, in favour of "This track" and routed sources (Bram): an effect gets notes only from its selected source, and live keys always go to the focus track's instruments.
 
 Built otherwise than the plan says: Fast's latency is 30.4 ms (1461 frames at 48 kHz, 4 to 8 ms
 over the plan's 22 to 26 ms estimate, inside the 31 ms stop rule; since 2026-11-28 20.2 ms, 970 frames: the mark is chosen after its segment length, the lookup holds the newest stamped estimate forward and the correlation window ends at the mark, Bram; Voice above 0 cuts a grain to one input period either side of its mark, so the +-3 dB comb at +6 is gone) and Precise's 106.7 ms (5120
