@@ -426,10 +426,10 @@ mod tests {
         let mut s = FdtdString::new(48_000.0);
         s.configure(&params(220.0)).unwrap();
         let n = s.points();
-        for l in 1..n {
+        for (l, u) in s.u.iter_mut().enumerate().take(n).skip(1) {
             let x = l as f64 / n as f64;
             if (0.2..0.4).contains(&x) {
-                s.u[l] = 1e-3 * (1.0 - ((x - 0.2) / 0.2 * std::f64::consts::TAU).cos());
+                *u = 1e-3 * (1.0 - ((x - 0.2) / 0.2 * std::f64::consts::TAU).cos());
             }
         }
         let mut last = f64::INFINITY;

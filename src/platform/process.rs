@@ -15,6 +15,10 @@ pub(crate) fn no_core_dumps() {
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
 }
 
+/// Elsewhere there is no systemd-coredump to keep quiet: nothing to do.
+#[cfg(all(not(target_os = "linux"), test))]
+pub(crate) fn no_core_dumps() {}
+
 /// Whether this process may be dumped, for the test that proves `no_core_dumps`.
 #[cfg(all(target_os = "linux", test))]
 pub(crate) fn is_dumpable() -> bool {

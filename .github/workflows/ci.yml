@@ -87,6 +87,13 @@ jobs:
         with:
           workspaces: ". -> target-shared"
           key: ${{ hashFiles('crates/*/Cargo.lock', 'plugins/*/Cargo.lock') }}
+      # The self-test asks `cargo tree --offline` which crates the app and each plugin compile;
+      # a fresh runner has none downloaded, so fetch every project's first.
+      - name: Fetch every project's dependencies
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          for dir in crates/*/ plugins/slimphonic_*/; do (cd "$dir" && cargo fetch --locked); done
       - name: The ritual's tier decisions
         run: scripts/ritual.sh --self-test
       - name: Test every crate on its own

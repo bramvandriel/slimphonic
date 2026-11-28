@@ -823,11 +823,21 @@ unsafe extern "C" fn proc_set_bus_arrangements(
     if layout.refuse_arrangement {
         return K_RESULT_FALSE;
     }
-    for i in 0..num_ins as usize {
-        layout.audio_in[i].0 = (*ins.add(i)).count_ones() as i32;
+    for (i, bus) in layout
+        .audio_in
+        .iter_mut()
+        .enumerate()
+        .take(num_ins as usize)
+    {
+        bus.0 = (*ins.add(i)).count_ones() as i32;
     }
-    for i in 0..num_outs as usize {
-        layout.audio_out[i] = (*outs.add(i)).count_ones() as i32;
+    for (i, bus) in layout
+        .audio_out
+        .iter_mut()
+        .enumerate()
+        .take(num_outs as usize)
+    {
+        *bus = (*outs.add(i)).count_ones() as i32;
     }
     K_RESULT_OK
 }
