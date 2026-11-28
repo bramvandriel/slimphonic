@@ -484,10 +484,9 @@ fn draw_shape_editor(
     let plot = rect.shrink(PLOT_INSET);
     let time_to_x = |t: f32| plot.left() + shifted_phase(t, offset) * plot.width();
     let x_to_time = |x: f32| unshifted_phase((x - plot.left()) / plot.width().max(1.0), offset);
-    // The curve is a gain on the audio drawn behind it: a point sits where that wave, scaled
-    // by it, peaks (centre line = silence), and a drag maps the pointer back the same way.
-    let value_to_y = |v: f32| shape_value_to_y(plot, v);
-    let y_to_value = |y: f32| shape_y_to_value(plot, y);
+    let value_to_y = |v: f32| plot.bottom() - v / 100.0 * plot.height();
+    let y_to_value =
+        |y: f32| ((plot.bottom() - y) / plot.height().max(1.0) * 100.0).clamp(0.0, 100.0);
     let mapping = CurveMapping {
         time_to_x: &time_to_x,
         x_to_time: &x_to_time,
@@ -517,17 +516,6 @@ fn draw_shape_editor(
     let (response, points) = edit_param_curve(ui, id, rect, shape, &mapping, &rules);
     paint_wrapped_curve(ui.painter(), plot, &points, offset, &value_to_y);
     response.on_hover_text(SHAPE_HINT);
-}
-
-/// The screen y of a shape value (0..100 %, a gain) in the cycle view's `plot`, under the
-/// waveform's own height law.
-fn shape_value_to_y(plot: egui::Rect, value: f32) -> f32 {
-    crate::ui::widgets::gain_over_wave_y(plot.top(), plot.bottom(), value / 100.0)
-}
-
-/// The inverse of [`shape_value_to_y`], clamped to 0..100 %.
-fn shape_y_to_value(plot: egui::Rect, y: f32) -> f32 {
-    (crate::ui::widgets::gain_at_wave_y(plot.top(), plot.bottom(), y) * 100.0).clamp(0.0, 100.0)
 }
 
 /// `line` (x never decreasing) cut to `lo..=hi`, with points exactly on
@@ -1363,7 +1351,7 @@ mod shape_editor_tests {
         let plot = RECT.shrink(PLOT_INSET);
         egui::pos2(
             plot.left() + time * plot.width(),
-            shape_value_to_y(plot, level),
+            plot.bottom() - level / 100.0 * plot.height(),
         )
     }
 
@@ -1538,26 +1526,6 @@ mod shape_editor_tests {
             assert_near(time, 0.31, "free time");
             assert_near(level, 53.0, "free level");
         }
-    }
-
-    /// The curve is a gain over the wave: a quiet point is dragged to where a quiet wave
-    /// peaks, and the stored level is what the pointer's height means under the wave's law.
-    #[test]
-    fn a_point_dragged_to_a_quiet_level_lands_under_the_pointer_by_the_waveform_law() {
-        let mut h = Harness::new();
-        h.drag(pos_of(0.21, 72.0), pos_of(0.31, 10.0));
-        let (_, level, _) = h.points()[2];
-        assert_near(level, 10.0, "the level under the pointer");
-        let plot = RECT.shrink(PLOT_INSET);
-        let drawn = shape_value_to_y(plot, level);
-        assert!(
-            (drawn - pos_of(0.31, 10.0).y).abs() < 0.5,
-            "drawn at the pointer"
-        );
-        // A full-scale wave scaled by 10 % peaks at the square root of 0.1 of the half height.
-        let half = plot.height() * 0.5 - 1.0;
-        let peak = plot.center().y - 0.1_f32.sqrt() * half;
-        assert!((drawn - peak).abs() < 0.5, "{drawn} vs {peak}");
     }
 
     /// The Timing pane's Snap pill flips the panel's Snap state.

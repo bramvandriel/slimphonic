@@ -3359,5 +3359,5 @@ Every waveform's vertical size is the square root of its peak, so a quiet take i
 alternatives weighed: linear (the old look: quiet material is a sliver), dB (loud material becomes a
 solid block, and -48 dB of range is mostly noise floor) and the average of linear and square root
 (a compromise nobody asked for). Gain applies before the law, so turning a clip up still grows it.
-No setting and no control: the owner wants one house look, with the constant as the escape hatch.
+No setting and no control: the owner wants one house look, with the constant as the escape hatch. Overlays that show a gain (fades, envelopes, the Wummsgeber's shape) keep their own linear 0-to-1 scale over the plot, not the law (Bram 2026-11-28; a first version bent them to meet the wave and was undone).
 

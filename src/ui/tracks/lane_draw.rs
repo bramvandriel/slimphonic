@@ -581,17 +581,7 @@ pub(crate) fn fade_curve_stroke() -> egui::Stroke {
     egui::Stroke::new(1.0_f32, clip_content_color())
 }
 
-/// The y a fade level `gain` (0..1) is drawn at on a clip between `top` and `bottom`: where
-/// the clip's waveform, scaled by it, peaks (`draw_clip_waveform` insets the wave by
-/// [`WAVE_INSET`]), so the curve meets the wave it fades.
-pub(super) fn fade_gain_y(top: f32, bottom: f32, gain: f32) -> f32 {
-    crate::ui::widgets::gain_over_wave_y(top + WAVE_INSET, bottom - WAVE_INSET, gain)
-}
-
-/// How far a clip's waveform sits inside the clip box, top and bottom.
-const WAVE_INSET: f32 = 2.0;
-
-/// A sample clip's fade-in and fade-out curves as lines from the clip's centre line up to
+/// A sample clip's fade-in and fade-out curves as lines from the clip's bottom edge up to
 /// full level, and, where a clip above fades over it, the complement curves of those
 /// fades in the crossfade's law, all in one stroke.
 fn draw_fade_curves(
@@ -616,7 +606,7 @@ fn draw_fade_curves(
             let beat = from_beat + beats * f64::from(t);
             egui::pos2(
                 view.beat_to_x(lane_rect, beat as f32),
-                fade_gain_y(clip_rect.top(), clip_rect.bottom(), gain),
+                clip_rect.bottom() - gain * clip_rect.height(),
             )
         });
         painter.add(egui::Shape::line(points, stroke));
@@ -627,7 +617,7 @@ fn draw_fade_curves(
             .map(|(beat, gain)| {
                 egui::pos2(
                     view.beat_to_x(lane_rect, beat as f32),
-                    fade_gain_y(clip_rect.top(), clip_rect.bottom(), gain),
+                    clip_rect.bottom() - gain * clip_rect.height(),
                 )
             })
             .collect();
@@ -711,13 +701,10 @@ pub(super) fn draw_clip_waveform(
     // there, the waveform at its true playtime instead of spread over the box.
     let content_x = |beat: f32| view.beat_to_x(lane_rect, start_beat + beat - trim_start);
     let wave_rect = egui::Rect::from_min_max(
-        egui::pos2(
-            content_x(first_beat).max(vis_left),
-            clip_rect.top() + WAVE_INSET,
-        ),
+        egui::pos2(content_x(first_beat).max(vis_left), clip_rect.top() + 2.0),
         egui::pos2(
             content_x(last_beat).min(vis_right),
-            clip_rect.bottom() - WAVE_INSET,
+            clip_rect.bottom() - 2.0,
         ),
     );
     if wave_rect.width() < 1.0 {

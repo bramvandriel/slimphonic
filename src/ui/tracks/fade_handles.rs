@@ -366,7 +366,7 @@ impl SideGeometry {
         };
         egui::pos2(
             from + (to - from) * u,
-            super::lane_draw::fade_gain_y(self.top, self.bottom, self.gain_at(u)),
+            self.bottom - self.gain_at(u) * (self.bottom - self.top),
         )
     }
 
@@ -1118,14 +1118,13 @@ mod tests {
             "13 points of fade"
         );
         // Squeezed together, the tension dots go first; the length dots stay always.
-        // On a short lane the dots sit close, so a clip 50 points wide has its tension dots
-        // dropped and keeps the gain dot. The curve now rises from the centre line, so its
-        // middle sits nearer the length dot: the clip is 50 points wide, fades of 25.
+        // On a short lane the dots sit close, so a clip 30 points wide has its tension dots
+        // dropped and keeps the gain dot.
         let short = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 24.0));
         let mut resolved = resolved_with_fade_in(0.0);
-        resolved[0].end_beat = 5.0;
-        resolved[0].fade_in_beats = 2.5;
-        resolved[0].fade_out_beats = 2.5;
+        resolved[0].end_beat = 3.0;
+        resolved[0].fade_in_beats = 1.5;
+        resolved[0].fade_out_beats = 1.5;
         let tall = FadeHandles::build(view, lane, &resolved, &[], pointer, true);
         assert!(tall.clips[0].sides.iter().all(|s| s.circle().is_some()));
         let tight = FadeHandles::build(

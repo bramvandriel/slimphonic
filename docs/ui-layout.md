@@ -1080,7 +1080,7 @@ clip gain first, then the law) and the shared peaks painter (`widgets::waveform_
 cycle view) both go through it; a source audit (`docs/guards.md`) fails a new painter that scales a
 peak by a half height without it. Not waveforms, so linear or their own axis: meters, the loudness
 chart, the dynamics amplitude chart and gain trace (dB), spectra, automation lanes, the fade curves
-and the Sampler's envelope overlay (both are drawn from the bottom edge on their own 0..1 axis).
+and the Sampler's envelope overlay (both are drawn from the bottom edge on their own 0..1 axis); overlays that show a gain (fades, envelopes, the Wummsgeber's shape) keep their own linear 0-to-1 scale over the plot and are not bent by the waveform law (Bram 2026-11-28).
 
 ## `src/ui/` beyond the five regions
 
