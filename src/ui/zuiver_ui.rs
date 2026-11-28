@@ -537,7 +537,8 @@ fn draw_character_pane(
         ),
         (
             "Vibrato",
-            "Vibrato: how much of the sung vibrato is kept around the corrected centre",
+            "Vibrato: how much of the sung vibrato is kept around the corrected centre. 0 %: the \
+             pitch is pulled fully to the note; raise it to keep your vibrato",
         ),
         (
             "Hold",
@@ -614,7 +615,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Glide", 0.0, 400.0, 25.0),
         ("Amount", 0.0, 100.0, 100.0),
         ("Humanize", 0.0, 100.0, 0.0),
-        ("Vibrato", 0.0, 100.0, 100.0),
+        ("Vibrato", 0.0, 100.0, 0.0),
         ("Hold", 0.0, 100.0, 30.0),
         ("Voice", -6.0, 6.0, 0.0),
         ("MIDI", 0.0, 1.0, 1.0),

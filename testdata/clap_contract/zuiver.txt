@@ -23,9 +23,9 @@ params 10
   #3 id=3 name="Humanize" module="" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0%" / "0%" / "100%"
      text_to_value(text(default)) = 0.0
-  #4 id=4 name="Vibrato" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 100.0
+  #4 id=4 name="Vibrato" module="" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "0%" / "0%" / "100%"
+     text_to_value(text(default)) = 0.0
   #5 id=5 name="Hold" module="" min=0.0 max=100.0 default=30.0 flags=0x20 value=30.0
      text min/default/max: "0%" / "30%" / "100%"
      text_to_value(text(default)) = 30.0
@@ -43,11 +43,11 @@ params 10
      text_to_value(text(default)) = 0.0
 state_default 92 bytes
     5249555a020000000a0000000000000000d49a40000000000000394000000000
-    00005940000000000000000000000000000059400000000000003e4000000000
+    00005940000000000000000000000000000000000000000000003e4000000000
     00000000000000000000f03f0000000000406f400000000000000000
 state_after_first_min_last_max 92 bytes
     5249555a020000000a0000000000000000000000000000000000394000000000
-    00005940000000000000000000000000000059400000000000003e4000000000
+    00005940000000000000000000000000000000000000000000003e4000000000
     00000000000000000000f03f0000000000406f40000000000000f03f
 process(silence) 2
 process(silence) after reset 2

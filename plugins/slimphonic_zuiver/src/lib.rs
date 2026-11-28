@@ -71,7 +71,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Glide", 0.0, 400.0, 25.0),
     ParamSpec::new("Amount", 0.0, 100.0, 100.0),
     ParamSpec::new("Humanize", 0.0, 100.0, 0.0),
-    ParamSpec::new("Vibrato", 0.0, 100.0, 100.0),
+    ParamSpec::new("Vibrato", 0.0, 100.0, 0.0),
     ParamSpec::new("Hold", 0.0, 100.0, 30.0),
     ParamSpec::new("Voice", -6.0, 6.0, 0.0),
     ParamSpec::switch("MIDI", true),

@@ -3325,9 +3325,8 @@ Open decisions for the owner (Backlog, `plans/20261109.Backlog.md`):
   at the floor, 5 ms at 200 Hz). Recommended R1+R2+R3, not built.
 - **Voice comb (the Character parameter, renamed Voice 2026-11-28):** +-3 dB at +6 in Fast; taper each grain to zero at +-P_in and divide by the
   window sum; also trims about 2 ms of latency. Recommended, not built.
-- **Vibrato and Glide (the Speed parameter, renamed Glide 2026-11-28):** at the default Vibrato 100 only the slow centre (3 Hz split) is corrected,
-  so Glide below about 150 ms changes little and a scoop into a note passes as wobble. Options: lower
-  the default, treat only a 4 to 8 Hz oscillation as vibrato (recommended), or leave.
+- **Vibrato and Glide (the Speed parameter, renamed Glide 2026-11-28):** at Vibrato 100 only the slow centre (3 Hz split) is corrected,
+  so Glide below about 150 ms changes little and a scoop into a note passes as wobble. Decided (Bram 2026-11-28): the default is 0, the method stays.
 - **Arrival trade-off:** a quick centre makes a singer arriving 40 cents off settle in 25 to 30 ms
   (was 85 to 168) but note changes got rougher in the sung-line test (the four loosened bounds:
   Fast 18 and 14 cents, Precise 38 and 25); revert recipe in the Backlog.

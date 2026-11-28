@@ -79,7 +79,7 @@ pub struct CorrectionParams {
 
 impl CorrectionParams {
     /// From the parameters' own units (ms and percent); a non-finite value is the knob at 0
-    /// (Glide, Amount, Humanize, Hold) or at its default (Vibrato 100).
+    /// (Glide, Amount, Humanize, Hold) or at 100 (the vibrato kept).
     pub fn new(
         notes: u32,
         glide_ms: f32,

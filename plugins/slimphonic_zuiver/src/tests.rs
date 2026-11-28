@@ -160,7 +160,7 @@ const TABLE: [(&str, f64, f64, f64, bool, bool); 10] = [
     ("Glide", 0.0, 400.0, 25.0, false, true),
     ("Amount", 0.0, 100.0, 100.0, false, true),
     ("Humanize", 0.0, 100.0, 0.0, false, true),
-    ("Vibrato", 0.0, 100.0, 100.0, false, true),
+    ("Vibrato", 0.0, 100.0, 0.0, false, true),
     ("Hold", 0.0, 100.0, 30.0, false, true),
     ("Voice", -6.0, 6.0, 0.0, false, true),
     ("MIDI", 0.0, 1.0, 1.0, true, true),

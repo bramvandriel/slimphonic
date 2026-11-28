@@ -118,8 +118,10 @@ Known limits, for a maintainer not to rediscover:
   stays low because the note choice jumps by semitones; a slew limit on the applied cents is the
   owner's decision.
 - Voice (was Character) above 0 in Fast colours the sound: a comb of about +-3 dB at +6 (0.5 dB at +3).
-- At the default Vibrato 100 only the slow centre (3 Hz split) is corrected, so Glide below about
-  150 ms changes little: an open design question for the owner (Backlog, "M4").
+- The default Vibrato is 0 (owner, 2026-11-28), so Glide acts on the whole pitch; at Vibrato 100 only
+  the slow centre (3 Hz split) is corrected and Glide below about 150 ms changes little. A sung
+  +-30 cent vibrato at 6 Hz comes out at 12.7 of 60 cents peak to peak in Fast and 22.9 in Precise
+  (its 700 cents/s limit) at the defaults.
 
 ## The Slim Piano: its sounds
 

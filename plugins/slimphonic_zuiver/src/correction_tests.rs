@@ -29,7 +29,7 @@ const DEFAULTS: Knobs = Knobs {
     speed: 25.0,
     amount: 100.0,
     humanize: 0.0,
-    vibrato: 100.0,
+    vibrato: 0.0,
     hold: 30.0,
 };
 
@@ -75,7 +75,9 @@ fn run_at(
     max_cents: f32,
     pitch_at: impl Fn(f64) -> f64,
 ) -> Vec<Hop> {
-    run_gapped(rate, seconds, notes, k, max_cents, |t| Some(pitch_at(t)))
+    run_gapped(rate, seconds, notes, k, max_cents, f32::INFINITY, |t| {
+        Some(pitch_at(t))
+    })
 }
 
 /// As [`run_at`], with `None` from `pitch_at` an unvoiced estimate (a gap in the voice).
@@ -85,6 +87,7 @@ fn run_gapped(
     notes: u16,
     k: Knobs,
     max_cents: f32,
+    max_cents_per_s: f32,
     pitch_at: impl Fn(f64) -> Option<f64>,
 ) -> Vec<Hop> {
     let p = params(notes, k);
@@ -109,8 +112,14 @@ fn run_gapped(
                 rms: 0.1,
             };
             let followed = follow.step(&e, p.notes, p.notes, p.hold);
-            let applied =
-                correction.step(frame, rate as f32, &followed, &p, max_cents, f32::INFINITY);
+            let applied = correction.step(
+                frame,
+                rate as f32,
+                &followed,
+                &p,
+                max_cents,
+                max_cents_per_s,
+            );
             Hop {
                 t,
                 pitch,
@@ -244,7 +253,7 @@ fn a_target_change_under_a_steady_voice_glides_over_speed() {
 
 #[test]
 fn speed_zero_is_hard_tune() {
-    // Vibrato, Hold and Amount at their defaults (Vibrato 100, Hold 30): the output sits on
+    // Vibrato, Hold and Amount at their defaults (Vibrato 0, Hold 30): the output sits on
     // the target within a cent at every hop, vibrato, flatness and note change included.
     let k = Knobs {
         speed: 0.0,
@@ -340,7 +349,10 @@ fn note_step_has_no_overshoot() {
 fn a_slide_over_a_tenth_of_a_second_overshoots_by_less_than_the_vibrato() {
     // The slower the singer's move, the more of it the 3 Hz centre lags behind: measured, and
     // held to a third of a semitone beyond the target at Vibrato 100.
-    let k = DEFAULTS;
+    let k = Knobs {
+        vibrato: 100.0,
+        ..DEFAULTS
+    };
     let hops = run(3.0, A_AND_B, k, |t| move_pitch(t, A3, B3, 1.5, 0.1));
     let over = hops
         .iter()
@@ -391,6 +403,32 @@ fn output_swing(vibrato_pct: f32) -> f64 {
 }
 
 #[test]
+fn the_default_vibrato_is_0_and_a_sung_vibrato_is_mostly_pulled_to_the_note() {
+    // A new instance has Vibrato 0; +-30 cents at 6 Hz (60 cents peak to peak) at Glide 25 and
+    // the defaults comes out at a small share of that (measured 12.7 Fast, 22.9 Precise): Precise's
+    // 700 cents/s limit follows a 6 Hz swing less closely than Fast, so its share is larger.
+    assert_eq!(
+        crate::PARAM_SPECS[crate::PARAM_VIBRATO as usize].default,
+        0.0
+    );
+    assert_eq!(DEFAULTS.vibrato, 0.0);
+    let swing = |max_cents, per_s| {
+        let hops = run_gapped(48_000, 4.0, ONLY_A, DEFAULTS, max_cents, per_s, |t| {
+            Some(A3 - 0.1 + vibrato(t, 30.0))
+        });
+        let tail = last_second(&hops);
+        let hi = tail.iter().map(|h| h.out()).fold(f64::MIN, f64::max);
+        let lo = tail.iter().map(|h| h.out()).fold(f64::MAX, f64::min);
+        (hi - lo) * 100.0
+    };
+    let fast = swing(FAST_MAX_CENTS, f32::INFINITY);
+    let precise = swing(PRECISE_MAX_CENTS, PRECISE_MAX_CENTS_PER_S);
+    println!("default Vibrato 0, Glide 25: output swing Fast {fast:.1}, Precise {precise:.1} cents of 60 sung");
+    assert!(fast <= 0.3 * 60.0, "Fast {fast}");
+    assert!(precise <= 0.5 * 60.0, "Precise {precise}");
+}
+
+#[test]
 fn vibrato_100_keeps_the_singers_vibrato_and_0_flattens_it() {
     let (kept, half, flat) = (output_swing(100.0), output_swing(50.0), output_swing(0.0));
     println!(
@@ -437,6 +475,7 @@ fn humanize_slows_long_notes_only() {
         let k = Knobs {
             speed: 100.0,
             humanize,
+            vibrato: 100.0,
             hold: 0.0,
             ..DEFAULTS
         };
@@ -506,9 +545,13 @@ fn the_fast_clamp_holds_at_400_cents_and_precise_has_none() {
 #[test]
 fn the_correction_is_the_same_at_44100_48000_and_96000() {
     let sung = |t: f64| move_pitch(t, A3 - 0.25, B3 + 0.15, 1.0, 0.04) + vibrato(t, 25.0);
+    let k = Knobs {
+        vibrato: 100.0,
+        ..DEFAULTS
+    };
     let by_rate: Vec<Vec<Hop>> = [44_100, 48_000, 96_000]
         .iter()
-        .map(|&rate| run_at(rate, 2.0, A_AND_B, DEFAULTS, FAST_MAX_CENTS, sung))
+        .map(|&rate| run_at(rate, 2.0, A_AND_B, k, FAST_MAX_CENTS, sung))
         .collect();
     // Compare each rate's applied correction with the 48 kHz one at the same instants.
     let at = |hops: &[Hop], t: f64| {
@@ -644,7 +687,7 @@ fn a_note_starting_after_silence_glides_over_speed() {
             hold: 0.0,
             ..DEFAULTS
         };
-        let hops = run_gapped(48_000, 4.0, ONLY_A, k, FAST_MAX_CENTS, |t| {
+        let hops = run_gapped(48_000, 4.0, ONLY_A, k, FAST_MAX_CENTS, f32::INFINITY, |t| {
             ((1.0..2.5).contains(&t) || t >= 3.0).then_some(A3 - 0.4)
         });
         for onset in [1.0, 3.0] {
