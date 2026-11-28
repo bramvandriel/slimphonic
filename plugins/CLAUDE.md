@@ -79,8 +79,8 @@ ring's contract: stamps strictly increase, a frame between two stamps takes the 
 frame no estimate covers (past the newest, before the first, older than the window) reads
 `(1.0, 0.0, false)`; `count` is absolute, so a slot of an earlier lap is never read.
 
-Latency is per Mode and `Mode` is not automatable: Fast 1461 frames (30.4 ms at 48 kHz, the 100 Hz
-floor's period bound), Precise 5120 frames (106.7 ms: one 0.08 s block plus one interval). A Mode
+Latency is per Mode and `Mode` is not automatable: Fast 970 frames (20.2 ms at 48 kHz, the 100 Hz
+floor's mark-search bound; a correction lands up to one output period after the audio it describes), Precise 5120 frames (106.7 ms: one 0.08 s block plus one interval). A Mode
 change restarts the plugin once (`clap.latency` changed). Idle sleep: with no key held, no linger
 running and no latch in a playing song (`MidiTargets::is_idle`) `process` answers
 `CONTINUE_IF_NOT_QUIET`, else `CONTINUE`; a latch sleeps only while stopped (a latched chord that

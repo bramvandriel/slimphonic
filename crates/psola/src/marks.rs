@@ -1,13 +1,20 @@
 //! Pitch marks: where in the input one period ends and the next begins. The next mark is
 //! the last plus the detected period, snapped to the best normalised cross-correlation with
-//! the segment around the last: searched on the tracker's 12 kHz signal, then at full rate.
+//! the segment behind the last (the window ends just past the mark, so a mark can be placed
+//! as soon as the input has reached that): searched on the tracker's 12 kHz signal, then at
+//! full rate.
 
 use crate::history::History;
 
 /// How far the snap may move a mark from last + period, in periods.
 pub(crate) const SNAP_PERIODS: f32 = 0.25;
-/// Half the correlation window, in periods.
+/// Half the correlation window, in periods (the window is `2 * half` long and ends
+/// `CORR_AHEAD_PERIODS` past the mark).
 pub(crate) const CORR_HALF_PERIODS: f32 = 0.4;
+/// How far past the mark the window reaches, in periods: far enough to hold the pulse the mark
+/// sits on (a window ending at the mark would see only what rings before it, and place the
+/// mark by the rounding of that).
+const CORR_AHEAD_PERIODS: f32 = 0.22;
 /// The full-rate pass searches this many lags either side of the coarse winner: the coarse
 /// search steps `decimation` frames, so the true lag lies up to half a step from its winner.
 fn fine_lags(decimation: i64) -> i64 {
@@ -64,19 +71,29 @@ pub(crate) fn corr_half(period: f32) -> i64 {
     ((CORR_HALF_PERIODS * period).round() as i64).max(4)
 }
 
-/// How many frames past a mark the search for the next one reads.
-pub(crate) fn search_reach(period: f32, decimation: usize) -> u64 {
-    ((1.0 + SNAP_PERIODS) * period).ceil() as u64
-        + corr_half(period) as u64
-        + fine_lags(decimation as i64) as u64
-        + decimation as u64
-        + 2
+/// How far past a mark the correlation window ends, in frames.
+fn corr_ahead(period: f32) -> i64 {
+    ((CORR_AHEAD_PERIODS * period).round() as i64).max(2)
 }
 
-/// Normalised cross-correlation of two windows of `2 * half` samples.
+/// How many frames past a mark the search for the next one reads: the correlation windows
+/// end just past the candidate, the recovery rule and the seed look half a period past the nominal
+/// position. `decimated_lag` is the tracker's `decimated_lag_samples`: a decimated sample is
+/// complete that many samples after its frame.
+pub(crate) fn search_reach(period: f32, decimation: usize, decimated_lag: usize) -> u64 {
+    let correlation = ((1.0 + SNAP_PERIODS) * period).ceil() as u64
+        + corr_ahead(period) as u64
+        + fine_lags(decimation as i64) as u64
+        + (decimation * (1 + decimated_lag)) as u64;
+    let recovery = (1.5 * period).ceil() as u64 + 1;
+    correlation.max(recovery) + 2
+}
+
+/// Normalised cross-correlation of two windows of `2 * half` samples; `k` runs from
+/// `-2 * half` to -1, so each window ends just before its own origin.
 fn ncc(a: impl Fn(i64) -> f32, b: impl Fn(i64) -> f32, half: i64) -> f32 {
     let (mut ab, mut aa, mut bb) = (0.0f32, 0.0f32, 0.0f32);
-    for k in -half..half {
+    for k in -2 * half..0 {
         let (x, y) = (a(k), b(k));
         ab += x * y;
         aa += x * x;
@@ -111,7 +128,8 @@ pub(crate) fn next_mark(h: &History, prev: f64, period: f32) -> f64 {
     let dec = h.decimation();
     let half_d = (half / dec).max(2);
     let anchor = prev.round() as i64;
-    let anchor_d = (anchor + dec / 2) / dec;
+    let ahead = corr_ahead(period);
+    let anchor_d = (anchor + dec / 2) / dec + (ahead / dec).max(1);
     // Start at zero: no positive correlation (silence, anti-phase) leaves the nominal mark.
     let mut best = (0.0f32, None);
     for lag in (step - spread) / dec..=(step + spread + dec - 1) / dec {
@@ -129,7 +147,13 @@ pub(crate) fn next_mark(h: &History, prev: f64, period: f32) -> f64 {
         return nominal;
     };
     let coarse = anchor + lag * dec;
-    let score = |c: i64| ncc(|k| h.mono_at(anchor + k), |k| h.mono_at(c + k), half);
+    let score = |c: i64| {
+        ncc(
+            |k| h.mono_at(anchor + ahead + k),
+            |k| h.mono_at(c + ahead + k),
+            half,
+        )
+    };
     let mut fine = (f32::MIN, coarse);
     let reach = fine_lags(dec);
     for c in coarse - reach..=coarse + reach {

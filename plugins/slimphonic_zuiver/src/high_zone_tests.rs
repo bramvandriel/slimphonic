@@ -434,9 +434,13 @@ fn the_shifter_is_built_for_the_trackers_whole_range() {
 }
 
 #[test]
-fn the_fast_latency_is_unchanged() {
+fn the_fast_latency_is_970_frames_at_48_khz_and_20_ms_at_any_rate() {
     let engine = Engine::new(RATE, Mode::Fast);
-    assert_eq!(engine.latency_in(Mode::Fast), 1461);
+    assert_eq!(engine.latency_in(Mode::Fast), 970);
+    for rate in [44_100, 48_000, 96_000] {
+        let frames = Engine::new(rate, Mode::Fast).latency_in(Mode::Fast);
+        assert!(frames as f64 * 1000.0 / f64::from(rate) < 24.0, "{rate} Hz");
+    }
 }
 
 #[test]

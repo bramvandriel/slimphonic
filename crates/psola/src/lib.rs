@@ -20,7 +20,13 @@
 //! failure in debug builds and a zero-filled gap in the coarse mark search in release.
 //! The lookup is asked, in order, about every frame the grains and marks need, so it must be
 //! a pure function of the frame for frames the tracker has already stamped; a frame between
-//! two stamps takes the newer estimate (`pitch_detect`'s module doc).
+//! two stamps takes the newer estimate (`pitch_detect`'s module doc). It is never asked past
+//! the output position less the estimate lag and a hop (`lookup_lag_frames`): a frame the
+//! grains want beyond that holds the estimate at that frame forward, so the correction lands
+//! up to one output period later than the audio it describes, and the latency does not have to
+//! cover the tracker's worst-case lag. That bound depends on the output position alone, never
+//! on how the stream is cut into calls, which keeps the output cut-independent; it is the
+//! newest stamped frame the tracker guarantees at that position.
 //!
 //! Delay of the voiced path: the latency, plus a constant-per-seed offset within plus or
 //! minus half a period, because each output grain takes the mark nearest its nominal input
@@ -92,39 +98,60 @@ fn output_periods(cfg: &Config) -> (f64, f64) {
     ((pmin / r_hi) as f64, (pmax / r_lo).ceil() as f64)
 }
 
-/// The frames the newest estimate trails the newest input by, hop included.
+/// The frames the newest estimate trails the newest input by, hop included: a frame at least
+/// this far behind the output position is covered by a stamped estimate, however the stream
+/// is cut into calls.
 fn lookup_lag_frames(cfg: &Config) -> u64 {
     cfg.estimate_lag_frames as u64 + cfg.hop_frames as u64
 }
 
-/// The two bounds the latency is the larger of, in frames: what the lookup needs, and what
-/// the grains' reads need.
-///
-/// A segment starts when the previous grain's centre is output; the next grain's input
-/// centre is then `longest output period` ahead of that moment's input position less the
-/// latency, so the lookup there must already exist (the first bound: that period, the
-/// estimate lag, the cubic's reach). A grain reads `a` times real time past its centre, by
-/// up to the longest output period, from a mark up to half a period plus the snap ahead of
-/// nominal, with the period changing between segments by at most the longest less the
-/// shortest (the second bound).
-fn latency_bounds(cfg: &Config) -> (u64, u64) {
-    let (_, pmax) = cfg.periods();
-    let (l_min, l_max) = output_periods(cfg);
-    let a_max = 2f64.powf(MAX_CHARACTER_ST as f64 / 12.0);
-    let lookup = l_max as u64 + lookup_lag_frames(cfg) + CUBIC_AHEAD;
-    let mark_ahead = ((0.5 + marks::SNAP_PERIODS) * pmax).ceil() as f64;
-    let jitter = UNVOICED_JITTER * UNVOICED_HALF_SECONDS as f64 * cfg.sample_rate as f64;
-    let reads = (mark_ahead.max(jitter) + (a_max - 1.0) * l_max + (l_max - l_min)).ceil() as u64
-        + CUBIC_AHEAD;
-    (lookup, reads)
+/// The terms the latency is the largest of, in frames.
+#[derive(Clone, Copy, Debug)]
+struct LatencyBounds {
+    /// The marks near a grain's nominal input position exist. A segment starts when the
+    /// previous grain's centre is output; the next grain's nominal input centre is then up to
+    /// the longest output period ahead of that moment's input position less the latency. The
+    /// newest mark trails the input by up to `search_reach` (the next one cannot be placed
+    /// sooner), and a mark within `(0.5 + snap)` periods of the position serves it.
+    marks: u64,
+    /// The lookup a grain asks for is already stamped, so the correction is at most one
+    /// output period late (it holds forward from `t - lookup_lag`, see `Shifter::look`).
+    lookup: u64,
+    /// No grain reads past the newest input: a voiced grain's mark is up to `(0.5 + snap)`
+    /// periods ahead of nominal, then it reads `a` times real time up to the longest output
+    /// period; an unvoiced one starts a jitter ahead and reads `a` times real time for half
+    /// its length.
+    reads: u64,
+}
+
+impl LatencyBounds {
+    fn of(cfg: &Config) -> Self {
+        let (_, pmax) = cfg.periods();
+        let (_, l_max) = output_periods(cfg);
+        let a_max = 2f64.powf(MAX_CHARACTER_ST as f64 / 12.0);
+        let mark_ahead = ((0.5 + marks::SNAP_PERIODS) * pmax).ceil() as u64;
+        let reach = marks::search_reach(pmax, cfg.decimation, cfg.decimated_lag_samples);
+        let jitter = UNVOICED_JITTER * UNVOICED_HALF_SECONDS as f64 * cfg.sample_rate as f64;
+        let half = UNVOICED_HALF_SECONDS as f64 * cfg.sample_rate as f64;
+        let voiced = mark_ahead as f64 + (a_max - 1.0) * l_max;
+        let unvoiced = jitter + (a_max - 1.0) * half;
+        LatencyBounds {
+            marks: (l_max as u64 + reach).saturating_sub(mark_ahead) + CUBIC_AHEAD,
+            lookup: lookup_lag_frames(cfg) + CUBIC_AHEAD,
+            reads: voiced.max(unvoiced).ceil() as u64 + CUBIC_AHEAD,
+        }
+    }
+
+    fn latency(&self) -> u64 {
+        self.marks.max(self.lookup).max(self.reads)
+    }
 }
 
 /// The shifter's latency in frames: output frame `t` is input frame `t - latency` at ratio
 /// 1 and Character 0. A pure function of the construction constants, so a plugin reports
 /// exactly what the shifter does.
 pub fn latency_frames(cfg: &Config) -> usize {
-    let (lookup, reads) = latency_bounds(cfg);
-    lookup.max(reads) as usize
+    LatencyBounds::of(cfg).latency() as usize
 }
 
 /// A block's input. Frames count from 0 at the shifter's construction (or `reset`), the same
@@ -214,6 +241,7 @@ pub struct Shifter {
     lookup_lag: u64,
     max_call: usize,
     decimation: usize,
+    decimated_lag: usize,
     crossfade_step: f32,
     unvoiced_half: f64,
     h: History,
@@ -260,6 +288,7 @@ impl Shifter {
             lookup_lag: lookup_lag_frames(&cfg),
             max_call: cfg.max_call_frames,
             decimation: cfg.decimation.max(1),
+            decimated_lag: cfg.decimated_lag_samples,
             crossfade_step: 1.0 / (CROSSFADE_SECONDS * sr),
             unvoiced_half: (UNVOICED_HALF_SECONDS * sr).round() as f64,
             h: History::new(
@@ -361,9 +390,17 @@ impl Shifter {
         self.h.retune(anti_alias(self.a as f32, self.sample_rate));
     }
 
-    /// The lookup at `frame`, sanitised.
-    fn look(&mut self, lookup: Lookup, frame: u64) -> Look {
-        let (ratio, f0, voiced) = lookup(frame);
+    /// The lookup at `frame`, sanitised, while the output is at input frame `t`. A frame the
+    /// tracker has not stamped yet (past `t - lookup_lag`) holds the newest estimate forward:
+    /// the correction for it lands up to one output period late, and the latency does not
+    /// have to cover the tracker's worst-case lag. The clamp depends on `t` alone, never on
+    /// the block, so the lookups (and the output) are the same however the stream is cut.
+    fn look(&mut self, lookup: Lookup, t: u64, frame: u64) -> Look {
+        // Nothing is stamped before the first estimate: unvoiced, the lookup not asked.
+        let (ratio, f0, voiced) = match t.checked_sub(self.lookup_lag) {
+            Some(known) => lookup(frame.min(known)),
+            None => (1.0, 0.0, false),
+        };
         let have_period = f0.is_finite() && f0 > 0.0;
         if have_period {
             self.held_period = (self.sample_rate / f0).clamp(self.pmin, self.pmax);
@@ -381,11 +418,13 @@ impl Shifter {
         }
     }
 
-    /// The next grain of a segment starting at output frame `start`: where its input centre
-    /// nominally is, how long the segment runs, and whether the frame there is voiced.
-    /// `guess` is the segment length the position is first worked out with; extra passes
-    /// settle it when there is no previous segment to take it from.
-    fn plan(&mut self, lookup: Lookup, start: f64, guess: f64, passes: usize) -> Plan {
+    /// The next grain of a segment starting at output frame `start`, the output being at
+    /// input frame `t`: how long the segment runs, where its input centre is, and whether the
+    /// frame there is voiced. `guess` is the segment length the lookup position is first worked
+    /// out with (the previous segment's); extra passes settle it when there is none. The
+    /// centre itself is placed with the segment's own length, so the mark chosen for it is the
+    /// one nearest where the grain's centre really lands.
+    fn plan(&mut self, lookup: Lookup, t: u64, start: f64, guess: f64, passes: usize) -> Plan {
         let mut l = guess.clamp(self.l_min, self.l_max);
         let mut plan = Plan {
             q: 0,
@@ -393,20 +432,26 @@ impl Shifter {
             voiced: false,
             period: self.held_period,
         };
+        let latency = self.latency as f64;
         for _ in 0..passes {
-            let q = start + l - self.latency as f64;
+            let q = start + l - latency;
             if q < 0.0 {
                 return plan;
             }
-            let q = q.round() as u64;
-            let look = self.look(lookup, q);
+            let look = self.look(lookup, t, q.round() as u64);
             l = (look.period as f64 / look.ratio as f64).clamp(self.l_min, self.l_max);
             plan = Plan {
-                q,
+                q: 0,
                 l,
                 voiced: look.voiced,
                 period: look.period,
             };
+        }
+        let q = start + l - latency;
+        if q < 0.0 {
+            plan.voiced = false;
+        } else {
+            plan.q = q.round() as u64;
         }
         plan
     }
@@ -429,11 +474,8 @@ impl Shifter {
     fn extend_marks(&mut self, lookup: Lookup, t: u64) {
         while let Some(prev) = self.marks.last() {
             let prev_frame = prev.ceil() as u64;
-            if t < prev_frame + self.lookup_lag {
-                return;
-            }
-            let period = self.look(lookup, prev_frame).period;
-            if t < prev_frame + search_reach(period, self.decimation) {
+            let period = self.look(lookup, t, prev_frame).period;
+            if t < prev_frame + search_reach(period, self.decimation, self.decimated_lag) {
                 return;
             }
             let next = next_mark(&self.h, prev, period);
@@ -445,7 +487,7 @@ impl Shifter {
         self.extend_marks(lookup, t);
         let tf = t as f64;
         if !self.voiced.active {
-            let plan = self.plan(lookup, tf, self.l_max, 2);
+            let plan = self.plan(lookup, t, tf, self.l_max, 2);
             if plan.voiced {
                 let m = self.choose_mark(plan.q, plan.period);
                 let t_c = tf + plan.l;
@@ -472,7 +514,7 @@ impl Shifter {
         }
         self.voiced.cur = self.voiced.next;
         self.voiced.start = start;
-        let plan = self.plan(lookup, start, finished, 1);
+        let plan = self.plan(lookup, t, start, finished, 1);
         // Grains go on while the voiced stream is still audible (the crossfade out), at the
         // held period and ratio 1.
         if plan.voiced || self.gain > 0.0 {
@@ -535,7 +577,7 @@ impl Shifter {
     /// Moves the crossfade toward the voicing of the input frame now being output.
     fn fade(&mut self, lookup: Lookup, t: u64) {
         let target = match t.checked_sub(self.latency) {
-            Some(frame) if self.voiced.active => self.look(lookup, frame).voiced,
+            Some(frame) if self.voiced.active => self.look(lookup, t, frame).voiced,
             _ => false,
         };
         self.gain = if target {

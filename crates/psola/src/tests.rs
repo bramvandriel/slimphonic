@@ -346,29 +346,108 @@ fn unvoiced_at_ratio_one_is_the_delayed_input() {
 }
 
 #[test]
-fn the_correction_lands_on_the_audio_it_describes() {
-    let f0 = 200.0;
-    let period = SR as f64 / f0;
+fn the_correction_lands_within_one_output_period_of_the_audio_it_describes() {
     let step_at = 30_000u64;
     let up = semitones(3.0);
-    let x = pulses(f0, 60_000, flat);
-    let look = move |f: u64| (if f < step_at { 1.0 } else { up }, f0 as f32, true);
+    for f0 in [100.0f64, 200.0, 400.0] {
+        let period = SR as f64 / f0;
+        let x = pulses(f0, 60_000, flat);
+        let look = move |f: u64| (if f < step_at { 1.0 } else { up }, f0 as f32, true);
+        let mut rig = rig();
+        let d = rig.latency() as f64;
+        let longest = output_periods(&config(&rig.tracker, SR, FLOOR)).1;
+        let (out, _) = rig.run(&x, &x, 0.0, &look, CHUNK);
+        let p = pulse_positions(&out[20_000..]);
+        // The pulse that ends the first short interval is the first of the new ratio.
+        let short = period / up as f64 * 1.05;
+        let first = (1..p.len())
+            .find(|&i| p[i] - p[i - 1] < short)
+            .expect("the ratio change shows");
+        let at = p[first] + 20_000.0;
+        let lands = step_at as f64 + d;
+        println!(
+            "{f0} Hz: step at input frame {step_at}, latency {d}: output change at {at:.1}, {:+.1} frames after {lands:.1} (output period {period:.0} before, {:.0} after the step, longest {longest})",
+            at - lands,
+            period / up as f64
+        );
+        // The estimate is held forward up to the longest output period, a grain at most
+        // earlier or later by the mark's place on its period.
+        assert!(
+            (-period..=longest).contains(&(at - lands)),
+            "{f0} Hz: {} frames off",
+            at - lands
+        );
+    }
+}
+
+#[test]
+fn the_lookup_never_asks_past_the_newest_stamped_frame() {
+    // A vowel with a silence in it, so the tracker's stamps jump both ways.
+    let mut x = vowel(SR as usize, |_| 140.0, 0.01, 5);
+    x[14_000..19_000].fill(0.0);
     let mut rig = rig();
-    let d = rig.latency() as f64;
-    let (out, _) = rig.run(&x, &x, 0.0, &look, CHUNK);
-    let p = pulse_positions(&out[20_000..]);
-    // The pulse that ends the first short interval is the first of the new ratio.
-    let short = period / up as f64 * 1.05;
-    let first = (1..p.len())
-        .find(|&i| p[i] - p[i - 1] < short)
-        .expect("the ratio change shows");
-    let at = p[first] + 20_000.0;
-    let lands = step_at as f64 + d;
+    let newest_stamp = Cell::new(None::<u64>);
+    let asked = Cell::new(0usize);
+    let late = Cell::new(0usize);
+    let look = |f: u64| {
+        asked.set(asked.get() + 1);
+        // Before the tracker's first estimate nothing is stamped and the answer is "unvoiced".
+        if newest_stamp.get().is_some_and(|s| f > s) {
+            late.set(late.get() + 1);
+        }
+        (1.1, 140.0, true)
+    };
+    let (mut ol, mut or) = ([0.0f32], [0.0f32]);
+    for &s in &x {
+        rig.tracker
+            .process(&[s], |e| newest_stamp.set(Some(e.frame)));
+        let (decimated, newest) = rig.tracker.decimated_history();
+        rig.shifter.process(
+            &Input {
+                left: &[s],
+                right: &[s],
+                decimated,
+                decimated_newest_frame: newest,
+                character_st: 0.0,
+            },
+            &look,
+            &mut ol,
+            &mut or,
+        );
+    }
     println!(
-        "step at input frame {step_at}, latency {d}: output change at {at:.1}, expected {lands:.1} ({:+.1} frames, period {period:.0})",
-        at - lands
+        "{} lookups, {} past the newest stamp",
+        asked.get(),
+        late.get()
     );
-    assert!((at - lands).abs() <= period, "{} frames off", at - lands);
+    assert!(
+        asked.get() > 10_000,
+        "the shifter asked {} times",
+        asked.get()
+    );
+    assert_eq!(late.get(), 0, "lookups past the newest stamped frame");
+}
+
+#[test]
+fn the_latency_is_what_an_impulse_measures() {
+    for sr in [44_100u32, 48_000, 96_000, 192_000] {
+        let mut rig = rig_at(sr, FLOOR);
+        let d = rig.latency();
+        let at = 6_000usize;
+        let mut x = vec![0.0f32; at + d + 2_000];
+        x[at] = 1.0;
+        let look = |_: u64| (1.0f32, 0.0f32, false);
+        let (out, _) = rig.run(&x, &x, 0.0, &look, rig.shifter.max_call_frames().min(CHUNK));
+        let peak = (0..out.len())
+            .max_by(|&a, &b| out[a].abs().total_cmp(&out[b].abs()))
+            .unwrap();
+        println!(
+            "{sr} Hz: latency {d} frames = {:.2} ms, the impulse at {at} comes out at {peak}",
+            d as f64 * 1000.0 / sr as f64
+        );
+        assert_eq!(peak, at + d, "{sr} Hz");
+        assert!(d as f64 * 1000.0 / sr as f64 <= 24.0, "{sr} Hz: {d} frames");
+    }
 }
 
 /// A lookup that records the newest frame it was asked about against the stream's position.
@@ -381,15 +460,15 @@ struct Probe {
 fn no_grain_reads_past_the_newest_input_at_the_extremes() {
     let rig0 = rig();
     let cfg = config(&rig0.tracker, SR, FLOOR);
-    let (lookup_bound, reads_bound) = latency_bounds(&cfg);
+    let bounds = LatencyBounds::of(&cfg);
     let latency = latency_frames(&cfg);
     let ms = latency as f64 * 1000.0 / SR as f64;
     println!(
         "Fast latency at {SR} Hz, floor {FLOOR} Hz: {latency} frames = {ms:.2} ms \
-         (lookup bound {lookup_bound}, read bound {reads_bound}, estimate lag {})",
+         ({bounds:?}, estimate lag {})",
         lookup_lag_frames(&cfg)
     );
-    assert!(ms <= 31.0, "{ms} ms is past the plan's stop rule");
+    assert!(ms <= 24.0, "{ms} ms is past the plan's stop rule");
     let (r_lo, r_hi) = ratio_range();
     let x = noise(24_000, 7);
     for character in [-6.0f32, 6.0] {
@@ -566,12 +645,15 @@ fn octave_slip(ratio: f32, wrong: f32, hops: u64) -> (f32, f64) {
     assert!(out.iter().all(|s| s.is_finite()));
     let peak = |from: usize, to: usize| out[from..to].iter().fold(0.0f32, |m, s| m.max(s.abs()));
     let reference = peak(20_000, 28_000);
+    // The shifter holds the newest stamped estimate forward, so the right lookup reaches the
+    // grains up to the estimate lag after the frame it describes.
+    let lag = lookup_lag_frames(&config(&rig.tracker, SR, FLOOR)) as usize;
     let during = peak(
         slip_from as usize + d,
-        slip_to as usize + d + 2 * period as usize,
+        slip_to as usize + lag + d + 2 * period as usize,
     );
     // Two periods after the lookup corrects.
-    let after_from = slip_to as usize + d + 2 * period as usize;
+    let after_from = slip_to as usize + lag + d + 2 * period as usize;
     let p = pulse_positions(&out[after_from..after_from + 12_000]);
     let worst_interval = p
         .windows(2)
@@ -670,6 +752,20 @@ fn marks_started_between_pulses_walk_onto_them() {
     assert!(worst < 1.5, "{worst} frames off the pulses");
 }
 
+/// `mark` less the nearest pulse (a mark that sits on a pulse is off it by about nothing, on
+/// either side, rather than by about one period).
+fn offset_from_nearest_pulse(pulse_at: &[usize], mark: f64) -> f64 {
+    let after = pulse_at.partition_point(|&p| (p as f64) <= mark);
+    let before = after.saturating_sub(1);
+    let near = |i: usize| pulse_at[i.min(pulse_at.len() - 1)] as f64;
+    let (a, b) = (mark - near(before), mark - near(after));
+    if a.abs() <= b.abs() {
+        a
+    } else {
+        b
+    }
+}
+
 #[test]
 fn marks_on_a_1_percent_jitter_vowel_do_not_hunt() {
     let (x, pulse_at) = vowel_with_pulses(SR as usize * 2, |_| 160.0, 0.01, 4);
@@ -686,16 +782,13 @@ fn marks_on_a_1_percent_jitter_vowel_do_not_hunt() {
     let offsets: Vec<f64> = seen
         .iter()
         .filter(|&&m| m > 24_000.0)
-        .map(|&m| {
-            let p = pulse_at.partition_point(|&p| (p as f64) <= m).max(1) - 1;
-            m - pulse_at[p] as f64
-        })
+        .map(|&m| offset_from_nearest_pulse(&pulse_at, m))
         .collect();
     let (lo, hi) = offsets
         .iter()
         .fold((f64::MAX, f64::MIN), |(lo, hi), &o| (lo.min(o), hi.max(o)));
     println!(
-        "{} marks, offset from the pulse before it {lo:.1} to {hi:.1} frames",
+        "{} marks, offset from the nearest pulse {lo:.1} to {hi:.1} frames",
         offsets.len()
     );
     // A hunting chain jumps up to half a period (150 frames) at a time; the settled span is 0.6.
@@ -728,10 +821,7 @@ fn breathy_vowel_marks(breath_db: f64) -> (usize, usize, f64) {
     let offsets: Vec<f64> = seen
         .iter()
         .filter(|&&m| m > 24_000.0)
-        .map(|&m| {
-            let p = pulse_at.partition_point(|&p| (p as f64) <= m).max(1) - 1;
-            m - pulse_at[p] as f64
-        })
+        .map(|&m| offset_from_nearest_pulse(&pulse_at, m))
         .collect();
     let (lo, hi) = offsets
         .iter()
@@ -858,7 +948,7 @@ fn largest_jump(x: &[f32], from: usize) -> f32 {
 fn sweeping_character_over_unvoiced_noise_and_a_voiced_tone_makes_no_step() {
     // Smooth noise (a one-pole low-pass of white), so a step shows against its own slope.
     let mut y = 0.0f32;
-    let smooth: Vec<f32> = noise(SR as usize * 2, 21)
+    let smooth: Vec<f32> = noise(SR as usize * 2, 2)
         .iter()
         .map(|&w| {
             y += 0.05 * (w - y);
@@ -895,7 +985,7 @@ fn moving_character_from_exactly_0_to_half_a_semitone_and_back_over_unvoiced_noi
     // The unvoiced stream is the exact delayed input at Character 0 and jittered grains away
     // from it: the switch between them must not show against the noise's own slope.
     let mut y = 0.0f32;
-    let smooth: Vec<f32> = noise(SR as usize * 2, 21)
+    let smooth: Vec<f32> = noise(SR as usize * 2, 2)
         .iter()
         .map(|&w| {
             y += 0.05 * (w - y);

@@ -54,7 +54,7 @@ const LATCHED_SHARE: f32 = 0.8;
 
 /// Latency of each mode at 48 kHz, rounded, for the Mode hover (the slot reports only the mode
 /// in effect).
-const FAST_LATENCY_MS: u32 = 30;
+const FAST_LATENCY_MS: u32 = 20;
 const PRECISE_LATENCY_MS: u32 = 107;
 
 const FIXED_LABEL: &str = "Fixed";

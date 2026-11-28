@@ -806,8 +806,8 @@ fn output_pitches(out: &[f32], latency: usize) -> Vec<(f64, f64)> {
 
 #[test]
 fn fast_is_untouched_by_the_slew_limit() {
-    // Fast's output bits for the sung line, hashed (FNV-1a), as they were before Precise's
-    // slew limit existed.
+    // Fast's output bits for the sung line, hashed (FNV-1a): only Precise's slew limit is
+    // new to it, so any change here is the shifter's.
     let seconds = LINE_NOTE_SECONDS * LINE.len() as f64 + 0.3;
     let x = vowel_at(SRF, (SRF * seconds) as usize, |t| midi_hz(sung_line(t)));
     let p = plugin();
@@ -825,7 +825,7 @@ fn fast_is_untouched_by_the_slew_limit() {
     let hash = mono(&x, &p).iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
         (h ^ u64::from(v.to_bits())).wrapping_mul(0x0000_0100_0000_01b3)
     });
-    assert_eq!(hash, 0x4ae9_a3f8_af8d_a97e, "{hash:#x}");
+    assert_eq!(hash, 0x4edb_2849_1013_d326, "{hash:#x}");
 }
 
 #[test]

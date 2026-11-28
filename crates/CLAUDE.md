@@ -398,9 +398,14 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   and reseeded where the snapped mark's sample is under half the loudest near it; `history.rs`:
   the sample rings, raw, anti-aliased and the copy of the 12 kHz signal). Output frame `t` shows
   input frame `t - latency` at ratio 1: `latency_frames(&Config)` is one pure function of the
-  constants (lookup bound `Pmax / ratio_min` plus the tracker's estimate lag plus a hop, or the
-  grain reads, whichever is larger): 1461 frames, 30.4 ms at 48 kHz with the 100 Hz floor, and the
-  plugin reports exactly that. The ratio is clamped to +-400 cents where it is read
+  constants (`LatencyBounds`: the largest of the marks term, the longest output period plus the
+  mark search's reach less the half period and a quarter a mark may sit from nominal; the lookup
+  term, the estimate lag plus a hop; and the grain reads): 970 frames, 20.2 ms at 48 kHz with
+  the 100 Hz floor (892 at 44.1, 1935 at 96 kHz), and the plugin reports exactly that. The lookup
+  is never asked past the output position less the estimate lag and a hop: a frame beyond holds
+  that estimate forward, so a correction lands up to one output period (12.6 ms at the floor)
+  late; a grain's mark is chosen once its own segment length is known, and the correlation
+  windows end just past the candidate mark. The ratio is clamped to +-400 cents where it is read
   (`MAX_CORRECTION_CENTS`), Character to +-6 st (`MAX_CHARACTER_ST`, one anti-alias low-pass, grains
   read faster than real time use the filtered copy). Calls are tracker-then-shifter in chunks of at
   most `max_call_frames` (a longer call is a `debug_assert` failure, a zero-filled gap in release).
