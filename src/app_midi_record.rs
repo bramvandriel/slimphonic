@@ -4,7 +4,6 @@
 //! that Stop or a punch-out turns into library clips, in one undo step.
 //! Audio takes keep their own machinery in `app_inputs.rs`.
 
-use crate::app_inputs::record_now_settles;
 use crate::live_events::{CapturedEvent, LiveEvent};
 use crate::midi_clip::{MidiAutomationTarget, MidiNote};
 use crate::midi_take::{wants_midi_take, MidiTake, RecordQuantize};
@@ -34,14 +33,12 @@ impl SlimphonicApp {
     }
 
     /// Whether `lane` records MIDI when the Record button is on: the focus
-    /// track, or one started with "Record now".
+    /// track or a claimed device's.
     pub(crate) fn midi_lane_is_target(&self, lane: u64) -> bool {
         if self.frozen_record_blocker(lane).is_some() {
             return false;
         }
-        self.selection.focus() == Some(lane)
-            || self.takes.midi_record_now.contains(&lane)
-            || self.lane_has_active_claim(lane)
+        self.selection.focus() == Some(lane) || self.lane_has_active_claim(lane)
     }
 
     /// The index of the frozen track that keeps `lane` from recording live MIDI: the lane
@@ -75,34 +72,16 @@ impl SlimphonicApp {
     }
 
     /// The Instrument and Group lanes that will record MIDI but have no
-    /// take yet: the Record button is on and the lane is the target, or it
-    /// was started with "Record now". Their rows pulse like an armed audio
-    /// track.
+    /// take yet: the Record button is on and the lane is the target. Their
+    /// rows pulse like an armed audio track.
     pub(crate) fn will_record_midi_lanes(&self) -> std::collections::HashSet<u64> {
         self.tracks
             .iter()
             .filter(|t| t.kind.records_midi())
             .filter(|t| !self.takes.midi_takes.contains_key(&t.id))
-            .filter(|t| {
-                midi_lane_will_record(
-                    self.midi_lane_is_target(t.id),
-                    self.recording,
-                    self.takes.midi_record_now.contains(&t.id),
-                )
-            })
+            .filter(|t| self.recording && self.midi_lane_is_target(t.id))
             .map(|t| t.id)
             .collect()
-    }
-
-    /// An Instrument or Group track's "Record now": it records whatever
-    /// plays into it from here, with the transport started.
-    pub(crate) fn record_midi_now(&mut self, track_id: u64) {
-        if let Some(idx) = self.frozen_record_blocker(track_id) {
-            self.refuse_if_frozen(idx);
-            return;
-        }
-        self.takes.midi_record_now.insert(track_id);
-        self.start_transport_for_recording();
     }
 
     /// Once a frame: feeds the captured events to the takes, starts the
@@ -129,23 +108,15 @@ impl SlimphonicApp {
             .midi_takes
             .keys()
             .copied()
-            .filter(|lane| {
-                !playing || (!self.recording && !self.takes.midi_record_now.contains(lane))
-            })
+            .filter(|_| !playing || !self.recording)
             .collect();
         if stop_edge || punch_out || !ending.is_empty() {
-            let was_recording = self.recording
-                || self.takes.midi_saw_recording
-                || !self.takes.midi_record_now.is_empty();
+            let was_recording = self.recording || self.takes.midi_saw_recording;
             self.finish_recording(ending, was_recording && (stop_edge || punch_out));
         }
         self.takes.midi_saw_playing = playing;
         self.takes.midi_saw_recording = self.recording;
 
-        let transport_running = playing || self.audio.as_ref().is_some_and(|a| a.is_counting_in());
-        if record_now_settles(transport_running, self.takes.midi_take_running()) {
-            self.takes.midi_record_now.clear();
-        }
         if let Some(audio) = &self.audio {
             audio.set_take_flags(self.takes.take_running(), self.takes.midi_take_running());
         }
@@ -233,7 +204,6 @@ impl SlimphonicApp {
             self.recording,
             self.playing,
             self.midi_lane_is_target(event.lane),
-            self.takes.midi_record_now.contains(&event.lane),
         );
         if !(accepts && wants) {
             self.takes
@@ -460,11 +430,6 @@ impl SlimphonicApp {
                 });
         }
     }
-}
-
-/// Whether a lane without a take yet is about to record MIDI.
-pub(crate) fn midi_lane_will_record(is_target: bool, record_on: bool, record_now: bool) -> bool {
-    record_now || (is_target && record_on)
 }
 
 /// Whether the transport button row says "Overdub": a MIDI take runs in
@@ -800,42 +765,6 @@ mod midi_record_tests {
         let notes = lane_notes(&app, 0);
         assert!(notes.contains(&(64, 0.0, 2.0)), "{notes:?}");
         assert!(notes.contains(&(60, 1.0, 1.5)), "{notes:?}");
-    }
-
-    #[test]
-    fn record_now_makes_the_track_a_target() {
-        let (mut app, lane) = recording_app();
-        let other = app.add_empty_instrument_track();
-        let other_id = app.tracks[other].id;
-        app.selection = crate::Selection::single(lane);
-        app.recording = false;
-        feed(&mut app, &[event(other_id, on(60), 4.0)]);
-        assert!(app.takes.midi_takes.is_empty(), "record off, not a target");
-        app.recording = true;
-        feed(
-            &mut app,
-            &[event(other_id, off(60), 4.2), event(other_id, on(60), 4.5)],
-        );
-        assert!(
-            app.takes.midi_takes.is_empty(),
-            "record on, but not the focus"
-        );
-        app.recording = false;
-        app.takes.midi_record_now.insert(other_id);
-        assert!(app.midi_lane_is_target(other_id));
-        feed(
-            &mut app,
-            &[event(other_id, off(60), 4.6), event(other_id, on(62), 5.0)],
-        );
-        assert!(app.takes.midi_takes.contains_key(&other_id));
-        app.update_midi_recording();
-        assert!(
-            app.takes.midi_takes.contains_key(&other_id),
-            "record now outlives the button"
-        );
-        assert!(app.takes.midi_record_now.contains(&other_id));
-        stop(&mut app);
-        assert!(app.takes.midi_record_now.is_empty(), "settled once stopped");
     }
 
     #[test]

@@ -186,8 +186,8 @@ conversation, not ad hoc descriptions like "the left panel":
   bars end; there is no reorder handle, a track drags by its background,
   name or a Bus's placeholder lane, never from an empty lane of a track
   with clips, which a later box selection takes), two small
-  knobs side by side, Pan then Input gain (Instrument, never a Midi track, and a Recording
-  track with an input; every pan knob reads -100 % .. +100 %; the input stage, `audio::input_stage_gains`, the
+  knobs side by side, Pan then Input gain (Instrument only: the record level of a Recording
+  track is the input dialog's Gain, Bram 2026-11-28; every pan knob reads -100 % .. +100 %; the input stage, `audio::input_stage_gains`, the
   Mixer's `pan_law` normalized to unity at the center), name (a button —
   clicking opens whatever picker/editor/rename that kind's name button
   means, per `draw_track_name_button`), mute/solo (not on Automation),
@@ -369,8 +369,7 @@ conversation, not ad hoc descriptions like "the left panel":
   track, or an Instrument/Group that is the focus or claims a device while Record is on, or has "Record
   now"); once a take runs it draws the growing take box (`take_box_rect`) and, for MIDI, the note
   silhouette (`note_silhouette_rects`), the same shapes for both media. "Overdub" is labelled on a
-  looping MIDI take. The Instrument and Group name menu has "Record now" (`docs/session-model.md`,
-  "Takes").
+  looping MIDI take.
 - **Mixer** (`SidePanel::right`, id `"mixer"`, `ui/mixer.rs`) — fixed
   width, always visible. One row per track, vertically aligned with the
   Tracks region's rows: both panes place every row from the one layout

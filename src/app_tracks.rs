@@ -569,8 +569,7 @@ impl SlimphonicApp {
     /// The table live notes are routed by (a MIDI keyboard, the computer
     /// keyboard), built once a frame. The pool is the focus track's MIDI
     /// destination (so only a track that takes MIDI clips gets live notes,
-    /// and a Group plays as its clips do) plus every "Record now" track's;
-    /// a track with a claim is never in the pool and hears its claims only.
+    /// and a Group plays as its clips do); a track with a claim is never in the pool and hears its claims only.
     /// While `live_effect_target` has one, it replaces the focus track in the pool.
     pub(crate) fn live_routes(&self) -> crate::midi::routing::LiveRoutes {
         use crate::midi::routing::{Destination, LiveRoutes};
@@ -581,14 +580,8 @@ impl SlimphonicApp {
         };
         let effect = self.live_effect_target();
         let focus = self.selection.focus().filter(|_| effect.is_none());
-        let lanes = focus.into_iter().chain(
-            self.tracks
-                .iter()
-                .map(|t| t.id)
-                .filter(|id| self.takes.midi_record_now.contains(id)),
-        );
         let mut pool: Vec<Destination> = effect.into_iter().map(Destination::slot).collect();
-        for lane in lanes {
+        for lane in focus.into_iter() {
             let is_group = self
                 .tracks
                 .iter()

@@ -341,9 +341,6 @@ impl InputCapture for DeviceTap {
     fn drift_fit(&self) -> Option<DriftFit> {
         self.owner.device.timing.fit()
     }
-    fn peak(&self) -> f32 {
-        self.core.peak()
-    }
     fn take_peak_hold(&self) -> f32 {
         self.core.take_peak_hold()
     }

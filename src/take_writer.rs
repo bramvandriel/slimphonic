@@ -549,9 +549,6 @@ pub(crate) mod tests {
                 output_clock: None,
             }
         }
-        fn peak(&self) -> f32 {
-            0.0
-        }
         fn discard_monitor(&self) {}
         fn losses(&self) -> crate::audio_input::InputLosses {
             Default::default()

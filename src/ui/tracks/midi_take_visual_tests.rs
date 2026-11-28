@@ -31,9 +31,10 @@ fn pulse_shows_for_a_track_that_will_record_midi_stopped_or_playing() {
     assert!(!app.will_record_midi_lanes().contains(&id), "a take runs");
     app.takes.midi_takes.clear();
     app.recording = false;
-    app.takes.midi_record_now.insert(other_id);
-    let lanes = app.will_record_midi_lanes();
-    assert!(lanes.contains(&other_id) && !lanes.contains(&id));
+    assert!(
+        app.will_record_midi_lanes().is_empty(),
+        "no pulse without Record"
+    );
 }
 
 #[test]

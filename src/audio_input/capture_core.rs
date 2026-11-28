@@ -175,9 +175,8 @@ pub(crate) struct CaptureCore {
     sample_rate: u32,
     pub(crate) monitor: rt_handoff::SpscRing,
     pub(super) take: rt_handoff::SpscRing,
-    peak: AtomicF32,
     /// The largest block peak since the GUI last took it (`take_peak_hold`):
-    /// a frame at 60 Hz sees only the latest block's `peak`. Blocks inside
+    /// a frame at 60 Hz would see only the latest block's. Blocks inside
     /// [`PEAK_SETTLE_TENTHS`] of the capture's opening are left out.
     peak_hold: AtomicF32,
     /// Frames of the settling time still to pass (producer-only; atomic for `Sync`).
@@ -245,7 +244,6 @@ impl CaptureCore {
             sample_rate: sample_rate.max(1),
             monitor: rt_handoff::SpscRing::new(monitor_samples),
             take: rt_handoff::SpscRing::new(take_samples),
-            peak: AtomicF32::new(0.0),
             peak_hold: AtomicF32::new(0.0),
             settle_frames_left: AtomicU64::new(sample_rate as u64 * PEAK_SETTLE_TENTHS / 10),
             alive,
@@ -275,7 +273,7 @@ impl CaptureCore {
 
     /// Producer (the capture thread): one captured block, `raw` holding
     /// `source_channels` interleaved channels, into the monitor ring and
-    /// the peak readout. Allocation-free: `buf` has room for the block.
+    /// the held peak. Allocation-free: `buf` has room for the block.
     pub(crate) fn produce_monitor(&self, raw: &[f32], source_channels: usize, buf: &mut Vec<f32>) {
         buf.clear();
         let mut peak = 0.0f32;
@@ -285,7 +283,6 @@ impl CaptureCore {
             buf.push(l);
             buf.push(r);
         }
-        self.peak.set(peak);
         let settling = self.settle_frames_left.load(Ordering::Relaxed);
         if settling > 0 {
             let frames = (raw.len() / source_channels.max(1)) as u64;
@@ -495,10 +492,6 @@ impl CaptureCore {
         self.take.discard(self.take.queued());
     }
 
-    pub(crate) fn peak(&self) -> f32 {
-        self.peak.get()
-    }
-
     /// The largest block peak since the last call.
     pub(crate) fn take_peak_hold(&self) -> f32 {
         self.peak_hold.swap(0.0)
@@ -656,7 +649,6 @@ mod tests {
         let mut buf = Vec::with_capacity(16);
         core.produce_monitor(&[0.2, -0.5, 0.1], 1, &mut buf);
         core.produce_monitor(&[0.05], 1, &mut buf);
-        assert_eq!(core.peak(), 0.05, "the live peak is the latest block's");
         assert_eq!(core.take_peak_hold(), 0.5);
         assert_eq!(core.take_peak_hold(), 0.0);
     }
@@ -673,7 +665,6 @@ mod tests {
         assert_eq!(core.take_peak_hold(), 0.0, "still at the old system volume");
         core.produce_monitor(&[0.8; 10], 1, &mut buf);
         assert_eq!(core.take_peak_hold(), 0.8, "settled");
-        assert_eq!(core.peak(), 0.8, "the live peak was never held back");
     }
 
     /// A writer that stalls long enough to overflow the take ring: the

@@ -60,11 +60,6 @@ impl CountIn {
     pub(crate) fn on_play_press(&self, recording: bool) -> bool {
         self.on_play || (self.on_record && recording)
     }
-
-    /// Whether starting the transport for a take counts in.
-    pub(crate) fn on_record_start(&self) -> bool {
-        self.on_record
-    }
 }
 
 /// How long a page jump eases, in seconds of `ui_time`.
@@ -282,8 +277,6 @@ mod tests {
             "Play alone: not a record count-in"
         );
         assert!(record_only.on_play_press(true));
-        assert!(!play_only.on_record_start());
-        assert!(record_only.on_record_start());
     }
 
     #[test]

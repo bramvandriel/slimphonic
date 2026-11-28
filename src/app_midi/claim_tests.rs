@@ -317,21 +317,6 @@ fn focus_change_keeps_a_claimed_chord_and_releases_pool_notes() {
 }
 
 #[test]
-fn record_now_track_is_a_pool_destination() {
-    crate::settings::with_temp_config_home(|| {
-        let mut app = app_with_ports(&[PAD_PORT]);
-        let (f, r) = (instrument(&mut app, "F"), instrument(&mut app, "R"));
-        focus(&mut app, f);
-        app.takes.midi_record_now.insert(app.tracks[r].id);
-        sync(&app);
-        assert_eq!(app.live_routes().pool.len(), 2);
-        app.midi.receive_from_for_test(PAD, &note_on());
-        assert_eq!(drain(&app, f).len(), 1);
-        assert_eq!(drain(&app, r).len(), 1);
-    });
-}
-
-#[test]
 fn group_fanout_marks_one_recording_copy() {
     let (mut app, group, a, b, _clip) = grouped_pair();
     app.selection = crate::Selection::single(app.tracks[group].id);

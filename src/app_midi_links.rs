@@ -90,12 +90,6 @@ fn percent_of(control: &EffectControl) -> f32 {
 }
 
 impl SlimphonicApp {
-    /// Whether recording is on: the Record button, or a track started with
-    /// "Record now". The MIDI and the automation recorder share it.
-    pub(crate) fn recording_is_on(&self) -> bool {
-        self.recording || !self.takes.midi_record_now.is_empty()
-    }
-
     /// Keeps the running automation takes' end on the playhead.
     pub(crate) fn follow_playhead_for_automation(&mut self) {
         if !self.playing || self.takes.automation_takes.is_empty() {
@@ -306,7 +300,7 @@ impl SlimphonicApp {
             let before = percent_of(&ctl);
             moved.push((link.target, ctl, before, percent));
         }
-        let taking = self.recording_is_on() && self.playing;
+        let taking = self.recording && self.playing;
         if taking {
             self.link_burst = None;
         } else if !moved.is_empty() {
@@ -319,7 +313,7 @@ impl SlimphonicApp {
         for (_, ctl, _, percent) in &moved {
             parameters::apply_edit(ctl, ctl.range.value_at_percent(*percent), false);
         }
-        if self.recording_is_on() && self.playing {
+        if self.recording && self.playing {
             if let Some(beat) = self.beat_at_arrival(event.now_ns) {
                 for (target, control, before, percent) in moved {
                     self.record_knob_move(target, control, before, beat, percent);

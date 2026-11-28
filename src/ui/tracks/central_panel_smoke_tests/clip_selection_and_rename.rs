@@ -477,6 +477,34 @@ fn the_freeze_entries_are_offered_on_the_kinds_that_can_be_frozen() {
     }
 }
 
+/// MIDI is recorded with the Record button and arming only: no kind's name menu starts a take.
+#[test]
+fn the_name_pills_menu_has_no_record_now_entry() {
+    use crate::TrackKind::*;
+    let kinds = [Instrument, Group, Recording, Midi];
+    let (mut app, ctx, _) = empty_instruments(kinds.len());
+    for (track, kind) in app.tracks.iter_mut().zip(kinds) {
+        track.kind = kind;
+    }
+    app.selection = crate::Selection::None;
+    for (i, kind) in kinds.into_iter().enumerate() {
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let texts = right_click_texts(&mut app, &ctx, name_pos(&probe, i));
+        assert!(
+            texts.iter().any(|(t, _)| t == "Delete"),
+            "{kind:?}: the menu is open: {texts:?}"
+        );
+        assert!(!texts.iter().any(|(t, _)| t == "Record now"), "{kind:?}");
+        click_with(
+            &mut app,
+            &ctx,
+            egui::pos2(1190.0, 690.0),
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+        );
+    }
+}
+
 /// A frozen track's menu offers Unfreeze in place of the two Freeze
 /// entries, and Freeze on an empty song says there is nothing to freeze.
 #[test]

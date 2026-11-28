@@ -284,14 +284,13 @@ fn an_effect_without_a_note_input_does_not_take_live_keys() {
 }
 
 #[test]
-fn claims_and_record_now_lanes_are_unchanged() {
+fn claims_are_unchanged() {
     use crate::midi::routing::ClaimAction;
     crate::settings::with_temp_config_home(|| {
         let slot = effect_slot(true);
         let mut app = app();
         let focus = rig(&mut app, &slot);
         let claimant = app.add_empty_instrument_track();
-        let recording = app.add_empty_instrument_track();
         app.selection = crate::Selection::single(app.tracks[focus].id);
         app.apply_claim_action(ClaimAction {
             track_id: app.tracks[claimant].id,
@@ -309,16 +308,10 @@ fn claims_and_record_now_lanes_are_unchanged() {
             slot_events(&slot).is_empty(),
             "a claimed device never reaches the effect"
         );
-        // The computer keyboard is not claimed: it goes to the effect, and a record-now lane too.
-        app.takes.midi_record_now.insert(app.tracks[recording].id);
+        // The computer keyboard is not claimed: it goes to the effect.
         sync(&app);
         app.midi.keyboard().note_on(KEY, 100);
         assert_eq!(slot_events(&slot), vec![on()]);
-        assert_eq!(
-            instrument_events(&app, recording),
-            vec![on()],
-            "record now still plays"
-        );
         assert!(instrument_events(&app, focus).is_empty());
         // The slot's copy is never recorded.
         let routes = app.live_routes();

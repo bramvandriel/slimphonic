@@ -23,6 +23,30 @@ fn a_bound_track_s_live_input_reaches_master() {
     );
 }
 
+/// With no Input knobs on a Recording track, its fader alone sets the monitor level: the live
+/// input at the neutral input stage follows the fader, loudest at 100 and silent at 0.
+#[test]
+fn a_bound_track_s_monitor_follows_its_fader() {
+    let peak_at = |fader: f32| {
+        let track = TrackHandle::new(1);
+        track.set_input(Some(Arc::new(ToneCapture { level: 0.25 })));
+        track.set_routes_to_master(true);
+        track.set_output_gain(fader);
+        let harness = MixHarness::new(vec![track]);
+        harness.playing.store(false, Ordering::Relaxed);
+        // The fader ramps in over the first block.
+        harness.render_block();
+        harness
+            .render_block()
+            .iter()
+            .fold(0.0f32, |m, s| m.max(s.abs()))
+    };
+    let (loud, half, off) = (peak_at(100.0), peak_at(50.0), peak_at(0.0));
+    assert!(loud > 0.01, "the monitor sounds");
+    assert!(half > 0.0 && half < loud, "a lower fader is quieter");
+    assert!(off < 1e-6, "fader at zero is silent");
+}
+
 /// Muting a bound track silences its live input exactly like
 /// everything else on it -- the monitor "switch" is just mute, per
 /// `plans/20260919.AudioInput.md`.

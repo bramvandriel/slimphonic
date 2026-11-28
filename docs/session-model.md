@@ -592,8 +592,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   (or wraps, or is seeked); *Smooth* pins it there every frame; a user scroll
   cancels a running ease; stopping leaves the view. Count-in: On Record / On Play
   and 1 or 2 bars, clicking whether or not the metronome is on (the button only decides the click while the song plays; `toggle_playback` counts in when
-  `on_play`, or `on_record` with Record armed; `start_transport_for_recording` when
-  `on_record`). The metronome itself is mixed after the master chain at -6 dBFS
+  `on_play`, or `on_record` with Record armed). The metronome itself is mixed after the master chain at -6 dBFS
   (`render_master`), delayed by the path plus chain latency so it lands with the
   music; an export never has it.
 - `app_clip_preview.rs` — the standalone clip-audition transport
@@ -1223,8 +1222,8 @@ Notes and controllers from a MIDI device or the computer keyboard reach
 tracks through one route table, never through a per-device target list.
 
 - **The pool.** Every enabled device is in the pool, and the pool is the
-  MIDI destination of the focus track plus that of every "Record now"
-  track (a track claiming a device is left out of it). The computer
+  MIDI destination of the focus track
+  (a track claiming a device is left out of it). The computer
   keyboard is device 1 (`midi::devices::KEYBOARD_INDEX`, channel 0,
   through `KeyboardNotes`), so both keyboard paths and a hardware keyboard
   take the same route.
@@ -1243,8 +1242,7 @@ tracks through one route table, never through a per-device target list.
   carries one recording copy (the first unmuted, unfrozen, unclaimed child,
   tagged with the Group's lane), so a Group clip gets each note once; a frozen
   child drops its live keys uncaptured, so a Group whose every instrument is
-  frozen is refused as a frozen lane is (`frozen_record_blocker`: no take,
-  and Record now says "Unfreeze <first instrument> to edit it"). The MIDI
+  frozen is refused as a frozen lane is (`frozen_record_blocker`: no take). The MIDI
   thread's `routing::route` is pure and only filters that table by device
   and channel; it allocates nothing it did not get.
 - **Held notes.** `midi/held.rs` keeps, per device and channel, the tracks
@@ -1261,7 +1259,7 @@ tracks through one route table, never through a per-device target list.
   stopped (a count-in counts as playing) and the open editor window is an audio-role effect with a
   note port (any chain, Master's included; never a MIDI effect or a plugin without a note
   port), the pool's focus lane goes to that slot (`LiveTarget::Slot`, the slot's own live queue,
-  `Destination::slot`: it plays, never records). Claims and Record now lanes are unchanged, so a
+  `Destination::slot`: it plays, never records). Claims are unchanged, so a
   claiming track keeps hearing its device. The override ends at play start (the live-held notes end
   in that very block, `docs/plugin-hosting.md`, "Notes into an effect"), when the window closes
   and when another editor opens; the instrument's held notes end when the window opens, the
@@ -1325,7 +1323,7 @@ An audio take and a MIDI take are one concept with two media:
 
 | | Audio take | MIDI take |
 |---|---|---|
-| Starts | Record on, playing, an armed Recording track | Record on, playing, the track is a target (focus or claim), or "Record now"; the first event instantiates it |
+| Starts | Record on, playing, an armed Recording track | Record on, playing, the track is a target (focus or claim); the first event instantiates it |
 | Decides | `update_recording` (`app_inputs.rs`) | `wants_midi_take` (`midi_take.rs`), driven by `app_midi_record.rs` |
 | Aligned to | The first frame heard (`take_timing.rs` stamps) | The delivery frame, one block after the key (`CapturedEvent::song_beat`) |
 | Runs | `take_writer` streaming a WAV | Events collected into a `MidiTake`; the clip drawn live |
@@ -1392,9 +1390,7 @@ the lane (a Group's id for a Group), through `push_library_midi_clip`,
 which import shares. Controllers that no link takes go to clip-bound lanes
 of the same clip (`lane_target_for`; CC 1 is `ModWheel`, pitch bend its
 own lane), as automation clips in percent. Per-note expressions (MPE bend, pressure,
-CC74, poly aftertouch) are not lanes: they become curves on the note itself. "Record now" in the Instrument
-and Group name menu starts a take with the Record button off and settles
-when the transport stops (`record_now_settles`). Nothing is quantized on
+CC74, poly aftertouch) are not lanes: they become curves on the note itself. Nothing is quantized on
 input; Alt+Q in the piano roll does that afterwards.
 
 ## Automation

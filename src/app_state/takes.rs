@@ -15,9 +15,6 @@ pub(crate) struct Takes {
     /// The running MIDI takes by the id of the track whose lane gets the
     /// clip (`app_midi_record.rs`), outside the library until Stop.
     pub(crate) midi_takes: std::collections::HashMap<u64, midi_take::MidiTake>,
-    /// Tracks started with "Record now": they record MIDI whatever the
-    /// Record button says, until the transport stops with no take running.
-    pub(crate) midi_record_now: std::collections::HashSet<u64>,
     /// Linked knobs moved during the running take, by parameter
     /// (`app_midi_links.rs`): turned into automation clips at Stop.
     pub(crate) automation_takes:
@@ -60,7 +57,6 @@ impl Takes {
             active_takes: std::collections::HashMap::new(),
             recording_saw_playing: false,
             midi_takes: std::collections::HashMap::new(),
-            midi_record_now: std::collections::HashSet::new(),
             automation_takes: std::collections::HashMap::new(),
             midi_held_before: std::collections::HashMap::new(),
             midi_saw_playing: false,

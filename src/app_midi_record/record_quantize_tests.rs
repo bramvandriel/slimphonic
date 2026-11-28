@@ -451,7 +451,12 @@ fn every_lane_of_a_multi_device_take_is_moved_in_the_same_second_step() {
         app.tracks[other].name = "Bass".to_string();
         let bass = app.tracks[other].id;
         app.selection = crate::Selection::single(lane);
-        app.takes.midi_record_now.insert(bass);
+        app.midi.plug_for_test(&["Pad:Pad MIDI 1 20:0"]);
+        app.apply_claim_action(crate::midi::routing::ClaimAction {
+            track_id: bass,
+            device: crate::midi::DeviceId::new("Pad:Pad MIDI 1"),
+            on: true,
+        });
         let before = app.undo.undo_stack.len();
         let bass_event = |e, beat| CapturedEvent {
             device: 2,

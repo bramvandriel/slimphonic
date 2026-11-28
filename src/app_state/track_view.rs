@@ -48,9 +48,6 @@ pub(crate) struct TrackView {
     /// never drags the other's reading down with it.
     pub(crate) vu_peak_hold_l: metering::PeakHold,
     pub(crate) vu_peak_hold_r: metering::PeakHold,
-    /// VU-meter ballistics for a bound Recording track's input knob (see
-    /// `Track::shows_input_knobs`).
-    pub(crate) input_vu_peak_hold: metering::PeakHold,
     /// The editor window's own undo of its instrument's parameters; kept
     /// across closing and reopening the window, emptied when the
     /// instrument is replaced (`ParamUndo::bind`).
@@ -79,7 +76,6 @@ impl TrackView {
             editor_generation: 0,
             vu_peak_hold_l: hold(),
             vu_peak_hold_r: hold(),
-            input_vu_peak_hold: hold(),
             param_undo: Default::default(),
             pending_preset_drops: Vec::new(),
         }

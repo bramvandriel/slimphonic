@@ -10,16 +10,10 @@ use crate::midi_clip::{
 };
 use std::collections::HashMap;
 
-/// Whether a note-on on a lane starts a take: the transport plays and
-/// either the Record button is on and the lane is a live-input target, or
-/// the lane was started with "Record now".
-pub(crate) fn wants_midi_take(
-    record_on: bool,
-    playing: bool,
-    is_target: bool,
-    record_now: bool,
-) -> bool {
-    playing && ((record_on && is_target) || record_now)
+/// Whether a note-on on a lane starts a take: the transport plays, the
+/// Record button is on and the lane is a live-input target.
+pub(crate) fn wants_midi_take(record_on: bool, playing: bool, is_target: bool) -> bool {
+    playing && record_on && is_target
 }
 
 /// The clip bounds of a take that never wrapped: the bar of its first
@@ -339,15 +333,10 @@ mod tests {
 
     #[test]
     fn wants_midi_take_requires_record_and_target() {
-        assert!(wants_midi_take(true, true, true, false));
-        assert!(!wants_midi_take(false, true, true, false), "record off");
-        assert!(!wants_midi_take(true, false, true, false), "stopped");
-        assert!(!wants_midi_take(true, true, false, false), "not a target");
-        assert!(wants_midi_take(false, true, false, true), "record now");
-        assert!(
-            !wants_midi_take(false, false, false, true),
-            "record now, stopped"
-        );
+        assert!(wants_midi_take(true, true, true));
+        assert!(!wants_midi_take(false, true, true), "record off");
+        assert!(!wants_midi_take(true, false, true), "stopped");
+        assert!(!wants_midi_take(true, true, false), "not a target");
     }
 
     #[test]

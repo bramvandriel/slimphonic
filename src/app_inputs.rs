@@ -277,9 +277,8 @@ fn settle_record_now(arm: ArmState, transport_running: bool, take_running: bool)
 }
 
 /// Whether a "Record now" request is spent: the transport is stopped (no
-/// count-in either) and no take runs any more. Shared by the audio arm and
-/// the MIDI `midi_record_now` set.
-pub(crate) fn record_now_settles(transport_running: bool, take_running: bool) -> bool {
+/// count-in either) and no take runs any more.
+fn record_now_settles(transport_running: bool, take_running: bool) -> bool {
     !transport_running && !take_running
 }
 
@@ -1032,25 +1031,6 @@ impl SlimphonicApp {
                 audio.cancel_count_in();
             }
             self.begin_playing();
-        }
-    }
-
-    /// Starts the transport unconditionally, without `toggle_playback`'s
-    /// stop-side reset-to-zero: "Record now"/an Arm-with-DAW take starts
-    /// wherever the playhead already is, playing or not. A count-in gates this exactly like
-    /// `toggle_playback`'s own start branch: the take only starts once `playing` flips true
-    /// after the count-in finishes (`update_recording` polls it first).
-    pub(crate) fn start_transport_for_recording(&mut self) {
-        if let Some(audio) = &self.audio {
-            if self.playing || audio.is_counting_in() {
-                return;
-            }
-            if self.count_in.on_record_start() {
-                audio.start_count_in(self.count_in.bars);
-                self.transport_start.play_or_pause();
-            } else {
-                self.begin_playing();
-            }
         }
     }
 
@@ -2361,9 +2341,6 @@ pub(crate) mod take_tests {
                 frames_captured: 0,
                 output_clock: None,
             }
-        }
-        fn peak(&self) -> f32 {
-            0.0
         }
         fn sample_rate(&self) -> u32 {
             self.rate

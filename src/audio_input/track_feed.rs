@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 
 use super::capture_core::{take_budget, CaptureCore, History, TakeScratch};
 use super::{InputCapture, InputChannels, InputClock, InputLosses};
-use crate::atomic_value::AtomicF32;
 use crate::lock::LockIgnorePoison;
 
 /// How much routed audio the history keeps, in seconds: a take start the GUI resolves a few
@@ -39,7 +38,6 @@ pub(crate) struct TrackFeed {
     frames: AtomicU64,
     /// `incoming_max_latency` of the receiving track as the last block saw it.
     latency: AtomicU32,
-    peak: AtomicF32,
     /// False once the track let go of it (`release`).
     alive: Arc<AtomicBool>,
 }
@@ -73,7 +71,6 @@ impl TrackFeed {
             }),
             frames: AtomicU64::new(0),
             latency: AtomicU32::new(0),
-            peak: AtomicF32::new(0.0),
             alive,
         }
     }
@@ -105,9 +102,6 @@ impl InputCapture for TrackFeed {
             frames_captured: self.frames.load(Ordering::Acquire),
             output_clock: None,
         }
-    }
-    fn peak(&self) -> f32 {
-        self.peak.get()
     }
     fn sample_rate(&self) -> u32 {
         self.core.sample_rate()
@@ -151,7 +145,6 @@ impl InputCapture for TrackFeed {
         // A block the track skipped (frozen, a missed lock) is silence in the take.
         history.fill_to(out_frame);
         let stereo = self.channels.count() == 2;
-        let mut peak = 0.0f32;
         let mut done = 0;
         while done < frames {
             let n = (frames - done).min(CHUNK_FRAMES);
@@ -164,7 +157,6 @@ impl InputCapture for TrackFeed {
                     ),
                     None => (0.0, 0.0),
                 };
-                peak = peak.max(l.abs()).max(r.abs());
                 if stereo {
                     block.push(l);
                     block.push(r);
@@ -179,7 +171,6 @@ impl InputCapture for TrackFeed {
             .produce_take(history, scratch, take_budget(frames));
         self.frames.store(history.end(), Ordering::Release);
         self.latency.store(latency, Ordering::Relaxed);
-        self.peak.set(peak);
     }
 }
 

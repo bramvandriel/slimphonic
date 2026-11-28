@@ -467,9 +467,6 @@ impl crate::audio_input::InputCapture for ToneCapture {
             output_clock: None,
         }
     }
-    fn peak(&self) -> f32 {
-        self.level
-    }
     fn discard_monitor(&self) {}
     fn losses(&self) -> crate::audio_input::InputLosses {
         Default::default()

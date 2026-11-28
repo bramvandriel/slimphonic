@@ -282,31 +282,18 @@ fn a_group_whose_first_member_is_frozen_is_recorded_through_the_next_which_sound
 }
 
 #[test]
-fn a_group_whose_every_member_is_frozen_is_no_record_target_and_record_now_says_why() {
+fn a_group_whose_every_member_is_frozen_is_no_record_target() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, group, members) = group_of(2);
         for &member in &members {
             freeze(&mut app, member);
         }
-        let first = app
-            .tracks
-            .iter()
-            .find(|t| t.id == members[0])
-            .unwrap()
-            .name
-            .clone();
         let mut rig = Rig::new(app);
         rig.focus(group);
         assert!(!rig.app.midi_lane_is_target(group));
         assert!(
             !rig.app.will_record_midi_lanes().contains(&group),
             "no pulse"
-        );
-        rig.app.record_midi_now(group);
-        assert!(!rig.app.takes.midi_record_now.contains(&group));
-        assert_eq!(
-            rig.app.status.text(),
-            Some(format!("Unfreeze {first} to edit it").as_str())
         );
         rig.send(4.0, &ON);
         rig.send(5.0, &OFF);
@@ -317,20 +304,15 @@ fn a_group_whose_every_member_is_frozen_is_no_record_target_and_record_now_says_
 }
 
 #[test]
-fn a_frozen_instrument_is_no_record_target_and_record_now_says_why() {
+fn a_frozen_instrument_is_no_record_target() {
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
         let idx = app.add_empty_instrument_track();
-        let (lane, name) = (app.tracks[idx].id, app.tracks[idx].name.clone());
+        let lane = app.tracks[idx].id;
         freeze(&mut app, lane);
         let mut rig = Rig::new(app);
         rig.focus(lane);
         assert!(!rig.app.midi_lane_is_target(lane));
-        rig.app.record_midi_now(lane);
-        assert_eq!(
-            rig.app.status.text(),
-            Some(format!("Unfreeze {name} to edit it").as_str())
-        );
         play_one_key(&mut rig, lane);
         assert!(rig.notes_on(lane).is_empty());
     });

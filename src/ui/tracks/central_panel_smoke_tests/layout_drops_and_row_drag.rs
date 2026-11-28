@@ -653,6 +653,45 @@ fn a_ctrl_dragged_set_released_in_the_empty_lanes_takes_every_copy_back() {
     assert_eq!(selected, set);
 }
 
+/// A Recording track, bound to an input or not, has no Input gain or Input pan knob in its
+/// header (its record level is the input dialog's Gain); an Instrument track has them.
+#[test]
+fn a_recording_track_shows_no_input_knobs() {
+    let (mut app, path) = populated_app();
+    let recording = app
+        .tracks
+        .iter()
+        .position(|t| t.kind == crate::TrackKind::Recording)
+        .unwrap();
+    app.tracks[recording].audio_input = Some(crate::AudioInputBinding {
+        origin: crate::InputOrigin::Device {
+            source_id: "s".to_string(),
+            source_channels: 2,
+            source_name: None,
+        },
+        channels: crate::audio_input::InputChannels::Stereo(0, 1),
+        display_name: "Test".to_string(),
+        arm: crate::ArmState::Off,
+    });
+    let ctx = crate::fonts::context();
+    layout_at(&mut app, &ctx, 1200.0);
+    let rects_of = |id: u64| -> Option<(egui::Rect, egui::Rect)> {
+        ctx.data(|d| d.get_temp(egui::Id::new(("input_knob_rects", id))))
+    };
+    assert!(!app.tracks[recording].shows_input_knobs());
+    assert!(
+        rects_of(app.tracks[recording].id).is_none(),
+        "no knobs drawn"
+    );
+    let instrument = app
+        .tracks
+        .iter()
+        .find(|t| t.kind == crate::TrackKind::Instrument)
+        .unwrap();
+    assert!(rects_of(instrument.id).is_some(), "an Instrument has them");
+    std::fs::remove_file(path).ok();
+}
+
 /// The two input knobs sit side by side inside the row, Pan first then
 /// Gain (the Mixer's order), right-aligned in their column; rows
 /// without them keep the same columns.

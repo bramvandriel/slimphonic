@@ -1440,6 +1440,11 @@ impl SlimphonicApp {
                 ));
                 TrackKind::Instrument
             });
+            // A knob the track does not show must not act: neutral, whatever the file says.
+            if !track.shows_input_knobs() {
+                track.track.set_input_gain(DEFAULT_VOLUME);
+                track.track.set_input_pan(DEFAULT_PAN);
+            }
             // Checked once the hierarchy is settled (`repair_heights`).
             track.height = height_from_data(td.height);
             track.folded = td.folded;
@@ -2185,6 +2190,20 @@ impl SlimphonicApp {
                 parameters::ParameterOwner::MasterEffect(slot_id)
             }
         };
+        // A hidden Input gain / Input pan cannot be automated or linked: dropped, with the
+        // caller's "no longer resolves" line.
+        if let parameters::ParameterOwner::TrackStrip(id) = owner {
+            let hidden = matches!(
+                target.param_index,
+                parameters::strip::INPUT_GAIN | parameters::strip::INPUT_PAN
+            ) && !self
+                .tracks
+                .iter()
+                .any(|t| t.id == id && t.shows_input_knobs());
+            if hidden {
+                return None;
+            }
+        }
         Some(parameters::ParameterId::PluginParam(
             owner,
             target.param_index,

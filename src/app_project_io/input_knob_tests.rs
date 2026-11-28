@@ -95,3 +95,108 @@ fn the_input_knobs_are_listed_for_the_tracks_that_show_them() {
         "Input pan"
     );
 }
+
+/// One track of each kind, all with their input knobs off neutral, a Linked Automation Track
+/// and a controller link aimed at the Recording track's Input gain.
+fn app_with_every_kind_off_neutral() -> SlimphonicApp {
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    app.add_empty_instrument_track();
+    app.add_track(InstrumentKind::Sample);
+    app.add_track(InstrumentKind::Recording);
+    app.add_track(InstrumentKind::Bus);
+    let auto = app.add_automation_track();
+    let recording = app.tracks[2].id;
+    let target = |index| ParameterId::PluginParam(ParameterOwner::TrackStrip(recording), index);
+    app.tracks[auto].automation_targets = vec![target(strip::INPUT_GAIN), target(strip::VOLUME)];
+    app.links.push(crate::midi_links::ControllerLink {
+        device: crate::midi::DeviceId::new("Pad"),
+        channel: 0,
+        cc: 7,
+        target: target(strip::INPUT_PAN),
+        mode: crate::midi_links::LinkMode::Absolute,
+        mode_overridden: false,
+        redetect_after_ns: None,
+        active: true,
+    });
+    for track in &app.tracks[..4] {
+        track.track.set_input_gain(63.0);
+        track.track.set_input_pan(20.0);
+    }
+    app
+}
+
+fn saved_and_reopened(app: &mut SlimphonicApp) -> SlimphonicApp {
+    let dir = std::env::temp_dir().join(format!(
+        "slimphonic_hidden_input_knobs_{}_{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
+    app.save_project(crate::app_state::SaveTier::Manual)
+        .expect("save");
+    let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
+    fresh.open_project(dir.clone()).expect("open");
+    std::fs::remove_dir_all(&dir).ok();
+    fresh
+}
+
+/// An Instrument track is the only kind with the knobs, and the Mixer strip has none.
+#[test]
+fn a_recording_track_shows_no_input_knobs_and_lists_no_parameters_for_them() {
+    let app = app_with_every_kind_off_neutral();
+    let shows: Vec<bool> = app.tracks.iter().map(|t| t.shows_input_knobs()).collect();
+    assert_eq!(shows, [true, false, false, false, false]);
+    let params = parameters::list_parameters(&app.tracks, None);
+    let recording = app.tracks[2].id;
+    let has = |index| {
+        params
+            .iter()
+            .any(|p| p.id == ParameterId::PluginParam(ParameterOwner::TrackStrip(recording), index))
+    };
+    assert!(has(strip::VOLUME) && has(strip::PAN));
+    assert!(!has(strip::INPUT_GAIN) && !has(strip::INPUT_PAN));
+}
+
+#[test]
+fn a_project_with_a_non_neutral_hidden_input_knob_loads_neutral() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = app_with_every_kind_off_neutral();
+        let fresh = saved_and_reopened(&mut app);
+        let knobs: Vec<(f32, f32)> = fresh
+            .tracks
+            .iter()
+            .take(4)
+            .map(|t| (t.track.input_gain(), t.track.input_pan()))
+            .collect();
+        assert_eq!(
+            knobs,
+            [(63.0, 20.0), (100.0, 50.0), (100.0, 50.0), (100.0, 50.0)],
+            "only the Instrument keeps its stored knobs"
+        );
+    });
+}
+
+#[test]
+fn automation_and_links_cannot_target_a_hidden_input_knob() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = app_with_every_kind_off_neutral();
+        let fresh = saved_and_reopened(&mut app);
+        let auto = fresh
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Automation)
+            .unwrap();
+        let recording = fresh.tracks[2].id;
+        assert_eq!(
+            auto.automation_targets,
+            vec![ParameterId::PluginParam(
+                ParameterOwner::TrackStrip(recording),
+                strip::VOLUME
+            )],
+            "the hidden Input gain target is dropped, Volume stays"
+        );
+        assert!(fresh.links.is_empty(), "the link to Input pan is dropped");
+    });
+}

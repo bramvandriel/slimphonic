@@ -292,7 +292,9 @@ Letters are chronological. **Done** (`plans/done/`):
   plus live monitoring mixed into `mix_callback` and, armed, a take
   written by `take_writer.rs` and placed as an ordinary sample clip on
   Stop, at the song position its first frame was heard at (frame-
-  stamped since 2026-10-02, see the JACK entry). Default name "Record";
+  stamped since 2026-10-02, see the JACK entry). Default name "Record"; its header
+  has no Input gain / Input pan knobs (Bram 2026-11-28: the record level is the input
+  dialog's Gain, as on a Samples track; a kind without the knobs keeps them neutral);
   "Record now" (Go wild) always starts the transport at once, with no count-in, and records until Stop, its dialog staying open; while a take runs the song
   doesn't loop. Desktop/application audio (a step 6 the plan documents but
   doesn't build) is still open; the live waveform and loss reporting
@@ -1701,6 +1703,9 @@ Added the same evening: a `manual-link` entry
   Links dialog and knob dot; M2 Latch recording of linked knobs with
   `automation::record_points`/`replace_span`; R4 the docs (`docs/session-model.md`
   "Live input", "Takes", "Controller links").
+  Removed (Bram 2026-11-28): the name menu's "Record now" for MIDI
+  (`record_midi_now`, `Takes::midi_record_now`, `start_transport_for_recording`):
+  the Record button and arming are the one way to record.
   Deviations worth remembering: a track claiming a connected device records
   without the focus (it would otherwise play unrecorded); later-pass-wins is
   pass detection in `record_points` (a drop in the sample beat), not a stable

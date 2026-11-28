@@ -267,9 +267,6 @@ pub trait InputCapture: Send + Sync {
     fn drift_fit(&self) -> Option<crate::clock_drift::DriftFit> {
         None
     }
-    /// Instantaneous input peak (0..~a few, unclamped) for the input
-    /// knob's VU disc.
-    fn peak(&self) -> f32;
     /// The largest block peak since the last call (the Recording dialog's
     /// Level chart; a frame misses most blocks). 0 for a capture without one.
     fn take_peak_hold(&self) -> f32 {

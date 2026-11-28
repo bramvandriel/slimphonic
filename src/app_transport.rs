@@ -219,7 +219,7 @@ impl SlimphonicApp {
         }
     }
 
-    /// A count-in (`toggle_playback`, `start_transport_for_recording`) just finished its
+    /// A count-in (`toggle_playback`) just finished its
     /// bars: starts playback for real, the same way either would have without it.
     pub(crate) fn poll_count_in_finished(&mut self) {
         if self
@@ -1187,27 +1187,6 @@ mod stop_tests {
             assert_eq!(
                 counting, expected,
                 "metronome {metronome}, on_play {on_play}, on_record {on_record}, recording {recording}"
-            );
-        }
-    }
-
-    /// Starting a take counts in with the Record row on, whether or not the metronome is on.
-    #[test]
-    fn count_in_on_record_follows_its_row_whatever_the_metronome_does() {
-        for (metronome, on_record, expected) in [
-            (true, true, true),
-            (true, false, false),
-            (false, true, true),
-            (false, false, false),
-        ] {
-            let (mut app, _driver) = app_on_fake();
-            app.metronome_enabled = metronome;
-            app.count_in.on_record = on_record;
-            app.start_transport_for_recording();
-            assert_eq!(
-                app.audio.as_ref().unwrap().is_counting_in(),
-                expected,
-                "metronome {metronome}, on_record {on_record}"
             );
         }
     }

@@ -153,8 +153,6 @@ pub(super) struct TracksPaneActions {
     pub record_now_for: Option<usize>,
     /// The input dialog's "Stop recording": the main window's Stop.
     pub stop_recording_requested: bool,
-    /// "Record now" on an Instrument or Group track: its id.
-    pub record_midi_now_for: Option<u64>,
     pub refresh_sources_requested: bool,
     /// A track drag released: `(dragged track id, where it lands)`.
     pub track_drop: Option<(u64, crate::track_hierarchy::DropSlot)>,
@@ -312,7 +310,6 @@ impl SlimphonicApp {
             set_input_gain,
             record_now_for,
             stop_recording_requested,
-            record_midi_now_for,
             refresh_sources_requested,
             track_drop,
             group_action,
@@ -482,9 +479,6 @@ impl SlimphonicApp {
         }
         if stop_recording_requested {
             self.stop_all();
-        }
-        if let Some(id) = record_midi_now_for {
-            self.record_midi_now(id);
         }
         if refresh_sources_requested {
             self.refresh_input_sources();

@@ -42,7 +42,7 @@ use crate::clip_placement::{InstanceDragKind, InstanceDragState, PlacedClip};
 use crate::time_signature::TimeSignature;
 use crate::track_layout::{HeightState, HeightStep};
 use crate::{
-    automation, blend_color, instance_notes, metering, name_color, parameters, piano_roll,
+    automation, blend_color, instance_notes, name_color, parameters, piano_roll,
     piano_roll_viewport_id, row_frame, row_prefix_spacer, take_writer, theme, truncate_label,
     AnyPluginInfo, ArmState, AutomationClipInstance, ClipKind, ClipRef, DragPayload,
     InstrumentSlot, MidiClipInstance, SampleClipInstance, SampleLibraryClip, SlimphonicApp, Track,

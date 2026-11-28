@@ -170,14 +170,6 @@ fn a_count_in_that_finishes_never_disarms_a_record_now_track() {
 }
 
 #[test]
-fn the_top_menu_record_start_still_counts_in() {
-    let (mut app, _driver, _idx) = rig("top-record");
-    app.start_transport_for_recording();
-    assert!(counting_in(&app));
-    assert!(!app.playing);
-}
-
-#[test]
 fn the_bus_windows_go_wild_starts_at_once_with_no_count_in() {
     let (mut app, _driver, _idx) = rig("bus");
     let bus = app.add_track(InstrumentKind::Bus);

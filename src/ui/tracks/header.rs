@@ -646,9 +646,7 @@ pub(super) fn draw_height_buttons(
     pressed
 }
 
-/// Input pan beside Input gain (Mixer order), two small knobs in `column`. A
-/// bound Recording track's gain knob carries a VU disc, so incoming
-/// signal and clipping show at all times, armed or not.
+/// Input pan beside Input gain (Mixer order), two small knobs in `column`.
 fn draw_input_knobs(
     ui: &mut egui::Ui,
     i: usize,
@@ -664,31 +662,21 @@ fn draw_input_knobs(
             (pan_rect, gain_rect),
         )
     });
-    let gain_vu = track.track.input_capture().map(|capture| {
-        let held_db = track.view.input_vu_peak_hold.update(
-            metering::dbfs_peak(&[capture.peak()]),
-            ui.input(|inp| inp.stable_dt),
-        );
-        let (fill, clipping, _) = crate::ui::mixer::vu_fill_and_clip(held_db, track_color(track));
-        (fill, clipping)
-    });
     let knobs = [
         (
             pan_rect,
             "track_input_pan",
             parameters::track_input_pan(track),
             &track.track.input_pan_control,
-            None,
         ),
         (
             gain_rect,
             "track_input_gain",
             parameters::track_input_gain(track),
             &track.track.input_gain_control,
-            gain_vu,
         ),
     ];
-    for (rect, salt, param, control, vu) in knobs {
+    for (rect, salt, param, control) in knobs {
         let mut knob_area = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         // A frozen track's input stage is baked into its file.
         let knob = widget_state_scope(
@@ -701,7 +689,7 @@ fn draw_input_knobs(
                     &param,
                     control,
                     INPUT_KNOB_SIZE,
-                    vu,
+                    None,
                 )
             },
         );
@@ -1144,18 +1132,6 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             freeze_menu_for(track),
             |action| row.actions.freeze_action = Some((freeze_targets, action)),
             |ui| {
-                if track.kind.records_midi() {
-                    ui.separator();
-                    if ui
-                        // not a pill: menu entry
-                        .button("Record now")
-                        .on_hover_text("Start the transport and record MIDI played into this track")
-                        .clicked()
-                    {
-                        row.actions.record_midi_now_for = Some(track.id);
-                        ui.close();
-                    }
-                }
                 match track.kind {
                     crate::TrackKind::Instrument => {
                         ui.separator();

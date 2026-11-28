@@ -1186,11 +1186,11 @@ impl Track {
 
     /// Whether the track has an input stage worth trimming, so the Tracks
     /// pane shows its Input gain and Input pan knobs (and automation lists
-    /// them): an Instrument track, or a Recording track with a bound
-    /// input. A Bus's incoming edges carry gains instead.
+    /// them): an Instrument track only. A Bus's incoming edges carry gains
+    /// instead, and a Recording track's record level is the input dialog's
+    /// Gain. A kind without the knobs keeps them neutral (the project load).
     pub(crate) fn shows_input_knobs(&self) -> bool {
         self.kind == TrackKind::Instrument
-            || (self.accepts_audio_input() && self.audio_input.is_some())
     }
 
     /// Adds `target` to an Automation track's targets unless it is there

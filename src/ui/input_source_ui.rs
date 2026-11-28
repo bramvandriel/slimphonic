@@ -1919,9 +1919,6 @@ mod tests {
         fn clock(&self) -> crate::audio_input::InputClock {
             unimplemented!()
         }
-        fn peak(&self) -> f32 {
-            0.0
-        }
         fn take_peak_hold(&self) -> f32 {
             self.peak_hold.swap(0.0)
         }
