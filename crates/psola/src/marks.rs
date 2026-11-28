@@ -1,0 +1,157 @@
+//! Pitch marks: where in the input one period ends and the next begins. The next mark is
+//! the last plus the detected period, snapped to the best normalised cross-correlation with
+//! the segment around the last: searched on the tracker's 12 kHz signal, then at full rate.
+
+use crate::history::History;
+
+/// How far the snap may move a mark from last + period, in periods.
+pub(crate) const SNAP_PERIODS: f32 = 0.25;
+/// Half the correlation window, in periods.
+pub(crate) const CORR_HALF_PERIODS: f32 = 0.4;
+/// The full-rate pass searches this many lags either side of the coarse winner.
+const FINE_LAGS: i64 = 2;
+const MARKS: usize = 8;
+
+/// The newest marks (input frames, fractional), oldest first.
+#[derive(Default)]
+pub(crate) struct Marks {
+    pos: [f64; MARKS],
+    len: usize,
+}
+
+impl Marks {
+    pub fn last(&self) -> Option<f64> {
+        self.len.checked_sub(1).map(|i| self.pos[i])
+    }
+
+    pub fn push(&mut self, mark: f64) {
+        if self.len == MARKS {
+            self.pos.copy_within(1.., 0);
+            self.len -= 1;
+        }
+        self.pos[self.len] = mark;
+        self.len += 1;
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    pub fn nearest(&self, q: f64) -> Option<f64> {
+        self.pos[..self.len]
+            .iter()
+            .copied()
+            .min_by(|a, b| (a - q).abs().total_cmp(&(b - q).abs()))
+    }
+}
+
+/// Half the correlation window in input frames.
+pub(crate) fn corr_half(period: f32) -> i64 {
+    ((CORR_HALF_PERIODS * period).round() as i64).max(4)
+}
+
+/// How many frames past a mark the search for the next one reads.
+pub(crate) fn search_reach(period: f32, decimation: usize) -> u64 {
+    ((1.0 + SNAP_PERIODS) * period).ceil() as u64
+        + corr_half(period) as u64
+        + FINE_LAGS as u64
+        + decimation as u64
+        + 2
+}
+
+/// Normalised cross-correlation of two windows of `2 * half` samples.
+fn ncc(a: impl Fn(i64) -> f32, b: impl Fn(i64) -> f32, half: i64) -> f32 {
+    let (mut ab, mut aa, mut bb) = (0.0f32, 0.0f32, 0.0f32);
+    for k in -half..half {
+        let (x, y) = (a(k), b(k));
+        ab += x * y;
+        aa += x * x;
+        bb += y * y;
+    }
+    let energy = aa * bb;
+    if energy > 1e-20 {
+        ab / energy.sqrt()
+    } else {
+        0.0
+    }
+}
+
+/// The mark after `prev`, one `period` later give or take the snap. The history must hold
+/// `search_reach(period, ..)` frames past `prev`.
+///
+/// The windows sit on whole frames, but the shift that best aligns them is found to a
+/// fraction (a parabola through the correlation peak) and added to `prev` itself, so the
+/// marks follow a period that is not a whole number of frames instead of drifting by the
+/// rounding.
+pub(crate) fn next_mark(h: &History, prev: f64, period: f32) -> f64 {
+    let step = period.round() as i64;
+    let spread = (SNAP_PERIODS * period).round() as i64;
+    let half = corr_half(period);
+    let dec = h.decimation();
+    let half_d = (half / dec).max(2);
+    let anchor = prev.round() as i64;
+    let anchor_d = (anchor + dec / 2) / dec;
+    let mut best = (f32::MIN, None);
+    for lag in (step - spread) / dec..=(step + spread + dec - 1) / dec {
+        let s = ncc(
+            |k| h.decimated_at(anchor_d + k),
+            |k| h.decimated_at(anchor_d + lag + k),
+            half_d,
+        );
+        if s > best.0 {
+            best = (s, Some(lag));
+        }
+    }
+    let nominal = prev + period as f64;
+    let Some(lag) = best.1 else {
+        return nominal;
+    };
+    let coarse = anchor + lag * dec;
+    let score = |c: i64| ncc(|k| h.mono_at(anchor + k), |k| h.mono_at(c + k), half);
+    let mut fine = (f32::MIN, coarse);
+    for c in coarse - FINE_LAGS..=coarse + FINE_LAGS {
+        let s = score(c);
+        if s > fine.0 {
+            fine = (s, c);
+        }
+    }
+    let (peak, c) = fine;
+    let (before, after) = (score(c - 1), score(c + 1));
+    let curve = before - 2.0 * peak + after;
+    let delta = if curve < 0.0 {
+        (0.5 * (before - after) / curve).clamp(-0.5, 0.5) as f64
+    } else {
+        0.0
+    };
+    let spread = spread as f64;
+    (prev + (c - anchor) as f64 + delta).clamp(nominal - spread, nominal + spread)
+}
+
+/// Where a new series of marks starts: the loudest frame within half a period of `q`,
+/// refined to a fraction, so the marks sit on a pulse of the waveform (the Hann window of a
+/// grain is then centred on it) rather than on an arbitrary phase of it.
+pub(crate) fn seed_mark(h: &History, q: f64, period: f32) -> f64 {
+    let centre = q.round() as i64;
+    let half = (period / 2.0).round() as i64;
+    let mut best = (-1.0f32, centre);
+    for i in centre - half..=centre + half {
+        let s = h.mono_at(i).abs();
+        if s > best.0 {
+            best = (s, i);
+        }
+    }
+    let i = best.1;
+    let sign = if h.mono_at(i) < 0.0 { -1.0 } else { 1.0 };
+    let (a, b, c) = (
+        sign * h.mono_at(i - 1),
+        sign * h.mono_at(i),
+        sign * h.mono_at(i + 1),
+    );
+    let curve = a - 2.0 * b + c;
+    let delta = if curve < 0.0 {
+        (0.5 * (a - c) / curve).clamp(-0.5, 0.5) as f64
+    } else {
+        0.0
+    };
+    (i as f64 + delta).max(0.0)
+}

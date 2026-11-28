@@ -1,0 +1,613 @@
+use super::*;
+use pitch_detect::PitchTracker;
+use std::cell::Cell;
+use std::f64::consts::TAU;
+
+#[global_allocator]
+static ALLOCATOR: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
+
+const SR: u32 = 48_000;
+const FLOOR: f32 = 100.0;
+/// Frames per call that keep the tracker's history reaching back to the last call.
+const CHUNK: usize = 1024;
+
+type BoxedLookup = Box<dyn Fn(u64) -> (f32, f32, bool)>;
+
+struct Rig {
+    tracker: PitchTracker,
+    shifter: Shifter,
+}
+
+fn config(tracker: &PitchTracker, sr: u32, floor: f32) -> Config {
+    Config {
+        sample_rate: sr,
+        floor_hz: floor,
+        ceiling_hz: 1000.0,
+        hop_frames: tracker.hop_frames(),
+        decimation: tracker.decimation(),
+    }
+}
+
+fn rig_at(sr: u32, floor: f32) -> Rig {
+    let tracker = PitchTracker::new(sr, floor, 1000.0);
+    let shifter = Shifter::new(config(&tracker, sr, floor));
+    Rig { tracker, shifter }
+}
+
+fn rig() -> Rig {
+    rig_at(SR, FLOOR)
+}
+
+impl Rig {
+    fn latency(&self) -> usize {
+        self.shifter.latency_frames()
+    }
+
+    /// Runs `left`/`right` through in calls of `chunk` frames.
+    fn run(
+        &mut self,
+        left: &[f32],
+        right: &[f32],
+        character_st: f32,
+        lookup: Lookup,
+        chunk: usize,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let (mut ol, mut or) = (vec![0.0; left.len()], vec![0.0; left.len()]);
+        let mut from = 0;
+        while from < left.len() {
+            let to = (from + chunk).min(left.len());
+            let mono: Vec<f32> = (from..to).map(|i| 0.5 * (left[i] + right[i])).collect();
+            self.tracker.process(&mono, |_| {});
+            let (decimated, newest) = self.tracker.decimated_history();
+            self.shifter.process(
+                &Input {
+                    left: &left[from..to],
+                    right: &right[from..to],
+                    decimated,
+                    decimated_newest_frame: newest,
+                    character_st,
+                },
+                lookup,
+                &mut ol[from..to],
+                &mut or[from..to],
+            );
+            from = to;
+        }
+        (ol, or)
+    }
+}
+
+/// A formant-like spectral envelope: three broad peaks over a floor.
+fn envelope(f: f64) -> f64 {
+    let peak = |centre: f64, width: f64, gain: f64| {
+        let x = (f - centre) / (width / 2.0);
+        gain / (1.0 + x * x).sqrt()
+    };
+    0.05 + peak(500.0, 400.0, 1.0) + peak(1500.0, 500.0, 0.6) + peak(2600.0, 600.0, 0.4)
+}
+
+/// A zero-phase pulse train at `f0` whose harmonics follow `shape`, up to 8 kHz.
+fn pulses(f0: f64, frames: usize, shape: impl Fn(f64) -> f64) -> Vec<f32> {
+    let harmonics = ((8000.0 / f0) as usize).max(1);
+    let amps: Vec<f64> = (1..=harmonics)
+        .map(|h| 0.02 * shape(h as f64 * f0))
+        .collect();
+    (0..frames)
+        .map(|n| {
+            let phase = TAU * f0 * n as f64 / SR as f64;
+            amps.iter()
+                .enumerate()
+                .map(|(i, a)| a * ((i + 1) as f64 * phase).cos())
+                .sum::<f64>() as f32
+        })
+        .collect()
+}
+
+fn flat(_: f64) -> f64 {
+    1.0
+}
+
+fn noise(frames: usize, seed: u64) -> Vec<f32> {
+    let mut rng = XorShift64Star::new(seed);
+    (0..frames)
+        .map(|_| 0.5 * rng.next_bipolar() as f32)
+        .collect()
+}
+
+/// Amplitude of the component at `f` Hz in `x`, Hann-windowed.
+fn amplitude_at(x: &[f32], f: f64) -> f64 {
+    let n = x.len();
+    let (mut re, mut im, mut wsum) = (0.0f64, 0.0f64, 0.0f64);
+    for (i, &s) in x.iter().enumerate() {
+        let w = 0.5 - 0.5 * (TAU * i as f64 / n as f64).cos();
+        let phase = TAU * f * i as f64 / SR as f64;
+        re += w * s as f64 * phase.cos();
+        im -= w * s as f64 * phase.sin();
+        wsum += w;
+    }
+    2.0 * re.hypot(im) / wsum
+}
+
+/// Positions (fractional frames) of the pulses in `x`: local maxima above 60 % of the peak.
+fn pulse_positions(x: &[f32]) -> Vec<f64> {
+    let top = x.iter().fold(0.0f32, |m, &s| m.max(s));
+    let mut out = Vec::new();
+    for i in 1..x.len() - 1 {
+        if x[i] > 0.6 * top && x[i] >= x[i - 1] && x[i] > x[i + 1] {
+            let (a, b, c) = (x[i - 1] as f64, x[i] as f64, x[i + 1] as f64);
+            let shift = 0.5 * (a - c) / (a - 2.0 * b + c);
+            out.push(i as f64 + shift);
+        }
+    }
+    out
+}
+
+/// The mean spacing of `p`, by a least-squares line through position against pulse index
+/// (indices from `expected`, so a pulse that fell below the detection threshold is a gap in
+/// the index, not a long interval).
+fn mean_period(p: &[f64], expected: f64) -> f64 {
+    let idx: Vec<f64> = p.iter().map(|x| ((x - p[0]) / expected).round()).collect();
+    let n = p.len() as f64;
+    let (mi, mp) = (idx.iter().sum::<f64>() / n, p.iter().sum::<f64>() / n);
+    let cov: f64 = idx.iter().zip(p).map(|(i, x)| (i - mi) * (x - mp)).sum();
+    let var: f64 = idx.iter().map(|i| (i - mi) * (i - mi)).sum();
+    cov / var
+}
+
+fn cents(measured_hz: f64, expected_hz: f64) -> f64 {
+    1200.0 * (measured_hz / expected_hz).log2()
+}
+
+fn semitones(st: f32) -> f32 {
+    2f32.powf(st / 12.0)
+}
+
+fn db(x: f64) -> f64 {
+    20.0 * x.log10()
+}
+
+#[test]
+fn a_pulse_train_shifted_by_1_and_3_semitones_lands_within_5_cents() {
+    let f0 = 219.7;
+    // A detector is rarely exact: the lookup's f0 is 1 % high, and the output period is the
+    // lookup's period over the ratio, so marks that follow the waveform keep it there.
+    let f0_est = f0 * 1.01;
+    let x = pulses(f0, SR as usize * 3 / 2, flat);
+    let mut worst = 0.0f64;
+    for st in [-3.0f32, -1.0, 1.0, 3.0] {
+        let ratio = semitones(st);
+        let look = move |_: u64| (ratio, f0_est as f32, true);
+        let (out, _) = rig().run(&x, &x, 0.0, &look, CHUNK);
+        let p = pulse_positions(&out[30_000..]);
+        // Marks on the waveform give every period its pulse at full height; marks that
+        // slide against it lose pulses and shrink others.
+        let expected = (out.len() - 30_000) as f64 * ratio as f64 * f0_est / SR as f64;
+        let heights: Vec<f32> = p
+            .iter()
+            .map(|&x| out[x.round() as usize + 30_000])
+            .collect();
+        let top = heights.iter().fold(0.0f32, |m, &h| m.max(h));
+        let low = heights.iter().fold(f32::MAX, |m, &h| m.min(h));
+        println!(
+            "{st:+} st: {} of {expected:.0} pulses, lowest {:.0} % of the highest",
+            p.len(),
+            100.0 * low / top
+        );
+        assert!(
+            p.len() as f64 >= 0.97 * expected,
+            "{st} st: {} pulses",
+            p.len()
+        );
+        assert!(
+            low > 0.9 * top,
+            "{st} st: a pulse at {:.0} %",
+            100.0 * low / top
+        );
+        let period = mean_period(&p, SR as f64 / (f0_est * ratio as f64));
+        let err = cents(SR as f64 / period, f0_est * ratio as f64);
+        println!("{st:+} st: {} pulses, {err:+.3} cents", p.len());
+        worst = worst.max(err.abs());
+    }
+    println!("worst pitch error {worst:.3} cents");
+    assert!(worst < 5.0, "{worst} cents");
+}
+
+/// The harmonics' deviation from `envelope` at `f_out`, in dB, over the steady state.
+fn envelope_deviation(out: &[f32], f_out: f64, f_env: impl Fn(f64) -> f64) -> Vec<f64> {
+    let steady = &out[20_000..44_000];
+    (1..)
+        .map(|h| h as f64 * f_out)
+        .take_while(|&f| f < 4000.0)
+        .map(|f| db(amplitude_at(steady, f) / f_env(f)))
+        .collect()
+}
+
+fn spread(dev: &[f64]) -> f64 {
+    let mut sorted = dev.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let median = sorted[sorted.len() / 2];
+    dev.iter().fold(0.0f64, |m, d| m.max((d - median).abs()))
+}
+
+#[test]
+fn the_spectral_envelope_holds_within_1_5_db_at_ratio_1_06() {
+    let f0 = 150.0;
+    let x = pulses(f0, SR as usize, envelope);
+    let ratio = 1.06f32;
+    let look = move |_: u64| (ratio, f0 as f32, true);
+    let (out, _) = rig().run(&x, &x, 0.0, &look, CHUNK);
+    let dev = envelope_deviation(&out, f0 * ratio as f64, envelope);
+    let worst = spread(&dev);
+    println!(
+        "envelope worst deviation {worst:.3} dB over {} harmonics",
+        dev.len()
+    );
+    assert!(worst < 1.5, "{worst} dB");
+}
+
+#[test]
+fn character_moves_the_envelope() {
+    let f0 = 150.0;
+    let x = pulses(f0, SR as usize, envelope);
+    let look = move |_: u64| (1.0f32, f0 as f32, true);
+    for st in [-6.0f32, 6.0] {
+        let a = semitones(st) as f64;
+        let (out, _) = rig().run(&x, &x, st, &look, CHUNK);
+        // Formants scale by a: harmonic h of the output sits on the envelope at f / a.
+        let moved = spread(&envelope_deviation(&out, f0, |f| envelope(f / a)));
+        let unmoved = spread(&envelope_deviation(&out, f0, envelope));
+        println!("{st:+} st: follows the moved envelope within {moved:.2} dB, the old one {unmoved:.2} dB");
+        // Up, grains read 1.41x as fast and reach the neighbouring pulses at a fifth of their
+        // weight: a comb on the envelope, so up is looser than down.
+        assert!(moved < 5.0, "{st} st: {moved} dB from the moved envelope");
+        assert!(unmoved > moved + 3.5, "{st} st: the envelope did not move");
+    }
+}
+
+#[test]
+fn overlap_add_ripple_is_under_half_a_db_at_character_6() {
+    let dc = vec![0.5f32; SR as usize];
+    for st in [-6.0f32, 6.0] {
+        for ratio in [0.8f32, 1.0, 1.25] {
+            let look = move |_: u64| (ratio, 140.0, true);
+            let (out, _) = rig().run(&dc, &dc, st, &look, CHUNK);
+            let steady = &out[20_000..];
+            let (lo, hi) = steady
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(l, h), &s| (l.min(s), h.max(s)));
+            let ripple = db((hi / lo) as f64);
+            println!("{st:+} st, ratio {ratio}: ripple {ripple:.6} dB");
+            assert!(ripple < 0.5 && lo > 0.0, "ripple {ripple} dB");
+        }
+    }
+}
+
+#[test]
+fn unvoiced_at_ratio_one_is_the_delayed_input() {
+    let l = noise(20_000, 1);
+    let r = noise(20_000, 2);
+    let look = |_: u64| (1.7f32, 0.0f32, false);
+    let mut rig = rig();
+    let d = rig.latency();
+    let (ol, or) = rig.run(&l, &r, 0.0, &look, 53);
+    for t in 0..l.len() {
+        let (el, er) = if t >= d {
+            (l[t - d], r[t - d])
+        } else {
+            (0.0, 0.0)
+        };
+        assert_eq!((ol[t], or[t]), (el, er), "frame {t}");
+    }
+}
+
+#[test]
+fn the_correction_lands_on_the_audio_it_describes() {
+    let f0 = 200.0;
+    let period = SR as f64 / f0;
+    let step_at = 30_000u64;
+    let up = semitones(3.0);
+    let x = pulses(f0, 60_000, flat);
+    let look = move |f: u64| (if f < step_at { 1.0 } else { up }, f0 as f32, true);
+    let mut rig = rig();
+    let d = rig.latency() as f64;
+    let (out, _) = rig.run(&x, &x, 0.0, &look, CHUNK);
+    let p = pulse_positions(&out[20_000..]);
+    // The pulse that ends the first short interval is the first of the new ratio.
+    let short = period / up as f64 * 1.05;
+    let first = (1..p.len())
+        .find(|&i| p[i] - p[i - 1] < short)
+        .expect("the ratio change shows");
+    let at = p[first] + 20_000.0;
+    let lands = step_at as f64 + d;
+    println!(
+        "step at input frame {step_at}, latency {d}: output change at {at:.1}, expected {lands:.1} ({:+.1} frames, period {period:.0})",
+        at - lands
+    );
+    assert!((at - lands).abs() <= period, "{} frames off", at - lands);
+}
+
+/// A lookup that records the newest frame it was asked about against the stream's position.
+struct Probe {
+    now: Cell<u64>,
+    worst_ahead: Cell<i64>,
+}
+
+#[test]
+fn no_grain_reads_past_the_newest_input_at_the_extremes() {
+    let rig0 = rig();
+    let cfg = config(&rig0.tracker, SR, FLOOR);
+    let (lookup_bound, reads_bound) = latency_bounds(&cfg);
+    let latency = latency_frames(&cfg);
+    let ms = latency as f64 * 1000.0 / SR as f64;
+    println!(
+        "Fast latency at {SR} Hz, floor {FLOOR} Hz: {latency} frames = {ms:.2} ms \
+         (lookup bound {lookup_bound}, read bound {reads_bound}, estimate lag {})",
+        lookup_lag_frames(&cfg)
+    );
+    assert!(ms <= 31.0, "{ms} ms is past the plan's stop rule");
+    let (r_lo, r_hi) = ratio_range();
+    let x = noise(24_000, 7);
+    for character in [-6.0f32, 6.0] {
+        for ratio in [r_lo, r_hi] {
+            let probe = Probe {
+                now: Cell::new(0),
+                worst_ahead: Cell::new(i64::MIN),
+            };
+            // Extremes in alternation every hop, voiced at the floor's period.
+            let look = |f: u64| {
+                let ahead = f as i64 - probe.now.get() as i64;
+                probe.worst_ahead.set(probe.worst_ahead.get().max(ahead));
+                let r = if (f / 128).is_multiple_of(2) {
+                    ratio
+                } else {
+                    1.0 / ratio.min(1.0)
+                };
+                (r, FLOOR, true)
+            };
+            let mut rig = rig();
+            for (i, &s) in x.iter().enumerate() {
+                probe.now.set(i as u64);
+                rig.run(&[s], &[s], character, &look, 1);
+            }
+            let late = rig.shifter.reads_past_newest();
+            let ahead = probe.worst_ahead.get();
+            println!(
+                "Character {character:+}, ratio {ratio:.4}: {late} late reads, newest lookup {ahead} frames from now"
+            );
+            assert_eq!(late, 0, "a grain read past the newest input");
+            assert!(
+                ahead <= -(lookup_lag_frames(&cfg) as i64),
+                "a lookup past the estimate lag: {ahead}"
+            );
+        }
+    }
+}
+
+#[test]
+fn whole_and_cut_every_53_and_every_1_frames_are_identical() {
+    let f0 = 180.0;
+    let mut x = pulses(f0, 20_000, envelope);
+    for (s, n) in x.iter_mut().zip(noise(20_000, 3)) {
+        *s += 0.01 * n;
+    }
+    let y: Vec<f32> = x.iter().rev().copied().collect();
+    let look = |f: u64| {
+        let wobble = 1.0 + 0.1 * ((f as f64) / 4000.0).sin() as f32;
+        (wobble, f0 as f32, f % 9000 < 6500)
+    };
+    let whole = rig().run(&x, &y, 3.0, &look, CHUNK);
+    for chunk in [53, 1] {
+        let cut = rig().run(&x, &y, 3.0, &look, chunk);
+        assert!(whole == cut, "chunks of {chunk} differ from the whole");
+    }
+    assert!(whole.0.iter().any(|s| s.abs() > 0.01), "the output sounds");
+}
+
+#[test]
+fn process_never_allocates() {
+    let x = pulses(200.0, 20_000, envelope);
+    let look = |f: u64| (1.1f32, 200.0f32, f % 7000 < 5000);
+    let mut rig = rig();
+    rig.run(&x[..4000], &x[..4000], 2.0, &look, 64);
+    let (mut ol, mut or) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    let before = alloc_counter::thread_alloc_count() + alloc_counter::thread_free_count();
+    for (i, block) in x[4000..].chunks(256).enumerate() {
+        rig.tracker.process(block, |_| {});
+        let (decimated, newest) = rig.tracker.decimated_history();
+        let n = block.len();
+        rig.shifter.process(
+            &Input {
+                left: block,
+                right: block,
+                decimated,
+                decimated_newest_frame: newest,
+                character_st: if i % 2 == 0 { 2.0 } else { -3.0 },
+            },
+            &look,
+            &mut ol[..n],
+            &mut or[..n],
+        );
+    }
+    let after = alloc_counter::thread_alloc_count() + alloc_counter::thread_free_count();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn the_output_stays_finite_and_under_plus_12_db_for_any_ratio_period_and_voicing() {
+    let frames = 30_000;
+    let square: Vec<f32> = (0..frames)
+        .map(|i| if (i / 120) % 2 == 0 { 1.0 } else { -1.0 })
+        .collect();
+    let silence = vec![0.0f32; frames];
+    let tone = pulses(220.0, frames, envelope);
+    let inputs: [(&str, &Vec<f32>); 3] = [
+        ("square", &square),
+        ("silence", &silence),
+        ("pulses", &tone),
+    ];
+    let (r_lo, r_hi) = ratio_range();
+    let cases: Vec<(&str, BoxedLookup)> = vec![
+        ("clamp low", Box::new(move |_| (r_lo, 220.0, true))),
+        ("clamp high", Box::new(move |_| (r_hi, 220.0, true))),
+        (
+            "beyond the clamp",
+            Box::new(|f| (if f % 2000 < 1000 { 0.01 } else { 100.0 }, 220.0, true)),
+        ),
+        ("ratio nan", Box::new(|_| (f32::NAN, 220.0, true))),
+        ("ratio zero", Box::new(|_| (0.0, 220.0, true))),
+        ("ratio negative", Box::new(|_| (-2.0, 220.0, true))),
+        ("f0 zero but voiced", Box::new(|_| (1.1, 0.0, true))),
+        (
+            "f0 absurd",
+            Box::new(|f| (1.1, if f % 2 == 0 { 1.0e9 } else { 0.001 }, true)),
+        ),
+        ("f0 infinite", Box::new(|_| (1.1, f32::INFINITY, true))),
+        ("f0 nan", Box::new(|_| (1.1, f32::NAN, true))),
+        (
+            "voicing every hop",
+            Box::new(|f| (1.2, 200.0, (f / 128) % 2 == 0)),
+        ),
+        (
+            "voicing every frame",
+            Box::new(|f| (0.8, 200.0, f % 2 == 0)),
+        ),
+        (
+            "a period change every hop",
+            Box::new(|f| (1.0, if (f / 128) % 2 == 0 { 100.0 } else { 1000.0 }, true)),
+        ),
+    ];
+    let limit = 10f32.powf(12.0 / 20.0);
+    let mut worst = 0.0f32;
+    for (input, x) in inputs {
+        for (case, look) in &cases {
+            for character in [-6.0f32, 0.0, 6.0, 40.0, f32::NAN] {
+                let (l, r) = rig().run(x, x, character, look.as_ref(), 97);
+                for s in l.iter().chain(&r) {
+                    assert!(s.is_finite(), "{input}, {case}, Character {character}: {s}");
+                    assert!(
+                        s.abs() < limit,
+                        "{input}, {case}, Character {character}: {s}"
+                    );
+                    worst = worst.max(s.abs());
+                }
+            }
+        }
+    }
+    println!("loudest output {worst:.3} (full-scale input)");
+}
+
+#[test]
+fn an_octave_slip_held_for_8_hops_stays_bounded() {
+    let f0 = 200.0;
+    let period = SR as f64 / f0;
+    let x = pulses(f0, 60_000, flat);
+    let hop = 128u64;
+    let slip_from = 30_000u64;
+    let slip_to = slip_from + 8 * hop;
+    let mut level_ratio = Vec::new();
+    for wrong in [100.0f32, 400.0] {
+        let look = move |f: u64| {
+            let f0_est = if (slip_from..slip_to).contains(&f) {
+                wrong
+            } else {
+                f0 as f32
+            };
+            (1.0f32, f0_est, true)
+        };
+        let mut rig = rig();
+        let d = rig.latency();
+        let (out, _) = rig.run(&x, &x, 0.0, &look, CHUNK);
+        assert!(out.iter().all(|s| s.is_finite()));
+        let reference = out[20_000..28_000]
+            .iter()
+            .fold(0.0f32, |m, s| m.max(s.abs()));
+        let peak =
+            |from: usize, to: usize| out[from..to].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let during = peak(
+            slip_from as usize + d,
+            slip_to as usize + d + 2 * period as usize,
+        );
+        // Two periods after the lookup corrects.
+        let after_from = slip_to as usize + d + 2 * period as usize;
+        let p = pulse_positions(&out[after_from..after_from + 12_000]);
+        let intervals: Vec<f64> = p.windows(2).map(|w| w[1] - w[0]).collect();
+        let worst_interval = intervals
+            .iter()
+            .fold(0.0f64, |m, i| m.max((i - period).abs()));
+        println!(
+            "lookup says {wrong} Hz for 8 hops: peak {:.2}x the steady peak ({:.1} dB), \
+             pulse spacing after recovery within {worst_interval:.2} frames of {period:.0}",
+            during / reference,
+            db((during / reference) as f64)
+        );
+        // A period-doubled (or halved) grain train sums grains of two periods' content: at
+        // most twice a pulse's amplitude where two pulses coincide.
+        assert!(during <= 2.0 * reference, "{during} vs steady {reference}");
+        assert!(worst_interval < 2.0, "not recovered: {worst_interval}");
+        level_ratio.push(during / reference);
+    }
+    println!("slip levels {level_ratio:?}");
+}
+
+#[test]
+fn a_tone_near_nyquist_does_not_fold_back_at_character_6() {
+    // 21 kHz read 1.41 times as fast is 29.7 kHz: it folds to 18.3 kHz unless the history
+    // is low-passed first.
+    let f_in = 21_000.0;
+    let x: Vec<f32> = (0..30_000)
+        .map(|n| (0.5 * (TAU * f_in * n as f64 / SR as f64).sin()) as f32)
+        .collect();
+    let look = |_: u64| (1.0f32, 0.0f32, false);
+    let (out, _) = rig().run(&x, &x, 6.0, &look, CHUNK);
+    let steady = &out[10_000..26_000];
+    let folded = amplitude_at(steady, SR as f64 - f_in * 2f64.powf(0.5));
+    let alias = db(folded / 0.5);
+    println!("folded tone at {alias:.1} dB re the input");
+    assert!(alias < -40.0, "{alias} dB");
+}
+
+#[test]
+#[ignore = "prints timings; run with --ignored --nocapture"]
+fn bench_worst_block_cost_at_100_hz() {
+    let f0 = 100.0;
+    let frames = SR as usize * 2;
+    let x = pulses(f0, frames, envelope);
+    let budget = |n: usize| n as f64 / SR as f64 * 1e6;
+    for block in [64usize, 256] {
+        // The floor voice, ratio at the clamp's low end, Character +6: the longest grains
+        // and the most reading.
+        let look = |_: u64| (ratio_range().0, f0 as f32, true);
+        let mut rig = rig();
+        let mut worst = 0.0f64;
+        let mut total = 0.0f64;
+        let mut blocks = 0usize;
+        let (mut ol, mut or) = (vec![0.0f32; block], vec![0.0f32; block]);
+        for chunk in x.chunks(block).filter(|c| c.len() == block) {
+            rig.tracker.process(chunk, |_| {});
+            let (decimated, newest) = rig.tracker.decimated_history();
+            let start = std::time::Instant::now();
+            rig.shifter.process(
+                &Input {
+                    left: chunk,
+                    right: chunk,
+                    decimated,
+                    decimated_newest_frame: newest,
+                    character_st: 6.0,
+                },
+                &look,
+                &mut ol,
+                &mut or,
+            );
+            let us = start.elapsed().as_secs_f64() * 1e6;
+            worst = worst.max(us);
+            total += us;
+            blocks += 1;
+        }
+        println!(
+            "blocks of {block}: worst {worst:.1} us = {:.2} % of the {:.0} us budget, mean {:.1} us",
+            100.0 * worst / budget(block),
+            budget(block),
+            total / blocks as f64
+        );
+    }
+}
