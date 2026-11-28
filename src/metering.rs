@@ -94,6 +94,11 @@ impl AWeighting {
     pub fn process(&mut self, sample: f32) -> f32 {
         self.filter.process_sample(sample as f64) as f32
     }
+
+    /// Clears the filter's memory.
+    pub fn reset(&mut self) {
+        self.filter.reset();
+    }
 }
 
 /// A-weighted RMS in dB relative to full scale; not capped at 0.
@@ -182,6 +187,17 @@ impl LevelMeter {
             }
         }
         peak
+    }
+
+    /// Forgets all audio, so the next reading starts from silence; allocates nothing.
+    pub fn reset(&mut self) {
+        self.sub_blocks.reset();
+        self.a.iter_mut().for_each(AWeighting::reset);
+        self.filled = 0;
+        self.a_sum = 0.0;
+        self.k_ring = [0.0; Self::SHORT_TERM_SUBS];
+        self.a_ring = [0.0; Self::A_SUBS];
+        self.closed = 0;
     }
 
     /// Short-term loudness (EBU R128, BS.1770): the last thirty sub-blocks. Until three

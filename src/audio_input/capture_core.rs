@@ -169,6 +169,10 @@ impl History {
 /// tells the capture when it has, so the held peak ignores this many tenths of a second.
 const PEAK_SETTLE_TENTHS: u64 = 3;
 
+/// How long a request for the level meter (`want_level_meter`) keeps it running, in seconds of
+/// captured audio. The chart asks every frame it is drawn, so only a closed chart lets it lapse.
+const METER_WANTED_SECONDS: u64 = 1;
+
 /// See the module doc. Shared behind an `Arc` by the device's capture
 /// thread (producer) and the track's tap (consumers); never holds a lock.
 pub(crate) struct CaptureCore {
@@ -190,6 +194,16 @@ pub(crate) struct CaptureCore {
     meter: std::sync::Mutex<LevelMeter>,
     level_lufs: AtomicF32,
     level_dba: AtomicF32,
+    /// Frames the meter is still wanted for: the GUI stores the full span each frame a chart
+    /// is drawn (`want_level_meter`), the producer counts it down by the block's frames. At 0
+    /// the meter does no work and the readings are silence.
+    meter_wanted_frames: AtomicU64,
+    /// Whether the producer last ran the meter (producer-only; atomic for `Sync`), to reset it
+    /// when a request starts it again and to publish silence when it stops.
+    meter_running: AtomicBool,
+    /// Frames the meter has taken, to prove a gated meter does no work.
+    #[cfg(test)]
+    metered_frames: AtomicU64,
     /// Frames of the settling time still to pass (producer-only; atomic for `Sync`).
     settle_frames_left: AtomicU64,
     /// The device's: false once its capture thread ended.
@@ -263,6 +277,10 @@ impl CaptureCore {
             )),
             level_lufs: AtomicF32::new(f32::NEG_INFINITY),
             level_dba: AtomicF32::new(f32::NEG_INFINITY),
+            meter_wanted_frames: AtomicU64::new(0),
+            meter_running: AtomicBool::new(false),
+            #[cfg(test)]
+            metered_frames: AtomicU64::new(0),
             settle_frames_left: AtomicU64::new(sample_rate as u64 * PEAK_SETTLE_TENTHS / 10),
             alive,
             monitor_primed: AtomicBool::new(false),
@@ -319,13 +337,7 @@ impl CaptureCore {
                 .store(settling.saturating_sub(frames), Ordering::Relaxed);
         } else {
             self.peak_hold.fetch_max(peak);
-            // A stereo `buf` of a mono pick holds the one channel twice: the meter reads
-            // only the first, as BS.1770 reads a mono signal.
-            if let Ok(mut meter) = self.meter.try_lock_ignore_poison() {
-                meter.push(buf, 2);
-                self.level_lufs.set(meter.short_term_lufs());
-                self.level_dba.set(meter.dba());
-            }
+            self.run_meter(buf);
         }
         self.largest_block
             .fetch_max((buf.len() / 2) as u64, Ordering::Relaxed);
@@ -333,6 +345,46 @@ impl CaptureCore {
             && self.monitor_primed.load(Ordering::Relaxed)
         {
             self.monitor_overflows.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Producer: the level meter over this block, only while a chart asked for it within
+    /// `METER_WANTED_SECONDS`. A lapsed request publishes silence once and stops all work; a
+    /// new one starts from an emptied meter, so its 3 s window holds nothing from before.
+    fn run_meter(&self, buf: &[f32]) {
+        let frames = (buf.len() / 2) as u64;
+        // A compare-exchange loop, so a request the GUI stores meanwhile is never overwritten.
+        let mut left = self.meter_wanted_frames.load(Ordering::Relaxed);
+        while let Err(now) = self.meter_wanted_frames.compare_exchange_weak(
+            left,
+            left.saturating_sub(frames),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            left = now;
+        }
+        let wanted = left > 0;
+        let running = self.meter_running.load(Ordering::Relaxed);
+        if !wanted {
+            if running {
+                self.meter_running.store(false, Ordering::Relaxed);
+                self.level_lufs.set(f32::NEG_INFINITY);
+                self.level_dba.set(f32::NEG_INFINITY);
+            }
+            return;
+        }
+        // A stereo `buf` of a mono pick holds the one channel twice: the meter reads
+        // only the first, as BS.1770 reads a mono signal.
+        if let Ok(mut meter) = self.meter.try_lock_ignore_poison() {
+            if !running {
+                meter.reset();
+                self.meter_running.store(true, Ordering::Relaxed);
+            }
+            meter.push(buf, 2);
+            self.level_lufs.set(meter.short_term_lufs());
+            self.level_dba.set(meter.dba());
+            #[cfg(test)]
+            self.metered_frames.fetch_add(frames, Ordering::Relaxed);
         }
     }
 
@@ -537,6 +589,15 @@ impl CaptureCore {
         self.peak_hold.swap(0.0)
     }
 
+    /// GUI: a Level chart for this capture is being drawn; the meter runs for the next
+    /// `METER_WANTED_SECONDS` of audio. One atomic store, no lock.
+    pub(crate) fn want_level_meter(&self) {
+        self.meter_wanted_frames.store(
+            self.sample_rate as u64 * METER_WANTED_SECONDS,
+            Ordering::Relaxed,
+        );
+    }
+
     /// Short-term loudness (3 s) of the picked channels, in LUFS.
     pub(crate) fn level_lufs(&self) -> f32 {
         self.level_lufs.get()
@@ -705,8 +766,19 @@ mod tests {
     }
 
     /// `blocks` blocks of `BLOCK` frames of a 997 Hz sine at `amplitude` through `core`, the
-    /// source having `channels` identical channels.
+    /// source having `channels` identical channels, a chart asking for the meter before each.
     fn play_tone(core: &CaptureCore, amplitude: f32, channels: usize, blocks: usize) {
+        play_tone_asking(core, amplitude, channels, blocks, true);
+    }
+
+    /// As [`play_tone`], with `asking` false no chart is drawn: the meter is not wanted.
+    fn play_tone_asking(
+        core: &CaptureCore,
+        amplitude: f32,
+        channels: usize,
+        blocks: usize,
+        asking: bool,
+    ) {
         let mut buf = Vec::with_capacity(BLOCK * 2);
         for b in 0..blocks {
             let raw: Vec<f32> = (b * BLOCK..(b + 1) * BLOCK)
@@ -716,8 +788,63 @@ mod tests {
                     std::iter::repeat_n(s, channels)
                 })
                 .collect();
+            if asking {
+                core.want_level_meter();
+            }
             core.produce_monitor(&raw, channels, &mut buf);
         }
+    }
+
+    fn metered(core: &CaptureCore) -> u64 {
+        core.metered_frames.load(Ordering::Relaxed)
+    }
+
+    #[test]
+    fn the_capture_meter_runs_only_while_wanted() {
+        let core = CaptureCore::new(InputChannels::Stereo(0, 1), 48_000, alive());
+        // 1 s of loud audio past the 0.3 s settling time, nobody asking: no work, silence.
+        play_tone_asking(&core, 0.5, 2, 100, false);
+        assert_eq!(metered(&core), 0, "the meter took no frame");
+        assert_eq!(core.level_lufs(), f32::NEG_INFINITY);
+        assert_eq!(core.level_dba(), f32::NEG_INFINITY);
+        // The peak is not gated.
+        assert!(core.peak() > 0.4 && core.take_peak_hold() > 0.4);
+        play_tone(&core, 0.5, 2, 100);
+        assert!(metered(&core) > 0 && core.level_lufs().is_finite());
+    }
+
+    #[test]
+    fn a_fresh_request_starts_the_meter_from_an_empty_window() {
+        let core = CaptureCore::new(InputChannels::Stereo(0, 1), 48_000, alive());
+        play_tone(&core, 0.5, 2, 400);
+        assert!(core.level_lufs() > -12.0, "loud: {}", core.level_lufs());
+        // The request lapses while the sound goes on: silence is published.
+        play_tone_asking(&core, 0.5, 2, 150, false);
+        assert_eq!(core.level_lufs(), f32::NEG_INFINITY);
+        // Asking again over silence reads silence, not the 3 s window of the loud audio.
+        let silence = vec![0.0f32; BLOCK * 2];
+        let mut buf = Vec::with_capacity(BLOCK * 2);
+        for _ in 0..50 {
+            core.want_level_meter();
+            core.produce_monitor(&silence, 2, &mut buf);
+        }
+        assert_eq!(core.level_lufs(), f32::NEG_INFINITY);
+        assert_eq!(core.level_dba(), f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn the_request_expires_after_about_a_second() {
+        let core = CaptureCore::new(InputChannels::Mono(0), 48_000, alive());
+        play_tone(&core, 0.3, 1, 100);
+        core.want_level_meter();
+        let before = metered(&core);
+        play_tone_asking(&core, 0.3, 1, 150, false);
+        let after = metered(&core) - before;
+        // One request carries 1 s of audio, 48 000 frames, and not a block more.
+        assert!(
+            (48_000 - BLOCK as u64..=48_000).contains(&after),
+            "metered {after} frames after one request"
+        );
     }
 
     #[test]
@@ -773,7 +900,11 @@ mod tests {
             alloc_counter::thread_alloc_count(),
             alloc_counter::thread_free_count(),
         );
-        for _ in 0..200 {
+        // Requests lapse and return, so the reset and the silence publish run in the count.
+        for i in 0..600 {
+            if i % 300 == 0 {
+                core.want_level_meter();
+            }
             core.produce_monitor(&raw, 2, &mut buf);
         }
         let after = (
@@ -781,7 +912,6 @@ mod tests {
             alloc_counter::thread_free_count(),
         );
         assert_eq!(before, after);
-        assert!(core.level_lufs().is_finite());
     }
 
     #[test]

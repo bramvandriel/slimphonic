@@ -354,6 +354,9 @@ impl InputCapture for DeviceTap {
     fn level_dba(&self) -> f32 {
         self.core.level_dba()
     }
+    fn want_level_meter(&self) {
+        self.core.want_level_meter()
+    }
     fn sample_rate(&self) -> u32 {
         self.core.sample_rate()
     }

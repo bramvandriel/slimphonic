@@ -57,8 +57,11 @@ impl SubBlocks {
         Some(mean_square)
     }
 
-    /// Forgets everything, filters included.
+    /// Forgets everything, filters included; allocates nothing.
     pub fn reset(&mut self) {
-        *self = Self::new(self.sums.len(), self.sample_rate as u32);
+        self.weighting.iter_mut().for_each(KWeighting::reset);
+        self.sums.iter_mut().for_each(|s| *s = 0.0);
+        (self.filled, self.frames, self.done) = (0, 0, 0);
+        self.next_end = (self.sample_rate + 5) / 10;
     }
 }

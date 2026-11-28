@@ -784,6 +784,10 @@ fn draw_level_row(ui: &mut egui::Ui, level: &mut LevelInputs, title: &str, dt: f
         let width = (ui.available_width() - light - gap).max(1.0);
         let rect =
             egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, LEVEL_CHART_HEIGHT));
+        // The capture meters loudness only while a chart asks for it, and this is that chart.
+        if let Some(c) = capture {
+            c.want_level_meter();
+        }
         let peak_db = crate::metering::dbfs_peak(&[capture.map_or(0.0, |c| c.take_peak_hold())]);
         let readings = LoudnessReadings {
             lufs: capture.map_or(f32::NEG_INFINITY, |c| c.level_lufs()),
@@ -2072,6 +2076,9 @@ mod tests {
         fn level_dba(&self) -> f32 {
             self.core.level_dba()
         }
+        fn want_level_meter(&self) {
+            self.core.want_level_meter()
+        }
         fn sample_rate(&self) -> u32 {
             48_000
         }
@@ -2097,10 +2104,18 @@ mod tests {
         }
 
         /// `seconds` of a 997 Hz sine at `amplitude` in both channels through the capture's
-        /// own meter: 0.1 reads -20 LUFS and -23 dB(A) once three seconds have played.
+        /// own meter: 0.1 reads -20 LUFS and -23 dB(A) once three seconds have played. A chart
+        /// is drawn meanwhile, so the meter is asked for before each block.
         fn play(&self, amplitude: f32, seconds: usize) {
+            self.play_blocks(amplitude, seconds, true);
+        }
+
+        fn play_blocks(&self, amplitude: f32, seconds: usize, asking: bool) {
             let mut buf = Vec::with_capacity(960);
             for block in 0..seconds * 100 {
+                if asking {
+                    self.core.want_level_meter();
+                }
                 let raw: Vec<f32> = (block * 480..(block + 1) * 480)
                     .flat_map(|n| {
                         let s = amplitude
@@ -2414,6 +2429,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_dialog_keeps_the_meter_running_while_it_is_drawn() {
+        // Four seconds of 0.1 at 100 blocks a second, nobody asking but the drawn chart: one
+        // frame per block reads -20 LUFS; with no frame drawn the capture reads silence.
+        let capture = ClipCapture::new();
+        let mut level = LevelRow::new();
+        let mut buf = Vec::with_capacity(960);
+        let raw: Vec<f32> = (0..480)
+            .flat_map(|n| {
+                let s = 0.1 * (2.0 * std::f32::consts::PI * 997.0 * n as f32 / 48_000.0).sin();
+                [s, s]
+            })
+            .collect();
+        for block in 0..400 {
+            capture.core.produce_monitor(&raw, 2, &mut buf);
+            level_output(&mut level, &capture, 0.0, block as f64 * 0.01, Vec::new());
+        }
+        assert!(
+            (capture.level_lufs() - -20.0).abs() < 0.5,
+            "{}",
+            capture.level_lufs()
+        );
+        let undrawn = ClipCapture::new();
+        undrawn.play_blocks(0.1, 4, false);
+        assert_eq!(undrawn.level_lufs(), f32::NEG_INFINITY);
     }
 
     #[test]

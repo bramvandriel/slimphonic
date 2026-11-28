@@ -467,7 +467,7 @@ conversation, not ad hoc descriptions like "the left panel":
   for every chart: LUFS is short-term (3 s), reading and line as measured; dB and dB(A) read with the
   Mixer meter's ballistics (no hold, 24 dB/s) and plot with a 0.15 s release. The Master's chart spans
   the Pan knob to the connector's right edge; its mode is not saved. The Recording dialog's and the Bus window's
-  Level row (above Gain and "Arm for recording") use it unchanged, fed by the capture's own meter
+  Level row (above Gain and "Arm for recording") use it unchanged, fed by the capture's own meter (run only while the row is drawn: `draw_level_row` asks each frame, so LUFS needs up to 3 s to settle after a dialog opens)
   (dB from the per-frame peak), beside a light drawn like the Mixer's VU discs
   (`vu_light_ui`, `vu_fill_and_clip`): filled by its own held peak (the Mixer's ballistics, in every
   chart mode) and flickering while that is at full scale and for `INPUT_CLIP_LINGER_SECONDS` (1 s) after

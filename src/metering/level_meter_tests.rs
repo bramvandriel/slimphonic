@@ -118,3 +118,17 @@ fn the_meter_allocates_nothing() {
     );
     assert_eq!(before, after);
 }
+
+#[test]
+fn a_reset_meter_reads_what_a_new_one_reads() {
+    let mut used = LevelMeter::new(2, RATE);
+    let mut tone = Tone::new();
+    used.push(&tone.block(0.5, 4.0, 2), 2);
+    used.reset();
+    let mut fresh = LevelMeter::new(2, RATE);
+    let block = Tone::new().block(0.1, 4.0, 2);
+    used.push(&block, 2);
+    fresh.push(&block, 2);
+    assert_eq!(used.short_term_lufs(), fresh.short_term_lufs());
+    assert_eq!(used.dba(), fresh.dba());
+}

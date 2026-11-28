@@ -285,6 +285,10 @@ pub trait InputCapture: Send + Sync {
     fn level_dba(&self) -> f32 {
         f32::NEG_INFINITY
     }
+    /// GUI: a Level chart for this capture is on screen, so the meter behind `level_lufs` and
+    /// `level_dba` runs for the next second; without a request it does no work and reads
+    /// silence. Called every frame the chart is drawn.
+    fn want_level_meter(&self) {}
     /// The rate this capture delivers, fixed when it was opened: a take's
     /// WAV header and length use it, and a capture at another rate than
     /// the engine's is reconnected (`app_inputs::reconcile_input_rates`).
