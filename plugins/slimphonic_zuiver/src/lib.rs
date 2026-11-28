@@ -423,7 +423,7 @@ const PLUGIN_ID: &CStr = c"com.slimphonic.zuiver";
 
 static PLUGIN_INFO: PluginInfo = PluginInfo {
     id: PLUGIN_ID,
-    name: c"Slim Zuiver",
+    name: c"Slim Zuiver pitch-correct",
     vendor: c"Slimphonic",
     version: c"0.1.0",
     description: c"Zuiver pitch-correct: pulls a voice to the notes of a key or to played MIDI",

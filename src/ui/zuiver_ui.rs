@@ -1,4 +1,4 @@
-//! Slim Zuiver's editor panel (Zuiver pitch-correct). The Notes pane holds the Fixed / From
+//! The Zuiver pitch-correct editor panel. The Notes pane holds the Fixed / From
 //! midi choice, a one-octave keyboard (lit = a target; it also shows the notes played into the
 //! effect) with a semitone scale under it carrying two triangles (the pitch heard and the pitch
 //! Zuiver holds it to), and the Speed, Amount and Linger knobs. Below, Mode and Feel.

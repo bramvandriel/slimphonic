@@ -822,9 +822,9 @@ fn mode_change_asks_for_one_restart() {
     use crate::plugin_readouts::ATTENTION_RESTART;
     let Some(info) = crate::clap_host::scan_plugins()
         .into_iter()
-        .find(|p| p.name == "Slim Zuiver")
+        .find(|p| p.name == "Slim Zuiver pitch-correct")
     else {
-        eprintln!("skipping: Slim Zuiver not found by scan_plugins");
+        eprintln!("skipping: Slim Zuiver pitch-correct not found by scan_plugins");
         return;
     };
     let (mut effect, controls) =
@@ -902,7 +902,10 @@ fn every_heading_rule_fits_inside_its_pane() {
 
 #[test]
 fn the_probe_matches_the_bundled_plugin() {
-    crate::ui::panel_probe::assert_probe_matches_bundled_plugin("Slim Zuiver", &probe_controls());
+    crate::ui::panel_probe::assert_probe_matches_bundled_plugin(
+        "Slim Zuiver pitch-correct",
+        &probe_controls(),
+    );
 }
 
 /// The panel's measured size before the Fixed / From midi rework.

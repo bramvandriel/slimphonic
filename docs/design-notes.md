@@ -3288,7 +3288,7 @@ input of its own; two engines behind Mode: **Fast** (our TD-PSOLA, `crates/psola
 through) and **Precise** (our phase vocoder, `stretch::pitch`, for a recorded vocal); no Rubber
 Band, no Voice selector, no listening files.
 
-Decided (Bram, 2026-11-27/28): name "Zuiver pitch-correct" (CLAP id `com.slimphonic.zuiver`);
+Decided (Bram, 2026-11-27/28): name "Zuiver pitch-correct" (descriptor "Slim Zuiver pitch-correct", the app drops "Slim "; CLAP id `com.slimphonic.zuiver`);
 **D-F** Fast's floor is 100 Hz and Precise's 70 Hz (one `PitchTracker`, the floor a construction
 argument; below it a Fast voice passes untouched, never tracked at its octave); **D-L** Fast clamps
 the correction to +-400 cents (covers every gap of a scale or a triad); no host song-key extension:

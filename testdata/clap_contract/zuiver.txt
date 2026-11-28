@@ -1,5 +1,5 @@
 id com.slimphonic.zuiver
-name Slim Zuiver
+name Slim Zuiver pitch-correct
 features audio-effect, pitch-correction, stereo
 extensions clap.audio-ports, clap.note-ports, clap.params, clap.state, clap.latency, com.slimphonic.zuiver.readouts
 audio_ports in 1

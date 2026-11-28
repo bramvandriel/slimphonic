@@ -40,7 +40,7 @@ table and whatever extensions are its own.
 | `plugins/slimphonic_transient_shaper/` | The bundled Transient Shaper, a CLAP effect wrapping `transient_core`; reports latency and a gain meter. |
 | `plugins/slimphonic_triadic_synth/` | The bundled Triadic Synth, a CLAP instrument: three oscillators, cross-mod chain, unison, per-voice filter. |
 | `plugins/slimphonic_wummsgeber/` | The Wummsgeber, a CLAP effect: a sync-locked or audio-triggered repeating gain-ducking envelope on `wummsgeber_core`; its cycle reads the song clock through `clap_plugin_support::host_transport`, a tempo ramp followed inside the block and a loop wrapped where it ends (`transport_tests.rs`). The Recorder and the Luthier read the transport through the same helper. |
-| `plugins/slimphonic_zuiver/` | Slim Zuiver (Zuiver pitch-correct), a CLAP effect with a note input: it hears the voice on the mono sum and pulls it to a note of its set, in Fast (`crates/psola`) or Precise (`crates/stretch` `pitch`). Map, order of work, latencies and limits: "Slim Zuiver pitch-correct" below. |
+| `plugins/slimphonic_zuiver/` | Slim Zuiver pitch-correct (the descriptor name; the app shows "Zuiver pitch-correct"), a CLAP effect with a note input: it hears the voice on the mono sum and pulls it to a note of its set, in Fast (`crates/psola`) or Precise (`crates/stretch` `pitch`). Map, order of work, latencies and limits: "Slim Zuiver pitch-correct" below. |
 
 Each committed `.clap` sits in `plugins/<crate>/<target triple>/` (`platform::Os::target_folder`); code reaches it only through `plugin_library::bundled_clap`, an audit forbids a spelled-out path. Rebuild one with `scripts/ritual.sh rebuild-clap <name>`; check one as
 its own project with `scripts/ritual.sh --plugin <name>`. Every plugin

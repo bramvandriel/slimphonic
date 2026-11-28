@@ -463,6 +463,15 @@ mod tests {
     }
 
     #[test]
+    fn the_bundled_zuiver_is_shown_as_zuiver_pitch_correct() {
+        let info = bundled("Slim Zuiver pitch-correct");
+        assert_eq!(
+            crate::plugin_source::shown_name(&info.name, true),
+            "Zuiver pitch-correct"
+        );
+    }
+
+    #[test]
     fn every_bundled_plugin_carries_its_features_and_category() {
         for (name, category) in [
             ("Slim Reverb", Some("reverb")),
