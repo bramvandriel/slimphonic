@@ -65,7 +65,7 @@ decisions: `docs/design-notes.md`, "Zuiver pitch-correct".
 |---|---|
 | `lib.rs` | The ten parameters (ids are saved state, never reorder; Notes is a stepped 12-bit pitch-class mask; Linger is 0 to 2000 ms, default 250, from 1990 on "Latch"; Glide (was Speed) is the time to the note, Voice (was Character) the formant shift; with MIDI On and nothing held, lingering or latched nothing is corrected (no fallback to Notes; MIDI Off is the Notes set); state version 2, a version 1 blob (Linger in sixteenths) is refused), `Shared` (atomics the main-thread callbacks touch), the CLAP entry points: state, `clap.latency` (per Mode), `clap.note-ports`, the readouts extension, the sleep answer. |
 | `engine.rs` | `Engine`: tracker, `Follow`, `Correction`, `MidiTargets`, ring and the Mode's shifter, all allocated in `new` (from `activate`); `process_staged` cuts a block into chunks. |
-| `correction.rs` | Pure per-estimate glide: Glide (was Speed), Humanize, Vibrato (3 Hz centre/wobble split), Hold, Amount, the ratio clamp (Fast +-400 cents, `FAST_MAX_CENTS`), and Precise's slew limit on the applied cents (`PRECISE_MAX_CENTS_PER_S`, 700 cents/s: a semitone takes 143 ms; Fast has none, bit-identical). |
+| `correction.rs` | Pure per-estimate glide: Glide (was Speed), Humanize, Vibrato (3 Hz centre/wobble split), Hold, Amount, the ratio clamp (Fast +-400 cents, `FAST_MAX_CENTS`), and Precise's slew limit on the applied cents (`PRECISE_MAX_CENTS_PER_S`, 1200 cents/s from Glide 10 ms up: a semitone takes 83 ms; the limit is `1200 / snap` below that, so none at Glide 0; Fast has none, bit-identical). |
 | `midi_targets.rs` | The played notes as the target set: held chord, Linger in milliseconds per note, counted in frames rendered (never the tempo), Latch; clears at stop, start, seek (more than 1/16 beat off the expected advance, the only use of the transport; a loop wrap clears nothing) and MIDI Off, after the block's events; `is_idle`; the readout masks. |
 | `ring.rs` | `EstimateRing`: one `(ratio, f0, voiced, detected)` per estimate in a fixed power-of-two array; `shown(frame)` is what the readout reads. |
 | `readouts.rs` | The plain atomics behind `com.slimphonic.zuiver.readouts`. |
@@ -120,8 +120,8 @@ Known limits, for a maintainer not to rediscover:
 - Voice (was Character) above 0 in Fast colours the sound; the envelope follows the moved one within 0.6 dB at +6 (the grain is one input period either side of its mark).
 - The default Vibrato is 0 (owner, 2026-11-28), so Glide acts on the whole pitch; at Vibrato 100 only
   the slow centre (3 Hz split) is corrected and Glide below about 150 ms changes little. A sung
-  +-30 cent vibrato at 6 Hz comes out at 12.7 of 60 cents peak to peak in Fast and 22.9 in Precise
-  (its 700 cents/s limit) at the defaults.
+  +-30 cent vibrato at 6 Hz comes out at 12.7 of 60 cents peak to peak in Fast and in Precise (its
+  1200 cents/s limit no longer binds there; 22.9 at the old 700) at the defaults, 0 in Precise at Glide 0.
 
 ## The Slim Piano: its sounds
 

@@ -3310,6 +3310,7 @@ within two periods); a note onset obeys Glide; the arrival rule (a quick centre 
 note change, see the open decisions); Zuiver sleeps when idle; Fast works at 16 to 192 kHz.
 
 Precise's slew limit (Bram 2026-11-28): the applied correction changes by at most 700 cents per second (`PRECISE_MAX_CENTS_PER_S`; a semitone takes 143 ms, a hard-tuned 50 cent vibrato is only partly followed), because overlapping 85 ms blocks cancel across a faster change; lowest 5 ms level on a high glide with vibrato 0.55 / 0.74 -> 0.83 / 0.85 (hard-tune / defaults). Fast has no limit.
+Precise's strictness (Bram 2026-11-28 ~22:50): the base is 1200 cents/s (a semitone 83 ms) and the limit fades out with the Glide snap blend (`1200 / snap`, Glide 0 to 10 ms), so Glide 0 has none (full robotic; lowest level on the high glide 0.55 hard-tune, 0.78 defaults; the hard-tune bar dropped from 0.8 by his decision).
 
 High notes (H1, Bram 2026-11-28): no correction above about 940 Hz (A#5), faded out from 830 Hz
 (G#5), the voice handed to the untouched signal from 950 Hz until it is under 900 Hz again; it

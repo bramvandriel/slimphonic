@@ -456,7 +456,8 @@ fn draw_notes_knobs(
         GLIDE_FORMAT,
         "Glide: the time the voice takes to reach the note, to cover 95% of the way: higher \
          is slower. 0 is the hard-tune sound, which is Fast mode's: Precise smears changes \
-         shorter than about 21 ms and takes at least 143 ms for a semitone",
+         shorter than about 21 ms and, from Glide 10 ms up, takes at least 83 ms for a semitone (at 0 \
+         it has no limit)",
         false,
     );
     knob(
@@ -505,7 +506,7 @@ fn draw_mode_pane(
         if let Some(mode) = find(c, "Mode") {
             let hover = format!(
                 "Fast: to sing through, about {FAST_LATENCY_MS} ms. Precise: for a recorded \
-                 vocal, about {PRECISE_LATENCY_MS} ms; note changes take at least about 143 ms. A change restarts the plugin."
+                 vocal, about {PRECISE_LATENCY_MS} ms; note changes take at least about 83 ms from Glide 10 ms up (none below). A change restarts the plugin."
             );
             ui.horizontal(|ui| {
                 control_choice_pill(ui, mode, 0, "Fast", width).on_hover_text(&hover);

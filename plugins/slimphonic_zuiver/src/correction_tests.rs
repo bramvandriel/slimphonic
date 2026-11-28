@@ -412,8 +412,9 @@ fn the_default_vibrato_is_0_and_a_sung_vibrato_is_mostly_pulled_to_the_note() {
         0.0
     );
     assert_eq!(DEFAULTS.vibrato, 0.0);
-    let swing = |max_cents, per_s| {
-        let hops = run_gapped(48_000, 4.0, ONLY_A, DEFAULTS, max_cents, per_s, |t| {
+    let swing = |max_cents, per_s, speed| {
+        let k = Knobs { speed, ..DEFAULTS };
+        let hops = run_gapped(48_000, 4.0, ONLY_A, k, max_cents, per_s, |t| {
             Some(A3 - 0.1 + vibrato(t, 30.0))
         });
         let tail = last_second(&hops);
@@ -421,9 +422,11 @@ fn the_default_vibrato_is_0_and_a_sung_vibrato_is_mostly_pulled_to_the_note() {
         let lo = tail.iter().map(|h| h.out()).fold(f64::MAX, f64::min);
         (hi - lo) * 100.0
     };
-    let fast = swing(FAST_MAX_CENTS, f32::INFINITY);
-    let precise = swing(PRECISE_MAX_CENTS, PRECISE_MAX_CENTS_PER_S);
-    println!("default Vibrato 0, Glide 25: output swing Fast {fast:.1}, Precise {precise:.1} cents of 60 sung");
+    let fast = swing(FAST_MAX_CENTS, f32::INFINITY, 25.0);
+    let precise = swing(PRECISE_MAX_CENTS, PRECISE_MAX_CENTS_PER_S, 25.0);
+    let hard = swing(PRECISE_MAX_CENTS, PRECISE_MAX_CENTS_PER_S, 0.0);
+    println!("default Vibrato 0, Glide 25: output swing Fast {fast:.1}, Precise {precise:.1}, Precise at Glide 0 {hard:.1} cents of 60 sung");
+    assert!(hard <= 0.1 * 60.0, "Precise at Glide 0 {hard}");
     assert!(fast <= 0.3 * 60.0, "Fast {fast}");
     assert!(precise <= 0.5 * 60.0, "Precise {precise}");
 }
@@ -583,10 +586,15 @@ fn the_correction_is_the_same_at_44100_48000_and_96000() {
 /// Steps one note with the voice `cents` off it from the first estimate, one per 128 frames,
 /// at Glide 0 and Precise's limit; the applied correction after each.
 fn onset_run(cents: f32, estimates: u64) -> Vec<f32> {
+    onset_run_at(cents, estimates, 10.0)
+}
+
+/// A note first heard `cents` off, Precise's limits, at `glide_ms`.
+fn onset_run_at(cents: f32, estimates: u64, glide_ms: f32) -> Vec<f32> {
     let p = params(
         ONLY_A,
         Knobs {
-            speed: 0.0,
+            speed: glide_ms,
             ..DEFAULTS
         },
     );
@@ -609,7 +617,7 @@ fn onset_run(cents: f32, estimates: u64) -> Vec<f32> {
 fn a_note_onset_in_precise_ramps_from_zero() {
     let applied = onset_run(100.0, 100);
     assert_eq!(applied[0], 0.0);
-    // 128 frames at 48 kHz is 2.667 ms: 1.87 cents per estimate at 700 cents/s.
+    // 128 frames at 48 kHz is 2.667 ms: 3.2 cents per estimate at 1200 cents/s.
     let per_estimate = PRECISE_MAX_CENTS_PER_S * 128.0 / 48_000.0;
     assert!((applied[1] + per_estimate).abs() < 1e-3, "{}", applied[1]);
     assert!(applied[99] < -100.0 + 1e-3 && applied[99] > -100.0 - 1e-3);
@@ -618,7 +626,7 @@ fn a_note_onset_in_precise_ramps_from_zero() {
         "100 cents reached at estimate {arrived} ({:.0} ms)",
         arrived as f32 * 2.667
     );
-    assert!((50..=56).contains(&arrived), "{arrived}");
+    assert!((31..=36).contains(&arrived), "{arrived}");
 }
 
 #[test]
@@ -805,4 +813,52 @@ fn a_glide_does_not_wind_up_past_the_fast_clamp() {
     // The 3 Hz centre alone takes 17 ms to fall from 550 to 400; wound up, the glide took 88.
     assert!(leave(399.0) < 0.03, "{}", leave(399.0));
     assert!(leave(200.0) < 0.18, "{}", leave(200.0));
+}
+
+/// The estimate at which a 100 cent onset has been reached, at `glide_ms`.
+fn estimates_to_reach(glide_ms: f32) -> usize {
+    onset_run_at(100.0, 200, glide_ms)
+        .iter()
+        .position(|a| *a <= -99.99)
+        .expect("reached")
+}
+
+#[test]
+fn precise_has_no_rate_limit_at_glide_zero() {
+    let applied = onset_run_at(100.0, 3, 0.0);
+    // The note's first estimate is already all of it: nothing to ramp.
+    assert!((applied[0] + 100.0).abs() < 1e-3, "{}", applied[0]);
+    assert!((applied[1] + 100.0).abs() < 1e-3, "{}", applied[1]);
+}
+
+#[test]
+fn precise_limits_to_1200_cents_per_second_from_glide_10_ms() {
+    for glide in [10.0, 25.0, 100.0] {
+        let applied = onset_run_at(100.0, 100, glide);
+        let per_estimate = 1200.0 * 128.0 / 48_000.0;
+        let steps: Vec<f32> = applied.windows(2).map(|p| (p[1] - p[0]).abs()).collect();
+        let fastest = steps.iter().cloned().fold(0.0, f32::max);
+        assert!(fastest <= per_estimate + 1e-3, "glide {glide}: {fastest}");
+        if glide == 10.0 {
+            assert!(fastest > per_estimate - 1e-3, "never ramped: {fastest}");
+        }
+    }
+}
+
+#[test]
+fn the_limit_fades_between_glide_0_and_10_ms() {
+    let times: Vec<usize> = (0..=20)
+        .map(|i| estimates_to_reach(i as f32 * 0.5))
+        .collect();
+    println!("estimates to reach 100 cents, Glide 0..10 ms in 0.5 steps: {times:?}");
+    println!(
+        "a semitone takes {} estimates at Glide 25 ms ({:.0} ms)",
+        estimates_to_reach(25.0),
+        estimates_to_reach(25.0) as f32 * 2.667
+    );
+    assert_eq!(times[0], 0);
+    assert!(times.windows(2).all(|w| w[1] >= w[0]), "{times:?}");
+    assert!(times[20] >= 31, "{times:?}");
+    // No step of more than a few estimates between neighbouring knob positions.
+    assert!(times.windows(2).all(|w| w[1] - w[0] <= 6), "{times:?}");
 }

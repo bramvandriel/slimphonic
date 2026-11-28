@@ -13,12 +13,12 @@ use pitch_detect::Followed;
 pub const FAST_MAX_CENTS: f32 = 400.0;
 /// Precise has no clamp of its own; its shifter holds the ratio to its range.
 pub const PRECISE_MAX_CENTS: f32 = 2400.0;
-/// How fast Precise's applied correction may change, in cents per second. Overlapping blocks
-/// (85 ms each) cannot stay coherent across a faster change: they partly cancel. Measured on a
-/// vowel gliding 600 to 950 Hz with a 50 cent vibrato, lowest 5 ms level at Glide 0 / at the
-/// defaults: none 0.55 / 0.74, 1200 0.79 / 0.78, 800 0.78 / 0.82, 700 0.83 / 0.85, 600 0.85 / 0.86.
-/// A semitone takes 143 ms at 700.
-pub const PRECISE_MAX_CENTS_PER_S: f32 = 700.0;
+/// How fast Precise's applied correction may change, in cents per second, from Glide 10 ms up.
+/// Overlapping blocks (85 ms each) cannot stay coherent across a faster change: they partly
+/// cancel. Below Glide 10 ms the limit fades out as `1200 / snap` (see `Correction::step`) and
+/// at Glide 0 there is none (Bram 2026-11-28: full robotic, the level dips on high notes with
+/// vibrato). A semitone takes 83 ms at the limit.
+pub const PRECISE_MAX_CENTS_PER_S: f32 = 1200.0;
 /// Fast has no limit on its rate.
 pub const FAST_MAX_CENTS_PER_S: f32 = f32::INFINITY;
 
@@ -256,8 +256,11 @@ impl Correction {
         };
         // The slew limits the correction itself; the engine's high-zone fade then scales it
         // at the voice's own pace.
-        self.out = if max_cents_per_s.is_finite() {
-            let step = max_cents_per_s * dt;
+        // The limit fades out with the hard-tune blend: `limit / snap` is `limit` at snap 1 and
+        // infinite at 0 (an infinite limit is none), so no knob position switches it.
+        let limit = max_cents_per_s / snap;
+        self.out = if limit.is_finite() {
+            let step = limit * dt;
             self.out + (applied - self.out).clamp(-step, step)
         } else {
             applied

@@ -193,7 +193,9 @@ fn precise_keeps_its_level_on_a_high_glide_with_vibrato() {
     // block to block.
     let x = vowel(2 * RATE as usize, |t| vibrato(600.0 + 150.0 * t, 50.0, t));
     let (from, to) = (RATE as usize / 2, RATE as usize * 13 / 10);
-    for (name, glide, hold, bar) in [("hard-tune", 0.0, 0.0, 0.8), ("defaults", 25.0, 30.0, 0.8)] {
+    // Bram 2026-11-28: no limit at Glide 0. Hard-tune's bar drops from 0.8 (limit 700) to 0.5
+    // (measured 0.552), the defaults' is 0.75 (limit 1200: measured about 0.78).
+    for (name, glide, hold, bar) in [("hard-tune", 0.0, 0.0, 0.5), ("defaults", 25.0, 30.0, 0.75)] {
         let r = run_with(
             Mode::Precise,
             &x,
@@ -207,8 +209,9 @@ fn precise_keeps_its_level_on_a_high_glide_with_vibrato() {
 
 #[test]
 fn precise_limits_how_fast_its_correction_changes() {
-    // A voice on A3 that jumps a semitone up under a set of A alone, Glide 0: the target step
-    // is 100 cents at once, and the ratio written to the ring must ramp at the limit.
+    // A voice on A3 that jumps a semitone up under a set of A alone, Glide 10 ms (from there
+    // up the limit is whole): the target step is 100 cents at once, and the ratio written to
+    // the ring must ramp at the limit.
     let x = vowel(RATE as usize, |t| {
         if t < 0.5 {
             220.0
@@ -216,7 +219,7 @@ fn precise_limits_how_fast_its_correction_changes() {
             220.0 * 2f64.powf(1.0 / 12.0)
         }
     });
-    let p = CorrectionParams::new(1 << 9, 0.0, 100.0, 0.0, 100.0, 0.0);
+    let p = CorrectionParams::new(1 << 9, 10.0, 100.0, 0.0, 100.0, 0.0);
     let r = run_with(Mode::Precise, &x, &p);
     let cents = |ratio: f32| 1200.0 * ratio.log2();
     let mut fastest = 0.0f32;
