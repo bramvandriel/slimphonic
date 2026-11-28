@@ -12,7 +12,7 @@
 //! shared with the `EffectSlot`/`TrackHandle` that owns it.
 
 use crate::atomic_value::AtomicF32;
-use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 /// `PluginReadouts::envelope_phase`: where the envelope was at the end of
 /// a block, and that block's stamp in the spectrum tap's frame count.
@@ -235,6 +235,15 @@ pub struct PluginReadouts {
     /// `LuthierReadout`'s counts, in `LuthierReadout::counts` order.
     luthier_counts: [AtomicU32; LUTHIER_COUNTS],
     luthier_key_vel_share: [AtomicF32; LUTHIER_KEY_VEL_SLIDERS],
+    /// Zuiver's pitch readout (`ZuiverReadout`), field by field: a panel reads a display value
+    /// that may pair one block's pitch with the next block's sets, which nobody can see.
+    zuiver_present: AtomicBool,
+    zuiver_voiced: AtomicBool,
+    zuiver_heard_hz: AtomicF32,
+    zuiver_target_hz: AtomicF32,
+    zuiver_held: AtomicU32,
+    zuiver_latched: AtomicU32,
+    zuiver_lingering: [AtomicU8; 12],
     /// Set when every parameter should be read back (more of the plugin's
     /// own parameter events than `changed_params` holds); the GUI's
     /// parameter poll (`SlimphonicApp::poll_plugin_params`) then reads
@@ -607,6 +616,21 @@ impl LuthierReadout {
     }
 }
 
+/// What Zuiver's panel draws, mirroring `clap_abi::ClapZuiverReadouts`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ZuiverReadout {
+    /// The detector hears a voice.
+    pub voiced: bool,
+    /// The pitch heard and the one it is pulled to, in Hz; 0 while unvoiced.
+    pub heard_hz: f32,
+    pub target_hz: f32,
+    /// Pitch classes held on the MIDI input and latched as the target set, bit 0 = C.
+    pub held: u32,
+    pub latched: u32,
+    /// How much of each pitch class's linger time is left, 0..=255, indexed by pitch class.
+    pub lingering: [u8; 12],
+}
+
 impl PluginReadouts {
     pub fn mark_params_dirty(&self) {
         self.params_dirty.store(true, Ordering::Release);
@@ -946,6 +970,39 @@ impl PluginReadouts {
                 self.luthier_present.store(true, Ordering::Release);
             }
             None => self.luthier_present.store(false, Ordering::Release),
+        }
+    }
+
+    /// `None` without Zuiver's readout extension, or before its first block.
+    #[allow(dead_code)] // the panel (U5c) reads it; until then only the host tests do
+    pub fn zuiver(&self) -> Option<ZuiverReadout> {
+        if !self.zuiver_present.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(ZuiverReadout {
+            voiced: self.zuiver_voiced.load(Ordering::Relaxed),
+            heard_hz: self.zuiver_heard_hz.get(),
+            target_hz: self.zuiver_target_hz.get(),
+            held: self.zuiver_held.load(Ordering::Relaxed),
+            latched: self.zuiver_latched.load(Ordering::Relaxed),
+            lingering: std::array::from_fn(|i| self.zuiver_lingering[i].load(Ordering::Relaxed)),
+        })
+    }
+
+    pub fn set_zuiver(&self, r: Option<ZuiverReadout>) {
+        match r {
+            Some(r) => {
+                self.zuiver_voiced.store(r.voiced, Ordering::Relaxed);
+                self.zuiver_heard_hz.set(r.heard_hz);
+                self.zuiver_target_hz.set(r.target_hz);
+                self.zuiver_held.store(r.held, Ordering::Relaxed);
+                self.zuiver_latched.store(r.latched, Ordering::Relaxed);
+                for (cell, share) in self.zuiver_lingering.iter().zip(r.lingering) {
+                    cell.store(share, Ordering::Relaxed);
+                }
+                self.zuiver_present.store(true, Ordering::Release);
+            }
+            None => self.zuiver_present.store(false, Ordering::Release),
         }
     }
 }

@@ -1283,13 +1283,13 @@ mod instrument_grouping {
             app.left_tab = LeftTab::Effects;
             assert!(lists(&frame(&mut app, &ctx, Vec::new()), "Odd Fx"));
 
-            pick_category(&mut app, &ctx, "Odd Fx", "Vocal");
+            pick_category(&mut app, &ctx, "Odd Fx", "Pitch and time");
             let texts = frame(&mut app, &ctx, Vec::new());
-            assert!(under(&texts, "Vocal", "Odd Fx"), "{texts:?}");
+            assert!(under(&texts, "Pitch and time", "Odd Fx"), "{texts:?}");
             let saved = crate::settings::load_plugin_prefs();
             assert_eq!(
                 saved.effect_categories,
-                [("clap:org.b.odd".to_string(), "vocal".to_string())].into()
+                [("clap:org.b.odd".to_string(), "pitch-and-time".to_string())].into()
             );
             assert!(
                 saved.categories.is_empty(),
@@ -1298,7 +1298,7 @@ mod instrument_grouping {
 
             pick_category(&mut app, &ctx, "Odd Fx", "Use default (Other)");
             let texts = frame(&mut app, &ctx, Vec::new());
-            assert_eq!(header_y(&texts, "Vocal"), None, "{texts:?}");
+            assert_eq!(header_y(&texts, "Pitch and time"), None, "{texts:?}");
             assert!(crate::settings::load_plugin_prefs()
                 .effect_categories
                 .is_empty());

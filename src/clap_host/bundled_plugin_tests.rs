@@ -154,6 +154,22 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
                 "Mix",
             ]),
         ),
+        (
+            bundled("slimphonic_zuiver", "zuiver.clap"),
+            10,
+            names(&[
+                "Notes",
+                "Speed",
+                "Amount",
+                "Humanize",
+                "Vibrato",
+                "Hold",
+                "Character",
+                "MIDI",
+                "Linger",
+                "Mode",
+            ]),
+        ),
     ];
     for (info, count, expected) in cases {
         assert_eq!(

@@ -1109,6 +1109,13 @@ pub(crate) fn pitch_in_key(pitch: u8, (root, scale): NoteKey) -> bool {
     scale.contains_pitch_class(i32::from(pitch) - i32::from(root))
 }
 
+/// `key`'s notes as a set of pitch classes, bit 0 = C: what Zuiver's Notes parameter holds.
+pub(crate) fn key_pitch_class_mask(key: NoteKey) -> u16 {
+    (0..12u8)
+        .filter(|&pc| pitch_in_key(pc, key))
+        .fold(0, |mask, pc| mask | 1 << pc)
+}
+
 /// Sharps only, whatever the key (the readouts spell by the key now).
 #[cfg(test)]
 pub(crate) fn note_name(note: u8) -> String {

@@ -145,6 +145,7 @@ Paths are relative to `src/`.
 | `app_tracks/multi_track_tests.rs` | Test-only: operations over several selected tracks. |
 | `app_tracks/threads_setting_tests.rs` | Test-only: the Threads setting. |
 | `app_tracks/midi_effects_chain_tests.rs` | Test-only: a track's MIDI effects chain through save and reopen, undo, missing plugins, restarts, automation targets, the freeze digest, the VST3 role and its refused sources. |
+| `app_tracks/zuiver_insert_tests.rs` | Test-only: Zuiver's Notes start from the song key at insert, in the insert's own undo step, and never follow a later key change, a paste, a duplicate or a project load. |
 | `app_transport.rs` | The song transport: play/pause, stop, the audio-callback watchdog, the output-link check and Reconnect audio, song and loop-length helpers. |
 | `app_transport/keep_awake_tests.rs` | Test-only: the per-frame suspend hold (`keep_system_awake`): playing, recording and an export ask once with their reason and release when they end. |
 | `app_transport/output_links_tests.rs` | Test-only: the once-a-second output-link check and Reconnect audio on the fake backend scripted to lose its links. |

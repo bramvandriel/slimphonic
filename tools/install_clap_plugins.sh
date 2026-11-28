@@ -52,6 +52,7 @@ PLUGINS=(
   "slimphonic_triadic_synth:libslimphonic_triadic_synth.so:triadic_synth.clap"
   "slimphonic_transient_shaper:libslimphonic_transient_shaper.so:transient_shaper.clap"
   "slimphonic_wummsgeber:libslimphonic_wummsgeber.so:wummsgeber.clap"
+  "slimphonic_zuiver:libslimphonic_zuiver.so:zuiver.clap"
 )
 
 echo "Installing bundled Slimphonic CLAP plugins into $CLAP_DIR"

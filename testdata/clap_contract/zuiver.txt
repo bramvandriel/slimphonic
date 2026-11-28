@@ -1,0 +1,53 @@
+id com.slimphonic.zuiver
+name Slim Zuiver
+features audio-effect, pitch-correction, stereo
+extensions clap.audio-ports, clap.note-ports, clap.params, clap.state, clap.latency, com.slimphonic.zuiver.readouts
+audio_ports in 1
+  id=0 name="Input" flags=1 channels=2 type="stereo" in_place=4294967295
+audio_ports out 1
+  id=0 name="Output" flags=1 channels=2 type="stereo" in_place=4294967295
+note_ports in 1
+  id=0 dialects=1 preferred=1 name="Notes in"
+note_ports out 0
+latency 1461
+params 10
+  #0 id=0 name="Notes" module="" min=0.0 max=4095.0 default=1717.0 flags=0x1 value=1717.0
+     text min/default/max: "0" / "1717" / "4095"
+     text_to_value(text(default)) = 1717.0
+  #1 id=1 name="Speed" module="" min=0.0 max=400.0 default=25.0 flags=0x20 value=25.0
+     text min/default/max: "0 ms" / "25 ms" / "400 ms"
+     text_to_value(text(default)) = 25.0
+  #2 id=2 name="Amount" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0%" / "100%" / "100%"
+     text_to_value(text(default)) = 100.0
+  #3 id=3 name="Humanize" module="" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "0%" / "0%" / "100%"
+     text_to_value(text(default)) = 0.0
+  #4 id=4 name="Vibrato" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0%" / "100%" / "100%"
+     text_to_value(text(default)) = 100.0
+  #5 id=5 name="Hold" module="" min=0.0 max=100.0 default=30.0 flags=0x20 value=30.0
+     text min/default/max: "0%" / "30%" / "100%"
+     text_to_value(text(default)) = 30.0
+  #6 id=6 name="Character" module="" min=-6.0 max=6.0 default=0.0 flags=0x20 value=0.0
+     text min/default/max: "-6.0 st" / "+0.0 st" / "+6.0 st"
+     text_to_value(text(default)) = 0.0
+  #7 id=7 name="MIDI" module="" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
+     text min/default/max: "Off" / "On" / "On"
+     text_to_value(text(default)) = 1.0
+  #8 id=8 name="Linger" module="" min=0.0 max=16.0 default=2.0 flags=0x20 value=2.0
+     text min/default/max: "0.0 sixteenths" / "2.0 sixteenths" / "Latch"
+     text_to_value(text(default)) = 2.0
+  #9 id=9 name="Mode" module="" min=0.0 max=1.0 default=0.0 flags=0x1 value=0.0
+     text min/default/max: "Fast" / "Fast" / "Precise"
+     text_to_value(text(default)) = 0.0
+state_default 92 bytes
+    5249555a010000000a0000000000000000d49a40000000000000394000000000
+    00005940000000000000000000000000000059400000000000003e4000000000
+    00000000000000000000f03f00000000000000400000000000000000
+state_after_first_min_last_max 92 bytes
+    5249555a010000000a0000000000000000000000000000000000394000000000
+    00005940000000000000000000000000000059400000000000003e4000000000
+    00000000000000000000f03f0000000000000040000000000000f03f
+process(silence) 1
+process(silence) after reset 1

@@ -411,6 +411,11 @@ pub(crate) const BUNDLED: &[BundledPlugin] = &[
         file: "wummsgeber.clap",
         id: "com.slimphonic.wummsgeber",
     },
+    BundledPlugin {
+        dir: "slimphonic_zuiver",
+        file: "zuiver.clap",
+        id: "com.slimphonic.zuiver",
+    },
 ];
 
 /// The bundled plugin in folder `dir`; a compile error in a `const` when `BUNDLED` has none.

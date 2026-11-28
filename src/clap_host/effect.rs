@@ -460,6 +460,19 @@ impl ClapEffect {
             self.readouts
                 .set_makeup_db((ok && meter.makeup_db != 0.0).then_some(meter.makeup_db));
         }
+        if let Some(ext) = self.core.zuiver_readouts_ext {
+            let mut r = ClapZuiverReadouts::for_get();
+            let ok = unsafe { ((*ext).get)(plugin_ptr, &mut r) };
+            self.readouts
+                .set_zuiver(ok.then_some(crate::plugin_readouts::ZuiverReadout {
+                    voiced: r.voiced != 0,
+                    heard_hz: r.heard_hz,
+                    target_hz: r.target_hz,
+                    held: r.held,
+                    latched: r.latched,
+                    lingering: r.lingering,
+                }));
+        }
         if let Some(ext) = self.core.envelope_phase_ext {
             let mut reading = ClapEnvelopePhase::default();
             let ok = unsafe { ((*ext).get)(plugin_ptr, &mut reading) };

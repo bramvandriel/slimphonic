@@ -35,7 +35,7 @@ use clap_plugin_support::{
 use correction::CorrectionParams;
 use engine::{Engine, Mode};
 use midi_targets::MidiTargets;
-use readouts::{ClapPluginZuiverReadouts, ClapZuiverReadouts, Readouts, CLAP_EXT_ZUIVER_READOUTS};
+use readouts::Readouts;
 use std::ffi::{c_char, c_void, CStr};
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).

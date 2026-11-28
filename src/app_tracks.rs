@@ -1252,6 +1252,15 @@ impl SlimphonicApp {
         }
         let checkpoint = self.snapshot_tracks();
         let (slot, _) = self.load_effect(chain, &plugin.source(), plugin.name(), None, at)?;
+        // Only a fresh insert starts from the song's key: paste, duplicate, undo and a project
+        // load restore a slot's own notes through `load_effect`. Written before the checkpoint
+        // is pushed, so it belongs to the insert's own step and the redo restores it.
+        if slot.source.plugin_id() == Some(crate::BUNDLED_ZUIVER_ID) {
+            if let Some(notes) = crate::effects::find_control(&slot.controls, "Notes") {
+                let mask = crate::midi_clip::key_pitch_class_mask(self.key);
+                notes.value.set(f32::from(mask));
+            }
+        }
         self.push_app_undo_snapshot(checkpoint);
         Some(slot.id)
     }
@@ -2714,3 +2723,6 @@ mod threads_setting_tests;
 
 #[cfg(test)]
 mod midi_effects_chain_tests;
+
+#[cfg(test)]
+mod zuiver_insert_tests;

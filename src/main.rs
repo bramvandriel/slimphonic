@@ -600,6 +600,7 @@ const BUNDLED_WUMMSGEBER_ID: &str = plugin_library::bundled_id("slimphonic_wumms
 const BUNDLED_SATURATION_ID: &str = plugin_library::bundled_id("slimphonic_saturation");
 const BUNDLED_TRANSIENT_SHAPER_ID: &str = plugin_library::bundled_id("slimphonic_transient_shaper");
 const BUNDLED_CHORUS_ID: &str = plugin_library::bundled_id("slimphonic_chorus");
+const BUNDLED_ZUIVER_ID: &str = plugin_library::bundled_id("slimphonic_zuiver");
 /// A MIDI effect: on a track's MIDI effects chain, notes in and notes out.
 const BUNDLED_ARPEGGIATORE_ID: &str = plugin_library::bundled_id("slimphonic_arpeggiatore");
 

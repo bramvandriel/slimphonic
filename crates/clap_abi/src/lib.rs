@@ -692,6 +692,47 @@ pub struct ClapPluginLuthierReadouts {
     pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapLuthierReadouts) -> bool,
 }
 
+// com.slimphonic.zuiver.readouts: what Zuiver's panel draws from the audio thread (the pitch
+// heard and the one it is pulled to, the MIDI sets), polled by the host after `process`.
+
+pub const CLAP_EXT_ZUIVER_READOUTS: &[u8] = b"com.slimphonic.zuiver.readouts\0";
+
+/// The caller sets `size` to `size_of::<ClapZuiverReadouts>()` before `get`; a plugin fills
+/// only a struct at least as large as its own (the pattern of the Luthier's readouts).
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct ClapZuiverReadouts {
+    pub size: u32,
+    /// 1 while the detector hears a voice.
+    pub voiced: u32,
+    /// Pitch classes held on the MIDI input, bit 0 = C.
+    pub held: u32,
+    /// Pitch classes latched as the target set.
+    pub latched: u32,
+    /// The pitch heard in Hz and the one it is pulled to; 0 while unvoiced.
+    pub heard_hz: f32,
+    pub target_hz: f32,
+    /// How much of each pitch class's linger time is left, 0..=255, bit order of `held`.
+    pub lingering: [u8; 12],
+}
+
+impl ClapZuiverReadouts {
+    /// An empty reading with `size` set, ready for `get`.
+    pub fn for_get() -> Self {
+        Self {
+            size: std::mem::size_of::<Self>() as u32,
+            ..Self::default()
+        }
+    }
+}
+
+#[repr(C)]
+pub struct ClapPluginZuiverReadouts {
+    /// Writes the readings after the last `process` into `*out`; `false` when `(*out).size`
+    /// is smaller than the plugin's struct. `[thread-safe]`: atomics only.
+    pub get: unsafe extern "C" fn(*const ClapPlugin, *mut ClapZuiverReadouts) -> bool,
+}
+
 // com.slimphonic.envelope.phase: a custom extension for a cyclic
 // envelope effect (Wummsgeber) to report where its envelope is, so its
 // panel can draw each cycle's audio from the left edge, in step with it.
@@ -1879,6 +1920,17 @@ mod layout_tests {
         );
         assert_eq!(size_of::<ClapPluginPosixFdSupport>(), 8);
         assert_eq!(size_of::<ClapHostPosixFdSupport>(), 24);
+    }
+
+    #[test]
+    fn the_zuiver_readout_has_a_pinned_layout() {
+        assert_eq!(
+            CLAP_EXT_ZUIVER_READOUTS,
+            b"com.slimphonic.zuiver.readouts\0"
+        );
+        assert_eq!(size_of::<ClapZuiverReadouts>(), 36);
+        assert_eq!(ClapZuiverReadouts::for_get().size, 36);
+        assert_eq!(size_of::<ClapPluginZuiverReadouts>(), size_of::<usize>());
     }
 
     #[test]

@@ -352,7 +352,7 @@ pub(super) fn run() {
 }
 
 /// The bundled effects the smoke row sandboxes, in turn.
-const BUNDLED_EFFECTS: [(&str, &str, &str); 10] = [
+const BUNDLED_EFFECTS: [(&str, &str, &str); 11] = [
     (
         "slimphonic_parametric_eq",
         "parametric_eq.clap",
@@ -387,6 +387,7 @@ const BUNDLED_EFFECTS: [(&str, &str, &str); 10] = [
         crate::BUNDLED_TRANSIENT_SHAPER_ID,
     ),
     ("slimphonic_chorus", "chorus.clap", crate::BUNDLED_CHORUS_ID),
+    ("slimphonic_zuiver", "zuiver.clap", crate::BUNDLED_ZUIVER_ID),
 ];
 
 /// The smoke song (`app_smoke`) on the fake backend with 16 bundled effects sandboxed at
