@@ -249,6 +249,9 @@ pub const VU_FULL_AT_DBFS: f32 = 0.0;
 /// 8388607/8388608 (-1e-6 dB) on the positive side, so a light at exactly 0 dB would never
 /// show a clip there. A linear peak of 0.999.
 pub const INPUT_FULL_SCALE_DBFS: f32 = -0.01;
+/// How long that light keeps flickering after the last full-scale reading, so a lone clipped
+/// block is still seen (Bram 2026-11-28).
+pub const INPUT_CLIP_LINGER_SECONDS: f32 = 1.0;
 /// At or below this a level is genuine silence: the OKLCH tint at `t=0`
 /// isn't exact black, so the meter needs a hard floor. Shared with the
 /// loudness chart's "-∞".

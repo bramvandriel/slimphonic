@@ -646,7 +646,8 @@ pub(super) fn draw_height_buttons(
     pressed
 }
 
-/// Input pan beside Input gain (Mixer order), two small knobs in `column`.
+/// Input pan beside Input gain (Mixer order), two small knobs in `column`. A hardware input
+/// Bus's gain knob carries a VU disc, so the incoming signal and clipping show at all times.
 fn draw_input_knobs(
     ui: &mut egui::Ui,
     i: usize,
@@ -662,21 +663,35 @@ fn draw_input_knobs(
             (pan_rect, gain_rect),
         )
     });
+    let gain_vu = track.track.input_capture().map(|capture| {
+        let held_db = track.view.input_vu_peak_hold.update(
+            crate::metering::dbfs_peak(&[capture.peak()]),
+            ui.input(|inp| inp.stable_dt),
+        );
+        let (fill, clipping, _) = crate::ui::mixer::vu_fill_and_clip(
+            held_db,
+            track_color(track),
+            crate::metering::VU_FULL_AT_DBFS,
+        );
+        (fill, clipping)
+    });
     let knobs = [
         (
             pan_rect,
             "track_input_pan",
             parameters::track_input_pan(track),
             &track.track.input_pan_control,
+            None,
         ),
         (
             gain_rect,
             "track_input_gain",
             parameters::track_input_gain(track),
             &track.track.input_gain_control,
+            gain_vu,
         ),
     ];
-    for (rect, salt, param, control) in knobs {
+    for (rect, salt, param, control, vu) in knobs {
         let mut knob_area = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         // A frozen track's input stage is baked into its file.
         let knob = widget_state_scope(
@@ -689,7 +704,7 @@ fn draw_input_knobs(
                     &param,
                     control,
                     INPUT_KNOB_SIZE,
-                    None,
+                    vu,
                 )
             },
         );

@@ -142,7 +142,7 @@ fn saved_and_reopened(app: &mut SlimphonicApp) -> SlimphonicApp {
     fresh
 }
 
-/// An Instrument track is the only kind with the knobs, and the Mixer strip has none.
+/// Of these five tracks only the Instrument shows the knobs (a plain Bus does not), and the Mixer strip has none.
 #[test]
 fn a_recording_track_shows_no_input_knobs_and_lists_no_parameters_for_them() {
     let app = app_with_every_kind_off_neutral();
@@ -174,6 +174,35 @@ fn a_project_with_a_non_neutral_hidden_input_knob_loads_neutral() {
             knobs,
             [(63.0, 20.0), (100.0, 50.0), (100.0, 50.0), (100.0, 50.0)],
             "only the Instrument keeps its stored knobs"
+        );
+    });
+}
+
+/// A hardware input Bus keeps the knobs it shows, through a save and a load.
+#[test]
+fn a_hardware_input_bus_keeps_its_input_knobs_through_a_reload() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let at = app.add_track(InstrumentKind::Bus);
+        let id = app.tracks[at].id;
+        app.apply_bus_action(
+            id,
+            crate::ui::bus_window::BusAction::SetKind(Some(
+                crate::app_bus_hardware::HardwareKind::Input,
+            )),
+        );
+        app.tracks[at].track.set_input_gain(63.0);
+        app.tracks[at].track.set_input_pan(20.0);
+        let fresh = saved_and_reopened(&mut app);
+        let bus = fresh
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Bus)
+            .unwrap();
+        assert!(bus.shows_input_knobs());
+        assert_eq!(
+            (bus.track.input_gain(), bus.track.input_pan()),
+            (63.0, 20.0)
         );
     });
 }

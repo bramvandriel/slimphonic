@@ -490,6 +490,11 @@ impl Track {
         );
         let was_output = self.sends_to_hardware();
         self.hardware = hardware;
+        // A Bus that is no audio Input any more hides the knobs: they must not keep acting.
+        if !self.shows_input_knobs() {
+            self.track.set_input_gain(crate::DEFAULT_VOLUME);
+            self.track.set_input_pan(crate::DEFAULT_PAN);
+        }
         // An Output Bus sends to its port only: its Master edge would be neither drawn nor
         // staged, and the eraser could not reach it. A Bus that stops being one gets it back,
         // as a new Bus has it.
@@ -2266,6 +2271,61 @@ mod tests {
         assert!(port_pick_to_input_pick("dev", &ports(&[]), 4).is_none());
         assert!(
             port_pick_to_input_pick("dev", &ports(&["Input 1", "Input 2", "Input 3"]), 4).is_none()
+        );
+    }
+
+    #[test]
+    fn a_hardware_input_bus_shows_its_input_knobs() {
+        let (mut app, id) = app_with_bus();
+        let bus = |app: &SlimphonicApp| app.tracks.iter().position(|t| t.id == id).unwrap();
+        assert!(!app.tracks[bus(&app)].shows_input_knobs(), "a plain Bus");
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Output)));
+        assert!(!app.tracks[bus(&app)].shows_input_knobs(), "an Output Bus");
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Input)));
+        assert!(app.tracks[bus(&app)].shows_input_knobs(), "an Input Bus");
+        let listed = crate::parameters::list_parameters(&app.tracks, None)
+            .iter()
+            .filter(|p| {
+                matches!(p.id, crate::parameters::ParameterId::PluginParam(
+                    crate::parameters::ParameterOwner::TrackStrip(t), index)
+                    if t == id && (index == crate::parameters::strip::INPUT_GAIN
+                        || index == crate::parameters::strip::INPUT_PAN))
+            })
+            .count();
+        assert_eq!(listed, 2, "automatable again");
+        app.apply_bus_action(id, BusAction::SetSignal(Signal::Midi));
+        assert!(
+            !app.tracks[bus(&app)].shows_input_knobs(),
+            "a MIDI Input Bus"
+        );
+    }
+
+    #[test]
+    fn a_recording_track_still_shows_none() {
+        let (mut app, _) = app_with_bus();
+        let recording = app.add_track(InstrumentKind::Recording);
+        let sample = app.add_track(InstrumentKind::Sample);
+        assert!(!app.tracks[recording].shows_input_knobs());
+        assert!(!app.tracks[sample].shows_input_knobs());
+    }
+
+    #[test]
+    fn removing_the_bus_s_input_neutralises_the_knobs() {
+        let (mut app, id) = app_with_bus();
+        let bus = |app: &SlimphonicApp| app.tracks.iter().position(|t| t.id == id).unwrap();
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Input)));
+        let at = bus(&app);
+        app.tracks[at].track.set_input_gain(63.0);
+        app.tracks[at].track.set_input_pan(20.0);
+        app.apply_bus_action(id, BusAction::SetSignal(Signal::Midi));
+        let at = bus(&app);
+        assert_eq!(
+            (
+                app.tracks[at].track.input_gain(),
+                app.tracks[at].track.input_pan()
+            ),
+            (crate::DEFAULT_VOLUME, crate::DEFAULT_PAN),
+            "hidden knobs do not keep acting"
         );
     }
 

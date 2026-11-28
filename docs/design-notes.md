@@ -294,7 +294,8 @@ Letters are chronological. **Done** (`plans/done/`):
   Stop, at the song position its first frame was heard at (frame-
   stamped since 2026-10-02, see the JACK entry). Default name "Record"; its header
   has no Input gain / Input pan knobs (Bram 2026-11-28: the record level is the input
-  dialog's Gain, as on a Samples track; a kind without the knobs keeps them neutral);
+  dialog's Gain, as on a Samples track; a kind without the knobs keeps them neutral; the hardware audio Input Bus
+  keeps them, Bram 2026-11-28, and a Bus that loses that role resets them);
   "Record now" (Go wild) always starts the transport at once, with no count-in, and records until Stop, its dialog staying open; while a take runs the song
   doesn't loop. Desktop/application audio (a step 6 the plan documents but
   doesn't build) is still open; the live waveform and loss reporting

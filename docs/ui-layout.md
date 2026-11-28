@@ -186,8 +186,9 @@ conversation, not ad hoc descriptions like "the left panel":
   bars end; there is no reorder handle, a track drags by its background,
   name or a Bus's placeholder lane, never from an empty lane of a track
   with clips, which a later box selection takes), two small
-  knobs side by side, Pan then Input gain (Instrument only: the record level of a Recording
-  track is the input dialog's Gain, Bram 2026-11-28; every pan knob reads -100 % .. +100 %; the input stage, `audio::input_stage_gains`, the
+  knobs side by side, Pan then Input gain (an Instrument track, or a Bus standing for a hardware audio Input, whose gain
+  knob carries a VU disc fed by the capture's latest block peak, `InputCapture::peak`; the record level of a Recording
+  track is the input dialog's Gain, Bram 2026-11-28, and a Bus that stops being an audio Input resets them to neutral; every pan knob reads -100 % .. +100 %; the input stage, `audio::input_stage_gains`, the
   Mixer's `pan_law` normalized to unity at the center), name (a button —
   clicking opens whatever picker/editor/rename that kind's name button
   means, per `draw_track_name_button`), mute/solo (not on Automation),
@@ -470,7 +471,8 @@ conversation, not ad hoc descriptions like "the left panel":
   Level row (above Gain and "Arm for recording") use it unchanged, fed by the capture's own meter
   (dB from the per-frame peak), beside a light drawn like the Mixer's VU discs
   (`vu_light_ui`, `vu_fill_and_clip`): filled by its own held peak (the Mixer's ballistics, in every
-  chart mode) and flickering while that is at full scale. An active
+  chart mode) and flickering while that is at full scale and for `INPUT_CLIP_LINGER_SECONDS` (1 s) after
+  the last full-scale reading (`LevelRow::clip_linger_left`, restarted with the row). An active
   slot's header underline, curve and knob arcs are in the track's accent (Master's selection accent on Master); a
   bypassed slot's underline is plain and its curve, knob arcs and text
   grey (`slot_look`). A slot whose plugin is not running is in the warning

@@ -11,6 +11,9 @@ pub(crate) struct LevelRow {
     pub(crate) chart: crate::ui::widgets::LoudnessChartState,
     /// The full-scale light's held peak, in the Mixer's ballistics, whatever the chart shows.
     pub(crate) light: crate::metering::PeakHold,
+    /// Seconds the light still flickers after the last full-scale reading
+    /// (`metering::INPUT_CLIP_LINGER_SECONDS`).
+    pub(crate) clip_linger_left: f32,
     /// The track, input and opening the chart shows; a change restarts it.
     pub(crate) key: Option<(u64, Option<crate::InputOrigin>, u64)>,
 }
@@ -26,6 +29,7 @@ impl LevelRow {
                 crate::metering::VU_HOLD_SECONDS,
                 crate::metering::VU_DECAY_DB_PER_SECOND,
             ),
+            clip_linger_left: 0.0,
             key: None,
         }
     }

@@ -114,6 +114,7 @@ impl LevelInputs<'_> {
         if self.row.key != key {
             self.row.chart.reset();
             self.row.light.reset();
+            self.row.clip_linger_left = 0.0;
             if let Some(capture) = self.capture {
                 capture.take_peak_hold();
             }
@@ -770,7 +771,8 @@ const LEVEL_CHART_HEIGHT: f32 = 40.0;
 
 /// The Level row: the input's loudness chart (the one widget the Master row uses: a click
 /// cycles LUFS, dB and dB(A)) and a light that reads like the Mixer's VU discs: filled by the
-/// held peak and flickering while it is at full scale, in every chart mode. Empty and dark
+/// held peak and flickering while it is at full scale and for `INPUT_CLIP_LINGER_SECONDS` after, in
+/// every chart mode. Empty and dark
 /// without a connected input.
 fn draw_level_row(ui: &mut egui::Ui, level: &mut LevelInputs, title: &str, dt: f32, now: f64) {
     use super::widgets::{loudness_chart, vu_light_ui, KnobSize, LoudnessReadings};
@@ -790,11 +792,18 @@ fn draw_level_row(ui: &mut egui::Ui, level: &mut LevelInputs, title: &str, dt: f
         };
         let color = ui.visuals().selection.bg_fill;
         loudness_chart(ui, rect, &mut row.chart, dt, now, readings, color);
-        let (fill, over, _) = super::mixer::vu_fill_and_clip(
+        let (fill, at_full_scale, _) = super::mixer::vu_fill_and_clip(
             row.light.update(peak_db, dt),
             color,
             crate::metering::INPUT_FULL_SCALE_DBFS,
         );
+        // The flicker outlives the reading, so a lone clipped block is seen; the fill does not.
+        row.clip_linger_left = if at_full_scale {
+            crate::metering::INPUT_CLIP_LINGER_SECONDS
+        } else {
+            (row.clip_linger_left - dt).max(0.0)
+        };
+        let over = row.clip_linger_left > 0.0;
         vu_light_ui(
             ui,
             egui::Id::new("input_clip_light"),
@@ -2195,7 +2204,9 @@ mod tests {
             run_level(&mut level, &capture, 1.0, 0.016, 0.3).0,
             "a peak at 0 dB is over"
         );
-        let (over, loud) = level_frame(&mut level, &capture, 0.5, 0.032);
+        // The flicker lingers a second after the full-scale block; the fill follows meanwhile.
+        run_level(&mut level, &capture, 0.5, 0.316, 1.2);
+        let (over, loud) = level_frame(&mut level, &capture, 0.5, 1.6);
         assert!(
             !over && loud != egui::Color32::BLACK,
             "-6 dB lights the fill, no flicker"
@@ -2213,20 +2224,54 @@ mod tests {
     }
 
     #[test]
-    fn the_light_goes_out_as_the_held_peak_falls_below_full_scale() {
+    fn the_light_goes_out_a_second_after_the_held_peak_falls_below_full_scale() {
         // Hold 0 s and 24 dB/s (the Mixer's): the first quiet frame already takes the held
-        // value under 0 dB, so the flicker lasts as long as the input stays at full scale.
+        // value under 0 dB; the flicker then lingers for `INPUT_CLIP_LINGER_SECONDS`.
         let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
         assert!(run_level(&mut level, &capture, 1.0, 0.0, 0.3).0);
-        assert!(!run_level(&mut level, &capture, 0.0, 0.4, 0.3).0);
+        assert!(
+            run_level(&mut level, &capture, 0.0, 0.3, 0.3).0,
+            "still lingering"
+        );
+        run_level(&mut level, &capture, 0.0, 0.6, 0.9);
+        assert!(!run_level(&mut level, &capture, 0.0, 1.5, 0.3).0);
+    }
+
+    #[test]
+    fn one_full_scale_block_flickers_the_light_for_a_second_then_stops() {
+        let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
+        run_level(&mut level, &capture, 1.0, 0.0, 0.016);
+        assert!(
+            run_level(&mut level, &capture, 0.0, 0.016, 0.8).0,
+            "flickers up to 0.8 s"
+        );
+        run_level(&mut level, &capture, 0.0, 0.816, 0.3);
+        assert!(
+            !run_level(&mut level, &capture, 0.0, 1.116, 1.0).0,
+            "stopped after 1 s"
+        );
+    }
+
+    #[test]
+    fn continuous_clipping_flickers_the_light_throughout() {
+        let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
+        for window in 0..10 {
+            let from = f64::from(window) * 0.3;
+            assert!(
+                run_level(&mut level, &capture, 1.0, from, 0.3).0,
+                "flickers in the window from {from} s"
+            );
+        }
     }
 
     #[test]
     fn turning_gain_down_ends_the_flicker() {
         let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
         assert!(run_level(&mut level, &capture, 1.0, 0.0, 0.3).0);
-        // Gain down: the blocks peak at -12 dB; the readout falls to them within 1 s.
-        let (over, fill) = run_level(&mut level, &capture, 0.25, 0.4, 1.0);
+        // Gain down: the blocks peak at -12 dB; the flicker lingers a second, the readout falls
+        // to them meanwhile.
+        run_level(&mut level, &capture, 0.25, 0.3, 1.1);
+        let (over, fill) = run_level(&mut level, &capture, 0.25, 1.4, 0.5);
         assert!(!over);
         assert_ne!(fill, egui::Color32::BLACK, "still shows the level");
     }
@@ -2383,7 +2428,8 @@ mod tests {
                 flickers,
                 "{mode:?}: the chart reads -20, the peak is full scale"
             );
-            let (flickers, _) = run_level(&mut level, &capture, 0.0, 0.4, 0.3);
+            run_level(&mut level, &capture, 0.0, 0.3, 1.2);
+            let (flickers, _) = run_level(&mut level, &capture, 0.0, 1.5, 0.3);
             assert!(!flickers, "{mode:?}: dark once the peak is gone");
         }
     }

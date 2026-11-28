@@ -1440,11 +1440,6 @@ impl SlimphonicApp {
                 ));
                 TrackKind::Instrument
             });
-            // A knob the track does not show must not act: neutral, whatever the file says.
-            if !track.shows_input_knobs() {
-                track.track.set_input_gain(DEFAULT_VOLUME);
-                track.track.set_input_pan(DEFAULT_PAN);
-            }
             // Checked once the hierarchy is settled (`repair_heights`).
             track.height = height_from_data(td.height);
             track.folded = td.folded;
@@ -1465,6 +1460,12 @@ impl SlimphonicApp {
                 }
                 None => None,
             };
+            // A knob the track does not show must not act: neutral, whatever the file says
+            // (after the hardware, which decides whether a Bus shows them).
+            if !track.shows_input_knobs() {
+                track.track.set_input_gain(DEFAULT_VOLUME);
+                track.track.set_input_pan(DEFAULT_PAN);
+            }
             if track.audio_input.is_some() {
                 pending_input_reconnects.push(idx);
             }
