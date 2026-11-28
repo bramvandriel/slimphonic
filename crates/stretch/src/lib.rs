@@ -10,11 +10,13 @@
 //! channel locked to it by the input's inter-channel phase, and randomised
 //! vertical steps beyond a 2x stretch.
 //!
-//! Not built: pitch shift (so no peak finding or frequency map: with the map
-//! the identity they have no effect), formant handling, the split-computation
-//! mode. The block is rounded to the nearest power of two (on a log scale) and
-//! the interval is a quarter of it, for the radix-2 `fft` crate. The window is Kaiser, normalised numerically so the squared
-//! windows sum to one at the interval.
+//! The time-only `Stretcher` has no pitch shift, formant handling or split computation;
+//! `pitch::PitchShifter` is the separate pitch and formant entry point (time ratio 1).
+//! The block is rounded to the nearest power of two (on a log scale) and the interval is a
+//! quarter of it, for the radix-2 `fft` crate. The window is Kaiser, normalised numerically
+//! so the squared windows sum to one at the interval.
+
+pub mod pitch;
 
 use fft::{fft_in_place_with_twiddles, precompute_twiddles};
 use std::sync::Arc;
@@ -114,6 +116,33 @@ fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
+/// The block for `block_secs`: the power of two nearest (on a log scale) to
+/// `sample_rate * block_secs`, at least 64.
+pub(crate) fn block_frames(sample_rate: u32, block_secs: f64) -> usize {
+    let want = (sample_rate as f64 * block_secs).max(64.0);
+    (2f64.powf(want.log2().round()) as usize).max(64)
+}
+
+/// The Kaiser window of a block, normalised so the squared windows sum to one at the
+/// interval (a quarter block).
+fn block_window(n: usize) -> Vec<f32> {
+    let interval = n / 4;
+    let mut window: Vec<f32> = (0..n)
+        .map(|j| {
+            let r = (j as f64 - n as f64 / 2.0) / (n as f64 / 2.0);
+            (bessel_i0(KAISER_BETA * (1.0 - r * r).max(0.0).sqrt()) / bessel_i0(KAISER_BETA)) as f32
+        })
+        .collect();
+    for i in 0..interval {
+        let s: f32 = (0..4).map(|k| window[i + k * interval].powi(2)).sum();
+        let g = 1.0 / s.sqrt();
+        for k in 0..4 {
+            window[i + k * interval] *= g;
+        }
+    }
+    window
+}
+
 /// A streaming time stretcher. See the crate doc for the design.
 pub struct Stretcher {
     channels: usize,
@@ -167,28 +196,16 @@ impl Stretcher {
     /// 2048 frames at both 44.1 and 48 kHz. A shorter block trades low-end
     /// precision for latency (`input_latency + output_latency` is one block).
     pub fn with_block_secs(channels: usize, sample_rate: u32, block_secs: f64) -> Self {
-        let want = (sample_rate as f64 * block_secs).max(64.0);
-        let n = 2f64.powf(want.log2().round()) as usize;
-        Self::with_block(channels, n.max(64))
+        Self::with_block(channels, block_frames(sample_rate, block_secs))
     }
 
     fn with_block(channels: usize, n: usize) -> Self {
-        let interval = n / 4;
-        let mut window: Vec<f32> = (0..n)
-            .map(|j| {
-                let r = (j as f64 - n as f64 / 2.0) / (n as f64 / 2.0);
-                (bessel_i0(KAISER_BETA * (1.0 - r * r).max(0.0).sqrt()) / bessel_i0(KAISER_BETA))
-                    as f32
-            })
-            .collect();
-        for i in 0..interval {
-            let s: f32 = (0..4).map(|k| window[i + k * interval].powi(2)).sum();
-            let g = 1.0 / s.sqrt();
-            for k in 0..4 {
-                window[i + k * interval] *= g;
-            }
-        }
-        Self::with_tables(channels, n, window.into(), precompute_twiddles(n).into())
+        Self::with_tables(
+            channels,
+            n,
+            block_window(n).into(),
+            precompute_twiddles(n).into(),
+        )
     }
 
     fn with_tables(
@@ -461,7 +478,7 @@ impl Stretcher {
 
     /// `est` is the input distance one block interval covers, the guess for the first block.
     fn run_block(&mut self, p: i64, est: i64) {
-        let (n, bands, interval) = (self.n, self.bands, self.interval);
+        let (n, interval) = (self.n, self.interval);
         let prev_p = self.prev_p.unwrap_or(p - est);
         let input_interval = p - prev_p;
         self.prev_p = Some(p);
@@ -486,71 +503,22 @@ impl Stretcher {
             (interval as f32 / input_interval.max(1) as f32).max(1.0 / MAX_CLEAN_STRETCH);
         let random = time_factor > MAX_CLEAN_STRETCH;
         let long = (n as f32 / interval as f32).round() as usize;
-
-        // Horizontal prediction: previous output advanced by the input's phase change.
-        for i in 0..self.channels * bands {
-            let twist = self.input[i].mul_conj(self.prev[i]);
-            let phase = self.output[i].mul(twist);
-            let prev_energy = self.pred_energy[i];
-            let e = self.energy[i];
-            self.pred_energy[i] = e;
-            self.output[i] = phase.scale(1.0 / (prev_energy.max(e) + NOISE_FLOOR));
-        }
-
-        // Vertical prediction from neighbouring output bins, loudest channel first.
-        for b in 0..bands {
-            let mut mc = 0;
-            let mut max_e = self.pred_energy[b];
-            for c in 1..self.channels {
-                let e = self.pred_energy[c * bands + b];
-                if e > max_e {
-                    mc = c;
-                    max_e = e;
-                }
-            }
-            let base = mc * bands;
-            let inp = &self.input[base..base + bands];
-            let out = &self.output[base..base + bands];
-            let draw = |rng: &mut XorShift64Star| {
-                if random {
-                    let lo = 2.0 * MAX_CLEAN_STRETCH - time_factor;
-                    lo + (time_factor - lo) * rng.next_f32()
-                } else {
-                    time_factor
-                }
-            };
-            let mut phase = C::default();
-            if b > 0 {
-                let tf = draw(&mut self.rng);
-                let down = fractional(inp, b as f32 - tf);
-                phase = phase.add(out[b - 1].mul(inp[b].mul_conj(down)));
-                if b >= long {
-                    let ld = fractional(inp, b as f32 - long as f32 * tf);
-                    phase = phase.add(out[b - long].mul(inp[b].mul_conj(ld)));
-                }
-            }
-            if b < bands - 1 {
-                let tf = draw(&mut self.rng);
-                let down = fractional(inp, (b + 1) as f32 - tf);
-                phase = phase.add(out[b + 1].mul_conj(inp[b + 1].mul_conj(down)));
-                if b < bands - long {
-                    let ld = fractional(inp, (b + long) as f32 - long as f32 * tf);
-                    phase = phase.add(out[b + long].mul_conj(inp[b + long].mul_conj(ld)));
-                }
-            }
-            let max_in = inp[b];
-            let max_out = make_output(phase, max_in, self.pred_energy[base + b]);
-            self.output[base + b] = max_out;
-            // Other channels keep the input's inter-channel phase.
-            for c in 0..self.channels {
-                if c != mc {
-                    let i = c * bands + b;
-                    let twist = self.input[i].mul_conj(max_in);
-                    self.output[i] =
-                        make_output(max_out.mul(twist), self.input[i], self.pred_energy[i]);
-                }
-            }
-        }
+        predict_phases(
+            &mut PhaseState {
+                input: &self.input,
+                prev: &self.prev,
+                energy: &self.energy,
+                output: &mut self.output,
+                pred_energy: &mut self.pred_energy,
+            },
+            self.channels,
+            Step {
+                long,
+                time_factor,
+                random,
+            },
+            &mut self.rng,
+        );
 
         self.synthesise();
     }
@@ -565,26 +533,13 @@ impl Stretcher {
             let two = c + 1 < self.channels;
             let mut re = std::mem::take(&mut self.re);
             let mut im = std::mem::take(&mut self.im);
-            for k in 0..bands {
-                let mut a = self.output[c * bands + k];
-                let mut b = if two {
-                    self.output[(c + 1) * bands + k]
-                } else {
-                    C::default()
-                };
-                if k == 0 || k == n / 2 {
-                    a.im = 0.0;
-                    b.im = 0.0;
-                }
-                // Z = A + iB over the full spectrum, built from two Hermitian halves;
-                // the inverse is conj(fft(conj Z)) / n.
-                re[k] = a.re - b.im;
-                im[k] = -(a.im + b.re);
-                if k != 0 && k != n / 2 {
-                    re[n - k] = a.re + b.im;
-                    im[n - k] = -(-a.im + b.re);
-                }
-            }
+            let b = two.then(|| &self.output[(c + 1) * bands..(c + 2) * bands]);
+            fill_inverse(
+                &self.output[c * bands..(c + 1) * bands],
+                b,
+                &mut re,
+                &mut im,
+            );
             fft_in_place_with_twiddles(&mut re, &mut im, &self.twiddles);
             let scale = 1.0 / n as f32;
             for m in 0..n {
@@ -599,6 +554,138 @@ impl Stretcher {
             self.re = re;
             self.im = im;
             c += 2;
+        }
+    }
+}
+
+/// Fills `re`/`im` (length n) with the spectrum whose inverse FFT carries two real signals,
+/// `a` in the real part and `b` (when given) in the imaginary part.
+fn fill_inverse(a: &[C], b: Option<&[C]>, re: &mut [f32], im: &mut [f32]) {
+    let n = re.len();
+    for k in 0..a.len() {
+        let mut a = a[k];
+        let mut b = b.map_or(C::default(), |b| b[k]);
+        if k == 0 || k == n / 2 {
+            a.im = 0.0;
+            b.im = 0.0;
+        }
+        // Z = A + iB over the full spectrum, built from two Hermitian halves;
+        // the inverse is conj(fft(conj Z)) / n.
+        re[k] = a.re - b.im;
+        im[k] = -(a.im + b.re);
+        if k != 0 && k != n / 2 {
+            re[n - k] = a.re + b.im;
+            im[n - k] = -(-a.im + b.re);
+        }
+    }
+}
+
+/// The spectra one phase prediction reads and writes, channels back to back, `bands` each.
+struct PhaseState<'a> {
+    input: &'a [C],
+    prev: &'a [C],
+    energy: &'a [f32],
+    output: &'a mut [C],
+    pred_energy: &'a mut [f32],
+}
+
+/// How far one interval moves the input against the output.
+struct Step {
+    /// Intervals in a block.
+    long: usize,
+    /// Output interval over input interval, at least 1/`MAX_CLEAN_STRETCH`.
+    time_factor: f32,
+    /// Beyond a clean stretch the vertical step is drawn at random.
+    random: bool,
+}
+
+/// One block's output phases: the horizontal prediction (the previous output advanced by
+/// the input's phase change), then the vertical one from neighbouring bins, the loudest
+/// channel first and the others locked to it. Writes `output` and `pred_energy`.
+fn predict_phases(s: &mut PhaseState, channels: usize, step: Step, rng: &mut XorShift64Star) {
+    let bands = s.input.len() / channels;
+    predict_horizontal(s, 0..channels * bands);
+    predict_vertical(s, channels, step, 0..bands, rng);
+}
+
+/// The horizontal prediction of the entries `range` (channel `c`, bin `b` is `c * bands + b`):
+/// independent of one another, so any split into ranges gives the same bits.
+fn predict_horizontal(s: &mut PhaseState, range: std::ops::Range<usize>) {
+    for i in range {
+        let twist = s.input[i].mul_conj(s.prev[i]);
+        let phase = s.output[i].mul(twist);
+        let prev_energy = s.pred_energy[i];
+        let e = s.energy[i];
+        s.pred_energy[i] = e;
+        s.output[i] = phase.scale(1.0 / (prev_energy.max(e) + NOISE_FLOOR));
+    }
+}
+
+/// The vertical prediction of the bins `bins`, in order, after every bin's horizontal one:
+/// a bin reads the finished bins below it, so ranges must run in ascending order.
+fn predict_vertical(
+    s: &mut PhaseState,
+    channels: usize,
+    step: Step,
+    bins: std::ops::Range<usize>,
+    rng: &mut XorShift64Star,
+) {
+    let Step {
+        long,
+        time_factor,
+        random,
+    } = step;
+    let bands = s.input.len() / channels;
+    for b in bins {
+        let mut mc = 0;
+        let mut max_e = s.pred_energy[b];
+        for c in 1..channels {
+            let e = s.pred_energy[c * bands + b];
+            if e > max_e {
+                mc = c;
+                max_e = e;
+            }
+        }
+        let base = mc * bands;
+        let inp = &s.input[base..base + bands];
+        let out = &s.output[base..base + bands];
+        let draw = |rng: &mut XorShift64Star| {
+            if random {
+                let lo = 2.0 * MAX_CLEAN_STRETCH - time_factor;
+                lo + (time_factor - lo) * rng.next_f32()
+            } else {
+                time_factor
+            }
+        };
+        let mut phase = C::default();
+        if b > 0 {
+            let tf = draw(rng);
+            let down = fractional(inp, b as f32 - tf);
+            phase = phase.add(out[b - 1].mul(inp[b].mul_conj(down)));
+            if b >= long {
+                let ld = fractional(inp, b as f32 - long as f32 * tf);
+                phase = phase.add(out[b - long].mul(inp[b].mul_conj(ld)));
+            }
+        }
+        if b < bands - 1 {
+            let tf = draw(rng);
+            let down = fractional(inp, (b + 1) as f32 - tf);
+            phase = phase.add(out[b + 1].mul_conj(inp[b + 1].mul_conj(down)));
+            if b < bands - long {
+                let ld = fractional(inp, (b + long) as f32 - long as f32 * tf);
+                phase = phase.add(out[b + long].mul_conj(inp[b + long].mul_conj(ld)));
+            }
+        }
+        let max_in = inp[b];
+        let max_out = make_output(phase, max_in, s.pred_energy[base + b]);
+        s.output[base + b] = max_out;
+        // Other channels keep the input's inter-channel phase.
+        for c in 0..channels {
+            if c != mc {
+                let i = c * bands + b;
+                let twist = s.input[i].mul_conj(max_in);
+                s.output[i] = make_output(max_out.mul(twist), s.input[i], s.pred_energy[i]);
+            }
         }
     }
 }

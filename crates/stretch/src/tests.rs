@@ -766,3 +766,52 @@ fn anchored_calls_allocate_nothing() {
     }
     assert_eq!(events() - before, 0);
 }
+
+/// The bits of a buffer stretch and of an anchored stream with a rate change and ragged cuts,
+/// pinned from the crate before the pitch shifter joined it.
+fn hash_bits(bits: impl Iterator<Item = u32>) -> u64 {
+    bits.fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn time_only_fingerprint() -> (usize, u64, u64) {
+    let input: Vec<f32> = (0..30_000)
+        .map(|i| {
+            let t = i as f32 / SR as f32;
+            0.3 * (TAU * 440.0 * t).sin() + 0.2 * (TAU * 1234.5 * t).sin() * (t * 3.0).cos()
+        })
+        .collect();
+    let buffer = stretch_buffer(&interleave(&[&input, &input]), 2, SR, 1.3);
+    let mut s = Stretcher::new(2, SR);
+    let mut streamed = Vec::new();
+    let mut at = 0usize;
+    for (i, out_len) in [700usize, 513, 2049, 64, 1500]
+        .into_iter()
+        .cycle()
+        .take(12)
+        .enumerate()
+    {
+        s.set_rate(if i < 6 { 0.8 } else { 1.6 });
+        let need = s.input_needed(out_len);
+        let chunk: Vec<f32> = (0..need).map(|j| input[(at + j) % input.len()]).collect();
+        at += need;
+        let (mut a, mut b) = (vec![0.0; out_len], vec![0.0; out_len]);
+        s.process_anchored(&[&chunk, &chunk], &mut [&mut a, &mut b]);
+        streamed.extend(a.iter().chain(&b).copied());
+    }
+    (
+        std::mem::size_of::<Stretcher>(),
+        hash_bits(buffer.iter().map(|v| v.to_bits())),
+        hash_bits(streamed.iter().map(|v| v.to_bits())),
+    )
+}
+
+#[test]
+fn the_time_only_stretcher_is_unchanged() {
+    let (size, buffer, streamed) = time_only_fingerprint();
+    // The stretcher grew no field for the pitch shifter, which has a state of its own.
+    assert_eq!(size, 384);
+    assert_eq!(buffer, 6_042_628_004_775_103_869);
+    assert_eq!(streamed, 7_201_445_580_078_866_888);
+}

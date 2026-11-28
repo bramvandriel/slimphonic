@@ -50,7 +50,7 @@ look, not one large file.
 | `crates/rt_handoff/` | Wait-free GUI-to-audio-thread handoff: `Mailbox`, `SpscRing`, `BoundedMpsc`, `SeqCell` (one writer's `[u64; N]` snapshot, the cell under the transport stamp, drift fit and MIDI tick stamp); no audio-side allocation. |
 | `crates/sample_asset/` | `SampleAsset`, its non-destructive edit stack, loop points and crossfade looping; the one zero-crossing search (`zero_crossing_near`, `CrossingSearch::Outward` for `snap_to_zero_crossing`, `Backward` for slice starts, a DC offset removed). `slice_table.rs`: the Slicer's `SliceTable` (method and knobs, manual points, suppressed positions, base key and White keys; every edit rule as a method; `resolve` to at most 64 slices with their keys; Sensitivity by rank, `passing_onsets`; `base_key_for`; versioned bytes that keep what is valid and count the rest) and the slice fade and snap-window constants, which the app's slice export bakes into its files too. |
 | `crates/sfz/` | An SFZ parser (`SfzInstrument`, `SfzRegion`, `parse`, `parse_file`): the header hierarchy, includes and defines, every opcode a sample player needs to pick and shape a hit, curves and controller modulations at their starting values, and a count of the opcodes it has no field for; the Drum Kit importer reads it, a corpus report test (`SFZ_CORPUS`) checks it against real kits. |
-| `crates/stretch/` | Phase-vocoder time stretcher (tempo change, pitch kept): `Stretcher` streams, `stretch_buffer` does a whole buffer. A Rust port of the design of Signalsmith Stretch (MIT, `LICENSE-SIGNALSMITH`); time-stretch only, no pitch shift. `set_rate` / `input_needed` / `process_anchored` stream on an anchored time map (a block's input position follows from its output frame alone, so any cut of a render into calls gives the same bits; a new anchor only when the rate value changes); `process` is the per-call-ratio path. |
+| `crates/stretch/` | Phase-vocoder time stretcher (tempo change, pitch kept): `Stretcher` streams, `stretch_buffer` does a whole buffer. A Rust port of the design of Signalsmith Stretch (MIT, `LICENSE-SIGNALSMITH`); `Stretcher` is time-stretch only. `pitch::PitchShifter` is the Precise pitch and formant shifter (time ratio 1, own state, not the Stretcher's). `set_rate` / `input_needed` / `process_anchored` stream on an anchored time map (a block's input position follows from its output frame alone, so any cut of a render into calls gives the same bits; a new anchor only when the rate value changes); `process` is the per-call-ratio path. |
 | `crates/string_resonance/` | The Slim Piano's sympathetic-resonance bank (`Bank`): 88 strings as coupled-form f32 resonators (a detuned fundamental pair from A1 and an inharmonic second partial per string, 252 in all), per-string damping that slews without a click, retunable in place, asleep it costs nothing; `process` ADDS stereo output panned by key position. No dependency on `physmod_core`. |
 | `crates/swing/` | The swing warp: `Swing` (amount, feel in ms), `warp` and its exact inverse `unwarp` over plain quarters-per-bar and `bpm_at`; no allocation, for the app's notes and a bundled note effect alike. |
 | `crates/transient_core/` | The Slim Transient Shaper's DSP: a two-band, threshold-free transient shaper, plus `drum_punch`. |
@@ -423,12 +423,27 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   a buffer, `stretch_offline` a whole sample with each onset's attack kept
   unstretched and a `TimeMap` (input to output frames, both ways) for the markers
   and loop; it polls an abort hook per STFT interval; `stretch_quick` renders a
-  clip's first, rougher version from decimated mono slices. Time only: no pitch
-  shift. `Stretcher::new` allocates; `process` and `flush` allocate nothing, so a
+  clip's first, rougher version from decimated mono slices. `Stretcher` is time only: no pitch
+  shift (see `pitch` below). `Stretcher::new` allocates; `process` and `flush` allocate nothing, so a
   `Stretcher` built off the audio thread may stream on it. `stretch_buffer`,
   `stretch_offline` and `stretch_quick` allocate: never on the audio thread. The ratio is
   bounded in one place, `RATIO_RANGE` (1/8..8) through `bounded_ratio`; the Sampler and the
   app's clip stretch read it. At 1/16 a click train through the plain fallback came out silent.
+  - `pitch::PitchShifter` (`pitch.rs`, the Zuiver pitch corrector's Precise mode; the API mirrors
+    `psola::Shifter`): `PitchShifter::new(sample_rate)`, `process(&Input { left, right, character_st },
+    lookup, out_l, out_r)` with the same `Lookup` (`&dyn Fn(u64) -> (ratio, f0_hz, voiced)` by absolute
+    input frame), `reset`, `latency_frames`. Stereo in one complex FFT; per block the peaks of the
+    summed power each move by `(ratio - 1) * f` bins (f from the phase advance), the phase
+    prediction of the stretcher runs on the moved spectra, and the formant envelope (the power
+    smoothed by a triangle one f0 wide, a fixed 150 Hz without a usable f0) is divided out
+    where a bin came from and put back where it lands, read at `f / a` for Character (+-12 st).
+    The ratio is read at each block's centre inside `process` (clamped 0.25..4; unvoiced is
+    ratio 1), so any cut of the stream into calls gives the same bits. Latency is
+    `pitch::latency_frames(sample_rate)`: one 0.08 s block (4096 frames at 44.1 and 48 kHz, 8192
+    at 96 kHz) plus one interval, because a block's work is split into 19 units over the interval
+    after it, no call carrying a whole block (no allocation in `process`, `new` touches every
+    page). Chunk the calls as small as the host's block; a call of any length is fine. Not in the
+    Sampler's code: the stretcher's size and every pinned output are unchanged.
 - `string_resonance` — `Bank::new(sample_rate, &tuning)` once per instance (88
   fundamentals in Hz; `equal_temperament` is the plain scale), then per
   block `process(mono_in, out_l, out_r)`, which ADDS into the outputs, plus the
