@@ -13,11 +13,18 @@
 //! notes wait nothing, arrive as late as they are, and the block counts in
 //! `sidechain_misaligned_blocks`.
 //!
+//! A slot whose editor window is open while the transport is stopped also takes the
+//! notes played live (computer keyboard, MIDI device): they wait in a second queue
+//! (`take_live`), due at `frame_clock + slot_late` plus the offset a live event gets
+//! (`LiveTiming`), and the drain merges both queues in due order. Cable and live notes
+//! share one `HeldNotes`: on the same channel and key the first note-off ends both.
+//!
 //! Anything that breaks the line between the song and the slot's clock
 //! (stop, seek, panic, a source change, a latency change on either side, a
 //! bypass or a route going away) empties the queue and ends the notes the
 //! plugin holds, so none is stuck and none arrives out of place.
 
+use crate::live_events::{LiveEventQueue, LiveTiming};
 use crate::note_log::{TapEvent, TapKind, NOTE_LOG_ROOM};
 use crate::note_queue::{admit, class_of_tap, EventClass, HELD_NOTE_SLOTS};
 use crate::plugin_sleep::HeldNotes;
@@ -28,6 +35,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// (`DropoutCounters::midi_events_dropped`). 3000 frames of delay at a
 /// dense 16th-note stream is far below it.
 pub const NOTE_DELAY_CAPACITY: usize = 4096;
+
+/// Live notes waiting for their frame, per slot: a block's worth at most, since they
+/// wait only `slot_late` frames; more are dropped and counted.
+pub const LIVE_DELAY_CAPACITY: usize = 1024;
 
 /// Events one block hands the plugin; a due event past it is dropped and
 /// counted. Matches what a note-port effect's event list is sized for.
@@ -62,7 +73,11 @@ pub struct NoteInput {
     /// `(frame the note is due at, the note)`, in due order: blocks arrive
     /// in order and the delay is constant between flushes.
     queue: VecDeque<(u64, TapEvent)>,
+    /// The live notes, in due order too (`take_live`).
+    live: VecDeque<(u64, TapEvent)>,
     held: HeldNotes,
+    /// A note from the cable is held, so a vanished source has notes to end.
+    cable_notes: bool,
     /// The source's block, copied.
     scratch: Vec<TapEvent>,
     /// What this block hands the plugin.
@@ -87,7 +102,9 @@ impl NoteInput {
     pub fn new() -> Self {
         NoteInput {
             queue: VecDeque::with_capacity(NOTE_DELAY_CAPACITY + HELD_NOTE_SLOTS),
+            live: VecDeque::with_capacity(LIVE_DELAY_CAPACITY + HELD_NOTE_SLOTS),
             held: HeldNotes::default(),
+            cable_notes: false,
             scratch: Vec::with_capacity(NOTE_LOG_ROOM),
             due: Vec::with_capacity(NOTE_EVENT_ROOM),
             release_pending: false,
@@ -99,13 +116,71 @@ impl NoteInput {
     /// Whether anything is queued or held: a slot with no source still
     /// has to run its last block to end its notes.
     pub fn busy(&self) -> bool {
-        self.release_pending || self.held.any() || !self.queue.is_empty()
+        self.release_pending || self.held.any() || !self.queue.is_empty() || !self.live.is_empty()
     }
 
-    /// Drops what is queued and has the next block end the held notes.
+    /// Drops what is queued, cable and live, and has the next block end the held notes.
     pub fn flush(&mut self) {
         self.queue.clear();
+        self.live.clear();
+        self.cable_notes = false;
         self.release_pending = self.held.any();
+    }
+
+    /// The cable went away (no source, muted, unrouted): its queue goes and its held notes
+    /// end; live notes in flight are not the cable's.
+    fn drop_cable(&mut self) {
+        if self.cable_notes {
+            self.flush();
+        } else {
+            self.queue.clear();
+        }
+    }
+
+    /// Audio thread: moves what was played live into this slot's queue (call before `block`).
+    /// Only notes are taken; a bend or controller means nothing to an effect. Nothing
+    /// allocates: the queue was sized for the cap and the releases that always get through.
+    pub fn take_live(
+        &mut self,
+        queue: &LiveEventQueue,
+        timing: &LiveTiming,
+        frame_clock: u64,
+        slot_late: u32,
+        dropped: &AtomicU64,
+    ) {
+        let base = frame_clock + slot_late as u64;
+        while let Some((event, t_ns, _)) = queue.pop_timed() {
+            let tap = event.tap(timing.offset(t_ns), 0);
+            if !matches!(tap.kind, TapKind::NoteOn | TapKind::NoteOff) {
+                continue;
+            }
+            if admit(self.live.len(), LIVE_DELAY_CAPACITY, class_of_tap(&tap)) {
+                self.live.push_back((base + tap.offset_frames as u64, tap));
+            } else {
+                dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The earlier of the two queues' fronts when it falls before `block_end`; the cable
+    /// first on a tie. Also says whether it came from the cable.
+    fn pop_due(&mut self, block_end: u64) -> Option<(u64, TapEvent, bool)> {
+        let cable = self.queue.front().map(|e| e.0);
+        let live = self.live.front().map(|e| e.0);
+        let from_cable = match (cable, live) {
+            (Some(c), Some(l)) => c <= l,
+            (c, _) => c.is_some(),
+        };
+        let queue = if from_cable {
+            &mut self.queue
+        } else {
+            &mut self.live
+        };
+        if queue.front()?.0 >= block_end {
+            return None;
+        }
+        let (due, event) = queue.pop_front()?;
+        Some((due, event, from_cable))
     }
 
     /// One block: reads the source through `lookup` (fills the scratch it
@@ -162,7 +237,7 @@ impl NoteInput {
             }
         } else {
             // Gone, muted, unrouted, unlistened or bypassed.
-            self.flush();
+            self.drop_cable();
         }
 
         self.due.clear();
@@ -177,11 +252,7 @@ impl NoteInput {
         }
         let block_end = b.frame_clock + b.frames as u64;
         let last_offset = b.frames.saturating_sub(1) as u32;
-        while let Some(&(due, event)) = self.queue.front() {
-            if due >= block_end {
-                break;
-            }
-            self.queue.pop_front();
+        while let Some((due, event, from_cable)) = self.pop_due(block_end) {
             if !admit(self.due.len(), NOTE_BLOCK_CAPACITY, class_of_tap(&event)) {
                 dropped.fetch_add(1, Ordering::Relaxed);
                 continue;
@@ -189,7 +260,10 @@ impl NoteInput {
             // Overdue (the slot was busy last block) lands on the first frame.
             let offset = (due.saturating_sub(b.frame_clock) as u32).min(last_offset);
             match event.kind {
-                TapKind::NoteOn => self.held.note_on(event.channel, event.key),
+                TapKind::NoteOn => {
+                    self.cable_notes |= from_cable;
+                    self.held.note_on(event.channel, event.key)
+                }
                 // The end of a note a flush already ended is not sent.
                 TapKind::NoteOff if !self.held.is_held(event.channel, event.key) => continue,
                 TapKind::NoteOff => self.held.note_off(event.channel, event.key),
@@ -202,6 +276,8 @@ impl NoteInput {
                 ..event
             });
         }
+        // With nothing held the cable has nothing left to end.
+        self.cable_notes &= self.held.any();
         &self.due
     }
 }

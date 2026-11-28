@@ -1,7 +1,9 @@
 use super::*;
+use crate::audio::TrackHandle;
+use std::sync::Arc;
 
 fn reached(track: &Arc<TrackHandle>) -> [HeldCopy; 1] {
-    [(track.clone(), LiveSource::NONE)]
+    [(LiveTarget::Track(track.clone()), LiveSource::NONE)]
 }
 
 #[test]

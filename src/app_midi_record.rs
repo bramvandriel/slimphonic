@@ -874,7 +874,7 @@ mod midi_record_tests {
             1,
             "the claim routes the port to the take track"
         );
-        assert_eq!(reached[0].0.id(), take);
+        assert_eq!(reached[0].0.track().unwrap().id(), take);
         assert!(app.midi_lane_is_target(take), "and makes it record");
 
         feed(

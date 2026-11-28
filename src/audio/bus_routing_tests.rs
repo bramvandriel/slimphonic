@@ -740,6 +740,7 @@ mod input_stage_tests;
 mod latency_tests;
 mod link_tick_tests;
 mod live_hold_tests;
+mod live_into_effect_tests;
 mod loop_range_tests;
 mod metering_tests;
 mod midi_capture_tests;

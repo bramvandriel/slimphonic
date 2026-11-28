@@ -3,9 +3,8 @@
 //! grab, and the text field that had the keyboard when the frame began. Written by the
 //! per-frame keyboard pass in `main.rs` and the wrapper paths.
 
-use crate::{audio, computer_keyboard};
+use crate::computer_keyboard;
 use eframe::egui;
-use std::sync::Arc;
 
 pub(crate) struct ComputerKeys {
     /// `plans/20260923.ComputerKeyboardAsMidi.md`: lets the computer
@@ -29,14 +28,14 @@ pub(crate) struct ComputerKeys {
     /// The tracks `keyboard_held_notes` were actually sent to, tracked
     /// separately from `selection` so switching tracks mid-hold
     /// can release notes on the *old* tracks rather than stranding them.
-    pub(crate) keyboard_target_tracks: Vec<Arc<audio::TrackHandle>>,
+    pub(crate) keyboard_target_tracks: Vec<crate::midi::routing::LiveTarget>,
     /// The keys sounding a note from an effect wrapper's grab: the letters
     /// typed while an effect's own native GUI has the focus, with its keys
     /// going to the DAW. Apart from `keyboard_held_notes`, which ends its
     /// notes whenever the main window loses the focus.
     pub(crate) effect_wrapper_held_notes: computer_keyboard::HeldKeys,
     /// The tracks `effect_wrapper_held_notes` were sent to.
-    pub(crate) effect_wrapper_note_targets: Vec<Arc<audio::TrackHandle>>,
+    pub(crate) effect_wrapper_note_targets: Vec<crate::midi::routing::LiveTarget>,
     /// The text field that had the keyboard when this frame began (`note_text_field`). A
     /// single-line field lets go of the focus on the Enter that confirms it, so a pane
     /// drawn after it would read that Enter as its own; this stays set for the whole frame.

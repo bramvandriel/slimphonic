@@ -640,8 +640,7 @@ impl SlimphonicApp {
             Vec::new()
         };
         let old = &self.computer_keys.effect_wrapper_note_targets;
-        let changed =
-            targets.len() != old.len() || targets.iter().zip(old).any(|(a, b)| !Arc::ptr_eq(a, b));
+        let changed = targets != *old;
         if changed {
             for note in self.computer_keys.effect_wrapper_held_notes.release_all() {
                 self.midi.keyboard().note_off(note);

@@ -700,10 +700,7 @@ fn draw_instrument_window(
                     main_window_focused || ctx.input(|i| i.focused) || gui.has_input_focus();
                 // Only while the computer keyboard reaches this track (the
                 // pool or a claim); the router sends the notes there.
-                let reached = keyboard
-                    .targets()
-                    .iter()
-                    .any(|h| Arc::ptr_eq(h, track_handle));
+                let reached = keyboard.targets().iter().any(|h| h.is_track(track_handle));
                 let playing_keys = keyboard_as_midi_enabled && own_app_focused && reached;
                 gui.set_key_grab(crate::embedded_gui::KeyGrab::for_wrapper(
                     keys_to_plugin,

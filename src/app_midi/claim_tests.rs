@@ -343,7 +343,7 @@ fn group_fanout_marks_one_recording_copy() {
     assert_eq!(routes.pool[1].source.device, 0, "never recorded");
     let (first, second) = (app.tracks[a].track.clone(), app.tracks[b].track.clone());
     let routed: Vec<_> = crate::midi::routing::route(&routes, PAD, 0).collect();
-    assert!(Arc::ptr_eq(&routed[0].0, &first) && Arc::ptr_eq(&routed[1].0, &second));
+    assert!(routed[0].0.is_track(&first) && routed[1].0.is_track(&second));
     assert_eq!(routed[0].1.device, PAD);
     assert_eq!(routed[1].1.device, 0);
 }

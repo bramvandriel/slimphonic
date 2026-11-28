@@ -538,11 +538,26 @@ impl SlimphonicApp {
         crate::app_midi::sink_handles(&self.tracks, id)
     }
 
+    /// The note input of the audio effect whose editor window is open, while the transport
+    /// is stopped (a count-in counts as playing): live play goes there instead of to the
+    /// focus track. MIDI effects, and plugins without a note input, never take it.
+    fn live_effect_target(&self) -> Option<Arc<crate::live_events::LiveEventQueue>> {
+        if self.playing || self.audio.as_ref().is_some_and(|a| a.is_counting_in()) {
+            return None;
+        }
+        let slot = self
+            .all_effect_slots()
+            .into_iter()
+            .find(|s| s.show_editor.load(Ordering::Relaxed))?;
+        (slot.has_note_port() && !self.on_midi_effects_chain(slot.id)).then(|| slot.live_queue())
+    }
+
     /// The table live notes are routed by (a MIDI keyboard, the computer
     /// keyboard), built once a frame. The pool is the focus track's MIDI
     /// destination (so only a track that takes MIDI clips gets live notes,
     /// and a Group plays as its clips do) plus every "Record now" track's;
     /// a track with a claim is never in the pool and hears its claims only.
+    /// While `live_effect_target` has one, it replaces the focus track in the pool.
     pub(crate) fn live_routes(&self) -> crate::midi::routing::LiveRoutes {
         use crate::midi::routing::{Destination, LiveRoutes};
         let claiming = |id: u64| {
@@ -550,13 +565,15 @@ impl SlimphonicApp {
                 .iter()
                 .any(|t| t.id == id && !t.midi_claims.is_empty())
         };
-        let lanes = self.selection.focus().into_iter().chain(
+        let effect = self.live_effect_target();
+        let focus = self.selection.focus().filter(|_| effect.is_none());
+        let lanes = focus.into_iter().chain(
             self.tracks
                 .iter()
                 .map(|t| t.id)
                 .filter(|id| self.takes.midi_record_now.contains(id)),
         );
-        let mut pool: Vec<Destination> = Vec::new();
+        let mut pool: Vec<Destination> = effect.into_iter().map(Destination::slot).collect();
         for lane in lanes {
             let is_group = self
                 .tracks
@@ -578,7 +595,7 @@ impl SlimphonicApp {
                 let Some(handle) = track_of(id).map(|t| &t.track) else {
                     continue;
                 };
-                if pool.iter().any(|d| Arc::ptr_eq(&d.handle, handle)) {
+                if pool.iter().any(|d| d.target.is_track(handle)) {
                     continue;
                 }
                 pool.push(match (is_group, Some(id) == carrier) {
@@ -634,7 +651,7 @@ impl SlimphonicApp {
         self.live_routes()
             .pool
             .into_iter()
-            .map(|d| d.handle)
+            .filter_map(|d| d.target.track().cloned())
             .collect()
     }
 
