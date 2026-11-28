@@ -60,8 +60,12 @@ fn cents(a: f32, b: f32) -> f32 {
 
 /// A pulse train through two broad resonances (a vowel-like line).
 fn pulses(f0: f32, frames: usize) -> Vec<f32> {
+    pulses_following(|_| f0, frames)
+}
+
+/// The same vowel line with the pulse rate `f0_at(frame)`.
+fn pulses_following(f0_at: impl Fn(usize) -> f32, frames: usize) -> Vec<f32> {
     let mut y = vec![0.0f32; frames];
-    let period = SR as f32 / f0;
     let mut next = 0.0f32;
     let mut state = [[0.0f32; 2]; 3];
     let res = [(700.0f32, 130.0f32), (1220.0, 150.0), (2600.0, 200.0)];
@@ -69,7 +73,7 @@ fn pulses(f0: f32, frames: usize) -> Vec<f32> {
         let mut x = 0.0;
         if i as f32 >= next {
             x = 1.0;
-            next += period;
+            next += SR as f32 / f0_at(i);
         }
         for (st, (f, bw)) in state.iter_mut().zip(res) {
             let r = (-std::f32::consts::PI * bw / SR as f32).exp();
@@ -122,7 +126,7 @@ fn partial_db(x: &[f32], from: usize, f: f32) -> f32 {
 /// How far the harmonics' levels in `out` stray from `target_db(f)` once the mean offset is
 /// taken off, over the harmonics `f0 * h * ratio` below 3.6 kHz where both the target and the
 /// vowel at the harmonic's source frequency are within 40 dB of their peaks (below that the
-/// window's leakage is the measure, or the formant gain's +20 dB limit shows). Returns the
+/// window's leakage is the measure, or the formant gain's +40 dB limit shows). Returns the
 /// largest stray in dB.
 fn envelope_stray(out: &[f32], f0: f32, ratio: f32, target_db: impl Fn(f32) -> f32) -> f32 {
     let freqs: Vec<f32> = (1..80)
@@ -189,6 +193,27 @@ fn the_envelope_holds_within_1_db_at_5_semitones() {
         moved > 3.0,
         "the check cannot tell a moved envelope ({moved} dB)"
     );
+}
+
+/// A vowel's formants are 130 to 200 Hz wide, and the envelope is read off the harmonics:
+/// at 220 Hz and up they are sampled 220 Hz apart or more and a shift of 5 st lands a
+/// harmonic up to a third of that from where it was read, so the figure grows with f0.
+/// Measured (dB): 150 Hz 1.7 and 2.8, 220 Hz 3.9 and 3.4, 330 Hz 4.5 and 6.9. Interpolating
+/// the peak levels in dB instead of the smoothed power was tried and strayed 16 dB at 330 Hz.
+const ENVELOPE_BOUND_DB: [(f32, f32); 3] = [(150.0, 3.5), (220.0, 4.5), (330.0, 7.5)];
+
+#[test]
+fn the_envelope_holds_at_150_220_and_330_hz() {
+    for (f0, bound) in ENVELOPE_BOUND_DB {
+        let x = pulses(f0, SR as usize * 4);
+        for st in [5.0f32, -5.0] {
+            let r = 2f32.powf(st / 12.0);
+            let out = run(&x, 1024, 0.0, &move |_: u64| (r, f0, true));
+            let stray = envelope_stray(&out, f0, r, vowel_db);
+            println!("f0 {f0} Hz, {st:+} st: stray {stray:.2} dB");
+            assert!(stray < bound, "{f0} Hz, {st} st: strays {stray} dB");
+        }
+    }
 }
 
 #[test]
@@ -293,7 +318,7 @@ fn the_correction_lands_on_the_audio_it_describes() {
         "the step shows at {at}, expected {want} (off {})",
         at as i64 - want as i64
     );
-    assert!(at.abs_diff(want) <= 1024, "step at {at}, expected {want}");
+    assert!(at.abs_diff(want) <= 600, "step at {at}, expected {want}");
 }
 
 /// A correction that moves with the frame and toggles voicing, f0 and ratio at odd places.
@@ -647,4 +672,142 @@ fn bench_unit_costs() {
             worst[u]
         );
     }
+}
+
+/// The input pitch of the moving-pitch tests: a 6 Hz vibrato of +-50 cents round 220 Hz.
+fn vibrato_f0(frame: usize) -> f32 {
+    220.0 * 2f32.powf(50.0 / 1200.0 * (TAU * 6.0 * frame as f32 / SR as f32).sin())
+}
+
+/// An octave glide over 1 s (exponential), starting at 0.5 s, from 150 Hz.
+fn octave_glide_f0(frame: usize) -> f32 {
+    150.0 * 2f32.powf(((frame as f32 / SR as f32 - 0.5) / 1.0).clamp(0.0, 1.0))
+}
+
+/// Per harmonic `h` in 1..=6, the level in dB (Hann 2048, within four bins of
+/// `h * f0_at(centre)`) of every frame of `x` from `from` to `to`.
+fn harmonic_levels(
+    x: &[f32],
+    from: usize,
+    to: usize,
+    f0_at: impl Fn(usize) -> f32,
+) -> Vec<Vec<f32>> {
+    let n = 2048;
+    let w = fft::hann_window(n);
+    let bin_hz = SR as f32 / n as f32;
+    let mut levels = vec![Vec::new(); 6];
+    for start in (from..to - n).step_by(1024) {
+        let mut re: Vec<f32> = (0..n).map(|i| x[start + i] * w[i]).collect();
+        let mut im = vec![0.0; n];
+        fft::fft_in_place(&mut re, &mut im);
+        let f0 = f0_at(start + n / 2);
+        for (h, level) in levels.iter_mut().enumerate() {
+            let k = ((h + 1) as f32 * f0 / bin_hz).round() as usize;
+            level.push(db((k - 4..=k + 4)
+                .map(|j| re[j] * re[j] + im[j] * im[j])
+                .sum()));
+        }
+    }
+    levels
+}
+
+/// What a moving input pitch costs the shifter against the ideal glide (the sound made at
+/// the shifted pitch track): `(ideal HNR - HNR, the worst harmonic's dip)`. `make` renders a
+/// tone or a vowel for a pitch track. A harmonic's dip is the 90th percentile over frames of
+/// how far its level is under the ideal's, beyond the median offset (the envelope's own
+/// error, which the steady tests bound).
+fn moving_input_cost(
+    make: impl Fn(&dyn Fn(usize) -> f32) -> Vec<f32>,
+    f0_at: fn(usize) -> f32,
+    ratio: f32,
+    len: usize,
+) -> (f32, f32) {
+    let latency = latency_frames(SR);
+    let (from, to) = (40_000, len - 8192);
+    let x = make(&f0_at);
+    let look = move |frame: u64| (ratio, f0_at(frame as usize), true);
+    let out = run(&x, 1024, 0.0, &look);
+    let f_out = move |u: usize| f0_at(u.saturating_sub(latency)) * ratio;
+    let ideal = make(&f_out);
+    let hnr_loss = median_hnr(&ideal, from, to, f_out) - median_hnr(&out, from, to, f_out);
+    let (want, got) = (
+        harmonic_levels(&ideal, from, to, f_out),
+        harmonic_levels(&out, from, to, f_out),
+    );
+    let mut worst = 0.0f32;
+    for (w, g) in want.iter().zip(&got) {
+        let mut loss: Vec<f32> = w.iter().zip(g).map(|(w, g)| w - g).collect();
+        loss.sort_by(f32::total_cmp);
+        worst = worst.max(loss[loss.len() * 9 / 10] - loss[loss.len() / 2]);
+    }
+    (hnr_loss, worst)
+}
+
+#[test]
+fn an_input_with_vibrato_or_a_glide_shifted_stays_as_clean_as_an_ideal_glide() {
+    let len = SR as usize * 3;
+    let tone = |f0_at: &dyn Fn(usize) -> f32| gliding(len, 8, f0_at);
+    let vowel = |f0_at: &dyn Fn(usize) -> f32| pulses_following(f0_at, len);
+    let mut failures = Vec::new();
+    println!("| input | ratio | HNR below the ideal | worst harmonic dip (p90 over the median) |");
+    for (name, make, f0_at) in [
+        (
+            "tone, vibrato",
+            &tone as &dyn Fn(&dyn Fn(usize) -> f32) -> Vec<f32>,
+            vibrato_f0 as fn(usize) -> f32,
+        ),
+        ("vowel, vibrato", &vowel, vibrato_f0),
+        ("tone, octave glide", &tone, octave_glide_f0),
+        ("vowel, octave glide", &vowel, octave_glide_f0),
+    ] {
+        for ratio in [1.06f32, 0.94] {
+            let (hnr, loss) = moving_input_cost(make, f0_at, ratio, len);
+            println!("| {name} | {ratio} | {hnr:.1} dB | {loss:.1} dB |");
+            if hnr >= 6.0 {
+                failures.push(format!(
+                    "{name} at {ratio}: {hnr:.1} dB more noise than ideal"
+                ));
+            }
+            // Over the vowel's glide the envelope's own error moves with f0 (see
+            // `ENVELOPE_BOUND_DB`), and the dip measure cannot tell it from a phase fault.
+            let bound = if name == "vowel, octave glide" {
+                5.0
+            } else {
+                3.0
+            };
+            if loss >= bound {
+                failures.push(format!("{name} at {ratio}: a harmonic dips {loss:.1} dB"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn ratio_one_is_transparent_after_two_seconds_of_shifting() {
+    let latency = latency_frames(SR);
+    let (shifted, burst) = (SR as usize * 2, SR as usize / 2);
+    let mut x = pulses(120.0, shifted + burst);
+    // An "s": white noise, twice differenced (a rising spectrum).
+    let noise = white_noise(burst + 2, 11);
+    for i in 0..burst {
+        x[shifted + i] = 0.5 * (noise[i + 2] - 2.0 * noise[i + 1] + noise[i]);
+    }
+    let look = move |frame: u64| {
+        if (frame as usize) < shifted {
+            (1.2, 120.0, true)
+        } else {
+            (1.0, 120.0, false)
+        }
+    };
+    let out = run(&x, 1024, 0.0, &look);
+    let (mut err, mut sig) = (0.0f64, 0.0f64);
+    for t in shifted + 10_000..shifted + burst - latency {
+        let e = (out[t + latency] - x[t]) as f64;
+        err += e * e;
+        sig += (x[t] as f64).powi(2);
+    }
+    let residual = 10.0 * (err / sig).log10();
+    println!("noise burst after 2 s at ratio 1.2: residual {residual:.1} dB");
+    assert!(residual < -100.0, "residual {residual} dB");
 }

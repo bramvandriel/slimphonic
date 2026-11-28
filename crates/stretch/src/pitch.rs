@@ -6,8 +6,11 @@
 //! Spectral peaks are found in the summed power; each peak's true frequency comes from its
 //! phase advance since the block an interval earlier, and every bin of its region (valley to
 //! valley) is read from the input `d = (ratio - 1) * f` bins lower, so the lobe lands on
-//! `ratio * f`. The phase prediction of the time stretcher then runs unchanged on those
-//! mapped spectra, its horizontal step turned by the extra advance `d` implies. The formant
+//! `ratio * f`, turned by the extra phase advance `d` implies (one turn per peak, gathered
+//! block on block at the lobe's output place, the same over its whole region). The vertical
+//! phase prediction of the time stretcher then runs unchanged on those mapped spectra; the
+//! horizontal one is not used, since the mapped input already carries every bin's advance
+//! (a replacement by the input itself changed no test figure by more than 0.1 dB). The formant
 //! envelope (the summed power smoothed by a triangle one f0 wide, which interpolates the
 //! harmonics linearly) is divided out where a bin came from and put back where it lands,
 //! read at `f / a` for a Character of `a = 2^(st / 12)`.
@@ -21,17 +24,17 @@
 //! its ratio at its own centre).
 //!
 //! An unvoiced block (or one the lookup gives no estimate for) runs at ratio 1: Precise has
-//! no separate unvoiced path. At ratio 1 and Character 0 the mapping is skipped, every
-//! prediction agrees with the input's phase, and the output is the input delayed by the
-//! latency to within -117 dB (a vowel) or -126 dB (noise), float error
-//! (`ratio_one_is_transparent_within_a_stated_db`).
+//! no separate unvoiced path. At ratio 1 and Character 0 the mapping is skipped and the output
+//! spectra are the input's, whatever came before: the output is the input delayed by the
+//! latency to within -134 dB, float error (`ratio_one_is_transparent_within_a_stated_db`,
+//! and after two seconds of shifting `ratio_one_is_transparent_after_two_seconds_of_shifting`).
 //!
 //! The output is held to the larger of +12 dBFS and twice the recent input peak, a backstop
 //! the correction range never reaches (a formant move can lift a 1/f spectrum by a lot).
 
 use crate::{
-    block_frames, block_window, fill_inverse, fractional, predict_horizontal, predict_vertical,
-    PhaseState, Step, C, SEED,
+    block_frames, block_window, fill_inverse, fractional, predict_vertical, PhaseState, Step, C,
+    NOISE_FLOOR, SEED,
 };
 use fft::{fft_in_place_with_twiddles, precompute_twiddles};
 use std::f32::consts::{PI, TAU};
@@ -48,11 +51,10 @@ const FIXED_SMOOTHING_HZ: f32 = 150.0;
 /// An f0 outside this range is not used for the smoothing width.
 const USABLE_F0_HZ: std::ops::RangeInclusive<f32> = 30.0..=4000.0;
 /// The pieces one block's work is cut into: analysis, peaks, envelope, the bin mapping, the
-/// two phase predictions, synthesis.
+/// vertical phase prediction, synthesis.
 const MAP_CHUNKS: usize = 6;
-const HORIZONTAL_CHUNKS: usize = 3;
 const VERTICAL_CHUNKS: usize = 6;
-const UNITS: usize = 3 + MAP_CHUNKS + HORIZONTAL_CHUNKS + VERTICAL_CHUNKS + 1;
+const UNITS: usize = 3 + MAP_CHUNKS + VERTICAL_CHUNKS + 1;
 
 /// Each unit's cost relative to the others (measured, rounded): a unit is run at the frame
 /// of the interval where the costs before it have used up their share, so the two FFT units
@@ -63,7 +65,6 @@ fn unit_weight(unit: usize) -> usize {
         1 => 25,
         2 => 10,
         u if u < 3 + MAP_CHUNKS => 10,
-        u if u < 3 + MAP_CHUNKS + HORIZONTAL_CHUNKS => 2,
         _ => 16,
     }
 }
@@ -86,9 +87,12 @@ fn unit_schedule(interval: usize) -> [usize; UNITS] {
 const PEAK_SPAN: usize = 3;
 const PEAK_REACH: usize = 8;
 const PEAK_FLOOR: f32 = 1e-4;
+/// A bin's formant gain is measured against the envelope's peak times this (-50 dB): bins
+/// near the noise floor are not lifted by tens of dB.
+const GAIN_FLOOR: f32 = 1e-5;
 const UNIT: C = C { re: 1.0, im: 0.0 };
-/// A bin's formant gain, as power, never exceeds this (+40 dB). A harmonic is at most a
-/// few bins' share of the envelope around it, so the gain only matters as a guard.
+/// A bin's formant gain, as power, never exceeds this (+40 dB): a guard, since the gain
+/// floor keeps the envelope's quiet end from asking for more.
 const MAX_GAIN_POWER: f32 = 10_000.0;
 /// The output never exceeds the larger of this (+12 dBFS) and twice the input's recent peak:
 /// a backstop for a formant move that would lift a 1/f spectrum by a lot (a full-scale square
@@ -125,9 +129,11 @@ struct Peak {
     /// The region's first bin and the first bin of the next region (the valley between).
     lo: u32,
     hi: u32,
-    /// `exp(i pi d / 2)` for this peak's displacement `d`: the extra phase advance per
-    /// interval (a quarter block).
-    turn: C,
+    /// The turn the lobe has gathered with this block: the turn already at its output place
+    /// times `exp(i pi d / 2)` for this peak's displacement `d` (the extra phase advance per
+    /// interval, a quarter block). Uniform over the region, so a lobe never carries two
+    /// histories when the regions move with the pitch.
+    after: C,
     /// `d`, in bins.
     shift: f32,
 }
@@ -155,10 +161,9 @@ pub struct PitchShifter {
     spectrum: Vec<C>,
     spectrum_prev: Vec<C>,
     input: Vec<C>,
-    prev: Vec<C>,
-    /// The turn each output bin has gathered from the shifts so far (unit length): the
-    /// mapped spectra carry it, so the phase relations between the bins of different peaks
-    /// follow the peaks' different advances.
+    /// The turn each output bin's lobe has gathered from the shifts so far (unit length,
+    /// the same over a peak's region): the mapped spectra carry it, so the phase relations
+    /// between the bins of different peaks follow the peaks' different advances.
     turned: Vec<C>,
     energy: Vec<f32>,
     output: Vec<C>,
@@ -204,7 +209,6 @@ impl PitchShifter {
             spectrum: vec![C::default(); 2 * bands],
             spectrum_prev: vec![C::default(); 2 * bands],
             input: vec![C::default(); 2 * bands],
-            prev: vec![C::default(); 2 * bands],
             turned: vec![UNIT; bands],
             energy: vec![0.0; 2 * bands],
             output: vec![C::default(); 2 * bands],
@@ -242,7 +246,6 @@ impl PitchShifter {
             &mut self.spectrum,
             &mut self.spectrum_prev,
             &mut self.input,
-            &mut self.prev,
             &mut self.output,
         ] {
             v.fill(C::default());
@@ -362,25 +365,30 @@ impl PitchShifter {
             return;
         }
         u -= MAP_CHUNKS;
+        if self.identity() && u < VERTICAL_CHUNKS {
+            return;
+        }
         let step = Step {
             long: 4,
             time_factor: 1.0,
             random: false,
         };
-        if u < HORIZONTAL_CHUNKS + VERTICAL_CHUNKS {
+        if u < VERTICAL_CHUNKS {
             let mut state = PhaseState {
                 input: &self.input,
-                prev: &self.prev,
+                // The vertical step reads no previous spectrum.
+                prev: &[],
                 energy: &self.energy,
                 output: &mut self.output,
                 pred_energy: &mut self.pred_energy,
             };
-            if u < HORIZONTAL_CHUNKS {
-                predict_horizontal(&mut state, chunk(u, HORIZONTAL_CHUNKS, 2 * bands));
-            } else {
-                let range = chunk(u - HORIZONTAL_CHUNKS, VERTICAL_CHUNKS, bands);
-                predict_vertical(&mut state, 2, step, range, &mut self.rng);
-            }
+            predict_vertical(
+                &mut state,
+                2,
+                step,
+                chunk(u, VERTICAL_CHUNKS, bands),
+                &mut self.rng,
+            );
             return;
         }
         self.synthesise();
@@ -431,10 +439,10 @@ impl PitchShifter {
             &mut self.envelope,
         );
         let env_max = self.envelope.iter().fold(0.0f32, |m, &e| m.max(e));
-        self.map_eps = env_max * 1e-8 + 1e-18;
+        self.map_eps = env_max * GAIN_FLOOR + 1e-18;
     }
 
-    /// Fills `input`, `prev` and `energy` for the output bins `range` with the spectra moved
+    /// Fills `input`, `output` and `energy` for the output bins `range` with the spectra moved
     /// by the ratio and the envelope moved by the Character; `range`s run in ascending order.
     fn map(&mut self, range: std::ops::Range<usize>) {
         let bands = self.bands;
@@ -443,12 +451,16 @@ impl PitchShifter {
         let last = (bands - 1) as f32;
         for b in range {
             if identity {
-                let turned = self.turned[b];
+                // No shift: no turn either, so a stale one never touches a later consonant.
+                self.turned[b] = UNIT;
                 for c in 0..2 {
                     let i = c * bands + b;
-                    self.input[i] = self.spectrum[i].mul(turned);
-                    self.prev[i] = self.spectrum_prev[i].mul(turned);
+                    self.input[i] = self.spectrum[i];
                     self.energy[i] = self.input[i].norm();
+                    // The predictions are skipped: the output is the input, as from a fresh
+                    // state, so what a shifted passage left in `output` never colours it.
+                    self.output[i] = self.input[i];
+                    self.pred_energy[i] = self.energy[i];
                 }
                 continue;
             }
@@ -456,29 +468,31 @@ impl PitchShifter {
             let u = b as f32 / ratio;
             if u > last {
                 // Above the input's own top: nothing there to move up, so silence.
+                self.turned[b] = UNIT;
                 for c in 0..2 {
                     let i = c * bands + b;
                     self.input[i] = C::default();
-                    self.prev[i] = C::default();
                     self.energy[i] = 0.0;
+                    self.output[i] = C::default();
+                    self.pred_energy[i] = 0.0;
                 }
                 continue;
             }
             while self.map_peak + 1 < self.peaks.len() && u >= self.peaks[self.map_peak].hi as f32 {
                 self.map_peak += 1;
             }
-            let (s, turn) = match self.peaks.get(self.map_peak) {
-                Some(p) => ((b as f32 - p.shift).clamp(p.lo as f32, p.hi as f32), p.turn),
-                None => (b as f32, C { re: 1.0, im: 0.0 }),
+            let (s, after) = match self.peaks.get(self.map_peak) {
+                Some(p) => (
+                    (b as f32 - p.shift).clamp(p.lo as f32, p.hi as f32),
+                    p.after,
+                ),
+                None => (b as f32, UNIT),
             };
             let s = s.min(last);
             let formant = (b as f32 / a).min(last);
             let gain = ((lerp(&self.envelope, formant) + eps) / (lerp(&self.envelope, s) + eps))
                 .min(MAX_GAIN_POWER)
                 .sqrt();
-            let before = self.turned[b];
-            let mut after = before.mul(turn);
-            after = after.scale(1.0 / after.norm().sqrt().max(1e-30));
             self.turned[b] = after;
             for c in 0..2 {
                 let i = c * bands + b;
@@ -489,10 +503,9 @@ impl PitchShifter {
                 let power = fractional_power(&self.spectrum[bins.clone()], s);
                 let keep = (power / input.norm().max(1e-30)).sqrt().min(2.0) * gain;
                 self.input[i] = input.scale(keep);
-                self.prev[i] = fractional(&self.spectrum_prev[bins], s)
-                    .mul(before)
-                    .scale(keep);
                 self.energy[i] = power * gain * gain;
+                self.output[i] = self.input[i].scale(1.0 / (self.energy[i] + NOISE_FLOOR));
+                self.pred_energy[i] = self.energy[i];
             }
         }
     }
@@ -532,14 +545,18 @@ impl PitchShifter {
             // reduced in f64 so a big d keeps its phase.
             let turns = (shift as f64 / 4.0).fract();
             let (sin, cos) = (turns * std::f64::consts::TAU).sin_cos();
+            let turn = C {
+                re: cos as f32,
+                im: sin as f32,
+            };
+            // The lobe lands at `ratio * freq`: the turn already there is its history.
+            let before = self.turned[((ratio * freq).round() as usize).min(bands - 1)];
+            let after = before.mul(turn);
             self.peaks.push(Peak {
                 bin: k as u32,
                 lo: 0,
                 hi: 0,
-                turn: C {
-                    re: cos as f32,
-                    im: sin as f32,
-                },
+                after: after.scale(1.0 / after.norm().sqrt().max(1e-30)),
                 shift,
             });
         }

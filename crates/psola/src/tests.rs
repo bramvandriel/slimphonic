@@ -28,6 +28,7 @@ fn config(tracker: &PitchTracker, sr: u32, floor: f32) -> Config {
         hop_frames: tracker.hop_frames(),
         decimation: tracker.decimation(),
         estimate_lag_frames: tracker.estimate_lag_frames(),
+        decimated_lag_samples: tracker.decimated_lag_samples(),
         max_call_frames: tracker.max_call_frames(),
     }
 }
@@ -701,6 +702,63 @@ fn marks_on_a_1_percent_jitter_vowel_do_not_hunt() {
     assert!(hi - lo < 10.0, "offsets span {} frames", hi - lo);
 }
 
+/// The 1 % jitter vowel at 160 Hz with breath noise `breath_db` under its RMS, through the
+/// real tracker and the shifter at ratio 1.1: `(marks, reseeds, span of the marks' offset
+/// from the pulse before them in frames)`.
+fn breathy_vowel_marks(breath_db: f64) -> (usize, usize, f64) {
+    let (mut x, pulse_at) = vowel_with_pulses(SR as usize * 2, |_| 160.0, 0.01, 4);
+    let rms_of =
+        |v: &[f32]| (v.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+    let breath = noise(x.len(), 9);
+    let gain = rms_of(&x) * 10f64.powf(breath_db / 20.0) / rms_of(&breath);
+    for (v, b) in x.iter_mut().zip(&breath) {
+        *v += (*b as f64 * gain) as f32;
+    }
+    let heard = estimates(&x);
+    let look = move |frame: u64| {
+        let i = heard
+            .partition_point(|e| e.frame < frame)
+            .min(heard.len() - 1);
+        (1.1f32, heard[i].f0_hz, heard[i].voiced)
+    };
+    let mut rig = rig();
+    crate::marks::RESEEDS.with(|r| r.set(0));
+    let seen = marks_seen(&mut rig, &x, &look);
+    let reseeds = crate::marks::RESEEDS.with(|r| r.get());
+    let offsets: Vec<f64> = seen
+        .iter()
+        .filter(|&&m| m > 24_000.0)
+        .map(|&m| {
+            let p = pulse_at.partition_point(|&p| (p as f64) <= m).max(1) - 1;
+            m - pulse_at[p] as f64
+        })
+        .collect();
+    let (lo, hi) = offsets
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(lo, hi), &o| (lo.min(o), hi.max(o)));
+    (seen.len(), reseeds, hi - lo)
+}
+
+#[test]
+fn marks_on_a_breathy_vowel_do_not_hunt() {
+    // -15 dB is a breathy voice; -6 dB is a hoarse one, where one sample against the loudest
+    // of half a period reseeded a mark in thirty.
+    for breath_db in [-15.0, -6.0] {
+        let (marks, reseeds, span) = breathy_vowel_marks(breath_db);
+        println!(
+            "breath {breath_db} dB: {marks} marks, {reseeds} reseeds, offset span {span:.1} frames"
+        );
+        assert!(
+            span < 12.0,
+            "breath {breath_db} dB: offsets span {span} frames"
+        );
+        assert!(
+            reseeds <= 2,
+            "breath {breath_db} dB: {reseeds} reseeds in {marks} marks"
+        );
+    }
+}
+
 #[test]
 fn a_tone_near_nyquist_does_not_fold_back_at_character_6() {
     // 21 kHz read 1.41 times as fast is 29.7 kHz: it folds to 18.3 kHz unless the history
@@ -773,7 +831,7 @@ fn chunks_at_the_call_limit_are_identical_to_chunks_of_53() {
 #[test]
 fn marks_over_silence_sit_at_the_nominal_position() {
     let sr = SR as f32;
-    let mut h = History::new(8192, 4, anti_alias(1.0, sr));
+    let mut h = History::new(8192, 4, 2, anti_alias(1.0, sr));
     for _ in 0..4000 {
         h.push(0.0, 0.0);
     }
@@ -781,7 +839,7 @@ fn marks_over_silence_sit_at_the_nominal_position() {
         assert_eq!(next_mark(&h, 1000.0, period), 1000.0 + period as f64);
     }
     // Anti-phase channels sum to silence in the mono the search reads.
-    let mut h = History::new(8192, 4, anti_alias(1.0, sr));
+    let mut h = History::new(8192, 4, 2, anti_alias(1.0, sr));
     for n in 0..4000 {
         let s = (n as f32 * 0.1).sin();
         h.push(s, -s);
@@ -830,6 +888,35 @@ fn sweeping_character_over_unvoiced_noise_and_a_voiced_tone_makes_no_step() {
         println!("{name}: largest jump {swept:.4} swept, {fixed:.4} at a fixed Character +6");
         assert!(swept <= 1.5 * fixed, "{name}: {swept} against {fixed}");
     }
+}
+
+#[test]
+fn moving_character_from_exactly_0_to_half_a_semitone_and_back_over_unvoiced_noise_makes_no_step() {
+    // The unvoiced stream is the exact delayed input at Character 0 and jittered grains away
+    // from it: the switch between them must not show against the noise's own slope.
+    let mut y = 0.0f32;
+    let smooth: Vec<f32> = noise(SR as usize * 2, 21)
+        .iter()
+        .map(|&w| {
+            y += 0.05 * (w - y);
+            4.0 * y
+        })
+        .collect();
+    let look = |_: u64| (1.0f32, 0.0f32, false);
+    let (up, down) = (SR as usize / 2, SR as usize);
+    let moved = move |from: usize| if (up..down).contains(&from) { 0.5 } else { 0.0 };
+    let (out, _) = rig().run_with(&smooth, &smooth, &moved, &look, 64);
+    let (fixed, _) = rig().run(&smooth, &smooth, 0.5, &look, 64);
+    let (moved_jump, fixed_jump) = (largest_jump(&out, 12_000), largest_jump(&fixed, 12_000));
+    let (dry, _) = rig().run(&smooth, &smooth, 0.0, &look, 64);
+    println!(
+        "largest jump {moved_jump:.4} moved 0 -> 0.5 -> 0, {fixed_jump:.4} at a fixed 0.5 ({:.4} at 0)",
+        largest_jump(&dry, 12_000)
+    );
+    assert!(
+        moved_jump <= 1.5 * fixed_jump,
+        "{moved_jump} against {fixed_jump}"
+    );
 }
 
 /// A vowel: an impulse train whose spacing follows `f0_at(seconds)` with `jitter` (a share of

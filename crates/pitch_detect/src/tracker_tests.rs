@@ -215,8 +215,12 @@ fn leap(from: f32, to: f32) -> (f32, f32) {
         .iter()
         .position(|e| e.frame as usize > at && cents(e.f0_hz, to).abs() < 30.0)
         .unwrap();
+    // Windows still holding both tones (the floor's acquiring span) may read a few cents
+    // further off than a window of the new tone alone.
     for e in &est[first..] {
-        assert!(cents(e.f0_hz, to).abs() < 30.0, "{e:?}");
+        let settled = e.frame as usize > at + 2500;
+        let bound = if settled { 30.0 } else { 40.0 };
+        assert!(cents(e.f0_hz, to).abs() < bound, "{e:?}");
     }
     // Stamps within a span of the leap are of windows holding both tones.
     for e in est.iter().filter(|e| e.frame as usize + 2000 <= at) {
@@ -246,7 +250,11 @@ fn a_real_octave_leap_is_accepted_within_8_hops() {
 fn tracker_on(period: f32, confidence: f32) -> PitchTracker {
     let mut t = PitchTracker::new(SR as u32, 70.0, 1000.0);
     t.voiced = true;
-    t.note = Some(Note { period, confidence });
+    t.note = Some(Note {
+        period,
+        confidence,
+        depth: 1.0 - confidence,
+    });
     t
 }
 
@@ -552,6 +560,40 @@ fn a_tone_above_the_ceiling_is_unvoiced_not_an_octave_down() {
 }
 
 #[test]
+fn a_soprano_c6_is_voiced_under_a_ceiling_of_1000_and_1150_hz_is_not() {
+    for sr in [44_100u32, 48_000, 96_000] {
+        for floor in FLOORS {
+            for amps in [vec![0.3f32], vec![0.3, 0.1]] {
+                let tone = |hz: f32| voice_at(sr as f32, sr as usize / 2, &amps, |_| hz);
+                let est = run_at(sr, floor, &tone(1046.5), 64);
+                let late: Vec<&Estimate> = est
+                    .iter()
+                    .filter(|e| e.frame as f32 > 0.15 * sr as f32)
+                    .collect();
+                let off = late
+                    .iter()
+                    .map(|e| {
+                        if e.voiced {
+                            cents(e.f0_hz, 1046.5).abs()
+                        } else {
+                            f32::MAX
+                        }
+                    })
+                    .fold(0.0f32, f32::max);
+                println!(
+                    "{sr} Hz floor {floor}, {} partials: C6 worst {off:.2} cents",
+                    amps.len()
+                );
+                assert!(off < 5.0, "{sr} Hz floor {floor}: C6 {off} cents");
+                let est = run_at(sr, floor, &tone(1150.0), 64);
+                let voiced = est.iter().filter(|e| e.voiced).count();
+                assert_eq!(voiced, 0, "{sr} Hz floor {floor}: 1150 Hz voiced {voiced}");
+            }
+        }
+    }
+}
+
+#[test]
 fn stamps_strictly_increase_through_onsets_leaps_and_holds() {
     let formants = [(700.0, 90.0), (1200.0, 110.0)];
     let mut s = steady(200.0, &[0.3], 0.3);
@@ -620,6 +662,52 @@ fn a_breathy_voice_does_not_flip_every_few_hops() {
         assert!(changes <= 8, "floor {floor}: {changes} changes");
     }
 }
+
+/// Voicing flips in 2 s of a vowel with `jitter` and 5 % shimmer, after the first 0.3 s.
+fn flips(floor: f32, hz: f32, jitter: f32) -> usize {
+    let formants = [(700.0, 90.0), (1200.0, 110.0), (2600.0, 160.0)];
+    let x = vowel_at(SR, hz, &formants, 2.0, [jitter, 0.05, 0.0]);
+    let est = run_at(48_000, floor, &x, 64);
+    settled(&est, 0.3)
+        .windows(2)
+        .filter(|w| w[0].voiced != w[1].voiced)
+        .count()
+}
+
+#[test]
+fn a_low_voice_with_jitter_keeps_its_voicing() {
+    println!("| floor | pitch | 0.5 % | 1 % | 2 % |");
+    let mut failures = Vec::new();
+    for floor in FLOORS {
+        for hz in [100.0, 110.0, 130.0, 150.0] {
+            let row: Vec<usize> = [0.005, 0.01, 0.02]
+                .iter()
+                .map(|&j| flips(floor, hz, j))
+                .collect();
+            println!(
+                "| {floor} | {hz} Hz | {} | {} | {} |",
+                row[0], row[1], row[2]
+            );
+            for (flips, share, most) in [
+                (row[0], "0.5 %", 0),
+                (row[1], "1 %", 0),
+                (row[2], "2 %", MOST_FLIPS_AT_2_PERCENT),
+            ] {
+                if flips > most {
+                    failures.push(format!(
+                        "floor {floor}, {hz} Hz, jitter {share}: {flips} flips"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The jitter is uniform to either side, so 2 % is about 1.2 % RMS: past a real voice, and
+/// where the tracker (28 to 38 flips at 100 and 110 Hz before the relaxed keep, 2 to 6 now)
+/// still drops a few stretches. A voice at 1 % or under never flips.
+const MOST_FLIPS_AT_2_PERCENT: usize = 8;
 
 fn octave_up_at_acquisition(h1: f32) {
     for floor in FLOORS {
@@ -922,5 +1010,18 @@ fn a_reset_tracker_reports_what_a_new_one_reports_and_allocates_nothing() {
             t.process(chunk, |e| again.push(e));
         }
         assert_eq!(again, fresh, "floor {floor}");
+    }
+}
+
+#[test]
+fn the_decimated_lag_is_the_decimators_delay_in_decimated_samples() {
+    // Three Butterworth stages delay 1.93 decimated samples at any rate; nothing at 12 kHz,
+    // which is not decimated.
+    for (sr, lag) in [(12_000, 0), (44_100, 2), (48_000, 2), (96_000, 2)] {
+        assert_eq!(
+            PitchTracker::new(sr, 100.0, 1000.0).decimated_lag_samples(),
+            lag,
+            "{sr} Hz"
+        );
     }
 }

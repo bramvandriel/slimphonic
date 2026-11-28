@@ -67,6 +67,8 @@ pub struct Config {
     pub decimation: usize,
     /// `PitchTracker::estimate_lag_frames()`: how far its newest stamp trails the input.
     pub estimate_lag_frames: usize,
+    /// `PitchTracker::decimated_lag_samples()`: how far the decimated history trails the input.
+    pub decimated_lag_samples: usize,
     /// `PitchTracker::max_call_frames()`: the longest call `process` accepts.
     pub max_call_frames: usize,
 }
@@ -260,7 +262,12 @@ impl Shifter {
             decimation: cfg.decimation.max(1),
             crossfade_step: 1.0 / (CROSSFADE_SECONDS * sr),
             unvoiced_half: (UNVOICED_HALF_SECONDS * sr).round() as f64,
-            h: History::new(capacity, cfg.decimation, anti_alias(1.0, sr)),
+            h: History::new(
+                capacity,
+                cfg.decimation,
+                cfg.decimated_lag_samples,
+                anti_alias(1.0, sr),
+            ),
             marks: Marks::default(),
             voiced: Pair::default(),
             unvoiced: Pair::default(),

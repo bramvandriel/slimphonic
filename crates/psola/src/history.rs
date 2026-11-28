@@ -50,13 +50,6 @@ impl PlaybackSource for View<'_> {
     }
 }
 
-/// The decimator's group delay in decimated samples, rounded up (three Butterworth stages at
-/// 0.35 of the decimated rate delay 1.93 samples at any sample rate). The history is filled
-/// by whole calls up to the tracker's newest true frame, which trails the input by that
-/// delay; `decimated_at` reads only samples at least this far behind the shifter's own
-/// newest frame, so a sample is there however short the calls were (whole and cut agree).
-const DECIMATED_LAG_SAMPLES: u64 = 2;
-
 pub(crate) struct History {
     mask: usize,
     raw: [Vec<f32>; 2],
@@ -65,6 +58,12 @@ pub(crate) struct History {
     decimated: Vec<f32>,
     dec_mask: usize,
     decimation: u64,
+    /// The decimator's group delay in decimated samples, rounded up (the tracker's
+    /// `decimated_lag_samples`). The history is filled by whole calls up to the tracker's
+    /// newest true frame, which trails the input by that delay; `decimated_at` reads only
+    /// samples at least this far behind the shifter's own newest frame, so a sample is there
+    /// however short the calls were (whole and cut agree).
+    lag: u64,
     /// The index of the next decimated sample to copy in.
     dec_next: u64,
     aa: [BiquadCascade; 2],
@@ -73,7 +72,7 @@ pub(crate) struct History {
 }
 
 impl History {
-    pub fn new(capacity: usize, decimation: usize, aa: BiquadCoeffs) -> Self {
+    pub fn new(capacity: usize, decimation: usize, lag: usize, aa: BiquadCoeffs) -> Self {
         let cap = capacity.next_power_of_two();
         let dec_cap = (cap / decimation.max(1) + 16).next_power_of_two();
         History {
@@ -84,6 +83,7 @@ impl History {
             decimated: vec![0.0; dec_cap],
             dec_mask: dec_cap - 1,
             decimation: decimation.max(1) as u64,
+            lag: lag as u64,
             dec_next: 0,
             aa: [
                 BiquadCascade::new(aa, AA_STAGES),
@@ -173,13 +173,13 @@ impl History {
     }
 
     /// The decimated sample `j` (the signal at input frame `j * decimation`), zero outside what
-    /// is held or not yet complete: the tracker's low-pass runs `DECIMATED_LAG_SAMPLES` behind
+    /// is held or not yet complete: the tracker's low-pass runs `lag` samples behind
     /// the input, so a sample is read only once the input has passed that, whichever way the
     /// stream is cut into calls.
     pub fn decimated_at(&self, j: i64) -> f32 {
         if j < 0
             || j as u64 >= self.dec_next
-            || (j as u64 + DECIMATED_LAG_SAMPLES) * self.decimation > self.newest()
+            || (j as u64 + self.lag) * self.decimation > self.newest()
         {
             return 0.0;
         }

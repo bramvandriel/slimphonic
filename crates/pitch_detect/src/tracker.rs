@@ -4,7 +4,8 @@
 //! voice from jumping an octave; the buffers are sized in `new`, so `process` never
 //! allocates and its estimates do not depend on how the stream is cut into blocks.
 //!
-//! The pitch range is `floor..ceiling`: a voice below the floor or above the ceiling is
+//! The pitch range is `floor..ceiling`, each with a 6 % margin (a soprano's C6 at 1047 Hz is
+//! tracked under a ceiling of 1000): a voice below the floor or above the ceiling is
 //! unvoiced, never read at an octave. Known limit: a voice whose fundamental is more than
 //! about 17 dB under its second harmonic (H1/H2 under about 0.14) is read at that harmonic,
 //! an octave up, until the level or the timbre changes: its half-period dip is too shallow
@@ -42,6 +43,9 @@ const MIN_WINDOW_SECONDS: f32 = 0.004;
 /// The longest lag searched, as a share above the floor's period, so a tone at the floor
 /// has both neighbours for the parabola. A voice below `floor / this` has no dip in range.
 const LAG_MARGIN: f32 = 1.06;
+/// The shortest lag searched is the ceiling's period over this, the floor's 6 % the other
+/// way: a soprano's C6 (1047 Hz) is voiced under a ceiling of 1000.
+const CEILING_MARGIN: f32 = 1.06;
 
 /// A dip counts at or below this CMNDF depth (YIN's absolute threshold).
 const DIP_THRESHOLD: f32 = 0.12;
@@ -69,6 +73,13 @@ const JUMP_CONFIDENCE_MARGIN: f32 = 0.03;
 const VOICED_ON_DB: f32 = -50.0;
 const VOICED_OFF_DB: f32 = -55.0;
 const KEEP_THRESHOLD: f32 = 0.20;
+/// While the level is above the ON threshold a note's voicing is kept by a dip up to twice
+/// the note's running dip depth (a low voice with jitter dips shallower and wanders), but
+/// never past this: noise has no dip near the tracked period under it.
+const KEEP_CEILING: f32 = 0.35;
+/// A note's running depth is its deepest recent accepted dip, falling by this per hop (a
+/// time constant of about 0.27 s).
+const DEPTH_DECAY: f32 = 0.99;
 /// Consecutive hops with no dip near the tracked period (at a usable level) before voicing
 /// ends: a breathy voice's CMNDF wanders about the keep threshold.
 const UNVOICE_HOPS: u32 = 3;
@@ -106,6 +117,8 @@ struct Dip {
 struct Note {
     period: f32,
     confidence: f32,
+    /// The depth of the deepest recent dip behind this note, decaying.
+    depth: f32,
 }
 
 pub struct PitchTracker {
@@ -117,6 +130,9 @@ pub struct PitchTracker {
     /// Sizes below are in decimated samples.
     hop: usize,
     tau_min: usize,
+    /// The ceiling's shortest period with its margin, in decimated samples: a dip at a lag
+    /// below it is a tone above the ceiling.
+    ceiling_lag: f32,
     tau_max: usize,
     /// The floor's period in decimated samples: the longest period ever reported.
     longest: f32,
@@ -169,7 +185,8 @@ impl PitchTracker {
         };
         let longest = dec_rate / floor_hz;
         let tau_max = (LAG_MARGIN * longest).ceil() as usize + 2;
-        let tau_min = ((dec_rate / ceiling_hz) as usize).max(2);
+        let ceiling_lag = dec_rate / (CEILING_MARGIN * ceiling_hz);
+        let tau_min = (ceiling_lag as usize).max(2);
         let span = (ACQUIRE_PERIODS * longest).ceil() as usize;
         assert!(
             span > tau_max && tau_max > tau_min + 3,
@@ -182,6 +199,7 @@ impl PitchTracker {
             group_delay,
             hop: ((dec_rate / HOPS_PER_SECOND).round() as usize).max(1),
             tau_min,
+            ceiling_lag,
             tau_max,
             longest,
             acquire_window: span - tau_max,
@@ -272,6 +290,13 @@ impl PitchTracker {
         (&self.hist[..self.fill], newest)
     }
 
+    /// The decimator's delay in decimated samples, rounded up: `decimated_history` ends this
+    /// many samples behind the input frame it is read at (the low-pass runs that far behind),
+    /// so a consumer reads only samples at least this far behind its own newest frame.
+    pub fn decimated_lag_samples(&self) -> usize {
+        (self.group_delay.round() as usize).div_ceil(self.decimation)
+    }
+
     /// The longest `process` call, in input frames, after which `decimated_history` still
     /// reaches back to the end of the previous call: the history keeps at least the
     /// acquiring span (3 floor periods) after every call, and a call adds at most one
@@ -331,10 +356,11 @@ impl PitchTracker {
             // A dip at a lag shorter than the ceiling's period is a tone above the ceiling,
             // whose own period is out of range: the dip the search finds would be its octave
             // below. (A tone at the ceiling itself only falls toward `tau_min`: no dip below.)
-            usable = !(2..self.tau_min).any(|t| {
+            usable = !(2..=self.tau_min).any(|t| {
                 self.dn[t] < DIP_THRESHOLD
                     && self.dn[t] <= self.dn[t - 1]
                     && self.dn[t + 1] > self.dn[t]
+                    && yin::parabolic(&self.d, t) < self.ceiling_lag
             });
         }
         if usable {
@@ -367,7 +393,8 @@ impl PitchTracker {
         let mut found = if count > 0 && (self.voiced || rms > self.on_rms) {
             Some(self.guard(&dips[..count], prior))
         } else if let Some(n) = prior {
-            self.keep(n).map(|d| (d.period, d.depth, false))
+            self.keep(n, rms > self.on_rms)
+                .map(|d| (d.period, d.depth, false))
         } else {
             None
         };
@@ -387,7 +414,14 @@ impl PitchTracker {
                 self.last_voiced = self.decimated;
                 let confidence = (1.0 - depth).clamp(0.0, 1.0);
                 if !held {
-                    self.note = Some(Note { period, confidence });
+                    let depth = self
+                        .note
+                        .map_or(depth, |n| depth.max(n.depth * DEPTH_DECAY));
+                    self.note = Some(Note {
+                        period,
+                        confidence,
+                        depth,
+                    });
                 } else if let Some(n) = &mut self.note {
                     n.period = period;
                 }
@@ -487,8 +521,11 @@ impl PitchTracker {
         let u = (t2 - 1..=t2 + 1)
             .min_by(|&a, &b| self.dn[a].total_cmp(&self.dn[b]))
             .unwrap_or(t2);
-        let deeper =
-            first.depth >= OCTAVE_BELOW_MIN_DEPTH && self.dn[u] < first.depth * OCTAVE_BELOW_RATIO;
+        // Depths at the dips' vertices: a period that falls between two lags (a soprano's
+        // C6 at 11 kHz is 10.5 samples) dips shallower at either lag than the tone does.
+        let shallow = self.vertex_depth(first.period.round() as usize);
+        let deeper = shallow >= OCTAVE_BELOW_MIN_DEPTH
+            && self.vertex_depth(u) < shallow * OCTAVE_BELOW_RATIO;
         let is_dip = self.dn[u] < DIP_THRESHOLD && self.dn[u + 1] >= self.dn[u];
         if deeper && is_dip && u + 1 < self.tau_max {
             self.dip_at(u).unwrap_or(first)
@@ -497,16 +534,33 @@ impl PitchTracker {
         }
     }
 
+    /// The depth of the parabola through the CMNDF at `t - 1..=t + 1`, at its vertex.
+    fn vertex_depth(&self, t: usize) -> f32 {
+        let (a, b, c) = (self.dn[t - 1], self.dn[t], self.dn[t + 1]);
+        let curve = a - 2.0 * b + c;
+        if curve > 0.0 {
+            b - 0.125 * (a - c) * (a - c) / curve
+        } else {
+            b
+        }
+    }
+
     /// Hysteresis: no dip under the threshold, but one under `KEEP_THRESHOLD` close to the
-    /// tracked period keeps the voicing.
-    fn keep(&self, note: Note) -> Option<Dip> {
+    /// tracked period keeps the voicing. While `loud` (above the ON level) a dip up to twice
+    /// the note's running depth counts, to `KEEP_CEILING`.
+    fn keep(&self, note: Note, loud: bool) -> Option<Dip> {
+        let limit = if loud {
+            KEEP_THRESHOLD.max(2.0 * note.depth).min(KEEP_CEILING)
+        } else {
+            KEEP_THRESHOLD
+        };
         let spread = (OCTAVE_TOLERANCE_CENTS / 1200.0).exp2();
         let lo = ((note.period / spread) as usize).max(self.tau_min);
         let hi = ((note.period * spread).ceil() as usize).min(self.tau_max - 1);
         let t = (lo..=hi).min_by(|&a, &b| self.dn[a].total_cmp(&self.dn[b]))?;
         // A dip is a local minimum, and not at the last lag (the acquire path's edge rule):
         // a minimum at the end of the range still falls past it, a voice under the floor.
-        let dip = self.dn[t] < KEEP_THRESHOLD
+        let dip = self.dn[t] < limit
             && t + 1 < self.tau_max
             && self.dn[t - 1] >= self.dn[t]
             && self.dn[t + 1] >= self.dn[t];

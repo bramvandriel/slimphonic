@@ -11,9 +11,12 @@ pub(crate) const CORR_HALF_PERIODS: f32 = 0.4;
 /// The full-rate pass searches this many lags either side of the coarse winner.
 const FINE_LAGS: i64 = 2;
 const MARKS: usize = 8;
-/// A mark whose own sample is below this share of the loudest one within half a period of
-/// the nominal position is off the pulses: it is reseeded there.
+/// A mark is off the pulses when the loudest sample within `ON_PULSE_REACH_PERIODS` of it is
+/// below this share of the loudest one within half a period of the nominal position: it is
+/// reseeded there. The reach is a window, not the mark's own sample: breath or noise on a
+/// voiced signal puts a single sample under half the maximum most of the time.
 const ON_PULSE_SHARE: f32 = 0.5;
+const ON_PULSE_REACH_PERIODS: f32 = 0.1;
 
 /// The newest marks (input frames, fractional), oldest first.
 #[derive(Default)]
@@ -89,8 +92,9 @@ fn ncc(a: impl Fn(i64) -> f32, b: impl Fn(i64) -> f32, half: i64) -> f32 {
 ///
 /// The snap follows the previous grain, so a chain that starts off the pulses (a lookup that
 /// said half the period for a while leaves one) would stay off them: the correlation is as
-/// happy half a period out. A snapped mark that sits well below the loudest sample around the
-/// nominal position is therefore replaced by the seed rule's choice there, which walks the
+/// happy half a period out. A snapped mark with nothing loud
+/// near it (against the loudest sample around the nominal position) is therefore replaced by
+/// the seed rule's choice there, which walks the
 /// chain back onto a pulse; a chain on the pulses never trips it.
 ///
 /// The windows sit on whole frames, but the shift that best aligns them is found to a
@@ -141,11 +145,24 @@ pub(crate) fn next_mark(h: &History, prev: f64, period: f32) -> f64 {
     let spread = spread as f64;
     let snapped = (prev + (c - anchor) as f64 + delta).clamp(nominal - spread, nominal + spread);
     let (top, _) = loudest(h, nominal.round() as i64, (period / 2.0).round() as i64);
-    if h.mono_at(snapped.round() as i64).abs() < ON_PULSE_SHARE * top {
+    let (near, _) = loudest(
+        h,
+        snapped.round() as i64,
+        (ON_PULSE_REACH_PERIODS * period).round() as i64,
+    );
+    if near < ON_PULSE_SHARE * top {
+        #[cfg(test)]
+        RESEEDS.with(|r| r.set(r.get() + 1));
         seed_mark(h, nominal, period)
     } else {
         snapped
     }
+}
+
+// How many marks the recovery rule reseeded on this thread (tests count them).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static RESEEDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The loudest sample within `half` frames of `centre`: its level and frame.

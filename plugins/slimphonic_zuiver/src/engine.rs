@@ -79,6 +79,7 @@ fn fast_config(sample_rate: u32, tracker: &PitchTracker) -> psola::Config {
         hop_frames: tracker.hop_frames(),
         decimation: tracker.decimation(),
         estimate_lag_frames: tracker.estimate_lag_frames(),
+        decimated_lag_samples: tracker.decimated_lag_samples(),
         max_call_frames: tracker.max_call_frames(),
     }
 }
