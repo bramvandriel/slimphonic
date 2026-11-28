@@ -63,6 +63,10 @@ const DECAY_MAX_S: f64 = 30.0;
 const MOD_RATE_MIN_HZ: f64 = 0.02;
 const MOD_RATE_MAX_HZ: f64 = 2.0;
 
+/// What a full Shimmer knob feeds back. The old 0..100 % travel was too sensitive, so the
+/// knob's whole range now reaches what 15 % reached before (Bram 2026-11-28).
+const SHIMMER_RANGE: f32 = 0.15;
+
 /// Every parameter, in `clap.params` order; never reorder once shipped
 /// (`clap.state` is positional).
 const PARAM_PREDELAY_MS: u32 = 0;
@@ -96,9 +100,9 @@ static PARAM_SPECS: [ParamSpec; TOTAL_PARAM_COUNT as usize] = [
         "Mod Rate",
         MOD_RATE_MIN_HZ,
         MOD_RATE_MAX_HZ,
-        0.35,
+        0.18,
     ),
-    ParamSpec::in_module("Modulation", "Mod Depth", 0.0, 100.0, 30.0),
+    ParamSpec::in_module("Modulation", "Mod Depth", 0.0, 100.0, 15.0),
     ParamSpec::in_module("Damping", "HF Damping", 0.0, 100.0, 40.0),
     ParamSpec::in_module("Damping", "LF Damping", 0.0, 100.0, 15.0),
     ParamSpec::in_module("Output", "Shimmer", 0.0, 100.0, 0.0),
@@ -107,7 +111,7 @@ static PARAM_SPECS: [ParamSpec; TOTAL_PARAM_COUNT as usize] = [
     // it follows (FabFilter Pro-R 2, ValhallaDelay); Attack and Release
     // default to the compromise for percussion and vocals: 5 ms catches
     // a hi-hat's transient and stays inside the 20 ms default Predelay,
-    // 300 ms holds the wet down across a syllable or 16th-note gap
+    // 150 ms holds the wet down across a syllable or 16th-note gap
     // (~100-200 ms) and lets it bloom in a phrase gap.
     ParamSpec::in_module("Ducking", "Duck Amount", 0.0, DUCK_AMOUNT_MAX_DB, 0.0),
     ParamSpec::in_module(
@@ -122,7 +126,7 @@ static PARAM_SPECS: [ParamSpec; TOTAL_PARAM_COUNT as usize] = [
         "Duck Release",
         DUCK_RELEASE_MIN_MS,
         DUCK_RELEASE_MAX_MS,
-        300.0,
+        150.0,
     ),
 ];
 
@@ -184,7 +188,7 @@ impl Shared {
             .decay_s
             .get()
             .clamp(DECAY_MIN_S as f32, DECAY_MAX_S as f32) as f64;
-        let shimmer = (self.shimmer_pct.get() / 100.0).clamp(0.0, 1.0) as f64;
+        let shimmer = self.shimmer_amount() as f64;
         let duck_release = if self.duck_amount_db.get() > 0.0 {
             self.duck_release_ms
                 .get()
@@ -198,6 +202,11 @@ impl Shared {
             + dsp::diffuser_max_seconds()
             + TAIL_FALL_DB / fall_db_per_s * (1.0 + 3.0 * shimmer)
             + duck_release
+    }
+
+    /// The feedback amount the Shimmer knob stands for, 0 to `SHIMMER_RANGE`.
+    fn shimmer_amount(&self) -> f32 {
+        (self.shimmer_pct.get() / 100.0).clamp(0.0, 1.0) * SHIMMER_RANGE
     }
 
     fn update_tail(&self, sample_rate: f64) {
@@ -444,7 +453,7 @@ impl AudioState {
         let mod_depth = (shared.mod_depth_pct.get() / 100.0).clamp(0.0, 1.0);
         let distance = (shared.distance_pct.get() / 100.0).clamp(0.0, 1.0);
         let width = (shared.width_pct.get() / 100.0).clamp(0.0, 1.0);
-        let shimmer_amount = (shared.shimmer_pct.get() / 100.0).clamp(0.0, 1.0);
+        let shimmer_amount = shared.shimmer_amount();
         let duck = DuckSettings {
             amount_db: shared
                 .duck_amount_db

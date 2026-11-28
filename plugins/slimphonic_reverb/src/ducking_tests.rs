@@ -281,6 +281,9 @@ fn the_reverb_renders_bit_identical_after_the_ducker_moved() {
     input.resize(ms(1500.0), 0.0);
     let mut params = WET_ONLY.to_vec();
     params.extend([
+        // The modulation defaults moved after this pin was taken: set the old ones.
+        (PARAM_MOD_RATE_HZ, 0.35),
+        (PARAM_MOD_DEPTH, 30.0),
         (PARAM_DUCK_AMOUNT_DB, 18.0),
         (PARAM_DUCK_ATTACK_MS, 5.0),
         (PARAM_DUCK_RELEASE_MS, 250.0),
@@ -304,7 +307,9 @@ fn the_predelay_and_shimmer_reads_render_bit_identical() {
         (PARAM_MIX, 100.0),
         (PARAM_PREDELAY_MS, 13.3),
         (PARAM_DECAY_S, 2.0),
-        (PARAM_SHIMMER, 60.0),
+        (PARAM_MOD_RATE_HZ, 0.35),
+        (PARAM_MOD_DEPTH, 30.0),
+        (PARAM_SHIMMER, 100.0),
     ];
     let out = render(&params, &input);
     let sum = out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, s| {
@@ -313,4 +318,26 @@ fn the_predelay_and_shimmer_reads_render_bit_identical() {
     assert_eq!(sum, EXPECTED_READ_SUM, "checksum {sum:#x}");
 }
 
-const EXPECTED_READ_SUM: u64 = 0x7205_f346_7150_0658;
+/// Re-recorded when Shimmer's range was cut: 100 % now feeds back 0.15 where this pin once fed 0.6.
+const EXPECTED_READ_SUM: u64 = 0x21d6_dede_9f26_b149;
+
+/// Recorded from the build before Shimmer's range was cut (a temporary test hashing `render`
+/// as below, at Shimmer 15 %): a full knob now gives exactly what 15 % gave.
+#[test]
+fn full_shimmer_renders_what_fifteen_percent_rendered_before_the_range_was_cut() {
+    let mut input = noise(ms(400.0), 0.6, 11);
+    input.resize(ms(1500.0), 0.0);
+    let params = [
+        (PARAM_MIX, 100.0),
+        (PARAM_PREDELAY_MS, 0.0),
+        (PARAM_DECAY_S, 2.0),
+        (PARAM_MOD_RATE_HZ, 0.35),
+        (PARAM_MOD_DEPTH, 30.0),
+        (PARAM_SHIMMER, 100.0),
+    ];
+    let out = render(&params, &input);
+    let sum = out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, s| {
+        (h ^ s.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
+    });
+    assert_eq!(sum, 0xb12e_7c6b_1768_a139, "checksum {sum:#x}");
+}

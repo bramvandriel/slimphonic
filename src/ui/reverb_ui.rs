@@ -329,15 +329,15 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Distance", 0.0, 100.0, 20.0),
         ("Diffusion", 0.0, 100.0, 65.0),
         ("Width", 0.0, 100.0, 100.0),
-        ("Mod Rate", 0.02, 2.0, 0.35),
-        ("Mod Depth", 0.0, 100.0, 30.0),
+        ("Mod Rate", 0.02, 2.0, 0.18),
+        ("Mod Depth", 0.0, 100.0, 15.0),
         ("HF Damping", 0.0, 100.0, 40.0),
         ("LF Damping", 0.0, 100.0, 15.0),
         ("Shimmer", 0.0, 100.0, 0.0),
         ("Mix", 0.0, 100.0, 30.0),
         ("Duck Amount", 0.0, 40.0, 0.0),
         ("Duck Attack", 0.5, 200.0, 5.0),
-        ("Duck Release", 20.0, 3000.0, 300.0),
+        ("Duck Release", 20.0, 3000.0, 150.0),
     ])
 }
 
