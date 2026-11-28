@@ -1,0 +1,244 @@
+//! The audio half of Zuiver: the pitch tracker, the shifter of the chosen Mode, the
+//! correction ring and their scratch, all allocated in `Engine::new` (called from
+//! `activate`, never from the callback).
+//!
+//! One chunk is: mono sum -> tracker -> each estimate into the ring through `ratio_for` ->
+//! shifter with a lookup over the ring. The caller cuts a block into chunks of at most
+//! [`CHUNK`] frames (under every rate's `max_call_frames`), so the outputs never depend on
+//! the host's block size.
+
+use crate::correction::{ratio_for, CorrectionParams, FAST_MAX_CENTS, PRECISE_MAX_CENTS};
+use crate::ring::EstimateRing;
+use pitch_detect::PitchTracker;
+use stretch::pitch::PitchShifter;
+
+/// The most frames a tracker + shifter call takes.
+pub const CHUNK: usize = 1024;
+/// The detector's range: Fast's floor is G#2 (plan D-F), Precise's goes lower.
+const FAST_FLOOR_HZ: f32 = 100.0;
+const PRECISE_FLOOR_HZ: f32 = 70.0;
+const CEILING_HZ: f32 = 1000.0;
+/// The largest host block the ring is sized for besides the shifters' reach (8192 frames at
+/// 96 kHz). The chunking means a block never has to fit, so this is margin.
+const LARGEST_HOST_BLOCK: usize = 8192;
+
+/// Which shifter runs. A change restarts the plugin (`Shared::mode`, `plugin_process`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Fast,
+    Precise,
+}
+
+impl Mode {
+    pub fn from_value(value: f64) -> Self {
+        if value.round() >= 1.0 {
+            Mode::Precise
+        } else {
+            Mode::Fast
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// The shifter of the active Mode: one arm each.
+enum Shifter {
+    Fast(Box<psola::Shifter>),
+    Precise(Box<PitchShifter>),
+}
+
+/// The newest estimate of a chunk, for the panel's readout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heard {
+    pub heard_hz: f32,
+    pub target_hz: f32,
+    pub voiced: bool,
+}
+
+pub struct Engine {
+    mode: Mode,
+    tracker: PitchTracker,
+    shifter: Shifter,
+    ring: EstimateRing,
+    mono: Box<[f32]>,
+    in_l: Box<[f32]>,
+    in_r: Box<[f32]>,
+    /// The frames `stage_input` last staged.
+    staged: usize,
+    /// Each Mode's latency at this rate, indexed by `Mode::index`.
+    latencies: [u32; 2],
+}
+
+fn fast_config(sample_rate: u32, tracker: &PitchTracker) -> psola::Config {
+    psola::Config {
+        sample_rate,
+        floor_hz: FAST_FLOOR_HZ,
+        ceiling_hz: CEILING_HZ,
+        hop_frames: tracker.hop_frames(),
+        decimation: tracker.decimation(),
+        estimate_lag_frames: tracker.estimate_lag_frames(),
+        max_call_frames: tracker.max_call_frames(),
+    }
+}
+
+/// The scrubbed copy of a channel: a non-finite sample is silence, so no shifter ever sees
+/// one (the host's guard silences an effect whose block holds a NaN).
+fn scrub(from: &[f32], to: &mut [f32]) {
+    for (t, &f) in to.iter_mut().zip(from) {
+        *t = if f.is_finite() { f } else { 0.0 };
+    }
+}
+
+impl Engine {
+    pub fn new(sample_rate: u32, mode: Mode) -> Self {
+        let fast_tracker = PitchTracker::new(sample_rate, FAST_FLOOR_HZ, CEILING_HZ);
+        let fast_config = fast_config(sample_rate, &fast_tracker);
+        let latencies = [
+            psola::latency_frames(&fast_config) as u32,
+            stretch::pitch::latency_frames(sample_rate) as u32,
+        ];
+        let (tracker, shifter) = match mode {
+            Mode::Fast => {
+                let shifter = Shifter::Fast(Box::new(psola::Shifter::new(fast_config)));
+                (fast_tracker, shifter)
+            }
+            Mode::Precise => (
+                PitchTracker::new(sample_rate, PRECISE_FLOOR_HZ, CEILING_HZ),
+                Shifter::Precise(Box::new(PitchShifter::new(sample_rate))),
+            ),
+        };
+        assert!(
+            CHUNK <= tracker.max_call_frames(),
+            "a chunk must fit a call"
+        );
+        let reach = latencies.into_iter().max().unwrap_or(0) as usize
+            + LARGEST_HOST_BLOCK
+            + tracker.estimate_lag_frames();
+        let ring = EstimateRing::new(reach / tracker.hop_frames() + 8);
+        Self {
+            mode,
+            tracker,
+            shifter,
+            ring,
+            mono: vec![0.0; CHUNK].into_boxed_slice(),
+            in_l: vec![0.0; CHUNK].into_boxed_slice(),
+            in_r: vec![0.0; CHUNK].into_boxed_slice(),
+            staged: 0,
+            latencies,
+        }
+    }
+
+    /// The latency the plugin has in `mode` at this engine's rate.
+    pub fn latency_in(&self, mode: Mode) -> u32 {
+        self.latencies[mode.index()]
+    }
+
+    #[cfg(test)]
+    pub fn ring_capacity(&self) -> usize {
+        self.ring.capacity()
+    }
+
+    /// Tracker, shifter and ring back to a new engine's state, frames from 0.
+    pub fn reset(&mut self) {
+        self.tracker.reset();
+        match &mut self.shifter {
+            Shifter::Fast(s) => s.reset(),
+            Shifter::Precise(s) => s.reset(),
+        }
+        self.ring.clear();
+        self.staged = 0;
+    }
+
+    /// Copies the next chunk's input (at most [`CHUNK`] frames; `None` is silence) into the
+    /// engine, scrubbed, before any output slice exists: a host may hand us one buffer for
+    /// input and output.
+    pub fn stage_input(&mut self, input: Option<(&[f32], &[f32])>, len: usize) {
+        let n = len.min(CHUNK);
+        self.staged = n;
+        let (in_l, in_r) = (&mut self.in_l[..n], &mut self.in_r[..n]);
+        match input {
+            Some((l, r)) => {
+                scrub(&l[..n], in_l);
+                scrub(&r[..n], in_r);
+            }
+            None => {
+                in_l.fill(0.0);
+                in_r.fill(0.0);
+            }
+        }
+    }
+
+    /// Runs the staged chunk into `out_l`/`out_r` (the staged length each). Returns the
+    /// chunk's newest estimate, if it made one.
+    pub fn process_staged(
+        &mut self,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        notes: u32,
+        character_st: f32,
+    ) -> Option<Heard> {
+        let n = self.staged;
+        assert!(
+            out_l.len() == n && out_r.len() == n,
+            "the outputs are the staged length"
+        );
+        let (in_l, in_r) = (&self.in_l[..n], &self.in_r[..n]);
+        let mono = &mut self.mono[..n];
+        for ((m, &l), &r) in mono.iter_mut().zip(in_l.iter()).zip(in_r.iter()) {
+            *m = 0.5 * (l + r);
+        }
+
+        let params = CorrectionParams {
+            notes: notes & crate::correction::ALL_NOTES,
+            max_cents: match self.mode {
+                Mode::Fast => FAST_MAX_CENTS,
+                Mode::Precise => PRECISE_MAX_CENTS,
+            },
+        };
+        let mut heard = None;
+        let ring = &mut self.ring;
+        self.tracker.process(mono, |e| {
+            let ratio = ratio_for(&e, &params);
+            // An empty set is no correction: the shifter takes its exact-identity path.
+            let voiced = e.voiced && params.notes != 0;
+            ring.push(e.frame, ratio, e.f0_hz, voiced);
+            heard = Some(Heard {
+                heard_hz: if e.voiced { e.f0_hz } else { 0.0 },
+                target_hz: if e.voiced { e.f0_hz * ratio } else { 0.0 },
+                voiced: e.voiced,
+            });
+        });
+
+        let lookup = |frame: u64| ring.lookup(frame);
+        match &mut self.shifter {
+            Shifter::Fast(s) => {
+                let (decimated, newest) = self.tracker.decimated_history();
+                s.process(
+                    &psola::Input {
+                        left: in_l,
+                        right: in_r,
+                        decimated,
+                        decimated_newest_frame: newest,
+                        character_st,
+                    },
+                    &lookup,
+                    out_l,
+                    out_r,
+                );
+            }
+            Shifter::Precise(s) => s.process(
+                &stretch::pitch::Input {
+                    left: in_l,
+                    right: in_r,
+                    character_st,
+                },
+                &lookup,
+                out_l,
+                out_r,
+            ),
+        }
+        heard
+    }
+}

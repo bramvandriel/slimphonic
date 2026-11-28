@@ -901,3 +901,26 @@ fn no_stamp_trails_the_input_by_more_than_the_estimate_lag() {
         }
     }
 }
+
+#[test]
+fn a_reset_tracker_reports_what_a_new_one_reports_and_allocates_nothing() {
+    for floor in FLOORS {
+        let x = vowel(180.0, &[(700.0, 130.0), (1200.0, 70.0)], 0.6);
+        let fresh = run(floor, &x, 100);
+        let mut t = PitchTracker::new(SR as u32, floor, 1000.0);
+        // Used on something else first, so any leftover state would show.
+        t.process(&steady(300.0, &[1.0, 0.4], 0.3), |_| {});
+        let before = alloc_counter::thread_alloc_count();
+        t.reset();
+        assert_eq!(
+            alloc_counter::thread_alloc_count(),
+            before,
+            "reset allocated"
+        );
+        let mut again = Vec::new();
+        for chunk in x.chunks(100) {
+            t.process(chunk, |e| again.push(e));
+        }
+        assert_eq!(again, fresh, "floor {floor}");
+    }
+}

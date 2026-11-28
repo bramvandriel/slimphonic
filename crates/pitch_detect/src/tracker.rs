@@ -226,6 +226,27 @@ impl PitchTracker {
         }
     }
 
+    /// Back to the state of a new tracker (frames count from 0 again), allocating nothing:
+    /// the plugin's `reset` runs on the audio thread.
+    pub fn reset(&mut self) {
+        if let Some(f) = &mut self.lowpass {
+            f.reset();
+        }
+        self.frame = 0;
+        self.decimated = 0;
+        self.hist.fill(0.0);
+        self.fill = 0;
+        self.d.fill(0.0);
+        self.dn.fill(1.0);
+        self.note = None;
+        self.voiced = false;
+        self.last_voiced = 0;
+        self.jump_hops = 0;
+        self.jump_up = false;
+        self.misses = 0;
+        self.last_stamp = None;
+    }
+
     /// Input frames per hop.
     pub fn hop_frames(&self) -> usize {
         self.hop * self.decimation

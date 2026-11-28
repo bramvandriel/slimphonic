@@ -1,0 +1,640 @@
+use super::*;
+use clap_test_host::{TestPlugin, TimedEvent};
+use pitch_detect::PitchTracker;
+use std::f64::consts::TAU;
+
+const SR: u32 = 48_000;
+const SRF: f64 = SR as f64;
+const A3: f64 = 220.0;
+/// The pitch classes of A alone.
+const ONLY_A: f64 = (1 << 9) as f64;
+
+fn plugin() -> TestPlugin {
+    TestPlugin::new(&clap_entry, PLUGIN_ID)
+}
+
+fn set(p: &TestPlugin, values: &[(u32, f64)]) {
+    p.flush_values(values);
+}
+
+/// The host's restart: what it does after `request_restart`.
+fn restart(p: &TestPlugin, sample_rate: f64) {
+    unsafe {
+        let raw = p.ptr();
+        ((*raw).stop_processing)(raw);
+        ((*raw).deactivate)(raw);
+        assert!(((*raw).activate)(raw, sample_rate, 1, 8192));
+        assert!(((*raw).start_processing)(raw));
+    }
+}
+
+/// A synthetic vowel: an impulse train at `f0_at(t)` through three resonators (the formants
+/// of an "ah"), peak 0.5.
+fn vowel_at(rate: f64, frames: usize, f0_at: impl Fn(f64) -> f64) -> Vec<f32> {
+    let mut res: Vec<(f64, f64, f64, f64)> = [(700.0, 130.0), (1200.0, 70.0), (2600.0, 160.0)]
+        .iter()
+        .map(|&(f, bw)| {
+            let r = (-std::f64::consts::PI * bw / rate).exp();
+            (2.0 * r * (TAU * f / rate).cos(), -r * r, 0.0, 0.0)
+        })
+        .collect();
+    let mut phase = 0.0f64;
+    let mut out: Vec<f32> = (0..frames)
+        .map(|n| {
+            phase += f0_at(n as f64 / rate) / rate;
+            let pulse = if phase >= 1.0 {
+                phase -= 1.0;
+                1.0
+            } else {
+                0.0
+            };
+            res.iter_mut()
+                .map(|(a1, a2, y1, y2)| {
+                    let y = pulse + *a1 * *y1 + *a2 * *y2;
+                    *y2 = *y1;
+                    *y1 = y;
+                    y
+                })
+                .sum::<f64>() as f32
+        })
+        .collect();
+    let top = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    out.iter_mut().for_each(|s| *s *= 0.5 / top);
+    out
+}
+
+fn vowel(f0: f64, seconds: f64) -> Vec<f32> {
+    vowel_at(SRF, (SRF * seconds) as usize, |_| f0)
+}
+
+fn noise(frames: usize, seed: u32) -> Vec<f32> {
+    let mut s = seed;
+    (0..frames)
+        .map(|_| {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (s >> 8) as f32 / (1 << 24) as f32 * 0.6 - 0.3
+        })
+        .collect()
+}
+
+/// `left`/`right` through `p` in host blocks of `block` frames; the output of both channels.
+fn render(p: &TestPlugin, left: &[f32], right: &[f32], block: usize) -> (Vec<f32>, Vec<f32>) {
+    let (mut out_l, mut out_r) = (vec![0.0; left.len()], vec![0.0; left.len()]);
+    let mut from = 0;
+    while from < left.len() {
+        let to = (from + block).min(left.len());
+        p.process(
+            Some((&left[from..to], &right[from..to])),
+            &mut out_l[from..to],
+            &mut out_r[from..to],
+            &[],
+        );
+        from = to;
+    }
+    (out_l, out_r)
+}
+
+fn mono(x: &[f32], p: &TestPlugin) -> Vec<f32> {
+    render(p, x, x, 512).0
+}
+
+fn cents(hz: f64, reference: f64) -> f64 {
+    1200.0 * (hz / reference).log2()
+}
+
+/// The median pitch error in cents of `x`'s voiced estimates after `from` frames.
+fn median_cents_from(x: &[f32], from: usize, reference_hz: f64) -> f64 {
+    let mut tracker = PitchTracker::new(SR, 100.0, 1000.0);
+    let mut errors = Vec::new();
+    for chunk in x.chunks(512) {
+        tracker.process(chunk, |e| {
+            if e.voiced && e.frame as usize > from {
+                errors.push(cents(e.f0_hz as f64, reference_hz));
+            }
+        });
+    }
+    assert!(errors.len() > 20, "only {} voiced estimates", errors.len());
+    errors.sort_by(f64::total_cmp);
+    errors[errors.len() / 2]
+}
+
+fn fast_latency() -> usize {
+    engine::Engine::new(SR, Mode::Fast).latency_in(Mode::Fast) as usize
+}
+
+fn precise_latency() -> usize {
+    stretch::pitch::latency_frames(SR) as usize
+}
+
+/// The frame of the largest output sample.
+fn peak_at(x: &[f32]) -> usize {
+    x.iter()
+        .enumerate()
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+        .map_or(0, |(i, _)| i)
+}
+
+// parameters and state
+
+/// `(name, min, max, default, stepped, automatable)` in id order, written out once more
+/// here as the plan's table.
+#[allow(clippy::type_complexity)]
+const TABLE: [(&str, f64, f64, f64, bool, bool); 10] = [
+    ("Notes", 0.0, 4095.0, 1717.0, true, false),
+    ("Speed", 0.0, 400.0, 25.0, false, true),
+    ("Amount", 0.0, 100.0, 100.0, false, true),
+    ("Humanize", 0.0, 100.0, 0.0, false, true),
+    ("Vibrato", 0.0, 100.0, 100.0, false, true),
+    ("Hold", 0.0, 100.0, 30.0, false, true),
+    ("Character", -6.0, 6.0, 0.0, false, true),
+    ("MIDI", 0.0, 1.0, 1.0, true, true),
+    ("Linger", 0.0, 16.0, 2.0, false, true),
+    ("Mode", 0.0, 1.0, 0.0, true, false),
+];
+
+#[test]
+fn flags_match_table() {
+    assert_eq!(PARAM_COUNT as usize, TABLE.len());
+    for (id, &(name, min, max, default, stepped, automatable)) in TABLE.iter().enumerate() {
+        let spec = Shared::spec(id as u32).expect("a spec per id");
+        let what = format!("{name} (id {id})");
+        assert_eq!(spec.name, name, "{what}");
+        assert_eq!(
+            (spec.min, spec.max, spec.default),
+            (min, max, default),
+            "{what}"
+        );
+        assert_eq!(spec.is_stepped(), stepped, "{what}: stepped");
+        assert_eq!(
+            spec.flags & CLAP_PARAM_IS_AUTOMATABLE != 0,
+            automatable,
+            "{what}: automatable"
+        );
+        assert_eq!(
+            spec.flags & !(CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE),
+            0
+        );
+    }
+    // Through the ABI, as a host reads them.
+    let p = plugin();
+    let reported = p.params();
+    assert_eq!(reported.len(), TABLE.len());
+    for (&(id, min, max), row) in reported.iter().zip(&TABLE) {
+        assert_eq!(
+            (id as usize, min, max),
+            (reported[id as usize].0 as usize, row.1, row.2)
+        );
+    }
+    assert_eq!(
+        p.stepped_params(),
+        vec![PARAM_NOTES, PARAM_MIDI, PARAM_MODE]
+    );
+    for (id, row) in TABLE.iter().enumerate() {
+        assert_eq!(p.get_value(id as u32), Some(row.3), "{} at start", row.0);
+    }
+    // The default set is D minor.
+    let notes = TABLE[0].3 as u32;
+    let names = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    let set: Vec<&str> = (0..12)
+        .filter(|&n| notes >> n & 1 == 1)
+        .map(|n| names[n])
+        .collect();
+    assert_eq!(set, ["C", "D", "E", "F", "G", "A", "A#"]);
+}
+
+#[test]
+fn every_parameter_text_round_trips() {
+    clap_plugin_support::assert_param_text_round_trips::<Shared>();
+    let text = |id, v| Shared::value_to_text(id, v).unwrap();
+    assert_eq!(text(PARAM_LINGER, 16.0), "Latch");
+    assert_eq!(Shared::text_to_value(PARAM_LINGER, "latch"), Some(16.0));
+    assert_eq!(text(PARAM_LINGER, 2.0), "2.0 sixteenths");
+    assert_eq!(text(PARAM_SPEED, 25.0), "25 ms");
+    assert_eq!(text(PARAM_MODE, 1.0), "Precise");
+}
+
+#[test]
+fn state_round_trips_every_parameter() {
+    let p = plugin();
+    let values: Vec<(u32, f64)> = (0..PARAM_COUNT)
+        .map(|id| {
+            let spec = Shared::spec(id).unwrap();
+            let v = spec.min + 0.37 * (spec.max - spec.min);
+            (id, if spec.is_stepped() { v.round() } else { v })
+        })
+        .collect();
+    set(&p, &values);
+    let bytes = p.save().expect("state");
+    let fresh = plugin();
+    assert!(fresh.load(&bytes));
+    for (id, v) in values {
+        assert_eq!(fresh.get_value(id), Some(v as f32 as f64), "param {id}");
+    }
+    assert_eq!(fresh.save().unwrap(), bytes, "saved twice, the same bytes");
+}
+
+#[test]
+fn a_hostile_state_is_refused_and_changes_nothing() {
+    let p = plugin();
+    set(
+        &p,
+        &[(PARAM_NOTES, 77.0), (PARAM_SPEED, 123.0), (PARAM_MODE, 1.0)],
+    );
+    let before: Vec<Option<f64>> = (0..PARAM_COUNT).map(|id| p.get_value(id)).collect();
+    let good = p.save().unwrap();
+
+    let mut wrong_magic = good.clone();
+    wrong_magic[0] ^= 0xFF;
+    let mut wrong_version = good.clone();
+    wrong_version[4] = 9;
+    let mut wrong_count = good.clone();
+    wrong_count[8] = PARAM_COUNT as u8 + 1;
+    let mut long = good.clone();
+    long.push(0);
+    let mut hostile_values = good.clone();
+    // Every value a NaN: refused or defaulted, never stored as NaN.
+    for chunk in hostile_values[12..].chunks_mut(8) {
+        chunk.copy_from_slice(&f64::NAN.to_le_bytes());
+    }
+    let refused = [
+        wrong_magic,
+        wrong_version,
+        wrong_count,
+        long,
+        good[..good.len() - 3].to_vec(),
+        good[..11].to_vec(),
+        Vec::new(),
+        b"GATE\x01\x00\x00\x00".to_vec(),
+    ];
+    for (i, blob) in refused.iter().enumerate() {
+        assert!(!p.load(blob), "blob {i} was accepted");
+        let after: Vec<Option<f64>> = (0..PARAM_COUNT).map(|id| p.get_value(id)).collect();
+        assert_eq!(after, before, "blob {i} changed a parameter");
+    }
+    // A valid blob of non-finite values becomes defaults: nothing holds a NaN.
+    p.load(&hostile_values);
+    for id in 0..PARAM_COUNT {
+        assert!(p.get_value(id).unwrap().is_finite(), "param {id}");
+    }
+}
+
+// latency and restart
+
+#[test]
+fn mode_change_restarts_once_and_reports_new_latency() {
+    let p = plugin();
+    let impulse = |at: usize, len: usize| {
+        let mut x = vec![0.0f32; len];
+        x[at] = 0.5;
+        x
+    };
+    // Fast: the reported figure is the measured delay of an impulse.
+    let x = impulse(3000, 16_000);
+    let fast = p.latency().unwrap() as usize;
+    assert_eq!(fast, fast_latency());
+    assert_eq!(peak_at(&mono(&x, &p)) - 3000, fast);
+    assert_eq!(p.restart_requests(), 0, "no restart without a change");
+
+    set(&p, &[(PARAM_MODE, 1.0)]);
+    for _ in 0..4 {
+        mono(&vec![0.0; 2048], &p);
+    }
+    assert_eq!(p.restart_requests(), 1, "one change, one restart");
+    restart(&p, SRF);
+    let precise = p.latency().unwrap() as usize;
+    assert_eq!(precise, precise_latency());
+    assert_ne!(precise, fast);
+    assert_eq!(peak_at(&mono(&impulse(3000, 16_000), &p)) - 3000, precise);
+    assert_eq!(p.restart_requests(), 1, "the restart itself asks for none");
+
+    set(&p, &[(PARAM_MODE, 0.0)]);
+    mono(&vec![0.0; 512], &p);
+    assert_eq!(p.restart_requests(), 2, "a change back is a change");
+    restart(&p, SRF);
+    assert_eq!(p.latency().unwrap() as usize, fast);
+}
+
+#[test]
+fn the_engine_reports_each_modes_latency_at_every_rate() {
+    for rate in [44_100u32, 48_000, 96_000] {
+        let e = engine::Engine::new(rate, Mode::Fast);
+        assert_eq!(
+            e.latency_in(Mode::Precise) as usize,
+            stretch::pitch::latency_frames(rate)
+        );
+        assert!(e.latency_in(Mode::Fast) < e.latency_in(Mode::Precise));
+        println!(
+            "{rate} Hz: Fast {} frames ({:.1} ms), Precise {} frames ({:.1} ms), ring {} entries",
+            e.latency_in(Mode::Fast),
+            1000.0 * e.latency_in(Mode::Fast) as f64 / rate as f64,
+            e.latency_in(Mode::Precise),
+            1000.0 * e.latency_in(Mode::Precise) as f64 / rate as f64,
+            e.ring_capacity(),
+        );
+    }
+}
+
+// the correction
+
+#[test]
+fn a_flat_sung_tone_is_pulled_to_the_nearest_enabled_note() {
+    let p = plugin();
+    set(&p, &[(PARAM_NOTES, ONLY_A)]);
+    let flat = A3 * 2f64.powf(-30.0 / 1200.0);
+    let x = vowel(flat, 2.0);
+    let out = mono(&x, &p);
+    let error = median_cents_from(&out, SR as usize, A3);
+    println!("30 cents flat of A3: output median error {error:.2} cents");
+    assert!(error.abs() < 5.0, "{error} cents off A3");
+    // Without the pull the same input is where it was.
+    let untouched = median_cents_from(&x, SR as usize, A3);
+    assert!((untouched + 30.0).abs() < 5.0, "{untouched}");
+}
+
+#[test]
+fn a_note_not_in_the_set_is_pulled_to_its_nearest_neighbour_in_the_set() {
+    // C and A: G3 (196 Hz) is 200 cents under A3 and 500 under C4; C#3 (140 Hz) is nearest C3.
+    let c3 = 130.8128;
+    for (heard, target) in [(196.0, A3), (140.0, c3)] {
+        let p = plugin();
+        set(&p, &[(PARAM_NOTES, (1 | 1 << 9) as f64)]);
+        let out = mono(&vowel(heard, 2.0), &p);
+        let error = median_cents_from(&out, SR as usize, target);
+        println!("{heard} Hz towards {target:.1} Hz: {error:.2} cents");
+        assert!(
+            error.abs() < 5.0,
+            "{heard} Hz ended {error} cents off {target}"
+        );
+    }
+}
+
+#[test]
+fn all_notes_off_in_the_mask_passes_the_input_untouched() {
+    let p = plugin();
+    set(&p, &[(PARAM_NOTES, 0.0)]);
+    let x = vowel(A3 * 0.97, 1.0);
+    let out = mono(&x, &p);
+    let d = fast_latency();
+    let worst = (d..x.len())
+        .map(|t| (out[t] - x[t - d]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 1e-4, "{worst}");
+}
+
+#[test]
+fn unvoiced_input_is_the_delayed_input() {
+    let p = plugin();
+    let x = noise(SR as usize, 7);
+    let out = mono(&x, &p);
+    let d = fast_latency();
+    let worst = (d..x.len())
+        .map(|t| (out[t] - x[t - d]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 1e-4, "{worst}");
+}
+
+// chunking and sizes
+
+#[test]
+fn whole_and_split_blocks_are_identical() {
+    let left = vowel_at(SRF, SR as usize * 2, |t| {
+        200.0 * 2f64.powf(0.2 * (TAU * 5.0 * t).sin() / 12.0)
+    });
+    let right: Vec<f32> = left.iter().map(|s| s * 0.6).collect();
+    let mut reference: Option<(Vec<f32>, Vec<f32>)> = None;
+    for block in [64, 1024, 4096, 8192] {
+        let p = plugin();
+        set(
+            &p,
+            &[
+                (PARAM_NOTES, (1 << 9 | 1 << 11) as f64),
+                (PARAM_CHARACTER, 2.0),
+            ],
+        );
+        let out = render(&p, &left, &right, block);
+        match &reference {
+            None => reference = Some(out),
+            Some(first) => assert!(*first == out, "block {block} differs from block 64"),
+        }
+    }
+}
+
+#[test]
+fn a_notes_change_lands_on_its_own_frame() {
+    let x = vowel(190.0, 0.5);
+    let n = 6000;
+    let at = 2500;
+    let run = |split: bool| {
+        let p = plugin();
+        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+        let event = |time| TimedEvent::Param(time, PARAM_NOTES, ONLY_A);
+        if split {
+            p.process_timed(Some((&x[..at], &x[..at])), &mut l[..at], &mut r[..at], &[]);
+            p.process_timed(
+                Some((&x[at..n], &x[at..n])),
+                &mut l[at..],
+                &mut r[at..],
+                &[event(0)],
+            );
+        } else {
+            p.process_timed(
+                Some((&x[..n], &x[..n])),
+                &mut l,
+                &mut r,
+                &[event(at as u32)],
+            );
+        }
+        l
+    };
+    assert!(run(false) == run(true));
+}
+
+#[test]
+fn a_block_of_8192_frames_at_96_khz_is_safe() {
+    for mode in [0.0, 1.0] {
+        let p = plugin();
+        set(&p, &[(PARAM_MODE, mode)]);
+        restart(&p, 96_000.0);
+        let x = vowel_at(96_000.0, 8192 * 3, |_| 210.0);
+        let mut out = vec![0.0f32; x.len()];
+        let mut other = vec![0.0f32; x.len()];
+        for (i, chunk) in x.chunks(8192).enumerate() {
+            let span = i * 8192..i * 8192 + chunk.len();
+            p.process(
+                Some((chunk, chunk)),
+                &mut out[span.clone()],
+                &mut other[span],
+                &[],
+            );
+        }
+        assert!(
+            out.iter().all(|s| s.is_finite() && s.abs() < 4.0),
+            "mode {mode}"
+        );
+        assert!(
+            out.iter().any(|s| s.abs() > 0.01),
+            "mode {mode}: sound comes out"
+        );
+    }
+}
+
+#[test]
+fn the_output_stays_finite_and_sane_on_hostile_input() {
+    let square: Vec<f32> = (0..SR as usize)
+        .map(|n| if (n / 120) % 2 == 0 { 1.0 } else { -1.0 })
+        .collect();
+    let mut nan = vowel(200.0, 0.3);
+    for i in (0..nan.len()).step_by(7) {
+        nan[i] = if i % 14 == 0 { f32::NAN } else { f32::INFINITY };
+    }
+    let inputs = [
+        ("nan", nan),
+        ("full-scale square", square),
+        ("silence", vec![0.0; 20_000]),
+        (
+            "noise then a vowel",
+            [noise(9000, 3), vowel(300.0, 0.5)].concat(),
+        ),
+    ];
+    for mode in [0.0, 1.0] {
+        for extreme in [false, true] {
+            for (name, x) in &inputs {
+                let p = plugin();
+                set(&p, &[(PARAM_MODE, mode)]);
+                restart(&p, SRF);
+                let values: Vec<(u32, f64)> = (0..PARAM_COUNT)
+                    .filter(|&id| id != PARAM_MODE)
+                    .map(|id| {
+                        let s = Shared::spec(id).unwrap();
+                        (id, if extreme { s.max } else { s.min })
+                    })
+                    .collect();
+                set(&p, &values);
+                let (l, r) = render(&p, x, x, 700);
+                let bad = l
+                    .iter()
+                    .chain(&r)
+                    .find(|s| !s.is_finite() || s.abs() >= 4.0);
+                assert!(
+                    bad.is_none(),
+                    "{name}, mode {mode}, extremes {extreme}: {bad:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn reset_clears_everything() {
+    let a = vowel(230.0, 0.6);
+    let b = vowel(170.0, 0.6);
+    let p = plugin();
+    set(&p, &[(PARAM_NOTES, ONLY_A)]);
+    mono(&a, &p);
+    p.reset();
+    let first = mono(&b, &p);
+    p.reset();
+    let second = mono(&b, &p);
+    assert!(first == second, "two runs after a reset differ");
+    // And a reset instance is a new one.
+    let fresh = plugin();
+    set(&fresh, &[(PARAM_NOTES, ONLY_A)]);
+    assert!(mono(&b, &fresh) == first);
+}
+
+// allocation
+
+#[test]
+fn assert_process_never_allocates() {
+    clap_test_host::assert_process_never_allocates(&clap_entry, PLUGIN_ID, false);
+}
+
+#[test]
+fn notes_and_parameter_changes_in_the_block_allocate_nothing() {
+    let p = plugin();
+    let x = vowel(200.0, 0.4);
+    let (mut l, mut r) = (vec![0.0f32; 1500], vec![0.0f32; 1500]);
+    let events = [
+        TimedEvent::Param(5, PARAM_NOTES, 100.0),
+        TimedEvent::On(10, 60, 1.0),
+        TimedEvent::Param(300, PARAM_CHARACTER, 3.0),
+        TimedEvent::Off(700, 60),
+        TimedEvent::Midi(800, 0x90, 64, 90),
+        TimedEvent::Param(900, PARAM_MODE, 1.0),
+        TimedEvent::Param(1200, PARAM_MODE, 0.0),
+    ];
+    for round in 0..6 {
+        let before = alloc_counter::thread_alloc_count();
+        p.process_timed(Some((&x[..1500], &x[..1500])), &mut l, &mut r, &events);
+        let allocations = alloc_counter::thread_alloc_count() - before;
+        if round > 0 {
+            assert_eq!(allocations, 0, "round {round}");
+        }
+    }
+}
+
+// the readouts
+
+#[test]
+fn the_readouts_report_the_heard_and_target_pitch() {
+    let p = plugin();
+    set(&p, &[(PARAM_NOTES, ONLY_A)]);
+    mono(&vowel(A3 * 2f64.powf(-30.0 / 1200.0), 1.0), &p);
+    let ext = unsafe { p.extension::<ClapPluginZuiverReadouts>(CLAP_EXT_ZUIVER_READOUTS) }
+        .expect("the readouts extension");
+    let mut out = ClapZuiverReadouts::for_get();
+    assert!(unsafe { (ext.get)(p.ptr(), &mut out) });
+    assert_eq!(out.voiced, 1);
+    assert!(cents(out.heard_hz as f64, A3 * 2f64.powf(-30.0 / 1200.0)).abs() < 5.0);
+    assert!(
+        cents(out.target_hz as f64, A3).abs() < 6.0,
+        "{}",
+        out.target_hz
+    );
+    let mut small = ClapZuiverReadouts::for_get();
+    small.size -= 4;
+    assert!(
+        !unsafe { (ext.get)(p.ptr(), &mut small) },
+        "a smaller struct is refused"
+    );
+}
+
+#[test]
+fn the_plugin_has_one_note_input_and_no_note_output() {
+    let p = plugin();
+    let ports = unsafe { p.extension::<ClapPluginNotePorts>(CLAP_EXT_NOTE_PORTS) }.unwrap();
+    unsafe {
+        assert_eq!((ports.count)(p.ptr(), true), 1);
+        assert_eq!((ports.count)(p.ptr(), false), 0);
+    }
+}
+
+// the cost of the worst block: `cargo test --release bench_ -- --ignored --nocapture`
+
+#[test]
+#[ignore = "a measurement"]
+fn bench_worst_64_frame_block_in_fast() {
+    let p = plugin();
+    set(&p, &[(PARAM_NOTES, ONLY_A)]);
+    let x = vowel_at(SRF, SR as usize * 3, |t| 110.0 * 2f64.powf(t * 0.7));
+    let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+    let mut micros = Vec::new();
+    for chunk in x.chunks(64).filter(|c| c.len() == 64) {
+        let started = std::time::Instant::now();
+        p.process(Some((chunk, chunk)), &mut l, &mut r, &[]);
+        micros.push(started.elapsed().as_secs_f64() * 1e6);
+    }
+    let settled = &mut micros[SR as usize / 64..];
+    settled.sort_by(f64::total_cmp);
+    let (median, p99, worst) = (
+        settled[settled.len() / 2],
+        settled[settled.len() * 99 / 100],
+        settled[settled.len() - 1],
+    );
+    println!(
+        "64 frames at 48 kHz (budget 1333 us): median {median:.1} us, p99 {p99:.1} us, worst {worst:.1} us = {:.1} % of the budget",
+        100.0 * worst / 1333.0
+    );
+}
