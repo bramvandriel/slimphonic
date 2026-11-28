@@ -485,8 +485,8 @@ conversation, not ad hoc descriptions like "the left panel":
   stated beside the panel's size in `dedicated_effect_window_size` (effects) or the size match in
   `instrument_window.rs` (instruments), so a new kind cannot compile without it, and applied by
   `PanelResize::apply` on the per-frame builder: `Fixed` (not resizable), `Width` (height pinned),
-  `Both`. Delay, Reverb, Gate, Compressor, Limiter, Saturation, Wummsgeber, Drum Kit, Triadic
-  Synth, Groovebox are Fixed; Parametric EQ, Transient Shaper, Arpeggiatore Width; Sampler and
+  `Both`. Delay, Reverb, Gate, Compressor, Limiter, Saturation, Wummsgeber, Zuiver, Drum Kit,
+  Triadic Synth, Groovebox are Fixed; Parametric EQ, Transient Shaper, Arpeggiatore Width; Sampler and
   Luthier Both. It holds on every tab, the Generic one included. A plugin with no bundled panel is
   Both on Generic and, on Native, Fixed once its created GUI refuses `can_resize`
   (`PluginGuiAccess::gui_fixed_size`), else Both. A generator clip's editor is not resizable, the
@@ -1002,6 +1002,23 @@ Time knob is the same call). **Tone**: High cut, Low cut and Colour as three `wi
 (label flush left, small knob flush right). **Out**: Mix. The window is
 fixed, 430.8 x 154 measured once per display scale (`measure_panel_size`); Rate, Low cut and High
 cut tapers are declared in `tapered_knob_format`.
+
+## The Zuiver's panel
+
+`ui/zuiver_ui.rs` (`BundledEffectKind::Zuiver`): a read-only `ZuiverView` in (`zuiver_view`, built from
+the slot's controls and `PluginReadouts::zuiver`), `ZuiverAction`s out (`apply_zuiver_action`, one
+parameter write each, one undo step), so a test drives it without a plugin. Fixed size, 406 x 255 px
+measured once per display scale. Regions left to right and top to bottom: **Notes** (the From song
+and All keys pills over a one-octave `piano_strip_hinted`, then the "heard A3 -12c -> A3" line, or
+"MIDI Off: live keys ignored" while MIDI is Off); **Correction** (Speed, drawn log-like through
+`KnobFormat`, 25 ms at 0.52; Amount); **Feel** (Humanize, Vibrato, Hold); **Voice** (Character);
+**MIDI** (the switch, Linger with its ms at the song tempo, "2.0/16", Latch at the top); **Mode**
+(Fast | Precise with the latency, "latency 30 ms" or "107 ms", and one restart on a change). The strip
+reports clicks, not playing: `PianoStripResponse::clicked` (a primary click toggles a note in the set)
+and `right_clicked` (removes it, with or without a root). The 12 keys are one octave from C4,
+a pitch class each. A key of the set is tinted in the accent (`selection.bg_fill`, dimmed to 0.4
+while played notes show over it); a held key shows in the piano roll's note colour (`midi_clip_fill`)
+at full strength, a latched one at 0.8, a lingering one by its share of the Linger time left.
 
 ## `src/ui/` beyond the five regions
 

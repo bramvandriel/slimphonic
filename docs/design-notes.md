@@ -3273,3 +3273,53 @@ TAL declares, kept in `EXTRA_CATEGORY_FEATURES` beside the header mirror), `pitc
 Category menu as instruments (one generic `category_menu`); the choice is saved in
 `settings.json` as `plugin_effect_categories`, aliases and unread rows handled as for
 instruments. No catalogue curation for effects.
+
+## Zuiver pitch-correct
+
+Plan `plans/20261127.ZuiverPitchCorrect.md` (v09, built 2026-11-28 in units U2 to U5d on branch
+`zuiver`; the account of the code: `plugins/CLAUDE.md`, "Slim Zuiver pitch-correct", and the crates'
+sections in `crates/CLAUDE.md`). An audio effect that pulls a voice to a set of notes, with a note
+input of its own; two engines behind Mode: **Fast** (our TD-PSOLA, `crates/psola`, to sing
+through) and **Precise** (our phase vocoder, `stretch::pitch`, for a recorded vocal); no Rubber
+Band, no Voice selector, no listening files.
+
+Decided (Bram, 2026-11-27/28): name "Zuiver pitch-correct" (CLAP id `com.slimphonic.zuiver`);
+**D-F** Fast's floor is 100 Hz and Precise's 70 Hz (one `PitchTracker`, the floor a construction
+argument; below it a Fast voice passes untouched, never tracked at its octave); **D-L** Fast clamps
+the correction to +-400 cents (covers every gap of a scale or a triad); no host song-key extension:
+Notes is written from the song key at insert (`add_effect_to_chain_at`, inside the insert's own undo
+step; paste, duplicate, undo and project load restore the slot's own notes) and by the panel's
+"From song" pill (one undo step), never automatically after that; in another host Notes defaults to
+D minor. MIDI On replaces Notes by the played notes (held chord; a released note lingers for Linger
+sixteenths, 0..16, 16 is Latch; with nothing held, lingering or latched, Notes applies again); the
+clears (stop, start, seek, MIDI Off) run after the block's events; a loop wrap clears nothing.
+Live play: while the transport is stopped, the keys played into an open effect window reach that
+effect (`docs/session-model.md`, "Live input"; `docs/plugin-hosting.md`, "Notes into an effect").
+
+Built otherwise than the plan says: Fast's latency is 30.4 ms (1461 frames at 48 kHz, 4 to 8 ms
+over the plan's 22 to 26 ms estimate, inside the 31 ms stop rule) and Precise's 106.7 ms (5120
+frames, not about 85 ms: a block's work is split over the interval after it so no call carries a
+whole block, 13 to 17 % of the 64-frame budget against 40 % unsplit); the Mode hover says both. U4b
+was split in three (correction, MIDI and Linger, Precise wired in) and the dedicated panel came
+last. Review-driven changes: Precise turns the phase per peak, not per bin, and resets its turns
+only after a quiet window; Fast reseeds a mark that lies off the pulses (an octave slip recovers
+within two periods); a note onset obeys Speed; the arrival rule (a quick centre for 150 ms after a
+note change, see the open decisions); a chord held into play start ends in that block
+(`NoteInput::live_held`); Zuiver sleeps when idle; Fast works at 16 to 192 kHz.
+
+Open decisions for the owner (Backlog, `plans/20261109.Backlog.md`):
+- **Fast latency about 20 ms** instead of 30: use the newest stamped estimate instead of waiting for
+  the tracker's worst-case lag (R2), pick the mark after the segment length is known (R1) and
+  correlate behind the candidate (R3); cost, the correction lands up to one output period late (12 ms
+  at the floor, 5 ms at 200 Hz). Recommended R1+R2+R3, not built.
+- **Character comb:** +-3 dB at +6 in Fast; taper each grain to zero at +-P_in and divide by the
+  window sum; also trims about 2 ms of latency. Recommended, not built.
+- **Vibrato and Speed:** at the default Vibrato 100 only the slow centre (3 Hz split) is corrected,
+  so Speed below about 150 ms changes little and a scoop into a note passes as wobble. Options: lower
+  the default, treat only a 4 to 8 Hz oscillation as vibrato (recommended), or leave.
+- **Arrival trade-off:** a quick centre makes a singer arriving 40 cents off settle in 25 to 30 ms
+  (was 85 to 168) but note changes got rougher in the sung-line test (the four loosened bounds:
+  Fast 18 and 14 cents, Precise 38 and 25); revert recipe in the Backlog.
+Known limits (not decisions): Precise's vowel colour at large shifts on higher voices, its smear of
+quick note changes, a loud burst right after a phrase not transparent until a quiet gap, the
+tracker's octave limits (`plugins/CLAUDE.md`).

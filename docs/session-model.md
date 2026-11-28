@@ -1256,6 +1256,20 @@ tracks through one route table, never through a per-device target list.
   (`MidiManager::poll_hotplug`, once a frame, throttled: idle, or 250 ms
   while a take runs). Every live note-on and note-off goes through
   `LiveTargets::start_note` / `end_note`, every off through `send_offs`.
+- **Live play into an open effect** (`app_tracks::live_effect_target`). While the transport is
+  stopped (a count-in counts as playing) and the open editor window is an audio-role effect with a
+  note port (any chain, Master's included; never a MIDI effect or a plugin without a note
+  port), the pool's focus lane goes to that slot (`LiveTarget::Slot`, the slot's own live queue,
+  `Destination::slot`: it plays, never records). Claims and Record now lanes are unchanged, so a
+  claiming track keeps hearing its device. The override ends at play start (the live-held notes end
+  in that very block, `docs/plugin-hosting.md`, "Notes into an effect"), when the window closes
+  and when another editor opens; the instrument's held notes end when the window opens, the
+  slot's when it closes. A modal dialog gates the computer keyboard (`feed_main_window_keys`) but
+  not MIDI devices. Only notes reach the effect: a bend or controller is dropped at `take_live`.
+  Zuiver's Notes start from the song key at insert (`add_effect_to_chain_at`, between `load_effect`
+  and the undo checkpoint, so the insert's own undo step holds them; paste, duplicate, undo and a
+  project load restore the slot's own notes) and again from the panel's "From song" pill, one
+  undo step each, never automatically (`app_tracks/zuiver_insert_tests.rs`).
 - **Latch** (Play helpers) lives in the same table, under the same lock: the
   MIDI dialog's Latch pill, the one switch, sends `PlayHelpersAction::Latch`, which sets `MidiManager::set_latch` beside
   `PlayHelpers::latch`. With Latch on, a key let go marks its note latched

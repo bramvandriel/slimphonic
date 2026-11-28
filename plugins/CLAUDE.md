@@ -40,7 +40,7 @@ table and whatever extensions are its own.
 | `plugins/slimphonic_transient_shaper/` | The bundled Transient Shaper, a CLAP effect wrapping `transient_core`; reports latency and a gain meter. |
 | `plugins/slimphonic_triadic_synth/` | The bundled Triadic Synth, a CLAP instrument: three oscillators, cross-mod chain, unison, per-voice filter. |
 | `plugins/slimphonic_wummsgeber/` | The Wummsgeber, a CLAP effect: a sync-locked or audio-triggered repeating gain-ducking envelope on `wummsgeber_core`; its cycle reads the song clock through `clap_plugin_support::host_transport`, a tempo ramp followed inside the block and a loop wrapped where it ends (`transport_tests.rs`). The Recorder and the Luthier read the transport through the same helper. |
-| `plugins/slimphonic_zuiver/` | Slim Zuiver (Zuiver pitch-correct), a CLAP effect under construction (plan `plans/20261127.ZuiverPitchCorrect.md`; bundled since U5a, no panel yet): tracks the voice on the mono sum (`pitch_detect::PitchTracker`), writes one correction per estimate into `ring.rs` and shifts with Fast (`crates/psola`) or Precise (`crates/stretch` `pitch`); the target set is the Notes parameter's or, with MIDI On, the played notes (`midi_targets.rs`: held chord, Linger in sixteenths, Latch, clears at stop, start, seek and MIDI Off; read per estimate at the moment it is made). |
+| `plugins/slimphonic_zuiver/` | Slim Zuiver (Zuiver pitch-correct), a CLAP effect with a note input: it hears the voice on the mono sum and pulls it to a note of its set, in Fast (`crates/psola`) or Precise (`crates/stretch` `pitch`). Map, order of work, latencies and limits: "Slim Zuiver pitch-correct" below. |
 
 Each committed `.clap` sits in `plugins/<crate>/<target triple>/` (`platform::Os::target_folder`); code reaches it only through `plugin_library::bundled_clap`, an audit forbids a spelled-out path. Rebuild one with `scripts/ritual.sh rebuild-clap <name>`; check one as
 its own project with `scripts/ritual.sh --plugin <name>`. Every plugin
@@ -50,8 +50,58 @@ the current directory); `x86-64-v3` (AVX2) is not planned, since it would
 exclude the Celeron/Pentium Silver machines sold until about 2020. Design history
 per plugin is in `docs/design-notes.md` (F. Parametric EQ, G. Sampler,
 I. Recorder (removed), K. Reverb, N. Drum Kit, O. Dynamics, Q. Wummsgeber,
-R. Saturation, 20261011. Slim Transient Shaper, 20261115. Slicer, 20261121. Slim Piano); the Triadic Synth's is in
+R. Saturation, 20261011. Slim Transient Shaper, 20261127. Zuiver pitch-correct, 20261115. Slicer, 20261121. Slim Piano); the Triadic Synth's is in
 its own `CLAUDE.md`, the Luthier's in `crates/physmod_core/CLAUDE.md`.
+
+## Slim Zuiver pitch-correct
+
+An audio effect with one note input (CLAP id `com.slimphonic.zuiver`, panel `ui/zuiver_ui.rs`). One
+detector (`pitch_detect::PitchTracker`), one note choice (`pitch_detect::follow`, Hold's hysteresis),
+two shifters behind the Mode parameter: **Fast**, our TD-PSOLA (`crates/psola`, to sing through) and
+**Precise**, our phase vocoder (`crates/stretch/src/pitch.rs`, for a recorded vocal). Plan and
+decisions: `docs/design-notes.md`, "Zuiver pitch-correct".
+
+| File (`src/`) | Owns |
+|---|---|
+| `lib.rs` | The ten parameters (ids are saved state, never reorder; Notes is a stepped 12-bit pitch-class mask), `Shared` (atomics the main-thread callbacks touch), the CLAP entry points: state, `clap.latency` (per Mode), `clap.note-ports`, the readouts extension, the sleep answer. |
+| `engine.rs` | `Engine`: tracker, `Follow`, `Correction`, `MidiTargets`, ring and the Mode's shifter, all allocated in `new` (from `activate`); `process_staged` cuts a block into chunks. |
+| `correction.rs` | Pure per-estimate glide: Speed, Humanize, Vibrato (3 Hz centre/wobble split), Hold, Amount, the ratio clamp (Fast +-400 cents, `FAST_MAX_CENTS`). |
+| `midi_targets.rs` | The played notes as the target set: held chord, Linger in sixteenths per note on a beat clock, Latch; clears at stop, start, seek (more than 1/16 beat off the expected advance; a loop wrap clears nothing) and MIDI Off, after the block's events; `is_idle`; the readout masks. |
+| `ring.rs` | `EstimateRing`: one `(ratio, f0, voiced)` per estimate in a fixed power-of-two array. |
+| `readouts.rs` | The plain atomics behind `com.slimphonic.zuiver.readouts`. |
+
+Order per chunk (at most `Engine::chunk()` frames: 1024, or the tracker's `max_call_frames` when
+lower; the output never depends on the host's block size, 16 to 192 kHz): mono sum -> tracker ->
+each estimate through `Follow` (the note) and `Correction` (the glide, the target set read at the
+moment the estimate was made, so a played note is heard about 15 ms later in Fast, 85 ms in Precise)
+-> `EstimateRing` -> shifter with a lookup `input frame -> (ratio, f0, voiced)` over the ring. The
+ring's contract: stamps strictly increase, a frame between two stamps takes the NEWER estimate, a
+frame no estimate covers (past the newest, before the first, older than the window) reads
+`(1.0, 0.0, false)`; `count` is absolute, so a slot of an earlier lap is never read.
+
+Latency is per Mode and `Mode` is not automatable: Fast 1461 frames (30.4 ms at 48 kHz, the 100 Hz
+floor's period bound), Precise 5120 frames (106.7 ms: one 0.08 s block plus one interval). A Mode
+change restarts the plugin once (`clap.latency` changed). Idle sleep: with no key held, no linger
+running and no latch in a playing song (`MidiTargets::is_idle`) `process` answers
+`CONTINUE_IF_NOT_QUIET`, else `CONTINUE`; a latch sleeps only while stopped (a latched chord that
+slept through a playing song would read the song's advance as a seek). The readout extension is
+filled once per block (heard and target Hz, voiced, held, latched, 12 linger shares as 0..255) and
+polled by the host into `PluginReadouts::zuiver` (`docs/plugin-hosting.md`).
+
+Known limits, for a maintainer not to rediscover:
+- Fast's floor is 100 Hz (D-F): a voice below it is unvoiced and passes untouched, never tracked at
+  its octave. Fast clamps the correction to +-400 cents (D-L); Precise's floor is 70 Hz.
+- The tracker: a fundamental more than about 17 dB under the second harmonic can lock an octave up
+  (a test is ignored); a voice with real alternation may lock an octave down, harmless for
+  pitch-class correction.
+- Precise changes vowel colour at large shifts on higher voices (+-5 st: 1.7 / 2.8 dB at 150 Hz,
+  3.9 / 3.4 at 220, 4.5 / 6.9 at 330; the table is `the_envelope_holds_at_150_220_and_330_hz` in
+  `crates/stretch/src/pitch/tests.rs`; reading a narrow formant off sparse harmonics, dB
+  interpolation was worse). It smears quick note changes. A loud burst right after a phrase is not
+  bit-transparent until a quiet gap (about +2.7 dB residual; a quiet consonant is within 0.53 dB).
+- Character above 0 in Fast colours the sound: a comb of about +-3 dB at +6 (0.5 dB at +3).
+- At the default Vibrato 100 only the slow centre (3 Hz split) is corrected, so Speed below about
+  150 ms changes little: an open design question for the owner (Backlog, "M4").
 
 ## The Slim Piano: its sounds
 

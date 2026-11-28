@@ -384,12 +384,29 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `f0_hz > 0`. Stamps are strictly increasing: a consumer fills every ring slot
   between two stamps with the newer estimate (module doc in `tracker.rs`). Known
   limit: a fundamental more than about 17 dB under the second harmonic is read an
-  octave up. `Follow` (`follow.rs`, pure, no plugin types) turns estimates into a note:
+  octave up, and a voice with real alternation may lock an octave down (harmless for pitch-class
+  correction). `Follow` (`follow.rs`, pure, no plugin types) turns estimates into a note:
   `step(&estimate, attract, keep, hold)` gives `Followed { current_note (MIDI number, octave
   included), cents_from_note, note_changed, voicing_ended }`; the sets are 12-bit pitch
   classes, a `keep`-only note stays current but is never chosen fresh, Hold (0..1) is a
   hysteresis of up to 45 cents (`hysteresis_cents`); an accepted octave jump is simply a
   note change an octave away.
+- `psola` — the Fast shifter, TD-PSOLA (`lib.rs`: `Shifter`, `Config`, `latency_frames`;
+  `marks.rs`: the pitch marks, the next one at the last plus the period and snapped (+-0.25 period)
+  by normalised cross-correlation, coarse on the tracker's 12 kHz history and then at full rate,
+  and reseeded where the snapped mark's sample is under half the loudest near it; `history.rs`:
+  the sample rings, raw, anti-aliased and the copy of the 12 kHz signal). Output frame `t` shows
+  input frame `t - latency` at ratio 1: `latency_frames(&Config)` is one pure function of the
+  constants (lookup bound `Pmax / ratio_min` plus the tracker's estimate lag plus a hop, or the
+  grain reads, whichever is larger): 1461 frames, 30.4 ms at 48 kHz with the 100 Hz floor, and the
+  plugin reports exactly that. The ratio is clamped to +-400 cents where it is read
+  (`MAX_CORRECTION_CENTS`), Character to +-6 st (`MAX_CHARACTER_ST`, one anti-alias low-pass, grains
+  read faster than real time use the filtered copy). Calls are tracker-then-shifter in chunks of at
+  most `max_call_frames` (a longer call is a `debug_assert` failure, a zero-filled gap in release).
+  Output does not depend on the cut of the stream; `process` allocates nothing. Limits: a
+  voiced path delay of up to half a period wanders (inherent to PSOLA); Character above 0 puts a
+  comb of about +-3 dB on the envelope at +6 (the grain length); at 100 Hz and below a voice is
+  not tracked (the floor), so it passes as the delayed input.
 - `rt_handoff` — wait-free handoff to the audio thread with no
   allocation or deallocation there: `Mailbox<T>` (owned values in, the
   replaced ones handed back to be freed elsewhere), `SpscRing` (the
