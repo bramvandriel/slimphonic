@@ -10,9 +10,11 @@
 //!
 //! Every parameter is a plain atomic read fresh each chunk; main-thread callbacks
 //! (`state_load`, `params.*`, `latency.get`, the readouts) touch only atomics (see `Shared`).
-//! The correction in this build is `correction::ratio_for`, a placeholder until U4b.
+//! The correction is `pitch_detect::Follow` (the note) and `correction::Correction` (plan 2.5).
 
 mod correction;
+#[cfg(test)]
+mod correction_tests;
 mod engine;
 mod readouts;
 mod ring;
@@ -24,6 +26,7 @@ use clap_plugin_support::{
     does_nothing, event_walk, ext, ext_lookup, returns_true, write_c_string, Instance, LatencyCell,
     NotePort, ParamSpec, PluginInfo, PluginLatency, PluginNotePorts, PluginParams, Step,
 };
+use correction::CorrectionParams;
 use engine::{Engine, Mode, CHUNK};
 use readouts::{ClapPluginZuiverReadouts, ClapZuiverReadouts, Readouts, CLAP_EXT_ZUIVER_READOUTS};
 use std::ffi::{c_char, c_void, CStr};
@@ -33,19 +36,14 @@ use std::ffi::{c_char, c_void, CStr};
 #[global_allocator]
 static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
-// Parameters (ids are saved state: never reorder). Ids U4b and U4c read are allowed to sit
+// Parameters (ids are saved state: never reorder). The ids U4c reads are allowed to sit
 // unread until they land.
 
 const PARAM_NOTES: u32 = 0;
-#[allow(dead_code)] // U4b
 const PARAM_SPEED: u32 = 1;
-#[allow(dead_code)] // U4b
 const PARAM_AMOUNT: u32 = 2;
-#[allow(dead_code)] // U4b
 const PARAM_HUMANIZE: u32 = 3;
-#[allow(dead_code)] // U4b
 const PARAM_VIBRATO: u32 = 4;
-#[allow(dead_code)] // U4b
 const PARAM_HOLD: u32 = 5;
 const PARAM_CHARACTER: u32 = 6;
 #[allow(dead_code)] // U4c
@@ -88,8 +86,17 @@ impl Shared {
         Mode::from_value(self.params[PARAM_MODE as usize].get() as f64)
     }
 
-    fn notes(&self) -> u32 {
-        self.params[PARAM_NOTES as usize].get() as u32 & correction::ALL_NOTES
+    /// The five correction knobs and the Notes set, read once per chunk.
+    fn correction_params(&self) -> CorrectionParams {
+        let get = |id: u32| self.params[id as usize].get();
+        CorrectionParams::new(
+            get(PARAM_NOTES) as u32,
+            get(PARAM_SPEED),
+            get(PARAM_AMOUNT),
+            get(PARAM_HUMANIZE),
+            get(PARAM_VIBRATO),
+            get(PARAM_HOLD),
+        )
     }
 
     /// Character in semitones; a non-finite value (a hostile state) is none.
@@ -265,7 +272,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         let heard = inst.engine.process_staged(
                             std::slice::from_raw_parts_mut(out_l.add(start), len),
                             std::slice::from_raw_parts_mut(out_r.add(start), len),
-                            shared.notes(),
+                            &shared.correction_params(),
                             shared.character_st(),
                         );
                         if let Some(h) = heard {

@@ -3,9 +3,13 @@
 //! allocation-happy: never call it from the audio thread. [`PitchTracker`] runs the
 //! same YIN core as a stream, allocation-free after `new`.
 
+mod follow;
+#[cfg(test)]
+mod follow_tests;
 mod tracker;
 mod yin;
 
+pub use follow::{hysteresis_cents, note_hz, Follow, Followed, MAX_HYSTERESIS_CENTS};
 pub use tracker::{Estimate, PitchTracker};
 
 /// Integration window of one YIN frame, in samples.

@@ -638,3 +638,144 @@ fn bench_worst_64_frame_block_in_fast() {
         100.0 * worst / 1333.0
     );
 }
+
+// the correction end to end, both Modes
+
+/// The four notes of the sung-style line: (MIDI note sung, cents off it).
+const LINE: [(f64, f64); 4] = [(57.0, -30.0), (60.0, 25.0), (64.0, -20.0), (62.0, 35.0)];
+const LINE_NOTE_SECONDS: f64 = 0.8;
+/// A C D E.
+const LINE_NOTES: f64 = (1 << 9 | 1 << 0 | 1 << 2 | 1 << 4) as f64;
+
+fn midi_hz(m: f64) -> f64 {
+    440.0 * 2f64.powf((m - 69.0) / 12.0)
+}
+
+/// The line's sung pitch in MIDI note units at `t`: each note's own offset, a 5.5 Hz +-25
+/// cent vibrato, a 15 ms move between notes and a 120 ms portamento from the second note
+/// to the third.
+fn sung_line(t: f64) -> f64 {
+    let mut pitch = LINE[0].0 + LINE[0].1 / 100.0;
+    for (k, &(note, off)) in LINE.iter().enumerate().skip(1) {
+        let (over, to) = (if k == 2 { 0.12 } else { 0.015 }, note + off / 100.0);
+        let x = ((t - k as f64 * LINE_NOTE_SECONDS) / over).clamp(0.0, 1.0);
+        pitch += (to - pitch) * x * x * (3.0 - 2.0 * x);
+    }
+    pitch + 0.25 * (TAU * 5.5 * t).sin()
+}
+
+/// The pitch estimates (input time in seconds, pitch in MIDI note units) of `out`, with the Mode's latency taken off the time.
+fn output_pitches(out: &[f32], latency: usize) -> Vec<(f64, f64)> {
+    let mut tracker = PitchTracker::new(SR, 100.0, 1000.0);
+    let mut found = Vec::new();
+    for chunk in out.chunks(512) {
+        tracker.process(chunk, |e| {
+            if e.voiced {
+                found.push((
+                    (e.frame as f64 - latency as f64) / SRF,
+                    69.0 + 12.0 * (e.f0_hz as f64 / 440.0).log2(),
+                ));
+            }
+        });
+    }
+    found
+}
+
+#[test]
+fn a_sung_style_line_is_corrected_in_fast_and_in_precise() {
+    let seconds = LINE_NOTE_SECONDS * LINE.len() as f64 + 0.3;
+    let x = vowel_at(SRF, (SRF * seconds) as usize, |t| midi_hz(sung_line(t)));
+    for (mode, latency) in [(0.0, fast_latency()), (1.0, precise_latency())] {
+        let p = plugin();
+        set(&p, &[(PARAM_MODE, mode)]);
+        restart(&p, SRF);
+        set(
+            &p,
+            &[
+                (PARAM_NOTES, LINE_NOTES),
+                (PARAM_VIBRATO, 0.0),
+                (PARAM_SPEED, 25.0),
+            ],
+        );
+        let out = mono(&x, &p);
+        let pitches = output_pitches(&out, latency);
+        let mut report = String::new();
+        for (k, (note, _)) in LINE.iter().enumerate() {
+            let start = k as f64 * LINE_NOTE_SECONDS;
+            let mut settled: Vec<f64> = pitches
+                .iter()
+                .filter(|(t, _)| *t >= start + 0.45 && *t < start + LINE_NOTE_SECONDS - 0.03)
+                .map(|(_, m)| (m - note) * 100.0)
+                .collect();
+            assert!(
+                settled.len() > 20,
+                "mode {mode}, note {k}: {} estimates",
+                settled.len()
+            );
+            settled.sort_by(f64::total_cmp);
+            let median = settled[settled.len() / 2];
+            report += &format!(" note {k}: {median:+.1} c;");
+            assert!(
+                median.abs() < 5.0,
+                "mode {mode}, note {k}: {median} cents off"
+            );
+        }
+        println!("mode {mode}:{report}");
+        // Each move between notes goes one way: no estimate falls back by more than the
+        // tracker's own scatter, and none goes past the new note.
+        for k in 1..LINE.len() {
+            let (from, to) = (LINE[k - 1].0, LINE[k].0);
+            let start = k as f64 * LINE_NOTE_SECONDS;
+            let up = to > from;
+            let sign = if up { 1.0 } else { -1.0 };
+            let mut furthest = f64::MIN;
+            let mut backslide = 0.0f64;
+            let mut overshoot = f64::MIN;
+            for (_, m) in pitches
+                .iter()
+                .filter(|(t, _)| *t >= start - 0.01 && *t < start + 0.4)
+            {
+                let progress = (m - from) * sign * 100.0;
+                if furthest == f64::MIN && progress < 30.0 {
+                    // Still the old note's own scatter.
+                    continue;
+                }
+                backslide = backslide.max(furthest - progress);
+                furthest = furthest.max(progress);
+                overshoot = overshoot.max((m - to) * sign * 100.0);
+            }
+            println!(
+                "mode {mode}, move {k}: backslide {backslide:.1} c, overshoot {overshoot:.1} c"
+            );
+            // Precise smears a change over its 21 ms interval (the plan says so): a wider band.
+            let (back_limit, over_limit) = if mode == 0.0 {
+                (12.0, 12.0)
+            } else {
+                (30.0, 16.0)
+            };
+            assert!(
+                backslide < back_limit,
+                "mode {mode}, move {k}: fell back {backslide} cents"
+            );
+            assert!(
+                overshoot < over_limit,
+                "mode {mode}, move {k}: passed by {overshoot} cents"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_fast_clamp_reaches_the_output_and_precise_pulls_all_the_way() {
+    // 550 cents above A3, Speed 0, A the only note: Fast stops 400 cents down, Precise lands.
+    let x = vowel(A3 * 2f64.powf(550.0 / 1200.0), 2.0);
+    for (mode, expected) in [(0.0, 150.0), (1.0, 0.0)] {
+        let p = plugin();
+        set(&p, &[(PARAM_MODE, mode)]);
+        restart(&p, SRF);
+        set(&p, &[(PARAM_NOTES, ONLY_A), (PARAM_SPEED, 0.0)]);
+        let error = median_cents_from(&mono(&x, &p), SR as usize, A3);
+        println!("mode {mode}: output {error:.1} cents above A3 (expected {expected})");
+        assert!((error - expected).abs() < 6.0, "mode {mode}: {error}");
+    }
+}

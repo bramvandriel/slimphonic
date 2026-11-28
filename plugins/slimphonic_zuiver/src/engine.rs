@@ -2,14 +2,17 @@
 //! correction ring and their scratch, all allocated in `Engine::new` (called from
 //! `activate`, never from the callback).
 //!
-//! One chunk is: mono sum -> tracker -> each estimate into the ring through `ratio_for` ->
+//! One chunk is: mono sum -> tracker -> each estimate through `Follow` (the note) and
+//! `Correction` (the glide) into the ring ->
 //! shifter with a lookup over the ring. The caller cuts a block into chunks of at most
 //! [`CHUNK`] frames (under every rate's `max_call_frames`), so the outputs never depend on
 //! the host's block size.
 
-use crate::correction::{ratio_for, CorrectionParams, FAST_MAX_CENTS, PRECISE_MAX_CENTS};
+use crate::correction::{
+    ratio_of, Correction, CorrectionParams, FAST_MAX_CENTS, PRECISE_MAX_CENTS,
+};
 use crate::ring::EstimateRing;
-use pitch_detect::PitchTracker;
+use pitch_detect::{note_hz, Follow, PitchTracker};
 use stretch::pitch::PitchShifter;
 
 /// The most frames a tracker + shifter call takes.
@@ -60,6 +63,9 @@ pub struct Heard {
 pub struct Engine {
     mode: Mode,
     tracker: PitchTracker,
+    follow: Follow,
+    correction: Correction,
+    sample_rate: f32,
     shifter: Shifter,
     ring: EstimateRing,
     mono: Box<[f32]>,
@@ -121,6 +127,9 @@ impl Engine {
         Self {
             mode,
             tracker,
+            follow: Follow::new(),
+            correction: Correction::default(),
+            sample_rate: sample_rate as f32,
             shifter,
             ring,
             mono: vec![0.0; CHUNK].into_boxed_slice(),
@@ -144,6 +153,8 @@ impl Engine {
     /// Tracker, shifter and ring back to a new engine's state, frames from 0.
     pub fn reset(&mut self) {
         self.tracker.reset();
+        self.follow.reset();
+        self.correction.reset();
         match &mut self.shifter {
             Shifter::Fast(s) => s.reset(),
             Shifter::Precise(s) => s.reset(),
@@ -177,7 +188,7 @@ impl Engine {
         &mut self,
         out_l: &mut [f32],
         out_r: &mut [f32],
-        notes: u32,
+        params: &CorrectionParams,
         character_st: f32,
     ) -> Option<Heard> {
         let n = self.staged;
@@ -191,23 +202,29 @@ impl Engine {
             *m = 0.5 * (l + r);
         }
 
-        let params = CorrectionParams {
-            notes: notes & crate::correction::ALL_NOTES,
-            max_cents: match self.mode {
-                Mode::Fast => FAST_MAX_CENTS,
-                Mode::Precise => PRECISE_MAX_CENTS,
-            },
+        let max_cents = match self.mode {
+            Mode::Fast => FAST_MAX_CENTS,
+            Mode::Precise => PRECISE_MAX_CENTS,
         };
         let mut heard = None;
         let ring = &mut self.ring;
+        let (follow, correction, sample_rate) =
+            (&mut self.follow, &mut self.correction, self.sample_rate);
         self.tracker.process(mono, |e| {
-            let ratio = ratio_for(&e, &params);
-            // An empty set is no correction: the shifter takes its exact-identity path.
-            let voiced = e.voiced && params.notes != 0;
-            ring.push(e.frame, ratio, e.f0_hz, voiced);
+            // The Notes set both attracts and keeps; U4c supplies a different pair per hop.
+            let followed = follow.step(&e, params.notes, params.notes, params.hold);
+            let applied = correction.step(e.frame, sample_rate, &followed, params, max_cents);
+            // No note (unvoiced, or an empty set) is no correction: the shifter takes its
+            // exact-identity path.
+            ring.push(
+                e.frame,
+                ratio_of(applied),
+                e.f0_hz,
+                followed.current_note.is_some(),
+            );
             heard = Some(Heard {
                 heard_hz: if e.voiced { e.f0_hz } else { 0.0 },
-                target_hz: if e.voiced { e.f0_hz * ratio } else { 0.0 },
+                target_hz: followed.current_note.map_or(0.0, note_hz),
                 voiced: e.voiced,
             });
         });
