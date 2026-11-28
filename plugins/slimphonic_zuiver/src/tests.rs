@@ -3,17 +3,17 @@ use clap_test_host::{TestPlugin, TimedEvent};
 use pitch_detect::PitchTracker;
 use std::f64::consts::TAU;
 
-const SR: u32 = 48_000;
-const SRF: f64 = SR as f64;
-const A3: f64 = 220.0;
+pub(crate) const SR: u32 = 48_000;
+pub(crate) const SRF: f64 = SR as f64;
+pub(crate) const A3: f64 = 220.0;
 /// The pitch classes of A alone.
-const ONLY_A: f64 = (1 << 9) as f64;
+pub(crate) const ONLY_A: f64 = (1 << 9) as f64;
 
-fn plugin() -> TestPlugin {
+pub(crate) fn plugin() -> TestPlugin {
     TestPlugin::new(&clap_entry, PLUGIN_ID)
 }
 
-fn set(p: &TestPlugin, values: &[(u32, f64)]) {
+pub(crate) fn set(p: &TestPlugin, values: &[(u32, f64)]) {
     p.flush_values(values);
 }
 
@@ -30,7 +30,7 @@ fn restart(p: &TestPlugin, sample_rate: f64) {
 
 /// A synthetic vowel: an impulse train at `f0_at(t)` through three resonators (the formants
 /// of an "ah"), peak 0.5.
-fn vowel_at(rate: f64, frames: usize, f0_at: impl Fn(f64) -> f64) -> Vec<f32> {
+pub(crate) fn vowel_at(rate: f64, frames: usize, f0_at: impl Fn(f64) -> f64) -> Vec<f32> {
     let mut res: Vec<(f64, f64, f64, f64)> = [(700.0, 130.0), (1200.0, 70.0), (2600.0, 160.0)]
         .iter()
         .map(|&(f, bw)| {
@@ -63,7 +63,7 @@ fn vowel_at(rate: f64, frames: usize, f0_at: impl Fn(f64) -> f64) -> Vec<f32> {
     out
 }
 
-fn vowel(f0: f64, seconds: f64) -> Vec<f32> {
+pub(crate) fn vowel(f0: f64, seconds: f64) -> Vec<f32> {
     vowel_at(SRF, (SRF * seconds) as usize, |_| f0)
 }
 
@@ -98,12 +98,12 @@ fn mono(x: &[f32], p: &TestPlugin) -> Vec<f32> {
     render(p, x, x, 512).0
 }
 
-fn cents(hz: f64, reference: f64) -> f64 {
+pub(crate) fn cents(hz: f64, reference: f64) -> f64 {
     1200.0 * (hz / reference).log2()
 }
 
 /// The median pitch error in cents of `x`'s voiced estimates after `from` frames.
-fn median_cents_from(x: &[f32], from: usize, reference_hz: f64) -> f64 {
+pub(crate) fn median_cents_from(x: &[f32], from: usize, reference_hz: f64) -> f64 {
     let mut tracker = PitchTracker::new(SR, 100.0, 1000.0);
     let mut errors = Vec::new();
     for chunk in x.chunks(512) {
@@ -118,11 +118,11 @@ fn median_cents_from(x: &[f32], from: usize, reference_hz: f64) -> f64 {
     errors[errors.len() / 2]
 }
 
-fn fast_latency() -> usize {
+pub(crate) fn fast_latency() -> usize {
     engine::Engine::new(SR, Mode::Fast).latency_in(Mode::Fast) as usize
 }
 
-fn precise_latency() -> usize {
+pub(crate) fn precise_latency() -> usize {
     stretch::pitch::latency_frames(SR) as usize
 }
 

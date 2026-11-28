@@ -11,6 +11,7 @@
 use crate::correction::{
     ratio_of, Correction, CorrectionParams, FAST_MAX_CENTS, PRECISE_MAX_CENTS,
 };
+use crate::midi_targets::MidiTargets;
 use crate::ring::EstimateRing;
 use pitch_detect::{note_hz, Follow, PitchTracker};
 use stretch::pitch::PitchShifter;
@@ -65,6 +66,7 @@ pub struct Engine {
     tracker: PitchTracker,
     follow: Follow,
     correction: Correction,
+    midi: MidiTargets,
     sample_rate: f32,
     shifter: Shifter,
     ring: EstimateRing,
@@ -129,6 +131,7 @@ impl Engine {
             tracker,
             follow: Follow::new(),
             correction: Correction::default(),
+            midi: MidiTargets::new(f64::from(sample_rate)),
             sample_rate: sample_rate as f32,
             shifter,
             ring,
@@ -138,6 +141,11 @@ impl Engine {
             staged: 0,
             latencies,
         }
+    }
+
+    /// The MIDI targets the played notes drive (see `midi_targets`).
+    pub fn midi(&mut self) -> &mut MidiTargets {
+        &mut self.midi
     }
 
     /// The latency the plugin has in `mode` at this engine's rate.
@@ -155,6 +163,7 @@ impl Engine {
         self.tracker.reset();
         self.follow.reset();
         self.correction.reset();
+        self.midi.reset();
         match &mut self.shifter {
             Shifter::Fast(s) => s.reset(),
             Shifter::Precise(s) => s.reset(),
@@ -210,9 +219,15 @@ impl Engine {
         let ring = &mut self.ring;
         let (follow, correction, sample_rate) =
             (&mut self.follow, &mut self.correction, self.sample_rate);
+        let (midi, lag) = (&self.midi, self.tracker.estimate_lag_frames() as u64);
         self.tracker.process(mono, |e| {
-            // The Notes set both attracts and keeps; U4c supplies a different pair per hop.
-            let followed = follow.step(&e, params.notes, params.notes, params.hold);
+            // An estimate is made the moment the newest sample it needed arrived, `lag`
+            // frames after the frame it describes: the notes played up to that moment
+            // choose its target (a later note cannot be known), so a note-on changes the
+            // audio heard `latency - lag` after it was played.
+            let ahead = (e.frame + lag) as i64 - midi.frame() as i64;
+            let (attract, keep) = midi.masks_at(ahead).unwrap_or((params.notes, params.notes));
+            let followed = follow.step(&e, attract, keep, params.hold);
             let applied = correction.step(e.frame, sample_rate, &followed, params, max_cents);
             // No note (unvoiced, or an empty set) is no correction: the shifter takes its
             // exact-identity path.
@@ -257,6 +272,7 @@ impl Engine {
                 out_r,
             ),
         }
+        self.midi.advance(n);
         heard
     }
 }

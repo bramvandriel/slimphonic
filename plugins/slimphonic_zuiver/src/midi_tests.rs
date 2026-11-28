@@ -1,0 +1,306 @@
+//! The MIDI targets through `plugin_process`: notes at their frame, the readout, the voice
+//! pulled to a played note, hostile input.
+
+use super::tests::{cents, median_cents_from, plugin, set, vowel, A3, ONLY_A, SR, SRF};
+use super::*;
+use clap_test_host::{EventList, TestPlugin, TimedEvent};
+
+const B3: f64 = 246.9417;
+/// B3 and B4 as keys.
+const KEY_B3: i16 = 59;
+
+fn readout(p: &TestPlugin) -> ClapZuiverReadouts {
+    let ext = unsafe { p.extension::<ClapPluginZuiverReadouts>(CLAP_EXT_ZUIVER_READOUTS) }
+        .expect("the readouts extension");
+    let mut out = ClapZuiverReadouts::for_get();
+    assert!(unsafe { (ext.get)(p.ptr(), &mut out) });
+    out
+}
+
+/// `x` through `p` in blocks of `block`, with `events(block_start)` for each block.
+fn run(
+    p: &TestPlugin,
+    x: &[f32],
+    block: usize,
+    events: impl Fn(usize) -> Vec<TimedEvent>,
+) -> Vec<f32> {
+    let (mut l, mut r) = (vec![0.0; x.len()], vec![0.0; x.len()]);
+    for from in (0..x.len()).step_by(block) {
+        let to = (from + block).min(x.len());
+        p.process_timed(
+            Some((&x[from..to], &x[from..to])),
+            &mut l[from..to],
+            &mut r[from..to],
+            &events(from),
+        );
+    }
+    l
+}
+
+fn window(x: &[f32], from_s: f64, to_s: f64, reference: f64) -> f64 {
+    let (a, b) = ((from_s * SRF) as usize, (to_s * SRF) as usize);
+    median_cents_from(&x[a..b], 0, reference)
+}
+
+#[test]
+fn a_played_note_pulls_the_voice_to_it() {
+    let p = plugin();
+    set(&p, &[(PARAM_NOTES, ONLY_A)]);
+    let x = vowel(A3, 4.0);
+    let (on, off) = (SR as usize, 2 * SR as usize);
+    let out = run(&p, &x, 512, |from| {
+        let mut events = Vec::new();
+        if from == on - on % 512 {
+            events.push(TimedEvent::On((on % 512) as u32, KEY_B3, 1.0));
+        }
+        if from == off - off % 512 {
+            events.push(TimedEvent::Off((off % 512) as u32, KEY_B3));
+        }
+        events
+    });
+    let lat = fast_latency_s();
+    let before = window(&out, 0.5 + lat, 0.9 + lat, A3);
+    let held = window(&out, 1.5 + lat, 2.0 + lat, B3);
+    // Released at 2.0 s with the default Linger of two sixteenths (250 ms at 120 BPM): the
+    // voice stays on B for that long, then returns to A.
+    let lingering = window(&out, 2.0 + lat + 0.05, 2.0 + lat + 0.15, B3);
+    let back = window(&out, 2.0 + lat + 0.6, 3.5 + lat, A3);
+    println!("before {before:.1}, held {held:.1}, lingering {lingering:.1}, back {back:.1} cents");
+    assert!(before.abs() < 5.0, "{before}");
+    assert!(held.abs() < 5.0, "{held} cents off B3");
+    assert!(lingering.abs() < 5.0, "{lingering} cents off B3");
+    assert!(back.abs() < 5.0, "{back} cents off A3");
+}
+
+fn fast_latency_s() -> f64 {
+    super::tests::fast_latency() as f64 / SRF
+}
+
+#[test]
+fn with_midi_off_a_played_note_is_ignored() {
+    let x = vowel(A3, 2.0);
+    let notes = |midi: f64| {
+        let p = plugin();
+        set(&p, &[(PARAM_NOTES, ONLY_A), (PARAM_MIDI, midi)]);
+        run(&p, &x, 512, |from| {
+            if from == 0 {
+                vec![TimedEvent::On(0, KEY_B3, 1.0)]
+            } else {
+                vec![]
+            }
+        })
+    };
+    let off = notes(0.0);
+    assert!(window(&off, 1.0, 1.9, A3).abs() < 5.0);
+    assert!(window(&notes(1.0), 1.0, 1.9, B3).abs() < 5.0);
+    let p = plugin();
+    set(&p, &[(PARAM_MIDI, 0.0)]);
+    run(&p, &x[..4096], 512, |from| {
+        if from == 0 {
+            vec![TimedEvent::On(0, KEY_B3, 1.0)]
+        } else {
+            vec![]
+        }
+    });
+    assert_eq!(readout(&p).held, 0, "nothing lights while MIDI is Off");
+}
+
+#[test]
+fn a_note_on_mid_block_matches_the_block_split_at_its_frame() {
+    let x = vowel(190.0, 0.5);
+    let (n, at) = (9000, 4321);
+    let run_once = |split: bool| {
+        let p = plugin();
+        set(&p, &[(PARAM_NOTES, ONLY_A)]);
+        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+        let event = |time| TimedEvent::On(time, 64, 1.0);
+        if split {
+            p.process_timed(Some((&x[..at], &x[..at])), &mut l[..at], &mut r[..at], &[]);
+            p.process_timed(
+                Some((&x[at..n], &x[at..n])),
+                &mut l[at..],
+                &mut r[at..],
+                &[event(0)],
+            );
+        } else {
+            p.process_timed(
+                Some((&x[..n], &x[..n])),
+                &mut l,
+                &mut r,
+                &[event(at as u32)],
+            );
+        }
+        l
+    };
+    let (whole, split) = (run_once(false), run_once(true));
+    assert!(whole == split, "the note must land on its own frame");
+    let p = plugin();
+    set(&p, &[(PARAM_NOTES, ONLY_A)]);
+    let none = run(&p, &x[..n], n, |_| vec![]);
+    assert!(whole != none, "the note must change the output");
+}
+
+#[test]
+fn a_raw_midi_note_on_with_velocity_zero_is_a_release() {
+    let p = plugin();
+    let x = vowel(A3, 0.2);
+    let n = 2048;
+    let go = |events: &[TimedEvent]| {
+        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+        p.process_timed(Some((&x[..n], &x[..n])), &mut l, &mut r, events);
+    };
+    go(&[TimedEvent::Midi(10, 0x90, 60, 100)]);
+    assert_eq!(readout(&p).held, 1);
+    go(&[TimedEvent::Midi(10, 0x90, 60, 0)]);
+    assert_eq!(readout(&p).held, 0);
+    go(&[
+        TimedEvent::Midi(0, 0x91, 62, 100),
+        TimedEvent::Midi(5, 0x81, 62, 0),
+    ]);
+    assert_eq!(readout(&p).held, 0, "a note-off of its own channel");
+}
+
+#[test]
+fn the_readout_reports_held_lingering_and_latched_notes() {
+    let p = plugin();
+    let x = vowel(A3, 0.2);
+    let n = 2048;
+    let go = |events: &[TimedEvent]| {
+        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+        p.process_timed(Some((&x[..n], &x[..n])), &mut l, &mut r, events);
+    };
+    go(&[TimedEvent::On(0, 60, 1.0), TimedEvent::On(0, 64, 1.0)]);
+    assert_eq!(readout(&p).held, 1 | 1 << 4);
+    go(&[TimedEvent::Off(100, 64)]);
+    let r = readout(&p);
+    assert_eq!(r.held, 1);
+    assert!(r.lingering[4] > 200, "{:?}", r.lingering);
+    assert_eq!(r.lingering[0], 0);
+    set(&p, &[(PARAM_LINGER, 16.0)]);
+    go(&[TimedEvent::On(0, 67, 1.0)]);
+    go(&[TimedEvent::Off(0, 60), TimedEvent::Off(1, 67)]);
+    let r = readout(&p);
+    assert_eq!(
+        (r.held, r.latched),
+        (0, 1 << 7),
+        "Latch keeps the last chord"
+    );
+    assert_eq!(r.lingering, [0; 12]);
+}
+
+#[test]
+fn a_reset_forgets_the_notes_that_were_held() {
+    let p = plugin();
+    let x = vowel(A3, 0.1);
+    let (mut l, mut r) = (vec![0.0; 1024], vec![0.0; 1024]);
+    p.process_timed(
+        Some((&x[..1024], &x[..1024])),
+        &mut l,
+        &mut r,
+        &[TimedEvent::On(0, 60, 1.0)],
+    );
+    assert_eq!(readout(&p).held, 1);
+    p.reset();
+    assert_eq!(readout(&p).held, 0);
+    p.process_timed(Some((&x[..1024], &x[..1024])), &mut l, &mut r, &[]);
+    assert_eq!(readout(&p).held, 0);
+}
+
+#[test]
+fn ten_thousand_hostile_note_events_allocate_nothing_and_stay_sane() {
+    let p = plugin();
+    let x = vowel(A3, 0.3);
+    let n = 4096;
+    let events: Vec<TimedEvent> = (0..10_000u32)
+        .map(|i| {
+            let key = ((i * 37) % 300) as i16 - 20;
+            let time = i * n as u32 / 10_000;
+            match i % 3 {
+                0 => TimedEvent::Off(time, key),
+                1 => TimedEvent::Midi(
+                    time,
+                    0x90 | (i % 16) as u8,
+                    (key & 0xFF) as u8,
+                    (i % 128) as u8,
+                ),
+                _ => TimedEvent::On(time, key, 1.0),
+            }
+        })
+        .collect();
+    let list = EventList::new(&events);
+    let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+    for tempo in [None, Some(f64::NAN), Some(0.0), Some(-90.0)] {
+        p.set_transport_tempo(tempo);
+        p.process_events(Some((&x[..n], &x[..n])), &mut l, &mut r, &list);
+        let before = alloc_counter::thread_alloc_count();
+        p.process_events(Some((&x[..n], &x[..n])), &mut l, &mut r, &list);
+        assert_eq!(alloc_counter::thread_alloc_count() - before, 0);
+        assert!(l.iter().chain(&r).all(|s| s.is_finite() && s.abs() < 4.0));
+    }
+    let out = readout(&p);
+    assert!(out.held & !0xFFF == 0);
+    let _ = cents(1.0, 1.0);
+}
+
+/// The first chunk whose newest target is the played note ends within one hop of the note: an
+/// estimate is made the moment its newest sample arrives, and it sees every note played up
+/// to then and none after.
+#[test]
+fn a_note_is_seen_by_the_first_estimate_made_after_it() {
+    let mut engine = engine::Engine::new(SR, Mode::Fast);
+    let hop = 480; // generous: the tracker's hop is far below this
+    let x = vowel(A3, 1.5);
+    let params = CorrectionParams::new(ONLY_A as u32, 25.0, 100.0, 0.0, 100.0, 0.0);
+    let note_frame = 40_000usize;
+    let mut first_b = None;
+    let (mut l, mut r) = (vec![0.0; 64], vec![0.0; 64]);
+    let mut frame = 0;
+    while frame + 64 <= x.len() {
+        if frame == note_frame {
+            engine.midi().event(&clap_plugin_support::NoteEvent::On {
+                key: 59,
+                channel: 0,
+                note_id: None,
+                velocity: 1.0,
+            });
+        }
+        engine.stage_input(Some((&x[frame..frame + 64], &x[frame..frame + 64])), 64);
+        let heard = engine.process_staged(&mut l, &mut r, &params, 0.0);
+        if let Some(h) = heard.filter(|h| h.voiced) {
+            let is_b = cents(f64::from(h.target_hz), B3).abs() < 5.0;
+            assert!(frame < note_frame || is_b || first_b.is_some() || frame < note_frame + hop);
+            if is_b && first_b.is_none() {
+                first_b = Some(frame);
+            }
+            if frame < note_frame {
+                assert!(!is_b, "a target changed before its note");
+            }
+        }
+        frame += 64;
+    }
+    let first = first_b.expect("the target reached B3");
+    assert!(
+        first >= note_frame && first < note_frame + hop + 64,
+        "{first}"
+    );
+}
+
+/// A note reaches the audio heard `latency - lag` after it was played: positive in both
+/// Modes (the detector's lag is part of the latency), so no note is ever too late to use.
+#[test]
+fn a_note_is_heard_after_the_latency_less_the_detector_lag() {
+    for (mode, floor) in [(Mode::Fast, 100.0), (Mode::Precise, 70.0)] {
+        let latency = engine::Engine::new(SR, mode).latency_in(mode) as i64;
+        let tracker = pitch_detect::PitchTracker::new(SR, floor, 1000.0);
+        let lag = tracker.estimate_lag_frames() as i64;
+        let ms = |f: i64| f as f64 / SRF * 1000.0;
+        println!(
+            "{mode:?}: latency {:.1} ms, estimate lag {:.1} ms, hop {:.1} ms: a note is heard {:.1} ms after it was played",
+            ms(latency),
+            ms(lag),
+            ms(tracker.hop_frames() as i64),
+            ms(latency - lag)
+        );
+        assert!(latency > lag, "{mode:?}");
+    }
+}

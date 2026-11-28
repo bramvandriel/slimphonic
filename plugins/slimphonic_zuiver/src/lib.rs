@@ -16,6 +16,11 @@ mod correction;
 #[cfg(test)]
 mod correction_tests;
 mod engine;
+mod midi_targets;
+#[cfg(test)]
+mod midi_targets_tests;
+#[cfg(test)]
+mod midi_tests;
 mod readouts;
 mod ring;
 #[cfg(test)]
@@ -23,11 +28,13 @@ mod tests;
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, event_walk, ext, ext_lookup, returns_true, write_c_string, Instance, LatencyCell,
-    NotePort, ParamSpec, PluginInfo, PluginLatency, PluginNotePorts, PluginParams, Step,
+    does_nothing, event_walk, ext, ext_lookup, host_transport, returns_true, write_c_string,
+    Instance, LatencyCell, NotePort, ParamSpec, PluginInfo, PluginLatency, PluginNotePorts,
+    PluginParams, Step,
 };
 use correction::CorrectionParams;
 use engine::{Engine, Mode, CHUNK};
+use midi_targets::MidiTargets;
 use readouts::{ClapPluginZuiverReadouts, ClapZuiverReadouts, Readouts, CLAP_EXT_ZUIVER_READOUTS};
 use std::ffi::{c_char, c_void, CStr};
 
@@ -46,9 +53,7 @@ const PARAM_HUMANIZE: u32 = 3;
 const PARAM_VIBRATO: u32 = 4;
 const PARAM_HOLD: u32 = 5;
 const PARAM_CHARACTER: u32 = 6;
-#[allow(dead_code)] // U4c
 const PARAM_MIDI: u32 = 7;
-#[allow(dead_code)] // U4c
 const PARAM_LINGER: u32 = 8;
 const PARAM_MODE: u32 = 9;
 const PARAM_COUNT: u32 = 10;
@@ -97,6 +102,14 @@ impl Shared {
             get(PARAM_VIBRATO),
             get(PARAM_HOLD),
         )
+    }
+
+    /// The MIDI switch and Linger as they are now, for the state machine.
+    fn sync_midi(&self, midi: &mut MidiTargets) {
+        midi.set_params(
+            self.params[PARAM_MIDI as usize].get() >= 0.5,
+            f64::from(self.params[PARAM_LINGER as usize].get()),
+        );
     }
 
     /// Character in semitones; a non-finite value (a hostile state) is none.
@@ -211,6 +224,7 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
         let shared = Plugin::shared_of(plugin);
         Plugin::audio_of(plugin).engine.reset();
         shared.readouts.publish(0.0, 0.0, false);
+        shared.readouts.publish_midi(&Default::default());
     })
 }
 
@@ -248,11 +262,17 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 (left as *const f32, right as *const f32)
             });
 
+        inst.engine
+            .midi()
+            .begin_block(&host_transport(process), frame_count);
         for step in event_walk(proc.in_events, frame_count) {
             match step {
                 Step::Param(id, value) => shared.apply_value(id, value),
-                // The MIDI option's notes: U4c.
-                Step::Note(_) => {}
+                Step::Note(event) => {
+                    let midi = inst.engine.midi();
+                    shared.sync_midi(midi);
+                    midi.event(&event);
+                }
                 Step::Render(range) => {
                     let Some((out_l, out_r)) = outputs else {
                         continue;
@@ -268,6 +288,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                                 std::slice::from_raw_parts(r.add(start), len),
                             )
                         });
+                        shared.sync_midi(inst.engine.midi());
                         inst.engine.stage_input(input, len);
                         let heard = inst.engine.process_staged(
                             std::slice::from_raw_parts_mut(out_l.add(start), len),
@@ -283,6 +304,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 }
             }
         }
+        // A stop, start or seek clears what lingers only after the block's own events.
+        let midi = inst.engine.midi();
+        midi.end_block();
+        shared.readouts.publish_midi(&midi.readout());
         CLAP_PROCESS_CONTINUE
     })
 }
