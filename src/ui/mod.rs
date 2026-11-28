@@ -63,6 +63,7 @@ pub(crate) mod widgets;
 pub(crate) mod window_placement;
 mod wrapper_overlay;
 mod wummsgeber_ui;
+mod zuiver_ui;
 
 pub(crate) use file_browser::{
     remap_path, BrowserFilters, BrowserSelection, FileBrowser, LeftTab, SampleDirCache,

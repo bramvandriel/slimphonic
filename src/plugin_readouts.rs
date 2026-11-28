@@ -974,7 +974,6 @@ impl PluginReadouts {
     }
 
     /// `None` without Zuiver's readout extension, or before its first block.
-    #[allow(dead_code)] // the panel (U5c) reads it; until then only the host tests do
     pub fn zuiver(&self) -> Option<ZuiverReadout> {
         if !self.zuiver_present.load(Ordering::Acquire) {
             return None;

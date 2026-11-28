@@ -125,6 +125,9 @@ pub(crate) fn panel_knob_formats(
             (_, Some(effects::BundledEffectKind::TransientShaper)) => {
                 super::super::transient_shaper_ui::tapered_knob_format(name)
             }
+            (_, Some(effects::BundledEffectKind::Zuiver)) => {
+                super::super::zuiver_ui::tapered_knob_format(name)
+            }
             (_, Some(effects::BundledEffectKind::ParametricEq)) => {
                 super::super::parametric_eq_ui::tapered_knob_format(index)
             }

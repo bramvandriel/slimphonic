@@ -18,7 +18,8 @@ fn every_bundled_effect_panel_states_its_resize_fact() {
             | K::Limiter
             | K::Saturation
             | K::Chorus
-            | K::Wummsgeber => Fixed,
+            | K::Wummsgeber
+            | K::Zuiver => Fixed,
         };
         assert_eq!(
             dedicated_effect_window_size(kind).resize,

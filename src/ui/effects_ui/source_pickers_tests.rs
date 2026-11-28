@@ -288,6 +288,7 @@ fn picking_a_source_in_the_editor_bar_sets_it_and_master_lists_tracks_routed_to_
             &slot,
             48_000,
             120.0,
+            0,
             crate::span_edit::SnapGrid::new(4, crate::time_signature::TimeSignature::COMMON),
             None,
             Some(owner),

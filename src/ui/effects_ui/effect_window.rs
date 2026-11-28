@@ -31,6 +31,7 @@ pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> 
         ),
         K::Chorus => (super::super::chorus_ui::measure_panel_size(), Fixed),
         K::Arpeggiatore => (super::super::arpeggiatore_ui::measure_panel_size(), Width),
+        K::Zuiver => (super::super::zuiver_ui::measure_panel_size(), Fixed),
     };
     PanelWindow {
         size: wrapper_window_size(content).into(),
@@ -48,6 +49,8 @@ pub(super) fn draw_effect_editor_window(
     slot: &Arc<effects::EffectSlot>,
     sample_rate: u32,
     tempo_bpm: f32,
+    // The song key's pitch classes (bit 0 = C), for Zuiver's "From song".
+    song_notes: u16,
     // The Tracks pane's grid and meter (the Wummsgeber's cycle grid).
     grid: crate::span_edit::SnapGrid,
     any_gui_destroyed_at: Option<f64>,
@@ -329,6 +332,15 @@ pub(super) fn draw_effect_editor_window(
                                 K::Arpeggiatore => {
                                     super::super::arpeggiatore_ui::draw_panel(ui, slot);
                                 }
+                                K::Zuiver => {
+                                    super::super::zuiver_ui::draw_panel(
+                                        ui,
+                                        slot,
+                                        sample_rate,
+                                        tempo_bpm,
+                                        song_notes,
+                                    );
+                                }
                             }
                         } else if let Some(missing) = &slot.missing {
                             bar.missing_action =
@@ -486,6 +498,7 @@ impl SlimphonicApp {
         let track_picker = sidechain_picks(&self.tracks);
         let grid = self.snap_grid();
         let played_bpm = self.played_bpm();
+        let song_notes = crate::midi_clip::key_pitch_class_mask(self.key);
         let visuals = ctx.global_style().visuals.clone();
         // The GUI mirror, never the audio thread's lock, so every open editor
         // is shown every frame (egui tears down a viewport skipped for even
@@ -503,6 +516,7 @@ impl SlimphonicApp {
                         slot,
                         sample_rate,
                         played_bpm,
+                        song_notes,
                         grid,
                         any_gui_destroyed_at,
                         (chain.role() == effects::EffectRole::Audio)
@@ -561,6 +575,7 @@ impl SlimphonicApp {
                     slot,
                     sample_rate,
                     self.played_bpm(),
+                    song_notes,
                     grid,
                     any_gui_destroyed_at,
                     Some(crate::RouteTarget::Master),

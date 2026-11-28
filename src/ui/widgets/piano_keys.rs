@@ -30,6 +30,11 @@ pub(crate) struct PianoStripResponse {
     pub held: Option<u8>,
     /// The key a right-click chose as the root.
     pub set_root: Option<u8>,
+    /// The key a primary click finished on, for a strip that toggles keys instead of playing
+    /// them (Zuiver's note set).
+    pub clicked: Option<u8>,
+    /// The key a right-click finished on, with or without a root (`set_root` needs one).
+    pub right_clicked: Option<u8>,
 }
 
 /// The x extent of `note` on a strip `width` wide over `range`: white keys
@@ -84,6 +89,28 @@ pub(crate) fn piano_strip(
     dimmed: bool,
     key_tint: &dyn Fn(u8) -> Option<(egui::Color32, f32)>,
 ) -> PianoStripResponse {
+    let hint = if root.is_some() {
+        "Click: play \u{b7} right-click: set root"
+    } else {
+        "Click: play"
+    };
+    piano_strip_hinted(ui, id, width, height, range, root, dimmed, key_tint, hint)
+}
+
+/// [`piano_strip`] with its own hover text, for a strip whose clicks mean something other than
+/// playing (read `clicked` and `right_clicked` from the response).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn piano_strip_hinted(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    width: f32,
+    height: f32,
+    range: RangeInclusive<u8>,
+    root: Option<u8>,
+    dimmed: bool,
+    key_tint: &dyn Fn(u8) -> Option<(egui::Color32, f32)>,
+    hint: &str,
+) -> PianoStripResponse {
     let rect = ui
         .allocate_exact_size(egui::vec2(width, height), egui::Sense::hover())
         .0;
@@ -97,6 +124,10 @@ pub(crate) fn piano_strip(
             .and_then(key_under),
         set_root: pointer
             .filter(|_| root.is_some() && response.secondary_clicked())
+            .and_then(key_under),
+        clicked: pointer.filter(|_| response.clicked()).and_then(key_under),
+        right_clicked: pointer
+            .filter(|_| response.secondary_clicked())
             .and_then(key_under),
     };
     let hover_key = response.hover_pos().and_then(key_under);
@@ -166,11 +197,7 @@ pub(crate) fn piano_strip(
             .filter(|n| is_black_key(*n) == black)
             .for_each(draw_key);
     }
-    response.on_hover_text(if root.is_some() {
-        "Click: play \u{b7} right-click: set root"
-    } else {
-        "Click: play"
-    });
+    response.on_hover_text(hint);
     out
 }
 
@@ -313,5 +340,37 @@ mod tests {
         assert_eq!(rig.out.held, Some(62));
         rig.run(vec![Rig::button(d4, egui::PointerButton::Primary, false)]);
         assert_eq!(rig.out.held, None);
+    }
+
+    #[test]
+    fn a_strip_without_a_root_reports_clicks_and_right_clicks_on_the_key() {
+        let at = centre_of(67);
+        let mut rig = Rig::new();
+        let run = |rig: &mut Rig, events| {
+            rig.run(events);
+            rig.out
+        };
+        let _ = run(&mut rig, vec![egui::Event::PointerMoved(at)]);
+        let out = run(
+            &mut rig,
+            vec![Rig::button(at, egui::PointerButton::Primary, true)],
+        );
+        assert_eq!(out.clicked, None, "a click ends on the release");
+        let out = run(
+            &mut rig,
+            vec![Rig::button(at, egui::PointerButton::Primary, false)],
+        );
+        assert_eq!(out.clicked, Some(67));
+        assert_eq!(out.right_clicked, None);
+        let _ = run(
+            &mut rig,
+            vec![Rig::button(at, egui::PointerButton::Secondary, true)],
+        );
+        let out = run(
+            &mut rig,
+            vec![Rig::button(at, egui::PointerButton::Secondary, false)],
+        );
+        assert_eq!(out.right_clicked, Some(67));
+        assert_eq!(out.clicked, None);
     }
 }

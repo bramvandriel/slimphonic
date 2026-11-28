@@ -114,10 +114,12 @@ pub enum BundledEffectKind {
     Chorus,
     /// The one MIDI effect here: no audio, so no tap and no wet/dry.
     Arpeggiatore,
+    /// Pitch correction (Zuiver pitch-correct): a note input, no analyzer.
+    Zuiver,
 }
 
 impl BundledEffectKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::ParametricEq,
         Self::Delay,
         Self::Reverb,
@@ -129,6 +131,7 @@ impl BundledEffectKind {
         Self::TransientShaper,
         Self::Chorus,
         Self::Arpeggiatore,
+        Self::Zuiver,
     ];
 
     pub fn plugin_id(self) -> &'static str {
@@ -144,6 +147,7 @@ impl BundledEffectKind {
             Self::TransientShaper => crate::BUNDLED_TRANSIENT_SHAPER_ID,
             Self::Chorus => crate::BUNDLED_CHORUS_ID,
             Self::Arpeggiatore => crate::BUNDLED_ARPEGGIATORE_ID,
+            Self::Zuiver => crate::BUNDLED_ZUIVER_ID,
         }
     }
 
@@ -162,8 +166,8 @@ impl BundledEffectKind {
             Self::Gate | Self::Compressor | Self::Saturation | Self::TransientShaper => {
                 Some(TapLayout::Mono)
             }
-            // The Arpeggiatore's audio is silence: nothing to analyse.
-            Self::Delay | Self::Reverb | Self::Chorus | Self::Arpeggiatore => None,
+            // The Arpeggiatore's audio is silence: nothing to analyse; Zuiver's panel shows notes.
+            Self::Delay | Self::Reverb | Self::Chorus | Self::Arpeggiatore | Self::Zuiver => None,
         }
     }
 }

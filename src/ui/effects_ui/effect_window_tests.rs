@@ -580,6 +580,7 @@ mod wrapper_consistency {
                         slot,
                         48_000,
                         120.0,
+                        0,
                         crate::span_edit::SnapGrid::new(
                             4,
                             crate::time_signature::TimeSignature::COMMON,
@@ -1319,6 +1320,7 @@ mod bar_mix_knob_undo {
                         &self.slot,
                         48_000,
                         120.0,
+                        0,
                         crate::span_edit::SnapGrid::new(
                             4,
                             crate::time_signature::TimeSignature::COMMON,
