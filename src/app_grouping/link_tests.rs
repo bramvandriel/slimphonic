@@ -156,9 +156,9 @@ fn a_linked_track_offers_and_takes_only_its_parents_parameters() {
     if matches!(track(&app, synth).slot, crate::InstrumentSlot::Plugin(_)) {
         assert!(instrument_params > 0, "the synth's own parameters");
     }
-    // A Bus parent: its Volume and Pan only (no input knobs, nothing else).
+    // A Bus parent: its Volume, Pan, Input gain and Input pan, nothing else.
     let offered_bus = crate::ui::automation_targets_ui::offered_params(&params, Some(bus));
-    assert_eq!(offered_bus.len(), 2);
+    assert_eq!(offered_bus.len(), 4);
     // A free track: the whole session.
     assert_eq!(
         crate::ui::automation_targets_ui::offered_params(&params, None).len(),

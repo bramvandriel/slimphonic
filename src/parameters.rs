@@ -195,7 +195,7 @@ pub(crate) fn list_parameters(
     for track in tracks {
         params.push(track_volume(track));
         params.push(track_pan(track));
-        if track.shows_input_knobs() {
+        if track.has_input_knobs() {
             params.push(track_input_gain(track));
             params.push(track_input_pan(track));
         }

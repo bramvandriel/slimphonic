@@ -653,10 +653,15 @@ fn a_ctrl_dragged_set_released_in_the_empty_lanes_takes_every_copy_back() {
     assert_eq!(selected, set);
 }
 
-/// A Recording track, bound to an input or not, has no Input gain or Input pan knob in its
-/// header (its record level is the input dialog's Gain); an Instrument track has them.
+fn rects_of_in(ctx: &egui::Context, id: u64) -> Option<(egui::Rect, egui::Rect)> {
+    ctx.data(|d| d.get_temp(egui::Id::new(("input_knob_rects", id))))
+}
+
+/// A Recording track with a bound input draws its Input gain and Input pan knobs again (the
+/// gain knob carries the input's VU disc, the same code as the input Bus's); unbound it draws
+/// none, though the knobs stay in the model.
 #[test]
-fn a_recording_track_shows_no_input_knobs() {
+fn a_recording_track_shows_its_input_knobs_and_their_vu_again() {
     let (mut app, path) = populated_app();
     let recording = app
         .tracks
@@ -675,20 +680,24 @@ fn a_recording_track_shows_no_input_knobs() {
     });
     let ctx = crate::fonts::context();
     layout_at(&mut app, &ctx, 1200.0);
-    let rects_of = |id: u64| -> Option<(egui::Rect, egui::Rect)> {
-        ctx.data(|d| d.get_temp(egui::Id::new(("input_knob_rects", id))))
-    };
-    assert!(!app.tracks[recording].shows_input_knobs());
-    assert!(
-        rects_of(app.tracks[recording].id).is_none(),
-        "no knobs drawn"
-    );
+    let rects_of = |id: u64| rects_of_in(&ctx, id);
+    assert!(app.tracks[recording].shows_input_knobs());
+    assert!(rects_of(app.tracks[recording].id).is_some(), "knobs drawn");
     let instrument = app
         .tracks
         .iter()
         .find(|t| t.kind == crate::TrackKind::Instrument)
         .unwrap();
     assert!(rects_of(instrument.id).is_some(), "an Instrument has them");
+    app.tracks[recording].audio_input = None;
+    let ctx = crate::fonts::context();
+    layout_at(&mut app, &ctx, 1200.0);
+    assert!(!app.tracks[recording].shows_input_knobs());
+    assert!(app.tracks[recording].has_input_knobs());
+    assert!(
+        rects_of_in(&ctx, app.tracks[recording].id).is_none(),
+        "unbound: none drawn"
+    );
     std::fs::remove_file(path).ok();
 }
 

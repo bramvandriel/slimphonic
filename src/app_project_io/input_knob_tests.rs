@@ -4,7 +4,7 @@ use crate::InstrumentKind;
 use eframe::egui;
 
 /// An empty Instrument track with its input knobs off their defaults,
-/// plus a Bus (no input knobs).
+/// plus a Bus.
 fn app_with_input_knobs() -> (SlimphonicApp, usize) {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let synth = app.add_empty_instrument_track();
@@ -86,7 +86,16 @@ fn the_input_knobs_are_listed_for_the_tracks_that_show_them() {
         .iter()
         .find(|t| t.kind == TrackKind::Bus)
         .unwrap();
-    assert_eq!(strip_indices(bus.id), vec![strip::VOLUME, strip::PAN]);
+    assert_eq!(
+        strip_indices(bus.id),
+        vec![
+            strip::VOLUME,
+            strip::PAN,
+            strip::INPUT_GAIN,
+            strip::INPUT_PAN
+        ],
+        "a Bus has the knobs in the model, drawn or not"
+    );
     let gain = parameters::track_input_gain(&app.tracks[synth]);
     assert_eq!(gain.name, "Input gain");
     assert_eq!(gain.get(), 63.0);
@@ -97,7 +106,7 @@ fn the_input_knobs_are_listed_for_the_tracks_that_show_them() {
 }
 
 /// One track of each kind, all with their input knobs off neutral, a Linked Automation Track
-/// and a controller link aimed at the Recording track's Input gain.
+/// and a controller link aimed at the Samples track's Input gain.
 fn app_with_every_kind_off_neutral() -> SlimphonicApp {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     app.add_empty_instrument_track();
@@ -105,8 +114,8 @@ fn app_with_every_kind_off_neutral() -> SlimphonicApp {
     app.add_track(InstrumentKind::Recording);
     app.add_track(InstrumentKind::Bus);
     let auto = app.add_automation_track();
-    let recording = app.tracks[2].id;
-    let target = |index| ParameterId::PluginParam(ParameterOwner::TrackStrip(recording), index);
+    let sample = app.tracks[1].id;
+    let target = |index| ParameterId::PluginParam(ParameterOwner::TrackStrip(sample), index);
     app.tracks[auto].automation_targets = vec![target(strip::INPUT_GAIN), target(strip::VOLUME)];
     app.links.push(crate::midi_links::ControllerLink {
         device: crate::midi::DeviceId::new("Pad"),
@@ -142,25 +151,31 @@ fn saved_and_reopened(app: &mut SlimphonicApp) -> SlimphonicApp {
     fresh
 }
 
-/// Of these five tracks only the Instrument shows the knobs (a plain Bus does not), and the Mixer strip has none.
+/// Of these five tracks only the Instrument draws the knobs (an unbound Recording track and a
+/// plain Bus do not), and the Samples track has none in the model.
 #[test]
-fn a_recording_track_shows_no_input_knobs_and_lists_no_parameters_for_them() {
+fn only_a_samples_track_lists_no_parameters_for_the_input_knobs() {
     let app = app_with_every_kind_off_neutral();
     let shows: Vec<bool> = app.tracks.iter().map(|t| t.shows_input_knobs()).collect();
     assert_eq!(shows, [true, false, false, false, false]);
     let params = parameters::list_parameters(&app.tracks, None);
-    let recording = app.tracks[2].id;
-    let has = |index| {
-        params
-            .iter()
-            .any(|p| p.id == ParameterId::PluginParam(ParameterOwner::TrackStrip(recording), index))
+    let has = |track: usize, index| {
+        params.iter().any(|p| {
+            p.id == ParameterId::PluginParam(
+                ParameterOwner::TrackStrip(app.tracks[track].id),
+                index,
+            )
+        })
     };
-    assert!(has(strip::VOLUME) && has(strip::PAN));
-    assert!(!has(strip::INPUT_GAIN) && !has(strip::INPUT_PAN));
+    assert!(has(1, strip::VOLUME) && has(1, strip::PAN));
+    assert!(!has(1, strip::INPUT_GAIN) && !has(1, strip::INPUT_PAN));
+    for track in [0, 2, 3] {
+        assert!(has(track, strip::INPUT_GAIN) && has(track, strip::INPUT_PAN));
+    }
 }
 
 #[test]
-fn a_project_with_a_non_neutral_hidden_input_knob_loads_neutral() {
+fn a_samples_track_with_a_non_neutral_input_knob_loads_neutral() {
     crate::settings::with_temp_config_home(|| {
         let mut app = app_with_every_kind_off_neutral();
         let fresh = saved_and_reopened(&mut app);
@@ -172,8 +187,8 @@ fn a_project_with_a_non_neutral_hidden_input_knob_loads_neutral() {
             .collect();
         assert_eq!(
             knobs,
-            [(63.0, 20.0), (100.0, 50.0), (100.0, 50.0), (100.0, 50.0)],
-            "only the Instrument keeps its stored knobs"
+            [(63.0, 20.0), (100.0, 50.0), (63.0, 20.0), (63.0, 20.0)],
+            "only the Samples track loads neutral"
         );
     });
 }
@@ -188,10 +203,10 @@ fn hidden_knob_warnings(app: &SlimphonicApp) -> usize {
 }
 
 #[test]
-fn a_hidden_input_gain_reset_at_load_is_reported_once_for_that_track() {
+fn a_samples_tracks_input_gain_reset_at_load_is_reported_once_for_that_track() {
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        app.add_track(InstrumentKind::Recording);
+        app.add_track(InstrumentKind::Sample);
         app.tracks[0].track.set_input_gain(60.0);
         let fresh = saved_and_reopened(&mut app);
         assert_eq!(fresh.tracks[0].track.input_gain(), 100.0);
@@ -203,12 +218,33 @@ fn a_hidden_input_gain_reset_at_load_is_reported_once_for_that_track() {
 }
 
 #[test]
-fn a_neutral_hidden_input_knob_loads_silently() {
+fn a_samples_track_with_neutral_input_knobs_loads_silently() {
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        app.add_track(InstrumentKind::Recording);
+        app.add_track(InstrumentKind::Sample);
         let fresh = saved_and_reopened(&mut app);
         assert_eq!(hidden_knob_warnings(&fresh), 0);
+    });
+}
+
+/// A Recording track keeps its Input gain through a save and a load, with no warning, and
+/// automation on it resolves.
+#[test]
+fn a_recording_tracks_input_gain_loads_as_saved_and_its_automation_resolves() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let rec = app.add_track(InstrumentKind::Recording);
+        let auto = app.add_automation_track();
+        app.tracks[rec].track.set_input_gain(60.0);
+        let target = ParameterId::PluginParam(
+            ParameterOwner::TrackStrip(app.tracks[rec].id),
+            strip::INPUT_GAIN,
+        );
+        app.tracks[auto].automation_targets = vec![target];
+        let fresh = saved_and_reopened(&mut app);
+        assert_eq!(fresh.tracks[rec].track.input_gain(), 60.0);
+        assert_eq!(hidden_knob_warnings(&fresh), 0);
+        assert_eq!(fresh.tracks[auto].automation_targets, vec![target]);
     });
 }
 
@@ -246,8 +282,27 @@ fn a_hardware_input_bus_keeps_its_input_knobs_through_a_reload() {
     });
 }
 
+/// A Bus that is no hardware audio Input hides the knobs and keeps its values, silently.
 #[test]
-fn automation_and_links_cannot_target_a_hidden_input_knob() {
+fn a_bus_that_is_no_hardware_input_loads_with_its_values_and_no_warning() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let at = app.add_track(InstrumentKind::Bus);
+        app.tracks[at].track.set_input_gain(63.0);
+        app.tracks[at].track.set_input_pan(20.0);
+        let fresh = saved_and_reopened(&mut app);
+        let bus = &fresh.tracks[at];
+        assert!(!bus.shows_input_knobs());
+        assert_eq!(
+            (bus.track.input_gain(), bus.track.input_pan()),
+            (63.0, 20.0)
+        );
+        assert_eq!(hidden_knob_warnings(&fresh), 0);
+    });
+}
+
+#[test]
+fn automation_and_links_cannot_target_a_samples_tracks_input_knob() {
     crate::settings::with_temp_config_home(|| {
         let mut app = app_with_every_kind_off_neutral();
         let fresh = saved_and_reopened(&mut app);
@@ -256,15 +311,40 @@ fn automation_and_links_cannot_target_a_hidden_input_knob() {
             .iter()
             .find(|t| t.kind == TrackKind::Automation)
             .unwrap();
-        let recording = fresh.tracks[2].id;
+        let sample = fresh.tracks[1].id;
         assert_eq!(
             auto.automation_targets,
             vec![ParameterId::PluginParam(
-                ParameterOwner::TrackStrip(recording),
+                ParameterOwner::TrackStrip(sample),
                 strip::VOLUME
             )],
-            "the hidden Input gain target is dropped, Volume stays"
+            "the Samples track's Input gain target is dropped, Volume stays"
         );
         assert!(fresh.links.is_empty(), "the link to Input pan is dropped");
+    });
+}
+
+#[test]
+fn an_automation_target_on_a_buss_input_knob_survives_a_reload() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let bus = app.add_track(InstrumentKind::Bus);
+        let auto = app.add_automation_track();
+        let target = ParameterId::PluginParam(
+            ParameterOwner::TrackStrip(app.tracks[bus].id),
+            strip::INPUT_GAIN,
+        );
+        app.tracks[auto].automation_targets = vec![target];
+        // The Bus is no hardware Input: its knobs are not drawn, the target still resolves.
+        assert!(!app.tracks[bus].shows_input_knobs());
+        let id_listed = |app: &SlimphonicApp| {
+            parameters::list_parameters(&app.tracks, None)
+                .iter()
+                .any(|p| p.id == target && p.name == "Input gain")
+        };
+        assert!(id_listed(&app));
+        let fresh = saved_and_reopened(&mut app);
+        assert_eq!(fresh.tracks[auto].automation_targets, vec![target]);
+        assert!(id_listed(&fresh));
     });
 }

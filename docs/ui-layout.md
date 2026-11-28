@@ -186,9 +186,8 @@ conversation, not ad hoc descriptions like "the left panel":
   bars end; there is no reorder handle, a track drags by its background,
   name or a Bus's placeholder lane, never from an empty lane of a track
   with clips, which a later box selection takes), two small
-  knobs side by side, Pan then Input gain (an Instrument track, or a Bus standing for a hardware audio Input, whose gain
-  knob carries a VU disc fed by the capture's latest block peak, `InputCapture::peak`; the record level of a Recording
-  track is the input dialog's Gain, Bram 2026-11-28, and a Bus that stops being an audio Input resets them to neutral; every pan knob reads -100 % .. +100 %; the input stage, `audio::input_stage_gains`, the
+  knobs side by side, Pan then Input gain (an Instrument track, a Recording track with a bound input, or a Bus standing for a hardware audio Input; the gain
+  knob carries a VU disc fed by the capture's latest block peak, `InputCapture::peak`; a plain Bus and an unbound Recording track draw none but keep the knobs and their values in the model, `Track::has_input_knobs`; only a Samples track has none, Bram 2026-11-28); every pan knob reads -100 % .. +100 %; the input stage, `audio::input_stage_gains`, the
   Mixer's `pan_law` normalized to unity at the center), name (a button —
   clicking opens whatever picker/editor/rename that kind's name button
   means, per `draw_track_name_button`), mute/solo (not on Automation),

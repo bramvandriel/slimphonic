@@ -490,11 +490,6 @@ impl Track {
         );
         let was_output = self.sends_to_hardware();
         self.hardware = hardware;
-        // A Bus that is no audio Input any more hides the knobs: they must not keep acting.
-        if !self.shows_input_knobs() {
-            self.track.set_input_gain(crate::DEFAULT_VOLUME);
-            self.track.set_input_pan(crate::DEFAULT_PAN);
-        }
         // An Output Bus sends to its port only: its Master edge would be neither drawn nor
         // staged, and the eraser could not reach it. A Bus that stops being one gets it back,
         // as a new Bus has it.
@@ -2301,32 +2296,61 @@ mod tests {
     }
 
     #[test]
-    fn a_recording_track_still_shows_none() {
-        let (mut app, _) = app_with_bus();
-        let recording = app.add_track(InstrumentKind::Recording);
-        let sample = app.add_track(InstrumentKind::Sample);
-        assert!(!app.tracks[recording].shows_input_knobs());
-        assert!(!app.tracks[sample].shows_input_knobs());
+    fn a_bus_of_every_kind_lists_its_input_gain_and_pan_as_parameters() {
+        let (mut app, id) = app_with_bus();
+        let listed = |app: &SlimphonicApp| {
+            crate::parameters::list_parameters(&app.tracks, None)
+                .iter()
+                .filter(|p| {
+                    matches!(p.id, crate::parameters::ParameterId::PluginParam(
+                        crate::parameters::ParameterOwner::TrackStrip(t), index)
+                        if t == id && (index == crate::parameters::strip::INPUT_GAIN
+                            || index == crate::parameters::strip::INPUT_PAN))
+                })
+                .count()
+        };
+        for kind in [None, Some(HardwareKind::Output), Some(HardwareKind::Input)] {
+            app.apply_bus_action(id, BusAction::SetKind(kind));
+            assert_eq!(listed(&app), 2, "{kind:?}");
+        }
+        app.apply_bus_action(id, BusAction::SetSignal(Signal::Midi));
+        assert_eq!(listed(&app), 2, "a MIDI Input Bus");
     }
 
     #[test]
-    fn removing_the_bus_s_input_neutralises_the_knobs() {
-        let (mut app, id) = app_with_bus();
-        let bus = |app: &SlimphonicApp| app.tracks.iter().position(|t| t.id == id).unwrap();
-        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Input)));
-        let at = bus(&app);
-        app.tracks[at].track.set_input_gain(63.0);
-        app.tracks[at].track.set_input_pan(20.0);
-        app.apply_bus_action(id, BusAction::SetSignal(Signal::Midi));
-        let at = bus(&app);
-        assert_eq!(
-            (
-                app.tracks[at].track.input_gain(),
-                app.tracks[at].track.input_pan()
-            ),
-            (crate::DEFAULT_VOLUME, crate::DEFAULT_PAN),
-            "hidden knobs do not keep acting"
+    fn only_a_samples_track_has_no_input_knobs_in_the_model() {
+        let (mut app, _) = app_with_bus();
+        let recording = app.add_track(InstrumentKind::Recording);
+        let sample = app.add_track(InstrumentKind::Sample);
+        assert!(
+            !app.tracks[recording].shows_input_knobs(),
+            "unbound: not drawn"
         );
+        assert!(app.tracks[recording].has_input_knobs());
+        assert!(!app.tracks[sample].shows_input_knobs());
+        assert!(!app.tracks[sample].has_input_knobs());
+    }
+
+    #[test]
+    fn a_bus_keeps_its_input_gain_and_pan_when_its_role_changes() {
+        let (mut app, id) = app_with_bus();
+        let at = |app: &SlimphonicApp| app.tracks.iter().position(|t| t.id == id).unwrap();
+        let knobs = |app: &SlimphonicApp| {
+            let t = &app.tracks[at(app)].track;
+            (t.input_gain(), t.input_pan())
+        };
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Input)));
+        let i = at(&app);
+        app.tracks[i].track.set_input_gain(63.0);
+        app.tracks[i].track.set_input_pan(20.0);
+        app.apply_bus_action(id, BusAction::SetSignal(Signal::Midi));
+        assert_eq!(knobs(&app), (63.0, 20.0), "the knobs are hidden, not reset");
+        app.undo();
+        assert_eq!(knobs(&app), (63.0, 20.0), "undo");
+        app.redo();
+        assert_eq!(knobs(&app), (63.0, 20.0), "redo");
+        app.apply_bus_action(id, BusAction::SetKind(None));
+        assert_eq!(knobs(&app), (63.0, 20.0), "a plain Bus again");
     }
 
     #[test]

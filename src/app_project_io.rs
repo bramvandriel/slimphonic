@@ -1460,9 +1460,9 @@ impl SlimphonicApp {
                 }
                 None => None,
             };
-            // A knob the track does not show must not act: neutral, whatever the file says
-            // (after the hardware, which decides whether a Bus shows them).
-            if !track.shows_input_knobs() {
+            // A Samples track has no input knobs, so its stored ones must not act: neutral,
+            // whatever the file says.
+            if track.kind == TrackKind::Sample {
                 // The input stage also colours the track's own clips, so a stored
                 // non-neutral value changes how it sounds: say so.
                 let (gain, pan) = (track.track.input_gain(), track.track.input_pan());
@@ -2208,8 +2208,8 @@ impl SlimphonicApp {
                 parameters::ParameterOwner::MasterEffect(slot_id)
             }
         };
-        // A hidden Input gain / Input pan cannot be automated or linked: dropped, with the
-        // caller's "no longer resolves" line.
+        // A track without Input gain / Input pan (Samples) cannot be automated or
+        // linked to them: dropped, with the caller's "no longer resolves" line.
         if let parameters::ParameterOwner::TrackStrip(id) = owner {
             let hidden = matches!(
                 target.param_index,
@@ -2217,7 +2217,7 @@ impl SlimphonicApp {
             ) && !self
                 .tracks
                 .iter()
-                .any(|t| t.id == id && t.shows_input_knobs());
+                .any(|t| t.id == id && t.has_input_knobs());
             if hidden {
                 return None;
             }

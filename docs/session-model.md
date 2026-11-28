@@ -1451,7 +1451,7 @@ mechanism (see `plans/D.Automation.md` for the full design):
   (`atomic_value::shown_block`, set once per frame in `update` from the engine's
   `block_serial`, 0 without an engine) and one read, `EffectControl::shown_value`, which the
   parametric EQ's graph and readout, every parameter knob (`KnobFace::shown`: the plugin,
-  strip (Mixer and Tracks Volume, Pan, Input gain and pan, the last two only on an Instrument and a hardware audio Input Bus; Master's are not parameters),
+  strip (Mixer and Tracks Volume, Pan, Input gain and pan, the last two on an Instrument, a Recording track and every Bus (`Track::has_input_knobs`; the header draws them only while they have an input, `shows_input_knobs`); Master's are not parameters),
   nested (Attack and its tension) and rate (free and synced) knobs) and the dynamics graphs'
   curves use; it falls back to the set value when the lane ends. Edits (a drag, wheel, reset,
   typed value, a graph handle) start from `value`, the base. A knob sets its face through

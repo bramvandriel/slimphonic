@@ -293,9 +293,7 @@ Letters are chronological. **Done** (`plans/done/`):
   written by `take_writer.rs` and placed as an ordinary sample clip on
   Stop, at the song position its first frame was heard at (frame-
   stamped since 2026-10-02, see the JACK entry). Default name "Record"; its header
-  has no Input gain / Input pan knobs (Bram 2026-11-28: the record level is the input
-  dialog's Gain, as on a Samples track; a kind without the knobs keeps them neutral; the hardware audio Input Bus
-  keeps them, Bram 2026-11-28, and a Bus that loses that role resets them);
+  keeps its Input gain / Input pan knobs (drawn while an input is bound, with the VU disc; hiding them was tried and reverted the same day, Bram 2026-11-28: the track's Input gain after the source Gain is useful and carries the input VU). A Bus has them in the model whatever its Kind (drawn only for Kind Input, always automation targets, values never reset: the simpler rule, Bram 2026-11-28); only a Samples track has none and loads them neutral, with a load warning;
   "Record now" (Go wild) always starts the transport at once, with no count-in, and records until Stop, its dialog staying open; while a take runs the song
   doesn't loop. Desktop/application audio (a step 6 the plan documents but
   doesn't build) is still open; the live waveform and loss reporting

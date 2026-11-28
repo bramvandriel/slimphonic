@@ -1184,15 +1184,22 @@ impl Track {
             .is_some_and(|f| f.tap == audio::TapPoint::Wet)
     }
 
-    /// Whether the track has an input stage worth trimming, so the Tracks
-    /// pane shows its Input gain and Input pan knobs (and automation lists
-    /// them): an Instrument track, or a Bus that stands for a hardware audio Input. A plain
-    /// Bus's incoming edges carry gains instead, and a Recording track's record level is the
-    /// input dialog's Gain. A track without the knobs keeps them neutral: the project load and
-    /// `set_hardware` (a Bus that stops being an audio Input) reset them.
+    /// Whether the header draws the Input gain / Input pan knobs: an Instrument, a Recording
+    /// track with a bound input, a Bus standing for a hardware audio Input.
     pub(crate) fn shows_input_knobs(&self) -> bool {
         self.kind == TrackKind::Instrument
-            || (self.kind == TrackKind::Bus && self.accepts_audio_input())
+            || (self.accepts_audio_input()
+                && (self.kind == TrackKind::Bus || self.audio_input.is_some()))
+    }
+
+    /// Whether the model has the knobs: targets resolve, values are never reset. Wider than
+    /// `shows_input_knobs` (a Bus whose Kind is not Input keeps them, undrawn); only a
+    /// Samples track has none (`open_project` loads them neutral).
+    pub(crate) fn has_input_knobs(&self) -> bool {
+        matches!(
+            self.kind,
+            TrackKind::Instrument | TrackKind::Bus | TrackKind::Recording
+        )
     }
 
     /// Adds `target` to an Automation track's targets unless it is there
