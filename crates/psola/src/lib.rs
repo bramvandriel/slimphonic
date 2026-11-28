@@ -2,7 +2,9 @@
 //!
 //! The input is cut into grains around pitch marks, each grain two output periods long and
 //! read at `a = 2^(Character / 12)` times real time (that moves the formants), and laid
-//! back at `period / ratio` spacing under a Hann overlap-add that sums to one. A voiced
+//! back at `period / ratio` spacing under a Hann overlap-add that sums to one (a grain read
+//! faster than real time is cut to one input period either side of its mark, and the pair's
+//! window sum divided out). A voiced
 //! stream carries the grains; an unvoiced one is the delayed input (or, with Character
 //! away from 0, short jittered grains), and a 5 ms crossfade joins the two at every
 //! voicing change. The caller owns the pitch detector and the ratio: this crate takes a
@@ -118,9 +120,9 @@ struct LatencyBounds {
     /// output period late (it holds forward from `t - lookup_lag`, see `Shifter::look`).
     lookup: u64,
     /// No grain reads past the newest input: a voiced grain's mark is up to `(0.5 + snap)`
-    /// periods ahead of nominal, then it reads `a` times real time up to the longest output
-    /// period; an unvoiced one starts a jitter ahead and reads `a` times real time for half
-    /// its length.
+    /// periods ahead of nominal, then it reads `a` times real time until its taper ends one
+    /// input period from the mark (so `period * (1 - 1 / a)` ahead of real time); an unvoiced
+    /// one starts a jitter ahead and reads `a` times real time for half its length.
     reads: u64,
 }
 
@@ -133,7 +135,7 @@ impl LatencyBounds {
         let reach = marks::search_reach(pmax, cfg.decimation, cfg.decimated_lag_samples);
         let jitter = UNVOICED_JITTER * UNVOICED_HALF_SECONDS as f64 * cfg.sample_rate as f64;
         let half = UNVOICED_HALF_SECONDS as f64 * cfg.sample_rate as f64;
-        let voiced = mark_ahead as f64 + (a_max - 1.0) * l_max;
+        let voiced = mark_ahead as f64 + pmax as f64 * (1.0 - 1.0 / a_max);
         let unvoiced = jitter + (a_max - 1.0) * half;
         LatencyBounds {
             marks: (l_max as u64 + reach).saturating_sub(mark_ahead) + CUBIC_AHEAD,
@@ -182,7 +184,34 @@ struct Grain {
     /// The read speed (`2^(Character / 12)`) the grain started with: a Character change
     /// leaves the grains already sounding alone and shapes the next ones.
     a: f64,
+    /// The input period at the mark; 0 for a grain that has none (unvoiced).
+    period: f64,
 }
+
+impl Grain {
+    /// A voiced grain read faster than real time spans more than two input periods, and the
+    /// neighbouring pulses enter at a fifth of their weight (a comb on the envelope): it is
+    /// cut to one pulse's neighbourhood, a Hann window of half-width one input period.
+    fn tapered(&self) -> bool {
+        self.a > 1.0 && self.period > 0.0
+    }
+
+    /// The taper at output frame `t` (the grain's read offset from its mark is `a * (t - t_c)`).
+    fn taper_at(&self, t: f64) -> f32 {
+        let x = self.a * (t - self.t_c) / self.period;
+        if x.abs() >= 1.0 {
+            0.0
+        } else {
+            (0.5 + 0.5 * (PI * x).cos()) as f32
+        }
+    }
+}
+
+/// The least the two overlapping tapered windows' sum is divided by. Their sum falls under 1
+/// where the grains' spacing in input time passes one period (Voice up with the ratio down),
+/// and dividing by a small sum would turn the gap's few frames into noise: under the floor the
+/// output fades with the sum instead.
+const TAPER_SUM_FLOOR: f32 = 0.15;
 
 /// Two grains crossing over one segment: the first falls and the second rises over the
 /// frames between their centres, the Hann halves summing to one whatever their lengths.
@@ -206,6 +235,27 @@ impl Pair {
         let u = ((tf - self.start) / (self.end - self.start)).clamp(0.0, 1.0);
         let w = (0.5 - 0.5 * (PI * u).cos()) as f32;
         let read = |g: Grain| h.read(g.m + g.a * (tf - g.t_c), g.a > 1.0);
+        if self.cur.is_some_and(|g| g.tapered()) || self.next.is_some_and(|g| g.tapered()) {
+            // A grain's weight is its taper, or the crossfade's half where it has none; the
+            // pair's sum then is not one, so it is divided out.
+            let weigh = |g: Option<Grain>, crossfade: f32| match g {
+                Some(g) if g.tapered() => (g.taper_at(tf), Some(g)),
+                Some(g) => (crossfade, Some(g)),
+                None => (0.0, None),
+            };
+            let (wc, c) = weigh(self.cur, 1.0 - w);
+            let (wn, n) = weigh(self.next, w);
+            let mut sum = [0.0f32; 2];
+            for (weight, g) in [(wc, c), (wn, n)] {
+                if let (true, Some(g)) = (weight > 0.0, g) {
+                    let x = read(g);
+                    sum[0] += weight * x[0];
+                    sum[1] += weight * x[1];
+                }
+            }
+            let divisor = (wc + wn).max(TAPER_SUM_FLOOR);
+            return [sum[0] / divisor, sum[1] / divisor];
+        }
         match (self.cur.map(read), self.next.map(read)) {
             (Some(c), Some(n)) => [(1.0 - w) * c[0] + w * n[0], (1.0 - w) * c[1] + w * n[1]],
             // The first grain after a gap has no rising half, the last no falling one:
@@ -248,6 +298,10 @@ pub struct Shifter {
     marks: Marks,
     voiced: Pair,
     unvoiced: Pair,
+    /// How much of the unvoiced stream is the jittered grains rather than the exact delayed
+    /// input: 0 while Character is exactly 0, ramped over the voicing crossfade's length
+    /// either way, so leaving 0 does not jump to a grain's jittered read position.
+    unvoiced_grains: f32,
     rng: XorShift64Star,
     /// The period of the newest lookup that had a usable f0, held through unvoiced frames
     /// (the voiced stream's grains go on at it while it fades out). The lookups run in
@@ -300,6 +354,7 @@ impl Shifter {
             marks: Marks::default(),
             voiced: Pair::default(),
             unvoiced: Pair::default(),
+            unvoiced_grains: 0.0,
             rng: XorShift64Star::new(JITTER_SEED),
             held_period: pmax,
             gain: 0.0,
@@ -323,6 +378,7 @@ impl Shifter {
         self.marks.clear();
         self.voiced = Pair::default();
         self.unvoiced = Pair::default();
+        self.unvoiced_grains = 0.0;
         self.rng = XorShift64Star::new(JITTER_SEED);
         self.held_period = self.pmax;
         self.gain = 0.0;
@@ -493,7 +549,12 @@ impl Shifter {
                 let t_c = tf + plan.l;
                 self.voiced = Pair {
                     cur: None,
-                    next: Some(Grain { m, t_c, a: self.a }),
+                    next: Some(Grain {
+                        m,
+                        t_c,
+                        a: self.a,
+                        period: plan.period as f64,
+                    }),
                     start: tf,
                     end: t_c,
                     active: true,
@@ -520,7 +581,12 @@ impl Shifter {
         if plan.voiced || self.gain > 0.0 {
             let m = self.choose_mark(plan.q, plan.period);
             let t_c = start + plan.l;
-            self.voiced.next = Some(Grain { m, t_c, a: self.a });
+            self.voiced.next = Some(Grain {
+                m,
+                t_c,
+                a: self.a,
+                period: plan.period as f64,
+            });
             self.voiced.end = t_c;
         } else {
             self.voiced.next = None;
@@ -529,10 +595,16 @@ impl Shifter {
         }
     }
 
-    /// Short grains at fixed spacing, only while Character is away from 0 (at 0 the
-    /// unvoiced stream is the delayed input itself).
+    /// Short grains at fixed spacing, while Character is away from 0 and for one crossfade
+    /// after it returns there (at 0 the unvoiced stream is the delayed input itself).
     fn step_unvoiced(&mut self, t: u64) {
-        if self.a == 1.0 {
+        let target = if self.a == 1.0 { 0.0 } else { 1.0 };
+        self.unvoiced_grains = if target > self.unvoiced_grains {
+            (self.unvoiced_grains + self.crossfade_step).min(1.0)
+        } else {
+            (self.unvoiced_grains - self.crossfade_step).max(target)
+        };
+        if self.a == 1.0 && self.unvoiced_grains == 0.0 {
             // The stream is the delayed input; a pair left over would restart from the past.
             self.unvoiced = Pair::default();
             return;
@@ -553,6 +625,7 @@ impl Shifter {
             m: t_c - self.latency as f64 + jitter,
             t_c,
             a: self.a,
+            period: 0.0,
         };
         self.unvoiced = Pair {
             cur: self.unvoiced.next,
@@ -565,13 +638,23 @@ impl Shifter {
     }
 
     fn unvoiced_sample(&self, t: u64) -> [f32; 2] {
-        if self.a == 1.0 {
-            return match t.checked_sub(self.latency) {
-                Some(i) => self.h.raw_at(i),
-                None => [0.0; 2],
-            };
+        let dry = |this: &Self| match t.checked_sub(this.latency) {
+            Some(i) => this.h.raw_at(i),
+            None => [0.0; 2],
+        };
+        let x = self.unvoiced_grains;
+        if x <= 0.0 {
+            return dry(self);
         }
-        self.unvoiced.sample(&self.h, t)
+        let grains = self.unvoiced.sample(&self.h, t);
+        if x >= 1.0 {
+            return grains;
+        }
+        let dry = dry(self);
+        [
+            (1.0 - x) * dry[0] + x * grains[0],
+            (1.0 - x) * dry[1] + x * grains[1],
+        ]
     }
 
     /// Moves the crossfade toward the voicing of the input frame now being output.

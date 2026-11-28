@@ -3300,7 +3300,7 @@ clears (stop, start, seek, MIDI Off) run after the block's events; a loop wrap c
 Live play into an open effect window (a live queue on the slot, a `LiveTarget` on the route): built 2026-11-28 and removed the same week, in favour of "This track" and routed sources (Bram): an effect gets notes only from its selected source, and live keys always go to the focus track's instruments.
 
 Built otherwise than the plan says: Fast's latency is 30.4 ms (1461 frames at 48 kHz, 4 to 8 ms
-over the plan's 22 to 26 ms estimate, inside the 31 ms stop rule; since 2026-11-28 20.2 ms, 970 frames: the mark is chosen after its segment length, the lookup holds the newest stamped estimate forward and the correlation window ends at the mark, Bram) and Precise's 106.7 ms (5120
+over the plan's 22 to 26 ms estimate, inside the 31 ms stop rule; since 2026-11-28 20.2 ms, 970 frames: the mark is chosen after its segment length, the lookup holds the newest stamped estimate forward and the correlation window ends at the mark, Bram; Voice above 0 cuts a grain to one input period either side of its mark, so the +-3 dB comb at +6 is gone) and Precise's 106.7 ms (5120
 frames, not about 85 ms: a block's work is split over the interval after it so no call carries a
 whole block, 13 to 17 % of the 64-frame budget against 40 % unsplit); the Mode hover says both. U4b
 was split in three (correction, MIDI and Linger, Precise wired in) and the dedicated panel came

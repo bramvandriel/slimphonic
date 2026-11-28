@@ -274,9 +274,7 @@ fn character_moves_the_envelope() {
         let moved = spread(&envelope_deviation(&out, f0, |f| envelope(f / a)));
         let unmoved = spread(&envelope_deviation(&out, f0, envelope));
         println!("{st:+} st: follows the moved envelope within {moved:.2} dB, the old one {unmoved:.2} dB");
-        // Up, grains read 1.41x as fast and reach the neighbouring pulses at a fifth of their
-        // weight: a comb on the envelope, so up is looser than down.
-        assert!(moved < 5.0, "{st} st: {moved} dB from the moved envelope");
+        assert!(moved < 1.0, "{st} st: {moved} dB from the moved envelope");
         assert!(unmoved > moved + 3.5, "{st} st: the envelope did not move");
     }
 }
@@ -944,22 +942,25 @@ fn largest_jump(x: &[f32], from: usize) -> f32 {
         .fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
 }
 
-#[test]
-fn sweeping_character_over_unvoiced_noise_and_a_voiced_tone_makes_no_step() {
-    // Smooth noise (a one-pole low-pass of white), so a step shows against its own slope.
+/// Smooth noise (a one-pole low-pass of white), so a step shows against its own slope.
+fn smooth_noise(seed: u64) -> Vec<f32> {
     let mut y = 0.0f32;
-    let smooth: Vec<f32> = noise(SR as usize * 2, 2)
+    noise(SR as usize * 2, seed)
         .iter()
         .map(|&w| {
             y += 0.05 * (w - y);
             4.0 * y
         })
-        .collect();
+        .collect()
+}
+
+/// A step shows against the noise's own slope at some alignments and not at others, so the
+/// noise tests take the worst of these.
+const STEP_SEEDS: std::ops::RangeInclusive<u64> = 1..=12;
+
+#[test]
+fn sweeping_character_over_unvoiced_noise_and_a_voiced_tone_makes_no_step() {
     let tone = pulses(150.0, SR as usize * 2, envelope);
-    let cases: [(&str, &Vec<f32>, BoxedLookup); 2] = [
-        ("unvoiced noise", &smooth, Box::new(|_| (1.0, 0.0, false))),
-        ("voiced tone", &tone, Box::new(|_| (1.0, 150.0, true))),
-    ];
     // Moved every 64 frames from -6 to +6 over one second, through exactly 0 (where the
     // unvoiced stream settles to the bit-exact delayed input).
     let blocks = SR as usize / 64;
@@ -967,46 +968,59 @@ fn sweeping_character_over_unvoiced_noise_and_a_voiced_tone_makes_no_step() {
         let k = (from / 64).min(blocks) as f32;
         -6.0 + 12.0 * k / blocks as f32
     };
-    for (name, x, look) in cases {
-        let from = 12_000;
-        let (swept, _) = rig().run_with(x, x, &sweep, look.as_ref(), 64);
-        let (fixed, _) = rig().run(x, x, 6.0, look.as_ref(), 64);
-        let (swept, fixed) = (
+    let from = 12_000;
+    let jumps = |x: &Vec<f32>, look: Lookup| {
+        let (swept, _) = rig().run_with(x, x, &sweep, look, 64);
+        let (fixed, _) = rig().run(x, x, 6.0, look, 64);
+        (
             largest_jump(&swept[..SR as usize], from),
             largest_jump(&fixed, from),
-        );
-        println!("{name}: largest jump {swept:.4} swept, {fixed:.4} at a fixed Character +6");
-        assert!(swept <= 1.5 * fixed, "{name}: {swept} against {fixed}");
+        )
+    };
+    let (swept, fixed) = jumps(&tone, &|_| (1.0, 150.0, true));
+    println!("voiced tone: largest jump {swept:.4} swept, {fixed:.4} at a fixed Character +6");
+    assert!(swept <= 1.5 * fixed, "voiced tone: {swept} against {fixed}");
+    let mut worst = (0.0f32, 0u64);
+    for seed in STEP_SEEDS {
+        let (swept, fixed) = jumps(&smooth_noise(seed), &|_| (1.0, 0.0, false));
+        if swept / fixed > worst.0 {
+            worst = (swept / fixed, seed);
+        }
     }
+    println!(
+        "unvoiced noise: worst swept jump {:.2}x the fixed one (seed {})",
+        worst.0, worst.1
+    );
+    assert!(
+        worst.0 <= 1.5,
+        "unvoiced noise, seed {}: {}x",
+        worst.1,
+        worst.0
+    );
 }
 
 #[test]
 fn moving_character_from_exactly_0_to_half_a_semitone_and_back_over_unvoiced_noise_makes_no_step() {
     // The unvoiced stream is the exact delayed input at Character 0 and jittered grains away
     // from it: the switch between them must not show against the noise's own slope.
-    let mut y = 0.0f32;
-    let smooth: Vec<f32> = noise(SR as usize * 2, 2)
-        .iter()
-        .map(|&w| {
-            y += 0.05 * (w - y);
-            4.0 * y
-        })
-        .collect();
     let look = |_: u64| (1.0f32, 0.0f32, false);
     let (up, down) = (SR as usize / 2, SR as usize);
     let moved = move |from: usize| if (up..down).contains(&from) { 0.5 } else { 0.0 };
-    let (out, _) = rig().run_with(&smooth, &smooth, &moved, &look, 64);
-    let (fixed, _) = rig().run(&smooth, &smooth, 0.5, &look, 64);
-    let (moved_jump, fixed_jump) = (largest_jump(&out, 12_000), largest_jump(&fixed, 12_000));
-    let (dry, _) = rig().run(&smooth, &smooth, 0.0, &look, 64);
+    let mut worst = (0.0f32, 0u64);
+    for seed in STEP_SEEDS {
+        let smooth = smooth_noise(seed);
+        let (out, _) = rig().run_with(&smooth, &smooth, &moved, &look, 64);
+        let (fixed, _) = rig().run(&smooth, &smooth, 0.5, &look, 64);
+        let ratio = largest_jump(&out, 12_000) / largest_jump(&fixed, 12_000);
+        if ratio > worst.0 {
+            worst = (ratio, seed);
+        }
+    }
     println!(
-        "largest jump {moved_jump:.4} moved 0 -> 0.5 -> 0, {fixed_jump:.4} at a fixed 0.5 ({:.4} at 0)",
-        largest_jump(&dry, 12_000)
+        "moving 0 -> 0.5 -> 0: worst jump {:.2}x the fixed 0.5's (seed {})",
+        worst.0, worst.1
     );
-    assert!(
-        moved_jump <= 1.5 * fixed_jump,
-        "{moved_jump} against {fixed_jump}"
-    );
+    assert!(worst.0 <= 1.5, "seed {}: {}x", worst.1, worst.0);
 }
 
 /// A vowel: an impulse train whose spacing follows `f0_at(seconds)` with `jitter` (a share of
@@ -1243,4 +1257,56 @@ fn bench_worst_block_cost_at_100_hz() {
             total / blocks as f64
         );
     }
+}
+
+#[test]
+fn voice_up_keeps_the_envelope_within_one_db() {
+    let f0 = 150.0;
+    let x = pulses(f0, SR as usize, envelope);
+    let look = move |_: u64| (1.0f32, f0 as f32, true);
+    let mut worst = 0.0f64;
+    for st in [3.0f32, 6.0] {
+        let a = semitones(st) as f64;
+        let (out, _) = rig().run(&x, &x, st, &look, CHUNK);
+        let moved = spread(&envelope_deviation(&out, f0, |f| envelope(f / a)));
+        println!("Voice {st:+}: follows the moved envelope within {moved:.2} dB");
+        worst = worst.max(moved);
+    }
+    assert!(worst < 1.0, "{worst} dB from the moved envelope");
+}
+
+/// FNV-1a of an output's bits.
+fn bits_hash(out: &(Vec<f32>, Vec<f32>)) -> u64 {
+    out.0
+        .iter()
+        .chain(&out.1)
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+            (h ^ u64::from(v.to_bits())).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+}
+
+#[test]
+fn voice_down_and_neutral_are_bit_for_bit_what_they_were_before_the_voice_up_grain() {
+    let f0 = 180.0;
+    let mut x = pulses(f0, 30_000, envelope);
+    for (s, n) in x.iter_mut().zip(noise(30_000, 3)) {
+        *s += 0.01 * n;
+    }
+    let look = |f: u64| {
+        let wobble = 1.0 + 0.1 * ((f as f64) / 4000.0).sin() as f32;
+        (wobble, f0 as f32, f % 12_000 < 9_000)
+    };
+    let hashes: Vec<u64> = [-6.0f32, -3.0, 0.0]
+        .iter()
+        .map(|&st| bits_hash(&rig().run(&x, &x, st, &look, CHUNK)))
+        .collect();
+    println!("Voice -6, -3, 0: {hashes:#x?}");
+    assert_eq!(
+        hashes,
+        [
+            0x9727_9584_9f2f_7199,
+            0x82bb_9a86_7aca_6595,
+            0xa856_d26b_9ff9_9625
+        ]
+    );
 }

@@ -410,8 +410,12 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   read faster than real time use the filtered copy). Calls are tracker-then-shifter in chunks of at
   most `max_call_frames` (a longer call is a `debug_assert` failure, a zero-filled gap in release).
   Output does not depend on the cut of the stream; `process` allocates nothing. Limits: a
-  voiced path delay of up to half a period wanders (inherent to PSOLA); Character above 0 puts a
-  comb of about +-3 dB on the envelope at +6 (the grain length); at 100 Hz and below a voice is
+  voiced path delay of up to half a period wanders (inherent to PSOLA); Character above 0 reads a
+  voiced grain faster than real time, so it is cut to one input period either side of its mark
+  (a Hann taper in input time) and the pair's window sum divided out (floor 0.15): the envelope
+  follows the moved one within 0.6 dB at +6 (it was a comb of 4.3 dB); Character leaving exactly 0
+  crossfades the unvoiced stream between the exact delayed input and its jittered grains over
+  5 ms; at 100 Hz and below a voice is
   not tracked (the floor), so it passes as the delayed input.
 - `rt_handoff` — wait-free handoff to the audio thread with no
   allocation or deallocation there: `Mailbox<T>` (owned values in, the

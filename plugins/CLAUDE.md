@@ -117,7 +117,7 @@ Known limits, for a maintainer not to rediscover:
   (hard-tune: Glide 0, Hold 0) and 0.51 (defaults) before the mean, 0.55 and 0.74 after. Hard-tune
   stays low because the note choice jumps by semitones; a slew limit on the applied cents is the
   owner's decision.
-- Voice (was Character) above 0 in Fast colours the sound: a comb of about +-3 dB at +6 (0.5 dB at +3).
+- Voice (was Character) above 0 in Fast colours the sound; the envelope follows the moved one within 0.6 dB at +6 (the grain is one input period either side of its mark).
 - The default Vibrato is 0 (owner, 2026-11-28), so Glide acts on the whole pitch; at Vibrato 100 only
   the slow centre (3 Hz split) is corrected and Glide below about 150 ms changes little. A sung
   +-30 cent vibrato at 6 Hz comes out at 12.7 of 60 cents peak to peak in Fast and 22.9 in Precise
