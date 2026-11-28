@@ -48,12 +48,12 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 // Parameters (ids are saved state: never reorder).
 
 const PARAM_NOTES: u32 = 0;
-const PARAM_SPEED: u32 = 1;
+const PARAM_GLIDE: u32 = 1;
 const PARAM_AMOUNT: u32 = 2;
 const PARAM_HUMANIZE: u32 = 3;
 const PARAM_VIBRATO: u32 = 4;
 const PARAM_HOLD: u32 = 5;
-const PARAM_CHARACTER: u32 = 6;
+const PARAM_VOICE: u32 = 6;
 const PARAM_MIDI: u32 = 7;
 const PARAM_LINGER: u32 = 8;
 const PARAM_MODE: u32 = 9;
@@ -66,12 +66,12 @@ const LINGER_LATCH_TEXT: &str = "Latch";
 
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Notes", 0.0, 4095.0, DEFAULT_NOTES).with_flags(CLAP_PARAM_IS_STEPPED),
-    ParamSpec::new("Speed", 0.0, 400.0, 25.0),
+    ParamSpec::new("Glide", 0.0, 400.0, 25.0),
     ParamSpec::new("Amount", 0.0, 100.0, 100.0),
     ParamSpec::new("Humanize", 0.0, 100.0, 0.0),
     ParamSpec::new("Vibrato", 0.0, 100.0, 100.0),
     ParamSpec::new("Hold", 0.0, 100.0, 30.0),
-    ParamSpec::new("Character", -6.0, 6.0, 0.0),
+    ParamSpec::new("Voice", -6.0, 6.0, 0.0),
     ParamSpec::switch("MIDI", true),
     ParamSpec::new("Linger", 0.0, LINGER_MAX_MS, LINGER_DEFAULT_MS),
     ParamSpec::choice("Mode", &["Fast", "Precise"], 0).with_flags(CLAP_PARAM_IS_STEPPED),
@@ -95,7 +95,7 @@ impl Shared {
         let get = |id: u32| self.params[id as usize].get();
         CorrectionParams::new(
             get(PARAM_NOTES) as u32,
-            get(PARAM_SPEED),
+            get(PARAM_GLIDE),
             get(PARAM_AMOUNT),
             get(PARAM_HUMANIZE),
             get(PARAM_VIBRATO),
@@ -111,9 +111,9 @@ impl Shared {
         );
     }
 
-    /// Character in semitones; a non-finite value (a hostile state) is none.
-    fn character_st(&self) -> f32 {
-        let st = self.params[PARAM_CHARACTER as usize].get();
+    /// Voice (the formant shift) in semitones; a non-finite value (a hostile state) is none.
+    fn voice_st(&self) -> f32 {
+        let st = self.params[PARAM_VOICE as usize].get();
         if st.is_finite() {
             st
         } else {
@@ -153,9 +153,9 @@ impl PluginParams for Shared {
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
         Some(match id {
-            PARAM_SPEED => format!("{value:.0} ms"),
+            PARAM_GLIDE => format!("{value:.0} ms"),
             PARAM_AMOUNT | PARAM_HUMANIZE | PARAM_VIBRATO | PARAM_HOLD => format!("{value:.0}%"),
-            PARAM_CHARACTER => format!("{value:+.1} st"),
+            PARAM_VOICE => format!("{value:+.1} st"),
             PARAM_LINGER if value >= LATCH_FROM_MS => LINGER_LATCH_TEXT.to_string(),
             PARAM_LINGER => format!("{value:.0} ms"),
             _ => Self::spec(id)?.text(value),
@@ -306,7 +306,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                             std::slice::from_raw_parts_mut(out_l.add(start), len),
                             std::slice::from_raw_parts_mut(out_r.add(start), len),
                             &shared.correction_params(),
-                            shared.character_st(),
+                            shared.voice_st(),
                         );
                         shared
                             .readouts

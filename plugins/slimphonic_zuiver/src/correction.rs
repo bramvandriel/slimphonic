@@ -23,7 +23,7 @@ const SLOW_HZ: f32 = 3.0;
 const WOBBLE_LIMIT: f32 = 100.0;
 /// Hold's dead zone at 100 %, in cents.
 const MAX_DEAD_ZONE_CENTS: f32 = 25.0;
-/// Below this Speed the glide crossfades to an exact snap (all of it at 0).
+/// Below this Glide the glide crossfades to an exact snap (all of it at 0).
 const SNAP_BELOW_MS: f32 = 10.0;
 /// Humanize: past this long on one note the glide slows, over the next `HUMANIZE_RAMP_S`,
 /// by up to `1 + HUMANIZE_EXTRA` (x4) at 100 %.
@@ -50,7 +50,7 @@ const MAX_STEP_S: f32 = 0.05;
 pub struct CorrectionParams {
     /// The set of notes to pull to (bit 0 = C), already masked to 12 bits.
     pub notes: u16,
-    pub speed_ms: f32,
+    pub glide_ms: f32,
     /// Amount, Humanize, Vibrato and Hold as 0..=1.
     pub amount: f32,
     pub humanize: f32,
@@ -60,10 +60,10 @@ pub struct CorrectionParams {
 
 impl CorrectionParams {
     /// From the parameters' own units (ms and percent); a non-finite value is the knob at 0
-    /// (Speed, Amount, Humanize, Hold) or at its default (Vibrato 100).
+    /// (Glide, Amount, Humanize, Hold) or at its default (Vibrato 100).
     pub fn new(
         notes: u32,
-        speed_ms: f32,
+        glide_ms: f32,
         amount_pct: f32,
         humanize_pct: f32,
         vibrato_pct: f32,
@@ -78,8 +78,8 @@ impl CorrectionParams {
         };
         Self {
             notes: (notes & u32::from(ALL_NOTES)) as u16,
-            speed_ms: if speed_ms.is_finite() {
-                speed_ms.clamp(0.0, 400.0)
+            glide_ms: if glide_ms.is_finite() {
+                glide_ms.clamp(0.0, 400.0)
             } else {
                 0.0
             },
@@ -151,7 +151,7 @@ impl Correction {
             return 0.0;
         }
         // A note's first estimate advances no time: `last_frame` is from before the gap, and a
-        // capped dt would glide most of the way at once whatever Speed says.
+        // capped dt would glide most of the way at once whatever Glide says.
         let dt = if self.active {
             (frame.saturating_sub(self.last_frame) as f32 / sample_rate).clamp(0.0, MAX_STEP_S)
         } else {
@@ -174,7 +174,7 @@ impl Correction {
                 // d in the old note's frame is d + step; the centre follows the target's
                 // step (a MIDI note changing under a steady voice) unless the voice itself
                 // moved, when the centre is where the singer arrived, `d` on the new note
-                // (40 cents flat is corrected over Speed from the start).
+                // (40 cents flat is corrected over Glide from the start).
                 let step = (note - self.last_note) as f32 * 100.0;
                 let moved = (d + step - self.slow).abs() > MOVED_CENTS;
                 self.slow = if moved { d } else { self.slow - step };
@@ -204,9 +204,9 @@ impl Correction {
         // so a centre hovering at the edge does not step the correction.
         let zone = params.dead_zone_cents();
         let error = -self.slow * smoothstep(zone, 2.0 * zone, self.slow.abs());
-        // 95 % of the way in Speed is a time constant of a third of it.
+        // 95 % of the way in Glide is a time constant of a third of it.
         let ramp = ((self.held_s - HUMANIZE_AFTER_S) / HUMANIZE_RAMP_S).clamp(0.0, 1.0);
-        let tau = params.speed_ms / 3000.0 * (1.0 + HUMANIZE_EXTRA * params.humanize * ramp);
+        let tau = params.glide_ms / 3000.0 * (1.0 + HUMANIZE_EXTRA * params.humanize * ramp);
         // Clamped here too: a glide wound up past what the output can apply would delay the
         // release by the time it takes to unwind.
         self.glide = if tau > 1e-6 {
@@ -217,7 +217,7 @@ impl Correction {
         .clamp(-max_cents, max_cents);
 
         let smooth = self.glide + (params.vibrato - 1.0) * wobble;
-        let snap = (params.speed_ms / SNAP_BELOW_MS).clamp(0.0, 1.0);
+        let snap = (params.glide_ms / SNAP_BELOW_MS).clamp(0.0, 1.0);
         let applied = params.amount * (snap * smooth - (1.0 - snap) * d);
         if applied.is_finite() {
             applied.clamp(-max_cents, max_cents)

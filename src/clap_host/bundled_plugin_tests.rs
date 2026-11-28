@@ -158,16 +158,8 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
             bundled("slimphonic_zuiver", "zuiver.clap"),
             10,
             names(&[
-                "Notes",
-                "Speed",
-                "Amount",
-                "Humanize",
-                "Vibrato",
-                "Hold",
-                "Character",
-                "MIDI",
-                "Linger",
-                "Mode",
+                "Notes", "Glide", "Amount", "Humanize", "Vibrato", "Hold", "Voice", "MIDI",
+                "Linger", "Mode",
             ]),
         ),
     ];

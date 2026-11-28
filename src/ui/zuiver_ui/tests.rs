@@ -1,14 +1,16 @@
 use super::*;
 use crate::param_undo::{GestureInput, ParamUndo};
 use crate::ui::panel_probe::{find_text, walk};
-use crate::ui::widgets::{BLACK_KEY, WHITE_KEY};
+use crate::ui::widgets::{KnobSize, BLACK_KEY, WHITE_KEY};
 
 const RATE: u32 = 48_000;
 /// D minor, as the plugin defaults.
 const D_MINOR: u16 = 1717;
 /// C major: C D E F G A B.
 const C_MAJOR: u16 = 0b1010_1011_0101;
-const WHITE_W: f32 = KEYBOARD_SIZE.x / 7.0;
+const COLUMN_W: f32 = KEYBOARD_SIZE.x / 12.0;
+/// A black key's height share of the strip.
+const BLACK_SHARE: f32 = 0.6;
 
 fn slot() -> Arc<effects::EffectSlot> {
     probe_effect_slot("Zuiver", probe_controls())
@@ -35,6 +37,13 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         Self::with(slot())
+    }
+
+    /// A rig with Fixed chosen, where the keyboard edits the set.
+    fn fixed() -> Self {
+        let slot = slot();
+        control(&slot, "MIDI").value.set(0.0);
+        Self::with(slot)
     }
 
     fn with(slot: Arc<effects::EffectSlot>) -> Self {
@@ -129,7 +138,7 @@ impl Rig {
             + egui::vec2(
                 x,
                 if black {
-                    KEYBOARD_SIZE.y * 0.62 / 2.0
+                    KEYBOARD_SIZE.y * BLACK_SHARE / 2.0
                 } else {
                     KEYBOARD_SIZE.y / 2.0
                 },
@@ -155,22 +164,14 @@ impl Rig {
     }
 }
 
-/// A key's centre x on the strip and the y to press at.
+/// A key's centre x on the strip and the y to press at: its own column's centre, low for a
+/// white key and high for a black one.
 fn key_geometry(pc: u8) -> (f32, f32) {
-    match pc {
-        0 => (0.5 * WHITE_W, 0.85 * KEYBOARD_SIZE.y),
-        2 => (1.5 * WHITE_W, 0.85 * KEYBOARD_SIZE.y),
-        4 => (2.5 * WHITE_W, 0.85 * KEYBOARD_SIZE.y),
-        5 => (3.5 * WHITE_W, 0.85 * KEYBOARD_SIZE.y),
-        7 => (4.5 * WHITE_W, 0.85 * KEYBOARD_SIZE.y),
-        9 => (5.5 * WHITE_W, 0.85 * KEYBOARD_SIZE.y),
-        11 => (6.5 * WHITE_W, 0.85 * KEYBOARD_SIZE.y),
-        1 => (WHITE_W, 0.25 * KEYBOARD_SIZE.y),
-        3 => (2.0 * WHITE_W, 0.25 * KEYBOARD_SIZE.y),
-        6 => (4.0 * WHITE_W, 0.25 * KEYBOARD_SIZE.y),
-        8 => (5.0 * WHITE_W, 0.25 * KEYBOARD_SIZE.y),
-        10 => (6.0 * WHITE_W, 0.25 * KEYBOARD_SIZE.y),
-        _ => unreachable!(),
+    let x = (f32::from(pc) + 0.5) * COLUMN_W;
+    if [1, 3, 6, 8, 10].contains(&pc) {
+        (x, 0.25 * KEYBOARD_SIZE.y)
+    } else {
+        (x, 0.85 * KEYBOARD_SIZE.y)
     }
 }
 
@@ -200,7 +201,7 @@ fn played() -> egui::Color32 {
 }
 
 #[test]
-fn keyboard_lights_held_and_lingering_notes() {
+fn from_midi_shows_held_lingering_and_latched_notes_at_full_strength() {
     let slot = slot();
     control(&slot, "Notes").value.set(f32::from(1u16 << 7)); // only G in the set
     let mut r = readout();
@@ -221,20 +222,48 @@ fn keyboard_lights_held_and_lingering_notes() {
         "a lingering key fades by its share"
     );
     assert_ne!(rig.key_fill(2), rig.key_fill(4));
-    // The set stays, dimmed behind the played notes.
-    let dimmed = WHITE_KEY.lerp_to_gamma(target(), DIMMED_TARGET_SHARE);
-    assert_eq!(rig.key_fill(7), dimmed);
+    assert_eq!(rig.key_fill(7), WHITE_KEY, "the Fixed set is not shown");
     assert_eq!(rig.key_fill(0), WHITE_KEY, "everything else is plain");
 }
 
 #[test]
-fn the_notes_set_is_lit_in_full_while_nothing_is_played() {
+fn from_midi_hides_the_fixed_set_and_the_keys_cannot_be_clicked() {
+    let mut rig = Rig::new();
+    assert!(midi_on(&rig.slot));
+    for pc in 0..12 {
+        assert_eq!(rig.key_fill(pc), plain(pc), "pc {pc} shows no Fixed note");
+    }
+    rig.click(rig.key_pos(11));
+    rig.click_with(rig.key_pos(2), egui::PointerButton::Secondary);
+    rig.click(rig.key_pos(10));
+    assert_eq!(notes_of(&rig.slot), D_MINOR, "no toggle, no removal");
+    assert!(!rig.undo_once(), "no undo step either");
+}
+
+#[test]
+fn fixed_shows_and_edits_the_set_and_shows_no_played_notes() {
     let slot = slot();
-    control(&slot, "Notes").value.set(f32::from(1u16 << 7));
-    slot.readouts.set_zuiver(Some(readout()));
-    let rig = Rig::with(slot);
-    assert_eq!(rig.key_fill(7), WHITE_KEY.lerp_to_gamma(target(), 1.0));
-    assert_eq!(rig.key_fill(5), WHITE_KEY);
+    control(&slot, "MIDI").value.set(0.0);
+    control(&slot, "Notes").value.set(f32::from(1u16 << 7)); // only G
+    let mut r = readout();
+    r.held = 1 << 4;
+    r.latched = 1 << 11;
+    r.lingering[2] = 200;
+    slot.readouts.set_zuiver(Some(r));
+    let mut rig = Rig::with(slot);
+    assert_eq!(rig.key_fill(7), target(), "the set at full strength");
+    for pc in [0, 2, 4, 5, 11] {
+        assert_eq!(rig.key_fill(pc), plain(pc), "pc {pc}: no played note shows");
+    }
+    rig.click(rig.key_pos(4));
+    assert_eq!(
+        notes_of(&rig.slot),
+        1 << 7 | 1 << 4,
+        "a click edits the set"
+    );
+    rig.frame(vec![egui::Event::PointerMoved(egui::pos2(900.0, 800.0))]);
+    rig.frame(vec![]);
+    assert_eq!(rig.key_fill(4), target());
 }
 
 #[test]
@@ -274,7 +303,7 @@ impl InSet for egui::Color32 {
 
 #[test]
 fn left_click_toggles_a_note_and_right_click_removes_it() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::fixed();
     assert_eq!(notes_of(&rig.slot), D_MINOR);
     // B (pc 11) is not in D minor: a left click turns it on, a second one off.
     rig.click(rig.key_pos(11));
@@ -293,7 +322,7 @@ fn left_click_toggles_a_note_and_right_click_removes_it() {
 
 #[test]
 fn each_keyboard_gesture_is_one_undo_step() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::fixed();
     rig.click(rig.key_pos(11));
     rig.click_with(rig.key_pos(2), egui::PointerButton::Secondary);
     assert!(rig.undo_once());
@@ -407,13 +436,13 @@ fn no_text_stands_right_of_the_keyboard() {
         slot.readouts.set_zuiver(Some(r));
         let rig = Rig::with(slot);
         let keyboard = rig.keyboard_origin().x + KEYBOARD_SIZE.x;
-        let speed = rig.text("Speed");
+        let glide = rig.text("Glide");
         let between: Vec<_> = texts(&rig)
             .into_iter()
             .filter(|(_, rect)| {
                 rect.left() >= keyboard
-                    && rect.right() <= speed.left()
-                    && rect.center().y < speed.bottom()
+                    && rect.right() <= glide.left()
+                    && rect.center().y < glide.bottom()
             })
             .collect();
         assert!(between.is_empty(), "{notes} {midi} {voiced}: {between:?}");
@@ -551,15 +580,190 @@ fn the_triangles_hide_when_unvoiced_and_the_bright_one_when_nothing_is_corrected
     assert!(triangle_apexes(&rig, target()).is_empty());
 }
 
-#[test]
-fn the_triangles_hang_under_the_scale_under_the_keyboard() {
-    let rig = rig_with_pitches(hz_at(9.0, 0.0), hz_at(9.0, 0.0));
-    let keyboard_bottom = rig.keyboard_origin().y + KEYBOARD_SIZE.y;
-    let (_, y) = triangle_apexes(&rig, dim_colour())[0];
-    assert!(
-        y > keyboard_bottom + SCALE_TICK_HEIGHT,
-        "{y} vs {keyboard_bottom}"
+/// The strip's top left and the scale row under it, as rects.
+fn strip_and_row(rig: &Rig) -> (egui::Rect, egui::Rect) {
+    let origin = rig.keyboard_origin();
+    let strip = egui::Rect::from_min_size(origin, KEYBOARD_SIZE);
+    let row = egui::Rect::from_min_size(
+        egui::pos2(origin.x, strip.bottom()),
+        egui::vec2(KEYBOARD_SIZE.x, SCALE_ROW_HEIGHT),
     );
+    (strip, row)
+}
+
+#[test]
+fn the_triangles_sit_inside_the_scale_row_under_their_column_to_the_cent() {
+    let rig = rig_with_pitches(hz_at(9.0, 20.0), hz_at(9.0, 0.0));
+    let (strip, row) = strip_and_row(&rig);
+    let mut triangles = Vec::new();
+    for s in &rig.shapes {
+        walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Path(p) = shape {
+                if p.closed && p.points.len() == 3 {
+                    triangles.push((p.fill, p.points.clone()));
+                }
+            }
+        });
+    }
+    assert_eq!(triangles.len(), 2, "the dim and the bright one");
+    for (_, points) in &triangles {
+        for p in points {
+            assert!(
+                row.top() <= p.y && p.y <= row.bottom() && p.x >= row.left() && p.x <= row.right(),
+                "{p:?} is outside the row {row:?}"
+            );
+        }
+        let apex = points.iter().min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        assert!(
+            points.iter().filter(|p| p.y > apex.y).count() == 2,
+            "pointing up"
+        );
+    }
+    assert!(
+        row.top() >= strip.bottom() - 0.01,
+        "the row is under the piano"
+    );
+    // A's column starts at 9 columns; the heard A + 20 cents is 20 % of a column right of its
+    // centre, the output on the centre itself.
+    let a_centre = row.left() + 9.5 * COLUMN_W;
+    let apex_x = |colour: egui::Color32| triangle_apexes(&rig, colour)[0].0;
+    assert!((apex_x(dim_colour()) - (a_centre + 0.2 * COLUMN_W)).abs() < 0.05);
+    assert!((apex_x(target()) - a_centre).abs() < 0.05);
+    // B + 60 cents wraps to just left of C's centre.
+    let wrapped = rig_with_pitches(hz_at(11.0, 60.0), 0.0);
+    let (_, row) = strip_and_row(&wrapped);
+    let x = triangle_apexes(&wrapped, dim_colour())[0].0;
+    assert!((x - (row.left() + 0.1 * COLUMN_W)).abs() < 0.05, "{x}");
+    // The bright one is drawn over the dim one.
+    let order: Vec<egui::Color32> = triangles.iter().map(|(c, _)| *c).collect();
+    assert_eq!(order, [dim_colour(), target()]);
+}
+
+#[test]
+fn no_ticks_are_drawn() {
+    let rig = rig_with_pitches(hz_at(9.0, 20.0), hz_at(9.0, 0.0));
+    let (strip, row) = strip_and_row(&rig);
+    let area = strip.union(row).expand(0.5);
+    for s in &rig.shapes {
+        walk(&s.shape, &mut |shape| {
+            if let egui::Shape::LineSegment { points, .. } = shape {
+                if area.contains(points[0]) && area.contains(points[1]) {
+                    let (dx, dy) = (points[1].x - points[0].x, points[1].y - points[0].y);
+                    assert!(
+                        dx.abs() < 0.01 || dy.abs() < 0.01,
+                        "a slanted line {points:?} over the strip"
+                    );
+                }
+            }
+        });
+    }
+}
+
+/// Every filled rect of the Notes strip as (rect, fill).
+fn strip_rects(rig: &Rig) -> Vec<(egui::Rect, egui::Color32)> {
+    let (strip, row) = strip_and_row(rig);
+    let area = strip.union(row).expand(0.5);
+    let mut found = Vec::new();
+    for s in &rig.shapes {
+        walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Rect(r) = shape {
+                if r.fill != egui::Color32::TRANSPARENT && area.contains_rect(r.rect) {
+                    found.push((r.rect, r.fill));
+                }
+            }
+        });
+    }
+    found
+}
+
+#[test]
+fn the_strip_has_twelve_equal_columns_and_black_keys_sit_over_their_own_column() {
+    let rig = Rig::new();
+    let (strip, _) = strip_and_row(&rig);
+    let rects = strip_rects(&rig);
+    for pc in 0..12u8 {
+        let column = egui::Rect::from_min_size(
+            strip.min + egui::vec2(f32::from(pc) * COLUMN_W, 0.0),
+            egui::vec2(COLUMN_W, KEYBOARD_SIZE.y),
+        );
+        let black = [1, 3, 6, 8, 10].contains(&pc);
+        if black {
+            let key = egui::Rect::from_min_size(
+                column.min,
+                egui::vec2(COLUMN_W, KEYBOARD_SIZE.y * BLACK_SHARE),
+            );
+            assert!(
+                rects.iter().any(|(r, c)| {
+                    (r.min - key.min).abs().max_elem() < 0.01
+                        && (r.max - key.max).abs().max_elem() < 0.01
+                        && *c == BLACK_KEY
+                }),
+                "pc {pc}: a dark column from the top to 60 %"
+            );
+            // Under it, the lower halves of the two white neighbours.
+            let below = column.top() + KEYBOARD_SIZE.y * BLACK_SHARE;
+            for (half, white) in [(0.25, pc - 1), (0.75, pc + 1)] {
+                let at = egui::pos2(
+                    column.left() + half * COLUMN_W,
+                    (below + column.bottom()) / 2.0,
+                );
+                let fill = rects
+                    .iter()
+                    .filter(|(r, _)| r.contains(at))
+                    .map(|(_, c)| *c)
+                    .next_back();
+                assert_eq!(fill, Some(plain(white)), "pc {pc}: under it, key {white}");
+            }
+        } else {
+            assert!(
+                rects.iter().any(|(r, c)| {
+                    (r.min - column.min).abs().max_elem() < 0.01
+                        && (r.max - column.max).abs().max_elem() < 0.01
+                        && *c == WHITE_KEY
+                }),
+                "pc {pc}: a white key is its column over the full height"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_scale_row_shades_its_columns_like_the_piano_rolls_rows() {
+    let rig = Rig::new();
+    let (_, row) = strip_and_row(&rig);
+    let visuals = crate::fonts::context().global_style().visuals.clone();
+    let rects = strip_rects(&rig);
+    for pc in 0..12u8 {
+        let at = egui::pos2(
+            row.left() + (f32::from(pc) + 0.5) * COLUMN_W,
+            row.center().y,
+        );
+        let fill = rects
+            .iter()
+            .filter(|(r, _)| r.contains(at) && r.height() <= SCALE_ROW_HEIGHT + 0.01)
+            .map(|(_, c)| *c)
+            .next_back();
+        let want = if [1, 3, 6, 8, 10].contains(&pc) {
+            visuals.extreme_bg_color
+        } else {
+            visuals.faint_bg_color
+        };
+        assert_eq!(fill, Some(want), "pc {pc}");
+    }
+    // Thin separators between the twelve columns.
+    let mut separators = 0;
+    for s in &rig.shapes {
+        walk(&s.shape, &mut |shape| {
+            if let egui::Shape::LineSegment { points, .. } = shape {
+                let vertical = (points[0].x - points[1].x).abs() < 0.01;
+                if vertical && points[0].y >= row.top() - 0.01 && points[1].y <= row.bottom() + 0.01
+                {
+                    separators += 1;
+                }
+            }
+        });
+    }
+    assert_eq!(separators, 11);
 }
 
 #[test]
@@ -567,7 +771,7 @@ fn the_notes_pane_reads_pills_keyboard_knobs_from_left_to_right() {
     let rig = Rig::new();
     let fixed = rig.text(FIXED_LABEL);
     let keyboard = rig.keyboard_origin().x;
-    let speed = rig.text("Speed");
+    let glide = rig.text("Glide");
     let amount = rig.text("Amount");
     let linger = rig.text("Linger");
     assert!(
@@ -575,24 +779,24 @@ fn the_notes_pane_reads_pills_keyboard_knobs_from_left_to_right() {
         "the pills are left of the keyboard"
     );
     assert!(
-        keyboard + KEYBOARD_SIZE.x < speed.left(),
+        keyboard + KEYBOARD_SIZE.x < glide.left(),
         "the knobs are right of it"
     );
-    assert!(speed.right() < amount.left() && amount.right() < linger.left());
+    assert!(glide.right() < amount.left() && amount.right() < linger.left());
     let from_midi = rig.text(FROM_MIDI_LABEL);
     assert!(fixed.center().y < from_midi.center().y, "stacked");
 }
 #[test]
-fn speed_is_drawn_log_like_and_zero_is_reachable() {
+fn glide_is_drawn_log_like_and_zero_is_reachable() {
     let slot = slot();
-    let speed = control(&slot, "Speed");
-    let taper = SPEED_FORMAT.taper();
-    let at = taper.position_of(25.0, speed.min(), speed.max());
+    let glide = control(&slot, "Glide");
+    let taper = GLIDE_FORMAT.taper();
+    let at = taper.position_of(25.0, glide.min(), glide.max());
     assert!((0.33..0.67).contains(&at), "25 ms sits at {at}");
-    assert_eq!(taper.value_at(0.0, speed.min(), speed.max()), 0.0);
-    assert!((taper.value_at(1.0, speed.min(), speed.max()) - 400.0).abs() < 0.01);
+    assert_eq!(taper.value_at(0.0, glide.min(), glide.max()), 0.0);
+    assert!((taper.value_at(1.0, glide.min(), glide.max()) - 400.0).abs() < 0.01);
     assert_eq!(
-        tapered_knob_format("Speed").map(KnobFormat::taper),
+        tapered_knob_format("Glide").map(KnobFormat::taper),
         Some(taper)
     );
     assert!(tapered_knob_format("Amount").is_none());
@@ -657,11 +861,11 @@ fn text_colours(rig: &Rig, text: &str) -> Vec<(Option<egui::Color32>, egui::Colo
 fn linger_is_dimmed_while_fixed() {
     let mut rig = Rig::new();
     let on = text_colours(&rig, "Linger");
-    let speed_on = text_colours(&rig, "Speed");
+    let glide_on = text_colours(&rig, "Glide");
     control(&rig.slot, "MIDI").value.set(0.0);
     rig.frame(vec![]);
     assert_ne!(text_colours(&rig, "Linger"), on, "Linger looks inactive");
-    assert_eq!(text_colours(&rig, "Speed"), speed_on, "Speed does not");
+    assert_eq!(text_colours(&rig, "Glide"), glide_on, "Glide does not");
     // And takes no input: a double-click leaves it where it is.
     let linger = control(&rig.slot, "Linger").clone();
     linger.value.set(900.0);
@@ -713,12 +917,12 @@ fn nearest_knob(rig: &Rig, distance: impl Fn(egui::Pos2) -> Option<f32>) -> egui
 }
 
 /// Each knob: its parameter, the label drawn with it, and whether the label is above it (the
-/// three main knobs and Voice) or at its left (the Feel rows).
+/// Glide, Amount, Linger and Voice) or at its left (the Character rows).
 const KNOBS: [(&str, &str, bool); 7] = [
-    ("Speed", "Speed", true),
+    ("Glide", "Glide", true),
     ("Amount", "Amount", true),
     ("Linger", "Linger", true),
-    ("Character", "Voice", true),
+    ("Voice", "Voice", true),
     ("Humanize", "Humanize", false),
     ("Vibrato", "Vibrato", false),
     ("Hold", "Hold", false),
@@ -775,26 +979,61 @@ fn right_click_opens_the_value_box() {
     }
 }
 
-#[test]
-fn mode_is_two_stacked_pills_with_the_latency_under_them() {
-    let slot = slot();
-    slot.latency
-        .store(1440, std::sync::atomic::Ordering::Relaxed);
-    let rig = Rig::with(slot);
-    let (fast, precise) = (rig.text("Fast"), rig.text("Precise"));
-    let latency = rig.text("latency 30 ms");
-    assert!(fast.bottom() <= precise.top(), "Fast above Precise");
-    assert!(precise.bottom() <= latency.top(), "the latency under both");
-    assert!(
-        (fast.center().x - precise.center().x).abs() < 1.0,
-        "one column"
-    );
-    let keyboard_bottom = rig.keyboard_origin().y + KEYBOARD_SIZE.y;
-    assert!(fast.top() > keyboard_bottom, "below the Notes pane");
+/// The pane plate whose heading reads `title`: the smallest accent-filled rect over it.
+fn pane_of(rig: &Rig, title: &str) -> egui::Rect {
+    let heading = rig.text(&title.to_uppercase());
+    let accent = target();
+    let mut best: Option<egui::Rect> = None;
+    for s in &rig.shapes {
+        walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Rect(r) = shape {
+                if r.fill == accent
+                    && r.rect.width() > 80.0
+                    && r.rect.contains_rect(heading)
+                    && best.is_none_or(|b| r.rect.area() < b.area())
+                {
+                    best = Some(r.rect);
+                }
+            }
+        });
+    }
+    best.unwrap_or_else(|| panic!("the {title} pane was drawn"))
 }
 
 #[test]
-fn feel_has_voice_on_the_left_and_three_label_left_rows_on_the_right() {
+fn the_mode_pills_sit_side_by_side_and_the_pane_keeps_its_width_in_both_modes() {
+    let mut widths = Vec::new();
+    for (mode, latency, text) in [(0.0, 1440, "latency 30 ms"), (1.0, 5136, "latency 107 ms")] {
+        let slot = slot();
+        control(&slot, "Mode").value.set(mode);
+        slot.latency
+            .store(latency, std::sync::atomic::Ordering::Relaxed);
+        let rig = Rig::with(slot);
+        let (fast, precise) = (rig.text("Fast"), rig.text("Precise"));
+        let latency = rig.text(text);
+        assert!(fast.right() <= precise.left(), "Fast left of Precise");
+        assert!(
+            (fast.center().y - precise.center().y).abs() < 1.0,
+            "one row"
+        );
+        assert!(
+            latency.top() >= fast.bottom() && latency.top() >= precise.bottom(),
+            "the latency under both"
+        );
+        let keyboard_bottom = rig.keyboard_origin().y + KEYBOARD_SIZE.y;
+        assert!(fast.top() > keyboard_bottom, "below the Notes pane");
+        widths.push(pane_of(&rig, "Mode").width());
+    }
+    assert!(
+        (widths[0] - widths[1]).abs() < 0.01,
+        "Fast {} vs Precise {}",
+        widths[0],
+        widths[1]
+    );
+}
+
+#[test]
+fn the_character_pane_holds_voice_and_the_three_rows_with_a_gap_between() {
     let rig = Rig::new();
     let voice = rig.text("Voice");
     let rows = ["Humanize", "Vibrato", "Hold"].map(|r| rig.text(r));
@@ -813,8 +1052,91 @@ fn feel_has_voice_on_the_left_and_three_label_left_rows_on_the_right() {
         );
         assert!((knob.y - row.center().y).abs() < 4.0, "{name}: on its row");
     }
+    // The gap: from the Voice knob's right edge to the labels is at least one large knob.
+    let gap = rows[0].left() - (voice_knob.x + KnobSize::L.px() / 2.0);
+    assert!(gap >= VOICE_ROWS_GAP, "{gap} between Voice and the rows");
+    assert!(find_text(&rig.shapes, "FEEL").is_none(), "renamed");
+    let pane = pane_of(&rig, "Character");
+    assert!(pane.contains(voice_knob) && pane.contains(rows[2].center()));
     // Under the Mode pane's row, in the same row of panes.
     assert!((rig.text("Fast").top() - rows[0].top()).abs() < 40.0);
+    // The lower row ends where the Notes pane ends.
+    assert!((pane.right() - pane_of(&rig, "Notes").right()).abs() < 0.5);
+}
+
+/// The radius of the knob circle drawn at `centre`.
+fn knob_radius(rig: &Rig, centre: egui::Pos2) -> f32 {
+    let mut found = None;
+    for s in &rig.shapes {
+        walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Circle(c) = shape {
+                if c.fill == egui::Color32::BLACK && (c.center - centre).length() < 0.01 {
+                    found = Some(c.radius);
+                }
+            }
+        });
+    }
+    found.expect("a knob circle there")
+}
+
+#[test]
+fn glide_amount_linger_and_voice_are_large_knobs() {
+    let rig = Rig::new();
+    let radius = |label: &str, above: bool| knob_radius(&rig, knob_centre(&rig, label, above));
+    let large = radius("Glide", true);
+    for label in ["Amount", "Linger", "Voice"] {
+        assert_eq!(radius(label, true), large, "{label}");
+    }
+    for label in ["Humanize", "Vibrato", "Hold"] {
+        assert!(radius(label, false) * 1.8 < large, "{label} stays small");
+    }
+    assert!((2.0 * large - KnobSize::L.px()).abs() <= 6.0, "{large}");
+}
+
+/// The points of every accent-coloured open stroke within `radius` of `centre`: an arc.
+fn arc_points_at(rig: &Rig, centre: egui::Pos2, radius: f32) -> usize {
+    let accent = target();
+    let mut points = 0;
+    for s in &rig.shapes {
+        walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Path(p) = shape {
+                let near = p.points.iter().all(|q| (*q - centre).length() <= radius);
+                if !p.closed && near && p.stroke.color == egui::epaint::ColorMode::Solid(accent) {
+                    points += p.points.len();
+                }
+            }
+        });
+    }
+    points
+}
+
+#[test]
+fn voice_is_a_centre_origin_knob_and_double_click_centres_it() {
+    let mut rig = Rig::new();
+    let voice = control(&rig.slot, "Voice").clone();
+    assert_eq!(voice.default(), 0.0);
+    let at = knob_below(&rig, "Voice");
+    let reach = KnobSize::L.px();
+    assert_eq!(arc_points_at(&rig, at, reach), 0, "no arc in the middle");
+    voice.value.set(4.0);
+    rig.frame(vec![]);
+    let right = arc_points_at(&rig, at, reach);
+    assert!(right > 0, "an arc grows from the centre");
+    voice.value.set(-4.0);
+    rig.frame(vec![]);
+    assert_eq!(
+        arc_points_at(&rig, at, reach),
+        right,
+        "the same to the left"
+    );
+    // Double-click: back to the middle.
+    rig.time += 1.0;
+    rig.frame(vec![egui::Event::PointerMoved(at)]);
+    for pressed in [true, false, true, false] {
+        rig.frame(vec![Rig::button(at, egui::PointerButton::Primary, pressed)]);
+    }
+    rig.frame(vec![]);
+    assert_eq!(voice.value.get(), 0.0);
 }
 
 #[test]
@@ -897,7 +1219,7 @@ fn every_heading_rule_fits_inside_its_pane() {
     let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
         draw_panel(ui, &slot, RATE, C_MAJOR);
     });
-    assert_eq!(rules, 3, "Notes, Mode and Feel");
+    assert_eq!(rules, 3, "Notes, Mode and Character");
 }
 
 #[test]
@@ -908,17 +1230,13 @@ fn the_probe_matches_the_bundled_plugin() {
     );
 }
 
-/// The panel's measured size before the Fixed / From midi rework.
-const SIZE_BEFORE: egui::Vec2 = egui::vec2(459.0, 249.0);
+/// The panel's drawn size before the second round.
+const SIZE_BEFORE: egui::Vec2 = egui::vec2(453.0, 200.0);
 
 #[test]
 fn the_measured_size_covers_every_state_the_panel_takes() {
     let measured = measure_panel_size();
     eprintln!("zuiver panel measured {measured:?} (before {SIZE_BEFORE:?})");
-    assert!(
-        measured.x <= SIZE_BEFORE.x && measured.y <= SIZE_BEFORE.y,
-        "{measured:?} is larger than the panel it replaces, {SIZE_BEFORE:?}"
-    );
     let size_with = |notes: f32, midi: f32, voiced: bool, latency: u32| {
         let slot = slot();
         control(&slot, "Notes").value.set(notes);

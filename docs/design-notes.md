@@ -3296,7 +3296,7 @@ Notes is written from the song key at insert (`add_effect_to_chain_at`, inside t
 step; paste, duplicate, undo and project load restore the slot's own notes) and by the panel's
 "From song" pill (one undo step), never automatically after that; in another host Notes defaults to
 D minor. MIDI On replaces Notes by the played notes (held chord; a released note lingers for Linger
-sixteenths, 0..16, 16 is Latch; with nothing held, lingering or latched, Notes applies again); the
+sixteenths, 0..16, 16 is Latch; with nothing held, lingering or latched, nothing is corrected: since 2026-11-28 there is no fallback to Notes, MIDI Off alone is the Notes set); the
 clears (stop, start, seek, MIDI Off) run after the block's events; a loop wrap clears nothing.
 Live play: while the transport is stopped, the keys played into an open effect window reach that
 effect (`docs/session-model.md`, "Live input"; `docs/plugin-hosting.md`, "Notes into an effect").
@@ -3308,7 +3308,7 @@ whole block, 13 to 17 % of the 64-frame budget against 40 % unsplit); the Mode h
 was split in three (correction, MIDI and Linger, Precise wired in) and the dedicated panel came
 last. Review-driven changes: Precise turns the phase per peak, not per bin, and resets its turns
 only after a quiet window; Fast reseeds a mark that lies off the pulses (an octave slip recovers
-within two periods); a note onset obeys Speed; the arrival rule (a quick centre for 150 ms after a
+within two periods); a note onset obeys Glide; the arrival rule (a quick centre for 150 ms after a
 note change, see the open decisions); a chord held into play start ends in that block
 (`NoteInput::live_held`); Zuiver sleeps when idle; Fast works at 16 to 192 kHz.
 
@@ -3317,14 +3317,20 @@ Open decisions for the owner (Backlog, `plans/20261109.Backlog.md`):
   the tracker's worst-case lag (R2), pick the mark after the segment length is known (R1) and
   correlate behind the candidate (R3); cost, the correction lands up to one output period late (12 ms
   at the floor, 5 ms at 200 Hz). Recommended R1+R2+R3, not built.
-- **Character comb:** +-3 dB at +6 in Fast; taper each grain to zero at +-P_in and divide by the
+- **Voice comb (the Character parameter, renamed Voice 2026-11-28):** +-3 dB at +6 in Fast; taper each grain to zero at +-P_in and divide by the
   window sum; also trims about 2 ms of latency. Recommended, not built.
-- **Vibrato and Speed:** at the default Vibrato 100 only the slow centre (3 Hz split) is corrected,
-  so Speed below about 150 ms changes little and a scoop into a note passes as wobble. Options: lower
+- **Vibrato and Glide (the Speed parameter, renamed Glide 2026-11-28):** at the default Vibrato 100 only the slow centre (3 Hz split) is corrected,
+  so Glide below about 150 ms changes little and a scoop into a note passes as wobble. Options: lower
   the default, treat only a 4 to 8 Hz oscillation as vibrato (recommended), or leave.
 - **Arrival trade-off:** a quick centre makes a singer arriving 40 cents off settle in 25 to 30 ms
   (was 85 to 168) but note changes got rougher in the sung-line test (the four loosened bounds:
   Fast 18 and 14 cents, Precise 38 and 25); revert recipe in the Backlog.
+Round 2 (Bram, 2026-11-28, `plans/20261109.Backlog.md` Z-UI2): Speed is now **Glide** (the time to
+the note: higher is slower) and Character **Voice** (a centre-origin knob), no backward compatibility;
+From midi with nothing held, lingering or latched corrects nothing (the fallback to the Fixed set is
+gone); the keyboard shows only what the choice selects and is not clickable under From midi; Mode's
+pills sit side by side; the Feel pane is **Character**; Glide, Amount, Linger and Voice are L knobs;
+the piano is twelve equal columns over a semitone row shaded like the piano roll's rows.
 Known limits (not decisions): Precise's vowel colour at large shifts on higher voices, its smear of
 quick note changes, a loud burst right after a phrase not transparent until a quiet gap, the
 tracker's octave limits (`plugins/CLAUDE.md`).

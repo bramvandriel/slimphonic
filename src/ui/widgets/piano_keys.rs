@@ -69,13 +69,6 @@ fn key_x_span(note: u8, range: &RangeInclusive<u8>, width: f32) -> (f32, f32) {
     }
 }
 
-/// The x of `note`'s key centre on a strip `width` wide over `range` (strip-local), where a
-/// black key's centre is the border of its neighbours.
-pub(crate) fn key_centre_x(note: u8, range: &RangeInclusive<u8>, width: f32) -> f32 {
-    let (a, b) = key_x_span(note, range, width);
-    0.5 * (a + b)
-}
-
 /// The key under `x`/`y` (strip-local); a black key wins in its upper part.
 fn key_at(local: egui::Vec2, range: &RangeInclusive<u8>, width: f32, height: f32) -> Option<u8> {
     let in_range = |n: &u8| range.contains(n);
@@ -167,7 +160,7 @@ pub(crate) fn piano_strip_hinted(
         }
     };
     let accent = tint(ui.visuals().selection.bg_fill);
-    let label_color = tint(egui::Color32::from_gray(110));
+    let label_color = tint(KEY_LABEL);
     let font = egui::FontId::proportional((height * 0.3).clamp(8.0, 11.0));
     let painter = ui.painter_at(rect);
     let draw_key = |note: u8| {
@@ -226,6 +219,184 @@ pub(crate) fn piano_strip_hinted(
     }
     response.on_hover_text(hint);
     out
+}
+
+/// A black key's height in the equal-column strip, as a share of the strip's.
+const EQUAL_BLACK_HEIGHT_SHARE: f32 = 0.6;
+/// The key labels' grey (the labels of [`piano_strip`] too).
+const KEY_LABEL: egui::Color32 = egui::Color32::from_gray(110);
+
+/// The column of twelve pitch classes `first..first + 12` (`first` is a C) a point at `x`
+/// (strip-local) is over.
+fn equal_column(x: f32, width: f32) -> usize {
+    ((x / width * 12.0).floor().max(0.0) as usize).min(11)
+}
+
+/// The key under `local` in the equal-column strip: a black key in the upper part of its
+/// column; below it the column belongs half to the white key on each side.
+fn equal_key_at(local: egui::Vec2, width: f32, height: f32, first: u8) -> Option<u8> {
+    if !(0.0..width).contains(&local.x) || !(0.0..height).contains(&local.y) {
+        return None;
+    }
+    let column = equal_column(local.x, width);
+    let note = first + column as u8;
+    if !is_black_key(note) || local.y < height * EQUAL_BLACK_HEIGHT_SHARE {
+        return Some(note);
+    }
+    let in_left_half = local.x < (column as f32 + 0.5) * width / 12.0;
+    Some(if in_left_half { note - 1 } else { note + 1 })
+}
+
+/// One octave as twelve equal columns, one per pitch class from `first` (a C): a white key is
+/// its own column over the full height plus the lower part of the black columns beside it
+/// (split in the middle by a thin line), a black key a dark column over its own semitone
+/// from the top to [`EQUAL_BLACK_HEIGHT_SHARE`] of the height. White keys carry their letter.
+/// Gestures as [`piano_strip_hinted`]'s `clicked` / `right_clicked`, only when `interactive`;
+/// `key_tint` blends a key toward a colour by a share.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn equal_column_piano(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    width: f32,
+    height: f32,
+    first: u8,
+    interactive: bool,
+    key_tint: &dyn Fn(u8) -> Option<(egui::Color32, f32)>,
+    hint: &str,
+) -> PianoStripResponse {
+    debug_assert!(first.is_multiple_of(12), "the strip starts on a C");
+    let rect = ui
+        .allocate_exact_size(egui::vec2(width, height), egui::Sense::hover())
+        .0;
+    let sense = if interactive {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let response = ui.interact(rect, id, sense);
+    let key_under = |pos: egui::Pos2| equal_key_at(pos - rect.min, width, height, first);
+    let pointer = response.interact_pointer_pos().or(response.hover_pos());
+    let out = PianoStripResponse {
+        clicked: pointer.filter(|_| response.clicked()).and_then(key_under),
+        right_clicked: pointer
+            .filter(|_| response.secondary_clicked())
+            .and_then(key_under),
+        ..Default::default()
+    };
+    let hover_key = interactive
+        .then(|| response.hover_pos().and_then(key_under))
+        .flatten();
+    let fill = |note: u8| {
+        let black = is_black_key(note);
+        let plain = if black { BLACK_KEY } else { WHITE_KEY };
+        let base = key_tint(note).map_or(plain, |(c, share)| plain.lerp_to_gamma(c, share));
+        if hover_key == Some(note) {
+            base.gamma_multiply(if black { 2.0 } else { 0.85 })
+        } else {
+            base
+        }
+    };
+    let column = width / 12.0;
+    let black_bottom = rect.top() + height * EQUAL_BLACK_HEIGHT_SHARE;
+    let x_of = |at: f32| rect.left() + at * column;
+    let line = egui::Stroke::new(1.0_f32, BLACK_KEY);
+    let font = egui::FontId::proportional((height * 0.3).clamp(8.0, 11.0));
+    let painter = ui.painter_at(rect);
+    for i in 0..12u8 {
+        let note = first + i;
+        let (left, right) = (x_of(f32::from(i)), x_of(f32::from(i) + 1.0));
+        if is_black_key(note) {
+            // Under the black key the column is the lower halves of its two white neighbours.
+            let middle = 0.5 * (left + right);
+            for (from, to, white) in [(left, middle, note - 1), (middle, right, note + 1)] {
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(from, black_bottom),
+                        egui::pos2(to, rect.bottom()),
+                    ),
+                    0.0,
+                    fill(white),
+                );
+            }
+            painter.line_segment(
+                [
+                    egui::pos2(middle, black_bottom),
+                    egui::pos2(middle, rect.bottom()),
+                ],
+                line,
+            );
+            let key = egui::Rect::from_min_max(
+                egui::pos2(left, rect.top()),
+                egui::pos2(right, black_bottom),
+            );
+            painter.rect_filled(key, 0.0, fill(note));
+            painter.rect_stroke(key, 0.0, line, egui::StrokeKind::Inside);
+        } else {
+            let key = egui::Rect::from_min_max(
+                egui::pos2(left, rect.top()),
+                egui::pos2(right, rect.bottom()),
+            );
+            painter.rect_filled(key, 0.0, fill(note));
+            // Two whites side by side (E F, B C) are told apart by a line.
+            if !is_black_key(note + 1) && i < 11 {
+                painter.line_segment(
+                    [
+                        egui::pos2(right, rect.top()),
+                        egui::pos2(right, rect.bottom()),
+                    ],
+                    line,
+                );
+            }
+            painter.text(
+                egui::pos2(key.center().x, rect.top() + 2.0),
+                egui::Align2::CENTER_TOP,
+                KeyLabels::PitchClass.name(note),
+                font.clone(),
+                KEY_LABEL,
+            );
+        }
+    }
+    painter.rect_stroke(rect, 0.0, line, egui::StrokeKind::Inside);
+    response.on_hover_text(hint);
+    out
+}
+
+/// The row under an [`equal_column_piano`]: twelve equal columns shaded the way the piano
+/// roll shades its rows (`extreme_bg_color` for black notes, `faint_bg_color` for white ones),
+/// thin lines between them. Returns its rect, for what is drawn inside it.
+pub(crate) fn equal_column_scale_row(
+    ui: &mut egui::Ui,
+    width: f32,
+    height: f32,
+    first: u8,
+) -> egui::Rect {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let visuals = ui.visuals();
+    let (black_row, white_row) = (visuals.extreme_bg_color, visuals.faint_bg_color);
+    let line = egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.6));
+    let painter = ui.painter_at(rect);
+    let column = width / 12.0;
+    for i in 0..12u8 {
+        let left = rect.left() + f32::from(i) * column;
+        let cell = egui::Rect::from_min_max(
+            egui::pos2(left, rect.top()),
+            egui::pos2(left + column, rect.bottom()),
+        );
+        painter.rect_filled(
+            cell,
+            0.0,
+            if is_black_key(first + i) {
+                black_row
+            } else {
+                white_row
+            },
+        );
+        if i > 0 {
+            painter.line_segment([cell.left_top(), cell.left_bottom()], line);
+        }
+    }
+    painter.rect_stroke(rect, 0.0, line, egui::StrokeKind::Inside);
+    rect
 }
 
 #[cfg(test)]
@@ -479,5 +650,74 @@ mod tests {
         let classes = strip(Some(KeyLabels::PitchClass));
         assert!(classes.iter().all(|l| l == "C"), "{classes:?}");
         assert_eq!(classes.len(), plain.len());
+    }
+
+    #[test]
+    fn the_equal_column_strip_finds_keys_by_column_and_height() {
+        let (w, h) = (168.0, 44.0);
+        let col = w / 12.0;
+        let at = |pc: f32, y: f32| equal_key_at(egui::vec2(pc * col, y), w, h, 60);
+        assert_eq!(at(0.5, 40.0), Some(60), "C, low");
+        assert_eq!(
+            at(0.5, 2.0),
+            Some(60),
+            "C, high: its column is white all the way"
+        );
+        assert_eq!(at(1.5, 5.0), Some(61), "the black key over its own column");
+        assert_eq!(at(1.25, 40.0), Some(60), "under it, the left half is C");
+        assert_eq!(at(1.75, 40.0), Some(62), "and the right half D");
+        assert_eq!(at(11.9, 43.0), Some(71));
+        assert_eq!(at(12.5, 10.0), None, "outside");
+    }
+
+    #[test]
+    fn a_strip_that_is_not_interactive_reports_no_click() {
+        let ctx = crate::fonts::context();
+        let mut seen = Vec::new();
+        for interactive in [true, false] {
+            let mut clicked = None;
+            let mut run = |events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 200.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+                    egui::CentralPanel::default().show_inside(ui, |ui| {
+                        let out = equal_column_piano(
+                            ui,
+                            egui::Id::new("equal"),
+                            168.0,
+                            44.0,
+                            60,
+                            interactive,
+                            &|_| None,
+                            "hint",
+                        );
+                        clicked = clicked.or(out.clicked);
+                    });
+                });
+            };
+            run(vec![]);
+            // The panel's top left is about (8, 8): press low in the first column.
+            let at = egui::pos2(14.0, 40.0);
+            for pressed in [None, Some(true), Some(false)] {
+                run(vec![match pressed {
+                    None => egui::Event::PointerMoved(at),
+                    Some(pressed) => egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                }]);
+            }
+            run(vec![]);
+            seen.push(clicked);
+        }
+        assert_eq!(seen, [Some(60), None]);
     }
 }

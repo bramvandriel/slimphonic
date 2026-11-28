@@ -157,12 +157,12 @@ fn peak_at(x: &[f32]) -> usize {
 #[allow(clippy::type_complexity)]
 const TABLE: [(&str, f64, f64, f64, bool, bool); 10] = [
     ("Notes", 0.0, 4095.0, 1717.0, true, false),
-    ("Speed", 0.0, 400.0, 25.0, false, true),
+    ("Glide", 0.0, 400.0, 25.0, false, true),
     ("Amount", 0.0, 100.0, 100.0, false, true),
     ("Humanize", 0.0, 100.0, 0.0, false, true),
     ("Vibrato", 0.0, 100.0, 100.0, false, true),
     ("Hold", 0.0, 100.0, 30.0, false, true),
-    ("Character", -6.0, 6.0, 0.0, false, true),
+    ("Voice", -6.0, 6.0, 0.0, false, true),
     ("MIDI", 0.0, 1.0, 1.0, true, true),
     ("Linger", 0.0, 2000.0, 250.0, false, true),
     ("Mode", 0.0, 1.0, 0.0, true, false),
@@ -230,7 +230,7 @@ fn every_parameter_text_round_trips() {
     assert_eq!(Shared::text_to_value(PARAM_LINGER, "latch"), Some(2000.0));
     assert_eq!(text(PARAM_LINGER, 250.0), "250 ms");
     assert_eq!(Shared::text_to_value(PARAM_LINGER, "250 ms"), Some(250.0));
-    assert_eq!(text(PARAM_SPEED, 25.0), "25 ms");
+    assert_eq!(text(PARAM_GLIDE, 25.0), "25 ms");
     assert_eq!(text(PARAM_MODE, 1.0), "Precise");
 }
 
@@ -259,7 +259,7 @@ fn a_hostile_state_is_refused_and_changes_nothing() {
     let p = plugin();
     set(
         &p,
-        &[(PARAM_NOTES, 77.0), (PARAM_SPEED, 123.0), (PARAM_MODE, 1.0)],
+        &[(PARAM_NOTES, 77.0), (PARAM_GLIDE, 123.0), (PARAM_MODE, 1.0)],
     );
     let before: Vec<Option<f64>> = (0..PARAM_COUNT).map(|id| p.get_value(id)).collect();
     let good = p.save().unwrap();
@@ -364,7 +364,7 @@ fn the_engine_reports_each_modes_latency_at_every_rate() {
 #[test]
 fn a_flat_sung_tone_is_pulled_to_the_nearest_enabled_note() {
     let p = plugin();
-    set(&p, &[(PARAM_NOTES, ONLY_A)]);
+    set(&p, &[(PARAM_NOTES, ONLY_A), (PARAM_MIDI, 0.0)]);
     let flat = A3 * 2f64.powf(-30.0 / 1200.0);
     let x = vowel(flat, 2.0);
     let out = mono(&x, &p);
@@ -382,7 +382,7 @@ fn a_note_not_in_the_set_is_pulled_to_its_nearest_neighbour_in_the_set() {
     let c3 = 130.8128;
     for (heard, target) in [(196.0, A3), (140.0, c3)] {
         let p = plugin();
-        set(&p, &[(PARAM_NOTES, (1 | 1 << 9) as f64)]);
+        set(&p, &[(PARAM_NOTES, (1 | 1 << 9) as f64), (PARAM_MIDI, 0.0)]);
         let out = mono(&vowel(heard, 2.0), &p);
         let error = median_cents_from(&out, SR as usize, target);
         println!("{heard} Hz towards {target:.1} Hz: {error:.2} cents");
@@ -398,6 +398,21 @@ fn all_notes_off_in_the_mask_passes_the_input_untouched() {
     let p = plugin();
     set(&p, &[(PARAM_NOTES, 0.0)]);
     let x = vowel(A3 * 0.97, 1.0);
+    let out = mono(&x, &p);
+    let d = fast_latency();
+    let worst = (d..x.len())
+        .map(|t| (out[t] - x[t - d]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 1e-4, "{worst}");
+}
+
+#[test]
+fn from_midi_with_nothing_played_passes_the_voice_untouched() {
+    // MIDI On is the default: the Notes set is no fallback, so a voice 30 cents off A comes
+    // out as the delayed input, exactly.
+    let p = plugin();
+    set(&p, &[(PARAM_NOTES, ONLY_A)]);
+    let x = vowel(A3 * 2f64.powf(-30.0 / 1200.0), 1.0);
     let out = mono(&x, &p);
     let d = fast_latency();
     let worst = (d..x.len())
@@ -433,7 +448,8 @@ fn whole_and_split_blocks_are_identical() {
             &p,
             &[
                 (PARAM_NOTES, (1 << 9 | 1 << 11) as f64),
-                (PARAM_CHARACTER, 2.0),
+                (PARAM_VOICE, 2.0),
+                (PARAM_MIDI, 0.0),
             ],
         );
         let out = render(&p, &left, &right, block);
@@ -451,6 +467,7 @@ fn a_notes_change_lands_on_its_own_frame() {
     let at = 2500;
     let run = |split: bool| {
         let p = plugin();
+        set(&p, &[(PARAM_MIDI, 0.0)]);
         let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
         let event = |time| TimedEvent::Param(time, PARAM_NOTES, ONLY_A);
         if split {
@@ -554,7 +571,7 @@ fn reset_clears_everything() {
     let a = vowel(230.0, 0.6);
     let b = vowel(170.0, 0.6);
     let p = plugin();
-    set(&p, &[(PARAM_NOTES, ONLY_A)]);
+    set(&p, &[(PARAM_NOTES, ONLY_A), (PARAM_MIDI, 0.0)]);
     mono(&a, &p);
     p.reset();
     let first = mono(&b, &p);
@@ -563,7 +580,7 @@ fn reset_clears_everything() {
     assert!(first == second, "two runs after a reset differ");
     // And a reset instance is a new one.
     let fresh = plugin();
-    set(&fresh, &[(PARAM_NOTES, ONLY_A)]);
+    set(&fresh, &[(PARAM_NOTES, ONLY_A), (PARAM_MIDI, 0.0)]);
     assert!(mono(&b, &fresh) == first);
 }
 
@@ -582,7 +599,7 @@ fn notes_and_parameter_changes_in_the_block_allocate_nothing() {
     let events = [
         TimedEvent::Param(5, PARAM_NOTES, 100.0),
         TimedEvent::On(10, 60, 1.0),
-        TimedEvent::Param(300, PARAM_CHARACTER, 3.0),
+        TimedEvent::Param(300, PARAM_VOICE, 3.0),
         TimedEvent::Off(700, 60),
         TimedEvent::Midi(800, 0x90, 64, 90),
         TimedEvent::Param(900, PARAM_MODE, 1.0),
@@ -603,7 +620,10 @@ fn notes_and_parameter_changes_in_the_block_allocate_nothing() {
 #[test]
 fn the_readouts_report_the_heard_and_output_pitch() {
     let p = plugin();
-    set(&p, &[(PARAM_NOTES, ONLY_A), (PARAM_SPEED, 0.0)]);
+    set(
+        &p,
+        &[(PARAM_NOTES, ONLY_A), (PARAM_GLIDE, 0.0), (PARAM_MIDI, 0.0)],
+    );
     mono(&vowel(A3 * 2f64.powf(-30.0 / 1200.0), 1.0), &p);
     let ext = unsafe { p.extension::<ClapPluginZuiverReadouts>(CLAP_EXT_ZUIVER_READOUTS) }
         .expect("the readouts extension");
@@ -627,7 +647,10 @@ fn the_readouts_report_the_heard_and_output_pitch() {
 /// The readout after `seconds` of an A3 voice 40 cents flat through a plugin set by `values`.
 fn readout_after(seconds: f64, values: &[(u32, f64)]) -> ClapZuiverReadouts {
     let p = plugin();
-    set(&p, &[(PARAM_NOTES, ONLY_A), (PARAM_HOLD, 0.0)]);
+    set(
+        &p,
+        &[(PARAM_NOTES, ONLY_A), (PARAM_HOLD, 0.0), (PARAM_MIDI, 0.0)],
+    );
     set(&p, values);
     mono(&vowel(A3 * 2f64.powf(-40.0 / 1200.0), seconds), &p);
     let ext = unsafe { p.extension::<ClapPluginZuiverReadouts>(CLAP_EXT_ZUIVER_READOUTS) }
@@ -641,16 +664,16 @@ fn readout_after(seconds: f64, values: &[(u32, f64)]) -> ClapZuiverReadouts {
 fn the_readout_reports_the_output_pitch() {
     let output = |out: ClapZuiverReadouts| cents(out.output_hz as f64, A3);
     let late = 1.5;
-    // Speed 0 snaps: the output is the note. Amount 50 stops halfway.
-    let full = output(readout_after(late, &[(PARAM_SPEED, 0.0)]));
+    // Glide 0 snaps: the output is the note. Amount 50 stops halfway.
+    let full = output(readout_after(late, &[(PARAM_GLIDE, 0.0)]));
     assert!(full.abs() < 5.0, "{full} cents off A3");
     let half = output(readout_after(
         late,
-        &[(PARAM_SPEED, 0.0), (PARAM_AMOUNT, 50.0)],
+        &[(PARAM_GLIDE, 0.0), (PARAM_AMOUNT, 50.0)],
     ));
     assert!((half + 20.0).abs() < 5.0, "{half} cents off A3");
-    // A slow Speed glides: the output is still short of the note early and has arrived late.
-    let slow = [(PARAM_SPEED, 400.0)];
+    // A slow Glide glides: the output is still short of the note early and has arrived late.
+    let slow = [(PARAM_GLIDE, 400.0)];
     let early = output(readout_after(0.15, &slow));
     let later = output(readout_after(late + 1.0, &slow));
     assert!(early < -15.0, "early {early}");
@@ -717,7 +740,7 @@ fn the_plugin_has_one_note_input_and_no_note_output() {
 #[ignore = "a measurement"]
 fn bench_worst_64_frame_block_in_fast() {
     let p = plugin();
-    set(&p, &[(PARAM_NOTES, ONLY_A)]);
+    set(&p, &[(PARAM_NOTES, ONLY_A), (PARAM_MIDI, 0.0)]);
     let x = vowel_at(SRF, SR as usize * 3, |t| 110.0 * 2f64.powf(t * 0.7));
     let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
     let mut micros = Vec::new();
@@ -793,8 +816,9 @@ fn a_sung_style_line_is_corrected_in_fast_and_in_precise() {
             &p,
             &[
                 (PARAM_NOTES, LINE_NOTES),
+                (PARAM_MIDI, 0.0),
                 (PARAM_VIBRATO, 0.0),
-                (PARAM_SPEED, 25.0),
+                (PARAM_GLIDE, 25.0),
             ],
         );
         let out = mono(&x, &p);
@@ -870,13 +894,16 @@ fn a_sung_style_line_is_corrected_in_fast_and_in_precise() {
 
 #[test]
 fn the_fast_clamp_reaches_the_output_and_precise_pulls_all_the_way() {
-    // 550 cents above A3, Speed 0, A the only note: Fast stops 400 cents down, Precise lands.
+    // 550 cents above A3, Glide 0, A the only note: Fast stops 400 cents down, Precise lands.
     let x = vowel(A3 * 2f64.powf(550.0 / 1200.0), 2.0);
     for (mode, expected) in [(0.0, 150.0), (1.0, 0.0)] {
         let p = plugin();
         set(&p, &[(PARAM_MODE, mode)]);
         restart(&p, SRF);
-        set(&p, &[(PARAM_NOTES, ONLY_A), (PARAM_SPEED, 0.0)]);
+        set(
+            &p,
+            &[(PARAM_NOTES, ONLY_A), (PARAM_GLIDE, 0.0), (PARAM_MIDI, 0.0)],
+        );
         let error = median_cents_from(&mono(&x, &p), SR as usize, A3);
         println!("mode {mode}: output {error:.1} cents above A3 (expected {expected})");
         assert!((error - expected).abs() < 6.0, "mode {mode}: {error}");
@@ -891,7 +918,14 @@ fn the_plugin_activates_and_corrects_at_every_common_rate() {
     ] {
         for (mode, value) in [(Mode::Fast, 0.0), (Mode::Precise, 1.0)] {
             let p = plugin();
-            set(&p, &[(PARAM_NOTES, ONLY_A), (PARAM_MODE, value)]);
+            set(
+                &p,
+                &[
+                    (PARAM_NOTES, ONLY_A),
+                    (PARAM_MODE, value),
+                    (PARAM_MIDI, 0.0),
+                ],
+            );
             mono(&vec![0.0; 512], &p);
             restart(&p, f64::from(rate));
             let latency = p.latency().unwrap() as usize;
@@ -979,7 +1013,11 @@ fn precise_cut_at_odd_frames_and_by_a_parameter_event_is_bit_identical_to_whole(
         let p = plugin();
         set(
             &p,
-            &[(PARAM_MODE, 1.0), (PARAM_NOTES, (1 << 9 | 1 << 11) as f64)],
+            &[
+                (PARAM_MODE, 1.0),
+                (PARAM_NOTES, (1 << 9 | 1 << 11) as f64),
+                (PARAM_MIDI, 0.0),
+            ],
         );
         restart(&p, SRF);
         let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);

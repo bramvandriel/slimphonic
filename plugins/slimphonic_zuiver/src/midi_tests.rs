@@ -62,7 +62,7 @@ fn a_played_note_pulls_the_voice_to_it() {
     let before = window(&out, 0.5 + lat, 0.9 + lat, A3);
     let held = window(&out, 1.5 + lat, 2.0 + lat, B3);
     // Released at 2.0 s with the default Linger of 250 ms: the
-    // voice stays on B for that long, then returns to A.
+    // voice stays on B for that long, then the voice is left alone (it is sung on A).
     let lingering = window(&out, 2.0 + lat + 0.05, 2.0 + lat + 0.15, B3);
     let back = window(&out, 2.0 + lat + 0.6, 3.5 + lat, A3);
     println!("before {before:.1}, held {held:.1}, lingering {lingering:.1}, back {back:.1} cents");
@@ -252,7 +252,7 @@ fn a_note_is_shown_once_its_estimate_reaches_the_audio_heard() {
     let tracker = pitch_detect::PitchTracker::new(SR, 100.0, 1000.0);
     let (hop, lag) = (tracker.hop_frames(), tracker.estimate_lag_frames());
     let x = vowel(A3, 1.5);
-    // Speed 0 snaps, so the output is the note itself once an estimate has seen it.
+    // Glide 0 snaps, so the output is the note itself once an estimate has seen it.
     let params = CorrectionParams::new(ONLY_A as u32, 0.0, 100.0, 0.0, 100.0, 0.0);
     let note_frame = 40_000usize;
     let mut first_b = None;

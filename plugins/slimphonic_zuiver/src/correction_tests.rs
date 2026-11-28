@@ -13,7 +13,7 @@ const A4: f64 = 69.0;
 const ONLY_A: u16 = 1 << 9;
 const A_AND_B: u16 = 1 << 9 | 1 << 11;
 
-/// Speed, Amount, Humanize, Vibrato and Hold in the parameters' units.
+/// Glide, Amount, Humanize, Vibrato and Hold in the parameters' units.
 #[derive(Clone, Copy)]
 struct Knobs {
     speed: f32,
@@ -155,7 +155,7 @@ fn settle_time(hops: &[Hop], at: f64, from: f32, to: f32, share: f32) -> f64 {
 #[test]
 fn note_change_glides_over_speed() {
     // 30 cents flat on A3 (the correction settles at +30), then in tune on B3 at 3 s: the
-    // correction glides from +30 to 0, 95 % of the way in Speed.
+    // correction glides from +30 to 0, 95 % of the way in Glide.
     for speed in [25.0, 100.0, 400.0] {
         let k = Knobs { speed, ..DEFAULTS };
         let hops = run(4.0, A_AND_B, k, |t| if t < 3.0 { A3 - 0.3 } else { B3 });
@@ -200,7 +200,7 @@ fn followed(note: i32, cents: f32, note_changed: bool) -> Followed {
 #[test]
 fn a_target_change_under_a_steady_voice_glides_over_speed() {
     // The voice stays 30 cents flat while its target moves a tone up (a MIDI note arriving):
-    // the correction goes from +30 to +230 and is 95 % there in Speed.
+    // the correction goes from +30 to +230 and is 95 % there in Glide.
     for speed in [25.0, 100.0, 400.0] {
         let p = params(A_AND_B, Knobs { speed, ..DEFAULTS });
         let (mut c, hop) = (Correction::default(), 128u64);
@@ -426,7 +426,7 @@ fn hold_dead_zone_leaves_small_errors_alone() {
 #[test]
 fn humanize_slows_long_notes_only() {
     // The voice drifts 30 cents flat after `held` seconds on a note: how long until the
-    // correction has covered half of it, Speed 100. (Half, so a short note's answer is over
+    // correction has covered half of it, Glide 100. (Half, so a short note's answer is over
     // before the note is 150 ms old.)
     let reaction = |humanize: f32, held: f64| {
         let k = Knobs {
@@ -460,7 +460,7 @@ fn humanize_slows_long_notes_only() {
 
 #[test]
 fn the_fast_clamp_holds_at_400_cents_and_precise_has_none() {
-    // The voice is 550 cents above A (nearest in the set); Speed 0 asks for -550.
+    // The voice is 550 cents above A (nearest in the set); Glide 0 asks for -550.
     let sharp = |max| {
         run_at(
             48_000,
@@ -564,7 +564,7 @@ fn hostile_deviations_and_parameters_give_no_correction() {
     assert_eq!(
         (
             bad.notes,
-            bad.speed_ms,
+            bad.glide_ms,
             bad.amount,
             bad.humanize,
             bad.vibrato,
@@ -577,8 +577,8 @@ fn hostile_deviations_and_parameters_give_no_correction() {
 #[test]
 fn a_note_starting_after_silence_glides_over_speed() {
     // A voice enters 40 cents flat on A3 after a second of silence (and again after a gap):
-    // the correction climbs to +40, 95 % of the way in Speed, and the first estimate of the
-    // note moves it by less than a tenth of a Speed's worth of the glide.
+    // the correction climbs to +40, 95 % of the way in Glide, and the first estimate of the
+    // note moves it by less than a tenth of a Glide's worth of the glide.
     for speed in [25.0, 100.0, 400.0] {
         let k = Knobs {
             speed,
@@ -680,7 +680,7 @@ fn hold_edge_hovering_does_not_step_the_correction() {
 
 #[test]
 fn a_glide_does_not_wind_up_past_the_fast_clamp() {
-    // 550 cents sharp for a second at Speed 400 (the clamp is 400), then on pitch: how long
+    // 550 cents sharp for a second at Glide 400 (the clamp is 400), then on pitch: how long
     // until the applied correction has dropped below 399 and below 200 cents.
     let k = Knobs {
         speed: 400.0,

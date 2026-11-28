@@ -275,8 +275,8 @@ impl MidiTargets {
     }
 
     /// `(attract, keep)` for the frame `ahead` frames after the next one to render, or `None`
-    /// when the Notes parameter's set is the target (MIDI Off, nothing played, lingering or
-    /// latched).
+    /// when the Notes parameter's set is the target (MIDI Off). With MIDI On and nothing played,
+    /// lingering or latched the masks are empty: nothing is corrected.
     pub fn masks_at(&self, ahead: i64) -> Option<(u16, u16)> {
         if !self.midi_on {
             return None;
@@ -289,7 +289,7 @@ impl MidiTargets {
         } else {
             (lingering, lingering)
         };
-        (masks.0 != 0).then_some(masks)
+        Some(masks)
     }
 
     /// Whether the plugin may be put to sleep: no key held, no linger still counting (the

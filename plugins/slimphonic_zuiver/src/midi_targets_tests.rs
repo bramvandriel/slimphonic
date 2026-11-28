@@ -7,6 +7,8 @@ const MS: usize = 48;
 const C: u16 = 1;
 const E: u16 = 1 << 4;
 const G: u16 = 1 << 7;
+/// MIDI On with nothing held, lingering or latched: no target, so nothing is corrected.
+const NOTHING: Option<(u16, u16)> = Some((0, 0));
 
 fn playing(tempo: f64) -> HostTransport {
     HostTransport {
@@ -88,13 +90,15 @@ fn octaves_fold_to_one_class_held_until_the_last_octave_is_released() {
     off(&mut m, 60);
     assert_eq!(m.masks_at(0), Some((C, C)));
     off(&mut m, 72);
-    assert_eq!(m.masks_at(0), None);
+    assert_eq!(m.masks_at(0), NOTHING);
 }
 
 #[test]
-fn nothing_played_is_the_notes_set() {
-    let m = rig(250.0);
-    assert_eq!(m.masks_at(0), None);
+fn nothing_played_is_no_target_and_midi_off_is_the_notes_set() {
+    let mut m = rig(250.0);
+    assert_eq!(m.masks_at(0), NOTHING, "empty masks, not the Notes set");
+    m.set_params(false, 250.0);
+    assert_eq!(m.masks_at(0), None, "None is the Notes set: MIDI Off only");
 }
 
 #[test]
@@ -105,7 +109,7 @@ fn a_released_note_lingers_for_the_linger_milliseconds() {
     m.advance(250 * MS - 100);
     assert_eq!(m.masks_at(0), Some((C, C)), "still lingering");
     m.advance(200);
-    assert_eq!(m.masks_at(0), None, "gone after 250 ms");
+    assert_eq!(m.masks_at(0), NOTHING, "gone after 250 ms");
 }
 
 #[test]
@@ -117,9 +121,9 @@ fn the_linger_length_does_not_follow_the_tempo() {
         on(&mut m, 60);
         off(&mut m, 60);
         m.advance(250 * MS - 50);
-        assert!(m.masks_at(0).is_some(), "{tempo} BPM too short");
+        assert_ne!(m.masks_at(0), NOTHING, "{tempo} BPM too short");
         m.advance(100);
-        assert!(m.masks_at(0).is_none(), "{tempo} BPM too long");
+        assert_eq!(m.masks_at(0), NOTHING, "{tempo} BPM too long");
     }
     let mut m = rig(500.0);
     on(&mut m, 60);
@@ -127,9 +131,9 @@ fn the_linger_length_does_not_follow_the_tempo() {
     block(&mut m, &playing(120.0), 250 * MS, |_| {});
     m.begin_block(&playing(30.0), 0);
     m.advance(250 * MS - 100);
-    assert!(m.masks_at(0).is_some());
+    assert_ne!(m.masks_at(0), NOTHING);
     m.advance(200);
-    assert!(m.masks_at(0).is_none());
+    assert_eq!(m.masks_at(0), NOTHING);
 }
 
 #[test]
@@ -143,9 +147,9 @@ fn a_tempo_ramp_does_not_stretch_a_linger() {
     on(&mut m, 60);
     off(&mut m, 60);
     m.advance(250 * MS - 50);
-    assert!(m.masks_at(0).is_some());
+    assert_ne!(m.masks_at(0), NOTHING);
     m.advance(100);
-    assert!(m.masks_at(0).is_none());
+    assert_eq!(m.masks_at(0), NOTHING);
 }
 
 #[test]
@@ -250,7 +254,7 @@ fn leaving_latch_ends_the_latched_chord() {
     on(&mut m, 60);
     off(&mut m, 60);
     m.set_params(true, 250.0);
-    assert_eq!(m.masks_at(0), None);
+    assert_eq!(m.masks_at(0), NOTHING);
 }
 
 #[test]
@@ -261,13 +265,13 @@ fn a_stop_clears_lingering_and_latched_notes() {
             on(m, 60);
             off(m, 60);
         });
-        assert!(m.masks_at(0).is_some(), "linger {linger}");
+        assert_ne!(m.masks_at(0), NOTHING, "linger {linger}");
         let stopped = HostTransport {
             playing: false,
             ..playing(120.0)
         };
         block(&mut m, &stopped, 512, |_| {});
-        assert_eq!(m.masks_at(0), None, "linger {linger}");
+        assert_eq!(m.masks_at(0), NOTHING, "linger {linger}");
     }
 }
 
@@ -281,7 +285,7 @@ fn the_note_offs_a_stop_sends_start_no_linger_and_no_latch() {
             ..playing(120.0)
         };
         block(&mut m, &stopped, 512, |m| off(m, 60));
-        assert_eq!(m.masks_at(0), None, "linger {linger}");
+        assert_eq!(m.masks_at(0), NOTHING, "linger {linger}");
         assert_eq!(m.readout().latched, 0);
     }
 }
@@ -297,9 +301,9 @@ fn a_start_clears_what_an_auditioned_chord_left() {
     on(&mut m, 60);
     off(&mut m, 60);
     block(&mut m, &stopped, 512, |_| {});
-    assert!(m.masks_at(0).is_some(), "audition lingers while stopped");
+    assert_ne!(m.masks_at(0), NOTHING, "audition lingers while stopped");
     block(&mut m, &playing(120.0), 512, |_| {});
-    assert_eq!(m.masks_at(0), None);
+    assert_eq!(m.masks_at(0), NOTHING);
 }
 
 #[test]
@@ -311,7 +315,7 @@ fn a_steady_playing_block_clears_nothing() {
     });
     let beats = |frames: f64| frames * 120.0 / (60.0 * SR);
     block(&mut m, &at_pos(beats(512.0), 120.0), 512, |_| {});
-    assert!(m.masks_at(0).is_some());
+    assert_ne!(m.masks_at(0), NOTHING);
 }
 
 /// Two playing blocks: the second starts at `second`, the first at 0 and 512 frames long.
@@ -327,7 +331,7 @@ fn seek_to(second: f64, lp: Option<(f64, f64)>, first_frames: usize) -> bool {
         off(m, 60);
     });
     block(&mut m, &t(second), 512, |_| {});
-    m.masks_at(0).is_none()
+    m.masks_at(0) == NOTHING
 }
 
 #[test]
@@ -356,7 +360,7 @@ fn without_a_beat_timeline_nothing_is_a_seek() {
         off(m, 60);
     });
     block(&mut m, &playing(120.0), 512, |_| {});
-    assert!(m.masks_at(0).is_some());
+    assert_ne!(m.masks_at(0), NOTHING);
 }
 
 #[test]
@@ -373,7 +377,7 @@ fn a_loop_wrap_clears_nothing() {
         off(m, 60);
     });
     block(&mut m, &t(0.5), 512, |_| {});
-    assert!(m.masks_at(0).is_some(), "the wrap");
+    assert_ne!(m.masks_at(0), NOTHING, "the wrap");
     // A host that wraps early lands on the loop start: still no clear.
     let mut m = rig(1000.0);
     block(&mut m, &t(7.0), 512, |m| {
@@ -381,8 +385,9 @@ fn a_loop_wrap_clears_nothing() {
         off(m, 60);
     });
     block(&mut m, &t(0.0), 512, |_| {});
-    assert!(
-        m.masks_at(0).is_some(),
+    assert_ne!(
+        m.masks_at(0),
+        NOTHING,
         "a backward jump onto the loop start"
     );
     // A jump to the middle of the loop is a seek.
@@ -392,7 +397,7 @@ fn a_loop_wrap_clears_nothing() {
         off(m, 60);
     });
     block(&mut m, &t(3.0), 512, |_| {});
-    assert!(m.masks_at(0).is_none(), "a seek inside the loop");
+    assert_eq!(m.masks_at(0), NOTHING, "a seek inside the loop");
 }
 
 #[test]
@@ -415,7 +420,7 @@ fn midi_off_is_the_notes_set_and_clears_lingering_and_latched() {
     m.set_params(false, 250.0);
     off(&mut m, 64);
     m.set_params(true, 250.0);
-    assert_eq!(m.masks_at(0), None);
+    assert_eq!(m.masks_at(0), NOTHING);
 }
 
 #[test]
@@ -425,7 +430,7 @@ fn a_release_while_midi_is_off_starts_no_linger() {
     on(&mut m, 60);
     off(&mut m, 60);
     m.set_params(true, 250.0);
-    assert_eq!(m.masks_at(0), None);
+    assert_eq!(m.masks_at(0), NOTHING);
 }
 
 #[test]
@@ -442,7 +447,7 @@ fn a_note_off_matches_by_key_and_channel() {
         "another channel's off does nothing"
     );
     off_ch(&mut m, Some(60), Some(1));
-    assert_eq!(m.masks_at(0), None);
+    assert_eq!(m.masks_at(0), NOTHING);
 }
 
 #[test]
@@ -457,7 +462,7 @@ fn a_choke_ends_the_note_and_a_wildcard_off_ends_all() {
     }));
     assert_eq!(m.masks_at(0), Some((E, E)));
     off_ch(&mut m, None, None);
-    assert_eq!(m.masks_at(0), None);
+    assert_eq!(m.masks_at(0), NOTHING);
 }
 
 #[test]
@@ -466,7 +471,7 @@ fn a_repeated_note_on_is_one_note() {
     on(&mut m, 60);
     on(&mut m, 60);
     off(&mut m, 60);
-    assert_eq!(m.masks_at(0), None);
+    assert_eq!(m.masks_at(0), NOTHING);
 }
 
 #[test]
@@ -526,7 +531,7 @@ fn a_reset_forgets_held_notes_lingering_and_the_transport() {
     on(&mut m, 64);
     off(&mut m, 64);
     m.reset();
-    assert_eq!(m.masks_at(0), None);
+    assert_eq!(m.masks_at(0), NOTHING);
     assert_eq!(m.frame(), 0);
     assert_eq!(m.readout().held, 0);
 }

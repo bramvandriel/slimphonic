@@ -211,7 +211,7 @@ impl Engine {
         out_l: &mut [f32],
         out_r: &mut [f32],
         params: &CorrectionParams,
-        character_st: f32,
+        voice_st: f32,
     ) -> Heard {
         let n = self.staged;
         assert!(
@@ -238,7 +238,7 @@ impl Engine {
             // choose its target (a later note cannot be known), so a note-on changes the
             // audio heard `latency - lag` after it was played.
             let ahead = (e.frame + lag) as i64 - midi.frame() as i64;
-            let (attract, keep) = midi.masks_at(ahead).unwrap_or((params.notes, params.notes));
+            let (attract, keep) = midi.masks_at(ahead).unwrap_or((params.notes, params.notes)); // None: MIDI Off;
             let followed = follow.step(&e, attract, keep, params.hold);
             let applied = correction.step(e.frame, sample_rate, &followed, params, max_cents);
             // No note (unvoiced, or an empty set) is no correction: the shifter takes its
@@ -269,7 +269,7 @@ impl Engine {
                         right: in_r,
                         decimated,
                         decimated_newest_frame: newest,
-                        character_st,
+                        character_st: voice_st,
                     },
                     &lookup,
                     out_l,
@@ -280,7 +280,7 @@ impl Engine {
                 &stretch::pitch::Input {
                     left: in_l,
                     right: in_r,
-                    character_st,
+                    character_st: voice_st,
                 },
                 &lookup,
                 out_l,

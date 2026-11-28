@@ -1024,32 +1024,44 @@ cut tapers are declared in `tapered_knob_format`.
 
 `ui/zuiver_ui.rs` (`BundledEffectKind::Zuiver`): a read-only `ZuiverView` in (`zuiver_view`, built from
 the slot's controls and `PluginReadouts::zuiver`), `ZuiverAction`s out (`apply_zuiver_action`, one
-parameter write each, one undo step), so a test drives it without a plugin. Fixed size, 452.7 x 200 px (it was 459 x 249)
-measured once per display scale. Two rows. **Notes**, left to right: the **Fixed** and **From midi**
+parameter write each, one undo step), so a test drives it without a plugin. Fixed size, measured once
+per display scale (`measure_panel_size`, longest latency text "latency 107 ms"; 468.8 x 185 with the
+safety margin, it was 452.7 x 200). Two rows. **Notes**, left to right: the **Fixed** and **From midi**
 pills stacked (the plugin's MIDI parameter, Off and On; a right-click on Fixed writes the song's key
-and scale into the set, one undo step), the one-octave `piano_strip_hinted` keyboard with its keys
-named by pitch class ("C", not "C4"), and **Speed** (drawn log-like through `KnobFormat`, 25 ms at
-0.52), **Amount** and **Linger** as three M knobs with their labels above. Linger is a plain linear
-knob in milliseconds (0 to 2000, 250 by default), "Latch" from 1990 up, and is drawn inactive
-(`widget_state_scope_why`) while Fixed is chosen, since it only acts on played notes. Nothing is
-printed beside the keyboard. Under the keyboard (`draw_semitone_scale`): twelve equal cells, one
-semitone each, a thin tick joining each key to its cell (the keys are not evenly spaced, the cells
-are, so a pitch between two notes reads true), and two triangles hanging under the cells. The dim
-one (weak text colour) is the MEASURED pitch of the voice, the bright one (`selection.bg_fill`, the
-accent) the pitch Zuiver holds it to now (`ZuiverReadout::output_hz`, so a slow Speed shows as a slow
-glide and Amount 50 stops halfway). Both fold octaves: `semitone_position` puts a pitch class at its
-cell's centre and cents on the continuous axis, wrapping at the cells' border between B and C (B plus
-60 cents is just left of C's centre at the left end). Each is hidden while no voice is heard, the
-bright one also when nothing is corrected (an empty set); positions come straight from the readout
-(repainted every 50 ms while voiced), with no easing, and the readout already describes the audio
-heard now. Second row: **Mode** (Fast above Precise, "latency 30 ms" or "107 ms" under them, one
-restart on a change) and **Feel** (two columns: the Character knob with the label "Voice" above, and
-Humanize, Vibrato and Hold as `label_knob_row_with` rows, small knobs at the right). The strip
-reports clicks, not playing: `PianoStripResponse::clicked` (a primary click toggles a note in the set)
-and `right_clicked` (removes it, with or without a root). The 12 keys are one octave from C4,
-a pitch class each. A key of the set is tinted in the accent (`selection.bg_fill`, dimmed to 0.4
-while played notes show over it); a held key shows in the piano roll's note colour (`midi_clip_fill`)
-at full strength, a latched one at 0.8, a lingering one by its share of the Linger time left.
+and scale into the set, one undo step), the piano with the semitone row under it, and **Glide**
+(drawn log-like through `KnobFormat`, 25 ms at 0.52; the time the voice takes to reach the note,
+higher is slower), **Amount** and **Linger**, large (`KnobSize::L`) knobs with their labels above.
+Linger is a plain linear knob in milliseconds (0 to 2000, 250 by default), "Latch" from 1990 up, and is
+drawn inactive (`widget_state_scope_why`) while Fixed is chosen, since it only acts on played notes.
+Nothing is printed beside the keyboard.
+
+**The piano** (`widgets::equal_column_piano`, 168 x 44 px) is twelve equal 14 px columns, one per pitch
+class from C4: a white key is its column over the full height (its letter, no octave digit, near the
+top) plus the lower 40 % of the black columns beside it, split in the middle by a thin line; a black
+key is a dark column exactly over its own semitone, from the top down to 60 % of the height. It shows
+what the pills select. With **Fixed** the set is lit (`selection.bg_fill`), a click toggles a key and
+a right-click removes it (`PianoStripResponse::clicked` / `right_clicked`), and no played note shows.
+With **From midi** the Fixed set is not drawn and the keys cannot be clicked (the hover says the
+played notes are the targets): a held key shows in the piano roll's note colour (`midi_clip_fill`) at
+full strength, a latched one at 0.8, a lingering one by its share of the Linger time left. Under it
+(`widgets::equal_column_scale_row`, 12 px) the semitone row: the same twelve columns shaded as the piano
+roll shades its rows (`extreme_bg_color` for black notes, `faint_bg_color` for white ones) with thin
+lines between them, and the two triangles inside it, both pointing up, the bright one over the dim
+one. The dim one (weak text colour) is the MEASURED pitch of the voice, the bright one
+(`selection.bg_fill`, the accent) the pitch Zuiver holds it to now (`ZuiverReadout::output_hz`, so a
+slow Glide shows as a slow glide and Amount 50 stops halfway). Both fold octaves: `semitone_position`
+puts a pitch class at its column's centre and cents on the continuous axis, wrapping at the border
+between B and C (B plus 60 cents is just left of C's centre at the left end). Each is hidden while no
+voice is heard, the bright one also when nothing is corrected (From midi with nothing played, or an
+empty set); positions come straight from the readout (repainted every 50 ms while voiced), with no
+easing, and the readout already describes the audio heard now.
+
+Second row (the Character pane takes the width the Notes pane has left): **Mode** (Fast and Precise
+side by side, "latency 30 ms" or "107 ms" under them; the pane is as wide as the longest text needs,
+so it never changes width; one restart on a change) and **Character** (the **Voice** knob, large and
+centre-origin like Pan: `pan_knob_control_ui`, neutral in the middle, the arc drawn from there,
+double-click resets to the middle; one large knob's width, 28 px, of gap, then Humanize, Vibrato and
+Hold as `label_knob_row_with` rows, small knobs at the right).
 
 ## `src/ui/` beyond the five regions
 

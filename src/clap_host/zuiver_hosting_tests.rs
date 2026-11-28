@@ -71,6 +71,10 @@ fn a_tone_through_zuiver_shows_the_pitch_heard_and_the_one_it_is_moved_to() {
         .unwrap()
         .value
         .set(ONLY_A);
+    crate::effects::find_control(&controls, "MIDI")
+        .unwrap()
+        .value
+        .set(0.0);
     play(&mut effect, &voice(225.0, RATE as usize * 2), None);
     let r = readouts(&mut effect)
         .zuiver()
@@ -78,6 +82,29 @@ fn a_tone_through_zuiver_shows_the_pitch_heard_and_the_one_it_is_moved_to() {
     assert!(r.voiced, "{r:?}");
     assert!((r.heard_hz - 225.0).abs() < 3.0, "heard {}", r.heard_hz);
     assert!((r.output_hz - 220.0).abs() < 1.0, "output {}", r.output_hz);
+}
+
+#[test]
+fn from_midi_with_nothing_played_moves_the_voice_to_no_note() {
+    let (mut effect, controls) = effect();
+    crate::effects::find_control(&controls, "Notes")
+        .unwrap()
+        .value
+        .set(ONLY_A);
+    assert_eq!(
+        crate::effects::find_control(&controls, "MIDI")
+            .unwrap()
+            .value
+            .get(),
+        1.0,
+        "From midi is the default"
+    );
+    play(&mut effect, &voice(225.0, RATE as usize * 2), None);
+    let r = readouts(&mut effect)
+        .zuiver()
+        .expect("the readout is polled");
+    assert!(r.voiced, "{r:?}");
+    assert_eq!(r.output_hz, 0.0, "no target, so no correction: {r:?}");
 }
 
 #[test]

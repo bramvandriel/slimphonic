@@ -63,9 +63,9 @@ decisions: `docs/design-notes.md`, "Zuiver pitch-correct".
 
 | File (`src/`) | Owns |
 |---|---|
-| `lib.rs` | The ten parameters (ids are saved state, never reorder; Notes is a stepped 12-bit pitch-class mask; Linger is 0 to 2000 ms, default 250, from 1990 on "Latch"; state version 2, a version 1 blob (Linger in sixteenths) is refused), `Shared` (atomics the main-thread callbacks touch), the CLAP entry points: state, `clap.latency` (per Mode), `clap.note-ports`, the readouts extension, the sleep answer. |
+| `lib.rs` | The ten parameters (ids are saved state, never reorder; Notes is a stepped 12-bit pitch-class mask; Linger is 0 to 2000 ms, default 250, from 1990 on "Latch"; Glide (was Speed) is the time to the note, Voice (was Character) the formant shift; with MIDI On and nothing held, lingering or latched nothing is corrected (no fallback to Notes; MIDI Off is the Notes set); state version 2, a version 1 blob (Linger in sixteenths) is refused), `Shared` (atomics the main-thread callbacks touch), the CLAP entry points: state, `clap.latency` (per Mode), `clap.note-ports`, the readouts extension, the sleep answer. |
 | `engine.rs` | `Engine`: tracker, `Follow`, `Correction`, `MidiTargets`, ring and the Mode's shifter, all allocated in `new` (from `activate`); `process_staged` cuts a block into chunks. |
-| `correction.rs` | Pure per-estimate glide: Speed, Humanize, Vibrato (3 Hz centre/wobble split), Hold, Amount, the ratio clamp (Fast +-400 cents, `FAST_MAX_CENTS`). |
+| `correction.rs` | Pure per-estimate glide: Glide (was Speed), Humanize, Vibrato (3 Hz centre/wobble split), Hold, Amount, the ratio clamp (Fast +-400 cents, `FAST_MAX_CENTS`). |
 | `midi_targets.rs` | The played notes as the target set: held chord, Linger in milliseconds per note, counted in frames rendered (never the tempo), Latch; clears at stop, start, seek (more than 1/16 beat off the expected advance, the only use of the transport; a loop wrap clears nothing) and MIDI Off, after the block's events; `is_idle`; the readout masks. |
 | `ring.rs` | `EstimateRing`: one `(ratio, f0, voiced, detected)` per estimate in a fixed power-of-two array; `shown(frame)` is what the readout reads. |
 | `readouts.rs` | The plain atomics behind `com.slimphonic.zuiver.readouts`. |
@@ -103,8 +103,8 @@ Known limits, for a maintainer not to rediscover:
   `crates/stretch/src/pitch/tests.rs`; reading a narrow formant off sparse harmonics, dB
   interpolation was worse). It smears quick note changes. A loud burst right after a phrase is not
   bit-transparent until a quiet gap (about +2.7 dB residual; a quiet consonant is within 0.53 dB).
-- Character above 0 in Fast colours the sound: a comb of about +-3 dB at +6 (0.5 dB at +3).
-- At the default Vibrato 100 only the slow centre (3 Hz split) is corrected, so Speed below about
+- Voice (was Character) above 0 in Fast colours the sound: a comb of about +-3 dB at +6 (0.5 dB at +3).
+- At the default Vibrato 100 only the slow centre (3 Hz split) is corrected, so Glide below about
   150 ms changes little: an open design question for the owner (Backlog, "M4").
 
 ## The Slim Piano: its sounds

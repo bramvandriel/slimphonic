@@ -1,7 +1,8 @@
 //! The Zuiver pitch-correct editor panel. The Notes pane holds the Fixed / From
-//! midi choice, a one-octave keyboard (lit = a target; it also shows the notes played into the
-//! effect) with a semitone scale under it carrying two triangles (the pitch heard and the pitch
-//! Zuiver holds it to), and the Speed, Amount and Linger knobs. Below, Mode and Feel.
+//! midi choice, a one-octave keyboard of twelve equal columns with a semitone row under it
+//! carrying two triangles (the pitch heard and the pitch Zuiver holds it to), and the Glide,
+//! Amount and Linger knobs. The keyboard shows what the choice selects: the Fixed set (and
+//! edits it), or the notes played into the effect. Below, Mode and Character.
 //!
 //! The panel takes a read-only [`ZuiverView`] and returns [`ZuiverAction`]s for the note set;
 //! the knobs and pills write their controls like every other panel's (one undo step per gesture
@@ -15,38 +16,39 @@ use super::panel_probe::{
     invisible_probe, probe_controls_from, probe_effect_slot, PerScale, MEASURED_SIZE_SAFETY_MARGIN,
     PROBE_SALT,
 };
-use super::widgets::text_width;
 use super::widgets::{
-    control_choice_pill, dynamics_knob_sized, key_centre_x, label_knob_row_width,
-    label_knob_row_with, ms_time_format, piano_strip_hinted, pill_width_for, titled_pane,
-    widget_state_scope_why, KeyLabels, KnobFormat, KnobSize, WidgetState, PANEL_ROW_GAP,
+    control_choice_pill, dynamics_knob_sized, equal_column_piano, equal_column_scale_row,
+    knob_column, label_knob_row_width, label_knob_row_with, ms_time_format, pan_knob_control_ui,
+    pane_horizontal_margins, pill_width_for, titled_pane, titled_pane_inner_width,
+    widget_state_scope_why, with_full_name, KnobFormat, KnobSize, WidgetState, PANEL_ROW_GAP,
     PERCENT_FORMAT,
 };
+use super::widgets::{text_width, KNOB_SPACING};
 use crate::effects;
 use crate::effects::find_control as find;
 use crate::plugin_readouts::ZuiverReadout;
 
 /// The keyboard: one octave from C4, so a key's pitch class is its note minus the first.
-const KEYS: std::ops::RangeInclusive<u8> = FIRST_KEY..=FIRST_KEY + 11;
 const FIRST_KEY: u8 = 60;
-const KEYBOARD_SIZE: egui::Vec2 = egui::vec2(168.0, 40.0);
-/// The semitone scale under the keyboard: the ticks that join each key to its cell, the twelve
-/// equal cells, then the triangles hanging below them.
-const SCALE_TICK_HEIGHT: f32 = 6.0;
-const SCALE_CELL_HEIGHT: f32 = 6.0;
+/// The piano: twelve equal columns of 14 px, 44 px tall.
+const KEYBOARD_SIZE: egui::Vec2 = egui::vec2(168.0, 44.0);
+/// The semitone row under the piano, with the two triangles inside it.
+const SCALE_ROW_HEIGHT: f32 = 12.0;
 const TRIANGLE_SIZE: egui::Vec2 = egui::vec2(8.0, 6.0);
-/// The scale's lines are the weak text colour, this much of it.
-const SCALE_LINE_SHARE: f32 = 0.6;
-/// The three main knobs; the label column is `KNOB_COLUMN` knobs wide.
-const KNOB: KnobSize = KnobSize::M;
-/// The rows of the Feel pane.
+/// The triangles' base stands this far over the row's bottom.
+const TRIANGLE_LIFT: f32 = 3.0;
+/// The knobs of the Notes pane and Voice; the label column is `KNOB_COLUMN` knobs wide.
+const KNOB: KnobSize = KnobSize::L;
+/// The rows of the Character pane.
 const ROW_KNOB: KnobSize = KnobSize::S;
 /// At least this many knobs wide (the column's floor), and room beside the widest label.
-const KNOB_COLUMN: f32 = 2.4;
+const KNOB_COLUMN: f32 = 2.0;
 const KNOB_LABEL_ROOM: f32 = 10.0;
+/// Between Voice and the rows beside it: one large knob.
+const VOICE_ROWS_GAP: f32 = KnobSize::L.px();
+/// The longest latency text, which the Mode pane's width is measured for.
+const WIDEST_LATENCY_TEXT: &str = "latency 107 ms";
 
-/// How much of the target colour the Notes set keeps while played notes show over it.
-const DIMMED_TARGET_SHARE: f32 = 0.4;
 /// A latched chord is steady but a little under a held key.
 const LATCHED_SHARE: f32 = 0.8;
 
@@ -62,8 +64,8 @@ const FROM_MIDI_LABEL: &str = "From midi";
 const LINGER_MAX_MS: f32 = 2000.0;
 const LINGER_LATCH_FROM_MS: f32 = 1990.0;
 
-const SPEED_FORMAT: KnobFormat = ms_time_format(0, 0.0);
-const CHARACTER_FORMAT: KnobFormat = KnobFormat::Raw {
+const GLIDE_FORMAT: KnobFormat = ms_time_format(0, 0.0);
+const VOICE_FORMAT: KnobFormat = KnobFormat::Raw {
     decimals: 1,
     suffix: " st",
 };
@@ -199,38 +201,67 @@ pub(crate) fn draw_zuiver_panel(
     let mut actions = Vec::new();
     let rect = ui
         .vertical(|ui| {
-            titled_pane(ui, "Notes", 0.0, None, |ui| {
+            let (notes, ()) = titled_pane(ui, "Notes", 0.0, None, |ui| {
                 actions = draw_notes_row(ui, c, salt, view);
             });
-            pane_row(ui, c, salt, view, &[draw_mode_pane, draw_feel_pane]);
+            pane_row(
+                ui,
+                c,
+                salt,
+                view,
+                notes.width(),
+                &[draw_mode_pane, draw_character_pane],
+            );
         })
         .response
         .rect;
     (rect.size(), actions)
 }
 
-type PaneFn = fn(&mut egui::Ui, &[effects::EffectControl], usize, &ZuiverView, f32) -> egui::Rect;
+/// What a pane in the lower row is told: its height (the tallest's) and, for the last one, the
+/// width that fills the row.
+#[derive(Clone, Copy)]
+struct PaneSlot {
+    height: f32,
+    width: Option<f32>,
+}
+
+type PaneFn =
+    fn(&mut egui::Ui, &[effects::EffectControl], usize, &ZuiverView, PaneSlot) -> egui::Rect;
 
 /// `panes` side by side, all as tall as the tallest (measured on fixture controls, never the
-/// live ones).
+/// live ones), the last as wide as it takes to end where the Notes pane (`total` wide) ends.
 fn pane_row(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     view: &ZuiverView,
+    total: f32,
     panes: &[PaneFn],
 ) {
     let mut probe = invisible_probe(ui, ("zuiver_probe", panes.len()));
     probe.set_invisible();
     let fixture = probe_controls();
     let probe_salt = salt.wrapping_add(PROBE_SALT);
-    let height = panes
+    let natural: Vec<egui::Rect> = panes
         .iter()
-        .map(|pane| pane(&mut probe, &fixture, probe_salt, view, 0.0).height())
-        .fold(0.0, f32::max);
+        .map(|pane| {
+            let slot = PaneSlot {
+                height: 0.0,
+                width: None,
+            };
+            pane(&mut probe, &fixture, probe_salt, view, slot)
+        })
+        .collect();
+    let height = natural.iter().map(|r| r.height()).fold(0.0, f32::max);
+    let gap = ui.spacing().item_spacing.x;
+    let mut used = 0.0;
     ui.horizontal(|ui| {
-        for pane in panes {
-            pane(ui, c, salt, view, height);
+        for (i, pane) in panes.iter().enumerate() {
+            let last = i + 1 == panes.len();
+            let width = last.then(|| (total - used).max(natural[i].width()));
+            let rect = pane(ui, c, salt, view, PaneSlot { height, width });
+            used += rect.width() + gap;
         }
     });
 }
@@ -258,9 +289,8 @@ fn draw_notes_row(
         actions.extend(draw_source_pills(ui, c));
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let keyboard = egui::Rect::from_min_size(ui.cursor().min, KEYBOARD_SIZE);
             actions.extend(draw_keyboard(ui, salt, view));
-            draw_semitone_scale(ui, keyboard, view);
+            draw_semitone_row(ui, view);
         });
         draw_notes_knobs(ui, c, salt, view);
     });
@@ -282,36 +312,35 @@ fn draw_source_pills(ui: &mut egui::Ui, c: &[effects::EffectControl]) -> Option<
         }
         control_choice_pill(ui, midi, 1, FROM_MIDI_LABEL, width).on_hover_text(
             "The notes played into this effect are the targets while they are held, and for \
-             the Linger time after. With nothing played, the keyboard's notes",
+             the Linger time after. With nothing played, nothing is corrected",
         );
     });
     action
 }
 
-/// The one-octave strip over the note set. A key is lit when its note is a target; a played
-/// note shows over it in the colour of the piano roll's notes, a lingering one fading by its
-/// share, a latched chord steady, and the set dims behind them.
+/// The one-octave piano. With Fixed it shows the note set, lit, and edits it; with From midi it
+/// shows only what the notes played into the effect select (a held key at full strength, a
+/// lingering one fading by its share, a latched chord steady) and takes no clicks.
 fn draw_keyboard(ui: &mut egui::Ui, salt: usize, view: &ZuiverView) -> Vec<ZuiverAction> {
     let target = ui.visuals().selection.bg_fill;
     let played = crate::theme::palette().midi_clip_fill;
-    let target_share = if view.plays_along() {
-        DIMMED_TARGET_SHARE
+    let tint = |note: u8| key_tint(view, note, target, played);
+    let hint = if view.midi_on {
+        "The keys lit are the notes played into this effect: held, lingering or latched. They \
+         are the targets; the keyboard cannot be clicked. Choose Fixed to set the notes"
     } else {
-        1.0
+        "Click a key to turn its note on or off, right-click to take it out. Lit keys are the \
+         notes the voice is pulled to."
     };
-    let tint = |note: u8| key_tint(view, note, target, played, target_share);
-    let out = piano_strip_hinted(
+    let out = equal_column_piano(
         ui,
         egui::Id::new((salt, "zuiver_keyboard")),
         KEYBOARD_SIZE.x,
         KEYBOARD_SIZE.y,
-        KEYS,
-        None,
-        false,
+        FIRST_KEY,
+        !view.midi_on,
         &tint,
-        "Click a key to turn its note on or off, right-click to take it out. Lit keys are the \
-         notes the voice is pulled to.",
-        KeyLabels::PitchClass,
+        hint,
     );
     let pitch_class = |note: u8| (note - FIRST_KEY) % 12;
     let mut actions = Vec::new();
@@ -324,99 +353,68 @@ fn draw_keyboard(ui: &mut egui::Ui, salt: usize, view: &ZuiverView) -> Vec<Zuive
     actions
 }
 
-/// What `note`'s key is blended toward, and by how much.
+/// What `note`'s key is blended toward, and by how much: with From midi the played notes only,
+/// with Fixed the set only.
 fn key_tint(
     view: &ZuiverView,
     note: u8,
     target: egui::Color32,
     played: egui::Color32,
-    target_share: f32,
 ) -> Option<(egui::Color32, f32)> {
     let pc = usize::from((note - FIRST_KEY) % 12);
-    if let Some(r) = view.live() {
+    if view.midi_on {
+        let r = view.live()?;
         if r.held >> pc & 1 != 0 {
             return Some((played, 1.0));
         }
         if r.latched >> pc & 1 != 0 {
             return Some((played, LATCHED_SHARE));
         }
-        if r.lingering[pc] > 0 {
-            return Some((played, f32::from(r.lingering[pc]) / 255.0));
-        }
+        return (r.lingering[pc] > 0).then(|| (played, f32::from(r.lingering[pc]) / 255.0));
     }
-    (view.notes >> pc & 1 != 0).then_some((target, target_share))
+    (view.notes >> pc & 1 != 0).then_some((target, 1.0))
 }
 
-/// Under the `keyboard`: twelve equal cells, one semitone each, a tick joining each key to its
-/// cell (the keys are not evenly spaced, the cells are, so a pitch between two notes reads
-/// true), and the two triangles. The dim one is the pitch heard, the bright one the pitch the
-/// voice is held to now; both are fed from the readout as it comes, with no easing.
-fn draw_semitone_scale(ui: &mut egui::Ui, keyboard: egui::Rect, view: &ZuiverView) {
-    let total = SCALE_TICK_HEIGHT + SCALE_CELL_HEIGHT + TRIANGLE_SIZE.y;
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(KEYBOARD_SIZE.x, total), egui::Sense::hover());
-    let painter = ui.painter();
-    let cell = rect.width() / 12.0;
-    let line = egui::Stroke::new(
-        1.0_f32,
-        ui.visuals()
-            .weak_text_color()
-            .gamma_multiply(SCALE_LINE_SHARE),
-    );
-    let cells_top = rect.top() + SCALE_TICK_HEIGHT;
-    let cells_bottom = cells_top + SCALE_CELL_HEIGHT;
-    for pc in 0..12u8 {
-        let cell_centre = rect.left() + (f32::from(pc) + 0.5) * cell;
-        let key_centre = keyboard.left() + key_centre_x(FIRST_KEY + pc, &KEYS, KEYBOARD_SIZE.x);
-        painter.line_segment(
-            [
-                egui::pos2(key_centre, rect.top()),
-                egui::pos2(cell_centre, cells_top),
-            ],
-            line,
-        );
-    }
-    for edge in 0..=12 {
-        let x = rect.left() + edge as f32 * cell;
-        painter.line_segment(
-            [egui::pos2(x, cells_top), egui::pos2(x, cells_bottom)],
-            line,
-        );
-    }
-    painter.line_segment(
-        [
-            egui::pos2(rect.left(), cells_bottom),
-            egui::pos2(rect.right(), cells_bottom),
-        ],
-        line,
-    );
-    let voiced = view.readout.filter(|r| r.voiced);
+/// Under the piano: the semitone row of twelve equal columns and, inside it, the two
+/// triangles. The dim one is the pitch heard, the bright one the pitch the voice is held to
+/// now; both are fed from the readout as it comes, with no easing.
+fn draw_semitone_row(ui: &mut egui::Ui, view: &ZuiverView) {
+    let row = equal_column_scale_row(ui, KEYBOARD_SIZE.x, SCALE_ROW_HEIGHT, FIRST_KEY);
+    let painter = ui.painter_at(row);
+    let column = row.width() / 12.0;
+    let base = row.bottom() - TRIANGLE_LIFT;
     let triangle = |hz: f32, color: egui::Color32| {
         if let Some(at) = semitone_position(hz) {
-            let x = rect.left() + (at + 0.5) * cell;
+            let x = row.left() + (at + 0.5) * column;
             let half = TRIANGLE_SIZE.x / 2.0;
             painter.add(egui::Shape::convex_polygon(
                 vec![
-                    egui::pos2(x, cells_bottom),
-                    egui::pos2(x + half, cells_bottom + TRIANGLE_SIZE.y),
-                    egui::pos2(x - half, cells_bottom + TRIANGLE_SIZE.y),
+                    egui::pos2(x, base - TRIANGLE_SIZE.y),
+                    egui::pos2(x + half, base),
+                    egui::pos2(x - half, base),
                 ],
                 color,
                 egui::Stroke::NONE,
             ));
         }
     };
-    if let Some(r) = voiced {
+    if let Some(r) = view.readout.filter(|r| r.voiced) {
         triangle(r.heard_hz, ui.visuals().weak_text_color());
         triangle(r.output_hz, ui.visuals().selection.bg_fill);
     }
-    response.on_hover_text(
+    ui.interact(
+        row,
+        ui.id().with("zuiver_semitone_row"),
+        egui::Sense::hover(),
+    )
+    .on_hover_text(
         "Twelve equal steps, one per note, all octaves folded. The grey triangle is the pitch \
          heard; the bright one is where Zuiver holds the voice now",
     );
 }
 
-/// One knob of the panel for the param `name`, labelled `label`, with its hover text.
+/// One knob of the panel for the param `name`, labelled `label`, with its hover text. A
+/// `bipolar` one is drawn from its centre, like Pan.
 fn knob(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -424,11 +422,22 @@ fn knob(
     (name, label): (&str, &str),
     format: KnobFormat,
     hover: &str,
+    bipolar: bool,
 ) {
     // A column as wide as its label, so no label wraps onto a second line.
     let width = text_width(ui, label, egui::TextStyle::Body) + KNOB_LABEL_ROOM;
     let column = (width / KNOB.px()).max(KNOB_COLUMN);
-    if let Some(response) = dynamics_knob_sized(ui, c, salt, name, label, KNOB, format, column) {
+    let response = if bipolar {
+        find(c, name).map(|control| {
+            let response = knob_column(ui, label, KNOB.px() * column, |ui| {
+                pan_knob_control_ui(ui, egui::Id::new((salt, name)), control, KNOB, format)
+            });
+            with_full_name(response, label)
+        })
+    } else {
+        dynamics_knob_sized(ui, c, salt, name, label, KNOB, format, column)
+    };
+    if let Some(response) = response {
         response.on_hover_text(hover);
     }
 }
@@ -443,11 +452,12 @@ fn draw_notes_knobs(
         ui,
         c,
         salt,
-        ("Speed", "Speed"),
-        SPEED_FORMAT,
-        "Speed: how long the pitch takes to cover 95% of the way to the note. Low is the \
-         hard-tune sound, which is Fast mode's: Precise smears changes shorter than about \
-         21 ms",
+        ("Glide", "Glide"),
+        GLIDE_FORMAT,
+        "Glide: the time the voice takes to reach the note, to cover 95% of the way: higher \
+         is slower. 0 is the hard-tune sound, which is Fast mode's: Precise smears changes \
+         shorter than about 21 ms",
+        false,
     );
     knob(
         ui,
@@ -456,6 +466,7 @@ fn draw_notes_knobs(
         ("Amount", "Amount"),
         PERCENT_FORMAT,
         "Amount: the share of the correction applied",
+        false,
     );
     widget_state_scope_why(
         ui,
@@ -470,27 +481,36 @@ fn draw_notes_knobs(
                 LINGER_FORMAT,
                 "Linger: how long a released MIDI note stays a target, in milliseconds. At \
                  the top, Latch: the last chord stays until the next note",
+                false,
             );
         },
     );
 }
 
+/// Mode: Fast and Precise side by side, the latency under them. The pane is as wide as the
+/// longest latency text needs, so it keeps its width whatever it reads.
 fn draw_mode_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     _salt: usize,
     view: &ZuiverView,
-    height: f32,
+    slot: PaneSlot,
 ) -> egui::Rect {
-    let width = pill_width_for(ui, &["Fast", "Precise"]);
-    titled_pane(ui, "Mode", height, None, |ui| {
+    let width = pill_width_for(ui, &["Fast", "Precise"]).ceil();
+    // A pane's content spaces its items by `KNOB_SPACING`.
+    let pills = 2.0 * width + KNOB_SPACING;
+    let content = pills.max(text_width(ui, WIDEST_LATENCY_TEXT, egui::TextStyle::Body));
+    let outer = titled_pane_inner_width(ui, "Mode", content) + pane_horizontal_margins();
+    titled_pane(ui, "Mode", slot.height, Some(outer), |ui| {
         if let Some(mode) = find(c, "Mode") {
             let hover = format!(
                 "Fast: to sing through, about {FAST_LATENCY_MS} ms. Precise: for a recorded \
                  vocal, about {PRECISE_LATENCY_MS} ms. A change restarts the plugin."
             );
-            control_choice_pill(ui, mode, 0, "Fast", width).on_hover_text(&hover);
-            control_choice_pill(ui, mode, 1, "Precise", width).on_hover_text(&hover);
+            ui.horizontal(|ui| {
+                control_choice_pill(ui, mode, 0, "Fast", width).on_hover_text(&hover);
+                control_choice_pill(ui, mode, 1, "Precise", width).on_hover_text(&hover);
+            });
         }
         match view.latency_ms {
             Some(ms) => ui.weak(format!("latency {ms:.0} ms")),
@@ -500,19 +520,19 @@ fn draw_mode_pane(
     .0
 }
 
-/// Feel: Voice (the Character knob) with its label above, and Humanize, Vibrato and Hold as
-/// rows with their labels at the left.
-fn draw_feel_pane(
+/// Character: Voice with its label above, a gap, and Humanize, Vibrato and Hold as rows with
+/// their labels at the left.
+fn draw_character_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     _view: &ZuiverView,
-    height: f32,
+    slot: PaneSlot,
 ) -> egui::Rect {
     let rows: [(&str, &str); 3] = [
         (
             "Humanize",
-            "Humanize: on a note held past 150 ms, Speed slows down, up to four times slower \
+            "Humanize: on a note held past 150 ms, Glide slows down, up to four times slower \
              at 100%",
         ),
         (
@@ -529,17 +549,19 @@ fn draw_feel_pane(
     ];
     let labels = rows.map(|(name, _)| name);
     let row_width = label_knob_row_width(ui, &labels, ROW_KNOB);
-    titled_pane(ui, "Feel", height, None, |ui| {
+    titled_pane(ui, "Character", slot.height, slot.width, |ui| {
         ui.horizontal_top(|ui| {
             knob(
                 ui,
                 c,
                 salt,
-                ("Character", "Voice"),
-                CHARACTER_FORMAT,
-                "Character: the formant only, the pitch is unchanged. -3 deeper, +3 lighter, \
-                 +5 smaller (-6 to +6 semitones)",
+                ("Voice", "Voice"),
+                VOICE_FORMAT,
+                "Voice: the formant only, the pitch is unchanged. -3 deeper, +3 lighter, +5 \
+                 smaller (-6 to +6 semitones). The middle is the voice as sung",
+                true,
             );
+            ui.add_space(VOICE_ROWS_GAP);
             ui.vertical(|ui| {
                 for (name, hover) in rows {
                     let Some(control) = find(c, name) else {
@@ -566,14 +588,14 @@ fn draw_feel_pane(
 /// The panel's non-linear knobs by param name, for
 /// `effects_ui::panel_knob_formats`; must match the knobs drawn above.
 pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
-    (name == "Speed").then_some(SPEED_FORMAT)
+    (name == "Glide").then_some(GLIDE_FORMAT)
 }
 
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: PerScale<egui::Vec2> = PerScale::new();
     MEASURED.measure(|ui| {
         // The widest state: the longest latency text. Nothing else changes the size: the
-        // keyboard, the scale and the knobs are fixed.
+        // keyboard, the row and the knobs are fixed.
         let slot = probe_effect_slot("Zuiver", probe_controls());
         slot.latency.store(
             PRECISE_LATENCY_MS * 48,
@@ -589,12 +611,12 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
 fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
         ("Notes", 0.0, 4095.0, 1717.0),
-        ("Speed", 0.0, 400.0, 25.0),
+        ("Glide", 0.0, 400.0, 25.0),
         ("Amount", 0.0, 100.0, 100.0),
         ("Humanize", 0.0, 100.0, 0.0),
         ("Vibrato", 0.0, 100.0, 100.0),
         ("Hold", 0.0, 100.0, 30.0),
-        ("Character", -6.0, 6.0, 0.0),
+        ("Voice", -6.0, 6.0, 0.0),
         ("MIDI", 0.0, 1.0, 1.0),
         ("Linger", 0.0, LINGER_MAX_MS, 250.0),
         ("Mode", 0.0, 1.0, 0.0),
