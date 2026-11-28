@@ -80,6 +80,11 @@ impl<T> Mailbox<T> {
         (!value.is_null()).then(|| unsafe { Box::from_raw(value) })
     }
 
+    /// Whether an offer waits to be taken. Wait-free.
+    pub fn has_offer(&self) -> bool {
+        !self.incoming.load(Ordering::Acquire).is_null()
+    }
+
     /// Consumer: hands back the value a successful `take` replaced, to be
     /// dropped by `collect_retired`. Call only right after a successful
     /// `take`, which guaranteed `retired` was empty.

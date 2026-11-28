@@ -19,7 +19,7 @@ fn noise() -> Vec<u8> {
 }
 
 /// A Sampler on cubic interpolation with `voices` polyphony and the Envelope off.
-fn sampler(voices: u32) -> TestPlugin {
+pub(crate) fn sampler(voices: u32) -> TestPlugin {
     let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
     assert!(plugin.load(&noise()));
     plugin.flush_values(&[
@@ -33,20 +33,36 @@ fn sampler(voices: u32) -> TestPlugin {
     plugin
 }
 
-/// `blocks` blocks of `keys` struck at frame 0 of the first, sleeping `pause_ms` between
-/// blocks; the interleaved output.
-fn render(plugin: &TestPlugin, keys: &[i16], blocks: usize, pause_ms: u64) -> Vec<f32> {
+/// `blocks` blocks of `keys` struck at frame 0 of the first and `later` keys struck at frame 0
+/// of their own block, sleeping `pause_ms` between blocks; the interleaved output.
+fn render(
+    plugin: &TestPlugin,
+    keys: &[i16],
+    later: &[(usize, i16)],
+    blocks: usize,
+    pause_ms: u64,
+) -> Vec<f32> {
     let on: Vec<TimedEvent> = keys.iter().map(|&k| TimedEvent::On(0, k, 1.0)).collect();
     let first = EventList::new(&on);
     let none = EventList::new(&[]);
     let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
     let mut out = Vec::with_capacity(blocks * BLOCK * 2);
     for block in 0..blocks {
+        let struck: Vec<TimedEvent> = later
+            .iter()
+            .filter(|(at, _)| *at == block)
+            .map(|&(_, k)| TimedEvent::On(0, k, 1.0))
+            .collect();
+        let events = EventList::new(&struck);
         plugin.process_events(
             None,
             &mut l,
             &mut r,
-            if block == 0 { &first } else { &none },
+            match block {
+                0 => &first,
+                _ if !struck.is_empty() => &events,
+                _ => &none,
+            },
         );
         out.extend(l.iter().zip(&r).flat_map(|(&a, &b)| [a, b]));
         if pause_ms > 0 {
@@ -66,7 +82,7 @@ fn differing_blocks(a: &[f32], b: &[f32]) -> Vec<usize> {
 }
 
 /// The host's Export switch: `clap.render` set to offline.
-fn go_offline(plugin: &TestPlugin) {
+pub(crate) fn go_offline(plugin: &TestPlugin) {
     let ptr = plugin.ptr();
     unsafe {
         let ext = ((*ptr).get_extension)(ptr, CLAP_EXT_RENDER.as_ptr().cast());
@@ -78,9 +94,17 @@ fn go_offline(plugin: &TestPlugin) {
     }
 }
 
+/// The cutoff of the band-limited copy the plugin renders with, and how many builds it took.
+fn band_and_builds(plugin: &TestPlugin) -> (Option<f32>, u64) {
+    // SAFETY: the test thread is the only one processing this instance.
+    let audio = unsafe { Plugin::audio_of(plugin.ptr()) };
+    (audio.current_key().1, audio.installed_builds)
+}
+
 /// An offline render (Export) waits for the build it asked for, so two runs of one chord on
-/// cubic interpolation are the same bits however fast each goes: pace is the only difference
-/// here (the pre-fix cubic path switched to the band-limited copy at whatever block the worker
+/// cubic interpolation, a higher note struck mid-render (a second request), are the same bits
+/// however fast each goes, and both really switched to the band-limited copy: pace is the
+/// only difference here (the pre-fix cubic path switched to the band-limited copy at whatever block the worker
 /// finished, 7 000 samples apart over a second of a 64-note chord).
 #[test]
 fn an_offline_render_is_the_same_bits_at_any_pace() {
@@ -92,12 +116,21 @@ fn an_offline_render_is_the_same_bits_at_any_pace() {
         let (fast, slow) = (sampler(voices), sampler(voices));
         go_offline(&fast);
         go_offline(&slow);
-        let (a, b) = (render(&fast, &keys, 100, 0), render(&slow, &keys, 100, 2));
+        // A note above every key of the chord: it needs a lower cutoff than any of them.
+        let later = [(40, 120i16)];
+        let (a, b) = (
+            render(&fast, &keys, &later, 100, 0),
+            render(&slow, &keys, &later, 100, 2),
+        );
         assert_eq!(
             differing_blocks(&a, &b),
             Vec::<usize>::new(),
             "{voices} voices, {} keys",
             keys.len()
         );
+        let (fast_band, fast_builds) = band_and_builds(&fast);
+        assert!(fast_band.is_some(), "the band-limited copy was installed");
+        assert_eq!(band_and_builds(&slow), (fast_band, fast_builds));
+        assert!(fast_builds >= 2, "the later note's request was built too");
     }
 }

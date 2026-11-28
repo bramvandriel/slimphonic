@@ -802,6 +802,7 @@ const CALL_PROCESS: u8 = 7;
 /// the stream is never pumped, so only the render processes the probe.
 struct ProbeRig {
     app: crate::SlimphonicApp,
+    driver: crate::audio_backend::fake::FakeDriver,
     slot: Arc<crate::effects::EffectSlot>,
     hard_realtime: crate::effects::EffectControl,
     render_latency: crate::effects::EffectControl,
@@ -811,7 +812,7 @@ fn probe_rig() -> ProbeRig {
     use crate::audio::AudioEngine;
     use crate::audio_backend::fake::FakeBackend;
 
-    let (backend, _driver) = FakeBackend::new((48_000, 48_000));
+    let (backend, driver) = FakeBackend::new((48_000, 48_000));
     let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
     let mut app = crate::SlimphonicApp::new(egui::Context::default(), Some(engine), None);
     let idx = app.add_track(crate::InstrumentKind::Bus);
@@ -841,6 +842,7 @@ fn probe_rig() -> ProbeRig {
     track.effects.edit(|chain| chain.push(slot.clone()));
     ProbeRig {
         app,
+        driver,
         slot,
         hard_realtime,
         render_latency,
@@ -1075,4 +1077,113 @@ fn a_plugin_that_cannot_finish_its_restart_is_named_and_the_render_runs() {
     let end = audio.wait_render().expect("a render ran");
     end.result.expect("rendered").remove_files();
     assert_eq!(rig.app.restore_after_render(), None);
+}
+
+/// What the probe had logged each time the device stream was opened.
+type CallsAtOpen = Arc<std::sync::Mutex<Vec<Vec<u8>>>>;
+
+impl ProbeRig {
+    /// Records the probe's calls at every stream open from now on.
+    fn watch_stream_opens(&self) -> CallsAtOpen {
+        let seen = CallsAtOpen::default();
+        let (slot, log) = (self.slot.clone(), seen.clone());
+        self.driver.on_open(move || {
+            let state = slot
+                .save_state(None)
+                .and_then(crate::plugin_source::SavedPluginState::into_clap)
+                .expect("clap.state");
+            log.lock().unwrap().push(decode_probe_calls(&state));
+        });
+        seen
+    }
+
+    /// An export dialog rendering the probe's offline render into `out`.
+    fn start_export_render(&mut self, out: &std::path::Path) {
+        use crate::ui::export_ui::{ExportDialog, RenderRun, Stage};
+        let prep = self.app.prepare_render();
+        let mut job = self.job("export-order", prep.paced_by);
+        job.temp_dir = crate::audio::render_temp_dir(out);
+        let progress = self
+            .app
+            .audio
+            .as_mut()
+            .unwrap()
+            .begin_render(job)
+            .expect("the render starts");
+        let mut dlg = ExportDialog::new(&Default::default(), &self.app.export_context());
+        dlg.stage = Stage::Rendering(RenderRun {
+            progress,
+            start_beats: 0.0,
+            request: crate::export_pipeline::ExportRequest {
+                formats: Vec::new(),
+                sample_rate: 48_000,
+                dither: crate::export_pipeline::DitherMode::Off,
+                normalise: crate::export_pipeline::Normalise::Off,
+                tags: Default::default(),
+                out_dir: out.to_path_buf(),
+                name: "x".to_string(),
+                master: true,
+                stems: Vec::new(),
+            },
+            offline_plugins: true,
+            cancelling: false,
+            pass: None,
+        });
+        self.app.export_dialog = Some(dlg);
+    }
+}
+
+/// Removes the folder a test rendered into, whatever the test's end.
+struct RemoveOnDrop(std::path::PathBuf);
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The stream the render closed is reopened only after every plugin is back in real time: a
+/// live callback on the first block would meet a plugin still waiting for builds offline.
+fn assert_real_time_when_the_stream_opened(seen: &CallsAtOpen) {
+    let opens = seen.lock().unwrap();
+    assert_eq!(opens.len(), 1, "the stream reopened once");
+    assert_eq!(
+        opens[0].last(),
+        Some(&CALL_RENDER_REALTIME),
+        "the probe was still offline when the stream reopened: {:?}",
+        opens[0]
+    );
+}
+
+#[test]
+fn the_plugins_are_back_in_real_time_before_the_stream_reopens_for_a_finished_export() {
+    let out = RemoveOnDrop(std::env::temp_dir().join(format!(
+        "slimphonic-probe-export-order-{}",
+        std::process::id()
+    )));
+    let mut rig = probe_rig();
+    let seen = rig.watch_stream_opens();
+    rig.start_export_render(&out.0);
+    let started = std::time::Instant::now();
+    while matches!(
+        rig.app.export_dialog.as_ref().map(|d| &d.stage),
+        Some(crate::ui::export_ui::Stage::Rendering(_))
+    ) {
+        rig.app.poll_export();
+        assert!(started.elapsed().as_secs() < 60, "the render never ended");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_real_time_when_the_stream_opened(&seen);
+}
+
+#[test]
+fn the_plugins_are_back_in_real_time_before_the_stream_reopens_for_a_cancelled_export() {
+    let out = RemoveOnDrop(std::env::temp_dir().join(format!(
+        "slimphonic-probe-export-cancel-{}",
+        std::process::id()
+    )));
+    let mut rig = probe_rig();
+    let seen = rig.watch_stream_opens();
+    rig.start_export_render(&out.0);
+    assert!(rig.app.abandon_export());
+    assert_real_time_when_the_stream_opened(&seen);
 }

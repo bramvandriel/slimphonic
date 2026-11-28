@@ -89,6 +89,7 @@ impl AudioState {
             });
         }
         self.requested = None;
+        self.gave_up = None;
         self.voice_pool.set_sample_rate(self.sample_rate as f32);
         self.voice_pool_capacity = params.polyphony_limit();
         self.voice_pool.set_active_limit(self.voice_pool_capacity);

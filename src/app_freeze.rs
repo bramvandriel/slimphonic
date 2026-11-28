@@ -645,17 +645,15 @@ impl SlimphonicApp {
         let Some(run) = self.freeze.run.take() else {
             return;
         };
-        let Some(end) = self.audio.as_mut().and_then(|audio| audio.poll_render()) else {
+        let Some(ended) = self.audio.as_mut().and_then(|audio| audio.end_render()) else {
             self.freeze.run = Some(run);
             return;
         };
         // Judged before the plugins leave their offline mode.
         let edited = self.change_key() != run.generation;
-        if run.offline_plugins {
-            if let Some(note) = self.restore_after_render() {
-                self.status.warn(note);
-            }
-        }
+        let Some(end) = self.reopen_after_render(ended, run.offline_plugins) else {
+            return;
+        };
         if let Some(e) = &end.stream_error {
             self.status
                 .error(format!("The audio device could not be reopened: {e}"));
@@ -3154,5 +3152,67 @@ mod tests {
             (960_044, 2_279_684_120_802_790_349)
         );
         assert_eq!(r.app.project_map(), r.app.played_map());
+    }
+
+    /// The test probe as an effect, which logs the host's `clap.render` calls.
+    fn probe_slot() -> Arc<crate::effects::EffectSlot> {
+        let info = crate::clap_host::test_probe_tests::probe_info();
+        let (effect, controls) = crate::clap_host::instantiate(&info, 48_000, 512).expect("loads");
+        crate::effects::EffectSlot::new(
+            "Probe".to_string(),
+            crate::plugin_source::PluginSource::Clap {
+                path: info.path.clone(),
+                plugin_id: info.plugin_id.clone(),
+            },
+            controls,
+            effect,
+            None,
+        )
+    }
+
+    /// A freeze's render ends (or is cancelled): at the stream's reopening the probe's last
+    /// call is REALTIME (`CALL_RENDER_REALTIME`, the probe's code 5).
+    fn freeze_opens_stream_in_real_time(cancel: bool) {
+        const CALL_RENDER_REALTIME: u8 = 5;
+        let mut r = rig();
+        let slot = probe_slot();
+        r.handle().effects.edit(|slots| slots.push(slot.clone()));
+        let seen: Arc<std::sync::Mutex<Vec<Vec<u8>>>> = Arc::default();
+        let (watched, log) = (slot.clone(), seen.clone());
+        r.driver.on_open(move || {
+            let state = watched
+                .save_state(None)
+                .and_then(crate::plugin_source::SavedPluginState::into_clap)
+                .expect("clap.state");
+            log.lock()
+                .unwrap()
+                .push(crate::clap_host::test_probe_tests::decode_probe_calls(
+                    &state,
+                ));
+        });
+        r.app.begin_freeze(&[r.id], TapPoint::Dry);
+        assert!(r.app.freeze.is_running(), "{:?}", r.app.status.text());
+        if cancel {
+            r.app.freeze.run.as_ref().unwrap().progress.cancel();
+        }
+        finish(&mut r.app);
+        let opens = seen.lock().unwrap();
+        assert_eq!(opens.len(), 1, "the stream reopened once");
+        assert_eq!(
+            opens[0].last(),
+            Some(&CALL_RENDER_REALTIME),
+            "the probe was still offline when the stream reopened: {:?}",
+            opens[0]
+        );
+    }
+
+    #[test]
+    fn the_plugins_are_back_in_real_time_before_the_stream_reopens_for_a_finished_freeze() {
+        freeze_opens_stream_in_real_time(false);
+    }
+
+    #[test]
+    fn the_plugins_are_back_in_real_time_before_the_stream_reopens_for_a_cancelled_freeze() {
+        freeze_opens_stream_in_real_time(true);
     }
 }

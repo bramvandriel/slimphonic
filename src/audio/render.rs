@@ -599,6 +599,12 @@ pub enum RenderError {
     Failed(String),
 }
 
+/// A render that ended whose device stream is still closed (`AudioEngine::end_render`).
+pub struct EndedRender {
+    active: ActiveRender,
+    dropouts: DropoutSnapshot,
+}
+
 /// How a render ended (`AudioEngine::poll_render`).
 pub struct RenderEnd {
     pub result: Result<RenderedAudio, RenderError>,
@@ -1207,16 +1213,24 @@ impl AudioEngine {
         }
     }
 
-    /// Whether a render runs (until `poll_render` reported its end).
+    /// Whether a render runs (until `end_render` reported its end).
     pub fn is_rendering(&self) -> bool {
         self.active_render.is_some()
     }
 
-    /// GUI, once a frame while rendering: `None` while the render runs (or
-    /// none does); once it ended, brings the device stream back (playhead
-    /// where it was before the render, every plugin reset as by Stop) and
-    /// says how it went. A cancelled or failed render's file is removed.
+    /// Tests: both halves at once, `end_render` then `reopen_after_render`. The app calls them
+    /// itself, with the plugins switched back to real time in between.
+    #[cfg(test)]
     pub fn poll_render(&mut self) -> Option<RenderEnd> {
+        let ended = self.end_render()?;
+        Some(self.reopen_after_render(ended))
+    }
+
+    /// GUI, once a frame while rendering: `None` while the render runs (or none does); once it
+    /// ended, joins its thread and hands the transport back (playhead where it was before the
+    /// render, every plugin reset as by Stop), with the device stream still closed, so the
+    /// caller can put every plugin back in real-time mode before a live callback can run one.
+    pub fn end_render(&mut self) -> Option<EndedRender> {
         if !self
             .active_render
             .as_ref()?
@@ -1243,6 +1257,16 @@ impl AudioEngine {
         for ((_, delta), (_, before)) in dropouts.iter_mut().zip(active.dropouts_before) {
             *delta = delta.saturating_sub(before);
         }
+        Some(EndedRender { active, dropouts })
+    }
+
+    /// Reopens the device stream and says how the render went. A cancelled or failed render's file
+    /// is removed.
+    pub fn reopen_after_render(&mut self, ended: EndedRender) -> RenderEnd {
+        let EndedRender {
+            mut active,
+            dropouts,
+        } = ended;
         let stream_error = self
             .rebuild_stream(self.sample_rate, self.buffer_size_frames)
             .err();
@@ -1281,11 +1305,11 @@ impl AudioEngine {
                 "The render stopped unexpectedly.".to_string(),
             )),
         };
-        Some(RenderEnd {
+        RenderEnd {
             result,
             dropouts,
             stream_error,
-        })
+        }
     }
 
     /// Blocks until the running render ends, then `poll_render`'s result;

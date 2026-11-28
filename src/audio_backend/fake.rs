@@ -79,6 +79,8 @@ struct FakeDevice {
     relink_result: Relink,
     /// The `wait` of every `relink_outputs` call, in order.
     relinks: Vec<std::time::Duration>,
+    /// Runs at the start of every `open` (the device lock held: it must not call the driver).
+    on_open: Option<Box<dyn FnMut() + Send>>,
 }
 
 struct OpenStream {
@@ -119,6 +121,7 @@ impl FakeBackend {
             output_links: OutputLinks::Unchecked,
             relink_result: Relink::Unsupported,
             relinks: Vec::new(),
+            on_open: None,
         }));
         (
             Self {
@@ -170,6 +173,9 @@ impl AudioBackend for FakeBackend {
     ) -> Result<Box<dyn AudioStream>, String> {
         let mut device = self.device.lock_ignore_poison();
         device.requests.push(request);
+        if let Some(hook) = device.on_open.as_mut() {
+            hook();
+        }
         if let Some(message) = device.fail_next.take() {
             return Err(message);
         }
@@ -432,6 +438,11 @@ impl FakeDriver {
     /// Every stream request so far, in order.
     pub fn requests(&self) -> Vec<StreamRequest> {
         self.device.lock_ignore_poison().requests.clone()
+    }
+
+    /// Calls `hook` at the start of every stream `open`, to see what the app has done by then.
+    pub fn on_open(&self, hook: impl FnMut() + Send + 'static) {
+        self.device.lock_ignore_poison().on_open = Some(Box::new(hook));
     }
 
     /// Whether a stream is open on the device.

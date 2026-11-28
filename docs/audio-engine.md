@@ -135,10 +135,11 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   the master and every stem are quiet. A main pass that writes a master has one more tap,
   `TapPoint::PreClip`, filled by `render_master` at the meter point (only while rendering: a
   playback block copies nothing); the sink counts frames above `|x| > 1.0` in it, trimmed by
-  path plus chain latency (not the hard clip's delay), as `Overs` in file frames. `poll_render` (GUI, per frame) finishes:
+  path plus chain latency (not the hard clip's delay), as `Overs` in file frames. `end_render` (GUI, per frame) finishes:
   the render thread joined, render mode off, the transport stopped where
-  it was with every plugin reset, the device stream rebuilt, the dropout
-  counters' growth reported. Meanwhile the transport commands are
+  it was with every plugin reset; the app then switches every plugin back to real time
+  (`restore_after_render`) and only then `reopen_after_render` rebuilds the device stream and
+  reports the dropout counters' growth, so a live callback never meets an offline plugin. Meanwhile the transport commands are
   ignored, stream rebuilds refused, the watchdog stands aside,
   `is_playing` reads false and `playhead_beats` the return position, and
   `output_timing` isn't fed the render's synthetic times.

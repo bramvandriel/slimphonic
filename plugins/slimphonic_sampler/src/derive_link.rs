@@ -5,7 +5,7 @@
 use crate::derive::{quantize_cutoff_down, DeriveRequest, Derived, EditToggles, RATIO_ONE};
 
 /// How long an offline render waits for one build.
-const OFFLINE_BUILD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const OFFLINE_BUILD_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 use crate::params::Params;
 use crate::{AudioState, Shared};
 use resampling::{anti_alias_cutoff_hz, InterpolationQuality};
@@ -80,7 +80,9 @@ impl Shared {
             return;
         }
         let results = &self.derive.results;
-        let Some(new) = results.take().or_else(|| self.offline_build(audio)) else {
+        // Offline, the wait comes first: it retires a stale build itself, so whether a block
+        // waits never depends on what the worker had left in the slot.
+        let Some(new) = self.offline_build(audio).or_else(|| results.take()) else {
             return;
         };
         if new.request.generation == audio.asset_generation && Some(new.request) == audio.requested
@@ -136,22 +138,37 @@ impl Shared {
     /// An offline render (Export) waits here for the build it asked for, so the switch from the
     /// raw sample to the band-limited copy falls on the same block every time, not on whichever
     /// the worker happens to finish in. A build made for an older request is handed back and
-    /// the wait goes on; a worker that answers nothing in `OFFLINE_BUILD_WAIT` is given up on.
-    fn offline_build(&self, audio: &AudioState) -> Option<Box<Derived>> {
-        let wanted = audio
-            .requested
-            .filter(|w| w.generation == audio.asset_generation)?;
+    /// the wait goes on. It ends early when a sample swap is pending (which drops the request)
+    /// and, on a worker that answers nothing in `offline_wait`, for good: the request is
+    /// remembered as given up on, so only one block pays the bound. Only a build asked for
+    /// after the mode went offline is waited for, so a live block never sleeps.
+    fn offline_build(&self, audio: &mut AudioState) -> Option<Box<Derived>> {
+        let wanted = audio.requested.filter(|w| {
+            w.generation == audio.asset_generation
+                && audio.requested_offline
+                && audio.gave_up != Some(*w)
+        })?;
         if !self.render.is_offline() {
             return None;
         }
-        let deadline = std::time::Instant::now() + OFFLINE_BUILD_WAIT;
+        let deadline = std::time::Instant::now() + audio.offline_wait;
         while std::time::Instant::now() < deadline {
+            if self.swap.has_offer() {
+                return None;
+            }
             match self.derive.results.take() {
                 Some(new) if new.request == wanted => return Some(new),
                 Some(old) => self.derive.results.retire(old),
-                None => std::thread::sleep(std::time::Duration::from_micros(200)),
+                None => {
+                    #[cfg(test)]
+                    {
+                        audio.wait_sleeps += 1;
+                    }
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                }
             }
         }
+        audio.gave_up = Some(wanted);
         None
     }
 
@@ -194,6 +211,7 @@ impl Shared {
         if wanted == have {
             // Already rendering it; a build still in flight is now stale.
             audio.requested = None;
+            audio.gave_up = None;
             return;
         }
         if audio.requested == Some(want) {
@@ -207,6 +225,8 @@ impl Shared {
         *slot = Some(want);
         drop(slot);
         audio.requested = Some(want);
+        audio.requested_offline = self.render.is_offline();
+        audio.gave_up = None;
         if let Some(worker) = self.worker_thread.get() {
             worker.unpark();
         }

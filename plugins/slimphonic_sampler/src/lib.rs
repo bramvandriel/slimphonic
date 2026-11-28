@@ -211,6 +211,18 @@ struct AudioState {
     /// The request last left for the worker and not yet satisfied; a build
     /// is installed only if it matches.
     requested: Option<DeriveRequest>,
+    /// Whether `requested` was asked for while the render mode was already offline: only such
+    /// a build is waited for (a build asked for live may still be in flight when a render
+    /// starts, and a live block never waits).
+    requested_offline: bool,
+    /// The request an offline wait timed out on: not waited for again, so a worker that never
+    /// answers it costs one `offline_wait`, not one per block.
+    gave_up: Option<DeriveRequest>,
+    /// How long an offline block waits for one build (a field so a test can shorten it).
+    offline_wait: std::time::Duration,
+    /// Sleeps of the offline wait, so a test can tell a block that waited from one that did not.
+    #[cfg(test)]
+    wait_sleeps: u64,
     /// The last positive song tempo the host's transport gave; `None`
     /// before any, when nothing stretches.
     song_tempo: Option<f64>,
@@ -287,6 +299,11 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             asset_generation: 0,
             derived: None,
             requested: None,
+            requested_offline: false,
+            gave_up: None,
+            offline_wait: derive_link::OFFLINE_BUILD_WAIT,
+            #[cfg(test)]
+            wait_sleeps: 0,
             song_tempo: None,
             slices,
             slices_waiting: None,
@@ -372,8 +389,13 @@ unsafe extern "C" fn plugin_activate(
 
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
+        let audio = Plugin::audio_of(plugin);
         // A cut, not a fade: Stop silences at once (B23's exception, with a sample swap).
-        Plugin::audio_of(plugin).voice_pool.reset();
+        audio.voice_pool.reset();
+        // A build still in flight is forgotten (the next block end asks again), so an offline
+        // render never waits for one asked for before it began.
+        audio.requested = None;
+        audio.gave_up = None;
     })
 }
 
@@ -680,6 +702,8 @@ mod keep_tempo_tests;
 mod loop_tests;
 #[cfg(test)]
 mod mirror_tests;
+#[cfg(test)]
+mod offline_wait_tests;
 #[cfg(test)]
 mod repeatability_tests;
 #[cfg(test)]

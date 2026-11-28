@@ -2,7 +2,7 @@
 //! render. The engine half is `audio::render`; the dialog is
 //! `ui/export_ui.rs`, which holds the state these methods advance.
 
-use crate::audio::{RenderError, RenderJob};
+use crate::audio::{RenderEnd, RenderError, RenderJob};
 use crate::export_pipeline::ExportRequest;
 use crate::export_pipeline::{ExportInputs, ExportJob};
 use crate::ui::export_ui::{
@@ -44,6 +44,22 @@ impl SlimphonicApp {
     /// Returns the note `RenderPrep::note` carries.
     pub(crate) fn restore_after_render(&mut self) -> Option<String> {
         self.switch_plugins_render_mode(false).note
+    }
+
+    /// A render ended: the plugins go back to real time (when they went offline) BEFORE the
+    /// device stream reopens, so no live callback meets a plugin still in its offline mode.
+    /// The note a late restart leaves is warned. `None` only without an engine.
+    pub(crate) fn reopen_after_render(
+        &mut self,
+        ended: crate::audio::EndedRender,
+        offline_plugins: bool,
+    ) -> Option<RenderEnd> {
+        if offline_plugins {
+            if let Some(note) = self.restore_after_render() {
+                self.status.warn(note);
+            }
+        }
+        Some(self.audio.as_mut()?.reopen_after_render(ended))
     }
 
     fn switch_plugins_render_mode(&mut self, offline: bool) -> RenderPrep {
@@ -332,14 +348,12 @@ impl SlimphonicApp {
 
     fn poll_render_stage(&mut self, dlg: &mut ExportDialog, run: RenderRun) -> Stage {
         let folder = run.request.out_dir.clone();
-        let Some(end) = self.audio.as_mut().and_then(|audio| audio.poll_render()) else {
+        let Some(ended) = self.audio.as_mut().and_then(|audio| audio.end_render()) else {
             return Stage::Rendering(run);
         };
-        if run.offline_plugins {
-            if let Some(note) = self.restore_after_render() {
-                self.status.warn(note);
-            }
-        }
+        let Some(end) = self.reopen_after_render(ended, run.offline_plugins) else {
+            return Stage::Rendering(run);
+        };
         if let Some(pass) = run.pass {
             let secs = pass.secs;
             self.end_export_pass(pass);
