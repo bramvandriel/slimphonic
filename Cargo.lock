@@ -2815,6 +2815,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "scale_steps"
+version = "0.1.0"
+
+[[package]]
 name = "scoped-tls"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3024,6 +3028,7 @@ dependencies = [
  "resampling",
  "rt_handoff",
  "sample_asset",
+ "scale_steps",
  "serde",
  "serde_json",
  "sfz",

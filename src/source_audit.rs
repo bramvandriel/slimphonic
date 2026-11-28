@@ -995,6 +995,57 @@ fn the_row_height_audit_flags_a_planted_use_and_honours_the_marker() {
     );
 }
 
+/// The marker for a line that reads a scale's intervals without doing scale maths.
+const NOT_SCALE_MATHS: &str = "// not scale maths:";
+
+/// Every production line under `src/` outside `computer_keyboard.rs` that reads
+/// `.intervals()` (a `KeyboardScale`'s semitones), as `path:line`: which notes a scale holds,
+/// its mask and its steps are `crates/scale_steps`'s, built by `KeyboardScale::steps`, so a new
+/// copy of scale maths cannot grow beside it. A line (or one of the three above) carrying the
+/// marker passes (a scale picker listing interval names, say).
+fn scale_intervals_read_outside_the_helper(files: &[(String, String)]) -> Vec<String> {
+    let mut hits = Vec::new();
+    for (path, source) in files.iter().filter(|(p, _)| p != "computer_keyboard.rs") {
+        let lines = production_lines(source);
+        for (i, (n, line)) in lines.iter().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            if !code.contains(".intervals()") {
+                continue;
+            }
+            let near = &lines[i.saturating_sub(3)..=i];
+            if !near.iter().any(|(_, l)| l.contains(NOT_SCALE_MATHS)) {
+                hits.push(format!("{path}:{n}"));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn a_scales_intervals_are_read_only_by_the_scale_steps_builder() {
+    let hits = scale_intervals_read_outside_the_helper(&production_files());
+    assert!(
+        hits.is_empty(),
+        "scale maths outside `scale_steps` (build `KeyboardScale::steps(root)` and ask it, or mark \
+         a line that is no scale maths with `{NOT_SCALE_MATHS} <why>`): {hits:?}"
+    );
+}
+
+#[test]
+fn the_scale_intervals_audit_flags_a_planted_read_and_honours_the_marker() {
+    let planted = "fn f(s: Scale) -> bool {\n    s.intervals().contains(&7)\n}\n";
+    let marked = "fn f(s: Scale) {\n    // not scale maths: the picker's interval names\n    let n = s.intervals();\n}\n";
+    let files = [
+        ("ui/new_roll.rs".to_string(), planted.to_string()),
+        ("ui/picker.rs".to_string(), marked.to_string()),
+        ("computer_keyboard.rs".to_string(), planted.to_string()),
+    ];
+    assert_eq!(
+        scale_intervals_read_outside_the_helper(&files),
+        ["ui/new_roll.rs:2"]
+    );
+}
+
 /// The marker for a line that names a piano's key colours without drawing a piano.
 const NOT_A_DRAWN_PIANO: &str = "// not a drawn piano:";
 

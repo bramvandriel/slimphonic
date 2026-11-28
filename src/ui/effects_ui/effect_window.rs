@@ -497,7 +497,7 @@ impl SlimphonicApp {
         let track_picker = sidechain_picks(&self.tracks);
         let grid = self.snap_grid();
         let played_bpm = self.played_bpm();
-        let song_notes = crate::midi_clip::key_pitch_class_mask(self.key);
+        let song_notes = self.key.1.steps(self.key.0).pitch_class_mask();
         let visuals = ctx.global_style().visuals.clone();
         // The GUI mirror, never the audio thread's lock, so every open editor
         // is shown every frame (egui tears down a viewport skipped for even

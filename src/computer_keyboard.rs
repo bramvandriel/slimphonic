@@ -93,11 +93,10 @@ impl KeyboardScale {
         }
     }
 
-    /// True if pitch class `pc` (root-relative, any integer -- wrapped
-    /// into 0..12) is in this scale. Shared by the picker icon's own
-    /// paint code and `note_for_physical_key`'s degree lookup.
-    pub fn contains_pitch_class(self, pc: i32) -> bool {
-        self.intervals().contains(&pc.rem_euclid(12))
+    /// This scale on `root`: the one builder of `scale_steps::Scale` (membership, the
+    /// pitch-class mask, degree steps), the only reader of `intervals()` besides tests.
+    pub fn steps(self, root: u8) -> scale_steps::Scale {
+        scale_steps::Scale::new(root, self.intervals())
     }
 }
 
@@ -206,11 +205,9 @@ pub fn note_for_physical_key(key: Key, layout: KeyboardLayout) -> Option<u8> {
         .map(|c| (0i32, c))
         .or_else(|| ROW_MID.iter().position(|k| *k == key).map(|c| (1, c)))
         .or_else(|| ROW_HIGH.iter().position(|k| *k == key).map(|c| (2, c)))?;
-    let intervals = scale.intervals();
-    let degree = col as i32;
-    let octave_offset = (degree / intervals.len() as i32) * 12;
-    let semitone = intervals[degree as usize % intervals.len()] + octave_offset;
-    let note = (low_octave as i32 + 1) * 12 + root as i32 + semitone + row_index * 12;
+    // A row longer than the scale wraps into its next octave: the scale's own steps.
+    let degree_pitch = i32::from(scale.steps(root).pitch_of(col as i32)?);
+    let note = (low_octave as i32 + 1 + row_index) * 12 + degree_pitch;
     (0..=127).contains(&note).then_some(note as u8)
 }
 
@@ -527,9 +524,9 @@ mod tests {
     #[test]
     fn every_scale_reports_its_own_root_as_a_member_pitch_class() {
         for scale in KeyboardScale::ALL {
-            assert!(scale.contains_pitch_class(0));
-            assert!(scale.contains_pitch_class(12));
-            assert!(scale.contains_pitch_class(-12));
+            for pitch in [0, 12, 60, 120] {
+                assert!(scale.steps(0).contains(pitch));
+            }
         }
     }
 

@@ -217,10 +217,11 @@ impl Schrittmacher {
     /// Eight rows on a scale, the bottom row the root and each row above the next
     /// degree (wrapping into the next octave, clamped into `NOTE_RANGE`), four hits on the root.
     pub(crate) fn init_for(root: u8, scale: KeyboardScale) -> Self {
-        let intervals = scale.intervals();
+        // `root` is a pitch, the scale's own steps count from its pitch class.
+        let (steps, octave_base) = (scale.steps(root), i32::from(root) - i32::from(root % 12));
         Self::with_notes(|k| {
-            let semitones = intervals[k % intervals.len()] + 12 * (k / intervals.len()) as i32;
-            (i32::from(root) + semitones).clamp(12, 119) as u8
+            let above = steps.pitch_of(k as i32).map_or(127, i32::from);
+            (octave_base + above).clamp(12, 119) as u8
         })
     }
 

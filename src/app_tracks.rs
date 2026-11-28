@@ -1251,7 +1251,7 @@ impl SlimphonicApp {
         // is pushed, so it belongs to the insert's own step and the redo restores it.
         if slot.source.plugin_id() == Some(crate::BUNDLED_ZUIVER_ID) {
             if let Some(notes) = crate::effects::find_control(&slot.controls, "Notes") {
-                let mask = crate::midi_clip::key_pitch_class_mask(self.key);
+                let mask = self.key.1.steps(self.key.0).pitch_class_mask();
                 notes.value.set(f32::from(mask));
             }
         }

@@ -695,10 +695,7 @@ fn chance(
 
 /// The project's key as `crates/chords` reads one: its tonic and its scale's pitch classes.
 pub(crate) fn chord_key((root, scale): NoteKey) -> ::chords::Key {
-    let degrees = scale.intervals().iter().fold(0, |mask, &i| {
-        mask | 1 << (i32::from(root) + i).rem_euclid(12)
-    });
-    ::chords::Key::new(root, degrees)
+    ::chords::Key::new(root, scale.steps(root).pitch_class_mask())
 }
 
 // Tests: how many chords this thread named for Protect root.

@@ -536,11 +536,11 @@ fn scale_keyboard_icon(
         let painter = ui.painter();
         let accent = ui.visuals().selection.bg_fill;
         let outline = ui.visuals().text_color();
+        let steps = scale.steps(root);
         let key_color = |pc: i32| {
-            let rel = (pc - root as i32).rem_euclid(12);
-            if rel == 0 {
+            if (pc - root as i32).rem_euclid(12) == 0 {
                 egui::Color32::WHITE
-            } else if scale.contains_pitch_class(rel) {
+            } else if steps.contains(pc as u8) {
                 accent
             } else {
                 egui::Color32::TRANSPARENT

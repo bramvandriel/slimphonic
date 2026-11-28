@@ -1106,14 +1106,7 @@ pub(crate) type NoteKey = (u8, crate::computer_keyboard::KeyboardScale);
 
 /// Whether `pitch`'s pitch class belongs to `key`'s scale, in any octave.
 pub(crate) fn pitch_in_key(pitch: u8, (root, scale): NoteKey) -> bool {
-    scale.contains_pitch_class(i32::from(pitch) - i32::from(root))
-}
-
-/// `key`'s notes as a set of pitch classes, bit 0 = C: what Zuiver's Notes parameter holds.
-pub(crate) fn key_pitch_class_mask(key: NoteKey) -> u16 {
-    (0..12u8)
-        .filter(|&pc| pitch_in_key(pc, key))
-        .fold(0, |mask, pc| mask | 1 << pc)
+    scale.steps(root).contains(pitch)
 }
 
 /// Sharps only, whatever the key (the readouts spell by the key now).
@@ -1126,18 +1119,19 @@ pub(crate) fn note_name(note: u8) -> String {
 /// pentatonic and blues scales, none for whole tone.
 fn spelling_intervals(scale: crate::computer_keyboard::KeyboardScale) -> Option<[u8; 7]> {
     use crate::computer_keyboard::KeyboardScale as S;
-    let intervals = match scale {
-        S::MajorPentatonic | S::MajorBlues => S::Major.intervals(),
-        S::MinorPentatonic => S::NaturalMinor.intervals(),
+    let steps = match scale {
+        S::MajorPentatonic | S::MajorBlues => S::Major,
+        S::MinorPentatonic => S::NaturalMinor,
         S::WholeTone => return None,
-        s => s.intervals(),
-    };
+        s => s,
+    }
+    .steps(0);
     let mut seven = [0u8; 7];
-    if intervals.len() != seven.len() {
+    if steps.len() != seven.len() {
         return None;
     }
-    for (out, &i) in seven.iter_mut().zip(intervals) {
-        *out = i.rem_euclid(12) as u8;
+    for (out, degree) in seven.iter_mut().zip(steps.degrees()) {
+        *out = degree;
     }
     Some(seven)
 }

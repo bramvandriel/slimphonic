@@ -62,6 +62,8 @@ rt_handoff = { path = "crates/rt_handoff" }
 xorshift = { path = "crates/xorshift" }
 # The one vertical law every waveform is drawn with (`ui/widgets/waveform.rs`, `ui/tracks/lane_draw.rs`).
 waveform_scale = { path = "crates/waveform_scale" }
+# The one place for "which notes are in this scale" (`KeyboardScale::steps` builds it).
+scale_steps = { path = "crates/scale_steps" }
 # Slim Luthier's geometry and parameter tables (plan 29): the panel's
 # canvas draws and edits the same outlines, mic zones and ids the plugin
 # computes with, instead of a copy.
