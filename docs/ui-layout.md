@@ -1070,6 +1070,19 @@ centre-origin like Pan: `pan_knob_control_ui`, neutral in the middle, the arc dr
 double-click resets to the middle; one large knob's width, 28 px, of gap, then Humanize, Vibrato and
 Hold as `label_knob_row_with` rows, small knobs at the right).
 
+## Waveform height
+
+Every waveform is drawn with a square-root height law (Bram, 2026-11-28): a take at -40 dB fills
+10 % of the half height instead of 1 %, -20 dB fills 32 %, full scale still reaches the top. The
+law is `crates/waveform_scale` (`Scale::{Linear, SquareRoot, Decibel}`); its `DEFAULT` constant is
+the one line that sets it for the whole app. Lane clips and the live take (`tracks/lane_draw.rs`,
+clip gain first, then the law) and the shared peaks painter (`widgets::waveform_peaks_ui` and
+`waveform_rms_ui`: the Sampler, Drum Kit and Groovebox views, the dynamics scopes, the Wummsgeber
+cycle view) both go through it; a source audit (`docs/guards.md`) fails a new painter that scales a
+peak by a half height without it. Not waveforms, so linear or their own axis: meters, the loudness
+chart, the dynamics amplitude chart and gain trace (dB), spectra, automation lanes, the fade curves
+and the Sampler's envelope overlay (both are drawn from the bottom edge on their own 0..1 axis).
+
 ## `src/ui/` beyond the five regions
 
 **`src/ui/` beyond the five regions**: one file per bundled plugin's

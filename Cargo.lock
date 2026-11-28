@@ -3034,6 +3034,7 @@ dependencies = [
  "vst3_abi",
  "wav_meta",
  "wav_writer",
+ "waveform_scale",
  "waveshaping",
  "windows-sys 0.61.2",
  "winit",
@@ -3789,6 +3790,10 @@ version = "0.1.0"
 dependencies = [
  "wav_meta",
 ]
+
+[[package]]
+name = "waveform_scale"
+version = "0.1.0"
 
 [[package]]
 name = "waveshaping"

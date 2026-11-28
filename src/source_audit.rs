@@ -741,6 +741,70 @@ fn the_undo_length_audit_flags_a_planted_read() {
     assert_eq!(undo_length_reads(&files), ["ui/new_drop.rs:2"]);
 }
 
+/// The marker for a line that scales to a share of a plot's half height without being a
+/// waveform's amplitude (a dB axis, a meter).
+const NOT_A_WAVEFORM_HEIGHT: &str = "// not a waveform height:";
+
+/// Every production line under `ui/` that scales by a plot's half height (`half_h`,
+/// `half_height`) in a file that never names `waveform_scale`, unless the line or one of the
+/// three above carries the marker, as `path:line`: a waveform's vertical size comes from the
+/// one law in `crates/waveform_scale`, so a new painter cannot draw peaks linearly.
+fn half_height_scalings_without_the_law(files: &[(String, String)]) -> Vec<String> {
+    let mut hits = Vec::new();
+    for (path, source) in files.iter().filter(|(path, _)| path.starts_with("ui/")) {
+        let lines = production_lines(source);
+        if lines.iter().any(|(_, l)| l.contains("waveform_scale")) {
+            continue;
+        }
+        for (i, (n, line)) in lines.iter().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            let scales = code.contains("* half_h") || code.contains("half_h *");
+            let marked = lines[i.saturating_sub(3)..=i]
+                .iter()
+                .any(|(_, l)| l.contains(NOT_A_WAVEFORM_HEIGHT));
+            if scales && !marked {
+                hits.push(format!("{path}:{n}"));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn every_waveform_height_goes_through_the_waveform_scale_crate() {
+    let files = production_files();
+    let hits = half_height_scalings_without_the_law(&files);
+    assert!(
+        hits.is_empty(),
+        "a peak turned into a pixel height without `waveform_scale` (or mark a dB axis or meter \
+         with `{NOT_A_WAVEFORM_HEIGHT} <why>`): {hits:?}"
+    );
+    for painter in ["ui/widgets/waveform.rs", "ui/tracks/lane_draw.rs"] {
+        let source = &files.iter().find(|(p, _)| p == painter).unwrap().1;
+        assert!(
+            source.contains("waveform_scale::"),
+            "{painter} paints waveforms and must apply the law"
+        );
+    }
+}
+
+#[test]
+fn the_waveform_height_audit_flags_a_planted_linear_painter_and_honours_the_marker() {
+    let planted = "fn paint() {\n    let y = mid_y - peak * half_h;\n}\n";
+    let marked = "fn gain() {\n    // not a waveform height: a dB axis\n    let y = mid_y - db * half_h;\n}\n";
+    let lawful = "fn paint() {\n    let y = mid_y - waveform_scale::height(peak) * half_h;\n}\n";
+    let files = [
+        ("ui/new_scope.rs".to_string(), planted.to_string()),
+        ("ui/meter.rs".to_string(), marked.to_string()),
+        ("ui/ok.rs".to_string(), lawful.to_string()),
+        ("audio.rs".to_string(), planted.to_string()),
+    ];
+    assert_eq!(
+        half_height_scalings_without_the_law(&files),
+        ["ui/new_scope.rs:2"]
+    );
+}
+
 /// Every production line of the Drum Kit's or Groovebox's panel that indexes `controls[..]` by
 /// a pad, as `path:line`: only pads 1 to 16 have parameters, so a pad past 16 would read another
 /// pad's, the bus's or nothing (an out-of-bounds panic from pad 53 on).

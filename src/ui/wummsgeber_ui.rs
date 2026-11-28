@@ -1932,9 +1932,11 @@ mod backdrop_tests {
         let mode = find(&sync.controls, "Trigger Mode").expect("Trigger Mode");
         assert!(mode.value.get() < 0.5, "Sync");
         let tallest = tallest_in(&sync, backdrop_color());
-        assert!((tallest - 0.8).abs() < 0.02, "the sidechain: {tallest}");
+        let drawn = waveform_scale::height(0.8);
+        assert!((tallest - drawn).abs() < 0.02, "the sidechain: {tallest}");
         let unrouted = tallest_in(&fed_slot(false), backdrop_color());
-        assert!((unrouted - 0.1).abs() < 0.02, "the input: {unrouted}");
+        let drawn = waveform_scale::height(0.1);
+        assert!((unrouted - drawn).abs() < 0.02, "the input: {unrouted}");
     }
 
     /// The choice itself never asks the trigger mode.

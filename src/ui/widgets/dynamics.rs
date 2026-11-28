@@ -1307,6 +1307,7 @@ pub(crate) fn draw_scroll_scope(
     let points: Vec<egui::Pos2> = scope_step_points(&line)
         .into_iter()
         .map(|(x, db)| {
+            // not a waveform height: the gain trace's dB axis
             let y = mid_y - (db / SCROLL_SCOPE_GAIN_RANGE_DB).clamp(-1.0, 1.0) * half_h;
             egui::pos2(span.left() + x * span.width(), y)
         })

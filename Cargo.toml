@@ -60,6 +60,8 @@ wummsgeber_core = { path = "crates/wummsgeber_core" }
 waveshaping = { path = "crates/waveshaping" }
 rt_handoff = { path = "crates/rt_handoff" }
 xorshift = { path = "crates/xorshift" }
+# The one vertical law every waveform is drawn with (`ui/widgets/waveform.rs`, `ui/tracks/lane_draw.rs`).
+waveform_scale = { path = "crates/waveform_scale" }
 # Slim Luthier's geometry and parameter tables (plan 29): the panel's
 # canvas draws and edits the same outlines, mic zones and ids the plugin
 # computes with, instead of a copy.

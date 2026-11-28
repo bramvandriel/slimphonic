@@ -736,19 +736,29 @@ pub(super) fn draw_clip_waveform(
             columns,
         ),
     };
-    paint_waveform_columns(painter, wave_rect, &cols, channels, color, gain);
+    paint_waveform_columns(
+        painter,
+        wave_rect,
+        &cols,
+        channels,
+        color,
+        gain,
+        waveform_scale::signed,
+    );
 }
 
 /// Paints one pixel column per entry of `cols` from `rect`'s left: stereo shares a centre
 /// line, the left channel rectified upward in the upper half, the right channel rectified
-/// downward in the lower half; mono is one envelope, full height.
-fn paint_waveform_columns(
+/// downward in the lower half; mono is one envelope, full height. `gain` scales the peaks
+/// first, then `law` (the app's waveform law, a parameter for the test seam) gives the height.
+pub(super) fn paint_waveform_columns(
     painter: &egui::Painter,
     rect: egui::Rect,
     cols: &[[f32; 4]],
     channels: u8,
     color: egui::Color32,
     gain: f32,
+    law: impl Fn(f32) -> f32,
 ) {
     let mid_y = rect.center().y;
     let half_h = (rect.height() * 0.5 - 1.0).max(0.0);
@@ -756,8 +766,8 @@ fn paint_waveform_columns(
         let x0 = rect.left() + i as f32;
         let x1 = (x0 + 1.0).min(rect.right());
         if channels <= 1 {
-            let y_top = mid_y - (bucket[1] * gain).clamp(-1.0, 1.0) * half_h;
-            let y_bot = mid_y - (bucket[0] * gain).clamp(-1.0, 1.0) * half_h;
+            let y_top = mid_y - law(bucket[1] * gain).clamp(-1.0, 1.0) * half_h;
+            let y_bot = mid_y - law(bucket[0] * gain).clamp(-1.0, 1.0) * half_h;
             painter.rect_filled(
                 egui::Rect::from_min_max(
                     egui::pos2(x0, y_top.min(y_bot)),
@@ -767,8 +777,8 @@ fn paint_waveform_columns(
                 color,
             );
         } else {
-            let l = (bucket[1].max(bucket[0].abs()) * gain).clamp(0.0, 1.0);
-            let r = (bucket[3].max(bucket[2].abs()) * gain).clamp(0.0, 1.0);
+            let l = law(bucket[1].max(bucket[0].abs()) * gain).clamp(0.0, 1.0);
+            let r = law(bucket[3].max(bucket[2].abs()) * gain).clamp(0.0, 1.0);
             painter.rect_filled(
                 egui::Rect::from_min_max(egui::pos2(x0, mid_y - l * half_h), egui::pos2(x1, mid_y)),
                 0.0,

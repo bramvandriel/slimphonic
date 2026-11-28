@@ -3350,3 +3350,14 @@ timings per mode: no caller chooses ballistics. LUFS became short-term (3 s, `me
 100 ms sub-blocks; the momentary value is gone, nothing else read it), dB is the momentary peak, dB(A)
 stays 400 ms. Each capture runs its own `LevelMeter`; the full-scale light keeps its own peak hold. The
 Master chart spans the knobs and the connector; the mode is not saved.
+
+## Waveforms drawn by the square root (Bram 2026-11-28, `plans/20261109.Backlog.md`)
+
+Every waveform's vertical size is the square root of its peak, so a quiet take is visible
+(-40 dB draws 10 %, -20 dB 32 %). One small crate, `crates/waveform_scale`, holds the law and a
+`DEFAULT` constant; flipping it reverts the whole app to linear or to dB (linear from -48 dB). The
+alternatives weighed: linear (the old look: quiet material is a sliver), dB (loud material becomes a
+solid block, and -48 dB of range is mostly noise floor) and the average of linear and square root
+(a compromise nobody asked for). Gain applies before the law, so turning a clip up still grows it.
+No setting and no control: the owner wants one house look, with the constant as the escape hatch.
+

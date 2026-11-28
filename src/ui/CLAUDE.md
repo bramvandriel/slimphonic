@@ -232,6 +232,7 @@ Paths are relative to `src/`.
 | `ui/tracks/tempo_row_tests.rs` | Test-only: the tempo row through real frames: visibility, height buttons, alignment with the Mixer, double-click, Ctrl+drag, drops, the drawn lines. |
 | `ui/tracks/automation_lane_gestures_tests.rs` | Test-only: the shared automation-lane gestures through real input, the piano roll's lane included (Ctrl+drag copy, trims, same actions as the Tracks lane). |
 | `ui/tracks/crossfade_drawing_tests.rs` | Test-only: the complement fade drawn under an overlapping clip. |
+| `ui/tracks/waveform_law_tests.rs` | Test-only: every waveform painter draws its heights through `waveform_scale` (quiet peaks by the square root, gain before the law, the law as a parameter). |
 | `ui/tracks/groovebox_pattern_wins_tests.rs` | Test-only: a Groovebox track's clips draw dimmed while its Play runs. |
 | `ui/tracks/lane_click_tests.rs` | Test-only: what counts as a double click in a lane. |
 | `ui/tracks/midi_instance_drag_tests.rs` | Test-only: MIDI instance edge hit-testing and drag position, grow and shrink. |

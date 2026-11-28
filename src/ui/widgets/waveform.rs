@@ -75,13 +75,24 @@ pub(crate) fn waveform_frame_ui(ui: &mut egui::Ui, width: f32, height: f32) -> e
     response
 }
 
-/// Draws `peaks` as a filled min/max bar per bucket into `rect`; the
-/// layerable half, so traces can stack.
+/// Draws `peaks` as a filled min/max bar per bucket into `rect`, heights through the app's
+/// waveform law (`waveform_scale`); the layerable half, so traces can stack.
 pub(crate) fn waveform_peaks_ui(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     peaks: &[(f32, f32)],
     color: egui::Color32,
+) {
+    waveform_peaks_with(ui, rect, peaks, color, waveform_scale::signed);
+}
+
+/// [`waveform_peaks_ui`] with the law a parameter, so a test can prove the painter follows it.
+pub(crate) fn waveform_peaks_with(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    peaks: &[(f32, f32)],
+    color: egui::Color32,
+    law: impl Fn(f32) -> f32,
 ) {
     if peaks.is_empty() {
         return;
@@ -93,8 +104,8 @@ pub(crate) fn waveform_peaks_ui(
     for (i, &(lo, hi)) in peaks.iter().enumerate() {
         let x0 = rect.left() + i as f32 * rect.width() / peaks.len() as f32;
         let x1 = rect.left() + (i + 1) as f32 * rect.width() / peaks.len() as f32;
-        let y_top = mid_y - hi.clamp(-1.0, 1.0) * half_h;
-        let y_bot = mid_y - lo.clamp(-1.0, 1.0) * half_h;
+        let y_top = mid_y - law(hi).clamp(-1.0, 1.0) * half_h;
+        let y_bot = mid_y - law(lo).clamp(-1.0, 1.0) * half_h;
         ui.painter().rect_filled(
             egui::Rect::from_min_max(
                 egui::pos2(x0, y_top.min(y_bot).min(mid_y)),
@@ -115,6 +126,18 @@ pub(crate) fn waveform_rms_ui(
     rms: &[f32],
     color: egui::Color32,
 ) {
+    waveform_rms_with(ui, rect, peaks, rms, color, waveform_scale::height);
+}
+
+/// [`waveform_rms_ui`] with the law a parameter.
+pub(crate) fn waveform_rms_with(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    peaks: &[(f32, f32)],
+    rms: &[f32],
+    color: egui::Color32,
+    law: impl Fn(f32) -> f32,
+) {
     let count = peaks.len().min(rms.len());
     if count == 0 {
         return;
@@ -124,8 +147,8 @@ pub(crate) fn waveform_rms_ui(
     for (i, (&(lo, hi), &level)) in peaks.iter().zip(rms).enumerate() {
         let x0 = rect.left() + i as f32 * rect.width() / count as f32;
         let x1 = rect.left() + (i + 1) as f32 * rect.width() / count as f32;
-        let up = level.min(hi).clamp(0.0, 1.0);
-        let down = level.min(-lo).clamp(0.0, 1.0);
+        let up = law(level.min(hi)).clamp(0.0, 1.0);
+        let down = law(level.min(-lo)).clamp(0.0, 1.0);
         ui.painter().rect_filled(
             egui::Rect::from_min_max(
                 egui::pos2(x0, mid_y - up * half_h),
