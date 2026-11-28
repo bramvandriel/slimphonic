@@ -894,3 +894,60 @@ fn a_vowel_crossing_ratio_one_and_back_has_no_step() {
         assert!(worst < -45.0, "{name}: {worst} dB");
     }
 }
+
+/// The lowest 5 ms RMS of `out` over the delayed `x` (windows half overlapped), from 1 s to
+/// the end of the settled part.
+fn lowest_level(x: &[f32], out: &[f32]) -> f32 {
+    let latency = latency_frames(SR);
+    let win = SR as usize / 200;
+    let rms =
+        |v: &[f32]| (v.iter().map(|&s| (s as f64).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+    (SR as usize..x.len() - latency - win)
+        .step_by(win / 2)
+        .map(|at| {
+            (rms(&out[at + latency..at + latency + win]) / rms(&x[at..at + win]).max(1e-9)) as f32
+        })
+        .fold(f32::MAX, f32::min)
+}
+
+#[test]
+fn a_ratio_that_follows_a_vibrato_keeps_the_level() {
+    let mut worst = f32::MAX;
+    for f0 in [800.0f32, 440.0, 220.0] {
+        let x = harmonic(f0, 5, 3.0);
+        let look = |frame: u64| {
+            let cents = 40.0 * (TAU * 5.5 * frame as f32 / SR as f32).sin();
+            (2f32.powf(cents / 1200.0), f0, true)
+        };
+        let low = lowest_level(&x, &run(&x, 1024, 0.0, &look));
+        println!("vibrato {f0} Hz: lowest 5 ms level {low:.3}");
+        worst = worst.min(low);
+    }
+    // A constant ratio of 1.06 already measures 0.83 at 220 Hz (a 5 ms window holds a fraction
+    // of a period there), so the bar is what the mean-ratio turn reaches, not 0.85.
+    assert!(worst > 0.77, "lowest level {worst}");
+}
+
+#[test]
+fn a_semitone_step_of_the_ratio_dips_less() {
+    // Not cured by the mean ratio alone: two blocks of different ratios still overlap.
+    let x = harmonic(800.0, 5, 3.0);
+    let look = |frame: u64| {
+        let up = (frame / (SR as u64 / 5)) % 2 == 1;
+        (if up { 2f32.powf(1.0 / 12.0) } else { 1.0 }, 800.0, true)
+    };
+    let low = lowest_level(&x, &run(&x, 1024, 0.0, &look));
+    println!("semitone steps: lowest 5 ms level {low:.3}");
+    assert!(low > 0.6, "lowest level {low}");
+}
+
+#[test]
+fn a_constant_ratio_is_bit_identical_to_before() {
+    let x = pulses(150.0, SR as usize * 2);
+    let out = run(&x, 1024, 0.0, &|_| (1.06, 150.0, true));
+    let hash = out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+        (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
+    });
+    println!("hash {hash:#x}");
+    assert_eq!(hash, 0x8912_20d3_db08_7020);
+}

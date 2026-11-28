@@ -186,6 +186,25 @@ fn rising_glide(mode: Mode) {
 }
 
 #[test]
+fn precise_keeps_its_level_on_a_high_glide_with_vibrato() {
+    // 600 Hz rising 150 Hz per second with a 5.5 Hz vibrato of 50 cents, over 0.5 s to 1.3 s
+    // (below the high zone): the correction follows the vibrato, so the ratio changes from
+    // block to block.
+    let x = vowel(2 * RATE as usize, |t| vibrato(600.0 + 150.0 * t, 50.0, t));
+    let (from, to) = (RATE as usize / 2, RATE as usize * 13 / 10);
+    for (name, glide, hold, bar) in [("hard-tune", 0.0, 0.0, 0.5), ("defaults", 25.0, 30.0, 0.7)] {
+        let r = run_with(
+            Mode::Precise,
+            &x,
+            &CorrectionParams::new(0xFFF, glide, 100.0, 0.0, 100.0, hold),
+        );
+        let (lo, hi) = rms_swing(&r, &x, from, to);
+        println!("{name}: lowest 5 ms level {lo:.3}, highest {hi:.3}");
+        assert!(lo > bar, "{name}: lowest level {lo}");
+    }
+}
+
+#[test]
 fn a_voice_with_vibrato_across_the_top_edge_does_not_flip() {
     edge_vibrato(Mode::Fast);
 }

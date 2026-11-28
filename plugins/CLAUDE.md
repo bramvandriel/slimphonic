@@ -110,6 +110,13 @@ Known limits, for a maintainer not to rediscover:
   `crates/stretch/src/pitch/tests.rs`; reading a narrow formant off sparse harmonics, dB
   interpolation was worse). It smears quick note changes. A loud burst right after a phrase is not
   bit-transparent until a quiet gap (about +2.7 dB residual; a quiet consonant is within 0.53 dB).
+- Precise dips in level while its ratio changes from block to block on a high voice (the phase
+  step uses the mean of the two blocks' ratios, `ratio_prev`; the rest is the overlap of blocks of
+  different ratios). Measured lowest 5 ms level against the input, a vowel gliding 600 to 950 Hz
+  with 5.5 Hz +-50 cent vibrato (`precise_keeps_its_level_on_a_high_glide_with_vibrato`): 0.48
+  (hard-tune: Glide 0, Hold 0) and 0.51 (defaults) before the mean, 0.55 and 0.74 after. Hard-tune
+  stays low because the note choice jumps by semitones; a slew limit on the applied cents is the
+  owner's decision.
 - Voice (was Character) above 0 in Fast colours the sound: a comb of about +-3 dB at +6 (0.5 dB at +3).
 - At the default Vibrato 100 only the slow centre (3 Hz split) is corrected, so Glide below about
   150 ms changes little: an open design question for the owner (Backlog, "M4").

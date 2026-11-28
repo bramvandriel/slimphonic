@@ -194,6 +194,8 @@ pub struct PitchShifter {
     unit: usize,
     due: [usize; UNITS],
     ratio: f32,
+    /// The previous block's ratio: the phase step between overlapping blocks uses the mean.
+    ratio_prev: f32,
     formant: f32,
     smoothing_hz: f32,
     map_peak: usize,
@@ -247,6 +249,7 @@ impl PitchShifter {
             unit: UNITS,
             due: unit_schedule(n / 4),
             ratio: 1.0,
+            ratio_prev: 1.0,
             formant: 1.0,
             smoothing_hz: FIXED_SMOOTHING_HZ,
             map_peak: 0,
@@ -295,6 +298,7 @@ impl PitchShifter {
         self.job_start = 0;
         self.unit = UNITS;
         self.ratio = 1.0;
+        self.ratio_prev = 1.0;
         self.formant = 1.0;
         self.map_peak = 0;
         self.shifted = false;
@@ -351,6 +355,7 @@ impl PitchShifter {
     fn start_block(&mut self, lookup: Lookup, character_st: f32) {
         let centre = self.frames.saturating_sub(self.n as u64 / 2);
         let (ratio, f0, voiced) = lookup(centre);
+        self.ratio_prev = self.ratio;
         self.ratio = if voiced && ratio.is_finite() {
             ratio.clamp(*RATIO_RANGE.start(), *RATIO_RANGE.end())
         } else {
@@ -601,7 +606,10 @@ impl PitchShifter {
             let shift = (ratio - 1.0) * freq;
             // exp(i pi d / 2), the turn a quarter-block interval makes of a shift of d bins,
             // reduced in f64 so a big d keeps its phase.
-            let turns = (shift as f64 / 4.0).fract();
+            // Overlapping blocks stay phase-coherent only if the step uses the mean of
+            // their two shifts when the ratio changes between them.
+            let turn_shift = (0.5 * (ratio + self.ratio_prev) - 1.0) * freq;
+            let turns = (turn_shift as f64 / 4.0).fract();
             let (sin, cos) = (turns * std::f64::consts::TAU).sin_cos();
             let turn = C {
                 re: cos as f32,
