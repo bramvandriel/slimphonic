@@ -2220,17 +2220,6 @@ impl eframe::App for SlimphonicApp {
             audio.set_master_pan(self.master_pan);
             audio.set_metronome_enabled(self.metronome_enabled);
         }
-        // A count-in (see `toggle_playback`/`start_transport_for_
-        // recording`) just finished its one bar: start playback for real
-        // now, the same way either of those would have if the metronome
-        // hadn't gated them.
-        if self
-            .audio
-            .as_ref()
-            .is_some_and(|a| a.take_count_in_finished())
-        {
-            self.begin_playing();
-        }
         if let Some(audio) = &self.audio {
             self.playing = audio.is_playing();
             self.playhead_beats = audio.playhead_beats();

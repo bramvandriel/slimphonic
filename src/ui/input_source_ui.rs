@@ -520,12 +520,8 @@ pub(crate) fn draw_arm_pane(
         } else {
             ArmPaneAction::RecordNow
         });
-        // Unlike every other action in this dialog (a source/channel
-        // pick, an arm-mode radio), this one actually starts the
-        // transport -- closing the dialog behind it, rather than
-        // leaving it open to be dismissed separately, matches what a
-        // user expects a "go" button to do.
-        egui::Popup::close_all(ui.ctx());
+        // The dialog stays open on purpose: while the take runs its "Stop recording" pill is
+        // at hand. A click outside still closes it.
     }
     if !connected {
         ui.weak("Connect a source first");
@@ -978,7 +974,18 @@ mod tests {
     /// The right pane drawn for a binding armed as `arm`: the action a click on the pill
     /// labelled `label` returns, and whether that label was painted at all.
     fn click_arm_pane(arm: ArmState, label: &str) -> (bool, Option<ArmPaneAction>) {
+        let (shown, action, _) = click_arm_pane_in_a_popup(arm, label);
+        (shown, action)
+    }
+
+    /// `click_arm_pane`, with a popup held open the way the picker's is, and whether any
+    /// popup is still open after the click.
+    fn click_arm_pane_in_a_popup(
+        arm: ArmState,
+        label: &str,
+    ) -> (bool, Option<ArmPaneAction>, bool) {
         let ctx = crate::fonts::context();
+        let popup = egui::Id::new("arm pane popup");
         let binding = AudioInputBinding {
             origin: crate::InputOrigin::Device {
                 source_id: "s".to_string(),
@@ -1009,7 +1016,7 @@ mod tests {
         let (out2, _) = frame(Vec::new());
         let _ = out;
         let Some(rect) = crate::ui::panel_probe::find_text(&out2.shapes, label) else {
-            return (false, None);
+            return (false, None, true);
         };
         let pos = rect.center();
         let button = |pressed| egui::Event::PointerButton {
@@ -1020,7 +1027,24 @@ mod tests {
         };
         frame(vec![egui::Event::PointerMoved(pos)]);
         frame(vec![button(true)]);
-        (true, frame(vec![button(false)]).1)
+        // Opened in the click's own frame, which is as long as egui keeps an unshown popup.
+        egui::Popup::open_id(&ctx, popup);
+        let (_, action) = frame(vec![button(false)]);
+        (true, action, egui::Popup::is_any_open(&ctx))
+    }
+
+    #[test]
+    fn a_go_wild_click_leaves_the_dialog_open() {
+        let (shown, action, open) = click_arm_pane_in_a_popup(ArmState::Off, GO_WILD);
+        assert!(shown && matches!(action, Some(ArmPaneAction::RecordNow)));
+        assert!(open, "the dialog stays open behind Go wild");
+    }
+
+    #[test]
+    fn a_stop_recording_click_leaves_the_dialog_open() {
+        let (shown, action, open) = click_arm_pane_in_a_popup(ArmState::RecordNow, STOP_RECORDING);
+        assert!(shown && matches!(action, Some(ArmPaneAction::StopRecording)));
+        assert!(open, "the dialog stays open behind Stop recording");
     }
 
     #[test]

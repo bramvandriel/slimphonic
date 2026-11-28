@@ -550,15 +550,19 @@ impl EngineShared {
             .store(beats.max(0.0).to_bits(), Ordering::Relaxed);
     }
 
+    fn cancel_count_in(&self) {
+        self.count_in_target_samples.store(0, Ordering::Relaxed);
+        self.count_in_elapsed_samples.store(0, Ordering::Relaxed);
+        self.count_in_finished.store(false, Ordering::Relaxed);
+    }
+
     /// Stops the transport and puts the playhead on `beats`, resetting
     /// every instrument (`AudioEngine::stop_at`).
     fn stop_transport_at(&self, beats: f64) {
         self.playing.store(false, Ordering::Relaxed);
         // A count-in in progress (metronome-on Play, not yet actually
         // playing) is cancelled the same way -- see `start_count_in`.
-        self.count_in_target_samples.store(0, Ordering::Relaxed);
-        self.count_in_elapsed_samples.store(0, Ordering::Relaxed);
-        self.count_in_finished.store(false, Ordering::Relaxed);
+        self.cancel_count_in();
         // Posted for the callback to apply — see `pending_seek`.
         self.post_seek(beats);
         // Last, with Release: a callback that sees the new generation also
@@ -1290,6 +1294,11 @@ impl AudioEngine {
     /// response is simply to start playback for real (`set_playing(true)`).
     pub fn take_count_in_finished(&self) -> bool {
         self.shared.count_in_finished.swap(false, Ordering::Relaxed)
+    }
+
+    /// Ends a count-in in progress without starting or moving anything.
+    pub fn cancel_count_in(&self) {
+        self.shared.cancel_count_in();
     }
 
     pub fn seek(&self, beats: f32) {

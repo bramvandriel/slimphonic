@@ -1016,26 +1016,30 @@ impl SlimphonicApp {
         }
     }
 
-    /// "Record now": arms `track_idx` for one take and always starts the
-    /// transport, playing or not (`plans/20260919.AudioInput.md`'s
-    /// Decided section). The take itself starts the moment
-    /// `update_recording` next sees this track playing and armed, on the
-    /// very next frame; Stop ends it and disarms the track
+    /// "Record now" (Go wild): arms `track_idx` for one take and starts the
+    /// transport at once, with no count-in whatever the setting says: stopped it
+    /// starts from the playhead, during a count-in it cancels that and starts now,
+    /// playing it leaves the transport as it is. The take starts on the next
+    /// `update_recording` and runs until Stop, which also disarms the track
     /// (`settle_record_now`).
     pub(crate) fn record_now(&mut self, track_idx: usize) {
         if self.refuse_if_frozen(track_idx) {
             return;
         }
         self.set_track_arm(track_idx, ArmState::RecordNow);
-        self.start_transport_for_recording();
+        if !self.playing {
+            if let Some(audio) = &self.audio {
+                audio.cancel_count_in();
+            }
+            self.begin_playing();
+        }
     }
 
     /// Starts the transport unconditionally, without `toggle_playback`'s
     /// stop-side reset-to-zero: "Record now"/an Arm-with-DAW take starts
-    /// wherever the playhead already is, playing or not. A count-in gates this exactly like `toggle_playback`'s own start
-    /// branch -- the take itself only actually starts once `playing`
-    /// flips true after the count-in finishes, via the arm state already
-    /// set before this call and `update_recording`'s own per-frame check.
+    /// wherever the playhead already is, playing or not. A count-in gates this exactly like
+    /// `toggle_playback`'s own start branch: the take only starts once `playing` flips true
+    /// after the count-in finishes (`update_recording` polls it first).
     pub(crate) fn start_transport_for_recording(&mut self) {
         if let Some(audio) = &self.audio {
             if self.playing || audio.is_counting_in() {
@@ -1089,6 +1093,9 @@ impl SlimphonicApp {
     /// runs on the capture clock, not the song's -- it never stops on a
     /// song loop and may outgrow the song (`plans/20260919.AudioInput.md`).
     pub(crate) fn update_recording(&mut self) {
+        // First: a count-in that ended must have started the transport before the arms
+        // are settled, or a Record-now arm would read as spent for one frame.
+        self.poll_count_in_finished();
         self.sync_track_inputs();
         self.reconcile_input_backend();
         self.reconcile_input_rates();
@@ -2975,6 +2982,8 @@ pub(crate) mod take_tests {
 
 #[cfg(test)]
 mod alignment_tests;
+#[cfg(test)]
+mod go_wild_tests;
 #[cfg(test)]
 mod release_input_tests;
 #[cfg(test)]

@@ -293,7 +293,7 @@ Letters are chronological. **Done** (`plans/done/`):
   written by `take_writer.rs` and placed as an ordinary sample clip on
   Stop, at the song position its first frame was heard at (frame-
   stamped since 2026-10-02, see the JACK entry). Default name "Record";
-  "Record now" always starts the transport; while a take runs the song
+  "Record now" (Go wild) always starts the transport at once, with no count-in, and records until Stop, its dialog staying open; while a take runs the song
   doesn't loop. Desktop/application audio (a step 6 the plan documents but
   doesn't build) is still open; the live waveform and loss reporting
   shipped since (see the JACK entry under Open).

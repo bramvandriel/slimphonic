@@ -219,6 +219,18 @@ impl SlimphonicApp {
         }
     }
 
+    /// A count-in (`toggle_playback`, `start_transport_for_recording`) just finished its
+    /// bars: starts playback for real, the same way either would have without it.
+    pub(crate) fn poll_count_in_finished(&mut self) {
+        if self
+            .audio
+            .as_ref()
+            .is_some_and(|a| a.take_count_in_finished())
+        {
+            self.begin_playing();
+        }
+    }
+
     /// Starts the engine playing from the playhead. A take that starts on
     /// this play raises the engine's recording flag first, so not even the
     /// first block wraps at the loop range (`schedule::wrap_plan`'s no-wrap).
