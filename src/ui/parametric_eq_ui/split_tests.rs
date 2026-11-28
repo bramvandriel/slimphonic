@@ -542,8 +542,8 @@ fn axis_labels(shapes: &[egui::Shape], half: egui::Rect) -> Vec<egui::Rect> {
 
 #[test]
 fn axis_labels_do_not_overlap_at_half_width_even_in_the_narrowest_window() {
-    // The closest pair leaves 11 px at the default width and 6 px at the narrowest.
-    const MIN_GAP: f32 = 4.0;
+    // The closest pair leaves 3.8 px at the default width (10k beside 20k); at the narrowest 10k gives way.
+    const MIN_GAP: f32 = 3.0;
     let ctx = crate::fonts::context();
     let controls = probe_controls();
     set_channel(&controls, 2, 1.0);
@@ -570,8 +570,89 @@ fn axis_labels_do_not_overlap_at_half_width_even_in_the_narrowest_window() {
             shown.push(rects.len());
         }
     }
-    // None is left out, the "20k" one aside: it starts past the graph's right edge.
-    assert_eq!(shown, [9; 4]);
+    // 10k gives way to 20k when the half is too narrow for both.
+    assert!(shown.iter().all(|n| (9..=10).contains(n)), "{shown:?}");
+}
+
+/// The plot backgrounds: the tall filled rects (the two halves, or the single graph).
+fn plot_rects(shapes: &[egui::Shape]) -> Vec<egui::Rect> {
+    let mut plots: Vec<egui::Rect> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r)
+                if (200.0..1_000.0).contains(&r.rect.height()) && r.rect.width() > 100.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    plots.dedup();
+    plots
+}
+
+/// Every axis label (frequency and gain) whose anchor lies in `plot`, as its drawn rect.
+fn all_axis_labels(shapes: &[egui::Shape], plot: egui::Rect) -> Vec<(String, egui::Rect)> {
+    let freq = [
+        "20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k",
+    ];
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) => {
+                let text = t.galley.text();
+                let gain = text.len() <= 3
+                    && (text.starts_with('+') || text.starts_with('-'))
+                    && text[1..].chars().all(|c| c.is_ascii_digit());
+                let anchored = t.visual_bounding_rect().center();
+                ((freq.contains(&text) || gain) && plot.expand(1.0).contains(anchored))
+                    .then(|| (text.to_string(), t.visual_bounding_rect()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn axis_labels_neither_overlap_nor_leave_the_plot_at_the_minimum_and_a_wide_size() {
+    let ctx = crate::fonts::context();
+    for (slot, split) in [(9_120, false), (9_121, true)] {
+        let controls = probe_controls();
+        if split {
+            set_channel(&controls, 2, 1.0);
+        }
+        for width in [430.0, 900.0] {
+            let (shapes, _) = panel_frame_in(&ctx, slot, &controls, None, vec![], width);
+            let plots = plot_rects(&shapes);
+            assert_eq!(plots.len(), if split { 2 } else { 1 }, "{width}: {plots:?}");
+            for plot in plots {
+                let labels = all_axis_labels(&shapes, plot);
+                // Nine or ten frequency labels (10k gives way to 20k on a narrow plot), the
+                // first and last always, and the gain labels of -8, 0 and +8 dB: neither the
+                // top nor the bottom gain label is drawn.
+                let has = |t: &str| labels.iter().any(|(l, _)| l == t);
+                assert!(
+                    has("20") && has("20k") && !has("-16"),
+                    "{width}: {labels:?}"
+                );
+                assert!((12..=13).contains(&labels.len()), "{width}: {labels:?}");
+                for (text, rect) in &labels {
+                    assert!(
+                        plot.contains_rect(*rect),
+                        "{width}: {text} {rect:?} leaves {plot:?}"
+                    );
+                }
+                for (i, (a, ra)) in labels.iter().enumerate() {
+                    for (b, rb) in &labels[i + 1..] {
+                        assert!(
+                            !ra.intersects(*rb),
+                            "{width}: {a} {ra:?} overlaps {b} {rb:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// One band alone on the graph: every other band Off, band `band` a Peaking bell.

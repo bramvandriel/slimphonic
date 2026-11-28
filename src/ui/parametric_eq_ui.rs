@@ -65,6 +65,8 @@ const FREQ_MAX_HZ: f32 = 20_000.0;
 /// The graph's gain axis; the plugin clamps every gain param to it.
 const GAIN_MIN_DB: f32 = -16.0;
 const GAIN_MAX_DB: f32 = 16.0;
+/// The least space between two frequency labels, in points.
+const AXIS_LABEL_GAP: f32 = 3.0;
 /// Labeled, brighter frequency gridlines.
 const MAJOR_GRID_HZ: [f32; 10] = [
     20.0, 50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0, 20_000.0,
@@ -1298,7 +1300,11 @@ fn draw_graph(
             minor_stroke,
         );
     }
-    for &f in &MAJOR_GRID_HZ {
+    // From the right: the last label has first claim on its place, and a label that would come
+    // within `AXIS_LABEL_GAP` of the one to its right is left out (10k beside 20k on a narrow
+    // half), so no two touch.
+    let mut next_left = f32::INFINITY;
+    for &f in MAJOR_GRID_HZ.iter().rev() {
         let x = freq_to_x(f, rect);
         painter.line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
@@ -1309,13 +1315,22 @@ fn draw_graph(
         } else {
             format!("{f:.0}")
         };
-        // No two labels touch: even in the narrowest window a half graph leaves 6 px between
-        // the closest (`axis_labels_do_not_overlap_at_half_width_even_in_the_narrowest_window`).
         let galley =
             painter.layout_no_wrap(label, crate::fonts::small_font(), visuals.weak_text_color());
-        let at = egui::Align2::LEFT_BOTTOM
-            .anchor_size(egui::pos2(x + 2.0, rect.bottom() - 2.0), galley.size())
+        // The first label starts at the graph's left edge and the last ends at its right edge,
+        // so neither leaves the plot.
+        let (anchor, at_x) = if f >= FREQ_MAX_HZ {
+            (egui::Align2::RIGHT_BOTTOM, x - 2.0)
+        } else {
+            (egui::Align2::LEFT_BOTTOM, x + 2.0)
+        };
+        let at = anchor
+            .anchor_size(egui::pos2(at_x, rect.bottom() - 2.0), galley.size())
             .min;
+        if at.x + galley.size().x + AXIS_LABEL_GAP > next_left {
+            continue;
+        }
+        next_left = at.x;
         painter.galley(at, galley, visuals.weak_text_color());
     }
     // Zone names as floating pills along the top edge, each spanning its
@@ -1345,9 +1360,9 @@ fn draw_graph(
             [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
             stroke,
         );
-        // The top label would sit under the zone names; the axis extent is
-        // clear from the ±8 lines.
-        if db != GAIN_MAX_DB {
+        // The top label would sit under the zone names and the bottom one on the frequency
+        // row; the axis extent is clear from the ±8 lines.
+        if db != GAIN_MAX_DB && db != GAIN_MIN_DB {
             painter.text(
                 egui::pos2(rect.left() + 2.0, y),
                 egui::Align2::LEFT_BOTTOM,

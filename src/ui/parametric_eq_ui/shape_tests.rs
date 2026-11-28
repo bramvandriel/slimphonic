@@ -24,5 +24,5 @@ fn graph_shape_hash() -> u64 {
 
 #[test]
 fn the_single_graph_draws_the_same_shapes() {
-    assert_eq!(graph_shape_hash(), 9_344_224_094_523_826_350);
+    assert_eq!(graph_shape_hash(), 4_743_983_734_384_109_711);
 }
