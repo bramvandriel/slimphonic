@@ -50,6 +50,10 @@ impl PlaybackSource for View<'_> {
     }
 }
 
+/// The decimator's group delay in decimated samples, rounded up (three Butterworth stages at
+/// 0.35 of the decimated rate delay 1.93 samples at any sample rate).
+const DECIMATED_LAG_SAMPLES: u64 = 2;
+
 pub(crate) struct History {
     mask: usize,
     raw: [Vec<f32>; 2],
@@ -140,15 +144,16 @@ impl History {
             return;
         }
         let last = newest_frame / self.decimation;
-        let first = (last + 1).saturating_sub(samples.len() as u64);
+        // Signed: the stamp is the true frame, so early on the slice reaches before index 0.
+        let first = (last + 1) as i64 - samples.len() as i64;
         // A stream far ahead of what is held: only the ring's worth matters.
         self.dec_next = self
             .dec_next
             .max((last + 1).saturating_sub(self.dec_mask as u64 + 1));
         while self.dec_next <= last {
             let j = self.dec_next;
-            let v = if j >= first {
-                clean(samples[(j - first) as usize])
+            let v = if j as i64 >= first {
+                clean(samples[(j as i64 - first) as usize])
             } else {
                 0.0
             };
@@ -164,10 +169,15 @@ impl History {
         self.mono[i as usize & self.mask]
     }
 
-    /// The decimated sample `j`, zero outside what is held or past the newest input frame
-    /// (a decimated sample is only read once the input has reached it).
+    /// The decimated sample `j` (the signal at input frame `j * decimation`), zero outside what
+    /// is held or not yet complete: the tracker's low-pass runs `DECIMATED_LAG_SAMPLES` behind
+    /// the input, so a sample is read only once the input has passed that, whichever way the
+    /// stream is cut into calls.
     pub fn decimated_at(&self, j: i64) -> f32 {
-        if j < 0 || j as u64 >= self.dec_next || j as u64 * self.decimation > self.newest() {
+        if j < 0
+            || j as u64 >= self.dec_next
+            || (j as u64 + DECIMATED_LAG_SAMPLES) * self.decimation > self.newest()
+        {
             return 0.0;
         }
         if self.dec_next - j as u64 > self.dec_mask as u64 {

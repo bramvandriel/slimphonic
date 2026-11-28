@@ -5,10 +5,15 @@ use std::f32::consts::TAU;
 static ALLOCATOR: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
 const SR: f32 = 48_000.0;
+
 const FLOORS: [f32; 2] = [70.0, 100.0];
 
 fn run(floor: f32, signal: &[f32], block: usize) -> Vec<Estimate> {
-    let mut t = PitchTracker::new(SR as u32, floor, 1000.0);
+    run_at(SR as u32, floor, signal, block)
+}
+
+fn run_at(sr: u32, floor: f32, signal: &[f32], block: usize) -> Vec<Estimate> {
+    let mut t = PitchTracker::new(sr, floor, 1000.0);
     let mut out = Vec::new();
     for chunk in signal.chunks(block) {
         t.process(chunk, |e| out.push(e));
@@ -26,10 +31,14 @@ fn seconds(s: f32) -> usize {
 
 /// Partials of a fundamental following `hz_at(sample)`, phase integrated.
 fn voice(len: usize, amps: &[f32], hz_at: impl Fn(usize) -> f32) -> Vec<f32> {
+    voice_at(SR, len, amps, hz_at)
+}
+
+fn voice_at(sr: f32, len: usize, amps: &[f32], hz_at: impl Fn(usize) -> f32) -> Vec<f32> {
     let mut phase = 0.0f64;
     (0..len)
         .map(|i| {
-            phase += (hz_at(i) / SR) as f64;
+            phase += (hz_at(i) / sr) as f64;
             let p = phase.fract() as f32 * TAU;
             amps.iter()
                 .enumerate()
@@ -54,16 +63,28 @@ fn noise(len: usize, amp: f32, mut s: u32) -> Vec<f32> {
 
 /// A pulse train through two-pole formant resonators: a glottal-style vowel.
 fn vowel(hz: f32, formants: &[(f32, f32)], secs: f32) -> Vec<f32> {
-    let n = seconds(secs);
+    vowel_at(SR, hz, formants, secs, [0.0; 3])
+}
+
+/// The same vowel with `[jitter, shimmer, breath]`: each pulse's spacing varies by up to
+/// jitter (a share of the period), its height by up to shimmer, and breath is the noise
+/// mixed in after the formants, as a share of the peak.
+fn vowel_at(sr: f32, hz: f32, formants: &[(f32, f32)], secs: f32, rough: [f32; 3]) -> Vec<f32> {
+    let n = (secs * sr) as usize;
     let mut x = vec![0.0f32; n];
     let mut next = 0.0f32;
+    let mut s = 12345u32;
+    let mut unit = move || {
+        s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+        (s >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+    };
     while (next as usize) < n {
-        x[next as usize] = 1.0;
-        next += SR / hz;
+        x[next as usize] = 1.0 + rough[1] * unit();
+        next += sr / hz * (1.0 + rough[0] * unit());
     }
     for &(f, bw) in formants {
-        let r = (-std::f32::consts::PI * bw / SR).exp();
-        let (a1, a2) = (2.0 * r * (TAU * f / SR).cos(), -r * r);
+        let r = (-std::f32::consts::PI * bw / sr).exp();
+        let (a1, a2) = (2.0 * r * (TAU * f / sr).cos(), -r * r);
         let (mut y1, mut y2) = (0.0f32, 0.0f32);
         for v in x.iter_mut() {
             let y = *v * (1.0 - r) + a1 * y1 + a2 * y2;
@@ -73,7 +94,9 @@ fn vowel(hz: f32, formants: &[(f32, f32)], secs: f32) -> Vec<f32> {
         }
     }
     let peak = x.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
-    x.iter().map(|v| v * 0.5 / peak).collect()
+    x.iter()
+        .map(|v| v * 0.5 / peak + rough[2] * 0.5 * unit())
+        .collect()
 }
 
 fn settled(est: &[Estimate], after_secs: f32) -> &[Estimate] {
@@ -358,19 +381,49 @@ fn voicing_has_hysteresis_and_holds_20_ms() {
         .iter()
         .all(|e| e.f0_hz == 0.0 && !e.voiced));
 
-    // Hysteresis: a tone fading in out of steady noise is called voiced at a higher level
-    // than the one at which it stops being voiced on the way out.
-    for seed in 1..5 {
-        let (half, total) = (seconds(2.0), seconds(4.0));
-        let tone = steady(200.0, &[1.0], 4.0);
-        let hiss = noise(total, 0.3, seed);
-        let level = |i: usize| 0.6 * i.min(total - i) as f32 / half as f32;
-        let signal: Vec<f32> = (0..total).map(|i| tone[i] * level(i) + hiss[i]).collect();
-        let est = run(70.0, &signal, 64);
-        let on = level(est.iter().find(|e| e.voiced).unwrap().frame as usize);
-        let out = level(est.iter().rev().find(|e| e.voiced).unwrap().frame as usize);
-        println!("seed {seed}: voiced from tone level {on}, until {out}");
-        assert!(out < on * 0.97, "{out} {on}");
+    // Hysteresis at the level thresholds: a tone ramping up out of a -70 dBFS room and down
+    // again. It is called voiced once the level passes -50 dB and stays so until it falls
+    // under -55 dB, which the room's noise does not move (its dips stay far under 0.2).
+    let (on, off) = (
+        decibel::db_to_gain(VOICED_ON_DB),
+        decibel::db_to_gain(VOICED_OFF_DB),
+    );
+    let (half, total) = (seconds(2.0), seconds(4.0));
+    let tone = steady(200.0, &[1.0], 4.0);
+    let room = noise(total, 0.0005, 3);
+    let level = |i: usize| 0.02 * i.min(total - i) as f32 / half as f32;
+    let signal: Vec<f32> = (0..total).map(|i| tone[i] * level(i) + room[i]).collect();
+    for floor in FLOORS {
+        let est = run(floor, &signal, 64);
+        let first = est.iter().find(|e| e.voiced).unwrap();
+        let last = est.iter().rev().find(|e| e.voiced).unwrap();
+        println!(
+            "floor {floor}: voiced from rms {} (on {on}) until {} (off {off})",
+            first.rms, last.rms
+        );
+        assert!(first.rms > on && first.rms < 1.3 * on, "{}", first.rms);
+        assert!(last.rms > off && last.rms < 1.3 * off, "{}", last.rms);
+    }
+}
+
+#[test]
+fn a_tone_fading_into_a_quiet_room_ends_its_voicing() {
+    let off = decibel::db_to_gain(VOICED_OFF_DB);
+    let (fade, total) = (seconds(2.0), seconds(3.0));
+    let tone = steady(200.0, &[1.0], 3.0);
+    // Peak 0.001 and 0.0005: -65 and -71 dBFS rms, a quiet room.
+    for room_peak in [0.001, 0.0005] {
+        let room = noise(total, room_peak, 11);
+        let signal: Vec<f32> = (0..total)
+            .map(|i| tone[i] * 0.3 * (1.0 - i as f32 / fade as f32).max(0.0) + room[i])
+            .collect();
+        for floor in FLOORS {
+            let est = run(floor, &signal, 64);
+            let cross = est.iter().position(|e| e.rms <= off).unwrap();
+            let voiced_after = est[cross..].iter().filter(|e| e.voiced).count();
+            println!("room {room_peak} floor {floor}: {voiced_after} voiced estimates after the level fell under {off}");
+            assert_eq!(voiced_after, 0, "room {room_peak} floor {floor}");
+        }
     }
 }
 
@@ -413,6 +466,307 @@ fn the_stamp_is_the_windows_centre() {
         }
         println!("glide floor {floor}: mean {mean} cents, worst {worst} cents");
         assert!(mean.abs() < 1.0 && worst < 2.0, "{mean} {worst}");
+    }
+}
+
+/// Hz of a glide of `octaves` over `secs`, from `from`.
+fn glide(from: f32, to: f32, secs: f32) -> impl Fn(usize) -> f32 {
+    move |i| from * (to / from).powf(i as f32 / SR / secs)
+}
+
+/// The estimates' checks every glide through the floor shares: no period beyond the floor's,
+/// no octave report, and the voiced stretch's edge.
+fn check_glide(floor: f32, est: &[Estimate], hz_at: &dyn Fn(usize) -> f32) {
+    for e in est {
+        assert!(e.f0_hz == 0.0 || e.f0_hz >= floor - 1e-3, "{e:?}");
+        if e.voiced {
+            let c = cents(e.f0_hz, hz_at(e.frame as usize)).abs();
+            // The reported pitch is clamped to the floor while the voice is just under it.
+            let under = hz_at(e.frame as usize) < floor;
+            assert!(
+                c < if under { 120.0 } else { 40.0 },
+                "{e:?} truth {}",
+                hz_at(e.frame as usize)
+            );
+        }
+    }
+    let changes = est
+        .windows(2)
+        .filter(|w| w[0].voiced != w[1].voiced)
+        .count();
+    assert!(changes <= 2, "{changes} voicing changes");
+}
+
+#[test]
+fn a_voice_gliding_down_through_the_floor_goes_unvoiced_at_the_floor() {
+    let floor = 100.0;
+    let hz_at = glide(220.0, 70.0, 3.0);
+    let est = run(floor, &voice(seconds(3.0), &[1.0, 0.5], &hz_at), 64);
+    check_glide(floor, &est, &hz_at);
+    let first_voiced = est.iter().position(|e| e.voiced).unwrap();
+    let changes = est[first_voiced..]
+        .windows(2)
+        .filter(|w| w[0].voiced != w[1].voiced)
+        .count();
+    let last = est.iter().rev().find(|e| e.voiced).unwrap();
+    let truth = hz_at(last.frame as usize);
+    println!(
+        "down: last voiced truth {truth} Hz, {changes} change(s), last f0 {}",
+        last.f0_hz
+    );
+    assert_eq!(changes, 1, "the voicing ends once and stays ended");
+    assert!(truth >= floor * 0.94, "voiced down to {truth} Hz");
+}
+
+#[test]
+fn a_voice_gliding_up_through_the_floor_goes_voiced_at_the_floor() {
+    let floor = 100.0;
+    let hz_at = glide(70.0, 220.0, 3.0);
+    let est = run(floor, &voice(seconds(3.0), &[1.0, 0.5], &hz_at), 64);
+    check_glide(floor, &est, &hz_at);
+    let first = est.iter().find(|e| e.voiced).unwrap();
+    let changes = est
+        .windows(2)
+        .filter(|w| w[0].voiced != w[1].voiced)
+        .count();
+    let truth = hz_at(first.frame as usize);
+    println!("up: first voiced truth {truth} Hz, {changes} change(s)");
+    assert_eq!(changes, 1, "the voicing starts once and stays");
+    assert!(truth >= floor * 0.92, "voiced from {truth} Hz");
+}
+
+#[test]
+fn a_tone_above_the_ceiling_is_unvoiced_not_an_octave_down() {
+    for floor in FLOORS {
+        for (hz, amps) in [
+            (1150.0, vec![0.3]),
+            (1400.0, vec![0.3]),
+            (1400.0, vec![0.3, 0.1]),
+            (2000.0, vec![0.3]),
+        ] {
+            let est = run(floor, &steady(hz, &amps, 0.5), 64);
+            let voiced = est.iter().filter(|e| e.voiced).count();
+            assert_eq!(voiced, 0, "{hz} Hz floor {floor}: {voiced} voiced");
+        }
+    }
+}
+
+#[test]
+fn stamps_strictly_increase_through_onsets_leaps_and_holds() {
+    let formants = [(700.0, 90.0), (1200.0, 110.0)];
+    let mut s = steady(200.0, &[0.3], 0.3);
+    s.extend(vec![0.0; seconds(0.1)]);
+    s.extend(steady(300.0, &[0.3, 0.15], 0.3));
+    s.extend(steady(150.0, &[0.3, 0.15], 0.3));
+    s.extend(noise(seconds(0.1), 0.2, 5));
+    s.extend(vowel(140.0, &formants, 0.3));
+    s.extend(vec![0.0; seconds(0.05)]);
+    s.extend(steady(440.0, &[0.3], 0.2));
+    s.extend(steady(220.0, &[0.3, 0.2], 0.2));
+    for floor in FLOORS {
+        let mut t = PitchTracker::new(SR as u32, floor, 1000.0);
+        let (mut est, mut lags) = (Vec::new(), Vec::new());
+        for (i, &x) in s.iter().enumerate() {
+            t.process(&[x], |e| {
+                lags.push(i as u64 - e.frame);
+                est.push(e);
+            });
+        }
+        let hop = t.hop_frames() as u64;
+        let (mut worst_gap, mut backward_hops) = (0, 0);
+        for w in est.windows(2) {
+            assert!(w[1].frame > w[0].frame, "{:?} then {:?}", w[0], w[1]);
+            worst_gap = worst_gap.max(w[1].frame - w[0].frame);
+            backward_hops += (w[1].frame - w[0].frame < hop) as u32;
+        }
+        let worst_lag = *lags.iter().max().unwrap();
+        // The shifter's estimate-lag bound (psola's ESTIMATE_LAG_PERIODS) still holds.
+        let bound = (1.5 * SR / floor).ceil() as u64;
+        println!(
+            "floor {floor}: worst gap {worst_gap} frames ({} hops), {backward_hops} hops short of a hop, worst lag {worst_lag} (bound {bound})",
+            worst_gap / hop
+        );
+        assert!(worst_lag <= bound, "{worst_lag} > {bound}");
+        assert!(worst_gap < hop + 1100, "{worst_gap}");
+    }
+}
+
+#[test]
+fn a_breathy_voice_does_not_flip_every_few_hops() {
+    let formants = [(700.0, 90.0), (1200.0, 110.0), (2600.0, 160.0)];
+    for floor in FLOORS {
+        let est = run_at(
+            48_000,
+            floor,
+            &vowel_at(SR, 140.0, &formants, 2.0, [0.02, 0.1, 0.3]),
+            64,
+        );
+        let est = settled(&est, 0.3);
+        let changes = est
+            .windows(2)
+            .filter(|w| w[0].voiced != w[1].voiced)
+            .count();
+        let voiced: Vec<f32> = est
+            .iter()
+            .filter(|e| e.voiced)
+            .map(|e| e.confidence)
+            .collect();
+        let lo = voiced.iter().fold(1.0f32, |a, &b| a.min(b));
+        println!(
+            "breathy floor {floor}: {changes} voicing changes in {} hops, voiced confidence from {lo}",
+            est.len()
+        );
+        // Before the 3-hop rule: 16 and 14 changes; the rest are real stretches of aperiodicity.
+        assert!(changes <= 8, "floor {floor}: {changes} changes");
+    }
+}
+
+fn octave_up_at_acquisition(h1: f32) {
+    for floor in FLOORS {
+        for hz in [120.0, 180.0] {
+            let est = run(floor, &steady(hz, &[h1, 1.0], 0.6), 64);
+            let voiced: Vec<_> = est.iter().filter(|e| e.voiced).collect();
+            assert!(voiced.len() > 50, "{hz} Hz H1 {h1} floor {floor}");
+            let w = voiced
+                .iter()
+                .map(|e| cents(e.f0_hz, hz).abs())
+                .fold(0.0, f32::max);
+            assert!(w < 10.0, "{hz} Hz, H1 {h1}, floor {floor}: {w} cents");
+        }
+    }
+}
+
+#[test]
+fn a_second_harmonic_16_db_over_the_fundamental_is_not_an_octave_up_at_acquisition() {
+    octave_up_at_acquisition(0.15);
+}
+
+#[test]
+#[ignore = "the stated limit: at H1/H2 = 0.10 the half-period dip (0.02) is no deeper than a clean vowel's rounding"]
+fn a_second_harmonic_20_db_over_the_fundamental_is_not_an_octave_up_at_acquisition() {
+    octave_up_at_acquisition(0.10);
+}
+
+#[test]
+fn a_rough_voice_is_tracked_through_the_octave_suite() {
+    let formants = [(700.0, 90.0), (1200.0, 110.0), (2600.0, 160.0)];
+    for floor in FLOORS {
+        for hz in [100.0, 130.0, 220.0, 300.0] {
+            // 1 % jitter, 5 % shimmer, breath at a tenth of the peak.
+            let s = vowel_at(SR, hz, &formants, 1.0, [0.01, 0.05, 0.1]);
+            let est = run(floor, &s, 64);
+            let est = settled(&est, 0.2);
+            let voiced: Vec<_> = est.iter().filter(|e| e.voiced).collect();
+            let share = voiced.len() as f32 / est.len() as f32;
+            let w = voiced
+                .iter()
+                .map(|e| cents(e.f0_hz, hz).abs())
+                .fold(0.0, f32::max);
+            println!("rough vowel {hz} Hz floor {floor}: voiced {share}, worst {w} cents");
+            assert!(
+                share > 0.95 && w < 80.0,
+                "{hz} Hz floor {floor}: {share} {w}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_guards_and_voicing_hold_at_44100_and_96000_hz() {
+    let formants = [(700.0, 90.0), (1200.0, 110.0)];
+    let off = decibel::db_to_gain(VOICED_OFF_DB);
+    for sr in [44_100u32, 96_000] {
+        let srf = sr as f32;
+        let at = |s: f32| (s * srf) as usize;
+        for floor in FLOORS {
+            let label = format!("sr {sr} floor {floor}");
+            // A strong second harmonic is not an octave up; a weak fundamental neither.
+            for amps in [[0.3, 1.0], [0.15, 1.0]] {
+                let est = run_at(sr, floor, &voice_at(srf, at(0.6), &amps, |_| 180.0), 64);
+                let voiced: Vec<_> = est.iter().filter(|e| e.voiced).collect();
+                assert!(voiced.len() > 100, "{label}");
+                let w = voiced
+                    .iter()
+                    .map(|e| cents(e.f0_hz, 180.0).abs())
+                    .fold(0.0, f32::max);
+                assert!(w < 10.0, "{label} {amps:?}: {w} cents");
+            }
+            // Below the floor and above the ceiling: unvoiced.
+            for hz in [85.0, 1150.0, 1400.0] {
+                if hz < floor || hz > 1000.0 {
+                    let est = run_at(sr, floor, &voice_at(srf, at(0.5), &[0.3], |_| hz), 64);
+                    assert!(est.iter().all(|e| !e.voiced), "{label} {hz} Hz");
+                }
+            }
+            // A vowel and its fade into a quiet room.
+            let est = run_at(
+                sr,
+                floor,
+                &vowel_at(srf, 140.0, &formants, 0.6, [0.0; 3]),
+                64,
+            );
+            let late = &est[est.len() / 2..];
+            assert!(
+                late.iter()
+                    .all(|e| e.voiced && cents(e.f0_hz, 140.0).abs() < 15.0),
+                "{label}"
+            );
+            let tone = voice_at(srf, at(3.0), &[0.3], |_| 200.0);
+            let room = noise(at(3.0), 0.0005, 1);
+            let signal: Vec<f32> = (0..at(3.0))
+                .map(|i| tone[i] * (1.0 - i as f32 / at(2.0) as f32).max(0.0) + room[i])
+                .collect();
+            let est = run_at(sr, floor, &signal, 64);
+            let cross = est.iter().position(|e| e.rms <= off).unwrap();
+            assert!(est[cross..].iter().all(|e| !e.voiced), "{label}");
+            // An octave leap is accepted.
+            let s = voice_at(srf, at(0.9), &[1.0, 0.5], |i| {
+                if i < at(0.4) {
+                    200.0
+                } else {
+                    400.0
+                }
+            });
+            let est = run_at(sr, floor, &s, 64);
+            assert!(
+                est[est.len() - 20..]
+                    .iter()
+                    .all(|e| cents(e.f0_hz, 400.0).abs() < 30.0),
+                "{label}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_dc_offset_and_hard_clipping_leave_the_pitch_alone() {
+    let formants = [(700.0, 90.0), (1200.0, 110.0)];
+    for floor in FLOORS {
+        let tone = steady(150.0, &[0.3, 0.1], 0.6);
+        let offset: Vec<f32> = tone.iter().map(|x| x + 0.2).collect();
+        let est = run(floor, &offset, 64);
+        let est = settled(&est, 0.2);
+        assert!(est.iter().all(|e| e.voiced), "dc, floor {floor}");
+        assert!(worst_cents(est, 150.0) < 5.0, "dc, floor {floor}");
+        // The offset alone, and with noise, is no voice.
+        let est = run(floor, &vec![0.2; seconds(0.5)], 64);
+        assert!(est.iter().all(|e| !e.voiced), "dc alone, floor {floor}");
+        let hiss = noise(seconds(0.5), 0.1, 2);
+        let est = run(floor, &hiss.iter().map(|x| x + 0.2).collect::<Vec<_>>(), 64);
+        assert!(est.iter().all(|e| !e.voiced), "dc noise, floor {floor}");
+        // Hard clipping at a third of the peak: a square-ish voice.
+        for s in [
+            steady(150.0, &[1.0, 0.4], 0.6),
+            vowel(150.0, &formants, 0.6),
+        ] {
+            let peak = s.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
+            let clipped: Vec<f32> = s.iter().map(|x| x.clamp(-peak / 3.0, peak / 3.0)).collect();
+            let est = run(floor, &clipped, 64);
+            let est = settled(&est, 0.2);
+            assert!(est.iter().all(|e| e.voiced), "clipped, floor {floor}");
+            let w = worst_cents(est, 150.0);
+            assert!(w < 12.0, "clipped, floor {floor}: {w} cents");
+        }
     }
 }
 
@@ -473,7 +827,7 @@ fn bench_one_hop() {
         let s = steady(floor * 1.5, &[0.3, 0.2, 0.1], 2.0);
         let mut t = PitchTracker::new(SR as u32, floor, 1000.0);
         t.process(&s[..seconds(0.5)], |_| {});
-        // Acquiring: the widest window, every hop (the worst case).
+        // A tracked voice: the window is 2.75 periods of the note, every hop.
         let mut worst = 0.0f64;
         let mut total = 0.0f64;
         let mut hops = 0;

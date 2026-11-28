@@ -43,10 +43,12 @@ pub(crate) fn parabolic(dn: &[f32], tau: usize) -> f32 {
     }
     let (a, b, c) = (dn[tau - 1], dn[tau], dn[tau + 1]);
     let denom = a - 2.0 * b + c;
-    if denom.abs() < 1e-12 {
+    // At a local minimum the offset is within 0.5, so the guards only act on a lag that is
+    // not one (the tracker's range-limited picks), never on `detect_root`'s dips.
+    if denom <= 1e-12 {
         tau as f32
     } else {
-        tau as f32 + 0.5 * (a - c) / denom
+        tau as f32 + (0.5 * (a - c) / denom).clamp(-1.0, 1.0)
     }
 }
 

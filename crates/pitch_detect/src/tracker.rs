@@ -3,6 +3,24 @@
 //! offline `detect_root`) runs on a low-passed, decimated copy; four guards keep a
 //! voice from jumping an octave; the buffers are sized in `new`, so `process` never
 //! allocates and its estimates do not depend on how the stream is cut into blocks.
+//!
+//! The pitch range is `floor..ceiling`: a voice below the floor or above the ceiling is
+//! unvoiced, never read at an octave. Known limit: a voice whose fundamental is more than
+//! about 17 dB under its second harmonic (H1/H2 under about 0.14) is read at that harmonic,
+//! an octave up, until the level or the timbre changes: its half-period dip is too shallow
+//! to tell from the rounding of a clean voice (`OCTAVE_BELOW_MIN_DEPTH`).
+//!
+//! Stamps: every estimate's `frame` is strictly greater than the previous one's and never
+//! past the input frame of the hop that produced it. The natural stamp is the centre of
+//! the window the estimate looked at; the window is longer while acquiring than while
+//! tracking, so the natural stamp jumps back when tracking is lost (and forward when it
+//! starts). A stamp that would not pass the previous one is set one frame past it, and
+//! the natural stamp takes over again within a few hops: while it catches up the stamp is
+//! later than the moment described by at most the jump (at most the acquiring window's
+//! reach less the tracking window's, about 12 ms at floor 100 and 19 ms at floor 70). A
+//! consumer filling a ring by stamp writes every slot from the previous stamp to the new
+//! one with the newer estimate; where the stamp jumped forward that is up to the same
+//! 12 or 19 ms of slots carrying the newer value.
 
 use crate::yin;
 use biquad::{BiquadCascade, BiquadCoeffs, FilterKind, FilterParams, BUTTERWORTH_Q};
@@ -27,6 +45,15 @@ const LAG_MARGIN: f32 = 1.06;
 
 /// A dip counts at or below this CMNDF depth (YIN's absolute threshold).
 const DIP_THRESHOLD: f32 = 0.12;
+/// A first estimate (no note tracked yet, or an octave jump about to be accepted) looks one
+/// octave down, at twice its lag, and takes that lag when its dip is under this share of the
+/// first one's and the first one is at least this deep: a strong second harmonic dips at
+/// half the period (as deep as the fundamental's share of the energy) but far less than at
+/// the whole. A clean voice dips about equally at every multiple of its period; a rounded
+/// pulse train measured 0.021 against 0.002 and a vibrato 0.053 against 0.0085, so the
+/// ratio and the depth floor are set just outside those.
+const OCTAVE_BELOW_RATIO: f32 = 0.1;
+const OCTAVE_BELOW_MIN_DEPTH: f32 = 0.035;
 /// Dips this close in depth to the first are told apart by continuity (guard 2).
 const DIP_TIE: f32 = 0.03;
 /// An octave jump is 1200 cents plus or minus this (guards 3 and 4).
@@ -42,6 +69,9 @@ const JUMP_CONFIDENCE_MARGIN: f32 = 0.03;
 const VOICED_ON_DB: f32 = -50.0;
 const VOICED_OFF_DB: f32 = -55.0;
 const KEEP_THRESHOLD: f32 = 0.20;
+/// Consecutive hops with no dip near the tracked period (at a usable level) before voicing
+/// ends: a breathy voice's CMNDF wanders about the keep threshold.
+const UNVOICE_HOPS: u32 = 3;
 /// How long the last period is still reported after voicing ends.
 const HOLD_SECONDS: f32 = 0.020;
 const MAX_DIPS: usize = 8;
@@ -51,10 +81,11 @@ const MAX_DIPS: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Estimate {
     /// The absolute input frame the estimate describes: the analysed span's centre, less the
-    /// decimator's group delay (the low-passed copy runs that much behind the input).
+    /// decimator's group delay (the low-passed copy runs that much behind the input), made
+    /// strictly increasing (see the module doc).
     pub frame: u64,
     /// The pitch in Hz after the guards; the last one held for 20 ms after voicing ends, 0
-    /// when there is none.
+    /// when there is none. Read `voiced`, not `f0_hz > 0`: the held pitch is not a voice.
     pub f0_hz: f32,
     /// 1 minus the CMNDF depth of the dip behind `f0_hz` (of the best lag when unvoiced), 0..1.
     pub confidence: f32,
@@ -87,6 +118,8 @@ pub struct PitchTracker {
     hop: usize,
     tau_min: usize,
     tau_max: usize,
+    /// The floor's period in decimated samples: the longest period ever reported.
+    longest: f32,
     acquire_window: usize,
     min_window: usize,
     hold: u64,
@@ -104,6 +137,8 @@ pub struct PitchTracker {
     last_voiced: u64,
     jump_hops: u32,
     jump_up: bool,
+    misses: u32,
+    last_stamp: Option<u64>,
 }
 
 impl PitchTracker {
@@ -148,6 +183,7 @@ impl PitchTracker {
             hop: ((dec_rate / HOPS_PER_SECOND).round() as usize).max(1),
             tau_min,
             tau_max,
+            longest,
             acquire_window: span - tau_max,
             min_window: (MIN_WINDOW_SECONDS * dec_rate) as usize,
             hold: (HOLD_SECONDS * dec_rate) as u64,
@@ -164,6 +200,8 @@ impl PitchTracker {
             last_voiced: 0,
             jump_hops: 0,
             jump_up: false,
+            misses: 0,
+            last_stamp: None,
         }
     }
 
@@ -204,9 +242,12 @@ impl PitchTracker {
 
     /// The low-passed, decimated signal the last `process` call left, oldest first (at least
     /// the acquiring span once the stream is that long), and the input frame of its newest
-    /// sample. A shifter's coarse mark search reads this instead of decimating again.
+    /// sample, the same frame convention as `Estimate::frame`: the true input frame that
+    /// sample describes, the decimator's group delay subtracted. A shifter's coarse mark
+    /// search reads this instead of decimating again.
     pub fn decimated_history(&self) -> (&[f32], u64) {
         let newest = self.decimated.saturating_sub(1) * self.decimation as u64;
+        let newest = newest.saturating_sub(self.group_delay.round() as u64);
         (&self.hist[..self.fill], newest)
     }
 
@@ -240,9 +281,22 @@ impl PitchTracker {
         }; MAX_DIPS];
         let mut count = 0;
         let mut best = 1.0f32;
-        if rms > self.off_rms {
+        // Without a level there is nothing to read: d and dn are stale, so neither the
+        // dips nor `keep` may look at them.
+        let mut usable = rms > self.off_rms;
+        if usable {
             yin::difference(hist, w, &mut self.d);
             yin::cmndf(&self.d, &mut self.dn);
+            // A dip at a lag shorter than the ceiling's period is a tone above the ceiling,
+            // whose own period is out of range: the dip the search finds would be its octave
+            // below. (A tone at the ceiling itself only falls toward `tau_min`: no dip below.)
+            usable = !(2..self.tau_min).any(|t| {
+                self.dn[t] < DIP_THRESHOLD
+                    && self.dn[t] <= self.dn[t - 1]
+                    && self.dn[t + 1] > self.dn[t]
+            });
+        }
+        if usable {
             best = self.dn[self.tau_min..self.tau_max]
                 .iter()
                 .fold(1.0, |a, &b| a.min(b));
@@ -254,13 +308,13 @@ impl PitchTracker {
                 from = t + 1;
                 // A dip still falling at the edge of the lag range is a tone below the
                 // floor, whose period lies beyond it: not a dip.
-                if self.dn[t + 1] < self.dn[t] || t + 1 >= self.tau_max {
+                if t + 1 >= self.tau_max {
                     break;
                 }
-                dips[count] = Dip {
-                    period: yin::parabolic(&self.d, t),
-                    depth: self.dn[t],
+                let Some(dip) = self.dip_at(t) else {
+                    break;
                 };
+                dips[count] = dip;
                 count += 1;
                 while from < self.tau_max && self.dn[from] < DIP_THRESHOLD {
                     from += 1;
@@ -268,14 +322,20 @@ impl PitchTracker {
             }
         }
 
-        let prior = if self.voiced { self.note } else { None };
-        let found = if count > 0 && (self.voiced || rms > self.on_rms) {
+        let prior = self.note.filter(|_| self.voiced && usable);
+        let mut found = if count > 0 && (self.voiced || rms > self.on_rms) {
             Some(self.guard(&dips[..count], prior))
         } else if let Some(n) = prior {
             self.keep(n).map(|d| (d.period, d.depth, false))
         } else {
             None
         };
+        if found.is_some() {
+            self.misses = 0;
+        } else if let Some(n) = prior.filter(|_| self.misses + 1 < UNVOICE_HOPS) {
+            self.misses += 1;
+            found = Some((n.period, 1.0 - n.confidence, true));
+        }
 
         let reference = self
             .note
@@ -295,6 +355,7 @@ impl PitchTracker {
             None => {
                 self.voiced = false;
                 self.jump_hops = 0;
+                self.misses = 0;
                 if self.decimated - self.last_voiced > self.hold {
                     self.note = None;
                 }
@@ -320,6 +381,7 @@ impl PitchTracker {
         let first = dips[0];
         let Some(note) = prior else {
             self.jump_hops = 0;
+            let first = self.octave_below_if_deeper(first);
             return (first.period, first.depth, false);
         };
         // Guard 2: among dips nearly as deep as the first, the one nearest the previous
@@ -352,6 +414,7 @@ impl PitchTracker {
         };
         if accepted {
             self.jump_hops = 0;
+            let first = self.octave_below_if_deeper(first);
             return (first.period, first.depth, false);
         }
         // Guard 4: whatever is reported is moved by an octave toward the previous pitch
@@ -363,6 +426,36 @@ impl PitchTracker {
         (period, pick.depth, self.jump_hops > 0)
     }
 
+    /// The dip at lag `t`, its period clamped to the floor's (the longest period reported);
+    /// none when its vertex is past the lag margin, a voice more than 6 % under the floor.
+    fn dip_at(&self, t: usize) -> Option<Dip> {
+        let period = yin::parabolic(&self.d, t);
+        (period <= LAG_MARGIN * self.longest).then(|| Dip {
+            period: period.min(self.longest),
+            depth: self.dn[t],
+        })
+    }
+
+    /// A first estimate on a voice whose second harmonic dwarfs its fundamental dips at half
+    /// the period; the dip at the whole period is then much deeper. Take that one.
+    fn octave_below_if_deeper(&self, first: Dip) -> Dip {
+        let t2 = 2 * first.period.round() as usize;
+        if t2 + 2 >= self.tau_max {
+            return first;
+        }
+        let u = (t2 - 1..=t2 + 1)
+            .min_by(|&a, &b| self.dn[a].total_cmp(&self.dn[b]))
+            .unwrap_or(t2);
+        let deeper =
+            first.depth >= OCTAVE_BELOW_MIN_DEPTH && self.dn[u] < first.depth * OCTAVE_BELOW_RATIO;
+        let is_dip = self.dn[u] < DIP_THRESHOLD && self.dn[u + 1] >= self.dn[u];
+        if deeper && is_dip && u + 1 < self.tau_max {
+            self.dip_at(u).unwrap_or(first)
+        } else {
+            first
+        }
+    }
+
     /// Hysteresis: no dip under the threshold, but one under `KEEP_THRESHOLD` close to the
     /// tracked period keeps the voicing.
     fn keep(&self, note: Note) -> Option<Dip> {
@@ -370,18 +463,27 @@ impl PitchTracker {
         let lo = ((note.period / spread) as usize).max(self.tau_min);
         let hi = ((note.period * spread).ceil() as usize).min(self.tau_max - 1);
         let t = (lo..=hi).min_by(|&a, &b| self.dn[a].total_cmp(&self.dn[b]))?;
-        (self.dn[t] < KEEP_THRESHOLD).then(|| Dip {
-            period: yin::parabolic(&self.d, t),
-            depth: self.dn[t],
-        })
+        // A dip is a local minimum, and not at the last lag (the acquire path's edge rule):
+        // a minimum at the end of the range still falls past it, a voice under the floor.
+        let dip = self.dn[t] < KEEP_THRESHOLD
+            && t + 1 < self.tau_max
+            && self.dn[t - 1] >= self.dn[t]
+            && self.dn[t + 1] >= self.dn[t];
+        dip.then(|| self.dip_at(t)).flatten()
     }
 
     /// The input frame at the centre of what the estimate looked at: `w` samples compared
     /// with themselves `tau` earlier, less the low-pass's delay.
-    fn stamp(&self, w: usize, tau: f32) -> u64 {
+    fn stamp(&mut self, w: usize, tau: f32) -> u64 {
         let newest = self.decimated.saturating_sub(1) * self.decimation as u64;
         let back = (w as f32 + tau - 1.0) * 0.5 * self.decimation as f32 + self.group_delay;
-        newest.saturating_sub(back.round() as u64)
+        let natural = newest.saturating_sub(back.round() as u64);
+        let stamp = match self.last_stamp {
+            Some(previous) if natural <= previous => previous + 1,
+            _ => natural,
+        };
+        self.last_stamp = Some(stamp);
+        stamp
     }
 }
 

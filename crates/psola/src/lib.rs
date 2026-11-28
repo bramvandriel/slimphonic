@@ -37,9 +37,9 @@ pub const MAX_CHARACTER_ST: f32 = 6.0;
 const ESTIMATE_LAG_PERIODS: f32 = 1.5;
 /// The cubic interpolator reads two frames past the one it floors to.
 const CUBIC_AHEAD: u64 = 2;
-/// The decimator's group delay in input frames, to subtract from a decimated stamp that
-/// still lacks it. The tracker's stamp will be the true input frame of its newest sample;
-/// then this is 0, and it is the only place that changes.
+/// Input frames to subtract from the decimated history's stamp. 0: the tracker's
+/// `decimated_history` already returns the true input frame of its newest sample (its
+/// decimator's group delay subtracted, as `Estimate::frame` does).
 const DECIMATED_STAMP_DELAY_FRAMES: u64 = 0;
 const CROSSFADE_SECONDS: f32 = 0.005;
 /// Half an unvoiced grain, and how far its centre may jitter, as a share of that half.
