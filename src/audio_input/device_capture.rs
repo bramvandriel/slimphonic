@@ -347,9 +347,6 @@ impl InputCapture for DeviceTap {
     fn take_peak_hold(&self) -> f32 {
         self.core.take_peak_hold()
     }
-    fn clipped_blocks(&self) -> u64 {
-        self.core.clipped_blocks()
-    }
     fn sample_rate(&self) -> u32 {
         self.core.sample_rate()
     }

@@ -26,23 +26,45 @@ pub(crate) struct LoudnessChartState {
     reading_hold: metering::PeakHold,
     /// The plotted line (`metering::AsymmetricSmoother`).
     smoother: metering::AsymmetricSmoother,
+    /// The readout's last held value, which the Recording dialog's light reads too.
+    held: f32,
 }
 
 impl LoudnessChartState {
+    /// The Master row's chart: a slow readout, readable at a glance.
     pub(crate) fn new() -> Self {
+        Self::with_reading(
+            metering::MASTER_CHART_READING_HOLD_SECONDS,
+            metering::MASTER_CHART_READING_DECAY_DB_PER_SECOND,
+        )
+    }
+
+    /// A chart whose numeric readout holds `hold_seconds`, then falls `decay_db_per_second`.
+    pub(crate) fn with_reading(hold_seconds: f32, decay_db_per_second: f32) -> Self {
         Self {
             history: VecDeque::new(),
-            reading_hold: metering::PeakHold::new(
-                metering::MASTER_CHART_READING_HOLD_SECONDS,
-                metering::MASTER_CHART_READING_DECAY_DB_PER_SECOND,
-            ),
+            reading_hold: metering::PeakHold::new(hold_seconds, decay_db_per_second),
             smoother: metering::AsymmetricSmoother::new(metering::MASTER_CHART_RELEASE_SECONDS),
+            held: f32::NEG_INFINITY,
         }
     }
 
-    /// Forgets everything shown (a new scale or a new source).
+    /// The held reading as of the last frame, in dB.
+    pub(crate) fn held_reading(&self) -> f32 {
+        self.held
+    }
+
+    #[cfg(test)]
+    pub(crate) fn plotted_points(&self) -> usize {
+        self.history.len()
+    }
+
+    /// Forgets everything shown (a new scale or a new source); the readout keeps its ballistics.
     pub(crate) fn reset(&mut self) {
-        *self = Self::new();
+        self.history.clear();
+        self.reading_hold.reset();
+        self.held = f32::NEG_INFINITY;
+        self.smoother = metering::AsymmetricSmoother::new(metering::MASTER_CHART_RELEASE_SECONDS);
     }
 
     /// Feeds one frame's reading: the plotted point, the window trimmed;
@@ -57,7 +79,8 @@ impl LoudnessChartState {
         {
             self.history.pop_front();
         }
-        self.reading_hold.update(current_db, dt_seconds)
+        self.held = self.reading_hold.update(current_db, dt_seconds);
+        self.held
     }
 }
 
@@ -153,6 +176,48 @@ mod tests {
         let last = state.history.back().unwrap().0;
         assert!(last - first <= LOUDNESS_CHART_WINDOW_SECONDS);
         assert!(state.history.len() < 200);
+    }
+
+    /// The reading after a loud second and `quiet_seconds` of a quiet level, frame by frame.
+    fn reading_after_a_loud_moment(mut state: LoudnessChartState, quiet_seconds: f32) -> f32 {
+        let dt = 0.016;
+        let mut now = 0.0;
+        for _ in 0..60 {
+            state.update(-6.0, dt, now);
+            now += dt as f64;
+        }
+        let mut reading = 0.0;
+        for _ in 0..(quiet_seconds / dt) as usize {
+            reading = state.update(-36.0, dt, now);
+            now += dt as f64;
+        }
+        reading
+    }
+
+    #[test]
+    fn the_input_readout_follows_the_newest_level_within_a_second_and_a_half() {
+        let state = LoudnessChartState::with_reading(
+            metering::VU_HOLD_SECONDS,
+            metering::VU_DECAY_DB_PER_SECOND,
+        );
+        let reading = reading_after_a_loud_moment(state, 1.5);
+        assert!((reading - -36.0).abs() < 3.0, "reads {reading} dB");
+    }
+
+    #[test]
+    fn the_master_readout_keeps_its_slow_ballistics() {
+        // 1 s hold then 6 dB/s: 1.5 s after the loud moment it is still near -6 dB.
+        let reading = reading_after_a_loud_moment(LoudnessChartState::new(), 1.5);
+        assert!(reading > -12.0, "reads {reading} dB");
+    }
+
+    #[test]
+    fn a_reset_keeps_the_readout_ballistics() {
+        let mut state = LoudnessChartState::with_reading(0.0, 24.0);
+        state.update(-6.0, 0.016, 0.0);
+        state.reset();
+        let reading = reading_after_a_loud_moment(state, 1.5);
+        assert!((reading - -36.0).abs() < 3.0, "reads {reading} dB");
     }
 
     #[test]

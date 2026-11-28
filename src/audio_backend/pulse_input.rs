@@ -182,6 +182,12 @@ fn input_source_from(
     let monitor_of_sink = info.monitor_of_sink_name.as_deref();
     let is_monitor =
         info.monitor_of_sink.is_some() || monitor_of_sink.is_some() || id.ends_with(".monitor");
+    let port_description = info
+        .active_port
+        .as_ref()
+        .and_then(|p| p.description.as_deref())
+        .filter(|d| !d.is_empty())
+        .map(str::to_string);
     let mic_port = info
         .active_port
         .as_ref()
@@ -193,6 +199,8 @@ fn input_source_from(
         display_name,
         product_name,
         mic_port: if is_monitor { None } else { mic_port },
+        card: info.card,
+        port_description: if is_monitor { None } else { port_description },
         channels: info.sample_spec.channels,
         kind: if is_monitor {
             InputSourceKind::DesktopMonitor

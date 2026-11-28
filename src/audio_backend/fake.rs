@@ -607,6 +607,8 @@ impl FakeInputBackend {
                     display_name: id.to_string(),
                     product_name: None,
                     mic_port: None,
+                    card: None,
+                    port_description: None,
                     channels,
                     kind: InputSourceKind::Interface,
                     monitors_default_output: false,

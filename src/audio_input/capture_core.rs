@@ -162,8 +162,10 @@ impl History {
     }
 }
 
-/// A block peak at or above this is full scale.
-const CLIP_LEVEL: f32 = 0.999;
+/// A new capture's first blocks arrive at the source's old volume: the saved Gain is applied
+/// on a worker after the capture lands (`app_inputs::poll_pending_input_connects`) and nothing
+/// tells the capture when it has, so the held peak ignores this many tenths of a second.
+const PEAK_SETTLE_TENTHS: u64 = 3;
 
 /// See the module doc. Shared behind an `Arc` by the device's capture
 /// thread (producer) and the track's tap (consumers); never holds a lock.
@@ -175,10 +177,11 @@ pub(crate) struct CaptureCore {
     pub(super) take: rt_handoff::SpscRing,
     peak: AtomicF32,
     /// The largest block peak since the GUI last took it (`take_peak_hold`):
-    /// a frame at 60 Hz sees only the latest block's `peak`.
+    /// a frame at 60 Hz sees only the latest block's `peak`. Blocks inside
+    /// [`PEAK_SETTLE_TENTHS`] of the capture's opening are left out.
     peak_hold: AtomicF32,
-    /// Blocks whose peak reached full scale.
-    clipped_blocks: AtomicU64,
+    /// Frames of the settling time still to pass (producer-only; atomic for `Sync`).
+    settle_frames_left: AtomicU64,
     /// The device's: false once its capture thread ended.
     alive: Arc<AtomicBool>,
     /// Whether the audio thread is draining the monitor ring: set by a
@@ -244,7 +247,7 @@ impl CaptureCore {
             take: rt_handoff::SpscRing::new(take_samples),
             peak: AtomicF32::new(0.0),
             peak_hold: AtomicF32::new(0.0),
-            clipped_blocks: AtomicU64::new(0),
+            settle_frames_left: AtomicU64::new(sample_rate as u64 * PEAK_SETTLE_TENTHS / 10),
             alive,
             monitor_primed: AtomicBool::new(false),
             take_lost_frames: AtomicU64::new(0),
@@ -283,9 +286,13 @@ impl CaptureCore {
             buf.push(r);
         }
         self.peak.set(peak);
-        self.peak_hold.fetch_max(peak);
-        if peak >= CLIP_LEVEL {
-            self.clipped_blocks.fetch_add(1, Ordering::Relaxed);
+        let settling = self.settle_frames_left.load(Ordering::Relaxed);
+        if settling > 0 {
+            let frames = (raw.len() / source_channels.max(1)) as u64;
+            self.settle_frames_left
+                .store(settling.saturating_sub(frames), Ordering::Relaxed);
+        } else {
+            self.peak_hold.fetch_max(peak);
         }
         self.largest_block
             .fetch_max((buf.len() / 2) as u64, Ordering::Relaxed);
@@ -497,10 +504,6 @@ impl CaptureCore {
         self.peak_hold.swap(0.0)
     }
 
-    pub(crate) fn clipped_blocks(&self) -> u64 {
-        self.clipped_blocks.load(Ordering::Relaxed)
-    }
-
     pub(crate) fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
@@ -648,8 +651,8 @@ mod tests {
 
     #[test]
     fn take_peak_hold_returns_the_max_since_the_last_call_and_clears() {
-        let core =
-            CaptureCore::with_ring_samples(InputChannels::Mono(0), 48_000, alive(), 4096, 4096);
+        // A rate of 1 Hz has no settling time.
+        let core = CaptureCore::with_ring_samples(InputChannels::Mono(0), 1, alive(), 4096, 4096);
         let mut buf = Vec::with_capacity(16);
         core.produce_monitor(&[0.2, -0.5, 0.1], 1, &mut buf);
         core.produce_monitor(&[0.05], 1, &mut buf);
@@ -659,15 +662,18 @@ mod tests {
     }
 
     #[test]
-    fn a_full_scale_block_counts_as_clipped() {
+    fn a_new_captures_first_blocks_stay_out_of_the_held_peak() {
         let core =
-            CaptureCore::with_ring_samples(InputChannels::Mono(0), 48_000, alive(), 4096, 4096);
-        let mut buf = Vec::with_capacity(16);
-        core.produce_monitor(&[0.9], 1, &mut buf);
-        assert_eq!(core.clipped_blocks(), 0);
-        core.produce_monitor(&[0.1, -1.0], 1, &mut buf);
-        core.produce_monitor(&[1.5], 1, &mut buf);
-        assert_eq!(core.clipped_blocks(), 2);
+            CaptureCore::with_ring_samples(InputChannels::Mono(0), 1000, alive(), 4096, 4096);
+        let mut buf = Vec::with_capacity(512);
+        // 300 ms at 1 kHz is 300 frames: the first block of 200 and the second of 200 (which
+        // ends past it) are the old volume's; the third counts.
+        core.produce_monitor(&[1.0; 200], 1, &mut buf);
+        core.produce_monitor(&[1.0; 200], 1, &mut buf);
+        assert_eq!(core.take_peak_hold(), 0.0, "still at the old system volume");
+        core.produce_monitor(&[0.8; 10], 1, &mut buf);
+        assert_eq!(core.take_peak_hold(), 0.8, "settled");
+        assert_eq!(core.peak(), 0.8, "the live peak was never held back");
     }
 
     /// A writer that stalls long enough to overflow the take ring: the

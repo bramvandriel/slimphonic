@@ -54,6 +54,12 @@ pub struct InputSource {
     /// Microphone"): an onboard codec's product name ("Realtek ALC285")
     /// doesn't tell a user this row is the computer's built-in mic.
     pub mic_port: Option<String>,
+    /// The sound card the source belongs to (PulseAudio's card index); sources sharing one are
+    /// one device in the dialog. `None` for a backend that has no cards.
+    pub card: Option<u32>,
+    /// The active port's own description ("Mic In 1L", "Line In L"): what tells apart the
+    /// several sources one interface publishes.
+    pub port_description: Option<String>,
     /// The source's own channel count.
     pub channels: u8,
     pub kind: InputSourceKind,
@@ -269,10 +275,6 @@ pub trait InputCapture: Send + Sync {
     fn take_peak_hold(&self) -> f32 {
         0.0
     }
-    /// How many blocks reached full scale since the capture opened.
-    fn clipped_blocks(&self) -> u64 {
-        0
-    }
     /// The rate this capture delivers, fixed when it was opened: a take's
     /// WAV header and length use it, and a capture at another rate than
     /// the engine's is reconnected (`app_inputs::reconcile_input_rates`).
@@ -466,6 +468,8 @@ mod tests {
             display_name: "Monitor of M4".to_string(),
             product_name: Some("M4".to_string()),
             mic_port: None,
+            card: None,
+            port_description: None,
             channels: 2,
             kind: InputSourceKind::DesktopMonitor,
             monitors_default_output: true,

@@ -6,8 +6,8 @@
 use eframe::egui;
 
 use super::input_source_ui::{
-    draw_arm_pane, draw_source_tree, open_epoch, ArmPaneAction, InputCategories, LevelInputs,
-    SourceAction, TreeContents, TreeScope,
+    binding_title, draw_arm_pane, draw_source_tree, open_epoch, ArmPaneAction, InputCategories,
+    LevelInputs, SourceAction, TreeContents, TreeScope,
 };
 use super::widgets::{
     dropdown, flat_field, form_row, pan_knob_ui, pill, pill_toggle, popup_title,
@@ -536,7 +536,8 @@ fn input_audio_panes(
         row: level,
         capture: input.capture.as_deref(),
     };
-    level.follow(view.track_id, input.binding.as_ref());
+    level.follow(scope, input.binding.as_ref());
+    let title = binding_title(input.binding.as_ref(), &input.sources, &offers);
     let (left, right) = ui
         .horizontal_top(|ui| {
             let left = pane(ui, &mut |ui| {
@@ -551,11 +552,16 @@ fn input_audio_panes(
             });
             ui.add_space(PANE_GAP);
             let right = pane(ui, &mut |ui| {
-                let LevelInputs { row, capture } = &mut level;
                 let binding = input.binding.as_ref();
-                if let Some(own) =
-                    draw_arm_pane(ui, binding, input.gain.as_ref(), row, *capture, dt, now)
-                {
+                if let Some(own) = draw_arm_pane(
+                    ui,
+                    binding,
+                    input.gain.as_ref(),
+                    &mut level,
+                    &title,
+                    dt,
+                    now,
+                ) {
                     *action = Some(own.into());
                 }
             });
@@ -1075,6 +1081,8 @@ mod tests {
             display_name: id.to_string(),
             product_name: Some(id.to_string()),
             mic_port: None,
+            card: None,
+            port_description: None,
             channels: 2,
             kind,
             monitors_default_output: false,
@@ -1219,7 +1227,12 @@ mod tests {
         let mut level = LevelRow::new();
         let (app, id) = input_app();
         let text = text_of(&ctx, &app.bus_view(id).unwrap(), &mut level);
-        for wanted in ["Audio interfaces", "Level", "Gain", "Arm for recording"] {
+        for wanted in [
+            "Audio interfaces",
+            "(none selected)",
+            "Gain",
+            "Arm for recording",
+        ] {
             assert!(text.contains(wanted), "{wanted}: {text}");
         }
         for unwanted in [

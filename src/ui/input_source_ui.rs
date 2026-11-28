@@ -15,12 +15,16 @@ use crate::app_state::LevelRow;
 use crate::audio_input::{
     channel_picks, InputCapture, InputChannels, InputSource, InputSourceKind, SourceGain,
 };
-use crate::{truncate_label, ArmState, AudioInputBinding};
+use crate::{truncate_label, ArmState, AudioInputBinding, InputOrigin};
 
 /// The source tree's height: fixed, it scrolls.
 pub(crate) const SOURCE_LIST_HEIGHT: f32 = 480.0;
 /// The Hidden category's folder for what the computer plays.
 const INTERNAL_AUDIO_LABEL: &str = "Internal / computer audio";
+/// The right pane's title before a source is chosen.
+const NO_SOURCE_TITLE: &str = "(none selected)";
+/// The longest the right pane's title runs: the column's width at the title's size.
+const TITLE_MAX_CHARS: usize = 26;
 /// Room around a pill's words, each side.
 pub(crate) const PILL_PADDING: f32 = 24.0;
 
@@ -101,13 +105,17 @@ pub(crate) struct LevelInputs<'a> {
 }
 
 impl LevelInputs<'_> {
-    /// Restarts the chart and the clip baseline when `owner` or its input is not the one the
-    /// row last showed.
-    pub(crate) fn follow(&mut self, owner: u64, current: Option<&AudioInputBinding>) {
-        let key = Some((owner, current.map(|c| c.origin.clone())));
+    /// Restarts the chart when the owner, its input or the opening is not the one the row last
+    /// showed, and discards the peak the capture gathered while no dialog drew (the first
+    /// reading would be the loudest moment since the last opening). Only the open dialog
+    /// calls this.
+    pub(crate) fn follow(&mut self, scope: TreeScope, current: Option<&AudioInputBinding>) {
+        let key = Some((scope.owner, current.map(|c| c.origin.clone()), scope.epoch));
         if self.row.key != key {
             self.row.chart.reset();
-            self.row.clip_baseline = self.capture.map_or(0, |c| c.clipped_blocks());
+            if let Some(capture) = self.capture {
+                capture.take_peak_hold();
+            }
             self.row.key = key;
         }
     }
@@ -186,7 +194,7 @@ pub(crate) enum TreeContents<'a> {
 }
 
 /// The source tree in a scroll area of the fixed `height` (the window does not change size as sources
-/// come and go): Connected tracks, Audio interfaces (a collapsible device per source, its
+/// come and go): Connected tracks, Audio interfaces (a collapsible device per sound card, its
 /// picks below, a row taken by another track disabled and named, the row(s) matching the
 /// current pick lit), then a folded Hidden category holding the internal outputs. Outputs mode
 /// lists the devices alone.
@@ -235,8 +243,9 @@ pub(crate) fn draw_source_tree(
                             if interfaces.is_empty() {
                                 ui.weak("No input devices found (connecting…)");
                             }
-                            for source in interfaces {
-                                action = draw_source_rows(ui, source, scope, *current, bound)
+                            let groups = device_groups(interfaces);
+                            for (group, label) in groups.iter().zip(unique_labels(&groups)) {
+                                action = draw_device(ui, group, label, scope, *current, bound)
                                     .or(action.take());
                             }
                         });
@@ -249,8 +258,10 @@ pub(crate) fn draw_source_tree(
                                     ui.weak("None");
                                 }
                                 for source in monitors {
-                                    action = draw_source_rows(ui, source, scope, *current, bound)
-                                        .or(action.take());
+                                    let label = source_row_label(source);
+                                    action =
+                                        draw_device(ui, &[source], label, scope, *current, bound)
+                                            .or(action.take());
                                 }
                             });
                         });
@@ -300,6 +311,7 @@ fn draw_output_rows(
     let id = ("output_device", &group.device, scope);
     draw_pick_folder(
         ui,
+        scope,
         id,
         truncate_label(&group.label, SOURCE_LABEL_MAX_CHARS),
         None,
@@ -316,19 +328,22 @@ struct Pick {
     action: SourceAction,
 }
 
-/// A source (a connected track or an interface) as a folder, closed until opened, over its
-/// picks: the one row look both kinds share.
+/// A source (a connected track or an interface) as a folder over its picks: the one row look
+/// both kinds share. Closed on a new opening unless it holds the lit pick, which is then
+/// scrolled into view once per opening.
 fn draw_pick_folder(
     ui: &mut egui::Ui,
+    scope: TreeScope,
     id: impl std::hash::Hash,
     header: String,
     hover: Option<String>,
     picks: Vec<Pick>,
 ) -> Option<SourceAction> {
     let mut action = None;
+    let holds_lit = picks.iter().any(|p| p.lit);
     let folder = egui::CollapsingHeader::new(header)
         .id_salt(id)
-        .default_open(false)
+        .default_open(holds_lit)
         .show(ui, |ui| {
             for pick in picks {
                 ui.horizontal(|ui| {
@@ -337,6 +352,9 @@ fn draw_pick_folder(
                         pick.taken_by.is_none(),
                         egui::Button::selectable(pick.lit, &pick.label),
                     );
+                    if pick.lit {
+                        scroll_to_lit_once(ui, scope, &response);
+                    }
                     if response.clicked() {
                         action = Some(pick.action);
                     }
@@ -350,6 +368,16 @@ fn draw_pick_folder(
         folder.header_response.on_hover_text(text);
     }
     action
+}
+
+/// Scrolls the lit row into view on the first pass of an opening (`scope.epoch`); the user's
+/// own scrolling is left alone afterwards.
+fn scroll_to_lit_once(ui: &egui::Ui, scope: TreeScope, row: &egui::Response) {
+    let done_id = egui::Id::new(("source_tree_scrolled", scope));
+    if !ui.data(|d| d.get_temp::<bool>(done_id).unwrap_or(false)) {
+        row.scroll_to_me(Some(egui::Align::Center));
+        ui.data_mut(|d| d.insert_temp(done_id, true));
+    }
 }
 
 /// The "Connected tracks" folder: each track already roped into this one, with its Mono and
@@ -383,42 +411,220 @@ fn draw_track_rows(
         .collect();
         let header = truncate_label(name, SOURCE_LABEL_MAX_CHARS);
         let id = ("connected_track", id, scope);
-        if let Some(a) = draw_pick_folder(ui, id, header, None, picks) {
+        if let Some(a) = draw_pick_folder(ui, scope, id, header, None, picks) {
             action = Some(a);
         }
     }
     action
 }
 
-/// One interface (or monitor) as a folder over its mono/stereo picks.
-fn draw_source_rows(
+/// What groups sources into one device: the sound card, else the product name; a source with
+/// neither stands alone.
+#[derive(PartialEq, Eq)]
+enum DeviceKey<'a> {
+    Card(u32),
+    Product(&'a str),
+    Alone(&'a str),
+}
+
+fn device_key(source: &InputSource) -> DeviceKey<'_> {
+    match (source.card, source.product_name.as_deref()) {
+        (Some(card), _) => DeviceKey::Card(card),
+        (None, Some(product)) => DeviceKey::Product(product),
+        (None, None) => DeviceKey::Alone(&source.id),
+    }
+}
+
+/// The sources as devices, in the order each device first appears.
+fn device_groups<'a>(sources: Vec<&'a InputSource>) -> Vec<Vec<&'a InputSource>> {
+    let mut groups: Vec<(DeviceKey<'a>, Vec<&'a InputSource>)> = Vec::new();
+    for source in sources {
+        let key = device_key(source);
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, members)) => members.push(source),
+            None => groups.push((key, vec![source])),
+        }
+    }
+    groups.into_iter().map(|(_, members)| members).collect()
+}
+
+/// A device's folder name: a lone source keeps its own row label; a card with several is named
+/// after the hardware.
+fn device_label(group: &[&InputSource]) -> String {
+    match group {
+        [only] => source_row_label(only),
+        [first, ..] => {
+            let name = first.product_name.as_deref().unwrap_or(&first.display_name);
+            truncate_label(name, SOURCE_LABEL_MAX_CHARS)
+        }
+        [] => String::new(),
+    }
+}
+
+/// The devices' folder names, a second device of the same name told apart as "(2)".
+fn unique_labels(groups: &[Vec<&InputSource>]) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    groups
+        .iter()
+        .map(|group| {
+            let label = device_label(group);
+            let n = seen.iter().filter(|l| **l == label).count() + 1;
+            seen.push(label.clone());
+            if n > 1 {
+                format!("{label} ({n})")
+            } else {
+                label
+            }
+        })
+        .collect()
+}
+
+/// One row under a device: what it reads as, which source and channels it binds.
+struct DevicePick<'a> {
+    label: String,
+    source: &'a InputSource,
+    /// The `channel_picks` label the new track's name is built from.
+    channel_label: String,
+    channels: InputChannels,
+}
+
+/// A device's picks. A lone source offers `channel_picks`. A card with several sources offers
+/// one row per source named by its port ("Mic In 1L"): the one-channel sources first, then
+/// the wider ones, each in id order (the system numbers the inputs in its ids). A stereo
+/// source whose sides the card also offers as one-channel sources gets only its stereo pick.
+fn device_picks<'a>(group: &[&'a InputSource]) -> Vec<DevicePick<'a>> {
+    if let [only] = group {
+        return channel_picks(only.channels)
+            .into_iter()
+            .map(|(label, channels)| DevicePick {
+                channel_label: label.clone(),
+                label,
+                source: only,
+                channels,
+            })
+            .collect();
+    }
+    let mut sorted = group.to_vec();
+    sorted.sort_by(|a, b| (a.channels != 1, &a.id).cmp(&(b.channels != 1, &b.id)));
+    let has_mono = sorted.iter().any(|s| s.channels == 1);
+    let mut picks = Vec::new();
+    for source in sorted {
+        let port = source
+            .port_description
+            .as_deref()
+            .unwrap_or(&source.display_name);
+        let own = channel_picks(source.channels);
+        let whole = source.channels == 1 || (source.channels == 2 && has_mono);
+        if whole {
+            // The last pick of `channel_picks` is the whole source: "In 1" or "L+R".
+            let Some((channel_label, channels)) = own.into_iter().last() else {
+                continue;
+            };
+            picks.push(DevicePick {
+                label: port.to_string(),
+                source,
+                channel_label,
+                channels,
+            });
+        } else {
+            picks.extend(own.into_iter().map(|(channel_label, channels)| DevicePick {
+                label: format!("{port} {channel_label}"),
+                source,
+                channel_label,
+                channels,
+            }));
+        }
+    }
+    picks
+}
+
+/// One device (an interface's card or a monitor) as a folder over its picks.
+fn draw_device(
     ui: &mut egui::Ui,
-    source: &InputSource,
+    group: &[&InputSource],
+    label: String,
     scope: TreeScope,
     current: Option<&AudioInputBinding>,
     bound: &HashMap<(String, InputChannels), (u64, String)>,
 ) -> Option<SourceAction> {
-    let picks = channel_picks(source.channels)
+    let picks = device_picks(group)
         .into_iter()
-        .map(|(label, channels)| Pick {
-            lit: current.is_some_and(|c| {
-                c.device_source_id() == Some(&source.id) && c.channels == channels
-            }),
-            taken_by: bound
-                .get(&(source.id.clone(), channels))
-                .filter(|(id, _)| *id != scope.owner)
-                .map(|(_, name)| name.clone()),
-            action: SourceAction::Connect {
-                source: source.clone(),
-                channel_label: label.clone(),
-                channels,
-            },
-            label,
+        .map(|pick| {
+            let id = &pick.source.id;
+            Pick {
+                lit: current.is_some_and(|c| {
+                    c.device_source_id() == Some(id) && c.channels == pick.channels
+                }),
+                taken_by: bound
+                    .get(&(id.clone(), pick.channels))
+                    .filter(|(owner, _)| *owner != scope.owner)
+                    .map(|(_, name)| name.clone()),
+                action: SourceAction::Connect {
+                    source: pick.source.clone(),
+                    channel_label: pick.channel_label,
+                    channels: pick.channels,
+                },
+                label: pick.label,
+            }
         })
         .collect();
-    let id = ("source_device", &source.id, scope);
-    let hover = Some(source_hover_text(source));
-    draw_pick_folder(ui, id, source_row_label(source), hover, picks)
+    let first = group.iter().map(|s| &s.id).min()?;
+    let hover = match group {
+        [only] => Some(source_hover_text(only)),
+        _ => None,
+    };
+    draw_pick_folder(
+        ui,
+        scope,
+        ("source_device", first, scope),
+        label,
+        hover,
+        picks,
+    )
+}
+
+/// The right pane's title: "(none selected)" until a source is chosen, then the tree's own
+/// name for the device and for the pick ("Internal Microphone, L"), or the roped track's name.
+pub(crate) fn binding_title(
+    current: Option<&AudioInputBinding>,
+    sources: &[InputSource],
+    offers: &TrackInputOffers,
+) -> String {
+    let Some(binding) = current else {
+        return NO_SOURCE_TITLE.to_string();
+    };
+    let title = match &binding.origin {
+        InputOrigin::Track { source_track_id } => offers
+            .roped
+            .iter()
+            .find(|(id, _)| id == source_track_id)
+            .map(|(_, name)| name.clone()),
+        InputOrigin::Device { source_id, .. } => device_pick_title(sources, source_id, binding),
+        InputOrigin::Parent => None,
+    };
+    let title = title.unwrap_or_else(|| binding.display_name.clone());
+    truncate_label(&title, TITLE_MAX_CHARS)
+}
+
+/// "Device, pick" for a source the list still has, built from the tree's own labels.
+fn device_pick_title(
+    sources: &[InputSource],
+    source_id: &str,
+    binding: &AudioInputBinding,
+) -> Option<String> {
+    let source = sources.iter().find(|s| s.id == source_id)?;
+    let peers: Vec<&InputSource> = if source.kind == InputSourceKind::Interface {
+        sources
+            .iter()
+            .filter(|s| s.kind == source.kind && device_key(s) == device_key(source))
+            .collect()
+    } else {
+        vec![source]
+    };
+    let pick = device_picks(&peers)
+        .into_iter()
+        .find(|p| p.source.id == source_id && p.channels == binding.channels)?;
+    Some(format!("{}, {}", device_label(&peers), pick.label))
 }
 
 /// The arm choices a user picks between, in order.
@@ -477,20 +683,20 @@ pub(crate) enum ArmPaneAction {
     StopRecording,
 }
 
-/// The right pane: Level, Gain, the three arm-mode pills and Go wild (record now). The arm
+/// The right pane: the chosen source's Level, Gain, the three arm-mode pills and Go wild (record now). The arm
 /// pills and Go wild are disabled while no source is connected, since
 /// `AudioInputBinding::arm` doesn't exist until then.
 pub(crate) fn draw_arm_pane(
     ui: &mut egui::Ui,
     current: Option<&AudioInputBinding>,
     gain: Option<&Result<SourceGain, String>>,
-    level: &mut LevelRow,
-    capture: Option<&dyn InputCapture>,
+    level: &mut LevelInputs,
+    title: &str,
     dt: f32,
     now: f64,
 ) -> Option<ArmPaneAction> {
     let mut action = None;
-    draw_level_row(ui, level, capture, dt, now);
+    draw_level_row(ui, level, title, dt, now);
     ui.add_space(6.0);
     if let Some(db) = draw_gain_row(ui, gain_row_state(current.is_some(), gain)) {
         action = Some(ArmPaneAction::SetGain(db));
@@ -529,71 +735,48 @@ pub(crate) fn draw_arm_pane(
     action
 }
 
-/// The Level row's numbers: the chart's dB and whether the clip light is on. `clipped_grew` is
-/// whether blocks hit full scale since the baseline; a click on the light takes it off (the
-/// caller then moves the baseline).
-fn level_row_state(peak_hold: f32, clipped_grew: bool, clicked: bool) -> (f32, bool) {
-    (
-        crate::metering::dbfs_peak(&[peak_hold]),
-        clipped_grew && !clicked,
-    )
-}
-
-const CLIP_HOVER: &str = "The input hit full scale: lower its Gain. Click to clear.";
+const CLIP_HOVER: &str = "Flickers while the input reaches full scale: turn Gain down";
 const LEVEL_CHART_HEIGHT: f32 = 40.0;
+/// Where the chart's reading sits, from its right edge: by the newest part of the curve.
+const READOUT_INSET: f32 = 16.0;
 
-/// The Level row: the input's peak history as the Master row draws its loudness, and a clip
-/// light that stays on until clicked. Empty and dark without a connected input.
-fn draw_level_row(
-    ui: &mut egui::Ui,
-    level: &mut LevelRow,
-    capture: Option<&dyn InputCapture>,
-    dt: f32,
-    now: f64,
-) {
+/// The Level row: the input's peak history as the Master row draws its loudness, its reading
+/// at the newest end, and a light that reads like the Mixer's VU discs: filled by the held
+/// peak (the chart's reading, the Mixer's ballistics) and flickering while it is at full
+/// scale. Empty and dark without a connected input.
+fn draw_level_row(ui: &mut egui::Ui, level: &mut LevelInputs, title: &str, dt: f32, now: f64) {
     use super::widgets::{loudness_chart, vu_light_ui, KnobSize};
-    popup_title(ui, "Level");
+    popup_title(ui, title);
     let light = KnobSize::M.px();
-    let light_id = egui::Id::new("input_clip_light");
+    let LevelInputs { row, capture } = level;
     ui.horizontal(|ui| {
         let gap = ui.spacing().item_spacing.x;
         let width = (ui.available_width() - light - gap).max(1.0);
         let rect =
             egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, LEVEL_CHART_HEIGHT));
-        // Where the light lands once the chart is allocated: hit-tested first, so a click
-        // clears the light in the frame it is made.
-        let light_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.max.x + gap, rect.min.y),
-            egui::vec2(light, light),
-        );
-        let clicked = ui
-            .interact(light_rect, light_id, egui::Sense::click())
-            .clicked();
-        if clicked {
-            level.clip_baseline = capture.map_or(0, |c| c.clipped_blocks());
-        }
-        let grew = capture.is_some_and(|c| c.clipped_blocks() > level.clip_baseline);
         let peak_hold = capture.map_or(0.0, |c| c.take_peak_hold());
-        let (db, light_on) = level_row_state(peak_hold, grew, clicked);
+        let db = crate::metering::dbfs_peak(&[peak_hold]);
         let color = ui.visuals().selection.bg_fill;
         loudness_chart(
             ui,
             rect,
-            &mut level.chart,
+            &mut row.chart,
             dt,
             now,
             db,
             color,
             "dB",
-            rect.center().x,
+            rect.max.x - READOUT_INSET,
         );
-        let fill = if light_on {
-            egui::Color32::from_rgb(200, 40, 40)
-        } else {
-            egui::Color32::BLACK
-        };
-        vu_light_ui(ui, light_id.with("disc"), KnobSize::M, fill, light_on)
-            .on_hover_text(CLIP_HOVER);
+        let (fill, over, _) = super::mixer::vu_fill_and_clip(row.chart.held_reading(), color);
+        vu_light_ui(
+            ui,
+            egui::Id::new("input_clip_light"),
+            KnobSize::M,
+            fill,
+            over,
+        )
+        .on_hover_text(CLIP_HOVER);
     });
 }
 
@@ -800,6 +983,8 @@ mod tests {
             display_name: "Family 17h/19h HD Audio Controller Analog Stereo".to_string(),
             product_name: Some("Realtek ALC285".to_string()),
             mic_port: None,
+            card: None,
+            port_description: None,
             channels: 2,
             kind,
             monitors_default_output: false,
@@ -997,6 +1182,10 @@ mod tests {
             arm,
         };
         let mut level = LevelRow::new();
+        let mut level = LevelInputs {
+            row: &mut level,
+            capture: None,
+        };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 800.0));
         let mut frame = |events: Vec<egui::Event>| {
             let mut action = None;
@@ -1007,7 +1196,7 @@ mod tests {
             };
             let out = crate::headless_frame::run_frame(&ctx, input, |ui| {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
-                    action = draw_arm_pane(ui, Some(&binding), None, &mut level, None, 0.016, 0.0);
+                    action = draw_arm_pane(ui, Some(&binding), None, &mut level, "t", 0.016, 0.0);
                 });
             });
             (out, action)
@@ -1159,16 +1348,6 @@ mod tests {
                 max: 30.0
             }
         );
-    }
-
-    #[test]
-    fn the_level_row_reads_the_peak_in_db_and_the_light_stays_until_clicked() {
-        let (db, on) = level_row_state(0.5, true, false);
-        assert!((db + 6.02).abs() < 0.05, "{db}");
-        assert!(on);
-        assert!(!level_row_state(0.5, false, false).1, "no clip, no light");
-        assert!(!level_row_state(0.5, true, true).1, "a click clears it");
-        assert_eq!(level_row_state(0.0, false, false).0, f32::NEG_INFINITY);
     }
 
     /// One frame of the tree over `contents`, `events` as input; its action and painted text.
@@ -1327,5 +1506,593 @@ mod tests {
         // A frame without the dialog drawn is a close; the next draw is a fresh opening.
         let _ = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |_| {});
         assert!(!frame(Vec::new()).1.contains("L+R"), "folded again");
+    }
+
+    /// One source of a card, as the system lists it.
+    fn card_source(
+        card: u32,
+        id: &str,
+        port: &str,
+        channels: u8,
+        kind: InputSourceKind,
+    ) -> InputSource {
+        InputSource {
+            id: id.to_string(),
+            display_name: format!("Card {card} {port}"),
+            product_name: Some(if card == 1 { "M4" } else { "Internal Mic Chip" }.to_string()),
+            mic_port: None,
+            card: Some(card),
+            port_description: Some(port.to_string()),
+            channels,
+            kind,
+            monitors_default_output: false,
+        }
+    }
+
+    /// A MOTU M4's six sources in the order the system lists them (reversed), the built-in
+    /// stereo microphone, and three monitors.
+    fn m4_and_builtin() -> Vec<InputSource> {
+        let m4 =
+            |id: &str, port: &str, ch| card_source(1, id, port, ch, InputSourceKind::Interface);
+        let mut builtin = card_source(
+            0,
+            "builtin",
+            "Internal Microphone",
+            2,
+            InputSourceKind::Interface,
+        );
+        builtin.mic_port = Some("Internal Microphone".to_string());
+        let monitor =
+            |id: &str, card| card_source(card, id, "Monitor", 2, InputSourceKind::DesktopMonitor);
+        vec![
+            builtin,
+            m4("m4_stereo_in_0_2_3", "Stereo Line In L+R", 2),
+            m4("m4_stereo_in_0_0_1", "Stereo Mic In 1L+1R", 2),
+            m4("m4_mono_in_0_3", "Line In R", 1),
+            m4("m4_mono_in_0_2", "Line In L", 1),
+            m4("m4_mono_in_0_1", "Mic In 2R", 1),
+            m4("m4_mono_in_0_0", "Mic In 1L", 1),
+            monitor("mon_a", 1),
+            monitor("mon_b", 1),
+            monitor("mon_c", 0),
+        ]
+    }
+
+    fn interfaces(sources: &[InputSource]) -> Vec<&InputSource> {
+        sources
+            .iter()
+            .filter(|s| s.kind == InputSourceKind::Interface)
+            .collect()
+    }
+
+    fn pick_labels(group: &[&InputSource]) -> Vec<String> {
+        device_picks(group).into_iter().map(|p| p.label).collect()
+    }
+
+    #[test]
+    fn an_m4_and_a_built_in_microphone_are_two_folders_not_seven() {
+        let sources = m4_and_builtin();
+        let groups = device_groups(interfaces(&sources));
+        assert_eq!(groups.len(), 2, "one folder per card");
+        assert_eq!(unique_labels(&groups), ["Internal Microphone", "M4"]);
+        assert_eq!(pick_labels(&groups[0]), ["L", "R", "L+R"]);
+        assert_eq!(
+            pick_labels(&groups[1]),
+            [
+                "Mic In 1L",
+                "Mic In 2R",
+                "Line In L",
+                "Line In R",
+                "Stereo Mic In 1L+1R",
+                "Stereo Line In L+R",
+            ],
+            "mono sources first in channel order, then the stereo ones, no L/R of a stereo node"
+        );
+    }
+
+    #[test]
+    fn an_m4_pick_binds_the_same_source_and_channels_the_single_source_tree_did() {
+        let sources = m4_and_builtin();
+        let groups = device_groups(interfaces(&sources));
+        let picks = device_picks(&groups[1]);
+        let mic = &picks[0];
+        assert_eq!(
+            (mic.source.id.as_str(), mic.channels),
+            ("m4_mono_in_0_0", InputChannels::Mono(0))
+        );
+        assert_eq!(
+            mic.channel_label, "In 1",
+            "the name a track gets is unchanged"
+        );
+        let stereo = &picks[4];
+        assert_eq!(
+            (stereo.source.id.as_str(), stereo.channels),
+            ("m4_stereo_in_0_0_1", InputChannels::Stereo(0, 1))
+        );
+        assert_eq!(stereo.channel_label, "L+R");
+    }
+
+    #[test]
+    fn a_card_on_one_wide_source_keeps_its_in_n_picks_and_pairs() {
+        let wide = [card_source(
+            2,
+            "wide",
+            "Surround",
+            4,
+            InputSourceKind::Interface,
+        )];
+        let groups = device_groups(interfaces(&wide));
+        assert_eq!(
+            pick_labels(&groups[0]),
+            ["In 1", "In 2", "In 3", "In 4", "In 1+2", "In 3+4"]
+        );
+    }
+
+    #[test]
+    fn a_card_with_several_stereo_sources_and_no_mono_ones_keeps_each_sources_sides() {
+        let sources = [
+            card_source(3, "a", "Front", 2, InputSourceKind::Interface),
+            card_source(3, "b", "Rear", 2, InputSourceKind::Interface),
+        ];
+        let groups = device_groups(interfaces(&sources));
+        assert_eq!(
+            pick_labels(&groups[0]),
+            [
+                "Front L",
+                "Front R",
+                "Front L+R",
+                "Rear L",
+                "Rear R",
+                "Rear L+R"
+            ]
+        );
+    }
+
+    #[test]
+    fn two_cards_with_one_product_name_get_a_suffix() {
+        let mut sources = [
+            card_source(1, "a", "In", 2, InputSourceKind::Interface),
+            card_source(2, "b", "In", 2, InputSourceKind::Interface),
+            card_source(3, "c", "In", 2, InputSourceKind::Interface),
+        ];
+        sources
+            .iter_mut()
+            .for_each(|s| s.product_name = Some("M4".to_string()));
+        let groups = device_groups(interfaces(&sources));
+        // Each card has one source: its row label is the product name.
+        assert_eq!(unique_labels(&groups), ["M4", "M4 (2)", "M4 (3)"]);
+    }
+
+    #[test]
+    fn a_source_without_a_card_groups_by_product_name_and_without_either_stands_alone() {
+        let mut a = card_source(1, "a", "In", 2, InputSourceKind::Interface);
+        let mut b = card_source(1, "b", "In", 1, InputSourceKind::Interface);
+        let mut c = card_source(1, "c", "In", 1, InputSourceKind::Interface);
+        let mut d = card_source(1, "d", "In", 1, InputSourceKind::Interface);
+        for s in [&mut a, &mut b, &mut c, &mut d] {
+            s.card = None;
+        }
+        c.product_name = None;
+        d.product_name = None;
+        let sources = [a, b, c, d];
+        let groups = device_groups(interfaces(&sources));
+        assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1, 1]);
+    }
+
+    fn binding_to(source_id: &str, channels: InputChannels) -> AudioInputBinding {
+        AudioInputBinding {
+            origin: InputOrigin::Device {
+                source_id: source_id.to_string(),
+                source_channels: 1,
+                source_name: None,
+            },
+            channels,
+            display_name: "Card 1 long Pulse description (In 1)".to_string(),
+            arm: ArmState::Off,
+        }
+    }
+
+    /// One frame of the input tree with the owner `3`'s opening `epoch`; the painted shapes,
+    /// and `events` as input.
+    fn open_tree(
+        ctx: &egui::Context,
+        sources: &[InputSource],
+        current: Option<&AudioInputBinding>,
+        epoch: u64,
+        events: Vec<egui::Event>,
+    ) -> (Vec<egui::epaint::ClippedShape>, String) {
+        let bound = HashMap::new();
+        let offers = no_offers();
+        let contents = TreeContents::Inputs {
+            sources,
+            bound: &bound,
+            offers: &offers,
+            current,
+            categories: InputCategories::ALL,
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 800.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let output = crate::headless_frame::run_frame(ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                let scope = TreeScope { owner: 3, epoch };
+                draw_source_tree(ui, scope, &contents, SOURCE_LIST_HEIGHT);
+            });
+        });
+        let text = format!("{:?}", output.shapes);
+        (output.shapes, text)
+    }
+
+    #[test]
+    fn the_tree_opens_folded_when_nothing_is_selected_and_monitors_stay_hidden() {
+        let ctx = crate::fonts::context();
+        let sources = m4_and_builtin();
+        let (_, shapes) = open_tree(&ctx, &sources, None, 0, Vec::new());
+        for shown in ["Internal Microphone", "M4"] {
+            assert!(shapes.contains(shown), "{shown}");
+        }
+        for folded in ["Mic In 1L", "L+R", "Monitor"] {
+            assert!(!shapes.contains(folded), "{folded} is folded");
+        }
+    }
+
+    #[test]
+    fn the_folder_holding_the_selected_pick_opens_and_the_others_stay_closed() {
+        let ctx = crate::fonts::context();
+        let sources = m4_and_builtin();
+        let current = binding_to("m4_mono_in_0_1", InputChannels::Mono(0));
+        let (_, shapes) = open_tree(&ctx, &sources, Some(&current), 0, Vec::new());
+        assert!(
+            shapes.contains("Mic In 2R") && shapes.contains("Line In L"),
+            "the M4 is open"
+        );
+        assert!(!shapes.contains("\"L+R\""), "the built-in card is closed");
+        // The same selection on another pick paints differently: the lit row follows it.
+        let other = binding_to("m4_mono_in_0_0", InputChannels::Mono(0));
+        let (_, lit_elsewhere) = open_tree(&ctx, &sources, Some(&other), 0, Vec::new());
+        assert_ne!(shapes, lit_elsewhere);
+    }
+
+    #[test]
+    fn a_saved_binding_lights_its_pick_in_the_grouped_tree() {
+        // The binding a project stores is the source id and channels, as before the grouping.
+        let ctx = crate::fonts::context();
+        let sources = m4_and_builtin();
+        let builtin = binding_to("builtin", InputChannels::Stereo(0, 1));
+        let (_, shapes) = open_tree(&ctx, &sources, Some(&builtin), 0, Vec::new());
+        assert!(shapes.contains("L+R"), "the built-in folder is open");
+        assert!(!shapes.contains("Mic In 1L"));
+        let mono = binding_to("builtin", InputChannels::Mono(0));
+        let (_, left) = open_tree(&ctx, &sources, Some(&mono), 0, Vec::new());
+        assert_ne!(shapes, left, "L and L+R light different rows");
+    }
+
+    #[test]
+    fn the_users_own_folding_holds_until_the_dialog_closes() {
+        let ctx = crate::fonts::context();
+        let sources = m4_and_builtin();
+        let current = binding_to("m4_mono_in_0_1", InputChannels::Mono(0));
+        let (out, shapes) = open_tree(&ctx, &sources, Some(&current), 0, Vec::new());
+        assert!(shapes.contains("Line In L"));
+        // Fold the M4 by clicking its header.
+        let header = crate::ui::panel_probe::find_text(&out, "M4")
+            .unwrap()
+            .center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: header,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        open_tree(
+            &ctx,
+            &sources,
+            Some(&current),
+            0,
+            vec![egui::Event::PointerMoved(header)],
+        );
+        open_tree(&ctx, &sources, Some(&current), 0, vec![press(true)]);
+        open_tree(&ctx, &sources, Some(&current), 0, vec![press(false)]);
+        let (_, folded) = open_tree(&ctx, &sources, Some(&current), 0, Vec::new());
+        assert!(!folded.contains("Line In L"), "folded by the user");
+        let (_, still) = open_tree(&ctx, &sources, Some(&current), 0, Vec::new());
+        assert!(!still.contains("Line In L"), "and it stays folded");
+        // A new opening starts from the selection again.
+        let (_, reopened) = open_tree(&ctx, &sources, Some(&current), 1, Vec::new());
+        assert!(reopened.contains("Line In L"));
+    }
+
+    #[test]
+    fn a_roped_tracks_folder_opens_when_it_is_the_selection() {
+        let offers = TrackInputOffers {
+            roped: vec![(7, "Piano".to_string())],
+        };
+        let current = AudioInputBinding {
+            origin: InputOrigin::Track { source_track_id: 7 },
+            channels: InputChannels::Stereo(0, 1),
+            display_name: "Piano".to_string(),
+            arm: ArmState::Off,
+        };
+        let draw = |current: Option<&AudioInputBinding>| {
+            let ctx = crate::fonts::context();
+            let bound = HashMap::new();
+            let contents = TreeContents::Inputs {
+                sources: &[],
+                bound: &bound,
+                offers: &offers,
+                current,
+                categories: InputCategories::ALL,
+            };
+            let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    draw_source_tree(ui, SCOPE, &contents, SOURCE_LIST_HEIGHT);
+                });
+            });
+            format!("{:?}", output.shapes)
+        };
+        assert!(
+            draw(Some(&current)).contains("Mono"),
+            "the roped track's folder is open"
+        );
+        assert!(!draw(None).contains("Mono"), "closed with no selection");
+    }
+
+    #[test]
+    fn the_title_reads_none_selected_then_the_device_and_pick_then_the_roped_track() {
+        let sources = m4_and_builtin();
+        let offers = TrackInputOffers {
+            roped: vec![(7, "Piano".to_string())],
+        };
+        assert_eq!(binding_title(None, &sources, &offers), "(none selected)");
+        let builtin = binding_to("builtin", InputChannels::Mono(0));
+        assert_eq!(
+            binding_title(Some(&builtin), &sources, &offers),
+            "Internal Microphone, L"
+        );
+        let m4 = binding_to("m4_mono_in_0_0", InputChannels::Mono(0));
+        assert_eq!(binding_title(Some(&m4), &sources, &offers), "M4, Mic In 1L");
+        let track = AudioInputBinding {
+            origin: InputOrigin::Track { source_track_id: 7 },
+            channels: InputChannels::Mono(0),
+            display_name: "stale".to_string(),
+            arm: ArmState::Off,
+        };
+        assert_eq!(binding_title(Some(&track), &sources, &offers), "Piano");
+        let gone = binding_to("unplugged", InputChannels::Mono(0));
+        assert_eq!(
+            binding_title(Some(&gone), &sources, &offers),
+            "Card 1 long Pulse descrip…",
+            "a source the list no longer has keeps the name it was bound with"
+        );
+    }
+
+    #[test]
+    fn a_long_title_elides_and_the_pane_does_not_grow() {
+        let mut sources = m4_and_builtin();
+        sources[0].mic_port = Some("A very long microphone port name that never ends".to_string());
+        let long = binding_to("builtin", InputChannels::Mono(0));
+        let title = binding_title(Some(&long), &sources, &no_offers());
+        assert!(title.chars().count() <= TITLE_MAX_CHARS, "{title}");
+        let ctx = crate::fonts::context();
+        let width = |title: &str| {
+            let mut width = 0.0;
+            crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    let mut level = LevelRow::new();
+                    let mut level = LevelInputs {
+                        row: &mut level,
+                        capture: None,
+                    };
+                    let pane =
+                        ui.scope(|ui| draw_arm_pane(ui, None, None, &mut level, title, 0.016, 0.0));
+                    width = pane.response.rect.width();
+                });
+            });
+            width
+        };
+        assert!(width(&title) <= width("(none selected)") + 1.0, "{title}");
+    }
+
+    /// A capture that reports what a test sets.
+    struct ClipCapture {
+        peak_hold: crate::atomic_value::AtomicF32,
+    }
+
+    impl InputCapture for ClipCapture {
+        fn pop_monitor_stereo(&self, _: &mut [f32]) -> usize {
+            0
+        }
+        fn pop_take(&self, _: &mut [f32]) -> usize {
+            0
+        }
+        fn clear_take(&self) {}
+        fn begin_take(&self, _: u64) {}
+        fn end_take(&self, _: u64) {}
+        fn take_complete(&self) -> bool {
+            true
+        }
+        fn clock(&self) -> crate::audio_input::InputClock {
+            unimplemented!()
+        }
+        fn peak(&self) -> f32 {
+            0.0
+        }
+        fn take_peak_hold(&self) -> f32 {
+            self.peak_hold.swap(0.0)
+        }
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+        fn discard_monitor(&self) {}
+        fn losses(&self) -> crate::audio_input::InputLosses {
+            Default::default()
+        }
+        fn is_alive(&self) -> bool {
+            true
+        }
+    }
+
+    impl ClipCapture {
+        fn new() -> Self {
+            Self {
+                peak_hold: crate::atomic_value::AtomicF32::new(0.0),
+            }
+        }
+    }
+
+    /// One frame of the Level row, `peak` the largest block peak the capture gathered since
+    /// the last frame; whether the light flickers (its white overlay is drawn) and its fill.
+    fn level_frame(
+        level: &mut LevelRow,
+        capture: &ClipCapture,
+        peak: f32,
+        time: f64,
+    ) -> (bool, egui::Color32) {
+        capture.peak_hold.set(peak);
+        let ctx = crate::fonts::context();
+        let input = egui::RawInput {
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut inputs = LevelInputs {
+            row: level,
+            capture: Some(capture),
+        };
+        let output = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                draw_level_row(ui, &mut inputs, "Level", 0.016, time);
+            });
+        });
+        // The light is the last circle painted with a fill; the flicker repaints it white.
+        let mut fills = Vec::new();
+        for clipped in &output.shapes {
+            crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
+                if let egui::Shape::Circle(c) = shape {
+                    if c.stroke.width == 0.0 {
+                        fills.push(c.fill);
+                    }
+                }
+            });
+        }
+        (
+            fills.contains(&egui::Color32::WHITE),
+            *fills.first().unwrap_or(&egui::Color32::BLACK),
+        )
+    }
+
+    /// Frames of 16 ms at `peak` from `from` for `seconds`: whether any of them flickered (the
+    /// flicker blinks, so one frame says little), and the last frame's fill.
+    fn run_level(
+        level: &mut LevelRow,
+        capture: &ClipCapture,
+        peak: f32,
+        from: f64,
+        seconds: f64,
+    ) -> (bool, egui::Color32) {
+        let mut any = false;
+        let mut fill = egui::Color32::BLACK;
+        let mut t = from;
+        while t < from + seconds {
+            let (over, f) = level_frame(level, capture, peak, t);
+            any |= over;
+            fill = f;
+            t += 0.016;
+        }
+        (any, fill)
+    }
+
+    #[test]
+    fn a_full_scale_block_makes_the_light_flicker_and_the_fill_follows_the_level() {
+        let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
+        let (_, quiet) = level_frame(&mut level, &capture, 0.0, 0.0);
+        assert_eq!(quiet, egui::Color32::BLACK, "dark with no signal");
+        assert!(
+            run_level(&mut level, &capture, 1.0, 0.016, 0.3).0,
+            "a peak at 0 dB is over"
+        );
+        let (over, loud) = level_frame(&mut level, &capture, 0.5, 0.032);
+        assert!(
+            !over && loud != egui::Color32::BLACK,
+            "-6 dB lights the fill, no flicker"
+        );
+    }
+
+    #[test]
+    fn the_light_goes_out_as_the_held_peak_falls_below_full_scale() {
+        // Hold 0 s and 24 dB/s (the Mixer's): the first quiet frame already takes the held
+        // value under 0 dB, so the flicker lasts as long as the input stays at full scale.
+        let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
+        assert!(run_level(&mut level, &capture, 1.0, 0.0, 0.3).0);
+        assert!(!run_level(&mut level, &capture, 0.0, 0.4, 0.3).0);
+    }
+
+    #[test]
+    fn turning_gain_down_ends_the_flicker() {
+        let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
+        assert!(run_level(&mut level, &capture, 1.0, 0.0, 0.3).0);
+        // Gain down: the blocks peak at -12 dB; the readout falls to them within 1 s.
+        let (over, fill) = run_level(&mut level, &capture, 0.25, 0.4, 1.0);
+        assert!(!over);
+        assert_ne!(fill, egui::Color32::BLACK, "still shows the level");
+    }
+
+    #[test]
+    fn reopening_the_dialog_does_not_relight_an_old_peak() {
+        let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
+        assert!(run_level(&mut level, &capture, 1.0, 0.0, 0.3).0);
+        let binding = binding_to("s", InputChannels::Mono(0));
+        let mut follow = |epoch| {
+            LevelInputs {
+                row: &mut level,
+                capture: Some(&capture),
+            }
+            .follow(TreeScope { owner: 3, epoch }, Some(&binding));
+        };
+        follow(0);
+        // The dialog was closed a while: the capture kept its peak; a new opening drops it
+        // and restarts the held reading.
+        capture.peak_hold.set(1.0);
+        follow(1);
+        let (over, fill) = level_frame(&mut level, &capture, 0.0, 60.0);
+        assert!(!over && fill == egui::Color32::BLACK);
+    }
+
+    #[test]
+    fn the_first_reading_after_opening_is_not_the_peak_since_the_last_opening() {
+        let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
+        capture.peak_hold.set(0.9);
+        let binding = binding_to("s", InputChannels::Mono(0));
+        LevelInputs {
+            row: &mut level,
+            capture: Some(&capture),
+        }
+        .follow(TreeScope { owner: 3, epoch: 4 }, Some(&binding));
+        assert_eq!(
+            capture.take_peak_hold(),
+            0.0,
+            "drained when the dialog opened"
+        );
+    }
+
+    #[test]
+    fn with_two_recording_tracks_only_the_open_dialogs_follow_keeps_the_chart() {
+        // Only the open dialog calls `follow`: the same track, input and opening every frame
+        // leave the row alone, so the chart keeps its history.
+        let (mut level, capture) = (LevelRow::new(), ClipCapture::new());
+        let binding = binding_to("s", InputChannels::Mono(0));
+        for frame in 0..30 {
+            LevelInputs {
+                row: &mut level,
+                capture: Some(&capture),
+            }
+            .follow(TreeScope { owner: 3, epoch: 1 }, Some(&binding));
+            level_frame(&mut level, &capture, 0.0, frame as f64 * 0.016);
+        }
+        assert_eq!(level.chart.plotted_points(), 30);
     }
 }

@@ -462,8 +462,11 @@ conversation, not ad hoc descriptions like "the left panel":
   for both (`widgets::paint_filled_curve`: a thin line over a translucent
   fill down to the strip's floor). The Master chart itself is
   `widgets::loudness_chart`, which the Recording dialog's Level row (above
-  Gain and "Arm for recording") reuses for the input's peak in dB, with a
-  clip light that latches until clicked. An active
+  Gain and "Arm for recording") reuses for the input's peak in dB (its readout has the Mixer meter's
+  ballistics, no hold and 24 dB/s, and sits at the newest end of the curve;
+  Master's keeps 1 s and 6 dB/s), with a light drawn like the Mixer's VU discs
+  (`vu_light_ui`, `vu_fill_and_clip`): filled by the same held reading and flickering
+  while it is at full scale. An active
   slot's header underline, curve and knob arcs are in the track's accent (Master's selection accent on Master); a
   bypassed slot's underline is plain and its curve, knob arcs and text
   grey (`slot_look`). A slot whose plugin is not running is in the warning
@@ -682,7 +685,19 @@ modifier with Left/Right nudges by `FINE_NUDGE_BEATS` instead of a grid step.
 tree in a 480 px scroll area: **Connected tracks** (the roped tracks; a new one comes from pulling a
 rope in the Mixer) and **Audio interfaces**, both drawn by `draw_pick_folder` (each category can be left out, and an outputs mode lists playback ports by device): a triangle and the name,
 the Mono/Stereo or channel picks below, closed until opened (the categories start open, so the first
-two levels show). Then a folded **Hidden** category holding the folded "Internal / computer audio",
+two levels show). Audio interfaces has **one folder per sound card** (`SourceInfo.card`, else the
+product name, else a source alone), named after the hardware ("M4"; two cards of one name get
+"(2)"); a card with several sources (a MOTU M4's HiFi profile publishes six) lists one pick per
+source named by its port ("Mic In 1L", "Line In R", "Stereo Mic In 1L+1R"), the one-channel ones
+first, no L/R rows for a stereo source whose sides are also offered alone; a card on one source
+keeps L, R, L+R or In 1..N plus pairs. This is display only: the binding stored is the source id
+and the channels. A new opening shows the folder holding the selected pick open and scrolls the
+row into view; the rest start closed, and the user's own folding holds until the dialog closes.
+The right pane's title is "(none selected)" until a source is chosen, then the tree's names
+("Internal Microphone, L", "M4, Mic In 1L") or the roped track's name; the Level row is one state
+shared by whichever dialog is open, restarted at each opening (and the capture's peak since the last
+opening dropped). The light reads the chart's held reading (one held value for text and light); the capture
+leaves a new capture's first 300 ms (before the saved Gain lands) out of its peak. Then a folded **Hidden** category holding the folded "Internal / computer audio",
 which also takes this app's own JACK client. An empty category keeps its header and a weak hint; fold
 state is egui memory, not saved, and starts over at every opening (`open_epoch` in the folder ids). The arm pills and "Go wild" share one width (the widest label plus 12 px
 each side); Disconnect has its own width with the same padding. "Go wild: record now!" starts

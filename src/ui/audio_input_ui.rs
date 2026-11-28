@@ -11,8 +11,8 @@
 use eframe::egui;
 
 use super::input_source_ui::{
-    draw_arm_pane, draw_source_tree, open_epoch, ArmPaneAction, InputCategories, LevelInputs,
-    SourceAction, TreeContents, TreeScope, PILL_PADDING, SOURCE_LIST_HEIGHT,
+    binding_title, draw_arm_pane, draw_source_tree, open_epoch, ArmPaneAction, InputCategories,
+    LevelInputs, SourceAction, TreeContents, TreeScope, PILL_PADDING, SOURCE_LIST_HEIGHT,
 };
 use super::widgets::{picker_popup_with, popup_title};
 use crate::app_inputs::TrackInputOffers;
@@ -78,11 +78,6 @@ pub(crate) fn draw_input_dialog_popup(
 ) -> Option<InputDialogAction> {
     let mut level = level;
     let (dt, now) = ui.input(|i| (i.stable_dt, i.time));
-    level.follow(this_track_id, current);
-    let LevelInputs {
-        row: level,
-        capture,
-    } = level;
     picker_popup_with(
         popup_id,
         anchor,
@@ -93,6 +88,9 @@ pub(crate) fn draw_input_dialog_popup(
                 owner: this_track_id,
                 epoch: open_epoch(ui.ctx(), popup_id.with("open")),
             };
+            // Inside the popup: only the open dialog's track follows the shared Level row.
+            level.follow(scope, current);
+            let title = binding_title(current, view.sources, view.offers);
             let mut action = None;
             ui.horizontal(|ui| {
                 ui.allocate_ui_with_layout(
@@ -109,7 +107,8 @@ pub(crate) fn draw_input_dialog_popup(
                     egui::vec2(COLUMN_WIDTH, ui.available_height()),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
-                        let pane = draw_arm_pane(ui, current, view.gain, level, capture, dt, now);
+                        let pane =
+                            draw_arm_pane(ui, current, view.gain, &mut level, &title, dt, now);
                         if let Some(a) = pane {
                             action = Some(a.into());
                         }

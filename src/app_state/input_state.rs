@@ -3,21 +3,23 @@
 
 use crate::audio_input::SourceGain;
 
-/// The Recording dialog's Level row: the chart and what the clip light compares with.
+/// The Level row of the one input dialog (or Bus window) that is open: its chart. Only the open
+/// dialog follows it, so two Recording tracks do not fight over it.
 pub(crate) struct LevelRow {
     pub(crate) chart: crate::ui::widgets::LoudnessChartState,
-    /// The track and input the chart shows; a change restarts it.
-    pub(crate) key: Option<(u64, Option<crate::InputOrigin>)>,
-    /// `clipped_blocks()` when the chart restarted or the light was last clicked.
-    pub(crate) clip_baseline: u64,
+    /// The track, input and opening the chart shows; a change restarts it.
+    pub(crate) key: Option<(u64, Option<crate::InputOrigin>, u64)>,
 }
 
 impl LevelRow {
     pub(crate) fn new() -> Self {
         Self {
-            chart: crate::ui::widgets::LoudnessChartState::new(),
+            // The Mixer meter's ballistics: the readout is the newest level, not a recent maximum.
+            chart: crate::ui::widgets::LoudnessChartState::with_reading(
+                crate::metering::VU_HOLD_SECONDS,
+                crate::metering::VU_DECAY_DB_PER_SECOND,
+            ),
             key: None,
-            clip_baseline: 0,
         }
     }
 }

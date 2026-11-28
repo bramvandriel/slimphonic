@@ -105,6 +105,8 @@ pub fn sources_of(groups: &[SourceGroup], own_client: Option<&[u8]>) -> Vec<Inpu
                 display_name: String::from_utf8_lossy(&group.client).into_owned(),
                 product_name: None,
                 mic_port: None,
+                card: None,
+                port_description: None,
                 channels: group.ports.len().min(255) as u8,
                 // Our own client's ports are what the app plays: an internal output.
                 kind: if own {
