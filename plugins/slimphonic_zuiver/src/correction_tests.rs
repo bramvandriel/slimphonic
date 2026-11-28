@@ -74,6 +74,18 @@ fn run_at(
     max_cents: f32,
     pitch_at: impl Fn(f64) -> f64,
 ) -> Vec<Hop> {
+    run_gapped(rate, seconds, notes, k, max_cents, |t| Some(pitch_at(t)))
+}
+
+/// As [`run_at`], with `None` from `pitch_at` an unvoiced estimate (a gap in the voice).
+fn run_gapped(
+    rate: u32,
+    seconds: f64,
+    notes: u16,
+    k: Knobs,
+    max_cents: f32,
+    pitch_at: impl Fn(f64) -> Option<f64>,
+) -> Vec<Hop> {
     let p = params(notes, k);
     let (mut follow, mut correction) = (Follow::new(), Correction::default());
     let hop = hop_frames(rate);
@@ -82,12 +94,17 @@ fn run_at(
         .take_while(|&frame| (frame as f64) < seconds * f64::from(rate))
         .map(|frame| {
             let t = frame as f64 / f64::from(rate);
-            let pitch = pitch_at(t);
+            let sung = pitch_at(t);
+            let pitch = sung.unwrap_or(0.0);
             let e = Estimate {
                 frame,
-                f0_hz: (440.0 * 2f64.powf((pitch - 69.0) / 12.0)) as f32,
-                confidence: 1.0,
-                voiced: true,
+                f0_hz: if sung.is_some() {
+                    (440.0 * 2f64.powf((pitch - 69.0) / 12.0)) as f32
+                } else {
+                    0.0
+                },
+                confidence: if sung.is_some() { 1.0 } else { 0.0 },
+                voiced: sung.is_some(),
                 rms: 0.1,
             };
             let followed = follow.step(&e, p.notes, p.notes, p.hold);
@@ -392,13 +409,18 @@ fn hold_dead_zone_leaves_small_errors_alone() {
     assert_eq!(settled(100.0, 15.0), 0.0);
     assert_eq!(ratio_of(settled(100.0, -24.0)), 1.0);
     assert!(
-        (settled(100.0, 40.0) + 40.0).abs() < 0.5,
-        "outside the zone it is whole"
+        (settled(100.0, 51.0) + 51.0).abs() < 0.5,
+        "from twice the zone it is whole"
     );
-    // Hold 0 has none, and the default 30 % is 7.5 cents.
+    let knee = settled(100.0, 37.5);
+    assert!(
+        knee < -37.5 * 0.4 && knee > -37.5 * 0.6,
+        "half way up the knee: {knee}"
+    );
+    // Hold 0 has none, and the default 30 % is 7.5 cents (whole from 15).
     assert!((settled(0.0, 15.0) + 15.0).abs() < 0.3);
     assert_eq!(settled(30.0, 5.0), 0.0);
-    assert!((settled(30.0, 10.0) + 10.0).abs() < 0.3);
+    assert!((settled(30.0, 16.0) + 16.0).abs() < 0.3);
 }
 
 #[test]
@@ -497,7 +519,17 @@ fn the_correction_is_the_same_at_44100_48000_and_96000() {
         }
     }
     println!("44.1 / 96 kHz against 48 kHz: worst difference {worst:.3} cents");
-    assert!(worst < 1.5, "{worst}");
+    // While the 40 ms move is sampled (5 cents per ms, estimates 2.7 ms apart at three
+    // different instants) the arrival's first estimate differs by what the voice did between.
+    assert!(worst < 8.0, "{worst}");
+    let mut settled = 0.0f32;
+    for t in (150..199).map(|i| f64::from(i) * 0.01) {
+        for other in [&by_rate[0], &by_rate[2]] {
+            settled = settled.max((at(other, t) - at(&by_rate[1], t)).abs());
+        }
+    }
+    println!("44.1 / 96 kHz against 48 kHz, 0.5 s after the move: worst {settled:.3} cents");
+    assert!(settled < 1.5, "{settled}");
 }
 
 #[test]
@@ -540,4 +572,135 @@ fn hostile_deviations_and_parameters_give_no_correction() {
         ),
         (0xFFF, 0.0, 0.0, 0.0, 1.0, 0.0)
     );
+}
+
+#[test]
+fn a_note_starting_after_silence_glides_over_speed() {
+    // A voice enters 40 cents flat on A3 after a second of silence (and again after a gap):
+    // the correction climbs to +40, 95 % of the way in Speed, and the first estimate of the
+    // note moves it by less than a tenth of a Speed's worth of the glide.
+    for speed in [25.0, 100.0, 400.0] {
+        let k = Knobs {
+            speed,
+            hold: 0.0,
+            ..DEFAULTS
+        };
+        let hops = run_gapped(48_000, 4.0, ONLY_A, k, FAST_MAX_CENTS, |t| {
+            ((1.0..2.5).contains(&t) || t >= 3.0).then_some(A3 - 0.4)
+        });
+        for onset in [1.0, 3.0] {
+            let first = hops.iter().find(|h| h.t >= onset).unwrap();
+            let share = first.applied / 40.0;
+            println!(
+                "speed {speed}: the first estimate of the note at {onset} s applies {:.1} % of 40",
+                share * 100.0
+            );
+            assert!(share < 0.2, "speed {speed}: {share} of the way at once");
+            let voiced: Vec<Hop> = hops
+                .iter()
+                .filter(|h| h.t > onset - 0.001)
+                .copied()
+                .collect();
+            let t95 = settle_time(&voiced, onset, 0.0, 40.0, 0.95);
+            let want = f64::from(speed) / 1000.0;
+            assert!(
+                t95 >= want * 0.9 && t95 <= want + 0.0045,
+                "speed {speed}: 95 % in {t95}"
+            );
+        }
+    }
+}
+
+/// The corrected pitch's distance from B3 in cents, after a slide A3 -> B3 + `off` cents of
+/// `over` seconds from 1.5 s: (the worst in the 300 ms after the slide ends, the largest
+/// excursion past B3 away from A3, seconds after the slide until within 2 cents and staying).
+fn arrival(off: f64, over: f64, speed: f32) -> (f64, f64, f64) {
+    let k = Knobs {
+        speed,
+        hold: 0.0,
+        ..DEFAULTS
+    };
+    let hops = run(3.0, A_AND_B, k, |t| {
+        move_pitch(t, A3, B3 + off / 100.0, 1.5, over)
+    });
+    let end = 1.5 + over;
+    let after: Vec<&Hop> = hops.iter().filter(|h| h.t >= end).collect();
+    let worst = after
+        .iter()
+        .filter(|h| h.t < end + 0.3)
+        .map(|h| ((h.out() - B3) * 100.0).abs())
+        .fold(0.0, f64::max);
+    let past = after
+        .iter()
+        .map(|h| (h.out() - B3) * 100.0)
+        .fold(f64::MIN, f64::max);
+    let settled = after
+        .iter()
+        .rposition(|h| ((h.out() - B3) * 100.0).abs() > 2.0)
+        .map_or(0.0, |i| after[i + 1].t - end);
+    (worst, past, settled)
+}
+
+#[test]
+fn a_singer_arriving_off_centre_is_corrected_over_speed_from_the_start() {
+    let mut bad = false;
+    for over in [0.0, 0.1, 0.4] {
+        for off in [0.0, -40.0, 40.0] {
+            let (worst, past, settled) = arrival(off, over, 25.0);
+            println!(
+                "{over} s slide, arriving {off:+} cents: worst {worst:.1} c in 300 ms, past B3 {past:.1} c, within 2 c after {:.0} ms",
+                settled * 1e3
+            );
+            bad |= past >= 30.0 || settled >= 0.15;
+        }
+    }
+    assert!(!bad, "overshoot or settling out of bounds");
+}
+
+#[test]
+fn hold_edge_hovering_does_not_step_the_correction() {
+    // The centre hovers +-3 cents around the 25-cent edge of Hold 100's zone, once a second.
+    let k = Knobs {
+        hold: 100.0,
+        speed: 25.0,
+        vibrato: 100.0,
+        ..DEFAULTS
+    };
+    let hops = run(3.0, ONLY_A, k, |t| {
+        A3 + (25.0 + 3.0 * (TAU * t).sin()) / 100.0
+    });
+    let step = hops
+        .windows(2)
+        .skip(100)
+        .map(|w| (w[1].applied - w[0].applied).abs())
+        .fold(0.0, f32::max);
+    println!("hovering at the zone's edge: largest hop-to-hop step {step:.2} cents");
+    assert!(step < 3.0, "{step}");
+}
+
+#[test]
+fn a_glide_does_not_wind_up_past_the_fast_clamp() {
+    // 550 cents sharp for a second at Speed 400 (the clamp is 400), then on pitch: how long
+    // until the applied correction has dropped below 399 and below 200 cents.
+    let k = Knobs {
+        speed: 400.0,
+        hold: 0.0,
+        ..DEFAULTS
+    };
+    let hops = run(2.0, ONLY_A, k, |t| if t < 1.0 { A3 + 5.5 } else { A3 });
+    let leave = |below: f32| {
+        hops.iter()
+            .filter(|h| h.t >= 1.0)
+            .find(|h| h.applied.abs() < below)
+            .map(|h| h.t - 1.0)
+            .unwrap()
+    };
+    println!(
+        "release: below 399 after {:.0} ms, below 200 after {:.0} ms",
+        leave(399.0) * 1e3,
+        leave(200.0) * 1e3
+    );
+    // The 3 Hz centre alone takes 17 ms to fall from 550 to 400; wound up, the glide took 88.
+    assert!(leave(399.0) < 0.03, "{}", leave(399.0));
+    assert!(leave(200.0) < 0.18, "{}", leave(200.0));
 }

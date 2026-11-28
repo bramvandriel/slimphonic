@@ -34,6 +34,9 @@ const HUMANIZE_EXTRA: f32 = 3.0;
 /// deviation from the old note's centre is more than a vibrato's: the new centre is then
 /// the new note itself (a singer arrives on it) instead of the old centre carried over.
 const MOVED_CENTS: f32 = 60.0;
+/// After a moved note change the centre follows `ARRIVAL_RATE` times as fast for `ARRIVAL_S`.
+const ARRIVAL_S: f32 = 0.15;
+const ARRIVAL_RATE: f32 = 5.0;
 /// The longest step of time one estimate may advance the smoothing (a stalled stamp
 /// must not leap the state).
 const MAX_STEP_S: f32 = 0.05;
@@ -100,6 +103,17 @@ pub struct Correction {
     /// The glide: how far the output has moved the pitch, toward `-slow`.
     glide: f32,
     held_s: f32,
+    /// Seconds left of the quick centre after a moved note change.
+    arriving_s: f32,
+}
+
+/// 0 at `lo` and below, 1 at `hi` and above, smooth between; a step at `lo` when `hi <= lo`.
+fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
+    if hi <= lo {
+        return f32::from(x > lo);
+    }
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// The shifter's ratio for `cents` of correction.
@@ -132,8 +146,13 @@ impl Correction {
             self.reset();
             return 0.0;
         }
-        let dt =
-            (frame.saturating_sub(self.last_frame) as f32 / sample_rate).clamp(0.0, MAX_STEP_S);
+        // A note's first estimate advances no time: `last_frame` is from before the gap, and a
+        // capped dt would glide most of the way at once whatever Speed says.
+        let dt = if self.active {
+            (frame.saturating_sub(self.last_frame) as f32 / sample_rate).clamp(0.0, MAX_STEP_S)
+        } else {
+            0.0
+        };
         self.last_frame = frame;
 
         if !self.active {
@@ -144,36 +163,49 @@ impl Correction {
                 slow: d,
                 glide: 0.0,
                 held_s: 0.0,
+                arriving_s: 0.0,
             };
         } else {
             if followed.note_changed && note != self.last_note {
                 // d in the old note's frame is d + step; the centre follows the target's
                 // step (a MIDI note changing under a steady voice) unless the voice itself
-                // moved, when it is taken to arrive centred on the new note.
+                // moved, when the centre is where the singer arrived, `d` on the new note
+                // (40 cents flat is corrected over Speed from the start).
                 let step = (note - self.last_note) as f32 * 100.0;
                 let moved = (d + step - self.slow).abs() > MOVED_CENTS;
-                self.slow = if moved { 0.0 } else { self.slow - step };
+                self.slow = if moved { d } else { self.slow - step };
                 self.held_s = 0.0;
+                self.arriving_s = if moved { ARRIVAL_S } else { 0.0 };
                 self.last_note = note;
             }
             self.held_s += dt;
-            self.slow += (d - self.slow) * (1.0 - (-std::f32::consts::TAU * SLOW_HZ * dt).exp());
+            // Just after the voice moved, the centre follows quickly: the singer is still
+            // arriving, and a 3 Hz centre left at the arrival's first estimate would lag it.
+            let rate = if self.arriving_s > 0.0 {
+                SLOW_HZ * ARRIVAL_RATE
+            } else {
+                SLOW_HZ
+            };
+            self.arriving_s = (self.arriving_s - dt).max(0.0);
+            self.slow += (d - self.slow) * (1.0 - (-std::f32::consts::TAU * rate * dt).exp());
         }
 
         let wobble = (d - self.slow).clamp(-WOBBLE_LIMIT, WOBBLE_LIMIT);
-        let error = if self.slow.abs() <= params.dead_zone_cents() {
-            0.0
-        } else {
-            -self.slow
-        };
+        // Hold's dead zone has a soft knee: nothing inside it, all of it from twice its width,
+        // so a centre hovering at the edge does not step the correction.
+        let zone = params.dead_zone_cents();
+        let error = -self.slow * smoothstep(zone, 2.0 * zone, self.slow.abs());
         // 95 % of the way in Speed is a time constant of a third of it.
         let ramp = ((self.held_s - HUMANIZE_AFTER_S) / HUMANIZE_RAMP_S).clamp(0.0, 1.0);
         let tau = params.speed_ms / 3000.0 * (1.0 + HUMANIZE_EXTRA * params.humanize * ramp);
+        // Clamped here too: a glide wound up past what the output can apply would delay the
+        // release by the time it takes to unwind.
         self.glide = if tau > 1e-6 {
             self.glide + (error - self.glide) * (1.0 - (-dt / tau).exp())
         } else {
             error
-        };
+        }
+        .clamp(-max_cents, max_cents);
 
         let smooth = self.glide + (params.vibrato - 1.0) * wobble;
         let snap = (params.speed_ms / SNAP_BELOW_MS).clamp(0.0, 1.0);

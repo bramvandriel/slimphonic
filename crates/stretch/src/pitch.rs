@@ -42,6 +42,9 @@ use xorshift::XorShift64Star;
 
 /// The block, in seconds: 4096 frames at 44.1 and 48 kHz, 8192 at 96 kHz.
 pub const BLOCK_SECS: f64 = 0.08;
+/// This many blocks in a row with an unvoiced centre (a block and its three overlaps, so the
+/// last voiced centre lies before the newest block's window) bring the turns back to unit.
+const RESET_AFTER_UNVOICED: u32 = 4;
 /// The correction ratio is held to this where it is read.
 pub const RATIO_RANGE: std::ops::RangeInclusive<f32> = 0.25..=4.0;
 /// Character's range in semitones, either way.
@@ -184,6 +187,11 @@ pub struct PitchShifter {
     smoothing_hz: f32,
     map_peak: usize,
     map_eps: f32,
+    /// Some block has shifted since `turned` was last all unit: the exact-identity path
+    /// would drop the lobes' accumulated phase while three shifted blocks still overlap it.
+    shifted: bool,
+    /// Blocks in a row (up to [`RESET_AFTER_UNVOICED`]) whose centre the lookup called unvoiced.
+    unvoiced_blocks: u32,
 }
 
 impl PitchShifter {
@@ -227,6 +235,8 @@ impl PitchShifter {
             smoothing_hz: FIXED_SMOOTHING_HZ,
             map_peak: 0,
             map_eps: 0.0,
+            shifted: false,
+            unvoiced_blocks: 0,
         };
         // Writing every buffer maps its pages here, not on the audio thread.
         s.reset();
@@ -269,6 +279,8 @@ impl PitchShifter {
         self.ratio = 1.0;
         self.formant = 1.0;
         self.map_peak = 0;
+        self.shifted = false;
+        self.unvoiced_blocks = 0;
     }
 
     /// Shifts one call. The four slices share a length (the shortest is used).
@@ -328,13 +340,29 @@ impl PitchShifter {
             FIXED_SMOOTHING_HZ
         };
         self.formant = 2f32.powf(character_st / 12.0);
+        // The accumulated turns go back to unit only after a whole stretch of unvoiced
+        // blocks, never because the ratio is 1 (Hold's dead zone, Amount 0 and a vowel
+        // near pitch all make exactly 1 while voiced blocks still overlap).
+        self.unvoiced_blocks = if voiced {
+            0
+        } else {
+            (self.unvoiced_blocks + 1).min(RESET_AFTER_UNVOICED)
+        };
+        if self.unvoiced_blocks == RESET_AFTER_UNVOICED {
+            self.turned.fill(UNIT);
+            self.shifted = false;
+        } else if self.ratio != 1.0 {
+            self.shifted = true;
+        }
         self.job_start = self.frames;
         self.unit = 0;
     }
 
-    /// At ratio 1 and Character 0 the spectra pass through unmapped.
+    /// At ratio 1 and Character 0 the spectra pass through unmapped, once no shift is
+    /// left to carry (`shifted`); until then ratio 1 runs the mapping with no displacement,
+    /// which keeps every lobe's turn and so the phase the earlier blocks wrote.
     fn identity(&self) -> bool {
-        self.ratio == 1.0 && self.formant == 1.0
+        self.ratio == 1.0 && self.formant == 1.0 && !self.shifted
     }
 
     /// One piece of the block's work; `unit` counts through `UNITS`.
@@ -451,8 +479,7 @@ impl PitchShifter {
         let last = (bands - 1) as f32;
         for b in range {
             if identity {
-                // No shift: no turn either, so a stale one never touches a later consonant.
-                self.turned[b] = UNIT;
+                // No shift since the turns were last unit: they still are.
                 for c in 0..2 {
                     let i = c * bands + b;
                     self.input[i] = self.spectrum[i];

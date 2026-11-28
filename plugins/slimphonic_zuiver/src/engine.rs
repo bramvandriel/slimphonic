@@ -5,8 +5,8 @@
 //! One chunk is: mono sum -> tracker -> each estimate through `Follow` (the note) and
 //! `Correction` (the glide) into the ring ->
 //! shifter with a lookup over the ring. The caller cuts a block into chunks of at most
-//! [`CHUNK`] frames (under every rate's `max_call_frames`), so the outputs never depend on
-//! the host's block size.
+//! [`Engine::chunk`] frames (at most [`CHUNK`], and under the tracker's `max_call_frames`),
+//! so the outputs never depend on the host's block size.
 
 use crate::correction::{
     ratio_of, Correction, CorrectionParams, FAST_MAX_CENTS, PRECISE_MAX_CENTS,
@@ -70,6 +70,8 @@ pub struct Engine {
     sample_rate: f32,
     shifter: Shifter,
     ring: EstimateRing,
+    /// The most frames one chunk takes: [`CHUNK`], or the tracker's call limit when lower.
+    chunk: usize,
     mono: Box<[f32]>,
     in_l: Box<[f32]>,
     in_r: Box<[f32]>,
@@ -118,10 +120,8 @@ impl Engine {
                 Shifter::Precise(Box::new(PitchShifter::new(sample_rate))),
             ),
         };
-        assert!(
-            CHUNK <= tracker.max_call_frames(),
-            "a chunk must fit a call"
-        );
+        // Below 44.1 kHz the tracker's call limit is under CHUNK (957 frames at 32 kHz).
+        let chunk = CHUNK.min(tracker.max_call_frames());
         let reach = latencies.into_iter().max().unwrap_or(0) as usize
             + LARGEST_HOST_BLOCK
             + tracker.estimate_lag_frames();
@@ -135,12 +135,18 @@ impl Engine {
             sample_rate: sample_rate as f32,
             shifter,
             ring,
-            mono: vec![0.0; CHUNK].into_boxed_slice(),
-            in_l: vec![0.0; CHUNK].into_boxed_slice(),
-            in_r: vec![0.0; CHUNK].into_boxed_slice(),
+            chunk,
+            mono: vec![0.0; chunk].into_boxed_slice(),
+            in_l: vec![0.0; chunk].into_boxed_slice(),
+            in_r: vec![0.0; chunk].into_boxed_slice(),
             staged: 0,
             latencies,
         }
+    }
+
+    /// The most frames [`Engine::stage_input`] takes at once; the caller cuts a block to this.
+    pub fn chunk(&self) -> usize {
+        self.chunk
     }
 
     /// The MIDI targets the played notes drive (see `midi_targets`).
@@ -172,11 +178,11 @@ impl Engine {
         self.staged = 0;
     }
 
-    /// Copies the next chunk's input (at most [`CHUNK`] frames; `None` is silence) into the
+    /// Copies the next chunk's input (at most [`Engine::chunk`] frames; `None` is silence) into the
     /// engine, scrubbed, before any output slice exists: a host may hand us one buffer for
     /// input and output.
     pub fn stage_input(&mut self, input: Option<(&[f32], &[f32])>, len: usize) {
-        let n = len.min(CHUNK);
+        let n = len.min(self.chunk);
         self.staged = n;
         let (in_l, in_r) = (&mut self.in_l[..n], &mut self.in_r[..n]);
         match input {

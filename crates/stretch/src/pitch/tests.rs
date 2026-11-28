@@ -810,4 +810,78 @@ fn ratio_one_is_transparent_after_two_seconds_of_shifting() {
     let residual = 10.0 * (err / sig).log10();
     println!("noise burst after 2 s at ratio 1.2: residual {residual:.1} dB");
     assert!(residual < -100.0, "residual {residual} dB");
+    // The transition itself, window by window from the end of the voicing: the burst's level
+    // in the output against the input's (a step at the turns' reset would show as a dip or a
+    // jump), and the residual, which falls to the float floor once the reset has passed.
+    let mut worst_level = 0.0f32;
+    for from in (shifted + 2048..shifted + burst - latency - 1024).step_by(1024) {
+        let (mut err, mut sig, mut got) = (0.0f64, 0.0f64, 0.0f64);
+        for t in from..from + 1024 {
+            let e = (out[t + latency] - x[t]) as f64;
+            err += e * e;
+            sig += (x[t] as f64).powi(2);
+            got += (out[t + latency] as f64).powi(2);
+        }
+        let level = 10.0 * (got / sig).log10() as f32;
+        println!(
+            "  {:5} frames after the voicing: level {level:+.2} dB, residual {:.1} dB",
+            from - shifted,
+            10.0 * (err / sig).log10()
+        );
+        if from - shifted >= 5120 {
+            assert!(
+                err / sig < 1e-10,
+                "{} frames after: not transparent",
+                from - shifted
+            );
+        }
+        worst_level = if level.abs() > worst_level.abs() {
+            level
+        } else {
+            worst_level
+        };
+    }
+    // The first windows still hold the voicing's last blocks (3 dB at most, the burst's
+    // onset under them); from 4096 frames on the level is exact.
+    assert!(
+        worst_level.abs() < 2.5,
+        "the burst's level moved {worst_level} dB"
+    );
+}
+
+/// `x` through a fresh shifter, voiced, the ratio alternating between `ratios` every `hold`
+/// intervals (an interval is 1024 frames at 48 kHz).
+fn alternating(x: &[f32], ratios: [f32; 2], hold: u64) -> Vec<f32> {
+    let look = move |frame: u64| (ratios[(frame / (hold * 1024)) as usize % 2], 150.0, true);
+    run(x, 1024, 0.0, &look)
+}
+
+#[test]
+fn a_vowel_crossing_ratio_one_and_back_has_no_step() {
+    // Ratio 1.001 (1.7 cents) and exactly 1, every 3 intervals, on a steady vowel and on one
+    // with vibrato; the reference never takes the exact-1 path (1 + 1.2e-7). The residual is
+    // taken per 2048 frames: a step at a switch shows as one frame far above the rest.
+    let len = SR as usize * 3;
+    let latency = latency_frames(SR);
+    let steady = pulses(150.0, len);
+    let vibrato = pulses_following(
+        |i| 150.0 * 2f32.powf(0.03 * (TAU * 5.5 * i as f32 / SR as f32).sin()),
+        len,
+    );
+    for (name, x) in [("steady", steady), ("vibrato", vibrato)] {
+        let out = alternating(&x, [1.001, 1.0], 3);
+        let reference = alternating(&x, [1.001, 1.000_000_1], 3);
+        let mut worst = f32::MIN;
+        for from in (SR as usize / 2..len - latency - 2048).step_by(2048) {
+            let (mut err, mut sig) = (0.0f64, 0.0f64);
+            for t in from..from + 2048 {
+                let e = (out[t] - reference[t]) as f64;
+                err += e * e;
+                sig += (reference[t] as f64).powi(2);
+            }
+            worst = worst.max(10.0 * (err / sig.max(1e-30)).log10() as f32);
+        }
+        println!("{name}: worst residual against the continuous-phase reference {worst:.1} dB");
+        assert!(worst < -45.0, "{name}: {worst} dB");
+    }
 }

@@ -77,9 +77,11 @@ const KEEP_THRESHOLD: f32 = 0.20;
 /// the note's running dip depth (a low voice with jitter dips shallower and wanders), but
 /// never past this: noise has no dip near the tracked period under it.
 const KEEP_CEILING: f32 = 0.35;
-/// A note's running depth is its deepest recent accepted dip, falling by this per hop (a
-/// time constant of about 0.27 s).
+/// A note's running depth is its shallowest recent dip the strict threshold accepted (a
+/// kept dip does not count), falling by this per hop (a time constant of about 0.27 s).
 const DEPTH_DECAY: f32 = 0.99;
+/// Hops in a row a kept dip may raise a note's running depth (about 32 ms).
+const KEPT_FEED_HOPS: u32 = 12;
 /// Consecutive hops with no dip near the tracked period (at a usable level) before voicing
 /// ends: a breathy voice's CMNDF wanders about the keep threshold.
 const UNVOICE_HOPS: u32 = 3;
@@ -117,8 +119,10 @@ struct Dip {
 struct Note {
     period: f32,
     confidence: f32,
-    /// The depth of the deepest recent dip behind this note, decaying.
+    /// The depth of the shallowest recent strictly accepted dip behind this note, decaying.
     depth: f32,
+    /// Hops in a row the relaxed keep alone has held this note.
+    kept_hops: u32,
 }
 
 pub struct PitchTracker {
@@ -414,13 +418,13 @@ impl PitchTracker {
                 self.last_voiced = self.decimated;
                 let confidence = (1.0 - depth).clamp(0.0, 1.0);
                 if !held {
-                    let depth = self
-                        .note
-                        .map_or(depth, |n| depth.max(n.depth * DEPTH_DECAY));
+                    let (depth, kept_hops) =
+                        running_depth(self.note.map(|n| (n.depth, n.kept_hops)), depth);
                     self.note = Some(Note {
                         period,
                         confidence,
                         depth,
+                        kept_hops,
                     });
                 } else if let Some(n) = &mut self.note {
                     n.period = period;
@@ -579,6 +583,21 @@ impl PitchTracker {
         };
         self.last_stamp = Some(stamp);
         stamp
+    }
+}
+
+/// A note's running depth and its streak of hops held by the relaxed keep alone, after an
+/// estimate of `depth`. A dip the strict threshold accepted joins the shallowest recent one
+/// (decaying) and ends the streak. A kept dip does so too for the first `KEPT_FEED_HOPS` of
+/// a streak, so a jittery low voice keeps its voicing through hops of shallow dips; past
+/// them it only lets the depth decay, so the kept dips of a breath, a hum or a reverb tail
+/// cannot hold the limit they themselves raised for ever.
+fn running_depth(prior: Option<(f32, u32)>, depth: f32) -> (f32, u32) {
+    match prior {
+        Some((p, _)) if depth < DIP_THRESHOLD => (depth.max(p * DEPTH_DECAY), 0),
+        Some((p, k)) if k < KEPT_FEED_HOPS => (depth.max(p * DEPTH_DECAY), k + 1),
+        Some((p, k)) => (p * DEPTH_DECAY, k + 1),
+        None => (depth, 0),
     }
 }
 

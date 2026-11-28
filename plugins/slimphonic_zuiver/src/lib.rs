@@ -33,7 +33,7 @@ use clap_plugin_support::{
     PluginParams, Step,
 };
 use correction::CorrectionParams;
-use engine::{Engine, Mode, CHUNK};
+use engine::{Engine, Mode};
 use midi_targets::MidiTargets;
 use readouts::{ClapPluginZuiverReadouts, ClapZuiverReadouts, Readouts, CLAP_EXT_ZUIVER_READOUTS};
 use std::ffi::{c_char, c_void, CStr};
@@ -228,6 +228,33 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     })
 }
 
+/// The first two channel pointers of the first of `count` ports (the first one twice for a
+/// one-channel port), or `None` when there is no port, fewer than `min_channels` channels, or
+/// a null array or channel pointer: a block that fails the check is never read.
+///
+/// # Safety
+/// `ports` is null or points to `count` buffers whose `data32` holds `channel_count` pointers.
+unsafe fn port_channels(
+    ports: *const ClapAudioBuffer,
+    count: u32,
+    min_channels: u32,
+) -> Option<(*mut f32, *mut f32)> {
+    if count == 0 || ports.is_null() {
+        return None;
+    }
+    let port = &*ports;
+    if port.channel_count < min_channels || port.data32.is_null() {
+        return None;
+    }
+    let left = *port.data32;
+    let right = if port.channel_count >= 2 {
+        *port.data32.add(1)
+    } else {
+        left
+    };
+    (!left.is_null() && !right.is_null()).then_some((left, right))
+}
+
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
@@ -238,29 +265,16 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 
         // A Mode change cannot swap the engine here (it allocates): it publishes the new
         // Mode's latency, which asks the host for ONE restart; `activate` builds the engine.
+        // Until the host restarts, the old Mode's engine keeps running while the new latency
+        // is already published: a short stretch of audio at the wrong delay, by design.
         shared.latency.publish(
             Plugin::host_of(plugin),
             inst.engine.latency_in(shared.mode()),
         );
 
-        let outputs = (proc.audio_outputs_count > 0
-            && (*proc.audio_outputs).channel_count >= 2
-            && !(*proc.audio_outputs).data32.is_null())
-        .then(|| {
-            let data = (*proc.audio_outputs).data32;
-            (*data, *data.add(1))
-        });
-        let inputs =
-            (proc.audio_inputs_count > 0 && !(*proc.audio_inputs).data32.is_null()).then(|| {
-                let input = &*proc.audio_inputs;
-                let left = *input.data32;
-                let right = if input.channel_count >= 2 {
-                    *input.data32.add(1)
-                } else {
-                    left
-                };
-                (left as *const f32, right as *const f32)
-            });
+        let outputs = port_channels(proc.audio_outputs, proc.audio_outputs_count, 2);
+        let inputs = port_channels(proc.audio_inputs, proc.audio_inputs_count, 1)
+            .map(|(left, right)| (left as *const f32, right as *const f32));
 
         inst.engine
             .midi()
@@ -279,7 +293,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     };
                     let mut start = range.start;
                     while start < range.end {
-                        let len = (range.end - start).min(CHUNK);
+                        let len = (range.end - start).min(inst.engine.chunk());
                         // The input is staged (copied) before the output slices exist: a host
                         // may use one buffer for both.
                         let input = inputs.map(|(l, r)| {
@@ -380,7 +394,8 @@ unsafe extern "C" fn audio_ports_get(
         info.flags = CLAP_AUDIO_PORT_IS_MAIN;
         info.channel_count = 2;
         info.port_type = c"stereo".as_ptr();
-        // The input is staged before the output is written, so a host may use one buffer.
+        // Not declared in place, as in every bundled plugin. A host that hands one buffer for
+        // both anyway is safe: the input is staged before the output is written.
         info.in_place_pair = u32::MAX;
         true
     })

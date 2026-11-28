@@ -216,7 +216,11 @@ fn leap(from: f32, to: f32) -> (f32, f32) {
         .position(|e| e.frame as usize > at && cents(e.f0_hz, to).abs() < 30.0)
         .unwrap();
     // Windows still holding both tones (the floor's acquiring span) may read a few cents
-    // further off than a window of the new tone alone.
+    // further off than a window of the new tone alone: 35 cents at worst (150 Hz read at
+    // 153.1). The cause is the relaxed keep (`keep` with `loud`, 486fab03): reverting only
+    // it gives back the bound of 30 for every estimate, since a dip up to 0.35 deep near the
+    // tracked period now keeps the voicing and is read where its vertex falls in the mixed
+    // window. The jitter table of `a_low_voice_with_jitter_keeps_its_voicing` needs that keep.
     for e in &est[first..] {
         let settled = e.frame as usize > at + 2500;
         let bound = if settled { 30.0 } else { 40.0 };
@@ -254,6 +258,7 @@ fn tracker_on(period: f32, confidence: f32) -> PitchTracker {
         period,
         confidence,
         depth: 1.0 - confidence,
+        kept_hops: 0,
     });
     t
 }
@@ -1024,4 +1029,119 @@ fn the_decimated_lag_is_the_decimators_delay_in_decimated_samples() {
             "{sr} Hz"
         );
     }
+}
+
+/// A whisper: noise through the vowel's formant resonators (a breath that rings at the
+/// formants, so its correlation reaches several periods of a low voice), peak `peak`.
+fn whisper(secs: f32, peak: f32, seed: u32, bandwidth: f32) -> Vec<f32> {
+    let mut x = noise(seconds(secs), 1.0, seed);
+    for (f, bw) in [
+        (700.0, bandwidth),
+        (1200.0, bandwidth),
+        (2600.0, 2.0 * bandwidth),
+    ] {
+        let r = (-std::f32::consts::PI * bw / SR).exp();
+        let (a1, a2) = (2.0 * r * (TAU * f / SR).cos(), -r * r);
+        let (mut y1, mut y2) = (0.0f32, 0.0f32);
+        for v in x.iter_mut() {
+            let y = *v * (1.0 - r) + a1 * y1 + a2 * y2;
+            y2 = y1;
+            y1 = y;
+            *v = y;
+        }
+    }
+    let top = x.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
+    x.iter().map(|v| v * peak / top).collect()
+}
+
+/// A voiced note of `note_secs`, then `after`; the hops from the end of the note until the
+/// last voiced estimate (a voiced estimate counts while its frame is past the note's end).
+fn hops_voiced_after_the_note(floor: f32, note_secs: f32, after: &[f32]) -> usize {
+    let formants = [(700.0, 90.0), (1200.0, 110.0), (2600.0, 160.0)];
+    let mut x = vowel_at(SR, 140.0, &formants, note_secs, [0.01, 0.05, 0.0]);
+    let end = x.len();
+    x.extend_from_slice(after);
+    let est = run(floor, &x, 64);
+    // An estimate is stamped at its window's centre: allow the window's reach (a few
+    // periods) before counting.
+    est.iter()
+        .filter(|e| e.voiced && e.frame as usize > end + 700)
+        .count()
+}
+
+#[test]
+fn a_loud_breath_after_a_note_goes_unvoiced_within_n_hops() {
+    // N = 4 hops past the note's own window reach; the loud breath is about -20 dBFS rms.
+    for floor in FLOORS {
+        for seed in [1, 2, 3, 4] {
+            let breath = whisper(1.0, 0.3, seed, 60.0);
+            let n = hops_voiced_after_the_note(floor, 0.6, &breath);
+            println!("breath floor {floor} seed {seed}: {n} voiced hops after the note");
+            assert!(n <= 4, "floor {floor} seed {seed}: {n} voiced hops");
+        }
+    }
+}
+
+#[test]
+fn mains_hum_under_the_floor_after_a_note_goes_unvoiced_within_n_hops() {
+    // 50 Hz and its harmonics up to 400 Hz (period 20 ms, past both floors' longest lag).
+    let hum: Vec<f32> = voice(
+        seconds(1.0),
+        &[0.1, 0.06, 0.1, 0.03, 0.05, 0.02, 0.04, 0.02],
+        |_| 50.0,
+    );
+    for floor in FLOORS {
+        let n = hops_voiced_after_the_note(floor, 0.6, &hum);
+        println!("hum floor {floor}: {n} voiced hops after the note");
+        assert!(n <= 4, "floor {floor}: {n} voiced hops");
+    }
+}
+
+#[test]
+fn a_reverb_like_tail_ends_its_voicing_within_n_hops_of_falling_into_the_noise() {
+    // The note's own harmonics decay 30 dB over 300 ms into a noise floor at -34 dBFS peak.
+    let formants = [(700.0, 90.0), (1200.0, 110.0), (2600.0, 160.0)];
+    let note = vowel_at(SR, 140.0, &formants, 0.3, [0.01, 0.05, 0.0]);
+    let tail_len = seconds(0.9);
+    let tail = vowel_at(SR, 140.0, &formants, 0.9, [0.01, 0.05, 0.0]);
+    let room = noise(tail_len, 0.02, 9);
+    let mut x = note.clone();
+    x.extend((0..tail_len).map(|i| {
+        let decay = 10f32.powf(-30.0 / 20.0 * (i as f32 / seconds(0.3) as f32).min(1.5));
+        tail[i] * decay + room[i]
+    }));
+    for floor in FLOORS {
+        let est = run(floor, &x, 64);
+        // The periodic part is 30 dB down (level equal to the noise) at 0.3 s into the tail.
+        let fell = note.len() + seconds(0.3);
+        let late = est
+            .iter()
+            .filter(|e| e.voiced && e.frame as usize > fell + 700)
+            .count();
+        println!(
+            "reverb tail floor {floor}: {late} voiced hops after the harmonics fell into the noise"
+        );
+        assert!(late <= 20, "floor {floor}: {late} voiced hops");
+    }
+}
+
+#[test]
+fn kept_dips_alone_cannot_hold_the_relaxed_limit_for_ever() {
+    // Old: a kept dip at 0.3 set the depth to 0.3 and so the limit to 0.35 (twice the depth,
+    // capped), and every later kept dip set it again: unbounded while they kept coming.
+    let limit = |depth: f32| KEEP_THRESHOLD.max(2.0 * depth).min(KEEP_CEILING);
+    let mut state = running_depth(None, 0.08);
+    let mut relaxed_hops = 0;
+    for hop in 0..400 {
+        state = running_depth(Some(state), 0.3);
+        if limit(state.0) > 0.3 {
+            relaxed_hops = hop + 1;
+        }
+    }
+    println!("kept dips at 0.3 alone hold a limit over 0.3 for {relaxed_hops} hops");
+    assert!(relaxed_hops <= 90, "{relaxed_hops}");
+    assert_eq!(limit(state.0), KEEP_THRESHOLD, "and the limit falls back");
+    // A strictly accepted dip joins the shallowest recent one and ends a streak.
+    assert_eq!(running_depth(Some((0.05, 7)), 0.1), (0.1, 0));
+    assert_eq!(running_depth(Some((0.1, 7)), 0.05), (0.1 * DEPTH_DECAY, 0));
 }
