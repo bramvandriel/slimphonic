@@ -61,7 +61,7 @@ fn a_played_note_pulls_the_voice_to_it() {
     let lat = fast_latency_s();
     let before = window(&out, 0.5 + lat, 0.9 + lat, A3);
     let held = window(&out, 1.5 + lat, 2.0 + lat, B3);
-    // Released at 2.0 s with the default Linger of two sixteenths (250 ms at 120 BPM): the
+    // Released at 2.0 s with the default Linger of 250 ms: the
     // voice stays on B for that long, then returns to A.
     let lingering = window(&out, 2.0 + lat + 0.05, 2.0 + lat + 0.15, B3);
     let back = window(&out, 2.0 + lat + 0.6, 3.5 + lat, A3);
@@ -176,7 +176,7 @@ fn the_readout_reports_held_lingering_and_latched_notes() {
     assert_eq!(r.held, 1);
     assert!(r.lingering[4] > 200, "{:?}", r.lingering);
     assert_eq!(r.lingering[0], 0);
-    set(&p, &[(PARAM_LINGER, 16.0)]);
+    set(&p, &[(PARAM_LINGER, 2000.0)]);
     go(&[TimedEvent::On(0, 67, 1.0)]);
     go(&[TimedEvent::Off(0, 60), TimedEvent::Off(1, 67)]);
     let r = readout(&p);
@@ -242,15 +242,18 @@ fn ten_thousand_hostile_note_events_allocate_nothing_and_stay_sane() {
     let _ = cents(1.0, 1.0);
 }
 
-/// The first chunk whose newest target is the played note ends within one hop of the note: an
-/// estimate is made the moment its newest sample arrives, and it sees every note played up
-/// to then and none after.
+/// The readout shows B3 (the voice at A3 snapped to the played note) first `latency - lag`
+/// after the note, give or take a hop: the estimate that sees the note is made within a hop of
+/// it, stamped `lag` earlier, and the readout describes the audio heard at that moment.
 #[test]
-fn a_note_is_seen_by_the_first_estimate_made_after_it() {
+fn a_note_is_shown_once_its_estimate_reaches_the_audio_heard() {
     let mut engine = engine::Engine::new(SR, Mode::Fast);
-    let hop = 480; // generous: the tracker's hop is far below this
+    let latency = engine.latency_in(Mode::Fast) as usize;
+    let tracker = pitch_detect::PitchTracker::new(SR, 100.0, 1000.0);
+    let (hop, lag) = (tracker.hop_frames(), tracker.estimate_lag_frames());
     let x = vowel(A3, 1.5);
-    let params = CorrectionParams::new(ONLY_A as u32, 25.0, 100.0, 0.0, 100.0, 0.0);
+    // Speed 0 snaps, so the output is the note itself once an estimate has seen it.
+    let params = CorrectionParams::new(ONLY_A as u32, 0.0, 100.0, 0.0, 100.0, 0.0);
     let note_frame = 40_000usize;
     let mut first_b = None;
     let (mut l, mut r) = (vec![0.0; 64], vec![0.0; 64]);
@@ -266,22 +269,17 @@ fn a_note_is_seen_by_the_first_estimate_made_after_it() {
         }
         engine.stage_input(Some((&x[frame..frame + 64], &x[frame..frame + 64])), 64);
         let heard = engine.process_staged(&mut l, &mut r, &params, 0.0);
-        if let Some(h) = heard.filter(|h| h.voiced) {
-            let is_b = cents(f64::from(h.target_hz), B3).abs() < 5.0;
-            assert!(frame < note_frame || is_b || first_b.is_some() || frame < note_frame + hop);
-            if is_b && first_b.is_none() {
-                first_b = Some(frame);
-            }
-            if frame < note_frame {
-                assert!(!is_b, "a target changed before its note");
-            }
+        if heard.voiced && cents(f64::from(heard.output_hz), B3).abs() < 5.0 {
+            first_b.get_or_insert(frame);
         }
         frame += 64;
     }
-    let first = first_b.expect("the target reached B3");
+    let first = first_b.expect("the output reached B3");
+    let earliest = note_frame + latency - lag - hop;
     assert!(
-        first >= note_frame && first < note_frame + hop + 64,
-        "{first}"
+        (earliest..earliest + 2 * hop + 64 + 480).contains(&first),
+        "first B at {first}, expected near {}",
+        note_frame + latency - lag
     );
 }
 
@@ -334,7 +332,7 @@ fn silence_with_nothing_held_lets_the_plugin_sleep() {
 #[test]
 fn a_running_linger_keeps_it_awake() {
     let p = plugin();
-    // Linger 2 sixteenths at the fallback 120 BPM: a quarter of a second, 12000 frames.
+    // The default Linger, 250 ms: 12000 frames.
     silent_block(&p, &[TimedEvent::On(0, 60, 1.0)]);
     let mut frames = 512;
     assert_eq!(
@@ -370,7 +368,7 @@ fn a_latched_chord_sleeps_while_stopped_and_not_in_a_playing_song() {
         if playing {
             p.set_transport_tempo(Some(120.0));
         }
-        set(&p, &[(PARAM_LINGER, 16.0)]);
+        set(&p, &[(PARAM_LINGER, 2000.0)]);
         silent_block(&p, &[]);
         silent_block(&p, &[TimedEvent::On(0, 60, 1.0)]);
         silent_block(&p, &[TimedEvent::Off(0, 60)]);

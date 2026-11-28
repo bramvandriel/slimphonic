@@ -164,7 +164,7 @@ const TABLE: [(&str, f64, f64, f64, bool, bool); 10] = [
     ("Hold", 0.0, 100.0, 30.0, false, true),
     ("Character", -6.0, 6.0, 0.0, false, true),
     ("MIDI", 0.0, 1.0, 1.0, true, true),
-    ("Linger", 0.0, 16.0, 2.0, false, true),
+    ("Linger", 0.0, 2000.0, 250.0, false, true),
     ("Mode", 0.0, 1.0, 0.0, true, false),
 ];
 
@@ -224,9 +224,12 @@ fn flags_match_table() {
 fn every_parameter_text_round_trips() {
     clap_plugin_support::assert_param_text_round_trips::<Shared>();
     let text = |id, v| Shared::value_to_text(id, v).unwrap();
-    assert_eq!(text(PARAM_LINGER, 16.0), "Latch");
-    assert_eq!(Shared::text_to_value(PARAM_LINGER, "latch"), Some(16.0));
-    assert_eq!(text(PARAM_LINGER, 2.0), "2.0 sixteenths");
+    assert_eq!(text(PARAM_LINGER, 2000.0), "Latch");
+    assert_eq!(text(PARAM_LINGER, 1990.0), "Latch");
+    assert_eq!(text(PARAM_LINGER, 1989.0), "1989 ms");
+    assert_eq!(Shared::text_to_value(PARAM_LINGER, "latch"), Some(2000.0));
+    assert_eq!(text(PARAM_LINGER, 250.0), "250 ms");
+    assert_eq!(Shared::text_to_value(PARAM_LINGER, "250 ms"), Some(250.0));
     assert_eq!(text(PARAM_SPEED, 25.0), "25 ms");
     assert_eq!(text(PARAM_MODE, 1.0), "Precise");
 }
@@ -265,6 +268,9 @@ fn a_hostile_state_is_refused_and_changes_nothing() {
     wrong_magic[0] ^= 0xFF;
     let mut wrong_version = good.clone();
     wrong_version[4] = 9;
+    // What the build before milliseconds saved: its Linger meant sixteenths.
+    let mut sixteenths_state = good.clone();
+    sixteenths_state[4] = 1;
     let mut wrong_count = good.clone();
     wrong_count[8] = PARAM_COUNT as u8 + 1;
     let mut long = good.clone();
@@ -277,6 +283,7 @@ fn a_hostile_state_is_refused_and_changes_nothing() {
     let refused = [
         wrong_magic,
         wrong_version,
+        sixteenths_state,
         wrong_count,
         long,
         good[..good.len() - 3].to_vec(),
@@ -594,9 +601,9 @@ fn notes_and_parameter_changes_in_the_block_allocate_nothing() {
 // the readouts
 
 #[test]
-fn the_readouts_report_the_heard_and_target_pitch() {
+fn the_readouts_report_the_heard_and_output_pitch() {
     let p = plugin();
-    set(&p, &[(PARAM_NOTES, ONLY_A)]);
+    set(&p, &[(PARAM_NOTES, ONLY_A), (PARAM_SPEED, 0.0)]);
     mono(&vowel(A3 * 2f64.powf(-30.0 / 1200.0), 1.0), &p);
     let ext = unsafe { p.extension::<ClapPluginZuiverReadouts>(CLAP_EXT_ZUIVER_READOUTS) }
         .expect("the readouts extension");
@@ -605,9 +612,9 @@ fn the_readouts_report_the_heard_and_target_pitch() {
     assert_eq!(out.voiced, 1);
     assert!(cents(out.heard_hz as f64, A3 * 2f64.powf(-30.0 / 1200.0)).abs() < 5.0);
     assert!(
-        cents(out.target_hz as f64, A3).abs() < 6.0,
+        cents(out.output_hz as f64, A3).abs() < 6.0,
         "{}",
-        out.target_hz
+        out.output_hz
     );
     let mut small = ClapZuiverReadouts::for_get();
     small.size -= 4;
@@ -615,6 +622,83 @@ fn the_readouts_report_the_heard_and_target_pitch() {
         !unsafe { (ext.get)(p.ptr(), &mut small) },
         "a smaller struct is refused"
     );
+}
+
+/// The readout after `seconds` of an A3 voice 40 cents flat through a plugin set by `values`.
+fn readout_after(seconds: f64, values: &[(u32, f64)]) -> ClapZuiverReadouts {
+    let p = plugin();
+    set(&p, &[(PARAM_NOTES, ONLY_A), (PARAM_HOLD, 0.0)]);
+    set(&p, values);
+    mono(&vowel(A3 * 2f64.powf(-40.0 / 1200.0), seconds), &p);
+    let ext = unsafe { p.extension::<ClapPluginZuiverReadouts>(CLAP_EXT_ZUIVER_READOUTS) }
+        .expect("the readouts extension");
+    let mut out = ClapZuiverReadouts::for_get();
+    assert!(unsafe { (ext.get)(p.ptr(), &mut out) });
+    out
+}
+
+#[test]
+fn the_readout_reports_the_output_pitch() {
+    let output = |out: ClapZuiverReadouts| cents(out.output_hz as f64, A3);
+    let late = 1.5;
+    // Speed 0 snaps: the output is the note. Amount 50 stops halfway.
+    let full = output(readout_after(late, &[(PARAM_SPEED, 0.0)]));
+    assert!(full.abs() < 5.0, "{full} cents off A3");
+    let half = output(readout_after(
+        late,
+        &[(PARAM_SPEED, 0.0), (PARAM_AMOUNT, 50.0)],
+    ));
+    assert!((half + 20.0).abs() < 5.0, "{half} cents off A3");
+    // A slow Speed glides: the output is still short of the note early and has arrived late.
+    let slow = [(PARAM_SPEED, 400.0)];
+    let early = output(readout_after(0.15, &slow));
+    let later = output(readout_after(late + 1.0, &slow));
+    assert!(early < -15.0, "early {early}");
+    assert!(later.abs() < 5.0, "late {later}");
+    // The voice itself is reported where it is, however far it is moved.
+    let heard = readout_after(late, &slow).heard_hz as f64;
+    assert!((cents(heard, A3) + 40.0).abs() < 5.0, "{heard}");
+}
+
+#[test]
+fn the_readout_has_no_output_pitch_without_a_note_to_pull_to() {
+    let out = readout_after(1.0, &[(PARAM_NOTES, 0.0)]);
+    assert_eq!(out.voiced, 1);
+    assert!(out.heard_hz > 0.0);
+    assert_eq!(out.output_hz, 0.0, "an empty set corrects nothing");
+    let silent = readout_after(0.0, &[]);
+    assert_eq!(
+        (silent.voiced, silent.heard_hz, silent.output_hz),
+        (0, 0.0, 0.0)
+    );
+}
+
+/// The readout describes the audio heard now: a voice that starts at `onset` shows up one
+/// latency after it, not when its first estimate is made.
+#[test]
+fn the_readout_follows_the_sound_by_the_latency() {
+    for mode in [Mode::Fast, Mode::Precise] {
+        let mut engine = engine::Engine::new(SR, mode);
+        let latency = engine.latency_in(mode) as usize;
+        let onset = 20_000usize;
+        let mut x = vec![0.0f32; onset];
+        x.extend(vowel(A3, 1.0));
+        let params = CorrectionParams::new(ONLY_A as u32, 25.0, 100.0, 0.0, 100.0, 0.0);
+        let (mut l, mut r) = (vec![0.0; 64], vec![0.0; 64]);
+        let mut first = None;
+        for (i, chunk) in x.chunks(64).filter(|c| c.len() == 64).enumerate() {
+            engine.stage_input(Some((chunk, chunk)), 64);
+            let heard = engine.process_staged(&mut l, &mut r, &params, 0.0);
+            if heard.voiced {
+                first.get_or_insert(i * 64);
+            }
+        }
+        let first = first.expect("a voice is shown");
+        assert!(
+            (onset + latency..onset + latency + 4_800).contains(&first),
+            "{mode:?}: shown from frame {first}, onset {onset}, latency {latency}"
+        );
+    }
 }
 
 #[test]

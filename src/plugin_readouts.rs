@@ -240,7 +240,7 @@ pub struct PluginReadouts {
     zuiver_present: AtomicBool,
     zuiver_voiced: AtomicBool,
     zuiver_heard_hz: AtomicF32,
-    zuiver_target_hz: AtomicF32,
+    zuiver_output_hz: AtomicF32,
     zuiver_held: AtomicU32,
     zuiver_latched: AtomicU32,
     zuiver_lingering: [AtomicU8; 12],
@@ -621,9 +621,10 @@ impl LuthierReadout {
 pub struct ZuiverReadout {
     /// The detector hears a voice.
     pub voiced: bool,
-    /// The pitch heard and the one it is pulled to, in Hz; 0 while unvoiced.
+    /// The pitch heard and the one it is moved to (heard x the ratio applied), in Hz, for the
+    /// audio heard now; 0 while unvoiced, and the second 0 too while there is no note.
     pub heard_hz: f32,
-    pub target_hz: f32,
+    pub output_hz: f32,
     /// Pitch classes held on the MIDI input and latched as the target set, bit 0 = C.
     pub held: u32,
     pub latched: u32,
@@ -981,7 +982,7 @@ impl PluginReadouts {
         Some(ZuiverReadout {
             voiced: self.zuiver_voiced.load(Ordering::Relaxed),
             heard_hz: self.zuiver_heard_hz.get(),
-            target_hz: self.zuiver_target_hz.get(),
+            output_hz: self.zuiver_output_hz.get(),
             held: self.zuiver_held.load(Ordering::Relaxed),
             latched: self.zuiver_latched.load(Ordering::Relaxed),
             lingering: std::array::from_fn(|i| self.zuiver_lingering[i].load(Ordering::Relaxed)),
@@ -993,7 +994,7 @@ impl PluginReadouts {
             Some(r) => {
                 self.zuiver_voiced.store(r.voiced, Ordering::Relaxed);
                 self.zuiver_heard_hz.set(r.heard_hz);
-                self.zuiver_target_hz.set(r.target_hz);
+                self.zuiver_output_hz.set(r.output_hz);
                 self.zuiver_held.store(r.held, Ordering::Relaxed);
                 self.zuiver_latched.store(r.latched, Ordering::Relaxed);
                 for (cell, share) in self.zuiver_lingering.iter().zip(r.lingering) {

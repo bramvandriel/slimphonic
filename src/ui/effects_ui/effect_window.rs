@@ -337,7 +337,6 @@ pub(super) fn draw_effect_editor_window(
                                         ui,
                                         slot,
                                         sample_rate,
-                                        tempo_bpm,
                                         song_notes,
                                     );
                                 }

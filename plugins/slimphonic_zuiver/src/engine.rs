@@ -13,7 +13,7 @@ use crate::correction::{
 };
 use crate::midi_targets::MidiTargets;
 use crate::ring::EstimateRing;
-use pitch_detect::{note_hz, Follow, PitchTracker};
+use pitch_detect::{Follow, PitchTracker};
 use stretch::pitch::PitchShifter;
 
 /// The most frames a tracker + shifter call takes.
@@ -53,11 +53,18 @@ enum Shifter {
     Precise(Box<PitchShifter>),
 }
 
-/// The newest estimate of a chunk, for the panel's readout.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What the panel's readout shows at the end of a chunk: the estimate covering the audio the
+/// user hears at that moment, the stream position less the Mode's latency. The newest estimate
+/// is made `latency - lag` earlier than the sound it will shape (about 85 ms in Precise), so
+/// the triangles would lead the voice they follow; looking the ring up at the latency keeps
+/// them in step.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Heard {
+    /// The pitch of the voice; 0 while no voice is detected.
     pub heard_hz: f32,
-    pub target_hz: f32,
+    /// The pitch the audio is being moved to (heard x the ratio applied); 0 while there is no
+    /// note to pull to (unvoiced, or an empty set).
+    pub output_hz: f32,
     pub voiced: bool,
 }
 
@@ -197,15 +204,15 @@ impl Engine {
         }
     }
 
-    /// Runs the staged chunk into `out_l`/`out_r` (the staged length each). Returns the
-    /// chunk's newest estimate, if it made one.
+    /// Runs the staged chunk into `out_l`/`out_r` (the staged length each). Returns what the
+    /// panel shows at the chunk's end.
     pub fn process_staged(
         &mut self,
         out_l: &mut [f32],
         out_r: &mut [f32],
         params: &CorrectionParams,
         character_st: f32,
-    ) -> Option<Heard> {
+    ) -> Heard {
         let n = self.staged;
         assert!(
             out_l.len() == n && out_r.len() == n,
@@ -221,7 +228,6 @@ impl Engine {
             Mode::Fast => FAST_MAX_CENTS,
             Mode::Precise => PRECISE_MAX_CENTS,
         };
-        let mut heard = None;
         let ring = &mut self.ring;
         let (follow, correction, sample_rate) =
             (&mut self.follow, &mut self.correction, self.sample_rate);
@@ -242,13 +248,16 @@ impl Engine {
                 ratio_of(applied),
                 e.f0_hz,
                 followed.current_note.is_some(),
+                e.voiced,
             );
-            heard = Some(Heard {
-                heard_hz: if e.voiced { e.f0_hz } else { 0.0 },
-                target_hz: followed.current_note.map_or(0.0, note_hz),
-                voiced: e.voiced,
-            });
         });
+        let latency = u64::from(self.latencies[self.mode.index()]);
+        let shown = ring.shown((midi.frame() + n as u64).saturating_sub(latency));
+        let heard = Heard {
+            heard_hz: shown.map_or(0.0, |(heard, _)| heard),
+            output_hz: shown.and_then(|(_, output)| output).unwrap_or(0.0),
+            voiced: shown.is_some(),
+        };
 
         let lookup = |frame: u64| ring.lookup(frame);
         match &mut self.shifter {

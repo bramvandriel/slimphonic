@@ -693,7 +693,7 @@ pub struct ClapPluginLuthierReadouts {
 }
 
 // com.slimphonic.zuiver.readouts: what Zuiver's panel draws from the audio thread (the pitch
-// heard and the one it is pulled to, the MIDI sets), polled by the host after `process`.
+// heard and the one it is moved to, the MIDI sets), polled by the host after `process`.
 
 pub const CLAP_EXT_ZUIVER_READOUTS: &[u8] = b"com.slimphonic.zuiver.readouts\0";
 
@@ -709,9 +709,11 @@ pub struct ClapZuiverReadouts {
     pub held: u32,
     /// Pitch classes latched as the target set.
     pub latched: u32,
-    /// The pitch heard in Hz and the one it is pulled to; 0 while unvoiced.
+    /// The pitch of the voice in Hz, 0 while unvoiced, and the pitch it is being moved to (the
+    /// heard pitch x the ratio applied), 0 while there is no note to pull to. Both describe the
+    /// audio heard now (the estimate the Mode's latency back), not the newest estimate.
     pub heard_hz: f32,
-    pub target_hz: f32,
+    pub output_hz: f32,
     /// How much of each pitch class's linger time is left, 0..=255, bit order of `held`.
     pub lingering: [u8; 12],
 }
@@ -1928,7 +1930,11 @@ mod layout_tests {
             CLAP_EXT_ZUIVER_READOUTS,
             b"com.slimphonic.zuiver.readouts\0"
         );
+        use std::mem::offset_of;
         assert_eq!(size_of::<ClapZuiverReadouts>(), 36);
+        assert_eq!(offset_of!(ClapZuiverReadouts, heard_hz), 16);
+        assert_eq!(offset_of!(ClapZuiverReadouts, output_hz), 20);
+        assert_eq!(offset_of!(ClapZuiverReadouts, lingering), 24);
         assert_eq!(ClapZuiverReadouts::for_get().size, 36);
         assert_eq!(size_of::<ClapPluginZuiverReadouts>(), size_of::<usize>());
     }

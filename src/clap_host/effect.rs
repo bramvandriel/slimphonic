@@ -492,7 +492,7 @@ impl ClapEffect {
                 .set_zuiver(ok.then_some(crate::plugin_readouts::ZuiverReadout {
                     voiced: r.voiced != 0,
                     heard_hz: r.heard_hz,
-                    target_hz: r.target_hz,
+                    output_hz: r.output_hz,
                     held: r.held,
                     latched: r.latched,
                     lingering: r.lingering,

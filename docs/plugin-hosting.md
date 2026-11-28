@@ -221,7 +221,7 @@ nothing held. The live queue has one consumer, whoever holds the slot's note-inp
 two would split a note-on from its off. Bend and controllers are dropped.
 
 The bundled Zuiver also reports through `com.slimphonic.zuiver.readouts` (`ClapZuiverReadouts`:
-voiced, heard and target Hz, held and latched pitch-class masks, 12 linger shares): the host polls
+voiced, heard and output Hz (the pitch moved to, for the audio heard now), held and latched pitch-class masks, 12 linger shares): the host polls
 it after each `process`, next to the dynamics meter, into `PluginReadouts::zuiver`
 (`ZuiverReadout`, written field by field). A sandboxed Zuiver does not exist (a bundled plugin is
 never sandboxed). It answers `CONTINUE_IF_NOT_QUIET` while idle (no key held, no linger, no latch

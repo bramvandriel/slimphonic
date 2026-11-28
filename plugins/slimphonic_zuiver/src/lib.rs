@@ -36,7 +36,7 @@ use clap_plugin_support::{
 };
 use correction::CorrectionParams;
 use engine::{Engine, Mode};
-use midi_targets::MidiTargets;
+use midi_targets::{MidiTargets, LATCH_FROM_MS, LINGER_DEFAULT_MS, LINGER_MAX_MS};
 use readouts::Readouts;
 use std::ffi::{c_char, c_void, CStr};
 
@@ -62,8 +62,6 @@ const PARAM_COUNT: u32 = 10;
 /// D minor's seven pitch classes (D E F G A Bb C), the default set in another host; the app
 /// writes the song's key into Notes when it inserts the plugin.
 const DEFAULT_NOTES: f64 = (1 << 0 | 1 << 2 | 1 << 4 | 1 << 5 | 1 << 7 | 1 << 9 | 1 << 10) as f64;
-/// Linger's top is Latch: from here the readout says so.
-const LINGER_LATCH: f64 = 16.0;
 const LINGER_LATCH_TEXT: &str = "Latch";
 
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
@@ -75,7 +73,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Hold", 0.0, 100.0, 30.0),
     ParamSpec::new("Character", -6.0, 6.0, 0.0),
     ParamSpec::switch("MIDI", true),
-    ParamSpec::new("Linger", 0.0, LINGER_LATCH, 2.0),
+    ParamSpec::new("Linger", 0.0, LINGER_MAX_MS, LINGER_DEFAULT_MS),
     ParamSpec::choice("Mode", &["Fast", "Precise"], 0).with_flags(CLAP_PARAM_IS_STEPPED),
 ];
 
@@ -158,15 +156,15 @@ impl PluginParams for Shared {
             PARAM_SPEED => format!("{value:.0} ms"),
             PARAM_AMOUNT | PARAM_HUMANIZE | PARAM_VIBRATO | PARAM_HOLD => format!("{value:.0}%"),
             PARAM_CHARACTER => format!("{value:+.1} st"),
-            PARAM_LINGER if value >= LINGER_LATCH - 0.05 => LINGER_LATCH_TEXT.to_string(),
-            PARAM_LINGER => format!("{value:.1} sixteenths"),
+            PARAM_LINGER if value >= LATCH_FROM_MS => LINGER_LATCH_TEXT.to_string(),
+            PARAM_LINGER => format!("{value:.0} ms"),
             _ => Self::spec(id)?.text(value),
         })
     }
 
     fn text_to_value(id: u32, text: &str) -> Option<f64> {
         if id == PARAM_LINGER && text.trim().eq_ignore_ascii_case(LINGER_LATCH_TEXT) {
-            return Some(LINGER_LATCH);
+            return Some(LINGER_MAX_MS);
         }
         Self::spec(id)?.value_of(text)
     }
@@ -310,9 +308,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                             &shared.correction_params(),
                             shared.character_st(),
                         );
-                        if let Some(h) = heard {
-                            shared.readouts.publish(h.heard_hz, h.target_hz, h.voiced);
-                        }
+                        shared
+                            .readouts
+                            .publish(heard.heard_hz, heard.output_hz, heard.voiced);
                         start += len;
                     }
                 }
@@ -337,7 +335,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 // clap.state
 
 const STATE_MAGIC: u32 = 0x5a55_4952; // "ZUIR"
-const STATE_VERSION: u32 = 1;
+/// 2: Linger is milliseconds (1 held it in sixteenths); a version 1 state is refused.
+const STATE_VERSION: u32 = 2;
 
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 

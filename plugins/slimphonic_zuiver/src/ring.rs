@@ -20,6 +20,8 @@ struct Entry {
     ratio: f32,
     f0_hz: f32,
     voiced: bool,
+    /// The detector heard a voice here (`voiced` is the narrower "and has a note").
+    detected: bool,
 }
 
 pub struct EstimateRing {
@@ -49,14 +51,16 @@ impl EstimateRing {
         self.entries.len()
     }
 
-    /// Appends the estimate stamped `frame` (strictly after the previous one's).
-    pub fn push(&mut self, frame: u64, ratio: f32, f0_hz: f32, voiced: bool) {
+    /// Appends the estimate stamped `frame` (strictly after the previous one's): the ratio
+    /// applied, the pitch, `voiced` (a voice with a note to pull to) and `detected` (a voice).
+    pub fn push(&mut self, frame: u64, ratio: f32, f0_hz: f32, voiced: bool, detected: bool) {
         let slot = self.count as usize & self.mask;
         self.entries[slot] = Entry {
             frame,
             ratio,
             f0_hz,
             voiced,
+            detected,
         };
         self.count += 1;
     }
@@ -73,6 +77,18 @@ impl EstimateRing {
 
     /// The correction at input frame `frame`: `(ratio, f0_hz, voiced)`.
     pub fn lookup(&self, frame: u64) -> (f32, f32, bool) {
+        self.entry_at(frame)
+            .map_or_else(lookup_default, |e| (e.ratio, e.f0_hz, e.voiced))
+    }
+
+    /// What the panel shows for input frame `frame`: the pitch of the voice heard (`None`
+    /// while no voice) and, when it has a note to be pulled to, the pitch it is moved to.
+    pub fn shown(&self, frame: u64) -> Option<(f32, Option<f32>)> {
+        let e = self.entry_at(frame).filter(|e| e.detected)?;
+        Some((e.f0_hz, e.voiced.then_some(e.f0_hz * e.ratio)))
+    }
+
+    fn entry_at(&self, frame: u64) -> Option<&Entry> {
         let (mut lo, mut hi) = (0, self.live_len());
         // The first live entry stamped at or after `frame`.
         while lo < hi {
@@ -84,14 +100,11 @@ impl EstimateRing {
             }
         }
         if lo == self.live_len() {
-            return lookup_default();
+            return None;
         }
         let entry = self.live(lo);
         // Nothing is known before the oldest live stamp, except that stamp's own frame.
-        if lo == 0 && entry.frame != frame {
-            return lookup_default();
-        }
-        (entry.ratio, entry.f0_hz, entry.voiced)
+        (lo != 0 || entry.frame == frame).then_some(entry)
     }
 }
 
@@ -102,9 +115,9 @@ mod tests {
     #[test]
     fn the_ring_fills_every_slot_between_stamps() {
         let mut ring = EstimateRing::new(8);
-        ring.push(1000, 1.1, 200.0, true);
-        ring.push(1130, 1.2, 210.0, true);
-        ring.push(1500, 1.3, 220.0, false);
+        ring.push(1000, 1.1, 200.0, true, true);
+        ring.push(1130, 1.2, 210.0, true, true);
+        ring.push(1500, 1.3, 220.0, false, true);
         // Before the first stamp: nothing. At it: itself.
         assert_eq!(ring.lookup(999), lookup_default());
         assert_eq!(ring.lookup(1000), (1.1, 200.0, true));
@@ -124,7 +137,7 @@ mod tests {
         let mut ring = EstimateRing::new(4);
         assert_eq!(ring.capacity(), 4);
         for i in 0..11u64 {
-            ring.push(100 * (i + 1), 1.0 + i as f32, 100.0, true);
+            ring.push(100 * (i + 1), 1.0 + i as f32, 100.0, true, true);
         }
         // The live window is the last four: stamps 800..=1100.
         assert_eq!(ring.lookup(1100), (11.0, 100.0, true));

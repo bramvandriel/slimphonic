@@ -60,7 +60,7 @@ fn readouts(effect: &mut Box<dyn Effect>) -> Arc<crate::plugin_readouts::PluginR
 }
 
 #[test]
-fn a_tone_through_zuiver_shows_the_pitch_heard_and_the_one_it_is_pulled_to() {
+fn a_tone_through_zuiver_shows_the_pitch_heard_and_the_one_it_is_moved_to() {
     let (mut effect, controls) = effect();
     assert_eq!(
         readouts(&mut effect).zuiver(),
@@ -77,7 +77,7 @@ fn a_tone_through_zuiver_shows_the_pitch_heard_and_the_one_it_is_pulled_to() {
         .expect("the readout is polled");
     assert!(r.voiced, "{r:?}");
     assert!((r.heard_hz - 225.0).abs() < 3.0, "heard {}", r.heard_hz);
-    assert!((r.target_hz - 220.0).abs() < 1.0, "target {}", r.target_hz);
+    assert!((r.output_hz - 220.0).abs() < 1.0, "output {}", r.output_hz);
 }
 
 #[test]

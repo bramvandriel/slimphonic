@@ -1269,7 +1269,7 @@ tracks through one route table, never through a per-device target list.
   not MIDI devices. Only notes reach the effect: a bend or controller is dropped at `take_live`.
   Zuiver's Notes start from the song key at insert (`add_effect_to_chain_at`, between `load_effect`
   and the undo checkpoint, so the insert's own undo step holds them; paste, duplicate, undo and a
-  project load restore the slot's own notes) and again from the panel's "From song" pill, one
+  project load restore the slot's own notes) and again from a right-click on the panel's Fixed pill, one
   undo step each, never automatically (`app_tracks/zuiver_insert_tests.rs`).
 - **Latch** (Play helpers) lives in the same table, under the same lock: the
   MIDI dialog's Latch pill, the one switch, sends `PlayHelpersAction::Latch`, which sets `MidiManager::set_latch` beside

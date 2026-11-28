@@ -358,7 +358,7 @@ fn zuiver_wakes_like_it_never_slept(case: WakeCase) {
         set(controls, "Mode", f32::from(case.precise));
         if case.latched {
             set(controls, "MIDI", 1.0);
-            set(controls, "Linger", 16.0);
+            set(controls, "Linger", 2000.0);
         }
     }
     let key = 64;

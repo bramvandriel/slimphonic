@@ -35,19 +35,19 @@ params 10
   #7 id=7 name="MIDI" module="" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "Off" / "On" / "On"
      text_to_value(text(default)) = 1.0
-  #8 id=8 name="Linger" module="" min=0.0 max=16.0 default=2.0 flags=0x20 value=2.0
-     text min/default/max: "0.0 sixteenths" / "2.0 sixteenths" / "Latch"
-     text_to_value(text(default)) = 2.0
+  #8 id=8 name="Linger" module="" min=0.0 max=2000.0 default=250.0 flags=0x20 value=250.0
+     text min/default/max: "0 ms" / "250 ms" / "Latch"
+     text_to_value(text(default)) = 250.0
   #9 id=9 name="Mode" module="" min=0.0 max=1.0 default=0.0 flags=0x1 value=0.0
      text min/default/max: "Fast" / "Fast" / "Precise"
      text_to_value(text(default)) = 0.0
 state_default 92 bytes
-    5249555a010000000a0000000000000000d49a40000000000000394000000000
+    5249555a020000000a0000000000000000d49a40000000000000394000000000
     00005940000000000000000000000000000059400000000000003e4000000000
-    00000000000000000000f03f00000000000000400000000000000000
+    00000000000000000000f03f0000000000406f400000000000000000
 state_after_first_min_last_max 92 bytes
-    5249555a010000000a0000000000000000000000000000000000394000000000
+    5249555a020000000a0000000000000000000000000000000000394000000000
     00005940000000000000000000000000000059400000000000003e4000000000
-    00000000000000000000f03f0000000000000040000000000000f03f
+    00000000000000000000f03f0000000000406f40000000000000f03f
 process(silence) 2
 process(silence) after reset 2

@@ -1025,13 +1025,27 @@ cut tapers are declared in `tapered_knob_format`.
 
 `ui/zuiver_ui.rs` (`BundledEffectKind::Zuiver`): a read-only `ZuiverView` in (`zuiver_view`, built from
 the slot's controls and `PluginReadouts::zuiver`), `ZuiverAction`s out (`apply_zuiver_action`, one
-parameter write each, one undo step), so a test drives it without a plugin. Fixed size, 406 x 255 px
-measured once per display scale. Regions left to right and top to bottom: **Notes** (the From song
-and All keys pills over a one-octave `piano_strip_hinted`, then the "heard A3 -12c -> A3" line, or
-"MIDI Off: live keys ignored" while MIDI is Off); **Correction** (Speed, drawn log-like through
-`KnobFormat`, 25 ms at 0.52; Amount); **Feel** (Humanize, Vibrato, Hold); **Voice** (Character);
-**MIDI** (the switch, Linger with its ms at the song tempo, "2.0/16", Latch at the top); **Mode**
-(Fast | Precise with the latency, "latency 30 ms" or "107 ms", and one restart on a change). The strip
+parameter write each, one undo step), so a test drives it without a plugin. Fixed size, 452.7 x 200 px (it was 459 x 249)
+measured once per display scale. Two rows. **Notes**, left to right: the **Fixed** and **From midi**
+pills stacked (the plugin's MIDI parameter, Off and On; a right-click on Fixed writes the song's key
+and scale into the set, one undo step), the one-octave `piano_strip_hinted` keyboard with its keys
+named by pitch class ("C", not "C4"), and **Speed** (drawn log-like through `KnobFormat`, 25 ms at
+0.52), **Amount** and **Linger** as three M knobs with their labels above. Linger is a plain linear
+knob in milliseconds (0 to 2000, 250 by default), "Latch" from 1990 up, and is drawn inactive
+(`widget_state_scope_why`) while Fixed is chosen, since it only acts on played notes. Nothing is
+printed beside the keyboard. Under the keyboard (`draw_semitone_scale`): twelve equal cells, one
+semitone each, a thin tick joining each key to its cell (the keys are not evenly spaced, the cells
+are, so a pitch between two notes reads true), and two triangles hanging under the cells. The dim
+one (weak text colour) is the MEASURED pitch of the voice, the bright one (`selection.bg_fill`, the
+accent) the pitch Zuiver holds it to now (`ZuiverReadout::output_hz`, so a slow Speed shows as a slow
+glide and Amount 50 stops halfway). Both fold octaves: `semitone_position` puts a pitch class at its
+cell's centre and cents on the continuous axis, wrapping at the cells' border between B and C (B plus
+60 cents is just left of C's centre at the left end). Each is hidden while no voice is heard, the
+bright one also when nothing is corrected (an empty set); positions come straight from the readout
+(repainted every 50 ms while voiced), with no easing, and the readout already describes the audio
+heard now. Second row: **Mode** (Fast above Precise, "latency 30 ms" or "107 ms" under them, one
+restart on a change) and **Feel** (two columns: the Character knob with the label "Voice" above, and
+Humanize, Vibrato and Hold as `label_knob_row_with` rows, small knobs at the right). The strip
 reports clicks, not playing: `PianoStripResponse::clicked` (a primary click toggles a note in the set)
 and `right_clicked` (removes it, with or without a root). The 12 keys are one octave from C4,
 a pitch class each. A key of the set is tinted in the accent (`selection.bg_fill`, dimmed to 0.4

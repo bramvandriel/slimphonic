@@ -63,11 +63,11 @@ decisions: `docs/design-notes.md`, "Zuiver pitch-correct".
 
 | File (`src/`) | Owns |
 |---|---|
-| `lib.rs` | The ten parameters (ids are saved state, never reorder; Notes is a stepped 12-bit pitch-class mask), `Shared` (atomics the main-thread callbacks touch), the CLAP entry points: state, `clap.latency` (per Mode), `clap.note-ports`, the readouts extension, the sleep answer. |
+| `lib.rs` | The ten parameters (ids are saved state, never reorder; Notes is a stepped 12-bit pitch-class mask; Linger is 0 to 2000 ms, default 250, from 1990 on "Latch"; state version 2, a version 1 blob (Linger in sixteenths) is refused), `Shared` (atomics the main-thread callbacks touch), the CLAP entry points: state, `clap.latency` (per Mode), `clap.note-ports`, the readouts extension, the sleep answer. |
 | `engine.rs` | `Engine`: tracker, `Follow`, `Correction`, `MidiTargets`, ring and the Mode's shifter, all allocated in `new` (from `activate`); `process_staged` cuts a block into chunks. |
 | `correction.rs` | Pure per-estimate glide: Speed, Humanize, Vibrato (3 Hz centre/wobble split), Hold, Amount, the ratio clamp (Fast +-400 cents, `FAST_MAX_CENTS`). |
-| `midi_targets.rs` | The played notes as the target set: held chord, Linger in sixteenths per note on a beat clock, Latch; clears at stop, start, seek (more than 1/16 beat off the expected advance; a loop wrap clears nothing) and MIDI Off, after the block's events; `is_idle`; the readout masks. |
-| `ring.rs` | `EstimateRing`: one `(ratio, f0, voiced)` per estimate in a fixed power-of-two array. |
+| `midi_targets.rs` | The played notes as the target set: held chord, Linger in milliseconds per note, counted in frames rendered (never the tempo), Latch; clears at stop, start, seek (more than 1/16 beat off the expected advance, the only use of the transport; a loop wrap clears nothing) and MIDI Off, after the block's events; `is_idle`; the readout masks. |
+| `ring.rs` | `EstimateRing`: one `(ratio, f0, voiced, detected)` per estimate in a fixed power-of-two array; `shown(frame)` is what the readout reads. |
 | `readouts.rs` | The plain atomics behind `com.slimphonic.zuiver.readouts`. |
 
 Order per chunk (at most `Engine::chunk()` frames: 1024, or the tracker's `max_call_frames` when
@@ -85,8 +85,12 @@ change restarts the plugin once (`clap.latency` changed). Idle sleep: with no ke
 running and no latch in a playing song (`MidiTargets::is_idle`) `process` answers
 `CONTINUE_IF_NOT_QUIET`, else `CONTINUE`; a latch sleeps only while stopped (a latched chord that
 slept through a playing song would read the song's advance as a seek). The readout extension is
-filled once per block (heard and target Hz, voiced, held, latched, 12 linger shares as 0..255) and
-polled by the host into `PluginReadouts::zuiver` (`docs/plugin-hosting.md`).
+filled once per block (heard and output Hz, voiced, held, latched, 12 linger shares as 0..255) and
+polled by the host into `PluginReadouts::zuiver` (`docs/plugin-hosting.md`). Heard and output Hz
+(the output is heard x the ratio applied, 0 with no note to pull to) describe the audio the user hears
+now, not the newest estimate: the ring is read at the stream position less the Mode's latency
+(`Engine::process_staged`), because the newest estimate runs ahead of the sound by the latency less
+the detector's lag (about 85 ms in Precise, 15 ms in Fast) and the panel's triangles would lead it.
 
 Known limits, for a maintainer not to rediscover:
 - Fast's floor is 100 Hz (D-F): a voice below it is unvoiced and passes untouched, never tracked at

@@ -23,6 +23,22 @@ pub(crate) fn is_black_key(note: u8) -> bool {
     matches!(note % 12, 1 | 3 | 6 | 8 | 10)
 }
 
+/// How a labelled key is named: "C4", or "C" for a strip that is one octave of pitch classes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum KeyLabels {
+    WithOctave,
+    PitchClass,
+}
+
+impl KeyLabels {
+    fn name(self, note: u8) -> String {
+        match self {
+            KeyLabels::WithOctave => crate::midi_clip::note_name_in_key(note, None),
+            KeyLabels::PitchClass => crate::midi_clip::pitch_class_name_in_key(note, None),
+        }
+    }
+}
+
 /// What the strip saw this frame.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct PianoStripResponse {
@@ -51,6 +67,13 @@ fn key_x_span(note: u8, range: &RangeInclusive<u8>, width: f32) -> (f32, f32) {
         let left = whites(note) as f32 * white_w;
         (left, left + white_w)
     }
+}
+
+/// The x of `note`'s key centre on a strip `width` wide over `range` (strip-local), where a
+/// black key's centre is the border of its neighbours.
+pub(crate) fn key_centre_x(note: u8, range: &RangeInclusive<u8>, width: f32) -> f32 {
+    let (a, b) = key_x_span(note, range, width);
+    0.5 * (a + b)
 }
 
 /// The key under `x`/`y` (strip-local); a black key wins in its upper part.
@@ -94,11 +117,14 @@ pub(crate) fn piano_strip(
     } else {
         "Click: play"
     };
-    piano_strip_hinted(ui, id, width, height, range, root, dimmed, key_tint, hint)
+    let labels = KeyLabels::WithOctave;
+    piano_strip_hinted(
+        ui, id, width, height, range, root, dimmed, key_tint, hint, labels,
+    )
 }
 
-/// [`piano_strip`] with its own hover text, for a strip whose clicks mean something other than
-/// playing (read `clicked` and `right_clicked` from the response).
+/// [`piano_strip`] with its own hover text and key `labels`, for a strip whose clicks mean
+/// something other than playing (read `clicked` and `right_clicked` from the response).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn piano_strip_hinted(
     ui: &mut egui::Ui,
@@ -110,6 +136,7 @@ pub(crate) fn piano_strip_hinted(
     dimmed: bool,
     key_tint: &dyn Fn(u8) -> Option<(egui::Color32, f32)>,
     hint: &str,
+    labels: KeyLabels,
 ) -> PianoStripResponse {
     let rect = ui
         .allocate_exact_size(egui::vec2(width, height), egui::Sense::hover())
@@ -176,7 +203,7 @@ pub(crate) fn piano_strip_hinted(
             painter.text(
                 egui::pos2(key.center().x, key.bottom() - 2.0),
                 egui::Align2::CENTER_BOTTOM,
-                crate::midi_clip::note_name_in_key(note, None),
+                labels.name(note),
                 font.clone(),
                 tint(egui::Color32::WHITE),
             );
@@ -184,7 +211,7 @@ pub(crate) fn piano_strip_hinted(
             painter.text(
                 egui::pos2(key.center().x, key.bottom() - 2.0),
                 egui::Align2::CENTER_BOTTOM,
-                crate::midi_clip::note_name_in_key(note, None),
+                labels.name(note),
                 font.clone(),
                 label_color,
             );
@@ -392,5 +419,65 @@ mod tests {
         );
         assert_eq!(out.right_clicked, Some(67));
         assert_eq!(out.clicked, None);
+    }
+
+    /// The text drawn by one strip frame.
+    fn labels_drawn(draw: impl FnOnce(&mut egui::Ui)) -> Vec<String> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut draw = Some(draw);
+        let out = crate::headless_frame::run_frame(&crate::fonts::context(), input, |ui| {
+            if let Some(draw) = draw.take() {
+                egui::CentralPanel::default().show_inside(ui, draw);
+            }
+        });
+        let mut labels = Vec::new();
+        for s in &out.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    labels.push(t.galley.text().to_string());
+                }
+            });
+        }
+        labels
+    }
+
+    #[test]
+    fn a_strip_names_its_keys_with_the_octave_unless_asked_for_pitch_classes() {
+        let strip = |labels: Option<KeyLabels>| {
+            labels_drawn(|ui| {
+                let id = egui::Id::new("strip");
+                match labels {
+                    None => {
+                        piano_strip(ui, id, W, H, RANGE, Some(60), false, &|_| None);
+                    }
+                    Some(labels) => {
+                        piano_strip_hinted(
+                            ui,
+                            id,
+                            W,
+                            H,
+                            RANGE,
+                            Some(60),
+                            false,
+                            &|_| None,
+                            "",
+                            labels,
+                        );
+                    }
+                }
+            })
+        };
+        let plain = strip(None);
+        assert!(plain.contains(&"C4".to_string()) && plain.contains(&"C2".to_string()));
+        assert_eq!(plain, strip(Some(KeyLabels::WithOctave)));
+        let classes = strip(Some(KeyLabels::PitchClass));
+        assert!(classes.iter().all(|l| l == "C"), "{classes:?}");
+        assert_eq!(classes.len(), plain.len());
     }
 }

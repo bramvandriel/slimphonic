@@ -1,23 +1,22 @@
 //! The MIDI rule of plan 2.6 as a state machine with no audio in it: played notes become the
-//! correction's target set, released notes linger for Linger sixteenths, Latch holds the last
+//! correction's target set, released notes linger for Linger milliseconds, Latch holds the last
 //! chord. Driven by note events, each block's transport and the frames rendered; it answers
 //! `(attract, keep)` pitch-class masks for any frame near "now".
 //!
-//! Time is a clock in beats that the blocks' tempo advances (120 BPM without one). A linger
-//! is judged only by that clock (an entry is never pruned), so what an estimate sees depends
-//! on the events applied before it and on its own frame, never on how the host cut blocks
-//! or the engine cut chunks.
+//! Time is the frames rendered, so a linger is plain time and never follows the tempo. A
+//! linger is judged only by that count (an entry is never pruned), so what an estimate sees
+//! depends on the events applied before it and on its own frame, never on how the host cut
+//! blocks or the engine cut chunks. The transport is read only for stop, start and seek.
 
 use clap_plugin_support::{HostTransport, NoteEvent, NoteMatch};
 
-/// The tempo without a usable one.
+/// The tempo without a usable one, for the seek check's expected position.
 const FALLBACK_BPM: f64 = 120.0;
-const MIN_BPM: f64 = 1.0;
-const MAX_BPM: f64 = 999.0;
-/// A sixteenth, in beats.
-const SIXTEENTH: f64 = 0.25;
-/// Linger values from here read "Latch" (the parameter's top, with the text's tolerance).
-const LATCH_FROM: f64 = 15.95;
+/// Linger's range in milliseconds; values from `LATCH_FROM_MS` read "Latch" (the parameter's
+/// top, with the text's tolerance).
+pub const LINGER_MAX_MS: f64 = 2000.0;
+pub const LINGER_DEFAULT_MS: f64 = 250.0;
+pub const LATCH_FROM_MS: f64 = 1990.0;
 /// A song position within this many beats of where the last block ended is "the expected
 /// advance" (host rounding, a tempo ramp inside a block), and within it of a loop's start a
 /// backward jump is a wrap.
@@ -45,21 +44,18 @@ pub struct MidiTargets {
     counts: [u16; 12],
     held: u16,
     held_total: u32,
-    /// Classes released and not pressed since; whether one still lingers is the clock's call.
+    /// Classes released and not pressed since; whether one still lingers is the frame count's
+    /// call.
     lingering: u16,
-    release_clock: [f64; 12],
+    /// The frame each class was released at.
+    release_frame: [u64; 12],
     latched: u16,
 
     midi_on: bool,
-    linger_sixteenths: f64,
+    linger_ms: f64,
 
-    /// Beats the blocks have advanced, and the frames they covered, at the next frame to render.
-    clock: f64,
+    /// The frames rendered since the last reset: the next frame to render.
     frames: u64,
-    /// This block's tempo and ramp, and the frames of it rendered so far.
-    bpm: f64,
-    bpm_inc: f64,
-    block_frames: f64,
 
     was_playing: bool,
     /// Where the last block should have ended, in beats, while it played with a timeline.
@@ -77,15 +73,11 @@ impl MidiTargets {
             held: 0,
             held_total: 0,
             lingering: 0,
-            release_clock: [0.0; 12],
+            release_frame: [0; 12],
             latched: 0,
             midi_on: true,
-            linger_sixteenths: 2.0,
-            clock: 0.0,
+            linger_ms: LINGER_DEFAULT_MS,
             frames: 0,
-            bpm: FALLBACK_BPM,
-            bpm_inc: 0.0,
-            block_frames: 0.0,
             was_playing: false,
             expected_pos: None,
             clear_at_end: false,
@@ -98,26 +90,27 @@ impl MidiTargets {
     }
 
     fn latch(&self) -> bool {
-        self.linger_sixteenths >= LATCH_FROM
+        self.linger_ms >= LATCH_FROM_MS
     }
 
-    fn linger_beats(&self) -> f64 {
+    /// The linger time in frames (0 in Latch, which lingers nothing).
+    fn linger_frames(&self) -> f64 {
         if self.latch() {
             0.0
         } else {
-            self.linger_sixteenths * SIXTEENTH
+            self.linger_ms * self.sample_rate / 1000.0
         }
     }
 
     /// The MIDI switch and Linger as they are now (call before each note and chunk; a
     /// parameter changes at its own frame). Switching Off clears lingering and latched; a
     /// switch into Latch ends lingering, one out of it ends the latch.
-    pub fn set_params(&mut self, midi_on: bool, linger_sixteenths: f64) {
+    pub fn set_params(&mut self, midi_on: bool, linger_ms: f64) {
         self.midi_on = midi_on;
-        self.linger_sixteenths = if linger_sixteenths.is_finite() {
-            linger_sixteenths.clamp(0.0, 16.0)
+        self.linger_ms = if linger_ms.is_finite() {
+            linger_ms.clamp(0.0, LINGER_MAX_MS)
         } else {
-            2.0
+            LINGER_DEFAULT_MS
         };
         if !midi_on || self.latch() {
             self.lingering = 0;
@@ -139,17 +132,6 @@ impl MidiTargets {
     /// that a jump to the loop start while playing keeps lingering notes).
     pub fn begin_block(&mut self, transport: &HostTransport, frames: usize) {
         let sr = self.sample_rate;
-        self.bpm = transport
-            .tempo_bpm
-            .filter(|t| t.is_finite())
-            .unwrap_or(FALLBACK_BPM)
-            .clamp(MIN_BPM, MAX_BPM);
-        self.bpm_inc = if transport.tempo_inc.is_finite() {
-            transport.tempo_inc
-        } else {
-            0.0
-        };
-        self.block_frames = 0.0;
         let playing = transport.playing;
         if playing != self.was_playing {
             self.clear_at_end = true;
@@ -181,18 +163,9 @@ impl MidiTargets {
         }
     }
 
-    /// `frames` frames were rendered: the clock moves on by the block's (ramping) tempo.
+    /// `frames` frames were rendered.
     pub fn advance(&mut self, frames: usize) {
-        let n = frames as f64;
-        let mid = self.bpm + self.bpm_inc * (self.block_frames + 0.5 * n);
-        self.clock += mid.clamp(MIN_BPM, MAX_BPM) * n / (60.0 * self.sample_rate);
-        self.block_frames += n;
         self.frames += frames as u64;
-    }
-
-    #[cfg(test)]
-    pub fn clock(&self) -> f64 {
-        self.clock
     }
 
     /// Frames rendered since the last reset: the stream position `masks_at` counts from.
@@ -270,24 +243,24 @@ impl MidiTargets {
             if self.held_total == 0 {
                 self.latched = held_before;
             }
-        } else if self.linger_beats() > 0.0 {
+        } else if self.linger_frames() > 0.0 {
             for class in 0..12 {
                 if emptied & (1 << class) != 0 {
-                    self.release_clock[class] = self.clock;
+                    self.release_frame[class] = self.frames;
                     self.lingering |= 1 << class;
                 }
             }
         }
     }
 
-    /// The share of its linger time class `class` has left at clock `at` (0 when it is not
+    /// The share of its linger time class `class` has left at frame `at` (0 when it is not
     /// lingering).
     fn share(&self, class: usize, at: f64) -> f32 {
-        let len = self.linger_beats();
+        let len = self.linger_frames();
         if self.lingering & (1 << class) == 0 || len <= 0.0 {
             return 0.0;
         }
-        (1.0 - (at - self.release_clock[class]) / len).clamp(0.0, 1.0) as f32
+        (1.0 - (at - self.release_frame[class] as f64) / len).clamp(0.0, 1.0) as f32
     }
 
     fn lingering_at(&self, at: f64) -> u16 {
@@ -296,10 +269,9 @@ impl MidiTargets {
             .fold(0, |m, c| m | 1 << c)
     }
 
-    /// The clock `ahead` frames from the next frame to render (negative: behind it).
-    fn clock_at(&self, ahead: i64) -> f64 {
-        let bpm = (self.bpm + self.bpm_inc * self.block_frames).clamp(MIN_BPM, MAX_BPM);
-        self.clock + ahead as f64 * bpm / (60.0 * self.sample_rate)
+    /// The frame `ahead` frames from the next frame to render (negative: behind it).
+    fn frame_at(&self, ahead: i64) -> f64 {
+        self.frames as f64 + ahead as f64
     }
 
     /// `(attract, keep)` for the frame `ahead` frames after the next one to render, or `None`
@@ -309,7 +281,7 @@ impl MidiTargets {
         if !self.midi_on {
             return None;
         }
-        let lingering = self.lingering_at(self.clock_at(ahead));
+        let lingering = self.lingering_at(self.frame_at(ahead));
         let masks = if self.held != 0 {
             (self.held, self.held | lingering)
         } else if self.latched != 0 {
@@ -320,14 +292,14 @@ impl MidiTargets {
         (masks.0 != 0).then_some(masks)
     }
 
-    /// Whether the plugin may be put to sleep: no key held, no linger still counting (the clock
-    /// only advances in processed blocks, so it must have run out first) and no chord latched
-    /// during play. A latch needs no clock and the stop, start or seek that ends it is seen at
+    /// Whether the plugin may be put to sleep: no key held, no linger still counting (the
+    /// frame count only advances in processed blocks, so it must have run out first) and no chord latched
+    /// during play. A latch needs no count and the stop, start or seek that ends it is seen at
     /// the wake, but a latched chord that slept through a playing song would read the song's
     /// advance as a seek and be cleared; so it sleeps only while stopped.
     pub fn is_idle(&self, playing: bool) -> bool {
         self.held == 0
-            && self.lingering_at(self.clock_at(0)) == 0
+            && self.lingering_at(self.frame_at(0)) == 0
             && !(playing && self.latched != 0)
     }
 
@@ -335,7 +307,7 @@ impl MidiTargets {
         if !self.midi_on {
             return MidiReadout::default();
         }
-        let at = self.clock_at(0);
+        let at = self.frame_at(0);
         MidiReadout {
             held: self.held,
             latched: self.latched,
