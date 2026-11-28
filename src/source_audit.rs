@@ -745,24 +745,84 @@ fn the_undo_length_audit_flags_a_planted_read() {
 /// waveform's amplitude (a dB axis, a meter).
 const NOT_A_WAVEFORM_HEIGHT: &str = "// not a waveform height:";
 
-/// Every production line under `ui/` that scales by a plot's half height (`half_h`,
-/// `half_height`) in a file that never names `waveform_scale`, unless the line or one of the
-/// three above carries the marker, as `path:line`: a waveform's vertical size comes from the
-/// one law in `crates/waveform_scale`, so a new painter cannot draw peaks linearly.
+/// Whether `code` (one line, comment cut off) multiplies something by half a plot's height:
+/// a `half_h*` / `half_height*` name beside a `*`, or `<rect>.height() * 0.5` /
+/// `height() / 2.0` / `0.5 * <rect>.height()` with a `*` on the open side. Spaces are ignored,
+/// so `a*half_h`, `half_h * a` and `rect.height() * 0.5 * peak` all count; a plain
+/// `rect.height() * 0.5 - 1.0` (which defines the half height) and a division by it do not.
+fn scales_by_half_a_height(code: &str) -> bool {
+    let c: String = code.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let is_path = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '.';
+    let bytes: Vec<char> = c.chars().collect();
+    let starred = |before: usize, after: usize| {
+        (before > 0 && bytes[before - 1] == '*') || bytes.get(after) == Some(&'*')
+    };
+    // The start of the dotted path that ends at `end` (exclusive).
+    let path_start = |end: usize| {
+        let mut at = end;
+        while at > 0 && is_path(bytes[at - 1]) {
+            at -= 1;
+        }
+        at
+    };
+    let find_all = |needle: &str| -> Vec<usize> {
+        let n: Vec<char> = needle.chars().collect();
+        (0..bytes.len().saturating_sub(n.len() - 1))
+            .filter(|&i| bytes[i..i + n.len()] == n[..])
+            .collect()
+    };
+    for at in find_all("half_h") {
+        let mut end = at;
+        while end < bytes.len() && is_path(bytes[end]) {
+            end += 1;
+        }
+        if starred(path_start(at), end) {
+            return true;
+        }
+    }
+    for needle in ["height()*0.5", "height()/2.0", "height()*.5"] {
+        for at in find_all(needle) {
+            if starred(path_start(at), at + needle.chars().count()) {
+                return true;
+            }
+        }
+    }
+    for at in find_all("0.5*") {
+        let path = at + 4;
+        let mut end = path;
+        while end < bytes.len() && is_path(bytes[end]) {
+            end += 1;
+        }
+        let tail: String = bytes[path..end].iter().collect();
+        let call = bytes.get(end..end + 2) == Some(&['(', ')']);
+        if tail.ends_with("height") && call && starred(at, end + 2) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Every production line under `src/` that scales by half a plot's height (see
+/// [`scales_by_half_a_height`]) without the waveform law, as `path:line`: a waveform's vertical
+/// size comes from the one law in `crates/waveform_scale`, so a new painter cannot draw peaks
+/// linearly. A line passes when it, or one of the three above, names `waveform_scale` or
+/// applies a `law(..)` parameter, or carries the marker (a dB axis, a meter, a transfer curve).
 fn half_height_scalings_without_the_law(files: &[(String, String)]) -> Vec<String> {
     let mut hits = Vec::new();
-    for (path, source) in files.iter().filter(|(path, _)| path.starts_with("ui/")) {
+    for (path, source) in files {
         let lines = production_lines(source);
-        if lines.iter().any(|(_, l)| l.contains("waveform_scale")) {
-            continue;
-        }
         for (i, (n, line)) in lines.iter().enumerate() {
             let code = line.split("//").next().unwrap_or("");
-            let scales = code.contains("* half_h") || code.contains("half_h *");
-            let marked = lines[i.saturating_sub(3)..=i]
-                .iter()
-                .any(|(_, l)| l.contains(NOT_A_WAVEFORM_HEIGHT));
-            if scales && !marked {
+            if !scales_by_half_a_height(code) {
+                continue;
+            }
+            let near = &lines[i.saturating_sub(3)..=i];
+            let marked = near.iter().any(|(_, l)| l.contains(NOT_A_WAVEFORM_HEIGHT));
+            let lawful = near.iter().any(|(_, l)| {
+                let code = l.split("//").next().unwrap_or("");
+                code.contains("waveform_scale") || code.contains("law(")
+            });
+            if !marked && !lawful {
                 hits.push(format!("{path}:{n}"));
             }
         }
@@ -797,11 +857,119 @@ fn the_waveform_height_audit_flags_a_planted_linear_painter_and_honours_the_mark
         ("ui/new_scope.rs".to_string(), planted.to_string()),
         ("ui/meter.rs".to_string(), marked.to_string()),
         ("ui/ok.rs".to_string(), lawful.to_string()),
-        ("audio.rs".to_string(), planted.to_string()),
+        ("piano_roll.rs".to_string(), planted.to_string()),
     ];
     assert_eq!(
         half_height_scalings_without_the_law(&files),
-        ["ui/new_scope.rs:2"]
+        ["ui/new_scope.rs:2", "piano_roll.rs:2"]
+    );
+}
+
+#[test]
+fn the_waveform_height_audit_flags_every_spelling_of_half_a_height() {
+    for planted in [
+        "let y = mid - half_h * peak;",
+        "let y = mid - peak * half_height;",
+        "let y = mid - peak*half_h;",
+        "let y = mid - self.half_height * peak;",
+        "let y = mid - rect.height() * 0.5 * peak;",
+        "let y = mid - peak * rect.height() * 0.5;",
+        "let y = mid - rect.height() / 2.0 * peak;",
+        "let y = mid - peak * plot.height() / 2.0;",
+        "let y = mid - 0.5 * rect.height() * peak;",
+        "let y = mid - peak * 0.5 * rect.height();",
+    ] {
+        let files = [(
+            "ui/x.rs".to_string(),
+            format!("fn f() {{\n    {planted}\n}}\n"),
+        )];
+        assert_eq!(
+            half_height_scalings_without_the_law(&files),
+            ["ui/x.rs:2"],
+            "{planted}"
+        );
+    }
+}
+
+#[test]
+fn the_waveform_height_audit_lets_a_half_height_be_defined_divided_or_marked_per_line() {
+    for fine in [
+        "let half_h = rect.height() * 0.5 - 1.0;",
+        "let n = (rect.center().y - y) / (rect.height() * 0.5);",
+        "let share = (mid - y) / half_h;",
+        "let y = peak * rect.height();",
+        "let y = mid - waveform_scale::height(peak) * half_height;",
+        "let y = mid - law(peak) * half_h;",
+        "let y = mid - db * half_h; // not a waveform height: a dB axis",
+    ] {
+        let files = [(
+            "ui/x.rs".to_string(),
+            format!("fn f() {{\n    {fine}\n}}\n"),
+        )];
+        assert!(
+            half_height_scalings_without_the_law(&files).is_empty(),
+            "{fine}"
+        );
+    }
+    // The marker covers the next three lines only, and only its own line's neighbours.
+    let far = "fn f() {\n    // not a waveform height: x\n    a;\n    b;\n    c;\n    let y = peak * half_h;\n}\n";
+    let files = [("ui/x.rs".to_string(), far.to_string())];
+    assert_eq!(half_height_scalings_without_the_law(&files), ["ui/x.rs:6"]);
+}
+
+/// The directories and files whose code the audio thread (or a capture thread feeding it) runs.
+const REALTIME_PATHS: [&str; 5] = [
+    "audio.rs",
+    "audio/",
+    "audio_input/",
+    "audio_backend/",
+    "published.rs",
+];
+
+/// Every production line in [`REALTIME_PATHS`] that calls a bare `.try_lock()`, as `path:line`:
+/// a poisoned `std` mutex answers every later `try_lock()` with an error, so a caught panic
+/// would silence that block's work for good. `lock::LockIgnorePoison::try_lock_ignore_poison`
+/// (or `AudioMutex`) lets it through.
+fn bare_try_locks_on_realtime_paths(files: &[(String, String)]) -> Vec<String> {
+    let mut hits = Vec::new();
+    for (path, source) in files
+        .iter()
+        .filter(|(path, _)| REALTIME_PATHS.iter().any(|p| path.starts_with(p)))
+    {
+        for (n, line) in production_lines(source) {
+            if line
+                .split("//")
+                .next()
+                .unwrap_or("")
+                .contains(".try_lock()")
+            {
+                hits.push(format!("{path}:{n}"));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn the_realtime_paths_take_no_bare_try_lock() {
+    let hits = bare_try_locks_on_realtime_paths(&production_files());
+    assert!(
+        hits.is_empty(),
+        "use `lock::LockIgnorePoison::try_lock_ignore_poison` (or `AudioMutex`): {hits:?}"
+    );
+}
+
+#[test]
+fn the_try_lock_audit_flags_a_planted_bare_call_on_a_realtime_path_only() {
+    let planted =
+        "fn f(m: &M) {\n    if let Ok(g) = m.try_lock() {}\n    m.try_lock_ignore_poison();\n}\n";
+    let files = [
+        ("audio_input/new_meter.rs".to_string(), planted.to_string()),
+        ("app_online_libraries.rs".to_string(), planted.to_string()),
+    ];
+    assert_eq!(
+        bare_try_locks_on_realtime_paths(&files),
+        ["audio_input/new_meter.rs:2"]
     );
 }
 

@@ -196,6 +196,9 @@ pub struct PitchShifter {
     ratio: f32,
     /// The previous block's ratio: the phase step between overlapping blocks uses the mean.
     ratio_prev: f32,
+    /// Test seam: turn by this block's ratio alone, the rule the mean replaced.
+    #[cfg(test)]
+    turn_by_current_ratio: bool,
     formant: f32,
     smoothing_hz: f32,
     map_peak: usize,
@@ -250,6 +253,8 @@ impl PitchShifter {
             due: unit_schedule(n / 4),
             ratio: 1.0,
             ratio_prev: 1.0,
+            #[cfg(test)]
+            turn_by_current_ratio: false,
             formant: 1.0,
             smoothing_hz: FIXED_SMOOTHING_HZ,
             map_peak: 0,
@@ -349,6 +354,16 @@ impl PitchShifter {
             }
             self.frames += 1;
         }
+    }
+
+    /// The ratio the phase step averages with this block's: the previous block's.
+    fn turn_previous_ratio(&self, current: f32) -> f32 {
+        #[cfg(test)]
+        if self.turn_by_current_ratio {
+            return current;
+        }
+        let _ = current;
+        self.ratio_prev
     }
 
     /// Starts a block: the correction at its centre and the parameters its units use.
@@ -608,7 +623,8 @@ impl PitchShifter {
             // reduced in f64 so a big d keeps its phase.
             // Overlapping blocks stay phase-coherent only if the step uses the mean of
             // their two shifts when the ratio changes between them.
-            let turn_shift = (0.5 * (ratio + self.ratio_prev) - 1.0) * freq;
+            let previous = self.turn_previous_ratio(ratio);
+            let turn_shift = (0.5 * (ratio + previous) - 1.0) * freq;
             let turns = (turn_shift as f64 / 4.0).fract();
             let (sin, cos) = (turns * std::f64::consts::TAU).sin_cos();
             let turn = C {

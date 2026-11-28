@@ -1463,6 +1463,23 @@ impl SlimphonicApp {
             // A knob the track does not show must not act: neutral, whatever the file says
             // (after the hardware, which decides whether a Bus shows them).
             if !track.shows_input_knobs() {
+                // The input stage also colours the track's own clips, so a stored
+                // non-neutral value changes how it sounds: say so.
+                let (gain, pan) = (track.track.input_gain(), track.track.input_pan());
+                let mut reset = Vec::new();
+                if gain != DEFAULT_VOLUME {
+                    reset.push(format!("Input gain {gain:.0} %"));
+                }
+                if pan != DEFAULT_PAN {
+                    reset.push(format!("Input pan {pan:.0} %"));
+                }
+                if !reset.is_empty() {
+                    warnings.push(format!(
+                        "track \"{}\": {} is hidden on this kind of track and was reset to neutral, so it sounds different from when it was saved",
+                        track.name,
+                        reset.join(" and ")
+                    ));
+                }
                 track.track.set_input_gain(DEFAULT_VOLUME);
                 track.track.set_input_pan(DEFAULT_PAN);
             }

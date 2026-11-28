@@ -178,6 +178,40 @@ fn a_project_with_a_non_neutral_hidden_input_knob_loads_neutral() {
     });
 }
 
+/// The load's one status line, which carries every `LoadWarnings` entry.
+fn hidden_knob_warnings(app: &SlimphonicApp) -> usize {
+    app.status
+        .text()
+        .unwrap_or_default()
+        .matches("is hidden on this kind of track")
+        .count()
+}
+
+#[test]
+fn a_hidden_input_gain_reset_at_load_is_reported_once_for_that_track() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_track(InstrumentKind::Recording);
+        app.tracks[0].track.set_input_gain(60.0);
+        let fresh = saved_and_reopened(&mut app);
+        assert_eq!(fresh.tracks[0].track.input_gain(), 100.0);
+        assert_eq!(hidden_knob_warnings(&fresh), 1);
+        let text = fresh.status.text().unwrap_or_default().to_string();
+        assert!(text.contains(&fresh.tracks[0].name), "{text}");
+        assert!(text.contains("Input gain 60 %"), "{text}");
+    });
+}
+
+#[test]
+fn a_neutral_hidden_input_knob_loads_silently() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_track(InstrumentKind::Recording);
+        let fresh = saved_and_reopened(&mut app);
+        assert_eq!(hidden_knob_warnings(&fresh), 0);
+    });
+}
+
 /// A hardware input Bus keeps the knobs it shows, through a save and a load.
 #[test]
 fn a_hardware_input_bus_keeps_its_input_knobs_through_a_reload() {
@@ -203,6 +237,11 @@ fn a_hardware_input_bus_keeps_its_input_knobs_through_a_reload() {
         assert_eq!(
             (bus.track.input_gain(), bus.track.input_pan()),
             (63.0, 20.0)
+        );
+        assert_eq!(
+            hidden_knob_warnings(&fresh),
+            0,
+            "a shown knob is no warning"
         );
     });
 }

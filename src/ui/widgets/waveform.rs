@@ -75,6 +75,26 @@ pub(crate) fn waveform_frame_ui(ui: &mut egui::Ui, width: f32, height: f32) -> e
     response
 }
 
+/// The screen y a gain `gain` (0..1, a full-scale wave scaled by it) peaks at, over a waveform
+/// painted between `top` and `bottom` the way [`waveform_peaks_with`] does: from the centre line
+/// by the waveform law, so a gain curve over a wave meets its envelope.
+pub(crate) fn gain_over_wave_y(top: f32, bottom: f32, gain: f32) -> f32 {
+    let (mid, half) = wave_mid_and_half(top, bottom);
+    mid - waveform_scale::height(gain) * half
+}
+
+/// The inverse of [`gain_over_wave_y`]: the gain a pointer at `y` stands for (0 on or below
+/// the centre line), so a handle on the curve stays under the pointer while it drags.
+pub(crate) fn gain_at_wave_y(top: f32, bottom: f32, y: f32) -> f32 {
+    let (mid, half) = wave_mid_and_half(top, bottom);
+    waveform_scale::gain_at((mid - y) / half.max(1.0))
+}
+
+/// The centre line and the half height a wave between `top` and `bottom` is drawn with.
+fn wave_mid_and_half(top: f32, bottom: f32) -> (f32, f32) {
+    ((top + bottom) * 0.5, ((bottom - top) * 0.5 - 1.0).max(0.0))
+}
+
 /// Draws `peaks` as a filled min/max bar per bucket into `rect`, heights through the app's
 /// waveform law (`waveform_scale`); the layerable half, so traces can stack.
 pub(crate) fn waveform_peaks_ui(
@@ -149,11 +169,9 @@ pub(crate) fn waveform_rms_with(
         let x1 = rect.left() + (i + 1) as f32 * rect.width() / count as f32;
         let up = law(level.min(hi)).clamp(0.0, 1.0);
         let down = law(level.min(-lo)).clamp(0.0, 1.0);
+        let (y_top, y_bottom) = (mid_y - up * half_h, mid_y + down * half_h);
         ui.painter().rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(x0, mid_y - up * half_h),
-                egui::pos2(x1, mid_y + down * half_h),
-            ),
+            egui::Rect::from_min_max(egui::pos2(x0, y_top), egui::pos2(x1, y_bottom)),
             0.0,
             color,
         );
@@ -625,7 +643,7 @@ pub(crate) fn envelope_curve_points(
     points
 }
 
-/// Draws an envelope curve as a line over a plot rect; `x` may fall
+/// Draws an envelope curve (a gain over the wave behind it) as a line over a plot rect; `x` may fall
 /// outside `0.0..=1.0` (the envelope can be shorter or longer than the
 /// window), clipped clean at the box's edge.
 pub(crate) fn envelope_curve_overlay_ui(
@@ -637,12 +655,13 @@ pub(crate) fn envelope_curve_overlay_ui(
     if points.len() < 2 {
         return;
     }
+    // A level is a gain on the wave drawn behind it: it sits where that wave would peak.
     let pts: Vec<egui::Pos2> = points
         .iter()
         .map(|p| {
             egui::pos2(
                 plot_rect.left() + p.x * plot_rect.width(),
-                plot_rect.bottom() - p.level.clamp(0.0, 1.0) * plot_rect.height(),
+                gain_over_wave_y(plot_rect.top(), plot_rect.bottom(), p.level.clamp(0.0, 1.0)),
             )
         })
         .collect();

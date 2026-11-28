@@ -214,6 +214,7 @@ fn saturation_curve_graph(
     let border_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let plot = rect.shrink(PLOT_INSET);
     let to_x = |v: f32| plot.left() + (v + 1.0) * 0.5 * plot.width();
+    // not a waveform height: the transfer curve maps -1..1 to the whole plot
     let to_y = |v: f32| plot.bottom() - (v + 1.0) * 0.5 * plot.height();
     io_graph_frame(ui, rect, plot, -1.0..=1.0, [-1.0, -0.5, 0.0, 0.5, 1.0]);
 
@@ -277,6 +278,7 @@ fn draw_custom_curve(
     let time_to_x = |t: f32| plot.left() + (t + 1.0) * 0.5 * plot.width();
     let x_to_time =
         |x: f32| ((x - plot.left()) / plot.width().max(1.0) * 2.0 - 1.0).clamp(-1.0, 1.0);
+    // not a waveform height: the transfer curve maps -1..1 to the whole plot
     let value_to_y = |v: f32| plot.bottom() - (v + 1.0) * 0.5 * plot.height();
     let y_to_value =
         |y: f32| ((plot.bottom() - y) / plot.height().max(1.0) * 2.0 - 1.0).clamp(-1.0, 1.0);

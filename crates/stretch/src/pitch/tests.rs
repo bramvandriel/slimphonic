@@ -4,7 +4,20 @@ const SR: u32 = 48_000;
 
 /// Runs `x` (both channels) through a fresh shifter in calls of `chunk` frames.
 fn run(x: &[f32], chunk: usize, character_st: f32, lookup: Lookup) -> Vec<f32> {
+    run_turning(x, chunk, character_st, lookup, false)
+}
+
+/// [`run`], optionally turning each lobe by the current ratio alone (the rule the mean of two
+/// blocks' ratios replaced).
+fn run_turning(
+    x: &[f32],
+    chunk: usize,
+    character_st: f32,
+    lookup: Lookup,
+    by_current_ratio: bool,
+) -> Vec<f32> {
     let mut s = PitchShifter::new(SR);
+    s.turn_by_current_ratio = by_current_ratio;
     let mut out = vec![0.0f32; x.len()];
     let mut out_r = vec![0.0f32; x.len()];
     let mut at = 0;
@@ -937,10 +950,18 @@ fn a_semitone_step_of_the_ratio_dips_less() {
         (if up { 2f32.powf(1.0 / 12.0) } else { 1.0 }, 800.0, true)
     };
     let low = lowest_level(&x, &run(&x, 1024, 0.0, &look));
-    println!("semitone steps: lowest 5 ms level {low:.3}");
+    let before = lowest_level(&x, &run_turning(&x, 1024, 0.0, &look, true));
+    println!("semitone steps: lowest 5 ms level {low:.3}, by the current ratio alone {before:.3}");
+    assert!(
+        low > before,
+        "the mean {low} must dip less than the current ratio {before}"
+    );
     assert!(low > 0.6, "lowest level {low}");
 }
 
+/// The hash is what the build before the mean-ratio turn renders (parent 9b5f24dc, checked).
+/// Only the first shifted block turns by mean(1, r) rather than r; on this fixture that
+/// changes no output bit, and every later block of a steady ratio turns by r exactly.
 #[test]
 fn a_constant_ratio_is_bit_identical_to_before() {
     let x = pulses(150.0, SR as usize * 2);

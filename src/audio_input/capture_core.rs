@@ -18,6 +18,7 @@ use std::sync::Arc;
 use super::monitor_rate::MonitorReader;
 use super::{InputChannels, InputLosses};
 use crate::atomic_value::AtomicF32;
+use crate::lock::LockIgnorePoison;
 use crate::metering::LevelMeter;
 
 /// Monitor ring headroom, in seconds of stereo audio, ahead of whatever
@@ -320,7 +321,7 @@ impl CaptureCore {
             self.peak_hold.fetch_max(peak);
             // A stereo `buf` of a mono pick holds the one channel twice: the meter reads
             // only the first, as BS.1770 reads a mono signal.
-            if let Ok(mut meter) = self.meter.try_lock() {
+            if let Ok(mut meter) = self.meter.try_lock_ignore_poison() {
                 meter.push(buf, 2);
                 self.level_lufs.set(meter.short_term_lufs());
                 self.level_dba.set(meter.dba());
@@ -449,7 +450,7 @@ impl CaptureCore {
         if self.output_clock {
             return self.pop_output_clock_monitor(out, wanted, primed);
         }
-        let Ok(mut reader) = self.monitor_reader.try_lock() else {
+        let Ok(mut reader) = self.monitor_reader.try_lock_ignore_poison() else {
             return 0;
         };
         let max_queued = MONITOR_MAX_BACKLOG_FRAMES * 2 + wanted * 2;
@@ -506,7 +507,7 @@ impl CaptureCore {
 
     pub(crate) fn discard_monitor(&self) {
         self.monitor.discard(self.monitor.queued());
-        if let Ok(mut reader) = self.monitor_reader.try_lock() {
+        if let Ok(mut reader) = self.monitor_reader.try_lock_ignore_poison() {
             reader.reset();
         }
         self.monitor_primed.store(false, Ordering::Relaxed);
@@ -755,9 +756,11 @@ mod tests {
     fn the_capture_meter_waits_out_the_settling_time_and_starts_silent() {
         let core = CaptureCore::new(InputChannels::Mono(0), 48_000, alive());
         assert_eq!(core.level_lufs(), f32::NEG_INFINITY);
+        assert_eq!(core.level_dba(), f32::NEG_INFINITY);
         // 0.3 s of old-volume blocks (30 of 480 frames at 48 kHz is 0.3 s): not metered.
         play_tone(&core, 0.5, 1, 30);
         assert_eq!(core.level_lufs(), f32::NEG_INFINITY);
+        assert_eq!(core.level_dba(), f32::NEG_INFINITY);
     }
 
     #[test]
