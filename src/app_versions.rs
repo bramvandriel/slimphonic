@@ -369,9 +369,7 @@ impl SlimphonicApp {
             });
         if let Some(version) = chosen {
             self.dialogs.revert_open = false;
-            if let Err(e) = self.revert_to(&version) {
-                self.status.error(format!("Revert failed: {e}"));
-            }
+            self.queue_busy_job(crate::app_state::BusyJob::Revert(version));
         } else if close {
             self.dialogs.revert_open = false;
         }

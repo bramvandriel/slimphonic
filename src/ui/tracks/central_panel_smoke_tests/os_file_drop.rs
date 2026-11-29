@@ -25,6 +25,8 @@ fn drop_files(app: &mut SlimphonicApp, files: &[&PathBuf]) {
     let _ = crate::headless_frame::run_frame(&ctx, raw, |ui| {
         app.draw_central_panel(ui);
     });
+    // The open a drop asks for runs at the start of the next frame (the busy cursor shows first).
+    app.run_busy_jobs(&ctx);
 }
 
 fn app() -> SlimphonicApp {

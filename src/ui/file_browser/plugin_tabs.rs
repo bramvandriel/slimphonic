@@ -277,9 +277,7 @@ impl SlimphonicApp {
                     }
                     if response.clicked() {
                         *select = Some(file.clone());
-                        if let Err(e) = self.import_midi_file(file) {
-                            self.status.error(e);
-                        }
+                        self.queue_busy_job(crate::app_state::BusyJob::ImportMidi(file.clone()));
                     }
                 }
             });

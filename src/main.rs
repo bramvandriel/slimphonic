@@ -11,6 +11,9 @@ mod app_automation;
 mod app_autosave;
 mod app_bake;
 mod app_bus_hardware;
+mod app_busy;
+#[cfg(test)]
+mod app_busy_tests;
 mod app_clip_audio;
 mod app_clip_play;
 mod app_clip_preview;
@@ -1753,7 +1756,7 @@ impl SlimphonicApp {
             ),
             input_sources: Vec::new(),
             input_sources_rx: None,
-            dialogs: app_state::Dialogs::new(),
+            dialogs: app_state::Dialogs::new(&ctx),
             takes: app_state::Takes::new(),
             status: app_state::StatusLine::starting_with(
                 (!start_up_message.is_empty()).then(|| start_up_message.join("  ")),
@@ -2110,6 +2113,9 @@ impl eframe::App for SlimphonicApp {
             .record(now, gap, frame.info().cpu_usage);
         fonts::sync_button_padding(ctx);
         fonts::set_probe_pixels_per_point(ctx.pixels_per_point());
+        self.perf.frame_trace.lap();
+        self.run_busy_jobs(ctx);
+        self.perf.frame_trace.mark("busy jobs");
         self.drive_smoke_run(ctx);
         self.handle_terminate_request(ctx);
         self.handle_quit_request(ctx);

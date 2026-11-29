@@ -15,6 +15,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_session_marker_tests.rs` | Test-only: the session marker's reopen, guard and refusal. | `docs/session-model.md` |
 | `app_supervisor.rs` | The relaunch supervisor: the first process of a normal start runs the app as its own child and starts it again once after a crash that left a session marker (exit code 0 with the marker left counts as one); never after a clean exit, a deliberate signal or `EXIT_WITHOUT_A_FRAME`. | `docs/session-model.md` |
 | `app_supervisor_tests.rs` | Test-only: the supervisor against fake children (this test binary re-run on ignored role tests). | `docs/session-model.md` |
+| `app_busy.rs` | The busy job slot's runner (`run_busy_jobs`, one `match` over `BusyJob`): the slow GUI-thread operations queued by their entry points run one frame later, behind the busy cursor. The slot is `app_state/busy.rs`. | `docs/session-model.md` |
+| `app_busy_tests.rs` | Test-only: the busy job slot through whole app frames (the cursor, one frame later, order, save then quit or open). | `docs/session-model.md` |
 | `app_autosave.rs` | The autosave scheduler (`autosave_tick`, what blocks it, the take-start hook); the tiers themselves are `save_project` in `app_project_io.rs`. | `docs/session-model.md` |
 | `app_versions.rs` | Versions on disk (opened, manual, timed; ten kept) and File > Revert to…. | `docs/session-model.md` |
 | `app_versions_tests.rs` | Test-only: the version kinds, keep rules and Revert. | `docs/session-model.md` |

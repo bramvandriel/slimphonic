@@ -298,6 +298,8 @@ mod rename {
             let ctx = &ui.ctx().clone();
             app.handle_rename_shortcut(ctx);
             app.draw_file_browser(ui);
+            // What the frame queued behind the busy cursor runs at the start of the next.
+            app.run_busy_jobs(ctx);
         })
         .shapes
     }

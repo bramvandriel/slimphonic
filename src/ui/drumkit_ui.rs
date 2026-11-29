@@ -322,6 +322,64 @@ pub(crate) fn hidden_pads_line(
     (beyond > 0).then(|| not_shown_sentence(shows, beyond))
 }
 
+/// What a kit window's busy job does (`BusyJob::Kit`).
+pub(crate) enum KitWork {
+    /// Import the kit `import_kit_from_dir` finds beside this file.
+    Import(PathBuf),
+    /// `drop_files_on_pads`; `hidden_beyond` adds `hidden_pads_line` (the Groovebox window).
+    Drop {
+        files: Vec<PathBuf>,
+        pads: std::ops::Range<usize>,
+        hidden_beyond: Option<usize>,
+    },
+}
+
+/// A kit import or file drop waiting for its busy cursor; its outcome lands in `dialog`'s status.
+pub(crate) struct KitJob {
+    track: Arc<crate::audio::TrackHandle>,
+    dialog: BrowseDialog,
+    work: KitWork,
+}
+
+impl KitJob {
+    pub(crate) fn run(self, ctx: &egui::Context) {
+        let status = match self.work {
+            KitWork::Import(file) => import_kit_from_dir(&self.track, &file),
+            KitWork::Drop {
+                files,
+                pads,
+                hidden_beyond,
+            } => {
+                let mut status = drop_files_on_pads(&self.track, &files, pads);
+                if let Some(line) = hidden_beyond.and_then(|n| hidden_pads_line(&self.track, n)) {
+                    status = format!("{status} {line}");
+                }
+                status
+            }
+        };
+        self.dialog.set_status_on(ctx, status);
+    }
+}
+
+/// Runs `work` behind the busy cursor (the next frame), or at once when `ctx` has no busy slot
+/// (a panel drawn on its own).
+pub(crate) fn run_kit_work(
+    ctx: &egui::Context,
+    track: &Arc<crate::audio::TrackHandle>,
+    dialog: BrowseDialog,
+    work: KitWork,
+) {
+    let job = KitJob {
+        track: track.clone(),
+        dialog,
+        work,
+    };
+    match crate::app_state::Busy::of(ctx) {
+        Some(busy) => busy.run_when_shown(crate::app_state::BusyJob::Kit(job)),
+        None => job.run(ctx),
+    }
+}
+
 /// Applies files dropped from the file manager on a Drum Kit or Groovebox window, the one
 /// rule for both, and returns the one line to show. Nothing is opened before its extension
 /// has classified it (`FileKind`). A kit file wins: the first one imports (`import_kit_from_dir`)
@@ -898,8 +956,12 @@ pub(crate) fn draw_panel(
     // Files from the file manager fill the pads from the selected one to pad 16, or
     // import a kit; a drag from the Browser still lands on the pad under it (`draw_pad`).
     if !drag.dropped_files.is_empty() {
-        let status = drop_files_on_pads(track, &drag.dropped_files, selected_pad..PAD_COUNT);
-        kit_dialog.set_status(ui, status);
+        let work = KitWork::Drop {
+            files: drag.dropped_files.clone(),
+            pads: selected_pad..PAD_COUNT,
+            hidden_beyond: None,
+        };
+        run_kit_work(ui.ctx(), track, kit_dialog.clone(), work);
     }
     if let Some(text) = ghost_text {
         super::widgets::draw_drag_ghost(ui.ctx(), drag.pos, text);
@@ -1338,7 +1400,7 @@ pub(crate) fn draw_kit_browser_dialog(
         picked
     });
     if let Some(file) = picked {
-        dialog.set_status(ui, import_kit_from_dir(track, &file));
+        run_kit_work(ui.ctx(), track, dialog.clone(), KitWork::Import(file));
     }
 }
 

@@ -164,6 +164,7 @@ fn a_second_open_of_a_live_folder_is_refused() {
         let mut app = new_app();
         assert!(app.open_project(rig.0.clone()).is_err());
         app.request_open_project(rig.0.clone());
+        app.run_busy_jobs(&egui::Context::default());
         let status = app.status.text().unwrap().to_string();
         assert!(
             status.ends_with("is open in another Slimphonic window"),

@@ -889,9 +889,10 @@ impl SlimphonicApp {
                 }
                 InstrumentWindowAction::Claim(action) => self.apply_claim_action(action),
                 InstrumentWindowAction::SamplerBrowse(path) => {
-                    if let Some(index) = self.tracks.iter().position(|t| t.id == id) {
-                        self.load_wav_as_sampler(index, &path);
-                    }
+                    self.queue_busy_job(crate::app_state::BusyJob::LoadSample {
+                        track_id: id,
+                        path,
+                    });
                 }
                 // The drag ended over this window (or was cancelled there); the Browser
                 // pane's own release-driven clear (`SlimphonicApp::update`) never saw it,

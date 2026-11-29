@@ -25,6 +25,7 @@ Paths are relative to `src/`.
 | `app_state/takes.rs` | `Takes`: the recording-take state (audio, MIDI and automation takes, offsets, held-off tracks) and the queries over it (`take_running`, `midi_take_running`, `running_take_notes`, `finish_takes_for_exit`). |
 | `app_state/computer_keys.rs` | `ComputerKeys`: the computer keyboard played as MIDI (switch, layout, held keys, target tracks) and the effect wrapper's held keys. |
 | `app_state/renames.rs` | `Renames`: the in-place rename boxes (track, library MIDI clip, Automation row, clip popup and its anchor, sample file, sample library). |
+| `app_state/busy.rs` | `Busy`, `BusyJob`, `AfterSave`: the busy job slot, one queue of the operations that block the GUI thread, plus the end-of-pass hook that puts the busy cursor on every viewport while one waits; `app_busy.rs` runs them. |
 | `app_state/dialogs.rs` | `Dialogs`: the open popups and dialogs (Audio, Controls, shortcuts, MIDI devices, Links, quit, New, open failure), the feedback and delete confirmations and the Tracks pane's clip and lane menus. |
 | `app_state/editor_focus.rs` | `EditorFocus`: the editor window `open_editor` last opened and until when `send_editor_focus` keeps asking for its focus (one retry for every editor kind). |
 | `app_state/status_line.rs` | `StatusLine`, `Notice`, `Severity`: the Status bar's one notice (`SlimphonicApp::status`); `info`/`warn`/`error` post it stamped with the frame's `ui_time` (`tick`), an Info goes after `INFO_SECS` (fading over its last `FADE_SECS`), a Warn or Error stays until replaced or clicked away. |
@@ -1990,6 +1991,21 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
 - Tests for an `app_*.rs` file live in `app_*/…_tests.rs` or its own `#[cfg(test)] mod`; a unit needing private types of `main.rs` (`Track`, `InstrumentHandle`) goes in a test module inside `main.rs`.
 - A `SlimphonicApp` for a test: see the `rig()` helpers in the `app_*.rs` test modules (`app_routing.rs`, `app_freeze.rs`, `app_effect_move.rs`) and extend the nearest.
 - Settings: `settings::with_temp_config_home`. Save warnings: `plugin_files::warn`. More: `docs/recipes.md`, `docs/guards.md`.
+
+## The busy job slot (`app_state/busy.rs`, `app_busy.rs`)
+
+An operation that blocks the GUI thread for a noticeable time is not run in the click's frame:
+the entry point calls `queue_busy_job(BusyJob::..)` (a panel with only a `Context` reaches the same slot through
+`Busy::of(ctx)`), the frame ends with the busy cursor (`CursorIcon::Wait`, one egui end-of-pass hook for every
+viewport, installed in `Dialogs::new`), and `run_busy_jobs` runs the job at the start of the next frame, once
+the desktop has the cursor. Routed: File > Open (menu, Open Recent, a dropped project, both open questions),
+Save, Save As, the save before a quit, a New or an Open (`AfterSave` names what follows the save), Revert,
+a sample into the Sampler (Browser Enter, the instrument window's browse,),
+a MIDI file import, Clean Up and a Drum Kit or Groovebox window's kit import and file drop (`KitJob`).
+Not routed: the autosave (it writes in its own frame and never copies media, so it stays invisible), the
+command line's and the crash reopen's open (no frame exists yet), and operations whose result a caller uses
+inside an undo step (`add_drum_kit_track_with_kit`, a sample dropped on the Tracks pane) or whose status line the caller follows with its own (a file dropped on a plugin window). The operations
+themselves (`open_project`, `save_project`, ...) stay direct calls for code that is not a click.
 
 ## Save, autosave and crash recovery
 

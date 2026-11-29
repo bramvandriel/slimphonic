@@ -5,7 +5,7 @@
 use super::links_ui::{draw_link_readout, draw_links_dialog, link_readout};
 use super::play_helpers_ui::draw_play_helpers;
 use super::widgets::popup_title;
-use crate::app_state::{Notice, Severity, StatusAction};
+use crate::app_state::{AfterSave, BusyJob, Notice, Severity, StatusAction};
 use crate::edit_history::GestureEdge;
 use crate::ui::icons;
 use crate::ui::widgets::MenuUntilClosedExt;
@@ -635,7 +635,7 @@ impl SlimphonicApp {
         }
     }
 
-    fn start_blank_project(&mut self) {
+    pub(crate) fn start_blank_project(&mut self) {
         self.reset_to_blank_project();
         self.status.info("New project.");
     }
@@ -647,17 +647,14 @@ impl SlimphonicApp {
     /// Save; a never-saved project chooses where first, then saves.
     pub(crate) fn file_save(&mut self) {
         if !self.save.home.is_unsaved() {
-            match self.save_project(crate::app_state::SaveTier::Manual) {
-                Ok(issues) => self.post_save_result(issues),
-                Err(e) => self.status.error(format!("Save failed: {e}")),
-            }
+            self.queue_busy_job(BusyJob::Save(AfterSave::Nothing));
         } else {
             self.file_save_as();
         }
     }
 
     /// A save that worked: its load-safety issues as a Warn, else "Project saved.".
-    fn post_save_result(&mut self, issues: Option<String>) {
+    pub(crate) fn post_save_result(&mut self, issues: Option<String>) {
         match issues {
             Some(issues) => self.status.warn(issues),
             None => self.status.info("Project saved."),
@@ -1902,14 +1899,7 @@ impl SlimphonicApp {
                         }
                     }
                     PickerMode::SaveAs => {
-                        let saved = self.save_project_as(dir);
-                        let started =
-                            saved.is_ok() && std::mem::take(&mut self.save.new_after_save);
-                        match saved {
-                            Ok(_) if started => self.start_blank_project(),
-                            Ok(issues) => self.post_save_result(issues),
-                            Err(e) => self.status.error(format!("Save failed: {e}")),
-                        }
+                        self.queue_busy_job(BusyJob::SaveAs(dir));
                     }
                 }
             }
@@ -2483,10 +2473,7 @@ impl SlimphonicApp {
             return;
         }
         match (self.save.home.is_unsaved(), answer) {
-            (false, 0) => match self.save_project(crate::app_state::SaveTier::Manual) {
-                Ok(_) => self.quit_now(ctx),
-                Err(e) => self.status.error(format!("Save failed: {e}")),
-            },
+            (false, 0) => self.queue_busy_job(BusyJob::Save(AfterSave::Quit)),
             (true, 0) => {
                 self.discard_unsaved_home();
                 self.quit_now(ctx);
@@ -2527,11 +2514,11 @@ impl SlimphonicApp {
         if self.has_unsaved_work() {
             self.dialogs.open_question = Some(dir);
         } else {
-            self.open_project_reporting(dir);
+            self.queue_busy_job(BusyJob::OpenProject(dir));
         }
     }
 
-    fn open_project_reporting(&mut self, dir: PathBuf) {
+    pub(crate) fn open_project_reporting(&mut self, dir: PathBuf) {
         let name = dir.file_name().map_or_else(
             || dir.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
@@ -2570,11 +2557,10 @@ impl SlimphonicApp {
         }
         if self.save.home.is_unsaved() {
             self.discard_unsaved_home();
-        } else if let Err(e) = self.save_project(crate::app_state::SaveTier::Manual) {
-            self.status.error(format!("Save failed: {e}"));
-            return;
+            self.queue_busy_job(BusyJob::OpenProject(dir));
+        } else {
+            self.queue_busy_job(BusyJob::Save(AfterSave::Open(dir)));
         }
-        self.open_project_reporting(dir);
     }
 
     /// File > New with unsaved work asks first (`leave_question`): Close (a saved project is
@@ -2596,10 +2582,7 @@ impl SlimphonicApp {
 
     fn answer_new_project_question(&mut self, answer: usize) {
         match (self.save.home.is_unsaved(), answer) {
-            (false, 0) => match self.save_project(crate::app_state::SaveTier::Manual) {
-                Ok(_) => self.start_blank_project(),
-                Err(e) => self.status.error(format!("Save failed: {e}")),
-            },
+            (false, 0) => self.queue_busy_job(BusyJob::Save(AfterSave::NewProject)),
             (true, 0) => {
                 self.discard_unsaved_home();
                 self.start_blank_project();
@@ -2817,8 +2800,9 @@ mod quit_tests {
             // Cancel: nothing is written, the app stays.
             app.answer_quit_question(&ctx, 1);
             assert!(!app.save.quit_allowed && app.has_unsaved_work());
-            // Quit writes the folder and closes.
+            // Quit writes the folder and closes, in the frame after the question's.
             app.answer_quit_question(&ctx, 0);
+            app.run_busy_jobs(&ctx);
             assert!(app.save.quit_allowed && !app.has_unsaved_work());
             let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
             reopened.open_project(dir.0.clone()).expect("open");
@@ -2836,6 +2820,7 @@ mod quit_tests {
             std::fs::write(&dir.0, b"x").expect("block");
             let ctx = egui::Context::default();
             app.answer_quit_question(&ctx, 0);
+            app.run_busy_jobs(&ctx);
             let _ = std::fs::remove_file(&dir.0);
             assert!(!app.save.quit_allowed);
             assert!(app
@@ -2917,6 +2902,7 @@ mod quit_tests {
             assert!(home.exists());
             // Close drops the unsaved folder and opens.
             app.answer_open_question(0, dir.0.clone());
+            app.run_busy_jobs(&ctx);
             assert_eq!(app.tracks.len(), 2);
             assert!(!home.exists());
         });

@@ -41,11 +41,16 @@ pub(crate) struct Dialogs {
     pub(crate) links_popup_open: bool,
     /// The Revert dialog (`draw_revert_dialog`).
     pub(crate) revert_open: bool,
+    /// Slow GUI-thread work waiting for its busy cursor to show first (`app_busy.rs`).
+    pub(crate) busy: super::Busy,
 }
 
 impl Dialogs {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(ctx: &egui::Context) -> Self {
+        let busy = super::Busy::default();
+        busy.install(ctx);
         Self {
+            busy,
             audio_settings_popup_open: false,
             controls_popup_open: false,
             show_shortcuts_help: false,

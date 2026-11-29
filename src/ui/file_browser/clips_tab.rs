@@ -467,9 +467,7 @@ impl SlimphonicApp {
                 self.browser_selection.automation_clip = None;
                 self.browser_selection.generator_template = None;
                 if enter_pressed {
-                    if let Err(e) = self.import_midi_file(&file) {
-                        self.status.error(e);
-                    }
+                    self.queue_busy_job(crate::app_state::BusyJob::ImportMidi(file));
                     // Otherwise the Enter stays pending.
                     self.browser_selection.midi_browse = None;
                 }

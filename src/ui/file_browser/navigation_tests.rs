@@ -285,7 +285,11 @@ pub(super) fn frame_at(
         time,
         ..Default::default()
     };
-    let output = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_file_browser(ui));
+    let output = crate::headless_frame::run_frame(ctx, input, |ui| {
+        app.draw_file_browser(ui);
+        // What the frame queued behind the busy cursor runs at the start of the next.
+        app.run_busy_jobs(&ui.ctx().clone());
+    });
     let mut texts = Vec::new();
     output
         .shapes

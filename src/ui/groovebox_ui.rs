@@ -350,15 +350,17 @@ pub(crate) fn draw_panel(
         // rows follow, `grow_groovebox_rows_to_filled_pads`), or import a kit as the Drum Kit
         // does; the line shows beside the Browse button.
         if !drag.dropped_files().is_empty() {
-            let mut status = super::drumkit_ui::drop_files_on_pads(
+            let work = super::drumkit_ui::KitWork::Drop {
+                files: drag.dropped_files().to_vec(),
+                pads: selected..MAX_ROWS,
+                hidden_beyond: Some(MAX_ROWS),
+            };
+            super::drumkit_ui::run_kit_work(
+                ui.ctx(),
                 track,
-                drag.dropped_files(),
-                selected..MAX_ROWS,
+                browse_dialog(handle, "drumkit_kit_browser"),
+                work,
             );
-            if let Some(line) = super::drumkit_ui::hidden_pads_line(track, MAX_ROWS) {
-                status = format!("{status} {line}");
-            }
-            browse_dialog(handle, "drumkit_kit_browser").set_status(ui, status);
         }
         let names = super::drumkit_ui::pad_names(track);
         if super::widgets::rename_shortcut_pressed(ui.ctx()) {

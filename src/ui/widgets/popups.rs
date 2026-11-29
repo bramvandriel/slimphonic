@@ -690,6 +690,7 @@ const BROWSE_DIALOG_SIZE: egui::Vec2 = egui::vec2(380.0, 520.0);
 /// under one key, since a plugin panel has no app state of its own. It
 /// stays above the editor that opened it (`AlwaysOnTop`) and opens at the
 /// click that opened it, kept on screen.
+#[derive(Clone)]
 pub(crate) struct BrowseDialog {
     id: egui::Id,
 }
@@ -738,7 +739,12 @@ impl BrowseDialog {
     }
 
     pub(crate) fn set_status(&self, ui: &egui::Ui, status: String) {
-        ui.memory_mut(|m| m.data.insert_temp(self.id.with("status"), status));
+        self.set_status_on(ui.ctx(), status);
+    }
+
+    /// `set_status` for work that finishes in a later frame, with only the context at hand.
+    pub(crate) fn set_status_on(&self, ctx: &egui::Context, status: String) {
+        ctx.memory_mut(|m| m.data.insert_temp(self.id.with("status"), status));
     }
 
     /// Draws the dialog's window titled `title` while it's open, with

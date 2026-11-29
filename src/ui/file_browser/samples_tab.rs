@@ -185,7 +185,9 @@ impl SlimphonicApp {
                             self.expand_sample_dir(&path);
                         }
                     } else if enter_pressed {
-                        self.add_instrument_track_with_sample(&path);
+                        self.queue_busy_job(crate::app_state::BusyJob::SamplerTrackWithSample(
+                            path.clone(),
+                        ));
                         // Otherwise the Enter stays pending and would
                         // re-add on the next press.
                         self.browser_selection.sample = None;
@@ -275,15 +277,7 @@ impl SlimphonicApp {
             .on_hover_text("Clean up this project's unused WAVs (undo with Ctrl+Z)")
             .clicked()
         {
-            let result = self.cleanup_unused_samples();
-            self.sample_dir_cache.clear();
-            self.preview_decoder.clear();
-            match result {
-                Ok(removed) => self
-                    .status
-                    .info(format!("Removed {removed} unused sample file(s).")),
-                Err(skipped) => self.status.warn(skipped),
-            }
+            self.queue_busy_job(crate::app_state::BusyJob::CleanUp);
         }
     }
 

@@ -55,6 +55,8 @@ impl Rig {
             app.computer_keys.note_text_field(ctx);
             app.draw_file_browser(ui);
             after(app, ui);
+            // What the frame queued behind the busy cursor runs at the start of the next.
+            app.run_busy_jobs(ctx);
         });
         let mut texts = Vec::new();
         fn walk(shape: &egui::Shape, out: &mut Texts) {
