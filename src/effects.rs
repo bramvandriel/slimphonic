@@ -877,6 +877,8 @@ pub struct EffectSlot {
     /// plugin did (`store_latency` sizes it; `None` while the latency is 0). Audio thread:
     /// `try_lock`ed for the whole slot visit; the GUI locks it only to swap in a new one.
     latency_line: Mutex<Option<LatencyLine>>,
+    /// Set by a MIDI chain's `edit`: the slot's notes are not audio, so it keeps no line.
+    in_midi_chain: AtomicBool,
     /// Delays this slot's sidechain tap to line up with the slot's own
     /// audio (see `EffectChain::process`). Sized when a source is chosen,
     /// so the audio thread never allocates. The audio thread `try_lock`s it;
@@ -952,6 +954,10 @@ impl EffectSlot {
         let host = crate::plugin_host::PluginHost::new(native_gui);
         let latency = host.query_latency().unwrap_or(facts.latency);
         let latency = crate::audio::clamp_plugin_latency(latency, &display_name);
+        // A plugin with its own bypass never plays dry: no line.
+        let line = (find_own_bypass(&controls) == NO_OWN_BYPASS)
+            .then(|| LatencyLine::for_latency(latency))
+            .flatten();
         Arc::new(Self {
             id: fresh_effect_id(),
             display_name,
@@ -981,7 +987,8 @@ impl EffectSlot {
             context_menu_supported: facts.context_menu_supported,
             host,
             latency: AtomicU32::new(latency),
-            latency_line: Mutex::new(LatencyLine::for_latency(latency)),
+            latency_line: Mutex::new(line),
+            in_midi_chain: AtomicBool::new(false),
             sidechain_delay: Mutex::new(None),
             missing: None,
         })
@@ -1188,10 +1195,29 @@ impl EffectSlot {
     /// (allocated here, never on the audio thread; the old one is freed here too).
     pub(crate) fn store_latency(&self, latency: u32) {
         if self.latency.swap(latency, Ordering::Relaxed) != latency {
-            let fresh = LatencyLine::for_latency(latency);
-            let old = std::mem::replace(&mut *self.latency_line.lock_ignore_poison(), fresh);
-            drop(old);
+            self.rebuild_latency_line();
         }
+    }
+
+    /// Tests: whether the slot keeps a latency line.
+    #[cfg(test)]
+    pub(crate) fn has_latency_line(&self) -> bool {
+        self.latency_line.lock_ignore_poison().is_some()
+    }
+
+    /// Main thread: replaces the line by one for the current latency that carries the old
+    /// line's newest frames and phase over, so a slot that is dry meanwhile plays on. None for
+    /// a slot that never plays dry (its plugin bypasses itself) or sits in a MIDI chain.
+    fn rebuild_latency_line(&self) {
+        let latency = self.latency.load(Ordering::Relaxed);
+        let wants_line = self.own_bypass().is_none() && !self.in_midi_chain.load(Ordering::Relaxed);
+        let mut line = self.latency_line.lock_ignore_poison();
+        let fresh = wants_line
+            .then(|| LatencyLine::succeeding(line.as_ref(), latency, self.passes_dry()))
+            .flatten();
+        let old = std::mem::replace(&mut *line, fresh);
+        drop(line);
+        drop(old);
     }
 
     /// Audio thread, for a slot `process` skips this block; a busy
@@ -1223,6 +1249,7 @@ impl EffectSlot {
         let bypassed = self.is_bypassed();
         self.own_bypass.store(found, Ordering::Relaxed);
         self.set_bypassed(bypassed);
+        self.rebuild_latency_line();
     }
 
     /// Whether the slot is bypassed: its plugin's own bypass param when it
@@ -2103,6 +2130,8 @@ pub struct EffectChain {
     /// Set when the chain is turned on; the audio thread resets every slot
     /// before its next `process`, so no stale delay or reverb tail plays.
     reset_pending: AtomicBool,
+    /// With `reset_pending`: the slots' latency lines are emptied too (after a frozen stretch).
+    clear_lines_pending: AtomicBool,
     /// Blocks in which a slot's sidechain source was later than the slot's
     /// own audio (or than `MAX_ALIGN_FRAMES` could hold), so the tap could
     /// not be lined up and the slot took it as it was; likewise its MIDI
@@ -2230,6 +2259,7 @@ impl EffectChain {
             slot_count: AtomicUsize::new(0),
             enabled: AtomicBool::new(true),
             reset_pending: AtomicBool::new(false),
+            clear_lines_pending: AtomicBool::new(false),
             sidechain_misaligned_blocks: AtomicU64::new(0),
         }
     }
@@ -2285,6 +2315,8 @@ impl EffectChain {
     /// plays after the unfreeze.
     pub fn skip_frozen_block(&self) {
         self.reset_pending.store(true, Ordering::Relaxed);
+        // The lines were not fed meanwhile: what they hold would play from a bypassed slot.
+        self.clear_lines_pending.store(true, Ordering::Relaxed);
         if let Ok(slots) = self.slots.try_lock_audio() {
             for slot in slots.iter() {
                 slot.deliver_pending_params();
@@ -2420,6 +2452,13 @@ impl EffectChain {
     pub fn edit<R>(&self, f: impl FnOnce(&mut Vec<Arc<EffectSlot>>) -> R) -> R {
         let mut gui = self.gui_slots.lock_ignore_poison();
         let result = f(&mut gui);
+        if self.role == EffectRole::Midi {
+            for slot in gui.iter() {
+                if !slot.in_midi_chain.swap(true, Ordering::Relaxed) {
+                    slot.rebuild_latency_line();
+                }
+            }
+        }
         let previous = std::mem::replace(&mut *self.slots.lock_structural(), gui.clone());
         self.slot_count.store(gui.len(), Ordering::Relaxed);
         drop(gui);
@@ -2746,13 +2785,25 @@ impl EffectChain {
         };
         if self.is_enabled() && self.reset_pending.load(Ordering::Relaxed) {
             let mut all = true;
+            let clear_lines = self.clear_lines_pending.load(Ordering::Relaxed);
             for slot in slots.iter() {
                 match slot.processor.try_lock_audio() {
                     Ok(mut processor) => processor.reset(),
                     Err(_) => all = false,
                 }
+                if clear_lines {
+                    match slot.latency_line.try_lock_ignore_poison() {
+                        Ok(mut line) => {
+                            if let Some(line) = line.as_mut() {
+                                line.clear_at_next_block();
+                            }
+                        }
+                        Err(_) => all = false,
+                    }
+                }
             }
             if all {
+                self.clear_lines_pending.store(false, Ordering::Relaxed);
                 self.reset_pending.store(false, Ordering::Relaxed);
             }
         }
@@ -2802,6 +2853,9 @@ impl EffectChain {
                 visit(SlotVisit::Missed(slot, line));
                 continue;
             };
+            if line.as_deref_mut().is_some_and(LatencyLine::take_reset) {
+                processor.reset();
+            }
             if slot_late == 0 {
                 processor.set_transport(transport, playhead_samples);
             } else {

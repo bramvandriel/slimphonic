@@ -3,7 +3,7 @@
 //! delayed dry and every output must equal the one of a slot that is never switched, to the bit.
 
 use super::*;
-use crate::effects::EffectSlot;
+use crate::effects::{EffectControl, EffectSlot};
 use std::sync::atomic::AtomicUsize;
 
 const LATENCY: u32 = 300;
@@ -334,10 +334,333 @@ fn toggling_a_latent_slot_allocates_and_frees_nothing_on_the_callback() {
             alloc_counter::thread_free_count(),
         )
     };
-    let before = count();
+    // The latency changes between blocks, on this (the GUI) thread, outside the counted window;
+    // the counter is per thread, and the harness mixes on the calling thread (no graph workers),
+    // so what it counts is the callback's.
     for block in 0..40 {
         (rig.toggle)(block % 5 < 2);
+        rig.slot
+            .store_latency(if block % 2 == 0 { 300 } else { 420 });
+        let before = count();
         rig.harness.render_into(&mut scratch);
+        assert_eq!(count(), before, "(allocations, frees) of block {block}");
     }
-    assert_eq!(count(), before, "(allocations, frees) of toggling blocks");
+}
+
+/// A delay that also scales, so the line and the plugin differ and a crossfade shows.
+struct ScaledDelay {
+    delay: LatencyEffect,
+    gain: f32,
+}
+impl crate::effects::Effect for ScaledDelay {
+    fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32) {
+        self.delay.process(buffer, channels, sample_rate);
+        buffer.iter_mut().for_each(|s| *s *= self.gain);
+    }
+    fn reset(&mut self) {
+        self.delay.history.iter_mut().for_each(|s| *s = 0.0);
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// A one-pole smoother: a memory far longer than its declared latency.
+struct Smoother([f32; 2]);
+impl crate::effects::Effect for Smoother {
+    fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
+        for frame in buffer.chunks_exact_mut(channels) {
+            for (s, y) in frame.iter_mut().zip(self.0.iter_mut()) {
+                *y = 0.999 * *y + 0.001 * *s;
+                *s = *y;
+            }
+        }
+    }
+    fn reset(&mut self) {
+        self.0 = [0.0; 2];
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+fn slot_with(effect: Box<dyn crate::effects::Effect>, latency: u32) -> Arc<EffectSlot> {
+    let slot = EffectSlot::new(
+        "Test".to_string(),
+        crate::plugin_source::PluginSource::Ladspa {
+            path: std::path::PathBuf::new(),
+            index: 0,
+        },
+        Vec::new(),
+        effect,
+        None,
+    );
+    slot.store_latency(latency);
+    slot
+}
+
+fn scaled_slot(latency: u32, gain: f32) -> Arc<EffectSlot> {
+    let delay = LatencyEffect {
+        history: std::iter::repeat_n(0.0, 2 * latency as usize).collect(),
+    };
+    slot_with(Box::new(ScaledDelay { delay, gain }), latency)
+}
+
+/// One track playing `signal` through `slot` (none: the plain signal), a harness around it.
+fn single(slot: Option<&Arc<EffectSlot>>, signal: fn(usize) -> f32) -> MixHarness {
+    let track = signal_track(1, signal);
+    if let Some(slot) = slot {
+        track.effects.edit(|slots| slots.push(slot.clone()));
+    }
+    MixHarness::new(vec![track])
+}
+
+/// The left channel of `blocks` rendered one after the other.
+fn left_of(harness: &MixHarness, blocks: &[usize], each: impl Fn(usize)) -> Vec<f32> {
+    let mut left = Vec::new();
+    for (i, &frames) in blocks.iter().enumerate() {
+        each(i);
+        left.extend(harness.render_frames(frames).chunks(2).map(|f| f[0]));
+    }
+    left
+}
+
+#[test]
+fn the_crossfade_moves_between_the_plugin_and_the_line_over_exactly_the_fade_time() {
+    use crate::audio::latency_line::BYPASS_FADE_SECS;
+    const GAIN: f32 = 0.5;
+    let blocks = [250usize; 40];
+    let bypass_from = 12; // block index: frame 3000 to 6000 bypassed
+    let back_at = 24;
+    let plain = left_of(&single(None, ramp), &blocks, |_| ());
+    let slot = scaled_slot(LATENCY, GAIN);
+    let got = left_of(&single(Some(&slot), ramp), &blocks, |i| {
+        slot.set_bypassed((bypass_from..back_at).contains(&i))
+    });
+    let latency = LATENCY as usize;
+    let step = 1.0 / (48_000.0 * BYPASS_FADE_SECS);
+    // Where in the crossfade each frame is: 0 the plugin (scaled delayed input), 1 the line.
+    let weight = |n: usize| {
+        let line = plain[n - latency];
+        (got[n] - GAIN * line) / (line * (1.0 - GAIN))
+    };
+    let (out_at, in_at) = (bypass_from * 250, back_at * 250);
+    for n in 1000..got.len() {
+        let w = weight(n);
+        assert!((-1e-4..=1.0 + 1e-4).contains(&w), "frame {n}: weight {w}");
+        let expected = if n < out_at {
+            Some(0.0)
+        } else if n >= out_at + 150 && n < in_at + latency {
+            Some(1.0)
+        } else if n >= in_at + latency + 150 {
+            Some(0.0)
+        } else {
+            None
+        };
+        if let Some(expected) = expected {
+            assert!(
+                (w - expected).abs() < 1e-4,
+                "frame {n}: {w}, not {expected}"
+            );
+        }
+    }
+    let fade = |from: usize, to: usize, rising: bool| {
+        let w: Vec<f32> = (from..to).map(weight).collect();
+        let inside: Vec<f32> = w
+            .iter()
+            .copied()
+            .filter(|w| *w > 1e-3 && *w < 0.999)
+            .collect();
+        let fade_frames = 48_000.0 * BYPASS_FADE_SECS;
+        assert!(
+            (inside.len() as f32 - fade_frames).abs() <= 2.0,
+            "{} frames inside the fade, wanted {fade_frames}",
+            inside.len()
+        );
+        for pair in w.windows(2) {
+            let delta = if rising {
+                pair[1] - pair[0]
+            } else {
+                pair[0] - pair[1]
+            };
+            assert!(delta > -1e-4, "not monotonic: {pair:?}");
+            assert!(
+                delta < step + 1e-4,
+                "a step of {delta} beyond the {step} increment"
+            );
+        }
+    };
+    fade(out_at, out_at + 200, true);
+    fade(in_at + latency, in_at + latency + 200, false);
+}
+
+#[test]
+fn a_missed_lock_plays_the_line_for_that_block_then_refills_and_fades_back() {
+    const GAIN: f32 = 0.5;
+    let blocks = [250usize; 24];
+    let plain = left_of(&single(None, ramp), &blocks, |_| ());
+    let slot = scaled_slot(LATENCY, GAIN);
+    let harness = single(Some(&slot), ramp);
+    let mut got = Vec::new();
+    for (i, frames) in blocks.iter().enumerate() {
+        let held = (i == 6).then(|| slot.processor.lock_for_test());
+        got.extend(harness.render_frames(*frames).chunks(2).map(|f| f[0]));
+        drop(held);
+    }
+    let latency = LATENCY as usize;
+    let weight = |n: usize| {
+        let line = plain[n - latency];
+        (got[n] - GAIN * line) / (line * (1.0 - GAIN))
+    };
+    for n in 1000..got.len() {
+        let w = weight(n);
+        let (miss_start, miss_end) = (6 * 250, 7 * 250);
+        if n < miss_start {
+            assert!(w.abs() < 1e-4, "frame {n} before the miss: {w}");
+        } else if n < miss_end + latency {
+            assert!((w - 1.0).abs() < 1e-4, "frame {n} on the line: {w}");
+        } else if n >= miss_end + latency + 150 {
+            assert!(w.abs() < 1e-4, "frame {n} after the fade: {w}");
+        }
+    }
+}
+
+#[test]
+fn a_latency_that_changes_while_the_slot_is_bypassed_never_goes_silent() {
+    let blocks = [200usize; 40];
+    let plain = left_of(&single(None, ramp), &blocks, |_| ());
+    // (latency before, after, whether the output must follow the new delay at once)
+    for (before, after, at_once) in [(300, 500, false), (300, 100, true), (300, 0, true)] {
+        let slot = latency_slot(before.max(1));
+        slot.store_latency(before);
+        slot.set_bypassed(true);
+        let harness = single(Some(&slot), ramp);
+        let change_at = 20;
+        let got = left_of(&harness, &blocks, |i| {
+            if i == change_at {
+                slot.store_latency(after);
+            }
+        });
+        let from = 1000;
+        assert!(
+            got[from..].iter().all(|s| s.abs() > 1e-6),
+            "{before} -> {after}: a zero in the output"
+        );
+        let settled = change_at * 200 + if at_once { 0 } else { 400 };
+        for n in settled..got.len() {
+            let wanted = if after == 0 {
+                plain[n]
+            } else {
+                plain[n - after as usize]
+            };
+            assert!(
+                (got[n] - wanted).abs() < 1e-6,
+                "{before} -> {after}: frame {n}: {} against {wanted}",
+                got[n]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_latency_that_appears_on_a_bypassed_slot_and_goes_again_leaves_no_gap() {
+    let blocks = [200usize; 40];
+    let slot = slot_with(Box::new(NoopEffectForTest), 0);
+    slot.set_bypassed(true);
+    let harness = single(Some(&slot), ramp);
+    let got = left_of(&harness, &blocks, |i| match i {
+        10 => slot.store_latency(300),
+        25 => slot.store_latency(0),
+        _ => (),
+    });
+    assert!(got.iter().all(|s| s.abs() > 1e-6), "a zero in the output");
+}
+
+struct NoopEffectForTest;
+impl crate::effects::Effect for NoopEffectForTest {
+    fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+#[test]
+fn a_plugin_with_a_long_memory_is_reset_when_it_comes_back() {
+    let slot = slot_with(Box::new(Smoother([0.0; 2])), LATENCY);
+    let blocks = [250usize; 40];
+    let got = left_of(&single(Some(&slot), marker), &blocks, |i| {
+        slot.set_bypassed((6..20).contains(&i))
+    });
+    // The burst (1000..1100) and its delayed copy (1300..1400) are over by 2000; the smoother
+    // would still ring from before the bypass when it returns at 5000.
+    assert!(
+        got[2000..].iter().all(|s| s.abs() < 1e-4),
+        "the burst is heard again: {:?}",
+        got[2000..].iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    );
+}
+
+#[test]
+fn an_unfrozen_track_does_not_replay_what_its_bypassed_line_held_before_the_freeze() {
+    let slot = latency_slot(LATENCY);
+    slot.set_bypassed(true);
+    let track = signal_track(1, ramp);
+    track.effects.edit(|slots| slots.push(slot.clone()));
+    let harness = MixHarness::new(vec![track.clone()]);
+    harness.render_frames(1500);
+    // What a frozen block does to the chain; the track's input does not reach the line meanwhile.
+    track.effects.skip_frozen_block();
+    let after = harness.render_frames(LATENCY as usize);
+    assert!(
+        after.iter().all(|s| s.abs() < 1e-9),
+        "audio from before the freeze came out"
+    );
+}
+
+#[test]
+fn clearing_before_a_render_empties_a_bypassed_line() {
+    let slot = latency_slot(LATENCY);
+    slot.set_bypassed(true);
+    let track = signal_track(1, ramp);
+    track.effects.edit(|slots| slots.push(slot.clone()));
+    let harness = MixHarness::new(vec![track.clone()]);
+    harness.render_frames(1500);
+    track.clear_compensation_delays();
+    let after = harness.render_frames(LATENCY as usize);
+    assert!(
+        after.iter().all(|s| s.abs() < 1e-9),
+        "the line was not emptied"
+    );
+}
+
+#[test]
+fn a_slot_with_its_own_bypass_or_in_a_midi_chain_keeps_no_line() {
+    let bypass = EffectControl::new(
+        "Bypass".to_string(),
+        Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+        0.0,
+        1.0,
+        0.0,
+    );
+    bypass.set_meta(crate::effects::ControlMeta {
+        flags: crate::effects::ControlFlags::from_clap(clap_abi::CLAP_PARAM_IS_BYPASS),
+        ..Default::default()
+    });
+    let own = EffectSlot::new(
+        "Own".to_string(),
+        slot_with(Box::new(NoopEffectForTest), 0).source.clone(),
+        vec![bypass],
+        Box::new(NoopEffectForTest),
+        None,
+    );
+    own.store_latency(LATENCY);
+    assert!(!own.has_latency_line());
+
+    let midi = EffectChain::with_role(crate::effects::EffectRole::Midi);
+    let latent = latency_slot(LATENCY);
+    assert!(latent.has_latency_line());
+    midi.edit(|slots| slots.push(latent.clone()));
+    assert!(!latent.has_latency_line());
+    latent.store_latency(LATENCY + 10);
+    assert!(!latent.has_latency_line());
 }

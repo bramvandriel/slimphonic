@@ -38,6 +38,12 @@ impl StereoDelay {
         }
     }
 
+    /// Writes one frame.
+    pub(crate) fn push(&mut self, left: f32, right: f32) {
+        self.left.write(left);
+        self.right.write(right);
+    }
+
     /// The frame `frames_back` writes ago (1 is the newest), both channels.
     pub(crate) fn tap(&self, frames_back: usize) -> (f32, f32) {
         (

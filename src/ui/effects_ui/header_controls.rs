@@ -2,7 +2,7 @@
 
 use super::*;
 
-const CHAIN_POWER_HINT: &str = "Effects on/off. Off: the track's audio passes this chain untouched and its latency counts 0, so the other tracks' delay compensation shifts.";
+const CHAIN_POWER_HINT: &str = "Effects on/off. Off: the track's audio passes this chain untouched but keeps its delay, so nothing shifts. Remove an effect to lose its latency.";
 
 /// The chain's power pill at the right end of the heading row, in a child
 /// `Ui` bounded to the row's remaining width (a bare right-to-left layout

@@ -500,10 +500,12 @@ than two measure the first pair; a non-finite sample reads as 0.
 ## A bypassed effect keeps its latency
 
 An audio chain's latency sums (`total_latency_samples`, `latency_before_slot`, `sidechain_wait`) count every slot, bypassed
-or not; a MIDI chain still skips a bypassed slot (its bypassed notes pass undelayed). A slot with latency owns a
+or not; a MIDI chain still skips a bypassed slot (its bypassed notes pass undelayed). A slot with latency (and no own bypass parameter, outside a MIDI chain) owns a
 `LatencyLine` (`audio/latency_line.rs`, allocated on the GUI thread when the latency is stored, `EffectSlot::store_latency`),
 fed its input every block. `walk_slots` asks the line (`begin`) whether the plugin runs: Running, Fading (plugin runs while a
 3 ms crossfade moves to the line), Bypassed (plugin not called, the line's delayed input is the output), Refilling (the plugin
-runs on live input again, output stays the line's for `latency` frames, then a crossfade back). A missed plugin lock plays the
-line for the block and refills after. The host does not reset a plugin on un-bypass; the refill window discards its stale
-output. A render clears the lines first (`clear_latency_lines`).
+runs on live input again, output stays the line's for `latency` frames, then a crossfade back), Filling (a latency that
+appeared or grew while the slot was dry: the input passes dry until the line holds `latency` frames, one shift of that
+size). The plugin is reset when it runs again after Bypassed or Filling (`take_reset`). A missed plugin lock plays the
+line for the block and refills after. A latency change (`store_latency`) hands the old line's newest frames and phase to
+the new one. A render (`clear_latency_lines`) and an unfreeze (`clear_lines_pending`, with `reset_pending`) clear the lines.

@@ -477,7 +477,7 @@ conversation, not ad hoc descriptions like "the left panel":
   (latency still counted, tails ring out), and its own GUI or automation
   moving it moves the radio; it stays an automation target. Any other
   plugin is bypassed dry (`EffectSlot::passes_dry`: not called, its
-  latency dropped). `is_bypassed`/`set_bypassed` read and write
+  latency kept: a line plays its input as late as the plugin). `is_bypassed`/`set_bypassed` read and write
   whichever applies. A middle-drag pans the row; it reads the scroll area's
   real persisted id (StyleGuideAndTips section 20). A slot whose plugin
   offers a `clap.mini-curve-display/3` curve gets a full-width strip
