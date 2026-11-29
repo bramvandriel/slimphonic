@@ -882,14 +882,15 @@ fn a_box_select_with_nothing_loaded_selects_and_delete_removes_the_clips() {
 use super::freeze_links_and_expanded_rows::{double_click, open_piano_rolls};
 use crate::TrackKind;
 
-/// A synth track (row 0) whose one clip is pinned `len` beats long, in a laid-out app.
+/// A selected synth track (row 0) whose one clip is pinned `len` beats long, in a laid-out
+/// app.
 fn synth_with_clip(len: f32) -> (SlimphonicApp, egui::Context, TracksLayoutProbe) {
     let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
     let synth = app.add_track(InstrumentKind::TriadicSynth);
     place_closed_clip(&mut app, synth);
     app.tracks[synth].midi_instances[0].placement.length =
         crate::clip_placement::PlacementLength::Pinned(len);
-    app.selection = crate::Selection::None;
+    app.select_track(synth);
     let ctx = crate::fonts::context();
     let probe = layout_at(&mut app, &ctx, 1200.0);
     (app, ctx, probe)
@@ -899,7 +900,7 @@ fn synth_with_clip(len: f32) -> (SlimphonicApp, egui::Context, TracksLayoutProbe
 const GAP: f32 = 8.0;
 
 fn add_button_of(ctx: &egui::Context, app: &SlimphonicApp, row: usize) -> Option<egui::Rect> {
-    let id = super::super::lane_gestures::lane_add_probe_id(app.tracks[row].id);
+    let id = lane_add_probe_id(app.tracks[row].id);
     ctx.data(|d| d.get_temp::<egui::Rect>(id))
 }
 
@@ -922,7 +923,8 @@ fn a_lane_that_takes_clips_draws_a_plus_at_the_first_bar_line_after_its_last_cli
 
     // An empty lane has it at the lane's start.
     let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
-    app.add_track(InstrumentKind::TriadicSynth);
+    let synth = app.add_track(InstrumentKind::TriadicSynth);
+    app.select_track(synth);
     let ctx = crate::fonts::context();
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let plus = add_button_of(&ctx, &app, 0).unwrap();
@@ -967,6 +969,7 @@ fn an_automation_lane_has_the_plus_and_it_starts_what_a_double_click_starts() {
         let lane = app.add_automation_track();
         let clip = app.create_generated_automation_clip(Default::default());
         app.create_automation_instance(lane, clip, 0.0);
+        app.select_track(lane);
         let ctx = crate::fonts::context();
         layout_at(&mut app, &ctx, 1200.0);
         (app, ctx)
@@ -1003,6 +1006,11 @@ fn an_automation_lane_has_the_plus_and_it_starts_what_a_double_click_starts() {
 #[test]
 fn no_plus_on_sample_lanes_frozen_lanes_or_a_track_that_cannot_play_a_clip() {
     let (mut app, path) = populated_app();
+    let order: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+    for &id in &order {
+        let mods = crate::track_selection::ClickMods::Toggle;
+        app.selection = app.selection.click(id, mods, &order);
+    }
     let ctx = crate::fonts::context();
     let probe = layout_at(&mut app, &ctx, 1200.0);
     for (row, track) in app.tracks.iter().enumerate() {
@@ -1092,6 +1100,41 @@ fn the_lane_plus_glyph_has_the_font_of_the_add_track_label() {
         plus.height() >= font_of("+").size,
         "the square fits the glyph"
     );
+}
+
+#[test]
+fn an_unselected_lane_has_no_plus_but_a_double_click_still_places_a_clip() {
+    let (mut app, ctx, probe) = synth_with_clip(6.0);
+    app.selection = crate::Selection::None;
+    ctx.data_mut(|d| d.remove::<egui::Rect>(lane_add_probe_id(app.tracks[0].id)));
+    layout_at(&mut app, &ctx, 1200.0);
+    assert!(
+        add_button_of(&ctx, &app, 0).is_none(),
+        "no + while unselected"
+    );
+    let empty = lane_point(&view_of(&app), &probe, 0, 9.0);
+    double_click(&mut app, &ctx, empty);
+    assert_eq!(app.tracks[0].midi_instances.len(), 2);
+}
+
+#[test]
+fn every_selected_track_shows_its_plus() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let b = app.add_track(InstrumentKind::TriadicSynth);
+    let c = app.add_track(InstrumentKind::TriadicSynth);
+    app.select_track(a);
+    let order: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+    app.selection = app.selection.click(
+        app.tracks[b].id,
+        crate::track_selection::ClickMods::Toggle,
+        &order,
+    );
+    let ctx = crate::fonts::context();
+    layout_at(&mut app, &ctx, 1200.0);
+    assert!(add_button_of(&ctx, &app, a).is_some());
+    assert!(add_button_of(&ctx, &app, b).is_some());
+    assert!(add_button_of(&ctx, &app, c).is_none());
 }
 
 /// Scrolls the timeline so the first row's "+" button has `into` of its width left of the

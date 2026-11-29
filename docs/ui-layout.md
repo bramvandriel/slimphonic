@@ -288,7 +288,8 @@ conversation, not ad hoc descriptions like "the left panel":
   lane, a Sample or Recording lane, the Tempo Track or a track that cannot sound a clip) draws a
   small square "+" (the effect pane's black box with the grey outline; `lane_add_button`,
   `lane_gestures.rs`) at the first bar line after its last clip, the lane's start when empty,
-  hidden while a drag-and-drop runs or that spot is scrolled out of view; its click is the
+  shown only on a selected track and hidden while a drag-and-drop runs or that spot is scrolled
+  out of view; its click is the
   double-click on empty lane at that bar (`start_new_clip_at`, one function for both).
   A clip that lands on a track (a Browser sample, MIDI or generator, a moved or copied clip of
   any kind) focuses that track (`drop_on_track` calls `focus_track`: a multi-selection holding it

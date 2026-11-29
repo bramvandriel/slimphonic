@@ -342,8 +342,8 @@ pub(super) fn lane_add_button_rect(
 /// The lane's "+" button, drawn after the clips so it sits on top: a small square of the
 /// effect pane's "+" box (black, grey outline) after the last clip. A click does what a
 /// double-click on empty lane at its bar does (`start_new_clip_at`). Drawn where a double-click
-/// would place a clip: on Automation lanes and MIDI lanes that take clips; never while a
-/// drag-and-drop is under way, so no preview is covered.
+/// would place a clip: on Automation lanes and MIDI lanes that take clips, only on a selected
+/// track; never while a drag-and-drop is under way, so no preview is covered.
 pub(super) fn lane_add_button(
     ui: &mut egui::Ui,
     i: usize,
@@ -359,7 +359,7 @@ pub(super) fn lane_add_button(
     };
     let dragging =
         row.dragging.is_some() || row.dragging_clip_len.is_some() || row.set_drag.is_some();
-    if !places || dragging {
+    if !places || dragging || !row.selection.contains(track.id) {
         return;
     }
     let Some((rect, beat)) = lane_add_button_rect(ui, track, lane_rect, row) else {
