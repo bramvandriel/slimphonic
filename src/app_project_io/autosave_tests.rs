@@ -111,7 +111,7 @@ fn a_model_write_asks_no_plugin_for_state_and_copies_no_file() {
         let rig = Rig::new("model");
         let mut app = saved_synth(&rig);
         let wav = crate::app_samples::sample_clip_instance_tests::temp_wav("autosave", 48_000, 480);
-        let id = app.ids.fresh_sample_clip();
+        let id = app.ids.fresh(IdKind::Clip(ClipKind::Sample));
         app.sample_library.push(crate::SampleLibraryClip {
             id,
             name: "outside".to_string(),

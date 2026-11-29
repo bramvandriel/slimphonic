@@ -1439,7 +1439,7 @@ impl SlimphonicApp {
             return Some(self.tracks[idx].id);
         }
         let send = bus.sends_to_hardware();
-        let id = self.ids.next_track_id;
+        let id = self.ids.fresh(crate::app_state::IdKind::Track);
         let mut order = self.track_order();
         let subtree = crate::track_hierarchy::subtree(&self.tracks, bus_id);
         let at = order

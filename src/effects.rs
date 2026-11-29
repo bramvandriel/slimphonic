@@ -891,11 +891,9 @@ pub struct EffectSlot {
     pub missing: Option<Arc<crate::missing_plugin::MissingPlugin>>,
 }
 
-static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
-
 /// An id no slot has: for a copy built through `rebuild_effect_slot`.
 pub fn fresh_effect_id() -> u64 {
-    NEXT_EFFECT_ID.fetch_add(1, Ordering::Relaxed)
+    crate::app_state::fresh_id(crate::app_state::IdKind::Effect)
 }
 
 /// `EffectSlot::own_bypass` when the plugin has none.
@@ -1013,8 +1011,9 @@ impl EffectSlot {
 
     /// Gives a slot fresh from `new` the id of the one it replaces, as
     /// undo bringing a removed slot back does, so everything naming that
-    /// slot by id finds it again. Ids come from one counter that never
-    /// goes back, so a reused one is never another live slot's.
+    /// slot by id finds it again (or a project load gives it its saved id).
+    /// Ids come from one source that never repeats one, so a reused one is
+    /// never another live slot's.
     pub fn reuse_id(slot: &mut Arc<Self>, id: u64) {
         Arc::get_mut(slot)
             .expect("a slot fresh from `EffectSlot::new`, held nowhere else")

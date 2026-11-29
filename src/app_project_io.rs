@@ -1,7 +1,7 @@
 //! Project file I/O (new/open/save) plus the sample-folder housekeeping
 //! that runs as part of saving.
 
-use crate::app_state::{AutosaveState, SaveTier, Severity, StateOwner};
+use crate::app_state::{AutosaveState, IdKind, LoadedIds, SaveTier, Severity, StateOwner};
 use crate::app_undo::RemovedEffect;
 use crate::lane_owner::LaneOwner;
 use crate::load_safety::LoadWarnings;
@@ -12,6 +12,7 @@ use crate::platform::fs::Durability;
 use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::time_signature::TimeSignature;
+use crate::ClipKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -888,6 +889,7 @@ impl SlimphonicApp {
         // just the last one (see load_safety.rs's own doc comment).
         let mut warnings = LoadWarnings::default();
         let mut audit = PlacementAudit::default();
+        let mut loaded_ids = LoadedIds::default();
 
         self.clear_previous_project();
         let tracked = self.save.parked_samples.len();
@@ -955,7 +957,7 @@ impl SlimphonicApp {
         self.master_pan = project_file.master_pan;
 
         for mld in project_file.midi_library {
-            self.ids.raise_midi_clip_past(mld.id);
+            self.ids.claim(IdKind::Clip(ClipKind::Midi), mld.id);
             let abs = dir.join(&mld.midi_file);
             let automation_lanes_data = mld.automation_lanes;
             let note_expressions_data = mld.note_expressions;
@@ -1035,7 +1037,13 @@ impl SlimphonicApp {
                                 &mut audit,
                                 &what,
                             )?;
-                            let id = self.ids.fresh_automation_instance();
+                            let id = loaded_ids.adopt(
+                                &self.ids,
+                                IdKind::Instance(ClipKind::Automation),
+                                ad.id,
+                                &what,
+                                &mut warnings,
+                            );
                             Some(AutomationClipInstance {
                                 id,
                                 clip_id: ad.clip_id,
@@ -1076,7 +1084,7 @@ impl SlimphonicApp {
         }
 
         for sld in project_file.sample_library {
-            self.ids.raise_sample_clip_past(sld.id);
+            self.ids.claim(IdKind::Clip(ClipKind::Sample), sld.id);
             let abs_path = dir.join(sld.path);
             let color_override = color_from_data(sld.color, &sld.name, &mut warnings);
             let tempo_bpm = match sld.tempo_bpm {
@@ -1130,7 +1138,7 @@ impl SlimphonicApp {
         }
 
         for ald in project_file.automation_library {
-            self.ids.raise_automation_clip_past(ald.id);
+            self.ids.claim(IdKind::Clip(ClipKind::Automation), ald.id);
             let domain = ald
                 .domain
                 .as_deref()
@@ -1244,16 +1252,9 @@ impl SlimphonicApp {
             self.automation_library.push(clip);
         }
 
-        // Every cross-reference names a track by its saved id. A track
-        // keeps that id unless this session already used it (per-id state
-        // such as takes, held keys and editor windows must never carry
-        // over from the previous project) or another track in the file
-        // claimed it first; then it gets a fresh one, and `track_ids` maps
-        // the saved id to it.
-        let first_unused_id = self.ids.next_track_id;
-        if let Some(max_saved) = project_file.tracks.iter().map(|t| t.id).max() {
-            self.ids.raise_track_past(max_saved);
-        }
+        // Every cross-reference names a track by its saved id, which the track keeps. Another
+        // track in the file that claimed it first leaves this one a new id; `track_ids` maps
+        // the saved id to the first.
         let mut track_ids: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
         // The hierarchy names tracks that may not exist yet while loading;
         // recorded here (saved ids) and resolved once every track exists.
@@ -1282,19 +1283,15 @@ impl SlimphonicApp {
 
         for td in project_file.tracks {
             let audio_input_data = td.audio_input;
-            let idx = if td.id >= first_unused_id && !track_ids.contains_key(&td.id) {
-                self.add_track_with_id(td.name, td.id)
-            } else {
-                if track_ids.contains_key(&td.id) {
-                    warnings.push(format!(
-                        "track {}: its id {} was already taken by another track; references to it go to the first",
-                        pending_hierarchy.len() + 1,
-                        td.id
-                    ));
-                }
-                self.add_track_with_name(td.name)
-            };
-            track_ids.entry(td.id).or_insert(self.tracks[idx].id);
+            let id = loaded_ids.adopt(
+                &self.ids,
+                IdKind::Track,
+                Some(td.id),
+                &format!("track {}", pending_hierarchy.len() + 1),
+                &mut warnings,
+            );
+            let idx = self.add_track_with_id(td.name, id);
+            track_ids.entry(td.id).or_insert(id);
             pending_hierarchy.push((idx, td.parent_id, td.linked_to));
             pending_ropes.push((idx, td.returns_from, td.latency_measured_for));
             self.tracks[idx].latency_base_frames = td
@@ -1524,7 +1521,13 @@ impl SlimphonicApp {
                 else {
                     continue;
                 };
-                let id = self.ids.fresh_midi_instance();
+                let id = loaded_ids.adopt(
+                    &self.ids,
+                    IdKind::Instance(ClipKind::Midi),
+                    mid.id,
+                    &format!("track {}, MIDI clip placement", idx + 1),
+                    &mut warnings,
+                );
                 track.midi_instances.push(MidiClipInstance {
                     id,
                     midi_id: mid.midi_id,
@@ -1554,7 +1557,13 @@ impl SlimphonicApp {
                 else {
                     continue;
                 };
-                let id = self.ids.fresh_sample_instance();
+                let id = loaded_ids.adopt(
+                    &self.ids,
+                    IdKind::Instance(ClipKind::Sample),
+                    sd.id,
+                    &format!("track {}, sample clip placement", idx + 1),
+                    &mut warnings,
+                );
                 let (fade_in, fade_out, gain_db, invalid) = sample_clip_fields_from_data(&sd);
                 invalid_clip_fields += usize::from(invalid);
                 let (stretch, repaired) = stretch_from_data(sd.stretch);
@@ -1606,7 +1615,13 @@ impl SlimphonicApp {
                 else {
                     continue;
                 };
-                let id = self.ids.fresh_automation_instance();
+                let id = loaded_ids.adopt(
+                    &self.ids,
+                    IdKind::Instance(ClipKind::Automation),
+                    ad.id,
+                    &format!("track {}, automation clip placement", idx + 1),
+                    &mut warnings,
+                );
                 track.automation_instances.push(AutomationClipInstance {
                     id,
                     clip_id: ad.clip_id,
@@ -1632,9 +1647,20 @@ impl SlimphonicApp {
                     };
                     chain.set_enabled(!off);
                     for effect_data in slots {
-                        let Some(slot) =
-                            self.load_effect_onto_chain(chain, effect_data, &dir, &mut warnings)
-                        else {
+                        let id = loaded_ids.adopt(
+                            &self.ids,
+                            IdKind::Effect,
+                            effect_data.id,
+                            &format!("effect {}", effect_data.plugin.display_name),
+                            &mut warnings,
+                        );
+                        let Some(slot) = self.load_effect_onto_chain(
+                            chain,
+                            effect_data,
+                            id,
+                            &dir,
+                            &mut warnings,
+                        ) else {
                             continue;
                         };
                         saved_bases
@@ -1725,9 +1751,20 @@ impl SlimphonicApp {
             let master_effects = audio.master_effects.clone();
             master_effects.set_enabled(!project_file.master_effects_off);
             for effect_data in &project_file.master_effects {
-                if let Some(slot) =
-                    self.load_effect_onto_chain(&master_effects, effect_data, &dir, &mut warnings)
-                {
+                let id = loaded_ids.adopt(
+                    &self.ids,
+                    IdKind::Effect,
+                    effect_data.id,
+                    &format!("master effect {}", effect_data.plugin.display_name),
+                    &mut warnings,
+                );
+                if let Some(slot) = self.load_effect_onto_chain(
+                    &master_effects,
+                    effect_data,
+                    id,
+                    &dir,
+                    &mut warnings,
+                ) {
                     saved_bases.push((slot.controls.clone(), effect_data.plugin.params.clone()));
                     if let Some(source) = effect_data.midi_source_track_id {
                         pending_midi_sources.push((slot.clone(), source));
@@ -1912,7 +1949,12 @@ impl SlimphonicApp {
             }
         }
 
-        self.load_tempo_row(project_file.tempo_row, &mut warnings, &mut audit);
+        self.load_tempo_row(
+            project_file.tempo_row,
+            &mut loaded_ids,
+            &mut warnings,
+            &mut audit,
+        );
         self.drop_misplaced_automation(&mut warnings);
         self.drop_overlong_placements(&mut warnings, &mut audit);
         self.pin_generated_instance_trims();
@@ -1954,6 +1996,7 @@ impl SlimphonicApp {
     fn load_tempo_row(
         &mut self,
         data: Option<project::TempoRowData>,
+        loaded_ids: &mut LoadedIds,
         warnings: &mut LoadWarnings,
         audit: &mut PlacementAudit,
     ) {
@@ -1980,7 +2023,13 @@ impl SlimphonicApp {
             let Some(placement) = placement_from_data(ad.placement, warnings, audit, &what) else {
                 continue;
             };
-            let id = self.ids.fresh_automation_instance();
+            let id = loaded_ids.adopt(
+                &self.ids,
+                IdKind::Instance(ClipKind::Automation),
+                ad.id,
+                &what,
+                warnings,
+            );
             self.tempo_row.instances.push(AutomationClipInstance {
                 id,
                 clip_id: ad.clip_id,
@@ -2449,6 +2498,7 @@ impl SlimphonicApp {
                         .instances
                         .iter()
                         .map(|inst| project::AutomationInstanceData {
+                            id: Some(inst.id),
                             clip_id: inst.clip_id,
                             placement: placement_to_data(&inst.placement),
                         })
@@ -2540,6 +2590,7 @@ impl SlimphonicApp {
                 .snapshot()
                 .iter()
                 .map(|slot| project::EffectSlotData {
+                    id: Some(slot.id),
                     plugin: match &slot.missing {
                         Some(missing) => {
                             missing_to_data(w, &dir, missing, StateOwner::Effect(slot.id))
@@ -2572,6 +2623,7 @@ impl SlimphonicApp {
                 .midi_instances
                 .iter()
                 .map(|inst| project::MidiInstanceData {
+                    id: Some(inst.id),
                     midi_id: inst.midi_id,
                     placement: placement_to_data(&inst.placement),
                 })
@@ -2580,6 +2632,7 @@ impl SlimphonicApp {
                 .sample_instances
                 .iter()
                 .map(|inst| project::SampleInstanceData {
+                    id: Some(inst.id),
                     sample_id: inst.sample_id,
                     placement: placement_to_data(&inst.placement),
                     fade_in: clip_fade_to_data(&inst.fade_in),
@@ -2592,6 +2645,7 @@ impl SlimphonicApp {
                 .automation_instances
                 .iter()
                 .map(|inst| project::AutomationInstanceData {
+                    id: Some(inst.id),
                     clip_id: inst.clip_id,
                     placement: placement_to_data(&inst.placement),
                 })
@@ -2714,6 +2768,7 @@ impl SlimphonicApp {
                         .instances
                         .iter()
                         .map(|inst| project::AutomationInstanceData {
+                            id: Some(inst.id),
                             clip_id: inst.clip_id,
                             placement: placement_to_data(&inst.placement),
                         })
@@ -3178,6 +3233,8 @@ mod save_as_tests;
 #[cfg(test)]
 mod clap_state_project_tests;
 
+#[cfg(test)]
+mod collaboration_id_tests;
 #[cfg(test)]
 mod track_id_tests;
 

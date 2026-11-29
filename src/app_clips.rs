@@ -10,6 +10,7 @@
 //! `place_clip`/`remove_clip_instance`/`finish_duplicate_clip_instance`,
 //! each one `match` that picks the kind's own entry point.
 
+use crate::app_state::IdKind;
 use crate::automation::AutomationLibraryClip;
 use crate::clip_placement::{
     resize_placement, resize_placement_on_map, InstanceDragState, PlacedClip, Placement,
@@ -518,15 +519,15 @@ impl SlimphonicApp {
             let new_id = match &mut copy {
                 ClipInstanceCopy::Midi(c) => {
                     c.placement.start_beat = start;
-                    self.ids.next_midi_instance_id
+                    self.ids.peek(IdKind::Instance(ClipKind::Midi))
                 }
                 ClipInstanceCopy::Sample(c) => {
                     c.placement.start_beat = start;
-                    self.ids.next_sample_instance_id
+                    self.ids.peek(IdKind::Instance(ClipKind::Sample))
                 }
                 ClipInstanceCopy::Automation(c) => {
                     c.placement.start_beat = start;
-                    self.ids.next_automation_instance_id
+                    self.ids.peek(IdKind::Instance(ClipKind::Automation))
                 }
             };
             self.finish_duplicate_clip_instance(&LaneOwner::Track(track_idx), new_id, copy);
@@ -1081,9 +1082,9 @@ impl SlimphonicApp {
     /// The id the next new placement of `kind` gets.
     fn next_instance_id(&self, kind: ClipKind) -> u64 {
         match kind {
-            ClipKind::Midi => self.ids.next_midi_instance_id,
-            ClipKind::Sample => self.ids.next_sample_instance_id,
-            ClipKind::Automation => self.ids.next_automation_instance_id,
+            ClipKind::Midi => self.ids.peek(IdKind::Instance(ClipKind::Midi)),
+            ClipKind::Sample => self.ids.peek(IdKind::Instance(ClipKind::Sample)),
+            ClipKind::Automation => self.ids.peek(IdKind::Instance(ClipKind::Automation)),
         }
     }
 
@@ -1376,17 +1377,17 @@ impl SlimphonicApp {
         let beats_per_bar = self.bar_beats();
         let (new_id, start, length) = match &copy {
             ClipInstanceCopy::Midi(c) => (
-                self.ids.next_midi_instance_id,
+                self.ids.peek(IdKind::Instance(ClipKind::Midi)),
                 c.placement.start_beat,
                 c.effective_length(&self.midi_library, beats_per_bar),
             ),
             ClipInstanceCopy::Sample(c) => (
-                self.ids.next_sample_instance_id,
+                self.ids.peek(IdKind::Instance(ClipKind::Sample)),
                 c.placement.start_beat,
                 c.length_beats(&self.sample_library, &self.played_map()),
             ),
             ClipInstanceCopy::Automation(c) => (
-                self.ids.next_automation_instance_id,
+                self.ids.peek(IdKind::Instance(ClipKind::Automation)),
                 c.placement.start_beat,
                 c.effective_length(&self.automation_library),
             ),
@@ -1665,19 +1666,18 @@ impl SlimphonicApp {
 
     /// Finishes a Ctrl+drag duplicate: `dup` is a clone whose `new_id`
     /// was predicted before the row loop borrowed `self.tracks`; this
-    /// bumps `next_id` past it and inserts it.
+    /// claims it and inserts it.
     pub(crate) fn finish_duplicate_placed_clip<T: PlacedClip>(
         &mut self,
         list: for<'a> fn(&'a mut Self, &LaneOwner) -> Option<&'a mut Vec<T>>,
-        next_id: fn(&mut Self) -> &mut u64,
+        kind: ClipKind,
         owner: &LaneOwner,
         new_id: u64,
         mut dup: T,
     ) {
         self.push_app_undo();
         dup.set_id(new_id);
-        let counter = next_id(self);
-        *counter = (*counter).max(new_id + 1);
+        self.ids.claim(IdKind::Instance(kind), new_id);
         if let Some(l) = list(self, owner) {
             l.push(dup);
         }
@@ -1850,10 +1850,10 @@ mod clip_kind_dispatch_tests {
         let copy = app.tracks[sample_track]
             .clip_instance_copy(ClipKind::Sample, original)
             .unwrap();
-        let new_id = app.ids.next_sample_instance_id;
+        let new_id = app.ids.peek(IdKind::Instance(ClipKind::Sample));
         app.finish_duplicate_clip_instance(&LaneOwner::Track(sample_track), new_id, copy);
         assert_eq!(app.tracks[sample_track].sample_instances.len(), 3);
-        assert!(app.ids.next_sample_instance_id > new_id);
+        assert!(app.ids.peek(IdKind::Instance(ClipKind::Sample)) > new_id);
 
         app.remove_clip_instance(&LaneOwner::Track(sample_track), ClipKind::Sample, original);
         let remaining = &app.tracks[sample_track].sample_instances;

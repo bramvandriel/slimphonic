@@ -450,6 +450,10 @@ pub struct PluginData {
 /// One effect in a chain.
 #[derive(Serialize, Deserialize)]
 pub struct EffectSlotData {
+    /// The slot's id, which names its state file; absent in a file saved before slots had
+    /// ids: one is assigned at load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     pub plugin: PluginData,
     pub bypassed: bool,
     /// The sidechain source's track id.
@@ -623,6 +627,9 @@ pub struct PlacementData {
 /// see `SampleClipInstance` on the Rust-side model this mirrors.
 #[derive(Serialize, Deserialize)]
 pub struct SampleInstanceData {
+    /// The placement's id; absent in a file saved before placements had ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     pub sample_id: u64,
     pub placement: PlacementData,
     pub fade_in: ClipFadeData,
@@ -1017,6 +1024,9 @@ pub struct MidiAutomationLaneData {
 /// trimmed window of the notes it plays.
 #[derive(Serialize, Deserialize)]
 pub struct MidiInstanceData {
+    /// The placement's id; absent in a file saved before placements had ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     pub midi_id: u64,
     pub placement: PlacementData,
 }
@@ -1091,6 +1101,9 @@ pub struct AutomationPointData {
 /// (or inside a MIDI clip's own automation lane).
 #[derive(Serialize, Deserialize)]
 pub struct AutomationInstanceData {
+    /// The placement's id; absent in a file saved before placements had ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     pub clip_id: u64,
     pub placement: PlacementData,
 }
@@ -2209,6 +2222,7 @@ mod tests {
                 automation_lanes: vec![MidiAutomationLaneData {
                     target: MidiAutomationTargetData::Cc { number: 74 },
                     instances: vec![AutomationInstanceData {
+                        id: None,
                         clip_id: 1,
                         placement: PlacementData {
                             start_beat: 0.0,
@@ -2273,6 +2287,7 @@ mod tests {
                     solo: false,
                     kind: "instrument".to_string(),
                     midi_instances: vec![MidiInstanceData {
+                        id: None,
                         midi_id: 1,
                         placement: PlacementData {
                             start_beat: 0.0,
@@ -2281,6 +2296,7 @@ mod tests {
                         },
                     }],
                     sample_instances: vec![SampleInstanceData {
+                        id: None,
                         sample_id: 1,
                         placement: PlacementData {
                             start_beat: 8.0,
@@ -2368,6 +2384,7 @@ mod tests {
                         param_index: 0,
                     }],
                     automation_instances: vec![AutomationInstanceData {
+                        id: None,
                         clip_id: 1,
                         placement: PlacementData {
                             start_beat: 0.0,
@@ -2692,6 +2709,7 @@ mod tests {
     #[test]
     fn effect_slot_data_vst3_round_trips() {
         let slot = EffectSlotData {
+            id: None,
             plugin: PluginData {
                 source: PluginSourceData::Vst3 {
                     so_path:

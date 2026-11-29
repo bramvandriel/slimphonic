@@ -509,7 +509,7 @@ enum ClipRef {
 }
 
 /// Which instance list a dragged placement came from.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum ClipKind {
     Midi,
     Sample,
@@ -1479,7 +1479,7 @@ struct SlimphonicApp {
     effects_pane_track_id: Option<u64>,
     /// Which effect slot is selected in the MIDI and audio effects pane
     /// (`EffectSlot::id`, globally unique — see `effects.rs`'s
-    /// `NEXT_EFFECT_ID`). Single click selects, double click opens the
+    /// `fresh_effect_id`). Single click selects, double click opens the
     /// editor; kept as real app state, not `ui.memory()`, so a future
     /// keyboard-driven workflow has something durable to act on.
     selected_effect_slot: Option<u64>,

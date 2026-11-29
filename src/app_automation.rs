@@ -2,12 +2,14 @@
 //! (track-bound clips and a MIDI clip's clip-bound lanes), plus resolving
 //! both into the audio thread's flattened shapes every frame.
 
+use crate::app_state::IdKind;
 use crate::automation::{ClipDomain, ClipMode};
 use crate::editor_window::EditorWindow;
 use crate::lane_owner::LaneOwner;
 use crate::names::make_unique_name;
 use crate::ui::automation_ui;
 use crate::ui::tracks::{AutomationPointEdit, EraserHit, LaneAction};
+use crate::ClipKind;
 use crate::{
     automation, midi_clip, AutomationClipInstance, ClipRef, DragPayload, SlimphonicApp, TrackKind,
 };
@@ -40,7 +42,7 @@ impl SlimphonicApp {
         points: Vec<automation::AutomationPoint>,
         length_beats: f32,
     ) -> u64 {
-        let id = self.ids.fresh_automation_clip();
+        let id = self.ids.fresh(IdKind::Clip(ClipKind::Automation));
         let mut clip = automation::AutomationLibraryClip::new(
             id,
             format!("Automation {}", id + 1),
@@ -61,7 +63,7 @@ impl SlimphonicApp {
         &mut self,
         lfo: automation::lfo::LfoGenerator,
     ) -> u64 {
-        let id = self.ids.fresh_automation_clip();
+        let id = self.ids.fresh(IdKind::Clip(ClipKind::Automation));
         let name = (1u32..)
             .map(|n| format!("LFO-macher {n}"))
             .find(|candidate| self.automation_library.iter().all(|c| &c.name != candidate))
@@ -327,7 +329,7 @@ impl SlimphonicApp {
     ) {
         // No editor opens: it would close the piano roll this lane lives in.
         let clip_id = self.push_library_automation_clip(Vec::new(), length_beats);
-        let instance_id = self.ids.fresh_automation_instance();
+        let instance_id = self.ids.fresh(IdKind::Instance(ClipKind::Automation));
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
             let lane = clip.lane_mut_or_insert(target);
             lane.instances.push(AutomationClipInstance {
@@ -487,7 +489,7 @@ impl SlimphonicApp {
                 .flatten();
             match dup {
                 Some(dup) => {
-                    let new_id = self.ids.next_automation_instance_id;
+                    let new_id = self.ids.peek(IdKind::Instance(ClipKind::Automation));
                     self.finish_duplicate_automation_instance(owner, new_id, dup);
                 }
                 None => self.push_app_undo(),
@@ -897,7 +899,7 @@ impl SlimphonicApp {
     ) {
         self.finish_duplicate_placed_clip(
             Self::instances_mut,
-            |app| &mut app.ids.next_automation_instance_id,
+            ClipKind::Automation,
             owner,
             new_id,
             dup,

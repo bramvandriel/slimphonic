@@ -96,10 +96,3 @@ fn a_claim_on_an_instrument_track_loads() {
     app.open_project(dir.0.clone()).expect("opens");
     assert_eq!(app.tracks[0].midi_claims.len(), 1);
 }
-
-#[test]
-fn a_track_id_at_the_top_of_u64_does_not_overflow_the_next_id() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-    app.add_track_unpublished("Edge".to_string(), u64::MAX);
-    assert_eq!(app.ids.next_track_id, u64::MAX);
-}

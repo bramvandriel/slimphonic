@@ -1192,7 +1192,6 @@ impl SlimphonicApp {
         };
 
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
-        let mut max_id = self.ids.next_track_id;
         let mut pending_input_reconnects: Vec<usize> = Vec::new();
         // (track index, slot to instantiate, its saved state), loaded once
         // `self.tracks` is back in place.
@@ -1201,7 +1200,6 @@ impl SlimphonicApp {
         let mut pending_chains: Vec<(usize, [ChainSnap; 2])> = Vec::new();
         let mut tracks: Vec<Track> = Vec::with_capacity(snapshot.tracks.len());
         for cs in snapshot.tracks {
-            max_id = max_id.max(cs.id + 1);
             let idx = tracks.len();
             let mut track = match old_tracks.remove(&cs.id) {
                 Some(mut track) => {
@@ -1294,7 +1292,6 @@ impl SlimphonicApp {
             tracks.push(track);
         }
         self.tracks = tracks;
-        self.ids.next_track_id = max_id;
 
         // Tracks the snapshot doesn't have: their editor closes now (plugin
         // GUI before companion window) and the `Track` itself is dropped a
@@ -1424,15 +1421,6 @@ impl SlimphonicApp {
         self.selection.retain(|id| ids.contains(&id));
         self.renames.track_rename.finish();
 
-        for track in &self.tracks {
-            for inst in &track.midi_instances {
-                self.ids.raise_midi_instance_past(inst.id);
-            }
-        }
-
-        for clip in &snapshot.midi_library {
-            self.ids.raise_midi_clip_past(clip.id);
-        }
         let mut midi_library = snapshot.midi_library;
         keep_histories_of_unchanged(
             &mut self.midi_library,
@@ -1446,26 +1434,8 @@ impl SlimphonicApp {
         carry_view_state_over(&self.midi_library, &mut midi_library);
         self.midi_library = midi_library;
 
-        for track in &self.tracks {
-            for inst in &track.sample_instances {
-                self.ids.raise_sample_instance_past(inst.id);
-            }
-        }
-
-        for clip in &snapshot.sample_library {
-            self.ids.raise_sample_clip_past(clip.id);
-        }
         self.sample_library = snapshot.sample_library;
 
-        for track in &self.tracks {
-            for inst in &track.automation_instances {
-                self.ids.raise_automation_instance_past(inst.id);
-            }
-        }
-
-        for clip in &snapshot.automation_library {
-            self.ids.raise_automation_clip_past(clip.id);
-        }
         let mut automation_library = snapshot.automation_library;
         keep_histories_of_unchanged(
             &mut self.automation_library,
@@ -1478,9 +1448,6 @@ impl SlimphonicApp {
         );
         self.automation_library = automation_library;
         (self.tempo_row.instances, self.tempo_row.height) = snapshot.tempo_row;
-        for inst in &self.tempo_row.instances {
-            self.ids.raise_automation_instance_past(inst.id);
-        }
 
         for idx in pending_input_reconnects {
             self.reconnect_track_input(idx);

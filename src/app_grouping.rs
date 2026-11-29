@@ -245,7 +245,7 @@ impl SlimphonicApp {
         if ids.is_empty() {
             return None;
         }
-        let group_id = self.ids.next_track_id;
+        let group_id = self.ids.fresh(crate::app_state::IdKind::Track);
         let edit = match track_hierarchy::plan_group(&self.tracks, ids, group_id) {
             Ok(edit) => edit,
             Err(refusal) => {
@@ -351,7 +351,7 @@ impl SlimphonicApp {
 
     fn add_automation_child(&mut self, parent: Option<u64>, select: bool) -> u64 {
         let kind = parent.and_then(|p| self.kind_of(p));
-        let id = self.ids.next_track_id;
+        let id = self.ids.fresh(crate::app_state::IdKind::Track);
         // The order with the new track right after `parent`'s subtree.
         let mut order = self.track_order();
         let at = match parent {

@@ -93,15 +93,15 @@ fn ids_hierarchy_and_routes_round_trip_by_id_after_a_reorder() {
         assert_eq!(fresh_ids, saved_ids);
         let next = fresh.add_track_with_name("new".to_string());
         assert!(
-            saved_ids.iter().all(|id| *id < fresh.tracks[next].id),
-            "the allocator stays above every loaded id"
+            !saved_ids.contains(&fresh.tracks[next].id),
+            "a new track never takes a loaded id"
         );
 
-        // Reopened in the session that made it: its ids are taken, so
-        // the tracks get fresh ones and every reference follows.
+        // Reopened in the session that made it: no track is renumbered.
         app.open_project(dir.clone()).expect("reopen");
         assert_same_structure(&app);
-        assert!(app.tracks.iter().all(|t| !saved_ids.contains(&t.id)));
+        let reopened_ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+        assert_eq!(reopened_ids, saved_ids);
 
         std::fs::remove_dir_all(&dir).ok();
     });
@@ -297,13 +297,6 @@ fn a_link_to_a_missing_track_is_reported() {
         assert!(msg.contains("it was linked to doesn't exist"), "{msg}");
         std::fs::remove_dir_all(&dir).ok();
     });
-}
-
-#[test]
-fn the_largest_saved_track_id_does_not_overflow_the_allocator() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-    app.add_track_with_id("Huge".to_string(), u64::MAX);
-    assert_eq!(app.ids.next_track_id, u64::MAX);
 }
 
 #[test]

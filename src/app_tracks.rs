@@ -1272,7 +1272,7 @@ impl SlimphonicApp {
         at: Option<usize>,
     ) -> Option<(Arc<effects::EffectSlot>, bool)> {
         let display_name = source.shown_name(display_name);
-        match self.try_load_effect(chain, source, display_name, saved_state, at) {
+        match self.try_load_effect(chain, source, display_name, saved_state, at, None) {
             Ok(loaded) => Some(loaded),
             Err(EffectLoadFailure::ChainFull) => None,
             Err(EffectLoadFailure::Failed(e)) => {
@@ -1292,6 +1292,7 @@ impl SlimphonicApp {
         display_name: &str,
         saved_state: Option<&SavedPluginState>,
         at: Option<usize>,
+        id: Option<u64>,
     ) -> Result<(Arc<effects::EffectSlot>, bool), EffectLoadFailure> {
         let display_name = source.shown_name(display_name);
         if chain.snapshot().len() >= effects::MAX_CHAIN_LEN {
@@ -1301,9 +1302,12 @@ impl SlimphonicApp {
             ));
             return Err(EffectLoadFailure::ChainFull);
         }
-        let (slot, state_refused) = self
+        let (mut slot, state_refused) = self
             .instantiate_effect_slot(source, display_name, saved_state, chain.role())
             .map_err(EffectLoadFailure::Failed)?;
+        if let Some(id) = id {
+            effects::EffectSlot::reuse_id(&mut slot, id);
+        }
         if let Some(track) = self.track_of_chain(chain) {
             Self::keep_for_incoming(&track.track, source, &self.web_catalog.prefs);
         }
@@ -1651,11 +1655,12 @@ impl SlimphonicApp {
     /// paths share the chain-length guard, tap opt-in and source tagging. A
     /// missing plugin is a status message, not a failed project load.
     /// `project_dir` resolves the slot's own `state_path`, if any; a saved
-    /// state the plugin refuses is one of the load's `warnings`.
+    /// state the plugin refuses is one of the load's `warnings`. The slot takes `id`, its saved one.
     pub(crate) fn load_effect_onto_chain(
         &mut self,
         chain: &effects::EffectChain,
         data: &project::EffectSlotData,
+        id: u64,
         project_dir: &Path,
         warnings: &mut crate::load_safety::LoadWarnings,
     ) -> Option<Arc<effects::EffectSlot>> {
@@ -1680,6 +1685,7 @@ impl SlimphonicApp {
                 &plugin.display_name,
                 saved_state.as_ref(),
                 None,
+                Some(id),
             )
         };
         let (slot, state_refused) = match attempt {
@@ -1702,7 +1708,8 @@ impl SlimphonicApp {
                     plugin.display_name,
                     missing.reason.describe()
                 ));
-                let slot = Self::missing_effect_slot(Arc::new(missing));
+                let mut slot = Self::missing_effect_slot(Arc::new(missing));
+                effects::EffectSlot::reuse_id(&mut slot, id);
                 slot.set_bypassed(data.bypassed);
                 chain.edit(|slots| slots.push(slot.clone()));
                 self.remember_loaded_state_path(StateOwner::Effect(slot.id), &source, plugin);
@@ -1798,15 +1805,13 @@ impl SlimphonicApp {
     /// A new empty track named exactly `name`; the primitive `add_track`,
     /// project-open and undo restore build on.
     pub(crate) fn add_track_with_name(&mut self, name: String) -> usize {
-        let id = self.ids.next_track_id;
+        let id = self.ids.fresh(crate::app_state::IdKind::Track);
         self.add_track_with_id(name, id)
     }
 
-    /// `add_track_with_name` with a given id (a project's saved one); the
-    /// allocator stays above it.
+    /// `add_track_with_name` with a given id (a project's saved one, or one made for it).
     pub(crate) fn add_track_with_id(&mut self, name: String, id: u64) -> usize {
         let idx = self.tracks.len();
-        self.ids.raise_track_past(id);
         let track = match &self.audio {
             Some(engine) => engine.add_track(id),
             None => audio::TrackHandle::new(id),
@@ -1820,7 +1825,6 @@ impl SlimphonicApp {
     /// both at once (`publish_track_list`).
     pub(crate) fn add_track_unpublished(&mut self, name: String, id: u64) -> usize {
         let idx = self.tracks.len();
-        self.ids.raise_track_past(id);
         let track = match &self.audio {
             Some(engine) => engine.new_track_handle(id),
             None => audio::TrackHandle::new(id),

@@ -1,8 +1,10 @@
 //! Sample clip/instance lifecycle (`SampleLibraryClip`/
 //! `SampleClipInstance`), plus the Sampler/Recorder loading paths.
 
+use crate::app_state::IdKind;
 use crate::lane_owner::LaneOwner;
 use crate::lock::LockIgnorePoison;
+use crate::ClipKind;
 use std::path::Path;
 
 use crate::load_safety::LoadWarnings;
@@ -144,7 +146,7 @@ impl SlimphonicApp {
         start_beat: f32,
     ) {
         let start_beat = start_beat.max(0.0);
-        let id = self.ids.fresh_sample_instance();
+        let id = self.ids.fresh(IdKind::Instance(ClipKind::Sample));
         if let Some(track) = self.tracks.get_mut(track_idx) {
             track.sample_instances.push(SampleClipInstance {
                 id,
@@ -299,7 +301,7 @@ impl SlimphonicApp {
             self.sample_library.iter().any(|c| c.name == n)
         })
         .unwrap_or(desired);
-        let id = self.ids.fresh_sample_clip();
+        let id = self.ids.fresh(IdKind::Clip(ClipKind::Sample));
         self.sample_library.push(SampleLibraryClip {
             id,
             name,
@@ -677,7 +679,7 @@ impl SlimphonicApp {
     ) {
         self.finish_duplicate_placed_clip(
             Self::sample_instances_mut,
-            |app| &mut app.ids.next_sample_instance_id,
+            ClipKind::Sample,
             &LaneOwner::Track(track_idx),
             new_id,
             dup,
@@ -1522,7 +1524,7 @@ pub(crate) mod sample_clip_instance_tests {
 
         let mut dup = original.clone();
         dup.start_beat = 10.0; // as if the drag had already moved the copy before drop
-        let new_id = app.ids.next_sample_instance_id;
+        let new_id = app.ids.peek(IdKind::Instance(ClipKind::Sample));
         app.finish_duplicate_sample_instance(idx, new_id, dup);
 
         assert_eq!(
@@ -1541,8 +1543,8 @@ pub(crate) mod sample_clip_instance_tests {
             .expect("expected the duplicate at the predicted id");
         assert_eq!(copy.start_beat, 10.0);
         assert!(
-            app.ids.next_sample_instance_id > new_id,
-            "the id counter must have moved past the predicted id"
+            app.ids.peek(IdKind::Instance(ClipKind::Sample)) != new_id,
+            "the predicted id is taken: the next placement gets another"
         );
 
         std::fs::remove_file(&path).ok();
@@ -1596,7 +1598,7 @@ pub(crate) mod sample_clip_instance_tests {
     fn duplicating_a_sample_clip_puts_the_copy_on_top() {
         let (mut app, idx, path, order) = two_clips("stack_duplicate");
         let copy = app.tracks[idx].sample_instances[0].clone();
-        let new_id = app.ids.next_sample_instance_id;
+        let new_id = app.ids.peek(IdKind::Instance(ClipKind::Sample));
         app.finish_duplicate_sample_instance(idx, new_id, copy);
         assert_eq!(ids(&app, idx), vec![order[0], order[1], new_id]);
         std::fs::remove_file(&path).ok();

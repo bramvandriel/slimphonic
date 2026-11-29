@@ -7,7 +7,9 @@
 //! (`audio_backend::pulse_input::PulseInputBackend` today), so a backend
 //! swap doesn't touch the UI.
 
+use crate::app_state::IdKind;
 use crate::one_shot::{JobPoll, OneShot};
+use crate::ClipKind;
 use std::sync::Arc;
 
 use crate::app_bus_hardware::PORT_LIST_LIFETIME;
@@ -1748,7 +1750,7 @@ impl SlimphonicApp {
         };
         let trim_beats = to_beats(trim);
         let length_beats = to_beats(frames - trim).max(0.01);
-        let id = self.ids.fresh_sample_instance();
+        let id = self.ids.fresh(IdKind::Instance(ClipKind::Sample));
         if let Some(track) = self.tracks.get_mut(track_idx) {
             track.sample_instances.push(SampleClipInstance {
                 id,

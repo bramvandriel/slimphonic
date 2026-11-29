@@ -3,6 +3,7 @@
 //! piano roll, drag/resize handling for placed MIDI instances, and the
 //! piano-roll pop-out windows.
 
+use crate::app_state::IdKind;
 use eframe::egui;
 
 mod actions;
@@ -585,9 +586,9 @@ impl SlimphonicApp {
                             declick_clip_edges: self.declick_clip_edges,
                             provisional_clips: &self.clip_audio.provisional,
                             clip_renders: &self.clip_audio.cache,
-                            next_midi_instance_id: self.ids.next_midi_instance_id,
-                            next_sample_instance_id: self.ids.next_sample_instance_id,
-                            next_automation_instance_id: self.ids.next_automation_instance_id,
+                            next_midi_instance_id: self.ids.peek(IdKind::Instance(ClipKind::Midi)),
+                            next_sample_instance_id: self.ids.peek(IdKind::Instance(ClipKind::Sample)),
+                            next_automation_instance_id: self.ids.peek(IdKind::Instance(ClipKind::Automation)),
                             automation_target_params: &automation_target_params,
                             last_touched_target: last_touched_target.as_ref(),
                             recent_touch_targets: &recent_touch_targets,
