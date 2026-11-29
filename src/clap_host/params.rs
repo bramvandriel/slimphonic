@@ -170,12 +170,23 @@ pub(super) unsafe fn enumerate_params(
                 default
             };
             let atomic = Arc::new(AtomicF32::new(current));
+            if param_ids.contains(&param_info.id) {
+                let data = &core.host_data;
+                let msg = format!(
+                    "params: id {} reported twice; the first one is used",
+                    param_info.id
+                );
+                data.guard
+                    .log
+                    .push(CLAP_LOG_INFO, &data.guard.name, msg.as_bytes());
+            }
             param_ids.push(param_info.id);
             param_cookies.push(std::sync::atomic::AtomicPtr::new(param_info.cookie));
             param_atomics.push(atomic.clone());
             let control =
                 EffectControl::new(name, atomic, min, param_info.max_value as f32, default)
-                    .with_meta(control_meta(&param_info));
+                    .with_meta(control_meta(&param_info))
+                    .with_stable_id(Some(param_info.id));
             param_gestures.push(control.gesture_seq.clone());
             param_heard.push(control.heard.clone());
             controls.push(control);

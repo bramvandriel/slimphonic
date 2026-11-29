@@ -544,6 +544,24 @@ pub struct EffectControl {
     /// What an Add or Multiply automation lane makes of this control in the current block
     /// (`HeardSlot`); `value` stays the base the user owns.
     pub heard: crate::atomic_value::HeardSlot,
+    /// The format's own id of this parameter, fixed for the life of the instance (CLAP
+    /// `clap_id`, VST3 `ParamID`, LADSPA port index); `None` for the app's own controls
+    /// (a strip's Volume, Pan). See `index_of_stable_id`.
+    pub stable_id: Option<u32>,
+}
+
+/// The seam for saved automation targets and controller links (unit A3); no caller yet.
+/// The control with this stable id; the first of two that share one (a buggy plugin).
+/// A short scan: control lists are a few hundred long and the lookup runs on load.
+#[allow(dead_code)]
+pub fn index_of_stable_id(controls: &[EffectControl], id: u32) -> Option<usize> {
+    controls.iter().position(|c| c.stable_id == Some(id))
+}
+
+/// The stable id of the control at `index`.
+#[allow(dead_code)]
+pub fn stable_id_at(controls: &[EffectControl], index: usize) -> Option<u32> {
+    controls.get(index)?.stable_id
 }
 
 impl EffectControl {
@@ -557,7 +575,13 @@ impl EffectControl {
             override_epoch: Arc::new(AtomicU64::new(crate::automation_override::NOT_OVERRIDDEN)),
             linked: Arc::new(AtomicBool::new(false)),
             heard: Default::default(),
+            stable_id: None,
         }
+    }
+
+    pub fn with_stable_id(mut self, id: Option<u32>) -> Self {
+        self.stable_id = id;
+        self
     }
 
     pub fn with_meta(self, meta: ControlMeta) -> Self {
@@ -3790,5 +3814,37 @@ mod rebased_tests {
     fn a_rebased_value_stays_in_the_range() {
         assert_eq!(control_at(10.0).rebased(14.0, 40.0), 20.0);
         assert_eq!(control_at(10.0).rebased(14.0, -40.0), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod stable_id_tests {
+    use super::*;
+
+    fn control(id: Option<u32>) -> EffectControl {
+        EffectControl::new(
+            "P".to_string(),
+            Arc::new(AtomicF32::new(0.0)),
+            0.0,
+            1.0,
+            0.0,
+        )
+        .with_stable_id(id)
+    }
+
+    #[test]
+    fn a_stable_id_finds_its_control_and_an_unknown_one_finds_none() {
+        let controls = [control(Some(40)), control(None), control(Some(7))];
+        assert_eq!(index_of_stable_id(&controls, 7), Some(2));
+        assert_eq!(stable_id_at(&controls, 0), Some(40));
+        assert_eq!(stable_id_at(&controls, 1), None);
+        assert_eq!(stable_id_at(&controls, 9), None);
+        assert_eq!(index_of_stable_id(&controls, 8), None);
+    }
+
+    #[test]
+    fn two_controls_with_one_id_resolve_to_the_first() {
+        let controls = [control(Some(5)), control(Some(5))];
+        assert_eq!(index_of_stable_id(&controls, 5), Some(0));
     }
 }

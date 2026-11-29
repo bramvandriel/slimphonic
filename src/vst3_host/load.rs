@@ -310,7 +310,8 @@ pub(super) unsafe fn load_from_factory(
                     1.0,
                     default,
                 )
-                .with_meta(meta),
+                .with_meta(meta)
+                .with_stable_id(Some(info.id)),
             );
         }
     }

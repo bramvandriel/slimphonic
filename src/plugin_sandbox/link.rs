@@ -186,6 +186,7 @@ pub(crate) struct ControlSpec {
     pub module: String,
     pub flags: ControlFlags,
     pub step_count: u32,
+    pub stable_id: Option<u32>,
 }
 
 impl ControlSpec {
@@ -200,6 +201,7 @@ impl ControlSpec {
             module: meta.module.to_string(),
             flags: meta.flags,
             step_count: meta.step_count,
+            stable_id: control.stable_id,
         }
     }
 
@@ -213,6 +215,7 @@ impl ControlSpec {
             self.default,
         )
         .with_meta(self.meta())
+        .with_stable_id(self.stable_id)
     }
 
     /// Re-declares `control` as this spec says, its value aside (`EffectControl::set_info`, as

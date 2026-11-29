@@ -526,3 +526,36 @@ fn every_extension_the_host_queries_is_in_the_contract_list() {
     }
     assert!(missing.is_empty(), "not in QUERIED_EXTENSIONS: {missing:?}");
 }
+
+/// A control's stable id is the plugin's own `clap_id`, unique, the same after a reload, and
+/// the two lookups invert each other.
+#[test]
+fn every_bundled_plugins_controls_carry_its_clap_param_ids() {
+    use crate::effects::{index_of_stable_id, stable_id_at};
+    let mut seen = 0;
+    for file in bundled_plugin_files() {
+        for info in plugins_in_file(&file).unwrap_or_default() {
+            let ids_of = || {
+                let mut core = load(&info);
+                let (_, controls) = unsafe { enumerate_params(&mut core) };
+                let wanted: Vec<Option<u32>> = core.param_ids.iter().map(|&i| Some(i)).collect();
+                (controls, wanted)
+            };
+            let (controls, wanted) = ids_of();
+            let ids: Vec<Option<u32>> = controls.iter().map(|c| c.stable_id).collect();
+            assert_eq!(ids, wanted, "{}", info.plugin_id);
+            let mut unique: Vec<_> = ids.clone();
+            unique.sort();
+            unique.dedup();
+            assert_eq!(unique.len(), ids.len(), "{} repeats an id", info.plugin_id);
+            for (index, id) in ids.iter().enumerate() {
+                assert_eq!(index_of_stable_id(&controls, id.unwrap()), Some(index));
+                assert_eq!(stable_id_at(&controls, index), *id);
+            }
+            let again: Vec<Option<u32>> = ids_of().0.iter().map(|c| c.stable_id).collect();
+            assert_eq!(again, ids, "{} after a reload", info.plugin_id);
+            seen += 1;
+        }
+    }
+    assert!(seen >= 13, "only {seen} plugins checked");
+}

@@ -346,6 +346,10 @@ fn the_instantiate_reply_lists_the_same_controls_and_latency_plus_the_delay_as_i
         controls.iter().map(ControlSpec::of).collect::<Vec<_>>()
     };
     assert!(!reference.controls.is_empty());
+    assert!(
+        loaded.controls.iter().all(|c| c.stable_id.is_some()),
+        "the stable ids cross the socket"
+    );
     assert_eq!(specs(&loaded.controls), specs(&reference.controls));
     let gui = reference
         .native_gui

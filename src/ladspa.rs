@@ -536,7 +536,8 @@ unsafe fn instantiate_descriptor(
                 let atomic = Arc::new(AtomicF32::new(default));
                 control_input_storage_indices.push(storage_idx);
                 control_atomics.push(atomic.clone());
-                let control = EffectControl::new(name, atomic, min, max, default);
+                let control = EffectControl::new(name, atomic, min, max, default)
+                    .with_stable_id(Some(i as u32));
                 control_heard.push(control.heard.clone());
                 if hint.hint_descriptor & HINT_SAMPLE_RATE != 0 {
                     rate_scaled.push((*hint, control.range.clone()));
