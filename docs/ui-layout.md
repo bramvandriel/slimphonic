@@ -801,7 +801,7 @@ the notes sent to the port.
 
 **The MIDI and audio effects pane's heading row** (`chain_header`, Master and a track alike): title,
 name, `Latency: 12.3 ms` ("0 ms" when none, always shown, no hover), `In:`, `Out:`, the chain power
-pill at the right. The latency is the track's MIDI chain plus its audio chain
+pill at the right, "on" in the track's accent (the DAW accent on Master), as the slots' bypass toggles are. The latency is the track's MIDI chain plus its audio chain
 (`EffectChain::gui_latency_samples`, the engine's `counts_latency` rule: a bypassed or switched-off
 audio slot still counts), never the instrument's; Master reads its chain.
 

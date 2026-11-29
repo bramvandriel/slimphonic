@@ -438,6 +438,7 @@ fn the_header_keeps_one_row_at_the_panes_narrowest() {
                 ("(none)", "Speakers"),
                 &chain,
                 (false, None),
+                egui::Color32::GRAY,
             );
         });
     });
@@ -466,6 +467,7 @@ fn a_masters_header_reads_its_chain_latency_without_a_hover() {
                 ("(none)", "Speakers"),
                 &chain,
                 (false, None),
+                egui::Color32::GRAY,
             );
         });
     });
@@ -477,4 +479,40 @@ fn a_masters_header_reads_its_chain_latency_without_a_hover() {
         });
     }
     assert!(texts.contains(&"Latency: 12.3 ms".to_string()), "{texts:?}");
+}
+
+/// The colour the header's power glyph is painted in.
+fn power_glyph_color(chain: &effects::EffectChain, accent: egui::Color32) -> egui::Color32 {
+    let ctx = crate::fonts::context();
+    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            chain_header(ui, "T", 0.0, ("", ""), chain, (false, None), accent);
+        });
+    });
+    let mut color = None;
+    for s in &out.shapes {
+        crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Path(path) = shape {
+                if let egui::epaint::ColorMode::Solid(c) = path.stroke.color {
+                    color = Some(c);
+                }
+            }
+        });
+    }
+    color.expect("the power glyph is drawn")
+}
+
+#[test]
+fn the_chain_toggle_is_on_in_the_slots_accent_and_the_daw_accent_on_master() {
+    let ctx = crate::fonts::context();
+    let visuals = ctx.global_style().visuals.clone();
+    let red = egui::Color32::from_rgb(200, 30, 30);
+    let chain = effects::EffectChain::new();
+    let slots_on = crate::ui::effects_ui::chain_pane::slot_look(false, red, &visuals).knob_accent;
+    assert_eq!(power_glyph_color(&chain, red), slots_on);
+    let master = effect_owner_accent(None, &visuals);
+    assert_eq!(master, visuals.selection.bg_fill);
+    assert_eq!(power_glyph_color(&chain, master), visuals.selection.bg_fill);
+    chain.set_enabled(false);
+    assert_eq!(power_glyph_color(&chain, red), visuals.weak_text_color());
 }

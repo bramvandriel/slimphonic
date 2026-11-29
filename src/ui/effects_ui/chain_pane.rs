@@ -1256,6 +1256,7 @@ impl SlimphonicApp {
                             (&inputs, "Speakers"),
                             chain,
                             (false, None),
+                            slot_selection_accent,
                         ) {
                             power_step =
                                 Some(EffectStep::ChainPower(crate::EffectChainId::Master, was));
@@ -1331,6 +1332,7 @@ impl SlimphonicApp {
                                 (&inputs, &outputs),
                                 &chain.effects,
                                 (frozen_wet, frozen_stale.as_deref()),
+                                slot_selection_accent,
                             ) {
                                 power_step = Some(EffectStep::ChainPower(
                                     crate::EffectChainId::Track(track_id),

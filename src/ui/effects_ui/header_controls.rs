@@ -6,7 +6,7 @@ const CHAIN_POWER_HINT: &str = "Effects on/off. Off: the track's audio passes th
 
 /// The pane's heading row: title, name, the chain's latency, what feeds it and where it goes,
 /// then the power pill. One row for Master and for a track. `latency_ms` is the MIDI and audio
-/// effect chains' (never the instrument's). Returns the power toggle's click (`chain_power_toggle`).
+/// effect chains' (never the instrument's); `accent` is the owner's (`effect_owner_accent`). Returns the power toggle's click (`chain_power_toggle`).
 pub(super) fn chain_header(
     ui: &mut egui::Ui,
     name: &str,
@@ -14,6 +14,7 @@ pub(super) fn chain_header(
     (inputs, outputs): (&str, &str),
     chain: &effects::EffectChain,
     frozen: (bool, Option<&str>),
+    accent: egui::Color32,
 ) -> Option<bool> {
     ui.horizontal(|ui| {
         ui.strong("MIDI and Audio Effects");
@@ -28,6 +29,8 @@ pub(super) fn chain_header(
         ui.label(format!("In: {inputs}"));
         ui.separator();
         ui.label(format!("Out: {outputs}"));
+        // "On" reads in the owner's accent, as the slots' own bypass toggles do.
+        ui.visuals_mut().selection.bg_fill = accent;
         chain_power_toggle(ui, chain, frozen.0, frozen.1)
     })
     .inner
