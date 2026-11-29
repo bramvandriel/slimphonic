@@ -157,6 +157,13 @@ fn the_second_row_runs_tabs_tools_grid_and_snap_ghost_notes_then_performance_at_
         "performance_toggle",
     ]
     .map(|k| (k, get(k)));
+    // A tab's rect runs on below the row (its foot, down to the rule): its label's row is the
+    // pills' height from the top.
+    let pill_height = get("mode_Edit").height();
+    let row = row.map(|(k, r)| {
+        let own = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), pill_height));
+        (k, if k.starts_with("tab_") { own } else { r })
+    });
     for pair in row.windows(2) {
         let ((a, left), (b, right)) = (pair[0], pair[1]);
         assert!(

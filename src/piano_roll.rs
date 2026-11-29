@@ -8,6 +8,7 @@ mod key_rows;
 mod lock;
 mod performance_pane;
 mod pitch_axis;
+mod pitch_tabs;
 mod played_view;
 
 use crate::midi_clip::{
@@ -677,44 +678,6 @@ fn shown_pitch_view(
     }
 }
 
-const PITCH_TAB_LABELS: [&str; 2] = ["Piano", "Scale"];
-
-/// The Piano / Scale tabs, `shown` open; the tab clicked, if it can be opened. An unavailable
-/// Scale tab is dimmed and says why on hover.
-fn draw_pitch_tabs(
-    ui: &mut egui::Ui,
-    shown: PitchView,
-    scale_available: bool,
-) -> Option<PitchView> {
-    let left = ui.available_rect_before_wrap().left();
-    let width = crate::ui::widgets::tab_strip_width(ui, &PITCH_TAB_LABELS);
-    let style = crate::ui::widgets::TabStyle {
-        inactive: (!scale_available).then_some(1),
-        ..crate::ui::widgets::TabStyle::plain(ui, None, egui::Rangef::new(left, left + width))
-    };
-    let selected = usize::from(shown == PitchView::Scale);
-    let strip = crate::ui::widgets::tab_strip_styled(
-        ui,
-        &PITCH_TAB_LABELS,
-        selected,
-        ui.spacing().interact_size.y,
-        style,
-    );
-    #[cfg(test)]
-    for (label, tab) in PITCH_TAB_LABELS.iter().zip(&strip.responses) {
-        performance_pane::GEOMETRY.note(ui.ctx(), format!("tab_{label}"), tab.rect);
-    }
-    if !scale_available {
-        strip.responses[1].clone().on_hover_text(
-            "No Scale tab here: this instrument names its notes (its pads), so they do not \
-             follow a scale",
-        );
-        return None;
-    }
-    let tab = strip.clicked?;
-    Some([PitchView::Piano, PitchView::Scale][tab])
-}
-
 /// The second toolbar row: the Piano / Scale tabs | the mode pills | Grid/Snap | the Ghost
 /// notes toggle, and at the window's right edge the Performance toggle (undo/redo sit in the
 /// first row, `draw_name_row`). F1 shows the shortcut list.
@@ -734,10 +697,12 @@ fn draw_toolbar(
         show_performance_pane,
         ..
     } = clip;
+    let mut tabs = None;
     ui.horizontal(|ui| {
-        if let Some(view) = draw_pitch_tabs(ui, shown, scale_tab_available(note_name_overrides))
-            .filter(|&view| view != shown)
-        {
+        let (clicked, strip) =
+            pitch_tabs::draw_pitch_tabs(ui, shown, scale_tab_available(note_name_overrides));
+        tabs = Some(strip);
+        if let Some(view) = clicked.filter(|&view| view != shown) {
             *pitch_view = view;
             // The tab is saved with the clip but is no undo step and no part of a freeze's
             // digest or change key: it only marks the project as changed.
@@ -783,7 +748,11 @@ fn draw_toolbar(
             }
         });
     });
-    ui.separator();
+    // Continues the tabs' baseline, broken under the open tab.
+    #[cfg_attr(not(test), allow(unused_variables))] // its rect is for the tests
+    let rule = tabs.expect("the row drew its tabs").separator_below(ui);
+    #[cfg(test)]
+    performance_pane::GEOMETRY.note(ui.ctx(), "tab_rule", rule);
 
     if ui.input(|i| i.key_pressed(egui::Key::F1)) {
         *show_shortcuts_help = !*show_shortcuts_help;
@@ -3880,6 +3849,9 @@ mod pointer_and_key_tests;
 
 #[cfg(test)]
 mod scale_tab_tests;
+
+#[cfg(test)]
+mod pitch_tabs_tests;
 
 #[cfg(test)]
 mod lock_tests;

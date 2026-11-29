@@ -41,8 +41,40 @@ pub(crate) struct TabStrip {
     /// The baseline's centre line.
     pub baseline_y: f32,
     /// The baseline's gap: the active tab's span.
-    #[cfg(test)]
     pub gap: egui::Rangef,
+    /// The baseline's stroke, for a rule that continues it.
+    pub line: egui::Stroke,
+}
+
+impl TabStrip {
+    /// A full-width rule in the row below, standing in for `ui.separator()`: the same space,
+    /// but drawn on the strip's baseline, in its stroke, and broken under the open tab so
+    /// the tab and the rule are one line. Call it right after the strip's row.
+    pub(crate) fn separator_below(&self, ui: &mut egui::Ui) -> egui::Rect {
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), SEPARATOR_SPACING),
+            egui::Sense::hover(),
+        );
+        let (left, right) = (rect.left(), rect.right());
+        let painter = ui.painter();
+        if self.gap == egui::Rangef::NOTHING {
+            painter.hline(left..=right, self.baseline_y, self.line);
+        } else {
+            painter.hline(left..=self.gap.min, self.baseline_y, self.line);
+            painter.hline(self.gap.max..=right, self.baseline_y, self.line);
+        }
+        rect
+    }
+}
+
+/// The space egui's `ui.separator()` takes (its line is centred in it).
+const SEPARATOR_SPACING: f32 = 6.0;
+
+/// The `TabStyle::foot` that carries tabs down to a `TabStrip::separator_below` in the row
+/// under theirs: the layout's gap between the rows plus half the separator's space, plus the
+/// half stroke the baseline sits above a tab's bottom edge.
+pub(crate) fn foot_to_separator(ui: &egui::Ui) -> f32 {
+    ui.spacing().item_spacing.y + SEPARATOR_SPACING / 2.0 + STROKE_WIDTH / 2.0
 }
 
 /// The baseline's stroke width, for a caller painting up to its top edge.
@@ -70,6 +102,9 @@ pub(crate) struct TabStyle {
     /// A tab that cannot be opened: drawn dimmed, no hover fill. The caller ignores its click
     /// and says why on its response's hover.
     pub inactive: Option<usize>,
+    /// Points the tabs' outlines and the baseline run below the allocated height (the labels
+    /// keep their place, centred in the allocated height), to meet a line under the row.
+    pub foot: f32,
 }
 
 impl TabStyle {
@@ -92,6 +127,7 @@ impl TabStyle {
             baseline,
             fill: None,
             inactive: None,
+            foot: 0.0,
         }
     }
 }
@@ -198,7 +234,7 @@ pub(crate) fn tab_strip_styled(
         let next = exact.round_to_pixels(ui.painter().pixels_per_point());
         let rect = egui::Rect::from_min_max(
             egui::pos2(border - STROKE_WIDTH / 2.0, strip_rect.top()),
-            egui::pos2(next + STROKE_WIDTH / 2.0, strip_rect.bottom()),
+            egui::pos2(next + STROKE_WIDTH / 2.0, strip_rect.bottom() + style.foot),
         );
         let response = ui.interact(
             rect,
@@ -243,9 +279,13 @@ pub(crate) fn tab_strip_styled(
         }
         let stroke = egui::Stroke::new(STROKE_WIDTH, *color);
         painter.add(egui::Shape::line(outline, stroke));
-        painter.galley(rect.center() - galley.size() / 2.0, galley.clone(), *color);
+        // The label sits in the allocated height, not in the foot below it.
+        let label = egui::Rect::from_center_size(
+            rect.center() - egui::vec2(0.0, style.foot / 2.0),
+            galley.size(),
+        );
+        painter.galley(label.min, galley.clone(), *color);
         if open {
-            let label = egui::Rect::from_center_size(rect.center(), galley.size());
             super::look::label_underline(
                 painter,
                 label,
@@ -267,8 +307,8 @@ pub(crate) fn tab_strip_styled(
         responses: tabs.into_iter().map(|(_, r, ..)| r).collect(),
         clicked,
         baseline_y,
-        #[cfg(test)]
         gap,
+        line,
     }
 }
 
@@ -648,6 +688,7 @@ mod tests {
                         baseline: row.x_range(),
                         fill: Some(fill),
                         inactive: None,
+                        foot: 0.0,
                     };
                     tab_strip_styled(ui, &["Tab A", "Tab B"], 0, 26.0, style)
                 });
@@ -667,5 +708,54 @@ mod tests {
         }
         assert_eq!(fills.len(), 2);
         assert_eq!(fills, outlines);
+    }
+
+    /// What a strip with `foot` painted: the allocated height, the outlines' lowest point,
+    /// the baseline's y and where the first label's text starts.
+    fn with_foot(foot: f32) -> (f32, f32, f32, f32) {
+        let ctx = crate::fonts::context();
+        let (mut height, mut baseline) = (0.0, 0.0);
+        let out = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                let row = ui.max_rect();
+                let row_ui = ui.horizontal(|ui| {
+                    let style = TabStyle {
+                        foot,
+                        ..TabStyle::plain(ui, None, row.x_range())
+                    };
+                    tab_strip_styled(ui, &["Tab A", "Tab B"], 0, 26.0, style)
+                });
+                height = row_ui.response.rect.height();
+                baseline = row_ui.inner.baseline_y;
+            });
+        });
+        let mut lowest = f32::MIN;
+        let mut text_y = 0.0;
+        for s in &out.shapes {
+            match &s.shape {
+                egui::Shape::Path(p) if p.points.len() > 4 => {
+                    lowest = p.points.iter().map(|p| p.y).fold(lowest, f32::max);
+                }
+                egui::Shape::Text(t) => text_y = t.pos.y,
+                _ => {}
+            }
+        }
+        (height, lowest, baseline, text_y)
+    }
+
+    #[test]
+    fn a_foot_runs_the_outlines_and_the_baseline_lower_and_moves_nothing_else() {
+        let (height, lowest, baseline, text_y) = with_foot(0.0);
+        let (foot_height, foot_lowest, foot_baseline, foot_text_y) = with_foot(7.0);
+        assert_eq!(foot_height, height, "the row does not grow");
+        assert!(
+            (foot_lowest - lowest - 7.0).abs() < 1.0,
+            "{lowest} -> {foot_lowest}"
+        );
+        assert!(
+            (foot_baseline - baseline - 7.0).abs() < 1.0,
+            "{baseline} -> {foot_baseline}"
+        );
+        assert_eq!(foot_text_y, text_y, "the label keeps its place");
     }
 }
