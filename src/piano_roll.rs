@@ -17,7 +17,7 @@ use crate::midi_clip::{
 };
 use edit_ops::*;
 use key_rows::{draw_held_key, draw_key_row, KeyRowLook, SoundingTint};
-use lock::{editable_notes, on_locked_note, retain_editable};
+use lock::{editable_notes, on_locked_note, retain_editable, EditableNotes};
 use pitch_axis::PitchAxis;
 #[cfg(test)]
 use pitch_axis::ROW_H;
@@ -197,6 +197,10 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
 /// checkbox show without scrolling (a 1366 x 768 screen still holds it with its title bar).
 pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(760.0, 664.0);
 
+/// The narrowest the window may be dragged: toolbar row 2 (the tabs, the modes, Grid and Snap,
+/// Ghost notes) still leaves Performance at the right edge its own place.
+pub(crate) const MIN_WINDOW_WIDTH: f32 = 691.0;
+
 const KEY_COL_WIDTH: f32 = 44.0;
 const VELOCITY_LANE_HEIGHT: f32 = 64.0;
 /// Velocity units per wheel notch (`velocity_scroll_targets`'s own
@@ -248,8 +252,8 @@ fn notes_selected_last<'a>(
 /// - No selection: the note(s) whose column the pointer is at, as a sweep or a double-click.
 ///
 /// Empty means "the scroll shouldn't do anything this frame."
-fn velocity_scroll_targets<'a>(
-    notes: impl IntoIterator<Item = &'a MidiNote> + Clone,
+fn velocity_scroll_targets(
+    notes: EditableNotes<'_>,
     selected_notes: &HashSet<u64>,
     beat: f32,
     grab_beats: f32,
@@ -324,6 +328,18 @@ fn push_undo(
     });
 }
 
+/// The first change of a gesture opens its one undo step; `pushed` remembers it was taken.
+fn push_undo_once(
+    pushed: &mut bool,
+    notes: &[MidiNote],
+    selected_notes: &HashSet<u64>,
+    history: &mut crate::edit_history::EditHistory<UndoSnapshot>,
+) {
+    if !std::mem::replace(pushed, true) {
+        push_undo(notes, selected_notes, history);
+    }
+}
+
 /// Applies a Cut gesture's `cuts` (`edit_ops::cut_notes`) as one undo step, taken only when a
 /// note was cut.
 fn cut_with_undo(
@@ -345,33 +361,40 @@ fn cut_with_undo(
     }
 }
 
-/// Where the panel's `ui` remembers the id of the note grid's vertical scroll area. The area
-/// lives in a child `Ui` of its own, so no id built from the panel's `ui` (a bare salt, or
-/// `make_persistent_id` of it) is the area's: only the area itself knows its id.
-fn scroll_area_id_key(ui: &egui::Ui) -> egui::Id {
+/// What the panel's `ui` remembers of the note grid's vertical scroll area, from its last
+/// frame. The area lives in a child `Ui` of its own, so no id built from the panel's `ui` (a
+/// bare salt, or `make_persistent_id` of it) is the area's: only the area itself knows its id.
+/// The visible height is the area's own: the ruler, the scroll indicator and the lower lane
+/// take their room before it.
+#[derive(Clone, Copy)]
+struct GridScroll {
+    id: egui::Id,
+    visible_h: f32,
+}
+
+fn grid_scroll_key(ui: &egui::Ui) -> egui::Id {
     ui.id().with("piano_roll_scroll_area_id")
 }
 
-/// The scroll area's id as of the last frame, `None` before its first.
-fn scroll_area_id(ui: &egui::Ui) -> Option<egui::Id> {
-    let key = scroll_area_id_key(ui);
+/// The scroll area as of the last frame, `None` before its first.
+fn grid_scroll(ui: &egui::Ui) -> Option<GridScroll> {
+    let key = grid_scroll_key(ui);
     ui.data(|d| d.get_temp(key))
 }
 
-/// Scrolls vertically by the minimum needed to reveal `note`'s row;
-/// `viewport_h` approximates the scroll area's visible height.
-fn scroll_to_reveal(ui: &egui::Ui, axis: PitchAxis, note: u8, viewport_h: f32) {
-    let Some(scroll_id) = scroll_area_id(ui) else {
+/// Scrolls vertically by the minimum needed to reveal `note`'s row.
+fn scroll_to_reveal(ui: &egui::Ui, axis: PitchAxis, note: u8) {
+    let Some(GridScroll { id, visible_h }) = grid_scroll(ui) else {
         return;
     };
-    if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), scroll_id) {
+    if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), id) {
         let (top, bottom) = axis.span(note);
         if top < state.offset.y {
             state.offset.y = top;
-            state.store(ui.ctx(), scroll_id);
-        } else if bottom > state.offset.y + viewport_h {
-            state.offset.y = bottom - viewport_h;
-            state.store(ui.ctx(), scroll_id);
+            state.store(ui.ctx(), id);
+        } else if bottom > state.offset.y + visible_h {
+            state.offset.y = bottom - visible_h;
+            state.store(ui.ctx(), id);
         }
     }
 }
@@ -717,8 +740,8 @@ fn draw_toolbar(
         {
             *pitch_view = view;
             // The tab is saved with the clip but is no undo step and no part of a freeze's
-            // digest: the revision alone marks the project as changed.
-            crate::edit_history::note_edit();
+            // digest or change key: it only marks the project as changed.
+            crate::edit_history::note_view_change();
         }
         ui.separator();
         draw_mode_pills(ui, mode);
@@ -974,8 +997,7 @@ fn handle_edit_shortcuts(
 
     // Arrow-key nudges: whole selection, ringing the moved
     // pitches; afterwards scroll just enough to keep the leading edge
-    // visible. `available_height()` approximates the viewport.
-    let viewport_h = ui.available_height();
+    // visible.
     // Up/Down move a row (a semitone, on Scale a scale step), Ctrl+Up/Down an octave; the two groups are
     // mutually exclusive by their Ctrl check, and Up wins over Down.
     let pitch_delta = if up_pressed {
@@ -1003,7 +1025,7 @@ fn handle_edit_shortcuts(
             pitches.first()
         };
         if let Some(&edge) = edge {
-            scroll_to_reveal(ui, axis, edge, viewport_h);
+            scroll_to_reveal(ui, axis, edge);
         }
         // Only a lone moved note sounds, the rule the mouse drag follows.
         if pitches.len() == 1 {
@@ -2415,6 +2437,11 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     });
     let menu_id = ui.id().with("note_menu");
     let mut menu_opened_now = false;
+    // A press opens a new gesture even where the grid swallows it; the gesture's undo step is
+    // taken by its first change, wherever the drag starts.
+    let erase_id = ui.id().with("eraser_undo_pushed");
+    let mut erase_pushed =
+        !secondary_pressed_now && ui.data(|d| d.get_temp::<bool>(erase_id)).unwrap_or(false);
     // In Cut the right button is Cut's own.
     let pointer_pos = pointer_pos.filter(|_| mode != PianoRollMode::Cut);
     // Not through a layer above the grid (the performance pane, a popup).
@@ -2425,12 +2452,13 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         if eraser {
             if secondary_pressed_now {
                 // Only burn an undo slot if something will change.
-                if !selected_notes.is_empty() || hit_idx.is_some() {
-                    push_undo(notes, selected_notes, history);
+                if !selected_notes.is_empty() {
+                    push_undo_once(&mut erase_pushed, notes, selected_notes, history);
                 }
                 selected_notes.clear();
             }
             if let Some(idx) = hit_idx {
+                push_undo_once(&mut erase_pushed, notes, selected_notes, history);
                 let id = notes[idx].id;
                 notes.remove(idx);
                 selected_notes.remove(&id);
@@ -2442,6 +2470,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             }
         }
     }
+    ui.data_mut(|d| d.insert_temp(erase_id, erase_pushed));
     if let Some((note_id, pos)) = ui.data(|d| d.get_temp::<(u64, egui::Pos2)>(menu_id)) {
         // reads every note: the menu's note was picked by id when it opened
         let mut close = notes.iter().all(|n| n.id != note_id);
@@ -2573,15 +2602,14 @@ const LANE_BAR_HALF_WIDTH: f32 = 2.0;
 /// half) up to the next later-starting note, only the selected ones counting when a selection
 /// exists, and is reached only while its own length still covers `beat`: in the gap after a
 /// short note nothing is reached, not the long note underneath.
-fn reached_notes<'a>(
-    notes: impl IntoIterator<Item = &'a MidiNote> + Clone,
+fn reached_notes(
+    notes: EditableNotes<'_>,
     selected: &HashSet<u64>,
     beat: f32,
     grab_beats: f32,
 ) -> Vec<u64> {
     let counts = |n: &&MidiNote| selected.is_empty() || selected.contains(&n.id);
     let latest = notes
-        .clone()
         .into_iter()
         .filter(counts)
         .filter(|n| n.start_beat <= beat + grab_beats)
@@ -2598,9 +2626,9 @@ fn reached_notes<'a>(
 
 /// The notes a ramp from `from` to `to` sets: those starting within its x-span, only the
 /// selected ones among them when a selection exists, each with the line's value at its start.
-fn ramp_targets<'a>(
+fn ramp_targets(
     lane: LowerLane,
-    notes: impl IntoIterator<Item = &'a MidiNote> + Clone,
+    notes: EditableNotes<'_>,
     selected: &HashSet<u64>,
     (from, to): (egui::Pos2, egui::Pos2),
     grid_rect: egui::Rect,
@@ -2609,7 +2637,6 @@ fn ramp_targets<'a>(
 ) -> Vec<MidiNote> {
     let (left, right) = (from.x.min(to.x), from.x.max(to.x));
     notes
-        .clone()
         .into_iter()
         .filter(|n| selected.is_empty() || selected.contains(&n.id))
         .filter_map(|n| {
@@ -2619,12 +2646,7 @@ fn ramp_targets<'a>(
             let value = lane_value_at(lane, y, grid_rect, precise);
             ((left..=right).contains(&x)).then(|| painted(lane, n, value))
         })
-        .filter(|new| {
-            notes
-                .clone()
-                .into_iter()
-                .any(|n| n.id == new.id && n != new)
-        })
+        .filter(|new| notes.into_iter().any(|n| n.id == new.id && n != new))
         .collect()
 }
 
@@ -2788,10 +2810,13 @@ fn draw_note_value_lane(
         }
         let value = lane_value(lane, n);
         let drawn = value.clamp(lo, hi);
+        // A locked note is no more reachable here than in the grid: its bar is dull as its line is.
         let color = if selected_notes.contains(&n.id) {
             palette.selection_fill
-        } else {
+        } else if axis.editable(n.note) {
             palette.clip_fill
+        } else {
+            palette.clip_fill_off_key
         };
         let (base_y, y) = if bipolar {
             (centre_y, centre_y - drawn / hi * lane_height * 0.5)
@@ -2863,11 +2888,8 @@ fn draw_note_value_lane(
     let in_grid = |p: egui::Pos2| p.x >= grid_rect.left();
     let beat_at = |x: f32| view.x_to_beat(grid_rect, x);
     let grab_beats = || beat_at(grid_rect.left() + LANE_BAR_HALF_WIDTH) - beat_at(grid_rect.left());
-    // The first change of a gesture opens its one undo step.
     let mut open_undo = |pushed: &mut bool, notes: &[MidiNote]| {
-        if !std::mem::replace(pushed, true) {
-            push_undo(notes, selected_notes, history);
-        }
+        push_undo_once(pushed, notes, selected_notes, history);
     };
 
     if let Some(pos) = pos.filter(|p| in_grid(*p)) {
@@ -3677,10 +3699,10 @@ pub fn draw_panel(
             // silent no-op that looked like "vertical middle-drag pan
             // isn't implemented" but was really this mismatch. `Id::new`
             // first replicates the exact same two-step hash.
-            if let Some(scroll_id) = scroll_area_id(ui) {
-                if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), scroll_id) {
+            if let Some(GridScroll { id, .. }) = grid_scroll(ui) {
+                if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), id) {
                     state.offset.y = (state.offset.y - delta_y).max(0.0);
-                    state.store(ui.ctx(), scroll_id);
+                    state.store(ui.ctx(), id);
                 }
             }
         }
@@ -3689,7 +3711,7 @@ pub fn draw_panel(
     // note grid takes exactly what is left, so no hand-typed reserve can fall out of step with
     // egui's spacing or fonts.
     let lane_id = ui.id().with("piano_roll_velocity_lane");
-    let scroll_key = scroll_area_id_key(ui);
+    let scroll_key = grid_scroll_key(ui);
     // The tab the grid last drew and where it was scrolled: a switch needs both.
     let tab_id = ui.id().with("piano_roll_pitch_view");
     let seen_tab = ui.memory(|m| m.data.get_temp::<(PitchView, f32)>(tab_id));
@@ -3834,7 +3856,11 @@ pub fn draw_panel(
             performance_pane::GEOMETRY.note(ui.ctx(), "grid_viewport", grid.inner_rect);
             let offset = grid.state.offset.y;
             ui.memory_mut(|m| m.data.insert_temp(tab_id, (pitch_view, offset)));
-            ui.memory_mut(|m| m.data.insert_temp(scroll_key, grid.id));
+            let scroll = GridScroll {
+                id: grid.id,
+                visible_h: grid.inner_rect.height(),
+            };
+            ui.memory_mut(|m| m.data.insert_temp(scroll_key, scroll));
         });
     });
 

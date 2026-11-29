@@ -437,8 +437,14 @@ fn a_tab_click_switches_the_axis_and_back_returns_the_view_to_the_same_place() {
     assert_eq!(clip.pitch_view, PitchView::Scale);
     assert!(GEOMETRY.get(&h.ctx, "note_grid").height() < piano_height);
     // The pitch that was at the viewport's centre still is.
+    // The row's top edge was at the viewport's middle and stays there: the switch carries the
+    // point, not the row.
     let viewport = GEOMETRY.get(&h.ctx, "grid_viewport");
-    assert!((y_of(&h, &clip, 67) - viewport.center().y).abs() <= ROW_H);
+    let top = GEOMETRY.get(&h.ctx, "note_grid").top() + axis_of(&h, &clip).span(67).0;
+    assert!(
+        (top - viewport.center().y).abs() <= 1.0,
+        "{top} in {viewport:?}"
+    );
     click_tab(&mut h, &mut clip, "tab_Piano");
     h.frame(&mut clip, Vec::new());
     assert_eq!(clip.pitch_view, PitchView::Piano);
@@ -457,6 +463,14 @@ fn a_clip_of_imported_pitches_edits_on_both_tabs_and_a_tab_switch_changes_no_not
         assert_eq!(*clip.notes, before, "{tab}");
     }
     assert_eq!(clip.pitch_view, PitchView::Scale);
+    // The off-scale notes in view are drawn, as lines on their row boundaries (the one below
+    // C0 is `an_off_scale_note_below_the_lowest_row_sits_at_its_outer_edge`'s).
+    let axis = axis_of(&h, &clip);
+    assert_lines_at(
+        &line_centres(&h),
+        &[axis.span(65).0, axis.span(60).0],
+        "F sharp and C sharp",
+    );
     // E (64) is a scale note: it moves by a row, as a drag does.
     clip.selected_notes = std::iter::once(3).collect();
     h.frame(&mut clip, vec![key(egui::Key::ArrowUp)]);
@@ -489,4 +503,49 @@ fn a_chord_dragged_to_the_edge_on_the_scale_tab_stops_as_one() {
         from + egui::vec2(0.0, 300.0 * ROW_H),
     );
     assert_eq!(pitches(&clip), vec![12, 16, 19]);
+}
+
+#[test]
+fn the_window_cannot_be_narrower_than_the_second_row_needs_and_every_item_then_fits() {
+    let names = [
+        "tab_Piano",
+        "tab_Scale",
+        "mode_Edit",
+        "mode_Paint",
+        "mode_Cut",
+        "grid_snap",
+        "ghost_notes",
+        "performance_toggle",
+    ];
+    let row_at = |width: f32| {
+        let mut h = Harness::with(crate::fonts::context(), egui::vec2(width, WINDOW_SIZE.y));
+        let mut clip = MidiClip::new(1, "Row".to_string());
+        h.frame(&mut clip, Vec::new());
+        h.frame(&mut clip, Vec::new());
+        let spacing = h.ctx.global_style().spacing.item_spacing.x;
+        (names.map(|k| GEOMETRY.get(&h.ctx, k)), spacing)
+    };
+    let wide = 2000.0;
+    let (row, spacing) = row_at(wide);
+    let (tabs, ghost, performance) = (row[1].right() - row[0].left(), row[6], row[7]);
+    // Where the left group's last item (Ghost notes) meets Performance, a spacing apart.
+    let needed = ghost.right() + spacing + performance.width() + (wide - performance.right());
+    // Before the tabs the row held undo/redo after Ghost notes instead.
+    let before = needed - tabs + crate::ui::widgets::undo_redo_width();
+    eprintln!("row 2 collides below {needed} px now, {before} px before the tabs");
+    assert!(before < needed);
+    assert!(
+        (MIN_WINDOW_WIDTH - needed).abs() < 1.0 && MIN_WINDOW_WIDTH >= needed,
+        "the minimum is the needed width rounded up: {needed}"
+    );
+    let (row, _) = row_at(MIN_WINDOW_WIDTH);
+    for pair in row.windows(2) {
+        assert!(pair[0].right() <= pair[1].left() + 1.0, "{pair:?}");
+    }
+    assert!(row[7].right() <= MIN_WINDOW_WIDTH && row[0].left() >= 0.0);
+    let (narrower, _) = row_at(MIN_WINDOW_WIDTH - 20.0);
+    assert!(
+        narrower[6].right() > narrower[7].left() + 0.5,
+        "the two overlap well below the minimum"
+    );
 }

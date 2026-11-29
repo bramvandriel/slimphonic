@@ -539,25 +539,145 @@ fn a_tab_switch_marks_the_project_changed_without_an_undo_step_or_a_new_freeze_d
     assert_eq!(crate::edit_history::edit_revision(), revision + 1);
 }
 
-#[test]
-fn an_arrow_move_at_the_viewports_edge_scrolls_the_view_to_reveal_the_note() {
-    let (mut h, mut clip) = rig(C_MAJOR, PitchView::Piano, &[60]);
+/// Presses `arrow` until the one note has gone `presses` rows, then checks that its whole row
+/// lies inside the visible grid and the view moved.
+fn arrow_walk_ends_in_view(view: PitchView, arrow: egui::Key, start: u8) {
+    let (mut h, mut clip) = rig(C_MAJOR, view, &[start]);
     let before = GEOMETRY.get(&h.ctx, "note_grid").top();
     for _ in 0..40 {
-        h.frame(&mut clip, vec![key(egui::Key::ArrowUp)]);
+        h.frame(&mut clip, vec![key(arrow)]);
     }
     h.frame(&mut clip, Vec::new());
-    assert_eq!(pitches(&clip), vec![100]);
+    let end = clip.notes[0].note;
+    assert_ne!(end, start, "{view:?} {arrow:?}: the note moved");
     let viewport = GEOMETRY.get(&h.ctx, "grid_viewport");
-    let y = GEOMETRY.get(&h.ctx, "note_grid").top() + axis_of(&h, &clip).span(100).0;
+    let top = GEOMETRY.get(&h.ctx, "note_grid").top();
+    let (row_top, row_bottom) = axis_of(&h, &clip).span(end);
+    assert_ne!(top, before, "{view:?} {arrow:?}: the view scrolled");
     assert!(
-        GEOMETRY.get(&h.ctx, "note_grid").top() > before,
-        "the view scrolled up"
+        top + row_top >= viewport.top() - 0.5 && top + row_bottom <= viewport.bottom() + 0.5,
+        "{view:?} {arrow:?}: the note's row {} to {} is inside {viewport:?}",
+        top + row_top,
+        top + row_bottom
     );
-    assert!(
-        y >= viewport.top() - 1.0 && y <= viewport.bottom(),
-        "the note is in view: {y} in {viewport:?}"
+}
+
+#[test]
+fn an_arrow_move_up_at_the_viewports_edge_leaves_the_whole_note_in_view_on_both_tabs() {
+    for view in [PitchView::Piano, PitchView::Scale] {
+        arrow_walk_ends_in_view(view, egui::Key::ArrowUp, 60);
+    }
+}
+
+#[test]
+fn an_arrow_move_down_at_the_viewports_edge_leaves_the_whole_note_in_view_on_both_tabs() {
+    for view in [PitchView::Piano, PitchView::Scale] {
+        arrow_walk_ends_in_view(view, egui::Key::ArrowDown, 100);
+    }
+}
+
+/// One right-button gesture: pressed at the first point, dragged through the rest, released at
+/// the last, a frame each.
+fn right_drag(h: &mut Harness, clip: &mut MidiClip, points: &[egui::Pos2]) {
+    let first = points[0];
+    h.frame(
+        clip,
+        vec![egui::Event::PointerMoved(first), secondary(true, first)],
     );
+    for &p in &points[1..] {
+        h.frame(clip, vec![egui::Event::PointerMoved(p)]);
+    }
+    h.frame(clip, vec![secondary(false, points[points.len() - 1])]);
+}
+
+/// A rig on `view` holding `pitches` unselected from beat 2, with one earlier undo step.
+fn rig_with_an_earlier_edit(view: PitchView, pitches: &[u8]) -> (Harness, MidiClip) {
+    let (mut h, mut clip) = rig(C_MAJOR, view, pitches);
+    clip.selected_notes.clear();
+    clip.history.push(UndoSnapshot {
+        notes: Vec::new(),
+        selected: HashSet::new(),
+        loop_markers: None,
+        performance: None,
+    });
+    h.frame(&mut clip, Vec::new());
+    (h, clip)
+}
+
+fn undo_with_ctrl_z(h: &mut Harness, clip: &mut MidiClip) {
+    h.modifiers = ctrl();
+    h.frame(clip, vec![key_with(egui::Key::Z, ctrl())]);
+    h.modifiers = egui::Modifiers::NONE;
+}
+
+#[test]
+fn an_eraser_drag_that_starts_on_empty_space_is_one_undo_step_that_brings_the_notes_back() {
+    let (mut h, mut clip) = rig_with_an_earlier_edit(PitchView::Piano, &[60, 62]);
+    let path = [
+        at(&h, &clip, 6.0, 61),
+        at(&h, &clip, 2.5, 60),
+        at(&h, &clip, 2.5, 62),
+    ];
+    right_drag(&mut h, &mut clip, &path);
+    assert!(clip.notes.is_empty(), "both erased");
+    assert_eq!(undo_depth(&clip), 2);
+    undo_with_ctrl_z(&mut h, &mut clip);
+    assert_eq!(pitches(&clip), vec![60, 62]);
+    assert_eq!(undo_depth(&clip), 1, "the earlier edit is still there");
+}
+
+#[test]
+fn an_eraser_drag_that_starts_on_a_locked_line_is_one_undo_step_too() {
+    // The C sharp's line has no in-scale note beside it, so the press is swallowed.
+    let (mut h, mut clip) = rig_with_an_earlier_edit(PitchView::Scale, &[LOCKED_C_SHARP, 64, 67]);
+    let path = [
+        at(&h, &clip, 2.5, LOCKED_C_SHARP),
+        at(&h, &clip, 2.5, 64),
+        at(&h, &clip, 2.5, 67),
+    ];
+    right_drag(&mut h, &mut clip, &path);
+    assert_eq!(pitches(&clip), vec![LOCKED_C_SHARP]);
+    undo_with_ctrl_z(&mut h, &mut clip);
+    assert_eq!(pitches(&clip), vec![LOCKED_C_SHARP, 64, 67]);
+    assert_eq!(undo_depth(&clip), 1, "the earlier edit is still there");
+}
+
+#[test]
+fn a_right_click_on_a_note_is_one_undo_step_selected_or_not_and_one_on_nothing_is_none() {
+    for selected in [false, true] {
+        let (mut h, mut clip) = rig_with_an_earlier_edit(PitchView::Piano, &[60]);
+        if selected {
+            clip.selected_notes.insert(1);
+        }
+        let on_note = at(&h, &clip, 2.5, 60);
+        right_drag(&mut h, &mut clip, &[on_note]);
+        assert!(clip.notes.is_empty());
+        assert_eq!(undo_depth(&clip), 2, "selected: {selected}");
+    }
+    let (mut h, mut clip) = rig_with_an_earlier_edit(PitchView::Piano, &[60]);
+    let path = [at(&h, &clip, 6.0, 70), at(&h, &clip, 7.0, 71)];
+    right_drag(&mut h, &mut clip, &path);
+    assert_eq!(pitches(&clip), vec![60]);
+    assert_eq!(undo_depth(&clip), 1, "nothing erased, nothing pushed");
+}
+
+#[test]
+fn a_locked_notes_lane_bar_is_painted_in_the_off_key_fill_and_on_piano_nothing_is_locked() {
+    let palette = crate::theme::palette();
+    let bars = |h: &Harness, fill: egui::Color32| {
+        rects(h)
+            .iter()
+            .filter(|r| r.fill == fill && (r.rect.width() - 2.0 * LANE_BAR_HALF_WIDTH).abs() < 0.01)
+            .count()
+    };
+    let (h, _) = scale_note_and_locked_note();
+    assert_eq!(bars(&h, palette.clip_fill_off_key), 1, "the C sharp's bar");
+    assert_eq!(bars(&h, palette.clip_fill), 1, "the E's bar");
+    let (mut h, mut clip) = rig(C_MAJOR, PitchView::Piano, &[IN_SCALE, LOCKED_C_SHARP]);
+    clip.selected_notes.clear();
+    h.frame(&mut clip, Vec::new());
+    assert_eq!(bars(&h, palette.clip_fill_off_key), 0);
+    assert_eq!(bars(&h, palette.clip_fill), 2);
 }
 
 #[test]

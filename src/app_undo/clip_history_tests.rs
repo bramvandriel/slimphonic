@@ -75,3 +75,37 @@ fn app_undo_keeps_the_piano_roll_history_of_untouched_clips() {
     assert!(app.midi_library[0].history.can_undo());
     assert_eq!(app.midi_library[1].notes.len(), 4);
 }
+
+#[test]
+fn an_undo_and_a_redo_keep_the_tab_and_the_ghost_toggle_the_clip_shows() {
+    use crate::midi_clip::{GhostNotes, PitchView};
+    let mut app = app_with(1, 3, 0);
+    // An edit in Tracks, then the piano roll's switch to Scale and its Ghost notes pill.
+    app.push_app_undo();
+    app.midi_library[0].notes.push(note(99));
+    app.midi_library[0].pitch_view = PitchView::Scale;
+    app.midi_library[0].ghost_notes = GhostNotes::On;
+    app.undo();
+    assert_eq!(app.midi_library[0].notes.len(), 3, "the edit is undone");
+    assert_eq!(app.midi_library[0].pitch_view, PitchView::Scale);
+    assert_eq!(app.midi_library[0].ghost_notes, GhostNotes::On);
+    app.midi_library[0].pitch_view = PitchView::Piano;
+    app.redo();
+    assert_eq!(app.midi_library[0].notes.len(), 4, "the edit is redone");
+    assert_eq!(
+        app.midi_library[0].pitch_view,
+        PitchView::Piano,
+        "the live tab"
+    );
+}
+
+#[test]
+fn a_clip_an_undo_brings_back_returns_with_the_tab_it_had() {
+    use crate::midi_clip::PitchView;
+    let mut app = app_with(1, 3, 0);
+    app.midi_library[0].pitch_view = PitchView::Scale;
+    app.delete_midi_clip(1);
+    assert!(app.midi_library.is_empty());
+    app.undo();
+    assert_eq!(app.midi_library[0].pitch_view, PitchView::Scale);
+}

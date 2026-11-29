@@ -1443,6 +1443,7 @@ impl SlimphonicApp {
                 std::mem::swap(&mut live.generator_history, &mut restored.generator_history);
             },
         );
+        carry_view_state_over(&self.midi_library, &mut midi_library);
         self.midi_library = midi_library;
 
         for track in &self.tracks {
@@ -1717,8 +1718,8 @@ impl SlimphonicApp {
         (crate::edit_history::edit_revision(), self.plugin_hash())
     }
 
-    /// One number for "an input of a frozen track may have changed": the edit revision, the
-    /// plugins' state, tempo, meter and sample rate.
+    /// One number for "an input of a frozen track may have changed": the edit revision (a view
+    /// setting such as a piano roll's tab left out), the plugins' state, tempo, meter and sample rate.
     pub(crate) fn change_key(&self) -> u64 {
         self.change_key_with(self.plugin_hash())
     }
@@ -1727,7 +1728,7 @@ impl SlimphonicApp {
     pub(crate) fn change_key_with(&self, plugin_hash: u64) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        crate::edit_history::edit_revision().hash(&mut h);
+        crate::edit_history::edit_revision_of_content().hash(&mut h);
         plugin_hash.hash(&mut h);
         self.tempo_bpm.to_bits().hash(&mut h);
         (self.time_sig_num, self.time_sig_den).hash(&mut h);
@@ -1812,6 +1813,18 @@ fn keep_histories_of_unchanged<C>(
     for clip in restored {
         if let Some(old) = live.iter_mut().find(|old| unchanged(old, clip)) {
             swap_histories(old, clip);
+        }
+    }
+}
+
+/// A restore leaves what the piano roll shows as the live clip has it: the tab (`pitch_view`,
+/// saved with the clip) and the Ghost notes toggle (not saved), neither an edit to take back. A
+/// clip the restore brings back keeps its snapshot's values.
+fn carry_view_state_over(live: &[midi_clip::MidiClip], restored: &mut [midi_clip::MidiClip]) {
+    for clip in restored {
+        if let Some(old) = live.iter().find(|old| old.id == clip.id) {
+            clip.pitch_view = old.pitch_view;
+            clip.ghost_notes = old.ghost_notes;
         }
     }
 }

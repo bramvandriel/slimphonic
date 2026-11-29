@@ -1079,9 +1079,14 @@ with a warning.
 the clip entry's `pitch_view` is `"scale"` for the Scale tab and left out for Piano; an unknown
 value loads as Piano with one `LoadWarnings` line. A clip copy carries it (`snapshot_clone`,
 `clone_midi_clip_with`). It is view state: no undo step, not in the app undo's `MidiClipSnapshot`
-and so not in a freeze's digest (a tab click must not make a frozen track stale). A tab switch
-instead calls `edit_history::note_edit`, which moves the revision the dirty check and the
-continuous save read, so the choice is saved. A clip whose rows are named notes shows Piano
+and so not in a freeze's digest (a tab click must not make a frozen track stale). A restore
+(undo, redo) keeps the live clip's tab and Ghost notes toggle for every clip that exists on
+both sides (`carry_view_state_over` in `app_undo.rs`); a clip it brings back takes its
+snapshot's. A tab switch calls `edit_history::note_view_change`: it moves the revision the
+dirty check and the continuous save read, so the choice is saved, but not the one a frozen
+track's change key reads (`edit_revision_of_content`), so a render in progress is not
+discarded. Another saved view setting that should mark the project as changed without an edit
+calls the same function. A clip whose rows are named notes shows Piano
 whatever it holds (`piano_roll::scale_tab_available`) and keeps the saved value.
 
 *Where it runs.* On the GUI thread, per placement, before swing: `midi_clip::expand_notes`, then

@@ -455,5 +455,11 @@ pub(in crate::ui) fn clip_editor_builder(
         .with_inner_size(size)
         .with_resizable(clip.generator.is_none())
         .with_active(true);
+    // Only the piano roll resizes; a generator's editor is a fixed size.
+    let builder = if clip.generator.is_none() {
+        builder.with_min_inner_size(egui::vec2(crate::piano_roll::MIN_WINDOW_WIDTH, 0.0))
+    } else {
+        builder
+    };
     (builder, size)
 }

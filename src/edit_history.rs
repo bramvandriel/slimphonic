@@ -151,11 +151,25 @@ thread_local! {
     /// handle and `EditHistory` stays `Clone + Default`; "unsaved" compares it with its value
     /// at the last save.
     static REVISION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many of those counts were saved view settings (`note_view_change`).
+    static VIEW_CHANGES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Records that an undoable edit happened (or was undone or redone).
 pub(crate) fn note_edit() {
     REVISION.with(|r| r.set(r.get() + 1));
+}
+
+/// Records a saved view setting that changed (a piano roll's tab): the project needs a save, but
+/// nothing a frozen track's audio depends on changed (`edit_revision_of_content`).
+pub(crate) fn note_view_change() {
+    note_edit();
+    VIEW_CHANGES.with(|v| v.set(v.get() + 1));
+}
+
+/// The edit counter without the view settings: what the freeze's change key reads.
+pub(crate) fn edit_revision_of_content() -> u64 {
+    edit_revision().wrapping_sub(VIEW_CHANGES.with(|v| v.get()))
 }
 
 /// The edit counter now.

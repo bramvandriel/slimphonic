@@ -2153,6 +2153,19 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_view_change_during_the_render_marks_the_project_changed_and_keeps_the_freeze() {
+        let mut r = rig();
+        r.app.mark_saved();
+        r.app.begin_freeze(&[r.id], TapPoint::Dry);
+        // A piano roll's tab switch.
+        crate::edit_history::note_view_change();
+        finish(&mut r.app);
+        assert!(r.app.tracks[r.idx].is_frozen());
+        assert!(!r.app.status.text().unwrap().contains("discarded"));
+        assert!(r.app.differs_from_saved(), "the choice is still saved");
+    }
+
+    #[test]
     fn a_silent_track_says_there_is_nothing_to_freeze() {
         let mut r = rig();
         r.handle().set_instrument(None);

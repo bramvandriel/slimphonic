@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use super::lock::EditableNotes;
 use super::PitchAxis;
 #[cfg(test)]
 use super::HIGH_NOTE;
@@ -340,8 +341,8 @@ pub(super) fn click_cut_targets(
 }
 
 /// The notes a cut line at `beat` crosses: those on a row in `rows` the beat falls inside.
-pub(super) fn line_cut_targets<'a>(
-    notes: impl IntoIterator<Item = &'a MidiNote>,
+pub(super) fn line_cut_targets(
+    notes: EditableNotes<'_>,
     beat: f32,
     rows: std::ops::RangeInclusive<u8>,
 ) -> Vec<u64> {
