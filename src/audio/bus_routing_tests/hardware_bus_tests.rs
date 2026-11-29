@@ -105,6 +105,23 @@ fn an_output_bus_sends_its_in_to_its_port_without_effects() {
     );
     assert!(master.iter().all(|&s| s == 0.0), "Master hears none of it");
 
+    // A second track cabled into the same Bus is mixed into the port too (a track that feeds
+    // nothing else is silent offline: the Export dialog says so).
+    let both = MixHarness::new(vec![
+        source_into(1, 0.5, &bus),
+        source_into(3, 0.25, &bus),
+        bus.clone(),
+    ]);
+    for _ in 0..4 {
+        render_with_slots(&both);
+    }
+    let (master, slots) = render_with_slots(&both);
+    assert!(
+        slots[0].iter().all(|&s| (s - 1.5 * wanted[0]).abs() < 1e-5),
+        "the port holds the sum of both cabled tracks"
+    );
+    assert!(master.iter().all(|&s| s == 0.0), "Master still hears none");
+
     // The Bus's fader is the only thing between its IN and its port.
     bus.set_output_gain(0.0);
     for _ in 0..4 {

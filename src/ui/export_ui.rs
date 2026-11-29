@@ -273,6 +273,9 @@ pub(crate) struct ExportContext {
     /// An Input Bus has live external audio (`live_input_buses`): the file lacks it unless a
     /// real-time pass records it first.
     pub live_hardware: bool,
+    /// How many tracks feed only Output Buses (`tracks_feeding_hardware_only`): the offline
+    /// render leaves them out of the file.
+    pub hardware_only: usize,
 }
 
 /// Every choice the dialog holds. Range, file name and title are per
@@ -978,6 +981,33 @@ fn section_header(ui: &mut egui::Ui, title: &str, first: bool) {
     ui.strong(title);
 }
 
+/// How many tracks send their audio only to Output Buses: every route target is one. They
+/// render silent offline, so the file lacks them. A track with a cable to Master (or to any
+/// other track) is in the file; a Group counts by its own route targets, as any track does,
+/// so a Group of such tracks that reaches Master itself is in the file. Automation and Midi
+/// tracks make no audio and are not counted.
+pub(crate) fn tracks_feeding_hardware_only(tracks: &[crate::Track]) -> usize {
+    let is_output_bus = |target: &crate::RouteTarget| match target {
+        crate::RouteTarget::Track(id) => {
+            tracks.iter().any(|t| t.id == *id && t.sends_to_hardware())
+        }
+        crate::RouteTarget::Master => false,
+    };
+    tracks
+        .iter()
+        .filter(|t| t.kind.makes_audio() && !t.route_targets.is_empty())
+        .filter(|t| t.route_targets.iter().all(|e| is_output_bus(&e.target)))
+        .count()
+}
+
+/// The dialog's line for `n` tracks that feed hardware only.
+fn hardware_only_line(n: usize) -> String {
+    match n {
+        1 => "1 track feeds hardware and is not in the file".to_string(),
+        n => format!("{n} tracks feed hardware and are not in the file"),
+    }
+}
+
 fn single_lit(count: usize, lit: usize) -> Vec<bool> {
     (0..count).map(|i| i == lit).collect()
 }
@@ -996,6 +1026,7 @@ impl SlimphonicApp {
             blocked: self.export_blocked_reason(),
             stems: self.stem_picks(),
             live_hardware: !self.live_input_buses().is_empty(),
+            hardware_only: tracks_feeding_hardware_only(&self.tracks),
         }
     }
 
@@ -1348,6 +1379,9 @@ fn draw_panes(
                 "External hardware is not in the file",
             );
         }
+    }
+    if info.hardware_only > 0 {
+        note_line(ui, m, &hardware_only_line(info.hardware_only), None);
     }
     let integer = c.has_integer_format();
     row(ui, m, probe, "dither", name_label("Dither"), |ui| {
@@ -1733,6 +1767,7 @@ mod tests {
             blocked: None,
             stems: Vec::new(),
             live_hardware: false,
+            hardware_only: 0,
         }
     }
 
@@ -2281,6 +2316,41 @@ mod tests {
             );
             assert!(app.export_dialog.is_none());
         });
+    }
+
+    #[test]
+    fn export_names_the_tracks_that_feed_hardware_only() {
+        use crate::app_bus_hardware::HardwareKind;
+        use crate::ui::bus_window::BusAction;
+        let mut app = short_song_app();
+        let out = app.add_track(crate::InstrumentKind::Bus);
+        let out_id = app.tracks[out].id;
+        app.apply_bus_action(out_id, BusAction::SetKind(Some(HardwareKind::Output)));
+        let a = app.add_track(crate::InstrumentKind::Bus);
+        let b = app.add_track(crate::InstrumentKind::Bus);
+        let to_out = || crate::RouteEdge {
+            target: crate::RouteTarget::Track(out_id),
+            gain: 100.0,
+        };
+        for t in &mut app.tracks {
+            t.route_targets = to_master();
+        }
+        assert_eq!(app.export_context().hardware_only, 0);
+        app.tracks[a].route_targets = vec![to_out()];
+        assert_eq!(app.export_context().hardware_only, 1);
+        assert_eq!(
+            hardware_only_line(1),
+            "1 track feeds hardware and is not in the file"
+        );
+        app.tracks[b].route_targets = vec![to_out()];
+        assert_eq!(app.export_context().hardware_only, 2);
+        assert_eq!(
+            hardware_only_line(2),
+            "2 tracks feed hardware and are not in the file"
+        );
+        // Also cabled to Master: in the file, not counted.
+        app.tracks[b].route_targets.extend(to_master());
+        assert_eq!(app.export_context().hardware_only, 1);
     }
 
     #[test]
