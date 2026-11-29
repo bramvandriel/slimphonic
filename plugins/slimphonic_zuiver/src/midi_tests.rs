@@ -1,9 +1,16 @@
 //! The MIDI targets through `plugin_process`: notes at their frame, the readout, the voice
 //! pulled to a played note, hostile input.
 
-use super::tests::{cents, median_cents_from, plugin, set, vowel, A3, ONLY_A, SR, SRF};
+use super::tests::{cents, median_cents_from, set, vowel, A3, ONLY_A, SR, SRF};
 use super::*;
 use clap_test_host::{EventList, TestPlugin, TimedEvent};
+
+/// These tests are about From midi, which is not the default.
+fn plugin() -> TestPlugin {
+    let p = super::tests::plugin();
+    set(&p, &[(PARAM_MIDI, 1.0)]);
+    p
+}
 
 const B3: f64 = 246.9417;
 /// B3 and B4 as keys.

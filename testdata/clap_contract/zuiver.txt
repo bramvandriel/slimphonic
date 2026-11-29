@@ -32,9 +32,9 @@ params 10
   #6 id=6 name="Voice" module="" min=-6.0 max=6.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-6.0 st" / "+0.0 st" / "+6.0 st"
      text_to_value(text(default)) = 0.0
-  #7 id=7 name="MIDI" module="" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "Off" / "On" / "On"
-     text_to_value(text(default)) = 1.0
+  #7 id=7 name="MIDI" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = 0.0
   #8 id=8 name="Linger" module="" min=0.0 max=2000.0 default=250.0 flags=0x20 value=250.0
      text min/default/max: "0 ms" / "250 ms" / "Latch"
      text_to_value(text(default)) = 250.0
@@ -44,10 +44,10 @@ params 10
 state_default 92 bytes
     5249555a020000000a0000000000000000d49a40000000000000394000000000
     00005940000000000000000000000000000000000000000000003e4000000000
-    00000000000000000000f03f0000000000406f400000000000000000
+    0000000000000000000000000000000000406f400000000000000000
 state_after_first_min_last_max 92 bytes
     5249555a020000000a0000000000000000000000000000000000394000000000
     00005940000000000000000000000000000000000000000000003e4000000000
-    00000000000000000000f03f0000000000406f40000000000000f03f
+    0000000000000000000000000000000000406f40000000000000f03f
 process(silence) 2
 process(silence) after reset 2

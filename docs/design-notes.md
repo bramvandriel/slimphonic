@@ -3331,7 +3331,7 @@ Open decisions for the owner (Backlog, `plans/20261109.Backlog.md`):
   Fast 18 and 14 cents, Precise 38 and 25); revert recipe in the Backlog.
 Round 2 (Bram, 2026-11-28, `plans/20261109.Backlog.md` Z-UI2): Speed is now **Glide** (the time to
 the note: higher is slower) and Character **Voice** (a centre-origin knob), no backward compatibility;
-From midi with nothing held, lingering or latched corrects nothing (the fallback to the Fixed set is
+The MIDI parameter defaults to off (2026-11-29): a fresh Zuiver opens on Fixed, with the song key as its Notes. From midi with nothing held, lingering or latched corrects nothing (the fallback to the Fixed set is
 gone); the keyboard shows only what the choice selects and is not clickable under From midi; Mode's
 pills sit side by side; the Feel pane is **Character**; Glide, Amount, Linger and Voice are L knobs;
 the piano is twelve equal columns over a semitone row shaded like the piano roll's rows.

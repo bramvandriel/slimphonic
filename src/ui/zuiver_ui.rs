@@ -144,7 +144,7 @@ pub(crate) fn zuiver_view(
         notes: value("Notes").map_or(0, |v| v.round() as u16 & ALL_NOTES),
         song_notes,
         readout: slot.readouts.zuiver(),
-        midi_on: value("MIDI").is_none_or(|v| v >= 0.5),
+        midi_on: value("MIDI").is_some_and(|v| v >= 0.5),
         latency_ms: (sample_rate > 0).then(|| 1000.0 * frames as f32 / sample_rate as f32),
     }
 }
@@ -619,7 +619,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Vibrato", 0.0, 100.0, 0.0),
         ("Hold", 0.0, 100.0, 30.0),
         ("Voice", -6.0, 6.0, 0.0),
-        ("MIDI", 0.0, 1.0, 1.0),
+        ("MIDI", 0.0, 1.0, 0.0),
         ("Linger", 0.0, LINGER_MAX_MS, 250.0),
         ("Mode", 0.0, 1.0, 0.0),
     ])

@@ -163,7 +163,7 @@ const TABLE: [(&str, f64, f64, f64, bool, bool); 10] = [
     ("Vibrato", 0.0, 100.0, 0.0, false, true),
     ("Hold", 0.0, 100.0, 30.0, false, true),
     ("Voice", -6.0, 6.0, 0.0, false, true),
-    ("MIDI", 0.0, 1.0, 1.0, true, true),
+    ("MIDI", 0.0, 1.0, 0.0, true, true),
     ("Linger", 0.0, 2000.0, 250.0, false, true),
     ("Mode", 0.0, 1.0, 0.0, true, false),
 ];
@@ -407,11 +407,33 @@ fn all_notes_off_in_the_mask_passes_the_input_untouched() {
 }
 
 #[test]
-fn from_midi_with_nothing_played_passes_the_voice_untouched() {
-    // MIDI On is the default: the Notes set is no fallback, so a voice 30 cents off A comes
-    // out as the delayed input, exactly.
+fn midi_is_off_by_default() {
+    let p = plugin();
+    let spec = Shared::spec(PARAM_MIDI).expect("a spec");
+    assert_eq!(spec.default, 0.0);
+    let _ = p;
+}
+
+#[test]
+fn a_voice_off_pitch_is_corrected_by_default_with_nothing_played() {
+    // MIDI Off is the default: the Notes set is the target, so a voice 30 cents off A moves.
     let p = plugin();
     set(&p, &[(PARAM_NOTES, ONLY_A)]);
+    let x = vowel(A3 * 2f64.powf(-30.0 / 1200.0), 1.0);
+    let out = mono(&x, &p);
+    let d = fast_latency();
+    let worst = (d..x.len())
+        .map(|t| (out[t] - x[t - d]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst > 1e-2, "{worst}");
+}
+
+#[test]
+fn from_midi_with_nothing_played_passes_the_voice_untouched() {
+    // The Notes set is no fallback with MIDI On: a voice 30 cents off A comes out as the
+    // delayed input, exactly.
+    let p = plugin();
+    set(&p, &[(PARAM_NOTES, ONLY_A), (PARAM_MIDI, 1.0)]);
     let x = vowel(A3 * 2f64.powf(-30.0 / 1200.0), 1.0);
     let out = mono(&x, &p);
     let d = fast_latency();

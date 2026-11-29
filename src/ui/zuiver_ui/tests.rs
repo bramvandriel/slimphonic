@@ -12,8 +12,11 @@ const COLUMN_W: f32 = KEYBOARD_SIZE.x / 12.0;
 /// A black key's height share of the strip.
 const BLACK_SHARE: f32 = 0.6;
 
+/// A slot with From midi chosen: most tests are about it, and Fixed is the plugin's default.
 fn slot() -> Arc<effects::EffectSlot> {
-    probe_effect_slot("Zuiver", probe_controls())
+    let slot = probe_effect_slot("Zuiver", probe_controls());
+    control(&slot, "MIDI").value.set(1.0);
+    slot
 }
 
 fn control<'a>(slot: &'a effects::EffectSlot, name: &str) -> &'a effects::EffectControl {

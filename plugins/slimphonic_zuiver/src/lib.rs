@@ -76,7 +76,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Vibrato", 0.0, 100.0, 0.0),
     ParamSpec::new("Hold", 0.0, 100.0, 30.0),
     ParamSpec::new("Voice", -6.0, 6.0, 0.0),
-    ParamSpec::switch("MIDI", true),
+    ParamSpec::switch("MIDI", false),
     ParamSpec::new("Linger", 0.0, LINGER_MAX_MS, LINGER_DEFAULT_MS),
     ParamSpec::choice("Mode", &["Fast", "Precise"], 0).with_flags(CLAP_PARAM_IS_STEPPED),
 ];

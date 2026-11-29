@@ -91,14 +91,10 @@ fn from_midi_with_nothing_played_moves_the_voice_to_no_note() {
         .unwrap()
         .value
         .set(ONLY_A);
-    assert_eq!(
-        crate::effects::find_control(&controls, "MIDI")
-            .unwrap()
-            .value
-            .get(),
-        1.0,
-        "From midi is the default"
-    );
+    crate::effects::find_control(&controls, "MIDI")
+        .unwrap()
+        .value
+        .set(1.0);
     play(&mut effect, &voice(225.0, RATE as usize * 2), None);
     let r = readouts(&mut effect)
         .zuiver()
@@ -109,7 +105,11 @@ fn from_midi_with_nothing_played_moves_the_voice_to_no_note() {
 
 #[test]
 fn a_played_note_sets_the_held_mask() {
-    let (mut effect, _controls) = effect();
+    let (mut effect, controls) = effect();
+    crate::effects::find_control(&controls, "MIDI")
+        .unwrap()
+        .value
+        .set(1.0);
     let note = TapEvent::new(TapKind::NoteOn, KEY_E4, 0, 100.0, 0);
     play(&mut effect, &voice(225.0, RATE as usize / 2), Some(note));
     let r = readouts(&mut effect)

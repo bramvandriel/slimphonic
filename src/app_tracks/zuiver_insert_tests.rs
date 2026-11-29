@@ -176,3 +176,16 @@ fn loading_a_project_keeps_the_saved_notes() {
         assert_eq!(notes(&reopened), own);
     });
 }
+
+#[test]
+fn a_fresh_zuiver_opens_on_fixed_with_the_song_key_as_its_notes() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, idx) = app_in((0, KeyboardScale::Major));
+        let slot = insert(&mut app, idx);
+        assert_eq!(
+            find_control(&slot.controls, "MIDI").unwrap().value.get(),
+            0.0
+        );
+        assert_eq!(notes(&slot), mask(&[0, 2, 4, 5, 7, 9, 11]));
+    });
+}
