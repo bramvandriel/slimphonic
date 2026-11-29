@@ -1,6 +1,7 @@
 //! The instrument editor windows: `draw_instrument_windows` and the per-window drawing of one instrument's wrapper.
 
 use super::*;
+use crate::app_state::Severity;
 
 /// What every instrument editor window reads this frame, captured before
 /// the loop over `self.tracks` borrows it (see `draw_instrument_windows`
@@ -42,8 +43,8 @@ struct InstrumentWindowFrame<'a> {
 /// One thing an instrument editor window decided, applied by the app after the window loop
 /// (it needs `&mut self` beyond the track), in the order the windows reported them.
 enum InstrumentWindowAction {
-    /// A preset bar's or the Sampler's message for the status bar.
-    Status(String),
+    /// A preset bar's, the Sampler's or a kit window's message for the status bar.
+    Status(crate::app_state::Severity, String),
     /// The wrapper bar's picks, keys and file drops (`apply_wrapper_bar`).
     Bar(WrapperBarOutcome),
     /// Space in a Groovebox window: Groovebox Play.
@@ -365,6 +366,7 @@ fn draw_instrument_window(
     let mut sampler_out = super::super::sampler_ui::SamplerPanelOutput::default();
     let mut bar = WrapperBarOutcome::default();
     let mut status = None;
+    let mut kit_status = None;
     let mut groovebox_space = false;
     let groovebox_pattern = track.groovebox.as_ref();
     let mut groovebox_out = None;
@@ -661,6 +663,11 @@ fn draw_instrument_window(
             window_lanes.record(crate::edit_history::UndoLane::Params);
         }
         status = preset_host.status.take();
+        // A Drum Kit or Groovebox window's own load outcome, left by its panel or a busy job.
+        kit_status = track
+            .slot
+            .handle()
+            .and_then(|h| super::super::drumkit_ui::kit_window(h).take_status(ctx));
         if ctx.input(|i| i.viewport().close_requested()) {
             close_requested = true;
         }
@@ -751,7 +758,9 @@ fn draw_instrument_window(
     outcome.sampler_strip_key = sampler_out.held_strip_key.or(bar.head_actions.held_key);
     let status = one_status_line(status, sampler_out.status.take());
     let actions = &mut outcome.actions;
-    actions.extend(status.map(InstrumentWindowAction::Status));
+    actions.extend(status.map(|text| InstrumentWindowAction::Status(Severity::Info, text)));
+    actions
+        .extend(kit_status.map(|(severity, text)| InstrumentWindowAction::Status(severity, text)));
     actions.push(InstrumentWindowAction::Bar(bar));
     actions.extend(groovebox_space.then_some(InstrumentWindowAction::GrooveboxPlay));
     actions.extend(app_step.map(InstrumentWindowAction::AppStep));
@@ -871,7 +880,7 @@ impl SlimphonicApp {
         }
         for (id, action) in actions {
             match action {
-                InstrumentWindowAction::Status(status) => self.status.info(status),
+                InstrumentWindowAction::Status(severity, text) => self.status.post(severity, text),
                 InstrumentWindowAction::Bar(bar) => {
                     space_toggled |=
                         self.apply_wrapper_bar(ctx, &WindowTarget::Instrument(id), bar);

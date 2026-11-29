@@ -15,8 +15,8 @@ use eframe::egui;
 
 use super::panel_probe::{probe_controls_from, probe_instrument_handle, PerScale};
 use super::widgets::{
-    button_pill, db_format, labeled_knob_control_sized, pill_width_for, KnobFormat, KnobSize,
-    PANEL_ROW_GAP,
+    button_pill, callout, db_format, labeled_knob_control_sized, pill_width_for, CalloutKind,
+    KnobFormat, KnobSize, PANEL_ROW_GAP,
 };
 use crate::effects::{self, find_control as find};
 use crate::{parameters, plugin_log, InstrumentHandle};
@@ -62,7 +62,7 @@ impl Sound {
         }
     }
 
-    /// The weak line under the selector: what the samples are and their licence.
+    /// One line of the (i) mark's text: what the samples are and their licence.
     fn credit_line(self) -> &'static str {
         match self {
             Sound::Grand => "Samples: Salamander Grand (A. Holm, C. Yamauchi), CC-BY 3.0",
@@ -72,6 +72,11 @@ impl Sound {
     }
 
     /// The selector pill's tooltip: the set's credit, what was done to it and its licence.
+    /// Every set's credit, one per line: the text behind the header's (i) mark.
+    fn all_credits() -> String {
+        Self::ALL.map(Sound::credit_line).join("\n")
+    }
+
     fn tooltip(self) -> &'static str {
         match self {
             Sound::Grand => {
@@ -227,8 +232,14 @@ pub(crate) fn draw_view(
                 actions.push(PianoAction::SetSound(sound));
             }
         }
+        // The credits are permanent: reading them does not remove the mark.
+        callout(
+            ui,
+            (salt, "credits"),
+            CalloutKind::Info,
+            &Sound::all_credits(),
+        );
     });
-    ui.weak(view.sound.credit_line());
     ui.add_space(4.0);
     if let Some(failure) = &view.failure {
         ui.label(failure);

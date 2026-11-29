@@ -1007,16 +1007,21 @@ stretch the picture; peaks are bucketed one per drawn point (256..=4096).
 
 ## The Drum Kit's panel
 
-`ui/drumkit_ui.rs`: the preset bar, the status row, the 4x4 grid of pads, the Pad settings.
+`ui/drumkit_ui.rs`: the preset bar, the 4x4 grid of pads, the Pad settings.
 The panel shows pads 1-16 only (the owner, 2026-11-20: a kit holds any number of pads, its
 interface exposes 16; the pages of 2026-11-17 are gone). The plugin keeps up to 128: pads past
 16 keep their samples, keys and layers and play from their keys and from MIDI clips, a kit
-import loads them all. When a kit holds pads the grid does not show, the status row (under
-the preset bar, the row that already shows the kit's and sample's Status lines, so a kit of
-16 pads or fewer has the same pinned size, 584.4 x 311.4) carries a weak line beside any
-status: "This window shows 16 pads: the other 8 play but are not shown." (`hidden_pads_line`,
-the one home of the count and the sentence, shared with the Groovebox's drop line and Send to
-Drum Kit's Status line). The selected pad is 1-16; a stored one beyond is clamped. Only pads
+import loads them all. The panel shows no message text (the pinned size is 584.4 x 295.4).
+A load's result is split in two (`drumkit_ui/kit_report.rs`, `KitOutcome`): what was done goes to
+the app's Status bar as an Info, with, after a kit import or drop, "This window shows 16 pads: the
+other 8 play but are not shown." (`hidden_pads_line`, the one home of the count and the sentence,
+shared with the Groovebox and Send to Drum Kit); the plugin's own warnings and failures (a kit's
+`LoadWarnings`, a file that would not load, "not audio files or kits", "No .sfz file found")
+wait behind an orange warning mark (`widgets::callout`) right after "Browse" in the preset bar,
+shared with the Groovebox. A result with only problems sends a short Warn to the Status bar.
+Hovering the mark shows the text; a click opens it under the mark until a click outside or
+Escape, and closing it drops the message and the mark; a new problem replaces an unread one;
+Init clears both. The selected pad is 1-16; a stored one beyond is clamped. Only pads
 1-16 have parameters (`pad_control` and `pad_mode_control` are `None` past pad 16,
 `choke_group_of` is 0; no code indexes `controls[]` by a pad itself, an audit checks). Files
 dropped on the pads fill from the selected pad up to pad 16.
@@ -1027,8 +1032,10 @@ dropped on the pads fill from the selected pad up to pad 16.
 (`piano_view`), one `PianoAction::SetSound` out (`apply_piano_action`); the knobs are the shared
 large knob and write their own controls. Top row: the **Grand | Upright | Electric** pills (the plugin's
 Sound parameter; each tooltip carries the set's credit, what was done to it and its licence)
-(the piano has no preset bar). Under it one weak credit line for the sound that is
-selected ("Samples: Salamander Grand (A. Holm, C. Yamauchi), CC-BY 3.0", "Notes: Meta Piano; noises:
+(the piano has no preset bar), then a permanent neutral (i) mark (`widgets::callout`, Info)
+holding the three credit lines, one per line (the owner, 2026-11-29: CC-BY 3.0 asks for the
+credit in a reasonable manner, and the mark in the window plus the README's credits is that;
+reading it does not remove it): ("Samples: Salamander Grand (A. Holm, C. Yamauchi), CC-BY 3.0", "Notes: Meta Piano; noises:
 Knight upright (VCSL), CC0" or "Samples: mda ePiano (P. Kellett), MIT"); the Upright's tooltip names
 both sources and says CC0. Then two rows of knobs, all the large size: row one Tone, Dynamics, Resonance, Mechanics, Width
 (0..130 %) and Level (dB) for every sound; row two, only while the sound is Electric, Tremolo,

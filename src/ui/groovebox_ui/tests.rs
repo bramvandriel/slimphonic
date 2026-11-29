@@ -5,6 +5,8 @@ use super::*;
 use crate::edit_history::UndoLane;
 use crate::live_events::LiveEvent;
 use crate::midi_generator::groovebox::FIRST_PAD_NOTE;
+use crate::ui::drumkit_ui::KitOutcome;
+use crate::ui::icons;
 use crate::SlimphonicApp;
 
 struct Window {
@@ -21,6 +23,8 @@ struct Window {
     text_at: Vec<(String, egui::Rect)>,
     /// The modifiers held on every frame.
     modifiers: egui::Modifiers,
+    /// The panel's size as the last frame drew it.
+    size: egui::Vec2,
 }
 
 impl Window {
@@ -38,6 +42,7 @@ impl Window {
             painted: (0, 0),
             text_at: Vec::new(),
             modifiers: egui::Modifiers::NONE,
+            size: egui::Vec2::ZERO,
         };
         window.plain(Vec::new());
         window
@@ -127,6 +132,7 @@ impl Window {
         if track.view.param_undo.pushed() > pushed_before {
             track.window_lanes.record(UndoLane::Params);
         }
+        self.size = out.size;
         self.app.apply_groovebox_output(id, out);
     }
 
@@ -1099,4 +1105,154 @@ fn the_clip_name_label_says_on_hover_it_names_the_baked_clip() {
         w.has_text(super::GROOVEBOX_NAME_HOVER)
     });
     assert!(shown, "the hover: {:?}", w.text_at);
+}
+
+/// A kit with warnings, long enough that its old message row wrapped, and the folder it sits in.
+fn warned_kit(dir: &std::path::Path) -> std::path::PathBuf {
+    let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    wav_writer::write_wav_f32(&dir.join("a.wav"), 1, 48_000, &tone).unwrap();
+    let kit = dir.join("full_kit.sfz");
+    std::fs::write(
+        &kit,
+        "<region> sample=a.wav key=40 pitcheg_attack=0.1 amp_veltrack_oncc1=3 fil_gain=2 \
+         eg01_time1=1 lfo01_freq=2 lfo01_pitch=5 amplfo_depth=3 fillfo_depth=2 pitchlfo_depth=4\n\
+         <region> key=38\n<region> sample=missing.wav\n",
+    )
+    .unwrap();
+    kit
+}
+
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("groovebox_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Window {
+    /// The line the window hands the Status bar, once.
+    fn status(&self) -> Option<(crate::app_state::Severity, String)> {
+        let handle = self.app.tracks[self.idx].slot.handle().unwrap().clone();
+        kit_window(&handle).take_status(&self.ctx)
+    }
+}
+
+/// A kit import with many warnings: the window's content still fits its measured size, no
+/// message row is drawn, the warning mark follows Browse and the Status bar got the outcome.
+#[test]
+fn a_kit_import_with_warnings_fits_the_measured_window_and_marks_the_problems() {
+    let mut w = Window::new();
+    let dir = TempDir::new("warned");
+    let kit = warned_kit(&dir.0);
+    w.drop_files(&[kit]);
+    let (severity, line) = w.status().expect("the outcome");
+    assert_eq!(severity, crate::app_state::Severity::Info);
+    assert!(line.starts_with("Loaded 1 pad(s)"), "{line}");
+    // A second, very long problem: the old message row wrapped it under the bar.
+    let handle = w.app.tracks[w.idx].slot.handle().unwrap().clone();
+    let long = "A very long warning that no window is wide enough for. ".repeat(40);
+    kit_window(&handle).post(&w.ctx, KitOutcome::problem(long));
+    w.plain(Vec::new());
+    w.plain(Vec::new());
+    let measured = measure_panel_size(&w.groovebox(), TimeSignature::COMMON);
+    assert!(
+        w.size.y <= measured.y && w.size.x <= measured.x,
+        "the content {:?} fits the window {measured:?}",
+        w.size
+    );
+    assert!(
+        !w.text_at.iter().any(|(t, _)| t.contains("regions had no")),
+        "no message row"
+    );
+    let mark = w.text_rect(icons::WARNING);
+    let browse = w.rect("browse");
+    assert!(
+        mark.min.x >= browse.max.x,
+        "after Browse: {browse:?} {mark:?}"
+    );
+    assert!(
+        (mark.center().y - browse.center().y).abs() < 4.0,
+        "{browse:?} {mark:?}"
+    );
+    let cols = columns(&w);
+    assert!(
+        mark.max.x <= cols.steps_left() - GAP + 0.5,
+        "the slot was reserved: {mark:?}"
+    );
+}
+
+/// A clean import: no mark; the Status bar has the outcome and the pads the window leaves out.
+#[test]
+fn a_clean_kit_import_leaves_no_mark_and_says_what_it_loaded() {
+    let mut w = Window::new();
+    let dir = TempDir::new("clean");
+    let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    let mut sfz = String::new();
+    for key in 36..56 {
+        let name = format!("k{key}.wav");
+        wav_writer::write_wav_f32(&dir.0.join(&name), 1, 48_000, &tone).unwrap();
+        sfz.push_str(&format!("<region> sample={name} key={key}\n"));
+    }
+    let kit = dir.0.join("full_kit.sfz");
+    std::fs::write(&kit, sfz).unwrap();
+    w.drop_files(&[kit]);
+    assert!(!w.has_text(icons::WARNING), "no mark");
+    let (severity, line) = w.status().expect("the outcome");
+    assert_eq!(severity, crate::app_state::Severity::Info);
+    assert!(
+        line.starts_with("Loaded 20 pad(s), 20 layer(s) from full_kit.sfz"),
+        "{line}"
+    );
+    assert!(
+        line.ends_with("This window shows 16 pads: the other 4 play but are not shown."),
+        "the hidden pads ride with the outcome: {line}"
+    );
+}
+
+/// An import that reads nothing: the mark and a short warning on the Status bar.
+#[test]
+fn a_failed_kit_import_shows_the_mark_and_warns_on_the_status_bar() {
+    let mut w = Window::new();
+    let dir = TempDir::new("failed");
+    let idf = dir.0.join("names.idf");
+    std::fs::write(&idf, "").unwrap();
+    w.drop_files(&[idf]);
+    assert!(w.has_text(icons::WARNING), "the mark");
+    let (severity, line) = w.status().expect("a warning");
+    assert_eq!(severity, crate::app_state::Severity::Warn);
+    assert!(line.contains("1 problem"), "{line}");
+    assert!(
+        !w.text_at.iter().any(|(t, _)| t.contains("No .sfz")),
+        "no message row"
+    );
+}
+
+/// Clicking the mark opens the full text under it; a click outside drops it and the mark is gone.
+#[test]
+fn the_mark_opens_its_text_and_a_click_outside_drops_it() {
+    let mut w = Window::new();
+    let dir = TempDir::new("mark");
+    let idf = dir.0.join("names.idf");
+    std::fs::write(&idf, "").unwrap();
+    w.drop_files(&[idf]);
+    let mark = w.text_rect(icons::WARNING).center();
+    w.click(mark);
+    assert!(
+        w.text_at
+            .iter()
+            .any(|(t, _)| t.starts_with("No .sfz file found")),
+        "the full text"
+    );
+    w.click(egui::pos2(1390.0, 890.0));
+    assert!(!w.has_text(icons::WARNING), "read, so dropped");
 }

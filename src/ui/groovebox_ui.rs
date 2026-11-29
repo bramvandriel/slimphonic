@@ -14,9 +14,9 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::drumkit_ui::{
-    browse_dialog, draw_kit_browser_dialog, draw_pad, envelope_indices, plain_pill_button,
-    start_pad_rename, DragState, MODE_BASE_ID, MODE_ENVELOPE, MODE_HELP, MODE_NAMES, PARAM_COUNT,
-    SLOT_CHOKE_GROUP, SLOT_PAN, SLOT_TUNE, SLOT_VOLUME_DB,
+    browse_dialog, draw_kit_browser_dialog, draw_pad, envelope_indices, kit_window,
+    plain_pill_button, start_pad_rename, DragState, MODE_BASE_ID, MODE_ENVELOPE, MODE_HELP,
+    MODE_NAMES, PARAM_COUNT, SLOT_CHOKE_GROUP, SLOT_PAN, SLOT_TUNE, SLOT_VOLUME_DB,
 };
 use super::effects_ui::AppDrag;
 use super::preset_ui::{BAR_CELL, BAR_GAP};
@@ -149,6 +149,8 @@ struct Columns {
     clear_pill: f32,
     top_pill: f32,
     slot_pill: f32,
+    /// The warning mark that may follow "Browse": its slot is always reserved.
+    mark: f32,
 }
 
 /// The eight elements between the pad and the steps: Vol, Pan, Tune, Choke, Mode, Len,
@@ -235,6 +237,7 @@ impl Columns {
             clear_pill,
             top_pill,
             slot_pill,
+            mark: super::widgets::callout_size(ui, super::widgets::CalloutKind::Warning).x,
         }
     }
 
@@ -253,7 +256,7 @@ impl Columns {
     /// bar's own buttons (with Browse) and a gap have ended.
     fn steps_left(&self) -> f32 {
         let (x, w) = self.controls()[CONTROLS - 1];
-        let bar = PRESET_BAR_WIDTH + BAR_GAP + BAR_CELL + GAP;
+        let bar = PRESET_BAR_WIDTH + BAR_GAP + BAR_CELL + BAR_GAP + self.mark + GAP;
         (x + w + self.outer).max(bar)
     }
 
@@ -348,19 +351,14 @@ pub(crate) fn draw_panel(
         }
         // Files from the file manager fill the rows' pads from the selected one down (their
         // rows follow, `grow_groovebox_rows_to_filled_pads`), or import a kit as the Drum Kit
-        // does; the line shows beside the Browse button.
+        // does; what it did goes to the Status bar, its problems behind the mark by Browse.
         if !drag.dropped_files().is_empty() {
             let work = super::drumkit_ui::KitWork::Drop {
                 files: drag.dropped_files().to_vec(),
                 pads: selected..MAX_ROWS,
-                hidden_beyond: Some(MAX_ROWS),
+                shows: MAX_ROWS,
             };
-            super::drumkit_ui::run_kit_work(
-                ui.ctx(),
-                track,
-                browse_dialog(handle, "drumkit_kit_browser"),
-                work,
-            );
+            super::drumkit_ui::run_kit_work(ui.ctx(), track, kit_window(handle), work);
         }
         let names = super::drumkit_ui::pad_names(track);
         if super::widgets::rename_shortcut_pressed(ui.ctx()) {
@@ -554,7 +552,7 @@ fn header_row(
 
 /// The bar: the kit presets with "Browse" over the sound and timing blocks,
 /// then Length over the steps and, right-aligned to the window, Clear, the slots and
-/// Bake MIDI. Under it, the kit browser's status line.
+/// Bake MIDI. The kit's warnings and failures sit behind a mark right after "Browse".
 #[allow(clippy::too_many_arguments)]
 fn top_bar(
     ui: &mut egui::Ui,
@@ -573,8 +571,9 @@ fn top_bar(
         host: ctx.preset_host,
     };
     let kit_dialog = browse_dialog(handle, "drumkit_kit_browser");
+    let window = kit_window(handle);
     if super::preset_ui::take_init_done(ui, salt) {
-        kit_dialog.clear_status(ui);
+        window.clear(ui.ctx());
         out.init = true;
     }
     let left = ui.cursor().min.x;
@@ -596,6 +595,7 @@ fn top_bar(
                     {
                         kit_dialog.toggle(ui);
                     }
+                    window.problems_mark(ui);
                 };
                 super::preset_ui::preset_bar(ui, &target, salt, Some(&mut kit_button));
             },
@@ -685,10 +685,7 @@ fn top_bar(
     #[cfg(test)]
     GEOMETRY.note(ui.ctx(), "bar", bar.response.rect);
     let _ = bar;
-    draw_kit_browser_dialog(ui, track, &kit_dialog);
-    if let Some(status) = kit_dialog.status(ui) {
-        ui.weak(status);
-    }
+    draw_kit_browser_dialog(ui, track, &kit_dialog, &window, MAX_ROWS);
 }
 
 /// One line of small weak labels, each centred over its column, and the step numbers

@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::ui::effects_ui::panel_knob_formats;
+use crate::ui::icons;
 use crate::ui::BundledInstrumentKind;
 
 fn handle(sound: Sound) -> Arc<InstrumentHandle> {
@@ -231,9 +232,56 @@ fn the_credit_lines_and_the_three_tooltips_read_verbatim() {
         "Electric piano. Samples: mda ePiano by Paul Kellett (2008), with the JUCE version by \
          M.I. Hollemans. Licence: MIT."
     );
+}
+
+fn press(at: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// The credits are not a line of the panel: they sit behind an (i) mark in the header row, level
+/// with the pills, holding all three; reading them does not remove the mark.
+#[test]
+fn the_credits_sit_behind_a_permanent_info_mark_and_not_in_the_body() {
     let ctx = crate::fonts::context();
-    let (_, texts) = frame(&ctx, &handle(Sound::Grand), None, vec![]);
-    assert!(has(&texts, Sound::Grand.credit_line()));
+    let h = handle(Sound::Grand);
+    let (_, texts) = frame(&ctx, &h, None, vec![]);
+    for sound in Sound::ALL {
+        assert!(
+            !has(&texts, sound.credit_line()),
+            "no credit line in the body"
+        );
+    }
+    let mark = label_rect(&texts, icons::INFO);
+    let electric = label_rect(&texts, "Electric");
+    assert!(
+        mark.min.x >= electric.max.x,
+        "after the pills: {mark:?} {electric:?}"
+    );
+    assert!((mark.center().y - electric.center().y).abs() < 2.0);
+    let at = mark.center();
+    frame(&ctx, &h, None, vec![egui::Event::PointerMoved(at)]);
+    frame(&ctx, &h, None, vec![press(at, true)]);
+    frame(&ctx, &h, None, vec![press(at, false)]);
+    let (_, texts) = frame(&ctx, &h, None, vec![]);
+    let credits = Sound::ALL.map(Sound::credit_line).join("\n");
+    assert!(has(&texts, &credits), "all three credits, one per line");
+    // Escape and a click outside both close the popup; the mark stays.
+    let key = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&ctx, &h, None, vec![key]);
+    let (_, texts) = frame(&ctx, &h, None, vec![]);
+    assert!(!has(&texts, &credits), "closed");
+    assert!(has(&texts, icons::INFO), "still there");
 }
 
 /// The rect of the label `text` drawn.

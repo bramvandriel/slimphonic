@@ -25,6 +25,8 @@ pub(crate) const FOLD_OPEN: &str = "▾";
 pub(crate) const FOLD_CLOSED: &str = "▸";
 /// Warnings: the top bar, a track's missing-source mark, the sidechain notice, the web catalogue.
 pub(crate) const WARNING: &str = "⚠";
+/// An information mark that reads at once without a symbol font: the Slim Piano's credits.
+pub(crate) const INFO: &str = "(i)";
 /// Installed / done in the web catalogue.
 pub(crate) const DONE: &str = "✔";
 /// An update is available in the web catalogue.
@@ -518,7 +520,7 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
 mod tests {
     use super::*;
 
-    const ALL: [&str; 26] = [
+    const ALL: [&str; 27] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
@@ -529,6 +531,7 @@ mod tests {
         FOLD_OPEN,
         FOLD_CLOSED,
         WARNING,
+        INFO,
         DONE,
         UPDATE,
         DOWNLOAD,

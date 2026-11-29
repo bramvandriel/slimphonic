@@ -25,6 +25,9 @@ pub(crate) use inline_rename::{
 pub(crate) use value_knob::{drag_gesture_edge, IntKnob, ValueKnob};
 
 mod buttons;
+mod callout;
+#[cfg(test)]
+mod callout_tests;
 mod control_widgets;
 mod drag_field;
 #[cfg(test)]
@@ -66,6 +69,7 @@ mod widget_state;
 mod xy_scope;
 
 pub(crate) use buttons::*;
+pub(crate) use callout::*;
 pub(crate) use control_widgets::*;
 pub(crate) use drag_field::{fine_scale, DragField};
 pub(crate) use dynamics::*;

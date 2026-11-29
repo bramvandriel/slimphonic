@@ -48,6 +48,11 @@ impl LoadWarnings {
         }
     }
 
+    /// The recorded reasons, one per warning, for a panel that lists them itself.
+    pub(crate) fn into_list(self) -> Vec<String> {
+        self.0
+    }
+
     /// `None` if nothing was recorded (the common case — don't show the
     /// user an empty success banner). Otherwise every warning joined
     /// into one message, `context` naming the operation ("Project

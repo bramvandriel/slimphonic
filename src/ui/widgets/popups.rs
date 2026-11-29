@@ -686,7 +686,7 @@ const BROWSE_DIALOG_SIZE: egui::Vec2 = egui::vec2(380.0, 520.0);
 
 /// A small dialog in its own OS window, opened from a button in a plugin
 /// editor (a same-window popup can't grow past a short editor window).
-/// Its open flag, where it opens and a status line live in egui memory
+/// Its open flag and where it opens live in egui memory
 /// under one key, since a plugin panel has no app state of its own. It
 /// stays above the editor that opened it (`AlwaysOnTop`) and opens at the
 /// click that opened it, kept on screen.
@@ -708,10 +708,6 @@ impl BrowseDialog {
         Self { id }
     }
 
-    pub(crate) fn clear_status(&self, ui: &egui::Ui) {
-        ui.memory_mut(|m| m.data.remove_temp::<String>(self.id.with("status")));
-    }
-
     pub(crate) fn is_open(&self, ui: &egui::Ui) -> bool {
         ui.memory(|m| m.data.get_temp::<bool>(self.id.with("open")))
             .unwrap_or(false)
@@ -731,20 +727,6 @@ impl BrowseDialog {
             }
         }
         ui.memory_mut(|m| m.data.insert_temp(self.id.with("open"), open));
-    }
-
-    /// The last outcome this dialog reported (`set_status`).
-    pub(crate) fn status(&self, ui: &egui::Ui) -> Option<String> {
-        ui.memory(|m| m.data.get_temp::<String>(self.id.with("status")))
-    }
-
-    pub(crate) fn set_status(&self, ui: &egui::Ui, status: String) {
-        self.set_status_on(ui.ctx(), status);
-    }
-
-    /// `set_status` for work that finishes in a later frame, with only the context at hand.
-    pub(crate) fn set_status_on(&self, ctx: &egui::Context, status: String) {
-        ctx.memory_mut(|m| m.data.insert_temp(self.id.with("status"), status));
     }
 
     /// Draws the dialog's window titled `title` while it's open, with

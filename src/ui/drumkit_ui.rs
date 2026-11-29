@@ -1,6 +1,6 @@
 //! The bundled Drum Kit's dedicated editor panel. A 4x4 pad grid of the kit's first 16 pads
 //! (MIDI notes 36..=51 in a fresh kit; a kit may hold more, which play but are not shown, said
-//! in a line under the presets), each pad colored by its choke group via
+//! on the Status bar after an import), each pad colored by its choke group via
 //! `name_color::choke_group_color`; pressing a pad plays it until the
 //! button is released, a click selects it and shows its settings (its
 //! Mode, Run / Gate / Envelope, and in Envelope its envelope) in the
@@ -33,10 +33,12 @@ use clap_abi::{
     ClapDrumkitLayer, CLAP_DRUMKIT_LAYER_CC_RANGES, CLAP_DRUMKIT_MAX_LAYERS, CLAP_DRUMKIT_MAX_PADS,
 };
 
+mod kit_report;
 #[cfg(test)]
 mod panel_tests;
 mod sfz_import;
 use crate::{name_color, truncate_label, InstrumentHandle};
+pub(crate) use kit_report::{kit_window, KitOutcome, KitWindow};
 
 /// The pads the panel shows, and the ones with parameters of their own (the plugin's
 /// `PAD_COUNT`); a kit's later pads play at the defaults on their layers' own settings (B28).
@@ -282,6 +284,7 @@ fn kit_files(dir: &Path) -> Vec<PathBuf> {
 /// file was clicked. Returns a status message. `load_guarded`-wrapped:
 /// a genuinely unexpected panic while parsing/loading becomes a clean
 /// status message instead of taking the process down.
+#[cfg(test)]
 fn import_kit_from_dir(track: &Arc<crate::audio::TrackHandle>, picked: &Path) -> String {
     import_kit(track, picked).unwrap_or_else(|e| e)
 }
@@ -292,8 +295,21 @@ pub(crate) fn import_kit(
     track: &Arc<crate::audio::TrackHandle>,
     picked: &Path,
 ) -> Result<String, String> {
+    match import_kit_outcome(track, picked) {
+        Ok(outcome) => Ok(outcome.message()),
+        Err(outcome) => Err(outcome.message()),
+    }
+}
+
+/// `import_kit` with the outcome's two parts kept apart.
+fn import_kit_outcome(
+    track: &Arc<crate::audio::TrackHandle>,
+    picked: &Path,
+) -> Result<KitOutcome, KitOutcome> {
     let started = std::time::Instant::now();
-    let result = crate::load_safety::load_guarded(|| import_kit_from_dir_impl(track, picked));
+    // A panic inside the import becomes one problem; the outcome itself rides in the `Ok`.
+    let result = crate::load_safety::load_guarded(|| Ok(import_kit_from_dir_impl(track, picked)))
+        .unwrap_or_else(|panic| Err(KitOutcome::problem(panic)));
     crate::app_state::log_slow_job("kit import", started.elapsed(), || {
         picked.display().to_string()
     });
@@ -322,42 +338,44 @@ pub(crate) fn hidden_pads_line(
     (beyond > 0).then(|| not_shown_sentence(shows, beyond))
 }
 
-/// What a kit window's busy job does (`BusyJob::Kit`).
+/// What a kit window's busy job does (`BusyJob::Kit`); `shows` is how many pads the window
+/// shows, for the line naming the ones it does not (`hidden_pads_line`).
 pub(crate) enum KitWork {
     /// Import the kit `import_kit_from_dir` finds beside this file.
-    Import(PathBuf),
-    /// `drop_files_on_pads`; `hidden_beyond` adds `hidden_pads_line` (the Groovebox window).
+    Import { file: PathBuf, shows: usize },
+    /// `drop_files_on_pads`.
     Drop {
         files: Vec<PathBuf>,
         pads: std::ops::Range<usize>,
-        hidden_beyond: Option<usize>,
+        shows: usize,
     },
 }
 
-/// A kit import or file drop waiting for its busy cursor; its outcome lands in `dialog`'s status.
+/// A kit import or file drop waiting for its busy cursor; its outcome lands in `window`'s report.
 pub(crate) struct KitJob {
     track: Arc<crate::audio::TrackHandle>,
-    dialog: BrowseDialog,
+    window: KitWindow,
     work: KitWork,
 }
 
 impl KitJob {
     pub(crate) fn run(self, ctx: &egui::Context) {
-        let status = match self.work {
-            KitWork::Import(file) => import_kit_from_dir(&self.track, &file),
-            KitWork::Drop {
-                files,
-                pads,
-                hidden_beyond,
-            } => {
-                let mut status = drop_files_on_pads(&self.track, &files, pads);
-                if let Some(line) = hidden_beyond.and_then(|n| hidden_pads_line(&self.track, n)) {
-                    status = format!("{status} {line}");
-                }
-                status
+        let (mut outcome, shows) = match self.work {
+            KitWork::Import { file, shows } => {
+                let outcome = import_kit_outcome(&self.track, &file).unwrap_or_else(|e| e);
+                (outcome, shows)
+            }
+            KitWork::Drop { files, pads, shows } => {
+                (drop_files_on_pads(&self.track, &files, pads), shows)
             }
         };
-        self.dialog.set_status_on(ctx, status);
+        // A kit that loaded says which of its pads the window leaves out.
+        if let (Some(info), Some(line)) = (&mut outcome.info, hidden_pads_line(&self.track, shows))
+        {
+            info.push(' ');
+            info.push_str(&line);
+        }
+        self.window.post(ctx, outcome);
     }
 }
 
@@ -366,12 +384,12 @@ impl KitJob {
 pub(crate) fn run_kit_work(
     ctx: &egui::Context,
     track: &Arc<crate::audio::TrackHandle>,
-    dialog: BrowseDialog,
+    window: KitWindow,
     work: KitWork,
 ) {
     let job = KitJob {
         track: track.clone(),
-        dialog,
+        window,
         work,
     };
     match crate::app_state::Busy::of(ctx) {
@@ -381,7 +399,7 @@ pub(crate) fn run_kit_work(
 }
 
 /// Applies files dropped from the file manager on a Drum Kit or Groovebox window, the one
-/// rule for both, and returns the one line to show. Nothing is opened before its extension
+/// rule for both, and returns what was done and what went wrong. Nothing is opened before its extension
 /// has classified it (`FileKind`). A kit file wins: the first one imports (`import_kit_from_dir`)
 /// and every other file is named as ignored. Otherwise the audio files load onto consecutive
 /// pads from `pads.start`, up to `pads.end` (the window's last pad or row); those that do not
@@ -391,23 +409,25 @@ pub(crate) fn drop_files_on_pads(
     track: &Arc<crate::audio::TrackHandle>,
     files: &[PathBuf],
     pads: std::ops::Range<usize>,
-) -> String {
+) -> KitOutcome {
     let name = |p: &Path| crate::plugin_file_drop::file_name(p);
     let join = |names: Vec<String>| names.join(", ");
     let of_kind = |kind: FileKind| files.iter().filter(move |p| kind.is(p));
-    let mut lines = Vec::new();
     if let Some(kit) = of_kind(FileKind::Kit).next() {
-        lines.push(import_kit_from_dir(track, kit));
+        let mut outcome = import_kit_outcome(track, kit).unwrap_or_else(|e| e);
         let ignored: Vec<String> = files
             .iter()
             .filter(|p| !std::ptr::eq(*p, kit))
             .map(|p| name(p))
             .collect();
         if !ignored.is_empty() {
-            lines.push(format!("The kit won; ignored: {}.", join(ignored)));
+            outcome
+                .problems
+                .push(format!("The kit won; ignored: {}.", join(ignored)));
         }
-        return lines.join(" ");
+        return outcome;
     }
+    let mut outcome = KitOutcome::default();
     let refused: Vec<String> = files
         .iter()
         .filter(|p| !FileKind::Audio.is(p))
@@ -442,25 +462,35 @@ pub(crate) fn drop_files_on_pads(
     }
     if !line.is_empty() {
         line.push('.');
-        lines.push(line);
+        outcome.info = Some(line);
     }
     match refused.len() {
         0 => {}
-        1 => lines.push(format!("{} is not an audio file or a kit.", refused[0])),
-        _ => lines.push(format!("{} are not audio files or kits.", join(refused))),
+        1 => outcome
+            .problems
+            .push(format!("{} is not an audio file or a kit.", refused[0])),
+        _ => outcome
+            .problems
+            .push(format!("{} are not audio files or kits.", join(refused))),
     }
     if !failed.is_empty() {
-        lines.push(format!("Could not load {}.", join(failed)));
+        outcome
+            .problems
+            .push(format!("Could not load {}.", join(failed)));
     }
-    lines.join(" ")
+    outcome
 }
 
+/// `Ok` when at least one pad loaded; either way the outcome keeps what was done apart from
+/// what went wrong.
 fn import_kit_from_dir_impl(
     track: &Arc<crate::audio::TrackHandle>,
     picked: &Path,
-) -> Result<String, String> {
+) -> Result<KitOutcome, KitOutcome> {
     let Some(dir) = picked.parent() else {
-        return Err("Couldn't resolve that file's own folder.".to_string());
+        return Err(KitOutcome::problem(
+            "Couldn't resolve that file's own folder.",
+        ));
     };
     let files = kit_files(dir);
     let sfz_files: Vec<&PathBuf> = files
@@ -479,7 +509,9 @@ fn import_kit_from_dir_impl(
     let idf_path = files.iter().find(|p| has_extension(p, &["idf"])).cloned();
 
     let Some(sfz_path) = sfz_path else {
-        return Err("No .sfz file found in that folder — nothing to import.".to_string());
+        return Err(KitOutcome::problem(
+            "No .sfz file found in that folder — nothing to import.",
+        ));
     };
     let mut warnings = LoadWarnings::default();
 
@@ -496,7 +528,10 @@ fn import_kit_from_dir_impl(
     let instrument = match sfz::parse_file(&sfz_path) {
         Ok(instrument) => instrument,
         Err(e) => {
-            return Err(format!("Couldn't read {}: {e}", sfz_path.display()));
+            return Err(KitOutcome::problem(format!(
+                "Couldn't read {}: {e}",
+                sfz_path.display()
+            )));
         }
     };
     let kit = sfz_import::kit_pads(&instrument, dir);
@@ -605,17 +640,17 @@ fn import_kit_from_dir_impl(
     } else {
         String::new()
     };
-    let base = format!(
-        "Loaded {loaded} pad(s), {loaded_layers} layer(s) from {}{hidden_note}{idf_note}",
-        sfz_path.file_name().unwrap_or_default().to_string_lossy()
-    );
-    let message = warnings
-        .into_status_message(&base)
-        .unwrap_or_else(|| format!("{base}."));
+    let outcome = KitOutcome {
+        info: Some(format!(
+            "Loaded {loaded} pad(s), {loaded_layers} layer(s) from {}{hidden_note}{idf_note}.",
+            sfz_path.file_name().unwrap_or_default().to_string_lossy()
+        )),
+        problems: warnings.into_list(),
+    };
     if loaded == 0 {
-        Err(message)
+        Err(outcome)
     } else {
-        Ok(message)
+        Ok(outcome)
     }
 }
 
@@ -900,32 +935,21 @@ pub(crate) fn draw_panel(
     let salt = Arc::as_ptr(handle) as usize;
     let kit_dialog = browse_dialog(handle, "drumkit_kit_browser");
     let sample_dialog = browse_dialog(handle, "drumkit_sample_browser");
-    // Init leaves no stale "Imported..." / "Loaded..." line behind.
+    let window = kit_window(handle);
+    // Init leaves no unread problem of an earlier kit behind.
     if super::preset_ui::take_init_done(ui, salt) {
-        kit_dialog.clear_status(ui);
-        sample_dialog.clear_status(ui);
+        window.clear(ui.ctx());
     }
     let mut kit_button = |ui: &mut egui::Ui| {
         if plain_pill_button(ui, "Browse for more kits", 0.0).clicked() {
             kit_dialog.toggle(ui);
         }
+        window.problems_mark(ui);
     };
     super::preset_ui::preset_bar(ui, &target, salt, Some(&mut kit_button));
     ui.add_space(4.0);
-    draw_kit_browser_dialog(ui, track, &kit_dialog);
-    draw_sample_browser_dialog(ui, track, &sample_dialog, selected_pad);
-    ui.horizontal(|ui| {
-        for dialog in [&kit_dialog, &sample_dialog] {
-            if let Some(status) = dialog.status(ui) {
-                ui.weak(status);
-            }
-        }
-        // Whenever the kit holds pads the grid does not show, not only after an import.
-        if let Some(line) = hidden_pads_line(track, PAD_COUNT) {
-            ui.weak(line);
-        }
-    });
-    ui.add_space(4.0);
+    draw_kit_browser_dialog(ui, track, &kit_dialog, &window, PAD_COUNT);
+    draw_sample_browser_dialog(ui, track, &sample_dialog, &window, selected_pad);
 
     // The same ghost-label-plus-cursor feedback the main window already
     // shows for any in-flight app-level drag (`ui::draw_drag_ghost`) —
@@ -959,9 +983,9 @@ pub(crate) fn draw_panel(
         let work = KitWork::Drop {
             files: drag.dropped_files.clone(),
             pads: selected_pad..PAD_COUNT,
-            hidden_beyond: None,
+            shows: PAD_COUNT,
         };
-        run_kit_work(ui.ctx(), track, kit_dialog.clone(), work);
+        run_kit_work(ui.ctx(), track, window.clone(), work);
     }
     if let Some(text) = ghost_text {
         super::widgets::draw_drag_ghost(ui.ctx(), drag.pos, text);
@@ -1223,12 +1247,12 @@ fn pad_settings_contents(
             .on_hover_text(format!("Empty pad {}: no sample, no name", pad + 1))
             .clicked()
         {
-            let status = if clear_pad(track, pad) {
-                format!("Cleared pad {}.", pad + 1)
+            let outcome = if clear_pad(track, pad) {
+                KitOutcome::info(format!("Cleared pad {}.", pad + 1))
             } else {
-                format!("Could not clear pad {}.", pad + 1)
+                KitOutcome::problem(format!("Could not clear pad {}.", pad + 1))
             };
-            sample_dialog.set_status(ui, status);
+            kit_window(handle).post(ui.ctx(), outcome);
         }
     });
 }
@@ -1374,6 +1398,8 @@ pub(crate) fn draw_kit_browser_dialog(
     ui: &mut egui::Ui,
     track: &Arc<crate::audio::TrackHandle>,
     dialog: &BrowseDialog,
+    window: &KitWindow,
+    shows: usize,
 ) {
     // Salted with `track`'s pointer: two editors can each have this open.
     let viewport_id =
@@ -1400,7 +1426,12 @@ pub(crate) fn draw_kit_browser_dialog(
         picked
     });
     if let Some(file) = picked {
-        run_kit_work(ui.ctx(), track, dialog.clone(), KitWork::Import(file));
+        run_kit_work(
+            ui.ctx(),
+            track,
+            window.clone(),
+            KitWork::Import { file, shows },
+        );
     }
 }
 
@@ -1411,6 +1442,7 @@ fn draw_sample_browser_dialog(
     ui: &mut egui::Ui,
     track: &Arc<crate::audio::TrackHandle>,
     dialog: &BrowseDialog,
+    window: &KitWindow,
     selected_pad: usize,
 ) {
     // Salted with `track`'s pointer: two editors can each have this open.
@@ -1423,12 +1455,12 @@ fn draw_sample_browser_dialog(
     });
     if let Some(path) = picked {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let status = if load_pad(track, selected_pad, &path.display().to_string()) {
-            format!("Loaded {name} onto pad {}.", selected_pad + 1)
+        let outcome = if load_pad(track, selected_pad, &path.display().to_string()) {
+            KitOutcome::info(format!("Loaded {name} onto pad {}.", selected_pad + 1))
         } else {
-            format!("Failed to load {name}.")
+            KitOutcome::problem(format!("Failed to load {name}."))
         };
-        dialog.set_status(ui, status);
+        window.post(ui.ctx(), outcome);
     }
 }
 
@@ -3047,26 +3079,34 @@ mod wilco_w15_tests {
         );
     }
 
-    /// Init wipes the browse status lines a kit import left.
+    /// Init drops the problem a kit import left unread, and the line still waiting for the Status bar.
     #[test]
-    fn init_clears_the_browse_status() {
+    fn init_clears_the_unread_problem_and_the_pending_status() {
         let handle = probe_handle();
         let track = crate::audio::TrackHandle::new(1);
         let ctx = crate::fonts::context();
+        let window = kit_window(&handle);
         let mut first = true;
         let mut draw = |ui: &mut egui::Ui| {
             if std::mem::take(&mut first) {
-                browse_dialog(&handle, "drumkit_kit_browser")
-                    .set_status(ui, "Imported 3 pads.".to_string());
+                window.post(ui.ctx(), KitOutcome::problem("Imported 3 pads."));
             }
             draw_panel(ui, &handle, &track, None, None);
         };
         let out = accent_frame(&ctx, Vec::new(), &mut draw);
-        assert!(find_text(&out.shapes, "Imported 3 pads.").is_some());
+        assert!(
+            find_text(&out.shapes, icons::WARNING).is_some(),
+            "the mark shows"
+        );
+        assert!(find_text(&out.shapes, "Imported 3 pads.").is_none());
         let init = find_text(&out.shapes, "Init").expect("Init");
         hover_and_click(&ctx, init.center(), &mut draw);
         let out = accent_frame(&ctx, Vec::new(), &mut draw);
-        assert!(find_text(&out.shapes, "Imported 3 pads.").is_none());
+        assert!(
+            find_text(&out.shapes, icons::WARNING).is_none(),
+            "Init dropped the problem"
+        );
+        assert_eq!(window.take_status(&ctx), None);
     }
 
     /// Clear empties the pad in the real plugin: no sample, no name in the

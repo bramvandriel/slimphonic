@@ -1,8 +1,10 @@
 //! Tests: the Drum Kit's panel through real frames on the committed `drumkit.clap`: the 16 pads
-//! it shows and the line naming the ones it does not, files dropped on the pads, a kit import,
-//! the selection clamp, and a kit with pads past 16 through save and reopen.
+//! it shows, the Status line a load leaves and the warning mark beside Browse, files dropped on
+//! the pads, a kit import, the selection clamp, and a kit with pads past 16 through save and
+//! reopen.
 
 use super::*;
+use crate::app_state::Severity;
 use crate::ui::panel_probe::find_text;
 
 /// A Drum Kit track drawn in its panel, and a folder of sample files; both go with the rig.
@@ -87,6 +89,16 @@ impl Rig {
 
     fn has(&self, text: &str) -> bool {
         find_text(&self.shapes, text).is_some()
+    }
+
+    /// The line the window hands the Status bar, once.
+    fn status(&self) -> Option<(Severity, String)> {
+        kit_window(&self.handle()).take_status(&self.ctx)
+    }
+
+    /// The warning mark's rect, while a problem is unread.
+    fn mark(&self) -> Option<egui::Rect> {
+        find_text(&self.shapes, icons::WARNING)
     }
 
     /// Where `text` is drawn, the topmost when it is drawn more than once (a pad number over
@@ -245,7 +257,12 @@ fn three_files_dropped_together_fill_consecutive_pads() {
     }
     assert_eq!(rig.pad_path(1), None);
     assert_eq!(rig.pad_path(5), None);
-    assert!(rig.has("3 files loaded onto pads 3-5."));
+    assert_eq!(
+        rig.status(),
+        Some((Severity::Info, "3 files loaded onto pads 3-5.".to_string()))
+    );
+    assert_eq!(rig.mark(), None, "a clean load leaves no mark");
+    assert!(!rig.has("3 files loaded onto pads 3-5."), "no message row");
 }
 
 /// Files that run past pad 16 are counted, not dropped silently, and nothing lands beyond it.
@@ -259,7 +276,10 @@ fn files_past_pad_16_are_named_in_the_line() {
         assert!(rig.pad_path(pad).is_some(), "pad {}", pad + 1);
     }
     assert_eq!(rig.pad_path(16), None, "nothing past pad 16");
-    assert!(rig.has("3 files loaded onto pads 14-16; 2 did not fit."));
+    assert_eq!(
+        rig.status().map(|(_, text)| text),
+        Some("3 files loaded onto pads 14-16; 2 did not fit.".to_string())
+    );
 }
 
 /// A file that is neither audio nor a kit is refused once and loads nothing.
@@ -269,7 +289,17 @@ fn a_text_file_dropped_on_the_pads_is_refused_with_one_line() {
     let note = rig.dir.join("notes.txt");
     std::fs::write(&note, "hello").unwrap();
     rig.drop_files(&[note]);
-    assert!(rig.has("notes.txt is not an audio file or a kit."));
+    assert!(
+        rig.mark().is_some(),
+        "the refusal is a problem behind the mark"
+    );
+    assert!(
+        !rig.has("notes.txt is not an audio file or a kit."),
+        "no message row"
+    );
+    let (severity, line) = rig.status().expect("a short Status line");
+    assert_eq!(severity, Severity::Warn);
+    assert!(line.contains("1 problem"), "{line}");
     assert_eq!(rig.pad_path(0), None);
 }
 
@@ -286,19 +316,16 @@ fn a_kit_dropped_with_audio_files_wins() {
     );
     assert!(rig.pad_path(1).is_some_and(|p| p.ends_with("hat.wav")));
     assert_eq!(rig.pad_path(2), None, "loose.wav went nowhere");
-    // One text: the import's report, then the ignored file.
-    let mut said = false;
-    for shape in &rig.shapes {
-        crate::ui::panel_probe::walk(&shape.shape, &mut |shape| {
-            if let egui::Shape::Text(t) = shape {
-                said |= t
-                    .galley
-                    .text()
-                    .ends_with("The kit won; ignored: loose.wav.");
-            }
-        });
-    }
-    assert!(said, "the ignored file is named");
+    // The import's outcome goes to the Status bar; the ignored file is a problem behind the mark.
+    let (severity, line) = rig.status().expect("the import's outcome");
+    assert_eq!(severity, Severity::Info);
+    assert!(line.starts_with("Loaded 2 pad(s)"), "{line}");
+    assert!(rig.mark().is_some(), "the ignored file is a problem");
+    rig.click(icons::WARNING);
+    assert!(
+        rig.has("The kit won; ignored: loose.wav."),
+        "named in the popup"
+    );
 }
 
 /// The kit's first `pads` pads loaded (named p1, p2 ... after their files) through the plugin, the panel drawn once.
@@ -342,15 +369,20 @@ fn the_panel_draws_exactly_16_pads_and_no_bank_pill() {
 /// A kit of 40 pads says that 24 play but are not shown; 16 or fewer say nothing.
 #[test]
 fn the_hidden_pads_line_names_the_count_and_is_absent_for_16_or_fewer() {
-    let said =
-        |rig: &Rig| rig.has("This window shows 16 pads: the other 24 play but are not shown.");
     let mut rig = Rig::new("hidden_forty");
     kit_of(&mut rig, 40);
-    assert!(said(&rig));
+    assert_eq!(
+        hidden_pads_line(&rig.track(), PAD_COUNT).as_deref(),
+        Some("This window shows 16 pads: the other 24 play but are not shown.")
+    );
+    assert!(
+        !rig.has("play but are not shown"),
+        "the panel draws no message row"
+    );
     for (tag, pads) in [("hidden_sixteen", 16), ("hidden_few", 3)] {
         let mut rig = Rig::new(tag);
         kit_of(&mut rig, pads);
-        assert!(!rig.has("play but are not shown"), "{tag}");
+        assert_eq!(hidden_pads_line(&rig.track(), PAD_COUNT), None, "{tag}");
     }
 }
 
@@ -395,10 +427,160 @@ fn parameters_of_the_first_pads_never_reach_a_pad_past_16() {
 }
 
 /// The panel is back to one preset bar, the 4x4 grid and the panes, with no pill row between:
-/// the size it had before the pages (584.4 x 311.4, measured).
+/// the size it had before the pages, less the message row (584.4 x 295.4, measured).
 #[test]
 fn the_panel_without_pages_has_its_pinned_size() {
     let size = measure_panel_size();
     assert!((size.x - 584.4).abs() < 0.5, "{size:?}");
-    assert!((size.y - 311.4).abs() < 0.5, "{size:?}");
+    assert!((size.y - 295.4).abs() < 0.5, "{size:?}");
+}
+
+/// Files `problems` as the window's own, as an import would, and draws it.
+fn post_problems(rig: &mut Rig, problems: &[&str]) {
+    let outcome = KitOutcome {
+        info: None,
+        problems: problems.iter().map(|p| p.to_string()).collect(),
+    };
+    kit_window(&rig.handle()).post(&rig.ctx, outcome);
+    rig.frame(Vec::new());
+    rig.frame(Vec::new());
+}
+
+fn escape() -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// A kit import that reads nothing is a failure: the mark, and a warning on the Status bar.
+#[test]
+fn a_failed_kit_import_shows_the_mark_and_a_warning_status() {
+    let mut rig = Rig::new("failed_import");
+    let idf = rig.dir.join("names.idf");
+    std::fs::write(&idf, "").unwrap();
+    rig.drop_files(&[idf]);
+    assert!(rig.mark().is_some(), "the mark shows");
+    assert!(!rig.has("No .sfz file found in that folder — nothing to import."));
+    let (severity, line) = rig.status().expect("a Status line");
+    assert_eq!(severity, Severity::Warn);
+    assert!(line.contains("1 problem"), "{line}");
+}
+
+/// A clean kit import: no mark, the outcome on the Status bar.
+#[test]
+fn a_clean_kit_import_has_no_mark_and_reports_to_the_status_bar() {
+    let mut rig = Rig::new("clean_import");
+    let kit = rig.kit();
+    rig.drop_files(&[kit]);
+    assert_eq!(rig.mark(), None);
+    assert_eq!(
+        rig.status(),
+        Some((
+            Severity::Info,
+            "Loaded 2 pad(s), 2 layer(s) from full_kit.sfz.".to_string()
+        ))
+    );
+}
+
+/// A kit with a region of its own that cannot play: the outcome as Info with a pointer to the
+/// mark, the warnings behind it, no message row anywhere.
+#[test]
+fn a_kit_import_with_warnings_keeps_them_behind_the_mark() {
+    let mut rig = Rig::new("warned_import");
+    rig.wav("hat.wav");
+    let sfz = rig.dir.join("full_kit.sfz");
+    std::fs::write(&sfz, "<region> sample=hat.wav key=42\n<region> key=38\n").unwrap();
+    rig.drop_files(&[sfz]);
+    let (severity, line) = rig.status().expect("the outcome");
+    assert_eq!(severity, Severity::Info);
+    assert!(line.starts_with("Loaded 1 pad(s)"), "{line}");
+    assert!(line.contains("1 problem: see the mark"), "{line}");
+    assert!(rig.mark().is_some());
+    assert!(!rig.has("one or more regions had no sample assigned"));
+}
+
+/// A file that cannot load onto a pad is a problem; one that loads only reaches the Status bar.
+#[test]
+fn a_dropped_sample_that_fails_shows_the_mark_and_one_that_loads_does_not() {
+    let mut rig = Rig::new("bad_sample");
+    let good = rig.wav("good.wav");
+    rig.drop_files(&[good]);
+    assert_eq!(rig.mark(), None);
+    assert_eq!(
+        rig.status(),
+        Some((Severity::Info, "Loaded good.wav onto pad 1.".to_string()))
+    );
+    let bad = rig.dir.join("bad.wav");
+    std::fs::write(&bad, "not audio").unwrap();
+    rig.drop_files(&[bad]);
+    assert!(rig.mark().is_some(), "the failed load is a problem");
+    assert!(!rig.has("Could not load bad.wav."));
+}
+
+/// The mark sits right after the kit button, inside the panel's measured width, and the panel's
+/// own rows do not move when it arrives.
+#[test]
+fn the_mark_follows_browse_inside_the_measured_width_and_moves_nothing() {
+    let mut rig = Rig::new("mark_place");
+    let before = rig.at("Browse for more kits");
+    let pad_before = rig.at("1");
+    post_problems(&mut rig, &["a problem"]);
+    let mark = rig.mark().expect("the mark");
+    let kits = find_text(&rig.shapes, "Browse for more kits").expect("the kit button");
+    assert!(mark.min.x >= kits.max.x, "{mark:?} {kits:?}");
+    assert!(
+        (mark.center().y - kits.center().y).abs() < 4.0,
+        "{mark:?} {kits:?}"
+    );
+    assert!(mark.max.x < measure_panel_size().x, "{mark:?}");
+    assert_eq!(rig.at("Browse for more kits"), before);
+    assert_eq!(rig.at("1"), pad_before, "the pads stay where they were");
+}
+
+/// Hover alone keeps the message; a click opens it in full; a click outside closes it and the
+/// mark is gone the next frame.
+#[test]
+fn hovering_keeps_the_message_and_a_click_outside_the_popup_drops_it() {
+    let mut rig = Rig::new("mark_click_outside");
+    post_problems(&mut rig, &["first problem", "second problem"]);
+    let mark = rig.mark().unwrap().center();
+    rig.frame(vec![egui::Event::PointerMoved(mark)]);
+    rig.frame(Vec::new());
+    assert!(rig.mark().is_some(), "hover does not drop it");
+    rig.click(icons::WARNING);
+    assert!(rig.has("first problem\nsecond problem"), "the full text");
+    let outside = rig.at("1");
+    rig.frame(vec![egui::Event::PointerMoved(outside)]);
+    rig.press(outside, true);
+    rig.press(outside, false);
+    rig.frame(Vec::new());
+    assert_eq!(rig.mark(), None, "read, so dropped");
+}
+
+#[test]
+fn escape_closes_the_popup_and_drops_the_message() {
+    let mut rig = Rig::new("mark_escape");
+    post_problems(&mut rig, &["a problem"]);
+    rig.click(icons::WARNING);
+    assert!(rig.has("a problem"));
+    rig.frame(vec![escape()]);
+    rig.frame(Vec::new());
+    assert_eq!(rig.mark(), None);
+    assert!(!rig.has("a problem"));
+}
+
+/// A second problem while one is unread replaces it, the mark staying.
+#[test]
+fn a_second_problem_replaces_the_unread_one() {
+    let mut rig = Rig::new("mark_replace");
+    post_problems(&mut rig, &["old problem"]);
+    rig.click(icons::WARNING);
+    post_problems(&mut rig, &["new problem"]);
+    assert!(rig.mark().is_some());
+    assert!(rig.has("new problem"));
+    assert!(!rig.has("old problem"));
 }
