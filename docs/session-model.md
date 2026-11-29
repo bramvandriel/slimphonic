@@ -1780,6 +1780,17 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   `MeasureLatency`, `Close`); a change of the Bus's hardware is one undo step (the hardware is in
   `TrackSnap`), a re-pick of the same value none;
   `bus_view` builds the read-only `BusView` the window draws. A Group gets no action.
+- **A pair's latency measurement is forgotten on change.** A new port or signal on either end
+  of a measured pair (`on_hardware_changed`) zeroes the Input Bus's base and trim and clears
+  `latency_measured_for` (`forget_pair_measurement`, the same call a re-rope to another partner
+  makes); the window reads "not measured". A rename or colour keeps it, undo restores it with the
+  snapshot, and no fingerprint is saved. A kind change cuts the rope and keeps the numbers for the
+  same pair roped again.
+- **Menus and Export.** `Track::carries_audio_for_routing` (not an Output Bus, not a Midi track)
+  filters the Connect-a-track list and the audio sidechain picks (`SidechainPick::carries_audio`);
+  a MIDI source list keeps a send track, and a source already in use stays listed. The Export dialog
+  counts the tracks whose every route target is an Output Bus (`tracks_feeding_hardware_only`): the
+  offline render leaves them out.
 - **An Output Bus sends straight to its port (D3).** It is refused effects (a kind change with
   effects is refused, a drop onto it too); its fader is the level sent; its slots come from
   `HardwareBuses::slots` (two per Bus, never reused). `sync_hardware_buses` publishes: the stream's

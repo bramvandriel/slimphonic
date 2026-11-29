@@ -2486,9 +2486,12 @@ Added the same evening: a `manual-link` entry
   change, one composed Status line; a stale child unlinked on load with a line,
   `cut_loose_from_bus`), and the same night a Bus named after its Kind and Signal (`486a263b`) and
   short child names, Take and MIDI (`1dc6e2c6`). T2's look came with the MIDI track kind (next
-  entry). Not built: T1b (the measurement fingerprint, a project-file change: `latency_measured_for`
-  still names only the Output Bus), T3 (an Output Bus is still offered as an audio sidechain source;
-  only a Midi track left that list), T4 (Export's "tracks feed hardware" line). Account:
+  entry). Built 2026-11-29 (closing decisions): T3 (`Track::carries_audio_for_routing`: Connect a
+  track and the audio sidechain list no longer offer an Output Bus anew, a pick in use stays
+  listed; before, only a Midi track, which makes no audio, was left out), T4 (Export's "<n> tracks
+  feed hardware and are not in the file", `tracks_feeding_hardware_only`) and, replacing T1b, the
+  measurement forgotten on change: no fingerprint, no project-file change (`forget_pair_measurement`).
+  Account:
   `docs/session-model.md`, "External hardware".
 - **20261109. The MIDI track kind** (`plans/done/20261109.MidiTrack-brief.md`, no plan; built
   `867ec33a`). Bram: the MIDI child of a hardware Bus (the send track, and the take track of a MIDI

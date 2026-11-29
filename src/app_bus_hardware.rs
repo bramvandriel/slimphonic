@@ -1271,10 +1271,49 @@ impl SlimphonicApp {
             .map(|m| m.input_bus)
     }
 
+    /// The Input Buses whose pair `bus_id` is an end of: itself, or the ones roped from it or
+    /// measured for it. Their latency fields hold the pair's measurement.
+    fn pairs_measured_through(&self, bus_id: u64) -> Vec<u64> {
+        self.tracks
+            .iter()
+            .filter(|t| t.is_input_bus())
+            .filter(|t| {
+                t.id == bus_id
+                    || t.returns_from == Some(bus_id)
+                    || t.latency_measured_for == Some(bus_id)
+            })
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// Forgets the latency measurement of the pair Input Bus `input` stands for: base and trim
+    /// to zero, nobody measured for. The caller owns the undo step.
+    fn forget_pair_measurement(&mut self, input: u64) {
+        if let Some(track) = self.tracks.iter_mut().find(|t| t.id == input) {
+            track.latency_base_frames = 0;
+            track.latency_trim = 0.0;
+            track.latency_measured_for = None;
+        }
+    }
+
     /// Where a change of a Bus's hardware reaches what depends on it: its input binding, its
     /// take track, the hardware ropes that name it and what the engine plays.
     fn on_hardware_changed(&mut self, bus_id: u64, before: Option<&BusHardware>) -> SettleReport {
         self.end_latency_measurement_of(bus_id);
+        // A new port or signal makes the round trip another one. A kind change cuts the rope
+        // instead and keeps the numbers for the same pair roped again (D15).
+        let now = self
+            .tracks
+            .iter()
+            .find(|t| t.id == bus_id)
+            .and_then(|t| t.hardware());
+        let rerouted = matches!((before, now), (Some(b), Some(n))
+            if b.kind == n.kind && (b.port != n.port || b.signal != n.signal));
+        if rerouted {
+            for input in self.pairs_measured_through(bus_id) {
+                self.forget_pair_measurement(input);
+            }
+        }
         self.drop_stale_hardware_ropes();
         // First: the child's fate is decided before anything binds or claims for it.
         let settled = self.settle_child(bus_id, before);
@@ -1668,13 +1707,15 @@ impl SlimphonicApp {
             );
         }
         self.push_app_undo();
+        let measured_for_other = self
+            .tracks
+            .iter()
+            .any(|t| t.id == to && t.latency_measured_for != Some(from));
+        if measured_for_other {
+            self.forget_pair_measurement(to);
+        }
         if let Some(input) = self.tracks.iter_mut().find(|t| t.id == to) {
             input.returns_from = Some(from);
-            if input.latency_measured_for != Some(from) {
-                input.latency_base_frames = 0;
-                input.latency_trim = 0.0;
-                input.latency_measured_for = None;
-            }
         }
         self.publish_hardware();
         Ok(())
@@ -3845,5 +3886,112 @@ mod tests {
             arm: ArmState::Off,
         });
         assert_eq!(offered_ids(&app, rec), vec![out_id]);
+    }
+
+    /// A loopback pair that was measured (set by hand: the measurement itself is tested above).
+    fn measured_pair() -> Loopback {
+        let mut rig = Loopback::new(None);
+        let idx = rig
+            .app
+            .tracks
+            .iter()
+            .position(|t| t.id == rig.input)
+            .unwrap();
+        let out = rig.out;
+        let input = &mut rig.app.tracks[idx];
+        input.latency_base_frames = 480;
+        input.latency_trim = 0.1;
+        input.latency_measured_for = Some(out);
+        rig
+    }
+
+    fn assert_measured(rig: &Loopback, measured: bool) {
+        let input = rig.input_bus();
+        assert_eq!(input.latency_measured_for.is_some(), measured);
+        assert_eq!(input.latency_base_frames, if measured { 480 } else { 0 });
+        assert_eq!(input.latency_trim, if measured { 0.1 } else { 0.0 });
+        if let Some(row) = rig.app.bus_view(rig.out).unwrap().latency_rows.first() {
+            assert_eq!(row.measured, measured);
+        }
+    }
+
+    #[test]
+    fn a_port_change_forgets_the_pairs_measurement() {
+        for output_end in [true, false] {
+            let mut rig = measured_pair();
+            assert_measured(&rig, true);
+            let (bus, port) = if output_end {
+                (
+                    rig.out,
+                    PortPick::Audio {
+                        device: "Card".into(),
+                        ports: vec!["Card:playback_4".into()],
+                    },
+                )
+            } else {
+                (
+                    rig.input,
+                    PortPick::Audio {
+                        device: "loop".into(),
+                        ports: vec!["Input 2".into()],
+                    },
+                )
+            };
+            rig.app
+                .apply_bus_action(bus, BusAction::SetPort(Some(port)));
+            assert_measured(&rig, false);
+        }
+    }
+
+    #[test]
+    fn a_signal_change_forgets_it() {
+        for output_end in [true, false] {
+            let mut rig = measured_pair();
+            let bus = if output_end { rig.out } else { rig.input };
+            rig.app
+                .apply_bus_action(bus, BusAction::SetSignal(Signal::Midi));
+            assert_measured(&rig, false);
+        }
+    }
+
+    #[test]
+    fn a_rename_keeps_it() {
+        let mut rig = measured_pair();
+        let out_idx = rig.app.tracks.iter().position(|t| t.id == rig.out).unwrap();
+        rig.app.rename_tracks(&[out_idx], "Renamed");
+        rig.app.set_track_color(out_idx, Some(egui::Color32::RED));
+        assert_measured(&rig, true);
+    }
+
+    #[test]
+    fn undo_brings_the_measurement_back() {
+        let mut rig = measured_pair();
+        rig.app.apply_bus_action(
+            rig.out,
+            BusAction::SetPort(Some(PortPick::Audio {
+                device: "Card".into(),
+                ports: vec!["Card:playback_4".into()],
+            })),
+        );
+        assert_measured(&rig, false);
+        rig.app.undo();
+        assert_measured(&rig, true);
+    }
+
+    #[test]
+    fn roping_the_same_pair_again_after_a_change_reads_not_measured() {
+        let mut rig = measured_pair();
+        rig.app.apply_bus_action(
+            rig.out,
+            BusAction::SetPort(Some(PortPick::Audio {
+                device: "Card".into(),
+                ports: vec!["Card:playback_4".into()],
+            })),
+        );
+        rig.app.disconnect_hardware_rope(rig.input);
+        assert_eq!(rig.app.connect_hardware_rope(rig.out, rig.input), Ok(()));
+        assert_measured(&rig, false);
+        let row = &rig.app.bus_view(rig.out).unwrap().latency_rows[0];
+        assert!(!row.measured);
     }
 }
