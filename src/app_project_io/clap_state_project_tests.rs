@@ -207,17 +207,17 @@ fn a_reopened_project_keeps_the_users_root_over_the_files_smpl_root() {
             }
             _ => panic!("no plugin"),
         };
-        assert_eq!(root(&app), 36.0);
+        assert_eq!(root(&app), 60.0);
         match &app.tracks[idx].slot {
             crate::InstrumentSlot::Plugin(h) => {
                 let c = crate::effects::find_control(&h.controls, "Root Key").unwrap();
-                crate::parameters::apply_user_edit(c, 50.0);
+                crate::parameters::apply_user_edit(c, 28.0);
             }
             _ => panic!("no plugin"),
         }
         let dir = empty_dir("smpl_root");
         let reopened = save_and_reopen(&mut app, &dir);
-        assert_eq!(root(&reopened), 50.0);
+        assert_eq!(root(&reopened), 28.0);
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_file(&wav).ok();
     });

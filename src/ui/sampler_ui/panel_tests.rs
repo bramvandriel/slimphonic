@@ -1479,8 +1479,8 @@ fn the_probe_matches_the_bundled_plugin() {
 fn detect_sets_root_and_fine_as_one_undo_step() {
     use crate::param_undo::{GestureInput, ParamUndo};
     let mut h = Harness::loaded();
-    // A3 (220 Hz) sharp by 20 cents.
-    h.load_tone(220.0 * 2f32.powf(0.2 / 12.0), false);
+    // A2 (110 Hz) sharp by 20 cents: the root is placed an octave up, at A3.
+    h.load_tone(110.0 * 2f32.powf(0.2 / 12.0), false);
     let controls = h.handle.controls.clone();
     let mut undo = ParamUndo::default();
     undo.bind(&controls);
@@ -1510,7 +1510,7 @@ fn detect_sets_root_and_fine_as_one_undo_step() {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(status.as_deref(), Some("Root: A3 +20 ct"));
+    assert_eq!(status.as_deref(), Some("Root: A2 placed at A3 +20 ct"));
     assert_eq!(h.get("Root Key"), 57.0);
     assert!(
         (h.get("Fine Tune") + 20.0).abs() < 2.0,

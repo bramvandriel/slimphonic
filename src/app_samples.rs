@@ -979,6 +979,36 @@ impl SlimphonicApp {
     }
 }
 
+/// The notes an automatic root is placed in (A3..F5): near the middle of the keyboard, a bit
+/// wider than an octave so two distinct notes do not share one.
+const ROOT_LOW: u8 = 57;
+const ROOT_HIGH: u8 = 77;
+
+/// `note` moved by whole octaves to the nearest position in `ROOT_LOW..=ROOT_HIGH`; a root the
+/// load or Detect finds is folded, one the user sets is not.
+pub(crate) fn fold_root(note: u8) -> u8 {
+    let mut note = note;
+    while note < ROOT_LOW {
+        note += 12;
+    }
+    while note > ROOT_HIGH {
+        note -= 12;
+    }
+    note
+}
+
+/// `fold_root(note)` and its name for the Status bar: "E4", or "E1 placed at E4" when moved.
+pub(crate) fn placed_root(note: u8) -> (u8, String) {
+    let name = |n| crate::midi_clip::note_name_in_key(n, None);
+    let folded = fold_root(note);
+    let text = if folded == note {
+        name(note)
+    } else {
+        format!("{} placed at {}", name(note), name(folded))
+    };
+    (folded, text)
+}
+
 /// Whether `apply_wav_meta` takes a root from the file: an `smpl` chunk, or
 /// an ACID root on a file that is no one-shot.
 fn file_sets_root(meta: &wav_meta::WavMeta) -> bool {
@@ -1003,12 +1033,12 @@ fn apply_wav_meta(
             .map(|c| apply_user_edit(c, value))
             .is_some()
     };
-    let key_name = |note: u8| crate::midi_clip::note_name_in_key(note, None);
     if let Some(smpl) = meta.smpl {
         // The recording sits `fine_cents` above the unity note, so the
         // Sampler tunes down by that much.
-        if set("Root Key", f32::from(smpl.unity_note)) {
-            applied.push(format!("root {}", key_name(smpl.unity_note)));
+        let (root, text) = placed_root(smpl.unity_note);
+        if set("Root Key", f32::from(root)) {
+            applied.push(format!("root {text}"));
             if smpl.fine_cents != 0.0 && set("Fine Tune", -smpl.fine_cents.clamp(0.0, 100.0)) {
                 applied.push(format!("fine tune -{:.0} cents", smpl.fine_cents));
             }
@@ -1033,8 +1063,9 @@ fn apply_wav_meta(
         }
     } else if let Some(acid) = meta.acid {
         if let (Some(root), false) = (acid.root_note, acid.one_shot) {
+            let (root, text) = placed_root(root);
             if set("Root Key", f32::from(root)) {
-                applied.push(format!("root {}", key_name(root)));
+                applied.push(format!("root {text}"));
             }
         }
     }
@@ -1852,15 +1883,15 @@ pub(crate) mod wav_meta_tests {
     use eframe::egui;
 
     /// A mono float WAV of one second at 48 kHz with a `smpl` chunk
-    /// (unity note 36, 25 cents sharp, a loop over frames 12000..=35999)
+    /// (unity note `unity`, 25 cents sharp, a loop over frames 12000..=35999)
     /// appended by hand.
-    fn wav_with_smpl(name: &str) -> std::path::PathBuf {
+    fn wav_with_smpl(name: &str, unity: u32) -> std::path::PathBuf {
         let path =
             std::env::temp_dir().join(format!("slimphonic_test_{name}_{}.wav", std::process::id()));
         let samples: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
         wav_writer::write_wav_f32(&path, 1, 48_000, &samples).unwrap();
         let mut smpl = vec![0u8; 36];
-        smpl[12..16].copy_from_slice(&36u32.to_le_bytes());
+        smpl[12..16].copy_from_slice(&unity.to_le_bytes());
         smpl[16..20].copy_from_slice(&((0.25f64 * 4_294_967_296.0) as u32).to_le_bytes());
         smpl[28..32].copy_from_slice(&1u32.to_le_bytes());
         let mut lp = vec![0u8; 24];
@@ -1892,14 +1923,61 @@ pub(crate) mod wav_meta_tests {
         crate::settings::with_temp_config_home(|| {
             let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
             let idx = app.add_track(crate::InstrumentKind::Sampler);
-            let wav = wav_with_smpl("smpl_drop");
-            app.load_wav_as_sampler(idx, &wav);
-            assert_eq!(param(&app, idx, "Root Key"), 36.0);
-            assert!((param(&app, idx, "Fine Tune") + 25.0).abs() < 0.01);
-            assert!((param(&app, idx, "Loop Start") - 0.25).abs() < 1e-4);
-            assert!((param(&app, idx, "Loop End") - 0.75).abs() < 1e-4);
-            std::fs::remove_file(&wav).ok();
+            // A low and a high unity note are placed in A3..F5, the fine cents untouched; one
+            // inside stays.
+            for (unity, root) in [(36, 60.0), (96, 72.0), (64, 64.0)] {
+                let wav = wav_with_smpl("smpl_drop", unity);
+                app.load_wav_as_sampler(idx, &wav);
+                assert_eq!(param(&app, idx, "Root Key"), root, "unity {unity}");
+                assert!((param(&app, idx, "Fine Tune") + 25.0).abs() < 0.01);
+                assert!((param(&app, idx, "Loop Start") - 0.25).abs() < 1e-4);
+                assert!((param(&app, idx, "Loop End") - 0.75).abs() < 1e-4);
+                std::fs::remove_file(&wav).ok();
+            }
         });
+    }
+
+    #[test]
+    fn a_root_set_by_hand_is_not_folded() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx = app.add_track(crate::InstrumentKind::Sampler);
+            let InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
+                panic!("no plugin");
+            };
+            let root = crate::effects::find_control(&handle.controls, "Root Key").unwrap();
+            crate::parameters::apply_user_edit(root, 28.0);
+            assert_eq!(param(&app, idx, "Root Key"), 28.0);
+        });
+    }
+
+    #[test]
+    fn fold_root_places_every_note_in_a3_to_f5_by_whole_octaves_at_the_nearest() {
+        for note in 0..=127u8 {
+            let folded = fold_root(note);
+            assert!((57..=77).contains(&folded), "{note} -> {folded}");
+            assert_eq!(
+                (i32::from(folded) - i32::from(note)) % 12,
+                0,
+                "{note} -> {folded}"
+            );
+            if (57..=77).contains(&note) {
+                assert_eq!(folded, note);
+            }
+            // No other position inside the range is nearer by octaves.
+            for other in (0..=127u8).filter(|o| (i32::from(*o) - i32::from(note)) % 12 == 0) {
+                if (57..=77).contains(&other) {
+                    assert!(
+                        (i32::from(folded) - i32::from(note)).abs()
+                            <= (i32::from(other) - i32::from(note)).abs(),
+                        "{note} -> {folded}, not {other}"
+                    );
+                }
+            }
+        }
+        for (note, folded) in [(28, 64), (33, 57), (96, 72), (48, 60), (56, 68), (78, 66)] {
+            assert_eq!(fold_root(note), folded, "{note}");
+        }
     }
 
     #[test]
@@ -1907,11 +1985,12 @@ pub(crate) mod wav_meta_tests {
         crate::settings::with_temp_config_home(|| {
             let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
             let idx = app.add_track(crate::InstrumentKind::Sampler);
-            let wav = wav_with_smpl("smpl_status");
+            let wav = wav_with_smpl("smpl_status", 36);
             app.load_wav_as_sampler(idx, &wav);
             let msg = app.status.text().unwrap_or_default().to_string();
             assert!(
-                msg.contains("root C2") && msg.contains("loop points loaded (Loop off)"),
+                msg.contains("root C2 placed at C4")
+                    && msg.contains("loop points loaded (Loop off)"),
                 "got: {msg:?}"
             );
             std::fs::remove_file(&wav).ok();
@@ -1958,6 +2037,24 @@ pub(crate) mod wav_meta_tests {
             assert_eq!(param(&app, idx, "Root Key"), 57.0);
             let msg = app.status.text().unwrap_or_default().to_string();
             assert!(msg.contains("(detected)"), "got: {msg:?}");
+            // A tone far below or above is placed in A3..F5 too, and the Status says so.
+            for (name, hz, root, said) in [
+                ("detect_a2", 110.0, 57.0, "root A2 placed at A3"),
+                ("detect_a6", 1760.0, 69.0, "root A6 placed at A4"),
+            ] {
+                let tone = write(
+                    name,
+                    (0..48_000)
+                        .map(|i| (std::f32::consts::TAU * hz * i as f32 / 48_000.0).sin() * 0.5)
+                        .collect(),
+                );
+                app.load_wav_as_sampler(idx, &noise);
+                app.load_wav_as_sampler(idx, &tone);
+                assert_eq!(param(&app, idx, "Root Key"), root, "{name}");
+                let msg = app.status.text().unwrap_or_default().to_string();
+                assert!(msg.contains(said), "got: {msg:?}");
+                std::fs::remove_file(&tone).ok();
+            }
             std::fs::remove_file(&a3).ok();
             std::fs::remove_file(&noise).ok();
         });
@@ -2243,9 +2340,9 @@ pub(crate) mod wav_meta_tests {
             let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
             let idx = app.add_track(crate::InstrumentKind::Sampler);
             let before = param(&app, idx, "Root Key");
-            let wav = wav_with_smpl("smpl_undo");
+            let wav = wav_with_smpl("smpl_undo", 28);
             app.load_wav_as_sampler(idx, &wav);
-            assert_eq!(param(&app, idx, "Root Key"), 36.0);
+            assert_eq!(param(&app, idx, "Root Key"), 64.0);
             app.undo();
             assert_eq!(param(&app, idx, "Root Key"), before);
             std::fs::remove_file(&wav).ok();

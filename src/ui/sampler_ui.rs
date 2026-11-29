@@ -848,23 +848,20 @@ fn poll_detect(cache: &mut WaveformCache, handle: &InstrumentHandle) -> Option<S
 /// Writes a detected pitch to Root Key and Fine Tune (the sample sits
 /// `cents` above the note, so it tunes down by that much); returns the
 /// note and cents as the Status bar names them. Detect and a sample load
-/// both set the root through here.
+/// both set the root through here, folded into A3..F5 (`app_samples::fold_root`).
 pub(crate) fn apply_detected_root(
     controls: &[effects::EffectControl],
     found: pitch_detect::Detected,
 ) -> String {
+    let (note, name) = crate::app_samples::placed_root(found.note);
     if let Some(root) = find_control(controls, "Root Key") {
-        crate::parameters::apply_user_edit(root, f32::from(found.note));
+        crate::parameters::apply_user_edit(root, f32::from(note));
     }
     if let Some(fine) = find_control(controls, "Fine Tune") {
         let value = (-found.cents).clamp(fine.min(), fine.max());
         crate::parameters::apply_user_edit(fine, value);
     }
-    format!(
-        "{} {:+.0} ct",
-        crate::midi_clip::note_name_in_key(found.note, None),
-        found.cents
-    )
+    format!("{name} {:+.0} ct", found.cents)
 }
 
 /// The piano strip at the panel's foot: a left-click plays (the key held,
