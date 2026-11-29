@@ -31,6 +31,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/adjust_tests.rs` | Test-only: Add and Multiply lanes through the callback: the heard value's block, lapse, latch, render stop, serial across a rebuild, parallel equals serial, no allocation. |
 | `audio/bus_routing_tests/bench_tests.rs` | Test-only: the mixer benchmarks run by hand (`bench_mix_callback*`, `bench_realistic_song`, `bench_heavy_synths`, `bench_note_scan`, `bench_graph_overhead`, `bench_expression_block`). |
 | `audio/bus_routing_tests/input_stage_tests.rs` | Test-only: the live input path: a bound track's monitor and the Input gain and pan stage. |
+| `audio/bus_routing_tests/bypass_latency_tests.rs` | Test-only: switching a latent slot or its chain on and off during playback (track, Master, Group member) equals never switching, to the bit; refill, missed lock, sums, allocation. |
 | `audio/bus_routing_tests/latency_tests.rs` | Test-only: plugin latency compensation and the sidechain taps behind it. |
 | `audio/bus_routing_tests/link_tick_tests.rs` | Test-only: the Link tick in `EngineProcess::process` (one per callback at the heard time; none for a render or freewheeling). |
 | `audio/bus_routing_tests/metering_tests.rs` | Test-only: level meters and the metronome: per-channel readings, clicks, count-in, the master chain. |
@@ -80,7 +81,8 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/schedule/placed_notes.rs` | `CurvedNote` (GUI side), `PlacedNotes` (published): placed notes with their mid-note Tuning/Pressure/Brightness points. |
 | `audio/schedule.rs` | `PlacedMidiNote`, `SortedNotes`: placed notes as the audio thread sees them; per-block scheduling. |
 | `audio/test_signal.rs` | Test signal whose every stretch names its source position, and `locate`, which finds that position in rendered audio. |
-| `audio/stereo_delay.rs` | `StereoDelay`: preallocated whole-sample delay for sidechain alignment. |
+| `audio/latency_line.rs` | `LatencyLine`: a latent effect slot's input kept `latency` frames, fed every block; a dry-bypassed slot (or one in a switched-off chain) plays it back, crossfaded 3 ms in and out, and refills the plugin for `latency` frames on return, so the latency sums count every slot and a bypass never moves the audio. |
+| `audio/stereo_delay.rs` | `StereoDelay`: preallocated whole-sample delay for sidechain alignment, and the store behind `LatencyLine`. |
 | `audio/track_graph.rs` | `TrackGraph`, `GraphRoutes`: the track list and all connections, published to the audio thread as one value. |
 | `audio/track_handle.rs` | `TrackHandle`: the per-track state both threads share; the live-event ring's entry points. |
 | `audio_backend/auto.rs` | `AutoBackend`: every built candidate plus an `auto_order` and a `BackendPolicy` (`Auto` walks the order, one advance on a failed open, counted by `fallback_count`; `Only(name)` pins one and never falls back; `set_policy`, `retry_preferred`; the Audio popup's Backend row and the saved `backend` setting drive it), and `BackendReport` (which runs and why: popup, `[smoke]`, cost log). |

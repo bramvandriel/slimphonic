@@ -684,6 +684,25 @@ impl crate::effects::Effect for LatencyEffect {
     }
 }
 
+/// A slot whose plugin delays by (and reports) `latency` frames.
+fn latency_slot(latency: u32) -> Arc<crate::effects::EffectSlot> {
+    let slot = crate::effects::EffectSlot::new(
+        "Latency".to_string(),
+        crate::plugin_source::PluginSource::Ladspa {
+            path: std::path::PathBuf::new(),
+            index: 0,
+        },
+        Vec::new(),
+        Box::new(LatencyEffect {
+            // Interleaved stereo: two samples per frame.
+            history: std::iter::repeat_n(0.0, 2 * latency as usize).collect(),
+        }),
+        None,
+    );
+    slot.store_latency(latency);
+    slot
+}
+
 /// A track playing one impulse through a plugin reporting (and delaying
 /// by) `latency` frames.
 fn impulse_track(id: u64, latency: u32) -> Arc<TrackHandle> {
@@ -692,20 +711,7 @@ fn impulse_track(id: u64, latency: u32) -> Arc<TrackHandle> {
     track.set_output_gain(100.0);
     track.set_pan(50.0);
     if latency > 0 {
-        let slot = crate::effects::EffectSlot::new(
-            "Latency".to_string(),
-            crate::plugin_source::PluginSource::Ladspa {
-                path: std::path::PathBuf::new(),
-                index: 0,
-            },
-            Vec::new(),
-            Box::new(LatencyEffect {
-                // Interleaved stereo: two samples per frame.
-                history: std::iter::repeat_n(0.0, 2 * latency as usize).collect(),
-            }),
-            None,
-        );
-        slot.latency.store(latency, Ordering::Relaxed);
+        let slot = latency_slot(latency);
         track.effects.edit(|slots| slots.push(slot));
     }
     track
@@ -725,6 +731,7 @@ mod adjust_tests;
 mod automation_tests;
 mod bad_audio_tests;
 mod bench_tests;
+mod bypass_latency_tests;
 mod clip_player_tests;
 mod cost_log_tests;
 mod engine_backend_tests;

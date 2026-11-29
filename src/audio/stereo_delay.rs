@@ -1,7 +1,8 @@
 //! A whole-sample delay over interleaved audio, sized once so the audio
 //! thread never allocates: what lines a sidechain tap up with the audio
 //! it keys (`EffectSlot::sidechain_delay`) and what makes a track wait
-//! for a slower sidechain source (`TrackHandle::sidechain_wait`).
+//! for a slower sidechain source (`TrackHandle::sidechain_wait`), and the
+//! store behind a slot's `LatencyLine`.
 
 /// Longest delay either use needs, in frames (about 340 ms at 48 kHz); a
 /// longer request plays at this and is counted.
@@ -16,10 +17,33 @@ pub(crate) struct StereoDelay {
 
 impl StereoDelay {
     pub(crate) fn new() -> Self {
+        Self::with_capacity(MAX_ALIGN_FRAMES)
+    }
+
+    /// A line that remembers `frames` frames (`tap` reads up to there).
+    pub(crate) fn with_capacity(frames: usize) -> Self {
         Self {
-            left: delay_line::DelayLine::new(MAX_ALIGN_FRAMES + 8),
-            right: delay_line::DelayLine::new(MAX_ALIGN_FRAMES + 8),
+            left: delay_line::DelayLine::new(frames + 8),
+            right: delay_line::DelayLine::new(frames + 8),
         }
+    }
+
+    /// Writes `buffer` into the line and leaves it as it is.
+    pub(crate) fn feed(&mut self, buffer: &[f32], channels: usize) {
+        for frame in buffer.chunks_exact(channels.max(1)) {
+            self.left.write(frame[0]);
+            if channels >= 2 {
+                self.right.write(frame[1]);
+            }
+        }
+    }
+
+    /// The frame `frames_back` writes ago (1 is the newest), both channels.
+    pub(crate) fn tap(&self, frames_back: usize) -> (f32, f32) {
+        (
+            self.left.read_int(frames_back),
+            self.right.read_int(frames_back),
+        )
     }
 
     pub(crate) fn reset(&mut self) {

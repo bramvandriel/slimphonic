@@ -191,10 +191,18 @@ fn without_its_own_bypass_the_slot_bypasses_dry() {
     chain.edit(|slots| slots.push(slot.clone()));
     slot.toggle_bypass_by_user();
     assert!(slot.is_bypassed());
+    // The plugin runs on through the 3 ms crossfade to its latency line, then sleeps.
+    for _ in 0..(48_000 / BLOCK) {
+        chain_block(&chain);
+    }
     let processed = state.count("processor.process");
     chain_block(&chain);
     assert_eq!(state.count("processor.process"), processed);
-    assert_eq!(chain.total_latency_samples(), 0);
+    assert_eq!(
+        chain.total_latency_samples(),
+        64,
+        "a dry slot keeps its latency"
+    );
 }
 
 /// A plugin that gains a bypass param on `kParamTitlesChanged` takes the

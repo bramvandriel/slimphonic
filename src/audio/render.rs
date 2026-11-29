@@ -1130,6 +1130,7 @@ impl AudioEngine {
         for track in self.shared.published_tracks() {
             track.clear_compensation_delays();
         }
+        self.shared.master_effects.clear_latency_lines();
         let sink = RenderSink {
             shared: self.shared.clone(),
             progress: progress.clone(),

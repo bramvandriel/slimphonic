@@ -27,6 +27,7 @@ mod frozen;
 mod hardware_bus;
 mod import_resample;
 mod latency_compensation;
+pub(crate) mod latency_line;
 mod metronome;
 mod midi_stage;
 mod parallel;

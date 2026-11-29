@@ -1685,6 +1685,7 @@ impl TrackHandle {
         self.compensation_delay_l.lock_ignore_poison().reset();
         self.compensation_delay_r.lock_ignore_poison().reset();
         self.sidechain_wait.lock_ignore_poison().reset();
+        self.effects.clear_latency_lines();
     }
 
     /// Loads `buffer` into the instrument via `clap.state` (the bundled

@@ -95,6 +95,7 @@ impl Default for SlotSource {
 pub const SIDECHAIN_FOLLOWS_SOURCE_PARAM: &str = "Sidechain";
 
 use crate::atomic_value::AtomicF32;
+use crate::audio::latency_line::LatencyLine;
 use crate::plugin_source::{PluginFacts, PluginSource};
 use crate::taper::Taper;
 
@@ -872,6 +873,10 @@ pub struct EffectSlot {
     /// without locking `processor`. Set before the slot can be published
     /// and refreshed through `host` (`refresh_latency`).
     pub latency: AtomicU32,
+    /// The slot's input kept `latency` frames, so a dry slot plays on as late as the
+    /// plugin did (`store_latency` sizes it; `None` while the latency is 0). Audio thread:
+    /// `try_lock`ed for the whole slot visit; the GUI locks it only to swap in a new one.
+    latency_line: Mutex<Option<LatencyLine>>,
     /// Delays this slot's sidechain tap to line up with the slot's own
     /// audio (see `EffectChain::process`). Sized when a source is chosen,
     /// so the audio thread never allocates. The audio thread `try_lock`s it;
@@ -976,6 +981,7 @@ impl EffectSlot {
             context_menu_supported: facts.context_menu_supported,
             host,
             latency: AtomicU32::new(latency),
+            latency_line: Mutex::new(LatencyLine::for_latency(latency)),
             sidechain_delay: Mutex::new(None),
             missing: None,
         })
@@ -1107,10 +1113,10 @@ impl EffectSlot {
         let Some((latency, has_sidechain)) = crate::plugin_host::settled(report) else {
             return Some(report);
         };
-        self.latency.store(
-            crate::audio::clamp_plugin_latency(latency, &self.display_name),
-            Ordering::Relaxed,
-        );
+        self.store_latency(crate::audio::clamp_plugin_latency(
+            latency,
+            &self.display_name,
+        ));
         self.has_sidechain_port
             .store(has_sidechain, Ordering::Relaxed);
         if let Some(has_notes) = self.with_native_gui_mut(|gui| gui.has_note_input()) {
@@ -1171,10 +1177,20 @@ impl EffectSlot {
     /// Main thread, once per frame: see `PluginHost::tick`.
     pub fn refresh_latency(&self) {
         if let Some(latency) = self.host.tick() {
-            self.latency.store(
-                crate::audio::clamp_plugin_latency(latency, &self.display_name),
-                Ordering::Relaxed,
-            );
+            self.store_latency(crate::audio::clamp_plugin_latency(
+                latency,
+                &self.display_name,
+            ));
+        }
+    }
+
+    /// Main thread: the plugin's latency, with a delay line of that length when it changed
+    /// (allocated here, never on the audio thread; the old one is freed here too).
+    pub(crate) fn store_latency(&self, latency: u32) {
+        if self.latency.swap(latency, Ordering::Relaxed) != latency {
+            let fresh = LatencyLine::for_latency(latency);
+            let old = std::mem::replace(&mut *self.latency_line.lock_ignore_poison(), fresh);
+            drop(old);
         }
     }
 
@@ -2135,19 +2151,29 @@ pub struct ChainBlock<'a> {
     pub lateness: InputLateness,
 }
 
-/// A slot `walk_slots` reached and did not skip.
+/// A slot `walk_slots` reached. The slot's `LatencyLine`, if it has one, goes along in every
+/// variant: the runner feeds it and plays it back.
 enum SlotVisit<'a> {
     /// Its lock taken and its transport set: the runner calls the plugin.
     Run(SlotRun<'a>),
-    /// Its lock missed (counted): the runner passes its input through.
-    Missed(&'a EffectSlot),
+    /// Its lock missed (counted): the runner passes its input through, or plays the line.
+    Missed(&'a EffectSlot, Option<&'a mut LatencyLine>),
+    /// Passed dry, the plugin not called; only a slot with a line is visited.
+    Skipped(&'a EffectSlot, Option<&'a mut LatencyLine>),
 }
 
 impl<'a> SlotVisit<'a> {
     fn slot(&self) -> &'a EffectSlot {
         match self {
             Self::Run(run) => run.slot,
-            Self::Missed(slot) => slot,
+            Self::Missed(slot, _) | Self::Skipped(slot, _) => slot,
+        }
+    }
+
+    fn take_line(&mut self) -> Option<&'a mut LatencyLine> {
+        match self {
+            Self::Run(run) => run.line.take(),
+            Self::Missed(_, line) | Self::Skipped(_, line) => line.take(),
         }
     }
 }
@@ -2159,6 +2185,7 @@ struct SlotRun<'a> {
     /// How late the audio at this slot's input is.
     slot_late: u32,
     budget_secs: f64,
+    line: Option<&'a mut LatencyLine>,
 }
 
 impl SlotRun<'_> {
@@ -2299,9 +2326,16 @@ impl EffectChain {
         self.skip_block() || slot.passes_dry()
     }
 
+    /// Whether `slot`'s latency counts in the sums. In an audio chain always: a dry slot
+    /// plays its input through its `LatencyLine`, as late as the plugin, so the delay
+    /// compensation never moves with a bypass. A MIDI chain's bypassed notes pass
+    /// undelayed, so a skipped slot there adds none.
+    fn counts_latency(&self, slot: &EffectSlot) -> bool {
+        self.role == EffectRole::Audio || !self.skips(slot)
+    }
+
     /// Audio thread: how late the audio is at the input of the slot `slot_id`
-    /// (`input_frames` for the chain plus every slot before it that is not
-    /// passed dry); `None` if the slot is not in the chain or the chain is
+    /// (`input_frames` for the chain plus every slot before it); `None` if the slot is not in the chain or the chain is
     /// busy.
     pub fn latency_before_slot(&self, slot_id: u64, input_frames: u32) -> Option<u32> {
         let slots = self.slots.try_lock_audio().ok()?;
@@ -2310,7 +2344,7 @@ impl EffectChain {
             if slot.id == slot_id {
                 return Some(late);
             }
-            if !self.skips(slot) {
+            if self.counts_latency(slot) {
                 late = late.saturating_add(slot.latency.load(Ordering::Relaxed));
             }
         }
@@ -2331,7 +2365,7 @@ impl EffectChain {
         };
         let mut late = input_frames;
         let mut wait = 0;
-        for slot in slots.iter().filter(|slot| !self.skips(slot)) {
+        for slot in slots.iter().filter(|slot| self.counts_latency(slot)) {
             if let Some(source_late) = slot.sidechain_source().and_then(&source_latency) {
                 wait = wait.max(source_late.saturating_sub(late));
             }
@@ -2365,10 +2399,10 @@ impl EffectChain {
             refused += usize::from(!ok);
             slot.restarts.fetch_add(1, Ordering::Relaxed);
             if let Some(latency) = slot.with_native_gui_mut(|gui| gui.query_latency()) {
-                slot.latency.store(
-                    crate::audio::clamp_plugin_latency(latency, &slot.display_name),
-                    Ordering::Relaxed,
-                );
+                slot.store_latency(crate::audio::clamp_plugin_latency(
+                    latency,
+                    &slot.display_name,
+                ));
             }
         }
         refused
@@ -2406,8 +2440,7 @@ impl EffectChain {
         self.slots.try_lock_audio()
     }
 
-    /// Sum of every slot's latency but a dry-bypassed one's (a plugin bypassing itself
-    /// keeps its latency, so the signal doesn't jump), from the slots' atomics.
+    /// Sum of every slot's latency (`counts_latency`), from the slots' atomics.
     /// If `slots` is busy (an `edit` is swapping it), the previous sum:
     /// never 0, which would jump delay compensation on every other track.
     /// Audio thread.
@@ -2417,7 +2450,7 @@ impl EffectChain {
         };
         let total = slots
             .iter()
-            .filter(|slot| !self.skips(slot))
+            .filter(|slot| self.counts_latency(slot))
             .map(|slot| slot.latency.load(Ordering::Relaxed))
             .fold(0, u32::saturating_add);
         self.last_total_latency.store(total, Ordering::Relaxed);
@@ -2455,6 +2488,19 @@ impl EffectChain {
                 slot.deliver_pending_params();
             }
         }
+    }
+
+    /// Main thread, while no stream runs (before a render): empties every slot's latency line,
+    /// so audio from before does not come out of it.
+    pub(crate) fn clear_latency_lines(&self) {
+        self.with_slots(|slots| {
+            for slot in slots {
+                let dry = self.skips(slot);
+                if let Some(line) = slot.latency_line.lock_ignore_poison().as_mut() {
+                    line.clear(dry);
+                }
+            }
+        });
     }
 
     /// Audio thread, once per block, for a chain no stage processes (a
@@ -2520,7 +2566,7 @@ impl EffectChain {
     ///
     /// `lateness` is how late the chain's input is. Each slot gets the
     /// transport the audio it receives belongs to (`TransportInfo::delayed`
-    /// by the input plus the slots before it, not passed dry), and its
+    /// by the input plus the slots before it), and its
     /// sidechain tap is delayed by the difference between the two, so the
     /// detector hears the source at the moment the slot's own audio does.
     /// A source later than the audio cannot be waited for here (the
@@ -2558,8 +2604,18 @@ impl EffectChain {
             playhead_samples,
             lateness,
         };
-        self.walk_slots(&block, |visit| {
+        self.walk_slots(&block, |mut visit| {
             let slot = visit.slot();
+            let mut line = visit.take_line();
+            if let Some(line) = &mut line {
+                line.feed(buffer, channels);
+            }
+            if matches!(visit, SlotVisit::Skipped(..)) {
+                if let Some(line) = line {
+                    line.finish(buffer, channels, sample_rate);
+                }
+                return;
+            }
             if let Some(tap) = &slot.spectrum_tap {
                 tap.capture_pre(buffer, channels);
             }
@@ -2612,13 +2668,16 @@ impl EffectChain {
                     }
                     true
                 }
-                SlotVisit::Missed(_) => {
+                SlotVisit::Missed(..) | SlotVisit::Skipped(..) => {
                     if let Some(tap) = &slot.spectrum_tap {
                         tap.capture_sidechain(None, buffer.len() / channels.max(1), channels);
                     }
                     false
                 }
             };
+            if let Some(line) = line {
+                line.finish(buffer, channels, sample_rate);
+            }
             if let Some(tap) = &slot.spectrum_tap {
                 tap.push_post(buffer, channels);
                 // The phase the plugin just reported belongs to this
@@ -2709,20 +2768,38 @@ impl EffectChain {
         let budget_secs = frames as f64 / sample_rate.max(1) as f64;
         let mut late = lateness.frames;
         for slot in slots.iter() {
-            if self.skips(slot) {
+            let dry = self.skips(slot);
+            let slot_late = late;
+            if self.counts_latency(slot) {
+                late = late.saturating_add(slot.latency.load(Ordering::Relaxed));
+            }
+            // A MIDI chain's slots never use their lines: their notes are not audio.
+            let mut guard = (self.role == EffectRole::Audio)
+                .then(|| slot.latency_line.try_lock_ignore_poison().ok())
+                .flatten();
+            let mut line = guard.as_deref_mut().and_then(Option::as_mut);
+            let runs = match line.as_deref_mut() {
+                Some(line) => line.begin(dry),
+                None => !dry,
+            };
+            if !runs {
                 slot.deliver_pending_params();
                 // The plugin is not called, so its notes end with the
                 // next call.
                 slot.suspend_notes();
                 // Nothing refreshes its readout now: the panel must not show a stale pitch.
                 slot.readouts.set_zuiver(None);
+                if line.is_some() {
+                    visit(SlotVisit::Skipped(slot, line));
+                }
                 continue;
             }
-            let slot_late = late;
-            late = late.saturating_add(slot.latency.load(Ordering::Relaxed));
             let Ok(mut processor) = slot.processor.try_lock_audio() else {
                 missed += 1;
-                visit(SlotVisit::Missed(slot));
+                if let Some(line) = line.as_deref_mut() {
+                    line.missed();
+                }
+                visit(SlotVisit::Missed(slot, line));
                 continue;
             };
             if slot_late == 0 {
@@ -2737,6 +2814,7 @@ impl EffectChain {
                 processor: &mut **processor,
                 slot_late,
                 budget_secs,
+                line,
             }));
         }
         missed
@@ -2878,7 +2956,7 @@ mod sidechain_tests {
         };
         let chain = chain_with_sidechain_slot(Box::new(effect), 42);
         let slot = chain.snapshot()[0].clone();
-        slot.latency.store(128, Ordering::Relaxed);
+        slot.store_latency(128);
         {
             let _busy = slot.processor.lock_for_test();
             assert_eq!(chain.total_latency_samples(), 128);
@@ -2886,8 +2964,8 @@ mod sidechain_tests {
         slot.set_bypassed(true);
         assert_eq!(
             chain.total_latency_samples(),
-            0,
-            "a bypassed slot adds none"
+            128,
+            "a bypassed slot keeps its latency"
         );
         slot.set_bypassed(false);
         assert_eq!(chain.total_latency_samples(), 128);
@@ -3521,7 +3599,7 @@ mod chain_power_tests {
                 Box::new(CountingEffect(c.clone())),
                 None,
             );
-            slot.latency.store(*latency, Ordering::Relaxed);
+            slot.store_latency(*latency);
             chain.edit(|slots| slots.push(slot));
             counts.push(c);
         }
@@ -3545,7 +3623,8 @@ mod chain_power_tests {
 
     #[test]
     fn a_chain_that_is_off_passes_the_buffer_untouched_and_calls_no_process() {
-        let (chain, counts) = chain_of(&[10, 20]);
+        // No latency: a latent slot would play its line (`bypass_latency_tests`).
+        let (chain, counts) = chain_of(&[0, 0]);
         chain.set_enabled(false);
         let original = [0.25f32, -0.5, 0.75, 1.0];
         let mut buffer = original;
@@ -3561,15 +3640,14 @@ mod chain_power_tests {
     }
 
     #[test]
-    fn a_chain_that_is_off_counts_no_latency_and_ignores_every_slot() {
+    fn a_chain_that_is_off_still_counts_every_slots_latency() {
         let (chain, _) = chain_of(&[10, 20]);
         let second = chain.snapshot()[1].id;
         assert_eq!(chain.total_latency_samples(), 30);
         assert_eq!(chain.latency_before_slot(second, 5), Some(15));
         chain.set_enabled(false);
-        assert_eq!(chain.total_latency_samples(), 0);
-        assert_eq!(chain.latency_before_slot(second, 5), Some(5));
-        assert_eq!(chain.sidechain_wait(0, |_| Some(100)), 0);
+        assert_eq!(chain.total_latency_samples(), 30);
+        assert_eq!(chain.latency_before_slot(second, 5), Some(15));
     }
 
     #[test]

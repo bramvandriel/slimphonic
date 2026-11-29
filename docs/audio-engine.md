@@ -496,3 +496,14 @@ channels summed, the same as Export's `LoudnessMeter`, over the last 3 s: thirty
 until they have passed) and dB(A) over the last 400 ms (four of them), held in fixed arrays, so they do not depend on the buffer size. The click
 and a Master pan's effect on it are not in the readings; a mono output is one channel, more
 than two measure the first pair; a non-finite sample reads as 0.
+
+## A bypassed effect keeps its latency
+
+An audio chain's latency sums (`total_latency_samples`, `latency_before_slot`, `sidechain_wait`) count every slot, bypassed
+or not; a MIDI chain still skips a bypassed slot (its bypassed notes pass undelayed). A slot with latency owns a
+`LatencyLine` (`audio/latency_line.rs`, allocated on the GUI thread when the latency is stored, `EffectSlot::store_latency`),
+fed its input every block. `walk_slots` asks the line (`begin`) whether the plugin runs: Running, Fading (plugin runs while a
+3 ms crossfade moves to the line), Bypassed (plugin not called, the line's delayed input is the output), Refilling (the plugin
+runs on live input again, output stays the line's for `latency` frames, then a crossfade back). A missed plugin lock plays the
+line for the block and refills after. The host does not reset a plugin on un-bypass; the refill window discards its stale
+output. A render clears the lines first (`clear_latency_lines`).

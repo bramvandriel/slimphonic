@@ -181,7 +181,7 @@ fn effect_slot(
         effect,
         None,
     );
-    slot.latency.store(latency as u32, Ordering::Relaxed);
+    slot.store_latency(latency as u32);
     slot
 }
 
@@ -541,6 +541,22 @@ fn plugin_latency_is_trimmed_off_the_start() {
     );
     assert!(samples[2..].iter().all(|&s| s == 0.0));
     audio.remove_files();
+}
+
+#[test]
+fn a_render_with_a_bypassed_latent_slot_is_bit_identical_to_the_slot_active() {
+    let rendered = |bypassed: bool| {
+        let (mut engine, _driver) = fake_engine();
+        let (track, _) = add_track(&engine, vec![note(60, 0.0, 0.5)], 0.0, true);
+        add_delay(&track.effects, 300);
+        track.effects.snapshot()[0].set_bypassed(bypassed);
+        let dir = TempDir::new(if bypassed { "bypassed" } else { "active" });
+        let (samples, audio, _) = render(&mut engine, job(0.0, 1.0, TailMode::Cut, &dir));
+        let latency = audio.latency_frames;
+        audio.remove_files();
+        (samples, latency)
+    };
+    assert_eq!(rendered(true), rendered(false));
 }
 
 #[test]

@@ -48,7 +48,7 @@ fn an_absurd_reported_latency_is_clamped_with_a_warning() {
 
     let slow = impulse_track(1, 100_000);
     for slot in slow.effects.snapshot() {
-        slot.latency.store(reported, Ordering::Relaxed);
+        slot.store_latency(reported);
     }
     let direct = impulse_track(2, 0);
     slow.set_muted(true);
