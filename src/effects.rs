@@ -2495,6 +2495,18 @@ impl EffectChain {
         total
     }
 
+    /// `total_latency_samples` for the GUI: the same rule, read from the GUI's copy of the
+    /// chain, so it takes no audio lock and writes no cache.
+    pub fn gui_latency_samples(&self) -> u32 {
+        self.with_slots(|slots| {
+            slots
+                .iter()
+                .filter(|slot| self.counts_latency(slot))
+                .map(|slot| slot.latency.load(Ordering::Relaxed))
+                .fold(0, u32::saturating_add)
+        })
+    }
+
     /// Audio thread, once per block: resets every effect in the chain,
     /// bypassed ones included, the first block after `AudioEngine::panic`
     /// raised `generation`. A busy chain or slot is tried again next block

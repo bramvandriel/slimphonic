@@ -1120,6 +1120,7 @@ impl SlimphonicApp {
             .and_then(|i| self.tracks.get(i))
             .and_then(|t| t.no_effects_reason());
         let master_chain = self.audio.as_ref().map(|a| a.master_effects.clone());
+        let sample_rate = self.audio.as_ref().map_or(48_000, |a| a.sample_rate);
         let shown_chain_id = if shown_master {
             Some(crate::EffectChainId::Master)
         } else {
@@ -1246,21 +1247,20 @@ impl SlimphonicApp {
                     } else {
                         inputs.join(", ")
                     };
-                    ui.horizontal(|ui| {
-                        ui.strong("MIDI and Audio Effects");
-                        ui.separator();
-                        ui.label("Master");
-                        ui.separator();
-                        ui.label(format!("In: {inputs}"));
-                        ui.separator();
-                        ui.label("Out: Speakers");
-                        if let Some(chain) = &master_chain {
-                            if let Some(was) = chain_power_toggle(ui, chain, false, None) {
-                                power_step =
-                                    Some(EffectStep::ChainPower(crate::EffectChainId::Master, was));
-                            }
+                    if let Some(chain) = &master_chain {
+                        let ms = chain.gui_latency_samples() as f32 * 1000.0 / sample_rate as f32;
+                        if let Some(was) = chain_header(
+                            ui,
+                            "Master",
+                            ms,
+                            (&inputs, "Speakers"),
+                            chain,
+                            (false, None),
+                        ) {
+                            power_step =
+                                Some(EffectStep::ChainPower(crate::EffectChainId::Master, was));
                         }
-                    });
+                    }
                 } else {
                     match shown_track.and_then(|i| self.tracks.get(i)) {
                         Some(track) => {
@@ -1317,26 +1317,26 @@ impl SlimphonicApp {
                                 .is_frozen_stale()
                                 .then(|| track.freeze_hover())
                                 .flatten();
-                            ui.horizontal(|ui| {
-                                ui.strong("MIDI and Audio Effects");
-                                ui.separator();
-                                ui.label(name);
-                                ui.separator();
-                                ui.label(format!("In: {inputs}"));
-                                ui.separator();
-                                ui.label(format!("Out: {outputs}"));
-                                if let Some(was) = chain_power_toggle(
-                                    ui,
-                                    &chain.effects,
-                                    frozen_wet,
-                                    frozen_stale.as_deref(),
-                                ) {
-                                    power_step = Some(EffectStep::ChainPower(
-                                        crate::EffectChainId::Track(track_id),
-                                        was,
-                                    ));
-                                }
-                            });
+                            let midi = if shows_midi_block {
+                                chain.midi_effects.gui_latency_samples()
+                            } else {
+                                0
+                            };
+                            let ms = (midi + chain.effects.gui_latency_samples()) as f32 * 1000.0
+                                / sample_rate as f32;
+                            if let Some(was) = chain_header(
+                                ui,
+                                &name,
+                                ms,
+                                (&inputs, &outputs),
+                                &chain.effects,
+                                (frozen_wet, frozen_stale.as_deref()),
+                            ) {
+                                power_step = Some(EffectStep::ChainPower(
+                                    crate::EffectChainId::Track(track_id),
+                                    was,
+                                ));
+                            }
                         }
                         None if selected_is_automation => {
                             ui.weak(AUTOMATION_SELECTED_HINT);

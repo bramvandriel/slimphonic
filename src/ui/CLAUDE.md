@@ -261,7 +261,7 @@ Paths are relative to `src/`.
 | `ui/tracks/voice_info_readout_tests.rs` | Test-only: the voices-of-capacity readout text. |
 | `ui/effects_ui/generic_panel.rs` | The Generic tab: `PluginRow`, the value box, `generic_control_row`/`generic_control_list`, the CLAP parameter and global menus, `draw_generic_panel`, the keep-on-one-core row. |
 | `ui/effects_ui/control_layout.rs` | What the panels derive from a whole control list, memoized per list until `effects::control_info_generation` moves (a rescan, a swap, a new slot): the promoted control, the module grouping (`control_layout`) and the knob formats (`effect_knob_formats`). |
-| `ui/effects_ui/header_controls.rs` | The slot header knob (`draw_header_knob`), `bypass_toggle` and the chain power toggle. |
+| `ui/effects_ui/header_controls.rs` | The slot header knob (`draw_header_knob`), `bypass_toggle`, the chain power toggle and the pane's heading row (`chain_header`). |
 | `ui/effects_ui/wrapper_bar.rs` | The wrapper bar: `wrapper_bar_panel`/`wrapper_bar_strip`, the tab strip, native-size caps and `wrapper_window_size`, the GUI scale and keyboard pills, the external-window button, the editor retry pill, the scale/keys/sleep/one-core pick appliers. |
 | `ui/effects_ui/native_gui_service.rs` | Native GUI embedding: `PluginGuiAccess`/`NativeGuiAccess`, `draw_native_gui_or_fallback`, the hidden-GUI service schedule, companion placement. |
 | `ui/effects_ui/instrument_panels.rs` | `BundledInstrumentKind`, `panel_knob_formats`, `seed_control_tapers`, `draw_instrument_panel` (the bundled instruments' own panels). |

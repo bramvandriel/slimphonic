@@ -4,6 +4,35 @@ use super::*;
 
 const CHAIN_POWER_HINT: &str = "Effects on/off. Off: the track's audio passes this chain untouched but keeps its delay, so nothing shifts. Remove an effect to lose its latency.";
 
+/// The pane's heading row: title, name, the chain's latency, what feeds it and where it goes,
+/// then the power pill. One row for Master and for a track. `latency_ms` is the MIDI and audio
+/// effect chains' (never the instrument's). Returns the power toggle's click (`chain_power_toggle`).
+pub(super) fn chain_header(
+    ui: &mut egui::Ui,
+    name: &str,
+    latency_ms: f32,
+    (inputs, outputs): (&str, &str),
+    chain: &effects::EffectChain,
+    frozen: (bool, Option<&str>),
+) -> Option<bool> {
+    ui.horizontal(|ui| {
+        ui.strong("MIDI and Audio Effects");
+        ui.separator();
+        ui.label(name);
+        ui.separator();
+        ui.label(format!(
+            "Latency: {}",
+            super::super::plugin_facts::latency_text(latency_ms)
+        ));
+        ui.separator();
+        ui.label(format!("In: {inputs}"));
+        ui.separator();
+        ui.label(format!("Out: {outputs}"));
+        chain_power_toggle(ui, chain, frozen.0, frozen.1)
+    })
+    .inner
+}
+
 /// The chain's power pill at the right end of the heading row, in a child
 /// `Ui` bounded to the row's remaining width (a bare right-to-left layout
 /// would take the pane's whole width). A click flips the chain at once and

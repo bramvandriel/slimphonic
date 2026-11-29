@@ -136,6 +136,15 @@ thread_local! {
     pub(crate) static FACTS_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// A latency as the app writes it: one decimal, "0 ms" for none.
+pub(crate) fn latency_text(ms: f32) -> String {
+    if ms > 0.0 {
+        format!("{ms:.1} ms")
+    } else {
+        "0 ms".to_string()
+    }
+}
+
 impl PluginFacts {
     /// These facts with the latency of `samples` at `sample_rate`.
     pub(crate) fn with_latency(mut self, samples: u32, sample_rate: u32) -> Self {
@@ -180,11 +189,7 @@ impl PluginFacts {
             line.push_str(", sandboxed");
         }
         if let Some(ms) = self.latency_ms {
-            if ms > 0.0 {
-                line.push_str(&format!(", latency {ms:.1} ms"));
-            } else {
-                line.push_str(", latency 0 ms");
-            }
+            line.push_str(&format!(", latency {}", latency_text(ms)));
         }
         if let Some([flush, callback, rescan, restart, process]) = self.host_calls {
             line.push_str(&format!(

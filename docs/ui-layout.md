@@ -799,6 +799,12 @@ row shows the same arm back). A MIDI Output Bus with a port has the mirror image
 and opens no picker, and a MIDI clip may be placed on it with no instrument; its clips and keys are
 the notes sent to the port.
 
+**The MIDI and audio effects pane's heading row** (`chain_header`, Master and a track alike): title,
+name, `Latency: 12.3 ms` ("0 ms" when none, always shown, no hover), `In:`, `Out:`, the chain power
+pill at the right. The latency is the track's MIDI chain plus its audio chain
+(`EffectChain::gui_latency_samples`, the engine's `counts_latency` rule: a bypassed or switched-off
+audio slot still counts), never the instrument's; Master reads its chain.
+
 **An Output Bus in the MIDI and audio effects pane** shows the line "An Output Bus sends straight to its
 port" instead of a chain (`OUTPUT_BUS_TAKES_NO_EFFECTS`); a drop of an effect onto it is refused.
 

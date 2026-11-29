@@ -350,3 +350,131 @@ fn a_bundled_panel_still_finds_the_promoted_control_by_name() {
     assert_eq!(header_knob_index(&slot.controls), Some(0));
     assert!(effects::find_control(&slot.controls, "Mix").is_some());
 }
+
+/// Every text of the bottom pane's frame, with its row's y.
+fn pane_texts(app: &mut crate::SlimphonicApp, ctx: &egui::Context) -> Vec<(String, f32)> {
+    let mut found = Vec::new();
+    for time in [1.0, 1.05] {
+        let input = egui::RawInput {
+            time: Some(time),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let out = crate::headless_frame::run_frame(ctx, input, |ui| {
+            app.with_main_window_edits(&ui.ctx().clone(), |app| app.draw_bottom_panel(ui));
+        });
+        found.clear();
+        for s in &out.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    found.push((t.galley.text().to_string(), t.pos.y));
+                }
+            });
+        }
+    }
+    found
+}
+
+fn latency_slot(frames: u32) -> Arc<effects::EffectSlot> {
+    let slot = probe_effect_slot("Probe", Vec::new());
+    slot.latency.store(frames, Ordering::Relaxed);
+    slot
+}
+
+fn latency_header(app: &mut crate::SlimphonicApp, ctx: &egui::Context) -> String {
+    let texts = pane_texts(app, ctx);
+    let (text, _) = texts
+        .iter()
+        .find(|(t, _)| t.starts_with("Latency: "))
+        .expect("the header reads a latency");
+    text.clone()
+}
+
+#[test]
+fn the_header_reads_the_effect_chains_latency_and_keeps_it_through_a_bypass_and_a_removal() {
+    let ctx = crate::fonts::context();
+    let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
+    let idx = app.add_track(crate::InstrumentKind::TriadicSynth);
+    app.select_track(idx);
+    assert_eq!(latency_header(&mut app, &ctx), "Latency: 0 ms");
+    let chain = app.tracks[idx].track.clone();
+    let slot = latency_slot(480);
+    chain.effects.edit(|slots| slots.push(slot.clone()));
+    assert_eq!(latency_header(&mut app, &ctx), "Latency: 10.0 ms");
+    slot.set_bypassed(true);
+    assert_eq!(latency_header(&mut app, &ctx), "Latency: 10.0 ms", "bypass");
+    chain.effects.set_enabled(false);
+    assert_eq!(latency_header(&mut app, &ctx), "Latency: 10.0 ms", "off");
+    chain.effects.edit(|slots| slots.clear());
+    assert_eq!(latency_header(&mut app, &ctx), "Latency: 0 ms");
+}
+
+#[test]
+fn a_midi_effects_latency_counts_and_only_the_two_effect_chains_are_summed() {
+    let ctx = crate::fonts::context();
+    let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
+    let idx = app.add_track(crate::InstrumentKind::TriadicSynth);
+    app.select_track(idx);
+    let chain = app.tracks[idx].track.clone();
+    chain.midi_effects.edit(|s| s.push(latency_slot(240)));
+    chain.effects.edit(|s| s.push(latency_slot(480)));
+    assert_eq!(latency_header(&mut app, &ctx), "Latency: 15.0 ms");
+}
+
+#[test]
+fn the_header_keeps_one_row_at_the_panes_narrowest() {
+    let ctx = crate::fonts::context();
+    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            ui.set_max_width(520.0);
+            let chain = effects::EffectChain::new();
+            chain_header(
+                ui,
+                "Master",
+                12.3,
+                ("(none)", "Speakers"),
+                &chain,
+                (false, None),
+            );
+        });
+    });
+    let mut ys = Vec::new();
+    for s in &out.shapes {
+        crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Text(t) = shape {
+                ys.push(t.pos.y.round());
+            }
+        });
+    }
+    assert!(ys.len() == 5 && ys.iter().all(|y| *y == ys[0]), "{ys:?}");
+}
+
+#[test]
+fn a_masters_header_reads_its_chain_latency_without_a_hover() {
+    let ctx = crate::fonts::context();
+    let mut texts = Vec::new();
+    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            let chain = effects::EffectChain::new();
+            chain_header(
+                ui,
+                "Master",
+                12.34,
+                ("(none)", "Speakers"),
+                &chain,
+                (false, None),
+            );
+        });
+    });
+    for s in &out.shapes {
+        crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Text(t) = shape {
+                texts.push(t.galley.text().to_string());
+            }
+        });
+    }
+    assert!(texts.contains(&"Latency: 12.3 ms".to_string()), "{texts:?}");
+}
