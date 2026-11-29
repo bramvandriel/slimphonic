@@ -7,12 +7,13 @@ fn pick(id: u64, kind: TrackKind, routes_to: &[u64]) -> SidechainPick {
         name: format!("t{id}"),
         color: None,
         kind,
+        carries_audio: kind.makes_audio(),
         routes_to: routes_to.iter().map(|&id| RouteTarget::Track(id)).collect(),
     }
 }
 
 fn ids(picks: &[SidechainPick], owner: u64) -> Vec<u64> {
-    slot_source_options(picks, RouteTarget::Track(owner), SlotInput::Sidechain)
+    slot_source_options(picks, RouteTarget::Track(owner), SlotInput::Sidechain, None)
         .iter()
         .map(|t| t.id)
         .collect()
@@ -80,7 +81,7 @@ fn a_source_no_longer_routed_in_stays_selected_and_is_marked() {
         pick(1, TrackKind::Instrument, &[2]),
         pick(2, TrackKind::Instrument, &[]),
     ];
-    let options = slot_source_options(&routed, RouteTarget::Track(2), SlotInput::Sidechain);
+    let options = slot_source_options(&routed, RouteTarget::Track(2), SlotInput::Sidechain, None);
     assert_eq!(
         sidechain_selection(&routed, &options, Some(1)),
         SidechainSelection::Routed(&routed[0])
@@ -89,7 +90,7 @@ fn a_source_no_longer_routed_in_stays_selected_and_is_marked() {
         pick(1, TrackKind::Instrument, &[]),
         pick(2, TrackKind::Instrument, &[]),
     ];
-    let options = slot_source_options(&unrouted, RouteTarget::Track(2), SlotInput::Sidechain);
+    let options = slot_source_options(&unrouted, RouteTarget::Track(2), SlotInput::Sidechain, None);
     assert!(options.is_empty());
     assert_eq!(
         sidechain_selection(&unrouted, &options, Some(1)),
@@ -120,7 +121,7 @@ fn the_rows_list_routed_sources_then_the_new_input_candidates() {
         pick(6, TrackKind::Sample, &[]),
     ];
     let owner = RouteTarget::Track(5);
-    let options = slot_source_options(&picks, owner, SlotInput::Sidechain);
+    let options = slot_source_options(&picks, owner, SlotInput::Sidechain, None);
     let selection = sidechain_selection(&picks, &options, None);
     assert_eq!(
         slot_source_rows(&picks, owner, SlotInput::Sidechain, &selection),
@@ -380,9 +381,67 @@ fn master_slots_list_the_tracks_routed_to_master() {
     }
     route(&mut app, hats, pad, 100.0);
     let picks = sidechain_picks(&app.tracks);
-    let listed: Vec<u64> = slot_source_options(&picks, RouteTarget::Master, SlotInput::Sidechain)
-        .iter()
-        .map(|t| t.id)
-        .collect();
+    let listed: Vec<u64> =
+        slot_source_options(&picks, RouteTarget::Master, SlotInput::Sidechain, None)
+            .iter()
+            .map(|t| t.id)
+            .collect();
     assert_eq!(listed, vec![app.tracks[kick].id, app.tracks[pad].id]);
+}
+
+fn output_bus_pick(id: u64, routes_to: &[u64]) -> SidechainPick {
+    SidechainPick {
+        carries_audio: false,
+        ..pick(id, TrackKind::Bus, routes_to)
+    }
+}
+
+/// An Output Bus's sum goes to its port, so no audio sidechain is offered it anew, whether
+/// or not it is cabled in.
+#[test]
+fn an_output_bus_is_no_sidechain_source() {
+    let picks = [
+        pick(1, TrackKind::Instrument, &[]),
+        output_bus_pick(2, &[1]),
+        output_bus_pick(3, &[]),
+    ];
+    let owner = RouteTarget::Track(1);
+    assert!(ids(&picks, 1).is_empty());
+    let selection = sidechain_selection(&picks, &[], None);
+    let rows = slot_source_rows(&picks, owner, SlotInput::Sidechain, &selection);
+    assert_eq!(rows, vec![SidechainRow::None, SidechainRow::NoneYet]);
+}
+
+/// A send track is a Midi track: no audio, but its note log is a note source.
+#[test]
+fn a_send_track_is_still_a_midi_source() {
+    let picks = [
+        pick(1, TrackKind::Instrument, &[]),
+        pick(2, TrackKind::Midi, &[1]),
+    ];
+    let owner = RouteTarget::Track(1);
+    assert!(ids(&picks, 1).is_empty(), "no audio sidechain");
+    let midi = slot_source_options(&picks, owner, SlotInput::Midi, None);
+    assert_eq!(midi.iter().map(|t| t.id).collect::<Vec<_>>(), vec![2]);
+}
+
+/// A tap already on an Output Bus keeps its row, unmarked; a bus that is not the pick is
+/// still left out.
+#[test]
+fn an_existing_tap_on_an_output_bus_stays_listed() {
+    let picks = [
+        pick(1, TrackKind::Instrument, &[]),
+        output_bus_pick(2, &[1]),
+        output_bus_pick(3, &[1]),
+    ];
+    let owner = RouteTarget::Track(1);
+    let options = slot_source_options(&picks, owner, SlotInput::Sidechain, Some(2));
+    assert_eq!(options.iter().map(|t| t.id).collect::<Vec<_>>(), vec![2]);
+    let selection = sidechain_selection(&picks, &options, Some(2));
+    assert_eq!(selection, SidechainSelection::Routed(&picks[1]));
+    let rows = slot_source_rows(&picks, owner, SlotInput::Sidechain, &selection);
+    assert_eq!(
+        rows,
+        vec![SidechainRow::None, SidechainRow::Routed(&picks[1])]
+    );
 }

@@ -846,6 +846,7 @@ mod gui_scale {
             name: name.to_string(),
             color,
             kind: crate::TrackKind::Instrument,
+            carries_audio: true,
             routes_to,
         };
         let picks = vec![
@@ -935,6 +936,7 @@ mod gui_scale {
             name: "Pad".to_string(),
             color: None,
             kind: crate::TrackKind::Instrument,
+            carries_audio: true,
             routes_to: vec![RouteTarget::Master],
         });
         picks.push(SidechainPick {
@@ -942,6 +944,7 @@ mod gui_scale {
             name: "Loops".to_string(),
             color: None,
             kind: crate::TrackKind::Sample,
+            carries_audio: true,
             routes_to: vec![RouteTarget::Track(1)],
         });
         let ctx = crate::fonts::context();

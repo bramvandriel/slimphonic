@@ -453,6 +453,12 @@ impl Track {
             .is_some_and(|hw| hw.kind == HardwareKind::Output)
     }
 
+    /// Whether this track's output is audio another track or effect can take as a source: not
+    /// an Output Bus (its sum goes to the port), not a Midi track (a send track included).
+    pub(crate) fn carries_audio_for_routing(&self) -> bool {
+        self.kind.makes_audio() && !self.sends_to_hardware()
+    }
+
     /// A MIDI Output Bus with a port: the notes of the tracks roped into it go out there.
     pub(crate) fn forwards_notes(&self) -> bool {
         self.hardware().is_some_and(|hw| {
@@ -3774,5 +3780,70 @@ mod tests {
             "{said}"
         );
         assert!(!said.contains("Removing"), "{said}");
+    }
+
+    /// A Recording track with the tracks `from` cabled straight into it (no cable rules).
+    fn recording_fed_by(app: &mut SlimphonicApp, from: &[usize]) -> usize {
+        let rec = app.add_track(InstrumentKind::Recording);
+        let rec_id = app.tracks[rec].id;
+        for &idx in from {
+            app.tracks[idx].route_targets.push(crate::RouteEdge {
+                target: RouteTarget::Track(rec_id),
+                gain: 100.0,
+            });
+        }
+        rec
+    }
+
+    fn offered_ids(app: &SlimphonicApp, rec: usize) -> Vec<u64> {
+        app.track_input_offers(rec)
+            .roped
+            .iter()
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    #[test]
+    fn a_send_track_is_not_offered_as_an_audio_input() {
+        let (mut app, bus) = midi_output_app();
+        let send = app.child_track_idx(bus).unwrap();
+        let out = app.add_track(InstrumentKind::Bus);
+        let out_id = app.tracks[out].id;
+        app.apply_bus_action(out_id, BusAction::SetKind(Some(HardwareKind::Output)));
+        let plain = app.add_track(InstrumentKind::Sample);
+        let rec = recording_fed_by(&mut app, &[send, out, plain]);
+        assert!(!app.tracks[send].carries_audio_for_routing());
+        assert!(!app.tracks[out].carries_audio_for_routing());
+        assert!(app.tracks[plain].carries_audio_for_routing());
+        assert_eq!(offered_ids(&app, rec), vec![app.tracks[plain].id]);
+    }
+
+    #[test]
+    fn an_input_bus_and_a_recording_track_carry_audio_for_routing() {
+        let (mut app, bus) = app_with_bus();
+        app.apply_bus_action(bus, BusAction::SetKind(Some(HardwareKind::Input)));
+        let idx = app.tracks.iter().position(|t| t.id == bus).unwrap();
+        assert!(app.tracks[idx].carries_audio_for_routing());
+        let rec = app.add_track(InstrumentKind::Recording);
+        assert!(app.tracks[rec].carries_audio_for_routing());
+    }
+
+    #[test]
+    fn a_source_the_track_already_records_stays_offered_even_from_an_output_bus() {
+        let (mut app, _) = app_with_bus();
+        let out = app.add_track(InstrumentKind::Bus);
+        let out_id = app.tracks[out].id;
+        app.apply_bus_action(out_id, BusAction::SetKind(Some(HardwareKind::Output)));
+        let rec = recording_fed_by(&mut app, &[out]);
+        assert!(offered_ids(&app, rec).is_empty());
+        app.tracks[rec].audio_input = Some(AudioInputBinding {
+            origin: InputOrigin::Track {
+                source_track_id: out_id,
+            },
+            channels: InputChannels::Stereo(0, 1),
+            display_name: String::new(),
+            arm: ArmState::Off,
+        });
+        assert_eq!(offered_ids(&app, rec), vec![out_id]);
     }
 }

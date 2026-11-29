@@ -26,8 +26,8 @@ pub(super) fn draw_slot_source_picker(
     kind: SlotInput,
     steps: &mut Vec<EffectStep>,
 ) -> Option<u64> {
-    let options = slot_source_options(picks, owner, kind);
     let current = slot.input(kind).get();
+    let options = slot_source_options(picks, owner, kind, current);
     let mut selection = sidechain_selection(picks, &options, current);
     if let (SlotInput::Midi, SidechainSelection::NotRouted(_)) = (kind, &selection) {
         selection = SidechainSelection::None;
@@ -308,6 +308,9 @@ pub(crate) struct SidechainPick {
     /// `Track::color`, what the Tracks pane draws.
     pub color: Option<egui::Color32>,
     pub kind: crate::TrackKind,
+    /// `Track::carries_audio_for_routing`: false for an Output Bus, which no audio sidechain
+    /// is offered anew.
+    pub carries_audio: bool,
     /// Where this one's output is routed, at any gain: the Mixer's
     /// "Sidechain to ..." is a gain-0 route.
     pub routes_to: Vec<crate::RouteTarget>,
@@ -322,6 +325,7 @@ pub(crate) fn sidechain_picks(tracks: &[crate::Track]) -> Vec<SidechainPick> {
             name: t.name.clone(),
             color: t.display_color(),
             kind: t.kind,
+            carries_audio: t.carries_audio_for_routing(),
             routes_to: t.route_targets.iter().map(|edge| edge.target).collect(),
         })
         .collect()
@@ -393,13 +397,15 @@ fn sidechain_downstream(
 /// The sources the dropdown offers an effect on `owner` (a track or Master)
 /// for the input `kind`: the tracks routed into `owner` (any gain), in
 /// track order, that `offers` (the sidechain: any but an Automation track,
-/// which is never audio) and any track `owner` also feeds, directly or through
+/// which is never audio; an audio sidechain also not an Output Bus, unless it is the `current`
+/// pick) and any track `owner` also feeds, directly or through
 /// buses -- a routing cycle that would loop `owner`'s own output back
 /// into its detector.
 pub(super) fn slot_source_options(
     picks: &[SidechainPick],
     owner: crate::RouteTarget,
     kind: SlotInput,
+    current: Option<u64>,
 ) -> Vec<&SidechainPick> {
     let downstream = sidechain_downstream(picks, owner);
     picks
@@ -407,6 +413,7 @@ pub(super) fn slot_source_options(
         .filter(|t| t.routes_to.contains(&owner))
         .filter(|t| !downstream.contains(&crate::RouteTarget::Track(t.id)))
         .filter(|t| offers(kind, t.kind))
+        .filter(|t| offers_audio_anew(kind, t) || current == Some(t.id))
         .collect()
 }
 
@@ -437,6 +444,11 @@ pub(crate) fn offers(kind: SlotInput, track_kind: crate::TrackKind) -> bool {
     }
 }
 
+/// Whether `pick` is an audio source for a sidechain: an Output Bus is not.
+fn offers_audio_anew(kind: SlotInput, pick: &SidechainPick) -> bool {
+    kind != SlotInput::Sidechain || pick.carries_audio
+}
+
 /// The tracks that could become a new sidechain input of `owner`: every one
 /// that makes audio and is not routed in already, `owner` itself or
 /// downstream of it (a route from there would loop).
@@ -451,6 +463,7 @@ fn slot_source_new(
         .filter(|t| !t.routes_to.contains(&owner))
         .filter(|t| !downstream.contains(&crate::RouteTarget::Track(t.id)))
         .filter(|t| offers(kind, t.kind))
+        .filter(|t| offers_audio_anew(kind, t))
         .collect()
 }
 
@@ -481,7 +494,11 @@ pub(super) fn slot_source_rows<'a>(
     if has_own {
         rows.push(SidechainRow::OwnTrack);
     }
-    let options = slot_source_options(picks, owner, kind);
+    let current = match selection {
+        SidechainSelection::Routed(t) | SidechainSelection::NotRouted(t) => Some(t.id),
+        SidechainSelection::None => None,
+    };
+    let options = slot_source_options(picks, owner, kind, current);
     rows.extend(options.iter().map(|&t| SidechainRow::Routed(t)));
     if let SidechainSelection::NotRouted(t) = selection {
         rows.push(SidechainRow::NotRouted(t));

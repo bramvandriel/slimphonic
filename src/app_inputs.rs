@@ -516,6 +516,15 @@ impl SlimphonicApp {
             .tracks
             .iter()
             .filter(|t| t.id != this.id && t.kind != TrackKind::Automation)
+            // A source the track already records stays listed.
+            .filter(|t| {
+                t.carries_audio_for_routing()
+                    || this
+                        .audio_input
+                        .as_ref()
+                        .and_then(AudioInputBinding::source_track_id)
+                        == Some(t.id)
+            })
             .filter(|t| self.routes_between(t.id, RouteTarget::Track(this.id)))
             .map(|t| (t.id, t.name.clone()))
             .collect();
