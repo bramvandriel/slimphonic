@@ -442,6 +442,7 @@ fn a_duplicate_keeps_the_performance_settings_the_seed_and_the_midi_effects_choi
     let source = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     source.performance.velocity.range = 0.25;
     source.skips_midi_effects = true;
+    source.pitch_view = midi_clip::PitchView::Scale;
     let depth = app.undo.undo_stack.len();
     app.clone_midi_clip(id);
 
@@ -450,6 +451,11 @@ fn a_duplicate_keeps_the_performance_settings_the_seed_and_the_midi_effects_choi
     assert_ne!(copy.id, source.id);
     assert_eq!(copy.performance, source.performance, "the seed included");
     assert_eq!(copy.skips_midi_effects, source.skips_midi_effects);
+    assert_eq!(
+        copy.pitch_view,
+        midi_clip::PitchView::Scale,
+        "so does its tab"
+    );
 }
 
 #[test]

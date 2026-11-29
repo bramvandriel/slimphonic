@@ -319,6 +319,15 @@ impl GhostNotes {
     }
 }
 
+/// Which vertical axis the piano roll's note grid shows, one tab each: every semitone, or only
+/// the notes of the song's scale (`piano_roll::pitch_axis`). Saved with the clip; not an undo step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PitchView {
+    #[default]
+    Piano,
+    Scale,
+}
+
 /// A named, reusable region of MIDI notes in the project's library,
 /// independent of any track. Placing it creates a `MidiClipInstance`
 /// referencing it by id, so editing once updates every instance. Carries
@@ -356,6 +365,8 @@ pub struct MidiClip {
     pub selected_notes: HashSet<u64>,
     /// How other tracks' parallel clips show as ghost outlines.
     pub ghost_notes: GhostNotes,
+    /// The tab the piano roll opens on; saved in the project, never an undo step.
+    pub pitch_view: PitchView,
     /// Whether the piano roll fills each note where and how it plays (the performance
     /// panel's "Played view"); view state, never saved or undone.
     pub show_played_view: bool,
@@ -581,6 +592,7 @@ impl MidiClip {
             next_note_id: self.next_note_id,
             selected_notes: self.selected_notes.clone(),
             ghost_notes: self.ghost_notes,
+            pitch_view: self.pitch_view,
             show_played_view: self.show_played_view,
             show_performance_pane: self.show_performance_pane,
             loop_end: self.loop_end,
@@ -623,6 +635,7 @@ impl MidiClip {
             next_note_id: 1,
             selected_notes: HashSet::new(),
             ghost_notes: GhostNotes::default(),
+            pitch_view: PitchView::default(),
             show_played_view: true,
             show_performance_pane: false,
             loop_end: 0.0,
@@ -1310,6 +1323,14 @@ mod tests {
         let copy = clip.snapshot_clone();
         assert_eq!(copy.performance, clip.performance);
         assert!(copy.skips_midi_effects);
+    }
+
+    #[test]
+    fn snapshot_clone_carries_the_pitch_view() {
+        let mut clip = MidiClip::new(1, "a".into());
+        assert_eq!(clip.pitch_view, PitchView::Piano);
+        clip.pitch_view = PitchView::Scale;
+        assert_eq!(clip.snapshot_clone().pitch_view, PitchView::Scale);
     }
 
     #[test]

@@ -110,15 +110,9 @@ pub(in crate::ui) fn wrapper_bar_strip(
     // The tabs belong to the panel below them, not to the grey bar: each is
     // filled with the window's own background, with the plain strip's
     // colours (the open tab's label in the plugin's accent).
-    let line = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let style = TabStyle {
-        selected_label: accent,
-        selected_border: line,
-        other: ui.visuals().weak_text_color(),
-        other_border: line,
-        line,
-        baseline: bar.x_range(),
         fill: Some(ui.visuals().panel_fill),
+        ..TabStyle::plain(ui, Some(accent), bar.x_range())
     };
     let strip = tab_strip_styled(ui, labels, selected, TAB_STRIP_HEIGHT, style);
     let fill = egui::Rect::from_x_y_ranges(

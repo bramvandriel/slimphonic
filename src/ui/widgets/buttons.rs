@@ -96,6 +96,11 @@ pub(crate) fn undo_redo_request(
     undo_redo_buttons(ui, can_undo, can_redo, keys, false)
 }
 
+/// The width of [`undo_redo_request`]'s pair, for a row that keeps room for it.
+pub(crate) fn undo_redo_width() -> f32 {
+    2.0 * UNDO_REDO_MIN_SIZE.x + UNDO_REDO_GAP
+}
+
 /// [`undo_redo_request`] as two DAW [`pill_painted`] buttons (the Top menu).
 pub(crate) fn undo_redo_request_daw(
     ui: &mut egui::Ui,

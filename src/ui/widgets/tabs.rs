@@ -67,6 +67,53 @@ pub(crate) struct TabStyle {
     /// (the plugin wrappers' grey bar): the colour of what the tabs open
     /// onto. `None` leaves the row's background.
     pub fill: Option<egui::Color32>,
+    /// A tab that cannot be opened: drawn dimmed, no hover fill. The caller ignores its click
+    /// and says why on its response's hover.
+    pub inactive: Option<usize>,
+}
+
+impl TabStyle {
+    /// The window's plain colours (what `tab_strip` draws in) with the baseline over `baseline`.
+    pub(crate) fn plain(
+        ui: &egui::Ui,
+        accent: Option<egui::Color32>,
+        baseline: egui::Rangef,
+    ) -> Self {
+        let text = ui.visuals().text_color();
+        // Outlines and the baseline in the window's own line colour, so the strip
+        // blends in with egui's separators and frames.
+        let line = ui.visuals().widgets.noninteractive.bg_stroke.color;
+        Self {
+            selected_label: accent.unwrap_or(text),
+            selected_border: line,
+            other: ui.visuals().weak_text_color(),
+            other_border: line,
+            line,
+            baseline,
+            fill: None,
+            inactive: None,
+        }
+    }
+}
+
+/// How much of an inactive tab's colour is left.
+const INACTIVE_TAB_STRENGTH: f32 = 0.5;
+
+/// The width of a strip of `labels` at full padding: for a baseline that runs under the tabs
+/// only.
+pub(crate) fn tab_strip_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+    let pad = tab_pad(ui.ctx(), &font);
+    let text: f32 = labels
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.to_string(), font.clone(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        })
+        .sum();
+    text + labels.len() as f32 * 2.0 * pad + STROKE_WIDTH
 }
 
 /// Draws `labels` as a row of tabs `height` tall with `selected` open,
@@ -84,19 +131,7 @@ pub(crate) fn tab_strip(
     // What is left of the row: a heading drawn before the strip in the same
     // row has taken its share.
     let row = ui.available_rect_before_wrap();
-    let text = ui.visuals().text_color();
-    // Outlines and the baseline in the window's own line colour, so the strip
-    // blends in with egui's separators and frames.
-    let line = ui.visuals().widgets.noninteractive.bg_stroke.color;
-    let style = TabStyle {
-        selected_label: accent.unwrap_or(text),
-        selected_border: line,
-        other: ui.visuals().weak_text_color(),
-        other_border: line,
-        line,
-        baseline: row.x_range(),
-        fill: None,
-    };
+    let style = TabStyle::plain(ui, accent, row.x_range());
     tab_strip_styled(ui, labels, selected, height, style)
 }
 
@@ -116,7 +151,12 @@ pub(crate) fn tab_strip_styled(
         .iter()
         .enumerate()
         .map(|(i, label)| {
-            let (text_color, color) = if i == selected {
+            let (text_color, color) = if style.inactive == Some(i) {
+                (
+                    style.other.gamma_multiply(INACTIVE_TAB_STRENGTH),
+                    style.other_border.gamma_multiply(INACTIVE_TAB_STRENGTH),
+                )
+            } else if i == selected {
                 let label = if super::look::Look::current(ui.ctx()) == super::look::Look::Rich {
                     egui::Color32::from_gray(225)
                 } else {
@@ -194,7 +234,7 @@ pub(crate) fn tab_strip_styled(
                 egui::Stroke::NONE,
             ));
         }
-        if response.hovered() && !open {
+        if response.hovered() && !open && style.inactive != Some(i) {
             painter.add(egui::Shape::convex_polygon(
                 outline.clone(),
                 ui.visuals().faint_bg_color,
@@ -607,6 +647,7 @@ mod tests {
                         line,
                         baseline: row.x_range(),
                         fill: Some(fill),
+                        inactive: None,
                     };
                     tab_strip_styled(ui, &["Tab A", "Tab B"], 0, 26.0, style)
                 });

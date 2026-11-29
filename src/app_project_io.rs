@@ -1050,6 +1050,17 @@ impl SlimphonicApp {
                 })
                 .collect();
             clip.skips_midi_effects = mld.skips_midi_effects;
+            clip.pitch_view = match mld.pitch_view.as_deref() {
+                None | Some("piano") => midi_clip::PitchView::Piano,
+                Some("scale") => midi_clip::PitchView::Scale,
+                Some(other) => {
+                    warnings.push(format!(
+                        "MIDI clip {:?}: unknown pitch view {other:?}; it opens on Piano",
+                        clip.name
+                    ));
+                    midi_clip::PitchView::Piano
+                }
+            };
             match performance_data {
                 Some(_) if clip.generator.is_some() => warnings.push(format!(
                     "MIDI clip {:?}: a generator clip has no performance settings; dropped",
@@ -2460,6 +2471,8 @@ impl SlimphonicApp {
                     && clip.performance != Performance::new(clip.id))
                 .then(|| project::performance_to_data(&clip.performance)),
                 skips_midi_effects: clip.skips_midi_effects,
+                pitch_view: (clip.pitch_view == midi_clip::PitchView::Scale)
+                    .then(|| "scale".to_string()),
             });
         }
         let sample_library_data: Vec<project::SampleLibraryData> = self

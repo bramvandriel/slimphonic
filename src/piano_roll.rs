@@ -11,7 +11,8 @@ mod played_view;
 
 use crate::midi_clip::{
     note_name_override, pitch_class_name_in_key, GhostNotes, LowerLane, MidiAutomationLane,
-    MidiAutomationTarget, MidiClip, MidiNote, NoteExpression, NoteExpressionKind, UndoSnapshot,
+    MidiAutomationTarget, MidiClip, MidiNote, NoteExpression, NoteExpressionKind, PitchView,
+    UndoSnapshot,
 };
 use edit_ops::*;
 use key_rows::{draw_held_key, draw_key_row, KeyRowLook, SoundingTint};
@@ -84,10 +85,10 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "Editing",
         &[
-            ("Up / Down", "Move the selection one semitone"),
+            ("Up / Down", "Move the selection one row: a semitone on the Piano tab, a scale step on the Scale tab"),
             ("Left / Right", "Move the selection one grid step"),
             ("{fine_nudge}", "Move the selection a fine step (1/48 beat)"),
-            ("Ctrl + Up / Down", "Move the selection one octave"),
+            ("Ctrl + Up / Down", "Move the selection one octave (on the Scale tab the scale's own notes: 5 to 8 rows)"),
             ("Alt + Q", "Quantize selected notes' start to the grid"),
             ("Ctrl + G", "Glue touching/overlapping selected notes"),
             ("Ctrl + L", "Quick legato: stretch to meet the next selected note"),
@@ -103,6 +104,13 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("{menu}", "A note's menu (Delete note)"),
             ("{note_double_click}", "Delete the note (a Controls setting, on in the Ableton preset)"),
             ("Delete / Backspace", "Delete the whole selection"),
+        ],
+    ),
+    (
+        "Tabs",
+        &[
+            ("Piano tab", "Every semitone is a row"),
+            ("Scale tab", "Only the song's scale notes are rows; a dragged chord keeps its distance in scale rows, a note outside the scale is a thin line between two rows. Not for an instrument that names its notes (a Drum Kit)"),
         ],
     ),
     (
@@ -378,13 +386,14 @@ fn apply_preview(
 /// the column it is `None`, so sliding along the keys glides from key to
 /// key and sliding away releases.
 fn held_key_pitch(
+    axis: PitchAxis,
     pressed_on_keys: bool,
     pointer: Option<egui::Pos2>,
     keys_visible: egui::Rect,
     keys_top: f32,
 ) -> Option<u8> {
     let pos = pointer.filter(|p| pressed_on_keys && keys_visible.contains(*p))?;
-    PitchAxis::Piano.pitch_at_y_on_grid(pos.y - keys_top)
+    axis.pitch_at_y_on_grid(pos.y - keys_top)
 }
 
 #[derive(Clone)]
@@ -516,9 +525,10 @@ const PREVIEW_HOLD_SECS: f64 = 0.35;
 /// track name is cut short.
 const NAME_FIELD_WIDTH: f32 = 200.0;
 
-/// The editor window's first row: the clip's Name field and, once the clip is placed, the
+/// The editor window's first row: the clip's Name field, once the clip is placed the
 /// Instrument dropdown picking which of `placements` (track id, name) it plays through
-/// (`resolved`: the one it plays through now). Returns a name the field let go of.
+/// (`resolved`: the one it plays through now), then undo/redo (also Ctrl+Z / Ctrl+Y for this
+/// window), whose room the dropdown leaves. Returns a name the field let go of.
 pub fn draw_name_row(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,
@@ -526,6 +536,7 @@ pub fn draw_name_row(
     resolved: Option<u64>,
 ) -> Option<String> {
     let mut renamed = None;
+    let mut history_step = None;
     ui.horizontal(|ui| {
         ui.label(crate::ui::automation_ui::CLIP_NAME_LABEL);
         let owner = crate::editor_window::EditorWindow::PianoRoll(clip.id);
@@ -540,71 +551,155 @@ pub fn draw_name_row(
         {
             performance_pane::GEOMETRY.note(ui.ctx(), "name_field", field.rect);
         }
-        if placements.is_empty() {
-            return;
+        if !placements.is_empty() {
+            ui.label("Instrument:");
+            let current_label = resolved
+                .and_then(|id| placements.iter().find(|(pid, _)| *pid == id))
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| "—".to_string());
+            let room = ui.available_width()
+                - crate::ui::widgets::undo_redo_width()
+                - ui.spacing().item_spacing.x;
+            let width =
+                crate::ui::widgets::dropdown_width_for(ui, [current_label.as_str()]).min(room);
+            #[cfg_attr(not(test), allow(unused_variables))] // its rect is for the tests
+            // A truncating dropdown fills what is left of the row; the scope leaves undo/redo
+            // their room.
+            let picker = ui
+                .scope(|ui| {
+                    ui.set_max_width(room);
+                    crate::ui::widgets::dropdown(
+                        ui,
+                        ("piano_roll_instrument_picker", clip.id),
+                        crate::ui::widgets::DropdownOpts::new(current_label)
+                            .width(width)
+                            .truncate(),
+                        |ui| {
+                            if ui
+                                .selectable_label(
+                                    clip.preview_track_id.is_none(),
+                                    "Auto (first placement)",
+                                )
+                                .clicked()
+                            {
+                                clip.preview_track_id = None;
+                            }
+                            for (id, name) in placements {
+                                if ui
+                                    .selectable_label(clip.preview_track_id == Some(*id), name)
+                                    .clicked()
+                                {
+                                    clip.preview_track_id = Some(*id);
+                                }
+                            }
+                        },
+                    )
+                })
+                .inner;
+            #[cfg(test)]
+            performance_pane::GEOMETRY.note(ui.ctx(), "instrument", picker.response.rect);
         }
-        ui.label("Instrument:");
-        let current_label = resolved
-            .and_then(|id| placements.iter().find(|(pid, _)| *pid == id))
-            .map(|(_, name)| name.clone())
-            .unwrap_or_else(|| "—".to_string());
-        let width = crate::ui::widgets::dropdown_width_for(ui, [current_label.as_str()])
-            .min(ui.available_width());
-        #[cfg_attr(not(test), allow(unused_variables))] // its rect is for the tests
-        let picker = crate::ui::widgets::dropdown(
-            ui,
-            ("piano_roll_instrument_picker", clip.id),
-            crate::ui::widgets::DropdownOpts::new(current_label)
-                .width(width)
-                .truncate(),
-            |ui| {
-                if ui
-                    .selectable_label(clip.preview_track_id.is_none(), "Auto (first placement)")
-                    .clicked()
-                {
-                    clip.preview_track_id = None;
-                }
-                for (id, name) in placements {
-                    if ui
-                        .selectable_label(clip.preview_track_id == Some(*id), name)
-                        .clicked()
-                    {
-                        clip.preview_track_id = Some(*id);
-                    }
-                }
-            },
-        );
+        // The same undo/redo controls as the automation editor (`undo_redo_request`); the step
+        // is taken once the row lets go of the clip (`MidiClip::step_history`).
+        let undo_redo =
+            ui.scope(|ui| undo_redo_request(ui, clip.history.can_undo(), clip.history.can_redo()));
         #[cfg(test)]
-        performance_pane::GEOMETRY.note(ui.ctx(), "instrument", picker.response.rect);
+        performance_pane::GEOMETRY.note(ui.ctx(), "undo_redo", undo_redo.response.rect);
+        history_step = undo_redo.inner;
     });
     ui.separator();
+    if let Some(step) = history_step {
+        clip.step_history(step);
+    }
     renamed
 }
 
-/// The second toolbar row: the mode pills | Grid/Snap | the Ghost notes toggle | undo/redo,
-/// and at the window's right edge the Performance toggle. F1 shows the shortcut list.
+/// Whether the clip can show the Scale tab: not where its rows are named notes (a Drum Kit's
+/// pads, any `clap.note-name` list), which no scale subset makes sense for.
+/// A song scale holding all twelve pitch classes would also have to answer false here (it
+/// has no rows to leave out); none of the twelve `KeyboardScale`s does, so no rule is built.
+fn scale_tab_available(note_name_overrides: &[crate::clap_host::ClapNoteNameEntry]) -> bool {
+    note_name_overrides.is_empty()
+}
+
+/// The tab the clip shows: its saved one, Piano wherever the Scale tab is unavailable (the
+/// saved value stays).
+fn shown_pitch_view(
+    clip: &MidiClip,
+    note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
+) -> PitchView {
+    if scale_tab_available(note_name_overrides) {
+        clip.pitch_view
+    } else {
+        PitchView::Piano
+    }
+}
+
+const PITCH_TAB_LABELS: [&str; 2] = ["Piano", "Scale"];
+
+/// The Piano / Scale tabs, `shown` open; the tab clicked, if it can be opened. An unavailable
+/// Scale tab is dimmed and says why on hover.
+fn draw_pitch_tabs(
+    ui: &mut egui::Ui,
+    shown: PitchView,
+    scale_available: bool,
+) -> Option<PitchView> {
+    let left = ui.available_rect_before_wrap().left();
+    let width = crate::ui::widgets::tab_strip_width(ui, &PITCH_TAB_LABELS);
+    let style = crate::ui::widgets::TabStyle {
+        inactive: (!scale_available).then_some(1),
+        ..crate::ui::widgets::TabStyle::plain(ui, None, egui::Rangef::new(left, left + width))
+    };
+    let selected = usize::from(shown == PitchView::Scale);
+    let strip = crate::ui::widgets::tab_strip_styled(
+        ui,
+        &PITCH_TAB_LABELS,
+        selected,
+        ui.spacing().interact_size.y,
+        style,
+    );
+    #[cfg(test)]
+    for (label, tab) in PITCH_TAB_LABELS.iter().zip(&strip.responses) {
+        performance_pane::GEOMETRY.note(ui.ctx(), format!("tab_{label}"), tab.rect);
+    }
+    if !scale_available {
+        strip.responses[1].clone().on_hover_text(
+            "No Scale tab here: this instrument names its notes (its pads), so they do not \
+             follow a scale",
+        );
+        return None;
+    }
+    let tab = strip.clicked?;
+    Some([PitchView::Piano, PitchView::Scale][tab])
+}
+
+/// The second toolbar row: the Piano / Scale tabs | the mode pills | Grid/Snap | the Ghost
+/// notes toggle, and at the window's right edge the Performance toggle (undo/redo sit in the
+/// first row, `draw_name_row`). F1 shows the shortcut list.
 fn draw_toolbar(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,
     snap_enabled: &mut bool,
     mode: &mut PianoRollMode,
+    note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
 ) {
+    let shown = shown_pitch_view(clip, note_name_overrides);
     let MidiClip {
+        pitch_view,
         grid_division,
-        history,
         ghost_notes,
         show_shortcuts_help,
         show_performance_pane,
         ..
     } = clip;
-    let mut history_step = None;
     ui.horizontal(|ui| {
+        if let Some(view) = draw_pitch_tabs(ui, shown, scale_tab_available(note_name_overrides)) {
+            *pitch_view = view;
+        }
+        ui.separator();
         draw_mode_pills(ui, mode);
         ui.separator();
-        // The same Grid/Snap and undo/redo controls as the automation
-        // editor (`grid_snap_controls`, `undo_redo_request`); the latter
-        // also handles Ctrl+Z / Ctrl+Y for this window. The step is taken
-        // once the toolbar lets go of the clip (`MidiClip::step_history`).
+        // The same Grid/Snap controls as the automation editor (`grid_snap_controls`).
         #[cfg_attr(not(test), allow(unused_variables))] // its rect is for the tests
         let grid =
             ui.scope(|ui| grid_snap_controls(ui, "piano_roll_grid", grid_division, snap_enabled));
@@ -627,12 +722,6 @@ fn draw_toolbar(
              reference), expanded (each also an octave up and down, dimmer). Click or Alt + V \
              to step",
         );
-        ui.separator();
-        let undo_redo =
-            ui.scope(|ui| undo_redo_request(ui, history.can_undo(), history.can_redo()));
-        #[cfg(test)]
-        performance_pane::GEOMETRY.note(ui.ctx(), "undo_redo", undo_redo.response.rect);
-        history_step = undo_redo.inner;
         // At the window's right edge, above the pane it shows.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let toggle = crate::ui::pill_toggle(ui, "Performance", *show_performance_pane)
@@ -653,9 +742,6 @@ fn draw_toolbar(
         *show_shortcuts_help = !*show_shortcuts_help;
     }
     draw_shortcuts_help(ui.ctx(), show_shortcuts_help);
-    if let Some(step) = history_step {
-        clip.step_history(step);
-    }
 }
 
 /// One glyph pill per mode, the current one lit, side by side as one group. Each is as wide
@@ -700,6 +786,7 @@ fn draw_mode_pills(ui: &mut egui::Ui, mode: &mut PianoRollMode) {
 #[allow(clippy::too_many_arguments)]
 fn handle_edit_shortcuts(
     ui: &mut egui::Ui,
+    axis: PitchAxis,
     clip: &mut MidiClip,
     mode: &mut PianoRollMode,
     meter: TimeSignature,
@@ -863,34 +950,34 @@ fn handle_edit_shortcuts(
     // pitches; afterwards scroll just enough to keep the leading edge
     // visible. `available_height()` approximates the viewport.
     let viewport_h = ui.available_height();
-    // Up/Down move a semitone, Ctrl+Up/Down an octave; the two groups are
+    // Up/Down move a row (a semitone, on Scale a scale step), Ctrl+Up/Down an octave; the two groups are
     // mutually exclusive by their Ctrl check, and Up wins over Down.
     let pitch_delta = if up_pressed {
         Some(1)
     } else if down_pressed {
         Some(-1)
     } else if octave_up {
-        Some(PitchAxis::Piano.octave_rows())
+        Some(axis.octave_rows())
     } else if octave_down {
-        Some(-PitchAxis::Piano.octave_rows())
+        Some(-axis.octave_rows())
     } else {
         None
     };
     // The whole selection moves by the part of the delta it can all take (D5): at the edge a
     // move is cut short, never a note on its own.
     if let Some(delta) = pitch_delta
-        .map(|d| cut_pitch_shift(notes, selected_notes, PitchAxis::Piano, d))
+        .map(|d| cut_pitch_shift(notes, selected_notes, axis, d))
         .filter(|&d| d != 0)
     {
         push_undo(notes, selected_notes, history);
-        let pitches = shift_selected_pitches(notes, selected_notes, PitchAxis::Piano, delta);
+        let pitches = shift_selected_pitches(notes, selected_notes, axis, delta);
         let edge = if delta > 0 {
             pitches.last()
         } else {
             pitches.first()
         };
         if let Some(&edge) = edge {
-            scroll_to_reveal(ui, PitchAxis::Piano, edge, viewport_h);
+            scroll_to_reveal(ui, axis, edge, viewport_h);
         }
         // Only a lone moved note sounds, the rule the mouse drag follows.
         if pitches.len() == 1 {
@@ -1157,6 +1244,8 @@ fn ghost_rows(pitch: u8, state: GhostNotes) -> impl Iterator<Item = (u8, bool)> 
 /// can be a plain function; it unpacks back into the same names
 /// `draw_panel` itself uses.
 struct NoteGridCtx<'a> {
+    /// The pitch axis of the clip's tab, built once per frame.
+    axis: PitchAxis,
     notes: &'a mut crate::versioned::Versioned<Vec<MidiNote>>,
     selected_notes: &'a mut HashSet<u64>,
     history: &'a mut crate::edit_history::EditHistory<UndoSnapshot>,
@@ -1203,6 +1292,7 @@ struct NoteGridCtx<'a> {
 /// Returns the key-column key the mouse holds (`held_key_pitch`).
 fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     let NoteGridCtx {
+        axis,
         notes,
         selected_notes,
         history,
@@ -1236,7 +1326,6 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         sounding,
         release_at,
     } = ctx;
-    let axis = PitchAxis::Piano;
     let content_height = axis.content_height();
     let (full_rect, _) = ui.allocate_exact_size(
         egui::vec2(content_width, content_height),
@@ -1268,7 +1357,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         tint: SoundingTint::of(crate::theme::palette().clip_fill),
         note_key,
     };
-    for note in LOW_NOTE..=HIGH_NOTE {
+    for row in 0..axis.rows() {
+        let note = axis.pitch_at_row(row as i32);
         let (top, bottom) = note_y(note);
         let key_rect = egui::Rect::from_min_max(
             egui::pos2(full_rect.left(), top),
@@ -1494,6 +1584,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     .is_some_and(|p| keys_visible.contains(p))
         });
     let held_key = held_key_pitch(
+        axis,
         pressed_on_keys,
         ui.input(|i| i.pointer.interact_pos()),
         keys_visible,
@@ -3245,8 +3336,8 @@ fn draw_editor_ruler(ui: &mut egui::Ui, ctx: EditorRulerCtx<'_>) -> egui::Rect {
 /// name field wants a commit via `rename_midi_clip`.
 /// The scroll offset that puts `bottom`'s row at the viewport's bottom edge
 /// (0 when the viewport is taller than the rows above it).
-fn bottom_row_offset(bottom: u8, viewport_h: f32) -> f32 {
-    (PitchAxis::Piano.span(bottom).1 - viewport_h).max(0.0)
+fn bottom_row_offset(axis: PitchAxis, bottom: u8, viewport_h: f32) -> f32 {
+    (axis.span(bottom).1 - viewport_h).max(0.0)
 }
 
 /// The note whose row is the bottom of an empty clip's first view: the C of
@@ -3311,7 +3402,10 @@ pub fn draw_panel(
             preview_note_off(p);
         }
     }
-    draw_toolbar(ui, clip, snap_enabled, mode);
+    draw_toolbar(ui, clip, snap_enabled, mode, note_name_overrides);
+    // Built once per frame, after the toolbar: a tab clicked now shows now.
+    let pitch_view = shown_pitch_view(clip, note_name_overrides);
+    let axis = PitchAxis::for_view(pitch_view, project_key);
     let pane_view = performance_pane::PaneView {
         performance: &clip.performance,
         skips_midi_effects: clip.skips_midi_effects,
@@ -3340,6 +3434,7 @@ pub fn draw_panel(
     let natural_length = clip.length_beats(beats_per_bar_f);
     handle_edit_shortcuts(
         ui,
+        axis,
         clip,
         mode,
         meter,
@@ -3502,6 +3597,9 @@ pub fn draw_panel(
     // note grid takes exactly what is left, so no hand-typed reserve can fall out of step with
     // egui's spacing or fonts.
     let lane_id = ui.id().with("piano_roll_velocity_lane");
+    // The tab the grid last drew and where it was scrolled: a switch needs both.
+    let tab_id = ui.id().with("piano_roll_pitch_view");
+    let seen_tab = ui.memory(|m| m.data.get_temp::<(PitchView, f32)>(tab_id));
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
         // A draggable indicator of where the view sits in the clip, offset
         // past the key column.
@@ -3552,6 +3650,7 @@ pub fn draw_panel(
 
         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
             let mut scroll_area = egui::ScrollArea::vertical().id_salt("piano_roll_scroll");
+            let viewport_h = ui.available_height();
             if *needs_scroll_reset {
                 // Centre the initial view on the first notes. An empty clip opens with
                 // the C of the keyboard's root octave (or of the lowest named note's
@@ -3561,11 +3660,10 @@ pub fn draw_panel(
                     .filter(|e| (0..=127).contains(&e.key))
                     .map(|e| e.key as u8)
                     .collect();
-                let viewport_h = ui.available_height();
                 let default_offset = if let Some(bottom) =
                     initial_bottom_note(notes.is_empty(), &named, root_octave)
                 {
-                    bottom_row_offset(bottom, viewport_h)
+                    bottom_row_offset(axis, bottom, viewport_h)
                 } else {
                     let center_note = notes
                         .iter()
@@ -3583,52 +3681,63 @@ pub fn draw_panel(
                                 / first.len().max(1) as u32) as u8
                         })
                         .unwrap_or(67);
-                    (PitchAxis::Piano.span(center_note).0 - viewport_h / 2.0).max(0.0)
+                    (axis.span(center_note).0 - viewport_h / 2.0).max(0.0)
                 };
                 scroll_area = scroll_area.vertical_scroll_offset(default_offset);
                 *needs_scroll_reset = false;
+            } else if let Some((was, offset)) = seen_tab.filter(|(was, _)| *was != pitch_view) {
+                // A tab switch keeps the pitch at the viewport's centre: read under the old
+                // axis, placed under the new one.
+                let centre =
+                    PitchAxis::for_view(was, project_key).y_on(offset + viewport_h / 2.0, axis);
+                scroll_area =
+                    scroll_area.vertical_scroll_offset((centre - viewport_h / 2.0).max(0.0));
             }
-            result.held_piano_key = scroll_area
-                .show(ui, |ui| {
-                    draw_note_grid(
-                        ui,
-                        NoteGridCtx {
-                            notes: &mut *notes,
-                            selected_notes: &mut *selected_notes,
-                            history: &mut *history,
-                            default_length: &mut *default_length,
-                            default_velocity: &mut *default_velocity,
-                            grid_division: &mut *grid_division,
-                            next_note_id: &mut *next_note_id,
-                            ghost_notes: &mut *ghost_notes,
-                            played,
-                            loop_start: *loop_start,
-                            loop_end: *loop_end,
-                            snap_enabled: &mut *snap_enabled,
-                            mode: *mode,
-                            lower_lane: &mut *lower_lane,
-                            content_width,
-                            view,
-                            grid_bars,
-                            meter,
-                            loop_color,
-                            ghost_clips,
-                            playhead_beat,
-                            editor_playhead: *editor_playhead,
-                            audible: editor_time.audible,
-                            note_name_overrides,
-                            note_key,
-                            project_key,
-                            is_note_active: &is_note_active,
-                            preview_note_on: &mut preview_note_on,
-                            preview_note_off: &mut preview_note_off,
-                            now,
-                            sounding: &mut sounding,
-                            release_at: &mut release_at,
-                        },
-                    )
-                })
-                .inner;
+            let grid = scroll_area.show(ui, |ui| {
+                draw_note_grid(
+                    ui,
+                    NoteGridCtx {
+                        axis,
+                        notes: &mut *notes,
+                        selected_notes: &mut *selected_notes,
+                        history: &mut *history,
+                        default_length: &mut *default_length,
+                        default_velocity: &mut *default_velocity,
+                        grid_division: &mut *grid_division,
+                        next_note_id: &mut *next_note_id,
+                        ghost_notes: &mut *ghost_notes,
+                        played,
+                        loop_start: *loop_start,
+                        loop_end: *loop_end,
+                        snap_enabled: &mut *snap_enabled,
+                        mode: *mode,
+                        lower_lane: &mut *lower_lane,
+                        content_width,
+                        view,
+                        grid_bars,
+                        meter,
+                        loop_color,
+                        ghost_clips,
+                        playhead_beat,
+                        editor_playhead: *editor_playhead,
+                        audible: editor_time.audible,
+                        note_name_overrides,
+                        note_key,
+                        project_key,
+                        is_note_active: &is_note_active,
+                        preview_note_on: &mut preview_note_on,
+                        preview_note_off: &mut preview_note_off,
+                        now,
+                        sounding: &mut sounding,
+                        release_at: &mut release_at,
+                    },
+                )
+            });
+            result.held_piano_key = grid.inner;
+            #[cfg(test)]
+            performance_pane::GEOMETRY.note(ui.ctx(), "grid_viewport", grid.inner_rect);
+            let offset = grid.state.offset.y;
+            ui.memory_mut(|m| m.data.insert_temp(tab_id, (pitch_view, offset)));
         });
     });
 
@@ -3645,6 +3754,9 @@ mod tests;
 
 #[cfg(test)]
 mod pointer_and_key_tests;
+
+#[cfg(test)]
+mod scale_tab_tests;
 
 #[cfg(test)]
 mod paint_mode_tests;

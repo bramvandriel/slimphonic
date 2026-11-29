@@ -686,6 +686,9 @@ pub struct MidiLibraryData {
     /// Written only when true; absent means the clip goes through the track's MIDI effects.
     #[serde(default, skip_serializing_if = "is_false")]
     pub skips_midi_effects: bool,
+    /// The piano roll's tab: `"scale"` when it is the Scale tab, left out for Piano.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_view: Option<String>,
 }
 
 /// Mirrors `midi_performance::Performance`; every value is checked on load.
@@ -2202,6 +2205,7 @@ mod tests {
                 note_expressions: Vec::new(),
                 performance: None,
                 skips_midi_effects: false,
+                pitch_view: None,
                 automation_lanes: vec![MidiAutomationLaneData {
                     target: MidiAutomationTargetData::Cc { number: 74 },
                     instances: vec![AutomationInstanceData {

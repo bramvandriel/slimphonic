@@ -35,6 +35,8 @@ pub(super) struct Harness {
     pub(super) placements: Vec<(u64, String)>,
     /// The name the Name field let go of in the last frame.
     pub(super) name: Option<String>,
+    /// What the caller hands `draw_panel` as the instrument's named notes (a Drum Kit's pads).
+    pub(super) note_names: Vec<crate::clap_host::ClapNoteNameEntry>,
 }
 
 impl Harness {
@@ -63,6 +65,7 @@ impl Harness {
             ghosts: Vec::new(),
             placements: Vec::new(),
             name: None,
+            note_names: Vec::new(),
         }
     }
 
@@ -89,6 +92,7 @@ impl Harness {
         let project_key = self.project_key;
         let ghosts = &self.ghosts;
         let (placements, name) = (&self.placements, &mut self.name);
+        let note_names = &self.note_names;
         let output = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
             let ctx = &ui.ctx().clone();
             egui::CentralPanel::default().show_inside(ui, |ui| {
@@ -104,7 +108,7 @@ impl Harness {
                     played,
                     120.0,
                     &[],
-                    &[],
+                    note_names,
                     4,
                     None,
                     project_key,
@@ -157,10 +161,14 @@ fn a_clip_with_notes_keeps_the_centred_view() {
 #[test]
 fn the_bottom_row_offset_puts_the_c_on_the_viewport_floor() {
     let viewport_h = 10.0 * ROW_H;
-    let offset = bottom_row_offset(36, viewport_h);
+    let offset = bottom_row_offset(PitchAxis::Piano, 36, viewport_h);
     let row_bottom = (HIGH_NOTE - 36 + 1) as f32 * ROW_H;
     assert_eq!(row_bottom - offset, viewport_h);
-    assert_eq!(bottom_row_offset(HIGH_NOTE, 1000.0), 0.0, "never negative");
+    assert_eq!(
+        bottom_row_offset(PitchAxis::Piano, HIGH_NOTE, 1000.0),
+        0.0,
+        "never negative"
+    );
 }
 
 #[test]
@@ -819,17 +827,27 @@ fn dragging_a_selection_of_several_notes_stays_silent() {
 fn held_key_pitch_follows_the_pointer_only_on_the_visible_keys() {
     let keys = egui::Rect::from_min_max(egui::pos2(0.0, 100.0), egui::pos2(44.0, 300.0));
     // The column's own top (scrolled away above) is at y = 0.
-    let at = |x: f32, y: f32| held_key_pitch(true, Some(egui::pos2(x, y)), keys, 0.0);
+    let at =
+        |x: f32, y: f32| held_key_pitch(PitchAxis::Piano, true, Some(egui::pos2(x, y)), keys, 0.0);
     assert_eq!(at(10.0, 100.0), Some(HIGH_NOTE - 7));
     assert_eq!(at(10.0, 100.0 + ROW_H), Some(HIGH_NOTE - 8));
     assert_eq!(at(60.0, 150.0), None, "right of the keys: released");
     assert_eq!(at(10.0, 50.0), None, "scrolled out of view");
     assert_eq!(
-        held_key_pitch(false, Some(egui::pos2(10.0, 150.0)), keys, 0.0),
+        held_key_pitch(
+            PitchAxis::Piano,
+            false,
+            Some(egui::pos2(10.0, 150.0)),
+            keys,
+            0.0
+        ),
         None,
         "not pressed on the keys"
     );
-    assert_eq!(held_key_pitch(true, None, keys, 0.0), None);
+    assert_eq!(
+        held_key_pitch(PitchAxis::Piano, true, None, keys, 0.0),
+        None
+    );
 }
 
 /// Press, glide down two keys, slide off, release: each frame reports

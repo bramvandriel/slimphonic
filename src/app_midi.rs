@@ -876,6 +876,7 @@ impl SlimphonicApp {
         clip.grid_division = source.grid_division;
         clip.performance = source.performance.clone();
         clip.skips_midi_effects = source.skips_midi_effects;
+        clip.pitch_view = source.pitch_view;
         self.midi_library.push(clip);
         Some(id)
     }

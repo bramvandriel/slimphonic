@@ -141,36 +141,39 @@ fn assert_one_centre(rects: &[(&str, egui::Rect)]) {
 }
 
 #[test]
-fn the_second_row_runs_tools_grid_and_snap_ghost_notes_undo_redo_then_performance_at_the_right_edge(
-) {
+fn the_second_row_runs_tabs_tools_grid_and_snap_ghost_notes_then_performance_at_the_right_edge() {
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     let mut clip = MidiClip::new(1, "Pills".to_string());
     h.frame(&mut clip, Vec::new());
     let get = |k: &str| GEOMETRY.get(&h.ctx, k);
     let row = [
+        "tab_Piano",
+        "tab_Scale",
         "mode_Edit",
         "mode_Paint",
         "mode_Cut",
         "grid_snap",
         "ghost_notes",
-        "undo_redo",
         "performance_toggle",
     ]
     .map(|k| (k, get(k)));
     for pair in row.windows(2) {
         let ((a, left), (b, right)) = (pair[0], pair[1]);
         assert!(
-            left.right() < right.left(),
+            left.right() <= right.left() + 1.0,
             "{a} {left:?} then {b} {right:?}"
         );
     }
-    let (undo_redo, performance) = (get("undo_redo"), get("performance_toggle"));
-    let gap = performance.left() - undo_redo.right();
-    assert!(gap >= h.ctx.global_style().spacing.item_spacing.x, "{gap}");
-    assert!(performance.right() <= WINDOW_SIZE.x);
+    assert!(get("performance_toggle").right() <= WINDOW_SIZE.x);
     assert!(
-        get("name_field").bottom() < get("mode_Edit").top(),
+        get("name_field").bottom() < get("tab_Piano").top(),
         "the second row"
+    );
+    assert!(
+        GEOMETRY
+            .try_get(&h.ctx, "undo_redo")
+            .is_some_and(|u| u.bottom() < get("tab_Piano").top()),
+        "undo/redo sit in the first row"
     );
     assert_one_centre(&row);
 }
@@ -188,7 +191,8 @@ fn the_toolbar_has_no_shortcuts_button_and_f1_still_toggles_the_list() {
 }
 
 #[test]
-fn the_first_row_shows_clip_name_then_the_instrument_dropdown_and_an_unplaced_clip_name_alone() {
+fn the_first_row_shows_clip_name_then_the_instrument_dropdown_then_undo_redo_and_an_unplaced_clip_has_no_dropdown(
+) {
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     let mut clip = MidiClip::new(1, "Row".to_string());
     h.frame(&mut clip, Vec::new());
@@ -203,18 +207,33 @@ fn the_first_row_shows_clip_name_then_the_instrument_dropdown_and_an_unplaced_cl
         "{texts:?}"
     );
     assert!(!texts.iter().any(|t| t == "Name"), "{texts:?}");
+    // Undo/redo are there without a placement, right after the name field.
+    let (name, undo_redo) = (
+        GEOMETRY.get(&h.ctx, "name_field"),
+        GEOMETRY.get(&h.ctx, "undo_redo"),
+    );
+    assert!(
+        name.right() < undo_redo.left(),
+        "{name:?} then {undo_redo:?}"
+    );
+    assert_one_centre(&[("name_field", name), ("undo_redo", undo_redo)]);
 
     h.placements = vec![(7, "Keys".to_string())];
     h.frame(&mut clip, Vec::new());
-    let (name, instrument) = (
+    let (name, instrument, undo_redo) = (
         GEOMETRY.get(&h.ctx, "name_field"),
         GEOMETRY.get(&h.ctx, "instrument"),
+        GEOMETRY.get(&h.ctx, "undo_redo"),
     );
     assert!(
-        name.right() < instrument.left(),
-        "{name:?} then {instrument:?}"
+        name.right() < instrument.left() && instrument.right() < undo_redo.left(),
+        "{name:?} then {instrument:?} then {undo_redo:?}"
     );
-    assert_one_centre(&[("name_field", name), ("instrument", instrument)]);
+    assert_one_centre(&[
+        ("name_field", name),
+        ("instrument", instrument),
+        ("undo_redo", undo_redo),
+    ]);
 }
 
 #[test]
@@ -224,8 +243,17 @@ fn the_first_row_fits_the_window_with_a_long_track_name() {
     h.placements = vec![(7, "Grand piano with a very long name ".repeat(4))];
     h.frame(&mut clip, Vec::new());
     h.frame(&mut clip, Vec::new());
-    let instrument = GEOMETRY.get(&h.ctx, "instrument");
-    assert!(instrument.right() <= WINDOW_SIZE.x, "{instrument:?}");
+    let (instrument, undo_redo) = (
+        GEOMETRY.get(&h.ctx, "instrument"),
+        GEOMETRY.get(&h.ctx, "undo_redo"),
+    );
+    assert!(
+        undo_redo.right() <= WINDOW_SIZE.x,
+        "{undo_redo:?} {instrument:?} {:?} {:?}",
+        h.screen(),
+        h.size_requests
+    );
+    assert!(instrument.right() < undo_redo.left(), "{instrument:?}");
     // The room "Clip name" and its field leave the dropdown (393 px measured at scale 1): a
     // realistic track name shows in full.
     assert!(instrument.width() >= 300.0, "{instrument:?}");

@@ -903,6 +903,49 @@ fn the_flag_is_saved_only_when_true() {
 }
 
 #[test]
+fn the_pianos_scale_tab_is_saved_only_when_it_is_the_scale_tab() {
+    crate::settings::with_temp_config_home(|| {
+        let (_app, dir) = saved_with_performance("pitch_view_scale", |clip| {
+            clip.pitch_view = crate::midi_clip::PitchView::Scale;
+        });
+        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        assert!(json.contains("\"pitch_view\": \"scale\""), "{json}");
+        let (back, msg) = reopened(&dir);
+        assert!(!msg.contains("issues"), "a clean load: {msg:?}");
+        assert_eq!(
+            back.midi_library[0].pitch_view,
+            crate::midi_clip::PitchView::Scale
+        );
+    });
+    crate::settings::with_temp_config_home(|| {
+        let (_app, dir) = saved_with_performance("pitch_view_piano", |_| {});
+        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        assert!(!json.contains("\"pitch_view\""), "Piano is not written");
+        let (back, _) = reopened(&dir);
+        assert_eq!(
+            back.midi_library[0].pitch_view,
+            crate::midi_clip::PitchView::Piano
+        );
+    });
+}
+
+#[test]
+fn an_unknown_pitch_view_loads_as_piano_with_one_warning() {
+    crate::settings::with_temp_config_home(|| {
+        let (_app, dir) = saved_with_performance("pitch_view_bad", |_| {});
+        let mut file = project::read(&dir.0).unwrap();
+        file.midi_library[0].pitch_view = Some("circle of fifths".to_string());
+        project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).unwrap();
+        let (back, msg) = reopened(&dir);
+        assert_eq!(msg.matches("unknown pitch view").count(), 1, "{msg:?}");
+        assert_eq!(
+            back.midi_library[0].pitch_view,
+            crate::midi_clip::PitchView::Piano
+        );
+    });
+}
+
+#[test]
 fn enabled_is_saved_only_when_false() {
     crate::settings::with_temp_config_home(|| {
         let (_app, dir) = saved_with_performance("enabled_true", |clip| {
