@@ -236,6 +236,7 @@ Paths are relative to `src/`.
 | `ui/tracks/central_panel_smoke_tests/gui_frame_bench.rs` | Test-only: `bench_gui_frame`, the ignored release benchmark of one populated Mixer + Tracks frame, tessellation included (the GUI gate of the dependency refresh). |
 | `ui/tracks/central_panel_smoke_tests/lane_clicks_and_fades.rs` | Test-only: empty-lane clicks and the browser tab, mute/group row painting, rename keys, fade and stretch handles. |
 | `ui/tracks/central_panel_smoke_tests/layout_drops_and_row_drag.rs` | Test-only: separator and zone layout, drops onto lanes, input knobs, row multi-selection and row drags. |
+| `ui/tracks/central_panel_smoke_tests/selection_on_mute_and_drop.rs` | Test-only: Mute and Solo leave the selected track alone; a clip dropped or moved onto a track selects it, a refused drop does not. |
 | `ui/tracks/central_panel_smoke_tests/os_file_drop.rs` | Test-only: audio, MIDI and other files (a kit among them) dropped from the OS file manager onto the Tracks pane. |
 | `ui/tracks/central_panel_smoke_tests/placements_and_menus.rs` | Test-only: placement delete/erase/menu gestures and the name menus. |
 | `ui/tracks/tempo_row_tests.rs` | Test-only: the tempo row through real frames: visibility, height buttons, alignment with the Mixer, double-click, Ctrl+drag, drops, the drawn lines. |

@@ -879,7 +879,9 @@ impl SlimphonicApp {
     }
 
     /// A drop released on track `idx`'s row; `beat` is the (unsnapped)
-    /// song beat under the pointer, on the lane's timeline.
+    /// song beat under the pointer, on the lane's timeline. A clip that lands there focuses
+    /// the track (`focus_track`: a multi-selection holding it stays); a refused drop selects
+    /// nothing.
     pub(crate) fn drop_on_track(
         &mut self,
         idx: usize,
@@ -919,6 +921,7 @@ impl SlimphonicApp {
                         },
                     ) {
                         self.replace_sample_instance_content(idx, instance_id, &path);
+                        self.focus_track(idx);
                     } else {
                         let snapped = crate::clip_placement::snapped_place(
                             beat,
@@ -927,6 +930,7 @@ impl SlimphonicApp {
                         );
                         // A dropped clip loads the cursor, same as clicking one.
                         if let Some(sample_id) = self.create_sample_instance(idx, &path, snapped) {
+                            self.focus_track(idx);
                             self.loaded_clip = Some(crate::app_clips::LoadedClip::new(
                                 ClipRef::Sample(sample_id),
                             ));
@@ -956,6 +960,7 @@ impl SlimphonicApp {
                     beat,
                     effective_snap,
                 ) {
+                    self.focus_track(idx);
                     return;
                 }
                 // A drag never crosses owners of different kinds; every row is a track.
@@ -998,6 +1003,7 @@ impl SlimphonicApp {
                 } else {
                     move_it(self);
                 }
+                self.focus_track(idx);
                 // Dragging a clip outside the selection makes it the selection.
                 if let (Some(sel), Some(track)) = (dragged_sel, self.tracks.get(idx)) {
                     if !self.clip_selection.is_empty() && !self.clip_selection.contains(&sel) {
@@ -1013,6 +1019,7 @@ impl SlimphonicApp {
                 let snapped =
                     crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
                 self.create_midi_instance(idx, midi_id, snapped);
+                self.focus_track(idx);
                 // Same "loads the cursor" convenience as a fresh
                 // sample drop above — see `loaded_clip`.
                 self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(midi_id)));
@@ -1030,6 +1037,7 @@ impl SlimphonicApp {
                     crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
                 match self.drop_midi_file(idx, &path, snapped) {
                     Ok(midi_id) => {
+                        self.focus_track(idx);
                         self.loaded_clip =
                             Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(midi_id)))
                     }
@@ -1045,13 +1053,16 @@ impl SlimphonicApp {
                     app.create_midi_instance(idx, id, snapped);
                     id
                 });
+                self.focus_track(idx);
                 self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(midi_id)));
             }
             // The editor stays closed here too.
             DragPayload::NewLfoMacher => {
                 let snapped =
                     crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
-                self.add_lfo_macher_at(idx, snapped);
+                if self.add_lfo_macher_at(idx, snapped).is_some() {
+                    self.focus_track(idx);
+                }
             }
             DragPayload::AutomationFromLibrary(clip_id) => {
                 if !self.clip_fits(ClipRef::Automation(clip_id), &LaneOwner::Track(idx)) {
@@ -1061,6 +1072,7 @@ impl SlimphonicApp {
                     crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
                 self.push_app_undo();
                 self.create_automation_instance(idx, clip_id, snapped);
+                self.focus_track(idx);
                 self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(
                     clip_id,
                 )));

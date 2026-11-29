@@ -130,7 +130,7 @@ fn the_zones_match_the_row_and_lane_rects() {
 }
 
 /// Releases `payload` at `pos` through the real Tracks pane.
-fn release_drag_at(
+pub(super) fn release_drag_at(
     app: &mut SlimphonicApp,
     ctx: &egui::Context,
     payload: DragPayload,

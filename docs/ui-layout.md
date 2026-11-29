@@ -191,7 +191,8 @@ conversation, not ad hoc descriptions like "the left panel":
   Mixer's `pan_law` normalized to unity at the center), name (a button —
   clicking opens whatever picker/editor/rename that kind's name button
   means, per `draw_track_name_button`), mute/solo (not on Automation),
-  then the timeline lane. Deliberately not called "Sequencer."
+  then the timeline lane. Deliberately not called "Sequencer." Mute and Solo only toggle: they
+  never change which track is selected.
   A **sample clip** on a Sample or Recording lane carries its handles
   (`ui/tracks/fade_handles.rs`; the data is on the instance, the fades the
   lane draws come from `clip_mix::resolve_clips`, the same call the engine plays):
@@ -289,6 +290,9 @@ conversation, not ad hoc descriptions like "the left panel":
   `lane_gestures.rs`) at the first bar line after its last clip, the lane's start when empty,
   hidden while a drag-and-drop runs or that spot is scrolled out of view; its click is the
   double-click on empty lane at that bar (`start_new_clip_at`, one function for both).
+  A clip that lands on a track (a Browser sample, MIDI or generator, a moved or copied clip of
+  any kind) focuses that track (`drop_on_track` calls `focus_track`: a multi-selection holding it
+  stays); a refused drop selects nothing.
   An instrument plugin dropped on a Group row makes a new Instrument
   track playing it, the Group's last member, in one undo step
   (`add_instrument_into_group`); a Bus takes none.

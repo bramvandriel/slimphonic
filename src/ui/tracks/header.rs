@@ -1253,7 +1253,6 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                     .clicked()
                     {
                         row.actions.toggle_mute = Some(track.id);
-                        row.actions.focus_track_idx = Some(i);
                     }
                     if !take
                         && daw_toggle_button(
@@ -1268,7 +1267,6 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                         .clicked()
                     {
                         row.actions.solo_clicked_idx = Some(i);
-                        row.actions.focus_track_idx = Some(i);
                     }
                 });
             },
