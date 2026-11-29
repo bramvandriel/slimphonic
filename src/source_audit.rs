@@ -1470,3 +1470,103 @@ fn vendored_link_and_asio_keep_their_licences() {
         bad.join("\n")
     );
 }
+
+/// The marker for a line of the piano roll that reads the clip's raw notes on purpose.
+const READS_EVERY_NOTE: &str = "// reads every note:";
+
+/// Every production line of the piano roll (`piano_roll.rs`, `piano_roll/`) that walks a list
+/// named `notes` (`notes.iter()`, `.iter_mut()`, `.retain(`, `.drain(`, `for .. in notes`, or an
+/// `.iter()` chained on a line that ends in `notes`), as `path:line`. On the Scale tab a note
+/// outside the scale is locked: every path that picks notes without the selection asks
+/// `lock::editable_notes`, so a walk of the raw list is either a painter, a lookup of a note by
+/// an id or the selection already picked (`.id ==`, `selected.contains(` on the line or the two after pass; the selection is clean by rule 1) or carries the marker, within three lines
+/// above or on the line, saying why. What can slip past: a list under another name (a clone,
+/// `ordered`, a function parameter called `all`), a chain broken over more lines than the
+/// `.iter()` rule reads, and `.iter()` on a note list that is not named `notes`; the tests of
+/// each picking path (`lock_tests.rs`) are the other half.
+fn raw_note_walks_without_a_reason(files: &[(String, String)]) -> Vec<String> {
+    let walks = [
+        "notes.iter()",
+        "notes.iter_mut()",
+        "notes.retain(",
+        "notes.drain(",
+        "notes.into_iter()",
+    ];
+    let mut hits = Vec::new();
+    for (path, source) in files {
+        if path != "piano_roll.rs" && !path.starts_with("piano_roll/") {
+            continue;
+        }
+        let lines = production_lines(source);
+        for (i, (n, line)) in lines.iter().enumerate() {
+            let code = line.split("//").next().unwrap_or("").trim();
+            let chained = (code.starts_with(".iter()") || code.starts_with(".iter_mut()"))
+                && i > 0
+                && lines[i - 1]
+                    .1
+                    .split("//")
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .ends_with("notes");
+            let for_in = code.starts_with("for ")
+                && [
+                    "in notes ",
+                    "in &notes ",
+                    "in &mut notes ",
+                    "in notes.",
+                    "in &**notes ",
+                ]
+                .iter()
+                .any(|p| code.contains(p));
+            let keyed = |text: &str| {
+                text.contains(".id ==")
+                    || text.contains("selected.contains(")
+                    || text.contains("selected_notes.contains(")
+            };
+            let next_two = lines[i..lines.len().min(i + 3)].iter();
+            let walks_notes = walks.iter().any(|w| {
+                code.match_indices(w)
+                    .any(|(at, _)| !code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+            });
+            if !(walks_notes || chained || for_in) || next_two.into_iter().any(|(_, l)| keyed(l)) {
+                continue;
+            }
+            let near = &lines[i.saturating_sub(3)..=i];
+            if !near.iter().any(|(_, l)| l.contains(READS_EVERY_NOTE)) {
+                hits.push(format!("{path}:{n}"));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn the_piano_rolls_picking_paths_never_walk_the_raw_note_list() {
+    let hits = raw_note_walks_without_a_reason(&production_files());
+    assert!(
+        hits.is_empty(),
+        "a walk of the clip's raw notes in the piano roll: pick through \
+         `lock::editable_notes` (a locked note on the Scale tab must never be reached), or mark \
+         a painter or a selection-keyed edit with `{READS_EVERY_NOTE} <why>`: {hits:?}"
+    );
+}
+
+#[test]
+fn the_raw_note_walk_audit_flags_a_planted_walk_and_honours_the_marker() {
+    let planted = "fn f() {\n    let hit = notes.iter().position(|n| n.note == 60);\n}\n";
+    let chained = "fn f() {\n    let hit = notes\n        .iter()\n        .count();\n}\n";
+    let by_id = "fn f() {\n    let n = notes.iter().find(|n| n.id == id);\n}\n";
+    let marked = "fn f() {\n    // reads every note: a painter\n    for n in notes.iter() {}\n}\n";
+    let files = [
+        ("piano_roll.rs".to_string(), planted.to_string()),
+        ("piano_roll/new.rs".to_string(), chained.to_string()),
+        ("piano_roll/by_id.rs".to_string(), by_id.to_string()),
+        ("piano_roll/marked.rs".to_string(), marked.to_string()),
+        ("ui/elsewhere.rs".to_string(), planted.to_string()),
+    ];
+    assert_eq!(
+        raw_note_walks_without_a_reason(&files),
+        ["piano_roll.rs:2", "piano_roll/new.rs:3"]
+    );
+}

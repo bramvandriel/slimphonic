@@ -37,6 +37,8 @@ pub(super) struct Harness {
     pub(super) name: Option<String>,
     /// What the caller hands `draw_panel` as the instrument's named notes (a Drum Kit's pads).
     pub(super) note_names: Vec<crate::clap_host::ClapNoteNameEntry>,
+    /// The cursor the last frame asked for.
+    pub(super) cursor: egui::CursorIcon,
 }
 
 impl Harness {
@@ -66,6 +68,7 @@ impl Harness {
             placements: Vec::new(),
             name: None,
             note_names: Vec::new(),
+            cursor: egui::CursorIcon::Default,
         }
     }
 
@@ -122,6 +125,7 @@ impl Harness {
             self.escape_reported = crate::app_tracks::EditorEscape::report_if_pressed(ctx);
         });
         self.shapes = output.shapes;
+        self.cursor = output.platform_output.cursor_icon;
         // egui reports a headless viewport's commands under the root.
         let commands = output
             .viewport_output
@@ -659,7 +663,7 @@ fn sloppy_click(h: &mut Harness, clip: &mut MidiClip, from: egui::Pos2) {
 }
 
 /// The undo steps `clip` holds, counted by undoing them all.
-fn undo_depth(clip: &MidiClip) -> usize {
+pub(super) fn undo_depth(clip: &MidiClip) -> usize {
     let mut probe = clip.clone();
     let mut depth = 0;
     while probe.history.can_undo() {

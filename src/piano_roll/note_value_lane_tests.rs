@@ -62,6 +62,7 @@ impl Lane {
                     &response,
                     grid(),
                     &painter,
+                    PitchAxis::Piano,
                     notes,
                     selected,
                     history,

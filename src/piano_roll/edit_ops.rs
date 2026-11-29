@@ -80,20 +80,20 @@ pub(super) fn resize_note_left_result(
 }
 
 /// Multi-note resize: the anchor's own snapped delta is applied to every
-/// note in `notes`, globally clamped so the shortest one never shrinks
+/// note in `spans`, globally clamped so the shortest one never shrinks
 /// below the active floor. Returns `(id, start_beat, length_beats)` per
 /// note, in order.
 pub(super) fn resize_selection_result(
-    notes: &[(u64, f32, f32)],
+    spans: &[(u64, f32, f32)],
     anchor_id: u64,
     edge: ResizeEdge,
     delta_beats: f32,
     grid: SnapGrid,
     snap_enabled: bool,
 ) -> Vec<(u64, f32, f32)> {
-    let Some(&(_, anchor_start, anchor_length)) = notes.iter().find(|&&(id, _, _)| id == anchor_id)
+    let Some(&(_, anchor_start, anchor_length)) = spans.iter().find(|&&(id, _, _)| id == anchor_id)
     else {
-        return notes.to_vec();
+        return spans.to_vec();
     };
     // One division, or less where the anchor's moving edge reaches a bar
     // line that falls between grid lines (7/8 on a quarter grid).
@@ -103,7 +103,7 @@ pub(super) fn resize_selection_result(
             span_edit::min_length_to(anchor_start + anchor_length, grid, snap_enabled)
         }
     };
-    let min_orig_length = notes
+    let min_orig_length = spans
         .iter()
         .map(|&(_, _, len)| len)
         .fold(f32::INFINITY, f32::min)
@@ -118,7 +118,7 @@ pub(super) fn resize_selection_result(
                 span_edit::snap(anchor_end, grid, snap_enabled) - anchor_start;
             let resolved_delta =
                 (anchor_desired_length - anchor_length).max(floor - min_orig_length);
-            notes
+            spans
                 .iter()
                 .map(|&(id, start, length)| (id, start, (length + resolved_delta).max(floor)))
                 .collect()
@@ -133,7 +133,7 @@ pub(super) fn resize_selection_result(
                 snap_enabled,
             );
             let resolved_delta = (anchor_new_start - anchor_start).min(min_orig_length - floor);
-            notes
+            spans
                 .iter()
                 .map(|&(id, start, length)| {
                     let end = start + length;
@@ -340,13 +340,13 @@ pub(super) fn click_cut_targets(
 }
 
 /// The notes a cut line at `beat` crosses: those on a row in `rows` the beat falls inside.
-pub(super) fn line_cut_targets(
-    notes: &[MidiNote],
+pub(super) fn line_cut_targets<'a>(
+    notes: impl IntoIterator<Item = &'a MidiNote>,
     beat: f32,
     rows: std::ops::RangeInclusive<u8>,
 ) -> Vec<u64> {
     notes
-        .iter()
+        .into_iter()
         .filter(|n| rows.contains(&n.note) && cuts_inside(n, beat))
         .map(|n| n.id)
         .collect()

@@ -98,7 +98,6 @@ impl PitchAxis {
 
     /// Whether a note of `pitch` can be edited on this axis: on Scale only a scale note in
     /// the grid's range.
-    #[allow(dead_code)] // the lock for notes with no row asks it
     pub(super) fn editable(self, pitch: u8) -> bool {
         match self {
             Self::Piano => true,

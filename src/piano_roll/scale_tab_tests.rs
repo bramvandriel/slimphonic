@@ -10,12 +10,12 @@ use crate::computer_keyboard::KeyboardScale;
 use crate::midi_clip::NoteKey;
 use crate::ui::widgets::{key_colours, row_background, BLACK_KEY, WHITE_KEY};
 
-const C_MAJOR: NoteKey = (0, KeyboardScale::Major);
-const A_MINOR_PENTATONIC: NoteKey = (9, KeyboardScale::MinorPentatonic);
+pub(super) const C_MAJOR: NoteKey = (0, KeyboardScale::Major);
+pub(super) const A_MINOR_PENTATONIC: NoteKey = (9, KeyboardScale::MinorPentatonic);
 
 /// A harness in `key` and a clip on `view` holding `pitches` as notes starting together at
 /// beat 2, all selected, drawn twice so the first view is settled.
-fn rig(key: NoteKey, view: PitchView, pitches: &[u8]) -> (Harness, MidiClip) {
+pub(super) fn rig(key: NoteKey, view: PitchView, pitches: &[u8]) -> (Harness, MidiClip) {
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     h.project_key = key;
     let mut clip = MidiClip::new(1, "Scale".to_string());
@@ -32,29 +32,29 @@ fn rig(key: NoteKey, view: PitchView, pitches: &[u8]) -> (Harness, MidiClip) {
     (h, clip)
 }
 
-fn axis_of(h: &Harness, clip: &MidiClip) -> PitchAxis {
+pub(super) fn axis_of(h: &Harness, clip: &MidiClip) -> PitchAxis {
     PitchAxis::for_view(clip.pitch_view, h.project_key)
 }
 
 /// The screen y of the middle of `pitch`'s row or line.
-fn y_of(h: &Harness, clip: &MidiClip, pitch: u8) -> f32 {
+pub(super) fn y_of(h: &Harness, clip: &MidiClip, pitch: u8) -> f32 {
     let (top, bottom) = axis_of(h, clip).span(pitch);
     GEOMETRY.get(&h.ctx, "note_grid").top() + (top + bottom) / 2.0
 }
 
 /// Where `beat` on `pitch`'s row is drawn: a little inside the beat, mid-row.
-fn at(h: &Harness, clip: &MidiClip, beat: f32, pitch: u8) -> egui::Pos2 {
+pub(super) fn at(h: &Harness, clip: &MidiClip, beat: f32, pitch: u8) -> egui::Pos2 {
     let grid = GEOMETRY.get(&h.ctx, "note_grid");
     let view = TimelineView::new(clip.visible_bars, clip.scroll_beats, 4.0);
     egui::pos2(view.beat_to_x(grid, beat) + 0.5, y_of(h, clip, pitch))
 }
 
-fn click_tab(h: &mut Harness, clip: &mut MidiClip, tab: &str) {
+pub(super) fn click_tab(h: &mut Harness, clip: &mut MidiClip, tab: &str) {
     let at = GEOMETRY.get(&h.ctx, tab).center();
     click(h, clip, at);
 }
 
-fn pitches(clip: &MidiClip) -> Vec<u8> {
+pub(super) fn pitches(clip: &MidiClip) -> Vec<u8> {
     clip.notes.iter().map(|n| n.note).collect()
 }
 
@@ -168,7 +168,7 @@ fn a_click_and_a_paint_drag_place_only_scale_notes() {
 }
 
 /// Every filled rect the last frame painted, `Shape::Vec`s opened.
-fn rects(h: &Harness) -> Vec<egui::epaint::RectShape> {
+pub(super) fn rects(h: &Harness) -> Vec<egui::epaint::RectShape> {
     fn walk(shape: &egui::Shape, out: &mut Vec<egui::epaint::RectShape>) {
         match shape {
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
@@ -215,6 +215,18 @@ fn line_centres(h: &Harness) -> Vec<f32> {
     centres
 }
 
+/// A locked line is drawn on whole pixels, so its centre is within half a pixel of where the
+/// axis puts it.
+fn assert_lines_at(actual: &[f32], expected: &[f32], what: &str) {
+    assert_eq!(actual.len(), expected.len(), "{what}: {actual:?}");
+    for (a, e) in actual.iter().zip(expected) {
+        assert!(
+            (a - e).abs() <= 0.5 + 1e-3,
+            "{what}: {actual:?} vs {expected:?}"
+        );
+    }
+}
+
 #[test]
 fn an_off_scale_note_is_a_three_pixel_line_on_the_row_boundary() {
     // D minor (the default key): C# (61) is off-scale, between C (60)... no: between D (62)
@@ -225,10 +237,10 @@ fn an_off_scale_note_is_a_three_pixel_line_on_the_row_boundary() {
         &[61],
     );
     let axis = axis_of(&h, &clip);
-    assert_eq!(
-        line_centres(&h),
-        vec![axis.span(60).0],
-        "on the top edge of the C row"
+    assert_lines_at(
+        &line_centres(&h),
+        &[axis.span(60).0],
+        "on the top edge of the C row",
     );
     assert_eq!(axis.span(60).0, axis.span(62).1);
 }
@@ -238,10 +250,10 @@ fn two_off_scale_notes_in_a_three_semitone_gap_sit_two_pixels_either_side() {
     // A minor pentatonic: B-flat (70) and B (71) between A (69) and C (72).
     let (h, clip) = rig(A_MINOR_PENTATONIC, PitchView::Scale, &[70, 71]);
     let boundary = axis_of(&h, &clip).span(69).0;
-    assert_eq!(
-        line_centres(&h),
-        vec![boundary - 2.0, boundary + 2.0],
-        "the lower pitch below"
+    assert_lines_at(
+        &line_centres(&h),
+        &[boundary - 2.0, boundary + 2.0],
+        "the lower pitch below",
     );
 }
 
@@ -250,7 +262,11 @@ fn an_off_scale_note_below_the_lowest_row_sits_at_its_outer_edge() {
     // B major's lowest row is C#0 (13); C0 (12) has none.
     let (h, clip) = rig((11, KeyboardScale::Major), PitchView::Scale, &[12]);
     let axis = axis_of(&h, &clip);
-    assert_eq!(line_centres(&h), vec![axis.content_height() - 1.5]);
+    assert_lines_at(
+        &line_centres(&h),
+        &[axis.content_height() - 1.5],
+        "the outer edge",
+    );
 }
 
 /// The key rect of `pitch`'s row (the painted one), and its grid row's.
