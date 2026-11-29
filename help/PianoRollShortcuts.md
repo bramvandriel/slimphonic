@@ -51,9 +51,9 @@ current binding, this file the Slimphonic defaults.
 
 | Shortcut | Function |
 | -------- | -------- |
-| Up / Down | Move the selection one semitone |
+| Up / Down | Move the selection one row: a semitone on the Piano tab, a scale step on the Scale tab |
 | Left / Right | Move the selection one grid step |
-| Ctrl + Up / Down | Move the selection one octave |
+| Ctrl + Up / Down | Move the selection one octave (on the Scale tab the scale's own notes: 5 to 8 rows) |
 | Alt + Q | Quantize selected notes' start to the grid |
 | Ctrl + G | Glue touching/overlapping selected notes |
 | Ctrl + L | Quick legato: stretch to the next selected (!) note |
@@ -69,6 +69,13 @@ current binding, this file the Slimphonic defaults.
 | The other right-click | A note's menu (Delete note) |
 | Double-click a note | Delete it, where the Controls dialog's "Double-click a note" row says Delete (the Ableton preset); a double-click on empty space leaves the one note the first click placed |
 | Delete / Backspace | Delete the whole selection |
+
+## Tabs
+
+| Shortcut | Function |
+| -------- | -------- |
+| Piano tab | Every semitone is a row |
+| Scale tab | Only the song's scale notes are rows; a dragged chord keeps its distance in scale rows, a note outside the scale is a locked thin line between two rows: it plays, but cannot be selected or edited here (use the Piano tab). Not for an instrument that names its notes (a Drum Kit) |
 
 ## Undo & history
 

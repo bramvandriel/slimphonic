@@ -132,7 +132,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `parameters.rs` | Uniform discovery, addressing and read/write of every automatable value (`PluginParam`, `list_parameters`); the touch history `RecentTouches`. | `docs/plugin-hosting.md` |
 | `param_mirror.rs` | The host's side of a hosted plugin's parameters, shared by CLAP and VST3: host value, applied value, per-block delivery. | `docs/plugin-hosting.md` |
 | `param_undo.rs` | Undo that comes with the control: the edit scope, the per-window history, the gesture rule. | `docs/session-model.md` |
-| `piano_roll.rs` | The MIDI clip editor window: ghost clips, the shortcut table, F1 help, the toolbar's Performance toggle and the window width that follows the pane (edit operations and the performance pane in `piano_roll/`). | `src/ui/CLAUDE.md` |
+| `piano_roll.rs` | The MIDI clip editor window: ghost clips, the shortcut table, F1 help, the two toolbar rows (name, instrument, undo/redo; the Piano / Scale tabs, modes, the Performance toggle) and the window width that follows the pane (edit operations and the performance pane in `piano_roll/`). | `src/ui/CLAUDE.md` |
 | `plugin_callback_guard.rs` | The guard for format-neutral host callbacks: main-thread check with a once-only warning, plus `ffi_guard` panic catch. | `docs/plugin-hosting.md` |
 | `plugin_category.rs` | What kind of instrument a plugin is, for the Browser's Instruments tab groups; pure resolution order. | `docs/plugin-hosting.md` |
 | `plugin_file_drop.rs` | Files dropped on a plugin's window: the one rule (`drop_use`: a sample only for an instrument that takes samples, `takes_dropped_samples`; our own preset for the plugin's panel (`DropUse::OurPreset`) loaded through its preset bar; anything else handed to the plugin through `NativeGui::load_file`), the Status bar lines and one window-undo step per load. | `docs/plugin-hosting.md` |
@@ -224,7 +224,7 @@ Submodules of the same-named file in the table above, unless noted.
 | `midi/` | The MIDI device registry (inputs and outputs, one id rule), `note_sender.rs` (MIDI out: notes, CCs and program changes to a port by stable id), held-note table and live-event routing (`midi.rs`). | `docs/session-model.md` |
 | `midi_generator/` | The Schrittmacher step-sequencer generator. | `src/midi_generator/CLAUDE.md` |
 | `midi_sync/` | MIDI clock tempo measurement, follow, send and clock-out (`midi_sync.rs`). | `docs/session-model.md` |
-| `piano_roll/` | Piano-roll note edit operations, the performance panel's pane and the played view (`piano_roll.rs`). | `src/ui/CLAUDE.md` |
+| `piano_roll/` | Piano-roll note edit operations, the performance panel's pane, the played view, the pitch axis (Piano and Scale tabs) and the Scale tab's lock (`piano_roll.rs`). | `src/ui/CLAUDE.md` |
 | `presets/` | The factory presets of the Triadic Synth (`presets.rs`). | `docs/plugin-hosting.md` |
 | `take_drift/` | Tests for take drift correction (`take_drift.rs`). | `src/audio_input/CLAUDE.md` |
 | `take_writer/` | Take comparison helpers (`take_writer.rs`). | `src/audio_input/CLAUDE.md` |

@@ -167,7 +167,7 @@ Paths are relative to `src/`.
 | `automation.rs` | Automation data model and evaluation: library clips, instances and the audio thread's placed shapes. |
 | `automation_override.rs` | The automation-override epoch: a user-touched parameter is left alone for the rest of a pass; also in `docs/plugin-hosting.md`. |
 | `clip_placement.rs` | The one shape every placed clip shares: `Placement`, the `PlacedClip` trait, snapping and length rules. |
-| `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure key lookup (`KeyboardLayout`: root, scale and the octave the Z row starts in, default 4, and `spelling`: Plain sharps by default or ByKey, all set in the picker; root and scale are the project's key, octave and spelling saved in settings, composed by `SlimphonicApp::keyboard_layout()`; `note_key()` is the one place note names read it) and held-key tracking. |
+| `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure key lookup (`KeyboardLayout`: root, scale and the octave the Z row starts in, default 4, and `spelling`: Plain sharps by default or ByKey, all set in the picker; root and scale are the project's key, octave and spelling saved in settings, composed by `SlimphonicApp::keyboard_layout()`; `note_key()` is the one place note names read it) and held-key tracking; `KeyboardScale::steps(root)` is the one builder of a `scale_steps::Scale` (membership, pitch-class mask, degree steps), which every scale question of the app asks (`crates/scale_steps`; `source_audit` keeps `.intervals()` out of the rest). |
 | `keyboard_chord_tests.rs` | Test-only: the computer keyboard's chord path end to end, egui key events in, live events on the target track out. |
 | `controls.rs` | The control scheme (see "Controls"): eight choices, presets, the rules the setters keep, the gesture queries every pane asks through `controls::current()`. |
 | `clip_mix.rs` | `resolve_clips`: the one rule for what each Sample or Recording clip plays (audible span, fades, crossfade law, declick, covered clips); the Tracks lane and the engine both read it. |
@@ -184,7 +184,7 @@ Paths are relative to `src/`.
 | `midi/mpe.rs` | `MpeInput`, per device and pure: MPE zones and RPN tracking turn member-channel bend, pressure and CC74 into note expressions; poly aftertouch into pressure on a plain device. |
 | `midi/mpe/tests.rs` | Test-only: the MPE rules, and the handler end to end on a recording track. |
 | `midi/routing.rs` | Where a live event goes: `LiveRoutes` (pool and claims, built per frame), the MIDI thread's pure `route`. |
-| `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote` (release velocity, per-note expressions), `LowerLane`, clip-bound automation lanes, note naming; the clip's `performance` and `skips_midi_effects` (`midi_performance.rs`) and its Protect root cache (`root_flags`); `ExpandedNote` with its `source`, `pass`, `step` and `added`. |
+| `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote` (release velocity, per-note expressions), `LowerLane`, clip-bound automation lanes, note naming; the clip's `performance` and `skips_midi_effects` (`midi_performance.rs`) and its Protect root cache (`root_flags`); `ExpandedNote` with its `source`, `pass`, `step` and `added`.; `pitch_view` (`PitchView`: the piano roll's Piano or Scale tab). |
 | `midi_file.rs` | A minimal Standard MIDI File codec (`write_smf`, `read_smf`) for round-tripping clip notes (release velocity in the note-off) as real `.mid` files. |
 | `midi_links.rs` | Controller links, the pure half: CC reading (absolute or three relative encodings), percent per message, the last-moved CC tracker. |
 | `midi_take.rs` | A MIDI take and its pure rules: when it starts, bar bounds, the clip lane a controller feeds, naming, the record Strength's move (`RecordQuantize`). |
@@ -1074,6 +1074,15 @@ when true, and no `centre` or `midi_effects` string exists. On load every value 
 its range with one `LoadWarnings` line (`performance_from_data`); an unknown Arp pattern, an Arp
 rate off the grid or an unknown strum direction warns, and a block on a generator clip is dropped
 with a warning.
+
+`MidiClip::pitch_view` (`PitchView::Piano` | `Scale`) is the piano roll's tab, saved per clip:
+the clip entry's `pitch_view` is `"scale"` for the Scale tab and left out for Piano; an unknown
+value loads as Piano with one `LoadWarnings` line. A clip copy carries it (`snapshot_clone`,
+`clone_midi_clip_with`). It is view state: no undo step, not in the app undo's `MidiClipSnapshot`
+and so not in a freeze's digest (a tab click must not make a frozen track stale). A tab switch
+instead calls `edit_history::note_edit`, which moves the revision the dirty check and the
+continuous save read, so the choice is saved. A clip whose rows are named notes shows Piano
+whatever it holds (`piano_roll::scale_tab_available`) and keeps the saved value.
 
 *Where it runs.* On the GUI thread, per placement, before swing: `midi_clip::expand_notes`, then
 `midi_performance::perform` unless the clip is neutral, then the one mapper to `CurvedNote`

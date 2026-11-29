@@ -3359,3 +3359,59 @@ solid block, and -48 dB of range is mostly noise floor) and the average of linea
 (a compromise nobody asked for). Gain applies before the law, so turning a clip up still grows it.
 No setting and no control: the owner wants one house look, with the constant as the escape hatch. Overlays that show a gain (fades, envelopes, the Wummsgeber's shape) keep their own linear 0-to-1 scale over the plot, not the law (Bram 2026-11-28; a first version bent them to meet the wave and was undone).
 
+
+## The Scale tab: the piano roll's second grid (Bram 2026-11-28, `plans/20261128.ScaleGrid.md` v4.2)
+
+Bram asked for a second tab in the piano roll that shows the notes grid with only the notes of the
+song's scale as rows, everything working as on the Piano tab, a dragged chord keeping its distance.
+The plan weighed a second copy of the note grid against one grid with a swappable vertical axis and
+took the second: `piano_roll/pitch_axis.rs`, `PitchAxis::Piano | Scale`, built once per frame, owns
+every row position, hit test and scroll offset (`source_audit` keeps `ROW_H` out of the rest).
+
+Decided (Bram, 2026-11-28):
+- **D1** a chord dragged on the Scale tab keeps its distance in **scale rows** (C-E-G up one row in C
+  major is D-F-A); semitones are impossible on a scale grid.
+- **D2** a note outside the scale is a **locked** 3 px line in the off-key colour on the boundary
+  between its two neighbouring rows (two in a three-semitone gap sit 2 px either side, the lower
+  pitch below): it cannot be selected, moved, copied, cut, painted over or reached by the lower
+  lane. Rejected: forcing it into the scale once edited (a snap rule in every operation, and a
+  chord changes shape). No hover text and no count.
+- **D3** toolbar: row 1 name, instrument, undo/redo (always drawn); row 2 the Piano / Scale tabs,
+  modes, Grid and Snap, Ghost notes, Performance at the right edge.
+- **D4** the tab is per clip and saved in the project (`pitch_view`, `"scale"`, left out for Piano),
+  no undo step.
+- **D5** a drag or an arrow move that reaches the grid's edge stops the **whole selection** (no
+  note leaves 12..=127 further than it is), on both tabs: a chord keeps its shape; a note below 12
+  may rise but not sink.
+- **D6** a clip whose rows are named notes (a Drum Kit) has the Scale tab inactive and opens on
+  Piano; **D7** (a Chromatic scale does the same) builds nothing: no such scale exists, the one
+  place to extend is `scale_tab_available`.
+
+Shipped in six units on `go-wild`: U0a the axis, the key-row painter and the central
+`key_colours` / `row_background`; U0b D5; U1 `crates/scale_steps` with every scale question of the
+app on it (`KeyboardScale::steps`, an audit against `.intervals()`); U2a the tab, `pitch_view`, the
+toolbar; U2b the lock and its look; U3 the docs.
+
+Where the code differs from the plan:
+- `PitchAxis::Scale(ScaleRows)` is a small `Copy` value of bit operations, not a table; `scale_steps`
+  is `Scale { root, degrees }` with `step_of`, `pitch_of`, `shift`, `contains`, `pitch_class_mask`
+  and eight app sites on it, not the four first counted.
+- The arrow keys move partway at the edge (`cut_shift`), where the plan only named the refusal of a
+  move that leaves a note below 12.
+- Rule 2 of the lock is `lock::EditableNotes`, a borrowed view with no copy: the lane's
+  `reached_notes`, `ramp_targets` and `velocity_scroll_targets` and Cut's `line_cut_targets` take
+  any iterator of notes, so a test passes a plain list and the grid passes the view. Its audit
+  (`the_piano_rolls_picking_paths_never_walk_the_raw_note_list`) reads lines naming `notes`, and
+  lets a walk keyed by an id or by the selection pass: a list under another name slips by.
+- A press is hit-tested against editable notes first; one that hits none and lies on a locked line
+  (plus a pixel) is swallowed, so a locked line over an in-scale note's edge never blocks that note.
+- A locked rect is snapped to whole pixels at draw time (its top is on a half pixel by
+  construction); the three Scale-tab line tests of U2a now accept half a pixel. `note_fill`
+  already took its background from `row_background(pitch)` from U0a on. The line height stays 3
+  (`LINE_H`); 5 (1 + 3 + 1) is the fallback if Bram's eye finds the 1 px middle too thin with the
+  Arp.
+- A tab switch marks the project changed with `edit_history::note_edit()`: `pitch_view` is not in
+  the app undo's `MidiClipSnapshot`, which feeds the freeze digest.
+- Found on the way: the arrow-key "scroll to reveal" never worked (it looked the scroll area up by
+  an id its child `Ui` does not share); the area now publishes its own id, which the reveal and the
+  middle-drag vertical pan read.

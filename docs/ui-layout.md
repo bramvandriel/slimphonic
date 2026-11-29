@@ -308,11 +308,36 @@ conversation, not ad hoc descriptions like "the left panel":
   The piano roll's Performance toggle, its pane and the played view: "The piano roll's performance
   panel" below.
   **Piano roll toolbar.** Two rows, each on one vertical centre. The first
-  (`piano_roll::draw_name_row`): the clip's **Clip name** field (200 px; "Clip name", not "Name", so it is not read as one of the track names on show) and, once the clip is placed,
+  (`piano_roll::draw_name_row`): the clip's **Clip name** field (200 px; "Clip name", not "Name", so it is not read as one of the track names on show), once the clip is placed
   the **Instrument** dropdown picking the track it plays through (a name too long for the 760 px
-  window is cut short). The second (`draw_toolbar`): the mode pills | Grid and Snap | **Ghost
-  notes** (three states, `MidiClip.ghost_notes`: off, on, Expand, which also outlines every ghost an octave up and down in a dimmer colour; a click or Alt + V steps it; the pill is `widgets::pill_cycle`, `PillLit::Bright` in Expand) | undo and redo, then Performance at the window's right edge. A key held with the mouse in the key column takes a subtler tint on a white key than on a black one (`PRESSED_WHITE_KEY_BLEND`). F1 shows the shortcut list;
+  window is cut short: the dropdown is sized after the undo/redo pair's width is reserved), then
+  **undo and redo**, always drawn (an unplaced clip shows the name and the pair; Ctrl+Z / Ctrl+Y
+  for this window). The second (`draw_toolbar`): the **Piano / Scale** tabs (`widgets::tab_strip_styled`,
+  see "The Scale tab" below) | the mode pills | Grid and Snap | **Ghost
+  notes** (three states, `MidiClip.ghost_notes`: off, on, Expand, which also outlines every ghost an octave up and down in a dimmer colour; a click or Alt + V steps it; the pill is `widgets::pill_cycle`, `PillLit::Bright` in Expand), then Performance at the window's right edge. A key held with the mouse in the key column takes a subtler tint on a white key than on a black one (`PRESSED_WHITE_KEY_BLEND`). F1 shows the shortcut list;
   there is no button for it.
+  **The Scale tab** (`MidiClip::pitch_view`, `piano_roll/pitch_axis.rs`). The Piano tab has a row per
+  semitone (12..=127); the Scale tab has a row only per note of the song's scale in that range
+  (the key from the Top menu, `NoteKey`), its key column coloured and labelled by pitch (every row
+  has its label, the octave line sits on each root). Everything else is the one note grid: the same
+  select, move, resize, paint, cut, paste, ghost notes, lower lane, performance pane and undo. A
+  drag, and Up / Down, move the selection by **scale rows**, so C-E-G in C major dragged up one row
+  becomes D-F-A and the chord keeps its shape (Ctrl + Up / Down: one octave, the scale's note
+  count); on either tab a move stops the whole selection at the grid's edge (`PitchAxis::cut_shift`).
+  A note **outside the scale** has no row: it is drawn as a 3 px line on the boundary between the two rows around its pitch
+  (two in a three-semitone gap sit 2 px either side, the lower pitch below) in the off-key colour,
+  and it is **locked**: it plays, but cannot be selected, moved, copied, cut, painted over or
+  reached by the lower lane, a press on its line does nothing (a press on an in-scale note's edge
+  under it still grabs that note), and it has no hover or count (`piano_roll/lock.rs`). Switching
+  tabs, an undo, a paste or a change of the song's key can leave one in the selection: it is
+  dropped before anything reads it. The Piano tab edits it. With the performance pane's Arp or
+  Humanize on, a locked note's outline stays at its written place and its fill and added notes are
+  3 px lines of their own. The tab is saved per clip (the clip's `pitch_view`, "Session model") and
+  is no undo step, but a switch marks the project changed. The tab is **not available** (drawn
+  inactive, with a hover saying why; the clip opens on Piano and keeps its saved value) for a clip
+  whose rows are named notes (a Drum Kit's pads, `clap.note-name`): `piano_roll::scale_tab_available`.
+  The window opens centred on the clip's first notes on both tabs; a tab switch keeps the pitch at
+  the viewport's centre.
   The other editors label their name the same way (`automation_ui::CLIP_NAME_LABEL`,
   `AUTOMATION_NAME_LABEL`): the automation clip editor and the LFO-macher "Automation name"; the
   Groovebox "Clip name" (the clip Bake MIDI places, its hover says, the track's name while
