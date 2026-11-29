@@ -42,6 +42,11 @@ pub trait PlaybackSource {
     /// source returns `i64::MAX as usize` so a voice never finishes on
     /// length alone.
     fn len(&self) -> usize;
+    /// [`Self::len`] for a voice released at raw playhead `anchor`: a source that stops looping
+    /// on release ends at its Play End from there, however long the envelope's Release.
+    fn len_after_release(&self, _anchor: i64) -> usize {
+        self.len()
+    }
     /// One sample at integer frame `i`; out-of-range reads must return
     /// `0.0` (every kernel relies on that to fade at the boundary).
     /// `release_anchor` is the raw playhead index at the moment of
@@ -800,6 +805,14 @@ impl Voice {
         self.played_out(source_len) || self.past_end()
     }
 
+    /// [`Self::is_finished`] against what `source` lasts for this voice.
+    fn finished_in<S: PlaybackSource + ?Sized>(&self, source: &S) -> bool {
+        self.is_finished(match self.release_started_at {
+            Some(anchor) => source.len_after_release(anchor),
+            None => source.len(),
+        })
+    }
+
     /// Finished by the envelope, a fade-out or the source, whatever its own end.
     #[inline]
     fn played_out(&self, source_len: usize) -> bool {
@@ -877,7 +890,7 @@ impl Voice {
         let table = bank.map(|b| b.pick(cutoff_scale));
         let wait = self.take_wait(out.len());
         for slot in out[wait..].iter_mut() {
-            if self.is_finished(source.len()) {
+            if self.finished_in(source) {
                 break;
             }
             let raw = match (quality, table) {
@@ -928,7 +941,7 @@ impl Voice {
             self.expressions.begin_playing();
         }
         for i in wait..n {
-            if self.is_finished(left.len()) {
+            if self.finished_in(left) {
                 break;
             }
             let (mut raw_l, mut raw_r) = self.read_pair(left, right, quality, table, cutoff_scale);
@@ -1557,7 +1570,7 @@ impl VoicePool {
         for voice in &mut self.voices {
             voice.render(source, quality, self.sinc_bank.as_deref(), out);
         }
-        self.drop_finished(source.len(), None);
+        self.drop_finished(source, None);
     }
 
     /// [`Self::render`] that also appends `(note, note_id)` for every
@@ -1574,7 +1587,7 @@ impl VoicePool {
         for voice in &mut self.voices {
             voice.render(source, quality, self.sinc_bank.as_deref(), out);
         }
-        self.drop_finished(source.len(), Some(finished));
+        self.drop_finished(source, Some(finished));
     }
 
     /// Stereo [`Self::render`]; see [`Voice::render_stereo`].
@@ -1587,7 +1600,7 @@ impl VoicePool {
         out_r: &mut [f32],
     ) {
         self.render_voices_stereo(left, right, quality, out_l, out_r);
-        self.drop_finished(left.len(), None);
+        self.drop_finished(left, None);
     }
 
     /// Stereo counterpart of [`Self::render_and_collect_finished`].
@@ -1604,18 +1617,22 @@ impl VoicePool {
         finished: &mut Vec<(u8, i64)>,
     ) {
         self.render_voices_stereo(left, right, quality, out_l, out_r);
-        self.drop_finished(left.len(), Some(finished));
+        self.drop_finished(left, Some(finished));
     }
 
     /// Drops the voices that finished, appending each one's
     /// `(note, note_id)` to `finished` if given, and marks the others heard
     /// (every render ends here). Never allocates for the pool itself;
     /// `finished` grows only past its capacity.
-    fn drop_finished(&mut self, source_len: usize, mut finished: Option<&mut Vec<(u8, i64)>>) {
+    fn drop_finished<S: PlaybackSource + ?Sized>(
+        &mut self,
+        source: &S,
+        mut finished: Option<&mut Vec<(u8, i64)>>,
+    ) {
         let mut i = 0;
         while i < self.voices.len() {
             let v = &mut self.voices[i];
-            if v.is_finished(source_len) {
+            if v.finished_in(source) {
                 if let Some(finished) = finished.as_mut() {
                     finished.push((v.note, v.note_id));
                 }

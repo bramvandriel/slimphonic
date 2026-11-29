@@ -568,6 +568,18 @@ impl PlaybackSource for LoopedSampleSource<'_> {
         }
     }
 
+    fn len_after_release(&self, anchor: i64) -> usize {
+        match self.loop_settings.mode {
+            // Released, the read runs on linearly from the wrapped anchor: it ends where that
+            // run meets Play End.
+            LoopMode::UntilRelease => {
+                let end = self.loop_settings.play_end.min(self.asset.frame_count()) as i64;
+                (end + anchor - self.wrap_forward(anchor)).max(0) as usize
+            }
+            _ => self.len(),
+        }
+    }
+
     fn contiguous(
         &self,
         first: i64,

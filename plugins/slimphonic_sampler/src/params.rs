@@ -248,6 +248,18 @@ impl Params {
     pub(crate) fn start_delay_frames(&self, sample_rate: f64) -> usize {
         (self.start_delay.get().max(0.0) as f64 / 1000.0 * sample_rate).round() as usize
     }
+
+    /// Whether a note-off enters the envelope's Release: with the Envelope on, or with it off
+    /// on a Forward or Ping-Pong loop, which would otherwise never end. Off with Loop Off it
+    /// is a one-shot, and Until Release ends at Play End after the release instead.
+    pub(crate) fn note_off_releases(&self) -> bool {
+        self.envelope_active.get() >= 0.5
+            || matches!(
+                loop_mode_from_param(self.loop_mode.get()),
+                LoopMode::Forward | LoopMode::PingPong
+            )
+    }
+
     /// Slicer mode: a slice per key.
     pub(crate) fn slicer_mode(&self) -> bool {
         self.mode.get() >= 0.5
@@ -273,9 +285,9 @@ impl Params {
     /// (what the shared knob cluster assumes), converted here.
     pub(crate) fn envelope_params(&self) -> AdsrParams {
         if self.envelope_active.get() < 0.5 {
-            // Envelope off: near-instant attack, full sustain. Release is never
-            // reached (note-off is sent ungated), so a note-off can't choke the
-            // sample early; it plays to its end.
+            // Envelope off: near-instant attack, full sustain. A note-off enters the
+            // 5 ms Release only on a Forward or Ping-Pong loop (`note_off_releases`); a
+            // one-shot plays to its end.
             return AdsrParams {
                 delay_secs: 0.0,
                 fall: resampling::Fall::Linear,

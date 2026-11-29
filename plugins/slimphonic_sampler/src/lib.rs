@@ -715,6 +715,8 @@ mod loop_tests;
 #[cfg(test)]
 mod mirror_tests;
 #[cfg(test)]
+mod note_off_tests;
+#[cfg(test)]
 mod offline_first_frame_tests;
 #[cfg(test)]
 mod offline_wait_tests;

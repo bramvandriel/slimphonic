@@ -67,12 +67,11 @@ impl AudioState {
                 }
             }
             Pending::NoteOff(note) if params.slicer_mode() => self.slice_off(params, note),
-            // Ungated whenever Envelope is off, so a note-off never chokes the
-            // sample early; the release point is still recorded for
-            // `LoopMode::UntilRelease`.
+            // Ungated for an Envelope-off one-shot, so a note-off never chokes the sample
+            // early; the release point is still recorded for `LoopMode::UntilRelease`.
             Pending::NoteOff(note) => self
                 .voice_pool
-                .note_off_where(params.envelope_active.get() >= 0.5, addressed(note)),
+                .note_off_where(params.note_off_releases(), addressed(note)),
             // In Slicer mode no slice stops with a click (B23): the choke fades.
             Pending::Choke(note) if params.slicer_mode() => {
                 let frames = self.fade_frames(SLICE_FADE_OUT_SECS);

@@ -13,7 +13,7 @@ file; every file opens with what it owns and what it does not.
 |---|---|
 | `src/lib.rs` | `Shared`, `AudioState`, `process` (`event_walk`: events applied on their frame, rendered in between), `activate`/`reset`, latency, the extension lookup, the descriptor. Plugin-specific glue. |
 | `src/params.rs` | Param ids, the one `PARAM_SPECS` table, the `Params` atomics, `envelope_params`, value-to-enum conversions, `value_to_text`. |
-| `src/notes.rs` | `Pending` events, which voices an address names, `AudioState::apply` (note-on at a start frame, off, choke; in Slicer mode a key's slice with its end and fades, One-shot or Gate, Mono, and a choke that fades), a key's playback ratio, `NOTE_END` events. |
+| `src/notes.rs` | `Pending` events (a note-off enters the Release when the Envelope is on or the loop is Forward or Ping-Pong, `Params::note_off_releases`; an Envelope-off one-shot ignores it, and an Until Release voice plays on to Play End and ends there), which voices an address names, `AudioState::apply` (note-on at a start frame, off, choke; in Slicer mode a key's slice with its end and fades, One-shot or Gate, Mono, and a choke that fades), a key's playback ratio, `NOTE_END` events. |
 | `src/note_names.rs` | `clap.note-name`: "Slice 1" .. "Slice N" on the keys that hold a slice in Slicer mode, none in Playback; the host's `changed` once per change of the named keys. |
 | `src/regions.rs` | Marker params as fractions of the playing sample, its own length L (`sample_frames`; a mirrored asset is 2L), the play region and loop in frames (`markers`, `loop_settings`, Slicer's none while a slice voice still fades after the switch to Playback), a slice's span (a reversed one in the mirror), `max_crossfade_len`. |
 | `src/render.rs` | `render_segment`: every voice from the installed asset, band-limited copies on the cubic path. |
@@ -26,6 +26,7 @@ file; every file opens with what it owns and what it does not.
 | `src/ports.rs` | `clap.audio-ports`, `clap.note-ports`. |
 | `src/playhead.rs` | `com.slimphonic.sampler.playhead`, the panel's playhead fraction (a mirror frame f read as 2L - f). |
 | `src/*_tests.rs` | Tests, one file per concern; each opens with `use super::*;` (the crate root). |
+| `src/note_off_tests.rs` | Tests: the note-off for every Envelope switch and Loop Mode, a note shorter and longer than a block. |
 | `src/slices_tests.rs` | Tests: the slice table as state, the extension, the four Slicer params. |
 | `src/slicing_tests.rs` | Tests: resolving where the sample arrives, the detector's two ways in, the base key, the zero-crossing snap, generations (C1), Sensitivity on a break. |
 | `src/slice_play_tests.rs` | Tests: slice playback, and Playback mode pinned bit for bit (`playback_mode_renders_bit_for_bit_as_before_slice_playback`). |

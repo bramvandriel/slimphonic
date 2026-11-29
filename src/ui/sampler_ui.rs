@@ -1044,8 +1044,9 @@ fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) 
             }
             switch.on_hover_text(
                 "Enables AHDSR envelope shaping; off plays the entire sample at full level \
-                 regardless of the AHDSR knobs, ignoring note-off (a MIDI note stopping never \
-                 chokes it early)",
+                 regardless of the AHDSR knobs: a note-off never chokes it early, except that a \
+                 Forward or Ping-Pong loop fades out at note-off, and Until Release plays on \
+                 to Play End",
             );
             rect
         }
