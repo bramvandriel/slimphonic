@@ -2,6 +2,7 @@
 //! load a CLAP/VST3 instrument or effect, change an instrument, and the
 //! instrument-editor GUI lifecycle.
 
+use crate::app_state::new_id;
 use crate::app_state::{EditorFocus, StateOwner};
 use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};
@@ -1805,7 +1806,7 @@ impl SlimphonicApp {
     /// A new empty track named exactly `name`; the primitive `add_track`,
     /// project-open and undo restore build on.
     pub(crate) fn add_track_with_name(&mut self, name: String) -> usize {
-        let id = self.ids.fresh(crate::app_state::IdKind::Track);
+        let id = new_id();
         self.add_track_with_id(name, id)
     }
 

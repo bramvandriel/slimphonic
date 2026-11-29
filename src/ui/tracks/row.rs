@@ -100,9 +100,6 @@ pub(super) struct RowCtx<'a> {
     /// A drag of one placement of a selected set: the set, and the beats
     /// the pane worked out this frame that every member moves by.
     pub set_drag: Option<(&'a crate::app_clips::SetDragPlan, f32)>,
-    pub next_midi_instance_id: u64,
-    pub next_sample_instance_id: u64,
-    pub next_automation_instance_id: u64,
     pub automation_target_params: &'a [parameters::Parameter],
     pub last_touched_target: Option<&'a (parameters::ParameterId, String)>,
     /// Recent touches, newest first, unfiltered (the picker narrows them).

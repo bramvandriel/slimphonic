@@ -347,11 +347,14 @@ fn a_midi_clip_and_an_automation_clip_with_one_number_keep_their_own_typing() {
     let EditorWindow::PianoRoll(midi_id) = rig.window else {
         unreachable!()
     };
-    let automation_id = rig.other;
-    assert_eq!(
-        midi_id, automation_id,
-        "both counters start at the same number"
-    );
+    // Ids are drawn from one source, so the two kinds only share a number by hand.
+    let automation_id = midi_id;
+    rig.app
+        .automation_library
+        .iter_mut()
+        .find(|c| c.id == rig.other)
+        .expect("the other editor's clip")
+        .id = automation_id;
     rig.type_into_field(" x");
     let typed = TypedNames::new(&rig.ctx);
     assert_eq!(typed.take(EditorWindow::Automation(automation_id)), None);

@@ -4,6 +4,7 @@
 //! It also publishes the Buses to the engine (`sync_hardware_buses`): an Audio Output Bus gets
 //! extra-output slots, a MIDI Output Bus a note sender, an Input Bus an input binding.
 
+use crate::app_state::new_id;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -1439,7 +1440,7 @@ impl SlimphonicApp {
             return Some(self.tracks[idx].id);
         }
         let send = bus.sends_to_hardware();
-        let id = self.ids.fresh(crate::app_state::IdKind::Track);
+        let id = new_id();
         let mut order = self.track_order();
         let subtree = crate::track_hierarchy::subtree(&self.tracks, bus_id);
         let at = order

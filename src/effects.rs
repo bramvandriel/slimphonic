@@ -893,7 +893,7 @@ pub struct EffectSlot {
 
 /// An id no slot has: for a copy built through `rebuild_effect_slot`.
 pub fn fresh_effect_id() -> u64 {
-    crate::app_state::fresh_id(crate::app_state::IdKind::Effect)
+    crate::app_state::new_id()
 }
 
 /// `EffectSlot::own_bypass` when the plugin has none.

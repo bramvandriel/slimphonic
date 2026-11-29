@@ -107,8 +107,6 @@ fn two_sessions_opening_one_project_make_ids_that_differ_from_each_other_and_the
                     .into_iter()
                     .filter(|id| !loaded.contains(id)),
             );
-            // The other machine starts without this one's ids in memory.
-            session.ids.reset();
         }
         assert_eq!(
             made.len(),
@@ -267,7 +265,7 @@ fn undo_and_redo_of_adding_a_track_a_clip_and_an_effect_restore_the_same_ids() {
 }
 
 #[test]
-fn a_new_tracks_default_name_is_a_small_human_number_not_its_id() {
+fn a_new_track_midi_clip_and_automation_clip_get_small_human_numbers_not_their_ids() {
     crate::settings::with_temp_config_home(|| {
         crate::app_state::use_random_ids_on_this_thread();
         let mut app = new_app();
@@ -283,5 +281,51 @@ fn a_new_tracks_default_name_is_a_small_human_number_not_its_id() {
             );
         }
         assert_ne!(app.tracks[first].name, app.tracks[second].name);
+        let midi = app.create_midi_clip(Some(first));
+        let a = app.push_library_automation_clip(Vec::new(), 4.0);
+        let b = app.push_library_automation_clip(Vec::new(), 4.0);
+        let name = |id: u64| {
+            app.automation_library
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .name
+                .clone()
+        };
+        assert_eq!(
+            (name(a).as_str(), name(b).as_str()),
+            ("Automation 1", "Automation 2")
+        );
+        let midi_name = &app.midi_library.iter().find(|c| c.id == midi).unwrap().name;
+        assert!(!midi_name.contains(&midi.to_string()), "{midi_name}");
+    });
+}
+
+#[test]
+fn new_open_and_revert_refuse_while_a_take_records_so_it_is_never_placed_on_the_next_song() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = Dir::new("recording_blocks");
+        let mut app = project_with_one_of_each();
+        save(&mut app, &dir);
+        let ids = all_ids(&app);
+        app.recording = true;
+
+        assert_eq!(
+            app.open_project(dir.0.clone()),
+            Err("Stop recording first.".to_string())
+        );
+        let version = app.list_versions().remove(0);
+        assert!(app.revert_to(&version).is_err());
+        app.file_new();
+        assert!(!app.dialogs.new_project_dialog_open);
+        assert_eq!(all_ids(&app), ids, "the song being left is untouched");
+
+        app.recording = false;
+        open_in(&mut app, &dir);
+        assert_eq!(
+            all_ids(&app),
+            ids,
+            "open works again once recording stopped"
+        );
     });
 }

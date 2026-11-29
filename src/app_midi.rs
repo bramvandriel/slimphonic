@@ -1,11 +1,10 @@
 //! MIDI clip/instance lifecycle: create, import, rename, clone, delete,
 //! place, move and remove `midi_clip::MidiClip`/`MidiClipInstance`.
 
-use crate::app_state::IdKind;
+use crate::app_state::new_id;
 use crate::lane_owner::LaneOwner;
 use crate::names::make_unique_name;
 use crate::time_signature::TimeSignature;
-use crate::ClipKind;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -538,7 +537,7 @@ impl SlimphonicApp {
         self.close_editor();
         self.push_app_undo();
         let name = default_midi_clip_name(&self.tracks, &self.midi_library, source_track);
-        let id = self.ids.fresh(IdKind::Clip(ClipKind::Midi));
+        let id = new_id();
         let mut clip = midi_clip::MidiClip::new(id, name);
         clip.discard_if_closed_empty = true;
         clip.name_needs_focus = true;
@@ -651,7 +650,7 @@ impl SlimphonicApp {
     ) -> u64 {
         let name = make_unique_name(&name, |n| self.midi_library.iter().any(|c| c.name == n))
             .unwrap_or(name);
-        let id = self.ids.fresh(IdKind::Clip(ClipKind::Midi));
+        let id = new_id();
         let mut clip = midi_clip::MidiClip::new(id, name);
         for (i, n) in notes.iter_mut().enumerate() {
             n.id = i as u64 + 1;
@@ -856,7 +855,7 @@ impl SlimphonicApp {
         name: String,
     ) -> Option<u64> {
         let source = self.midi_library.iter().find(|c| c.id == midi_id)?;
-        let id = self.ids.fresh(IdKind::Clip(ClipKind::Midi));
+        let id = new_id();
         let mut clip = midi_clip::MidiClip::new(id, name);
         // Before `generator` is set: the guard on a generator clip's notes
         // would refuse the copy, which is right for every later writer.
@@ -913,7 +912,7 @@ impl SlimphonicApp {
             .map(|n| format!("{} {n}", kind.default_name()))
             .find(|candidate| self.midi_library.iter().all(|c| &c.name != candidate))
             .expect("an unbounded counter always finds a free name");
-        let id = self.ids.fresh(IdKind::Clip(ClipKind::Midi));
+        let id = new_id();
         let mut clip = midi_clip::MidiClip::new(id, name);
         clip.show_piano_roll = false;
         clip.generator = Some(generator);
@@ -1090,7 +1089,7 @@ impl SlimphonicApp {
         }
         let start_beat = start_beat.max(0.0);
         self.push_app_undo();
-        let id = self.ids.fresh(IdKind::Instance(ClipKind::Midi));
+        let id = new_id();
         if let Some(track) = self.tracks.get_mut(track_idx) {
             track.midi_instances.push(MidiClipInstance {
                 id,
@@ -1142,7 +1141,6 @@ impl SlimphonicApp {
     ) {
         self.finish_duplicate_placed_clip(
             Self::midi_instances_mut,
-            ClipKind::Midi,
             &LaneOwner::Track(track_idx),
             new_id,
             dup,
@@ -1286,7 +1284,7 @@ mod midi_instance_placement_tests {
 
         let mut dup = original.clone();
         dup.trim_start = 0.5; // as if the user had trimmed it before Ctrl+dragging a copy
-        let new_id = app.ids.peek(IdKind::Instance(ClipKind::Midi));
+        let new_id = new_id();
         app.finish_duplicate_midi_instance(idx, new_id, dup);
 
         assert_eq!(
@@ -1309,10 +1307,6 @@ mod midi_instance_placement_tests {
         assert_eq!(copy.midi_id, original.midi_id);
         assert_eq!(copy.start_beat, original.start_beat);
         assert_eq!(copy.trim_start, 0.5);
-        assert!(
-            app.ids.peek(IdKind::Instance(ClipKind::Midi)) != new_id,
-            "the predicted id is taken: the next placement gets another"
-        );
     }
 
     /// `song_length_bars` falls back to `TIMELINE_BARS` for an empty song

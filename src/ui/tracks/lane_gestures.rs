@@ -755,8 +755,7 @@ pub(super) fn lane_drag_start(
 }
 
 /// A body press on a clip: the cross-track drag starts (with the copy modifier, of a fresh
-/// copy whose id is predicted here, since the row loop's borrow of `self.tracks` rules out a
-/// method on the app; a selected set copies every member).
+/// copy whose id is drawn here, once, at the press; a selected set copies every member).
 pub(super) fn start_body_drag(
     i: usize,
     track: &Track,
@@ -769,18 +768,12 @@ pub(super) fn start_body_drag(
     let mut instance_id = id;
     if copy {
         let pressed = crate::app_clips::SelectedClipInstance::on_track(track.id, lane_kind, id);
-        let predicted = match lane_kind {
-            ClipKind::Midi => row.next_midi_instance_id,
-            ClipKind::Sample => row.next_sample_instance_id,
-            ClipKind::Automation => row.next_automation_instance_id,
-        };
         if row.selected_instance.len() >= 2 && row.selected_instance.contains(&pressed) {
-            // Every selected clip is copied once the actions apply; the pressed
-            // clip's copy gets the first id.
-            instance_id = predicted;
+            // Every selected clip is copied once the actions apply, and the drag then
+            // carries the pressed clip's copy.
             row.actions.duplicate_set_to_create = Some(pressed);
         } else if let Some(copy) = track.clip_instance_copy(lane_kind, id) {
-            instance_id = predicted;
+            instance_id = crate::app_state::new_id();
             row.actions.duplicate_to_create = Some((i, instance_id, copy));
         }
     }

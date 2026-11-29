@@ -493,14 +493,10 @@ impl PlacedClipsRig {
         lit
     }
 
-    /// Every instance id handed out so far, of any kind: a copy made at a
-    /// press advances it, and taking the copy back leaves it advanced.
+    /// Every id handed out so far: a copy made at a press advances it, and taking the copy
+    /// back leaves it advanced.
     fn ids_handed_out(&self) -> u64 {
-        use crate::app_state::IdKind;
-        [ClipKind::Midi, ClipKind::Sample, ClipKind::Automation]
-            .into_iter()
-            .map(|kind| self.app.ids.made(IdKind::Instance(kind)))
-            .sum()
+        crate::app_state::test_ids_made()
     }
 
     /// Well below the "+ Add" row, right of the separator, at beat 6.

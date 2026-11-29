@@ -697,11 +697,10 @@ impl SlimphonicApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_state::IdKind;
+    use crate::app_state::new_id;
     use crate::audio_backend::fake::{FakeBackend, FakeDriver};
     use crate::instrument::Instrument;
     use crate::midi::DeviceId;
-    use crate::ClipKind;
     use crate::{InstrumentKind, MidiClipInstance, RouteTarget, Selection};
     use eframe::egui;
     use std::path::Path;
@@ -967,7 +966,7 @@ mod tests {
         r.app.tracks[r.idx].midi_instances.clear();
         let old = r.dir.join("old.wav");
         std::fs::write(&old, b"").unwrap();
-        let sample_id = r.app.ids.fresh(IdKind::Clip(ClipKind::Sample));
+        let sample_id = new_id();
         r.app.sample_library.push(crate::SampleLibraryClip {
             id: sample_id,
             name: "old".to_string(),

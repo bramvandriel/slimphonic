@@ -1,7 +1,7 @@
 //! Project file I/O (new/open/save) plus the sample-folder housekeeping
 //! that runs as part of saving.
 
-use crate::app_state::{AutosaveState, IdKind, LoadedIds, SaveTier, Severity, StateOwner};
+use crate::app_state::{new_id, AutosaveState, SaveTier, Severity, StateOwner};
 use crate::app_undo::RemovedEffect;
 use crate::lane_owner::LaneOwner;
 use crate::load_safety::LoadWarnings;
@@ -12,7 +12,6 @@ use crate::platform::fs::Durability;
 use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::time_signature::TimeSignature;
-use crate::ClipKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -204,6 +203,12 @@ impl PlacementAudit {
 /// One beat value of a placement: finite and within `lo..=MAX_PLACEMENT_BEATS`.
 /// The largest id Slimphonic ever writes: ids stay exact in an `f64` and `+ 1` never wraps.
 const MAX_SAVED_ID: u64 = 1 << 53;
+
+/// The id a loaded placement or effect slot keeps: as saved, unless an earlier one of the
+/// file took it (a hand-edited file) or the file has none.
+fn adopt_id(saved: Option<u64>, taken: &mut std::collections::HashSet<u64>) -> u64 {
+    saved.filter(|id| taken.insert(*id)).unwrap_or_else(new_id)
+}
 
 /// Refuses a project file holding an id above `MAX_SAVED_ID` (in any key named `id` or
 /// ending in `_id`): Slimphonic never writes one, and remapping ids through every reference
@@ -678,11 +683,13 @@ fn source_is_missing(path: &Path, owner: &str) -> bool {
 type SavedBases = (Vec<effects::EffectControl>, Vec<(String, f32)>);
 
 impl SlimphonicApp {
-    /// Why Save As can't run now, if it can't: a take's file lives in the hidden folder an
-    /// unsaved project's Save As deletes, and a take still being written keeps writing there.
-    pub(crate) fn save_as_blocked_reason(&self) -> Option<&'static str> {
-        (self.recording || !self.takes.active_takes.is_empty())
-            .then_some("Stop recording before Save As.")
+    /// Why Save As, New, Open and Revert can't run now, if they can't: a take's file lives in
+    /// the hidden folder an unsaved project's Save As deletes, a take still being written keeps
+    /// writing there, and a take is placed on its track by id once it is finished, so it must
+    /// finish in the project it was made in.
+    pub(crate) fn recording_blocks_reason(&self) -> Option<&'static str> {
+        (self.recording || !self.takes.active_takes.is_empty() || !self.takes.midi_takes.is_empty())
+            .then_some("Stop recording first.")
     }
 
     /// Saves everything currently open into `dir` and makes it this
@@ -690,7 +697,7 @@ impl SlimphonicApp {
     /// Refuses a folder that has anything in it (unless it is this project's own), so a
     /// Save As can never overwrite or mix with another project. `Ok` as for `save_project`.
     pub(crate) fn save_project_as(&mut self, dir: PathBuf) -> Result<Option<String>, String> {
-        if let Some(reason) = self.save_as_blocked_reason() {
+        if let Some(reason) = self.recording_blocks_reason() {
             return Err(reason.to_string());
         }
         let is_current = self.save.home.saved() == Some(dir.as_path());
@@ -768,6 +775,10 @@ impl SlimphonicApp {
             }
         }
         self.clear_master_chain();
+        // The Buses of the song left are gone from the engine: publishing now leaves the
+        // published record as an empty song's, so a re-opened or reverted song (same ids, same
+        // hardware) publishes to its new tracks too.
+        self.publish_hardware();
         // By id: a removal still pending from the old project must not
         // reach a loaded track.
         self.pending_track_removal.clear();
@@ -781,6 +792,18 @@ impl SlimphonicApp {
         self.clip_selection.clear();
         self.clip_clipboard.clear();
         self.loaded_clip = None;
+        // Ids are kept across an open, so whatever is keyed by one would meet the new song's.
+        self.piano_roll_windows = Default::default();
+        self.effects_pane_track_id = None;
+        self.selected_effect_slot = None;
+        self.takes.takes_held_off.clear();
+        self.takes.input_losses_seen.clear();
+        self.takes.midi_held_before.clear();
+        self.renames.track_rename = Default::default();
+        self.renames.track_rename_group.clear();
+        self.renames.midi_rename = Default::default();
+        self.renames.automation_rename = Default::default();
+        self.renames.clip_rename = Default::default();
         self.last_touched_parameter = None;
         self.recent_touches = Default::default();
         self.plugin_file_copies.clear();
@@ -807,8 +830,6 @@ impl SlimphonicApp {
         self.leave_safe_mode();
         self.clear_previous_project();
         self.purge_parked_samples();
-        // Open raises these above the loaded ids; a blank project starts over.
-        self.ids.reset();
         self.undo.undo_stack.clear();
         self.undo.redo_stack.clear();
         self.project_name = "Untitled Project".to_string();
@@ -842,6 +863,9 @@ impl SlimphonicApp {
     /// taking the process down (the validation and warning-collection
     /// below is still the primary defense against a malformed project).
     pub(crate) fn open_project(&mut self, dir: PathBuf) -> Result<(), String> {
+        if let Some(reason) = self.recording_blocks_reason() {
+            return Err(reason.to_string());
+        }
         self.leave_safe_mode();
         self.open_project_keeping_safe_mode(dir)
     }
@@ -889,7 +913,7 @@ impl SlimphonicApp {
         // just the last one (see load_safety.rs's own doc comment).
         let mut warnings = LoadWarnings::default();
         let mut audit = PlacementAudit::default();
-        let mut loaded_ids = LoadedIds::default();
+        let mut taken_ids = std::collections::HashSet::new();
 
         self.clear_previous_project();
         let tracked = self.save.parked_samples.len();
@@ -957,7 +981,6 @@ impl SlimphonicApp {
         self.master_pan = project_file.master_pan;
 
         for mld in project_file.midi_library {
-            self.ids.claim(IdKind::Clip(ClipKind::Midi), mld.id);
             let abs = dir.join(&mld.midi_file);
             let automation_lanes_data = mld.automation_lanes;
             let note_expressions_data = mld.note_expressions;
@@ -1037,13 +1060,7 @@ impl SlimphonicApp {
                                 &mut audit,
                                 &what,
                             )?;
-                            let id = loaded_ids.adopt(
-                                &self.ids,
-                                IdKind::Instance(ClipKind::Automation),
-                                ad.id,
-                                &what,
-                                &mut warnings,
-                            );
+                            let id = adopt_id(ad.id, &mut taken_ids);
                             Some(AutomationClipInstance {
                                 id,
                                 clip_id: ad.clip_id,
@@ -1084,7 +1101,6 @@ impl SlimphonicApp {
         }
 
         for sld in project_file.sample_library {
-            self.ids.claim(IdKind::Clip(ClipKind::Sample), sld.id);
             let abs_path = dir.join(sld.path);
             let color_override = color_from_data(sld.color, &sld.name, &mut warnings);
             let tempo_bpm = match sld.tempo_bpm {
@@ -1138,7 +1154,6 @@ impl SlimphonicApp {
         }
 
         for ald in project_file.automation_library {
-            self.ids.claim(IdKind::Clip(ClipKind::Automation), ald.id);
             let domain = ald
                 .domain
                 .as_deref()
@@ -1283,13 +1298,16 @@ impl SlimphonicApp {
 
         for td in project_file.tracks {
             let audio_input_data = td.audio_input;
-            let id = loaded_ids.adopt(
-                &self.ids,
-                IdKind::Track,
-                Some(td.id),
-                &format!("track {}", pending_hierarchy.len() + 1),
-                &mut warnings,
-            );
+            let id = if track_ids.contains_key(&td.id) {
+                warnings.push(format!(
+                    "track {}: its id {} was already taken by another track; references to it go to the first",
+                    pending_hierarchy.len() + 1,
+                    td.id
+                ));
+                new_id()
+            } else {
+                td.id
+            };
             let idx = self.add_track_with_id(td.name, id);
             track_ids.entry(td.id).or_insert(id);
             pending_hierarchy.push((idx, td.parent_id, td.linked_to));
@@ -1521,13 +1539,7 @@ impl SlimphonicApp {
                 else {
                     continue;
                 };
-                let id = loaded_ids.adopt(
-                    &self.ids,
-                    IdKind::Instance(ClipKind::Midi),
-                    mid.id,
-                    &format!("track {}, MIDI clip placement", idx + 1),
-                    &mut warnings,
-                );
+                let id = adopt_id(mid.id, &mut taken_ids);
                 track.midi_instances.push(MidiClipInstance {
                     id,
                     midi_id: mid.midi_id,
@@ -1557,13 +1569,7 @@ impl SlimphonicApp {
                 else {
                     continue;
                 };
-                let id = loaded_ids.adopt(
-                    &self.ids,
-                    IdKind::Instance(ClipKind::Sample),
-                    sd.id,
-                    &format!("track {}, sample clip placement", idx + 1),
-                    &mut warnings,
-                );
+                let id = adopt_id(sd.id, &mut taken_ids);
                 let (fade_in, fade_out, gain_db, invalid) = sample_clip_fields_from_data(&sd);
                 invalid_clip_fields += usize::from(invalid);
                 let (stretch, repaired) = stretch_from_data(sd.stretch);
@@ -1615,13 +1621,7 @@ impl SlimphonicApp {
                 else {
                     continue;
                 };
-                let id = loaded_ids.adopt(
-                    &self.ids,
-                    IdKind::Instance(ClipKind::Automation),
-                    ad.id,
-                    &format!("track {}, automation clip placement", idx + 1),
-                    &mut warnings,
-                );
+                let id = adopt_id(ad.id, &mut taken_ids);
                 track.automation_instances.push(AutomationClipInstance {
                     id,
                     clip_id: ad.clip_id,
@@ -1647,13 +1647,7 @@ impl SlimphonicApp {
                     };
                     chain.set_enabled(!off);
                     for effect_data in slots {
-                        let id = loaded_ids.adopt(
-                            &self.ids,
-                            IdKind::Effect,
-                            effect_data.id,
-                            &format!("effect {}", effect_data.plugin.display_name),
-                            &mut warnings,
-                        );
+                        let id = adopt_id(effect_data.id, &mut taken_ids);
                         let Some(slot) = self.load_effect_onto_chain(
                             chain,
                             effect_data,
@@ -1751,13 +1745,7 @@ impl SlimphonicApp {
             let master_effects = audio.master_effects.clone();
             master_effects.set_enabled(!project_file.master_effects_off);
             for effect_data in &project_file.master_effects {
-                let id = loaded_ids.adopt(
-                    &self.ids,
-                    IdKind::Effect,
-                    effect_data.id,
-                    &format!("master effect {}", effect_data.plugin.display_name),
-                    &mut warnings,
-                );
+                let id = adopt_id(effect_data.id, &mut taken_ids);
                 if let Some(slot) = self.load_effect_onto_chain(
                     &master_effects,
                     effect_data,
@@ -1951,7 +1939,7 @@ impl SlimphonicApp {
 
         self.load_tempo_row(
             project_file.tempo_row,
-            &mut loaded_ids,
+            &mut taken_ids,
             &mut warnings,
             &mut audit,
         );
@@ -1996,7 +1984,7 @@ impl SlimphonicApp {
     fn load_tempo_row(
         &mut self,
         data: Option<project::TempoRowData>,
-        loaded_ids: &mut LoadedIds,
+        taken_ids: &mut std::collections::HashSet<u64>,
         warnings: &mut LoadWarnings,
         audit: &mut PlacementAudit,
     ) {
@@ -2023,13 +2011,7 @@ impl SlimphonicApp {
             let Some(placement) = placement_from_data(ad.placement, warnings, audit, &what) else {
                 continue;
             };
-            let id = loaded_ids.adopt(
-                &self.ids,
-                IdKind::Instance(ClipKind::Automation),
-                ad.id,
-                &what,
-                warnings,
-            );
+            let id = adopt_id(ad.id, taken_ids);
             self.tempo_row.instances.push(AutomationClipInstance {
                 id,
                 clip_id: ad.clip_id,

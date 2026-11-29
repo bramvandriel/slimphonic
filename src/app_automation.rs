@@ -2,14 +2,13 @@
 //! (track-bound clips and a MIDI clip's clip-bound lanes), plus resolving
 //! both into the audio thread's flattened shapes every frame.
 
-use crate::app_state::IdKind;
+use crate::app_state::new_id;
 use crate::automation::{ClipDomain, ClipMode};
 use crate::editor_window::EditorWindow;
 use crate::lane_owner::LaneOwner;
 use crate::names::make_unique_name;
 use crate::ui::automation_ui;
 use crate::ui::tracks::{AutomationPointEdit, EraserHit, LaneAction};
-use crate::ClipKind;
 use crate::{
     automation, midi_clip, AutomationClipInstance, ClipRef, DragPayload, SlimphonicApp, TrackKind,
 };
@@ -34,6 +33,14 @@ impl SlimphonicApp {
         id
     }
 
+    /// "`prefix` 1", "`prefix` 2", ...: the first name no library automation clip has.
+    fn free_library_name(&self, prefix: &str) -> String {
+        (1u32..)
+            .map(|n| format!("{prefix} {n}"))
+            .find(|candidate| self.automation_library.iter().all(|c| &c.name != candidate))
+            .expect("an unbounded counter always finds a free name")
+    }
+
     /// A new library automation clip, editor closed. `points` must satisfy
     /// the library invariant (first at 0, last at `length_beats`); empty
     /// means the default flat line at 0%. Returns its id.
@@ -42,12 +49,9 @@ impl SlimphonicApp {
         points: Vec<automation::AutomationPoint>,
         length_beats: f32,
     ) -> u64 {
-        let id = self.ids.fresh(IdKind::Clip(ClipKind::Automation));
-        let mut clip = automation::AutomationLibraryClip::new(
-            id,
-            format!("Automation {}", id + 1),
-            length_beats,
-        );
+        let id = new_id();
+        let name = self.free_library_name("Automation");
+        let mut clip = automation::AutomationLibraryClip::new(id, name, length_beats);
         if !points.is_empty() {
             clip.next_point_id = points.iter().map(|p| p.id).max().unwrap_or(0) + 1;
             clip.points = points;
@@ -63,11 +67,8 @@ impl SlimphonicApp {
         &mut self,
         lfo: automation::lfo::LfoGenerator,
     ) -> u64 {
-        let id = self.ids.fresh(IdKind::Clip(ClipKind::Automation));
-        let name = (1u32..)
-            .map(|n| format!("LFO-macher {n}"))
-            .find(|candidate| self.automation_library.iter().all(|c| &c.name != candidate))
-            .expect("an unbounded counter always finds a free name");
+        let id = new_id();
+        let name = self.free_library_name("LFO-macher");
         let bar_beats = self.bar_beats();
         let mut clip = automation::AutomationLibraryClip::new_generated(id, name, lfo, bar_beats);
         // Drawn this frame already, before the next tempo pass.
@@ -329,7 +330,7 @@ impl SlimphonicApp {
     ) {
         // No editor opens: it would close the piano roll this lane lives in.
         let clip_id = self.push_library_automation_clip(Vec::new(), length_beats);
-        let instance_id = self.ids.fresh(IdKind::Instance(ClipKind::Automation));
+        let instance_id = new_id();
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
             let lane = clip.lane_mut_or_insert(target);
             lane.instances.push(AutomationClipInstance {
@@ -489,7 +490,7 @@ impl SlimphonicApp {
                 .flatten();
             match dup {
                 Some(dup) => {
-                    let new_id = self.ids.peek(IdKind::Instance(ClipKind::Automation));
+                    let new_id = new_id();
                     self.finish_duplicate_automation_instance(owner, new_id, dup);
                 }
                 None => self.push_app_undo(),
@@ -897,13 +898,7 @@ impl SlimphonicApp {
         new_id: u64,
         dup: AutomationClipInstance,
     ) {
-        self.finish_duplicate_placed_clip(
-            Self::instances_mut,
-            ClipKind::Automation,
-            owner,
-            new_id,
-            dup,
-        );
+        self.finish_duplicate_placed_clip(Self::instances_mut, owner, new_id, dup);
     }
 
     /// Removes one placement; the library clip is untouched.

@@ -4,7 +4,7 @@
 //! draws it and returns them).
 
 use crate::app_clips::SelectedClipInstance;
-use crate::app_state::IdKind;
+use crate::app_state::new_id;
 use crate::automation::tempo::{self, PlacedTempoRow};
 use crate::automation::{AutomationPoint, ClipDomain, ClipMode, PlacedAutomationClip};
 use crate::clip_placement::Placement;
@@ -513,7 +513,7 @@ impl SlimphonicApp {
         if !self.clip_fits(ClipRef::Automation(clip_id), owner) {
             return false;
         }
-        let id = self.ids.fresh(IdKind::Instance(ClipKind::Automation));
+        let id = new_id();
         let Some(list) = self.instances_mut(owner) else {
             return false;
         };

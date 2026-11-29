@@ -4,7 +4,7 @@
 //! automation curve, so a frequency knob sweeps equal octaves per step.
 //! The pure parts are `midi_links.rs`.
 
-use crate::app_state::IdKind;
+use crate::app_state::new_id;
 use crate::automation::{self, SpanEdit, SpanInstance};
 use crate::clip_placement::{Placement, PlacementLength};
 use crate::effects::EffectControl;
@@ -12,7 +12,6 @@ use crate::midi_links::{
     clamp_delta, percent_for_absolute, step_percent, ControllerLink, LastMovedCc, LinkMode,
 };
 use crate::parameters::{self, LastTouchedParameter, ParameterId, ParameterOwner};
-use crate::ClipKind;
 use crate::{AutomationClipInstance, SlimphonicApp, TrackKind};
 
 /// One linked knob's moves during the running take (Latch, plan 5.4): kept
@@ -547,7 +546,7 @@ impl SlimphonicApp {
                     trim_start,
                     length,
                 } => {
-                    let id = self.ids.fresh(IdKind::Instance(ClipKind::Automation));
+                    let id = new_id();
                     self.tracks[track_idx]
                         .automation_instances
                         .push(AutomationClipInstance {

@@ -393,3 +393,95 @@ fn a_stale_child_is_unlinked_on_load_with_a_line_and_lanes_are_left_alone() {
         );
     });
 }
+
+/// No MIDI port exists in a test: an idle run stands in for the opened one.
+fn open_midi_port(app: &mut SlimphonicApp, bus: u64) {
+    let queue = Arc::new(crate::midi::note_sender::NoteOutQueue::new());
+    app.hardware_buses.midi_runs.insert(
+        bus,
+        crate::app_state::MidiOutRun {
+            port: DeviceId::new("synth"),
+            sender: crate::midi::note_sender::NoteSender::idle_for_test(queue.clone()),
+            queue,
+        },
+    );
+}
+
+/// A saved song with an Audio Output Bus and a MIDI Output Bus, both published to the engine:
+/// `(app, audio bus id, MIDI bus id)`.
+fn app_with_both_output_buses(dir: &TempDir) -> (SlimphonicApp, u64, u64) {
+    use crate::ui::bus_window::BusAction;
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut output_bus = |signal, port| {
+        let idx = app.add_track(InstrumentKind::Bus);
+        let id = app.tracks[idx].id;
+        app.apply_bus_action(id, BusAction::SetKind(Some(HardwareKind::Output)));
+        app.apply_bus_action(id, BusAction::SetSignal(signal));
+        app.apply_bus_action(id, BusAction::SetPort(Some(port)));
+        id
+    };
+    let audio = output_bus(
+        Signal::Audio,
+        PortPick::Audio {
+            device: "Card".into(),
+            ports: vec!["Card:playback_3".into()],
+        },
+    );
+    let midi = output_bus(
+        Signal::Midi,
+        PortPick::Midi {
+            id: DeviceId::new("synth"),
+            channel: 1,
+        },
+    );
+    open_midi_port(&mut app, midi);
+    app.publish_hardware();
+    app.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
+    app.save_project(crate::app_state::SaveTier::Manual)
+        .expect("save");
+    (app, audio, midi)
+}
+
+/// Each Bus's engine handle has its hardware output and its MIDI target.
+fn assert_buses_reach_the_engine(app: &SlimphonicApp, audio: u64, midi: u64, when: &str) {
+    let handle = |id: u64| {
+        app.tracks
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .track
+            .clone()
+    };
+    let (out, _) = handle(audio).hardware_targets();
+    assert!(
+        out.is_some(),
+        "{when}: the Audio Output Bus has no hardware output"
+    );
+    let (_, target) = handle(midi).hardware_targets();
+    assert!(target, "{when}: the MIDI Output Bus has no MIDI target");
+}
+
+#[test]
+fn reopening_the_same_song_publishes_its_hardware_buses_to_the_new_tracks() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TempDir::new("reopen_publish");
+        let (mut app, audio, midi) = app_with_both_output_buses(&dir);
+        app.open_project(dir.0.clone()).expect("opens");
+        open_midi_port(&mut app, midi);
+        app.sync_hardware_buses();
+        assert_buses_reach_the_engine(&app, audio, midi, "after reopening");
+    });
+}
+
+#[test]
+fn reverting_publishes_the_hardware_buses_to_the_new_tracks() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = TempDir::new("revert_publish");
+        let (mut app, audio, midi) = app_with_both_output_buses(&dir);
+        let version = app.list_versions().remove(0);
+        app.revert_to(&version).expect("reverts");
+        open_midi_port(&mut app, midi);
+        app.sync_hardware_buses();
+        assert_buses_reach_the_engine(&app, audio, midi, "after Revert");
+    });
+}

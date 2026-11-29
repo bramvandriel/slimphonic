@@ -329,6 +329,9 @@ impl SlimphonicApp {
     /// File > Revert to...: keeps the current state as a manual version, puts `version`'s files
     /// over the folder and reopens it.
     pub(crate) fn revert_to(&mut self, version: &Version) -> Result<(), String> {
+        if let Some(reason) = self.recording_blocks_reason() {
+            return Err(reason.to_string());
+        }
         // The folder may lag the session by the autosave's quiet time.
         self.save_project(SaveTier::Full)?;
         // Unpruned until the copy is done: the chosen version must survive the new one.

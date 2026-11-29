@@ -1432,7 +1432,6 @@ struct SlimphonicApp {
     loop_range_edit_before: Option<Option<loop_range::LoopRange>>,
 
     tracks: Vec<Track>,
-    ids: app_state::IdCounters,
     /// The shared automation-clip library.
     automation_library: Vec<automation::AutomationLibraryClip>,
     /// Track removals deferred one frame because their editor was open
@@ -1720,7 +1719,6 @@ impl SlimphonicApp {
             transport_start: loop_range::TransportStart::default(),
             loop_range_edit_before: None,
             tracks: Vec::new(),
-            ids: app_state::IdCounters::new(),
             automation_library: Vec::new(),
             pending_track_removal: Vec::new(),
             retired_tracks: Vec::new(),

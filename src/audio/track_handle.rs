@@ -657,6 +657,15 @@ impl TrackHandle {
         self.midi_out.publish(target);
     }
 
+    /// Tests: what the GUI last published as this Bus's hardware output and MIDI target.
+    #[cfg(test)]
+    pub(crate) fn hardware_targets(&self) -> (Option<HardwareOut>, bool) {
+        (
+            self.hardware_out.with_published(|out| *out),
+            self.midi_out.with_published(|target| target.is_some()),
+        )
+    }
+
     /// GUI: starts (or, with `None`, ends) a latency measurement's pings on this Output Bus.
     pub fn set_ping(&self, ping: Option<Arc<Ping>>) {
         self.ping.publish(ping);

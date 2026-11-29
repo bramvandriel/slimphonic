@@ -7,6 +7,7 @@
 //! of it or none of it, as one undo step whose routes reach the audio
 //! thread in one publish.
 
+use crate::app_state::new_id;
 use eframe::egui;
 
 use crate::routing_graph::{membership_routes, LeaveMode, MembershipChange};
@@ -245,7 +246,7 @@ impl SlimphonicApp {
         if ids.is_empty() {
             return None;
         }
-        let group_id = self.ids.fresh(crate::app_state::IdKind::Track);
+        let group_id = new_id();
         let edit = match track_hierarchy::plan_group(&self.tracks, ids, group_id) {
             Ok(edit) => edit,
             Err(refusal) => {
@@ -351,7 +352,7 @@ impl SlimphonicApp {
 
     fn add_automation_child(&mut self, parent: Option<u64>, select: bool) -> u64 {
         let kind = parent.and_then(|p| self.kind_of(p));
-        let id = self.ids.fresh(crate::app_state::IdKind::Track);
+        let id = new_id();
         // The order with the new track right after `parent`'s subtree.
         let mut order = self.track_order();
         let at = match parent {

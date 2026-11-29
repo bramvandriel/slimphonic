@@ -628,7 +628,9 @@ impl SlimphonicApp {
     /// The File menu's actions, shared with the fixed keys (`app_keys.rs`).
     /// New: a clean unsaved project at once, after the unsaved-work question.
     pub(crate) fn file_new(&mut self) {
-        if self.has_unsaved_work() {
+        if let Some(reason) = self.recording_blocks_reason() {
+            self.status.error(reason);
+        } else if self.has_unsaved_work() {
             self.dialogs.new_project_dialog_open = true;
         } else {
             self.start_blank_project();
@@ -690,7 +692,7 @@ impl SlimphonicApp {
 
     /// File > Save As…, greyed with the reason on hover while a take records.
     pub(crate) fn save_as_menu_item(&self, ui: &mut egui::Ui) -> egui::Response {
-        let blocked = self.save_as_blocked_reason();
+        let blocked = self.recording_blocks_reason();
         // not a pill: menu entry
         let item = egui::Button::new("Save As…").shortcut_text("Ctrl+Shift+S");
         let response = ui.add_enabled(blocked.is_none(), item);

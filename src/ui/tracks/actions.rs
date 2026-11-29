@@ -1200,7 +1200,7 @@ mod clip_menu_tests {
 pub(super) mod drop_below_tracks_tests {
     use super::*;
     use crate::app_samples::sample_clip_instance_tests::temp_wav;
-    use crate::app_state::IdKind;
+    use crate::app_state::new_id;
     use crate::clip_placement::{Placement, PlacementLength};
     use crate::{bundled_triadic_synth_path, TrackKind, BUNDLED_TRIADIC_SYNTH_ID};
 
@@ -1706,7 +1706,7 @@ pub(super) mod drop_below_tracks_tests {
         let mut app = app();
         let (source, id) = placed_clip(&mut app, ClipKind::Midi, "lane_dup");
         let undo_depth = app.undo.undo_stack.len();
-        let copy_id = app.ids.peek(IdKind::Instance(ClipKind::Midi));
+        let copy_id = new_id();
         let copy = app.tracks[source]
             .clip_instance_copy(ClipKind::Midi, id)
             .unwrap();
@@ -1826,11 +1826,7 @@ pub(super) mod drop_below_tracks_tests {
     /// `finish_duplicate_clip_instance`) followed by `drop`: returns the
     /// copy's id.
     fn press_ctrl_drag(app: &mut SlimphonicApp, source: usize, kind: ClipKind, id: u64) -> u64 {
-        let copy_id = match kind {
-            ClipKind::Midi => app.ids.peek(IdKind::Instance(ClipKind::Midi)),
-            ClipKind::Sample => app.ids.peek(IdKind::Instance(ClipKind::Sample)),
-            ClipKind::Automation => app.ids.peek(IdKind::Instance(ClipKind::Automation)),
-        };
+        let copy_id = new_id();
         let copy = app.tracks[source].clip_instance_copy(kind, id).unwrap();
         app.finish_duplicate_clip_instance(&LaneOwner::Track(source), copy_id, copy);
         copy_id

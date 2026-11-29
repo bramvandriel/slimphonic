@@ -4,11 +4,10 @@
 //! that Stop or a punch-out turns into library clips, in one undo step.
 //! Audio takes keep their own machinery in `app_inputs.rs`.
 
-use crate::app_state::IdKind;
+use crate::app_state::new_id;
 use crate::live_events::{CapturedEvent, LiveEvent};
 use crate::midi_clip::{MidiAutomationTarget, MidiNote};
 use crate::midi_take::{wants_midi_take, MidiTake, RecordQuantize};
-use crate::ClipKind;
 use crate::{automation, AutomationClipInstance, SlimphonicApp};
 
 /// Shortest note a take keeps: a release in the same tick as its press.
@@ -421,7 +420,7 @@ impl SlimphonicApp {
         if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
             clip.name = format!("{clip_name} {}", target.label());
         }
-        let instance_id = self.ids.fresh(IdKind::Instance(ClipKind::Automation));
+        let instance_id = new_id();
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
             clip.lane_mut_or_insert(target)
                 .instances

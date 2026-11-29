@@ -1,13 +1,12 @@
 //! The clip editor's mode dropdown: what it offers, what it changes, and its undo.
 
 use super::*;
-use crate::app_state::IdKind;
+use crate::app_state::new_id;
 use crate::automation::modes::add_offset_of_percent;
 use crate::automation::tempo::factor_of_percent;
 use crate::lane_owner::LaneOwner;
 use crate::midi_clip::MidiAutomationTarget;
 use crate::AutomationClipInstance;
-use crate::ClipKind;
 
 const SCREEN: (f32, f32) = (1200.0, 800.0);
 
@@ -258,7 +257,7 @@ fn a_generated_clip_on_the_tempo_row_is_locked_to_multiply() {
     // U7 makes such a clip; built directly here.
     let clip = app.automation_library.iter_mut().find(|c| c.id == id);
     clip.expect("the clip").domain = ClipDomain::Tempo;
-    let instance = app.ids.fresh(IdKind::Instance(ClipKind::Automation));
+    let instance = new_id();
     app.tempo_row.instances.push(AutomationClipInstance {
         id: instance,
         clip_id: id,

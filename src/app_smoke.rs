@@ -13,8 +13,7 @@
 //! default 15 s of play, with the rest of the 30 s for cargo, the plugin scan
 //! and the shutdown.
 
-use crate::app_state::IdKind;
-use crate::ClipKind;
+use crate::app_state::new_id;
 use crate::{clap_host, midi_clip, AnyPluginInfo, InstrumentKind, SlimphonicApp};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -419,7 +418,7 @@ impl SlimphonicApp {
         attack.value.set(50.0);
         // Headroom: the song peaks near -3 dBFS, clear of the master hard clip.
         handle.set_output_gain(SMOKE_TRACK_VOLUME);
-        let clip_id = self.ids.fresh(IdKind::Clip(ClipKind::Midi));
+        let clip_id = new_id();
         self.midi_library.push(smoke_clip(clip_id));
         self.create_midi_instance(idx, clip_id, 0.0);
         // An Init Schrittmacher beside it, so the run exercises the generator path.
