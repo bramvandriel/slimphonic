@@ -32,8 +32,7 @@ fn fresh_app() -> SlimphonicApp {
 /// A free Automation track automating `targets`, at the end of the list.
 fn free_automation(app: &mut SlimphonicApp, targets: Vec<ParameterId>) -> u64 {
     let i = app.add_automation_track();
-    app.tracks[i].automation_targets = crate::lane_targets(targets);
-    app.resolve_targets();
+    app.aim_lane(i, targets);
     app.tracks[i].id
 }
 
@@ -114,7 +113,7 @@ fn add_automation_on_a_group_adds_a_free_last_child_routed_to_it() {
     assert_eq!(track_hierarchy::check_invariants(&app.tracks), Ok(()));
     // Still a free track: it may automate anything.
     let ai = idx(&app, auto);
-    assert!(app.tracks[ai].add_automation_target(volume(other)));
+    assert!(app.add_automation_target(ai, volume(other)));
 }
 
 #[test]
@@ -169,14 +168,17 @@ fn a_linked_track_offers_and_takes_only_its_parents_parameters() {
     // Every target edit goes through the same rule.
     let master_fx = ParameterId::PluginParam(ParameterOwner::MasterEffect(1), 0);
     let li = idx(&app, linked);
-    assert!(!app.tracks[li].add_automation_target(volume(bus)));
-    assert!(!app.tracks[li].add_automation_target(master_fx));
-    assert!(app.tracks[li].add_automation_target(volume(synth)));
-    assert!(!app.tracks[li].add_automation_target(volume(synth)), "once");
+    assert!(!app.add_automation_target(li, volume(bus)));
+    assert!(!app.add_automation_target(li, master_fx));
+    assert!(app.add_automation_target(li, volume(synth)));
+    assert!(!app.add_automation_target(li, volume(synth)), "once");
     let bi = idx(&app, bus_linked);
-    assert!(!app.tracks[bi].add_automation_target(volume(synth)));
+    assert!(!app.add_automation_target(bi, volume(synth)));
     let fi = idx(&app, free);
-    assert!(app.tracks[fi].add_automation_target(master_fx));
+    assert!(
+        app.add_automation_target(fi, volume(bus)),
+        "a free lane takes anything"
+    );
     assert_eq!(track_hierarchy::check_invariants(&app.tracks), Ok(()));
 }
 
@@ -267,8 +269,7 @@ fn a_replaced_instrument_takes_its_targets_and_a_recording_track_frees_its_child
     let on_instrument = ParameterId::PluginParam(ParameterOwner::Instrument(synth), 0);
     let linked = app.add_automation_for(synth, true).unwrap();
     let li = idx(&app, linked);
-    app.tracks[li].automation_targets = crate::lane_targets(vec![on_instrument, volume(synth)]);
-    app.resolve_targets();
+    app.aim_lane(li, vec![on_instrument, volume(synth)]);
     let free = free_automation(&mut app, vec![on_instrument, volume(other)]);
     settle(&mut app);
 

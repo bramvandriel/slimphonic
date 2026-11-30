@@ -540,6 +540,10 @@ fn a_refused_reactivation_leaves_it_inactive_with_a_status_line() {
 #[test]
 fn a_reload_keeps_the_slot_and_its_automation_targets() {
     let state = fake(true);
+    // Only a parameter automation may drive is listed, and so can be a target.
+    state
+        .param_flags
+        .store(vst3_abi::PARAM_CAN_AUTOMATE, Ordering::SeqCst);
     let slot = slot_for(&state);
     let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = app.add_track(crate::InstrumentKind::Bus);
@@ -549,12 +553,13 @@ fn a_reload_keeps_the_slot_and_its_automation_targets() {
         .effects
         .edit(|chain| chain.push(slot.clone()));
     let auto = app.add_automation_track();
-    let target = crate::parameters::ParameterId::PluginParam(
-        crate::parameters::ParameterOwner::TrackEffect(track_id, slot.id),
-        1,
-    );
-    assert!(app.tracks[auto].add_automation_target(target));
-    app.resolve_targets();
+    let owner = crate::parameters::ParameterOwner::TrackEffect(track_id, slot.id);
+    let target = crate::parameters::list_parameters(&app.tracks, None)
+        .into_iter()
+        .map(|p| p.id)
+        .find(|id| matches!(id, crate::parameters::ParameterId::PluginParam(o, _) if *o == owner))
+        .expect("the fake lists a parameter");
+    assert!(app.add_automation_target(auto, target));
 
     state.request_restart(RESTART_RELOAD_COMPONENT);
     app.service_plugin_callbacks();

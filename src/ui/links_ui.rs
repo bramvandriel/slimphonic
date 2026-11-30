@@ -223,6 +223,9 @@ impl SlimphonicApp {
         ) else {
             return;
         };
+        let Some(saved) = self.saved_target(target) else {
+            return;
+        };
         let mode = mode.unwrap_or(moved.mode);
         let text = self.target_text(target, Some(&touched.display_name));
         let label = cc_label(
@@ -237,7 +240,7 @@ impl SlimphonicApp {
             target,
             mode,
             mode_overridden: false,
-            saved: None,
+            saved,
             redetect_after_ns: None,
             active: true,
         });
@@ -275,7 +278,7 @@ impl SlimphonicApp {
             .links
             .iter()
             .map(|l| LinkRowView {
-                target: self.target_text(l.target, None),
+                target: self.target_text(l.target, (!l.active).then_some(l.saved.name.as_str())),
                 device: cc_label(l.device.short_label(), l.channel, l.cc),
                 device_present: devices.present_index_of(&l.device).is_some(),
                 active: l.active,
@@ -735,17 +738,7 @@ mod tests {
     fn the_dialog_lists_links_in_creation_order_then_the_pending_pair_then_add() {
         let (mut app, target) = app_with_pair();
         for cc in [73, 75] {
-            app.add_link(ControllerLink {
-                device: DeviceId::new("Pad:Pad MIDI 1"),
-                channel: 0,
-                cc,
-                target,
-                mode: LinkMode::Absolute,
-                mode_overridden: false,
-                saved: None,
-                redetect_after_ns: None,
-                active: true,
-            });
+            app.add_link(app.link_on("Pad:Pad MIDI 1", target, cc));
         }
         let shapes = dialog_shapes(&app);
         let y = |text: &str| {

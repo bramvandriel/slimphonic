@@ -26,11 +26,13 @@ fn app_with_hierarchy() -> SlimphonicApp {
     app.tracks[auto].name = "Drums volume".to_string();
     app.tracks[auto].parent_id = Some(drums_id);
     app.tracks[auto].linked_to = Some(drums_id);
-    app.tracks[auto].automation_targets = crate::lane_targets(vec![ParameterId::PluginParam(
-        ParameterOwner::TrackStrip(drums_id),
-        0,
-    )]);
-    app.resolve_targets();
+    app.aim_lane(
+        auto,
+        vec![ParameterId::PluginParam(
+            ParameterOwner::TrackStrip(drums_id),
+            0,
+        )],
+    );
     let verb = app.add_track(InstrumentKind::Bus);
     app.tracks[verb].name = "Verb".to_string();
     app.tracks[verb].route_targets = vec![RouteEdge {
@@ -114,14 +116,14 @@ fn a_target_that_resolves_to_nothing_round_trips_with_its_name_and_identity() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let auto = app.add_automation_track();
         let lost = crate::AutomationTarget {
-            saved: Some(crate::project::SavedTarget {
+            saved: crate::project::SavedTarget {
                 target: crate::project::AutomationTargetData::MasterEffect {
                     slot_id: 5,
                     plugin: "clap:some.delay".to_string(),
                     parameter: 2,
                 },
                 name: "Bus — Delay — Time".to_string(),
-            }),
+            },
             id: None,
         };
         app.tracks[auto].automation_targets = vec![lost.clone()];

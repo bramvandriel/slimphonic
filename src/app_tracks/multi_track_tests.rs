@@ -152,11 +152,14 @@ pub(crate) fn add_linked_automation(app: &mut SlimphonicApp, parent_idx: usize) 
     let track = &mut app.tracks[idx];
     track.parent_id = Some(parent);
     track.linked_to = Some(parent);
-    track.automation_targets = crate::lane_targets(vec![parameters::ParameterId::PluginParam(
-        parameters::ParameterOwner::TrackStrip(parent),
-        0,
-    )]);
     let id = track.id;
+    app.aim_lane(
+        idx,
+        [parameters::ParameterId::PluginParam(
+            parameters::ParameterOwner::TrackStrip(parent),
+            0,
+        )],
+    );
     let order = crate::track_hierarchy::preorder(&app.tracks);
     app.reorder_tracks(&order);
     app.selection = crate::Selection::None;

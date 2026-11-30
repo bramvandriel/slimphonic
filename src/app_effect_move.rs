@@ -268,15 +268,10 @@ impl SlimphonicApp {
                 Some(slots.remove(at))
             });
             drop(removed);
+            // The copy has a new slot id, so what aimed at the original goes: the move is the
+            // user's own doing, no notice (Bram, 2026-10-28).
             let owner = from.slot_owner(slot_id);
-            // The links go first, so dropping the targets has no inactive link to report: the
-            // move is the user's own doing, no notice (Bram, 2026-10-28).
-            self.links.retain(|l| {
-                let crate::parameters::ParameterId::PluginParam(o, _) = l.target;
-                o != owner
-            });
-            self.links_dirty = true;
-            self.resolve_targets();
+            self.drop_targets_aimed_at(|o| o == owner);
         }
         true
     }
@@ -330,8 +325,6 @@ impl SlimphonicApp {
 mod tests {
     use super::*;
     use crate::audio_backend::fake::{FakeBackend, FakeDriver};
-    use crate::midi::DeviceId;
-    use crate::midi_links::{ControllerLink, LinkMode};
     use crate::missing_plugin::MissingPlugin;
     use crate::parameters::{ParameterId, ParameterOwner};
     use crate::{audio, AnyPluginInfo, InstrumentKind};
@@ -555,21 +548,11 @@ mod tests {
         let aimed = |slot: &effects::EffectSlot| {
             ParameterId::PluginParam(ParameterOwner::TrackEffect(a, slot.id), 0)
         };
-        r.app.tracks[auto].automation_targets =
-            crate::lane_targets(vec![aimed(&delay), aimed(&gate)]);
-        r.app.resolve_targets();
-        let link = |target| ControllerLink {
-            device: DeviceId::new("Pad:Pad MIDI 1"),
-            channel: 0,
-            cc: 1,
-            target,
-            mode: LinkMode::Absolute,
-            mode_overridden: false,
-            saved: r.app.target_to_data(target),
-            redetect_after_ns: None,
-            active: true,
-        };
-        r.app.links = vec![link(aimed(&delay)), link(aimed(&gate))];
+        r.app.aim_lane(auto, vec![aimed(&delay), aimed(&gate)]);
+        r.app.links = vec![
+            r.app.link_on("Pad:Pad MIDI 1", aimed(&delay), 1),
+            r.app.link_on("Pad:Pad MIDI 1", aimed(&gate), 1),
+        ];
 
         assert!(r.app.copy_effect_to(track(a), delay.id, track(b)));
         assert_eq!(r.app.tracks[auto].automation_targets.len(), 2);
@@ -584,8 +567,8 @@ mod tests {
         assert!(r.app.tracks[auto].live_targets().eq([aimed(&gate)]));
         assert_eq!(
             r.app.tracks[auto].automation_targets.len(),
-            2,
-            "the other waits"
+            1,
+            "the moved effect's target is dropped, not left waiting"
         );
         assert_eq!(r.app.links.len(), 1);
         assert_eq!(r.app.links[0].target, aimed(&gate));
@@ -599,17 +582,8 @@ mod tests {
     fn moving_an_effect_with_a_live_link_leaves_an_earlier_error_showing() {
         let (mut r, [a, b, _]) = rig();
         let delay = r.slots(track(a))[0].clone();
-        r.app.links = vec![ControllerLink {
-            device: DeviceId::new("Pad:Pad MIDI 1"),
-            channel: 0,
-            cc: 1,
-            target: ParameterId::PluginParam(ParameterOwner::TrackEffect(a, delay.id), 0),
-            mode: LinkMode::Absolute,
-            mode_overridden: false,
-            saved: None,
-            redetect_after_ns: None,
-            active: true,
-        }];
+        let target = ParameterId::PluginParam(ParameterOwner::TrackEffect(a, delay.id), 0);
+        r.app.links = vec![r.app.link_on("Pad:Pad MIDI 1", target, 1)];
         r.app.status.error("Save failed");
         assert!(r.app.move_effect_to(track(a), delay.id, track(b)));
         assert_eq!(r.app.status.text(), Some("Save failed"));

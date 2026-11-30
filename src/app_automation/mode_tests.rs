@@ -31,8 +31,7 @@ fn a_lane_publishes_one_entry_per_target_and_mode_and_only_absolute_clips_crossf
     let targets: Vec<_> = (0..2)
         .map(|i| crate::parameters::ParameterId::PluginParam(owner, i))
         .collect();
-    app.tracks[track].automation_targets = crate::lane_targets(targets.clone());
-    app.resolve_targets();
+    app.aim_lane(track, targets.clone());
     // Two overlapping Absolute clips and one clip each of the other modes over them.
     for (mode, percent, start) in [
         (ClipMode::Absolute, 20.0, 0.0),

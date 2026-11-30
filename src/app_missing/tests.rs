@@ -78,8 +78,7 @@ impl Rig {
             ParameterOwner::Instrument(synth_id),
             ParameterOwner::TrackEffect(bus_id, slots[0].id),
         ] {
-            assert!(app.tracks[auto].add_automation_target(ParameterId::PluginParam(owner, 0)));
-            app.resolve_targets();
+            assert!(app.add_automation_target(auto, ParameterId::PluginParam(owner, 0)));
         }
         app.add_link(crate::midi_links::ControllerLink {
             device: crate::midi::DeviceId::new("pad".to_string()),
@@ -88,7 +87,12 @@ impl Rig {
             target: ParameterId::PluginParam(ParameterOwner::TrackEffect(bus_id, slots[0].id), 0),
             mode: crate::midi_links::LinkMode::Absolute,
             mode_overridden: false,
-            saved: None,
+            saved: app
+                .saved_target(ParameterId::PluginParam(
+                    ParameterOwner::TrackEffect(bus_id, slots[0].id),
+                    0,
+                ))
+                .unwrap(),
             redetect_after_ns: None,
             active: true,
         });
@@ -167,6 +171,16 @@ impl Rig {
             .snapshot()
     }
 
+    /// How many of the Automation track's targets drive a parameter now.
+    fn driving(&self) -> usize {
+        self.app
+            .tracks
+            .iter()
+            .filter(|t| t.kind == crate::TrackKind::Automation)
+            .map(|t| t.live_targets().count())
+            .sum()
+    }
+
     /// The libraries appear where the project points.
     fn install_libraries(&self) {
         for (real, moved) in &self.libs {
@@ -226,6 +240,46 @@ fn retry_after_the_plugin_reappears_restores_it_with_its_state_in_one_undo_step(
             .expect("undo brings the placeholder back");
         assert!(Arc::ptr_eq(&again, &before));
         assert_eq!(rig.slots()[0].id, id);
+    });
+}
+
+#[test]
+fn a_lane_and_a_link_on_a_missing_plugin_drive_again_when_retry_brings_it_back() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("retry_drives");
+        assert_eq!(
+            rig.driving(),
+            0,
+            "both targets wait while their plugins are gone"
+        );
+        assert!(!rig.app.links[0].active);
+        rig.install_libraries();
+        assert!(rig.app.retry_missing(rig.effect(0)));
+        assert_eq!(rig.driving(), 1, "the effect's target drives");
+        assert!(rig.app.links[0].active, "and so does the link");
+        assert!(rig.app.retry_missing(MissingTarget::Instrument(rig.synth)));
+        assert_eq!(rig.driving(), 2, "the instrument's target drives");
+    });
+}
+
+#[test]
+fn a_lane_and_a_link_on_a_missing_plugin_drive_again_when_locate_finds_it() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("locate_drives");
+        let (real, _) = rig
+            .libs
+            .iter()
+            .find(|(r, _)| r.ends_with("test_probe.clap"))
+            .unwrap()
+            .clone();
+        let moved = rig.scratch.0.join("elsewhere").join("test_probe.clap");
+        std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        std::fs::copy(real, &moved).unwrap();
+        rig.app
+            .locate_missing(rig.effect(0), &moved)
+            .expect("the file holds the plugin");
+        assert_eq!(rig.driving(), 1);
+        assert!(rig.app.links[0].active);
     });
 }
 

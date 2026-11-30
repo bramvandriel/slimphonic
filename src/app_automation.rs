@@ -1044,66 +1044,82 @@ impl SlimphonicApp {
         }
     }
 
+    /// `target` by identity and with the name it is shown by while it waits, or `None` when it
+    /// has no identity (its track or slot is gone).
+    pub(crate) fn saved_target(
+        &self,
+        target: crate::parameters::ParameterId,
+    ) -> Option<crate::project::SavedTarget> {
+        let master = self.audio.as_ref().map(|a| &*a.master_effects);
+        let name = crate::parameters::list_parameters(&self.tracks, master)
+            .into_iter()
+            .find(|p| p.id == target)?
+            .display_name;
+        Some(crate::project::SavedTarget {
+            target: self.target_to_data(target)?,
+            name,
+        })
+    }
+
+    /// Adds `target` to lane `lane`'s targets unless it is there already or the track may not
+    /// have it (a Linked Automation Track automates only its parent's parameters,
+    /// `track_hierarchy::target_allowed`). Every target add goes through this; it names the
+    /// target, so the lane keeps it when its plugin goes. Returns whether it was added.
+    pub(crate) fn add_automation_target(
+        &mut self,
+        lane: usize,
+        target: crate::parameters::ParameterId,
+    ) -> bool {
+        let track = &self.tracks[lane];
+        if track.drives(target) || !crate::track_hierarchy::target_allowed(track.linked_to, target)
+        {
+            return false;
+        }
+        let Some(saved) = self.saved_target(target) else {
+            return false;
+        };
+        self.tracks[lane]
+            .automation_targets
+            .push(crate::AutomationTarget {
+                saved,
+                id: Some(target),
+            });
+        true
+    }
+
     /// Re-finds every lane target and controller link by its identity: the one place indices
     /// are matched again, run when a plugin or an instrument came, went or changed (never per
-    /// frame, the placed shape reads the result). A target not yet named is named first, while
-    /// its parameter is still there. One that does not resolve (or is no longer allowed on its
-    /// lane) stays, drives nothing and shows as lost; a link then goes inactive. Returns how
-    /// many targets and links stopped resolving.
-    pub(crate) fn resolve_targets(&mut self) -> usize {
-        let master = self.audio.as_ref().map(|a| a.master_effects.clone());
-        let params = self
-            .tracks
-            .iter()
-            .any(|t| t.automation_targets.iter().any(|t| t.saved.is_none()))
-            .then(|| crate::parameters::list_parameters(&self.tracks, master.as_deref()));
+    /// frame, the placed shape reads the result). One that does not resolve (or is no longer
+    /// allowed on its lane) stays, drives nothing and shows as lost; a link then goes inactive.
+    /// Says on the status line how many stopped resolving.
+    pub(crate) fn resolve_targets(&mut self) {
         let mut lost = 0;
         for lane in 0..self.tracks.len() {
-            for k in 0..self.tracks[lane].automation_targets.len() {
-                let target = self.tracks[lane].automation_targets[k].clone();
-                let saved = target.saved.or_else(|| {
-                    let id = target.id?;
-                    let name = params
-                        .as_ref()?
-                        .iter()
-                        .find(|p| p.id == id)?
-                        .display_name
-                        .clone();
-                    Some(crate::project::SavedTarget {
-                        target: self.target_to_data(id)?,
-                        name,
-                    })
-                });
-                let linked_to = self.tracks[lane].linked_to;
-                // A control with no stable id (LADSPA) has no identity: it keeps its index.
-                let id = match &saved {
-                    Some(s) => self.resolve_target(&s.target),
-                    None => target.id.filter(|&id| {
-                        crate::parameters::control_of(&self.tracks, master.as_deref(), id).is_some()
-                    }),
-                }
-                .filter(|&id| crate::track_hierarchy::target_allowed(linked_to, id));
-                let slot = &mut self.tracks[lane].automation_targets[k];
-                lost += usize::from(slot.id.is_some() && id.is_none());
-                *slot = crate::AutomationTarget { saved, id };
+            let linked_to = self.tracks[lane].linked_to;
+            let ids: Vec<_> = self.tracks[lane]
+                .automation_targets
+                .iter()
+                .map(|t| {
+                    self.resolve_target(&t.saved.target)
+                        .filter(|&id| crate::track_hierarchy::target_allowed(linked_to, id))
+                })
+                .collect();
+            for (target, id) in self.tracks[lane].automation_targets.iter_mut().zip(ids) {
+                lost += usize::from(target.id.is_some() && id.is_none());
+                target.id = id;
             }
         }
         for k in 0..self.links.len() {
-            let link = &self.links[k];
-            let saved = link
-                .saved
-                .clone()
-                .or_else(|| self.target_to_data(link.target));
-            let id = match &saved {
-                Some(s) => self.resolve_target(s),
-                None => crate::parameters::control_of(&self.tracks, master.as_deref(), link.target)
-                    .map(|_| link.target),
-            };
+            let id = self.resolve_target(&self.links[k].saved.target);
             let link = &mut self.links[k];
             lost += usize::from(link.active && id.is_none());
             link.active = id.is_some();
             link.target = id.unwrap_or(link.target);
-            link.saved = saved;
+        }
+        if lost > 0 {
+            self.status.warn(format!(
+                "{lost} automation targets or controller links lost their plugin and wait for it."
+            ));
         }
         // The pending pair and the recent touches go with a parameter that is gone.
         let master = self.audio.as_ref().map(|a| &*a.master_effects);
@@ -1118,23 +1134,34 @@ impl SlimphonicApp {
             t.id.is_none_or(|id| crate::parameters::control_of(tracks, master, id).is_some())
         });
         self.links_dirty = true;
-        lost
     }
 
-    /// After a plugin went, changed or came back: `resolve_targets`, and the status line says
-    /// how many targets and links stopped resolving. Returns that count.
-    pub(crate) fn plugin_removed(&mut self) -> usize {
-        let lost = self.resolve_targets();
-        if lost > 0 {
-            self.status.warn(format!(
-                "{lost} automation targets or controller links lost their plugin and wait for it."
-            ));
+    /// A deliberate removal (an effect removed or moved away, a track deleted, a wet Bake): the
+    /// lane targets and controller links whose saved owner `goes`, waiting or not, are dropped,
+    /// so none is left waiting for what the user took away. Undo brings them back from its
+    /// snapshot. Returns how many went.
+    pub(crate) fn drop_targets_aimed_at(
+        &mut self,
+        goes: impl Fn(crate::parameters::ParameterOwner) -> bool,
+    ) -> usize {
+        let mut dropped = 0;
+        for track in &mut self.tracks {
+            let before = track.automation_targets.len();
+            track
+                .automation_targets
+                .retain(|t| !goes(t.saved.target.owner()));
+            dropped += before - track.automation_targets.len();
         }
-        lost
+        let before = self.links.len();
+        self.links.retain(|l| !goes(l.saved.target.owner()));
+        dropped += before - self.links.len();
+        self.links_dirty = true;
+        dropped
     }
 
     /// A plugin cleared these parameters' automation (`clap_host_params.clear`): their targets
-    /// and links go outright, the plugin itself stays.
+    /// and active links go outright (a link waiting for another plugin stays), the plugin itself
+    /// stays.
     pub(crate) fn drop_cleared_targets(
         &mut self,
         cleared: &[(crate::parameters::ParameterOwner, usize)],
@@ -1146,14 +1173,14 @@ impl SlimphonicApp {
         for track in &mut self.tracks {
             track.automation_targets.retain(|t| !t.id.is_some_and(gone));
         }
-        self.links.retain(|l| !gone(l.target));
+        self.links.retain(|l| !(l.active && gone(l.target)));
         self.links_dirty = true;
         self.resolve_targets();
     }
 
     /// After track `idx`'s instrument was replaced ("Change Instrument"),
-    /// maybe with its kind: automation targets on the old instrument go
-    /// (`plugin_removed`), and when the new kind holds no automation
+    /// maybe with its kind: automation targets on the old instrument wait
+    /// (`resolve_targets`), and when the new kind holds no automation
     /// tracks (a Recording track), its Linked Automation Tracks become
     /// free ones where they are, in its own parent (a Group) or at the top
     /// level, keeping their other targets. Part of the caller's undo step.
@@ -1163,7 +1190,7 @@ impl SlimphonicApp {
         };
         let (id, kind, outer) = (track.id, track.kind, track.parent_id);
         let name = track.name.clone();
-        self.plugin_removed();
+        self.resolve_targets();
         if kind.accepts_child(TrackKind::Automation) {
             return;
         }
@@ -1367,12 +1394,13 @@ mod automation_persistence_tests {
             let param_name = handle.controls[0].name().to_string();
 
             let auto_idx = app.add_automation_track();
-            app.tracks[auto_idx].automation_targets =
-                crate::lane_targets(vec![parameters::ParameterId::PluginParam(
+            app.aim_lane(
+                auto_idx,
+                vec![parameters::ParameterId::PluginParam(
                     parameters::ParameterOwner::Instrument(synth_id),
                     0,
-                )]);
-            app.resolve_targets();
+                )],
+            );
 
             let dir = temp_project_dir("plugin_param");
             app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
@@ -1585,12 +1613,13 @@ mod automation_persistence_tests {
 
             // --- Automation track targeting the Sampler's own Volume ---
             let auto_idx = app.add_automation_track();
-            app.tracks[auto_idx].automation_targets =
-                crate::lane_targets(vec![parameters::ParameterId::PluginParam(
+            app.aim_lane(
+                auto_idx,
+                vec![parameters::ParameterId::PluginParam(
                     parameters::ParameterOwner::TrackStrip(sampler_id),
                     0,
-                )]);
-            app.resolve_targets();
+                )],
+            );
             app.add_automation_clip_at(auto_idx, 4.0);
 
             // --- Effect chain: bundled Parametric EQ on the TriadicSynth track ---
@@ -1886,6 +1915,8 @@ mod automation_persistence_tests {
 }
 
 #[cfg(test)]
+mod aiming_tests;
+#[cfg(test)]
 mod generated_tests;
 #[cfg(test)]
 mod identity_tests;
@@ -1963,8 +1994,7 @@ mod clip_bound_automation_tests {
             crate::parameters::ParameterOwner::TrackStrip(app.tracks[lane].id),
             0,
         );
-        app.tracks[lane].automation_targets = crate::lane_targets(vec![target]);
-        app.resolve_targets();
+        app.aim_lane(lane, vec![target]);
         let resolved = app.resolve_automation_tracks();
         assert_eq!(automation::evaluate_track(&resolved[0], 3.0), Some(50.0));
 

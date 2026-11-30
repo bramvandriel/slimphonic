@@ -98,9 +98,9 @@ pub(crate) struct ControllerLink {
     pub channel: u8,
     pub cc: u8,
     pub target: ParameterId,
-    /// The target by identity, named by the app once it can (`SlimphonicApp::resolve_targets`):
+    /// The target by identity and name, given when the link is added (`SlimphonicApp::add_link`):
     /// what is saved, and what `target` is re-found by when its plugin changes.
-    pub saved: Option<crate::project::AutomationTargetData>,
+    pub saved: crate::project::SavedTarget,
     pub mode: LinkMode,
     /// The user picked `mode`; until then it is the detected one.
     pub mode_overridden: bool,

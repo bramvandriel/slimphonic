@@ -159,18 +159,15 @@ fn removing_an_effect_undoes_with_its_whole_state() {
         let bytes = state_bytes(&removed);
         let auto = app.add_automation_track();
         let target = ParameterId::PluginParam(ParameterOwner::TrackEffect(track_id, removed.id), 0);
-        assert!(app.tracks[auto].add_automation_target(target));
-        app.resolve_targets();
+        assert!(app.add_automation_target(auto, target));
         let steps = app.undo.undo_stack.len();
 
         app.remove_effect(EffectChainId::Track(track_id), removed.id);
         assert_eq!(app.undo.undo_stack.len(), steps + 1, "one step");
         assert_eq!(names(chain), ["Reverb", "Delay"]);
-        assert_eq!(app.tracks[auto].live_targets().count(), 0);
-        assert_eq!(
-            app.tracks[auto].automation_targets.len(),
-            1,
-            "the target waits"
+        assert!(
+            app.tracks[auto].automation_targets.is_empty(),
+            "none is left waiting"
         );
         // Only the removed slot's state rides on the checkpoint.
         let checkpoint = app.undo.undo_stack.last().unwrap();
@@ -298,8 +295,7 @@ fn master_chain_edits_undo_and_redo() {
         assert!(driver.pump(256));
         let target = ParameterId::PluginParam(ParameterOwner::MasterEffect(gate_slot.id), 0);
         let auto = app.add_automation_track();
-        assert!(app.tracks[auto].add_automation_target(target));
-        app.resolve_targets();
+        assert!(app.add_automation_target(auto, target));
         let steps = app.undo.undo_stack.len();
 
         let before = ids(&master);

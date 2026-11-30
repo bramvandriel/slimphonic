@@ -147,8 +147,7 @@ fn a_dropped_effect_lands_where_the_line_shows() {
             ParameterOwner::TrackEffect(app.tracks[idx].id, reverb.id),
             0,
         );
-        assert!(app.tracks[auto].add_automation_target(target));
-        app.resolve_targets();
+        assert!(app.add_automation_target(auto, target));
         app.select_track(idx);
         let delay = bundled("slimphonic_delay", "delay.clap");
 

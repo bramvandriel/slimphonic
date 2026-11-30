@@ -78,8 +78,8 @@ pub struct ProjectFile {
     pub master_effects_off: bool,
     pub tracks: Vec<TrackData>,
     /// Hardware CCs bound to parameters (`midi_links.rs`).
-    #[serde(default, deserialize_with = "readable_all")]
-    pub links: Vec<Option<ControllerLinkData>>,
+    #[serde(default)]
+    pub links: Vec<ControllerLinkData>,
 }
 
 /// The project's key as saved: the root as a pitch class (0 = C .. 11 = B) and the scale by
@@ -126,14 +126,14 @@ fn default_follow() -> String {
 }
 
 /// One controller link as saved: the device's stable id, the CC, the
-/// target the way an Automation track names it, and the mode as
+/// target the way an Automation track names it (`SavedTarget`), and the mode as
 /// `"absolute"`, `"relative-twos"`, `"relative-offset"` or `"relative-sign"`.
 #[derive(Serialize, Deserialize, Debug)]
 pub struct ControllerLinkData {
     pub device: String,
     pub channel: u8,
     pub cc: u8,
-    pub target: AutomationTargetData,
+    pub target: SavedTarget,
     pub mode: String,
     /// The user picked the mode; absent in songs saved before it existed.
     #[serde(default)]
@@ -197,11 +197,7 @@ pub struct TrackData {
     pub sample_instances: Vec<SampleInstanceData>,
     /// The parameters this track's lane drives, resolving or waiting — only ever non-empty
     /// for an `"automation"`-kind track.
-    #[serde(deserialize_with = "readable_all")]
-    pub automation_targets: Vec<Option<SavedTarget>>,
-    /// Only an older file has it (it is never written): counted in the load's one warning.
-    #[serde(default, skip_serializing)]
-    pub lost_targets: Vec<serde_json::Value>,
+    pub automation_targets: Vec<SavedTarget>,
     /// Only non-empty for an `"automation"` track.
     pub automation_instances: Vec<AutomationInstanceData>,
     pub instrument: InstrumentData,
@@ -1147,20 +1143,6 @@ pub enum AutomationTargetData {
 pub struct SavedTarget {
     pub target: AutomationTargetData,
     pub name: String,
-}
-
-/// Reads each element as `T` or, when the file's value is in a shape this version does not
-/// know, `None`: one unreadable target costs that target and a warning, not the project.
-fn readable_all<'de, D, T>(d: D) -> Result<Vec<Option<T>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned,
-{
-    let values = Vec::<serde_json::Value>::deserialize(d)?;
-    Ok(values
-        .into_iter()
-        .map(|v| serde_json::from_value(v).ok())
-        .collect())
 }
 
 /// A track's loaded instrument.
@@ -2335,7 +2317,6 @@ mod tests {
                         stretch: StretchData::Ratio(1.2),
                     }],
                     automation_targets: Vec::new(),
-                    lost_targets: Vec::new(),
                     automation_instances: Vec::new(),
                     instrument: InstrumentData::Plugin {
                         plugin: PluginData {
@@ -2398,14 +2379,13 @@ mod tests {
                     midi_instances: Vec::new(),
                     sample_instances: Vec::new(),
                     // Targets the Sampler above by its id.
-                    lost_targets: Vec::new(),
-                    automation_targets: vec![Some(SavedTarget {
+                    automation_targets: vec![SavedTarget {
                         target: AutomationTargetData::TrackStrip {
                             track_id: 7,
                             control: crate::parameters::StripControl::Volume,
                         },
                         name: "Volume".to_string(),
-                    })],
+                    }],
                     automation_instances: vec![AutomationInstanceData {
                         id: None,
                         clip_id: 1,
@@ -2434,17 +2414,20 @@ mod tests {
                     frozen: None,
                 },
             ],
-            links: vec![Some(ControllerLinkData {
+            links: vec![ControllerLinkData {
                 device: "Pad:Pad MIDI 1".to_string(),
                 channel: 0,
                 cc: 74,
-                target: AutomationTargetData::TrackStrip {
-                    track_id: 1,
-                    control: crate::parameters::StripControl::Volume,
+                target: SavedTarget {
+                    target: AutomationTargetData::TrackStrip {
+                        track_id: 1,
+                        control: crate::parameters::StripControl::Volume,
+                    },
+                    name: "Volume".to_string(),
                 },
                 mode: "absolute".to_string(),
                 mode_overridden: true,
-            })],
+            }],
         };
 
         write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
@@ -2515,7 +2498,7 @@ mod tests {
         assert_eq!(read_back.sample_library[0].natural_length_secs, 2.0);
         assert_eq!(read_back.tracks.len(), 2);
         assert_eq!(read_back.links.len(), 1);
-        assert_eq!(read_back.links[0].as_ref().map(|l| l.cc), Some(74));
+        assert_eq!(Some(read_back.links[0].cc), Some(74));
         assert_eq!(read_back.tracks[0].name, "0. Sampler");
         assert_eq!(read_back.tracks[0].kind, "instrument");
         assert_eq!(read_back.tracks[0].sample_instances.len(), 1);
@@ -2577,10 +2560,10 @@ mod tests {
         assert_eq!(read_back.tracks[1].automation_instances.len(), 1);
         assert_eq!(read_back.tracks[1].automation_instances[0].clip_id, 1);
         match read_back.tracks[1].automation_targets.as_slice() {
-            [Some(SavedTarget {
+            [SavedTarget {
                 target: AutomationTargetData::TrackStrip { track_id, control },
                 ..
-            })] => {
+            }] => {
                 assert_eq!(
                     (*track_id, *control),
                     (7, crate::parameters::StripControl::Volume)
@@ -2780,7 +2763,8 @@ mod tests {
     #[test]
     fn a_link_round_trips_its_override_and_a_song_without_the_key_loads_as_detected() {
         let json = r#"{"device":"Pad","channel":0,"cc":74,
-            "target":{"owner_kind":"TrackStrip","track_id":1,"control":"volume"},"mode":"absolute"}"#;
+            "target":{"target":{"owner_kind":"TrackStrip","track_id":1,"control":"volume"},
+            "name":"Volume"},"mode":"absolute"}"#;
         let old: ControllerLinkData = serde_json::from_str(json).unwrap();
         assert!(!old.mode_overridden);
         let again: ControllerLinkData = serde_json::from_str(

@@ -801,6 +801,9 @@ impl SlimphonicApp {
             crate::app_groovebox::sync_groovebox(track, meter);
             track.kind = TrackKind::Instrument;
         }
+        // The new instance lists its own controls: lanes and links find their parameters by
+        // identity again (an effect's twin is `swap_effect_slot`).
+        self.resolve_targets();
         // Nothing saved to restore: a plugin the user just picked.
         if params.is_empty() && saved_state.is_none() {
             self.start_from_remembered_slicing(idx);
@@ -1415,7 +1418,6 @@ impl SlimphonicApp {
             missing: None,
         };
         let editor_was_open = old.show_editor.load(Ordering::Relaxed);
-        let tab = *old.wrapper_tab.lock_ignore_poison();
         // The plugin's GUI goes before its companion window and before the instance.
         if old.embedded_gui.lock_ignore_poison().is_some() {
             self.any_gui_destroyed_at = Some(self.ui_time);
@@ -1431,18 +1433,9 @@ impl SlimphonicApp {
                 return;
             }
         };
-        *new.wrapper_tab.lock_ignore_poison() = tab;
+        self.swap_effect_slot(chain_id, &old, new.clone());
         new.show_editor.store(editor_was_open, Ordering::Relaxed);
-        if let Some(track) = chain.track() {
-            Self::keep_for_incoming(track, &new.source, &self.web_catalog.prefs);
-        }
-        chain.edit(|slots| {
-            if let Some(at) = slots.iter().position(|s| s.id == slot_id) {
-                slots[at] = new.clone();
-            }
-        });
         self.status.info(format!("Reloaded {}", old.display_name));
-        drop(old);
     }
 
     /// The wrapper's "Reload plugin" for the instrument of track `track_id`: its state is
@@ -1515,7 +1508,7 @@ impl SlimphonicApp {
     /// Removes slot `slot_id` from chain `chain` as one app undo step: its
     /// whole plugin state goes on that step (`stash_outgoing_effect`), so
     /// undo brings the same slot back as it was. Its editor closes first,
-    /// and the Automation tracks' targets on it go (`plugin_removed`).
+    /// and the lane targets and controller links on it go (`drop_targets_aimed_at`).
     pub(crate) fn remove_effect(&mut self, chain_id: crate::EffectChainId, slot_id: u64) {
         let Some(chain) = self.effect_chain(chain_id) else {
             return;
@@ -1539,7 +1532,8 @@ impl SlimphonicApp {
         });
         drop(removed);
         drop(slot);
-        self.plugin_removed();
+        let owner = chain_id.slot_owner(slot_id);
+        self.drop_targets_aimed_at(|o| o == owner);
     }
 
     /// Brings back an effect slot an undo or redo restores: the same
@@ -2083,9 +2077,8 @@ impl SlimphonicApp {
                 "Sidechain source for '{name}' was disconnected (its track was deleted)."
             ));
         }
-        // Automation bound to this track's parameters goes back to unbound
-        // (and marks what was lost); placements are kept.
-        self.resolve_targets();
+        // Targets and links aimed at this track's parameters go with it; placements stay.
+        self.drop_targets_aimed_at(|o| o.track_id() == Some(removed_id));
         self.selection.retain(|id| id != removed_id);
         self.debug_check_hierarchy();
     }

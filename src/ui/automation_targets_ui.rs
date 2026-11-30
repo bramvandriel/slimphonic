@@ -20,6 +20,7 @@ use super::list_click::{list_click, ListClick};
 use super::widgets::{picker_popup_with, pill, pill_button_enabled, pill_painted};
 use crate::parameters::{Parameter, ParameterId, ParameterOwner};
 use crate::truncate_label;
+use crate::AutomationTarget;
 
 /// Width of each column; the tree's parameter names are truncated to
 /// fit it rather than widening the dialog.
@@ -38,7 +39,8 @@ const ROW_MAX_CHARS: usize = 28;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AutomationTargetsAction {
     Add(ParameterId),
-    Remove(ParameterId),
+    /// The target at this place in the lane's list, waiting or not.
+    Remove(usize),
 }
 
 /// The tree's own expand/collapse and selection state, kept in
@@ -49,7 +51,7 @@ struct DialogState {
     /// A parameter picked in the tree, not yet added.
     selected_new: Option<ParameterId>,
     /// One of the track's own targets, picked in the right column.
-    selected_existing: Option<ParameterId>,
+    selected_existing: Option<usize>,
 }
 
 /// A collapsible level of the tree. `Element` is a track (by id) or
@@ -82,8 +84,8 @@ fn first_and_last_part(display_name: &str) -> String {
 
 /// Draws the dialog below `anchor` while its popup is open and returns
 /// what the user asked for this frame (at most one action). `params` is
-/// the session's full parameter list, `targets` the track's current
-/// ones, `last_touched` the last knob the user moved anywhere,
+/// the session's full parameter list, `lane` the track's targets (a waiting one is listed by
+/// its saved name), `last_touched` the last knob the user moved anywhere,
 /// `recent` the last few, newest first (a linked track lists those in
 /// its parent's reach), `linked_to` the parent of a Linked Automation Track.
 #[allow(clippy::too_many_arguments)]
@@ -93,7 +95,7 @@ pub(crate) fn draw_automation_targets_popup(
     anchor: &egui::Response,
     track_id: u64,
     params: &[Parameter],
-    targets: &[ParameterId],
+    lane: &[AutomationTarget],
     last_touched: Option<&(ParameterId, String)>,
     recent: &[(ParameterId, String)],
     linked_to: Option<u64>,
@@ -103,10 +105,7 @@ pub(crate) fn draw_automation_targets_popup(
         .memory(|m| m.data.get_temp(state_id(track_id)))
         .unwrap_or_default();
     // A target removed elsewhere can't stay selected.
-    if state
-        .selected_existing
-        .is_some_and(|id| !targets.contains(&id))
-    {
+    if state.selected_existing.is_some_and(|at| at >= lane.len()) {
         state.selected_existing = None;
     }
     let mut action = None;
@@ -117,6 +116,7 @@ pub(crate) fn draw_automation_targets_popup(
         COLUMN_WIDTH * 2.0 + 24.0,
         egui::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
+            let targets: Vec<ParameterId> = lane.iter().filter_map(|t| t.id).collect();
             // One fixed column height for both sides: the left one's tree
             // gets `LIST_ROWS` rows, and each column's bottom button is
             // pushed to that same floor.
@@ -140,7 +140,7 @@ pub(crate) fn draw_automation_targets_popup(
                             ui,
                             &mut state,
                             &offered,
-                            targets,
+                            &targets,
                             last_touched.filter(|_| linked_to.is_none()),
                             &recent_for_picker(recent, linked_to),
                             linked_to.is_some(),
@@ -153,7 +153,7 @@ pub(crate) fn draw_automation_targets_popup(
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_min_height(column_h);
-                        if let Some(a) = draw_targets_column(ui, &mut state, params, targets) {
+                        if let Some(a) = draw_targets_column(ui, &mut state, params, lane) {
                             action = Some(a);
                         }
                     },
@@ -369,36 +369,49 @@ fn draw_targets_column(
     ui: &mut egui::Ui,
     state: &mut DialogState,
     params: &[Parameter],
-    targets: &[ParameterId],
+    lane: &[AutomationTarget],
 ) -> Option<AutomationTargetsAction> {
     popup_title(ui, "Automation targets:");
     list_then_floor_button(ui, "automation_targets_list", |ui| {
-        if targets.is_empty() {
+        if lane.is_empty() {
             ui.weak("None yet");
         }
-        for &target in targets {
-            let name = params
-                .iter()
-                .find(|p| p.id == target)
-                .map(|p| p.display_name.clone())
-                .unwrap_or_else(|| "(missing)".to_string());
-            let selected = state.selected_existing == Some(target);
+        for (at, target) in lane.iter().enumerate() {
+            // A waiting target (its plugin missing or replaced) shows its saved name, greyed.
+            let name = target.id.map_or_else(
+                || format!("{} (waiting)", target.saved.name),
+                |id| target_name(params, id),
+            );
+            let text = egui::RichText::new(truncate_label(&name, ROW_MAX_CHARS + 6));
+            let text = if target.id.is_none() {
+                text.weak()
+            } else {
+                text
+            };
             if ui
-                .selectable_label(selected, truncate_label(&name, ROW_MAX_CHARS + 6))
+                .selectable_label(state.selected_existing == Some(at), text)
                 .on_hover_text(&name)
                 .clicked()
             {
-                state.selected_existing = Some(target);
+                state.selected_existing = Some(at);
             }
         }
     });
     let mut action = None;
     if pill_button_enabled(ui, "Remove", state.selected_existing.is_some()).clicked() {
-        if let Some(id) = state.selected_existing.take() {
-            action = Some(AutomationTargetsAction::Remove(id));
+        if let Some(at) = state.selected_existing.take() {
+            action = Some(AutomationTargetsAction::Remove(at));
         }
     }
     action
+}
+
+/// A live target's name as the parameter list shows it.
+pub(crate) fn target_name(params: &[Parameter], id: ParameterId) -> String {
+    params
+        .iter()
+        .find(|p| p.id == id)
+        .map_or_else(|| "(missing)".to_string(), |p| p.display_name.clone())
 }
 
 /// One tree row: an expand arrow for a folder (`open` is `Some`), an
@@ -458,6 +471,39 @@ mod tests {
         );
         assert_eq!(first_and_last_part("Lead — Volume"), "Lead … Volume");
         assert_eq!(first_and_last_part("Volume"), "Volume");
+    }
+
+    #[test]
+    fn a_waiting_target_is_listed_by_its_saved_name_and_removed_by_its_place() {
+        let waiting = AutomationTarget {
+            saved: crate::project::SavedTarget {
+                target: crate::project::AutomationTargetData::MasterEffect {
+                    slot_id: 5,
+                    plugin: "clap:some.delay".to_string(),
+                    parameter: 2,
+                },
+                name: "Bus — Delay — Time".to_string(),
+            },
+            id: None,
+        };
+        let lane = [waiting];
+        let ctx = crate::fonts::context();
+        let mut state = DialogState {
+            selected_existing: Some(0),
+            ..Default::default()
+        };
+        let mut action = None;
+        let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+            action = draw_targets_column(ui, &mut state, &[], &lane);
+        });
+        assert!(
+            crate::ui::panel_probe::find_text(&out.shapes, "Bus — Delay — Time (waiting)")
+                .is_some(),
+            "listed by its saved name"
+        );
+        // The Remove pill is not reachable headless; the selection it acts on is by place.
+        assert_eq!(action, None);
+        assert_eq!(state.selected_existing, Some(0));
     }
 
     fn param(owner: ParameterOwner, n: usize) -> ParameterId {

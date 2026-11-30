@@ -537,12 +537,13 @@ fn automating_the_real_parametric_eq_freq_turns_its_knob() {
     let freq = slot.controls[freq_index].clone();
 
     let auto_idx = app.add_automation_track();
-    app.tracks[auto_idx].automation_targets =
-        crate::lane_targets(vec![crate::parameters::ParameterId::PluginParam(
+    app.aim_lane(
+        auto_idx,
+        vec![crate::parameters::ParameterId::PluginParam(
             crate::parameters::ParameterOwner::TrackEffect(track_id, slot.id),
             freq_index,
-        )]);
-    app.resolve_targets();
+        )],
+    );
     app.add_automation_clip_at(auto_idx, 0.0);
     // A new clip starts where the knob is: its travel, not its value.
     let knob_percent = (freq.value.get() / 20.0).ln() / 1000f32.ln() * 100.0;
@@ -610,12 +611,13 @@ fn automating_the_real_triadic_synth_turns_its_knobs() {
     ];
     for (index, _) in targets {
         let auto_idx = app.add_automation_track();
-        app.tracks[auto_idx].automation_targets =
-            crate::lane_targets([crate::parameters::ParameterId::PluginParam(
+        app.aim_lane(
+            auto_idx,
+            [crate::parameters::ParameterId::PluginParam(
                 crate::parameters::ParameterOwner::Instrument(track_id),
                 index,
-            )]);
-        app.resolve_targets();
+            )],
+        );
         app.add_automation_clip_at(auto_idx, 0.0);
         // The next clip's editor would otherwise discard this untouched one.
         app.automation_library

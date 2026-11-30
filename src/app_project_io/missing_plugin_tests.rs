@@ -62,8 +62,7 @@ fn project_with_plugins() -> (SlimphonicApp, u64, u64) {
         ParameterOwner::Instrument(synth_id),
         ParameterOwner::TrackEffect(bus_id, first),
     ] {
-        assert!(app.tracks[auto].add_automation_target(ParameterId::PluginParam(owner, 0)));
-        app.resolve_targets();
+        assert!(app.add_automation_target(auto, ParameterId::PluginParam(owner, 0)));
     }
     app.add_link(crate::midi_links::ControllerLink {
         device: crate::midi::DeviceId::new("pad".to_string()),
@@ -72,7 +71,12 @@ fn project_with_plugins() -> (SlimphonicApp, u64, u64) {
         target: ParameterId::PluginParam(ParameterOwner::TrackEffect(bus_id, first), 0),
         mode: crate::midi_links::LinkMode::Absolute,
         mode_overridden: false,
-        saved: None,
+        saved: app
+            .saved_target(ParameterId::PluginParam(
+                ParameterOwner::TrackEffect(bus_id, first),
+                0,
+            ))
+            .unwrap(),
         redetect_after_ns: None,
         active: true,
     });

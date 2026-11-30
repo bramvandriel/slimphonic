@@ -187,35 +187,38 @@ pub(super) struct TracksPaneActions {
 
 impl SlimphonicApp {
     /// One undo step for a target added or removed; an add already present
-    /// (or not allowed) or a remove of an absent target makes none.
+    /// (or not allowed) or a remove of an absent target makes none. A remove names the
+    /// target's place in the lane, so a waiting target goes too.
     pub(crate) fn apply_automation_targets_edit(
         &mut self,
         track_id: u64,
         action: crate::ui::automation_targets_ui::AutomationTargetsAction,
     ) {
         use crate::ui::automation_targets_ui::AutomationTargetsAction as A;
-        let Some(track) = self.tracks.iter().find(|t| t.id == track_id) else {
+        let Some(lane) = self.tracks.iter().position(|t| t.id == track_id) else {
             return;
         };
+        let track = &self.tracks[lane];
         let changes = match action {
             A::Add(id) => {
                 !track.drives(id) && crate::track_hierarchy::target_allowed(track.linked_to, id)
             }
-            A::Remove(id) => track.drives(id),
+            A::Remove(at) => at < track.automation_targets.len(),
         };
         if !changes {
             return;
         }
         self.push_app_undo();
-        if let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) {
-            match action {
-                A::Add(id) => {
-                    track.add_automation_target(id);
+        match action {
+            A::Add(id) => {
+                if !self.add_automation_target(lane, id) {
+                    self.cancel_pending_undo();
                 }
-                A::Remove(id) => track.automation_targets.retain(|t| t.id != Some(id)),
+            }
+            A::Remove(at) => {
+                self.tracks[lane].automation_targets.remove(at);
             }
         }
-        self.resolve_targets();
     }
 
     /// Applies the ruler's frame: a range gesture's checkpoint, range and

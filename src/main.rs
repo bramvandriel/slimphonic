@@ -1202,19 +1202,6 @@ impl Track {
         )
     }
 
-    /// Adds `target` to an Automation track's targets unless it is there
-    /// already or the track may not have it (a Linked Automation Track
-    /// automates only its parent's parameters, `track_hierarchy::
-    /// target_allowed`). Every target edit goes through this. Returns
-    /// whether it was added.
-    pub(crate) fn add_automation_target(&mut self, target: parameters::ParameterId) -> bool {
-        if self.drives(target) || !track_hierarchy::target_allowed(self.linked_to, target) {
-            return false;
-        }
-        self.automation_targets.push(AutomationTarget::new(target));
-        true
-    }
-
     /// The parameters this lane drives now: its targets that resolve.
     pub(crate) fn live_targets(&self) -> impl Iterator<Item = parameters::ParameterId> + '_ {
         self.automation_targets.iter().filter_map(|t| t.id)
@@ -1365,39 +1352,15 @@ pub(crate) enum WrapperTab {
     Generic,
 }
 
-/// One parameter an Automation track drives, kept by identity: `id` is where that identity
+/// One parameter an Automation track drives, kept by identity: `saved` names it (its plugin,
+/// its stable parameter id and the name shown while it waits), `id` is where that identity
 /// points now (`SlimphonicApp::resolve_targets` refreshes it when a plugin or an instrument
 /// changes), `None` while its plugin is missing, replaced or the parameter gone. Such a target
-/// stays on the lane, drives nothing, is saved by identity and is drawn as lost. `saved` is
-/// `None` until the app has named it.
+/// stays on the lane, drives nothing, is saved by identity and is drawn as lost.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AutomationTarget {
-    saved: Option<project::SavedTarget>,
+    saved: project::SavedTarget,
     id: Option<parameters::ParameterId>,
-}
-
-impl AutomationTarget {
-    pub(crate) fn new(id: parameters::ParameterId) -> Self {
-        AutomationTarget {
-            saved: None,
-            id: Some(id),
-        }
-    }
-}
-
-/// Tests: a lane's targets as they stand before the app names them.
-#[cfg(test)]
-pub(crate) fn lane_targets(
-    ids: impl IntoIterator<Item = parameters::ParameterId>,
-) -> Vec<AutomationTarget> {
-    ids.into_iter().map(AutomationTarget::new).collect()
-}
-
-#[cfg(test)]
-impl PartialEq<parameters::ParameterId> for AutomationTarget {
-    fn eq(&self, other: &parameters::ParameterId) -> bool {
-        self.id == Some(*other)
-    }
 }
 
 struct SlimphonicApp {

@@ -146,10 +146,8 @@ fn clear_drops_the_automation_target_and_the_override_latch() {
     let cleared = ParameterId::PluginParam(owner, 0);
     let kept = ParameterId::PluginParam(owner, 5);
     let auto = probe.app.add_automation_track();
-    probe.app.tracks[auto].add_automation_target(cleared);
-    probe.app.tracks[auto].add_automation_target(kept);
-    // What the app does after a target pick: the targets get their identity.
-    probe.app.resolve_targets();
+    probe.app.add_automation_target(auto, cleared);
+    probe.app.add_automation_target(auto, kept);
     probe.slot.controls[0].latch_automation_override();
     assert!(probe.slot.controls[0].is_automation_overridden());
 

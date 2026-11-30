@@ -15,7 +15,7 @@ use crate::app_freeze::RunPurpose;
 use crate::audio::{self, TapPoint};
 use crate::effects::{EffectChain, EffectRole};
 use crate::lock::LockIgnorePoison;
-use crate::parameters::{ParameterId, ParameterOwner};
+use crate::parameters::ParameterOwner;
 use crate::{InstrumentSlot, SlimphonicApp, TrackKind};
 use eframe::egui;
 
@@ -247,14 +247,10 @@ impl SlimphonicApp {
             .iter()
             .flat_map(|(id, tap)| self.bake_removed_owners(*id, *tap))
             .collect();
-        let goes = |id: &ParameterId| {
-            let ParameterId::PluginParam(owner, _) = id;
-            owners.contains(owner)
-        };
         let links = self
             .links
             .iter()
-            .filter(|l| l.active && goes(&l.target))
+            .filter(|l| owners.contains(&l.saved.target.owner()))
             .count();
         if links > 0 {
             out.push(BakeCasualty::ControllerLinks { count: links });
@@ -264,7 +260,11 @@ impl SlimphonicApp {
             .iter()
             .filter(|t| t.kind == TrackKind::Automation)
         {
-            let lost = t.live_targets().filter(|id| goes(id)).count();
+            let lost = t
+                .automation_targets
+                .iter()
+                .filter(|t| owners.contains(&t.saved.target.owner()))
+                .count();
             if lost == 0 {
                 continue;
             }
@@ -594,25 +594,20 @@ impl SlimphonicApp {
                 // (`midi_destination`), and the baked track is now a Sample
                 // track: nothing to change.
                 BakeCasualty::GroupFanOut { .. } => {}
-                BakeCasualty::ControllerLinks { .. } => {
-                    self.links.retain(|l| {
-                        let ParameterId::PluginParam(owner, _) = l.target;
-                        !(l.active && removed_owners.contains(&owner))
-                    });
-                    self.links_dirty = true;
-                }
-                BakeCasualty::AutomationTargets { .. }
+                BakeCasualty::ControllerLinks { .. }
+                | BakeCasualty::AutomationTargets { .. }
                 | BakeCasualty::AutomationTrackEmptied { .. } => {}
             }
         }
         if casualties.iter().any(|c| {
             matches!(
                 c,
-                BakeCasualty::AutomationTargets { .. }
+                BakeCasualty::ControllerLinks { .. }
+                    | BakeCasualty::AutomationTargets { .. }
                     | BakeCasualty::AutomationTrackEmptied { .. }
             )
         }) {
-            self.resolve_targets();
+            self.drop_targets_aimed_at(|o| removed_owners.contains(&o));
         }
         // A Linked Automation Track left with nothing goes, as a deleted
         // track's inner part (`remove_track` takes no checkpoint inside the
@@ -862,7 +857,8 @@ mod tests {
                 0.0,
                 1.0,
                 0.5,
-            )],
+            )
+            .with_stable_id(Some(0))],
             Box::new(Halve),
             None,
         );
@@ -1255,17 +1251,12 @@ mod tests {
             (
                 "controller link",
                 Box::new(|r: &mut Rig| {
-                    r.app.add_link(crate::midi_links::ControllerLink {
-                        device: DeviceId::new("test:device"),
-                        channel: 0,
-                        cc: 1,
-                        target: ParameterId::PluginParam(ParameterOwner::Instrument(r.id), 0),
-                        mode: crate::midi_links::LinkMode::Absolute,
-                        mode_overridden: false,
-                        saved: None,
-                        redetect_after_ns: None,
-                        active: true,
-                    });
+                    let target = crate::parameters::ParameterId::PluginParam(
+                        ParameterOwner::Instrument(r.id),
+                        0,
+                    );
+                    let link = r.app.link_on("test:device", target, 1);
+                    r.app.add_link(link);
                 }),
                 TapPoint::Dry,
             ),
@@ -1273,11 +1264,19 @@ mod tests {
                 "automation targets",
                 Box::new(|r: &mut Rig| {
                     let auto = r.app.add_automation_track();
-                    r.app.tracks[auto].automation_targets = crate::lane_targets(vec![
-                        ParameterId::PluginParam(ParameterOwner::Instrument(r.id), 0),
-                        ParameterId::PluginParam(ParameterOwner::TrackStrip(r.id), 0),
-                    ]);
-                    r.app.resolve_targets();
+                    r.app.aim_lane(
+                        auto,
+                        vec![
+                            crate::parameters::ParameterId::PluginParam(
+                                ParameterOwner::Instrument(r.id),
+                                0,
+                            ),
+                            crate::parameters::ParameterId::PluginParam(
+                                ParameterOwner::TrackStrip(r.id),
+                                0,
+                            ),
+                        ],
+                    );
                     r.app.selection = Selection::Master;
                 }),
                 TapPoint::Dry,
@@ -1288,12 +1287,13 @@ mod tests {
                     let auto = r.app.add_automation_track();
                     r.app.tracks[auto].parent_id = Some(r.id);
                     r.app.tracks[auto].linked_to = Some(r.id);
-                    r.app.tracks[auto].automation_targets =
-                        crate::lane_targets(vec![ParameterId::PluginParam(
+                    r.app.aim_lane(
+                        auto,
+                        vec![crate::parameters::ParameterId::PluginParam(
                             ParameterOwner::Instrument(r.id),
                             0,
-                        )]);
-                    r.app.resolve_targets();
+                        )],
+                    );
                     r.app.selection = Selection::Master;
                 }),
                 TapPoint::Dry,
@@ -1303,12 +1303,13 @@ mod tests {
                 Box::new(|r: &mut Rig| {
                     let slot_id = r.track().track.effects.snapshot()[0].id;
                     let auto = r.app.add_automation_track();
-                    r.app.tracks[auto].automation_targets =
-                        crate::lane_targets(vec![ParameterId::PluginParam(
+                    r.app.aim_lane(
+                        auto,
+                        vec![crate::parameters::ParameterId::PluginParam(
                             ParameterOwner::TrackEffect(r.id, slot_id),
                             0,
-                        )]);
-                    r.app.resolve_targets();
+                        )],
+                    );
                     r.app.selection = Selection::Master;
                 }),
                 TapPoint::Wet,
@@ -1360,12 +1361,13 @@ mod tests {
                     .map(|s| s.midi.get())
                     .collect::<Vec<_>>()
             };
+            // Waiting targets count: a bake leaves none behind.
             let auto_targets = |r: &Rig| -> Vec<usize> {
                 r.app
                     .tracks
                     .iter()
                     .filter(|t| t.kind == TrackKind::Automation)
-                    .map(|t| t.live_targets().count())
+                    .map(|t| t.automation_targets.len())
                     .collect()
             };
             let (links, claims, sources, autos) = (
@@ -1397,7 +1399,13 @@ mod tests {
                     assert_eq!(auto_targets(&r), vec![1], "{what}")
                 }
                 // Its plugin cannot load again: the target waits for it.
-                "effect target on a wet bake" => assert_eq!(auto_targets(&r), vec![0], "{what}"),
+                "effect target on a wet bake" => {
+                    assert_eq!(auto_targets(&r), vec![1], "{what}");
+                    assert_eq!(
+                        r.app.tracks.iter().flat_map(|t| t.live_targets()).count(),
+                        0
+                    );
+                }
                 _ => {}
             }
             // The rig's wet chain holds a plugin that cannot load again, so

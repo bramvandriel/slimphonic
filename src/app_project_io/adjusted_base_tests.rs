@@ -74,8 +74,7 @@ fn a_project_opened_with_an_adjusting_lane_keeps_the_saved_base() {
             parameters::ParameterOwner::TrackEffect(app.tracks[idx].id, slot.id),
             index,
         );
-        assert!(app.tracks[auto].add_automation_target(target));
-        app.resolve_targets();
+        assert!(app.add_automation_target(auto, target));
         let clip = app.create_automation_clip(4.0);
         app.automation_library
             .iter_mut()

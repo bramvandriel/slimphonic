@@ -263,8 +263,7 @@ fn a_midi_chain_slots_parameter_is_polled_automatable_and_its_target_survives_sa
         assert!(Arc::ptr_eq(&control.value, &slot.controls[0].value));
 
         let auto = app.add_automation_track();
-        assert!(app.tracks[auto].add_automation_target(target));
-        app.resolve_targets();
+        assert!(app.add_automation_target(auto, target));
         app.add_link(crate::midi_links::ControllerLink {
             device: crate::midi::DeviceId::new("pad".to_string()),
             channel: 0,
@@ -272,7 +271,7 @@ fn a_midi_chain_slots_parameter_is_polled_automatable_and_its_target_survives_sa
             target,
             mode: crate::midi_links::LinkMode::Absolute,
             mode_overridden: false,
-            saved: None,
+            saved: app.saved_target(target).unwrap(),
             redetect_after_ns: None,
             active: true,
         });
@@ -355,8 +354,8 @@ fn a_midi_chain_slots_parameters_are_listed_under_its_track_and_plugin_on_a_trac
     });
 }
 
-/// Removing a MIDI-chain slot disconnects the Automation track's target on it, named in its
-/// lost targets as for a removed audio slot; undo brings the target back, redo takes it again.
+/// Removing a MIDI-chain slot drops the Automation track's target on it as for a removed audio
+/// slot; undo brings the target back, redo takes it again.
 #[test]
 fn removing_a_midi_chain_slot_disconnects_its_automation_target_and_undo_and_redo_follow() {
     crate::settings::with_temp_config_home(|| {
@@ -366,15 +365,12 @@ fn removing_a_midi_chain_slot_disconnects_its_automation_target_and_undo_and_red
         let slot = chain.snapshot()[0].clone();
         let target = ParameterId::PluginParam(ParameterOwner::TrackEffect(track_id, slot.id), 0);
         let auto = app.add_automation_track();
-        assert!(app.tracks[auto].add_automation_target(target));
-        app.resolve_targets();
+        assert!(app.add_automation_target(auto, target));
 
         app.remove_effect(EffectChainId::TrackMidi(track_id), slot.id);
-        assert_eq!(app.tracks[auto].live_targets().count(), 0);
-        assert_eq!(
-            app.tracks[auto].automation_targets.len(),
-            1,
-            "the target waits"
+        assert!(
+            app.tracks[auto].automation_targets.is_empty(),
+            "none is left waiting"
         );
         for round in 0..2 {
             app.undo();
@@ -383,7 +379,7 @@ fn removing_a_midi_chain_slot_disconnects_its_automation_target_and_undo_and_red
                 "round {round}"
             );
             app.redo();
-            assert_eq!(app.tracks[auto].live_targets().count(), 0);
+            assert!(app.tracks[auto].automation_targets.is_empty());
         }
     });
 }

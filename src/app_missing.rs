@@ -67,11 +67,6 @@ pub(crate) struct MissingDialogs {
     pub replace: Option<ReplaceDialog>,
 }
 
-/// Whether the saved target names a parameter of the plugin at `owner`.
-fn aimed_at(target: Option<&crate::project::AutomationTargetData>, owner: ParameterOwner) -> bool {
-    target.is_some_and(|t| t.owner() == owner)
-}
-
 impl SlimphonicApp {
     /// The placeholder `target` names, if it is still one.
     pub(crate) fn missing_at(&self, target: MissingTarget) -> Option<Arc<MissingPlugin>> {
@@ -316,7 +311,7 @@ impl SlimphonicApp {
 
     /// Puts `new` where `old` sits in chain `chain_id`, with `old`'s editor
     /// window state, and drops `old` after the swap.
-    fn swap_effect_slot(
+    pub(crate) fn swap_effect_slot(
         &mut self,
         chain_id: EffectChainId,
         old: &Arc<crate::effects::EffectSlot>,
@@ -339,6 +334,9 @@ impl SlimphonicApp {
         });
         // After `edit` released its locks.
         drop(displaced);
+        // The new instance lists its own controls: lanes and links find their parameters by
+        // identity again (an instrument's twin is `try_load_instrument_onto_track`).
+        self.resolve_targets();
     }
 
     /// Once a rescan: retries every placeholder whose plugin id the scan now
@@ -414,7 +412,7 @@ impl SlimphonicApp {
             let count = track
                 .automation_targets
                 .iter()
-                .filter(|t| aimed_at(t.saved.as_ref().map(|s| &s.target), owner))
+                .filter(|t| t.saved.target.owner() == owner)
                 .count();
             if count > 0 {
                 out.push(BakeCasualty::AutomationTargets {
@@ -426,7 +424,7 @@ impl SlimphonicApp {
         let links = self
             .links
             .iter()
-            .filter(|l| aimed_at(l.saved.as_ref(), owner))
+            .filter(|l| l.saved.target.owner() == owner)
             .count();
         if links > 0 {
             out.push(BakeCasualty::ControllerLinks { count: links });
@@ -475,7 +473,6 @@ impl SlimphonicApp {
                             new.set_sidechain_source(old.sidechain_source());
                             new.set_midi_source(old.midi_source());
                             self.swap_effect_slot(chain_id, &old, new);
-                            self.plugin_removed();
                         }),
                 }
             }
@@ -487,12 +484,12 @@ impl SlimphonicApp {
         }
         // What does not resolve to the new plugin is cut with the placeholder.
         for track in &mut self.tracks {
-            track.automation_targets.retain(|t| {
-                t.id.is_some() || !aimed_at(t.saved.as_ref().map(|s| &s.target), owner)
-            });
+            track
+                .automation_targets
+                .retain(|t| t.id.is_some() || t.saved.target.owner() != owner);
         }
         self.links
-            .retain(|l| l.active || !aimed_at(l.saved.as_ref(), owner));
+            .retain(|l| l.active || l.saved.target.owner() != owner);
         self.links_dirty = true;
         true
     }

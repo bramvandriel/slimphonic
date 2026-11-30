@@ -639,7 +639,8 @@ fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
                     let id = {
                         let i = app.add_automation_track();
                         if rng.below(2) == 0 {
-                            app.tracks[i].add_automation_target(
+                            app.add_automation_target(
+                                i,
                                 crate::parameters::ParameterId::PluginParam(
                                     crate::parameters::ParameterOwner::TrackStrip(target),
                                     0,

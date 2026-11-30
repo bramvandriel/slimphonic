@@ -21,19 +21,36 @@ fn the_lost_targets_glyph_shows_only_on_a_standard_row_with_lost_targets() {
     );
 
     app.tracks[auto].automation_targets = vec![crate::AutomationTarget {
-        saved: Some(crate::project::SavedTarget {
+        saved: crate::project::SavedTarget {
             target: crate::project::AutomationTargetData::MasterEffect {
                 slot_id: 5,
                 plugin: "clap:some.delay".to_string(),
                 parameter: 2,
             },
             name: "Bus — Delay — Time".to_string(),
-        }),
+        },
         id: None,
     }];
     frame(&mut app, &ctx, vec![]);
     frame(&mut app, &ctx, vec![]);
     assert!(lost_glyph_rect(&ctx, id).is_some(), "lost targets show it");
+
+    // Removing the waiting target from the popup takes the glyph with it.
+    let waiting = app.tracks[auto].automation_targets.clone();
+    app.apply_automation_targets_edit(
+        id,
+        crate::ui::automation_targets_ui::AutomationTargetsAction::Remove(0),
+    );
+    let ctx = crate::fonts::context();
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![]);
+    assert!(
+        lost_glyph_rect(&ctx, id).is_none(),
+        "nothing waits, no glyph"
+    );
+    app.tracks[auto].automation_targets = waiting;
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![]);
 
     let ctx = crate::fonts::context();
     app.tracks[auto].height.state = crate::track_layout::HeightState::Collapsed;

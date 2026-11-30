@@ -682,12 +682,6 @@ fn source_is_missing(path: &Path, owner: &str) -> bool {
 /// A loaded plugin's controls beside its saved parameter values.
 type SavedBases = (Vec<effects::EffectControl>, Vec<(String, f32)>);
 
-#[cfg(test)]
-thread_local! {
-    /// How many saved targets `resolve_target` has looked up on this thread: a frame adds none.
-    pub(crate) static RESOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 impl SlimphonicApp {
     /// Why Save As, New, Open and Revert can't run now, if they can't: a take's file lives in
     /// the hidden folder an unsaved project's Save As deletes, a take still being written keeps
@@ -1282,8 +1276,6 @@ impl SlimphonicApp {
         let mut pending_hierarchy: Vec<(usize, Option<u64>, Option<u64>)> = Vec::new();
         // An Input Bus's hardware rope and the Bus its latency was measured for, as saved ids.
         let mut pending_ropes: Vec<(usize, Option<u64>, Option<u64>)> = Vec::new();
-        // Entries of an older file's target and link lists that this version does not read.
-        let mut unread_targets = 0;
         // Every loaded plugin's controls beside its saved parameter values: a state blob
         // wins over them, and may hold a heard sample for a control an adjustment lane
         // covers, which is known only once the targets resolve (`restore_adjusted_bases`).
@@ -1636,16 +1628,10 @@ impl SlimphonicApp {
             if audit.events > events_before {
                 audit.tracks.push(idx);
             }
-            unread_targets += td.lost_targets.len()
-                + td.automation_targets.iter().filter(|t| t.is_none()).count();
             self.tracks[idx].automation_targets = td
                 .automation_targets
                 .into_iter()
-                .flatten()
-                .map(|saved| crate::AutomationTarget {
-                    saved: Some(saved),
-                    id: None,
-                })
+                .map(|saved| crate::AutomationTarget { saved, id: None })
                 .collect();
             pending_route_targets.push((idx, td.route_targets));
 
@@ -1775,10 +1761,6 @@ impl SlimphonicApp {
         }
 
         for data in project_file.links {
-            let Some(data) = data else {
-                unread_targets += 1;
-                continue;
-            };
             let Some(mode) = crate::midi_links::LinkMode::from_id(&data.mode) else {
                 warnings.push(format!(
                     "a controller link on '{}' CC {} names the unknown mode '{}'; link dropped",
@@ -1792,8 +1774,8 @@ impl SlimphonicApp {
                 device: crate::midi::DeviceId::new(data.device),
                 channel: data.channel.min(15),
                 cc: data.cc.min(127),
-                target: parameters::ParameterId::PluginParam(data.target.owner(), 0),
-                saved: Some(data.target),
+                target: parameters::ParameterId::PluginParam(data.target.target.owner(), 0),
+                saved: data.target,
                 mode,
                 mode_overridden: data.mode_overridden,
                 redetect_after_ns: None,
@@ -1805,12 +1787,6 @@ impl SlimphonicApp {
         self.mark_lane_coverage(&lanes);
         for (controls, params) in &saved_bases {
             crate::app_tracks::restore_adjusted_bases(controls, params);
-        }
-
-        if unread_targets > 0 {
-            warnings.push(format!(
-                "{unread_targets} automation targets and controller links from an older version were dropped"
-            ));
         }
 
         for (slot, source) in pending_sidechain_sources {
@@ -2243,11 +2219,10 @@ impl SlimphonicApp {
         &self,
         target: &project::AutomationTargetData,
     ) -> Option<parameters::ParameterId> {
-        #[cfg(test)]
-        RESOLVES.with(|n| n.set(n.get() + 1));
+        use project::AutomationTargetData as T;
         let owner = target.owner();
-        let index = match (target, target.plugin_parameter()) {
-            (project::AutomationTargetData::TrackStrip { track_id, control }, _) => {
+        let index = match target {
+            T::TrackStrip { track_id, control } => {
                 use parameters::StripControl as C;
                 // A track without Input gain / Input pan (Samples) has no such knob.
                 let has = |t: &crate::Track| {
@@ -2258,13 +2233,20 @@ impl SlimphonicApp {
                     .any(|t| t.id == *track_id && has(t))
                     .then_some(control.index())?
             }
-            (_, Some((plugin, parameter))) => self
+            T::Instrument {
+                plugin, parameter, ..
+            }
+            | T::TrackEffect {
+                plugin, parameter, ..
+            }
+            | T::MasterEffect {
+                plugin, parameter, ..
+            } => self
                 .with_plugin_at(owner, |source, controls, running| {
-                    let same = running && source.identity() == plugin;
-                    same.then(|| effects::index_of_stable_id(controls, parameter))?
+                    let same = running && source.identity() == *plugin;
+                    same.then(|| effects::index_of_stable_id(controls, *parameter))?
                 })
                 .flatten()?,
-            _ => return None,
         };
         Some(parameters::ParameterId::PluginParam(owner, index))
     }
@@ -2684,12 +2666,10 @@ impl SlimphonicApp {
                 kind: track.kind.as_project_str().to_string(),
                 midi_instances,
                 sample_instances,
-                lost_targets: Vec::new(),
                 automation_targets: track
                     .automation_targets
                     .iter()
-                    .filter_map(|t| t.saved.clone())
-                    .map(Some)
+                    .map(|t| t.saved.clone())
                     .collect(),
                 automation_instances,
                 instrument,
@@ -2767,15 +2747,13 @@ impl SlimphonicApp {
             links: self
                 .links
                 .iter()
-                .filter_map(|link| {
-                    Some(Some(project::ControllerLinkData {
-                        device: link.device.as_str().to_string(),
-                        channel: link.channel,
-                        cc: link.cc,
-                        target: link.saved.clone()?,
-                        mode: link.mode.id().to_string(),
-                        mode_overridden: link.mode_overridden,
-                    }))
+                .map(|link| project::ControllerLinkData {
+                    device: link.device.as_str().to_string(),
+                    channel: link.channel,
+                    cc: link.cc,
+                    target: link.saved.clone(),
+                    mode: link.mode.id().to_string(),
+                    mode_overridden: link.mode_overridden,
                 })
                 .collect(),
         };

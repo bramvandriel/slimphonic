@@ -136,12 +136,13 @@ fn the_rows_clips_never_reach_the_engines_automation() {
     on_row(&mut app, adj, 4.0);
     // The track has no target, so each resolves to nothing; the row adds no lane of its own.
     assert!(app.resolve_automation_tracks().is_empty());
-    app.tracks[track].automation_targets =
-        crate::lane_targets(vec![crate::parameters::ParameterId::PluginParam(
+    app.aim_lane(
+        track,
+        vec![crate::parameters::ParameterId::PluginParam(
             crate::parameters::ParameterOwner::TrackStrip(app.tracks[track].id),
             0,
-        )]);
-    app.resolve_targets();
+        )],
+    );
     let resolved = app.resolve_automation_tracks();
     assert_eq!(resolved.len(), 1);
     assert_eq!(resolved[0].clips.len(), 1, "only the knob clip");

@@ -176,8 +176,7 @@ fn a_free_hz_placement_renders_at_the_map_s_tempo_where_it_starts() {
         crate::parameters::ParameterOwner::TrackStrip(app.tracks[track].id),
         0,
     );
-    app.tracks[track].automation_targets = crate::lane_targets(vec![target]);
-    app.resolve_targets();
+    app.aim_lane(track, vec![target]);
     let map = crate::tempo_map::test_ramp_map();
     let resolved = app.resolve_automation_tracks_on(&map);
     let c = clip(&app, id);
@@ -210,8 +209,7 @@ fn a_generated_instance_resolves_to_its_render_at_the_instances_start() {
         crate::parameters::ParameterOwner::TrackStrip(app.tracks[track].id),
         0,
     );
-    app.tracks[track].automation_targets = crate::lane_targets(vec![target]);
-    app.resolve_targets();
+    app.aim_lane(track, vec![target]);
     let resolved = app.resolve_automation_tracks();
     let placed_clip = &resolved[0].clips[0];
     assert_eq!(
@@ -236,9 +234,10 @@ fn a_multi_target_lane_shares_one_set_of_points() {
     let mut app = app();
     let (track, _) = placed(&mut app, LfoGenerator::default(), 0.0);
     let owner = crate::parameters::ParameterOwner::TrackStrip(app.tracks[track].id);
-    app.tracks[track].automation_targets =
-        crate::lane_targets((0..2).map(|i| crate::parameters::ParameterId::PluginParam(owner, i)));
-    app.resolve_targets();
+    app.aim_lane(
+        track,
+        (0..2).map(|i| crate::parameters::ParameterId::PluginParam(owner, i)),
+    );
     let resolved = app.resolve_automation_tracks();
     assert_eq!(resolved.len(), 2);
     assert!(std::sync::Arc::ptr_eq(

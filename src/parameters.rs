@@ -134,24 +134,6 @@ impl StripControl {
 }
 
 impl crate::project::AutomationTargetData {
-    /// The plugin parameter it names: the plugin's identity and the control's stable id;
-    /// `None` for a track's own knob.
-    pub(crate) fn plugin_parameter(&self) -> Option<(&str, u32)> {
-        use crate::project::AutomationTargetData as T;
-        match self {
-            T::TrackStrip { .. } => None,
-            T::Instrument {
-                plugin, parameter, ..
-            }
-            | T::TrackEffect {
-                plugin, parameter, ..
-            }
-            | T::MasterEffect {
-                plugin, parameter, ..
-            } => Some((plugin, *parameter)),
-        }
-    }
-
     /// The owner it names.
     pub(crate) fn owner(&self) -> ParameterOwner {
         use crate::project::AutomationTargetData as T;

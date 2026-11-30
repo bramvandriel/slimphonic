@@ -115,20 +115,38 @@ fn app_with_every_kind_off_neutral() -> SlimphonicApp {
     app.add_track(InstrumentKind::Bus);
     let auto = app.add_automation_track();
     let sample = app.tracks[1].id;
-    let target = |index| ParameterId::PluginParam(ParameterOwner::TrackStrip(sample), index);
-    app.tracks[auto].automation_targets =
-        crate::lane_targets(vec![target(strip::INPUT_GAIN), target(strip::VOLUME)]);
-    app.resolve_targets();
+    app.aim_lane(
+        auto,
+        [ParameterId::PluginParam(
+            ParameterOwner::TrackStrip(sample),
+            strip::VOLUME,
+        )],
+    );
+    // The Samples track has no input knobs to add: these are as an older or hand-edited file
+    // would name them, so they wait.
+    let on_samples = |control, name: &str| crate::project::SavedTarget {
+        target: crate::project::AutomationTargetData::TrackStrip {
+            track_id: sample,
+            control,
+        },
+        name: name.to_string(),
+    };
+    app.tracks[auto]
+        .automation_targets
+        .push(crate::AutomationTarget {
+            saved: on_samples(parameters::StripControl::InputGain, "Input gain"),
+            id: None,
+        });
     app.add_link(crate::midi_links::ControllerLink {
         device: crate::midi::DeviceId::new("Pad"),
         channel: 0,
         cc: 7,
-        target: target(strip::INPUT_PAN),
+        target: ParameterId::PluginParam(ParameterOwner::TrackStrip(sample), strip::INPUT_PAN),
         mode: crate::midi_links::LinkMode::Absolute,
         mode_overridden: false,
-        saved: None,
+        saved: on_samples(parameters::StripControl::InputPan, "Input pan"),
         redetect_after_ns: None,
-        active: true,
+        active: false,
     });
     for track in &app.tracks[..4] {
         track.track.set_input_gain(63.0);
@@ -243,8 +261,7 @@ fn a_recording_tracks_input_gain_loads_as_saved_and_its_automation_resolves() {
             ParameterOwner::TrackStrip(app.tracks[rec].id),
             strip::INPUT_GAIN,
         );
-        app.tracks[auto].automation_targets = crate::lane_targets(vec![target]);
-        app.resolve_targets();
+        app.aim_lane(auto, vec![target]);
         let fresh = saved_and_reopened(&mut app);
         assert_eq!(fresh.tracks[rec].track.input_gain(), 60.0);
         assert_eq!(hidden_knob_warnings(&fresh), 0);
@@ -306,7 +323,7 @@ fn a_bus_that_is_no_hardware_input_loads_with_its_values_and_no_warning() {
 }
 
 #[test]
-fn automation_and_links_cannot_target_a_samples_tracks_input_knob() {
+fn automation_and_links_cannot_drive_a_samples_tracks_input_knob() {
     crate::settings::with_temp_config_home(|| {
         let mut app = app_with_every_kind_off_neutral();
         let fresh = saved_and_reopened(&mut app);
@@ -316,14 +333,14 @@ fn automation_and_links_cannot_target_a_samples_tracks_input_knob() {
             .find(|t| t.kind == TrackKind::Automation)
             .unwrap();
         let sample = fresh.tracks[1].id;
-        assert_eq!(
-            auto.automation_targets,
-            vec![ParameterId::PluginParam(
+        assert!(
+            auto.live_targets().eq([ParameterId::PluginParam(
                 ParameterOwner::TrackStrip(sample),
                 strip::VOLUME
-            )],
-            "the Samples track's Input gain target is dropped, Volume stays"
+            )]),
+            "the Samples track's Input gain target waits, Volume drives"
         );
+        assert_eq!(auto.automation_targets.len(), 2);
         assert!(
             fresh.links.iter().all(|l| !l.active),
             "the link to Input pan drives nothing"
@@ -341,8 +358,7 @@ fn an_automation_target_on_a_buss_input_knob_survives_a_reload() {
             ParameterOwner::TrackStrip(app.tracks[bus].id),
             strip::INPUT_GAIN,
         );
-        app.tracks[auto].automation_targets = crate::lane_targets(vec![target]);
-        app.resolve_targets();
+        app.aim_lane(auto, vec![target]);
         // The Bus is no hardware Input: its knobs are not drawn, the target still resolves.
         assert!(!app.tracks[bus].shows_input_knobs());
         let id_listed = |app: &SlimphonicApp| {

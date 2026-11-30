@@ -123,8 +123,7 @@ impl SlimphonicApp {
     }
 
     /// Adds `link` as one undo step.
-    pub(crate) fn add_link(&mut self, mut link: ControllerLink) {
-        link.saved = self.target_to_data(link.target);
+    pub(crate) fn add_link(&mut self, link: ControllerLink) {
         self.as_one_undo_step(|app| app.links.push(link));
         self.links_dirty = true;
     }
@@ -459,8 +458,7 @@ impl SlimphonicApp {
                 }
                 .unwrap_or_else(|| self.add_top_level_automation(false));
                 let idx = self.tracks.iter().position(|t| t.id == id).unwrap_or(0);
-                self.tracks[idx].add_automation_target(target);
-                self.resolve_targets();
+                self.add_automation_target(idx, target);
                 exact_tracks = exact(self);
                 idx
             }
@@ -604,17 +602,10 @@ mod tests {
         ParameterId::PluginParam(ParameterOwner::TrackStrip(app.tracks[idx].id), strip::PAN)
     }
 
-    fn link(target: ParameterId, cc: u8, mode: LinkMode) -> ControllerLink {
+    fn link(app: &SlimphonicApp, target: ParameterId, cc: u8, mode: LinkMode) -> ControllerLink {
         ControllerLink {
-            device: DeviceId::new(PAD_ID),
-            channel: 0,
-            cc,
-            target,
             mode,
-            mode_overridden: false,
-            saved: None,
-            redetect_after_ns: None,
-            active: true,
+            ..app.link_on(PAD_ID, target, cc)
         }
     }
 
@@ -644,7 +635,7 @@ mod tests {
         let mut app = app_with_ports(&[PAD_PORT]);
         let idx = app.add_empty_instrument_track();
         let target = volume_of(&app, idx);
-        app.add_link(link(target, CC, mode));
+        app.add_link(link(&app, target, CC, mode));
         sync(&app);
         (app, target)
     }
@@ -700,8 +691,8 @@ mod tests {
         let mut app = app_with_ports(&[PAD_PORT]);
         let idx = app.add_empty_instrument_track();
         let (volume, pan) = (volume_of(&app, idx), pan_of(&app, idx));
-        app.add_link(link(volume, CC, LinkMode::Absolute));
-        app.add_link(link(pan, CC + 1, LinkMode::Absolute));
+        app.add_link(link(&app, volume, CC, LinkMode::Absolute));
+        app.add_link(link(&app, pan, CC + 1, LinkMode::Absolute));
         sync(&app);
         let (v0, p0) = (percent(&app, volume), percent(&app, pan));
         let depth = steps(&app);
@@ -746,7 +737,7 @@ mod tests {
         );
         let id = app.tracks[idx].id;
         let target = ParameterId::PluginParam(ParameterOwner::Instrument(id), 0);
-        app.add_link(link(target, CC, LinkMode::Absolute));
+        app.add_link(link(&app, target, CC, LinkMode::Absolute));
         sync(&app);
         let ctl = parameters::control_of(&app.tracks, None, target).unwrap();
         let start = ctl.value.get();
@@ -782,7 +773,7 @@ mod tests {
         );
         let targets = [volume_of(&app, a), pan_of(&app, a), volume_of(&app, b)];
         for target in targets {
-            app.add_link(link(target, CC, LinkMode::Absolute));
+            app.add_link(link(&app, target, CC, LinkMode::Absolute));
         }
         sync(&app);
         send(&app, CC, 127);
@@ -865,26 +856,37 @@ mod tests {
     #[test]
     fn link_goes_inactive_on_plugin_replace() {
         let mut app = app_with_ports(&[PAD_PORT]);
-        let idx = app.add_empty_instrument_track();
+        let idx = app.add_track(crate::InstrumentKind::Sampler);
         let target = ParameterId::PluginParam(ParameterOwner::Instrument(app.tracks[idx].id), 0);
-        app.add_link(link(target, CC, LinkMode::Absolute));
+        app.add_link(link(&app, target, CC, LinkMode::Absolute));
         assert_eq!(app.live_routes().links, vec![(pad(&app), 0, CC)]);
-        app.instrument_changed(idx);
+        let other = crate::InstrumentKind::TriadicSynth.bundled_source();
+        app.change_instrument_to_plugin(idx, &other, "Triadic");
         assert!(!app.links[0].active);
         assert!(app.live_routes().links.is_empty());
     }
 
     #[test]
-    fn link_goes_inactive_on_track_delete() {
+    fn a_deleted_tracks_link_goes_with_it() {
         let mut app = app_with_ports(&[PAD_PORT]);
         let (keep, gone) = (
             app.add_empty_instrument_track(),
             app.add_empty_instrument_track(),
         );
-        app.add_link(link(volume_of(&app, keep), CC, LinkMode::Absolute));
-        app.add_link(link(volume_of(&app, gone), CC + 1, LinkMode::Absolute));
+        app.add_link(link(&app, volume_of(&app, keep), CC, LinkMode::Absolute));
+        app.add_link(link(
+            &app,
+            volume_of(&app, gone),
+            CC + 1,
+            LinkMode::Absolute,
+        ));
         app.remove_track(gone);
-        assert!(app.links[0].active && !app.links[1].active);
+        assert_eq!(
+            app.links.len(),
+            1,
+            "none is left waiting for a deleted track"
+        );
+        assert!(app.links[0].active);
         assert_eq!(app.live_routes().links, vec![(pad(&app), 0, CC)]);
     }
 
@@ -903,11 +905,12 @@ mod tests {
             let idx = app.add_empty_instrument_track();
             let target = volume_of(&app, idx);
             app.add_link(link(
+                &app,
                 target,
                 CC,
                 LinkMode::Relative(RelativeEncoding::SignBit),
             ));
-            app.add_link(link(pan_of(&app, idx), CC + 1, LinkMode::Absolute));
+            app.add_link(link(&app, pan_of(&app, idx), CC + 1, LinkMode::Absolute));
             let dir = empty_dir("roundtrip");
             app.save_project_as(dir.clone()).expect("save");
 
@@ -927,7 +930,7 @@ mod tests {
             let path = dir.join("project.json");
             let mut json: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            json["links"][0]["target"]["track_id"] = 987_654.into();
+            json["links"][0]["target"]["target"]["track_id"] = 987_654.into();
             json["links"][1]["mode"] = "sideways".into();
             std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
             let mut damaged = app_with_ports(&[PAD_PORT]);
@@ -946,7 +949,7 @@ mod tests {
             let mut app = app_with_ports(&[PAD_PORT]);
             let idx = app.add_empty_instrument_track();
             let target = volume_of(&app, idx);
-            app.add_link(link(target, CC, LinkMode::Absolute));
+            app.add_link(link(&app, target, CC, LinkMode::Absolute));
             let dir = empty_dir("absent");
             app.save_project_as(dir.clone()).expect("save");
 
@@ -975,7 +978,7 @@ mod tests {
         let mut app = app_with_ports(&[PAD_PORT]);
         let idx = app.add_empty_instrument_track();
         let target = volume_of(&app, idx);
-        app.add_link(link(target, CC, LinkMode::Absolute));
+        app.add_link(link(&app, target, CC, LinkMode::Absolute));
         app.set_link_mode(0, LinkMode::Relative(RelativeEncoding::BinaryOffset));
         assert!(app.links[0].mode_overridden);
         app.undo();
@@ -1001,7 +1004,7 @@ mod tests {
                 .unwrap()
                 .is_linked()
         };
-        app.add_link(link(volume, CC, LinkMode::Absolute));
+        app.add_link(link(&app, volume, CC, LinkMode::Absolute));
         app.update_links();
         assert!(flag(&app, volume) && !flag(&app, pan));
         app.remove_link(0);
@@ -1060,7 +1063,7 @@ mod automation_record_tests {
             ParameterOwner::TrackStrip(app.tracks[track].id),
             strip::VOLUME,
         );
-        app.add_link(link_to(target, CC));
+        app.add_link(link_to(&app, target, CC));
         app.tempo_bpm = 120.0;
         app.recording = true;
         app.playing = true;
@@ -1077,18 +1080,8 @@ mod automation_record_tests {
         }
     }
 
-    fn link_to(target: ParameterId, cc: u8) -> ControllerLink {
-        ControllerLink {
-            device: DeviceId::new("Pad:Pad MIDI 1"),
-            channel: 0,
-            cc,
-            target,
-            mode: LinkMode::Absolute,
-            mode_overridden: false,
-            saved: None,
-            redetect_after_ns: None,
-            active: true,
-        }
+    fn link_to(app: &SlimphonicApp, target: ParameterId, cc: u8) -> ControllerLink {
+        app.link_on("Pad:Pad MIDI 1", target, cc)
     }
 
     fn move_at(app: &mut SlimphonicApp, cc: u8, value: u8, now_ns: u64) {
@@ -1188,7 +1181,7 @@ mod automation_record_tests {
         let parent = r.app.tracks[r.track].id;
         let existing = r.app.add_automation_for(parent, false).unwrap();
         let idx = r.app.tracks.iter().position(|t| t.id == existing).unwrap();
-        assert!(r.app.tracks[idx].add_automation_target(r.target));
+        assert!(r.app.add_automation_target(idx, r.target));
         move_at_beat(&mut r.app, 64, 5);
         stop(&mut r.app);
         assert_eq!(automation_tracks(&r.app), vec![idx], "no second track");
@@ -1204,8 +1197,8 @@ mod automation_record_tests {
         let shared = r.app.add_automation_for(parent, false).unwrap();
         let idx = r.app.tracks.iter().position(|t| t.id == shared).unwrap();
         let pan = ParameterId::PluginParam(ParameterOwner::TrackStrip(parent), strip::PAN);
-        r.app.tracks[idx].add_automation_target(r.target);
-        r.app.tracks[idx].add_automation_target(pan);
+        r.app.add_automation_target(idx, r.target);
+        r.app.add_automation_target(idx, pan);
         move_at_beat(&mut r.app, 64, 1);
         stop(&mut r.app);
         assert_eq!(automation_tracks(&r.app).len(), 2, "a track of its own");
@@ -1226,7 +1219,7 @@ mod automation_record_tests {
         let parent = r.app.tracks[r.track].id;
         let existing = r.app.add_automation_for(parent, false).unwrap();
         let idx = r.app.tracks.iter().position(|t| t.id == existing).unwrap();
-        r.app.tracks[idx].add_automation_target(r.target);
+        r.app.add_automation_target(idx, r.target);
         let old = r.app.push_library_automation_clip(Vec::new(), 16.0);
         r.app.create_automation_instance(idx, old, 0.0);
         move_at_beat(&mut r.app, 64, 5);
@@ -1323,7 +1316,8 @@ mod automation_record_tests {
                 0.0,
                 1.0,
                 0.5,
-            )],
+            )
+            .with_stable_id(Some(0))],
             Box::new(crate::effects::NoopEffect),
             None,
         );
@@ -1334,7 +1328,7 @@ mod automation_record_tests {
             .unwrap()
             .master_effects
             .edit(|s| s.push(slot));
-        r.app.add_link(link_to(target, CC + 1));
+        r.app.add_link(link_to(&r.app, target, CC + 1));
         move_at(&mut r.app, CC + 1, 64, BASE_NS + BEAT_NS);
         stop(&mut r.app);
         let tracks = automation_tracks(&r.app);

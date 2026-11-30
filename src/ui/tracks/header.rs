@@ -741,13 +741,7 @@ pub(super) fn input_knob_rects(column: egui::Rect) -> (egui::Rect, egui::Rect) {
 /// button while a target of it does not resolve; true when clicked (the caller opens
 /// the target dialog). Drawn over the button, so it takes no row space.
 fn draw_lost_targets_glyph(ui: &mut egui::Ui, track: &Track, name: &egui::Response) -> bool {
-    let lost: Vec<&str> = track
-        .automation_targets
-        .iter()
-        .filter(|t| t.id.is_none())
-        .filter_map(|t| Some(t.saved.as_ref()?.name.as_str()))
-        .collect();
-    if lost.is_empty() {
+    if track.automation_targets.iter().all(|t| t.id.is_some()) {
         return false;
     }
     let size = KNOB_SIZE.min(name.rect.height());
@@ -772,10 +766,14 @@ fn draw_lost_targets_glyph(ui: &mut egui::Ui, track: &Track, name: &egui::Respon
     );
     let hovered = response.hovered();
     let clicked = response.clicked();
-    response.on_hover_text(format!(
-        "Lost target(s):\n{}\nPick a new target.",
-        lost.join("\n")
-    ));
+    response.on_hover_ui(|ui| {
+        for t in track.automation_targets.iter().filter(|t| t.id.is_none()) {
+            ui.label(format!(
+                "{}: its plugin is not here. Remove it or bring the plugin back.",
+                t.saved.name
+            ));
+        }
+    });
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -811,17 +809,6 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // opens the "connect" picker directly.
         // The name reads as the targets: one shown by
         // name, several as a count.
-        let live: Vec<_> = track.live_targets().collect();
-        let target_names: Vec<String> = live
-            .iter()
-            .map(|id| {
-                row.automation_target_params
-                    .iter()
-                    .find(|p| p.id == *id)
-                    .map(|p| p.display_name.clone())
-                    .unwrap_or_else(|| "(missing)".to_string())
-            })
-            .collect();
         let popup_id = egui::Id::new(("automation_targets_popup", track.id));
         let highlight = track_color(track);
         let name_response = draw_track_name_button(
@@ -865,7 +852,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             &name_response,
             track.id,
             row.automation_target_params,
-            &live,
+            &track.automation_targets,
             row.last_touched_target,
             row.recent_touch_targets,
             track.linked_to,
@@ -906,9 +893,24 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 |_ui| {},
             );
         }
-        name_response.on_hover_text(match target_names.as_slice() {
-            [] => "Not connected — click to add automation targets".to_string(),
-            names => format!("Automating:\n{}", names.join("\n")),
+        name_response.on_hover_ui(|ui| {
+            if track.automation_targets.is_empty() {
+                ui.label("Not connected — click to add automation targets");
+                return;
+            }
+            ui.label("Automating:");
+            for t in &track.automation_targets {
+                let name = t.id.map_or_else(
+                    || format!("{} (waiting)", t.saved.name),
+                    |id| {
+                        crate::ui::automation_targets_ui::target_name(
+                            row.automation_target_params,
+                            id,
+                        )
+                    },
+                );
+                ui.label(name);
+            }
         });
     } else if track.kind == crate::TrackKind::Recording {
         // A Recording track's name button opens the

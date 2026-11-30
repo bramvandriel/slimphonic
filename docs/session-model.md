@@ -16,7 +16,8 @@ Paths are relative to `src/`.
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
 | `app_autosave.rs` | The autosave scheduler: `autosave_tick` (polled with the dirty check) asks `AutosaveState::due` and runs `save_project(tier)`; what blocks it; the take-start hook; a failure shown once. |
 | `app_automation/generated_tests.rs` | Test-only: a generated (LFO-macher) automation clip through the session model: renders, resolvers, guards, growth, save and load. |
-| `app_automation/identity_tests.rs` | Test-only: a saved target or link names its parameter by identity: a reorder keeps it, a changed plugin leaves it waiting, an old position-based target is dropped with one warning. |
+| `app_automation/identity_tests.rs` | Test-only: a saved target or link names its parameter by identity: a reorder keeps it, a changed plugin leaves it waiting, a plugin that comes back or is reloaded finds it again, a deliberate removal drops it, an old position-based file fails to load. |
+| `app_automation/aiming_tests.rs` | Test-only: `aim_lane` and `link_on`, which aim a lane or a link as the app's own add does (named, resolved). |
 | `app_automation/mode_tests.rs` | Test-only: a lane's clips published one entry per target and mode (only Absolute clips crossfade). |
 | `app_tempo_row.rs` | The tempo row in the session: `project_map()` (the row compiled around the start tempo, cached until an input changes) and `played_map()` (the project map, or flat at the clock's tempo while a MIDI clock drives it), `placed_tempo_row`, `refresh_tempo_row` (clock flag, the segment-limit Status line), and the placement rule (`clip_fits`, `place_automation_instance`). |
 | `app_tempo_menu.rs` | The tempo menu and the start-tempo triangle in the session: Tap (`tempo_tap.rs`, one undo step per run), `tempo_field_value` (stopped: without adjustments; playing: heard) and the start-tempo edits, which alone ask to restretch. |
@@ -1439,19 +1440,25 @@ mechanism (see `plans/D.Automation.md` for the full design):
   link_allows` is the one rule (reached through `target_allowed` for a
   track that may be free), used by the targets dialog (which then
   lists only the parent and has no "Add last tweaked"),
-  `Track::add_automation_target` (every target edit), a drop that links
+  `SlimphonicApp::add_automation_target` (every target add, which also names it), a drop that links
   and `check_invariants`. A lane's `automation_targets` hold each target's saved identity
-  (`AutomationTarget`: `project::SavedTarget` plus the parameter it resolves to now, `id`).
+  (`AutomationTarget`: `project::SavedTarget`, its identity and the name shown while it waits,
+  plus the parameter it resolves to now, `id`; named when it is added, `saved_target`).
   The file names a target by identity, never position (`project::AutomationTargetData`): the
   track or effect slot by id, the plugin by `PluginSource::identity`, the parameter by its
   stable id (`EffectControl::stable_id`), a strip knob by `parameters::StripControl`.
   `SlimphonicApp::resolve_targets` re-finds every target and controller link by identity
   (`resolve_target`, the one matcher) on events, never per frame: a load, an undo, an
-  instrument change, a removed or located plugin (`plugin_removed`). A target whose plugin
-  is missing, replaced or removed stays on the lane, drives nothing and is drawn as lost; it
-  drives again when its plugin does, and is never re-pointed. Removing a plugin edits no lane
-  (a plugin clearing a parameter's automation does remove it, `drop_cleared_targets`). A
-  control without a stable id (LADSPA) keeps its index and is not saved. A linked track's targets
+  instrument change, a plugin that came back or was reloaded (the two installers:
+  `try_load_instrument_onto_track` and `swap_effect_slot`, which Retry, Locate, Reload and the
+  rescan's retry all pass through). A target whose plugin is missing or replaced (Change
+  Instrument) stays on the lane, drives nothing and is listed greyed, by its saved name, in
+  the lane's targets popup (Remove takes it by its place in the lane) and flagged by the
+  lost glyph; it drives again when its plugin does, and is never re-pointed. A deliberate
+  removal (an effect removed or moved away, a track deleted, a wet Bake) drops what aimed
+  at it, waiting or not (`drop_targets_aimed_at`); undo brings it back. A plugin clearing a
+  parameter's automation drops that target and its active links (`drop_cleared_targets`).
+  Every control has a stable id (CLAP, VST3, LADSPA port, strip knobs). A linked track's targets
   picker also has a "Recently tweaked" section above the tree: the touch
   history (`parameters::RecentTouches`, newest first, one entry per
   parameter, runtime only, 16 kept) filtered by `link_allows` to the
@@ -1616,7 +1623,7 @@ The Links dialog shows the mode as text, "(detected)" until the user picks
 one from the row's right-click menu (`mode_overridden`, saved; the menu also
 has "Detect again", which lets the next wiggle of that knob set it). Links are saved in the project by identity (`ControllerLinkData`, inactive ones too),
 undoable, and go inactive while the target does not resolve (the plugin replaced, missing
-or the track deleted: `resolve_targets`, which says so in the Status bar); an unplugged device is not "inactive".
+or missing: `resolve_targets`, which says so in the Status bar; the Links dialog then names it by its saved name). A deleted track or removed effect drops its links; an unplugged device is not "inactive".
 
 On the MIDI thread a linked CC is diverted into a mailbox (`LinkedCcEvent`)
 before any track ring, so a linked CC never reaches the instrument as raw

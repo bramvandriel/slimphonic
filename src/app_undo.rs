@@ -2342,7 +2342,8 @@ mod unsaved_rule_tests {
             0.0,
             1.0,
             0.5,
-        );
+        )
+        .with_stable_id(Some(0));
         EffectSlot::new(
             "Noop".to_string(),
             PluginSource::Clap {
@@ -2435,7 +2436,7 @@ mod unsaved_rule_tests {
         let lane = a.add_automation_track();
         let target =
             ParameterId::PluginParam(ParameterOwner::TrackEffect(a.tracks[idx].id, slot.id), 0);
-        a.tracks[lane].add_automation_target(target);
+        a.add_automation_target(lane, target);
         slot
     }
 
@@ -2851,7 +2852,7 @@ mod name_lane_target_tests {
         app.apply_automation_targets_edit(track, AutomationTargetsAction::Add(target));
         app.mark_saved();
         let steps = app.undo.undo_stack.len();
-        app.apply_automation_targets_edit(track, AutomationTargetsAction::Remove(target));
+        app.apply_automation_targets_edit(track, AutomationTargetsAction::Remove(0));
         assert_eq!(app.undo.undo_stack.len(), steps + 1);
         assert!(app.has_unsaved_work());
         app.undo();
@@ -2868,7 +2869,13 @@ mod name_lane_target_tests {
             target: ParameterId::PluginParam(ParameterOwner::TrackStrip(99), 0),
             mode: LinkMode::Absolute,
             mode_overridden: true,
-            saved: None,
+            saved: crate::project::SavedTarget {
+                target: crate::project::AutomationTargetData::TrackStrip {
+                    track_id: 99,
+                    control: crate::parameters::StripControl::Volume,
+                },
+                name: "Volume".to_string(),
+            },
             redetect_after_ns: None,
             active: true,
         });
