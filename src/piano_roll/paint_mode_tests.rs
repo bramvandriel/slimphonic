@@ -427,9 +427,14 @@ fn in_paint_a_click_on_empty_space_places_one_note() {
 }
 
 #[test]
-fn in_paint_with_a_selection_a_click_on_empty_space_only_deselects_and_a_second_paints_one_note() {
+fn in_paint_with_two_notes_selected_a_click_on_empty_space_only_deselects_and_a_second_paints_one_note(
+) {
     let mut h = Harness::new();
     let mut clip = painting_with_a_selection(&mut h);
+    let mut other = note(2, 80, 0.0, 0.5);
+    other.velocity = 70;
+    clip.notes.push(other);
+    clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
     let p = at(&h, &clip, 2.05, 66);
     click(&mut h, &mut clip, p);
     assert!(row(&clip, 66).is_empty(), "the first click paints nothing");
@@ -437,6 +442,20 @@ fn in_paint_with_a_selection_a_click_on_empty_space_only_deselects_and_a_second_
     assert!(!clip.history.can_undo(), "and takes no undo step");
     click(&mut h, &mut clip, p);
     assert_eq!(row(&clip, 66), vec![(2.0, 0.5, 70)]);
+}
+
+#[test]
+fn in_paint_with_one_note_selected_a_click_on_empty_space_paints_one_note_at_once() {
+    let mut h = Harness::new();
+    let mut clip = painting_with_a_selection(&mut h);
+    let p = at(&h, &clip, 2.05, 66);
+    click(&mut h, &mut clip, p);
+    assert_eq!(row(&clip, 66), vec![(2.0, 0.5, 70)]);
+    assert!(
+        clip.selected_notes.is_empty(),
+        "the old note is deselected, the new one not selected"
+    );
+    assert!(clip.history.can_undo(), "one undo step for the note");
 }
 
 #[test]

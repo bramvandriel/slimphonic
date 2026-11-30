@@ -2333,12 +2333,12 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             }
         }
     }
-    // With a selection, a click on empty space only drops it: someone with notes selected
+    // With several notes selected, a click on empty space only drops them: someone with notes selected
     // clicks away to deselect, not to draw, so the note takes a second click. Like any pure
     // selection change it takes no undo step. The selection modifier keeps the one-click
     // placement. Otherwise the click drops the selection and places a note (with the last-used
     // length and velocity), the undo snapshot taken first so one Undo restores the selection.
-    let deselect_only = !selected_notes.is_empty() && !toggle_held;
+    let deselect_only = selected_notes.len() > 1 && !toggle_held;
     if empty_space_click.is_some() && deselect_only {
         selected_notes.clear();
     } else if let Some(pos) = empty_space_click {

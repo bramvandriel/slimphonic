@@ -692,11 +692,10 @@ fn a_short_drag_on_empty_space_with_a_selection_only_deselects() {
 }
 
 #[test]
-fn in_edit_with_a_note_selected_a_click_on_empty_space_only_deselects_and_takes_no_undo_step() {
+fn in_edit_with_two_notes_selected_a_click_on_empty_space_only_deselects_and_takes_no_undo_step() {
     let mut h = Harness::new();
     let mut clip = two_clicked_notes(&mut h);
-    click_at(&mut h, &mut clip, egui::pos2(540.0, 200.0));
-    assert_eq!(clip.selected_notes.len(), 1);
+    clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
     let depth = undo_depth(&clip);
     click_at(&mut h, &mut clip, egui::pos2(300.0, 320.0));
     assert_eq!(clip.notes.len(), 2, "no note placed");
@@ -706,14 +705,51 @@ fn in_edit_with_a_note_selected_a_click_on_empty_space_only_deselects_and_takes_
 }
 
 #[test]
-fn a_second_click_on_empty_space_after_deselecting_places_a_note() {
+fn a_second_click_on_empty_space_after_deselecting_two_notes_places_a_note() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
+    let empty = egui::pos2(300.0, 320.0);
+    click_at(&mut h, &mut clip, empty);
+    assert_eq!(clip.notes.len(), 2, "the first click places nothing");
+    click_at(&mut h, &mut clip, empty);
+    assert_eq!(clip.notes.len(), 3, "the second click places the note");
+}
+
+#[test]
+fn in_edit_with_one_note_selected_a_click_on_empty_space_places_a_note_at_once() {
     let mut h = Harness::new();
     let mut clip = two_clicked_notes(&mut h);
     click_at(&mut h, &mut clip, egui::pos2(540.0, 200.0));
-    let empty = egui::pos2(300.0, 320.0);
-    click_at(&mut h, &mut clip, empty);
-    click_at(&mut h, &mut clip, empty);
-    assert_eq!(clip.notes.len(), 3, "the second click places the note");
+    assert_eq!(clip.selected_notes.len(), 1);
+    let old = *clip.selected_notes.iter().next().unwrap();
+    let depth = undo_depth(&clip);
+    click_at(&mut h, &mut clip, egui::pos2(300.0, 320.0));
+    assert_eq!(clip.notes.len(), 3, "the one click places the note");
+    assert!(
+        !clip.selected_notes.contains(&old),
+        "the old note is deselected"
+    );
+    assert!(
+        clip.selected_notes.is_empty(),
+        "the new note is not selected"
+    );
+    assert_eq!(undo_depth(&clip), depth + 1, "one undo step");
+}
+
+#[test]
+fn in_edit_with_one_note_selected_and_the_selection_modifier_held_a_click_still_places_a_note() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    click_at(&mut h, &mut clip, egui::pos2(540.0, 200.0));
+    assert_eq!(clip.selected_notes.len(), 1);
+    h.modifiers = holding(crate::controls::current().select());
+    click_at(&mut h, &mut clip, egui::pos2(300.0, 320.0));
+    assert_eq!(clip.notes.len(), 3, "the click places the note");
+    assert!(
+        clip.selected_notes.is_empty(),
+        "as before, the selection is dropped"
+    );
 }
 
 #[test]
