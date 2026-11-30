@@ -352,7 +352,7 @@ pub(super) fn run() {
 }
 
 /// The bundled effects the smoke row sandboxes, in turn.
-const BUNDLED_EFFECTS: [(&str, &str, &str); 11] = [
+const BUNDLED_EFFECTS: [(&str, &str, &str); 12] = [
     (
         "slimphonic_parametric_eq",
         "parametric_eq.clap",
@@ -387,6 +387,11 @@ const BUNDLED_EFFECTS: [(&str, &str, &str); 11] = [
         crate::BUNDLED_TRANSIENT_SHAPER_ID,
     ),
     ("slimphonic_chorus", "chorus.clap", crate::BUNDLED_CHORUS_ID),
+    (
+        "slimphonic_stereo_imager",
+        "stereo_imager.clap",
+        crate::plugin_library::bundled_id("slimphonic_stereo_imager"),
+    ),
     ("slimphonic_zuiver", "zuiver.clap", crate::BUNDLED_ZUIVER_ID),
 ];
 

@@ -87,6 +87,7 @@ fn bundled_effects_sleep_when_idle_unless_they_must_run() {
         ("slimphonic_delay", "delay.clap", Some(8.0)),
         ("slimphonic_wummsgeber", "wummsgeber.clap", None),
         ("slimphonic_transient_shaper", "transient_shaper.clap", None),
+        ("slimphonic_stereo_imager", "stereo_imager.clap", None),
         ("slimphonic_chorus", "chorus.clap", Some(6.0)),
         // Idle (no key held, no linger counting) it answers CONTINUE_IF_NOT_QUIET: a second of
         // quiet input and output, the shifter's delay included.

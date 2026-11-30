@@ -736,6 +736,7 @@ fn bench_clap_host() {
         ("slimphonic_limiter", "limiter.clap"),
         ("slimphonic_parametric_eq", "parametric_eq.clap"),
         ("slimphonic_saturation", "saturation.clap"),
+        ("slimphonic_stereo_imager", "stereo_imager.clap"),
         ("slimphonic_transient_shaper", "transient_shaper.clap"),
         ("slimphonic_chorus", "chorus.clap"),
         ("slimphonic_delay", "delay.clap"),
@@ -784,6 +785,21 @@ fn bench_clap_host() {
         &|p| effect_subject(p, false, &[("Ceiling", 1.0)]),
     );
     report("transient_shaper", "ceiling", &m);
+    // The Stereo Imager's basic stages all engaged (the rows above run its defaults, which
+    // skip every stage).
+    let m = pair("slimphonic_stereo_imager", "stereo_imager.clap", &|p| {
+        effect_subject(
+            p,
+            false,
+            &[
+                ("Width", 150.0),
+                ("Pan", 30.0),
+                ("Swap L/R", 1.0),
+                ("\u{d8} L", 1.0),
+            ],
+        )
+    });
+    report("stereo_imager", "basic", &m);
     let (dir, file) = ("slimphonic_triadic_synth", "triadic_synth.clap");
     for (label, moving) in [("still", false), ("moving", true)] {
         let m = pair(dir, file, &|p| synth_subject(p, moving, &[]));
