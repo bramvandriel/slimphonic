@@ -110,7 +110,8 @@ Paths are relative to `src/`.
 | `app_project_io/bus_hardware_tests.rs` | Test-only: a Bus's hardware through the project file: the round trip, a vanished port, hardware on a non-Bus. |
 | `app_project_io/bypass_tests.rs` | Test-only: an effect slot's bypass through a project file, including Master's chain. |
 | `app_project_io/stale_reference_tests.rs` | Test-only: a saved project's references to missing or stale ids. |
-| `app_project_io/project_map_tests.rs` | Test-only: a save while following a clock writes the project's tempo into the `.mid` files. |
+| `app_project_io/project_map_tests.rs` | Test-only: a save while following a clock writes the same `.mid` files as an internal one. |
+| `app_project_io/clip_file_independence_tests.rs` | Test-only: a clip's project `.mid` depends on the clip alone (no song tempo, meter or placement; a generator's is empty). |
 | `app_project_io/atomic_write_tests.rs` | Test-only: a save never destroys the project it replaces: atomic writes, sweeps that spare foreign files, Save As into a non-empty folder, unchanged files not rewritten. |
 | `app_project_io/autosave_tests.rs` | Test-only: the Full and Model tiers through a real folder: no plugin asked, no media copied, state and parameter values on reload, the revision, a failure shown once. |
 | `app_project_io/save_cost_bench.rs` | Test-only: `bench_save_project_cost` (ignored): what a save costs on 8 synths, 100 clips and a 50 MB sample. |
@@ -896,7 +897,7 @@ inventing a third way to shape new state.
   REAPER's "Beats (position only)" on the tempo map (`clip_mix::clip_frames`): it starts at
   `seconds_at(start_beat)`, its length, trim and fades are fixed in seconds at `bpm_at(start_beat)`
   (a `ToTempo` clip stretches by that ratio), and it is drawn to `beat_at(start + length)`
-  (`TempoMap::drawn_len_beats`); there is no audio stretching on a ramp. The fade, trim and stretch drags put the edge on the pointer's beat through the map (`TempoMap::local_len_beats`, `secs_between`; `apply_resize_on_map`, `stretched_on_map`, `dragged_fade_secs_on_map`); a clip's `.mid` file carries the song's tempo changes from where the clip first sits (`midi_file::ClipTempo`, a ramp stepped within 0.5 BPM). Readers of song time
+  (`TempoMap::drawn_len_beats`); there is no audio stretching on a ramp. The fade, trim and stretch drags put the edge on the pointer's beat through the map (`TempoMap::local_len_beats`, `secs_between`; `apply_resize_on_map`, `stretched_on_map`, `dragged_fade_secs_on_map`); a clip's project `.mid` carries no tempo and no meter (the file is a function of the clip alone, 4-beat bars of padding; a generator clip's is the empty clip). Readers of song time
   take the map (`SlimphonicApp::project_map()` for what is rendered, hashed or saved,
   `played_map()` for what plays now): the Export dialog's length line, Freeze's crop and
   digest (a changed map marks a freeze stale), a generated (LFO-macher) clip's render (cached per

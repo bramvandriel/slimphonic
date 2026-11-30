@@ -1327,14 +1327,7 @@ pub(super) mod drop_below_tracks_tests {
             release_velocity: 64,
             expressions: Vec::new(),
         };
-        crate::midi_file::write_smf(
-            &path,
-            &[note(60, 0.0), note(64, 1.0)],
-            120.0,
-            crate::time_signature::TimeSignature::COMMON,
-            None,
-        )
-        .expect("writes");
+        crate::midi_file::write_smf(&path, &[note(60, 0.0), note(64, 1.0)], None).expect("writes");
         path
     }
 

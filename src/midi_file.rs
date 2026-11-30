@@ -30,6 +30,8 @@ use std::io;
 use std::path::Path;
 
 const TICKS_PER_QUARTER: u32 = 480;
+/// The bar a file's length is padded to, whatever the song's meter.
+const FILE_BAR_BEATS: f32 = 4.0;
 
 pub struct SmfNote {
     pub note: u8,
@@ -212,11 +214,11 @@ const LOOP_START_MARKER: &str = "loopStart";
 pub struct SmfContents {
     pub notes: Vec<SmfNote>,
     /// The first tempo meta event, if any. Unused by the app (a clip
-    /// plays at the project's tempo); the round-trip tests check it.
+    /// plays at the project's tempo); the foreign-file tests check it.
     #[cfg_attr(not(test), allow(dead_code))]
     pub tempo_bpm: Option<f32>,
     /// The first time-signature meta event, if any. Unused by the app (a
-    /// clip plays in the project's meter); the round-trip tests check it.
+    /// clip plays in the project's meter); the foreign-file tests check it.
     #[cfg_attr(not(test), allow(dead_code))]
     pub time_signature: Option<TimeSignature>,
     /// A `loopEnd` marker's position, in beats.
@@ -225,109 +227,27 @@ pub struct SmfContents {
     pub loop_start_beat: Option<f32>,
 }
 
-/// The tempo a clip's `.mid` file carries: the song's tempo map as seen from the beat where
-/// the clip starts on the song. A flat map is the one tempo event the file always had.
-#[derive(Clone, Debug)]
-pub(crate) struct ClipTempo {
-    map: crate::tempo_map::TempoMap,
-    offset_beat: f64,
-}
-
-/// A ramp is written as steps no more than this many BPM apart.
-const RAMP_STEP_BPM: f64 = 0.5;
-
-impl ClipTempo {
-    /// The map from song beat `offset_beat` on (beat 0 of the file).
-    pub(crate) fn seen_from(map: &crate::tempo_map::TempoMap, offset_beat: f32) -> Self {
-        Self {
-            map: map.clone(),
-            offset_beat: f64::from(offset_beat.max(0.0)),
-        }
-    }
-
-    /// `(tick, micros per quarter)` over the first `len_beats` of the file, the first at tick 0.
-    /// A ramp segment is cut into steps of at most [`RAMP_STEP_BPM`] (one tick at the
-    /// finest), so the written tempo stays within that of the ramp.
-    fn events(&self, len_beats: f32) -> Vec<(u32, u32)> {
-        let micros = |bpm: f64| crate::time::micros_per_quarter(bpm.max(1.0));
-        let (map, offset) = (&self.map, self.offset_beat);
-        let end = offset + f64::from(len_beats);
-        let mut at: Vec<(f64, u32)> = vec![(offset, micros(map.bpm_at(offset)))];
-        for seg in &map.segments {
-            let mut t = seg.start_beat.max(offset);
-            let step = if seg.from_bpm == seg.to_bpm {
-                f64::INFINITY
-            } else {
-                let slope = (seg.to_bpm - seg.from_bpm).abs() / (seg.end_beat - seg.start_beat);
-                (RAMP_STEP_BPM / slope).max(1.0 / f64::from(TICKS_PER_QUARTER))
-            };
-            while t < seg.end_beat.min(end) {
-                at.push((t, micros(map.bpm_at(t))));
-                t += step;
-            }
-        }
-        if let Some(last) = map
-            .segments
-            .last()
-            .filter(|s| s.end_beat > offset && s.end_beat < end)
-        {
-            at.push((last.end_beat, micros(map.bpm_at(last.end_beat))));
-        }
-        let mut out: Vec<(u32, u32)> = Vec::with_capacity(at.len());
-        for (beat, m) in at {
-            let tick = beat_to_ticks(((beat - offset) as f32).max(0.0));
-            match out.last_mut() {
-                Some(prev) if prev.0 == tick => prev.1 = m,
-                Some(prev) if prev.1 == m => {}
-                _ => out.push((tick, m)),
-            }
-        }
-        out
-    }
-}
-
-impl From<f32> for ClipTempo {
-    fn from(bpm: f32) -> Self {
-        Self {
-            map: crate::tempo_map::TempoMap::flat(f64::from(bpm.max(1.0))),
-            offset_beat: 0.0,
-        }
-    }
-}
-
-/// Writes `notes` as a Type-0 SMF at `path`, with tempo and time-signature
-/// meta events so the
-/// file is meaningful on its own if opened elsewhere — standalone note
-/// data with no reference back to whatever instrument last played it —
-/// and, for a clip with a loop `(start, end)`, a `loopEnd` marker (plus a
-/// `loopStart` one when the start isn't the clip's start). The file's
-/// total length (its End of Track position) is padded out to a whole
-/// number of the meter's bars (`TimeSignature::quarters_per_bar`, the SMF
-/// division being ticks per quarter like an engine beat) covering the last
-/// note's end (and the loop end), not just cut off right after it. `Ok(Some)` carries one
-/// warning for the caller to show (curves that could not be written).
+/// Writes `notes` as a Type-0 SMF at `path`: a pure function of the clip's own content, so
+/// no tempo and no time-signature event (a player assumes 120 BPM, 4/4; the project's
+/// tempo and meter never change these bytes). A clip with a loop `(start, end)` gets a
+/// `loopEnd` marker (plus a `loopStart` one when the start isn't the clip's start). The
+/// file's End of Track position is padded to a whole number of 4-beat bars covering the
+/// last note's end (and the loop end). `Ok(Some)` carries one warning for the caller to
+/// show (curves that could not be written).
 #[cfg(test)]
 pub fn write_smf(
     path: &Path,
     notes: &[SmfNote],
-    tempo: impl Into<ClipTempo>,
-    meter: TimeSignature,
     loop_beats: Option<(f32, f32)>,
 ) -> io::Result<Option<String>> {
-    let (file, lost) = smf_bytes(notes, tempo, meter, loop_beats);
+    let (file, lost) = smf_bytes(notes, loop_beats);
     crate::platform::fs::write_atomic(path, &file, crate::platform::fs::Durability::Synced)?;
     Ok(lost)
 }
 
 /// The file `write_smf` writes, and its warning, without touching the disk: the save compares
 /// it with what it wrote last time.
-pub fn smf_bytes(
-    notes: &[SmfNote],
-    tempo: impl Into<ClipTempo>,
-    meter: TimeSignature,
-    loop_beats: Option<(f32, f32)>,
-) -> (Vec<u8>, Option<String>) {
-    let tempo = tempo.into();
+pub fn smf_bytes(notes: &[SmfNote], loop_beats: Option<(f32, f32)>) -> (Vec<u8>, Option<String>) {
     // At one tick: the MPE setup, then note-offs, then bends, pressures and markers, then
     // note-ons, so a channel freed and reused on the same tick (a note clipped at the next
     // one) ends, retunes and starts in that order.
@@ -525,49 +445,13 @@ pub fn smf_bytes(
         last_end_beat = last_end_beat.max(loop_end);
     }
 
-    let bar_beats = meter.bar_beats();
+    let bar_beats = FILE_BAR_BEATS;
     let bars = (last_end_beat / bar_beats).ceil().max(1.0);
     let track_end_tick = beat_to_ticks(bars * bar_beats);
 
-    // The first tempo goes in the header; a changing map adds the rest in time order.
-    let tempo_events = tempo.events(bars * bar_beats);
-    let micros_per_quarter = tempo_events[0].1;
-    for &(tick, micros) in &tempo_events[1..] {
-        events.push(Ev {
-            tick,
-            order: SETUP,
-            bytes: vec![
-                0xFF,
-                0x51,
-                0x03,
-                (micros >> 16) as u8,
-                (micros >> 8) as u8,
-                micros as u8,
-            ],
-        });
-    }
     events.sort_by_key(|e| (e.tick, e.order));
 
     let mut track = Vec::new();
-    write_vlq(&mut track, 0);
-    track.extend_from_slice(&[0xFF, 0x51, 0x03]);
-    track.push((micros_per_quarter >> 16) as u8);
-    track.push((micros_per_quarter >> 8) as u8);
-    track.push(micros_per_quarter as u8);
-    // FF 58: numerator, log2 denominator, MIDI clocks per metronome click
-    // (one beat unit at 24 per quarter), 32nds per quarter.
-    let click_clocks = (meter.beat_unit() * 24.0).round().clamp(1.0, 255.0) as u8;
-    write_vlq(&mut track, 0);
-    track.extend_from_slice(&[
-        0xFF,
-        0x58,
-        0x04,
-        meter.num.clamp(1, 255) as u8,
-        meter.den.max(1).ilog2() as u8,
-        click_clocks,
-        8,
-    ]);
-
     let mut last_tick = 0u32;
     for e in &events {
         write_vlq(&mut track, e.tick - last_tick);
@@ -1050,7 +934,7 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_notes_and_tempo() {
+    fn round_trips_notes() {
         let dir = std::env::temp_dir().join(format!("smf_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("test.mid");
@@ -1081,10 +965,10 @@ mod tests {
                 expressions: Vec::new(),
             },
         ];
-        write_smf(&path, &notes_in, 140.0, TimeSignature::COMMON, None).unwrap();
+        write_smf(&path, &notes_in, None).unwrap();
 
         let (contents, warnings) = read_smf(&path).unwrap();
-        let (notes_out, tempo_out) = (contents.notes, contents.tempo_bpm);
+        let notes_out = contents.notes;
         assert_eq!(
             contents.loop_end_beat, None,
             "no loop point written, none read"
@@ -1094,7 +978,6 @@ mod tests {
             "a well-formed file we just wrote ourselves should never produce a warning"
         );
         assert_eq!(notes_out.len(), 3);
-        assert!(approx(tempo_out.unwrap(), 140.0), "tempo: {:?}", tempo_out);
 
         let mut sorted: Vec<&SmfNote> = notes_out.iter().collect();
         sorted.sort_by(|a, b| a.start_beat.partial_cmp(&b.start_beat).unwrap());
@@ -1131,7 +1014,7 @@ mod tests {
             expressions: Vec::new(),
         };
         let notes = vec![note(60, 0.0, 100), note(62, 2.0, 0), note(64, 4.0, 64)];
-        write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
+        write_smf(&path, &notes, None).unwrap();
         let (contents, _) = read_smf(&path).unwrap();
         let releases: Vec<(u8, u8)> = contents
             .notes
@@ -1173,14 +1056,7 @@ mod tests {
             release_velocity: 64,
             expressions: Vec::new(),
         }];
-        write_smf(
-            &path,
-            &notes,
-            120.0,
-            TimeSignature::COMMON,
-            Some((0.0, 6.5)),
-        )
-        .unwrap();
+        write_smf(&path, &notes, Some((0.0, 6.5))).unwrap();
 
         let data = std::fs::read(&path).unwrap();
         let marker = [&[0xFF, 0x06, 7][..], b"loopEnd"].concat();
@@ -1197,14 +1073,7 @@ mod tests {
         );
         assert_eq!(contents.notes.len(), 1);
 
-        write_smf(
-            &path,
-            &notes,
-            120.0,
-            TimeSignature::COMMON,
-            Some((4.0, 8.0)),
-        )
-        .unwrap();
+        write_smf(&path, &notes, Some((4.0, 8.0))).unwrap();
         let data = std::fs::read(&path).unwrap();
         let marker = [&[0xFF, 0x06, 9][..], b"loopStart"].concat();
         assert!(data.windows(marker.len()).any(|w| w == marker.as_slice()));
@@ -1212,7 +1081,7 @@ mod tests {
         assert_eq!(contents.loop_start_beat, Some(4.0));
         assert_eq!(contents.loop_end_beat, Some(8.0));
 
-        write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
+        write_smf(&path, &notes, None).unwrap();
         let data = std::fs::read(&path).unwrap();
         assert!(
             !data.windows(2).any(|w| w == [0xFF, 0x06]),
@@ -1265,15 +1134,14 @@ mod tests {
             release_velocity: 64,
             expressions: Vec::new(),
         }];
-        write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
+        write_smf(&path, &notes, None).unwrap();
         assert_eq!(
             total_track_ticks(&path),
             4 * TICKS_PER_QUARTER,
             "expected padding out to a full 4/4 bar"
         );
 
-        // In eighth meters a bar is num/2 quarters: a note ending at 4.0
-        // fills two bars of 6/8 (6 quarters) and two of 7/8 (7 quarters).
+        // The song's meter never changes the file: a note ending at 4.0 fills one bar.
         let notes = vec![SmfNote {
             note: 60,
             start_beat: 3.0,
@@ -1282,54 +1150,50 @@ mod tests {
             release_velocity: 64,
             expressions: Vec::new(),
         }];
-        for (meter, quarters) in [((6, 8), 6), ((7, 8), 7), ((3, 2), 6)] {
-            let ts = TimeSignature::new(meter.0, meter.1);
-            write_smf(&path, &notes, 120.0, ts, None).unwrap();
-            assert_eq!(
-                total_track_ticks(&path),
-                quarters * TICKS_PER_QUARTER,
-                "{ts:?}"
-            );
-        }
+        write_smf(&path, &notes, None).unwrap();
+        assert_eq!(total_track_ticks(&path), 4 * TICKS_PER_QUARTER);
 
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A one-note file as another program writes it: `FF 51` tempo and `FF 58` meter first.
+    fn foreign_file(micros: u32, meter: [u8; 4]) -> Vec<u8> {
+        let mut track = vec![0, 0xFF, 0x51, 3];
+        track.extend_from_slice(&micros.to_be_bytes()[1..]);
+        track.extend_from_slice(&[0, 0xFF, 0x58, 4]);
+        track.extend_from_slice(&meter);
+        track.extend_from_slice(&[0, 0x90, 60, 100, 0x83, 0x60, 0x80, 60, 64, 0, 0xFF, 0x2F, 0]);
+        let mut file = b"MThd".to_vec();
+        file.extend_from_slice(&[0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0]);
+        file.extend_from_slice(b"MTrk");
+        file.extend_from_slice(&(track.len() as u32).to_be_bytes());
+        file.extend_from_slice(&track);
+        file
+    }
+
     #[test]
-    fn the_time_signature_round_trips_as_a_standard_meta_event() {
-        let dir = std::env::temp_dir().join(format!("smf_test_meter_{}", std::process::id()));
+    fn a_foreign_file_reads_its_own_tempo_and_meter() {
+        let dir = std::env::temp_dir().join(format!("smf_test_foreign_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("meter.mid");
-        let notes = vec![SmfNote {
-            note: 60,
-            start_beat: 0.0,
-            length_beats: 1.0,
-            velocity: 100,
-            release_velocity: 64,
-            expressions: Vec::new(),
-        }];
-        // FF 58 04 nn dd cc bb: dd is log2 of the denominator, cc the
-        // MIDI clocks in one beat unit (12 for an eighth).
-        for (num, den, bytes) in [
-            (4, 4, [4u8, 2, 24, 8]),
-            (6, 8, [6, 3, 12, 8]),
-            (7, 8, [7, 3, 12, 8]),
-            (2, 2, [2, 1, 48, 8]),
-        ] {
-            let ts = TimeSignature::new(num, den);
-            write_smf(&path, &notes, 120.0, ts, None).unwrap();
-            let data = std::fs::read(&path).unwrap();
-            let event = [&[0xFF, 0x58, 0x04][..], &bytes].concat();
-            assert!(
-                data.windows(event.len()).any(|w| w == event.as_slice()),
-                "{num}/{den}"
-            );
-            let (contents, warnings) = read_smf(&path).unwrap();
-            assert!(warnings.into_status_message("test").is_none());
-            assert_eq!(contents.time_signature, Some(ts));
-            assert_eq!(contents.notes.len(), 1);
-        }
+        let path = dir.join("foreign.mid");
+        std::fs::write(&path, foreign_file(428_571, [6, 3, 12, 8])).unwrap();
+        let (contents, warnings) = read_smf(&path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
+        assert!(warnings.into_status_message("test").is_none());
+        assert!(approx(contents.tempo_bpm.unwrap(), 140.0));
+        assert_eq!(contents.time_signature, Some(TimeSignature::new(6, 8)));
+        assert_eq!(contents.notes.len(), 1);
+    }
+
+    #[test]
+    fn a_clip_file_holds_no_tempo_and_no_meter() {
+        let notes = [ramp_note(0.0), ramp_note(5.5)];
+        let (bytes, _) = smf_bytes(&notes, None);
+        let has = |event: &[u8]| bytes.windows(event.len()).any(|w| w == event);
+        assert!(!has(&[0xFF, 0x51, 0x03]), "no tempo event");
+        assert!(!has(&[0xFF, 0x58, 0x04]), "no time-signature event");
+        assert_eq!(&bytes[..4], b"MThd");
+        assert_eq!(&bytes[14..18], b"MTrk");
     }
 
     #[test]
@@ -1345,7 +1209,7 @@ mod tests {
             release_velocity: 64,
             expressions: Vec::new(),
         }];
-        write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
+        write_smf(&path, &notes, None).unwrap();
         let mut data = std::fs::read(&path).unwrap();
         let at = data.windows(3).position(|w| w == [0x90, 60, 100]).unwrap();
         data[at + 1] = 200;
@@ -1374,7 +1238,7 @@ mod tests {
             release_velocity: 64,
             expressions: Vec::new(),
         }];
-        write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
+        write_smf(&path, &notes, None).unwrap();
 
         // Chop the last 3 bytes off a well-formed file -- lands mid-event
         // (the end-of-track meta event, at minimum), simulating a file
@@ -1478,7 +1342,7 @@ mod tests {
     fn round_trip(tag: &str, notes: &[SmfNote]) -> (Vec<SmfNote>, String) {
         let dir = mpe_dir(tag);
         let path = dir.join("t.mid");
-        write_smf(&path, notes, 120.0, TimeSignature::COMMON, None).unwrap();
+        write_smf(&path, notes, None).unwrap();
         let (mut contents, warnings) = read_smf(&path).unwrap();
         contents.notes.sort_by(|a, b| {
             (a.start_beat, a.note)
@@ -1521,7 +1385,7 @@ mod tests {
         let dir = mpe_dir("plain");
         let path = dir.join("t.mid");
         let notes = [tuned(60, 0.0, 1.0, 0.0, 0.0), tuned(64, 1.0, 1.0, 0.0, 0.0)];
-        write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
+        write_smf(&path, &notes, None).unwrap();
         let data = std::fs::read(&path).unwrap();
         for on in [[0x90, 60, 100], [0x90, 64, 100]] {
             assert_eq!(
@@ -1680,7 +1544,7 @@ mod tests {
         let note = tuned(60, 0.0, 2.0, 0.0, 0.0).with(K::Tuning, &slide);
         let dir = mpe_dir("slide");
         let path = dir.join("t.mid");
-        write_smf(&path, &[note], 120.0, TimeSignature::COMMON, None).unwrap();
+        write_smf(&path, &[note], None).unwrap();
         let data = std::fs::read(&path).unwrap();
         // RPN 0 data entry: 48 semitones on the first member channel.
         assert!(data.windows(3).any(|w| w == [0xB1, 6, 48]));
@@ -1714,7 +1578,7 @@ mod tests {
             .collect();
         let dir = mpe_dir("shared");
         let path = dir.join("t.mid");
-        let warning = write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
+        let warning = write_smf(&path, &notes, None).unwrap();
         let (mut contents, _) = read_smf(&path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
         let warning = warning.expect("one warning");
@@ -1756,22 +1620,13 @@ mod tests {
     fn a_file_without_curves_is_written_as_plain_midi_bytes() {
         let dir = mpe_dir("bytes");
         let path = dir.join("t.mid");
-        write_smf(
-            &path,
-            &[tuned(60, 0.0, 1.0, 0.0, 0.0)],
-            120.0,
-            TimeSignature::COMMON,
-            None,
-        )
-        .unwrap();
+        write_smf(&path, &[tuned(60, 0.0, 1.0, 0.0, 0.0)], None).unwrap();
         let data = std::fs::read(&path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
         let track = &data[22..];
         assert_eq!(
             track,
             [
-                0x00, 0xFF, 0x51, 3, 0x07, 0xA1, 0x20, // 120 bpm
-                0x00, 0xFF, 0x58, 4, 4, 2, 24, 8, // 4/4
                 0x00, 0x90, 60, 100, // note-on
                 0x83, 0x60, 0x80, 60, 64, // off after 480 ticks
                 0x8B, 0x20, 0xFF, 0x2F, 0x00, // end of track at four beats
@@ -1825,47 +1680,11 @@ mod tests {
     fn a_neutral_brightness_alone_does_not_make_a_file_mpe() {
         let dir = mpe_dir("bright_plain");
         let path = dir.join("t.mid");
-        write_smf(
-            &path,
-            &[tuned(60, 0.0, 1.0, 0.0, 0.0)],
-            120.0,
-            TimeSignature::COMMON,
-            None,
-        )
-        .unwrap();
+        write_smf(&path, &[tuned(60, 0.0, 1.0, 0.0, 0.0)], None).unwrap();
         let data = std::fs::read(&path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
         assert!(!data.windows(3).any(|w| w == [0xB1, 74, 64]));
         assert!(!data.windows(2).any(|w| w == [0xB1, 101]));
-    }
-
-    /// The tempo meta events of a written file, as `(absolute tick, micros per quarter)`.
-    fn tempo_events(path: &Path) -> Vec<(u32, u32)> {
-        let data = std::fs::read(path).unwrap();
-        let mut pos = data.windows(4).position(|w| w == b"MTrk").unwrap() + 8;
-        let (mut tick, mut out) = (0u32, Vec::new());
-        let mut status = 0u8;
-        loop {
-            tick += read_vlq_from_own_output(&data, &mut pos);
-            let b = data[pos];
-            if b == 0xFF {
-                let (kind, len) = (data[pos + 1], data[pos + 2] as usize);
-                if kind == 0x51 {
-                    let d = &data[pos + 3..pos + 6];
-                    out.push((tick, u32::from_be_bytes([0, d[0], d[1], d[2]])));
-                }
-                pos += 3 + len;
-                if kind == 0x2F {
-                    return out;
-                }
-            } else {
-                if b & 0x80 != 0 {
-                    status = b;
-                    pos += 1;
-                }
-                pos += if (0xC0..0xE0).contains(&status) { 1 } else { 2 };
-            }
-        }
     }
 
     fn ramp_note(start: f32) -> SmfNote {
@@ -1877,84 +1696,5 @@ mod tests {
             release_velocity: 64,
             expressions: Vec::new(),
         }
-    }
-
-    #[test]
-    fn a_clip_mid_written_under_a_ramp_carries_its_tempo_changes() {
-        use crate::tempo_map::{Segment, TempoMap};
-        let seg = |start_beat, end_beat, from_bpm, to_bpm| Segment {
-            start_beat,
-            end_beat,
-            from_bpm,
-            to_bpm,
-            start_secs: 0.0,
-        };
-        let map = TempoMap::new(
-            120.0,
-            vec![
-                seg(0.0, 4.0, 120.0, 120.0),
-                seg(4.0, 12.0, 120.0, 180.0),
-                seg(12.0, 40.0, 180.0, 180.0),
-            ],
-        );
-        let path = std::env::temp_dir().join(format!("smf_ramp_{}.mid", std::process::id()));
-        // The clip sits at song beat 2: the ramp starts at its beat 2 and ends at its beat 10.
-        let notes = [ramp_note(0.0), ramp_note(15.0)];
-        write_smf(
-            &path,
-            &notes,
-            ClipTempo::seen_from(&map, 2.0),
-            TimeSignature::COMMON,
-            None,
-        )
-        .unwrap();
-        let events = tempo_events(&path);
-        std::fs::remove_file(&path).ok();
-        assert_eq!(events[0], (0, 500_000), "the tempo where the clip starts");
-        assert_eq!(
-            *events.last().unwrap(),
-            (4800, 333_333),
-            "180 BPM from beat 10"
-        );
-        let bpm = |m: u32| 60_000_000.0 / f64::from(m);
-        for pair in events.windows(2) {
-            assert!(pair[0].0 < pair[1].0, "ticks rise: {events:?}");
-            assert!(
-                (bpm(pair[1].1) - bpm(pair[0].1)).abs() <= RAMP_STEP_BPM + 0.01,
-                "a step is within half a BPM: {pair:?}"
-            );
-        }
-        for &(tick, micros) in &events {
-            let song_beat = 2.0 + f64::from(tick) / f64::from(TICKS_PER_QUARTER);
-            assert!(
-                (bpm(micros) - map.bpm_at(song_beat)).abs() <= RAMP_STEP_BPM + 0.01,
-                "tick {tick}: {} vs {}",
-                bpm(micros),
-                map.bpm_at(song_beat)
-            );
-        }
-        assert!(events.len() > 100, "the ramp is stepped: {}", events.len());
-    }
-
-    #[test]
-    fn a_flat_song_writes_the_same_mid_bytes_as_before() {
-        let dir = std::env::temp_dir();
-        let (a, b) = (
-            dir.join(format!("smf_flat_a_{}.mid", std::process::id())),
-            dir.join(format!("smf_flat_b_{}.mid", std::process::id())),
-        );
-        let notes = [ramp_note(0.0), ramp_note(5.5)];
-        write_smf(&a, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
-        let flat = ClipTempo::seen_from(&crate::tempo_map::TempoMap::flat(120.0), 9.0);
-        write_smf(&b, &notes, flat, TimeSignature::COMMON, None).unwrap();
-        let (bytes_a, bytes_b) = (std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
-        std::fs::remove_file(&a).ok();
-        std::fs::remove_file(&b).ok();
-        assert_eq!(bytes_a, bytes_b);
-        // The header every file had: one tempo (500000 micros) and the meter, then the notes.
-        let header = [
-            0, 0xFF, 0x51, 3, 0x07, 0xA1, 0x20, 0, 0xFF, 0x58, 4, 4, 2, 24, 8,
-        ];
-        assert_eq!(&bytes_a[22..22 + header.len()], &header);
     }
 }

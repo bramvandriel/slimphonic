@@ -608,14 +608,7 @@ fn midi_in(dir: &TempDir, name: &str) -> PathBuf {
         expressions: Vec::new(),
     };
     let path = dir.0.join(name);
-    crate::midi_file::write_smf(
-        &path,
-        &[note(60, 0.0), note(64, 1.0)],
-        120.0,
-        crate::time_signature::TimeSignature::COMMON,
-        None,
-    )
-    .expect("writes");
+    crate::midi_file::write_smf(&path, &[note(60, 0.0), note(64, 1.0)], None).expect("writes");
     path
 }
 

@@ -2399,7 +2399,6 @@ impl SlimphonicApp {
         let midi_dir = dir.join("midi");
         std::fs::create_dir_all(&midi_dir).map_err(|e| e.to_string())?;
 
-        let song_map = self.project_map();
         let mut midi_library_data = Vec::with_capacity(self.midi_library.len());
         // Every `.mid` this save writes, swept against disk below so a
         // renamed or deleted clip's file doesn't linger.
@@ -2416,26 +2415,14 @@ impl SlimphonicApp {
             for (rank, &i) in load_order.iter().enumerate() {
                 loaded_id.insert(clip.notes[i].id, rank as u64 + 1);
             }
-            let loop_beats = clip.loop_region().map(|r| (r.start, r.end));
-            // The file carries the song's tempo from where the clip first sits, else from 0.
-            let first_start = self
-                .tracks
-                .iter()
-                .flat_map(|t| &t.midi_instances)
-                .filter(|i| i.midi_id == clip.id)
-                .map(|i| i.start_beat)
-                .fold(f32::MAX, f32::min);
-            let first_start = if first_start == f32::MAX {
-                0.0
+            // A generator's notes and loop are rendered in the song's meter: its settings are
+            // the content, so its file is the empty clip, whatever the meter.
+            let (written, loop_beats): (&[midi_file::SmfNote], _) = if clip.generator.is_some() {
+                (&[], None)
             } else {
-                first_start
+                (&smf_notes, clip.loop_region().map(|r| (r.start, r.end)))
             };
-            let (smf, lost) = midi_file::smf_bytes(
-                &smf_notes,
-                midi_file::ClipTempo::seen_from(&song_map, first_start),
-                self.time_sig(),
-                loop_beats,
-            );
+            let (smf, lost) = midi_file::smf_bytes(written, loop_beats);
             w.write_if_changed(&path, &smf).map_err(|e| e.to_string())?;
             if let Some(lost) = lost {
                 crate::plugin_files::warn(format!("{}: {lost}", clip.name));
@@ -3221,3 +3208,6 @@ mod clip_mode_tests;
 
 #[cfg(test)]
 mod project_map_tests;
+
+#[cfg(test)]
+mod clip_file_independence_tests;

@@ -60,12 +60,6 @@ pub(crate) fn bpm_spanning(beats: f64, secs: f64) -> f64 {
     beats * SECONDS_PER_MINUTE / secs
 }
 
-/// A quarter note in microseconds, the Standard MIDI File tempo meta event's unit.
-#[inline]
-pub(crate) fn micros_per_quarter(bpm: f64) -> u32 {
-    round_half_down(seconds_at_beat(1.0, bpm) * 1e6) as u32
-}
-
 /// The frame `secs` seconds fall on at `sample_rate`: the rule's one rounding.
 #[inline]
 pub(crate) fn frame_at_seconds(secs: f64, sample_rate: f64) -> i64 {
