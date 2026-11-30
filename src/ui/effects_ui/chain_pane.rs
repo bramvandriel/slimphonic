@@ -2,6 +2,7 @@
 //! line, the slot editor request and the bottom panel.
 
 use super::*;
+use crate::app_effect_move::effect_role_of;
 use crate::ui::widgets::MenuUntilClosedExt;
 
 pub(super) const FROZEN_CHAIN_HINT: &str = "Frozen with effects: Unfreeze from the track menu";
@@ -148,60 +149,17 @@ pub(crate) fn slot_rects_probe_id(role: effects::EffectRole) -> egui::Id {
     }
 }
 
-/// Tests only: a chain's "+" box as the last frame drew it.
-#[cfg(test)]
-pub(crate) fn add_box_probe_id(role: effects::EffectRole) -> egui::Id {
-    slot_rects_probe_id(role).with("add_box")
-}
-
 /// Tests only: the pane's MIDI group, its separator and the audio group, as laid out.
 #[cfg(test)]
 pub(crate) const EFFECT_BLOCKS_PROBE_ID: &str = "effect_blocks_probe";
 
-/// What a chain's "+" box says, on three lines: which chain an effect added there joins.
-fn add_box_label(role: effects::EffectRole) -> &'static str {
-    match role {
-        effects::EffectRole::Midi => "+\nMIDI\neffects",
-        effects::EffectRole::Audio => "+\nAudio\neffects",
-    }
-}
-
-/// The hover of a Group's MIDI block "+" box.
-pub(crate) const GROUP_MIDI_BLOCK_HOVER: &str =
-    "MIDI effects here act on the notes this Group sends to its instruments";
-
-/// The "+" box's label font: the body text, as the slots' names.
-fn add_box_font(style: &egui::Style) -> egui::FontId {
-    egui::TextStyle::Body.resolve(style)
-}
-
-/// The width of a chain's "+" box: its widest label line, measured, with two spaces of
-/// breathing room (lesson 2). Whole pixels: egui lays the next box out on a whole pixel.
-fn add_box_width(ui: &egui::Ui, role: effects::EffectRole) -> f32 {
-    let font = add_box_font(ui.style());
-    let widest = add_box_label(role)
-        .lines()
-        .map(|line| {
-            ui.painter()
-                .layout_no_wrap(line.into(), font.clone(), egui::Color32::WHITE)
-                .size()
-                .x
-        })
-        .fold(0.0, f32::max);
-    (widest + crate::fonts::text_breathing_room(ui.ctx(), &font)).ceil()
-}
-
-/// The width of a chain of `slots` boxes drawn by `draw_chain_group`, its "+" box included
-/// while there is room for another: where the separator after a MIDI group stands.
-fn chain_row_width(ui: &egui::Ui, role: effects::EffectRole, slots: usize) -> f32 {
+/// The width of a chain of `slots` boxes drawn by `draw_chain_group`: where the separator
+/// after a MIDI group stands. An empty chain has none.
+fn chain_row_width(ui: &egui::Ui, slots: usize) -> f32 {
     let style = ui.style();
     let frame = egui::Frame::group(style).total_margin().sum().x;
     let spacing = style.spacing.item_spacing.x;
-    let boxes = (0..slots)
-        .map(|_| EFFECT_SLOT_WIDTH)
-        .chain((slots < effects::MAX_CHAIN_LEN).then(|| add_box_width(ui, role)));
-    let (count, inner) = boxes.fold((0usize, 0.0), |(n, w), b| (n + 1, w + b + frame));
-    inner + spacing * count.saturating_sub(1) as f32
+    slots as f32 * (EFFECT_SLOT_WIDTH + frame) + spacing * slots.saturating_sub(1) as f32
 }
 
 /// Where the test reads which slot's context menu showed this pass.
@@ -242,15 +200,11 @@ fn slot_menu_target(
     target
 }
 
-/// One chain of a track's pane row, with what its drops and its "+" picker need.
+/// One chain of a track's pane row.
 pub(super) struct ChainGroup<'a> {
     pub(super) chain: &'a effects::EffectChain,
-    pub(super) dragging_effect: Option<&'a AnyPluginInfo>,
     // A slot of this chain carried by a reorder drag that left the pane (`EffectSlot::id`).
     pub(super) in_hand: Option<u64>,
-    pub(super) available_effects: &'a [AnyPluginInfo],
-    // What the "+" box says on hover, when it needs saying.
-    pub(super) add_hover: Option<&'a str>,
 }
 
 /// What a pane row returns: each group's edits and, per group, the zone where a drag let go
@@ -267,27 +221,20 @@ pub(super) fn draw_effect_chain_ui(
     chain: &effects::EffectChain,
     selected_slot: &mut Option<u64>,
     accent: egui::Color32,
-    dragging_effect: Option<&AnyPluginInfo>,
     pane_rect: egui::Rect,
     in_hand: Option<u64>,
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
-    available_effects: &[AnyPluginInfo],
+    plugins: &RowPlugins,
     catalog: Option<&Catalog>,
-    add_hover: Option<&str>,
 ) -> ChainEdits {
-    let group = ChainGroup {
-        chain,
-        dragging_effect,
-        in_hand,
-        available_effects,
-        add_hover,
-    };
+    let group = ChainGroup { chain, in_hand };
     let mut row = draw_effect_row(
         ui,
         &[group],
         selected_slot,
         accent,
+        plugins,
         pane_rect,
         pointer_pos,
         pointer_released,
@@ -298,14 +245,16 @@ pub(super) fn draw_effect_chain_ui(
 
 /// Draws a track's chains as one row in the rest of `ui`, inside one horizontal `ScrollArea`:
 /// the groups left to right (a MIDI chain first, when there is one), a separator in the gap
-/// between two groups, each group's slot boxes then its "+" box (`draw_chain_group`). A
-/// reorder stays a reorder, and a drop lands, only in its own group's zone.
+/// between two groups, each group's slot boxes (`draw_chain_group`), then the one Add button
+/// (`draw_add_button`) at the row's end. A reorder stays a reorder in its own group's zone; a
+/// Browser plugin let go anywhere on the row lands in the group of its kind.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_effect_row(
     ui: &mut egui::Ui,
     groups: &[ChainGroup],
     selected_slot: &mut Option<u64>,
     accent: egui::Color32,
+    plugins: &RowPlugins,
     // The pane: past it a reorder drag turns into a carried effect.
     pane_rect: egui::Rect,
     pointer_pos: Option<egui::Pos2>,
@@ -376,7 +325,7 @@ pub(super) fn draw_effect_row(
             // are as wide as `chain_row_width` says.
             let split = (groups.len() > 1).then(|| {
                 let first = groups[0].chain;
-                let width = chain_row_width(ui, first.role(), first.snapshot().len());
+                let width = chain_row_width(ui, first.snapshot().len());
                 ui.painter()
                     .round_to_pixel_center(origin + width + spacing / 2.0)
             });
@@ -394,17 +343,42 @@ pub(super) fn draw_effect_row(
                 };
                 let (zone, drop_zone) = (side(pane_rect), side(row_rect));
                 outcome.zones.push(zone);
+                let dragging = plugins
+                    .dragging
+                    .filter(|p| plugins.role_of(p) == Some(group.chain.role()));
                 outcome.edits.push(draw_chain_group(
                     ui,
                     group,
                     selected_slot,
                     accent,
-                    zone,
-                    drop_zone,
+                    (zone, drop_zone, row_rect),
+                    dragging,
                     pointer_pos,
                     pointer_released,
                     catalog,
                 ));
+                if i == 0 && split.is_some() && group.chain.snapshot().is_empty() {
+                    // An empty MIDI block draws nothing: keep the gap the separator stands in.
+                    ui.add_space(ui.spacing().item_spacing.x);
+                }
+            }
+            // A chain with room left takes what the one Add button offers.
+            let room = |role| {
+                groups.iter().any(|g| {
+                    g.chain.role() == role && g.chain.snapshot().len() < effects::MAX_CHAIN_LEN
+                })
+            };
+            let (midi_room, audio_room) = (
+                room(effects::EffectRole::Midi),
+                room(effects::EffectRole::Audio),
+            );
+            if midi_room || audio_room {
+                if let Some(picked) = draw_add_button(ui, plugins, midi_room, audio_room) {
+                    let target = plugins.role_of(&picked);
+                    if let Some(i) = groups.iter().position(|g| Some(g.chain.role()) == target) {
+                        outcome.edits[i].picked = Some((picked, None));
+                    }
+                }
             }
             if let Some(x) = split {
                 ui.painter().vline(
@@ -417,9 +391,7 @@ pub(super) fn draw_effect_row(
                 );
                 #[cfg(test)]
                 {
-                    let width = |g: &ChainGroup| {
-                        chain_row_width(ui, g.chain.role(), g.chain.snapshot().len())
-                    };
+                    let width = |g: &ChainGroup| chain_row_width(ui, g.chain.snapshot().len());
                     let size = |w: f32| egui::vec2(w, row_rect.height());
                     let midi = egui::Rect::from_min_size(
                         egui::pos2(origin, row_rect.top()),
@@ -440,33 +412,26 @@ pub(super) fn draw_effect_row(
     outcome
 }
 
-/// One chain's slot boxes and "+" box, drawn left to right in `ui` (a horizontal layout):
-/// a drop target and a button opening a picker of the group's `available_effects`. Bypass
-/// and open act on the shared `Arc<EffectSlot>`s directly; an add, a removal and the end of
-/// a reorder drag are returned (`ChainEdits`) for the app to apply as undo steps. The
-/// effect to add goes before `Some(index)` for a drop (`effect_drop_index`); `None`, the
-/// picker, appends. `zone` is where a reorder drag stays one; `drop_zone` where a dragged
-/// effect lands (and its line shows).
+/// One chain's slot boxes, drawn left to right in `ui` (a horizontal layout), and a drop
+/// target for `dragging_effect`, a Browser plugin of this chain's kind. Bypass and open act on
+/// the shared `Arc<EffectSlot>`s directly; an add, a removal and the end of a reorder drag are
+/// returned (`ChainEdits`) for the app to apply as undo steps. The effect to add goes before
+/// `Some(index)` for a drop (`effect_drop_index`). `zones` are, in order: where a reorder drag
+/// stays one, this block's own rect, and the whole row, where the drop is taken: over the block
+/// it lands at the pointer, elsewhere on the row at the block's end (the line shows there).
 #[allow(clippy::too_many_arguments)]
 fn draw_chain_group(
     ui: &mut egui::Ui,
     group: &ChainGroup,
     selected_slot: &mut Option<u64>,
     accent: egui::Color32,
-    pane_rect: egui::Rect,
-    row_rect: egui::Rect,
+    (pane_rect, block_rect, row_rect): (egui::Rect, egui::Rect, egui::Rect),
+    dragging_effect: Option<&AnyPluginInfo>,
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
     catalog: Option<&Catalog>,
 ) -> ChainEdits {
-    let ChainGroup {
-        chain,
-        dragging_effect,
-        in_hand,
-        available_effects,
-        add_hover,
-    } = *group;
-    let midi_chain = chain.role() == effects::EffectRole::Midi;
+    let ChainGroup { chain, in_hand } = *group;
     let mut result = None;
     // Each slot box's horizontal span as drawn, for placing a drop.
     let mut slot_spans: Vec<egui::Rangef> = Vec::new();
@@ -878,64 +843,6 @@ fn draw_chain_group(
         slot_count = slot_count.saturating_sub(1);
     }
 
-    let can_add = slot_count < effects::MAX_CHAIN_LEN;
-    if can_add {
-        // Same `Frame::group` as a real slot box so it lines up.
-        let weak_color = ui.visuals().weak_text_color();
-        let width = add_box_width(ui, chain.role());
-        let label = egui::RichText::new(add_box_label(chain.role())).font(add_box_font(ui.style()));
-        let group_response = egui::Frame::group(ui.style())
-            .fill(ui.visuals().extreme_bg_color)
-            .show(ui, |ui| {
-                ui.set_width(width);
-                ui.set_height(EFFECT_SLOT_HEIGHT);
-                ui.centered_and_justified(|ui| {
-                    ui.add(
-                        egui::Label::new(label.color(weak_color))
-                            .wrap_mode(egui::TextWrapMode::Extend),
-                    );
-                });
-            });
-        #[cfg(test)]
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(add_box_probe_id(chain.role()), group_response.response.rect)
-        });
-        let response = ui.interact(
-            group_response.response.rect,
-            ui.id().with((
-                "add_effect_slot",
-                chain as *const effects::EffectChain as usize,
-            )),
-            egui::Sense::click(),
-        );
-        let popup_id = ui.make_persistent_id((
-            "add_effect_popup",
-            chain as *const effects::EffectChain as usize,
-        ));
-        let response = match add_hover {
-            Some(text) => response.on_hover_text(text),
-            None => response,
-        };
-        if response.clicked() {
-            egui::Popup::toggle_id(ui.ctx(), popup_id);
-        }
-        picker_popup(popup_id, &response, 160.0, |ui| {
-            if available_effects.is_empty() {
-                ui.weak(if midi_chain {
-                    "No MIDI effects found."
-                } else {
-                    "No effects found."
-                });
-            } else {
-                for plugin in available_effects {
-                    // not a pill: menu entry
-                    if ui.button(plugin.display_name()).clicked() {
-                        result = Some((plugin.clone(), None));
-                    }
-                }
-            }
-        });
-    }
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
         d.insert_temp(
@@ -955,7 +862,11 @@ fn draw_chain_group(
             if let Some(pos) = pointer_pos {
                 if row_rect.contains(pos) {
                     // A vertical line in the gap where the effect will land.
-                    let index = effect_drop_index(pos.x, &slot_spans);
+                    let index = if block_rect.contains(pos) {
+                        effect_drop_index(pos.x, &slot_spans)
+                    } else {
+                        slot_spans.len()
+                    };
                     let x = effect_drop_line_x(
                         index,
                         &slot_spans,
@@ -1143,27 +1054,29 @@ impl SlimphonicApp {
         let in_hand_midi = shown_track_id
             .map(crate::EffectChainId::TrackMidi)
             .and_then(in_hand_of);
-        // Each block takes a dragged Browser plugin of its own kind only.
-        let dragging_of = |kind: crate::HostedKind| match &self.dragging {
-            Some(DragPayload::Plugin(p)) if self.web_catalog.prefs.kind_of(p) == kind => {
+        // A dragged Browser effect lands in the block of its kind, wherever it is let go.
+        let dragging_effect = match &self.dragging {
+            Some(DragPayload::Plugin(p))
+                if effect_role_of(self.web_catalog.prefs.kind_of(p)).is_some() =>
+            {
                 Some(p.clone())
             }
             _ => None,
         };
-        let dragging_effect = dragging_of(crate::HostedKind::Effect);
-        let dragging_midi_effect = dragging_of(crate::HostedKind::MidiEffect);
-        // Each block's "+" picker lists the plugins of its kind.
-        let offered = |kind: crate::HostedKind| -> Vec<AnyPluginInfo> {
-            self.web_catalog
-                .prefs
-                .visible_plugins(&self.available_plugins)
-                .iter()
-                .filter(|p| self.web_catalog.prefs.kind_of(p) == kind)
-                .cloned()
-                .collect()
+        // What the Add menu lists: the installed, not hidden, audio and MIDI effects.
+        let installed: Vec<AnyPluginInfo> = self
+            .web_catalog
+            .prefs
+            .visible_plugins(&self.available_plugins)
+            .into_iter()
+            .filter(|p| effect_role_of(self.web_catalog.prefs.kind_of(p)).is_some())
+            .collect();
+        let row_plugins = |add_hover| RowPlugins {
+            installed: &installed,
+            prefs: &self.web_catalog.prefs,
+            dragging: dragging_effect.as_ref(),
+            add_hover,
         };
-        let available_effects = offered(crate::HostedKind::Effect);
-        let available_midi_effects = offered(crate::HostedKind::MidiEffect);
         let mut edits = ChainEdits::default();
         let mut midi_edits = ChainEdits::default();
         // Where each shown chain takes a drop: its block, the pane's full height.
@@ -1359,14 +1272,12 @@ impl SlimphonicApp {
                                 chain,
                                 &mut self.selected_effect_slot,
                                 slot_selection_accent,
-                                dragging_effect.as_ref(),
                                 pane_rect,
                                 in_hand,
                                 pointer_pos,
                                 pointer_released,
-                                &available_effects,
+                                &row_plugins(None),
                                 Some(&self.web_catalog.catalog),
-                                None,
                             );
                         }
                         None => {
@@ -1380,17 +1291,11 @@ impl SlimphonicApp {
                         let groups = [
                             ChainGroup {
                                 chain: &track.midi_effects,
-                                dragging_effect: dragging_midi_effect.as_ref(),
                                 in_hand: in_hand_midi,
-                                available_effects: &available_midi_effects,
-                                add_hover: shown_is_group.then_some(GROUP_MIDI_BLOCK_HOVER),
                             },
                             ChainGroup {
                                 chain: &track.effects,
-                                dragging_effect: dragging_effect.as_ref(),
                                 in_hand,
-                                available_effects: &available_effects,
-                                add_hover: None,
                             },
                         ];
                         let row = draw_effect_row(
@@ -1398,6 +1303,7 @@ impl SlimphonicApp {
                             &groups,
                             &mut self.selected_effect_slot,
                             slot_selection_accent,
+                            &row_plugins(shown_is_group.then_some(GROUP_MIDI_BLOCK_HOVER)),
                             pane_rect,
                             pointer_pos,
                             pointer_released,
@@ -1419,14 +1325,12 @@ impl SlimphonicApp {
                             &track.effects,
                             &mut self.selected_effect_slot,
                             slot_selection_accent,
-                            dragging_effect.as_ref(),
                             pane_rect,
                             in_hand,
                             pointer_pos,
                             pointer_released,
-                            &available_effects,
+                            &row_plugins(None),
                             Some(&self.web_catalog.catalog),
-                            None,
                         );
                     }
                     None => {}
@@ -1468,7 +1372,7 @@ impl SlimphonicApp {
             let zone =
                 pointer_pos.and_then(|pos| drop_zones.iter().find(|(_, rect)| rect.contains(pos)));
             if let Some(&(zone, _)) = zone {
-                self.release_on_effect_block(ctx, zone);
+                self.release_on_effect_block(ctx, zone, shows_midi_block);
             }
         }
     }
@@ -1506,20 +1410,25 @@ impl SlimphonicApp {
     }
 
     /// A drag let go over the block of chain `zone`: a carried slot of another chain moves
-    /// or copies there (refused when it is the other kind), a Browser plugin of the other
-    /// kind is refused with a status line (one of the block's own kind is its drop).
-    fn release_on_effect_block(&mut self, ctx: &egui::Context, zone: crate::EffectChainId) {
+    /// or copies there (refused when it is the other kind). A Browser plugin lands in the block
+    /// of its kind wherever it is let go (`ChainEdits::picked`); it is refused with a status
+    /// line only when the pane shows no such block: a MIDI effect where `midi_block` is false.
+    fn release_on_effect_block(
+        &mut self,
+        ctx: &egui::Context,
+        zone: crate::EffectChainId,
+        midi_block: bool,
+    ) {
         match &self.dragging {
             Some(DragPayload::EffectSlot { from, .. }) if *from != zone => {
                 self.drop_effect_slot(ctx, zone);
             }
             Some(DragPayload::Plugin(plugin)) => {
                 let kind = self.web_catalog.prefs.kind_of(plugin);
-                let Some(dragged) = crate::app_effect_move::effect_role_of(kind) else {
+                let Some(dragged) = effect_role_of(kind) else {
                     return;
                 };
-                // Its own kind's drop is the block's (`ChainEdits::picked`).
-                if dragged != zone.role() {
+                if dragged == effects::EffectRole::Midi && !midi_block {
                     self.refuse_wrong_block(zone, dragged);
                 }
             }

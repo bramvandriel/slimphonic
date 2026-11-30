@@ -178,13 +178,11 @@ fn the_effect_chain_pane_draws_every_bundled_effect_in_its_panels_tapers() {
                 &handle.effects,
                 &mut None,
                 egui::Color32::WHITE,
-                None,
                 egui::Rect::EVERYTHING,
                 None,
                 None,
                 false,
-                &[],
-                None,
+                &RowPlugins::of(&[], &Default::default()),
                 None,
             );
         });
@@ -246,13 +244,11 @@ fn the_effect_chain_pane_keeps_the_panels_tapers_under_automation() {
                     &handle.effects,
                     &mut None,
                     egui::Color32::WHITE,
-                    None,
                     egui::Rect::EVERYTHING,
                     None,
                     None,
                     false,
-                    &[],
-                    None,
+                    &RowPlugins::of(&[], &Default::default()),
                     None,
                 );
             });
@@ -307,13 +303,11 @@ fn a_middle_drag_pans_the_effect_row_and_it_stays() {
                     chain,
                     &mut None,
                     egui::Color32::WHITE,
-                    None,
                     egui::Rect::EVERYTHING,
                     None,
                     None,
                     false,
-                    &[],
-                    None,
+                    &RowPlugins::of(&[], &Default::default()),
                     None,
                 );
                 let id = ui.make_persistent_id(egui::Id::new((
@@ -456,13 +450,11 @@ mod mini_curve_slot {
                     chain,
                     &mut None,
                     egui::Color32::WHITE,
-                    None,
                     egui::Rect::EVERYTHING,
                     None,
                     None,
                     false,
-                    &[],
-                    None,
+                    &RowPlugins::of(&[], &Default::default()),
                     None,
                 );
                 height = ui.min_rect().bottom() - top;
@@ -546,13 +538,11 @@ mod mini_curve_slot {
                     chain,
                     &mut None,
                     accent,
-                    None,
                     egui::Rect::EVERYTHING,
                     None,
                     None,
                     false,
-                    &[],
-                    None,
+                    &RowPlugins::of(&[], &Default::default()),
                     None,
                 );
             });
@@ -623,13 +613,11 @@ mod mini_curve_slot {
                     chain,
                     &mut None,
                     accent,
-                    None,
                     egui::Rect::EVERYTHING,
                     None,
                     None,
                     false,
-                    &[],
-                    None,
+                    &RowPlugins::of(&[], &Default::default()),
                     None,
                 );
             });

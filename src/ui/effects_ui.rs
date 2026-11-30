@@ -3,6 +3,7 @@
 //! job), the effect-chain widget, and every instrument/effect editor
 //! pop-out window. The knob-cluster helpers live in `ui/widgets/`.
 
+mod add_menu;
 mod chain_pane;
 mod control_layout;
 mod effect_window;
@@ -34,9 +35,8 @@ use super::plugin_facts::{draw_facts_line, plugin_facts_memo, PluginFacts};
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
     adsr_cluster_format, adsr_indices, commit_control_edit, effect_slot_curve_strip,
-    knob_control_ui_with_popups, knob_took_right_click, picker_popup, right_aligned_knob,
-    tab_strip_styled, KnobFormat, KnobPopups, KnobSize, TabStyle, TAB_STRIP_HEIGHT,
-    TAB_STROKE_WIDTH,
+    knob_control_ui_with_popups, knob_took_right_click, right_aligned_knob, tab_strip_styled,
+    KnobFormat, KnobPopups, KnobSize, TabStyle, TAB_STRIP_HEIGHT, TAB_STROKE_WIDTH,
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
 use super::wrapper_overlay::{BarLayer, PickerItem};
@@ -64,6 +64,7 @@ pub(crate) use source_pickers::offers;
 pub(crate) use wrapper_bar::wrapper_first_tab;
 pub(super) use wrapper_bar::{wrapper_bar_panel, wrapper_bar_strip, CENTRAL_PANEL_MARGIN};
 
+use add_menu::*;
 use chain_pane::*;
 #[cfg(test)]
 use effect_window::*;

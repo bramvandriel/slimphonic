@@ -37,7 +37,9 @@ pub(crate) use pickers::{
     default_sample_browse_dir, draw_file_picker, draw_folder_browser, draw_sample_picker,
     forget_dir_entries, shared_cache, FolderPick,
 };
-pub(super) use plugin_rows::{begin_plugin_drag, open_url};
+pub(super) use plugin_rows::{
+    begin_plugin_drag, draw_plugin_type_menu, forget_type_menu_selection, open_url,
+};
 pub(crate) use sample_libraries::{
     remap_path, SampleDirCache, SampleLibrary, SAMPLE_LIBRARIES_BUTTON, SAMPLE_LIBRARIES_MENU_ENTRY,
 };

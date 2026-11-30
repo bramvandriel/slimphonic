@@ -435,23 +435,35 @@ conversation, not ad hoc descriptions like "the left panel":
   entirely in the Mixer pane; this pane only displays the result.
   A track that plays notes into an instrument, or a Group with an instrument below it
   (`track_hierarchy::takes_midi_effects`), shows its **MIDI effects** first, in one row with the
-  audio chain: the MIDI slots, a "+" box (a Group's says in its hover that its effects act on the
-  notes it sends its instruments), a 1 px separator in the gap, the audio slots, a "+" box. The
-  whole row is one horizontal `ScrollArea` (`draw_effect_row`, its persisted offset keyed on the
-  audio chain), so there is one scrollbar and the separator scrolls with it. A "+" box is narrow, the
-  same whether its chain is empty or not, and says on three centred lines "+", "MIDI" or "Audio",
-  "effects" (Master's and a Bus's too), its width the widest line measured plus breathing room, as
-  tall as a slot. Each group is the same `draw_chain_group`. Each takes drops, its "+" picker's
-  entries, and a Browser
-  double-click or row drop only of its own kind (`PluginPrefs::kind_of`); a plugin or slot let
-  go on the other kind's group (its zone: each side of the separator, over the pane's height) is refused with a Status bar line, and a carried MIDI slot moves
-  only to another MIDI chain. Master and a Midi track have no MIDI group. A MIDI-chain slot's
+  audio chain: the MIDI slots, a 1 px separator in the gap, the audio slots, then the one **Add**
+  button at the row's end. The whole row is one horizontal `ScrollArea` (`draw_effect_row`, its
+  persisted offset keyed on the audio chain), so there is one scrollbar and the separator scrolls
+  with it; an empty MIDI group takes no width (a Group's Add button says in its hover that its MIDI
+  effects act on the notes it sends its instruments). The Add button (`add_menu.rs`) is narrow, the
+  same on every track and on Master, and says on three centred lines "+", "Add", "effect", its width
+  the widest line measured plus breathing room, as tall as a slot; it is absent when every chain
+  shown is full. Its menu is a search field over the installed, not hidden, effects as the
+  Effects tab's type tree (`effect_type_groups`, drawn by `draw_plugin_type_menu` over the
+  Browser's own `draw_plugin_groups` and row painter, so rows look alike): "MIDI" first, then
+  Reverb, Delay ... Other, collapsed; a click on a header opens it, a click on a plugin adds it
+  and closes the menu (it closes on a click outside or Escape, not on a header click). The rows
+  read the plugin's full name ("Slim Reverb"), have no drag, no Hide / Kind / Category / Uninstall
+  menu and no "From web" or "Hidden". "MIDI" shows only where the track takes MIDI effects and its
+  MIDI chain has room, the audio types only while the audio chain has room. A query of two
+  characters lists the matches flat across the types; Enter adds the first match (or the row
+  Up/Down reached), Escape closes. A pick goes to the MIDI chain when `PluginPrefs::kind_of` is a
+  MIDI effect, else the audio chain (`effect_role_of`), appended, one undo step, no editor. A
+  Browser double-click or drop does the same by kind: a plugin let go anywhere on the row lands in
+  the block of its kind, at the pointer when it is over that block, else at that block's end (the
+  line shows where); a MIDI effect on a track without a MIDI group is refused with a Status bar
+  line, and a carried MIDI slot moves only to another MIDI chain. Master and a Midi track have no
+  MIDI group. A MIDI-chain slot's
   wrapper has no sleep checkbox (it is always kept awake). An
   effect dragged onto the row lands where a vertical line in the
   drop-highlight colour shows (`effect_drop_index`): in a gap or the left
   40 % of a slot, before it; over the rest of a slot, after it; past the
-  last slot, appended (`add_effect_to_chain_at`; the "+" picker appends). A drop
-  also opens the new slot's editor (`open_editor`); the "+" picker's add does not.
+  last slot, appended (`add_effect_to_chain_at`; the Add menu appends). A drop
+  also opens the new slot's editor (`open_editor`); the Add menu's add does not.
   A slot dragged out of the pane (pointer past its rect) snaps the chain back and
   becomes `DragPayload::EffectSlot`: dropped on another track's Tracks row, Mixer
   strip or Master's pane it moves there, with the copy modifier held at release it

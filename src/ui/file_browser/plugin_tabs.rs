@@ -108,7 +108,7 @@ impl SlimphonicApp {
             order: &mut order,
             select: &mut select,
             activate: &mut activate,
-            env: &mut env,
+            env: Some(&mut env),
             web_intents: &mut web_intents,
             selected_web: selected_web.as_deref(),
         };

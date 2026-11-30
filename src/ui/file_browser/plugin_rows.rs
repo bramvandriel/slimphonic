@@ -101,35 +101,49 @@ pub(super) fn plugin_row_hover(
     text
 }
 
-/// One draggable, selectable plugin row, shared by "Discovered" and
-/// "Browse for more". A click selects (the caller updates its state);
-/// the caller classifies the click with `list_click` for the tab's own
-/// double-click action. The right-click menu is Hide/Unhide, a Kind submenu for a
-/// non-bundled plugin, a Category submenu for a non-bundled instrument, plus Uninstall for a
-/// plugin the web catalogue installed; the Manual/Website/Support links live in the web
-/// catalogue's inspector.
+/// One selectable plugin row, shared by the Browser's tabs and the effects pane's Add menu.
+/// With an `env` (the Browser) it is draggable, shows the displayed name ("Reverb") and has the
+/// right-click menu: Hide/Unhide, a Kind submenu for a non-bundled plugin, a Category submenu for
+/// a non-bundled instrument, plus Uninstall for a plugin the web catalogue installed. Without
+/// one (the Add menu) it is a plain clickable row with the plugin's full name ("Slim Reverb"),
+/// nothing to drag and no management menu. The caller classifies the click.
 pub(super) fn plugin_row_ui(
     ui: &mut egui::Ui,
     plugin: &AnyPluginInfo,
     selected: bool,
     active: bool,
     dragging: &mut Option<DragPayload>,
-    env: &mut PluginRowEnv<'_>,
+    env: Option<&mut PluginRowEnv<'_>>,
 ) -> egui::Response {
-    let hidden_by = env.catalog.prefs.hidden_by(plugin);
-    let kind = env.catalog.prefs.kind_of(plugin);
-    let icon = match kind {
-        HostedKind::Instrument => icons::INSTRUMENT,
-        HostedKind::Effect | HostedKind::MidiEffect => icons::EFFECT,
+    let browser = env.as_deref().map(|env| {
+        (
+            env.catalog.prefs.kind_of(plugin),
+            env.catalog.prefs.hidden_by(plugin),
+        )
+    });
+    let (icon, name, hover, sense) = match browser {
+        Some((kind, hidden_by)) => (
+            match kind {
+                HostedKind::Instrument => icons::INSTRUMENT,
+                HostedKind::Effect | HostedKind::MidiEffect => icons::EFFECT,
+            },
+            plugin.display_name(),
+            plugin_row_hover(plugin, kind, hidden_by),
+            egui::Sense::click_and_drag(),
+        ),
+        None => (
+            icons::EFFECT,
+            plugin.name(),
+            plugin.hover_text(),
+            egui::Sense::click(),
+        ),
     };
     let response = selectable_row(ui, selected, active, |ui| {
-        truncating_label(
-            ui,
-            format!("{icon} {}", plugin.display_name()),
-            egui::Sense::click_and_drag(),
-        )
-        .on_hover_text(plugin_row_hover(plugin, kind, hidden_by))
+        truncating_label(ui, format!("{icon} {name}"), sense).on_hover_text(hover)
     });
+    let (Some(env), Some((kind, hidden_by))) = (env, browser) else {
+        return response;
+    };
     begin_plugin_drag(&response, plugin, dragging);
     response.context_menu_until_closed(|ui| {
         let hide = hidden_by.is_none();
@@ -196,7 +210,8 @@ pub(super) struct PluginListCtx<'a, 'e> {
     pub(super) order: &'a mut Vec<NavItem<AnyPluginInfo>>,
     pub(super) select: &'a mut Option<AnyPluginInfo>,
     pub(super) activate: &'a mut Option<AnyPluginInfo>,
-    pub(super) env: &'a mut PluginRowEnv<'e>,
+    /// The Browser's row environment; `None` for the Add menu's rows (`plugin_row_ui`).
+    pub(super) env: Option<&'a mut PluginRowEnv<'e>>,
     /// The "From web" rows' clicks, applied after the rows are drawn.
     pub(super) web_intents: &'a mut Vec<Intent>,
     /// The selected "From web" entry's id.
@@ -218,8 +233,9 @@ pub(super) struct Grouping<'a> {
     pub(super) group_of: &'a dyn Fn(&AnyPluginInfo) -> usize,
 }
 
-/// The rows of one plugin list, each appended to `order` in visual sequence.
-fn draw_plugin_rows(
+/// The rows of one plugin list, each appended to `order` in visual sequence. A Browser row's
+/// click selects and its double-click activates; a menu row's click activates.
+pub(super) fn draw_plugin_rows(
     ui: &mut egui::Ui,
     plugins: Vec<AnyPluginInfo>,
     cx: &mut PluginListCtx<'_, '_>,
@@ -227,12 +243,37 @@ fn draw_plugin_rows(
     for plugin in plugins {
         cx.order.push(NavItem::Item(plugin.clone()));
         let is_selected = cx.selected == Some(&plugin);
-        let response = plugin_row_ui(ui, &plugin, is_selected, cx.active, cx.dragging, cx.env);
+        let in_menu = cx.env.is_none();
+        let env = cx.env.as_deref_mut();
+        let response = plugin_row_ui(ui, &plugin, is_selected, cx.active, cx.dragging, env);
+        if in_menu {
+            if response.clicked() {
+                *cx.activate = Some(plugin);
+            }
+            continue;
+        }
         match list_click(ui, egui::Id::new(("plugin_row", &plugin)), &response) {
             ListClick::Double => *cx.activate = Some(plugin),
             ListClick::Single => *cx.select = Some(plugin),
             ListClick::None => {}
         }
+    }
+}
+
+/// `groups` as collapsible headers (`id_of` their ids, open or closed by default), each over
+/// its plugins' rows: the Effects tab's tree and the Add menu's.
+pub(super) fn draw_plugin_groups(
+    ui: &mut egui::Ui,
+    groups: PluginGroups,
+    id_of: &dyn Fn(&str) -> egui::Id,
+    default_open: bool,
+    cx: &mut PluginListCtx<'_, '_>,
+) {
+    for (group, members) in groups {
+        egui::CollapsingHeader::new(group)
+            .id_salt(id_of(group))
+            .default_open(default_open)
+            .show(ui, |ui| draw_plugin_rows(ui, members, cx));
     }
 }
 
@@ -561,12 +602,13 @@ pub(super) fn draw_plugin_tree(
                             draw_plugin_rows(ui, shown, cx);
                             return;
                         }
-                        for (group, members) in group(&shown) {
-                            egui::CollapsingHeader::new(group)
-                                .id_salt(category_header_id(tab_salt, section.title, group))
-                                .default_open(true)
-                                .show(ui, |ui| draw_plugin_rows(ui, members, cx));
-                        }
+                        draw_plugin_groups(
+                            ui,
+                            group(&shown),
+                            &|label| category_header_id(tab_salt, section.title, label),
+                            true,
+                            cx,
+                        );
                     },
                 );
             }
@@ -612,4 +654,97 @@ pub(super) fn draw_plugin_tree(
 /// group's open/closed state.
 fn category_header_id<'a>(tab_salt: &'a str, section: &'a str, group: &'a str) -> egui::Id {
     egui::Id::new(("plugin_category", tab_salt, section, group))
+}
+
+/// Forgets the row `draw_plugin_type_menu` under `id` had reached, for a menu opening afresh.
+pub(in crate::ui) fn forget_type_menu_selection(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|d| d.remove::<Option<AnyPluginInfo>>(id.with("selected")));
+}
+
+/// The effects pane's Add menu: `plugins` as the Effects tab's type tree (`effect_type_groups`:
+/// "MIDI" first, the effect groups after), collapsed, in one scroll area of at most
+/// `max_height`; a query lists the matches flat across every type instead (`filter_plugins`).
+/// The same rows as the Browser's, without drag or management menu and under their full names.
+/// A click, or Enter on the row Up/Down reached (the first match while a query is typed),
+/// returns the plugin. The row Up/Down reached is kept in egui's memory under `id`.
+pub(in crate::ui) fn draw_plugin_type_menu(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    plugins: &[AnyPluginInfo],
+    prefs: &crate::plugin_prefs::PluginPrefs,
+    filter: &str,
+    max_height: f32,
+) -> Option<AnyPluginInfo> {
+    let searching = search_active(filter);
+    let selected_id = id.with("selected");
+    let mut selected: Option<NavItem<AnyPluginInfo>> = ui
+        .data(|d| d.get_temp::<Option<AnyPluginInfo>>(selected_id))
+        .flatten()
+        .map(NavItem::Item);
+    let (mut order, mut select, mut activate) = (Vec::new(), None, None);
+    let (mut dragging, mut web_intents) = (None, Vec::new());
+    let current = match &selected {
+        Some(NavItem::Item(p)) => Some(p.clone()),
+        _ => None,
+    };
+    let mut cx = PluginListCtx {
+        selected: current.as_ref(),
+        active: true,
+        dragging: &mut dragging,
+        order: &mut order,
+        select: &mut select,
+        activate: &mut activate,
+        env: None,
+        web_intents: &mut web_intents,
+        selected_web: None,
+    };
+    egui::ScrollArea::vertical()
+        .id_salt(id.with("scroll"))
+        .max_height(max_height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            if searching {
+                let found: Vec<AnyPluginInfo> = filter_plugins(plugins, filter)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                if found.is_empty() {
+                    ui.weak("No matches.");
+                }
+                draw_plugin_rows(ui, found, &mut cx);
+            } else if plugins.is_empty() {
+                ui.weak("No effects found.");
+            } else {
+                draw_plugin_groups(
+                    ui,
+                    effect_type_groups(plugins, prefs),
+                    &|label| id.with(("type", label)),
+                    false,
+                    &mut cx,
+                );
+            }
+        });
+    let keys = BrowserKeys {
+        arrows: true,
+        enter: true,
+        sideways: false,
+    };
+    let (enter, _) = handle_list_navigation(ui.ctx(), &order, &mut selected, keys);
+    ui.data_mut(|d| {
+        d.insert_temp(
+            selected_id,
+            match &selected {
+                Some(NavItem::Item(p)) => Some(p.clone()),
+                _ => None,
+            },
+        )
+    });
+    let from_enter = || match selected {
+        Some(item) if order.contains(&item) => Some(item),
+        _ => searching.then(|| order.first().cloned()).flatten(),
+    };
+    activate.or_else(|| match enter.then(from_enter).flatten() {
+        Some(NavItem::Item(p)) => Some(p),
+        _ => None,
+    })
 }

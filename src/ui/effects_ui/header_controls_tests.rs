@@ -169,13 +169,11 @@ fn the_missing_slot_and_track_name_show_the_warning_and_reason() {
                     &chain,
                     &mut None,
                     egui::Color32::WHITE,
-                    None,
                     egui::Rect::EVERYTHING,
                     None,
                     None,
                     false,
-                    &[],
-                    None,
+                    &RowPlugins::of(&[], &Default::default()),
                     None,
                 );
             });
