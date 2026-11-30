@@ -1,0 +1,18 @@
+[package]
+name = "stereo"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+biquad = { path = "../biquad" }
+delay_line = { path = "../delay_line" }
+
+[dev-dependencies]
+alloc_counter = { path = "../alloc_counter" }
+fft = { path = "../fft" }
+
+# Standalone workspace root: referenced by path from the main binary and
+# from the bundled plugins, which are separate Cargo projects.
+[workspace]

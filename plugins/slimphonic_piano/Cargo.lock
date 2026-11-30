@@ -185,6 +185,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "stereo",
  "string_resonance",
  "waveshaping",
  "xorshift",
@@ -303,6 +304,14 @@ dependencies = [
  "piano_core",
  "test_tmp",
  "wav_writer",
+]
+
+[[package]]
+name = "stereo"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "delay_line",
 ]
 
 [[package]]

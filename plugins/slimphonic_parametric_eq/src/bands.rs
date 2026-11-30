@@ -269,14 +269,14 @@ pub(crate) fn blend(
 /// Left and right to mid and side, in place.
 pub(crate) fn encode_mid_side(l: &mut [f32], r: &mut [f32]) {
     for (l, r) in l.iter_mut().zip(r.iter_mut()) {
-        (*l, *r) = ((*l + *r) * 0.5, (*l - *r) * 0.5);
+        (*l, *r) = stereo::mid_side::encode(*l, *r);
     }
 }
 
 /// Mid and side back to left and right, in place.
 pub(crate) fn decode_mid_side(m: &mut [f32], s: &mut [f32]) {
     for (m, s) in m.iter_mut().zip(s.iter_mut()) {
-        (*m, *s) = (*m + *s, *m - *s);
+        (*m, *s) = stereo::mid_side::decode(*m, *s);
     }
 }
 

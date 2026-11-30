@@ -16,6 +16,7 @@ decibel = { path = "../decibel" }
 delay_line = { path = "../delay_line" }
 dither = { path = "../dither" }
 resampling = { path = "../resampling" }
+stereo = { path = "../stereo" }
 note_expression = { path = "../note_expression" }
 string_resonance = { path = "../string_resonance" }
 waveshaping = { path = "../waveshaping" }

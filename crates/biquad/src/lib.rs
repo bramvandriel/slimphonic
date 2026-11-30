@@ -315,6 +315,21 @@ impl Biquad {
         self.z1 = 0.0;
         self.z2 = 0.0;
     }
+
+    /// Sets the state a constant input `x` settles to and returns the output it settles to
+    /// (`x` times the DC gain), so a filter engaged on a held level starts without a step.
+    pub fn prime_f64(&mut self, x: f64) -> f64 {
+        let c = self.coeffs;
+        let den = 1.0 + c.a1 + c.a2;
+        if den.abs() < 1e-30 {
+            self.reset();
+            return 0.0;
+        }
+        let y = x * (c.b0 + c.b1 + c.b2) / den;
+        self.z1 = y - c.b0 * x;
+        self.z2 = c.b2 * x - c.a2 * y;
+        y
+    }
 }
 
 /// The number of cascaded stages a slope selector can choose —
@@ -376,6 +391,16 @@ impl BiquadCascade {
         for stage in &mut self.stages {
             stage.reset();
         }
+    }
+
+    /// Primes every active stage for a constant input `x` (each stage's steady output feeds
+    /// the next) and returns the cascade's steady output.
+    pub fn prime(&mut self, x: f32) -> f32 {
+        let mut y = f64::from(x);
+        for stage in &mut self.stages[..self.stage_count] {
+            y = stage.prime_f64(y);
+        }
+        narrow_without_subnormals(y)
     }
 }
 

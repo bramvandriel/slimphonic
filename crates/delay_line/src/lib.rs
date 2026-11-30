@@ -251,6 +251,38 @@ impl FirstOrderAllpass {
     }
 }
 
+/// A Schroeder all-pass section, `y[n] = -g x[n] + x[n-D] + g y[n-D]`:
+/// exactly flat in magnitude at every frequency (for `|g| < 1`), so it
+/// smears a repeat's transient without boosting or ringing any band.
+/// Stored in the one-buffer form `w[n] = x[n] + g w[n-D]`,
+/// `y[n] = -g w[n] + w[n-D]`.
+pub struct SchroederAllpass {
+    buffer: Vec<f32>,
+    index: usize,
+}
+
+impl SchroederAllpass {
+    pub fn new(length_samples: usize) -> Self {
+        Self {
+            buffer: vec![0.0; length_samples.max(1)],
+            index: 0,
+        }
+    }
+
+    pub fn process(&mut self, input: f32, g: f32) -> f32 {
+        let delayed = self.buffer[self.index];
+        let w = input + g * delayed;
+        self.buffer[self.index] = w;
+        self.index = (self.index + 1) % self.buffer.len();
+        delayed - g * w
+    }
+
+    pub fn reset(&mut self) {
+        self.buffer.fill(0.0);
+        self.index = 0;
+    }
+}
+
 /// A plain sine LFO for delay-time modulation; `tick` returns the
 /// current sample and advances the phase.
 pub struct Lfo {

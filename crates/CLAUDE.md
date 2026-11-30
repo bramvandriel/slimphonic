@@ -27,10 +27,10 @@ look, not one large file.
 | `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`; `param_events.rs`, a block's parameter events in a fixed-capacity list that never grows on the audio thread, and `SegmentWalker`, which cuts a block at those events so each value lands on its own frame; `note_events.rs`, a block's note events decoded once (`NoteEvent`: on, off with its release velocity (`None` when not sensed), choke, expression with a typed `ExpressionKind` (pan, tuning, pressure, brightness, `Other(id)`), MIDI notes folded in, `-1` wildcards as `NoteMatch` `None`s); `note_out.rs`, a note effect's `clap.note-ports` table (`PluginNotePorts`, `Instance::note_ports_ext`) and its outgoing notes at a frame (`push_note_on`, `push_note_off`); `swing_ext`/`host_swing`, the song's swing from the app's `com.slimphonic.swing`. |
 | `crates/clap_test_host/` | Test-only: a minimal in-process CLAP host driving a plugin through its real C ABI; a dev-dependency. |
 | `crates/compressor/` | A small stereo-linked VCA-style bus compressor with a mix knob; the Drum Kit's "glue". |
-| `crates/crossover/` | Linkwitz-Riley 4th-order crossover splitting into in-phase low and high bands (`Lr4Crossover`, `StereoLr4`). |
+| `crates/crossover/` | Linkwitz-Riley 4th-order crossover splitting into in-phase low and high bands (`Lr4Crossover`, `StereoLr4`), the all-pass their sum equals (`Lr4Allpass`), a three-band split that sums flat (`Lr4Split3`), and `prime` for engaging on a held level. |
 | `crates/curve/` | A reusable free-draw curve: sorted points with per-segment tension, monotonic in time (`CurvePoint`, `interpolate`). |
 | `crates/decibel/` | The one dB/gain conversion: `db_to_gain` / `gain_to_db` (and `_f64`), `gain_to_db_floored`; `-inf` dB is gain 0, gain 0 is `-inf` dB. |
-| `crates/delay_line/` | Delay primitives: `DelayLine`, `FirstOrderAllpass` and `Lfo`, shared by the Delay and Reverb. |
+| `crates/delay_line/` | Delay primitives: `DelayLine`, `FirstOrderAllpass`, `SchroederAllpass` (the Delay's diffuser section, the Stereoize smear) and `Lfo`, shared by the Delay and Reverb. |
 | `crates/dither/` | Triangular-PDF dither noise (`TpdfDither`, used by the Slim Piano's sample set and the export) and `NoiseShapedQuantiser` (TPDF plus Wannamaker's 9-tap F-weighted error feedback) for 16-bit export. |
 | `crates/ducker/` | The wet-signal ducker the Reverb and the Delay share (`Ducker`, `DuckSettings`, the Duck Amount/Attack/Release ranges): a peak detector on the dry input sets the depth, Attack and Release move the gain linearly in dB. |
 | `crates/dynamics_core/` | Shared DSP core for Gate, Compressor and Limiter: gain computer (an infinite ratio is the Limiter's brick wall, `GainComputer::limiter`), level detector, envelope follower; the Limiter's `PeakHoldWindow` (minimum of the last N, a monotonic queue) and `MovingAverage` (fixed-point mean of the last N, never above the true mean), `MIN_GAIN_DB`. |
@@ -51,6 +51,7 @@ look, not one large file.
 | `crates/sample_asset/` | `SampleAsset`, its non-destructive edit stack, loop points and crossfade looping; the one zero-crossing search (`zero_crossing_near`, `CrossingSearch::Outward` for `snap_to_zero_crossing`, `Backward` for slice starts, a DC offset removed). `slice_table.rs`: the Slicer's `SliceTable` (method and knobs, manual points, suppressed positions, base key and White keys; every edit rule as a method; `resolve` to at most 64 slices with their keys; Sensitivity by rank, `passing_onsets`; `base_key_for`; versioned bytes that keep what is valid and count the rest) and the slice fade and snap-window constants, which the app's slice export bakes into its files too. |
 | `crates/scale_steps/` | The one place for "which notes are in this scale": `Scale::new(root, intervals)`, `contains`, `pitch_class_mask` (bit 0 = C), `step_of` (off-scale: the step below plus a positive alteration), `pitch_of`, `shift` (in-scale pitches only), `degrees`, `len`. Step 0 is the root at pitch `root` (0..=11), steps count across octaves, results outside 0..=127 are `None`; the app builds it only through `KeyboardScale::steps` (`source_audit` keeps `intervals()` out of the rest). `chords::Key` takes the mask it gives; no dependency between the two. |
 | `crates/sfz/` | An SFZ parser (`SfzInstrument`, `SfzRegion`, `parse`, `parse_file`): the header hierarchy, includes and defines, every opcode a sample player needs to pick and shape a hit, curves and controller modulations at their starting values, and a count of the opcodes it has no field for; the Drum Kit importer reads it, a corpus report test (`SFZ_CORPUS`) checks it against real kits. |
+| `crates/stereo/` | Shared stereo building blocks: Mid/Side (`mid_side::encode`, `decode`, `side_step`), the constant-power pan law (`constant_power`, the Mixer's), the image positions of a pair (`image_gains`), `rotate`, and `Stereoize` (the mid, high-passed at 220 Hz and smeared by four Schroeder all-passes, added to the side: the mono sum and the bass stay put). |
 | `crates/project_package/` | The container of a `.slimphonic` project: `write` (files relative to a root as one ordinary zip, audio stored, the rest deflated at level 1, fixed timestamp), `list`, `unpack` (into an empty folder; skips unsafe names, symlinks, encrypted, case-duplicates, other methods, `__MACOSX/`, corrupt data, and reports each; refuses a package listing a name twice). Wraps the `zip` crate with deflate only; its tests run `unzip`, `zip` and `7z` when installed. |
 | `crates/stretch/` | Phase-vocoder time stretcher (tempo change, pitch kept): `Stretcher` streams, `stretch_buffer` does a whole buffer. A Rust port of the design of Signalsmith Stretch (MIT, `LICENSE-SIGNALSMITH`); `Stretcher` is time-stretch only. `pitch::PitchShifter` is the Precise pitch and formant shifter (time ratio 1, own state, not the Stretcher's). `set_rate` / `input_needed` / `process_anchored` stream on an anchored time map (a block's input position follows from its output frame alone, so any cut of a render into calls gives the same bits; a new anchor only when the rate value changes); `process` is the per-call-ratio path. |
 | `crates/string_resonance/` | The Slim Piano's sympathetic-resonance bank (`Bank`): 88 strings as coupled-form f32 resonators (a detuned fundamental pair from A1 and an inharmonic second partial per string, 252 in all), per-string damping that slews without a click, retunable in place, asleep it costs nothing; `process` ADDS stereo output panned by key position. No dependency on `physmod_core`. |
@@ -238,8 +239,13 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `crossover` — the Linkwitz-Riley 4th-order two-band split
   (`Lr4Crossover`, `StereoLr4` for a pair sharing one frequency; 0.006 dB
   flat when the bands are summed, retunable mid-stream with its state
-  kept). Only the Transient Shaper uses it so far; anything that wants to
-  process two bands separately and sum them without a seam should.
+  kept; `prime(x)` sets the state of a held level so engaging has no step).
+  `Lr4Allpass` is the one biquad an LR4's low + high equals; `Lr4Split3`
+  splits into low, mid and high with the low band through the upper split's
+  all-pass, so the three sum to the input through two all-passes (flat in
+  level). The Transient Shaper, the Wummsgeber and the Drum Kit use the
+  two-band split; anything that wants to process bands separately and sum
+  them without a seam should.
 - `curve` — the free-draw point+tension curve model automation and the
   Wummsgeber envelope shape are both built from; `eased` is the tension law
   alone, public for a ramp that is not a segment (the LFO-macher's fades).
@@ -250,7 +256,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `20.0 * g.log10()`; a caller that must not see `-inf` uses `gain_to_db_floored` with its own
   named floor (`dynamics_core::level_db`, `sfz::amplitude_to_db`).
 - `delay_line` — the circular-buffer/fractional-delay primitive behind
-  the Delay plugin's own taps *and* the Reverb's FDN tank.
+  the Delay plugin's own taps *and* the Reverb's FDN tank; `SchroederAllpass` (the Delay's
+  diffuser section, also the smear inside `stereo::Stereoize`).
 - `ducker` — the Reverb's and the Delay's Duck Amount/Attack/Release: `Ducker::next_gain` takes
   the dry input frame and returns the wet gain (exactly 1.0 while nothing is ducked); the
   param ranges are constants here so both plugins publish the same ones.

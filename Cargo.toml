@@ -53,6 +53,7 @@ note_values = { path = "crates/note_values" }
 clap_abi = { path = "crates/clap_abi" }
 vst3_abi = { path = "crates/vst3_abi" }
 delay_line = { path = "crates/delay_line" }
+stereo = { path = "crates/stereo" }
 sfz = { path = "crates/sfz" }
 idf = { path = "crates/idf" }
 dynamics_core = { path = "crates/dynamics_core" }

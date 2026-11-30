@@ -1,40 +1,9 @@
 //! Pure DSP building blocks for the delay, no CLAP dependency.
 //! `DelayLine`/`Lfo` live in `crates/delay_line` and are re-exported.
 
+use delay_line::SchroederAllpass;
 pub use delay_line::{DelayLine, Lfo};
 use waveshaping::{Adaa, DrivenTanh};
-
-/// A Schroeder all-pass section, `y[n] = -g x[n] + x[n-D] + g y[n-D]`:
-/// exactly flat in magnitude at every frequency (for `|g| < 1`), so it
-/// smears a repeat's transient without boosting or ringing any band.
-/// Stored in the one-buffer form `w[n] = x[n] + g w[n-D]`,
-/// `y[n] = -g w[n] + w[n-D]`.
-struct Allpass {
-    buffer: Vec<f32>,
-    index: usize,
-}
-
-impl Allpass {
-    fn new(length_samples: usize) -> Self {
-        Self {
-            buffer: vec![0.0; length_samples.max(1)],
-            index: 0,
-        }
-    }
-
-    fn process(&mut self, input: f32, g: f32) -> f32 {
-        let delayed = self.buffer[self.index];
-        let w = input + g * delayed;
-        self.buffer[self.index] = w;
-        self.index = (self.index + 1) % self.buffer.len();
-        delayed - g * w
-    }
-
-    fn reset(&mut self) {
-        self.buffer.fill(0.0);
-        self.index = 0;
-    }
-}
 
 /// The all-pass coefficient at Diffusion 100 %: past ~0.7 a section's
 /// impulse response rings longer than it smears.
@@ -43,22 +12,22 @@ pub const DIFFUSER_MAX_G: f32 = 0.7;
 /// prime-ish so they don't reinforce into a resonance.
 pub const DIFFUSER_SECTION_SAMPLES_44K: [f32; 2] = [53.0, 89.0];
 
-/// Two cascaded Schroeder [`Allpass`] sections, the Diffusion control:
+/// Two cascaded Schroeder [`SchroederAllpass`] sections, the Diffusion control:
 /// the knob sets the coefficient g from 0 (each section a plain delay of
 /// its length) to `DIFFUSER_MAX_G`. The magnitude is flat at every
 /// amount; the cascade always delays by [`Diffuser::latency_samples`],
 /// which the caller reads the line earlier by.
 pub struct Diffuser {
-    stage1: Allpass,
-    stage2: Allpass,
+    stage1: SchroederAllpass,
+    stage2: SchroederAllpass,
 }
 
 impl Diffuser {
     pub fn new(sample_rate: f32) -> Self {
         let lens = Self::section_lengths(sample_rate);
         Self {
-            stage1: Allpass::new(lens[0]),
-            stage2: Allpass::new(lens[1]),
+            stage1: SchroederAllpass::new(lens[0]),
+            stage2: SchroederAllpass::new(lens[1]),
         }
     }
 

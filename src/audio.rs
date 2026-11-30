@@ -1966,8 +1966,7 @@ pub(crate) fn test_block_transport(
 /// The one pan law, the Mixer's: constant power, `pan` 0 (left) ..= 1
 /// (right), as the (left, right) gains; -3 dB each at the center.
 pub(crate) fn pan_law(pan: f32) -> (f32, f32) {
-    let pan = pan.clamp(0.0, 1.0);
-    ((1.0 - pan).sqrt(), pan.sqrt())
+    stereo::constant_power(pan)
 }
 
 /// The Master's balance law: `pan` 0 (left) ..= 1 (right) as the (left,

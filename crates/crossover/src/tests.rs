@@ -170,3 +170,135 @@ fn bench_ns_per_sample() {
         ns / 2.0
     );
 }
+
+fn noise_block(seed: u32, n: usize) -> Vec<f32> {
+    let mut noise = Noise(seed);
+    (0..n).map(|_| 0.5 * noise.next()).collect()
+}
+
+fn sweep(sr: f32, n: usize) -> Vec<f32> {
+    let (f0, f1) = (20.0f32, 0.4 * sr);
+    let k = (f1 / f0).ln();
+    let t_end = n as f32 / sr;
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / sr;
+            let phase = TAU * f0 * t_end / k * ((k * t / t_end).exp() - 1.0);
+            0.5 * phase.sin()
+        })
+        .collect()
+}
+
+#[test]
+fn three_bands_sum_to_two_allpasses() {
+    let sr = 48_000.0;
+    for input in [noise_block(5, 96_000), sweep(sr, 96_000)] {
+        let mut split = Lr4Split3::new(300.0, 3000.0, sr);
+        let (mut a1, mut a2) = (Lr4Allpass::new(300.0, sr), Lr4Allpass::new(3000.0, sr));
+        for &x in &input {
+            let (lo, mid, hi) = split.split(x);
+            let want = a2.tick(a1.tick(x));
+            assert!((lo + mid + hi - want).abs() < 1e-5);
+        }
+    }
+    // Level: the sum's RMS equals the input's within 0.01 dB in each third-octave tone.
+    let mut f = 25.0f32;
+    while f < 0.4 * sr {
+        let mut split = Lr4Split3::new(300.0, 3000.0, sr);
+        let (mut e_in, mut e_out) = (0.0f64, 0.0f64);
+        for n in 0..(2.0 * sr) as usize {
+            let s = 0.5 * (TAU * f * n as f32 / sr).sin();
+            let (lo, mid, hi) = split.split(s);
+            if n >= sr as usize {
+                e_in += (s * s) as f64;
+                e_out += ((lo + mid + hi) * (lo + mid + hi)) as f64;
+            }
+        }
+        let err = db((e_out / e_in).sqrt() as f32);
+        assert!(err.abs() < 0.01, "f {f}: {err} dB");
+        f *= 2.0f32.powf(1.0 / 3.0);
+    }
+}
+
+#[test]
+fn an_lr4_sum_is_the_allpass() {
+    let sr = 48_000.0;
+    for hz in [80.0f32, 1000.0, 9000.0] {
+        let mut x = Lr4Crossover::new(hz, sr);
+        let mut ap = Lr4Allpass::new(hz, sr);
+        for s in noise_block(9, 48_000) {
+            let (lo, hi) = x.split(s);
+            assert!((lo + hi - ap.tick(s)).abs() < 1e-5, "hz {hz}");
+        }
+    }
+}
+
+#[test]
+fn a_primed_crossover_passes_a_constant_without_a_step() {
+    let sr = 48_000.0;
+    for level in [0.7f32, -0.4] {
+        let mut x = Lr4Crossover::new(200.0, sr);
+        x.prime(level);
+        let mut ap = Lr4Allpass::new(200.0, sr);
+        ap.prime(level);
+        let mut s3 = Lr4Split3::new(200.0, 2000.0, sr);
+        s3.prime(level);
+        for _ in 0..64 {
+            let (lo, hi) = x.split(level);
+            assert!((lo + hi - level).abs() < 1e-5);
+            assert!((ap.tick(level) - level).abs() < 1e-5);
+            let (a, b, c) = s3.split(level);
+            assert!((a + b + c - level).abs() < 1e-5);
+        }
+    }
+}
+
+#[test]
+fn the_new_splits_never_allocate() {
+    let mut x = Lr4Split3::new(200.0, 2000.0, 48_000.0);
+    let events = || alloc_counter::thread_alloc_count() + alloc_counter::thread_free_count();
+    let before = events();
+    let mut acc = 0.0f32;
+    for i in 0..4096 {
+        x.set_frequencies(100.0 + i as f32 * 0.1, 2000.0);
+        let (a, b, c) = x.split((i as f32 * 0.05).sin());
+        acc += a + b + c;
+    }
+    x.prime(0.5);
+    assert!(acc.is_finite());
+    assert_eq!(events(), before);
+}
+
+#[test]
+fn priming_a_split3_after_a_signal_gives_the_constant_in_the_low_band_only() {
+    let sr = 48_000.0;
+    let mut s3 = Lr4Split3::new(200.0, 2000.0, sr);
+    for x in noise_block(13, 10_000) {
+        s3.split(x);
+    }
+    s3.prime(0.6);
+    for _ in 0..64 {
+        let (lo, mid, hi) = s3.split(0.6);
+        assert!((lo - 0.6).abs() < 1e-5 && mid.abs() < 1e-5 && hi.abs() < 1e-5);
+    }
+}
+
+#[test]
+fn sweeping_the_split3_frequencies_keeps_the_sum_flat_and_finite() {
+    let sr = 48_000.0;
+    let input = noise_block(17, 48_000);
+    let mut s3 = Lr4Split3::new(40.0, 3000.0, sr);
+    let (mut e_in, mut e_out) = (0.0f64, 0.0f64);
+    for (n, &x) in input.iter().enumerate() {
+        s3.set_frequencies(40.0 + 760.0 * n as f32 / input.len() as f32, 3000.0);
+        let (lo, mid, hi) = s3.split(x);
+        let y = lo + mid + hi;
+        assert!(y.is_finite() && y.abs() < 10.0);
+        if n >= 4800 {
+            e_in += (x * x) as f64;
+            e_out += (y * y) as f64;
+        }
+    }
+    let err = db((e_out / e_in).sqrt() as f32);
+    assert!(err.abs() < 0.05, "{err} dB");
+}

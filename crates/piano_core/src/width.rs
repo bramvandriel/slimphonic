@@ -161,6 +161,5 @@ pub(crate) fn apply_side(left: &mut [f32], right: &mut [f32], widths: Ramp) {
 /// One frame through the M/S side gain `g`: shared by the summed bus and by a voice that
 /// narrows its own sample before its pan.
 pub(crate) fn side_step(l: f32, r: f32, g: f32) -> (f32, f32) {
-    let (mid, side) = (0.5 * (l + r), 0.5 * (l - r));
-    (mid + g * side, mid - g * side)
+    stereo::mid_side::side_step(l, r, g)
 }
