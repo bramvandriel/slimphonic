@@ -10,6 +10,7 @@ mod performance_pane;
 mod pitch_axis;
 mod pitch_tabs;
 mod played_view;
+mod tools_menu;
 
 use crate::midi_clip::{
     note_name_override, pitch_class_name_in_key, GhostNotes, LowerLane, MidiAutomationLane,
@@ -22,6 +23,7 @@ use lock::{editable_notes, on_locked_note, retain_editable, EditableNotes};
 use pitch_axis::PitchAxis;
 #[cfg(test)]
 use pitch_axis::ROW_H;
+use tools_menu::{draw_tools_menu, pressed_tool, Tool};
 
 use eframe::egui;
 use egui::emath::GuiRounding as _;
@@ -93,10 +95,10 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Left / Right", "Move the selection one grid step"),
             ("{fine_nudge}", "Move the selection a fine step (1/48 beat)"),
             ("Ctrl + Up / Down", "Move the selection one octave (on the Scale tab the scale's own notes: 5 to 8 rows)"),
-            ("Alt + Q", "Quantize selected notes' start to the grid"),
-            ("Ctrl + G", "Glue touching/overlapping selected notes"),
-            ("Ctrl + L", "Quick legato: stretch to meet the next selected note"),
-            ("Ctrl + U", "Quick chop: split by the grid"),
+            ("Alt + Q / Ctrl + U", "Quantize the notes' start to the grid (the Tools menu); every note when none is selected"),
+            ("Ctrl + G", "Glue touching/overlapping notes; every note when none is selected"),
+            ("Ctrl + L", "Quick legato: stretch to meet the next note; every note when none is selected"),
+            ("Alt + U", "Quick chop: split the selected notes by the grid"),
             ("{copy}", "Drag the selected notes as a copy"),
             ("{value_drag}", "Drag a note up / down to set its velocity, left / right its pan (the whole selection by the same amount); Esc cancels"),
             ("{velocity_wheel} over a note", "Its velocity, 5 per notch (1 with the precision modifier, with Alt as the key); the whole selection when the note is in it. In the lower lane the plain wheel does the same on that lane's value"),
@@ -199,8 +201,8 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
 pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(760.0, 664.0);
 
 /// The narrowest the window may be dragged: toolbar row 2 (the tabs, the modes, Grid and Snap,
-/// Ghost notes) still leaves Performance at the right edge its own place.
-pub(crate) const MIN_WINDOW_WIDTH: f32 = 691.0;
+/// Ghost notes, Tools) still leaves Performance at the right edge its own place.
+pub(crate) const MIN_WINDOW_WIDTH: f32 = 750.0;
 
 const KEY_COL_WIDTH: f32 = 44.0;
 const VELOCITY_LANE_HEIGHT: f32 = 64.0;
@@ -679,7 +681,7 @@ fn shown_pitch_view(
 }
 
 /// The second toolbar row: the Piano / Scale tabs | the mode pills | Grid/Snap | the Ghost
-/// notes toggle, and at the window's right edge the Performance toggle (undo/redo sit in the
+/// notes toggle | the Tools menu, and at the window's right edge the Performance toggle (undo/redo sit in the
 /// first row, `draw_name_row`). F1 shows the shortcut list.
 fn draw_toolbar(
     ui: &mut egui::Ui,
@@ -687,7 +689,7 @@ fn draw_toolbar(
     snap_enabled: &mut bool,
     mode: &mut PianoRollMode,
     note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
-) {
+) -> Option<Tool> {
     let shown = shown_pitch_view(clip, note_name_overrides);
     let MidiClip {
         pitch_view,
@@ -695,9 +697,12 @@ fn draw_toolbar(
         ghost_notes,
         show_shortcuts_help,
         show_performance_pane,
+        notes,
+        selected_notes,
         ..
     } = clip;
     let mut tabs = None;
+    let mut tool = None;
     ui.horizontal(|ui| {
         let (clicked, strip) =
             pitch_tabs::draw_pitch_tabs(ui, shown, scale_tab_available(note_name_overrides));
@@ -734,6 +739,7 @@ fn draw_toolbar(
              reference), expanded (each also an octave up and down, dimmer). Click or Alt + V \
              to step",
         );
+        tool = draw_tools_menu(ui, notes, selected_notes);
         // At the window's right edge, above the pane it shows.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let toggle = crate::ui::pill_toggle(ui, "Performance", *show_performance_pane)
@@ -758,6 +764,7 @@ fn draw_toolbar(
         *show_shortcuts_help = !*show_shortcuts_help;
     }
     draw_shortcuts_help(ui.ctx(), show_shortcuts_help);
+    tool
 }
 
 /// One glyph pill per mode, the current one lit, side by side as one group. Each is as wide
@@ -812,6 +819,14 @@ fn handle_edit_shortcuts(
     preview_note_on: &mut impl FnMut(u8, u8),
     preview_note_off: &mut impl FnMut(u8),
 ) {
+    // Typing in the name field must not edit notes: Backspace there would
+    // otherwise delete the selection, the arrows would nudge it.
+    if ui.ctx().egui_wants_keyboard_input() {
+        return;
+    }
+    if let Some(tool) = pressed_tool(ui) {
+        tool.apply(clip, meter);
+    }
     let MidiClip {
         notes,
         selected_notes,
@@ -822,11 +837,6 @@ fn handle_edit_shortcuts(
         default_velocity,
         ..
     } = clip;
-    // Typing in the name field must not edit notes: Backspace there would
-    // otherwise delete the selection, the arrows would nudge it.
-    if ui.ctx().egui_wants_keyboard_input() {
-        return;
-    }
     // The number row picks the mode; the computer keyboard plays only the letter rows.
     let picked = ui.input(|i| {
         let plain = !i.modifiers.command && !i.modifiers.alt && !i.modifiers.shift;
@@ -837,48 +847,32 @@ fn handle_edit_shortcuts(
     if let Some(m) = picked {
         *mode = m;
     }
-    let (
-        select_all,
-        copy_pressed,
-        cut_pressed,
-        paste_pressed,
-        duplicate_pressed,
-        quantize_pressed,
-        glue_pressed,
-        legato_pressed,
-        chop_pressed,
-        ghost_toggle,
-        delete_pressed,
-    ) = ui.input(|i| {
-        let ctrl = i.modifiers.command;
-        let alt = i.modifiers.alt;
-        // Ctrl+C/X/V never reach here as a plain `Key::C`/`X`/`V` press:
-        // egui-winit's own keyboard handler (`on_keyboard_input`)
-        // intercepts them at the OS-event layer and pushes `Event::
-        // Copy`/`Cut`/`Paste` instead, consuming the key event entirely
-        // -- so `ctrl && i.key_pressed(egui::Key::C)`-style checks can
-        // never fire, on any platform, regardless of focus. `Event::
-        // Paste`'s own payload is the OS text clipboard's contents,
-        // irrelevant here: this editor's clipboard is its own `Vec<
-        // MidiNote>` in `ui.ctx()` memory (below), so only the event's
-        // presence -- a paste was requested -- matters.
-        let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
-        let cut = i.events.iter().any(|e| matches!(e, egui::Event::Cut));
-        let paste = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
-        (
-            ctrl && i.key_pressed(egui::Key::A),
-            copy,
-            cut,
-            paste,
-            ctrl && i.key_pressed(egui::Key::D),
-            alt && i.key_pressed(egui::Key::Q),
-            ctrl && i.key_pressed(egui::Key::G),
-            ctrl && i.key_pressed(egui::Key::L),
-            ctrl && i.key_pressed(egui::Key::U),
-            alt && i.key_pressed(egui::Key::V),
-            i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
-        )
-    });
+    let (select_all, copy_pressed, cut_pressed, paste_pressed, ghost_toggle, delete_pressed) = ui
+        .input(|i| {
+            let ctrl = i.modifiers.command;
+            let alt = i.modifiers.alt;
+            // Ctrl+C/X/V never reach here as a plain `Key::C`/`X`/`V` press:
+            // egui-winit's own keyboard handler (`on_keyboard_input`)
+            // intercepts them at the OS-event layer and pushes `Event::
+            // Copy`/`Cut`/`Paste` instead, consuming the key event entirely
+            // -- so `ctrl && i.key_pressed(egui::Key::C)`-style checks can
+            // never fire, on any platform, regardless of focus. `Event::
+            // Paste`'s own payload is the OS text clipboard's contents,
+            // irrelevant here: this editor's clipboard is its own `Vec<
+            // MidiNote>` in `ui.ctx()` memory (below), so only the event's
+            // presence -- a paste was requested -- matters.
+            let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+            let cut = i.events.iter().any(|e| matches!(e, egui::Event::Cut));
+            let paste = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
+            (
+                ctrl && i.key_pressed(egui::Key::A),
+                copy,
+                cut,
+                paste,
+                alt && i.key_pressed(egui::Key::V),
+                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
+            )
+        });
     let (up_pressed, down_pressed, left_pressed, right_pressed, octave_up, octave_down, fine) = ui
         .input(|i| {
             let ctrl = i.modifiers.command;
@@ -942,26 +936,6 @@ fn handle_edit_shortcuts(
                 *grid_division,
             );
         }
-    }
-    if duplicate_pressed && !selected_notes.is_empty() {
-        push_undo(notes, selected_notes, history);
-        duplicate_notes(notes, selected_notes, next_note_id, meter.bar_beats());
-    }
-    if quantize_pressed && !selected_notes.is_empty() {
-        push_undo(notes, selected_notes, history);
-        quantize_notes(notes, selected_notes, SnapGrid::new(*grid_division, meter));
-    }
-    if glue_pressed && !selected_notes.is_empty() {
-        push_undo(notes, selected_notes, history);
-        glue_notes(notes, selected_notes);
-    }
-    if legato_pressed && !selected_notes.is_empty() {
-        push_undo(notes, selected_notes, history);
-        legato_notes(notes, selected_notes);
-    }
-    if chop_pressed && !selected_notes.is_empty() {
-        push_undo(notes, selected_notes, history);
-        chop_notes(notes, selected_notes, *grid_division, next_note_id);
     }
 
     // Arrow-key nudges: whole selection, ringing the moved
@@ -3479,7 +3453,7 @@ pub fn draw_panel(
             preview_note_off(p);
         }
     }
-    draw_toolbar(ui, clip, snap_enabled, mode, note_name_overrides);
+    let tool = draw_toolbar(ui, clip, snap_enabled, mode, note_name_overrides);
     // Built once per frame, after the toolbar: a tab clicked now shows now.
     let pitch_view = shown_pitch_view(clip, note_name_overrides);
     let axis = PitchAxis::for_view(pitch_view, project_key);
@@ -3511,6 +3485,9 @@ pub fn draw_panel(
     let ui = &mut body;
     let beats_per_bar_f = meter.bar_beats();
     let natural_length = clip.length_beats(beats_per_bar_f);
+    if let Some(tool) = tool {
+        tool.apply(clip, meter);
+    }
     handle_edit_shortcuts(
         ui,
         axis,
@@ -3849,6 +3826,9 @@ mod pointer_and_key_tests;
 
 #[cfg(test)]
 mod scale_tab_tests;
+
+#[cfg(test)]
+mod tools_menu_tests;
 
 #[cfg(test)]
 mod pitch_tabs_tests;

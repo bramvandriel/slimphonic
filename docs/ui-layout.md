@@ -319,7 +319,7 @@ conversation, not ad hoc descriptions like "the left panel":
   **undo and redo**, always drawn (an unplaced clip shows the name and the pair; Ctrl+Z / Ctrl+Y
   for this window). The second (`draw_toolbar`): the **Piano / Scale** tabs (`widgets::tab_strip_styled`,
   see "The Scale tab" below) | the mode pills | Grid and Snap | **Ghost
-  notes** (three states, `MidiClip.ghost_notes`: off, on, Expand, which also outlines every ghost an octave up and down in a dimmer colour; a click or Alt + V steps it; the pill is `widgets::pill_cycle`, `PillLit::Bright` in Expand), then Performance at the window's right edge. A key held with the mouse in the key column takes a subtler tint on a white key than on a black one (`PRESSED_WHITE_KEY_BLEND`). F1 shows the shortcut list;
+  notes** (three states, `MidiClip.ghost_notes`: off, on, Expand, which also outlines every ghost an octave up and down in a dimmer colour; a click or Alt + V steps it; the pill is `widgets::pill_cycle`, `PillLit::Bright` in Expand) | the **Tools** menu (`piano_roll/tools_menu.rs`: Quantize now, Glue, Legato, Chop, Duplicate, each with its keys; `Tool::apply` is the one place a command runs, for the key and the menu alike; an entry that would change nothing is greyed with its reason; Quantize, Glue and Legato act on every note of the clip, locked off-scale notes included, when nothing is selected; Alt + Q / Ctrl + U quantize, Alt + U chops), then Performance at the window's right edge. A key held with the mouse in the key column takes a subtler tint on a white key than on a black one (`PRESSED_WHITE_KEY_BLEND`). F1 shows the shortcut list;
   there is no button for it.
   **The Scale tab** (`MidiClip::pitch_view`, `piano_roll/pitch_axis.rs`). The Piano tab has a row per
   semitone (12..=127); the Scale tab has a row only per note of the song's scale in that range
@@ -379,7 +379,7 @@ conversation, not ad hoc descriptions like "the left panel":
   left part keeps the id, start, velocity and the curve points before the cut, with the default
   release velocity; the right part gets a new id, the note's release velocity and each curve opening
   with the value in force at the cut, the later points rebased, so both sound as the whole did; a cut
-  within `MIN_CUT_PART` of an end does nothing. Ctrl+U's chop is built on the same split. A click on a
+  within `MIN_CUT_PART` of an end does nothing. Alt+U's chop is built on the same split. A click on a
   selected note cuts every selected note the beat falls inside; the parts of selected notes stay
   selected, an unselected note's cut leaves the selection alone. A right-click also deletes each
   cut note's shorter part (of equal halves, the right). With the control scheme's cut-repeat

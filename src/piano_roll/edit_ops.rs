@@ -154,7 +154,7 @@ pub(super) enum ResizeEdge {
     Right,
 }
 
-/// Alt+Q: snaps every selected note's start to the nearest grid line,
+/// Alt+Q / Ctrl+U: snaps every selected note's start to the nearest grid line,
 /// leaving its length and pitch alone.
 pub(super) fn quantize_notes(notes: &mut [MidiNote], selected: &HashSet<u64>, grid: SnapGrid) {
     for n in notes.iter_mut() {
@@ -366,7 +366,7 @@ pub(super) fn repeat_cut_beats(n: &MidiNote, beat: f32, grid: SnapGrid) -> Vec<f
     beats
 }
 
-/// Ctrl+U: splits each selected note into grid-length pieces (`split_note`, so each piece
+/// Alt+U: splits each selected note into grid-length pieces (`split_note`, so each piece
 /// carries its own part of the curves), the last absorbing the remainder. New pieces become
 /// the selection.
 pub(super) fn chop_notes(
