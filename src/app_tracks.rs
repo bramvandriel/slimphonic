@@ -24,7 +24,7 @@ mod hidden_editor_tests;
 #[cfg(test)]
 mod param_rescan_tests;
 #[cfg(test)]
-use crate::{ui, ArmState, AudioInputBinding, ClipRef, RouteEdge};
+use crate::{ui, ClipRef, RouteEdge};
 #[cfg(test)]
 use eframe::egui;
 
@@ -799,7 +799,6 @@ impl SlimphonicApp {
             track.track.instrument_readouts().set_may_sleep(may_sleep);
             track.slot = InstrumentSlot::Plugin(handle);
             crate::app_groovebox::sync_groovebox(track, meter);
-            track.kind = TrackKind::Instrument;
         }
         // The new instance lists its own controls: lanes and links find their parameters by
         // identity again (an effect's twin is `swap_effect_slot`).
@@ -1839,69 +1838,6 @@ impl SlimphonicApp {
         }
     }
 
-    /// Swaps a track's instrument kind and renames it to match. No menu offers it any
-    /// more (Change Instrument lists plugins only); the kind-change tests drive it.
-    #[cfg(test)]
-    pub(crate) fn change_instrument(&mut self, idx: usize, kind: InstrumentKind) {
-        // Leaving Recording for anything else: a Samples track (or any
-        // other kind) structurally has no bound input, so tear down a
-        // live one first, finishing any take in progress rather than
-        // silently orphaning its writer thread -- same shape as
-        // `finish_remove_track`'s own teardown, inlined (not
-        // `disconnect_track_input`) so this doesn't push a second undo
-        // snapshot for one user action.
-        if kind != InstrumentKind::Recording {
-            if let Some(track) = self.tracks.get(idx) {
-                if track.kind == TrackKind::Recording {
-                    let track_id = track.id;
-                    self.release_track_input(track_id);
-                    if let Some(track) = self.tracks.get_mut(idx) {
-                        track.audio_input = None;
-                    }
-                }
-            }
-        }
-        self.push_app_undo();
-        self.stash_outgoing_instrument_state(idx);
-        let name = self.unique_instrument_name(kind.track_name());
-        if matches!(
-            kind,
-            InstrumentKind::Bus | InstrumentKind::Sample | InstrumentKind::Recording
-        ) {
-            // These hold no instrument (a bus holds no generator either);
-            // the clip player plays a Sample or Recording track's clips.
-            if let Some(track) = self.tracks.get_mut(idx) {
-                if track.reset_editor_for_new_instrument() {
-                    self.any_gui_destroyed_at = Some(self.ui_time);
-                }
-                // Nothing left to edit.
-                track.view.show_editor = false;
-                track.track.set_instrument(None);
-                track.slot = InstrumentSlot::Empty;
-                track.groovebox = None;
-                track.kind = match kind {
-                    InstrumentKind::Bus => TrackKind::Bus,
-                    InstrumentKind::Recording => TrackKind::Recording,
-                    _ => TrackKind::Sample,
-                };
-                track.name = name;
-            }
-            self.instrument_changed(idx);
-            return;
-        }
-        let source = kind.bundled_source();
-        if self
-            .load_instrument_onto_track(idx, &source, kind.label(), &[], None, None)
-            .is_some()
-        {
-            self.open_editor_after_pick(idx);
-        }
-        if let Some(track) = self.tracks.get_mut(idx) {
-            track.name = name;
-        }
-        self.instrument_changed(idx);
-    }
-
     /// `add_track` for a discovered instrument plugin.
     pub(crate) fn add_track_with_plugin(
         &mut self,
@@ -1945,18 +1881,21 @@ impl SlimphonicApp {
         self.add_track_with_plugin(&PluginSource::clap(plugin_path, plugin_id), display_name)
     }
 
-    /// `change_instrument` for a discovered instrument plugin.
+    /// Loads a discovered instrument plugin onto track `idx`, as one undo step.
     pub(crate) fn change_instrument_to_plugin(
         &mut self,
         idx: usize,
         source: &PluginSource,
         display_name: &str,
     ) {
-        // A Bus or Group has no instrument: loading one would turn it into
-        // an Instrument track still holding its members.
-        if let Some(track) = self.tracks.get(idx).filter(|t| t.kind.is_bus_like()) {
+        // A track's kind is fixed at creation: only an Instrument track takes a plugin.
+        if let Some(track) = self
+            .tracks
+            .get(idx)
+            .filter(|t| t.kind != TrackKind::Instrument)
+        {
             self.status.warn(format!(
-                "{} is a {:?}: drop an instrument on an Instrument track.",
+                "{} is a {:?} track: drop an instrument on an Instrument track.",
                 track.name, track.kind
             ));
             return;
@@ -1974,7 +1913,7 @@ impl SlimphonicApp {
         if let Some(track) = self.tracks.get_mut(idx) {
             track.name = name;
         }
-        self.instrument_changed(idx);
+        self.resolve_targets();
     }
 
     /// Tests only: `change_instrument_to_plugin` for a CLAP plugin by path
@@ -2071,7 +2010,7 @@ impl SlimphonicApp {
         }
         // Sidechain taps on the deleted track are cleared the same way, but
         // flagged: there's no cable to notice this by.
-        let cleared_sidechain_names = self.disconnect_slot_sources_from(track.id);
+        let cleared_sidechain_names = self.disconnect_slot_sources_from(track.id, None);
         for name in cleared_sidechain_names {
             self.status.warn(format!(
                 "Sidechain source for '{name}' was disconnected (its track was deleted)."
@@ -2135,8 +2074,13 @@ impl SlimphonicApp {
     /// on `track_id`, Master's chain included, for a track about to go
     /// away; returns the sidechain slots' names (the Status bar tells the
     /// sidechain; a MIDI pick goes with its rope). Undo links a flagged
-    /// slot again (`restore_chain`).
-    pub(crate) fn disconnect_slot_sources_from(&self, track_id: u64) -> Vec<String> {
+    /// slot again (`restore_chain`). With a `replacement` the sidechain taps
+    /// follow it instead (a bake's new track), unflagged and unnamed.
+    pub(crate) fn disconnect_slot_sources_from(
+        &self,
+        track_id: u64,
+        replacement: Option<u64>,
+    ) -> Vec<String> {
         let master = self.audio.as_ref().map(|a| a.master_effects.snapshot());
         let chains = self
             .tracks
@@ -2147,7 +2091,9 @@ impl SlimphonicApp {
         let mut cleared_sidechain_names: Vec<String> = Vec::new();
         for slots in chains {
             for slot in &slots {
-                if slot.sidechain.get() == Some(track_id) {
+                if slot.sidechain.get() == Some(track_id) && replacement.is_some() {
+                    slot.set_sidechain_source(replacement);
+                } else if slot.sidechain.get() == Some(track_id) {
                     // Through the setter: the plugin follows the choice
                     // (the hidden param); then the badge.
                     slot.set_sidechain_source(None);

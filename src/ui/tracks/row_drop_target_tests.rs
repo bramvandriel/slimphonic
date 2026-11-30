@@ -132,6 +132,25 @@ fn a_midi_effect_and_a_carried_midi_slot_light_a_group_with_instruments_and_not_
     }
 }
 
+/// A dragged instrument lights an Instrument row and a Group (which gets a new track
+/// inside it), no other: a track's kind never changes.
+#[test]
+fn a_dragged_instrument_lights_only_an_instrument_row_and_a_group() {
+    let synth = clap_plugin(&["instrument"]);
+    for kind in EVERY_KIND
+        .into_iter()
+        .chain([TrackKind::Group, TrackKind::Midi])
+    {
+        let expected = matches!(kind, TrackKind::Instrument | TrackKind::Group)
+            .then_some(RowDropTarget::WholeRow);
+        assert_eq!(
+            row_drop_target(kind, false, &synth, kind_of_drag(&synth), false),
+            expected,
+            "{kind:?}"
+        );
+    }
+}
+
 /// The row asks the user's kind, not the scan's: an instrument filed as an Effect lights
 /// every row an effect does, filed as a MIDI effect only an Instrument row.
 #[test]

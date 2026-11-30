@@ -457,7 +457,7 @@ impl SlimphonicApp {
                 self.try_load_instrument_onto_track(idx, &source, &name, &[], None, None)
                     .map(|_| {
                         self.open_editor_after_pick(idx);
-                        self.instrument_changed(idx);
+                        self.resolve_targets();
                     })
             }
             MissingTarget::Effect(chain_id, slot_id) => {
@@ -513,7 +513,7 @@ impl SlimphonicApp {
                 }
                 track.view.show_editor = false;
                 track.slot = InstrumentSlot::Empty;
-                self.instrument_changed(idx);
+                self.resolve_targets();
             }
         }
     }

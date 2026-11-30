@@ -1631,8 +1631,8 @@ impl SlimphonicApp {
 
     /// Registers a ready take's file through `register_take_sample_clip`
     /// and places it as an ordinary sample clip -- unless the track is
-    /// gone (`app_tracks::finish_remove_track`) or no longer takes sample
-    /// clips (`change_instrument`): the audio is then still kept in the
+    /// gone (`app_tracks::finish_remove_track`) or does not take sample
+    /// clips: the audio is then still kept in the
     /// sample library, just not placed anywhere.
     fn complete_take(&mut self, track_id: u64) {
         let Some(take) = self.takes.active_takes.remove(&track_id) else {

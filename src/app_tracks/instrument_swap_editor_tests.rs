@@ -73,19 +73,6 @@ fn a_swap_resets_every_piece_of_editor_state() {
     assert_eq!(view.effective_tab, WrapperTab::Native, "the Drum Kit panel");
 }
 
-/// Turning an instrument track into a Bus closes its editor: nothing
-/// is left to edit.
-#[test]
-fn a_swap_to_bus_closes_the_editor() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-    let idx = add_triadic(&mut app);
-    assert!(app.tracks[idx].view.show_editor);
-    let old_viewport = app.tracks[idx].editor_viewport_id();
-    app.change_instrument(idx, InstrumentKind::Bus);
-    assert!(!app.tracks[idx].view.show_editor);
-    assert_ne!(app.tracks[idx].editor_viewport_id(), old_viewport);
-}
-
 /// Undoing a swap restores the old plugin with its own default view,
 /// not the tab picked for the one being undone.
 #[test]

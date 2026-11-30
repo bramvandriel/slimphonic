@@ -1254,7 +1254,9 @@ impl SlimphonicApp {
                     if cs.audio_input.is_some() {
                         pending_input_reconnects.push(idx);
                     }
-                    Track::new(&cs.name, handle, cs.id)
+                    let mut track = Track::new(&cs.name, handle, cs.id);
+                    track.kind = cs.kind;
+                    track
                 }
             };
             track.name = cs.name;
@@ -1271,7 +1273,6 @@ impl SlimphonicApp {
             track.track.set_pan(cs.pan);
             track.muted = cs.muted;
             track.solo = cs.solo;
-            track.kind = cs.kind;
             track.route_targets = cs.route_targets;
             track.midi_instances = cs.midi_instances;
             track.sample_instances = cs.sample_instances;
@@ -1315,11 +1316,8 @@ impl SlimphonicApp {
                 }
             }
             self.release_detached_track_input(&mut track);
-            for name in self.disconnect_slot_sources_from(track.id) {
-                self.status.warn(format!(
-                    "Sidechain source for '{name}' was disconnected (its track was removed)."
-                ));
-            }
+            // `restore_chain` below re-points every tap to what the snapshot had: no warning.
+            self.disconnect_slot_sources_from(track.id, None);
             self.retired_tracks.push(track);
         }
         for (chain, slot, removed) in removed_effects {

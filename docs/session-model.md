@@ -59,7 +59,7 @@ Paths are relative to `src/`.
 | `app_state/track_view.rs` | `TrackView`: one `Track`'s per-frame GUI state (editor window, embedded native GUI, wrapper tab, held test notes, waveform cache, meter peak holds); never saved, never in an undo snapshot; `Track.view` is its last field so the native GUI drops after the engine handle. |
 | `app_state/hardware_buses.rs` | `HardwareBuses`: the extra-output slots of the Audio Output Buses (never reused), a running `NoteSender` per MIDI Output Bus, the hardware last published and the cached MIDI port list. |
 | `app_bus_hardware.rs` | A Bus given hardware (`Track::hardware`: kind, signal, port) in the Bus window (`ui/bus_window.rs`): the types, `PortLists`, `apply_bus_action` (one undo step, in `TrackSnap`), the project record `TrackData::hardware` (`BusHardwareData`, absent for a plain Bus; a record on a non-Bus or a port that cannot be right is dropped with a `LoadWarnings` line, a port the hardware no longer offers stays as saved with one line naming the Bus). It also publishes the Buses to the engine: `sync_hardware_buses` (each frame, on a change) gives the stream the Audio Output Buses' extra outputs and starts a `NoteSender` per MIDI Output Bus, and an Input Bus's pick becomes an `AudioInputBinding` (`port_pick_to_input_pick`, `Track::accepts_audio_input`); an Output Bus is refused effects. The Bus window's latency actions (`SetLatencyBase`, `SetLatencyTrim`, `MeasureLatency`) name the Input Bus of the pair: base and trim are written there (typing a base resets the trim; one undo step each, `publish_hardware` after), and the Mixer's rope drop is `connect_hardware_rope` / `disconnect_hardware_rope`. |
-| `app_bake.rs` | Bake audio (a track's sound becomes a sample clip): the track menu's entries, the connections a bake would cut (`bake_casualties_of`), the confirm dialog and clean-up, the in-place swap in one undo step; renders through `app_freeze.rs`'s run. |
+| `app_bake.rs` | Bake audio (a track's sound becomes a sample clip): the track menu's entries, the connections a bake would cut (`bake_casualties_of`), the confirm dialog and clean-up, the swap (a new Sample track with a new id replaces an Instrument track, `replace_with_sample_track`) in one undo step; renders through `app_freeze.rs`'s run. |
 | `app_clip_audio.rs` | The clip player's feed: worker decodes into `decoded_audio::DecodedAudioCache`, and each frame one `ClipSchedule` per Sample or Recording track from `clip_mix`, published to the engine. A track keeps a key (`clip_schedule_key`) of everything its schedule is built from; an unchanged key skips the build, so a new input to the build joins the key, with a republish test in the file. |
 | `app_clip_preview.rs` | The standalone clip-audition transport (`ClipPreview`), independent of the song transport; `clip_alone_notes`, the one builder of a clip's notes played alone (expanded, performed, swung), which clip play shares. |
 | `app_clip_play.rs` | Clip play (`ClipPlay`): Space in a piano roll loops the clip's play range. |
@@ -110,7 +110,7 @@ Paths are relative to `src/`.
 | `app_project_io/bus_hardware_tests.rs` | Test-only: a Bus's hardware through the project file: the round trip, a vanished port, hardware on a non-Bus. |
 | `app_project_io/bypass_tests.rs` | Test-only: an effect slot's bypass through a project file, including Master's chain. |
 | `app_project_io/stale_reference_tests.rs` | Test-only: a saved project's references to missing or stale ids. |
-| `app_project_io/project_map_tests.rs` | Test-only: a save while following a clock writes the same `.mid` files as an internal one. |
+| `app_project_io/project_map_tests.rs` | Test-only: a save while following a clock writes the project's own tempo. |
 | `app_project_io/clip_file_independence_tests.rs` | Test-only: a clip's project `.mid` depends on the clip alone (no song tempo, meter or placement; a generator's is empty). |
 | `app_project_io/atomic_write_tests.rs` | Test-only: a save never destroys the project it replaces: atomic writes, sweeps that spare foreign files, Save As into a non-empty folder, unchanged files not rewritten. |
 | `app_project_io/autosave_tests.rs` | Test-only: the Full and Model tiers through a real folder: no plugin asked, no media copied, state and parameter values on reload, the revision, a failure shown once. |
@@ -331,7 +331,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   brings the files into the project folder and sweeps unused ones; a bad file
   loads the track unfrozen with a `LoadWarnings` line; the Status bar warns past
   1 GB of frozen audio. Bake audio makes the sound a sample clip for good,
-  replacing the track in place in one undo step (no un-bake after a reopen);
+  replacing an Instrument track with a new Sample track at its place, same name, colour, group, routes, fader and effects, in one undo step (a track's kind is fixed at creation; no un-bake after a reopen);
   a bake that would cut a connection lists each cut in a confirm dialog and
   cleans them up in the same undo step.
 - `app_inputs.rs` — a Sample track's external input (a "Recording
@@ -847,7 +847,7 @@ inventing a third way to shape new state.
 
 - **One `Track` struct, one `TrackKind` enum** (`Instrument`, `Bus`,
   `Sample`, `Recording`, `Automation`, `Group`, `Midi`) — not seven separate track
-  types. A `Midi` track is notes only (MIDI clips, piano roll, keys, recording; no instrument, audio,
+  types. A track's kind is fixed at creation (Bake replaces an Instrument track with a new Sample track). A `Midi` track is notes only (MIDI clips, piano roll, keys, recording; no instrument, audio,
   knobs or effects), a hardware Bus's MIDI child today and not in the Add menu yet; its differences
   are `TrackKind` questions (`plays_notes`, `takes_midi_clips_without_instrument`, `makes_audio`,
   `records_midi`, `is_hardware_child_kind`), never a kind comparison or a role check. A `Group` is a Bus with membership: Bus behaviour reaches it

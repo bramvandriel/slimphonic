@@ -127,6 +127,7 @@ fn a_clips_file_is_a_standard_midi_file_without_tempo_or_meter_events() {
 fn a_clips_notes_survive_save_and_reopen_at_an_odd_tempo_and_meter() {
     crate::settings::with_temp_config_home(|| {
         let mut app = app_with_clip(3.0);
+        app.midi_library[0].set_loop_markers(0.5, 3.5);
         app.tempo_bpm = 87.0;
         app.time_sig_num = 5;
         app.time_sig_den = 8;
@@ -134,7 +135,9 @@ fn a_clips_notes_survive_save_and_reopen_at_an_odd_tempo_and_meter() {
         app.save_project_as(rig.0.clone()).expect("save");
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(rig.0.clone()).expect("open");
-        let notes = &reopened.midi_library[0].notes;
+        let clip = &reopened.midi_library[0];
+        assert_eq!((clip.loop_start, clip.loop_end), (0.5, 3.5), "the loop");
+        let notes = &clip.notes;
         assert_eq!(notes.len(), 2);
         assert_eq!(
             (notes[0].note, notes[0].start_beat, notes[0].length_beats),
@@ -164,6 +167,15 @@ fn a_generator_clips_file_is_the_same_whatever_the_meter() {
         app.rerender_generators();
         let seven = Rig::new("gen7");
         app.save_project_as(seven.0.clone()).expect("save");
+        let notes_of = |app: &SlimphonicApp| -> Vec<(u8, f32, f32)> {
+            let clip = app.midi_library.iter().find(|c| c.id == id).unwrap();
+            clip.notes
+                .iter()
+                .map(|n| (n.note, n.start_beat, n.length_beats))
+                .collect()
+        };
+        let before = notes_of(&app);
+        assert!(!before.is_empty(), "the generator rendered notes");
         assert_eq!(mid_files(&four.0), mid_files(&seven.0));
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(seven.0.clone()).expect("open");
@@ -171,5 +183,10 @@ fn a_generator_clips_file_is_the_same_whatever_the_meter() {
             .midi_library
             .iter()
             .any(|c| c.id == id && c.generator.is_some()));
+        assert_eq!(
+            notes_of(&reopened),
+            before,
+            "its notes after reopening in 7/8"
+        );
     });
 }

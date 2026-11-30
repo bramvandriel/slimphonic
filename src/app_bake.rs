@@ -1,6 +1,7 @@
 //! Bake audio (`plans/20261027.SmoothPlayback.md` S2d): a track's sound
-//! becomes a sample clip for good, replacing the track in place, and one
-//! undo step brings everything back. The render is the freeze run
+//! becomes a sample clip for good: an Instrument track is replaced by a new
+//! Sample track (a track's kind never changes), and one undo step brings
+//! everything back. The render is the freeze run
 //! (`app_freeze.rs`); this file is the menu entry, the connections a bake
 //! would cut, and the swap.
 //!
@@ -16,7 +17,7 @@ use crate::audio::{self, TapPoint};
 use crate::effects::{EffectChain, EffectRole};
 use crate::lock::LockIgnorePoison;
 use crate::parameters::ParameterOwner;
-use crate::{InstrumentSlot, SlimphonicApp, TrackKind};
+use crate::{SlimphonicApp, TrackKind};
 use eframe::egui;
 
 /// One connection a bake would cut. Holds ids, not names, so the line reads
@@ -475,12 +476,28 @@ impl SlimphonicApp {
                 .iter()
                 .position(|t| t.id == b.id)
                 .expect("checked");
-            if self.tracks[idx].kind == TrackKind::Instrument {
+            let leaving = self.tracks[idx].kind == TrackKind::Instrument;
+            if leaving {
                 self.stash_outgoing_instrument_state(idx);
             }
-            for (role, slots) in emptied {
+            // The track that goes takes its kept effects along too (they move to the new
+            // track), so undo needs them all.
+            let handle = self.tracks[idx].track.clone();
+            for chain in handle.effect_chains() {
+                let slots = if leaving {
+                    chain.snapshot()
+                } else {
+                    emptied
+                        .iter()
+                        .filter(|(role, _)| *role == chain.role())
+                        .flat_map(|(_, slots)| slots.clone())
+                        .collect()
+                };
                 for slot in slots {
-                    self.stash_outgoing_effect(crate::EffectChainId::track(b.id, *role), slot);
+                    self.stash_outgoing_effect(
+                        crate::EffectChainId::track(b.id, chain.role()),
+                        &slot,
+                    );
                 }
             }
         }
@@ -499,27 +516,23 @@ impl SlimphonicApp {
         }
 
         for ((b, emptied), sample_id) in baked.iter().zip(&chains).zip(sample_ids) {
-            let idx = self
+            let mut idx = self
                 .tracks
                 .iter()
                 .position(|t| t.id == b.id)
                 .expect("checked");
-            if self.tracks[idx].kind == TrackKind::Instrument {
-                self.tracks[idx].kind = TrackKind::Sample;
-                self.tracks[idx].midi_instances.clear();
-                // The clip player plays the baked clip; the outgoing
-                // instrument was stashed for undo above.
-                let track = &mut self.tracks[idx];
-                if track.reset_editor_for_new_instrument() {
+            let leaving = self.tracks[idx].kind == TrackKind::Instrument;
+            if leaving {
+                // The outgoing instrument was stashed for undo above; the removal drops it.
+                if self.tracks[idx].reset_editor_for_new_instrument() {
                     self.any_gui_destroyed_at = Some(self.ui_time);
                 }
-                track.track.set_instrument(None);
-                track.slot = InstrumentSlot::Empty;
-                track.groovebox = None;
-                self.tracks[idx].view.show_editor = false;
             } else {
                 // They would play twice beside the baked clip.
                 self.tracks[idx].sample_instances.clear();
+            }
+            if self.tracks[idx].frozen.take().is_some() {
+                self.freeze.forget_published(b.id);
             }
             for (role, slots) in emptied {
                 for slot in slots {
@@ -536,15 +549,81 @@ impl SlimphonicApp {
                         .edit(std::mem::take),
                 );
             }
-            self.place_sample_instance(idx, sample_id, b.start_beat);
-            if self.tracks[idx].frozen.take().is_some() {
-                self.freeze.forget_published(b.id);
+            if leaving {
+                idx = self.replace_with_sample_track(idx);
             }
+            self.place_sample_instance(idx, sample_id, b.start_beat);
         }
         self.clean_up_after_bake(&audio_only, &casualties, &removed_owners);
         self.refresh_frozen_audio();
         self.prune_decoded_caches(None);
         Ok(())
+    }
+
+    /// Puts a new Sample track where the Instrument track at `idx` is and removes that one,
+    /// inside the bake's undo step: same name, colour, place in its group, routes, fader,
+    /// pan, mute, solo and effects; a fresh id. What pointed at the old track now points at
+    /// the new one (routes into it, sidechain taps, tracks linked to it, the selection);
+    /// automation targets and links aimed at its instrument go, as with a deleted track; those on its
+    /// fader, pan and kept effects follow.
+    fn replace_with_sample_track(&mut self, idx: usize) -> usize {
+        let old_id = self.tracks[idx].id;
+        let was_selected = self.selection.contains(old_id);
+        let id = crate::app_state::new_id();
+        let name = self.tracks[idx].name.clone();
+        self.add_track_unpublished(name, id);
+        let mut fresh = self.tracks.pop().expect("just added");
+        fresh.kind = TrackKind::Sample;
+        let old = &mut self.tracks[idx];
+        fresh.parent_id = old.parent_id;
+        fresh.height = old.height;
+        fresh.folded = old.folded;
+        fresh.height_before_fold = old.height_before_fold;
+        fresh.color_override = old.color_override;
+        fresh.muted = old.muted;
+        fresh.solo = old.solo;
+        fresh.route_targets = old.route_targets.clone();
+        fresh.track.set_output_gain(old.track.output_gain());
+        fresh.track.set_pan(old.track.pan());
+        let mut kept = Vec::new();
+        for chain in old.track.effect_chains() {
+            let target = fresh.track.effect_chain(chain.role());
+            target.set_enabled(chain.is_enabled());
+            let slots = chain.edit(std::mem::take);
+            kept.extend(slots.iter().map(|s| s.id));
+            target.edit(|list| *list = slots);
+        }
+        self.tracks.insert(idx + 1, fresh);
+        for other in &mut self.tracks {
+            for edge in &mut other.route_targets {
+                if edge.target == crate::RouteTarget::Track(old_id) {
+                    edge.target = crate::RouteTarget::Track(id);
+                }
+            }
+            if other.parent_id == Some(old_id) {
+                other.parent_id = Some(id);
+            }
+            if other.linked_to == Some(old_id) {
+                other.linked_to = Some(id);
+            }
+            for target in &mut other.automation_targets {
+                target.saved.target.follow_track(old_id, id, &kept);
+            }
+        }
+        for link in &mut self.links {
+            link.saved.target.follow_track(old_id, id, &kept);
+        }
+        self.disconnect_slot_sources_from(old_id, Some(id));
+        self.resolve_targets();
+        self.finish_remove_track(idx);
+        self.publish_track_list();
+        if was_selected {
+            let order: Vec<u64> = self.tracks.iter().map(|t| t.id).collect();
+            self.selection =
+                self.selection
+                    .click(id, crate::track_selection::ClickMods::Toggle, &order);
+        }
+        idx
     }
 
     /// Cuts what `casualties` listed, inside the bake's undo step (the
@@ -696,7 +775,7 @@ mod tests {
     use crate::audio_backend::fake::{FakeBackend, FakeDriver};
     use crate::instrument::Instrument;
     use crate::midi::DeviceId;
-    use crate::{InstrumentKind, MidiClipInstance, RouteTarget, Selection};
+    use crate::{InstrumentKind, InstrumentSlot, MidiClipInstance, RouteTarget, Selection};
     use eframe::egui;
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -955,14 +1034,273 @@ mod tests {
         let track = r.track();
         assert_eq!(track.kind, TrackKind::Sample);
         assert!(track.track.effects.snapshot().is_empty());
-        assert_eq!(track.id, r.id);
+        assert_ne!(track.id, r.id, "a new track, a new id");
         assert_eq!(track.name, "Lead wet");
         assert_eq!(track.color_override, Some(egui::Color32::RED));
         assert_eq!(track.track.output_gain(), 80.0);
         assert_eq!(track.track.pan(), 30.0);
         assert_eq!(track.route_targets.len(), 1);
         assert_eq!(track.route_targets[0].gain, 0.4);
-        assert_eq!(r.app.tracks.iter().position(|t| t.id == r.id), Some(r.idx));
+        assert!(
+            !r.app.tracks.iter().any(|t| t.id == r.id),
+            "the Instrument track is gone"
+        );
+    }
+
+    /// A rig whose track sits second in the list, behind `first`, with a route from `first`
+    /// into it and a look to carry over.
+    fn rig_with_a_route_into_the_baked_track() -> (Rig, u64) {
+        let mut r = rig("Lead");
+        let first = r.app.add_empty_instrument_track();
+        let first_id = r.app.tracks[first].id;
+        let track = r.app.tracks.remove(first);
+        r.app.tracks.insert(0, track);
+        r.idx = 1;
+        r.app.tracks[0].route_targets = vec![crate::RouteEdge {
+            target: RouteTarget::Track(r.id),
+            gain: 0.7,
+        }];
+        let baked = &mut r.app.tracks[1];
+        baked.color_override = Some(egui::Color32::RED);
+        baked.muted = true;
+        baked.solo = true;
+        baked.route_targets = vec![crate::RouteEdge {
+            target: RouteTarget::Master,
+            gain: 0.4,
+        }];
+        (r, first_id)
+    }
+
+    #[test]
+    fn baking_an_instrument_track_makes_a_new_sample_track_in_its_place_and_deletes_it() {
+        let (mut r, _) = rig_with_a_route_into_the_baked_track();
+        let count = r.app.tracks.len();
+        let effect_ids: Vec<u64> = r
+            .track()
+            .track
+            .effects
+            .snapshot()
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        assert!(!effect_ids.is_empty());
+        r.bake(TapPoint::Dry);
+        assert_eq!(r.app.tracks.len(), count);
+        let track = r.track();
+        assert_eq!(track.kind, TrackKind::Sample);
+        assert_ne!(track.id, r.id, "a new id");
+        assert!(!r.app.tracks.iter().any(|t| t.id == r.id));
+        assert_eq!(track.name, "Lead");
+        assert_eq!(track.color_override, Some(egui::Color32::RED));
+        assert!(track.muted && track.solo);
+        assert_eq!(track.track.output_gain(), 80.0);
+        assert_eq!(track.track.pan(), 30.0);
+        assert_eq!(track.route_targets.len(), 1);
+        assert_eq!(track.route_targets[0].target, RouteTarget::Master);
+        assert_eq!(track.route_targets[0].gain, 0.4);
+        let kept: Vec<u64> = track
+            .track
+            .effects
+            .snapshot()
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(kept, effect_ids, "a dry bake keeps its effects");
+        assert_eq!(track.sample_instances.len(), 1);
+    }
+
+    #[test]
+    fn undo_brings_the_instrument_track_back_with_its_id_and_redo_bakes_again() {
+        let (mut r, _) = rig_with_a_route_into_the_baked_track();
+        r.bake(TapPoint::Dry);
+        let baked_id = r.track().id;
+        r.app.undo();
+        let track = r.track();
+        assert_eq!(track.id, r.id, "the original id");
+        assert_eq!(track.kind, TrackKind::Instrument);
+        assert_eq!(track.midi_instances.len(), 1);
+        assert!(track.slot.handle().is_some(), "its plugin");
+        assert!(!r.app.tracks.iter().any(|t| t.id == baked_id));
+        r.app.redo();
+        assert_eq!(r.track().id, baked_id);
+        assert_eq!(r.track().kind, TrackKind::Sample);
+        assert_eq!(r.track().sample_instances.len(), 1);
+        assert!(!r.app.tracks.iter().any(|t| t.id == r.id));
+    }
+
+    #[test]
+    fn a_route_into_the_baked_track_arrives_at_its_replacement_and_at_the_original_after_undo() {
+        let (mut r, first) = rig_with_a_route_into_the_baked_track();
+        let into = |r: &Rig| {
+            let edge = &r
+                .app
+                .tracks
+                .iter()
+                .find(|t| t.id == first)
+                .unwrap()
+                .route_targets;
+            assert_eq!(edge.len(), 1);
+            assert_eq!(edge[0].gain, 0.7);
+            edge[0].target
+        };
+        r.bake(TapPoint::Dry);
+        let baked_id = r.track().id;
+        assert_eq!(into(&r), RouteTarget::Track(baked_id));
+        r.app.undo();
+        assert_eq!(into(&r), RouteTarget::Track(r.id));
+        r.app.redo();
+        assert_eq!(into(&r), RouteTarget::Track(baked_id));
+    }
+
+    #[test]
+    fn a_saved_and_reopened_bake_keeps_the_new_tracks_id() {
+        let (mut r, _) = rig_with_a_route_into_the_baked_track();
+        r.bake(TapPoint::Dry);
+        let baked_id = r.track().id;
+        let saved = r.dir.join("saved");
+        r.app.save_project_as(saved.clone()).unwrap();
+        r.app.open_project(saved).unwrap();
+        let track = &r.app.tracks[r.idx];
+        assert_eq!(track.id, baked_id);
+        assert_eq!(track.kind, TrackKind::Sample);
+        assert_eq!(track.sample_instances.len(), 1);
+    }
+
+    #[test]
+    fn a_baked_track_stays_in_its_group() {
+        let mut r = rig("Grouped");
+        let group = r.app.group_tracks(&[r.id]).unwrap();
+        r.idx = r.app.tracks.iter().position(|t| t.id == r.id).unwrap();
+        r.bake(TapPoint::Dry);
+        let track = r.track();
+        assert_ne!(track.id, r.id);
+        assert_eq!(track.parent_id, Some(group));
+        assert_eq!(
+            crate::track_hierarchy::check_invariants(&r.app.tracks),
+            Ok(())
+        );
+        r.app.undo();
+        assert_eq!(r.track().id, r.id);
+        assert_eq!(r.track().parent_id, Some(group));
+    }
+
+    #[test]
+    fn a_target_on_a_kept_effect_and_on_volume_follows_while_an_input_gain_target_goes() {
+        use crate::parameters::{strip, ParameterId};
+        let mut r = rig("Followed");
+        let slot_id = r.track().track.effects.snapshot()[0].id;
+        let auto = r.app.add_automation_track();
+        r.app.aim_lane(
+            auto,
+            vec![
+                ParameterId::PluginParam(ParameterOwner::TrackEffect(r.id, slot_id), 0),
+                ParameterId::PluginParam(ParameterOwner::TrackStrip(r.id), strip::VOLUME),
+                ParameterId::PluginParam(ParameterOwner::TrackStrip(r.id), strip::INPUT_GAIN),
+            ],
+        );
+        r.bake(TapPoint::Dry);
+        let new_id = r.track().id;
+        let auto = r
+            .app
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Automation)
+            .unwrap();
+        let owners: Vec<ParameterOwner> = auto
+            .automation_targets
+            .iter()
+            .map(|t| t.saved.target.owner())
+            .collect();
+        assert_eq!(
+            owners,
+            vec![
+                ParameterOwner::TrackEffect(new_id, slot_id),
+                ParameterOwner::TrackStrip(new_id)
+            ],
+            "the input gain target went with the old track"
+        );
+        assert_eq!(
+            auto.live_targets().count(),
+            2,
+            "both resolve on the new track"
+        );
+    }
+
+    #[test]
+    fn a_sidechain_tap_follows_the_new_track_without_a_warning_through_undo_and_redo() {
+        let mut r = rig("Keyed");
+        let other = r.app.add_empty_instrument_track();
+        let tap = unloadable_slot();
+        tap.set_sidechain_source(Some(r.id));
+        r.app.tracks[other]
+            .track
+            .effects
+            .edit(|slots| slots.push(tap.clone()));
+        r.bake(TapPoint::Dry);
+        let new_id = r.track().id;
+        assert_eq!(tap.sidechain.get(), Some(new_id));
+        r.app.status.take();
+        r.app.undo();
+        assert_eq!(tap.sidechain.get(), Some(r.id));
+        r.app.redo();
+        assert_eq!(tap.sidechain.get(), Some(new_id));
+        let said = r.app.status.take().map(|n| n.text).unwrap_or_default();
+        assert!(!said.contains("Sidechain"), "{said}");
+    }
+
+    #[test]
+    fn the_selection_moves_to_the_new_track() {
+        let mut r = rig("Selected");
+        r.app.selection = Selection::single(r.id);
+        r.bake(TapPoint::Dry);
+        let new_id = r.track().id;
+        assert!(r.app.selection.is_sole(new_id));
+        assert!(!r.app.selection.contains(r.id));
+    }
+
+    #[test]
+    fn a_linked_automation_track_follows_its_parent_to_the_new_track() {
+        use crate::parameters::{strip, ParameterId};
+        let mut r = rig("Parent");
+        let auto = r.app.add_automation_track();
+        r.app.tracks[auto].parent_id = Some(r.id);
+        r.app.tracks[auto].linked_to = Some(r.id);
+        r.app.aim_lane(
+            auto,
+            vec![ParameterId::PluginParam(
+                ParameterOwner::TrackStrip(r.id),
+                strip::VOLUME,
+            )],
+        );
+        r.bake(TapPoint::Dry);
+        let new_id = r.track().id;
+        let auto = r
+            .app
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Automation)
+            .unwrap();
+        assert_eq!(auto.parent_id, Some(new_id));
+        assert_eq!(auto.linked_to, Some(new_id));
+        assert_eq!(
+            crate::track_hierarchy::check_invariants(&r.app.tracks),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_folded_groups_baked_member_unfolds_to_its_old_height() {
+        let mut r = rig("Folded");
+        let group = r.app.group_tracks(&[r.id]).unwrap();
+        r.idx = r.app.tracks.iter().position(|t| t.id == r.id).unwrap();
+        let before = r.track().height;
+        assert!(r.app.toggle_fold(group));
+        assert_ne!(r.track().height, before, "folded away");
+        r.bake(TapPoint::Dry);
+        assert!(r.track().height_before_fold.is_some());
+        assert!(r.app.toggle_fold(group));
+        assert_eq!(r.track().height, before);
+        assert_eq!(r.track().height_before_fold, None);
     }
 
     /// Makes track `idx` a Sample-like track of `kind` that has one old
@@ -1160,12 +1498,13 @@ mod tests {
         assert!(before.iter().any(|s| *s != 0.0));
         r.app.unfreeze_tracks(&[r.id]);
         r.bake(TapPoint::Wet);
+        let baked_id = r.track().id;
         // The clip player gets the sample from its decode worker.
         r.app.settle_clip_audio();
-        r.app.begin_freeze(&[r.id], TapPoint::Wet);
+        r.app.begin_freeze(&[baked_id], TapPoint::Wet);
         assert!(r.app.freeze.is_running(), "{:?}", r.app.status.text());
         finish(&mut r.app);
-        let after = samples_of(&r.app.frozen_path(r.id, 2));
+        let after = samples_of(&r.app.frozen_path(baked_id, 1));
         let baked = samples_of(&only_file(&r));
         assert_eq!(
             before, baked,
@@ -1356,8 +1695,9 @@ mod tests {
                 r.app
                     .tracks
                     .iter()
-                    .filter(|t| t.id != r.id)
-                    .flat_map(|t| t.track.effects.snapshot())
+                    .enumerate()
+                    .filter(|(i, _)| *i != r.idx)
+                    .flat_map(|(_, t)| t.track.effects.snapshot())
                     .map(|s| s.midi.get())
                     .collect::<Vec<_>>()
             };

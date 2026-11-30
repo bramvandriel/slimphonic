@@ -693,8 +693,8 @@ impl MidiClip {
         self.loop_end = end;
     }
 
-    /// The clip's length: the last note's end rounded up to a whole bar
-    /// (the same rule its `.mid` file follows), at least one bar.
+    /// The clip's length: the last note's end rounded up to a whole bar of the song's meter,
+    /// at least one bar (its `.mid` file pads to 4-beat bars whatever the meter).
     ///
     /// A generator clip's is the smallest multiple of its cycle that is at least
     /// one bar and a whole number of beat units, so the loops it fills stay whole

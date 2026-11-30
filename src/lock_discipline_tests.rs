@@ -304,7 +304,10 @@ fn structural_edits_take_each_lock_once_and_never_around_plugin_code() {
         assert_eq!(taken, 1, "remove an effect");
 
         // Replacing the instrument: its slot, once.
-        let taken = structural_locks(|| app.change_instrument(idx, InstrumentKind::Sampler));
+        let taken = structural_locks(|| {
+            let kind = InstrumentKind::Sampler;
+            app.change_instrument_to_plugin(idx, &kind.bundled_source(), kind.label())
+        });
         assert_eq!(taken, 1, "replace the instrument");
         assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Plugin(_)));
 

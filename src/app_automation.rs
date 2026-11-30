@@ -1177,41 +1177,6 @@ impl SlimphonicApp {
         self.links_dirty = true;
         self.resolve_targets();
     }
-
-    /// After track `idx`'s instrument was replaced ("Change Instrument"),
-    /// maybe with its kind: automation targets on the old instrument wait
-    /// (`resolve_targets`), and when the new kind holds no automation
-    /// tracks (a Recording track), its Linked Automation Tracks become
-    /// free ones where they are, in its own parent (a Group) or at the top
-    /// level, keeping their other targets. Part of the caller's undo step.
-    pub(crate) fn instrument_changed(&mut self, idx: usize) {
-        let Some(track) = self.tracks.get(idx) else {
-            return;
-        };
-        let (id, kind, outer) = (track.id, track.kind, track.parent_id);
-        let name = track.name.clone();
-        self.resolve_targets();
-        if kind.accepts_child(TrackKind::Automation) {
-            return;
-        }
-        let mut freed = 0;
-        for child in self.tracks.iter_mut().filter(|t| t.parent_id == Some(id)) {
-            child.parent_id = outer;
-            child.linked_to = None;
-            freed += 1;
-        }
-        if freed > 0 {
-            self.status.warn(format!(
-                "'{name}' can't hold automation tracks: {} now free.",
-                if freed == 1 {
-                    "its linked automation track is".to_string()
-                } else {
-                    format!("its {freed} linked automation tracks are")
-                }
-            ));
-        }
-        self.debug_check_hierarchy();
-    }
 }
 
 #[cfg(test)]

@@ -1,8 +1,6 @@
 //! A save writes the project's own tempo, never the tempo a followed clock plays.
 
 use super::*;
-use crate::midi_clip::MidiNote;
-use crate::InstrumentKind;
 use eframe::egui;
 
 /// A temp folder, removed on drop.
@@ -23,44 +21,18 @@ impl Drop for Rig {
     }
 }
 
-fn the_mid_bytes(dir: &Path) -> Vec<u8> {
-    let path = std::fs::read_dir(dir.join("midi"))
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.extension().is_some_and(|e| e == "mid"))
-        .expect("a .mid file");
-    std::fs::read(path).unwrap()
-}
-
 #[test]
-fn a_save_while_following_writes_the_midi_files_of_an_internal_save() {
+fn a_save_while_following_writes_the_projects_own_tempo() {
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         app.tempo_bpm = 120.0;
-        let synth = app.add_track(InstrumentKind::TriadicSynth);
-        let clip = app.create_midi_clip(Some(synth));
-        app.create_midi_instance(synth, clip, 0.0);
-        *app.midi_library[0].notes = vec![MidiNote {
-            id: 1,
-            note: 60,
-            start_beat: 0.0,
-            length_beats: 1.0,
-            velocity: 90,
-            release_velocity: 64,
-            expressions: Vec::new(),
-        }];
-        let internal = Rig::new("internal");
-        app.save_project_as(internal.0.clone())
-            .expect("internal save");
-
         app.tempo_row.from_outside = true;
         app.tempo_row.external_bpm = Some(100.0);
         app.tempo_row.follow_trim = 0.003;
-        let following = Rig::new("following");
-        app.save_project_as(following.0.clone())
-            .expect("following save");
-
-        assert_eq!(the_mid_bytes(&internal.0), the_mid_bytes(&following.0));
+        let rig = Rig::new("following");
+        app.save_project_as(rig.0.clone()).expect("following save");
+        let json = std::fs::read_to_string(rig.0.join("project.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(saved["tempo_bpm"], 120.0);
     });
 }

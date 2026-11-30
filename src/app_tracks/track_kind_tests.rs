@@ -50,34 +50,6 @@ pub(crate) fn only_an_empty_click_steers_the_browser_tab() {
 }
 
 #[test]
-pub(crate) fn loading_a_real_instrument_resets_kind_to_instrument() {
-    let ctx = egui::Context::default();
-    let mut app = SlimphonicApp::new(ctx, None, None);
-    let idx = app.add_track(InstrumentKind::Bus);
-    assert!(app.tracks[idx].kind == TrackKind::Bus);
-
-    app.change_instrument(idx, InstrumentKind::Sampler);
-
-    assert!(
-        app.tracks[idx].kind == TrackKind::Instrument,
-        "loading a real instrument onto a former bus track must clear its Bus kind"
-    );
-}
-
-#[test]
-pub(crate) fn changing_an_instrument_track_to_bus_clears_its_instrument() {
-    let ctx = egui::Context::default();
-    let mut app = SlimphonicApp::new(ctx, None, None);
-    let idx = app.add_track(InstrumentKind::Sampler);
-    assert!(app.tracks[idx].kind == TrackKind::Instrument);
-
-    app.change_instrument(idx, InstrumentKind::Bus);
-
-    assert!(app.tracks[idx].kind == TrackKind::Bus);
-    assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
-}
-
-#[test]
 pub(crate) fn undo_after_adding_a_bus_track_restores_its_kind_through_the_snapshot_roundtrip() {
     let ctx = egui::Context::default();
     let mut app = SlimphonicApp::new(ctx, None, None);
@@ -178,60 +150,6 @@ pub(crate) fn recording_track_supports_sample_clips_the_same_as_a_samples_track(
     assert!(!TrackKind::Instrument.supports_sample_clips());
     assert!(!TrackKind::Bus.supports_sample_clips());
     assert!(!TrackKind::Automation.supports_sample_clips());
-}
-
-#[test]
-pub(crate) fn loading_a_real_instrument_resets_a_sample_track_to_instrument_kind() {
-    let ctx = egui::Context::default();
-    let mut app = SlimphonicApp::new(ctx, None, None);
-    let idx = app.add_track(InstrumentKind::Sample);
-    assert!(app.tracks[idx].kind == TrackKind::Sample);
-
-    app.change_instrument(idx, InstrumentKind::Sampler);
-
-    assert!(
-        app.tracks[idx].kind == TrackKind::Instrument,
-        "loading a real instrument onto a former sample track must clear its Sample kind"
-    );
-}
-
-#[test]
-pub(crate) fn changing_a_recording_track_away_disconnects_its_input() {
-    let ctx = egui::Context::default();
-    let mut app = SlimphonicApp::new(ctx, None, None);
-    let idx = app.add_track(InstrumentKind::Recording);
-    app.tracks[idx].audio_input = Some(AudioInputBinding {
-        origin: crate::InputOrigin::Device {
-            source_id: "s".to_string(),
-            source_channels: 2,
-            source_name: None,
-        },
-        channels: crate::audio_input::InputChannels::Stereo(0, 1),
-        display_name: "Test".to_string(),
-        arm: ArmState::Off,
-    });
-
-    app.change_instrument(idx, InstrumentKind::Sampler);
-
-    assert!(app.tracks[idx].kind == TrackKind::Instrument);
-    assert!(
-        app.tracks[idx].audio_input.is_none(),
-        "a Samples/Instrument/Bus track must never carry a stale input binding from a former Recording track"
-    );
-}
-
-#[test]
-pub(crate) fn changing_an_instrument_track_to_sample_empties_its_slot() {
-    let ctx = egui::Context::default();
-    let mut app = SlimphonicApp::new(ctx, None, None);
-    let idx = app.add_track(InstrumentKind::Sampler);
-    assert!(app.tracks[idx].kind == TrackKind::Instrument);
-
-    app.change_instrument(idx, InstrumentKind::Sample);
-
-    assert!(app.tracks[idx].kind == TrackKind::Sample);
-    assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Empty));
-    assert!(app.tracks[idx].groovebox.is_none());
 }
 
 #[test]

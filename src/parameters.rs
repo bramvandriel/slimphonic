@@ -134,6 +134,24 @@ impl StripControl {
 }
 
 impl crate::project::AutomationTargetData {
+    /// A track was replaced by another (`replace_with_sample_track`): its Volume and Pan (a
+    /// Sample track has no input knobs) and the
+    /// effect slots in `kept`, which moved along, are now the new track's.
+    pub(crate) fn follow_track(&mut self, old: u64, new: u64, kept: &[u64]) {
+        use crate::project::AutomationTargetData as T;
+        match self {
+            T::TrackStrip {
+                track_id,
+                control:
+                    crate::parameters::StripControl::Volume | crate::parameters::StripControl::Pan,
+            } if *track_id == old => *track_id = new,
+            T::TrackEffect {
+                track_id, slot_id, ..
+            } if *track_id == old && kept.contains(slot_id) => *track_id = new,
+            _ => {}
+        }
+    }
+
     /// The owner it names.
     pub(crate) fn owner(&self) -> ParameterOwner {
         use crate::project::AutomationTargetData as T;

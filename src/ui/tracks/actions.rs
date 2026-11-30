@@ -1603,6 +1603,49 @@ pub(super) mod drop_below_tracks_tests {
         undo_removes_it(&mut app, idx);
     }
 
+    #[test]
+    fn a_dragged_instrument_dropped_on_a_sample_recording_or_midi_track_changes_nothing() {
+        let mut app = app();
+        let (sample, _) = placed_clip(&mut app, ClipKind::Sample, "kept");
+        let recording = app.add_track(InstrumentKind::Recording);
+        app.tracks[recording].audio_input = Some(crate::AudioInputBinding {
+            origin: crate::InputOrigin::Device {
+                source_id: "s".to_string(),
+                source_channels: 2,
+                source_name: None,
+            },
+            channels: crate::audio_input::InputChannels::Stereo(0, 1),
+            display_name: "Test".to_string(),
+            arm: crate::ArmState::Off,
+        });
+        let midi = app.add_empty_instrument_track();
+        app.tracks[midi].kind = TrackKind::Midi;
+        let info = crate::clap_host::ClapPluginInfo {
+            path: bundled_triadic_synth_path(),
+            plugin_id: BUNDLED_TRIADIC_SYNTH_ID.into(),
+            name: "Slim Triadic Synth".into(),
+            vendor: String::new(),
+            features: vec!["instrument".into()],
+            ..Default::default()
+        };
+        let payload =
+            DragPayload::Plugin(crate::AnyPluginInfo::from_arc(std::sync::Arc::new(info)));
+        for (idx, kind) in [
+            (sample, TrackKind::Sample),
+            (recording, TrackKind::Recording),
+            (midi, TrackKind::Midi),
+        ] {
+            let steps = app.undo.undo_stack.len();
+            app.drop_on_track(idx, payload.clone(), 0.0, true);
+            let track = &app.tracks[idx];
+            assert_eq!(track.kind, kind);
+            assert!(matches!(track.slot, InstrumentSlot::Empty), "{kind:?}");
+            assert_eq!(app.undo.undo_stack.len(), steps, "{kind:?}: no undo step");
+        }
+        assert_eq!(app.tracks[sample].sample_instances.len(), 1);
+        assert!(app.tracks[recording].audio_input.is_some());
+    }
+
     /// A clip of `kind` placed on a track of its own at beat 1, trimmed and
     /// pinned like an edge-dragged one: `(its track, the instance id)`.
     fn placed_clip(app: &mut SlimphonicApp, kind: ClipKind, name: &str) -> (usize, u64) {
