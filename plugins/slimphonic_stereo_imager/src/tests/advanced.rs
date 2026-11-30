@@ -260,6 +260,34 @@ fn width_zero_is_mono_with_every_other_stage_set() {
     assert!(out.0[6000..].iter().any(|x| x.abs() > 0.01), "not silence");
 }
 
+/// All stages away from their defaults, the width at 0 (so the output is one signal).
+fn everything_away_at_width_zero() -> Settings {
+    Settings {
+        width: 0.0,
+        mid_gain: 2.0,
+        side_gain: 2.0,
+        delay_ms: [0.0, 4.0],
+        band_widths: [0.0, 1.5, 0.3],
+        stereoize: 1.0,
+        ..Settings::default()
+    }
+}
+
+#[test]
+fn width_zero_is_mono_while_the_bands_fade_and_stereoize_ramps() {
+    let (l, r) = (noise(8000, 60), noise(8000, 61));
+    let start = Settings {
+        width: 0.0,
+        ..Settings::default()
+    };
+    let mut chain = Chain::new(RATE as f32, &start);
+    chain.set_targets(&everything_away_at_width_zero());
+    for i in 0..8000 {
+        let (a, b) = chain.tick(l[i], r[i]);
+        assert_eq!(a.to_bits(), b.to_bits(), "left = right at {i}");
+    }
+}
+
 #[test]
 fn a_delay_of_n_samples_delays_that_channel_by_exactly_n() {
     let frames = 6000;
@@ -309,8 +337,11 @@ fn a_delay_moved_off_zero_reads_no_stale_audio() {
 fn a_delay_change_does_not_click() {
     let frames = 20_000;
     let x = sine(frames, 200.0, 0.5);
+    // The middle ones land inside the first fade.
     let events = [
         TimedEvent::Param(5000, PARAM_DELAY_L, 3.0),
+        TimedEvent::Param(5100, PARAM_DELAY_L, 0.4),
+        TimedEvent::Param(5200, PARAM_DELAY_L, 2.0),
         TimedEvent::Param(12_000, PARAM_DELAY_L, 0.4),
     ];
     let out = render(&plugin(), (&x, &x), &events, 480);
@@ -321,6 +352,36 @@ fn a_delay_change_does_not_click() {
         step < natural + 0.005,
         "step {step}, the sine's own {natural}"
     );
+}
+
+#[test]
+fn a_delay_swept_by_automation_every_block_has_no_step_and_ends_on_its_target() {
+    let frames = 24_000;
+    let x = sine(frames, 1000.0, 0.5);
+    let natural = max_step(&x);
+    for block in [32, 64, 128, 256, 512, 4096] {
+        // 0 -> 20 ms in 0.25 s, a new value at every block start.
+        let targets: Vec<(usize, f64)> = (0..12_000 / block + 1)
+            .map(|b| {
+                (
+                    b * block,
+                    20.0 * (b as f64 * block as f64 / 12_000.0).min(1.0),
+                )
+            })
+            .collect();
+        let events: Vec<TimedEvent> = targets
+            .iter()
+            .map(|&(frame, ms)| TimedEvent::Param(frame as u32, PARAM_DELAY_L, ms))
+            .collect();
+        let out = render(&plugin(), (&x, &x), &events, block);
+        let step = max_step(&out.0);
+        assert!(
+            step <= natural * 1.5,
+            "blocks of {block}: step {step}, the sine's own {natural}"
+        );
+        let tap = (targets.last().unwrap().1 * 48.0).round() as usize;
+        assert_eq!(out.0[20_000], x[20_000 - tap], "blocks of {block}");
+    }
 }
 
 #[test]
@@ -406,6 +467,99 @@ fn rotation_keeps_the_power_and_turns_a_hard_right_source_anti_phase() {
 }
 
 #[test]
+fn a_reset_leaves_no_pre_reset_audio_in_a_delay() {
+    let settings = Settings {
+        delay_ms: [5.0, 5.0],
+        ..Settings::default()
+    };
+    let mut chain = Chain::new(RATE as f32, &settings);
+    for x in noise(2000, 62) {
+        chain.tick(x, x);
+    }
+    chain.snap();
+    for i in 0..1000 {
+        assert_eq!(chain.tick(0.0, 0.0), (0.0, 0.0), "frame {i}");
+    }
+}
+
+#[test]
+fn a_reset_applies_a_split_that_moved_while_the_bands_were_idle() {
+    // A 200 Hz side tone: the Mid band at the old split (120 Hz), the Low band at 400 Hz.
+    let tone = sine(RATE, 200.0, 0.5);
+    let mut chain = Chain::new(RATE as f32, &Settings::default());
+    let moved = Settings {
+        splits_hz: [400.0, 3000.0],
+        ..Settings::default()
+    };
+    chain.set_targets(&moved);
+    for _ in 0..100 {
+        chain.tick(0.0, 0.0);
+    }
+    chain.set_targets(&Settings {
+        band_widths: [0.0, 1.0, 1.0],
+        ..moved
+    });
+    chain.snap();
+    let out: Vec<f32> = tone.iter().map(|&x| chain.tick(x, -x).0).collect();
+    let side = amplitude(&out[RATE / 2..], 200.0);
+    assert!(side < 0.05, "the tone sits in the muted Low band: {side}");
+}
+
+#[test]
+fn engaging_the_bands_during_the_release_fade_reverses_it_without_a_step() {
+    let frames = 56_000;
+    let (l, r) = (vec![0.5f32; frames], vec![0.2f32; frames]);
+    // Back at 100 % at 3000: the release fade runs from about 51,000 for 960 frames.
+    let events = [
+        set(PARAM_LOW_WIDTH, 0.0),
+        TimedEvent::Param(3000, PARAM_LOW_WIDTH, 100.0),
+        TimedEvent::Param(51_300, PARAM_LOW_WIDTH, 0.0),
+    ];
+    let out = render(&plugin(), (&l, &r), &events, 480);
+    // The side fades 1.6e-4 a frame at most; a jump would be the whole 0.15.
+    assert!(
+        max_step(&out.0[50_000..]) < 4e-4,
+        "step {}",
+        max_step(&out.0[50_000..])
+    );
+    assert!((out.0[55_000] - 0.35).abs() < 1e-3, "engaged again");
+}
+
+#[test]
+fn stereoize_returning_to_zero_has_no_step_at_the_arrival() {
+    let frames = 30_000;
+    let x = sine(frames, 1000.0, 0.5);
+    let events = [
+        set(PARAM_STEREOIZE, 100.0),
+        TimedEvent::Param(10_000, PARAM_STEREOIZE, 0.0),
+    ];
+    let out = render(&plugin(), (&x, &x), &events, 480);
+    let side: Vec<f32> = out.0.iter().zip(&out.1).map(|(l, r)| l - r).collect();
+    // The glide arrives about 4,400 frames after 10,000; -80 dB is 1e-4.
+    let step = max_step(&side[14_000..]);
+    assert!(step < 1e-4, "step {step}");
+}
+
+#[test]
+fn stereoize_that_went_idle_starts_clean_when_turned_on_again() {
+    let m = noise(30_000, 63);
+    let events = [
+        set(PARAM_STEREOIZE, 100.0),
+        TimedEvent::Param(6000, PARAM_STEREOIZE, 0.0),
+        TimedEvent::Param(20_000, PARAM_STEREOIZE, 100.0),
+    ];
+    let again = render(&plugin(), (&m, &m), &events, 480);
+    let fresh = render(
+        &plugin(),
+        (&m, &m),
+        &[TimedEvent::Param(20_000, PARAM_STEREOIZE, 100.0)],
+        480,
+    );
+    assert_eq!(bits(&again.0[20_000..]), bits(&fresh.0[20_000..]));
+    assert_eq!(bits(&again.1[20_000..]), bits(&fresh.1[20_000..]));
+}
+
+#[test]
 fn stereoize_through_the_plugin_keeps_the_mono_sum() {
     let m = noise(9600, 42);
     let out = render(&plugin(), (&m, &m), &[set(PARAM_STEREOIZE, 100.0)], 480);
@@ -455,6 +609,18 @@ mod solo_tests {
             unsafe { p.extension::<ClapPluginRender>(CLAP_EXT_RENDER) }.expect("clap.render");
         assert!(unsafe { (render_ext.set)(p.ptr(), CLAP_RENDER_OFFLINE) });
         let out = render(&p, (&l, &r), &[set(PARAM_SOLO, 2.0)], 480);
+        assert_eq!((bits(&out.0), bits(&out.1)), (bits(&l), bits(&r)));
+    }
+
+    #[test]
+    fn switching_to_offline_with_the_solo_on_drops_it_at_once() {
+        let (l, r) = (noise(4000, 49), noise(4000, 50));
+        let p = plugin();
+        let _ = render(&p, (&l, &r), &[set(PARAM_SOLO, 2.0)], 480);
+        let render_ext =
+            unsafe { p.extension::<ClapPluginRender>(CLAP_EXT_RENDER) }.expect("clap.render");
+        assert!(unsafe { (render_ext.set)(p.ptr(), CLAP_RENDER_OFFLINE) });
+        let out = render(&p, (&l, &r), &[], 480);
         assert_eq!((bits(&out.0), bits(&out.1)), (bits(&l), bits(&r)));
     }
 

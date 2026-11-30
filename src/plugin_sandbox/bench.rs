@@ -390,7 +390,7 @@ const BUNDLED_EFFECTS: [(&str, &str, &str); 12] = [
     (
         "slimphonic_stereo_imager",
         "stereo_imager.clap",
-        crate::plugin_library::bundled_id("slimphonic_stereo_imager"),
+        crate::BUNDLED_STEREO_IMAGER_ID,
     ),
     ("slimphonic_zuiver", "zuiver.clap", crate::BUNDLED_ZUIVER_ID),
 ];

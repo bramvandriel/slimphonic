@@ -126,7 +126,7 @@ impl PluginParams for Shared {
             PARAM_ROTATION => format!("{value:+.1}\u{b0}"),
             PARAM_DELAY_L | PARAM_DELAY_R => format!("{value:.1} ms"),
             PARAM_LOW_SPLIT => format!("{value:.0} Hz"),
-            PARAM_HIGH_SPLIT => format!("{:.1} kHz", value / 1000.0),
+            PARAM_HIGH_SPLIT => format!("{:.2} kHz", value / 1000.0),
             // The switches and Solo show their words.
             PARAM_SWAP | PARAM_POLARITY_L | PARAM_POLARITY_R | PARAM_SOLO => {
                 Self::spec(id)?.text(value)
@@ -190,6 +190,9 @@ impl AudioState {
             shared.apply_value(id, value);
         }
         self.chain.set_targets(&shared.settings());
+        if shared.render.is_offline() {
+            self.chain.drop_solo();
+        }
     }
 }
 

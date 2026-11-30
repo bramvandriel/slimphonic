@@ -70,7 +70,9 @@ pub struct Chain {
     polarity: [Fade; 2],
     delays: [Delay; 2],
     stereoize: Stereoize,
-    stereoize_amount: OnePoleSmoother,
+    /// The square root of the amount: Stereoize's gain is 0.8 times it, and gliding the gain
+    /// (not the amount) lands on 0 without a step.
+    stereoize_gain: OnePoleSmoother,
     /// Stereoize holds state (its amount is or was away from 0).
     stereoize_live: bool,
     mid_gain: OnePoleSmoother,
@@ -84,6 +86,11 @@ pub struct Chain {
     rotation: OnePoleSmoother,
     output: OnePoleSmoother,
     solo: Switch<u8>,
+    /// The last targets are the defaults.
+    defaults: bool,
+    /// Every stage stands at its default and settled: a frame is the input, bar the delay
+    /// lines' writes. Never true while a target is away from its default.
+    idle: bool,
 }
 
 impl Chain {
@@ -97,7 +104,7 @@ impl Chain {
             polarity: [fade(s.polarity_l), fade(s.polarity_r)],
             delays: s.delay_ms.map(|ms| Delay::new(sample_rate, ms)),
             stereoize: Stereoize::new(sample_rate),
-            stereoize_amount: glide(s.stereoize),
+            stereoize_gain: glide(s.stereoize.sqrt()),
             stereoize_live: s.stereoize != 0.0,
             mid_gain: glide(s.mid_gain),
             side_gain: glide(s.side_gain),
@@ -107,6 +114,8 @@ impl Chain {
             rotation: glide(s.rotation),
             output: glide(s.output),
             solo: Switch::new(s.solo, SWITCH_FADE_MS, sample_rate),
+            defaults: false,
+            idle: false,
         };
         chain.snap();
         chain
@@ -120,7 +129,7 @@ impl Chain {
         for (delay, ms) in self.delays.iter_mut().zip(s.delay_ms) {
             delay.set(ms, self.sample_rate);
         }
-        self.stereoize_amount.set_target(s.stereoize);
+        self.stereoize_gain.set_target(s.stereoize.sqrt());
         self.mid_gain.set_target(s.mid_gain);
         self.side_gain.set_target(s.side_gain);
         self.width.set_target(s.width);
@@ -131,6 +140,14 @@ impl Chain {
         self.rotation.set_target(s.rotation);
         self.output.set_target(s.output);
         self.solo.set(s.solo);
+        self.defaults = *s == Settings::default();
+        self.idle &= self.defaults;
+    }
+
+    /// An offline render never bounces a solo: it is off at once, not faded out.
+    pub fn drop_solo(&mut self) {
+        self.solo.set(0);
+        self.solo.snap();
     }
 
     /// Everything stands at its target at once (reset, activation, a loaded state); filters
@@ -140,9 +157,10 @@ impl Chain {
         self.polarity.iter_mut().for_each(Fade::snap);
         self.delays.iter_mut().for_each(Delay::snap);
         self.stereoize.reset();
-        self.stereoize_live = self.stereoize_amount.target() != 0.0;
+        self.stereoize_live = self.stereoize_gain.target() != 0.0;
+        self.idle = false;
         for smoother in [
-            &mut self.stereoize_amount,
+            &mut self.stereoize_gain,
             &mut self.mid_gain,
             &mut self.side_gain,
             &mut self.width,
@@ -159,7 +177,42 @@ impl Chain {
     }
 
     #[inline]
-    pub fn tick(&mut self, mut l: f32, mut r: f32) -> (f32, f32) {
+    pub fn tick(&mut self, l: f32, r: f32) -> (f32, f32) {
+        if self.idle {
+            self.delays[0].write(l);
+            self.delays[1].write(r);
+            return (l, r);
+        }
+        let out = self.full_tick(l, r);
+        self.idle = self.defaults && self.at_rest();
+        out
+    }
+
+    /// Nothing is gliding, fading or holding state. Checked after a frame, so the decision is
+    /// the same whichever way the host cuts blocks.
+    fn at_rest(&self) -> bool {
+        let rest = |s: &OnePoleSmoother| s.value() == s.target();
+        [
+            &self.stereoize_gain,
+            &self.mid_gain,
+            &self.side_gain,
+            &self.width,
+            &self.rotation,
+            &self.output,
+        ]
+        .into_iter()
+        .chain(&self.pan)
+        .all(rest)
+            && self.swap.settled()
+            && self.polarity.iter().all(Fade::settled)
+            && self.delays.iter().all(Delay::settled)
+            && !self.stereoize_live
+            && !self.bands.active()
+            && self.solo.settled()
+    }
+
+    #[inline]
+    fn full_tick(&mut self, mut l: f32, mut r: f32) -> (f32, f32) {
         let (swap, pol_l, pol_r) = (
             self.swap.tick(),
             self.polarity[0].tick(),
@@ -195,11 +248,11 @@ impl Chain {
 
     #[inline]
     fn side_stage(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let amount = self.stereoize_amount.tick_arriving();
+        let gain = self.stereoize_gain.tick_arriving();
         let mid_gain = self.mid_gain.tick_arriving();
         let side_mult = self.side_gain.tick_arriving() * self.width.tick_arriving();
         self.bands.advance();
-        let stereoize_idle = amount == 0.0 && self.stereoize_amount.target() == 0.0;
+        let stereoize_idle = gain == 0.0 && self.stereoize_gain.target() == 0.0;
         if stereoize_idle && self.stereoize_live {
             self.stereoize.reset();
             self.stereoize_live = false;
@@ -210,7 +263,8 @@ impl Chain {
         let (mut mid, mut side) = mid_side::encode(l, r);
         if !stereoize_idle {
             self.stereoize_live = true;
-            side += self.stereoize.tick(mid, amount);
+            // At amount 1 the tick is 0.8 * the smeared mid; the glided gain scales it.
+            side += self.stereoize.tick(mid, 1.0) * gain;
         }
         if self.bands.active() {
             (mid, side) = self.bands.process(mid, side);

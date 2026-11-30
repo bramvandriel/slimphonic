@@ -69,7 +69,7 @@ mod alloc_tests {
         assert_eq!(text(PARAM_PAN, -50.0), "L50");
         assert_eq!(text(PARAM_PAN, 0.0), "C");
         assert_eq!(text(PARAM_PAN, 100.0), "R100");
-        assert_eq!(text(PARAM_HIGH_SPLIT, 3000.0), "3.0 kHz");
+        assert_eq!(text(PARAM_HIGH_SPLIT, 3000.0), "3.00 kHz");
         assert_eq!(text(PARAM_OUTPUT, -6.0), "-6.0 dB");
         assert_eq!(text(PARAM_DELAY_L, 5.0), "5.0 ms");
         assert_eq!(text(PARAM_SOLO, 2.0), "Side");

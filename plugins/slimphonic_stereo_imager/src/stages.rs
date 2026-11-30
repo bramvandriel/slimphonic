@@ -34,6 +34,10 @@ impl Fade {
         self.pos = self.target;
     }
 
+    pub fn settled(&self) -> bool {
+        self.pos == self.target
+    }
+
     #[inline]
     pub fn tick(&mut self) -> f32 {
         if self.pos < self.target {
@@ -45,12 +49,14 @@ impl Fade {
     }
 }
 
-/// A choice that crossfades from its old value to its new one (Solo, a delay's tap). A
-/// change in mid-fade keeps whichever of the two weighs more as the old one.
+/// A choice that crossfades from its old value to its new one (Solo, a delay's tap). A new
+/// value waits until the running fade has ended, so a value that moves every block never
+/// restarts the fade from 0 (a restart steps the output).
 #[derive(Clone, Copy)]
 pub struct Switch<T> {
     from: T,
     to: T,
+    pending: T,
     pos: f32,
     step: f32,
 }
@@ -60,26 +66,26 @@ impl<T: Copy + PartialEq> Switch<T> {
         Self {
             from: value,
             to: value,
+            pending: value,
             pos: 1.0,
             step: 1000.0 / (ms * sample_rate),
         }
     }
 
     pub fn set(&mut self, to: T) {
-        if to != self.to {
-            self.from = if self.pos >= 0.5 { self.to } else { self.from };
-            self.to = to;
-            self.pos = 0.0;
-        }
+        self.pending = to;
     }
 
     pub fn snap(&mut self) {
-        (self.from, self.pos) = (self.to, 1.0);
+        (self.from, self.to, self.pos) = (self.pending, self.pending, 1.0);
     }
 
     /// `(old, new, weight of new)`; the weight is exactly 1 once the fade has ended.
     #[inline]
     pub fn tick(&mut self) -> (T, T, f32) {
+        if self.pos >= 1.0 && self.pending != self.to {
+            (self.from, self.to, self.pos) = (self.to, self.pending, 0.0);
+        }
         self.pos = (self.pos + self.step).min(1.0);
         (self.from, self.to, self.pos)
     }
@@ -116,9 +122,19 @@ impl Delay {
 
     pub fn snap(&mut self) {
         self.taps.snap();
+        self.line.reset();
+    }
+
+    pub fn settled(&self) -> bool {
+        self.taps.settled()
     }
 
     /// The line is written on every frame, so a tap that leaves 0 reads current audio.
+    #[inline]
+    pub fn write(&mut self, x: f32) {
+        self.line.write(x);
+    }
+
     #[inline]
     pub fn tick(&mut self, x: f32) -> f32 {
         let (from, to, w) = self.taps.tick();
@@ -128,7 +144,7 @@ impl Delay {
         } else {
             read(from) * (1.0 - w) + read(to) * w
         };
-        self.line.write(x);
+        self.write(x);
         y
     }
 }
@@ -195,6 +211,7 @@ impl Bands {
         self.split.reset();
         self.mid_phase.iter_mut().for_each(Lr4Allpass::reset);
         self.current = self.widths.each_ref().map(|w| w.target());
+        self.retune();
         self.wanted = self.away;
         self.fade.set(self.wanted);
         self.fade.snap();
