@@ -29,6 +29,9 @@ mod callout;
 #[cfg(test)]
 mod callout_tests;
 mod control_widgets;
+mod cut_line;
+#[cfg(test)]
+mod cut_line_tests;
 mod drag_field;
 #[cfg(test)]
 mod drag_field_tests;
@@ -72,6 +75,7 @@ mod xy_scope;
 pub(crate) use buttons::*;
 pub(crate) use callout::*;
 pub(crate) use control_widgets::*;
+pub(crate) use cut_line::CutLine;
 pub(crate) use drag_field::{fine_scale, DragField};
 pub(crate) use dynamics::*;
 pub(crate) use edit_tool::*;

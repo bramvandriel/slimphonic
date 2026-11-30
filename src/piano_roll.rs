@@ -426,10 +426,6 @@ enum DragState {
     },
     /// Paint mode's drag from empty space, laying notes back to back.
     Paint(PaintDrag),
-    /// Cut mode's drag: a vertical cut line at the pointer's beat (`cut_beat_at`, so it follows
-    /// the mouse sideways) from the pressed `row` to the pointer's row, applied on release;
-    /// started by the right button, it also drops each shorter part.
-    Cut { row: u8, drop_shorter: bool },
 }
 
 /// A paint drag: notes `length` long from `first_start`, slot by slot as the pointer reaches
@@ -1361,12 +1357,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     // Where a Cut at `x` falls: the pointer's beat, on the nearest grid line unless the
     // precision modifier is held or Snap is off (`Controls::cut_snap`).
     let cut_beat_at = |x: f32, mods: &egui::Modifiers| {
-        let beat = view.x_to_beat(grid_rect, x).max(0.0);
-        if crate::controls::current().cut_snap(snap_setting, mods) {
-            snap(beat, snap_grid)
-        } else {
-            beat
-        }
+        let snap_on = crate::controls::current().cut_snap(snap_setting, mods);
+        crate::ui::CutLine::cut_beat(view, grid_rect, x, snap_on, snap_grid)
     };
 
     // Ghost notes: drawn first, outline-only, never hit-tested.
@@ -1500,6 +1492,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     }
     let drag_id = ui.id().with("piano_roll_drag_state");
     let select_box = crate::ui::SelectBox::new(ui.id().with("piano_roll_select_box"));
+    let cut_line = crate::ui::CutLine::new(ui.id().with("piano_roll_cut_line"));
     // The selection modifier (`controls`): a click toggles a note, a box
     // toggles what it catches.
     let toggle_held = ui.input(|i| crate::controls::current().box_adds(&i.modifiers));
@@ -1590,16 +1583,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
 
     // Cut's lines: the cut a hovered note would take, and a dragged cut line, from the top of
     // `high`'s row to the bottom of `low`'s.
-    let cut_stroke = egui::Stroke::new(
-        crate::theme::BORDER_WIDTH,
-        crate::theme::palette().selection_stroke,
-    );
     let paint_cut_line = |beat: f32, high: u8, low: u8| {
         let x = view.beat_to_x(grid_rect, beat);
-        grid_painter.line_segment(
-            [egui::pos2(x, note_y(high).0), egui::pos2(x, note_y(low).1)],
-            cut_stroke, // line, not a border: the cut line
-        );
+        crate::ui::CutLine::paint(&grid_painter, x, note_y(high).0, note_y(low).1);
     };
     let mods = ui.input(|i| i.modifiers);
     if mode == EditTool::Cut && !response.dragged() {
@@ -1627,11 +1613,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             if in_grid && mode == EditTool::Cut {
                 // On a note or on empty space alike: nothing moves, the line is cut on release.
                 select_box.cancel(ui.ctx());
-                let state = DragState::Cut {
-                    row: y_to_note(pos.y),
-                    drop_shorter: secondary_cut_drag,
-                };
-                ui.memory_mut(|m| m.data.insert_temp(drag_id, Some(state)));
+                cut_line.press(ui.ctx(), pos, secondary_cut_drag);
             } else if in_grid {
                 if let Some(idx) = hit_test(pos, notes) {
                     let n = notes[idx].clone();
@@ -1811,9 +1793,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
             }
             // A cut line cut nothing yet: Escape drops it.
-            Some(Some(DragState::Cut { .. })) => {
+            _ if cut_line.pressed(ui.ctx()).is_some() => {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
+                cut_line.cancel(ui.ctx());
             }
             _ => {}
         }
@@ -1974,8 +1956,6 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                             m.data.insert_temp(drag_id, Some(DragState::Paint(paint)))
                         });
                     }
-                    // Drawn below, for either button.
-                    DragState::Cut { .. } => {}
                     // Leans toward a clean time or pitch move, re-decided every
                     // frame while close to an axis; past `AXIS_LOCK_RATIO` both
                     // move freely. Applied to every note in the set.
@@ -2061,11 +2041,11 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     }
 
     if response.dragged() {
-        if let (Some(Some(DragState::Cut { row, .. })), Some(cur)) = (
-            ui.memory(|m| m.data.get_temp::<Option<DragState>>(drag_id)),
+        if let (Some(press), Some(cur)) = (
+            cut_line.pressed(ui.ctx()),
             ui.input(|i| i.pointer.interact_pos()),
         ) {
-            let at = y_to_note(cur.y);
+            let (row, at) = (y_to_note(press.anchor.y), y_to_note(cur.y));
             paint_cut_line(cut_beat_at(cur.x, &mods), row.max(at), row.min(at));
         }
     }
@@ -2107,33 +2087,30 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 }
                 ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
             }
-            // Every note the line crosses is cut at its beat, one undo step.
-            Some(DragState::Cut { row, drop_shorter }) => {
-                if let Some(cur) = ui.input(|i| i.pointer.interact_pos()) {
-                    let at = y_to_note(cur.y);
-                    let beat = cut_beat_at(cur.x, &mods);
-                    let cuts: Vec<(u64, Vec<f32>)> = line_cut_targets(
-                        editable_notes(notes, axis),
-                        beat,
-                        row.min(at)..=row.max(at),
-                    )
+            _ => {}
+        }
+        // Every note the cut line crosses is cut at its beat, one undo step.
+        let cur = ui.input(|i| i.pointer.interact_pos());
+        if let Some(end) = cur.and_then(|cur| cut_line.release(ui.ctx(), cur)) {
+            let (row, at) = (y_to_note(end.anchor.y), y_to_note(end.at.y));
+            let beat = cut_beat_at(end.at.x, &mods);
+            let cuts: Vec<(u64, Vec<f32>)> =
+                line_cut_targets(editable_notes(notes, axis), beat, row.min(at)..=row.max(at))
                     .into_iter()
                     .map(|id| (id, vec![beat]))
                     .collect();
-                    if !cuts.is_empty() {
-                        cut_with_undo(
-                            notes,
-                            selected_notes,
-                            history,
-                            &cuts,
-                            drop_shorter,
-                            next_note_id,
-                        );
-                    }
-                }
-                ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
+            if !cuts.is_empty() {
+                cut_with_undo(
+                    notes,
+                    selected_notes,
+                    history,
+                    &cuts,
+                    end.drop_shorter,
+                    next_note_id,
+                );
             }
-            _ => {}
+        } else {
+            cut_line.cancel(ui.ctx());
         }
         // Letting go always silences the preview immediately, rather
         // than waiting out the rest of `PREVIEW_HOLD_SECS`.
