@@ -898,9 +898,10 @@ impl SlimphonicApp {
                 }
                 InstrumentWindowAction::Claim(action) => self.apply_claim_action(action),
                 InstrumentWindowAction::SamplerBrowse(path) => {
-                    self.queue_busy_job(crate::app_state::BusyJob::LoadSample {
-                        track_id: id,
-                        path,
+                    self.run_busy(move |app, _| {
+                        if let Some(idx) = app.tracks.iter().position(|t| t.id == id) {
+                            app.load_wav_as_sampler(idx, &path);
+                        }
                     });
                 }
                 // The drag ended over this window (or was cancelled there); the Browser

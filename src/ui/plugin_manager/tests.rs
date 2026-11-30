@@ -570,6 +570,8 @@ fn the_rescan_pill_loads_a_skipped_library_again() {
             frame(&mut app, &ctx, Vec::new());
         }
         click(&mut app, &ctx, "Rescan");
+        assert!(!listed(&app), "the rescan waits for the next frame");
+        app.run_busy_jobs(&ctx);
         assert!(listed(&app), "Rescan did not load it again");
     });
 }

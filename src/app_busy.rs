@@ -5,6 +5,7 @@
 //! reopen, the tests) calls the operations directly.
 
 use crate::app_state::{AfterSave, BusyJob, SaveTier};
+use crate::plugin_source::PluginSource;
 use crate::SlimphonicApp;
 use eframe::egui;
 
@@ -12,6 +13,15 @@ impl SlimphonicApp {
     /// Queues `job` behind the busy cursor.
     pub(crate) fn queue_busy_job(&mut self, job: BusyJob) {
         self.dialogs.busy.run_when_shown(job);
+    }
+
+    /// Runs `work` at the start of the next frame, behind the busy cursor. Take owned data and
+    /// ids into it; whatever followed the call in this frame belongs inside it.
+    pub(crate) fn run_busy(
+        &mut self,
+        work: impl FnOnce(&mut SlimphonicApp, &egui::Context) + Send + 'static,
+    ) {
+        self.queue_busy_job(BusyJob::Run(Box::new(work)));
     }
 
     /// Start of a frame: runs what the last frame queued, oldest first.
@@ -47,31 +57,52 @@ impl SlimphonicApp {
                     self.status.error(format!("Revert failed: {e}"));
                 }
             }
-            BusyJob::LoadSample { track_id, path } => {
-                if let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) {
-                    self.load_wav_as_sampler(idx, &path);
-                }
-            }
-            BusyJob::SamplerTrackWithSample(path) => {
-                self.add_instrument_track_with_sample(&path);
-            }
-            BusyJob::ImportMidi(path) => {
-                if let Err(e) = self.import_midi_file(&path) {
-                    self.status.error(e);
-                }
-            }
-            BusyJob::CleanUp => {
-                let result = self.cleanup_unused_samples();
-                self.sample_dir_cache.clear();
-                self.preview_decoder.clear();
-                match result {
-                    Ok(removed) => self
-                        .status
-                        .info(format!("Removed {removed} unused sample file(s).")),
-                    Err(skipped) => self.status.warn(skipped),
-                }
-            }
+            BusyJob::Run(work) => work(self, ctx),
             BusyJob::Kit(job) => job.run(ctx),
         }
+    }
+
+    /// A MIDI file into the library, behind the busy cursor.
+    pub(crate) fn import_midi_busy(&mut self, path: std::path::PathBuf) {
+        self.run_busy(move |app, _| {
+            if let Err(e) = app.import_midi_file(&path) {
+                app.status.error(e);
+            }
+        });
+    }
+
+    /// Clean Up's work and its status line.
+    pub(crate) fn clean_up_reporting(&mut self) {
+        let result = self.cleanup_unused_samples();
+        self.sample_dir_cache.clear();
+        self.preview_decoder.clear();
+        match result {
+            Ok(removed) => self
+                .status
+                .info(format!("Removed {removed} unused sample file(s).")),
+            Err(skipped) => self.status.warn(skipped),
+        }
+    }
+
+    /// A new Instrument track with this plugin, behind the busy cursor.
+    pub(crate) fn add_track_with_plugin_busy(&mut self, source: PluginSource, name: String) {
+        self.run_busy(move |app, _| {
+            app.add_track_with_plugin(&source, &name);
+        });
+    }
+
+    /// The plugin as the instrument of track `track_id` (gone by then: nothing happens), behind
+    /// the busy cursor.
+    pub(crate) fn change_instrument_busy(
+        &mut self,
+        track_id: u64,
+        source: PluginSource,
+        name: String,
+    ) {
+        self.run_busy(move |app, _| {
+            if let Some(idx) = app.tracks.iter().position(|t| t.id == track_id) {
+                app.change_instrument_to_plugin(idx, &source, &name);
+            }
+        });
     }
 }

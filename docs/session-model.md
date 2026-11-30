@@ -2019,7 +2019,7 @@ the entry point calls `queue_busy_job(BusyJob::..)` (a panel with only a `Contex
 viewport, installed in `Dialogs::new`), and `run_busy_jobs` runs the job at the start of the next frame, once
 the desktop has the cursor. Routed: File > Open (menu, Open Recent, a dropped project, both open questions),
 Save, Save As, the save before a quit, a New or an Open (`AfterSave` names what follows the save), Revert,
-a sample into the Sampler (Browser Enter, the instrument window's browse,),
+a sample into the Sampler (Browser Enter, the instrument window's browse,), an instrument load or change, an effect add (Browser, drop, Add menu), a missing plugin's Retry and Restart, a plugin Rescan (`run_busy`, one general `BusyJob::Run`),
 a MIDI file import, Clean Up and a Drum Kit or Groovebox window's kit import and file drop (`KitJob`).
 Not routed: the autosave (it writes in its own frame and never copies media, so it stays invisible), the
 command line's and the crash reopen's open (no frame exists yet), and operations whose result a caller uses

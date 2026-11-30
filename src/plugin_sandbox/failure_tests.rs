@@ -370,13 +370,16 @@ impl Rig {
             ..Default::default()
         };
         let app = &mut self.app;
-        crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+        let drawn = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
             if windows {
                 let _ = app.draw_effect_windows(&ui.ctx().clone());
             } else {
                 app.draw_bottom_panel(ui);
             }
-        })
+        });
+        // The next frame's start, where a click's busy job runs.
+        app.run_busy_jobs(&self.ctx);
+        drawn
     }
 
     pub(super) fn counter(&self, name: &str) -> u64 {
@@ -652,9 +655,11 @@ fn a_crashed_instrument_is_silent_shows_on_its_pill_refuses_freezing_and_restart
                 ..Default::default()
             };
             let app = &mut rig.app;
-            crate::headless_frame::run_frame(&rig.ctx, input, |ui| {
+            let drawn = crate::headless_frame::run_frame(&rig.ctx, input, |ui| {
                 app.draw_instrument_windows(&ui.ctx().clone())
-            })
+            });
+            app.run_busy_jobs(&rig.ctx);
+            drawn
         };
         window(&mut rig, Vec::new());
         let bar = window(&mut rig, Vec::new());

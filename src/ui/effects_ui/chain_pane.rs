@@ -1399,13 +1399,15 @@ impl SlimphonicApp {
             self.apply_missing_action(MissingTarget::Effect(chain_id, slot), action);
         }
         if let Some((plugin, at)) = edits.picked {
-            let added = self
-                .effect_chain(chain_id)
-                .and_then(|chain| self.add_effect_to_chain_at(&chain, &plugin, at));
-            // Only a drop names a position; the "+" picker appends and stays closed.
-            if let (Some(id), Some(_)) = (added, at) {
-                self.open_editor(crate::editor_window::EditorWindow::Effect(id));
-            }
+            self.run_busy(move |app, _| {
+                let added = app
+                    .effect_chain(chain_id)
+                    .and_then(|chain| app.add_effect_to_chain_at(&chain, &plugin, at));
+                // Only a drop names a position; the "+" picker appends and stays closed.
+                if let (Some(id), Some(_)) = (added, at) {
+                    app.open_editor(crate::editor_window::EditorWindow::Effect(id));
+                }
+            });
         }
     }
 

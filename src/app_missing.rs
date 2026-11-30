@@ -128,10 +128,10 @@ impl SlimphonicApp {
     /// Does `action` on `target`; Locate and Replace open their dialogs.
     pub(crate) fn apply_missing_action(&mut self, target: MissingTarget, action: MissingAction) {
         if action == MissingAction::Restart {
-            match target {
-                MissingTarget::Effect(chain, slot) => self.reload_effect(chain, slot),
-                MissingTarget::Instrument(track) => self.reload_instrument(track),
-            }
+            self.run_busy(move |app, _| match target {
+                MissingTarget::Effect(chain, slot) => app.reload_effect(chain, slot),
+                MissingTarget::Instrument(track) => app.reload_instrument(track),
+            });
             return;
         }
         let Some(missing) = self.missing_at(target) else {
@@ -140,9 +140,9 @@ impl SlimphonicApp {
         match action {
             // Done above: a crashed plugin is no placeholder.
             MissingAction::Restart => {}
-            MissingAction::Retry => {
-                self.retry_missing(target);
-            }
+            MissingAction::Retry => self.run_busy(move |app, _| {
+                app.retry_missing(target);
+            }),
             MissingAction::Locate => {
                 let start = missing
                     .source

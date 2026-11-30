@@ -244,6 +244,22 @@ fn retry_after_the_plugin_reappears_restores_it_with_its_state_in_one_undo_step(
 }
 
 #[test]
+fn the_retry_button_loads_the_plugin_one_frame_later_behind_the_busy_cursor() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("retry_busy");
+        let target = rig.effect(0);
+        rig.install_libraries();
+        rig.app.apply_missing_action(target, MissingAction::Retry);
+        assert!(
+            rig.app.missing_at(target).is_some(),
+            "not in the click's frame"
+        );
+        rig.app.run_busy_jobs(&egui::Context::default());
+        assert!(rig.app.missing_at(target).is_none(), "the job restored it");
+    });
+}
+
+#[test]
 fn a_lane_and_a_link_on_a_missing_plugin_drive_again_when_retry_brings_it_back() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new("retry_drives");

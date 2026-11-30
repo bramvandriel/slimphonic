@@ -264,7 +264,7 @@ impl SlimphonicApp {
                     }
                     if response.clicked() {
                         *select = Some(file.clone());
-                        self.queue_busy_job(crate::app_state::BusyJob::ImportMidi(file.clone()));
+                        self.import_midi_busy(file.clone());
                     }
                 }
             });
@@ -278,7 +278,7 @@ impl SlimphonicApp {
         // a track. Up/Down walk "Native" + "Discovered".
         if let Some(plugin) = self.draw_plugin_tab_with_manage_button(ui, true, keys) {
             if self.web_catalog.prefs.kind_of(&plugin) == crate::HostedKind::Instrument {
-                self.add_track_with_plugin(&plugin.source(), plugin.name());
+                self.add_track_with_plugin_busy(plugin.source(), plugin.name().to_string());
             }
         }
     }
@@ -287,7 +287,7 @@ impl SlimphonicApp {
     /// current selection's chain of its kind (a MIDI effect to the track's MIDI effects).
     pub(super) fn draw_effects_tab(&mut self, ui: &mut egui::Ui, keys: BrowserKeys) {
         if let Some(plugin) = self.draw_plugin_tab_with_manage_button(ui, false, keys) {
-            self.add_effect_to_current_chain(&plugin);
+            self.run_busy(move |app, _| app.add_effect_to_current_chain(&plugin));
         }
     }
 

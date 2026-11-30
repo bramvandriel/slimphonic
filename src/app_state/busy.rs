@@ -22,6 +22,9 @@ pub(crate) enum AfterSave {
     Open(PathBuf),
 }
 
+/// What a `BusyJob::Run` does with the app.
+pub(crate) type AppWork = Box<dyn FnOnce(&mut crate::SlimphonicApp, &egui::Context) + Send>;
+
 /// One slow operation, with what it needs; `SlimphonicApp::run_busy_job` runs it.
 pub(crate) enum BusyJob {
     OpenProject(PathBuf),
@@ -29,15 +32,9 @@ pub(crate) enum BusyJob {
     Save(AfterSave),
     SaveAs(PathBuf),
     Revert(crate::app_versions::Version),
-    /// A sample into the Sampler of the track with this id.
-    LoadSample {
-        track_id: u64,
-        path: PathBuf,
-    },
-    /// A new Sampler track holding the sample, as a Browser double-click makes.
-    SamplerTrackWithSample(PathBuf),
-    ImportMidi(PathBuf),
-    CleanUp,
+    /// Any other slow GUI-thread call, run with the app once the cursor is shown. It carries
+    /// owned data and track or chain ids, never indices: the job runs a frame after the click.
+    Run(AppWork),
     /// A Drum Kit or Groovebox window's kit import or file drop (needs no app state).
     Kit(crate::ui::drumkit_ui::KitJob),
 }

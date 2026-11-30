@@ -44,7 +44,7 @@ Guards that can trip a change: `docs/guards.md`.
 
 ## Code
 
-- Make a slow GUI-thread operation show the busy cursor: add a `BusyJob` variant (`src/app_state/busy.rs`), run it in `run_busy_job` (`src/app_busy.rs`) and call `queue_busy_job(job)` from the click's handler (`Busy::of(ctx)` from a panel without the app).
+- Make a slow GUI-thread operation show the busy cursor: call `app.run_busy(move |app, ctx| ..)` (`src/app_busy.rs`) from the click's handler, with owned data and track or chain ids in the closure (a chaining job needs its own `BusyJob` variant in `src/app_state/busy.rs`) (`Busy::of(ctx)` from a panel without the app).
 - Read a boolean `SLIMPHONIC_*` switch: `env_switch::read` (on unless an off spelling) or `read_off_by_default` (`src/env_switch.rs`, which lists every switch); a value-carrying variable is read where it is used. A source audit fails a hand-rolled read.
 - Ask whether an action made an undo step, or take its steps back when it turned out to do nothing: `let mark = app.undo_mark()`, then `made_step_since(mark)` / `retract_to(mark)` (`src/app_undo.rs`), never the stack's length.
 - Delay a dry path by the plugin's latency: `waveshaping::LatencyDelay` (`crates/waveshaping`, fixed at the offline length); for a short, changing delay the Saturation's `AlignDelay` (`plugins/slimphonic_saturation/src/dsp.rs`).

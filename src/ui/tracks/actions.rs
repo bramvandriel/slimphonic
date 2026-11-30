@@ -392,13 +392,21 @@ impl SlimphonicApp {
                     self.add_automation_track();
                 }
                 PickedInstrument::Plugin { source, name } => {
-                    self.add_track_with_plugin(&source, &name);
+                    self.add_track_with_plugin_busy(source, name);
                 }
             }
         }
         if let Some((drop, beat)) = drop_below_tracks {
             if let Some(payload) = self.dragging.take() {
-                self.drop_below_tracks(drop, payload, beat, effective_snap);
+                let loads_instrument = matches!(&payload, DragPayload::Plugin(p)
+                    if self.web_catalog.prefs.kind_of(p) == HostedKind::Instrument);
+                if loads_instrument {
+                    self.run_busy(move |app, _| {
+                        app.drop_below_tracks(drop, payload, beat, effective_snap)
+                    });
+                } else {
+                    self.drop_below_tracks(drop, payload, beat, effective_snap);
+                }
             }
         }
         if let Some((idx, slot)) = change_instrument_action {
@@ -412,7 +420,9 @@ impl SlimphonicApp {
                 | PickedInstrument::Automation
                 | PickedInstrument::Group => {}
                 PickedInstrument::Plugin { source, name } => {
-                    self.change_instrument_to_plugin(idx, &source, &name);
+                    if let Some(id) = self.tracks.get(idx).map(|t| t.id) {
+                        self.change_instrument_busy(id, source, name);
+                    }
                 }
             }
         }
@@ -1088,20 +1098,28 @@ impl SlimphonicApp {
                     if self.tracks.get(idx).map(|t| t.kind) == Some(crate::TrackKind::Group) =>
                 {
                     let group = self.tracks[idx].id;
-                    self.add_instrument_into_group(group, &plugin.source(), plugin.name());
+                    self.run_busy(move |app, _| {
+                        app.add_instrument_into_group(group, &plugin.source(), plugin.name());
+                    });
                 }
                 HostedKind::Instrument => {
-                    self.change_instrument_to_plugin(idx, &plugin.source(), plugin.name());
+                    if let Some(id) = self.tracks.get(idx).map(|t| t.id) {
+                        self.change_instrument_busy(id, plugin.source(), plugin.name().to_string());
+                    }
                 }
                 kind @ (HostedKind::Effect | HostedKind::MidiEffect) => {
                     let Some(role) = crate::app_effect_move::effect_role_of(kind) else {
                         return;
                     };
                     self.select_track(idx);
-                    if let Some((id, track)) = self.tracks.get(idx).map(|c| (c.id, c.track.clone()))
-                    {
-                        if !self.refuse_wrong_block(crate::EffectChainId::track(id, role), role) {
-                            self.add_effect_to_chain(track.effect_chain(role), &plugin);
+                    if let Some(id) = self.tracks.get(idx).map(|c| c.id) {
+                        let chain_id = crate::EffectChainId::track(id, role);
+                        if !self.refuse_wrong_block(chain_id, role) {
+                            self.run_busy(move |app, _| {
+                                if let Some(chain) = app.effect_chain(chain_id) {
+                                    app.add_effect_to_chain(&chain, &plugin);
+                                }
+                            });
                         }
                     }
                 }

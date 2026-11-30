@@ -1400,7 +1400,7 @@ impl SlimphonicApp {
     pub(crate) fn poll_web_catalog(&mut self) {
         if let Some((released, still)) = self.web_catalog.poll_recheck() {
             if released > 0 {
-                self.rescan_plugins();
+                self.run_busy(|app, _| app.rescan_plugins());
             }
             if released > 0 && still == 0 {
                 self.status.info(format!(
@@ -1453,7 +1453,7 @@ impl SlimphonicApp {
             }
         }
         if files_changed {
-            self.rescan_plugins();
+            self.run_busy(|app, _| app.rescan_plugins());
         }
         if message.is_some() {
             self.status.set(severity, message);
@@ -1470,7 +1470,7 @@ impl SlimphonicApp {
     /// files again, so a second crash quarantines them again.
     pub(crate) fn web_try_again(&mut self, catalog_id: &str) {
         self.web_catalog.forget_quarantine(catalog_id);
-        self.rescan_plugins();
+        self.run_busy(|app, _| app.rescan_plugins());
     }
 
     /// Removes an installed entry's files, unless a track or effect uses one.

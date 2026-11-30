@@ -81,7 +81,10 @@ fn frame(
         events,
         ..Default::default()
     };
-    crate::headless_frame::run_frame(ctx, input, |ui| app.draw_bottom_panel(ui))
+    let drawn = crate::headless_frame::run_frame(ctx, input, |ui| app.draw_bottom_panel(ui));
+    // The next frame's start, where a click's busy job runs.
+    app.run_busy_jobs(ctx);
+    drawn
 }
 
 fn slot_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
@@ -513,7 +516,7 @@ fn full_frame(
         events,
         ..Default::default()
     };
-    crate::headless_frame::run_frame(ctx, input, |ui| {
+    let drawn = crate::headless_frame::run_frame(ctx, input, |ui| {
         let ctx = &ui.ctx().clone();
         app.handle_effect_drag(ctx);
         app.refresh_track_layout();
@@ -523,7 +526,9 @@ fn full_frame(
         if ctx.input(|i| i.pointer.any_released()) {
             app.dragging = None;
         }
-    })
+    });
+    app.run_busy_jobs(ctx);
+    drawn
 }
 
 /// A rig: track 0 with a Gate then a Reverb, selected, plus an empty
@@ -928,6 +933,7 @@ fn window_frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<egui::
             app.dragging = None;
         }
     });
+    app.run_busy_jobs(ctx);
 }
 
 fn panel_rect(ctx: &egui::Context, id: &str) -> egui::Rect {

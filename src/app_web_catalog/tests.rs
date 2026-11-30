@@ -32,6 +32,7 @@ fn poll_until(app: &mut SlimphonicApp, what: &str, done: impl Fn(&WebCatalog) ->
     while !done(&app.web_catalog) {
         assert!(start.elapsed() < WAIT, "timed out waiting for {what}");
         app.poll_web_catalog();
+        app.run_busy_jobs(&egui::Context::default());
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -455,6 +456,7 @@ fn recheck_to_the_end(app: &mut SlimphonicApp) {
     while app.web_catalog.recheck.is_some() {
         assert!(Instant::now() < deadline, "the re-check did not finish");
         app.poll_web_catalog();
+        app.run_busy_jobs(&egui::Context::default());
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -593,6 +595,7 @@ fn a_quarantined_file_is_not_loaded_until_the_user_tries_again() {
         assert!(!lists_plugin_from(&app, &delay));
 
         app.web_try_again("dexed");
+        app.run_busy_jobs(&egui::Context::default());
         assert!(lists_plugin_from(&app, &delay), "Try again did not load it");
         assert_ne!(
             app.web_catalog.status_of("dexed"),

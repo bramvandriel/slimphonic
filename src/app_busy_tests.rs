@@ -175,9 +175,11 @@ fn a_sampler_load_waits_one_frame_behind_the_busy_cursor() {
             _ => false,
         };
         let queued = frame(&mut app, &ctx, |app| {
-            app.queue_busy_job(BusyJob::LoadSample {
-                track_id: id,
-                path: wav.clone(),
+            let path = wav.clone();
+            app.run_busy(move |app, _| {
+                if let Some(idx) = app.tracks.iter().position(|t| t.id == id) {
+                    app.load_wav_as_sampler(idx, &path);
+                }
             })
         });
         assert_eq!(cursor(&queued), egui::CursorIcon::Wait);
@@ -219,7 +221,9 @@ fn a_second_window_shows_the_busy_cursor_while_a_job_waits() {
     crate::settings::with_temp_config_home(|| {
         let ctx = crate::fonts::context();
         let mut app = app_on(&ctx);
-        frame(&mut app, &ctx, |app| app.queue_busy_job(BusyJob::CleanUp));
+        frame(&mut app, &ctx, |app| {
+            app.run_busy(|app, _| app.clean_up_reporting())
+        });
         let other = egui::ViewportId::from_hash_of("a second window");
         let out = frame_on(&mut app, &ctx, other, |_| {});
         assert_eq!(cursor(&out), egui::CursorIcon::Wait);
@@ -287,6 +291,126 @@ fn save_then_open_saves_this_project_and_opens_the_other() {
         assert_eq!(track_names(&app), ["Other"]);
         let saved = crate::project::read(&current.0).expect("reads");
         assert_eq!(saved.tracks.len(), 2, "the open project was saved first");
+        app.remove_session_marker();
+    });
+}
+
+fn synth() -> (crate::plugin_source::PluginSource, String) {
+    (
+        crate::plugin_source::PluginSource::clap(
+            &crate::bundled_triadic_synth_path(),
+            crate::BUNDLED_TRIADIC_SYNTH_ID,
+        ),
+        "Synth".to_string(),
+    )
+}
+
+#[test]
+fn an_instrument_double_click_loads_one_frame_later_as_one_undo_step() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app_on(&ctx);
+        let steps = app.undo.undo_stack.len();
+        let (source, name) = synth();
+        let queued = frame(&mut app, &ctx, |app| {
+            app.add_track_with_plugin_busy(source, name)
+        });
+        assert_eq!(cursor(&queued), egui::CursorIcon::Wait);
+        assert!(app.tracks.is_empty(), "nothing loads in the click's frame");
+        frame(&mut app, &ctx, |_| {});
+        assert_eq!(app.tracks.len(), 1);
+        assert!(
+            app.tracks[0].slot.handle().is_some(),
+            "{:?}",
+            app.status.text()
+        );
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
+        app.undo();
+        assert!(app.tracks.is_empty(), "one undo removes it");
+        app.remove_session_marker();
+    });
+}
+
+#[test]
+fn an_effect_added_behind_the_cursor_opens_its_editor_after_the_load() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app_on(&ctx);
+        let idx = app.add_empty_instrument_track();
+        let chain_id =
+            crate::EffectChainId::track(app.tracks[idx].id, crate::effects::EffectRole::Audio);
+        let path = crate::plugin_library::bundled_clap("slimphonic_reverb", "reverb.clap");
+        let info = crate::clap_host::plugins_in_file(&path)
+            .expect("scans")
+            .remove(0);
+        let plugin = crate::AnyPluginInfo::from_arc(std::sync::Arc::new(info));
+        let steps = app.undo.undo_stack.len();
+        let queued = frame(&mut app, &ctx, |app| {
+            app.run_busy(move |app, _| {
+                let chain = app.effect_chain(chain_id).expect("the chain");
+                let id = app.add_effect_to_chain_at(&chain, &plugin, Some(0));
+                app.open_editor(crate::editor_window::EditorWindow::Effect(
+                    id.expect("loads"),
+                ));
+            })
+        });
+        assert_eq!(cursor(&queued), egui::CursorIcon::Wait);
+        assert_eq!(
+            app.undo.undo_stack.len(),
+            steps,
+            "no checkpoint before the job"
+        );
+        // Not a drawn frame: the opened editor window is the headless harness's problem.
+        app.run_busy_jobs(&ctx);
+        assert_eq!(app.undo.undo_stack.len(), steps + 1);
+        let slots = app.effect_chain(chain_id).map(|c| c.snapshot()).unwrap();
+        assert_eq!(slots.len(), 1);
+        assert!(slots[0]
+            .show_editor
+            .load(std::sync::atomic::Ordering::Relaxed));
+        app.remove_session_marker();
+    });
+}
+
+#[test]
+fn an_instrument_dropped_on_a_track_lands_on_it_one_frame_later() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app_on(&ctx);
+        let idx = app.add_empty_instrument_track();
+        let id = app.tracks[idx].id;
+        let (source, name) = synth();
+        let queued = frame(&mut app, &ctx, |app| {
+            app.change_instrument_busy(id, source, name)
+        });
+        assert_eq!(cursor(&queued), egui::CursorIcon::Wait);
+        assert!(app.tracks[idx].slot.handle().is_none());
+        frame(&mut app, &ctx, |_| {});
+        assert!(
+            app.tracks[idx].slot.handle().is_some(),
+            "{:?}",
+            app.status.text()
+        );
+        app.remove_session_marker();
+    });
+}
+
+#[test]
+fn a_track_deleted_before_its_instrument_job_runs_leaves_everything_alone() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app_on(&ctx);
+        let idx = app.add_empty_instrument_track();
+        let id = app.tracks[idx].id;
+        let (source, name) = synth();
+        frame(&mut app, &ctx, |app| {
+            app.change_instrument_busy(id, source, name)
+        });
+        app.tracks.clear();
+        let steps = app.undo.undo_stack.len();
+        frame(&mut app, &ctx, |_| {});
+        assert!(app.tracks.is_empty());
+        assert_eq!(app.undo.undo_stack.len(), steps, "no undo step");
         app.remove_session_marker();
     });
 }

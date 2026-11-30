@@ -588,7 +588,7 @@ impl SlimphonicApp {
             answer_download(self, &question, button);
         }
         if rescan {
-            self.rescan_plugins();
+            self.run_busy(|app, _| app.rescan_plugins());
         }
         if close {
             self.web_tab.manager = None;
