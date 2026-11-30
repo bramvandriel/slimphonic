@@ -2175,7 +2175,11 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     .filter_map(|id| notes.iter().find(|n| n.id == id))
                     .map(|n| {
                         let beats = if repeat {
-                            repeat_cut_beats(n.start_beat + n.length_beats, beat, snap_grid)
+                            crate::span_edit::repeat_cut_beats(
+                                n.start_beat + n.length_beats,
+                                beat,
+                                snap_grid,
+                            )
                         } else {
                             vec![beat]
                         };

@@ -317,6 +317,19 @@ pub(crate) fn cut_parts<T: Clone>(
     Some(parts)
 }
 
+/// Where a repeating cut at `beat` cuts an item ending at `end`: there and on every grid line
+/// after it before the end.
+pub(crate) fn repeat_cut_beats(end: f32, beat: f32, grid: SnapGrid) -> Vec<f32> {
+    let end = end - MIN_UNSNAPPED_SPAN;
+    let mut beats = vec![beat];
+    let mut at = grid.next_point_after(beat);
+    while at <= end {
+        beats.push(at);
+        at = grid.next_point_after(at);
+    }
+    beats
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,5 +494,14 @@ mod tests {
                 snap(beat, FOUR, true)
             );
         }
+    }
+
+    #[test]
+    fn a_repeating_cut_falls_on_every_grid_line_before_the_notes_end() {
+        assert_eq!(
+            repeat_cut_beats(2.0, 0.75, grid(2, 4, 4)),
+            vec![0.75, 1.0, 1.5]
+        );
+        assert_eq!(repeat_cut_beats(2.0, 1.5, grid(2, 4, 4)), vec![1.5]);
     }
 }

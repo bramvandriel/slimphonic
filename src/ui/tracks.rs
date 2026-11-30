@@ -309,7 +309,8 @@ impl SlimphonicApp {
                     .collect();
             // Field borrows (not `self.clip_libraries()`), so it can live
             // through the `self.tracks.iter_mut()` row loop below.
-            let eraser_stroke = self.eraser_stroke;
+            let cutting = self.tracks_view.tool == super::widgets::EditTool::Cut;
+            let eraser_stroke = self.eraser_stroke.filter(|_| !cutting);
             let eraser_click = self.eraser_stroke_is_click();
             let eraser_first_frame = self.eraser_stroke_is_first();
             let libs = ClipLibraries {
@@ -732,6 +733,11 @@ impl SlimphonicApp {
                         // however many of them were drawn.
                         let rows_end = rows_origin.y + self.tracks_view.track_layout.content_height();
                         ui.add_space((rows_end - ui.cursor().min.y).max(0.0));
+                        // The 3 px rows (collapsed, a folded Group's members): Cut leaves them be.
+                        let collapsed_ids: Vec<u64> = collapsed_bands
+                            .iter()
+                            .filter_map(|(i, _)| self.tracks.get(*i).map(|t| t.id))
+                            .collect();
                         for (i, band) in collapsed_bands {
                             if let Some(track) = self.tracks.get(i) {
                                 let selected = row.selection.contains(track.id);
@@ -847,6 +853,20 @@ impl SlimphonicApp {
                         }
                         add_row_rect = Some(add_rect);
                         ruler_rect = ruler;
+                        // Last, after the rows (and before the scrollbar the area adds), so the
+                        // Cut tool's overlay takes the press from them and not from the bar.
+                        finish_cut(
+                            ui,
+                            cutting,
+                            egui::Rect::from_x_y_ranges(split_x..=ruler.right(), on_screen.y_range())
+                                .intersect(on_screen),
+                            &row_rects,
+                            &collapsed_ids,
+                            view,
+                            self.snap_enabled,
+                            snap_grid,
+                            &mut actions,
+                        );
                         box_rows = row_rects;
                     });
             self.tracks_view.tracks_scroll_y = scroll_output.state.offset.y;
@@ -1121,5 +1141,7 @@ mod automation_lane_gestures_tests;
 #[cfg(test)]
 mod tempo_row_tests;
 
+#[cfg(test)]
+mod cut_tool_tests;
 #[cfg(test)]
 mod tracks_tool_tests;

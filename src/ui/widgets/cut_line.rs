@@ -25,7 +25,6 @@ pub(crate) struct CutEnd {
     pub drop_shorter: bool,
     /// Read by the Tracks pane, where a click cuts the clip under it; the piano roll cuts on
     /// either.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub click: bool,
 }
 

@@ -52,8 +52,24 @@ pub(super) struct BoxSelection {
     pub adds: bool,
 }
 
+/// A finished Cut-tool gesture on the lanes.
+pub(super) struct CutAction {
+    /// The tracks the line spans (a click: the one it landed on).
+    pub track_ids: Vec<u64>,
+    /// Where the cut falls, snapped when the snap rules say so.
+    pub beat: f32,
+    /// The right button: each cut clip loses its shorter part.
+    pub drop_shorter: bool,
+    /// The cut-repeat modifier: cut on every grid line after the beat too.
+    pub repeat: bool,
+    /// A click, not a drag: a selected clip under the line takes the whole selection along.
+    pub click: bool,
+}
+
 #[derive(Default)]
 pub(super) struct TracksPaneActions {
+    /// A finished Cut-tool line.
+    pub cut: Option<CutAction>,
     /// A right-button press in eraser mode landed on a lane: the clip selection ends.
     pub clear_clip_selection: bool,
     /// The eraser's hits this frame, in stroke order.
@@ -256,6 +272,49 @@ impl SlimphonicApp {
         }
     }
 
+    /// The Cut tool's line: every clip the beat is inside on the spanned tracks, or on a click
+    /// on a selected clip, every selected clip it is inside. Frozen tracks are left alone, the
+    /// first one named on the Status bar.
+    fn cut_on_lanes(&mut self, cut: CutAction) {
+        if let Some(idx) = self
+            .tracks
+            .iter()
+            .position(|t| t.is_frozen() && cut.track_ids.contains(&t.id))
+        {
+            self.refuse_if_frozen(idx);
+        }
+        let mut hit = self.clips_in_beats(&cut.track_ids, false, cut.beat, cut.beat);
+        if cut.click && hit.iter().any(|s| self.clip_selection.contains(s)) {
+            let owners: Vec<u64> = self
+                .clip_selection
+                .iter()
+                .filter_map(|s| s.track_id())
+                .collect();
+            hit = self.clips_in_beats(&owners, false, cut.beat, cut.beat);
+            hit.retain(|s| self.clip_selection.contains(s));
+        }
+        let (grid, libs) = (self.snap_grid(), self.clip_libraries());
+        let targets: Vec<_> = hit
+            .into_iter()
+            .map(|sel| {
+                let end = sel.track_id().and_then(|id| {
+                    let (start, len) = libs.span(
+                        self.tracks.iter().find(|t| t.id == id)?,
+                        sel.kind,
+                        sel.instance_id,
+                    )?;
+                    Some(start + len)
+                });
+                match end.filter(|_| cut.repeat) {
+                    Some(end) => (sel, crate::span_edit::repeat_cut_beats(end, cut.beat, grid)),
+                    None => (sel, vec![cut.beat]),
+                }
+            })
+            .collect();
+        drop(libs);
+        self.cut_clips(&targets, cut.drop_shorter && !cut.repeat);
+    }
+
     /// Applies what the row loop recorded.
     pub(super) fn apply_tracks_pane_actions(
         &mut self,
@@ -281,6 +340,7 @@ impl SlimphonicApp {
             click_track_idx,
             clip_click,
             box_select,
+            cut,
             right_click_idx,
             mut open_piano_roll_for,
             place_new_midi_at,
@@ -540,6 +600,9 @@ impl SlimphonicApp {
         }
         if let Some(b) = box_select {
             self.box_select_clips(&b.track_ids, b.with_row, b.beats.0, b.beats.1, b.adds);
+        }
+        if let Some(cut) = cut {
+            self.cut_on_lanes(cut);
         }
         if let Some((idx, mods)) = click_track_idx {
             self.click_track(idx, mods);

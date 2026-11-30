@@ -168,6 +168,118 @@ pub(super) fn finish_box_select(
     }
 }
 
+/// The Cut tool over the lanes: one overlay on the visible rows' span, registered inside the
+/// scroll area after the rows (so it takes every press and the floating scrollbar still wins),
+/// the line at the pointer's cut beat, and on release one `CutAction`: the rows between the
+/// press and the release (a click is a one-row drag). Only rows on screen and not 3 px
+/// (`collapsed`) are reached; a scroll or pan mid-press, or Escape, drops the line.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finish_cut(
+    ui: &egui::Ui,
+    cutting: bool,
+    lanes_area: egui::Rect,
+    rows: &[(u64, egui::Rect)],
+    collapsed: &[u64],
+    view: TimelineView,
+    snap_setting: bool,
+    grid: crate::span_edit::SnapGrid,
+    actions: &mut TracksPaneActions,
+) {
+    let ctx = ui.ctx();
+    let line = crate::ui::CutLine::new(ui.id().with("tracks_cut_line"));
+    let rows: Vec<(u64, egui::Rect)> = rows
+        .iter()
+        .filter(|(id, r)| r.intersects(lanes_area) && !collapsed.contains(id))
+        .copied()
+        .collect();
+    if !cutting || rows.is_empty() {
+        line.cancel(ctx);
+        return;
+    }
+    let span = |rows: &[(u64, egui::Rect)]| {
+        rows.iter()
+            .fold(egui::Rect::NOTHING, |all, (_, r)| all.union(*r))
+    };
+    let area = egui::Rect::from_x_y_ranges(lanes_area.x_range(), span(&rows).y_range())
+        .intersect(lanes_area);
+    let response = ui.interact(
+        area,
+        ui.id().with("tracks_cut_overlay"),
+        egui::Sense::click_and_drag(),
+    );
+    let (pos, mods) = ctx.input(|i| (i.pointer.interact_pos(), i.modifiers));
+    let lane_x = egui::Rect::from_x_y_ranges(lanes_area.x_range(), 0.0..=1.0);
+    let beat_at = |x: f32| {
+        let snap = crate::controls::current().cut_snap(snap_setting, &mods);
+        crate::ui::CutLine::cut_beat(view, lane_x, x, snap, grid)
+    };
+    let spanned = |y0: f32, y1: f32| -> Vec<(u64, egui::Rect)> {
+        let (lo, hi) = (y0.min(y1), y0.max(y1));
+        rows.iter()
+            .filter(|(_, r)| r.top() <= hi && r.bottom() >= lo)
+            .copied()
+            .collect()
+    };
+    // The rows move under a held press when the view scrolls or pans.
+    let moved = ctx.input(|i| {
+        i.key_pressed(egui::Key::Escape)
+            || i.smooth_scroll_delta != egui::Vec2::ZERO
+            || i.pointer.middle_down()
+    });
+    if moved {
+        line.cancel(ctx);
+    }
+    if let Some(pos) = pos.filter(|_| response.hovered()) {
+        for (button, drop_shorter) in [
+            (egui::PointerButton::Primary, false),
+            (egui::PointerButton::Secondary, true),
+        ] {
+            if ctx.input(|i| i.pointer.button_pressed(button)) {
+                line.press(ctx, pos, drop_shorter);
+            }
+        }
+    }
+    let pressed = line.pressed(ctx);
+    if let (Some(cur), true) = (pos, ctx.input(|i| i.pointer.any_released())) {
+        let at = egui::pos2(
+            cur.x.clamp(area.left(), area.right()),
+            cur.y.clamp(area.top(), area.bottom()),
+        );
+        if let Some(end) = line.release(ctx, at) {
+            actions.cut = Some(super::actions::CutAction {
+                track_ids: spanned(end.anchor.y, end.at.y)
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect(),
+                beat: beat_at(end.at.x),
+                drop_shorter: end.drop_shorter,
+                repeat: crate::controls::current().cut_repeats(&mods),
+                click: end.click,
+            });
+            return;
+        }
+    }
+    // The line follows the pointer over the lanes, over the rows a pressed one spans.
+    let shown = match (pressed, pos) {
+        (Some(p), Some(cur)) => Some((spanned(p.anchor.y, cur.y), cur)),
+        (None, Some(cur)) if response.hovered() => Some((rows.clone(), cur)),
+        _ => None,
+    };
+    if let Some((hit, cur)) = shown {
+        let span = span(&hit);
+        if span.is_positive() {
+            let painter = ctx
+                .layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("tracks_cut_line_layer"),
+                ))
+                .with_clip_rect(area);
+            let x = view.beat_to_x(lane_x, beat_at(cur.x));
+            crate::ui::CutLine::paint(&painter, x, span.top(), span.bottom());
+        }
+    }
+}
+
 /// What part of an instance the pointer landed on — decides whether a
 /// drag moves the whole instance or trims one of its edges.
 #[derive(Debug)]

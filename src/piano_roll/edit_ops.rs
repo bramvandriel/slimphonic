@@ -404,19 +404,6 @@ pub(super) fn line_cut_targets(
         .collect()
 }
 
-/// Where a repeating cut at `beat` cuts `n`: there and on every grid line after it before the
-/// note's end.
-pub(super) fn repeat_cut_beats(end: f32, beat: f32, grid: SnapGrid) -> Vec<f32> {
-    let end = end - MIN_CUT_PART;
-    let mut beats = vec![beat];
-    let mut at = grid.next_point_after(beat);
-    while at <= end {
-        beats.push(at);
-        at = grid.next_point_after(at);
-    }
-    beats
-}
-
 /// Alt+U: splits each selected note into grid-length pieces (`split_note`, so each piece
 /// carries its own part of the curves), the last absorbing the remainder. New pieces become
 /// the selection.
@@ -1283,12 +1270,6 @@ pub(super) mod tests {
             assert_eq!((notes[0].start_beat, notes[0].length_beats), kept, "{beat}");
             assert_eq!(selected, [notes[0].id].into_iter().collect(), "{beat}");
         }
-    }
-
-    #[test]
-    fn a_repeating_cut_falls_on_every_grid_line_before_the_notes_end() {
-        assert_eq!(repeat_cut_beats(2.0, 0.75, g(2)), vec![0.75, 1.0, 1.5]);
-        assert_eq!(repeat_cut_beats(2.0, 1.5, g(2)), vec![1.5]);
     }
 
     #[test]

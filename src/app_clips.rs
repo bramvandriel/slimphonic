@@ -125,6 +125,15 @@ impl Track {
         }
     }
 
+    /// The ids of the placements of `kind` on this lane.
+    pub(crate) fn clip_ids(&self, kind: ClipKind) -> Vec<u64> {
+        match kind {
+            ClipKind::Midi => self.midi_instances.iter().map(|c| c.id).collect(),
+            ClipKind::Sample => self.sample_instances.iter().map(|c| c.id).collect(),
+            ClipKind::Automation => self.automation_instances.iter().map(|c| c.id).collect(),
+        }
+    }
+
     /// The library clip placement `id` of `kind` places.
     pub(crate) fn placed_clip(&self, kind: ClipKind, id: u64) -> Option<ClipRef> {
         match kind {
@@ -532,12 +541,9 @@ impl ClipLibraries<'_> {
 
     /// The beat where `track`'s last placement of `kind` ends; 0 on an empty lane.
     pub(crate) fn lane_end(&self, track: &Track, kind: ClipKind) -> f32 {
-        let ids: Vec<u64> = match kind {
-            ClipKind::Midi => track.midi_instances.iter().map(|c| c.id).collect(),
-            ClipKind::Sample => track.sample_instances.iter().map(|c| c.id).collect(),
-            ClipKind::Automation => track.automation_instances.iter().map(|c| c.id).collect(),
-        };
-        ids.into_iter()
+        track
+            .clip_ids(kind)
+            .into_iter()
             .filter_map(|id| self.span(track, kind, id))
             .map(|(start, len)| start + len)
             .fold(0.0, f32::max)
@@ -851,7 +857,7 @@ impl SlimphonicApp {
 
     /// Every placement of any kind on the tempo row (`with_row`, first) and on the tracks
     /// `track_ids` (in track order) whose span intersects the beats `lo..hi`.
-    fn clips_in_beats(
+    pub(crate) fn clips_in_beats(
         &self,
         track_ids: &[u64],
         with_row: bool,
@@ -873,22 +879,9 @@ impl SlimphonicApp {
             .iter()
             .filter(|t| track_ids.contains(&t.id) && !t.is_frozen())
         {
-            let ids = track
-                .midi_instances
-                .iter()
-                .map(|c| (ClipKind::Midi, c.id))
-                .chain(
-                    track
-                        .sample_instances
-                        .iter()
-                        .map(|c| (ClipKind::Sample, c.id)),
-                )
-                .chain(
-                    track
-                        .automation_instances
-                        .iter()
-                        .map(|c| (ClipKind::Automation, c.id)),
-                );
+            let ids = [ClipKind::Midi, ClipKind::Sample, ClipKind::Automation]
+                .into_iter()
+                .flat_map(|kind| track.clip_ids(kind).into_iter().map(move |id| (kind, id)));
             for (kind, instance_id) in ids {
                 let Some((start, len)) = libs.span(track, kind, instance_id) else {
                     continue;
