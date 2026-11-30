@@ -3418,3 +3418,26 @@ Where the code differs from the plan:
 - Found on the way: the arrow-key "scroll to reveal" never worked (it looked the scroll area up by
   an id its child `Ui` does not share); the area now publishes its own id, which the reveal and the
   middle-drag vertical pan read.
+
+## Tracks tools: Edit, Paint, Cut (Bram 2026-11-30, `plans/20261130.TracksTools.md`)
+
+Shipped. The Tracks header gets the piano roll's three tools (keys 1 / 2 / 3, `TracksView::tool`,
+not saved); Paint stamps the picked-up clip end to start, Cut cuts every clip a line crosses.
+Notes and clips are both spans on a beat axis, so each rule exists once and both views call it:
+`widgets::EditTool` (the pills), `span_edit::cut_parts` (the cut rule: drop-shorter, equal halves
+drop the right part, the first survivor keeps the id), `widgets::CutLine` (press, release, the
+line), `span_edit::PaintRun` (the paint slots), and one stamp (`stamp_clips`, `StampAction`)
+that a plain click, a Browser drop and a Paint drag all go through.
+
+- A clip is cut by two edge trims of a clone (`ClipInstanceCopy::split_at`), so a sample clip's
+  audio stays put across a tempo ramp; the left half keeps the fade-in and the right the
+  fade-out; an LFO-macher clip's right half restarts its cycle. Ctrl+E is the same `cut_clips`.
+- Every stamp keeps the picked-up clip's offset from the grid (`clip_placement::stamped_start`).
+- A cut leaves the selection alone except that both halves of a selected clip stay selected.
+- Cut skips frozen tracks (named on the Status bar) and the tempo row; a collapsed track and a
+  folded Group's members are cut like any other row on screen (Bram: the exception only added
+  complexity). A scroll, a pan or Escape drops the line.
+- Tidy unit: `finish_cut` takes one `CutOverlay` struct (no `too_many_arguments`). Not done: the
+  piano roll's cut press runs through egui's drag response and its paint run lives in its own
+  `DragState`, so a shared input handler or a `PaintStroke` widget would have added code, not
+  removed it.

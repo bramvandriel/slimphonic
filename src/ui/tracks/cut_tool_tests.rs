@@ -199,7 +199,7 @@ impl Drop for TempFile {
 }
 
 #[test]
-fn cut_line_spans_rows_skips_folded_frozen_and_tempo_row() {
+fn cut_line_spans_rows_cuts_folded_skips_frozen_and_tempo_row() {
     // Rows in order: a MIDI lane, a frozen MIDI lane, a folded Group (its member hidden), a
     // sample lane, an automation lane; the tempo row above them all.
     let (mut app, ctx, _) = rig(&[(0, 0.0), (1, 0.0), (2, 0.0)]);
@@ -254,8 +254,8 @@ fn cut_line_spans_rows_skips_folded_frozen_and_tempo_row() {
     );
     assert_eq!(
         sorted_starts(&app, 3), // right under its Group
-        [0.0],
-        "the folded member is untouched"
+        [0.0, 0.5],
+        "the folded member is cut like any other"
     );
     assert_eq!(
         app.tempo_row.instances.len(),
@@ -267,6 +267,18 @@ fn cut_line_spans_rows_skips_folded_frozen_and_tempo_row() {
         status,
         crate::app_freeze::unfreeze_to_edit_message(&app.tracks[1].name)
     );
+}
+
+#[test]
+fn a_collapsed_track_is_cut_by_a_line_dragged_across_it() {
+    let (mut app, ctx, _) = rig(&[(0, 0.0), (1, 0.0)]);
+    let view = view_of(&app);
+    app.tracks[1].height.state = crate::track_layout::HeightState::Collapsed;
+    layout_at(&mut app, &ctx, 1200.0);
+    let (from, to) = (point(view, &ctx, 0, 0.5), point(view, &ctx, 1, 0.5));
+    press_drag(&mut app, &ctx, (from, to), LEFT, egui::Modifiers::NONE);
+    assert_eq!(sorted_starts(&app, 0), [0.0, 0.5]);
+    assert_eq!(sorted_starts(&app, 1), [0.0, 0.5], "the collapsed track");
 }
 
 #[test]

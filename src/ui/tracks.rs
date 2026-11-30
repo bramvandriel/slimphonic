@@ -735,11 +735,6 @@ impl SlimphonicApp {
                         // however many of them were drawn.
                         let rows_end = rows_origin.y + self.tracks_view.track_layout.content_height();
                         ui.add_space((rows_end - ui.cursor().min.y).max(0.0));
-                        // The 3 px rows (collapsed, a folded Group's members): Cut leaves them be.
-                        let collapsed_ids: Vec<u64> = collapsed_bands
-                            .iter()
-                            .filter_map(|(i, _)| self.tracks.get(*i).map(|t| t.id))
-                            .collect();
                         for (i, band) in collapsed_bands {
                             if let Some(track) = self.tracks.get(i) {
                                 let selected = row.selection.contains(track.id);
@@ -859,14 +854,18 @@ impl SlimphonicApp {
                         // Cut tool's overlay takes the press from them and not from the bar.
                         finish_cut(
                             ui,
-                            cutting,
-                            egui::Rect::from_x_y_ranges(split_x..=ruler.right(), on_screen.y_range())
+                            CutOverlay {
+                                cutting,
+                                lanes_area: egui::Rect::from_x_y_ranges(
+                                    split_x..=ruler.right(),
+                                    on_screen.y_range(),
+                                )
                                 .intersect(on_screen),
-                            &row_rects,
-                            &collapsed_ids,
-                            view,
-                            self.snap_enabled,
-                            snap_grid,
+                                rows: &row_rects,
+                                view,
+                                snap: self.snap_enabled,
+                                grid: snap_grid,
+                            },
                             &mut actions,
                         );
                         box_rows = row_rects;

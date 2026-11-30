@@ -168,31 +168,32 @@ pub(super) fn finish_box_select(
     }
 }
 
+/// What the Cut tool needs from the pane: the lanes' visible area, the rows drawn and the
+/// timeline mapping.
+pub(super) struct CutOverlay<'a> {
+    pub cutting: bool,
+    pub lanes_area: egui::Rect,
+    pub rows: &'a [(u64, egui::Rect)],
+    pub view: TimelineView,
+    pub snap: bool,
+    pub grid: crate::span_edit::SnapGrid,
+}
+
 /// The Cut tool over the lanes: one overlay on the visible rows' span, registered inside the
 /// scroll area after the rows (so it takes every press and the floating scrollbar still wins),
 /// the line at the pointer's cut beat, and on release one `CutAction`: the rows between the
-/// press and the release (a click is a one-row drag). Only rows on screen and not 3 px
-/// (`collapsed`) are reached; a scroll or pan mid-press, or Escape, drops the line.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn finish_cut(
-    ui: &egui::Ui,
-    cutting: bool,
-    lanes_area: egui::Rect,
-    rows: &[(u64, egui::Rect)],
-    collapsed: &[u64],
-    view: TimelineView,
-    snap_setting: bool,
-    grid: crate::span_edit::SnapGrid,
-    actions: &mut TracksPaneActions,
-) {
+/// press and the release (a click is a one-row drag). Only rows on screen are reached, 3 px
+/// ones included; a scroll or pan mid-press, or Escape, drops the line.
+pub(super) fn finish_cut(ui: &egui::Ui, o: CutOverlay, actions: &mut TracksPaneActions) {
     let ctx = ui.ctx();
     let line = crate::ui::CutLine::new(ui.id().with("tracks_cut_line"));
-    let rows: Vec<(u64, egui::Rect)> = rows
+    let rows: Vec<(u64, egui::Rect)> = o
+        .rows
         .iter()
-        .filter(|(id, r)| r.intersects(lanes_area) && !collapsed.contains(id))
+        .filter(|(_, r)| r.intersects(o.lanes_area))
         .copied()
         .collect();
-    if !cutting || rows.is_empty() {
+    if !o.cutting || rows.is_empty() {
         line.cancel(ctx);
         return;
     }
@@ -200,18 +201,18 @@ pub(super) fn finish_cut(
         rows.iter()
             .fold(egui::Rect::NOTHING, |all, (_, r)| all.union(*r))
     };
-    let area = egui::Rect::from_x_y_ranges(lanes_area.x_range(), span(&rows).y_range())
-        .intersect(lanes_area);
+    let area = egui::Rect::from_x_y_ranges(o.lanes_area.x_range(), span(&rows).y_range())
+        .intersect(o.lanes_area);
     let response = ui.interact(
         area,
         ui.id().with("tracks_cut_overlay"),
         egui::Sense::click_and_drag(),
     );
     let (pos, mods) = ctx.input(|i| (i.pointer.interact_pos(), i.modifiers));
-    let lane_x = egui::Rect::from_x_y_ranges(lanes_area.x_range(), 0.0..=1.0);
+    let lane_x = egui::Rect::from_x_y_ranges(o.lanes_area.x_range(), 0.0..=1.0);
     let beat_at = |x: f32| {
-        let snap = crate::controls::current().cut_snap(snap_setting, &mods);
-        crate::ui::CutLine::cut_beat(view, lane_x, x, snap, grid)
+        let snap = crate::controls::current().cut_snap(o.snap, &mods);
+        crate::ui::CutLine::cut_beat(o.view, lane_x, x, snap, o.grid)
     };
     let spanned = |y0: f32, y1: f32| -> Vec<(u64, egui::Rect)> {
         let (lo, hi) = (y0.min(y1), y0.max(y1));
@@ -274,7 +275,7 @@ pub(super) fn finish_cut(
                     egui::Id::new("tracks_cut_line_layer"),
                 ))
                 .with_clip_rect(area);
-            let x = view.beat_to_x(lane_x, beat_at(cur.x));
+            let x = o.view.beat_to_x(lane_x, beat_at(cur.x));
             crate::ui::CutLine::paint(&painter, x, span.top(), span.bottom());
         }
     }
