@@ -37,6 +37,8 @@ mod failed_load_tests;
 #[cfg(test)]
 pub(crate) mod missing_plugin_tests;
 #[cfg(test)]
+mod path_tests;
+#[cfg(test)]
 mod placement_tests;
 #[cfg(test)]
 mod save_cost_bench;
@@ -389,7 +391,7 @@ pub(crate) fn read_saved_state(
     owner: &str,
     warnings: &mut LoadWarnings,
 ) -> Option<SavedPluginState> {
-    let path = dir.join(state_path?);
+    let path = crate::load_safety::project_file_path(dir, state_path?, false, owner, warnings)?;
     let state = std::fs::read(&path)
         .map_err(|e| e.to_string())
         .and_then(|bytes| {
@@ -981,21 +983,28 @@ impl SlimphonicApp {
         self.master_pan = project_file.master_pan;
 
         for mld in project_file.midi_library {
-            let abs = dir.join(&mld.midi_file);
+            let abs = crate::load_safety::project_file_path(
+                &dir,
+                &mld.midi_file,
+                false,
+                &format!("MIDI clip {:?}", mld.name),
+                &mut warnings,
+            );
             let automation_lanes_data = mld.automation_lanes;
             let note_expressions_data = mld.note_expressions;
             let performance_data = mld.performance;
             let meter = self.time_sig();
-            let smf = midi_file::read_smf(&abs);
+            // A refused path was already reported: nothing is read.
+            let smf = abs.as_deref().map(midi_file::read_smf);
+            let shown = abs.map(|p| p.display().to_string()).unwrap_or_default();
             let mut clip = match (mld.generator, smf) {
                 // Built from its parameters first: the `.mid` is only an
                 // export of the notes and never gates the clip.
                 (Some(data), smf) => {
                     match smf {
-                        Ok((_, smf_warnings)) => {
-                            warnings.extend_from(smf_warnings, &abs.display().to_string())
-                        }
-                        Err(e) => warnings.push(format!("{}: failed to load ({e})", abs.display())),
+                        Some(Ok((_, smf_warnings))) => warnings.extend_from(smf_warnings, &shown),
+                        Some(Err(e)) => warnings.push(format!("{shown}: failed to load ({e})")),
+                        None => {}
                     }
                     let mut clip = midi_clip::MidiClip::new(mld.id, mld.name);
                     clip.show_piano_roll = false;
@@ -1003,8 +1012,8 @@ impl SlimphonicApp {
                     clip.rerender_generator(meter);
                     clip
                 }
-                (None, Ok((contents, smf_warnings))) => {
-                    warnings.extend_from(smf_warnings, &abs.display().to_string());
+                (None, Some(Ok((contents, smf_warnings)))) => {
+                    warnings.extend_from(smf_warnings, &shown);
                     let mut clip = midi_clip::MidiClip::new(mld.id, mld.name);
                     clip.show_piano_roll = false;
                     clip.set_loop_markers(
@@ -1028,10 +1037,11 @@ impl SlimphonicApp {
                     );
                     clip
                 }
-                (None, Err(e)) => {
-                    warnings.push(format!("{}: failed to load ({e})", abs.display()));
+                (None, Some(Err(e))) => {
+                    warnings.push(format!("{shown}: failed to load ({e})"));
                     continue;
                 }
+                (None, None) => continue,
             };
             let (lane_owner, lane_owner_id) = (clip.name.clone(), clip.id);
             clip.automation_lanes = automation_lanes_data
@@ -1100,8 +1110,19 @@ impl SlimphonicApp {
             self.midi_library.push(clip);
         }
 
+        let mut refused_samples = Vec::new();
         for sld in project_file.sample_library {
-            let abs_path = dir.join(sld.path);
+            // A refused entry is dropped with its placements, which stay silent.
+            let Some(abs_path) = crate::load_safety::project_file_path(
+                &dir,
+                &sld.path,
+                true,
+                &format!("sample {:?}", sld.name),
+                &mut warnings,
+            ) else {
+                refused_samples.push(sld.id);
+                continue;
+            };
             let color_override = color_from_data(sld.color, &sld.name, &mut warnings);
             let tempo_bpm = match sld.tempo_bpm {
                 Some(t) if t.is_finite() && crate::time::TEMPO_RANGE.contains(&t) => Some(t),
@@ -1346,7 +1367,15 @@ impl SlimphonicApp {
             } = td.instrument
             {
                 let source = source_from_data(&plugin.source);
-                let sample_path_abs = sample_path.map(|rel| dir.join(rel));
+                let sample_path_abs = sample_path.and_then(|rel| {
+                    crate::load_safety::project_file_path(
+                        &dir,
+                        &rel,
+                        true,
+                        &format!("track {}", idx + 1),
+                        &mut warnings,
+                    )
+                });
                 let saved_state = read_saved_state(
                     &dir,
                     &source,
@@ -1357,7 +1386,9 @@ impl SlimphonicApp {
                 let mut sample_warnings = LoadWarnings::default();
                 let had_state = saved_state.is_some();
                 let owner = StateOwner::Instrument(self.tracks[idx].id);
-                self.remember_loaded_state_path(owner, &source, &plugin);
+                if had_state {
+                    self.remember_loaded_state_path(owner, &source, &plugin);
+                }
                 let loaded = self.try_load_instrument_onto_track(
                     idx,
                     &source,
@@ -1546,6 +1577,9 @@ impl SlimphonicApp {
             let mut invalid_clip_fields = 0;
             let mut invalid_stretches = 0;
             for sd in td.sample_instances {
+                if refused_samples.contains(&sd.sample_id) {
+                    continue;
+                }
                 if !self.sample_library.iter().any(|c| c.id == sd.sample_id) {
                     warnings.push(format!(
                         "track {}: a sample clip placement pointing at a sample that no longer exists was dropped",

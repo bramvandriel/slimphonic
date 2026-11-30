@@ -17,7 +17,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::load_safety::LoadWarnings;
@@ -254,13 +254,12 @@ impl ProjectFiles {
     }
 
     fn absolute_path(&self, stored: &str) -> Option<String> {
-        let path = Path::new(stored);
         // Only a name a save wrote: plain components inside the project folder.
-        let inside_project = path.components().all(|c| matches!(c, Component::Normal(_)));
-        if self.mode != Mode::Open || stored.is_empty() || !inside_project {
+        if self.mode != Mode::Open {
             return None;
         }
-        Some(self.dir.join(path).to_string_lossy().into_owned())
+        let path = crate::load_safety::plain_project_path(&self.dir, stored)?;
+        Some(path.to_string_lossy().into_owned())
     }
 }
 

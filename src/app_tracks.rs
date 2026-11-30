@@ -1667,6 +1667,8 @@ impl SlimphonicApp {
             &format!("effect {}", plugin.display_name),
             warnings,
         );
+        // A state path that was refused or unread is not kept for a Model autosave.
+        let had_state = saved_state.is_some();
         let attempt = if self.save.safe_mode {
             self.save.safe_mode_kept += 1;
             Err(EffectLoadFailure::Failed(
@@ -1706,7 +1708,9 @@ impl SlimphonicApp {
                 effects::EffectSlot::reuse_id(&mut slot, id);
                 slot.set_bypassed(data.bypassed);
                 chain.edit(|slots| slots.push(slot.clone()));
-                self.remember_loaded_state_path(StateOwner::Effect(slot.id), &source, plugin);
+                if had_state {
+                    self.remember_loaded_state_path(StateOwner::Effect(slot.id), &source, plugin);
+                }
                 return Some(slot);
             }
         };
@@ -1723,7 +1727,9 @@ impl SlimphonicApp {
         // choice (the Compressor) detecting a silent sidechain.
         slot.set_sidechain_source(None);
         slot.set_midi_source(None);
-        self.remember_loaded_state_path(StateOwner::Effect(slot.id), &source, plugin);
+        if had_state {
+            self.remember_loaded_state_path(StateOwner::Effect(slot.id), &source, plugin);
+        }
         Some(slot)
     }
 

@@ -26,6 +26,41 @@
 //!   what a user actually sees for a known-malformed file — that's what
 //!   `LoadWarnings`, and each format's own validation, are for.
 
+/// `rel` (read from a file) inside the project folder `dir`: only plain path parts, so
+/// neither `..` nor an absolute path can name a file outside it.
+pub(crate) fn plain_project_path(dir: &std::path::Path, rel: &str) -> Option<std::path::PathBuf> {
+    let path = std::path::Path::new(rel);
+    let plain = !rel.is_empty()
+        && path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    plain.then(|| dir.join(path))
+}
+
+/// The file a project file's path names, or one warning (naming `owner` and the path) and
+/// `None`. An absolute path is read as it is only when `allow_absolute`: a sample outside the
+/// project folder is written absolute on purpose, because an autosave does not copy media.
+pub(crate) fn project_file_path(
+    dir: &std::path::Path,
+    rel: &str,
+    allow_absolute: bool,
+    owner: &str,
+    warnings: &mut LoadWarnings,
+) -> Option<std::path::PathBuf> {
+    let path = std::path::Path::new(rel);
+    let found = if allow_absolute && path.is_absolute() {
+        Some(path.to_path_buf())
+    } else {
+        plain_project_path(dir, rel)
+    };
+    if found.is_none() {
+        warnings.push(format!(
+            "{owner}: the path {rel:?} leaves the project folder and was not read"
+        ));
+    }
+    found
+}
+
 /// Non-fatal problems collected during one lenient load/import
 /// operation. See the module's own doc comment for why this exists and
 /// the one-instance-per-operation rule.

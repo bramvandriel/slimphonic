@@ -129,6 +129,7 @@ Paths are relative to `src/`.
 | `app_project_io/sample_clip_fields_tests.rs` | Test-only: sample-clip fields through a project file. |
 | `app_project_io/missing_plugin_tests.rs` | Test-only: a project opened where its plugins are not installed: slots stay, save back unchanged, links kept. |
 | `app_project_io/placement_tests.rs` | Test-only: a corrupt project.json never puts an impossible placement into the session; bad clips are dropped with a report. |
+| `app_project_io/path_tests.rs` | Test-only: a path read from `project.json` that leaves the project folder is refused with one line (`..` everywhere, absolute except for samples). |
 | `app_project_io/untrusted_id_tests.rs` | Test-only: ids no Slimphonic writes are refused, and a MIDI claim on a track that cannot play MIDI is dropped with a line. |
 | `app_routing.rs` | Routing edits: adding a connection through the one cycle check; the Bus and Group delete dialogs. |
 | `app_samples.rs` | Sample clip/instance lifecycle (`SampleLibraryClip`/`SampleClipInstance`) and the Sampler loading paths. |
