@@ -107,6 +107,7 @@ Paths are relative to `src/`.
 | File | Owns |
 |---|---|
 | `ui/widgets/buttons.rs` | `pill_core` and its `PillStyle`s (DAW, PANEL, and TRACK for the Tracks rows' name pill) with the corner-square hover; the DAW helpers `pill`, `pill_sized`, `pill_button(_enabled)`, `pill_toggle`, `daw_toggle_button`; `flat_field`; the drag ghost, undo/redo buttons. Lesson 25. |
+| `ui/widgets/edit_tool.rs` | `EditTool` (Edit, Paint, Cut: glyph, number key) and `tool_pills`, the pill group the piano roll and the Tracks header share; each owner passes its own hover texts. |
 | `ui/widgets/drag_field.rs` | The one numeric drag field (`DragField`, the only place that builds `egui::DragValue`): the drag slows by the control scheme's precision key (egui's own Shift rule cancelled), `reset_to` for a double-click default; callers wrap it in `flat_field`. |
 | `ui/widgets/drag_field_tests.rs` | Test-only: the drag field under every control scheme preset. |
 | `ui/widgets/control_widgets.rs` | Widgets bound to one plugin param: choice pills, on/off pills, note selector, drag value; `derived_drag_value` for a value derived from params (a drag lands on whole steps, the setter may refuse). |
@@ -248,6 +249,7 @@ Paths are relative to `src/`.
 | `ui/tracks/central_panel_smoke_tests/os_file_drop.rs` | Test-only: audio, MIDI and other files (a kit among them) dropped from the OS file manager onto the Tracks pane. |
 | `ui/tracks/central_panel_smoke_tests/placements_and_menus.rs` | Test-only: placement delete/erase/menu gestures and the name menus. |
 | `ui/tracks/tempo_row_tests.rs` | Test-only: the tempo row through real frames: visibility, height buttons, alignment with the Mixer, double-click, Ctrl+drag, drops, the drawn lines. |
+| `ui/tracks/tracks_tool_tests.rs` | Test-only: the Tracks header's tool pills (at the lanes' left edge, a click switches) and keys 1 / 2 / 3. |
 | `ui/tracks/automation_lane_gestures_tests.rs` | Test-only: the shared automation-lane gestures through real input, the piano roll's lane included (Ctrl+drag copy, trims, same actions as the Tracks lane). |
 | `ui/tracks/crossfade_drawing_tests.rs` | Test-only: the complement fade drawn under an overlapping clip. |
 | `ui/tracks/waveform_law_tests.rs` | Test-only: every waveform painter draws its heights through `waveform_scale` (quiet peaks by the square root, gain before the law, the law as a parameter). |

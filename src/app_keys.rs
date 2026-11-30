@@ -127,6 +127,10 @@ impl SlimphonicApp {
         };
         let plain = !ctrl && !shift && !alt;
 
+        if let Some(tool) = crate::ui::widgets::EditTool::pressed(ctx) {
+            self.tracks_view.tool = tool;
+        }
+
         // Project.
         if ctrl && !alt {
             if !shift && pressed(egui::Key::N) {

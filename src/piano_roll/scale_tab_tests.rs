@@ -153,7 +153,7 @@ fn a_click_and_a_paint_drag_place_only_scale_notes() {
     assert!(clicks > 30, "{clicks} clicks");
 
     clip.notes.clear();
-    h.mode = PianoRollMode::Paint;
+    h.mode = EditTool::Paint;
     let start = at(&h, &clip, 1.0, 62);
     let path: Vec<_> = (0..6)
         .map(|i| start + egui::vec2(i as f32 * 20.0, (i % 2) as f32 * 5.0))

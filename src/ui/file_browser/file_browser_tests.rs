@@ -78,7 +78,7 @@ fn the_strip_top_is_level_with_the_tracks_separator_line() {
                 strip_top = browser_heading_and_tabs(ui, 0).1.responses[0].rect.top();
             });
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            line_y = super::super::widgets::main_pane_header(ui, "Tracks");
+            line_y = super::super::widgets::main_pane_header(ui, "Tracks", None);
         });
     });
     assert!(

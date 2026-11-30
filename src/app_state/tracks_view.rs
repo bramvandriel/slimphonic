@@ -24,6 +24,10 @@ pub(crate) struct TracksView {
     pub(crate) follow_animation: Option<app_follow::FollowAnimation>,
     /// The clips the edge trim in progress moves (`SlimphonicApp::trim_clips`).
     pub(crate) clip_trim: Option<crate::app_clips::ClipTrimPlan>,
+    /// The active tool of the Tracks header's pills (keys 1 / 2 / 3). Not saved.
+    pub(crate) tool: crate::ui::widgets::EditTool,
+    /// The lanes' left edge as of the last drawn frame, where the header's pills start.
+    pub(crate) lanes_left: Option<f32>,
 }
 
 impl TracksView {
@@ -38,6 +42,8 @@ impl TracksView {
             follow: app_follow::FollowMode::Off,
             follow_animation: None,
             clip_trim: None,
+            tool: Default::default(),
+            lanes_left: None,
         }
     }
 }

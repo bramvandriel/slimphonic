@@ -14,7 +14,7 @@ fn cutting(h: &mut Harness) -> MidiClip {
     let mut clip = MidiClip::new(1, "Cut".to_string());
     *clip.notes = vec![note(1, 64, 0.0, 2.0)];
     clip.next_note_id = 100;
-    h.mode = PianoRollMode::Cut;
+    h.mode = EditTool::Cut;
     h.frame(&mut clip, Vec::new());
     h.frame(&mut clip, Vec::new());
     clip
@@ -345,7 +345,7 @@ fn a_right_click_in_cut_opens_no_menu_where_right_click_opens_one() {
     crate::controls::with_scheme(scheme, || {
         let mut h = Harness::new();
         let mut clip = cutting(&mut h);
-        h.mode = PianoRollMode::Edit;
+        h.mode = EditTool::Edit;
         let p = at(&h, &clip, 1.55, 64);
         right_click(&mut h, &mut clip, p);
         assert!(any_text(&h, "Delete note"), "Edit's menu, for contrast");
@@ -353,7 +353,7 @@ fn a_right_click_in_cut_opens_no_menu_where_right_click_opens_one() {
         // The closed menu's area still takes the pointer for a frame.
         h.frame(&mut clip, Vec::new());
         assert!(!any_text(&h, "Delete note"), "Escape closed it");
-        h.mode = PianoRollMode::Cut;
+        h.mode = EditTool::Cut;
         right_click(&mut h, &mut clip, p);
         h.frame(&mut clip, Vec::new());
         assert!(!any_text(&h, "Delete note"));
@@ -404,7 +404,7 @@ fn hovering_a_note_in_cut_shows_where_the_cut_would_fall() {
             .any(|(lx, top, bottom)| (lx - x).abs() < 0.01 && (bottom - top - ROW_H).abs() < 0.01),
         "{lines:?} at {x}"
     );
-    h.mode = PianoRollMode::Edit;
+    h.mode = EditTool::Edit;
     h.frame(&mut clip, vec![egui::Event::PointerMoved(over)]);
     assert!(cut_lines(&h).is_empty(), "only in Cut");
 }

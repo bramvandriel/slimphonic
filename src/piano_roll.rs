@@ -1,6 +1,6 @@
 use crate::span_edit::SnapGrid;
 use crate::time_signature::TimeSignature;
-use crate::ui::icons;
+use crate::ui::widgets::EditTool;
 use std::collections::HashSet;
 
 mod edit_ops;
@@ -135,59 +135,14 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     ("Help", &[("F1", "Show/hide this shortcut list"), ("Esc", "Close this shortcut list")]),
 ];
 
-/// What a drag on the note grid's empty space does and, in Cut, what a click or a drag on a
-/// note does. Not saved: every piano roll opens in Edit.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum PianoRollMode {
-    /// A drag on empty space draws a selection box.
-    #[default]
-    Edit,
-    /// A drag on empty space lays notes back to back (`edit_ops::paint_slots`).
-    Paint,
-    /// A click splits a note (`edit_ops::cut_notes`), a drag draws a cut line.
-    Cut,
-}
-
-impl PianoRollMode {
-    /// The toolbar's order, which is also the number keys' (1, 2, 3).
-    pub(crate) const ALL: [PianoRollMode; 3] = [
-        PianoRollMode::Edit,
-        PianoRollMode::Paint,
-        PianoRollMode::Cut,
-    ];
-
-    /// The glyph on the mode's pill (Bram, 2026-11-14: a pen, a brush, a knife); the hover
-    /// text names the mode.
-    fn icon(self) -> icons::PaintedIcon {
-        match self {
-            PianoRollMode::Edit => icons::PaintedIcon::Pen,
-            PianoRollMode::Paint => icons::PaintedIcon::Brush,
-            PianoRollMode::Cut => icons::PaintedIcon::Knife,
-        }
-    }
-
-    fn key(self) -> egui::Key {
-        match self {
-            PianoRollMode::Edit => egui::Key::Num1,
-            PianoRollMode::Paint => egui::Key::Num2,
-            PianoRollMode::Cut => egui::Key::Num3,
-        }
-    }
-
-    fn hover_text(self) -> &'static str {
-        match self {
-            PianoRollMode::Edit => "Edit (1): a drag on empty space selects the notes it boxes",
-            PianoRollMode::Paint => {
-                "Paint (2): a drag on empty space lays notes back to back with the length and \
-                 velocity of the last clicked or edited note"
-            }
-            PianoRollMode::Cut => {
-                "Cut (3): a click splits a note at the pointer, a right-click also deletes the \
-                 shorter part; a drag up or down cuts every note the line crosses"
-            }
-        }
-    }
-}
+/// The piano roll's hover texts for the shared tool pills (`widgets::EditTool`), in its order.
+const TOOL_HOVERS: [&str; 3] = [
+    "Edit (1): a drag on empty space selects the notes it boxes",
+    "Paint (2): a drag on empty space lays notes back to back with the length and velocity of \
+     the last clicked or edited note",
+    "Cut (3): a click splits a note at the pointer, a right-click also deletes the shorter \
+     part; a drag up or down cuts every note the line crosses",
+];
 
 /// The F1 shortcut help from `SHORTCUTS`, the window every editor shares
 /// (`widgets::shortcuts_window`).
@@ -688,7 +643,7 @@ fn draw_toolbar(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,
     snap_enabled: &mut bool,
-    mode: &mut PianoRollMode,
+    mode: &mut EditTool,
     note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
 ) -> Option<Tool> {
     let shown = shown_pitch_view(clip, note_name_overrides);
@@ -715,7 +670,13 @@ fn draw_toolbar(
             crate::edit_history::note_view_change();
         }
         ui.separator();
-        draw_mode_pills(ui, mode);
+        let pills = crate::ui::widgets::tool_pills(ui, mode, TOOL_HOVERS);
+        #[cfg(test)]
+        for (t, rect) in EditTool::ALL.into_iter().zip(pills) {
+            performance_pane::GEOMETRY.note(ui.ctx(), format!("mode_{t:?}"), rect);
+        }
+        #[cfg(not(test))]
+        let _ = pills;
         ui.separator();
         // The same Grid/Snap controls as the automation editor (`grid_snap_controls`).
         #[cfg_attr(not(test), allow(unused_variables))] // its rect is for the tests
@@ -768,41 +729,6 @@ fn draw_toolbar(
     tool
 }
 
-/// One glyph pill per mode, the current one lit, side by side as one group. Each is as wide
-/// as the Top menu's keyboard toggle, the other glyph pill of the chrome.
-fn draw_mode_pills(ui: &mut egui::Ui, mode: &mut PianoRollMode) {
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let height = ui.spacing().interact_size.y;
-        let size = egui::vec2(
-            crate::ui::widgets::pill_width(ui, icons::KEYBOARD_SLOT),
-            height,
-        );
-        let accent = crate::theme::palette().daw_accent;
-        for m in PianoRollMode::ALL {
-            let pill = crate::ui::widgets::pill_painted(
-                ui,
-                size,
-                *mode == m,
-                accent,
-                true,
-                |painter, rect, color| {
-                    let glyph = egui::Rect::from_center_size(
-                        rect.center(),
-                        egui::Vec2::splat(height - 4.0),
-                    );
-                    icons::paint_icon(painter, glyph, m.icon(), color);
-                },
-            );
-            #[cfg(test)]
-            performance_pane::GEOMETRY.note(ui.ctx(), format!("mode_{m:?}"), pill.rect);
-            if pill.on_hover_text(m.hover_text()).clicked() {
-                *mode = m;
-            }
-        }
-    });
-}
-
 /// The editing shortcuts that act on the selection without the mouse:
 /// select all, delete, copy/cut/paste, duplicate, quantize, glue,
 /// legato, chop, ghost toggle, and arrow-key pitch/time nudges (which
@@ -812,7 +738,7 @@ fn handle_edit_shortcuts(
     ui: &mut egui::Ui,
     axis: PitchAxis,
     clip: &mut MidiClip,
-    mode: &mut PianoRollMode,
+    mode: &mut EditTool,
     meter: TimeSignature,
     now: f64,
     sounding: &mut Vec<u8>,
@@ -839,12 +765,7 @@ fn handle_edit_shortcuts(
         ..
     } = clip;
     // The number row picks the mode; the computer keyboard plays only the letter rows.
-    let picked = ui.input(|i| {
-        let plain = !i.modifiers.command && !i.modifiers.alt && !i.modifiers.shift;
-        PianoRollMode::ALL
-            .into_iter()
-            .find(|m| plain && i.key_pressed(m.key()))
-    });
+    let picked = EditTool::pressed(ui.ctx());
     if let Some(m) = picked {
         *mode = m;
     }
@@ -1251,7 +1172,7 @@ struct NoteGridCtx<'a> {
     loop_start: f32,
     loop_end: f32,
     snap_enabled: &'a mut bool,
-    mode: PianoRollMode,
+    mode: EditTool,
     /// A value drag switches it to the lane of the value it changes.
     lower_lane: &'a mut LowerLane,
     content_width: f32,
@@ -1641,7 +1562,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             .flatten(),
         Some(DragState::Resize { .. })
     );
-    let near_resize_edge = if mode == PianoRollMode::Cut {
+    let near_resize_edge = if mode == EditTool::Cut {
         false
     } else if response.dragged() && active_kind_is_resize {
         true
@@ -1681,7 +1602,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         );
     };
     let mods = ui.input(|i| i.modifiers);
-    if mode == PianoRollMode::Cut && !response.dragged() {
+    if mode == EditTool::Cut && !response.dragged() {
         let hovered = response
             .hover_pos()
             .filter(|p| p.x >= grid_rect.left())
@@ -1698,12 +1619,12 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     // right button does there); a middle-button drag is reserved for panning.
     let primary_drag = ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
     let secondary_cut_drag =
-        mode == PianoRollMode::Cut && response.drag_started_by(egui::PointerButton::Secondary);
+        mode == EditTool::Cut && response.drag_started_by(egui::PointerButton::Secondary);
     if response.drag_started() && (primary_drag || secondary_cut_drag) {
         if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
             // A press on the key column or on a locked line starts no gesture.
             let in_grid = pos.x >= grid_rect.left() && !swallowed(pos, notes);
-            if in_grid && mode == PianoRollMode::Cut {
+            if in_grid && mode == EditTool::Cut {
                 // On a note or on empty space alike: nothing moves, the line is cut on release.
                 select_box.cancel(ui.ctx());
                 let state = DragState::Cut {
@@ -1797,7 +1718,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     };
                     ui.memory_mut(|m| m.data.insert_temp(drag_id, Some(state)));
                     select_box.cancel(ui.ctx());
-                } else if mode == PianoRollMode::Paint {
+                } else if mode == EditTool::Paint {
                     // Empty space in Paint: the first note where a click would place it, on the
                     // pressed row, the whole drag one undo step that also drops the selection.
                     // A drag paints at once even with a selection: unlike a click it is a
@@ -2257,7 +2178,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     // In Cut a click on a note cuts it (and every selected note there when it is selected), on
     // every grid line to its end with the cut-repeat modifier; a right-click also drops each
     // shorter part, unless repeating. A click on empty space does nothing.
-    let cut_click = (mode == PianoRollMode::Cut)
+    let cut_click = (mode == EditTool::Cut)
         .then(|| {
             let secondary = response.secondary_clicked();
             (response.clicked() || secondary).then_some(secondary)
@@ -2387,7 +2308,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     let mut erase_pushed =
         !secondary_pressed_now && ui.data(|d| d.get_temp::<bool>(erase_id)).unwrap_or(false);
     // In Cut the right button is Cut's own.
-    let pointer_pos = pointer_pos.filter(|_| mode != PianoRollMode::Cut);
+    let pointer_pos = pointer_pos.filter(|_| mode != EditTool::Cut);
     // Not through a layer above the grid (the performance pane, a popup).
     if let Some(pos) =
         pointer_pos.filter(|p| ui.rect_contains_pointer(full_rect) && !swallowed(*p, notes))
@@ -3429,8 +3350,8 @@ pub fn draw_panel(
     // The same persistent Snap toggle as the main timeline, by mutable
     // reference so the toolbar button flips the shared state.
     snap_enabled: &mut bool,
-    // This window's mode (`PianoRollMode`), kept by the caller per open window.
-    mode: &mut PianoRollMode,
+    // This window's mode (`EditTool`), kept by the caller per open window.
+    mode: &mut EditTool,
     is_note_active: impl Fn(u8) -> bool,
     mut preview_note_on: impl FnMut(u8, u8),
     mut preview_note_off: impl FnMut(u8),

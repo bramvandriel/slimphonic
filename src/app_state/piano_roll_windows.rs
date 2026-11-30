@@ -2,7 +2,7 @@
 //! key-column key the mouse holds and the editing mode. Never saved, never undone.
 
 use crate::audio::TrackHandle;
-use crate::piano_roll::PianoRollMode;
+use crate::ui::widgets::EditTool;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -13,5 +13,5 @@ pub(crate) struct PianoRollWindows {
     pub(crate) keys_held: HashMap<u64, (Vec<Arc<TrackHandle>>, u8)>,
     /// Each window's mode; a window without an entry is in Edit, so a closed window's entry
     /// is dropped and it opens in Edit again.
-    pub(crate) modes: HashMap<u64, PianoRollMode>,
+    pub(crate) modes: HashMap<u64, EditTool>,
 }

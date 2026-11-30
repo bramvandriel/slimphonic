@@ -33,6 +33,7 @@ mod drag_field;
 #[cfg(test)]
 mod drag_field_tests;
 mod dynamics;
+mod edit_tool;
 mod envelope_edit;
 mod file_drop;
 mod form_row;
@@ -73,6 +74,7 @@ pub(crate) use callout::*;
 pub(crate) use control_widgets::*;
 pub(crate) use drag_field::{fine_scale, DragField};
 pub(crate) use dynamics::*;
+pub(crate) use edit_tool::*;
 pub(crate) use envelope_edit::*;
 pub(crate) use file_drop::*;
 pub(crate) use form_row::*;

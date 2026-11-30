@@ -154,7 +154,7 @@ impl PianoRollRig {
                         None,
                         crate::computer_keyboard::DEFAULT_KEY,
                         &mut snap_enabled,
-                        &mut crate::piano_roll::PianoRollMode::Edit,
+                        &mut crate::ui::widgets::EditTool::Edit,
                         |_note: u8| false,
                         |_pitch: u8, _vel: u8| {},
                         |_pitch: u8| {},

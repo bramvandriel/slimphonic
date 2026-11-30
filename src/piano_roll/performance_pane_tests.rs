@@ -1578,7 +1578,7 @@ fn a_click_on_a_note_under_the_pane_does_not_select_it_and_one_left_of_it_does()
 #[test]
 fn a_paint_drag_started_on_the_pane_paints_nothing_and_a_right_click_there_deletes_nothing() {
     let (mut h, mut clip, _, hidden) = a_note_each_side_of_the_pane();
-    h.mode = PianoRollMode::Paint;
+    h.mode = EditTool::Paint;
     let from = hidden + egui::vec2(0.0, 3.0 * ROW_H);
     super::pointer_and_key_tests::press_move_release(
         &mut h,
@@ -1587,7 +1587,7 @@ fn a_paint_drag_started_on_the_pane_paints_nothing_and_a_right_click_there_delet
         from + egui::vec2(40.0, 0.0),
     );
     assert_eq!(clip.notes.len(), 2, "nothing painted");
-    h.mode = PianoRollMode::Edit;
+    h.mode = EditTool::Edit;
     h.frame(
         &mut clip,
         vec![

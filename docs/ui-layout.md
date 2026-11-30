@@ -177,7 +177,7 @@ conversation, not ad hoc descriptions like "the left panel":
   shows every X11 window as accepting a file drag, so a drop there posts "Files can be dropped on the
   main window, a track's plugin window or a pad" once (`take_misdrop` in `update`) instead of
   vanishing. The drag cursor itself is not changed (that needs the XDND relay on those windows).
-- **Tracks** (`CentralPanel`, `ui/tracks.rs`) — the track list, top to
+- **Tracks** (`CentralPanel`, `ui/tracks.rs`) — the header has the Edit / Paint / Cut pills (`widgets::EditTool`, keys **1** / **2** / **3** when no field has the keyboard; `TracksView::tool`, not saved) with their left edge on the lanes' left edge (last frame's value); the track list, top to
   bottom, one row per `Track` regardless of `TrackKind` (see the root `CLAUDE.md`, "Core data-model patterns"). Per row, left to right: a gutter holding
   the hierarchy's indentation (`ui/tracks/indent.rs`: one narrow dark
   bar per level of `track_hierarchy::depth`, `INDENT_BAR_WIDTH` wide,
@@ -358,7 +358,7 @@ conversation, not ad hoc descriptions like "the left panel":
   **Piano roll modes.** The toolbar's **Edit**, **Paint** and **Cut** pills, first on the second row,
   each a glyph, not a word: a pen, a brush, a knife (`icons::PaintedIcon::Pen`/`Brush`/`Knife`
   through `widgets::pill_painted`, as wide as the Top menu's keyboard toggle; the hover names the
-  mode and its key) (`piano_roll::PianoRollMode`; keys **1**, **2** and **3**, not while the Clip name
+  mode and its key) (`widgets::EditTool`; keys **1**, **2** and **3**, not while the Clip name
   field has the keyboard). The mode is per open window
   (`app_state::PianoRollWindows`), not saved: every piano roll opens in Edit. In Edit and Paint it
   changes only what a primary drag on empty space does: in Edit it draws a selection box; in Paint it

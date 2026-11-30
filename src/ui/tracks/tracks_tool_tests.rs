@@ -1,0 +1,138 @@
+//! The Tracks header's Edit / Paint / Cut pills and their number keys.
+
+use super::central_panel_smoke_tests::{click_with, layout_at};
+use crate::ui::widgets::EditTool;
+use crate::SlimphonicApp;
+use eframe::egui;
+
+fn app_and_ctx() -> (SlimphonicApp, egui::Context) {
+    (
+        SlimphonicApp::new(crate::fonts::context(), None, None),
+        crate::fonts::context(),
+    )
+}
+
+/// One frame of the fixed keys with `key` pressed under `modifiers`, and a text field
+/// that has the keyboard when `typing`.
+fn press(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    key: egui::Key,
+    mods: egui::Modifiers,
+    typing: bool,
+) {
+    let mut text = String::new();
+    for first in [true, false] {
+        let events = if first {
+            Vec::new()
+        } else {
+            vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: mods,
+            }]
+        };
+        let input = egui::RawInput {
+            modifiers: mods,
+            events,
+            ..Default::default()
+        };
+        let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            if typing {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    let field = ui.text_edit_singleline(&mut text);
+                    if first {
+                        field.request_focus();
+                    }
+                });
+            }
+            app.handle_fixed_keys(ctx);
+        });
+    }
+}
+
+#[test]
+fn keys_123_switch_tracks_tool_not_while_typing() {
+    let (mut app, ctx) = app_and_ctx();
+    let none = egui::Modifiers::NONE;
+    assert_eq!(app.tracks_view.tool, EditTool::Edit);
+    press(&mut app, &ctx, egui::Key::Num2, none, false);
+    assert_eq!(app.tracks_view.tool, EditTool::Paint);
+    press(&mut app, &ctx, egui::Key::Num3, none, false);
+    assert_eq!(app.tracks_view.tool, EditTool::Cut);
+    press(&mut app, &ctx, egui::Key::Num1, none, true);
+    assert_eq!(app.tracks_view.tool, EditTool::Cut, "typing keeps the tool");
+    press(&mut app, &ctx, egui::Key::Num1, none, false);
+    assert_eq!(app.tracks_view.tool, EditTool::Edit);
+
+    let grid = app.grid_division;
+    press(
+        &mut app,
+        &ctx,
+        egui::Key::Num3,
+        egui::Modifiers::COMMAND,
+        false,
+    );
+    assert_eq!(
+        app.tracks_view.tool,
+        EditTool::Edit,
+        "Ctrl+3 is the grid's key"
+    );
+    assert_ne!(app.grid_division, grid, "Ctrl+3 still sets the grid");
+    // The piano roll's own mode is a separate state: the main window's key leaves it alone.
+    press(&mut app, &ctx, egui::Key::Num2, none, false);
+    assert!(app.piano_roll_windows.modes.is_empty());
+}
+
+/// Every filled rect of one frame's shapes.
+fn filled_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(egui::Rect, egui::Color32)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Color32)>) {
+        match shape {
+            egui::Shape::Rect(r) => out.push((r.rect, r.fill)),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+#[test]
+fn tracks_pills_sit_at_the_lanes_left_edge() {
+    let (mut app, ctx) = app_and_ctx();
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 700.0),
+        )),
+        ..Default::default()
+    };
+    let output = crate::headless_frame::run_frame(&ctx, input, |ui| app.draw_central_panel(ui));
+    let accent = crate::theme::palette().daw_accent;
+    let lit = filled_rects(&output.shapes)
+        .into_iter()
+        .find(|(rect, fill)| *fill == accent && rect.top() < probe.ruler.top())
+        .expect("the Edit pill is lit above the ruler")
+        .0;
+    assert!(
+        (lit.left() - probe.split_x).abs() <= 0.5,
+        "pill at {}, lanes at {}",
+        lit.left(),
+        probe.split_x
+    );
+    // The Paint pill is the next one, a gap of 2 px to the right.
+    let paint = egui::pos2(lit.right() + 2.0 + lit.width() / 2.0, lit.center().y);
+    click_with(
+        &mut app,
+        &ctx,
+        paint,
+        egui::PointerButton::Primary,
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(app.tracks_view.tool, EditTool::Paint);
+}

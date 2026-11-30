@@ -1020,12 +1020,39 @@ pub(crate) const MAIN_PANE_HEADER_TOP_PAD: f32 = 4.0;
 /// What `ui.separator()` allocates (egui's default), its line drawn in the middle.
 const SEPARATOR_SPACING: f32 = 6.0;
 
+/// What a main pane's header draws on the title's line: its left x and the drawing.
+pub(crate) type HeaderTrailing<'a> = (f32, &'a mut dyn FnMut(&mut egui::Ui));
+
 /// The heading every main pane starts with (Tracks, Mixer): the top pad, the title and the
 /// separator line under it. Returns the line's y. The Browser has no line but starts its
 /// tab strip at that same y (`main_pane_header_line_offset`), so they can't drift apart.
-pub(crate) fn main_pane_header(ui: &mut egui::Ui, title: &str) -> f32 {
+///
+/// `trailing` draws more on the title's line, its left edge at the given x (never over the title). It is laid out
+/// beside the title without growing the line, so the separator stays where the Browser expects.
+pub(crate) fn main_pane_header(
+    ui: &mut egui::Ui,
+    title: &str,
+    trailing: Option<HeaderTrailing<'_>>,
+) -> f32 {
     ui.add_space(MAIN_PANE_HEADER_TOP_PAD);
-    ui.strong(title);
+    let label = ui.strong(title).rect;
+    if let Some((x, draw)) = trailing {
+        let height = ui.spacing().interact_size.y;
+        let left = x.max(label.right() + ui.spacing().item_spacing.x);
+        let band = egui::Rect::from_min_max(
+            egui::pos2(left, label.center().y - height / 2.0),
+            egui::pos2(
+                ui.max_rect().right().max(left),
+                label.center().y + height / 2.0,
+            ),
+        );
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(band)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        draw(&mut child);
+    }
     ui.separator().rect.center().y
 }
 

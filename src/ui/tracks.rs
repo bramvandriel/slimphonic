@@ -103,6 +103,13 @@ pub(crate) fn tracks_timeline_bars(loop_bars: f32, song_bars: f32) -> f32 {
     (loop_bars + SCROLL_PAST_SONG_BARS).max(song_bars + OVERSCROLL_BARS)
 }
 
+/// The Tracks view's hover texts for the shared tool pills (`widgets::EditTool`), in its order.
+const TRACKS_TOOL_HOVERS: [&str; 3] = [
+    "Select, move and trim clips (1)",
+    "Drag on an empty lane to repeat the picked-up clip (2)",
+    "Click or drag a line to cut clips; right button also removes the shorter part (3)",
+];
+
 /// Last frame's measured Tracks-pane layout, for tests only.
 #[cfg(test)]
 #[derive(Clone)]
@@ -158,7 +165,17 @@ impl SlimphonicApp {
         let os_drag = self.take_os_file_drop(ctx);
 
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            super::widgets::main_pane_header(ui, "Tracks");
+            // The pills start at the lanes' left edge, which the ruler below fixes: last
+            // frame's value (the title's end on the very first frame).
+            let tool = &mut self.tracks_view.tool;
+            let mut pills = |ui: &mut egui::Ui| {
+                super::widgets::tool_pills(ui, tool, TRACKS_TOOL_HOVERS);
+            };
+            let trailing = Some((
+                self.tracks_view.lanes_left.unwrap_or(0.0),
+                &mut pills as &mut dyn FnMut(&mut egui::Ui),
+            ));
+            super::widgets::main_pane_header(ui, "Tracks", trailing);
 
             // The precision modifier (`controls`, Shift by default) bypasses
             // grid snapping, read every frame so it toggles live mid-drag.
@@ -519,6 +536,7 @@ impl SlimphonicApp {
                         }
                         let split_x = ruler.left();
                         header_split_x = Some(split_x);
+                        self.tracks_view.lanes_left = Some(split_x);
                         #[cfg(test)]
                         {
                             layout_probe.ruler = ruler;
@@ -1102,3 +1120,6 @@ mod automation_lane_gestures_tests;
 
 #[cfg(test)]
 mod tempo_row_tests;
+
+#[cfg(test)]
+mod tracks_tool_tests;

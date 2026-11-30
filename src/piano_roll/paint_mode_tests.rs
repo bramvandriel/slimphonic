@@ -8,6 +8,7 @@ use super::pointer_and_key_tests::{
 };
 use super::*;
 use crate::edit_history::UndoStep;
+use crate::ui::icons;
 
 /// A clip with one note of pitch 64 at beat 0, half a beat long at velocity 70, drawn once.
 fn clip_with_a_short_quiet_note(h: &mut Harness) -> MidiClip {
@@ -73,7 +74,7 @@ fn painting_with_a_selection(h: &mut Harness) -> MidiClip {
     let on_note = at(h, &clip, 0.25, 64);
     click(h, &mut clip, on_note);
     assert_eq!(clip.selected_notes.len(), 1);
-    h.mode = PianoRollMode::Paint;
+    h.mode = EditTool::Paint;
     clip
 }
 
@@ -87,13 +88,13 @@ fn painting(h: &mut Harness) -> MidiClip {
 #[test]
 fn the_piano_roll_opens_in_edit_and_two_switches_to_paint_and_one_back() {
     let mut h = Harness::new();
-    assert_eq!(h.mode, PianoRollMode::Edit);
+    assert_eq!(h.mode, EditTool::Edit);
     let mut clip = MidiClip::new(1, "Keys".to_string());
     h.frame(&mut clip, Vec::new());
     h.frame(&mut clip, vec![key(egui::Key::Num2)]);
-    assert_eq!(h.mode, PianoRollMode::Paint);
+    assert_eq!(h.mode, EditTool::Paint);
     h.frame(&mut clip, vec![key(egui::Key::Num1)]);
-    assert_eq!(h.mode, PianoRollMode::Edit);
+    assert_eq!(h.mode, EditTool::Edit);
 }
 
 #[test]
@@ -102,7 +103,7 @@ fn three_switches_to_cut() {
     let mut clip = MidiClip::new(1, "Keys".to_string());
     h.frame(&mut clip, Vec::new());
     h.frame(&mut clip, vec![key(egui::Key::Num3)]);
-    assert_eq!(h.mode, PianoRollMode::Cut);
+    assert_eq!(h.mode, EditTool::Cut);
 }
 
 #[test]
@@ -112,7 +113,7 @@ fn the_number_keys_leave_the_mode_alone_while_the_name_field_has_the_keyboard() 
     clip.name_needs_focus = true;
     h.frame(&mut clip, Vec::new());
     h.frame(&mut clip, vec![key(egui::Key::Num2)]);
-    assert_eq!(h.mode, PianoRollMode::Edit);
+    assert_eq!(h.mode, EditTool::Edit);
 }
 
 #[test]
@@ -121,9 +122,9 @@ fn clicking_each_mode_pill_switches_to_its_mode() {
     let mut clip = MidiClip::new(1, "Pills".to_string());
     h.frame(&mut clip, Vec::new());
     for (pill, mode) in [
-        ("mode_Paint", PianoRollMode::Paint),
-        ("mode_Cut", PianoRollMode::Cut),
-        ("mode_Edit", PianoRollMode::Edit),
+        ("mode_Paint", EditTool::Paint),
+        ("mode_Cut", EditTool::Cut),
+        ("mode_Edit", EditTool::Edit),
     ] {
         let at = GEOMETRY.get(&h.ctx, pill).center();
         click(&mut h, &mut clip, at);
@@ -333,7 +334,7 @@ fn each_mode_pill_paints_its_own_glyph_and_no_text() {
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     let mut clip = MidiClip::new(1, "Pills".to_string());
     h.frame(&mut clip, Vec::new());
-    let glyphs: Vec<_> = PianoRollMode::ALL
+    let glyphs: Vec<_> = EditTool::ALL
         .iter()
         .map(|m| {
             let pill = GEOMETRY.get(&h.ctx, &format!("mode_{m:?}"));
@@ -359,10 +360,10 @@ fn the_selected_modes_pill_is_lit_and_the_others_are_not() {
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     let mut clip = MidiClip::new(1, "Pills".to_string());
     let accent = crate::theme::palette().daw_accent;
-    for selected in PianoRollMode::ALL {
+    for selected in EditTool::ALL {
         h.mode = selected;
         h.frame(&mut clip, Vec::new());
-        for m in PianoRollMode::ALL {
+        for m in EditTool::ALL {
             let pill = GEOMETRY.get(&h.ctx, &format!("mode_{m:?}"));
             let face = shapes_in(&h, pill)
                 .into_iter()
@@ -387,7 +388,7 @@ fn hovering_a_mode_pill_names_the_mode_and_its_key() {
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     let mut clip = MidiClip::new(1, "Pills".to_string());
     h.frame(&mut clip, Vec::new());
-    for (m, name) in PianoRollMode::ALL
+    for (m, name) in EditTool::ALL
         .into_iter()
         .zip(["Edit (1)", "Paint (2)", "Cut (3)"])
     {
@@ -406,7 +407,7 @@ fn hovering_a_mode_pill_names_the_mode_and_its_key() {
 fn in_edit_a_drag_on_empty_space_still_box_selects() {
     let mut h = Harness::new();
     let mut clip = two_clicked_notes(&mut h);
-    assert_eq!(h.mode, PianoRollMode::Edit);
+    assert_eq!(h.mode, EditTool::Edit);
     press_move_release(
         &mut h,
         &mut clip,
@@ -705,7 +706,7 @@ fn a_velocity_drag_sets_the_velocity_the_next_painted_note_gets() {
     let velocity = clip.notes[0].velocity;
     assert!(velocity > 70, "the drag raised it: {velocity}");
     assert_eq!(clip.default_velocity, velocity);
-    h.mode = PianoRollMode::Paint;
+    h.mode = EditTool::Paint;
     let p = at(&h, &clip, 2.05, 66);
     click(&mut h, &mut clip, p);
     assert_eq!(row(&clip, 66)[0].2, velocity);

@@ -95,7 +95,7 @@ fn a_click_on_a_locked_note_selects_nothing_places_nothing_and_keeps_the_selecti
 #[test]
 fn a_paint_drag_started_on_a_locked_note_paints_nothing_but_one_on_empty_space_does() {
     let (mut h, mut clip) = scale_note_and_locked_note();
-    h.mode = PianoRollMode::Paint;
+    h.mode = EditTool::Paint;
     let path = [
         at(&h, &clip, 2.5, LOCKED_C_SHARP),
         at(&h, &clip, 3.5, LOCKED_C_SHARP),
@@ -134,7 +134,7 @@ fn a_rubber_band_over_a_locked_note_selects_only_the_editable_ones() {
 #[test]
 fn cuts_click_and_line_leave_a_locked_note_whole() {
     let (mut h, mut clip) = scale_note_and_locked_note();
-    h.mode = PianoRollMode::Cut;
+    h.mode = EditTool::Cut;
     click_on(&mut h, &mut clip, 3.0, LOCKED_C_SHARP);
     assert_eq!(clip.notes.len(), 2, "the click cut nothing");
     // A line across the E row and the C sharp line: only the E is cut.
