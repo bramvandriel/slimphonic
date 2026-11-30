@@ -309,7 +309,8 @@ impl SlimphonicApp {
                     .collect();
             // Field borrows (not `self.clip_libraries()`), so it can live
             // through the `self.tracks.iter_mut()` row loop below.
-            let cutting = self.tracks_view.tool == super::widgets::EditTool::Cut;
+            let tool = self.tracks_view.tool;
+            let cutting = tool == super::widgets::EditTool::Cut;
             let eraser_stroke = self.eraser_stroke.filter(|_| !cutting);
             let eraser_click = self.eraser_stroke_is_click();
             let eraser_first_frame = self.eraser_stroke_is_first();
@@ -618,6 +619,7 @@ impl SlimphonicApp {
                             row_height: config.standard_height,
                             layout_config: config,
                             select_box,
+                            tool,
                             actions: &mut actions,
                         };
                         // Every row's place comes from the one layout pass the
@@ -1143,5 +1145,8 @@ mod tempo_row_tests;
 
 #[cfg(test)]
 mod cut_tool_tests;
+
+#[cfg(test)]
+mod paint_tool_tests;
 #[cfg(test)]
 mod tracks_tool_tests;

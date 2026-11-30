@@ -1,5 +1,6 @@
 //! What a press, drag and release on a track's lane does: clicks, the eraser, clip/fade/stretch drags, the hover cursor.
 
+use super::actions::StampAction;
 use super::fade_handles::{
     bend_tension, covered_strip_at, drag_status, dragged_fade_secs_on_map, gain_delta_db, hit_fade,
     hit_gain, hit_stretch, set_manual_secs, FadeDrag, FadeEdit, FadeEditKind, FadeGrab,
@@ -8,7 +9,8 @@ use super::fade_handles::{
 use super::row::{selection_click, RowCtx};
 use super::stretch_grips::{self, StretchDrag};
 use super::*;
-use crate::app_clips::{ClipTrim, TrimPointer};
+use crate::app_clips::{ClipTrim, LoadedClip, TrimPointer};
+use crate::edit_history::GestureEdge;
 use crate::lane_owner::LaneOwner;
 
 /// The `ui.memory()` keys a lane's gestures remember a press under, so a
@@ -489,10 +491,10 @@ pub(super) fn lane_clicks(
             });
         match strip.or_else(|| beat.and_then(|beat| row.libs.hit(track, lane_kind, beat))) {
             Some((instance_id, clip)) => {
-                *row.loaded_clip = Some(crate::app_clips::LoadedClip {
+                *row.loaded_clip = Some(LoadedClip::from_placement(
                     clip,
-                    copy: track.clip_instance_copy(lane_kind, instance_id),
-                });
+                    track.clip_instance_copy(lane_kind, instance_id),
+                ));
                 row.actions.clip_click = Some(clip_click(
                     ui,
                     SelectionOwner::Track(track.id),
@@ -503,10 +505,8 @@ pub(super) fn lane_clicks(
             }
             None => {
                 row.selected_instance.clear();
-                if let (Some(loaded), Some(beat)) = (row.loaded_clip.clone(), beat) {
-                    if loaded.clip.kind() == lane_kind && can_place_here {
-                        row.actions.place_loaded_at = Some((i, beat, loaded));
-                    }
+                if let Some(beat) = beat {
+                    stamp_click(i, track, can_place_here, beat, row);
                 }
                 if ui.input(|inp| inp.modifiers.is_none()) {
                     row.actions.browser_tab = Some(crate::ui::LeftTab::Clips);
@@ -613,6 +613,117 @@ pub(super) fn lane_eraser(i: usize, track: &Track, lane_rect: egui::Rect, row: &
             });
         }
     }
+}
+
+/// The Status bar's word when Paint has nothing picked up.
+const PICK_UP_HINT: &str = "Click a clip first to pick it up";
+
+/// The loaded clip, when this lane takes it.
+fn stampable(lane_kind: ClipKind, can_place: bool, row: &RowCtx<'_>) -> Option<LoadedClip> {
+    row.loaded_clip
+        .clone()
+        .filter(|l| l.clip.kind() == lane_kind && can_place)
+}
+
+/// Every placement's `(start, length)` on the lane: what a Paint slot may not overlap.
+fn lane_spans(track: &Track, row: &RowCtx<'_>) -> Vec<(f32, f32)> {
+    let kind = track.lane_clip_kind();
+    track
+        .clip_ids(kind)
+        .into_iter()
+        .filter_map(|id| row.libs.span(track, kind, id))
+        .collect()
+}
+
+/// A Paint run for `loaded` whose first copy starts under the pointer at `beat`, with the copy's
+/// offset from the grid kept and the step fixed now (`clip_placement::stamp_step`).
+fn paint_run_at(loaded: &LoadedClip, beat: f32, row: &RowCtx<'_>) -> crate::span_edit::PaintRun {
+    let (grid, snap) = (row.snap_grid(), row.effective_snap);
+    let first = crate::clip_placement::stamped_start(beat, loaded.copy.start_beat(), grid, snap);
+    let length = loaded.copy.drawn_length(row.libs);
+    crate::span_edit::PaintRun::new(
+        first,
+        crate::clip_placement::stamp_step(first, length, grid, snap),
+    )
+}
+
+/// The starts of the slots a Paint drag newly reaches with the pointer at `beat`, those that
+/// overlap a placement of `spans` left out (visited all the same).
+fn stamp_slots(run: &mut crate::span_edit::PaintRun, beat: f32, spans: &[(f32, f32)]) -> Vec<f32> {
+    run.reach(beat, (0.0, f32::MAX), spans)
+        .into_iter()
+        .filter(|s| s.paint)
+        .map(|s| s.start)
+        .collect()
+}
+
+/// A click on empty lane space: the loaded clip is stamped there at the offset the picked-up
+/// clip had from the grid (`stamped_start`). Edit stamps where it aimed, overlap or not; Paint
+/// is one slot of its run, so it skips an overlap, and with nothing picked up says how to.
+fn stamp_click(i: usize, track: &Track, can_place: bool, beat: f32, row: &mut RowCtx<'_>) {
+    let paint = row.tool == crate::ui::widgets::EditTool::Paint;
+    let Some(loaded) = stampable(track.lane_clip_kind(), can_place, row) else {
+        if paint && row.loaded_clip.is_none() {
+            row.actions.fade_status = Some(PICK_UP_HINT.to_string());
+        }
+        return;
+    };
+    let mut run = paint_run_at(&loaded, beat, row);
+    let first = run.first;
+    let starts = if paint {
+        stamp_slots(&mut run, first, &lane_spans(track, row))
+    } else {
+        vec![first]
+    };
+    row.actions.stamp = Some(StampAction {
+        track_idx: i,
+        loaded,
+        starts,
+        edge: GestureEdge::Instant,
+    });
+}
+
+/// Where a Paint drag's slots are remembered between frames, per lane.
+fn paint_run_id(ui: &egui::Ui, i: usize) -> egui::Id {
+    ui.id().with(("tracks_paint_run", i))
+}
+
+/// A drag that starts on empty lane space: Edit and Cut arm the rubber band; Paint, with a
+/// clip loaded that this lane takes, stamps it at the press and keeps stamping on this lane
+/// (`paint_drag_continue`). A press that stamps nothing still opens (and so ends the gesture
+/// before it) so the drag's later frames never fold into an older undo step.
+fn empty_press(
+    ui: &egui::Ui,
+    i: usize,
+    track: &Track,
+    lane_rect: egui::Rect,
+    pos: egui::Pos2,
+    row: &mut RowCtx<'_>,
+) {
+    let run_id = paint_run_id(ui, i);
+    // A run a missed release left behind must not stamp later.
+    ui.memory_mut(|m| m.data.remove::<crate::span_edit::PaintRun>(run_id));
+    if row.tool != crate::ui::widgets::EditTool::Paint {
+        row.select_box.press(ui.ctx(), pos);
+        return;
+    }
+    let Some(loaded) = stampable(track.lane_clip_kind(), can_place_new_clip(track, row), row)
+    else {
+        if row.loaded_clip.is_none() {
+            row.actions.fade_status = Some(PICK_UP_HINT.to_string());
+        }
+        return;
+    };
+    let mut run = paint_run_at(&loaded, row.view.x_to_beat(lane_rect, pos.x), row);
+    let first = run.first;
+    let starts = stamp_slots(&mut run, first, &lane_spans(track, row));
+    ui.memory_mut(|m| m.data.insert_temp(run_id, run));
+    row.actions.stamp = Some(StampAction {
+        track_idx: i,
+        loaded,
+        starts,
+        edge: GestureEdge::Begin,
+    });
 }
 
 /// A primary-button drag starting on a Sample or MIDI lane: classify the press once (fade
@@ -743,7 +854,7 @@ pub(super) fn lane_drag_start(
             // reorder grab lives on the header side only.
             None => {
                 if let Some(press) = press_pos {
-                    row.select_box.press(ui.ctx(), press);
+                    empty_press(ui, i, track, lane_rect, press, row);
                 }
                 None
             }
@@ -831,7 +942,7 @@ pub(super) fn automation_lane(
             }
             LaneAction::Erase(hit) => row.actions.eraser_hits.push(hit),
             LaneAction::PointMenuOpened => row.actions.point_menu_opened = true,
-            LaneAction::EmptyPress { pos } => row.select_box.press(ui.ctx(), pos),
+            LaneAction::EmptyPress { pos } => empty_press(ui, i, track, lane_rect, pos, row),
             // The drop applies the move; only the press starts the drag.
             LaneAction::Body {
                 instance_id,
@@ -991,6 +1102,54 @@ fn stretch_drag_continue(
     painter.galley(at, galley, egui::Color32::WHITE);
 }
 
+/// A Paint drag's later frames, the release frame included (its last move still counts): the
+/// slots the pointer newly reached are stamped, on this lane only. The press frame stamped
+/// the first slot (`empty_press`).
+fn paint_drag_continue(
+    ui: &egui::Ui,
+    i: usize,
+    track: &Track,
+    lane_rect: egui::Rect,
+    lane_response: &egui::Response,
+    row: &mut RowCtx<'_>,
+) {
+    let primary = egui::PointerButton::Primary;
+    let stopped = lane_response.drag_stopped_by(primary);
+    if row.tool != crate::ui::widgets::EditTool::Paint
+        || !(lane_response.dragged_by(primary) || stopped)
+        || lane_response.drag_started_by(primary)
+    {
+        return;
+    }
+    let run_id = paint_run_id(ui, i);
+    let Some(mut run) = ui.memory(|m| m.data.get_temp::<crate::span_edit::PaintRun>(run_id)) else {
+        return;
+    };
+    let reached = row
+        .loaded_clip
+        .clone()
+        .zip(lane_response.interact_pointer_pos())
+        .map(|(loaded, pos)| {
+            let beat = row.view.x_to_beat(lane_rect, pos.x);
+            (loaded, stamp_slots(&mut run, beat, &lane_spans(track, row)))
+        });
+    ui.memory_mut(|m| {
+        if stopped {
+            m.data.remove::<crate::span_edit::PaintRun>(run_id);
+        } else {
+            m.data.insert_temp(run_id, run);
+        }
+    });
+    if let Some((loaded, starts)) = reached.filter(|(_, starts)| !starts.is_empty()) {
+        row.actions.stamp = Some(StampAction {
+            track_idx: i,
+            loaded,
+            starts,
+            edge: GestureEdge::Continue,
+        });
+    }
+}
+
 /// A primary-button drag in progress on a Sample or MIDI lane: a handle drag or an edge
 /// resize, per what the press grabbed (a body drag is carried by `row.dragging` instead).
 pub(super) fn lane_drag_continue(
@@ -1003,6 +1162,7 @@ pub(super) fn lane_drag_continue(
     row: &mut RowCtx<'_>,
 ) {
     let resize_id = ids.resize;
+    paint_drag_continue(ui, i, track, lane_rect, lane_response, row);
     if lane_response.dragged_by(egui::PointerButton::Primary) {
         if let Some(Some(instance_id)) =
             ui.memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))

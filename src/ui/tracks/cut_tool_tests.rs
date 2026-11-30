@@ -7,7 +7,7 @@ use crate::app_clips::SelectedClipInstance;
 use crate::ui::widgets::EditTool;
 use crate::InstrumentKind;
 
-const LEFT: egui::PointerButton = egui::PointerButton::Primary;
+pub(super) const LEFT: egui::PointerButton = egui::PointerButton::Primary;
 const RIGHT: egui::PointerButton = egui::PointerButton::Secondary;
 
 /// Three tracks with a 2-beat clip at beat 0 each (and `more` clips), Cut selected, laid out.
@@ -20,12 +20,17 @@ fn rig(placements: &[(usize, f32)]) -> (SlimphonicApp, egui::Context, Vec<Select
     (app, ctx, sels)
 }
 
-fn point(view: crate::ui::TimelineView, ctx: &egui::Context, row: usize, beat: f32) -> egui::Pos2 {
+pub(super) fn point(
+    view: crate::ui::TimelineView,
+    ctx: &egui::Context,
+    row: usize,
+    beat: f32,
+) -> egui::Pos2 {
     let probe = TracksLayoutProbe::last(ctx);
     super::central_panel_smoke_tests::lane_point(&view, &probe, row, beat)
 }
 
-fn frame(
+pub(super) fn frame(
     app: &mut SlimphonicApp,
     ctx: &egui::Context,
     time: f64,
@@ -50,7 +55,7 @@ fn frame(
 }
 
 /// Presses `button` at `a`, moves to `b` in steps and lets go there.
-fn press_drag(
+pub(super) fn press_drag(
     app: &mut SlimphonicApp,
     ctx: &egui::Context,
     (a, b): (egui::Pos2, egui::Pos2),
@@ -85,7 +90,7 @@ fn press_drag(
     frame(app, ctx, t0 + 0.7, mods, Vec::new());
 }
 
-fn press_at(
+pub(super) fn press_at(
     app: &mut SlimphonicApp,
     ctx: &egui::Context,
     p: egui::Pos2,
@@ -94,7 +99,7 @@ fn press_at(
     press_drag(app, ctx, (p, p), button, egui::Modifiers::NONE);
 }
 
-fn sorted_starts(app: &SlimphonicApp, row: usize) -> Vec<f32> {
+pub(super) fn sorted_starts(app: &SlimphonicApp, row: usize) -> Vec<f32> {
     let mut s = midi_starts(app, row);
     s.sort_by(f32::total_cmp);
     s

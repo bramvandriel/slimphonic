@@ -152,7 +152,7 @@ Paths are relative to `src/`.
 
 | File | Owns |
 |---|---|
-| `piano_roll/edit_ops.rs` | The piano roll's pure note operations (quantize, glue, legato, chop, paste, duplicate, shift, resize, placing a note, the paint drag's slots). |
+| `piano_roll/edit_ops.rs` | The piano roll's pure note operations (quantize, glue, legato, chop, paste, duplicate, shift, resize, placing a note, the paint drag's slots live in `span_edit::PaintRun`). |
 | `piano_roll/tests.rs` | Test-only: the piano roll's core helpers and editing behaviour. |
 | `piano_roll/pointer_and_key_tests.rs` | Test-only: piano roll pointer and key handling through a real frame, including the editor and loop rulers. |
 | `piano_roll/cut_mode_tests.rs` | Test-only: the piano roll's Cut mode through real frames: a click splits a note at the snapped beat, a right-click drops the shorter part, a selected note takes the selection along, the cut-repeat modifier, the cut line (both buttons), one undo step each, no menu or eraser, the hover line. |
@@ -252,6 +252,7 @@ Paths are relative to `src/`.
 | `ui/tracks/central_panel_smoke_tests/placements_and_menus.rs` | Test-only: placement delete/erase/menu gestures and the name menus. |
 | `ui/tracks/tempo_row_tests.rs` | Test-only: the tempo row through real frames: visibility, height buttons, alignment with the Mixer, double-click, Ctrl+drag, drops, the drawn lines. |
 | `ui/tracks/cut_tool_tests.rs` | Test-only: the Cut tool in the Tracks pane through real frames: the overlay taking the press (no rubber band, move, menu, eraser or stamp), a click at the snapped beat, a selected set, a drag across lanes (skipping 3 px rows, frozen tracks and the tempo row), the right button, cut-repeat, no undo step for an empty cut, Escape, Edit and Paint unchanged. |
+| `ui/tracks/paint_tool_tests.rs` | Test-only: the Paint tool in the Tracks pane through real frames: a drag stamping end to start (rightwards and leftwards, skipping an occupied slot, one undo step), a click and a press keeping the source's offset from the grid, a click stamping once, a fast drag filling every slot, a drag whose first slot is skipped as its own undo step, a one-bar clip on the bars of 7/8, snap off, an automation lane and a sample clip, the hint with nothing loaded (none for a clip of the wrong kind), Paint on a clip as Edit, copies sharing the library clip. |
 | `ui/tracks/tracks_tool_tests.rs` | Test-only: the Tracks header's tool pills (at the lanes' left edge, a click switches) and keys 1 / 2 / 3. |
 | `ui/tracks/automation_lane_gestures_tests.rs` | Test-only: the shared automation-lane gestures through real input, the piano roll's lane included (Ctrl+drag copy, trims, same actions as the Tracks lane). |
 | `ui/tracks/crossfade_drawing_tests.rs` | Test-only: the complement fade drawn under an overlapping clip. |

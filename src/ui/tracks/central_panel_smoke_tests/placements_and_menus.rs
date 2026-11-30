@@ -749,7 +749,7 @@ fn a_click_on_a_trimmed_placement_then_an_empty_lane_stamps_its_exact_form() {
     let (mut app, path) = populated_app();
     let ctx = crate::fonts::context();
     select_trimmed_midi_placement(&mut app, &ctx);
-    assert!(app.loaded_clip.as_ref().is_some_and(|l| l.copy.is_some()));
+    assert!(app.loaded_clip.is_some());
     // An empty stretch of the same lane, well right of the original.
     let probe = layout_at(&mut app, &ctx, 1200.0);
     let view = view_of(&app);

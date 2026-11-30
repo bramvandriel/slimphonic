@@ -428,18 +428,15 @@ enum DragState {
     Paint(PaintDrag),
 }
 
-/// A paint drag: notes `length` long from `first_start`, slot by slot as the pointer reaches
-/// them (`edit_ops::paint_slots`); its one undo step is taken at the press.
+/// A paint drag: notes laid back to back slot by slot as the pointer reaches them
+/// (`span_edit::PaintRun`); its one undo step is taken at the press.
 #[derive(Clone)]
 struct PaintDrag {
-    first_start: f32,
-    length: f32,
+    run: crate::span_edit::PaintRun,
     velocity: u8,
     /// The row the drag began on, where every note lands unless the paint-follow modifier
     /// is held.
     row: u8,
-    /// Every slot reached so far, painted or skipped, so none is filled later on another row.
-    visited: Vec<i32>,
 }
 
 impl PaintDrag {
@@ -459,28 +456,18 @@ impl PaintDrag {
             .filter(|n| n.note == row)
             .map(|n| (n.start_beat, n.length_beats))
             .collect();
-        let slots = paint_slots(
-            self.first_start,
-            self.length,
-            pointer_beat,
-            range,
-            &self.visited,
-            &row_notes,
-        );
+        let slots = self.run.reach(pointer_beat, range, &row_notes);
         let mut painted = false;
-        for slot in slots {
-            self.visited.push(slot.index);
-            if slot.paint {
-                place_note(
-                    notes,
-                    next_note_id,
-                    row,
-                    slot.start,
-                    self.length,
-                    self.velocity,
-                );
-                painted = true;
-            }
+        for slot in slots.into_iter().filter(|s| s.paint) {
+            place_note(
+                notes,
+                next_note_id,
+                row,
+                slot.start,
+                self.run.step,
+                self.velocity,
+            );
+            painted = true;
         }
         painted
     }
@@ -1747,11 +1734,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                         ui.memory_mut(|m| m.data.insert_temp(drag_id, Some(state)));
                     } else {
                         let mut paint = PaintDrag {
-                            first_start,
-                            length: *default_length,
+                            run: crate::span_edit::PaintRun::new(first_start, *default_length),
                             velocity: *default_velocity,
                             row,
-                            visited: Vec::new(),
                         };
                         if paint.paint_to(first_start, row, clip_range, notes, next_note_id) {
                             apply_preview(

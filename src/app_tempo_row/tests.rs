@@ -188,7 +188,12 @@ fn a_tempo_clip_dropped_on_a_lane_or_loaded_on_the_cursor_places_nothing() {
         tempo,
     )));
     let loaded = app.loaded_clip.clone().unwrap();
-    app.place_clip(track, loaded, 0.0, true);
+    app.stamp_clips(
+        track,
+        &loaded,
+        &[0.0],
+        crate::edit_history::GestureEdge::Instant,
+    );
     assert!(app.tracks[track].automation_instances.is_empty());
 }
 

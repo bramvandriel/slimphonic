@@ -129,6 +129,49 @@ pub(crate) fn snapped_place(beat: f32, grid: crate::span_edit::SnapGrid, snap: b
     crate::span_edit::snap_place(beat.max(0.0), grid, snap)
 }
 
+/// Where a stamped copy of a clip that starts at `source_start` lands when the pointer is at
+/// `pointer_beat`: the pointer's `snapped_place`, plus the source's signed offset from its
+/// nearest grid line under the grid now (a clip a sixteenth off the grid stamps a sixteenth
+/// off, early or late). Snap off: the pointer's own beat.
+pub(crate) fn stamped_start(
+    pointer_beat: f32,
+    source_start: f32,
+    grid: crate::span_edit::SnapGrid,
+    snap: bool,
+) -> f32 {
+    let place = snapped_place(pointer_beat, grid, snap);
+    if !snap {
+        return place;
+    }
+    let offset = source_start - crate::span_edit::snap(source_start, grid, true);
+    // Float noise on an on-grid source (a third of a beat, three times) is no offset.
+    if offset.abs() < 1e-4 {
+        place
+    } else {
+        place + offset
+    }
+}
+
+/// The distance between a Paint drag's slots for a clip `length` long whose first copy starts
+/// at `first`: to the next grid or bar line at or after that copy's end, so copies of a clip
+/// that fills a bar sit on the bars; the exact length with snap off.
+pub(crate) fn stamp_step(
+    first: f32,
+    length: f32,
+    grid: crate::span_edit::SnapGrid,
+    snap: bool,
+) -> f32 {
+    if !snap {
+        return length;
+    }
+    let (_, after) = crate::span_edit::lines_around(
+        f64::from(first + length - 1e-4),
+        f64::from(grid.step()),
+        grid.meter.quarters_per_bar(),
+    );
+    (after as f32 - first).max(grid.step())
+}
+
 /// Which edge a resize drag grabbed.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum InstanceDragKind {
@@ -413,6 +456,74 @@ pub(crate) fn resize_placement_on_map(
 #[cfg(test)]
 mod placement_tests {
     use super::*;
+
+    fn quarter_grid(division: u32) -> crate::span_edit::SnapGrid {
+        crate::span_edit::SnapGrid::new(division, crate::time_signature::TimeSignature::COMMON)
+    }
+
+    #[test]
+    fn stamped_start_of_an_on_grid_source_is_the_snapped_pointer() {
+        let grid = quarter_grid(4);
+        assert_eq!(stamped_start(3.1, 2.0, grid, true), 3.0);
+    }
+
+    #[test]
+    fn stamped_start_keeps_the_signed_offset_from_the_nearest_line() {
+        let grid = quarter_grid(1);
+        // After the line, before the next line, and past a line the pointer is aimed at.
+        assert_eq!(stamped_start(3.1, 2.25, grid, true), 3.25);
+        assert_eq!(stamped_start(5.0, 2.75, grid, true), 4.75);
+        assert_eq!(stamped_start(5.0, 3.25, grid, true), 5.25);
+    }
+
+    #[test]
+    fn a_source_on_a_beat_stamps_exactly_on_the_clicked_line_on_triplet_grids() {
+        for division in [3, 6, 12] {
+            let grid = quarter_grid(division);
+            for source in [1.0, 2.0, 3.0, 5.0, 6.0, 7.0] {
+                for line in [1.0, 2.0, 3.0, 5.0, 6.0, 7.0] {
+                    let got = stamped_start(line, source, grid, true);
+                    assert!(
+                        (got - line).abs() < 1e-5,
+                        "grid {division}, source {source}, line {line}: {got}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stamped_start_counts_offsets_from_the_bar_lines_of_seven_eight() {
+        let grid =
+            crate::span_edit::SnapGrid::new(1, crate::time_signature::TimeSignature::new(7, 8));
+        // 3.6 is a tenth past the 3.5 bar line; the copy lands a tenth past the next bar.
+        let got = stamped_start(7.0, 3.6, grid, true);
+        assert!((got - 7.1).abs() < 1e-5, "{got}");
+    }
+
+    #[test]
+    fn stamped_start_without_snap_is_the_pointer_beat() {
+        assert_eq!(stamped_start(3.1, 2.25, quarter_grid(4), false), 3.1);
+    }
+
+    #[test]
+    fn stamped_start_reads_the_grid_now_not_the_one_the_clip_was_cut_on() {
+        // 2.25 is on a division-4 line but a quarter off a whole-beat grid.
+        assert_eq!(stamped_start(3.0, 2.25, quarter_grid(4), true), 3.0);
+        assert_eq!(stamped_start(3.0, 2.25, quarter_grid(1), true), 3.25);
+    }
+
+    #[test]
+    fn the_stamp_step_runs_to_the_next_grid_or_bar_line() {
+        let seven_eight =
+            crate::span_edit::SnapGrid::new(1, crate::time_signature::TimeSignature::new(7, 8));
+        // A one-bar clip in 7/8 steps a bar, not a rounded-up beat count.
+        assert_eq!(stamp_step(0.0, 3.5, seven_eight, true), 3.5);
+        assert_eq!(stamp_step(0.0, 2.0, quarter_grid(4), true), 2.0);
+        assert_eq!(stamp_step(0.0, 2.1, quarter_grid(4), true), 2.25);
+        // Snap off: the exact length.
+        assert_eq!(stamp_step(0.1, 2.1, quarter_grid(4), false), 2.1);
+    }
 
     fn ramp_sample(start: f32, trim: f32, length: f32) -> crate::SampleClipInstance {
         let mut inst = crate::SampleClipInstance {

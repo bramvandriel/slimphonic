@@ -144,6 +144,8 @@ pub(super) struct RowCtx<'a> {
     pub layout_config: crate::settings::TrackLayoutConfig,
     /// The pane's one rubber-band box, armed by a drag from empty lane.
     pub select_box: crate::ui::SelectBox,
+    /// The Tracks view's tool: what a press on empty lane space does.
+    pub tool: crate::ui::widgets::EditTool,
     pub actions: &'a mut TracksPaneActions,
 }
 

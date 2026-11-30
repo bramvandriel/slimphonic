@@ -7,7 +7,7 @@
 //!
 //! Also the kind-agnostic layer the Tracks pane's lane clicks use:
 //! `ClipLibraries` (hit-test and name lookup for any `ClipKind`) and
-//! `place_clip`/`remove_clip_instance`/`finish_duplicate_clip_instance`,
+//! `stamp_clips`/`remove_clip_instance`/`finish_duplicate_clip_instance`,
 //! each one `match` that picks the kind's own entry point.
 
 use crate::app_state::new_id;
@@ -327,19 +327,26 @@ pub(crate) struct ClipTrimPlan {
     members: Vec<(LaneOwner, ClipKind, InstanceDragState)>,
 }
 
-/// The clip on the cursor: its library clip, plus the exact placement it
-/// was loaded from when a click on a placement loaded it (so the next
-/// stamp repeats that trim and pinned length). A load from the Browser
-/// has no placement, so `copy` is `None` and a stamp is the natural form.
+/// The clip on the cursor: its library clip, plus the placement a stamp repeats: the exact one
+/// a click on a placement loaded it from (its trim and pinned length), or, from the Browser,
+/// an untrimmed one that follows the clip.
 #[derive(Clone)]
 pub(crate) struct LoadedClip {
     pub clip: ClipRef,
-    pub copy: Option<ClipInstanceCopy>,
+    pub copy: ClipInstanceCopy,
 }
 
 impl LoadedClip {
     pub(crate) fn new(clip: ClipRef) -> Self {
-        Self { clip, copy: None }
+        Self {
+            clip,
+            copy: ClipInstanceCopy::fresh(clip),
+        }
+    }
+
+    /// `clip` loaded by a click on its placement `copy` (a vanished one loads the natural form).
+    pub(crate) fn from_placement(clip: ClipRef, copy: Option<ClipInstanceCopy>) -> Self {
+        copy.map_or_else(|| Self::new(clip), |copy| Self { clip, copy })
     }
 }
 
@@ -378,11 +385,38 @@ impl ClipInstanceCopy {
         }
     }
 
+    /// An untrimmed placement of `clip` at beat 0 that follows the clip's own length; the id
+    /// is the stamp's to set.
+    fn fresh(clip: ClipRef) -> Self {
+        let placement = crate::clip_placement::Placement::at(0.0);
+        match clip {
+            ClipRef::Midi(midi_id) => Self::Midi(MidiClipInstance {
+                id: 0,
+                midi_id,
+                placement,
+            }),
+            ClipRef::Sample(sample_id) => Self::Sample(SampleClipInstance {
+                id: 0,
+                sample_id,
+                placement,
+                fade_in: Default::default(),
+                fade_out: Default::default(),
+                gain_db: 0.0,
+                stretch: Default::default(),
+            }),
+            ClipRef::Automation(clip_id) => Self::Automation(AutomationClipInstance {
+                id: 0,
+                clip_id,
+                placement,
+            }),
+        }
+    }
+
     fn id(&self) -> u64 {
         self.as_placed().id()
     }
 
-    fn start_beat(&self) -> f32 {
+    pub(crate) fn start_beat(&self) -> f32 {
         self.as_placed().placement().start_beat
     }
 
@@ -392,7 +426,7 @@ impl ClipInstanceCopy {
     }
 
     /// The length the lane draws, in map beats.
-    fn drawn_length(&self, libs: &ClipLibraries) -> f32 {
+    pub(crate) fn drawn_length(&self, libs: &ClipLibraries) -> f32 {
         match self {
             Self::Midi(c) => c.effective_length(libs.midi, libs.beats_per_bar),
             Self::Sample(c) => c.length_beats(libs.sample, &libs.map),
@@ -603,48 +637,44 @@ impl SlimphonicApp {
         }
     }
 
-    /// Stamps another placement of `clip` on a track's lane at `beat`
-    /// (snapped unless `snap` is false); the clip stays loaded.
-    ///
-    /// A loaded clip that remembers its placement stamps that exact form
-    /// (trim and pinned length) as one undo step.
-    pub(crate) fn place_clip(
+    /// The Tracks pane's stamping, a click or a frame of a Paint drag: `loaded` placed at each of
+    /// `starts` (exact, `clip_placement::stamped_start` and the drag's slots) on the lane of
+    /// `track_idx`, inside the gesture's one undo step (`edge`); the clip stays loaded. A
+    /// gesture that stamps nothing takes no step, and a `Begin` that stamps nothing ends the
+    /// gesture before it, so the drag's later frames never fold into its step.
+    pub(crate) fn stamp_clips(
         &mut self,
         track_idx: usize,
-        loaded: LoadedClip,
-        beat: f32,
-        snap: bool,
+        loaded: &LoadedClip,
+        starts: &[f32],
+        edge: crate::edit_history::GestureEdge,
     ) {
-        if !self.clip_fits(loaded.clip, &LaneOwner::Track(track_idx)) {
+        use crate::edit_history::GestureEdge;
+        let owner = LaneOwner::Track(track_idx);
+        if starts.is_empty()
+            || !self.clip_fits(loaded.clip, &owner)
+            || self.clip_libraries().name(loaded.clip).is_none()
+        {
+            if edge == GestureEdge::Begin {
+                self.undo.gesture = None;
+            }
             return;
         }
-        let start = crate::clip_placement::snapped_place(beat, self.snap_grid(), snap);
-        if let Some(mut copy) = loaded.copy {
-            copy.as_placed_mut().placement_mut().start_beat = start;
-            let new_id = new_id();
-            self.finish_duplicate_clip_instance(&LaneOwner::Track(track_idx), new_id, copy);
-            // No drop follows: this is not a drag's copy.
-            self.duplicating_instance = None;
-            return;
-        }
-        match loaded.clip {
-            ClipRef::Midi(id) => self.create_midi_instance(track_idx, id, start),
-            ClipRef::Sample(id) => {
-                let path = self
-                    .sample_library
-                    .iter()
-                    .find(|c| c.id == id)
-                    .map(|c| c.path.clone());
-                if let Some(path) = path {
-                    self.create_sample_instance(track_idx, &path, start);
-                }
-            }
-            ClipRef::Automation(id) => {
-                // `clip_fits` above refused a misfit, so no empty undo step.
-                self.push_app_undo();
-                self.create_automation_instance(track_idx, id, start);
-            }
-        }
+        self.gesture_step(
+            edge,
+            |app| app.push_app_undo(),
+            |app| {
+                app.within_last_undo_step(|app| {
+                    for &start in starts {
+                        let mut copy = loaded.copy.clone();
+                        copy.as_placed_mut().placement_mut().start_beat = start.max(0.0);
+                        app.finish_duplicate_clip_instance(&owner, new_id(), copy);
+                    }
+                    // No drop follows: these are not a drag's copies.
+                    app.duplicating_instance = None;
+                })
+            },
+        );
     }
 
     /// "Change color" on a clip: every placement of it follows; `None`
@@ -1812,7 +1842,13 @@ mod clip_kind_dispatch_tests {
         app.grid_division = 1;
         let track = app.add_track_with_name("Keys".into());
         let midi_id = app.create_midi_clip(Some(track));
-        app.place_clip(track, LoadedClip::new(ClipRef::Midi(midi_id)), 3.6, true);
+        let start = crate::clip_placement::snapped_place(3.6, app.snap_grid(), true);
+        app.stamp_clips(
+            track,
+            &LoadedClip::new(ClipRef::Midi(midi_id)),
+            &[start],
+            crate::edit_history::GestureEdge::Instant,
+        );
         let inst = &app.tracks[track].midi_instances[0];
         assert_eq!(inst.start_beat, 3.5);
         let inst_id = inst.id;
@@ -1835,7 +1871,12 @@ mod clip_kind_dispatch_tests {
         app.grid_division = 1;
         let track = app.add_track_with_name("Keys".into());
         let midi_id = app.create_midi_clip(Some(track));
-        app.place_clip(track, LoadedClip::new(ClipRef::Midi(midi_id)), 0.0, true);
+        app.stamp_clips(
+            track,
+            &LoadedClip::new(ClipRef::Midi(midi_id)),
+            &[0.0],
+            crate::edit_history::GestureEdge::Instant,
+        );
         let inst = &mut app.tracks[track].midi_instances[0];
         inst.placement.length = crate::clip_placement::PlacementLength::Pinned(2.5);
         let inst_id = inst.id;
@@ -1856,11 +1897,11 @@ mod clip_kind_dispatch_tests {
             .create_sample_instance(sample_track, &path, 0.0)
             .unwrap();
 
-        app.place_clip(
+        app.stamp_clips(
             sample_track,
-            LoadedClip::new(ClipRef::Sample(sample_id)),
-            8.0,
-            false,
+            &LoadedClip::new(ClipRef::Sample(sample_id)),
+            &[8.0],
+            crate::edit_history::GestureEdge::Instant,
         );
         assert_eq!(app.tracks[sample_track].sample_instances.len(), 2);
 

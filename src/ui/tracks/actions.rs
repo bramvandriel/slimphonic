@@ -66,6 +66,17 @@ pub(super) struct CutAction {
     pub click: bool,
 }
 
+/// Copies of the loaded clip to stamp on one lane: a click is one start, a Paint drag adds the
+/// slots each frame reached.
+pub(super) struct StampAction {
+    pub track_idx: usize,
+    pub loaded: crate::app_clips::LoadedClip,
+    /// Exact starts (`clip_placement::stamped_start`, then the drag's slots).
+    pub starts: Vec<f32>,
+    /// A click is `Instant`; a Paint drag is `Begin` at its press, `Continue` after: one undo step.
+    pub edge: crate::edit_history::GestureEdge,
+}
+
 #[derive(Default)]
 pub(super) struct TracksPaneActions {
     /// A finished Cut-tool line.
@@ -111,9 +122,9 @@ pub(super) struct TracksPaneActions {
     /// opened from, if any.
     pub open_piano_roll_for: Option<(u64, Option<(u64, u64)>)>,
     pub place_new_midi_at: Option<(usize, f32)>,
-    /// A click on empty lane space with a clip loaded into the cursor
-    /// stamps another instance there.
-    pub place_loaded_at: Option<(usize, f32, crate::app_clips::LoadedClip)>,
+    /// A click on empty lane space with a clip loaded into the cursor, or a frame of a Paint
+    /// drag, stamps copies of it.
+    pub stamp: Option<StampAction>,
     /// An unmodified click on empty space steers the Browser: an empty
     /// lane to Clips, the empty header area below the last track to
     /// Instruments.
@@ -344,7 +355,7 @@ impl SlimphonicApp {
             right_click_idx,
             mut open_piano_roll_for,
             place_new_midi_at,
-            place_loaded_at,
+            stamp,
             browser_tab,
             place_new_automation_at,
             tempo,
@@ -612,10 +623,9 @@ impl SlimphonicApp {
         if let Some((idx, beat)) = place_new_midi_at {
             open_piano_roll_for = Some((self.add_midi_clip_at(idx, beat), None));
         }
-        // Stamp another instance of the loaded clip, snapped; the clip
-        // stays loaded.
-        if let Some((idx, beat, clip)) = place_loaded_at {
-            self.place_clip(idx, clip, beat, effective_snap);
+        // Stamp copies of the loaded clip; the clip stays loaded.
+        if let Some(s) = stamp {
+            self.stamp_clips(s.track_idx, &s.loaded, &s.starts, s.edge);
         }
         // A new automation clip, placed and opened (bar-floored, like
         // `place_new_midi_at`).
@@ -1610,7 +1620,12 @@ pub(super) mod drop_below_tracks_tests {
         let clip = app.create_automation_clip(4.0);
         let depth = app.undo.undo_stack.len();
         let loaded = crate::app_clips::LoadedClip::new(ClipRef::Automation(clip));
-        app.place_clip(idx, loaded, 2.0, true);
+        app.stamp_clips(
+            idx,
+            &loaded,
+            &[2.0],
+            crate::edit_history::GestureEdge::Instant,
+        );
         assert_eq!(app.tracks[idx].automation_instances.len(), 1);
         assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
         app.undo();
@@ -1630,7 +1645,12 @@ pub(super) mod drop_below_tracks_tests {
         let depth = app.undo.undo_stack.len();
         app.drop_on_track(idx, DragPayload::AutomationFromLibrary(clip), 2.0, true);
         let loaded = crate::app_clips::LoadedClip::new(ClipRef::Automation(clip));
-        app.place_clip(idx, loaded, 2.0, true);
+        app.stamp_clips(
+            idx,
+            &loaded,
+            &[2.0],
+            crate::edit_history::GestureEdge::Instant,
+        );
         assert!(app.tracks[idx].automation_instances.is_empty());
         assert_eq!(app.undo.undo_stack.len(), depth, "no undo step");
     }
