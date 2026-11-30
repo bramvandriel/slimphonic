@@ -1,6 +1,13 @@
 use super::*;
 
+/// Parses `text` and checks the writer's text parses back to the same
+/// instrument, so every fixture below is also a round-trip case.
 fn parsed(text: &str) -> SfzInstrument {
+    let mut first = parse(text).unwrap();
+    let mut again = parse(&write(&first)).unwrap();
+    first.unsupported.clear();
+    again.unsupported.clear();
+    assert_eq!(again, first, "written text:\n{}", write(&first));
     parse(text).unwrap()
 }
 
@@ -570,4 +577,71 @@ fn a_huge_key_number_does_not_overflow() {
     assert_eq!(r[0].lokey, Some(i32::MAX));
     assert_eq!(parse_key("c2147483647"), None);
     assert!(r[0].cents_for_key(i32::MIN).is_finite());
+}
+
+fn region_text(text: &str) -> String {
+    write(&parsed(text))
+}
+
+#[test]
+fn a_default_region_writes_only_its_sample_and_keys() {
+    assert_eq!(
+        region_text("<region> sample=kick.wav key=36"),
+        "<region>\nsample=kick.wav key=36\n"
+    );
+    assert_eq!(
+        region_text("<region> sample=a.wav lokey=c3 hikey=40"),
+        "<region>\nsample=a.wav lokey=48 hikey=40\n"
+    );
+    assert_eq!(write(&SfzInstrument::default()), "");
+}
+
+#[test]
+fn every_field_group_survives_a_round_trip_with_non_default_values() {
+    for text in [
+        "<region> sample=a.wav key=36 ampeg_delay=0.1 ampeg_attack=0.01 ampeg_hold=0.2 ampeg_decay=0.5
+           ampeg_sustain=20 ampeg_release=0.3 ampeg_attack_shape=2 ampeg_release_shape=-3",
+        "<region> sample=a.wav key=36 fil_type=hpf_4p cutoff=200 resonance=3 fil_keytrack=100
+           fil_keycenter=48 fil_veltrack=1200 fil_gain=2 fil2_type=hsh fil2_cutoff=900",
+        "<region> sample=a.wav key=36 eq1_freq=100 eq1_bw=2 eq1_gain=-6 eq2_vel2gain=3
+           eq3_vel2freq=250 eq3_gain=1.5",
+        "<region> sample=a.wav key=36 lovel=20 hivel=90 amp_veltrack=40 amp_velcurve_64=0.9
+           amp_velcurve_10=0.1",
+        "<region> sample=a.wav key=36 seq_length=4 seq_position=3 lorand=0.25 hirand=0.5
+         <region> sample=b.wav key=36 locc4=90 hicc4=100 locc7=3",
+        "<region> sample=a.wav key=36 group=2 off_by=3 off_mode=time off_time=0.1 polyphony=2
+           note_polyphony=1 sw_last=24 sw_default=25
+         <region> sample=b.wav key=36 off_mode=normal",
+        "<region> sample=a.wav key=36 trigger=release",
+        "<control> set_cc4=100 set_cc9=3 <curve> curve_index=8 v000=1 v064=0.2 v127=0
+         <region> sample=a.wav key=36 amplitude_oncc4=50 amplitude_curvecc4=8 cutoff2_oncc9=100
+           eq2_gain_curvecc4=3 ampeg_release_oncc9=0.5 width_oncc4=20 tune_curvecc9=0",
+        "<region> sample=a.wav lokey=36 hikey=40 pitch_keycenter=38 tune=-20 transpose=1 pan=-30
+           width=50 volume=-6 amplitude=50 pitch_keytrack=0 delay=0.01 delay_random=0.02
+           offset=100 offset_random=20 end=999 region_label=Left tom
+         <region> sample=b.wav key=40 end=-1 end=5
+         <global> global_volume=-3 global_amplitude=90 <group> group_volume=2 group_label=Toms
+         <region> sample=c.wav key=41 master_amplitude=10",
+    ] {
+        parsed(text);
+    }
+}
+
+#[test]
+fn a_written_region_carries_each_non_default_opcode_once() {
+    let text = region_text("<region> sample=a.wav key=36 volume=-6 pan=20 tune=5 transpose=-2");
+    assert_eq!(
+        text,
+        "<region>\nsample=a.wav key=36 tune=5 transpose=-2 pan=20 volume=-6\n"
+    );
+}
+
+#[test]
+fn sample_paths_with_spaces_round_trip_and_backslashes_become_slashes() {
+    let text = region_text("<region> sample=My Kicks\\Big Kick 1.wav key=36 lovel=1");
+    assert!(
+        text.contains("sample=My Kicks/Big Kick 1.wav key=36 lovel=1"),
+        "{text}"
+    );
+    assert_eq!(regions(&text)[0].sample, "My Kicks/Big Kick 1.wav");
 }

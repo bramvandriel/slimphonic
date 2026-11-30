@@ -381,6 +381,26 @@ pub enum FilterType {
 }
 
 impl FilterType {
+    /// The `fil_type` spelling a writer uses; `parse` reads it back.
+    fn name(self) -> &'static str {
+        match self {
+            Self::LowPass1 => "lpf_1p",
+            Self::HighPass1 => "hpf_1p",
+            Self::LowPass2 => "lpf_2p",
+            Self::HighPass2 => "hpf_2p",
+            Self::BandPass2 => "bpf_2p",
+            Self::BandReject2 => "brf_2p",
+            Self::LowPass4 => "lpf_4p",
+            Self::HighPass4 => "hpf_4p",
+            Self::LowPass6 => "lpf_6p",
+            Self::HighPass6 => "hpf_6p",
+            Self::Peaking => "pkf_2p",
+            Self::LowShelf => "lsh",
+            Self::HighShelf => "hsh",
+            Self::Unsupported => "comb",
+        }
+    }
+
     fn parse(v: &str) -> Self {
         match v.trim_end_matches("_sv") {
             "lpf_1p" => Self::LowPass1,
@@ -1049,41 +1069,44 @@ fn apply_numbered(r: &mut SfzRegion, k: &str, v: &str) -> bool {
     apply_cc_mod(r, k, v)
 }
 
+/// Opcode name and target of every modulation `<name>_onccN` can move; the first
+/// name of a target is the one a writer uses.
+const CC_TARGETS: [(&str, ModTarget); 27] = [
+    ("cutoff2", ModTarget::Cutoff(1)),
+    ("cutoff", ModTarget::Cutoff(0)),
+    ("resonance2", ModTarget::Resonance(1)),
+    ("resonance", ModTarget::Resonance(0)),
+    ("eq1_gain", ModTarget::EqGain(0)),
+    ("eq2_gain", ModTarget::EqGain(1)),
+    ("eq3_gain", ModTarget::EqGain(2)),
+    ("eq1_freq", ModTarget::EqFreq(0)),
+    ("eq2_freq", ModTarget::EqFreq(1)),
+    ("eq3_freq", ModTarget::EqFreq(2)),
+    ("eq1_bw", ModTarget::EqBw(0)),
+    ("eq2_bw", ModTarget::EqBw(1)),
+    ("eq3_bw", ModTarget::EqBw(2)),
+    ("width", ModTarget::Width),
+    ("delay", ModTarget::Delay),
+    ("ampeg_delay", ModTarget::Ampeg(0)),
+    ("ampeg_attack", ModTarget::Ampeg(1)),
+    ("ampeg_hold", ModTarget::Ampeg(2)),
+    ("ampeg_decay", ModTarget::Ampeg(3)),
+    ("ampeg_sustain", ModTarget::Ampeg(4)),
+    ("ampeg_release", ModTarget::Ampeg(5)),
+    ("amplitude", ModTarget::Amplitude),
+    ("volume", ModTarget::Volume),
+    ("gain", ModTarget::Volume),
+    ("pan", ModTarget::Pan),
+    ("tune", ModTarget::Tune),
+    ("offset", ModTarget::Offset),
+];
+
 /// The modulation opcodes: `<target>_onccN`/`<target>_ccN` set an amount,
 /// `<target>_curveccN` its curve; the `_smoothccN`/`_stepccN` shaping of a
 /// live change does nothing at a fixed value.
 fn apply_cc_mod(r: &mut SfzRegion, k: &str, v: &str) -> bool {
-    const TARGETS: [(&str, ModTarget); 27] = [
-        ("cutoff2", ModTarget::Cutoff(1)),
-        ("cutoff", ModTarget::Cutoff(0)),
-        ("resonance2", ModTarget::Resonance(1)),
-        ("resonance", ModTarget::Resonance(0)),
-        ("eq1_gain", ModTarget::EqGain(0)),
-        ("eq2_gain", ModTarget::EqGain(1)),
-        ("eq3_gain", ModTarget::EqGain(2)),
-        ("eq1_freq", ModTarget::EqFreq(0)),
-        ("eq2_freq", ModTarget::EqFreq(1)),
-        ("eq3_freq", ModTarget::EqFreq(2)),
-        ("eq1_bw", ModTarget::EqBw(0)),
-        ("eq2_bw", ModTarget::EqBw(1)),
-        ("eq3_bw", ModTarget::EqBw(2)),
-        ("width", ModTarget::Width),
-        ("delay", ModTarget::Delay),
-        ("ampeg_delay", ModTarget::Ampeg(0)),
-        ("ampeg_attack", ModTarget::Ampeg(1)),
-        ("ampeg_hold", ModTarget::Ampeg(2)),
-        ("ampeg_decay", ModTarget::Ampeg(3)),
-        ("ampeg_sustain", ModTarget::Ampeg(4)),
-        ("ampeg_release", ModTarget::Ampeg(5)),
-        ("amplitude", ModTarget::Amplitude),
-        ("volume", ModTarget::Volume),
-        ("gain", ModTarget::Volume),
-        ("pan", ModTarget::Pan),
-        ("tune", ModTarget::Tune),
-        ("offset", ModTarget::Offset),
-    ];
     // SFZ 1 writes an envelope's modulation `ampeg_attackccN`.
-    let Some((name, target)) = TARGETS.iter().find(|(name, _)| {
+    let Some((name, target)) = CC_TARGETS.iter().find(|(name, _)| {
         k.starts_with(name)
             && (k[name.len()..].starts_with('_')
                 || name.starts_with("ampeg_") && numbered(&k[name.len()..], "cc").is_some())
@@ -1276,6 +1299,9 @@ fn parse_note_name(s: &str) -> Option<i32> {
         .checked_mul(12)?
         .checked_add(semitone)
 }
+
+mod write;
+pub use write::write;
 
 #[cfg(test)]
 mod tests;
