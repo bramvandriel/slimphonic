@@ -29,6 +29,7 @@ pub(super) const QUERIED_EXTENSIONS: &[&[u8]] = &[
     CLAP_EXT_SAMPLER_SLICES,
     CLAP_EXT_DYNAMICS_METER,
     CLAP_EXT_ENVELOPE_PHASE,
+    CLAP_EXT_DRUMKIT_LAYERS,
     CLAP_EXT_DRUMKIT_PAD,
     CLAP_EXT_LUTHIER_READOUTS,
     CLAP_EXT_ZUIVER_READOUTS,
@@ -185,6 +186,7 @@ pub(crate) struct ClapPluginCore {
     pub(super) note_name_ext: Option<*const ClapPluginNoteName>,
     /// Slimphonic's own extensions, `None` on every other plugin.
     pub(super) drumkit_pad_ext: Option<*const ClapPluginDrumkitPad>,
+    pub(super) drumkit_layers_ext: Option<*const ClapPluginDrumkitLayers>,
     pub(super) sampler_playhead_ext: Option<*const ClapPluginSamplerPlayhead>,
     pub(super) sampler_slices_ext: Option<*const ClapPluginSamplerSlices>,
     pub(super) dynamics_meter_ext: Option<*const ClapPluginDynamicsMeter>,
@@ -882,6 +884,7 @@ pub(super) unsafe fn create_and_activate(
         plugin_id: plugin_id_c.to_string_lossy().into_owned(),
         note_name_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_NOTE_NAME),
         drumkit_pad_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_DRUMKIT_PAD),
+        drumkit_layers_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_DRUMKIT_LAYERS),
         sampler_playhead_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_SAMPLER_PLAYHEAD),
         sampler_slices_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_SAMPLER_SLICES),
         dynamics_meter_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_DYNAMICS_METER),

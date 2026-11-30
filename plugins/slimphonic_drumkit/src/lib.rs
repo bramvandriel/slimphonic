@@ -1666,6 +1666,46 @@ unsafe extern "C" fn drumkit_get_pad_key(plugin: *const ClapPlugin, pad_index: u
     })
 }
 
+unsafe extern "C" fn drumkit_get_pad_layers(
+    plugin: *const ClapPlugin,
+    pad_index: u32,
+    out: *mut ClapDrumkitLayer,
+    capacity: u32,
+    paths: *mut u8,
+    paths_capacity: u32,
+    paths_len: *mut u32,
+) -> u32 {
+    clap_abi::ffi_guard(0, || {
+        let info = Plugin::shared_of(plugin).pad_info();
+        let Some(pad) = info.get(pad_index as usize) else {
+            return 0;
+        };
+        let needed: usize = pad.layers.iter().map(|l| l.path.len()).sum();
+        if !paths_len.is_null() {
+            *paths_len = needed as u32;
+        }
+        let paths_fit = !paths.is_null() && needed <= paths_capacity as usize;
+        let mut at = 0;
+        for (i, layer) in pad.layers.iter().enumerate() {
+            if paths_fit {
+                std::ptr::copy_nonoverlapping(layer.path.as_ptr(), paths.add(at), layer.path.len());
+            }
+            at += layer.path.len();
+            if !out.is_null() && i < capacity as usize {
+                out.add(i).write(ClapDrumkitLayer {
+                    path_len: layer.path.len() as u32,
+                    ..layer.rules.0
+                });
+            }
+        }
+        pad.layers.len() as u32
+    })
+}
+
+static DRUMKIT_LAYERS_EXT: ClapPluginDrumkitLayers = ClapPluginDrumkitLayers {
+    get_pad_layers: drumkit_get_pad_layers,
+};
+
 static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad {
     load_pad: drumkit_pad_load,
     set_pad_name: drumkit_pad_set_name,
@@ -1704,6 +1744,7 @@ unsafe extern "C" fn plugin_get_extension(
             (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
             (CLAP_EXT_STATE, ext(&STATE_EXT)),
             (CLAP_EXT_DRUMKIT_PAD, ext(&DRUMKIT_PAD_EXT)),
+            (CLAP_EXT_DRUMKIT_LAYERS, ext(&DRUMKIT_LAYERS_EXT)),
             (CLAP_EXT_LATENCY, ext(&LATENCY_EXT)),
             (CLAP_EXT_RENDER, ext(&RENDER_EXT)),
         ],

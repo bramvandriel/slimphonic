@@ -852,6 +852,53 @@ impl ClapMainThread {
         })
     }
 
+    /// What `load_drum_pad_layers` took for pad `pad_index`: each layer's sample path
+    /// (empty for a silent one) and rules. Empty for an empty pad, a bad index, other
+    /// plugins and a Drum Kit build that cannot report layers.
+    pub fn drum_pad_layers(&self, pad_index: u32) -> Vec<(String, ClapDrumkitLayer)> {
+        let Some(ext) = self.core.drumkit_layers_ext else {
+            return Vec::new();
+        };
+        let mut layers = vec![ClapDrumkitLayer::default(); CLAP_DRUMKIT_MAX_LAYERS as usize];
+        let mut paths = vec![0u8; 4096];
+        // The layers and the bytes their paths need.
+        let mut read = |paths: &mut Vec<u8>| unsafe {
+            let mut paths_len = 0u32;
+            let count = ((*ext).get_pad_layers)(
+                self.core.plugin_ptr,
+                pad_index,
+                layers.as_mut_ptr(),
+                layers.len() as u32,
+                paths.as_mut_ptr(),
+                paths.len() as u32,
+                &mut paths_len,
+            );
+            (count, paths_len as usize)
+        };
+        let (mut count, needed) = read(&mut paths);
+        if needed > paths.len() {
+            paths.resize(needed, 0);
+            count = read(&mut paths).0;
+        }
+        let mut rest = paths.as_slice();
+        layers
+            .into_iter()
+            .take(count as usize)
+            .map(|layer| {
+                let (path, tail) = rest.split_at((layer.path_len as usize).min(rest.len()));
+                rest = tail;
+                let path = String::from_utf8_lossy(path).into_owned();
+                (
+                    path,
+                    ClapDrumkitLayer {
+                        path_len: 0,
+                        ..layer
+                    },
+                )
+            })
+            .collect()
+    }
+
     /// Puts pad `pad_index` on MIDI key `key` (`None`: none) via the
     /// drum-pad extension; `false` for other plugins or a bad index.
     pub fn set_drum_pad_key(&mut self, pad_index: u32, key: Option<u8>) -> bool {

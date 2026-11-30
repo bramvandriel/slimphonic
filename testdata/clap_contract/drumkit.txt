@@ -1,7 +1,7 @@
 id com.slimphonic.drumkit
 name Slim Drum Kit
 features instrument, drum-machine
-extensions clap.audio-ports, clap.note-ports, clap.params, clap.state, clap.latency, clap.note-name, com.slimphonic.drumkit.pad, clap.render
+extensions clap.audio-ports, clap.note-ports, clap.params, clap.state, clap.latency, clap.note-name, com.slimphonic.drumkit.layers, com.slimphonic.drumkit.pad, clap.render
 audio_ports in 0
 audio_ports out 1
   id=0 name="Output" flags=1 channels=2 type="stereo" in_place=4294967295

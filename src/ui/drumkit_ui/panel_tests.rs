@@ -470,6 +470,61 @@ fn a_failed_kit_import_shows_the_mark_and_a_warning_status() {
     assert!(line.contains("1 problem"), "{line}");
 }
 
+/// A kit with layers, imported from SFZ text, reads back from the running plugin as the pads
+/// the import loaded.
+#[test]
+fn the_running_kit_reads_back_as_the_pads_the_import_loaded() {
+    let mut rig = Rig::new("read_back");
+    rig.wav("a.wav");
+    rig.wav("b.wav");
+    let path = rig.dir.join("full_kit.sfz");
+    std::fs::write(
+        &path,
+        "<group> group_label=Snare key=38 <region> sample=a.wav hivel=63 volume=-3 pan=50 \
+         ampeg_release=0.25 group=2 off_by=3 lorand=0.5\n\
+         <region> sample=b.wav lovel=64 seq_length=2 seq_position=2 trigger=release\n\
+         <region> sample=*silence group=3 key=38\n\
+         <region> sample=a.wav key=40 fil_type=lpf_2p cutoff=900 eq1_gain=2\n",
+    )
+    .unwrap();
+    let wanted = sfz_import::kit_pads(&sfz::parse_file(&path).unwrap(), &rig.dir).pads;
+    rig.drop_files(&[path]);
+    let got = running_kit_pads(&rig.track());
+    assert_eq!(got.len(), wanted.len());
+    for (got, wanted) in got.iter().zip(&wanted) {
+        assert_eq!((got.key, &got.layers), (wanted.key, &wanted.layers));
+    }
+    assert_eq!(got[0].label.as_deref(), Some("Snare"));
+    assert_eq!(got[0].layers.len(), 3);
+}
+
+/// A pad nothing was loaded on reports no layers, and a pad that holds the most layers it can
+/// reports them all.
+#[test]
+fn an_empty_pad_has_no_layers_and_a_full_pad_reads_back_whole() {
+    let rig = Rig::new("layer_limit");
+    let wav = rig.wav("a.wav").display().to_string();
+    let track = rig.track();
+    let layers_of = |pad: u32| {
+        track
+            .with_clap_main_thread(|main| main.drum_pad_layers(pad))
+            .unwrap()
+    };
+    assert!(layers_of(100).is_empty());
+    let layers: Vec<(String, ClapDrumkitLayer)> = (0..CLAP_DRUMKIT_MAX_LAYERS)
+        .map(|i| {
+            let rules = ClapDrumkitLayer {
+                seq_length: CLAP_DRUMKIT_MAX_LAYERS,
+                seq_position: i + 1,
+                ..ClapDrumkitLayer::default()
+            };
+            (wav.clone(), rules)
+        })
+        .collect();
+    assert!(load_pad_layers(&track, 100, &layers));
+    assert_eq!(layers_of(100), layers);
+}
+
 /// A clean kit import: no mark, the outcome on the Status bar.
 #[test]
 fn a_clean_kit_import_has_no_mark_and_reports_to_the_status_bar() {

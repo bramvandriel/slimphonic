@@ -185,6 +185,29 @@ pub(crate) fn load_pad_layers(
         .unwrap_or(false)
 }
 
+/// The running kit's pads that hold layers, in pad order: each with its key, its name as
+/// the plugin reports it and its layers (the plugin's `get_pad_layers`).
+// The Export kit button is the caller, in the next unit.
+#[allow(dead_code)]
+pub(crate) fn running_kit_pads(track: &Arc<crate::audio::TrackHandle>) -> Vec<sfz_import::KitPad> {
+    let names = track.note_names_cached();
+    track
+        .with_clap_main_thread(|main| {
+            (0..CLAP_DRUMKIT_MAX_PADS)
+                .filter_map(|pad| {
+                    let layers = main.drum_pad_layers(pad);
+                    let key = main.drum_pad_key(pad).filter(|_| !layers.is_empty())?;
+                    let label = names
+                        .iter()
+                        .find(|e| e.key == i16::from(key))
+                        .map(|e| e.name.clone());
+                    Some(sfz_import::KitPad { key, label, layers })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Puts `pad` on MIDI key `key` (`None`: none).
 fn set_pad_key(track: &Arc<crate::audio::TrackHandle>, pad: usize, key: Option<u8>) -> bool {
     track

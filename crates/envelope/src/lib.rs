@@ -101,6 +101,20 @@ pub fn sfz_decay_to_stage_secs(decay: f32, sustain: f32, tension: f32) -> f32 {
     decay * envelope_curve_inverse(depth, tension)
 }
 
+/// The inverse of [`sfz_decay_to_stage_secs`]: the SFZ `ampeg_decay` whose time to `sustain`
+/// is `stage_secs`.
+pub fn stage_secs_to_sfz_decay(stage_secs: f32, sustain: f32, tension: f32) -> f32 {
+    let sustain = sustain.clamp(0.0, 1.0);
+    if sustain <= 0.0 {
+        return stage_secs;
+    }
+    let depth = (-sustain.ln() / EXP_DEPTH).min(1.0);
+    match envelope_curve_inverse(depth, tension) {
+        share if share > 0.0 => stage_secs / share,
+        _ => stage_secs,
+    }
+}
+
 /// What the Release has left of its starting level `u` of its time in,
 /// `u` in `0..=1`; it ends at `u == 1` either way.
 #[inline]

@@ -111,6 +111,29 @@ fn tension_for_shape(shape: f32) -> f32 {
     (tension * shape.signum()).clamp(-resampling::MAX_TENSION, resampling::MAX_TENSION)
 }
 
+/// The filter types a layer builds, with their `ClapDrumkitFilter::kind`; any other type plays
+/// without the filter.
+const FILTER_KINDS: [(FilterType, u32); 13] = [
+    (FilterType::LowPass1, CLAP_DRUMKIT_FILTER_LP1),
+    (FilterType::HighPass1, CLAP_DRUMKIT_FILTER_HP1),
+    (FilterType::LowPass2, CLAP_DRUMKIT_FILTER_LP2),
+    (FilterType::HighPass2, CLAP_DRUMKIT_FILTER_HP2),
+    (FilterType::BandPass2, CLAP_DRUMKIT_FILTER_BP2),
+    (FilterType::BandReject2, CLAP_DRUMKIT_FILTER_BR2),
+    (FilterType::LowPass4, CLAP_DRUMKIT_FILTER_LP4),
+    (FilterType::HighPass4, CLAP_DRUMKIT_FILTER_HP4),
+    (FilterType::LowPass6, CLAP_DRUMKIT_FILTER_LP6),
+    (FilterType::HighPass6, CLAP_DRUMKIT_FILTER_HP6),
+    (FilterType::Peaking, CLAP_DRUMKIT_FILTER_PEAK),
+    (FilterType::LowShelf, CLAP_DRUMKIT_FILTER_LOW_SHELF),
+    (FilterType::HighShelf, CLAP_DRUMKIT_FILTER_HIGH_SHELF),
+];
+
+/// The SFZ shape [`tension_for_shape`] maps to `tension`.
+fn shape_for_tension(tension: f32) -> f32 {
+    ((3.0 * tension.abs()).exp2() - 1.0) * tension.signum()
+}
+
 /// `region`'s filter `index` played on `key`: its cutoff moved by the key
 /// tracking and the controllers' starting values, none without a cutoff.
 fn filter_of(region: &SfzRegion, mods: &StaticMods, index: usize, key: u8) -> ClapDrumkitFilter {
@@ -118,22 +141,10 @@ fn filter_of(region: &SfzRegion, mods: &StaticMods, index: usize, key: u8) -> Cl
     let Some(cutoff) = f.cutoff else {
         return ClapDrumkitFilter::default();
     };
-    let kind = match f.kind {
-        FilterType::LowPass1 => CLAP_DRUMKIT_FILTER_LP1,
-        FilterType::HighPass1 => CLAP_DRUMKIT_FILTER_HP1,
-        FilterType::LowPass2 => CLAP_DRUMKIT_FILTER_LP2,
-        FilterType::HighPass2 => CLAP_DRUMKIT_FILTER_HP2,
-        FilterType::BandPass2 => CLAP_DRUMKIT_FILTER_BP2,
-        FilterType::BandReject2 => CLAP_DRUMKIT_FILTER_BR2,
-        FilterType::LowPass4 => CLAP_DRUMKIT_FILTER_LP4,
-        FilterType::HighPass4 => CLAP_DRUMKIT_FILTER_HP4,
-        FilterType::LowPass6 => CLAP_DRUMKIT_FILTER_LP6,
-        FilterType::HighPass6 => CLAP_DRUMKIT_FILTER_HP6,
-        FilterType::Peaking => CLAP_DRUMKIT_FILTER_PEAK,
-        FilterType::LowShelf => CLAP_DRUMKIT_FILTER_LOW_SHELF,
-        FilterType::HighShelf => CLAP_DRUMKIT_FILTER_HIGH_SHELF,
-        FilterType::Unsupported => CLAP_DRUMKIT_FILTER_NONE,
-    };
+    let kind = FILTER_KINDS
+        .iter()
+        .find(|(t, _)| *t == f.kind)
+        .map_or(CLAP_DRUMKIT_FILTER_NONE, |(_, k)| *k);
     let cents = f.keytrack * (key as i32 - f.keycenter) as f32 + mods.cutoff_cents[index];
     ClapDrumkitFilter {
         kind,
@@ -159,6 +170,29 @@ fn eq_of(region: &SfzRegion, mods: &StaticMods, index: usize) -> ClapDrumkitEq {
 /// SFZ's `off_mode=fast`: sfizz fades over about 6 ms.
 const FAST_OFF_SECS: f32 = 0.006;
 
+/// How a region's `off_by` silences it, as `ClapDrumkitLayer::off_fade_secs`.
+fn off_fade_secs(region: &SfzRegion) -> f32 {
+    match region.off_mode {
+        OffMode::Fast => FAST_OFF_SECS,
+        OffMode::Normal => -1.0,
+        OffMode::Time => region.off_time,
+    }
+}
+
+/// The `off_mode` and `off_time` [`off_fade_secs`] reads `secs` from.
+fn off_mode_of(secs: f32) -> (OffMode, f32) {
+    match secs {
+        s if s < 0.0 => (OffMode::Normal, SfzRegion::default().off_time),
+        s if s == FAST_OFF_SECS => (OffMode::Fast, SfzRegion::default().off_time),
+        s => (OffMode::Time, s),
+    }
+}
+
+/// A frame count as the layer holds it (`u32::MAX` is an `end` that means the sample's end).
+fn to_frames(v: f64) -> u32 {
+    v.round().clamp(0.0, (u32::MAX - 1) as f64) as u32
+}
+
 /// `region`'s rules played on `key`.
 fn layer_rules(instrument: &SfzInstrument, region: &SfzRegion, key: u8) -> ClapDrumkitLayer {
     let mods = instrument.static_mods(region);
@@ -182,7 +216,6 @@ fn layer_rules(instrument: &SfzInstrument, region: &SfzRegion, key: u8) -> ClapD
         }
         None => ClapDrumkitLayer::default().envelope,
     };
-    let to_frames = |v: f64| v.round().clamp(0.0, (u32::MAX - 1) as f64) as u32;
     ClapDrumkitLayer {
         lovel: region.lovel,
         hivel: region.hivel,
@@ -203,11 +236,7 @@ fn layer_rules(instrument: &SfzInstrument, region: &SfzRegion, key: u8) -> ClapD
         end: region.end.map_or(u32::MAX, |e| to_frames(e as f64)),
         group: region.group,
         off_by: region.off_by,
-        off_fade_secs: match region.off_mode {
-            OffMode::Fast => FAST_OFF_SECS,
-            OffMode::Normal => -1.0,
-            OffMode::Time => region.off_time,
-        },
+        off_fade_secs: off_fade_secs(region),
         envelope,
         polyphony: region.note_polyphony.unwrap_or(0),
         region_polyphony: region.polyphony.unwrap_or(0),
@@ -219,6 +248,146 @@ fn layer_rules(instrument: &SfzInstrument, region: &SfzRegion, key: u8) -> ClapD
         start_delay_random_secs: region.delay_random,
         envelope_delay_secs: instrument.envelope(region).map_or(0.0, |e| e.delay),
         ..ClapDrumkitLayer::default()
+    }
+}
+
+/// The pads of a running kit as an SFZ instrument, the inverse of [`kit_pads`]: one region per
+/// layer on its pad's key, each `sample` the layer's path as given (`*silence` for a silent
+/// layer), the pad's name on every region as its `group_label`. [`kit_pads`] of the written
+/// text gives the same pads back, but for floats that pass through a percent or a curve
+/// (the decay and the envelope shapes). Lost: a layer's envelope delay and shapes while its
+/// envelope is the pad's (`envelope[0] < 0`), a filter of kind none with values, and
+/// controller defaults, which the plugin cannot report.
+// The Export kit button is the caller, in the next unit.
+#[allow(dead_code)]
+pub(crate) fn kit_instrument(pads: &[KitPad]) -> SfzInstrument {
+    let regions = pads
+        .iter()
+        .flat_map(|pad| {
+            pad.layers
+                .iter()
+                .map(|(path, layer)| layer_region(pad, path, layer))
+        })
+        .collect();
+    SfzInstrument {
+        regions,
+        ..SfzInstrument::default()
+    }
+}
+
+/// The region [`layer_rules`] turns back into `layer` on `pad`'s key.
+fn layer_region(pad: &KitPad, path: &str, layer: &ClapDrumkitLayer) -> SfzRegion {
+    let key = i32::from(pad.key);
+    let defaults = SfzRegion::default();
+    let (off_mode, off_time) = off_mode_of(layer.off_fade_secs);
+    // The default squared curve needs no 128 points; a layer that plays at the note's own
+    // velocity (a negative first entry, what `load_pad` loads) is SFZ's linear curve.
+    let squared: [f32; 128] = std::array::from_fn(|v| defaults.velocity_gain(v as u8));
+    let amp_velcurve = if layer.velocity_gain == squared {
+        Vec::new()
+    } else if layer.velocity_gain[0] < 0.0 {
+        vec![(0, 0.0), (127, 1.0)]
+    } else {
+        (0..=127u8).zip(layer.velocity_gain).collect()
+    };
+    let own_envelope = layer.envelope[0] >= 0.0;
+    let [attack, hold, decay_stage, sustain, release] = layer.envelope;
+    let shaped = own_envelope && layer.envelope_shaped != 0;
+    let decay_tension = if shaped {
+        layer.envelope_tensions[1]
+    } else {
+        0.0
+    };
+    let mut ampeg = [None; 6];
+    if own_envelope {
+        ampeg = [
+            layer.envelope_delay_secs,
+            attack,
+            hold,
+            resampling::stage_secs_to_sfz_decay(decay_stage, sustain, decay_tension),
+            sustain * 100.0,
+            release,
+        ]
+        .map(Some);
+    }
+    let mut filters = defaults.filters;
+    for (filter, back) in filters.iter_mut().zip(&layer.filters) {
+        if let Some((kind, _)) = FILTER_KINDS.iter().find(|(_, k)| *k == back.kind) {
+            *filter = sfz::SfzFilter {
+                kind: *kind,
+                cutoff: Some(back.cutoff_hz),
+                resonance: back.resonance_db,
+                gain: back.gain_db,
+                veltrack: back.veltrack_cents,
+                ..*filter
+            };
+        }
+    }
+    let mut eq = defaults.eq;
+    for (band, back) in eq.iter_mut().zip(&layer.eq) {
+        *band = sfz::SfzEq {
+            freq: back.freq_hz,
+            bw: back.bw_octaves,
+            gain: back.gain_db,
+            vel2gain: back.vel2gain_db,
+            vel2freq: back.vel2freq_hz,
+        };
+    }
+    SfzRegion {
+        sample: if path.is_empty() {
+            "*silence".to_string()
+        } else {
+            path.to_string()
+        },
+        lokey: Some(key),
+        hikey: Some(key),
+        // The layer's tune is already for this key.
+        pitch_keycenter: Some(key),
+        lovel: layer.lovel,
+        hivel: layer.hivel,
+        lorand: layer.lorand,
+        hirand: layer.hirand,
+        seq_length: layer.seq_length,
+        seq_position: layer.seq_position,
+        trigger: if layer.trigger_release != 0 {
+            Trigger::Release
+        } else {
+            Trigger::Attack
+        },
+        cc_ranges: layer.cc[..usize::from(layer.cc_count).min(layer.cc.len())]
+            .iter()
+            .map(|r| sfz::CcRange {
+                cc: r.cc,
+                lo: r.lo,
+                hi: r.hi,
+            })
+            .collect(),
+        group: layer.group,
+        off_by: layer.off_by,
+        off_mode,
+        off_time,
+        note_polyphony: (layer.polyphony != 0).then_some(layer.polyphony),
+        polyphony: (layer.region_polyphony != 0).then_some(layer.region_polyphony),
+        tune: layer.tune_cents,
+        volume_db: layer.gain_db,
+        pan: layer.pan * 100.0,
+        width: layer.width * 100.0,
+        amp_velcurve,
+        delay: layer.start_delay_secs,
+        delay_random: layer.start_delay_random_secs,
+        offset: u64::from(layer.offset),
+        offset_random: u64::from(layer.offset_random),
+        end: (layer.end != u32::MAX).then_some(u64::from(layer.end)),
+        group_label: pad.label.clone(),
+        ampeg,
+        ampeg_shape: if shaped {
+            layer.envelope_tensions.map(|t| Some(shape_for_tension(t)))
+        } else {
+            [None; 3]
+        },
+        filters,
+        eq,
+        ..defaults
     }
 }
 
@@ -396,5 +565,153 @@ mod tests {
         assert!(rules.envelope[0] < 0.0);
         assert_eq!(rules.off_fade_secs, FAST_OFF_SECS);
         assert!((rules.velocity_gain[64] - (64.0f32 / 127.0).powi(2)).abs() < 1e-6);
+    }
+
+    /// A layer with every field off its default, on values that survive the SFZ text exactly.
+    fn busy_layer(seed: f32) -> ClapDrumkitLayer {
+        let mut cc = [ClapDrumkitCcRange::default(); CLAP_DRUMKIT_LAYER_CC_RANGES];
+        for (i, slot) in cc.iter_mut().enumerate() {
+            *slot = ClapDrumkitCcRange {
+                cc: 20 + i as u8,
+                lo: 10,
+                hi: 100 + i as u8,
+                _reserved: 0,
+            };
+        }
+        ClapDrumkitLayer {
+            lovel: 20,
+            hivel: 110,
+            trigger_release: 1,
+            cc_count: 4,
+            cc,
+            seq_length: 4,
+            seq_position: 3,
+            lorand: 0.25,
+            hirand: 0.75,
+            gain_db: -6.5 + seed,
+            pan: -0.25,
+            width: 0.5,
+            tune_cents: 37.5,
+            velocity_gain: std::array::from_fn(|v| (v as f32 / 127.0).sqrt() * 0.5 + seed / 100.0),
+            offset: 100,
+            offset_random: 50,
+            end: 9_000,
+            group: 7,
+            off_by: 8,
+            off_fade_secs: 0.25,
+            envelope: [0.01, 0.02, 0.3, 0.0, 0.4],
+            polyphony: 2,
+            start_delay_secs: 0.125,
+            start_delay_random_secs: 0.0625,
+            envelope_delay_secs: 0.03125,
+            region_polyphony: 5,
+            envelope_shaped: 1,
+            envelope_tensions: [1.0 / 3.0, 2.0 / 3.0, -1.0 / 3.0],
+            filters: [
+                ClapDrumkitFilter {
+                    kind: CLAP_DRUMKIT_FILTER_LP4,
+                    cutoff_hz: 1_200.0,
+                    resonance_db: 3.0,
+                    gain_db: 1.5,
+                    veltrack_cents: 600.0,
+                },
+                ClapDrumkitFilter {
+                    kind: CLAP_DRUMKIT_FILTER_PEAK,
+                    cutoff_hz: 300.0,
+                    resonance_db: 1.0,
+                    gain_db: -2.0,
+                    veltrack_cents: -100.0,
+                },
+            ],
+            eq: [1, 2, 3].map(|i| ClapDrumkitEq {
+                freq_hz: 100.0 * i as f32,
+                bw_octaves: 0.5 * i as f32,
+                gain_db: i as f32,
+                vel2gain_db: -(i as f32),
+                vel2freq_hz: 10.0 * i as f32,
+            }),
+            ..ClapDrumkitLayer::default()
+        }
+    }
+
+    #[test]
+    fn a_kit_written_as_sfz_text_imports_as_the_same_pads() {
+        let pad = |key, label: Option<&str>, layers: Vec<(&str, ClapDrumkitLayer)>| KitPad {
+            key,
+            label: label.map(String::from),
+            layers: layers
+                .into_iter()
+                .map(|(p, l)| (p.to_string(), l))
+                .collect(),
+        };
+        let pads = vec![
+            pad(
+                38,
+                Some("Snare"),
+                vec![
+                    ("/kit/Snare hit.wav", busy_layer(0.0)),
+                    ("", busy_layer(1.0)),
+                    (
+                        "/kit/rim.wav",
+                        ClapDrumkitLayer {
+                            trigger_release: 0,
+                            lovel: 0,
+                            ..busy_layer(3.0)
+                        },
+                    ),
+                ],
+            ),
+            pad(43, None, vec![("/kit/tom.wav", busy_layer(2.0))]),
+        ];
+        let text = sfz::write(&kit_instrument(&pads));
+        let back = kit_pads(&sfz::parse(&text).unwrap(), Path::new("/kit")).pads;
+        assert_eq!(back.len(), 2);
+        for (a, b) in back.iter().zip(&pads) {
+            assert_eq!((a.key, &a.label, &a.layers), (b.key, &b.label, &b.layers));
+        }
+    }
+
+    #[test]
+    fn a_layer_at_the_notes_own_velocity_exports_as_the_linear_curve() {
+        let pad = KitPad {
+            key: 36,
+            label: None,
+            layers: vec![("/kit/a.wav".to_string(), ClapDrumkitLayer::default())],
+        };
+        let text = sfz::write(&kit_instrument(&[pad]));
+        let back = kit_pads(&sfz::parse(&text).unwrap(), Path::new("/kit")).pads;
+        let gain = back[0].layers[0].1.velocity_gain;
+        for (v, g) in gain.iter().enumerate() {
+            assert!((g - v as f32 / 127.0).abs() < 1e-6, "{v}: {g}");
+        }
+    }
+
+    #[test]
+    fn an_envelope_with_a_sustain_and_a_bent_decay_comes_back_within_rounding() {
+        let layer = ClapDrumkitLayer {
+            envelope: [0.01, 0.0, 0.2, 0.37, 0.5],
+            envelope_shaped: 1,
+            envelope_tensions: [0.1, -0.2, 0.3],
+            ..ClapDrumkitLayer::default()
+        };
+        let pad = KitPad {
+            key: 36,
+            label: None,
+            layers: vec![("/kit/a.wav".to_string(), layer)],
+        };
+        let text = sfz::write(&kit_instrument(&[pad]));
+        let back = kit_pads(&sfz::parse(&text).unwrap(), Path::new("/kit")).pads;
+        let got = &back[0].layers[0].1;
+        for (a, b) in got.envelope.iter().zip(layer.envelope) {
+            assert!(
+                (a - b).abs() < 1e-5,
+                "{:?} {:?}",
+                got.envelope,
+                layer.envelope
+            );
+        }
+        for (a, b) in got.envelope_tensions.iter().zip(layer.envelope_tensions) {
+            assert!((a - b).abs() < 1e-5, "{:?}", got.envelope_tensions);
+        }
     }
 }

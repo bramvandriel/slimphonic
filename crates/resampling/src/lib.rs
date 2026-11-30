@@ -517,7 +517,7 @@ fn sinc_interpolate_reference<S: PlaybackSource + ?Sized>(
 pub use biquad::BiquadCoeffs as FilterSection;
 pub use envelope::{
     decay_level, decay_stage_secs, envelope_curve, falling_stage_secs, release_factor,
-    sfz_decay_to_stage_secs, AdsrParams, Fall, MAX_TENSION,
+    sfz_decay_to_stage_secs, stage_secs_to_sfz_decay, AdsrParams, Fall, MAX_TENSION,
 };
 
 /// An [`envelope::Envelope`] with its settings fixed at note-on and

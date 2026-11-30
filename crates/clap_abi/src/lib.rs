@@ -819,6 +819,29 @@ pub struct ClapPluginDrumkitPad {
     pub get_pad_key: unsafe extern "C" fn(*const ClapPlugin, u32) -> i32,
 }
 
+// com.slimphonic.drumkit.layers: reads back what `load_pad_layers` took. A separate
+// extension, so a host never calls through a pointer an older Drum Kit build lacks.
+
+pub const CLAP_EXT_DRUMKIT_LAYERS: &[u8] = b"com.slimphonic.drumkit.layers\0";
+
+#[repr(C)]
+pub struct ClapPluginDrumkitLayers {
+    /// Pad `pad_index`'s layers, the mirror of `load_pad_layers`: up to `capacity` of
+    /// them into `out` (each with `path` null and `path_len` its path's length), their
+    /// paths one after another into `paths` (`paths_capacity` bytes) when all fit, the
+    /// bytes they need in `*paths_len`. Returns how many layers the pad holds (0: empty
+    /// or a bad index), which may exceed `capacity`. Main thread only.
+    pub get_pad_layers: unsafe extern "C" fn(
+        *const ClapPlugin,
+        u32,
+        *mut ClapDrumkitLayer,
+        u32,
+        *mut u8,
+        u32,
+        *mut u32,
+    ) -> u32,
+}
+
 /// Pads the Drum Kit holds in all: the first `CLAP_DRUMKIT_PAD_COUNT`
 /// have their own parameters; the rest play at the defaults on their layers' own settings,
 /// so a kit can use every key. The panel shows them 16 to a bank.
@@ -887,7 +910,7 @@ pub struct ClapDrumkitCcRange {
 /// One sample of a drum pad and the hits it plays on: an SFZ region
 /// resolved for its key. `path` must stay valid for the call only.
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClapDrumkitLayer {
     /// UTF-8, `path_len` bytes; empty is silence: a layer that plays
     /// nothing but still silences what its `group` turns off.
