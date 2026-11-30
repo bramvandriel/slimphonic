@@ -1,7 +1,8 @@
 //! The bundled Slim Stereo Imager, a CLAP effect: Polarity, Swap L/R, Width and a stereo Pan
-//! as the basic controls (`chain.rs`), and the advanced controls (Mid and Side gain, Solo,
-//! Dual pan, Rotation, a delay per channel, Width per band, Stereoize, Output), which are
-//! parameters already -- stored, saved, automatable -- and do nothing yet. Latency 0.
+//! as the basic controls, and the advanced ones (Mid and Side gain, Solo, Dual pan, Rotation,
+//! a delay per channel, Width per band, Stereoize, Output), one chain (`chain.rs`, its blocks
+//! in `stages.rs`) whose every stage is skipped while its controls sit at their defaults.
+//! Latency 0.
 //!
 //! Stereo in, stereo out. A host that hands a mono input port gets that channel on both
 //! sides; an output port with fewer than two channels is left untouched (as the Transient
@@ -13,14 +14,16 @@
 //! Every parameter is a plain atomic; main-thread callbacks touch only atomics (see `Shared`).
 
 mod chain;
+mod stages;
 #[cfg(test)]
 mod tests;
 
-use chain::{BasicChain, BasicSettings};
+use chain::{Chain, Settings};
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
-    LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams, SegmentWalker,
+    LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams, PluginRender, RenderMode,
+    SegmentWalker,
 };
 use std::ffi::{c_char, c_void, CStr};
 
@@ -76,6 +79,19 @@ struct Shared {
     params: [AtomicF32; PARAM_COUNT as usize],
     /// Always 0: nothing here looks ahead.
     latency: LatencyCell,
+    /// Solo is ignored while the host renders offline: an export never bounces a solo.
+    render: RenderMode,
+}
+
+impl PluginRender for Shared {
+    fn render_mode(&self) -> &RenderMode {
+        &self.render
+    }
+
+    /// The mode is read live (Solo), nothing is built differently.
+    fn render_mode_needs_restart(&self) -> bool {
+        false
+    }
 }
 
 impl PluginLatency for Shared {
@@ -161,7 +177,7 @@ fn parse_pan(text: &str) -> Option<f64> {
 
 /// What only the audio-thread callbacks touch (see `Instance::audio_of`).
 struct AudioState {
-    chain: BasicChain,
+    chain: Chain,
     /// This block's own `(time, param_id, value)` events -- persisted and `clear()`-ed (never
     /// reallocated) each `plugin_process` call.
     events: clap_plugin_support::ParamEvents,
@@ -173,19 +189,36 @@ impl AudioState {
         for &(_, id, value) in &self.events[params] {
             shared.apply_value(id, value);
         }
-        self.chain.set_targets(&shared.basic_settings());
+        self.chain.set_targets(&shared.settings());
     }
 }
 
 impl Shared {
-    fn basic_settings(&self) -> BasicSettings {
+    fn settings(&self) -> Settings {
         let p = |id: u32| self.params[id as usize].get();
-        BasicSettings {
+        let on = |id: u32| p(id) >= 0.5;
+        let gain = |id: u32| 10f32.powf(p(id) * 0.05);
+        Settings {
             width: p(PARAM_WIDTH) * 0.01,
             pan: p(PARAM_PAN) * 0.01,
-            swap: p(PARAM_SWAP) >= 0.5,
-            polarity_l: p(PARAM_POLARITY_L) >= 0.5,
-            polarity_r: p(PARAM_POLARITY_R) >= 0.5,
+            swap: on(PARAM_SWAP),
+            polarity_l: on(PARAM_POLARITY_L),
+            polarity_r: on(PARAM_POLARITY_R),
+            mid_gain: gain(PARAM_MID_GAIN),
+            side_gain: gain(PARAM_SIDE_GAIN),
+            solo: if self.render.is_offline() {
+                0
+            } else {
+                p(PARAM_SOLO).round() as u8
+            },
+            positions: [p(PARAM_PAN_L) * 0.01, p(PARAM_PAN_R) * 0.01],
+            rotation: p(PARAM_ROTATION).to_radians(),
+            delay_ms: [p(PARAM_DELAY_L), p(PARAM_DELAY_R)],
+            band_widths: [PARAM_LOW_WIDTH, PARAM_MID_WIDTH, PARAM_HIGH_WIDTH]
+                .map(|id| p(id) * 0.01),
+            splits_hz: [p(PARAM_LOW_SPLIT), p(PARAM_HIGH_SPLIT)],
+            stereoize: p(PARAM_STEREOIZE) * 0.01,
+            output: gain(PARAM_OUTPUT),
         }
     }
 }
@@ -200,9 +233,10 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         Shared {
             params: std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32)),
             latency: LatencyCell::new(0),
+            render: RenderMode::default(),
         },
         AudioState {
-            chain: BasicChain::new(48_000.0, &BasicSettings::default()),
+            chain: Chain::new(48_000.0, &Settings::default()),
             events: clap_plugin_support::ParamEvents::new(),
         },
     )
@@ -219,8 +253,15 @@ unsafe extern "C" fn plugin_activate(
     clap_abi::ffi_guard(false, || {
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
-        inst.chain = BasicChain::new(sample_rate.max(1.0) as f32, &shared.basic_settings());
+        inst.chain = Chain::new(sample_rate.max(1.0) as f32, &shared.settings());
+        shared.render.set_active(true);
         true
+    })
+}
+
+unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || {
+        Plugin::shared_of(plugin).render.set_active(false);
     })
 }
 
@@ -228,7 +269,7 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
-        inst.chain.set_targets(&shared.basic_settings());
+        inst.chain.set_targets(&shared.settings());
         inst.chain.snap();
     })
 }
@@ -300,9 +341,10 @@ const STATE_VERSION: u32 = 1;
 
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 
-// clap.latency: always 0
+// clap.latency: always 0, clap.render
 
 static LATENCY_EXT: ClapPluginLatency = Plugin::latency_ext();
+static RENDER_EXT: ClapPluginRender = Plugin::render_ext();
 
 unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
@@ -315,6 +357,7 @@ unsafe extern "C" fn plugin_get_extension(
             (CLAP_EXT_PARAMS, ext(&PARAMS_EXT)),
             (CLAP_EXT_STATE, ext(&STATE_EXT)),
             (CLAP_EXT_LATENCY, ext(&LATENCY_EXT)),
+            (CLAP_EXT_RENDER, ext(&RENDER_EXT)),
         ],
     )
 }
@@ -357,14 +400,14 @@ static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
 // Descriptor, factory, entry point
 
-const PLUGIN_ID: &CStr = c"com.slimphonic.stereo-imager";
+const PLUGIN_ID: &CStr = c"com.slimphonic.stereo_imager";
 
 static PLUGIN_INFO: PluginInfo = PluginInfo {
     id: PLUGIN_ID,
     name: c"Slim Stereo Imager",
     vendor: c"Slimphonic",
     version: c"0.1.0",
-    description: c"Width, pan, swap and polarity for a stereo signal",
+    description: c"Width, pan, swap, polarity, delay and bands for a stereo signal",
     features: &[c"audio-effect", c"stereo", c"utility"],
 };
 
@@ -375,7 +418,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         init: returns_true,
         destroy: Plugin::destroy,
         activate: plugin_activate,
-        deactivate: does_nothing,
+        deactivate: plugin_deactivate,
         start_processing: returns_true,
         stop_processing: does_nothing,
         reset: plugin_reset,

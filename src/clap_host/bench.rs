@@ -800,6 +800,31 @@ fn bench_clap_host() {
         )
     });
     report("stereo_imager", "basic", &m);
+    // Everything on: the delays, Stereoize, the gains, Dual pan, Rotation and the bands.
+    let m = pair("slimphonic_stereo_imager", "stereo_imager.clap", &|p| {
+        effect_subject(
+            p,
+            false,
+            &[
+                ("Width", 150.0),
+                ("Pan", 30.0),
+                ("Swap L/R", 1.0),
+                ("\u{d8} L", 1.0),
+                ("Mid gain", -3.0),
+                ("Side gain", 3.0),
+                ("Pan L", -60.0),
+                ("Pan R", 80.0),
+                ("Rotation", 15.0),
+                ("Delay L", 2.0),
+                ("Delay R", 5.0),
+                ("Low width", 40.0),
+                ("High width", 160.0),
+                ("Stereoize", 60.0),
+                ("Output", -2.0),
+            ],
+        )
+    });
+    report("stereo_imager", "everything", &m);
     let (dir, file) = ("slimphonic_triadic_synth", "triadic_synth.clap");
     for (label, moving) in [("still", false), ("moving", true)] {
         let m = pair(dir, file, &|p| synth_subject(p, moving, &[]));

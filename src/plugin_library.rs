@@ -399,7 +399,7 @@ pub(crate) const BUNDLED: &[BundledPlugin] = &[
     BundledPlugin {
         dir: "slimphonic_stereo_imager",
         file: "stereo_imager.clap",
-        id: "com.slimphonic.stereo-imager",
+        id: "com.slimphonic.stereo_imager",
     },
     BundledPlugin {
         dir: "slimphonic_transient_shaper",

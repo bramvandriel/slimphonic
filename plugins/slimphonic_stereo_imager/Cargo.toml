@@ -12,6 +12,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 biquad = { path = "../../crates/biquad" }
+crossover = { path = "../../crates/crossover" }
+delay_line = { path = "../../crates/delay_line" }
 stereo = { path = "../../crates/stereo" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }

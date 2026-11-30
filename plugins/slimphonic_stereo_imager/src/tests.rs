@@ -165,6 +165,36 @@ mod timing_tests {
         step_lands_on_its_frame(PARAM_POLARITY_L, 1.0);
     }
 
+    /// Every advanced control moved, the bands engaged and (48,000 frames later) released, a
+    /// delay and a Solo change among them.
+    fn advanced_events() -> Vec<TimedEvent> {
+        let moves: [(u32, u32, f64); 19] = [
+            (300, PARAM_MID_GAIN, -3.0),
+            (400, PARAM_SIDE_GAIN, 4.0),
+            (600, PARAM_PAN_L, -40.0),
+            (650, PARAM_PAN_R, 70.0),
+            (700, PARAM_ROTATION, 20.0),
+            (800, PARAM_DELAY_L, 3.2),
+            (900, PARAM_DELAY_R, 7.0),
+            (1000, PARAM_LOW_WIDTH, 30.0),
+            (1100, PARAM_HIGH_WIDTH, 170.0),
+            (1200, PARAM_LOW_SPLIT, 300.0),
+            (1300, PARAM_HIGH_SPLIT, 6000.0),
+            (1400, PARAM_STEREOIZE, 60.0),
+            (1500, PARAM_OUTPUT, -2.0),
+            (2000, PARAM_SOLO, 3.0),
+            (2400, PARAM_SOLO, 0.0),
+            (2500, PARAM_DELAY_L, 1.0),
+            (3000, PARAM_LOW_WIDTH, 100.0),
+            (3000, PARAM_HIGH_WIDTH, 100.0),
+            (4000, PARAM_STEREOIZE, 0.0),
+        ];
+        moves
+            .iter()
+            .map(|&(frame, id, value)| TimedEvent::Param(frame, id, value))
+            .collect()
+    }
+
     #[test]
     fn a_block_cut_gives_the_same_bits() {
         let (l, r) = (noise(4096, 4), noise(4096, 5));
@@ -182,8 +212,26 @@ mod timing_tests {
             assert_eq!(bits(&whole.0), bits(&cut.0), "left, blocks of {block}");
             assert_eq!(bits(&whole.1), bits(&cut.1), "right, blocks of {block}");
         }
+
+        // The advanced moves, the release (one second after the bands' return at 3000) and
+        // the basic ones together.
+        let (l, r) = (noise(60_000, 4), noise(60_000, 5));
+        let mut events = advanced_events();
+        events.extend([
+            TimedEvent::Param(500, PARAM_WIDTH, 150.0),
+            TimedEvent::Param(1200, PARAM_SWAP, 1.0),
+            TimedEvent::Param(2600, PARAM_PAN, 40.0),
+        ]);
+        let whole = render(&plugin(), (&l, &r), &events, 60_000);
+        for block in [4096, 53, 1] {
+            let cut = render(&plugin(), (&l, &r), &events, block);
+            assert_eq!(bits(&whole.0), bits(&cut.0), "left, blocks of {block}");
+            assert_eq!(bits(&whole.1), bits(&cut.1), "right, blocks of {block}");
+        }
     }
 }
+
+mod advanced;
 
 mod chain_tests {
     use super::*;
@@ -215,6 +263,9 @@ mod chain_tests {
             set(PARAM_PAN, 37.0),
             set(PARAM_SWAP, 1.0),
             set(PARAM_POLARITY_L, 1.0),
+            // Neither adds anything once the side is gone.
+            set(PARAM_STEREOIZE, 70.0),
+            set(PARAM_SIDE_GAIN, 6.0),
         ];
         let (out_l, out_r) = render(&plugin(), (&l, &r), &events, 480);
         let (ll, lr, rl, rr) = stereo::image_gains(0.37, -1.0, 1.0);
@@ -289,32 +340,6 @@ mod chain_tests {
         }
         assert_eq!(out_l[2300], r[2300], "swapped once the fade has ended");
         assert_eq!(out_r[4300], -l[4300], "inverted once the fade has ended");
-    }
-
-    /// Every advanced parameter, moved off its default, changes nothing yet.
-    #[test]
-    fn the_advanced_parameters_change_nothing_yet() {
-        let (l, r) = (noise(2048, 11), noise(2048, 12));
-        let basic = [
-            set(PARAM_WIDTH, 150.0),
-            set(PARAM_PAN, 20.0),
-            set(PARAM_SWAP, 1.0),
-        ];
-        let reference = render(&plugin(), (&l, &r), &basic, 256);
-        for id in PARAM_MID_GAIN..PARAM_COUNT {
-            let spec = &PARAM_SPECS[id as usize];
-            let moved = spec.min + (spec.max - spec.min) * 0.7;
-            let value = if spec.is_stepped() {
-                moved.round()
-            } else {
-                moved
-            };
-            assert_ne!(value, spec.default, "{} is moved", spec.name);
-            let mut events = basic.to_vec();
-            events.push(set(id, value));
-            let out = render(&plugin(), (&l, &r), &events, 256);
-            assert_eq!(out, reference, "{} does nothing yet", spec.name);
-        }
     }
 
     #[test]
