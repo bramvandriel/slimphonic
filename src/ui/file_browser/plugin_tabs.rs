@@ -3,12 +3,9 @@
 use super::*;
 use crate::ui::widgets::icon_label;
 
-/// The Effects tab's first group: the plugins listed as MIDI effects, installed ones only.
-pub(super) const MIDI_EFFECTS_GROUP: &str = "MIDI effects";
-
 impl SlimphonicApp {
     /// The Instruments (`instruments`) or Effects tab: the "Native" and
-    /// "Discovered" lists (the Effects tab's "MIDI effects" first) and keyboard navigation
+    /// "Discovered" lists (the Effects tab's grouped by type, MIDI first) and keyboard navigation
     /// across them. Returns the plugin a double-click or Enter
     /// activated (the selection is then cleared, so the Enter doesn't
     /// stay pending and re-add on the next press); adding it is the
@@ -34,8 +31,7 @@ impl SlimphonicApp {
 
         // "Native": every bundled "Slim <Name>" plugin ahead of the
         // alphabetical "Discovered" list (`is_native`). Every plugin is listed as the kind
-        // `PluginPrefs::kind_of` resolves; the Effects tab lists the MIDI effects in a flat
-        // group of their own, first.
+        // `PluginPrefs::kind_of` resolves; the Effects tab's MIDI effects are its "MIDI" group.
         let kind = if instruments {
             crate::HostedKind::Instrument
         } else {
@@ -47,12 +43,10 @@ impl SlimphonicApp {
             resolved == kind || (!instruments && resolved == crate::HostedKind::MidiEffect)
         };
         let (listed, hidden) = prefs.partition_hidden(&self.available_plugins);
-        let (midi_effects, audio_kind): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) = listed
+        let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) = listed
             .into_iter()
             .filter(|p| in_tab(p))
-            .partition(|p| prefs.kind_of(p) == crate::HostedKind::MidiEffect);
-        let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) =
-            audio_kind.into_iter().partition(is_native);
+            .partition(is_native);
         let hidden: Vec<AnyPluginInfo> = hidden
             .into_iter()
             .map(|(p, _)| p)
@@ -79,29 +73,22 @@ impl SlimphonicApp {
             in_use: &in_use,
         };
         let salt = if instruments { "insts" } else { "effects" };
-        // Effects group both sections by `EffectGroup` (the user's choice, else the CLAP category); instruments group "Discovered" by
-        // `PluginCategory` and keep the bundled "Native" ones flat. A query flattens every
-        // section (a collapsed group would hide matches), as the Samples tab does.
+        // Effects group both sections by type, MIDI first (`effect_type_groups`); instruments group
+        // "Discovered" by `PluginCategory` and keep the bundled "Native" ones flat. A query
+        // flattens every section (a collapsed group would hide matches), as the Samples tab does.
         let prefs = &self.web_catalog.prefs;
-        let instrument_group_of = |p: &AnyPluginInfo| prefs.category_of(p).index();
-        let effect_group_of = |p: &AnyPluginInfo| prefs.effect_group_of(p).index();
-        let grouping = if instruments {
-            Grouping {
-                labels: &PluginCategory::LABELS,
-                group_of: &instrument_group_of,
-            }
-        } else {
-            Grouping {
-                labels: &EffectGroup::LABELS,
-                group_of: &effect_group_of,
+        let instrument_grouping = Grouping {
+            labels: &PluginCategory::LABELS,
+            group_of: &|p| prefs.category_of(p).index(),
+        };
+        let group = |plugins: &[AnyPluginInfo]| {
+            if instruments {
+                plugins_by_group(plugins, &instrument_grouping)
+            } else {
+                effect_type_groups(plugins, prefs)
             }
         };
         let sections = [
-            PluginSection {
-                title: MIDI_EFFECTS_GROUP,
-                plugins: &midi_effects,
-                grouped: false,
-            },
             PluginSection {
                 title: "Native",
                 plugins: &native,
@@ -133,7 +120,7 @@ impl SlimphonicApp {
             ui,
             salt,
             &sections,
-            &grouping,
+            &group,
             &WebRows {
                 picks: &picks,
                 others: &others,

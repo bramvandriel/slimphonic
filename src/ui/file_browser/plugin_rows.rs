@@ -214,7 +214,7 @@ pub(super) struct PluginSection<'a> {
 /// How a tab splits a section into groups: the group labels in listed order, and each
 /// plugin's index into them (an index past the end lands in the last group).
 pub(super) struct Grouping<'a> {
-    pub(super) labels: &'a [&'a str],
+    pub(super) labels: &'static [&'static str],
     pub(super) group_of: &'a dyn Fn(&AnyPluginInfo) -> usize,
 }
 
@@ -420,12 +420,12 @@ fn draw_unloadable_rows(ui: &mut egui::Ui, unloadable: &[&UnloadablePlugin]) {
     }
 }
 
+/// A section's plugins by group: label and members, in display order.
+pub(in crate::ui) type PluginGroups = Vec<(&'static str, Vec<AnyPluginInfo>)>;
+
 /// `plugins` split into `grouping`'s groups in one pass: listed order, empty groups left
 /// out, each plugin keeping its place in `plugins` within its group.
-pub(super) fn plugins_by_group<'l>(
-    plugins: &[AnyPluginInfo],
-    grouping: &Grouping<'l>,
-) -> Vec<(&'l str, Vec<AnyPluginInfo>)> {
+pub(super) fn plugins_by_group(plugins: &[AnyPluginInfo], grouping: &Grouping<'_>) -> PluginGroups {
     let last = grouping.labels.len().saturating_sub(1);
     let mut buckets: Vec<Vec<AnyPluginInfo>> = vec![Vec::new(); grouping.labels.len()];
     for plugin in plugins {
@@ -440,6 +440,42 @@ pub(super) fn plugins_by_group<'l>(
         .filter(|(_, members)| !members.is_empty())
         .map(|(label, members)| (*label, members))
         .collect()
+}
+
+/// The Effects tab's group labels in display order: "MIDI" first (MIDI effects run before the
+/// instrument), then `EffectGroup::LABELS`. "MIDI" is a type of this list only, never an
+/// `EffectGroup`, so it stays out of the Category menu and the saved settings.
+const EFFECT_TYPE_LABELS: [&str; EffectGroup::LABELS.len() + 1] = {
+    let mut labels = ["MIDI"; EffectGroup::LABELS.len() + 1];
+    let mut i = 0;
+    while i < EffectGroup::LABELS.len() {
+        labels[i + 1] = EffectGroup::LABELS[i];
+        i += 1;
+    }
+    labels
+};
+
+/// These plugins grouped by type, in display order, empty groups left out: "MIDI" first (the
+/// plugins the user's Kind resolves to a MIDI effect), then the effect groups (the user's
+/// Category, else the plugin's own). The Effects tab's tree and any menu listing the same
+/// types call this.
+pub(in crate::ui) fn effect_type_groups(
+    plugins: &[AnyPluginInfo],
+    prefs: &crate::plugin_prefs::PluginPrefs,
+) -> PluginGroups {
+    plugins_by_group(
+        plugins,
+        &Grouping {
+            labels: &EFFECT_TYPE_LABELS,
+            group_of: &|p| {
+                if prefs.kind_of(p) == HostedKind::MidiEffect {
+                    0
+                } else {
+                    prefs.effect_group_of(p).index() + 1
+                }
+            },
+        },
+    )
 }
 
 /// The "From web" section's rows: the catalogue entries of the tab's kind that still have
@@ -492,7 +528,7 @@ pub(super) fn draw_plugin_tree(
     ui: &mut egui::Ui,
     tab_salt: &str,
     sections: &[PluginSection<'_>],
-    grouping: &Grouping<'_>,
+    group: &dyn Fn(&[AnyPluginInfo]) -> PluginGroups,
     web: &WebRows<'_>,
     hidden: &HiddenRows<'_>,
     filter: &str,
@@ -525,7 +561,7 @@ pub(super) fn draw_plugin_tree(
                             draw_plugin_rows(ui, shown, cx);
                             return;
                         }
-                        for (group, members) in plugins_by_group(&shown, grouping) {
+                        for (group, members) in group(&shown) {
                             egui::CollapsingHeader::new(group)
                                 .id_salt(category_header_id(tab_salt, section.title, group))
                                 .default_open(true)

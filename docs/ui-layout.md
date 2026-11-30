@@ -81,10 +81,10 @@ conversation, not ad hoc descriptions like "the left panel":
   (no separator) over four tabs on `widgets::tab_strip` (touching, one
   shared border between neighbours; the top of the strip level with the
   Tracks pane's separator line): Samples, Instruments (its "Discovered" grouped by
-  `PluginCategory`, "Native" flat), Effects (grouped by `EffectGroup`, Vocal among them, the user's choice else the CLAP category, after a flat "MIDI
-  effects" section ahead of Native: every installed plugin `PluginPrefs::kind_of` calls a MIDI
-  effect, the bundled Arpeggiatore and third-party alike; its From web lists `midi-effect`
-  entries too; a filter flattens both), Clips (every droppable library
+  `PluginCategory`, "Native" flat), Effects (Native and Discovered each grouped by type, `effect_type_groups`: a "MIDI"
+  group first (every plugin `PluginPrefs::kind_of` calls a MIDI effect, the bundled Arpeggiatore and
+  third-party alike, with no Category menu), then the `EffectGroup`s, Vocal among them, the user's
+  choice else the CLAP category; its From web lists `midi-effect` entries too; a filter flattens both), Clips (every droppable library
   clip, grouped `Project MIDI` (a configured Schrittmacher lists here with the ▦ glyph),
   `Project automation` (a configured LFO-macher lists here with the ▦ glyph),
   `Generators` (the two templates, "Schrittmacher (for MIDI)" and
@@ -128,8 +128,8 @@ conversation, not ad hoc descriptions like "the left panel":
   a file adds a track with it (`with_sample_tree` finds a folder's tree, library or service).
   A From web row whose plugin is installed (an update waiting) drags onto a track like
   Instruments/Effects rows do (`web_tab.rs`). Both tabs draw through one path: `PluginSection { title,
-  plugins, grouped }` per section, `Grouping { labels, group_of }` per tab (Effects:
-  `PluginPrefs::effect_group_of`, both sections; Instruments: `plugin_prefs::PluginPrefs::category_of`, Discovered
+  plugins, grouped }` per section, `Grouping { labels, group_of }` for Instruments, `effect_type_groups` for Effects (MIDI,
+  then `PluginPrefs::effect_group_of`, both sections; Instruments: `plugin_prefs::PluginPrefs::category_of`, Discovered
   only), `PluginListCtx` for the shared arguments, header ids salted per tab; the UI only
   calls the resolver. The Instruments and Effects tabs list "Native" (a plugin loaded from a
   bundled plugin's own directory, `AnyPluginInfo::is_bundled`, never by its "Slim " name),

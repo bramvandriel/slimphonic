@@ -1,6 +1,5 @@
 //! Test-only: the Instruments and Effects tabs through the real Browser: visibility tiers, grouping, From web, selection.
 
-use super::plugin_tabs::MIDI_EFFECTS_GROUP;
 use super::*;
 use crate::plugin_format::PluginFormat;
 use crate::settings::with_temp_config_home;
@@ -324,18 +323,21 @@ fn app_with_a_midi_effect() -> SlimphonicApp {
 }
 
 #[test]
-fn the_effects_tab_lists_a_midi_effects_group_first() {
+fn a_discovered_midi_effect_is_listed_under_discovered_midi_first() {
     with_temp_config_home(|| {
         let ctx = crate::fonts::context();
         let mut app = app_with_a_midi_effect();
         app.left_tab = LeftTab::Effects;
         let texts = frame(&mut app, &ctx, Vec::new());
-        let group = y_of(&texts, MIDI_EFFECTS_GROUP);
+        assert!(
+            !lists(&texts, "MIDI effects"),
+            "no separate entry: {texts:?}"
+        );
+        let (discovered, group) = (y_of(&texts, "Discovered"), y_of(&texts, "MIDI"));
         let arp = y_of(&texts, "Arp Thing");
-        assert!(group < arp, "{texts:?}");
-        for after in ["Native", "Discovered", "Test Delay", "Plain Fx"] {
-            assert!(arp < y_of(&texts, after), "{after} follows: {texts:?}");
-        }
+        assert!(y_of(&texts, "Native") < discovered, "{texts:?}");
+        assert!(discovered < group && group < arp, "{texts:?}");
+        assert!(arp < y_of(&texts, "Plain Fx"), "MIDI is first: {texts:?}");
         // Its hover says where it goes.
         let arp = app.available_plugins.last().unwrap().clone();
         let kind = app.web_catalog.prefs.kind_of(&arp);
@@ -351,7 +353,28 @@ fn the_effects_tab_lists_a_midi_effects_group_first() {
 
         app.left_tab = LeftTab::Instruments;
         let texts = frame(&mut app, &ctx, Vec::new());
-        assert!(!lists(&texts, "Arp Thing") && !lists(&texts, MIDI_EFFECTS_GROUP));
+        assert!(!lists(&texts, "Arp Thing") && !lists(&texts, "MIDI"));
+    });
+}
+
+#[test]
+fn a_midi_row_has_no_category_menu_and_a_search_finds_it() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app_with_a_midi_effect();
+        app.left_tab = LeftTab::Effects;
+        let menu = open_menu(&mut app, &ctx, "Arp Thing");
+        assert!(
+            lists(&menu, "Kind") && !lists(&menu, "Category"),
+            "{menu:?}"
+        );
+        let mut app = app_with_a_midi_effect();
+        app.left_tab = LeftTab::Effects;
+        app.browser_filters
+            .get_mut(LeftTab::Effects)
+            .push_str("arp");
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(lists(&texts, "Arp Thing"), "{texts:?}");
     });
 }
 
@@ -471,11 +494,11 @@ fn bundled_arpeggiatore() -> AnyPluginInfo {
     AnyPluginInfo::from_arc(Arc::new(info))
 }
 
-/// Bundled, it is listed once, in the Effects tab's MIDI effects group, above the audio
-/// effects' groups (its own bundled Native among them), and not in the Instruments tab; a
+/// Bundled, it is listed once, under Native > MIDI, above the audio effects' groups, and not
+/// in the Instruments tab; a
 /// double-click puts it on the selected track's MIDI chain.
 #[test]
-fn the_committed_arpeggiatore_is_listed_in_the_effects_tabs_midi_effects_group_only() {
+fn the_committed_arpeggiatore_is_listed_under_native_midi_only() {
     with_temp_config_home(|| {
         let ctx = crate::fonts::context();
         let mut app = app();
@@ -486,8 +509,10 @@ fn the_committed_arpeggiatore_is_listed_in_the_effects_tabs_midi_effects_group_o
         let rows = texts.iter().filter(|(t, _)| is_text(t, name)).count();
         assert_eq!(rows, 1, "{texts:?}");
         let arp = y_of(&texts, name);
-        assert!(y_of(&texts, MIDI_EFFECTS_GROUP) < arp, "{texts:?}");
-        for after in ["Native", "Test Delay", "Plain Fx"] {
+        assert!(!lists(&texts, "MIDI effects"), "{texts:?}");
+        let group = y_of(&texts, "MIDI");
+        assert!(y_of(&texts, "Native") < group && group < arp, "{texts:?}");
+        for after in ["Test Delay", "Plain Fx"] {
             assert!(arp < y_of(&texts, after), "{after} follows: {texts:?}");
         }
         app.left_tab = LeftTab::Instruments;
@@ -518,7 +543,7 @@ fn pick_kind(app: &mut SlimphonicApp, ctx: &egui::Context, name: &str, label: &s
 }
 
 #[test]
-fn an_instrument_overridden_to_midi_effect_leaves_the_instruments_tab_for_the_midi_effects_group() {
+fn an_instrument_overridden_to_midi_effect_leaves_the_instruments_tab_for_the_midi_group() {
     with_temp_config_home(|| {
         let ctx = crate::fonts::context();
         let mut app = app();
@@ -534,9 +559,12 @@ fn an_instrument_overridden_to_midi_effect_leaves_the_instruments_tab_for_the_mi
 
         app.left_tab = LeftTab::Effects;
         let texts = frame(&mut app, &ctx, Vec::new());
-        let group = y_of(&texts, MIDI_EFFECTS_GROUP);
+        let group = y_of(&texts, "MIDI");
         let plain = y_of(&texts, "Plain Synth");
-        assert!(group < plain && plain < y_of(&texts, "Native"), "{texts:?}");
+        assert!(
+            group < plain && plain < y_of(&texts, "Plain Fx"),
+            "{texts:?}"
+        );
 
         pick_kind(&mut app, &ctx, "Plain Synth", "Use default (Instrument)");
         assert!(!lists(&frame(&mut app, &ctx, Vec::new()), "Plain Synth"));
@@ -1021,6 +1049,31 @@ mod effects_grouping {
                 ("Other", vec!["plain"]),
             ]
         );
+    }
+
+    #[test]
+    fn the_effect_type_groups_put_midi_first_and_drop_empty_ones() {
+        let prefs = crate::plugin_prefs::PluginPrefs::default();
+        let plugins = [
+            clap("verb", "a.verb", &["audio-effect", "reverb"], "/a.clap"),
+            clap("arp", "a.arp", &["note-effect"], "/b.clap"),
+            clap("plain", "a.plain", &["audio-effect"], "/c.clap"),
+            clap("arp2", "a.arp2", &["note-effect"], "/d.clap"),
+        ];
+        let groups = effect_type_groups(&plugins, &prefs);
+        let shape: Vec<(&str, Vec<&str>)> = groups
+            .iter()
+            .map(|(g, ps)| (*g, ps.iter().map(|p| p.name()).collect()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                ("MIDI", vec!["arp", "arp2"]),
+                ("Reverb", vec!["verb"]),
+                ("Other", vec!["plain"]),
+            ]
+        );
+        assert!(effect_type_groups(&[], &prefs).is_empty());
     }
 
     #[test]
@@ -1599,7 +1652,7 @@ mod from_web {
     }
 
     /// The released TeAr CLAP, copied into a temporary plugin folder and scanned there: a MIDI
-    /// effect by its own features, listed in the Effects tab's "MIDI effects" group once its
+    /// effect by its own features, listed in the Effects tab's Discovered > "MIDI" group once its
     /// install record is there, and not under Instruments. Run with the file's path:
     /// `SLIMPHONIC_TEAR_CLAP=<path to TeAr.clap> cargo test the_released_tear -- --ignored
     /// --nocapture`.
@@ -1633,13 +1686,13 @@ mod from_web {
             app.available_plugins = vec![AnyPluginInfo::from_arc(Arc::new(info))];
             app.left_tab = LeftTab::Effects;
             let texts = frame(&mut app, &ctx, Vec::new());
-            let group = y_of(&texts, MIDI_EFFECTS_GROUP);
+            let group = y_of(&texts, "MIDI");
             assert!(group < y_of(&texts, "TeAr"), "{texts:?}");
             assert!(
-                !lists(&texts, "Native") && !lists(&texts, "Discovered"),
+                y_of(&texts, "Discovered") < group && !lists(&texts, "Native"),
                 "{texts:?}"
             );
-            eprintln!("Effects tab: \"{MIDI_EFFECTS_GROUP}\" at {group}, TeAr below it");
+            eprintln!("Effects tab: Discovered > \"MIDI\" at {group}, TeAr below it");
 
             app.left_tab = LeftTab::Instruments;
             let texts = frame(&mut app, &ctx, Vec::new());
@@ -1745,9 +1798,9 @@ mod from_web {
             app.available_plugins = vec![info];
             app.left_tab = LeftTab::Effects;
             let texts = frame(&mut app, &ctx, Vec::new());
-            let group = y_of(&texts, MIDI_EFFECTS_GROUP);
+            let group = y_of(&texts, "MIDI");
             assert!(group < y_of(&texts, "LibreArp"), "{texts:?}");
-            eprintln!("Effects tab: \"{MIDI_EFFECTS_GROUP}\" at {group}, LibreArp below it");
+            eprintln!("Effects tab: \"MIDI\" at {group}, LibreArp below it");
 
             app.left_tab = LeftTab::Instruments;
             let texts = frame(&mut app, &ctx, Vec::new());
