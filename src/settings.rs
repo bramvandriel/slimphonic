@@ -49,6 +49,9 @@ struct SettingsFile {
     /// default.
     #[serde(default)]
     quantize: Option<crate::grid_assist::QuantizeSettings>,
+    /// The folder the Drum Kit's "Export kit..." last wrote into; absent means home.
+    #[serde(default)]
+    drumkit_export_folder: Option<PathBuf>,
     /// The control scheme (`controls.rs`); absent means the default.
     #[serde(default)]
     controls: Option<crate::controls::ControlsSetting>,
@@ -1372,6 +1375,18 @@ pub(crate) fn load_quantize() -> crate::grid_assist::QuantizeSettings {
 /// Saves the piano roll's Quantize settings, leaving other settings untouched.
 pub(crate) fn save_quantize(settings: crate::grid_assist::QuantizeSettings) -> Result<(), String> {
     save(WriteKind::User, |file| file.quantize = Some(settings))
+}
+
+/// The folder the Drum Kit's "Export kit..." last wrote into, if it was ever used.
+pub(crate) fn load_drumkit_export_folder() -> Option<PathBuf> {
+    read_settings_or_default().drumkit_export_folder
+}
+
+/// Remembers `folder` as where the next Drum Kit export starts.
+pub(crate) fn save_drumkit_export_folder(folder: &Path) -> Result<(), String> {
+    save(WriteKind::User, |file| {
+        file.drumkit_export_folder = Some(folder.to_path_buf());
+    })
 }
 
 /// The external-sync choice; Internal with no ports if never saved.

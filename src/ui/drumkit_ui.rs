@@ -21,7 +21,10 @@ use super::effects_ui::AppDrag;
 use super::list_click::{rename_click, ListClick};
 use super::widgets::db_format;
 use super::widgets::{adsr_cluster_format, draw_adsr_knob_cluster, AdsrLabels, ADSR_PARAM_NAMES};
-use super::widgets::{button_pill, control_pill_row, BrowseDialog, PillSpec, PILL_SPACING};
+use super::widgets::{
+    button_pill, control_pill_row, flat_field, widget_state_scope_why, BrowseDialog, PillSpec,
+    PILL_SPACING,
+};
 use super::widgets::{
     knob_column, knob_control_ui, label_and_right_knobs, pan_knob_control_ui, right_aligned_knob,
     titled_pane, warmth_knob, widget_state_scope, InlineRename, KnobFormat, KnobSize, RenameEvent,
@@ -36,6 +39,9 @@ use clap_abi::{
 mod kit_report;
 #[cfg(test)]
 mod panel_tests;
+mod sfz_export;
+#[cfg(test)]
+mod sfz_export_tests;
 mod sfz_import;
 use crate::{name_color, truncate_label, InstrumentHandle};
 pub(crate) use kit_report::{kit_window, KitOutcome, KitWindow};
@@ -185,11 +191,11 @@ pub(crate) fn load_pad_layers(
         .unwrap_or(false)
 }
 
-/// The running kit's pads that hold layers, in pad order: each with its key, its name as
-/// the plugin reports it and its layers (the plugin's `get_pad_layers`).
-// The Export kit button is the caller, in the next unit.
-#[allow(dead_code)]
-pub(crate) fn running_kit_pads(track: &Arc<crate::audio::TrackHandle>) -> Vec<sfz_import::KitPad> {
+/// The running kit's pads that hold layers, in pad order: each with its pad index, its key,
+/// its name as the plugin reports it and its layers (the plugin's `get_pad_layers`).
+pub(crate) fn running_kit_pads(
+    track: &Arc<crate::audio::TrackHandle>,
+) -> Vec<(usize, sfz_import::KitPad)> {
     let names = track.note_names_cached();
     track
         .with_clap_main_thread(|main| {
@@ -201,7 +207,7 @@ pub(crate) fn running_kit_pads(track: &Arc<crate::audio::TrackHandle>) -> Vec<sf
                         .iter()
                         .find(|e| e.key == i16::from(key))
                         .map(|e| e.name.clone());
-                    Some(sfz_import::KitPad { key, label, layers })
+                    Some((pad as usize, sfz_import::KitPad { key, label, layers }))
                 })
                 .collect()
         })
@@ -284,6 +290,11 @@ fn default_drumkit_browse_dir() -> PathBuf {
     if project_default.is_dir() {
         return project_default;
     }
+    home_or_here()
+}
+
+/// The user's home folder, else the working directory.
+fn home_or_here() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
@@ -372,6 +383,12 @@ pub(crate) enum KitWork {
         pads: std::ops::Range<usize>,
         shows: usize,
     },
+    /// Write the running kit as `<name>/<name>.sfz` under `dir` (`sfz_export`).
+    Export {
+        dir: PathBuf,
+        name: String,
+        handle: Arc<InstrumentHandle>,
+    },
 }
 
 /// A kit import or file drop waiting for its busy cursor; its outcome lands in `window`'s report.
@@ -384,6 +401,12 @@ pub(crate) struct KitJob {
 impl KitJob {
     pub(crate) fn run(self, ctx: &egui::Context) {
         let (mut outcome, shows) = match self.work {
+            KitWork::Export { dir, name, handle } => {
+                let pads = running_kit_pads(&self.track);
+                let result = sfz_export::export_kit(pads, Some(&handle), &dir, &name);
+                self.window.post(ctx, sfz_export::outcome(result));
+                return;
+            }
             KitWork::Import { file, shows } => {
                 let outcome = import_kit_outcome(&self.track, &file).unwrap_or_else(|e| e);
                 (outcome, shows)
@@ -957,6 +980,7 @@ pub(crate) fn draw_panel(
     };
     let salt = Arc::as_ptr(handle) as usize;
     let kit_dialog = browse_dialog(handle, "drumkit_kit_browser");
+    let export_dialog = browse_dialog(handle, "drumkit_kit_export");
     let sample_dialog = browse_dialog(handle, "drumkit_sample_browser");
     let window = kit_window(handle);
     // Init leaves no unread problem of an earlier kit behind.
@@ -967,11 +991,19 @@ pub(crate) fn draw_panel(
         if plain_pill_button(ui, "Browse for more kits", 0.0).clicked() {
             kit_dialog.toggle(ui);
         }
+        let empty = track.note_names_cached().is_empty();
+        widget_state_scope_why(ui, WidgetState::active_if(!empty), "No pads loaded", |ui| {
+            if plain_pill_button(ui, "Export kit…", 0.0).clicked() {
+                export_dialog.toggle(ui);
+                ui.memory_mut(|m| m.data.remove_temp::<ExportState>(export_state_id(handle)));
+            }
+        });
         window.problems_mark(ui);
     };
     super::preset_ui::preset_bar(ui, &target, salt, Some(&mut kit_button));
     ui.add_space(4.0);
     draw_kit_browser_dialog(ui, track, &kit_dialog, &window, PAD_COUNT);
+    draw_kit_export_dialog(ui, handle, track, &export_dialog, &window);
     draw_sample_browser_dialog(ui, track, &sample_dialog, &window, selected_pad);
 
     // The same ghost-label-plus-cursor feedback the main window already
@@ -1454,6 +1486,101 @@ pub(crate) fn draw_kit_browser_dialog(
             track,
             window.clone(),
             KitWork::Import { file, shows },
+        );
+    }
+}
+
+/// The export dialog's state: the folder shown, the name and the new-folder field. Cleared at
+/// each open (the pill), so a dialog closed by its window starts fresh like any other.
+type ExportState = (PathBuf, String, String);
+
+fn export_state_id(handle: &Arc<InstrumentHandle>) -> egui::Id {
+    egui::Id::new(("drumkit_export_state", Arc::as_ptr(handle) as usize))
+}
+
+/// The export dialog, opened by "Export kit…" (`export_dialog_body` in a window).
+fn draw_kit_export_dialog(
+    ui: &mut egui::Ui,
+    handle: &Arc<InstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    dialog: &BrowseDialog,
+    window: &KitWindow,
+) {
+    // Salted with `track`'s pointer: two editors can each have this open.
+    let viewport_id =
+        egui::ViewportId::from_hash_of(("drumkit_kit_export", Arc::as_ptr(track) as usize));
+    let picked = dialog.show(ui, viewport_id, "Export kit", |ui| {
+        export_dialog_body(ui, handle)
+    });
+    start_export(ui.ctx(), handle, track, window, picked);
+}
+
+/// What the export dialog holds: a name, the note that samples are copied and the folder
+/// browser. `Some(Some((folder, name)))` once Export is pressed, `Some(None)` on Cancel.
+fn export_dialog_body(
+    ui: &mut egui::Ui,
+    handle: &Arc<InstrumentHandle>,
+) -> Option<Option<(PathBuf, String)>> {
+    use super::file_browser::FolderPick;
+    let (mut dir, mut name, mut new_folder) = ui
+        .memory(|m| m.data.get_temp::<ExportState>(export_state_id(handle)))
+        .unwrap_or_else(|| {
+            (
+                sfz_export::start_folder(),
+                handle.display_name.clone(),
+                String::new(),
+            )
+        });
+    ui.horizontal(|ui| {
+        ui.label("Name:");
+        flat_field(ui, |ui| ui.text_edit_singleline(&mut name));
+    });
+    ui.weak("Exporting copies the samples: sharing a commercial kit redistributes it.");
+    ui.separator();
+    let pick = super::file_browser::draw_folder_browser(
+        ui,
+        &dir,
+        "drumkit_export_scroll",
+        &mut new_folder,
+        |_| None,
+        |_| false,
+        None,
+        "Export",
+        !name.trim().is_empty(),
+        "Cancel",
+    );
+    let done = match pick {
+        FolderPick::BrowseInto(into) => {
+            dir = into;
+            None
+        }
+        FolderPick::Confirmed(folder) => Some(Some((folder, name.clone()))),
+        FolderPick::Cancel => Some(None),
+        FolderPick::Select(_) | FolderPick::None => None,
+    };
+    ui.memory_mut(|m| {
+        m.data
+            .insert_temp(export_state_id(handle), (dir, name, new_folder))
+    });
+    done
+}
+
+/// Remembers the folder an export went into and writes the kit behind the busy cursor.
+fn start_export(
+    ctx: &egui::Context,
+    handle: &Arc<InstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    window: &KitWindow,
+    picked: Option<Option<(PathBuf, String)>>,
+) {
+    if let Some(Some((dir, name))) = picked {
+        let _ = crate::settings::save_drumkit_export_folder(&dir);
+        let handle = handle.clone();
+        run_kit_work(
+            ctx,
+            track,
+            window.clone(),
+            KitWork::Export { dir, name, handle },
         );
     }
 }

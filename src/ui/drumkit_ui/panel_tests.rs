@@ -491,11 +491,11 @@ fn the_running_kit_reads_back_as_the_pads_the_import_loaded() {
     rig.drop_files(&[path]);
     let got = running_kit_pads(&rig.track());
     assert_eq!(got.len(), wanted.len());
-    for (got, wanted) in got.iter().zip(&wanted) {
+    for ((_, got), wanted) in got.iter().zip(&wanted) {
         assert_eq!((got.key, &got.layers), (wanted.key, &wanted.layers));
     }
-    assert_eq!(got[0].label.as_deref(), Some("Snare"));
-    assert_eq!(got[0].layers.len(), 3);
+    assert_eq!(got[0].1.label.as_deref(), Some("Snare"));
+    assert_eq!(got[0].1.layers.len(), 3);
 }
 
 /// A pad nothing was loaded on reports no layers, and a pad that holds the most layers it can
@@ -638,4 +638,407 @@ fn a_second_problem_replaces_the_unread_one() {
     assert!(rig.mark().is_some());
     assert!(rig.has("new problem"));
     assert!(!rig.has("old problem"));
+}
+
+/// What the Export kit tests drive: the pill, the dialog's Export button and the folder the
+/// export lands in (the remembered one, so the dialog starts there).
+impl Rig {
+    fn out(&self) -> PathBuf {
+        let out = self.dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        crate::settings::save_drumkit_export_folder(&out).unwrap();
+        out
+    }
+
+    /// Clicks "Export kit…", then the dialog's "Export". A dialog window takes no pointer
+    /// input headless, so its body is drawn in the root frame for the click and the pick
+    /// goes where the window would send it.
+    fn export(&mut self) {
+        self.export_after_clicking(&[]);
+    }
+
+    /// `export`, first clicking each of `rows` in the dialog (a folder to go into).
+    fn export_after_clicking(&mut self, rows: &[&str]) {
+        crate::headless_frame::draw_viewports_in_the_frame(&self.ctx);
+        self.click("Export kit…");
+        let (handle, track) = (self.handle(), self.track());
+        let mut picked = None;
+        let mut body = |rig: &mut Rig, events: Vec<egui::Event>| {
+            rig.time += 0.05;
+            let raw = egui::RawInput {
+                time: Some(rig.time),
+                events,
+                ..Default::default()
+            };
+            let out = crate::headless_frame::run_frame(&rig.ctx, raw, |ui| {
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    picked = picked.take().or(export_dialog_body(ui, &handle));
+                });
+            });
+            rig.shapes = out.shapes;
+        };
+        body(self, Vec::new());
+        for text in rows.iter().chain(&["Export"]) {
+            let at = self.at(text);
+            body(self, vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                let click = egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                body(self, vec![click]);
+            }
+            body(self, Vec::new());
+        }
+        start_export(&self.ctx, &handle, &track, &kit_window(&handle), picked);
+        self.frame(Vec::new());
+    }
+
+    /// A one-second sine of `hz` (a DC sample cannot show a tuning).
+    fn sine(&self, name: &str, hz: f32) -> PathBuf {
+        let path = self.dir.join(name);
+        let tone: Vec<f32> = (0..48_000)
+            .map(|i| 0.5 * (std::f32::consts::TAU * hz * i as f32 / 48_000.0).sin())
+            .collect();
+        wav_writer::write_wav_f32(&path, 1, 48_000, &tone).unwrap();
+        path
+    }
+
+    /// A kit of three layers, fixed rules, on two keys.
+    fn layered_kit(&self) -> PathBuf {
+        self.wav("a.wav");
+        self.wav("b.wav");
+        let path = self.dir.join("layered.sfz");
+        std::fs::write(
+            &path,
+            "<group> group_label=Snare key=38 <region> sample=a.wav hivel=63 volume=-3 pan=50 \
+             ampeg_release=0.25 group=2 off_by=3\n\
+             <region> sample=b.wav lovel=64\n\
+             <region> sample=a.wav key=40\n",
+        )
+        .unwrap();
+        path
+    }
+}
+
+/// One hit on `key`, eight blocks of the track's stereo output.
+fn render_hit(track: &Arc<crate::audio::TrackHandle>, key: u8) -> Vec<f32> {
+    track.note_on(key, 127);
+    let mut all = Vec::new();
+    for _ in 0..8 {
+        let mut out = vec![0.0f32; 256 * 2];
+        track.render_for_test(&mut out, 2, 48_000, 1.0, 1.0);
+        all.extend(out);
+    }
+    track.note_off(key);
+    all
+}
+
+/// An exported kit read back through the SFZ import.
+fn reimported(folder: &Path, name: &str) -> Vec<sfz_import::KitPad> {
+    let sfz = sfz::parse_file(&folder.join(name).join(format!("{name}.sfz"))).unwrap();
+    sfz_import::kit_pads(&sfz, &folder.join(name)).pads
+}
+
+/// The pill opens the dialog, Export writes the folder, and importing that folder gives the
+/// running kit's pads with their samples inside it.
+#[test]
+fn an_exported_kit_imports_as_the_running_kit_with_its_samples_in_the_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export_whole");
+        let kit = rig.layered_kit();
+        rig.drop_files(&[kit]);
+        let out = rig.out();
+        let before = running_kit_pads(&rig.track());
+        rig.export();
+        let folder = out.join("Kit");
+        assert!(folder.join("Kit.sfz").is_file());
+        assert!(folder.join("samples/a.wav").is_file());
+        assert!(folder.join("samples/b.wav").is_file());
+        let after = reimported(&out, "Kit");
+        assert_eq!(after.len(), before.len());
+        for (after, (_, before)) in after.iter().zip(&before) {
+            assert_eq!(after.key, before.key);
+            assert_eq!(after.layers.len(), before.layers.len());
+            for ((path, rules), (_, wanted)) in after.layers.iter().zip(&before.layers) {
+                assert!(
+                    Path::new(path).starts_with(folder.join("samples")),
+                    "{path}"
+                );
+                assert_eq!(rules, wanted);
+            }
+        }
+        let (severity, line) = rig.status().expect("a Status line");
+        assert_eq!(severity, Severity::Info);
+        assert_eq!(
+            line,
+            format!("Exported Kit: 2 samples to {}.", out.display())
+        );
+        assert_eq!(rig.mark(), None);
+    });
+}
+
+/// A pad's Volume, Pan and Tune come out in the layers, and the export, loaded into a fresh
+/// kit with its knobs at default, plays what the original does with its knobs.
+#[test]
+fn the_pad_knobs_come_out_in_the_layers_and_the_export_sounds_like_the_kit() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export_knobs");
+        rig.sine("a.wav", 440.0);
+        let sfz = rig.dir.join("one.sfz");
+        std::fs::write(&sfz, "<region> sample=a.wav key=36\n").unwrap();
+        rig.drop_files(&[sfz]);
+        let handle = rig.handle();
+        for (slot, value) in [(SLOT_VOLUME_DB, -6.0), (SLOT_PAN, 0.5), (SLOT_TUNE, 3.0)] {
+            crate::parameters::apply_user_edit(pad_control(&handle, 0, slot).unwrap(), value);
+        }
+        let out = rig.out();
+        rig.export();
+        let layer = &reimported(&out, "Kit")[0].layers[0].1;
+        assert!((layer.gain_db - -6.0).abs() < 0.01, "{}", layer.gain_db);
+        assert!((layer.pan - 0.5).abs() < 0.01, "{}", layer.pan);
+        assert_eq!(layer.tune_cents, 300.0);
+
+        let mut fresh = Rig::new("export_knobs_fresh");
+        fresh.drop_files(&[out.join("Kit/Kit.sfz")]);
+        let (was, now) = (render_hit(&rig.track(), 36), render_hit(&fresh.track(), 36));
+        assert!(was.iter().any(|s| s.abs() > 0.01), "the original sounds");
+        let worst = was
+            .iter()
+            .zip(&now)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert!(worst < 1e-3, "worst sample difference {worst}");
+        // Tuned up three semitones the sine is not the untuned one: the check can see Tune.
+        let mut plain = Rig::new("export_knobs_plain");
+        plain.drop_files(&[rig.dir.join("one.sfz")]);
+        let untuned = render_hit(&plain.track(), 36);
+        let apart = was
+            .iter()
+            .zip(&untuned)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert!(apart > 0.05, "{apart}");
+    });
+}
+
+/// In Envelope mode the plugin plays the pad's envelope for every layer, its own ignored: the
+/// export carries the pad's, over a layer's own release.
+#[test]
+fn a_pad_in_envelope_mode_exports_its_envelope_over_its_layers_own() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export_envelope");
+        rig.wav("a.wav");
+        let sfz = rig.dir.join("env.sfz");
+        std::fs::write(&sfz, "<region> sample=a.wav key=36 ampeg_release=0.25\n").unwrap();
+        rig.drop_files(&[sfz]);
+        let handle = rig.handle();
+        let pad = running_kit_pads(&rig.track())[0].0;
+        crate::parameters::apply_user_edit(pad_mode_control(&handle, pad).unwrap(), 2.0);
+        // Release, in milliseconds.
+        crate::parameters::apply_user_edit(&handle.controls[envelope_indices(pad)[6]], 500.0);
+        let out = rig.out();
+        rig.export();
+        let release = reimported(&out, "Kit")[0].layers[0].1.envelope[4];
+        assert!((release - 0.5).abs() < 1e-3, "{release}");
+    });
+}
+
+/// Plays `keys` in turn, four blocks apart, and returns the blocks after the last one.
+fn play(track: &Arc<crate::audio::TrackHandle>, keys: &[u8]) -> Vec<f32> {
+    let mut last = Vec::new();
+    for (i, key) in keys.iter().enumerate() {
+        track.note_on(*key, 127);
+        last.clear();
+        for _ in 0..if i + 1 == keys.len() { 8 } else { 4 } {
+            let mut out = vec![0.0f32; 256 * 2];
+            track.render_for_test(&mut out, 2, 48_000, 1.0, 1.0);
+            last.extend(out);
+        }
+    }
+    last
+}
+
+fn energy(samples: &[f32]) -> f32 {
+    samples.iter().map(|s| s * s).sum()
+}
+
+/// A choke group of two pads exports as the exact SFZ form: a hit of one cuts the other, and a
+/// pad's repeated hit does not cut its own first. (The tones are whole cycles over the four
+/// blocks between hits, so two hits of one pad add in phase.)
+#[test]
+fn a_two_pad_choke_group_cuts_the_other_pad_and_never_its_own() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export_choke");
+        rig.sine("a.wav", 468.75);
+        rig.sine("b.wav", 937.5);
+        let sfz = rig.dir.join("two.sfz");
+        std::fs::write(
+            &sfz,
+            "<region> sample=a.wav key=36\n<region> sample=b.wav key=37\n",
+        )
+        .unwrap();
+        rig.drop_files(&[sfz]);
+        let handle = rig.handle();
+        for (pad, _) in running_kit_pads(&rig.track()) {
+            crate::parameters::apply_user_edit(
+                pad_control(&handle, pad, SLOT_CHOKE_GROUP).unwrap(),
+                1.0,
+            );
+        }
+        let out = rig.out();
+        rig.export();
+        let load = |tag: &str| {
+            let mut fresh = Rig::new(tag);
+            fresh.drop_files(&[out.join("Kit/Kit.sfz")]);
+            fresh
+        };
+        let (a_then_b, b_alone) = (load("export_choke_ab"), load("export_choke_b"));
+        let (cut, alone) = (
+            energy(&play(&a_then_b.track(), &[36, 37])),
+            energy(&play(&b_alone.track(), &[37])),
+        );
+        assert!((cut - alone).abs() < 0.15 * alone, "{cut} vs {alone}");
+        let (twice, once) = (load("export_choke_aa"), load("export_choke_a"));
+        let (twice, once) = (
+            energy(&play(&twice.track(), &[36, 36])),
+            energy(&play(&once.track(), &[36])),
+        );
+        assert!(twice > 3.0 * once, "{twice} vs {once}");
+    });
+}
+
+/// A dialog closed by its window keeps what it held; the next open starts from the remembered
+/// folder and the default name.
+#[test]
+fn the_dialog_opens_from_the_remembered_folder_after_its_window_was_closed() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export_reopen");
+        let kit = rig.kit();
+        rig.drop_files(&[kit]);
+        crate::headless_frame::draw_viewports_in_the_frame(&rig.ctx);
+        let (first, second) = (rig.out(), rig.dir.join("elsewhere"));
+        std::fs::create_dir_all(&second).unwrap();
+        let held = |rig: &Rig| {
+            let id = export_state_id(&rig.handle());
+            rig.ctx
+                .memory(|m| m.data.get_temp::<ExportState>(id))
+                .map(|s| s.0)
+        };
+        rig.click("Export kit…");
+        rig.frame(Vec::new());
+        assert_eq!(held(&rig), Some(first));
+        rig.click("Export kit…");
+        crate::settings::save_drumkit_export_folder(&second).unwrap();
+        rig.click("Export kit…");
+        rig.frame(Vec::new());
+        assert_eq!(held(&rig), Some(second));
+    });
+}
+
+/// A source that is gone exports as silence, counted in the problems behind the mark.
+#[test]
+fn a_missing_source_exports_as_silence_with_the_count_in_the_outcome() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export_missing");
+        let kit = rig.kit();
+        rig.drop_files(&[kit]);
+        std::fs::remove_file(rig.dir.join("rim.wav")).unwrap();
+        let out = rig.out();
+        rig.export();
+        let text = std::fs::read_to_string(out.join("Kit/Kit.sfz")).unwrap();
+        assert!(text.contains("*silence"), "{text}");
+        assert!(!out.join("Kit/samples/rim.wav").exists());
+        let (_, line) = rig.status().expect("a Status line");
+        assert!(line.contains("Exported Kit: 1 sample to"), "{line}");
+        assert!(line.contains("1 problem"), "{line}");
+        assert!(rig.mark().is_some());
+    });
+}
+
+/// A folder that already holds something is refused; nothing is written into it.
+#[test]
+fn an_existing_folder_with_files_is_refused_and_nothing_is_written() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export_clash");
+        let kit = rig.kit();
+        rig.drop_files(&[kit]);
+        let out = rig.out();
+        std::fs::create_dir_all(out.join("Kit")).unwrap();
+        std::fs::write(out.join("Kit/keep.txt"), "mine").unwrap();
+        rig.export();
+        assert_eq!(std::fs::read_dir(out.join("Kit")).unwrap().count(), 1);
+        let (severity, line) = rig.status().expect("a Status line");
+        assert_eq!(severity, Severity::Warn);
+        assert!(line.contains("1 problem"), "{line}");
+        assert!(rig.mark().is_some());
+    });
+}
+
+/// With no pads loaded the pill is inactive: a click opens no dialog.
+#[test]
+fn the_export_pill_is_inactive_for_an_empty_kit() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export_empty");
+        crate::headless_frame::draw_viewports_in_the_frame(&rig.ctx);
+        rig.click("Export kit…");
+        rig.frame(Vec::new());
+        assert!(!rig.has("Name:"), "no dialog");
+        let kit = rig.kit();
+        rig.drop_files(&[kit]);
+        rig.click("Export kit…");
+        rig.frame(Vec::new());
+        assert!(rig.has("Name:"), "the dialog opens once there are pads");
+    });
+}
+
+/// A kit-wide knob off its default, or a pad with layers in Gate mode, adds the "Not exported"
+/// sentence; a clean kit, and a pad in Envelope mode (folded), have none.
+#[test]
+fn glue_off_default_adds_the_not_exported_sentence() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export_left_out");
+        let kit = rig.kit();
+        rig.drop_files(&[kit]);
+        let out = rig.out();
+        rig.export();
+        let (_, clean) = rig.status().expect("a Status line");
+        assert!(!clean.contains("Not exported"), "{clean}");
+        crate::parameters::apply_user_edit(&rig.handle().controls[GLUE_PARAM_ID], 40.0);
+        std::fs::remove_dir_all(out.join("Kit")).unwrap();
+        rig.export();
+        let (_, line) = rig.status().expect("a Status line");
+        assert!(
+            line.ends_with("Not exported: Glue, Warmth, Transients, pad modes."),
+            "{line}"
+        );
+        crate::parameters::apply_user_edit(&rig.handle().controls[GLUE_PARAM_ID], 0.0);
+        let pad = running_kit_pads(&rig.track())[0].0;
+        let mode = pad_mode_control(&rig.handle(), pad).unwrap().clone();
+        for (value, said) in [(2.0, false), (1.0, true)] {
+            crate::parameters::apply_user_edit(&mode, value);
+            std::fs::remove_dir_all(out.join("Kit")).unwrap();
+            rig.export();
+            let (_, line) = rig.status().expect("a Status line");
+            assert_eq!(line.contains("Not exported"), said, "{line}");
+        }
+    });
+}
+
+/// The folder an export went into is where the next one starts.
+#[test]
+fn the_last_export_folder_is_remembered() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new("export_remember");
+        let kit = rig.kit();
+        rig.drop_files(&[kit]);
+        let out = rig.out();
+        crate::settings::save_drumkit_export_folder(&rig.dir).unwrap();
+        // The dialog starts in the saved folder; go into `out`, then export.
+        rig.export_after_clicking(&["out"]);
+        assert!(out.join("Kit/Kit.sfz").is_file());
+        assert_eq!(crate::settings::load_drumkit_export_folder(), Some(out));
+    });
 }

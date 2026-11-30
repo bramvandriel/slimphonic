@@ -258,8 +258,6 @@ fn layer_rules(instrument: &SfzInstrument, region: &SfzRegion, key: u8) -> ClapD
 /// (the decay and the envelope shapes). Lost: a layer's envelope delay and shapes while its
 /// envelope is the pad's (`envelope[0] < 0`), a filter of kind none with values, and
 /// controller defaults, which the plugin cannot report.
-// The Export kit button is the caller, in the next unit.
-#[allow(dead_code)]
 pub(crate) fn kit_instrument(pads: &[KitPad]) -> SfzInstrument {
     let regions = pads
         .iter()
