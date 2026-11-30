@@ -419,12 +419,17 @@ impl SlimphonicApp {
                 }
             });
 
-        // A click in the Browser unloads the clip cursor (see
-        // `loaded_clip`); a drag past the click threshold isn't a click.
+        // A click in the Browser unloads the clip cursor (see `loaded_clip`), except a click on a
+        // project clip's row while Paint is the tool: that clip becomes the brush. A drag past
+        // the click threshold isn't a click.
+        let clicked_clip = self.browser_selection.clicked_clip.take();
         if browser_panel_response.response.contains_pointer()
             && ctx.input(|i| i.pointer.any_click())
         {
-            self.loaded_clip = None;
+            let paint = self.tracks_view.tool == crate::ui::widgets::EditTool::Paint;
+            self.loaded_clip = clicked_clip
+                .filter(|_| paint)
+                .map(crate::app_clips::LoadedClip::new);
         }
 
         // A click inside the Browser activates it, elsewhere deactivates

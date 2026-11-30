@@ -152,9 +152,10 @@ pub(crate) fn stamped_start(
     }
 }
 
-/// The distance between a Paint drag's slots for a clip `length` long whose first copy starts
-/// at `first`: to the next grid or bar line at or after that copy's end, so copies of a clip
-/// that fills a bar sit on the bars; the exact length with snap off.
+/// The distance between a Paint drag's slots for a clip `length` long whose first copy sits on
+/// the grid at `first` (the snapped pointer, without the source's offset from the grid): to the
+/// next grid or bar line at or after that copy's end, so copies of a clip that fills a bar sit
+/// on the bars and every copy keeps the offset; the exact length with snap off.
 pub(crate) fn stamp_step(
     first: f32,
     length: f32,
@@ -523,6 +524,15 @@ mod placement_tests {
         assert_eq!(stamp_step(0.0, 2.1, quarter_grid(4), true), 2.25);
         // Snap off: the exact length.
         assert_eq!(stamp_step(0.1, 2.1, quarter_grid(4), false), 2.1);
+    }
+
+    #[test]
+    fn the_stamp_step_of_an_off_grid_clip_is_measured_from_the_grid() {
+        let seven_eight =
+            crate::span_edit::SnapGrid::new(1, crate::time_signature::TimeSignature::new(7, 8));
+        // The offset is not part of the step: a beat-long clip steps a beat, a bar a bar.
+        assert_eq!(stamp_step(4.0, 1.0, quarter_grid(4), true), 1.0);
+        assert_eq!(stamp_step(0.0, 3.5, seven_eight, true), 3.5);
     }
 
     fn ramp_sample(start: f32, trim: f32, length: f32) -> crate::SampleClipInstance {

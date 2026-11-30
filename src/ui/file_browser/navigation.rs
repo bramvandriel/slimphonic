@@ -33,6 +33,8 @@ pub(crate) struct BrowserSelection {
     /// One-frame flag after Up/Down moved the sample selection: scroll it
     /// into view. Not set on clicks.
     pub(crate) scroll_to_selection: bool,
+    /// The project clip whose row was clicked this frame: Paint loads it as the brush.
+    pub(crate) clicked_clip: Option<crate::ClipRef>,
 }
 
 /// Which keys the Browser's lists read this frame: worked out once per frame by

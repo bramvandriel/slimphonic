@@ -260,10 +260,10 @@ pub(super) fn finish_cut(ui: &egui::Ui, o: CutOverlay, actions: &mut TracksPaneA
             return;
         }
     }
-    // The line follows the pointer over the lanes, over the rows a pressed one spans.
+    // The line follows the pointer over the lanes, over the row under the pointer, over the rows a pressed one spans.
     let shown = match (pressed, pos) {
         (Some(p), Some(cur)) => Some((spanned(p.anchor.y, cur.y), cur)),
-        (None, Some(cur)) if response.hovered() => Some((rows.clone(), cur)),
+        (None, Some(cur)) if response.hovered() => Some((spanned(cur.y, cur.y), cur)),
         _ => None,
     };
     if let Some((hit, cur)) = shown {

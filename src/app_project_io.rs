@@ -412,6 +412,21 @@ pub(crate) fn read_saved_state(
     }
 }
 
+/// The read phase of an open: `dir`'s `project.json`, parsed and checked, nothing applied.
+/// Revert runs it on a version first, so a version this build cannot open is refused untouched.
+pub(crate) fn read_project_dir(
+    files: &std::rc::Rc<ProjectFiles>,
+    dir: &std::path::Path,
+) -> Result<project::ProjectFile, String> {
+    crate::load_safety::load_guarded(|| {
+        files.run(|| {
+            let file = project::read(dir)?;
+            refuse_oversized_ids(&file)?;
+            Ok(file)
+        })
+    })
+}
+
 /// One loaded plugin's record, its saved state (if any) written to
 /// `<project>/plugins/<file_stem>.<extension>`. A failed write leaves
 /// `state_path` empty, like a plugin that keeps none: the plugin then
@@ -888,13 +903,7 @@ impl SlimphonicApp {
         // Reading changes nothing, so its failure leaves the open project as it was; a failed
         // apply has already cleared it and leaves a blank one, never a half-loaded session
         // tied to the old folder.
-        let read = crate::load_safety::load_guarded(|| {
-            files.run(|| {
-                let file = project::read(&dir)?;
-                refuse_oversized_ids(&file)?;
-                Ok(file)
-            })
-        });
+        let read = read_project_dir(&files, &dir);
         let opened = read.and_then(|file| {
             crate::load_safety::load_guarded(|| files.run(|| self.apply_project(dir, file)))
                 .inspect_err(|_| self.reset_to_blank_project())

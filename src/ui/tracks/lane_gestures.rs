@@ -641,9 +641,10 @@ fn paint_run_at(loaded: &LoadedClip, beat: f32, row: &RowCtx<'_>) -> crate::span
     let (grid, snap) = (row.snap_grid(), row.effective_snap);
     let first = crate::clip_placement::stamped_start(beat, loaded.copy.start_beat(), grid, snap);
     let length = loaded.copy.drawn_length(row.libs);
+    let on_grid = crate::clip_placement::snapped_place(beat, grid, snap);
     crate::span_edit::PaintRun::new(
         first,
-        crate::clip_placement::stamp_step(first, length, grid, snap),
+        crate::clip_placement::stamp_step(on_grid, length, grid, snap),
     )
 }
 

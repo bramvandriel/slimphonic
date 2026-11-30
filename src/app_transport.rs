@@ -53,12 +53,10 @@ impl SlimphonicApp {
                     .sample_instances
                     .iter()
                     .map(|inst| inst.start_beat + inst.length_beats(&self.sample_library, map));
-                let automation_ends = track.automation_instances.iter().filter_map(|inst| {
-                    self.automation_library
-                        .iter()
-                        .find(|c| c.id == inst.clip_id)
-                        .map(|c| inst.start_beat + c.length_beats)
-                });
+                let automation_ends = track
+                    .automation_instances
+                    .iter()
+                    .map(|inst| inst.start_beat + inst.effective_length(&self.automation_library));
                 midi_ends.chain(sample_ends).chain(automation_ends)
             })
             .fold(self.song_pattern_floor_beats(), f32::max)

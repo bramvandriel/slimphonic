@@ -131,6 +131,9 @@ impl SlimphonicApp {
                 self.dragging = Some(DragPayload::MidiFromLibrary(midi_id));
             }
             let click = list_click(ui, egui::Id::new(("midi_clip_row", midi_id)), &response);
+            if click.is_single() {
+                self.browser_selection.clicked_clip = Some(ClipRef::Midi(midi_id));
+            }
             if rename_click(ui, click, &response) {
                 self.renames.midi_rename.start(midi_id, name.clone());
             } else if click.is_double() || (click.is_single() && is_selected) {
@@ -348,6 +351,9 @@ impl SlimphonicApp {
                     self.dragging = Some(DragPayload::AutomationFromLibrary(clip_id));
                 }
                 let click = list_click(ui, egui::Id::new(("automation_clip_row", clip_id)), &response);
+                if click.is_single() {
+                    self.browser_selection.clicked_clip = Some(ClipRef::Automation(clip_id));
+                }
                 if rename_click(ui, click, &response) {
                     self.renames.automation_rename.start(clip_id, name.clone());
                 } else if click.is_double() || (click.is_single() && is_selected) {

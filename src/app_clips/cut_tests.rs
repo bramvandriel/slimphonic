@@ -427,3 +427,25 @@ fn undo_and_redo_of_a_cut_restore_ids_and_order_and_the_selection_that_still_exi
     assert_eq!(app.clip_selection, cut_selection);
     assert_eq!(app.clip_selection_resolved().len(), 3);
 }
+
+#[test]
+fn the_song_ends_where_a_cut_generated_clip_ends_for_the_loop_and_the_export() {
+    let mut app = app();
+    let track = app.add_automation_track();
+    let clip = app.create_generated_automation_clip(LfoGenerator::default());
+    app.create_automation_instance(track, clip, 0.0);
+    app.refresh_generated_automation();
+    let natural = app.song_length_beats();
+    assert_eq!(natural, 16.0, "a default clip is four bars");
+    let id = app.tracks[track].automation_instances[0].id;
+    let sel = selected(&app, track, ClipKind::Automation, id);
+    // The shorter right part is dropped: the survivor is pinned shorter than the library clip.
+    assert!(app.cut_clips(&[(sel, vec![natural - 5.0])], true));
+    assert_eq!(app.song_length_beats(), natural - 5.0);
+    assert_eq!(app.export_context().song_beats, natural - 5.0);
+    assert_eq!(
+        app.loop_length_bars(),
+        3.0,
+        "an 11-beat song loops at three bars"
+    );
+}

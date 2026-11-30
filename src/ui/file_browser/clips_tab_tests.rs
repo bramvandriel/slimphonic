@@ -134,6 +134,103 @@ fn a_click_on_a_project_sample_selects_it() {
     let _ = std::fs::remove_file(path);
 }
 
+/// A left click on the row drawn as `label` (tab already chosen); the frames of a press and a
+/// release.
+fn click_row(app: &mut SlimphonicApp, ctx: &egui::Context, label: &str) {
+    let drawn = frame(app, ctx, Vec::new());
+    let pos = drawn
+        .iter()
+        .find(|(t, _)| t.ends_with(label))
+        .unwrap_or_else(|| panic!("{label} is listed: {drawn:?}"))
+        .1
+        .center();
+    let press = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(app, ctx, vec![egui::Event::PointerMoved(pos), press(true)]);
+    frame(app, ctx, vec![press(false)]);
+}
+
+/// A Samples tab with one Project sample "Kick" and a library `Lib` holding `tom.wav`, with
+/// `tool` chosen; returns the app, the project sample's file and the library root to remove.
+fn paint_rig(tool: crate::ui::widgets::EditTool) -> (SlimphonicApp, PathBuf, PathBuf) {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.left_tab = LeftTab::Samples;
+    app.tracks_view.tool = tool;
+    let samples = app.add_track(InstrumentKind::Sample);
+    let path = temp_wav("browser_paint_brush", 44100, 4410);
+    app.create_sample_instance(samples, &path, 0.0);
+    app.sample_library[0].name = "Kick".into();
+    app.loaded_clip = None;
+    let root = std::env::temp_dir().join(format!("slimphonic_paint_brush_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::copy(&path, root.join("tom.wav")).unwrap();
+    app.sample_libraries = vec![SampleLibrary::new("Lib".into(), root.clone())];
+    (app, path, root)
+}
+
+#[test]
+fn in_paint_a_click_on_a_project_sample_loads_the_brush_and_still_selects_it() {
+    let (mut app, path, root) = paint_rig(crate::ui::widgets::EditTool::Paint);
+    let ctx = crate::fonts::context();
+    let id = app.sample_library[0].id;
+    click_row(&mut app, &ctx, "Kick");
+    let brush = app.loaded_clip.as_ref().expect("the brush is loaded");
+    assert!(matches!(brush.clip, ClipRef::Sample(s) if s == id));
+    assert_eq!(
+        app.browser_selection.sample.as_deref(),
+        Some(path.as_path()),
+        "selected (and previewed) as before"
+    );
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn in_paint_a_click_on_a_library_file_or_in_edit_on_a_project_row_leaves_the_brush_empty() {
+    let ctx = crate::fonts::context();
+    let (mut app, path, root) = paint_rig(crate::ui::widgets::EditTool::Paint);
+    // The library's listing fills in on a background thread.
+    for _ in 0..50 {
+        if frame(&mut app, &ctx, Vec::new())
+            .iter()
+            .any(|(t, _)| t.ends_with("tom.wav"))
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    click_row(&mut app, &ctx, "tom.wav");
+    assert!(app.loaded_clip.is_none(), "a library file is no brush");
+    app.tracks_view.tool = crate::ui::widgets::EditTool::Edit;
+    app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Sample(1)));
+    click_row(&mut app, &ctx, "Kick");
+    assert!(
+        app.loaded_clip.is_none(),
+        "Edit unloads on any Browser click"
+    );
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn in_paint_a_click_on_a_clips_tab_midi_clip_loads_the_brush() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    app.left_tab = LeftTab::Clips;
+    app.tracks_view.tool = crate::ui::widgets::EditTool::Paint;
+    let synth = app.add_track(InstrumentKind::TriadicSynth);
+    let midi_id = app.create_kept_midi_clip(Some(synth));
+    app.midi_library[0].name = "Keys".into();
+    app.loaded_clip = None;
+    click_row(&mut app, &crate::fonts::context(), "Keys");
+    let brush = app.loaded_clip.as_ref().expect("the brush is loaded");
+    assert!(matches!(brush.clip, ClipRef::Midi(m) if m == midi_id));
+}
+
 fn app_with_a_generator_clip() -> SlimphonicApp {
     let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
     app.left_tab = LeftTab::Clips;

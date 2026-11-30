@@ -36,7 +36,7 @@ pub(super) fn frame(
     time: f64,
     mods: egui::Modifiers,
     e: Vec<egui::Event>,
-) {
+) -> egui::FullOutput {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -47,11 +47,11 @@ pub(super) fn frame(
         events: e,
         ..Default::default()
     };
-    let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+    crate::headless_frame::run_frame(ctx, input, |ui| {
         let ctx = &ui.ctx().clone();
         app.update_eraser(ctx);
         app.draw_central_panel(ui);
-    });
+    })
 }
 
 /// Presses `button` at `a`, moves to `b` in steps and lets go there.
@@ -534,4 +534,50 @@ fn in_edit_and_paint_a_click_on_a_clip_does_not_cut() {
             "{tool:?}: the click selected the clip"
         );
     }
+}
+
+/// The vertical extent of the knife line a frame painted.
+fn knife_span(out: &egui::FullOutput) -> Option<(f32, f32)> {
+    let color = crate::theme::palette().selection_stroke;
+    out.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::LineSegment { points, stroke } if stroke.color == color => {
+            Some((points[0].y, points[1].y))
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn the_knife_line_shows_on_the_hovered_row_until_a_press_then_spans_the_pressed_rows() {
+    let none = egui::Modifiers::NONE;
+    let (mut app, ctx, _) = rig(&[(0, 0.0)]);
+    let view = view_of(&app);
+    let rows = TracksLayoutProbe::last(&ctx).rows.clone();
+    let (p2, p3) = (point(view, &ctx, 1, 1.0), point(view, &ctx, 2, 1.0));
+    let (lane2, lane3) = (rows[1].1, rows[2].1);
+    let hover = frame(
+        &mut app,
+        &ctx,
+        50.0,
+        none,
+        vec![egui::Event::PointerMoved(p2)],
+    );
+    let (top, bottom) = knife_span(&hover).expect("a line over the hovered row");
+    assert!(top >= lane2.top() - 0.5 && bottom <= lane2.bottom() + 0.5);
+    let press = egui::Event::PointerButton {
+        pos: p2,
+        button: LEFT,
+        pressed: true,
+        modifiers: none,
+    };
+    frame(&mut app, &ctx, 50.1, none, vec![press]);
+    let drag = frame(
+        &mut app,
+        &ctx,
+        50.2,
+        none,
+        vec![egui::Event::PointerMoved(p3)],
+    );
+    let (top, bottom) = knife_span(&drag).expect("a line over the pressed rows");
+    assert!(top <= lane2.top() + 0.5 && bottom >= lane3.bottom() - 0.5);
 }

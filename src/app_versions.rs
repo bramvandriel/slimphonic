@@ -326,12 +326,21 @@ impl SlimphonicApp {
         prune(self.save.home.dir());
     }
 
-    /// File > Revert to...: keeps the current state as a manual version, puts `version`'s files
+    /// File > Revert to...: refuses a version that cannot be read, else keeps the current state as a manual version, puts `version`'s files
     /// over the folder and reopens it.
     pub(crate) fn revert_to(&mut self, version: &Version) -> Result<(), String> {
         if let Some(reason) = self.recording_blocks_reason() {
             return Err(reason.to_string());
         }
+        // An unreadable version is refused before anything on disk changes.
+        crate::app_project_io::read_project_dir(
+            &crate::plugin_files::ProjectFiles::opening(&version.path),
+            &version.path,
+        )
+        .map_err(|_| {
+            "this version cannot be opened by this build of Slimphonic; nothing was changed"
+                .to_string()
+        })?;
         // The folder may lag the session by the autosave's quiet time.
         self.save_project(SaveTier::Full)?;
         // Unpruned until the copy is done: the chosen version must survive the new one.
@@ -339,6 +348,8 @@ impl SlimphonicApp {
         let stamp = free_stamp(&dir.join(VERSIONS_DIR), VersionWhy::Manual)?;
         self.write_version_unpruned(VersionWhy::Manual, &stamp)?;
         copy_parts(&version.path, &dir, Durability::Synced, true)?;
+        // The files on disk are the version's now: the next save writes what memory holds.
+        self.save.autosave.written.clear();
         prune(&dir);
         self.open_project(dir)?;
         self.status.info(format!("Reverted to {}", version.label()));

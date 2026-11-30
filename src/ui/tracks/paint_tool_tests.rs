@@ -306,6 +306,74 @@ fn paint_stamps_an_automation_clip_on_an_automation_lane() {
     assert_eq!(steps(&app), depth + 1);
 }
 
+/// How far each start sits past its quarter-beat grid line.
+fn offsets(starts: &[f32]) -> Vec<f32> {
+    starts.iter().map(|s| (s - s.floor()).abs()).collect()
+}
+
+#[test]
+fn every_painted_copy_of_an_off_grid_clip_keeps_its_offset() {
+    let (mut app, ctx) = rig(&[(0, 0.25)]);
+    app.grid_division = 1;
+    let view = view_of(&app);
+    press_drag(
+        &mut app,
+        &ctx,
+        (point(view, &ctx, 1, 4.1), point(view, &ctx, 1, 12.5)),
+        LEFT,
+        NONE,
+    );
+    let starts = sorted_starts(&app, 1);
+    assert!(starts.len() >= 4, "{starts:?}");
+    assert!(
+        offsets(&starts).iter().all(|o| (o - 0.25).abs() < 1e-4),
+        "{starts:?}"
+    );
+    press_at(&mut app, &ctx, point(view, &ctx, 2, 4.1), LEFT);
+    assert_eq!(
+        sorted_starts(&app, 2)[0],
+        starts[0],
+        "the same as one click"
+    );
+}
+
+#[test]
+fn every_painted_copy_of_an_off_grid_sample_clip_keeps_its_offset() {
+    let (mut app, ctx) = rig(&[(0, 0.0)]);
+    let idx = app.add_track(crate::InstrumentKind::Sample);
+    let path =
+        crate::app_samples::sample_clip_instance_tests::temp_wav("paint_offset", 44100, 44100);
+    let sample = app.create_sample_instance(idx, &path, 0.25).unwrap();
+    let source = app.tracks[idx].sample_instances[0].id;
+    app.loaded_clip = Some(crate::app_clips::LoadedClip::from_placement(
+        ClipRef::Sample(sample),
+        app.tracks[idx].clip_instance_copy(ClipKind::Sample, source),
+    ));
+    app.grid_division = 1;
+    layout_at(&mut app, &ctx, 1200.0);
+    let view = view_of(&app);
+    press_drag(
+        &mut app,
+        &ctx,
+        (point(view, &ctx, idx, 8.1), point(view, &ctx, idx, 20.0)),
+        LEFT,
+        NONE,
+    );
+    let mut starts: Vec<f32> = app.tracks[idx]
+        .sample_instances
+        .iter()
+        .map(|c| c.placement.start_beat)
+        .filter(|s| *s > 1.0)
+        .collect();
+    starts.sort_by(f32::total_cmp);
+    assert!(starts.len() >= 4, "{starts:?}");
+    assert!(
+        offsets(&starts).iter().all(|o| (o - 0.25).abs() < 1e-4),
+        "{starts:?}"
+    );
+    let _ = std::fs::remove_file(path);
+}
+
 #[test]
 fn paint_stamps_a_sample_clip_end_to_end_without_overlap() {
     let (mut app, ctx) = rig(&[(0, 0.0)]);
@@ -364,4 +432,15 @@ fn a_picked_up_clip_of_the_wrong_kind_stamps_nothing_and_shows_no_hint() {
     assert!(app.tracks[idx].automation_instances.is_empty());
     assert_eq!(steps(&app), depth);
     assert_ne!(app.status.text(), Some("Click a clip first to pick it up"));
+}
+
+#[test]
+fn a_paint_press_stamps_the_clip_the_browser_loaded_on_the_grid() {
+    let (mut app, ctx) = rig(&[(0, 0.25)]);
+    let clip = app.midi_library[0].id;
+    // What a Browser click on the clip's row leaves on the cursor: the untrimmed clip.
+    app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(clip)));
+    let view = view_of(&app);
+    press_at(&mut app, &ctx, point(view, &ctx, 1, 4.1), LEFT);
+    assert_eq!(sorted_starts(&app, 1), [4.0], "on the grid, no offset");
 }

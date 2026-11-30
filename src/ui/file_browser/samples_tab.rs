@@ -345,6 +345,9 @@ impl SlimphonicApp {
                     egui::Id::new(("project_sample_row", sample_id)),
                     &response,
                 );
+                if click.is_single() {
+                    self.browser_selection.clicked_clip = Some(clip_ref);
+                }
                 if rename_click(ui, click, &response) {
                     self.start_clip_rename(clip_ref, name.clone(), Some(response.rect));
                 } else if click.is_single() {

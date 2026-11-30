@@ -2168,10 +2168,12 @@ one after each Manual save, and a `-timed` one after a Full or Model write once 
 editing have passed since the last version (`editing_secs`, counted as the cap counts). At most
 3 timed and 7 opened plus manual stay, oldest of a kind first. File > Revert to… (disabled with
 "No versions yet") lists them newest first as "Opened 14:02", "Saved 14:30", "Autosave 14:45";
-picking one writes a Full save and a `-manual` version of the current state (so Revert is
+picking one first reads and checks the version as an open does (`read_project_dir`): one this
+build cannot open is refused ("Revert failed: this version cannot be opened by this build of
+Slimphonic; nothing was changed") before anything on disk changes, never converted. Then it writes a Full save and a `-manual` version of the current state (so Revert is
 reversible), copies the chosen files over the folder through `write_atomic`, removes the
-project-shaped `.mid` and state files it lacks, reopens the folder and says "Reverted to
-<label>". Sample paths survive it (`revert_keeps_sample_paths_intact`). A version that cannot
+project-shaped `.mid` and state files it lacks, forgets what the last save wrote (`WrittenFiles::clear`, so the next save rewrites
+`project.json` from memory), reopens the folder and says "Reverted to <label>". Sample paths survive it (`revert_keeps_sample_paths_intact`). A version that cannot
 be written never fails the save (stderr only).
 
 ### Data folder housekeeping

@@ -286,3 +286,67 @@ fn an_unsaved_projects_versions_move_with_save_as() {
         assert!(!hidden.exists(), "the hidden folder is gone");
     });
 }
+
+/// Every file under `dir` with its bytes, to compare a folder before and after.
+fn folder_bytes(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                out.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn revert_refuses_a_version_this_build_cannot_open_and_changes_nothing() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("unopenable");
+        let mut app = opened_project(&rig);
+        app.save_project(SaveTier::Manual).unwrap();
+        let chosen = manual_versions(&app).remove(0);
+        // A version from before the schema's required `samples_choice`.
+        let path = chosen.path.join("project.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("samples_choice");
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        app.tempo_bpm = 140.0;
+        app.save_project(SaveTier::Full).unwrap();
+        let before = folder_bytes(&rig.0);
+        let tracks = app.tracks.len();
+        let err = app.revert_to(&chosen).unwrap_err();
+        assert_eq!(
+            err,
+            "this version cannot be opened by this build of Slimphonic; nothing was changed"
+        );
+        assert_eq!(folder_bytes(&rig.0), before, "the folder is untouched");
+        assert_eq!((app.tempo_bpm, app.tracks.len()), (140.0, tracks));
+        app.open_project(rig.0.clone())
+            .expect("the project still reopens");
+    });
+}
+
+#[test]
+fn the_save_after_a_revert_writes_project_json_when_the_disk_differs() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("after_revert");
+        let mut app = opened_project(&rig);
+        app.save_project(SaveTier::Manual).unwrap();
+        let chosen = manual_versions(&app).remove(0);
+        app.revert_to(&chosen).unwrap();
+        let json = rig.0.join("project.json");
+        std::fs::write(&json, b"{}").unwrap();
+        app.save_project(SaveTier::Full).unwrap();
+        assert!(
+            std::fs::read(&json).unwrap().len() > 2,
+            "memory was written"
+        );
+    });
+}
