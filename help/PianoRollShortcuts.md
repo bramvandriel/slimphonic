@@ -54,7 +54,7 @@ current binding, this file the Slimphonic defaults.
 | Up / Down | Move the selection one row: a semitone on the Piano tab, a scale step on the Scale tab |
 | Left / Right | Move the selection one grid step |
 | Ctrl + Up / Down | Move the selection one octave (on the Scale tab the scale's own notes: 5 to 8 rows) |
-| Alt + Q / Ctrl + U | Quantize the notes' start to the grid (Tools menu: Quantize now); every note when none is selected, locked ones on the Scale tab included |
+| Alt + Q / Ctrl + U | Quantize now: the notes move to the grid by the last Tools > Quantize... settings (Strength, Starts, Ends, Keep length); every note when none is selected, locked ones on the Scale tab included |
 | Ctrl + G | Glue touching/overlapping notes; every note when none is selected |
 | Ctrl + L | Quick legato: stretch to the next note; every note when none is selected |
 | Alt + U | Quick chop: split the selected notes by the grid |

@@ -229,3 +229,133 @@ fn ctrl_u_quantizes_alt_u_chops_and_neither_sounds_a_note() {
     assert_eq!(clip.notes.len(), 4, "Alt+U chops the 2-beat note into two");
     assert!(h.ons.borrow().is_empty(), "a modified U sounds no note");
 }
+
+/// Opens the dialog through the menu entry and lets it draw.
+fn open_dialog(h: &mut Harness, clip: &mut MidiClip) {
+    let at = GEOMETRY.get(&h.ctx, "tools").center();
+    click(h, clip, at);
+    h.frame(clip, Vec::new());
+    h.frame(clip, Vec::new());
+    let entry = GEOMETRY.get(&h.ctx, "quantize_dialog_entry").center();
+    click(h, clip, entry);
+    h.frame(clip, Vec::new());
+    h.frame(clip, Vec::new());
+}
+
+fn press(h: &mut Harness, clip: &mut MidiClip, k: egui::Key) {
+    chord(h, clip, egui::Modifiers::NONE, k);
+}
+
+fn click_on(h: &mut Harness, clip: &mut MidiClip, name: &str) {
+    let at = GEOMETRY.get(&h.ctx, &format!("quantize_{name}")).center();
+    click(h, clip, at);
+    h.frame(clip, Vec::new());
+}
+
+fn dialog_shown(h: &Harness) -> bool {
+    GEOMETRY.try_get(&h.ctx, "quantize_Apply").is_some()
+}
+
+#[test]
+fn quantize_dialog_apply_quantizes_in_one_undo_step_saves_and_closes() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut h, mut clip) = loose_clip(PitchView::Piano, &[1, 3]);
+        open_dialog(&mut h, &mut clip);
+        assert!(dialog_shown(&h));
+        click_on(&mut h, &mut clip, "Keep length");
+        click_on(&mut h, &mut clip, "Apply");
+        assert_eq!(starts(&clip), vec![2.0, 2.9, 5.0]);
+        // The end stayed at 2.8, which the one-step floor lifts to 3.0.
+        assert_eq!(clip.notes[0].length_beats, 1.0);
+        assert_eq!(undo_depth(&clip), 1);
+        assert!(!dialog_shown(&h));
+        assert!(!crate::settings::load_quantize().keep_length);
+        // The next Quantize now uses it, also from a fresh window (an app restart).
+        let mut fresh = Harness::with(crate::fonts::context(), WINDOW_SIZE);
+        fresh.project_key = C_MAJOR;
+        let mut again = clip.clone();
+        fresh.frame(&mut again, Vec::new());
+        chord(&mut fresh, &mut again, egui::Modifiers::ALT, egui::Key::Q);
+        assert_eq!(again.notes[1].start_beat, 2.9, "unselected notes stay");
+        assert!(!crate::settings::load_quantize().keep_length);
+    });
+}
+
+#[test]
+fn quantize_dialog_cancel_escape_and_a_click_outside_change_nothing() {
+    crate::settings::with_temp_config_home(|| {
+        for how in 0..3 {
+            let (mut h, mut clip) = loose_clip(PitchView::Piano, &[]);
+            open_dialog(&mut h, &mut clip);
+            match how {
+                0 => click_on(&mut h, &mut clip, "Cancel"),
+                1 => press(&mut h, &mut clip, egui::Key::Escape),
+                _ => click(&mut h, &mut clip, egui::pos2(5.0, 5.0)),
+            }
+            assert!(!dialog_shown(&h), "closed by way {how}");
+            assert_eq!(starts(&clip), vec![2.3, 2.9, 5.2]);
+            assert_eq!(undo_depth(&clip), 0);
+        }
+    });
+}
+
+#[test]
+fn quantize_dialog_greys_keep_length_with_ends_and_apply_with_both_off() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut h, mut clip) = loose_clip(PitchView::Piano, &[]);
+        open_dialog(&mut h, &mut clip);
+        click_on(&mut h, &mut clip, "Ends");
+        let before = starts(&clip);
+        click_on(&mut h, &mut clip, "Keep length");
+        click_on(&mut h, &mut clip, "Starts");
+        click_on(&mut h, &mut clip, "Ends");
+        click_on(&mut h, &mut clip, "Apply");
+        assert!(dialog_shown(&h), "Apply is inactive with both off");
+        assert_eq!(starts(&clip), before);
+        assert_eq!(undo_depth(&clip), 0);
+        press(&mut h, &mut clip, egui::Key::Enter);
+        assert!(dialog_shown(&h), "so is Enter");
+    });
+}
+
+#[test]
+fn quantize_dialog_takes_the_keys_while_it_is_open() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut h, mut clip) = loose_clip(PitchView::Piano, &[]);
+        open_dialog(&mut h, &mut clip);
+        press(&mut h, &mut clip, egui::Key::A);
+        chord(&mut h, &mut clip, egui::Modifiers::ALT, egui::Key::Q);
+        assert!(h.ons.borrow().is_empty(), "no note sounds");
+        assert_eq!(starts(&clip), vec![2.3, 2.9, 5.2]);
+        press(&mut h, &mut clip, egui::Key::Enter);
+        assert_eq!(starts(&clip), vec![2.0, 3.0, 5.0], "Enter applies");
+        assert!(!dialog_shown(&h));
+    });
+}
+
+#[test]
+fn a_tool_that_changes_nothing_opens_no_undo_step() {
+    // Glue on two pitches, Quantize on the grid, Legato on one note.
+    let (mut h, mut clip) = loose_clip(PitchView::Piano, &[1, 3]);
+    chord(&mut h, &mut clip, egui::Modifiers::COMMAND, egui::Key::G);
+    assert_eq!(undo_depth(&clip), 0, "glue");
+    let (mut h, mut clip) = loose_clip(PitchView::Piano, &[]);
+    *clip.notes = vec![note(1, 60, 1.0, 1.0), note(2, 62, 2.0, 1.0)];
+    chord(&mut h, &mut clip, egui::Modifiers::ALT, egui::Key::Q);
+    assert_eq!(undo_depth(&clip), 0, "quantize");
+    clip.notes.truncate(1);
+    chord(&mut h, &mut clip, egui::Modifiers::COMMAND, egui::Key::L);
+    assert_eq!(undo_depth(&clip), 0, "legato");
+}
+
+#[test]
+fn the_quantize_now_hover_states_the_settings() {
+    let s = crate::grid_assist::QuantizeSettings::default();
+    assert_eq!(s.summary(), "starts, 100 %");
+    let half = crate::grid_assist::QuantizeSettings {
+        strength: 0.5,
+        ends: true,
+        ..s
+    };
+    assert_eq!(half.summary(), "starts and ends, 50 %");
+}

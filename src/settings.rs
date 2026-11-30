@@ -45,6 +45,10 @@ struct SettingsFile {
     play_grid_assist: Option<bool>,
     #[serde(default)]
     play_strength: Option<f32>,
+    /// The piano roll's Quantize settings (`grid_assist::QuantizeSettings`); absent means the
+    /// default.
+    #[serde(default)]
+    quantize: Option<crate::grid_assist::QuantizeSettings>,
     /// The control scheme (`controls.rs`); absent means the default.
     #[serde(default)]
     controls: Option<crate::controls::ControlsSetting>,
@@ -1358,6 +1362,18 @@ pub(crate) fn save_play_helpers(grid_assist: bool, strength: f32) -> Result<(), 
     })
 }
 
+/// The piano roll's Quantize settings, strength clamped to 0..=1; the default if never saved.
+pub(crate) fn load_quantize() -> crate::grid_assist::QuantizeSettings {
+    let mut q = read_settings_or_default().quantize.unwrap_or_default();
+    q.strength = q.strength.clamp(0.0, 1.0);
+    q
+}
+
+/// Saves the piano roll's Quantize settings, leaving other settings untouched.
+pub(crate) fn save_quantize(settings: crate::grid_assist::QuantizeSettings) -> Result<(), String> {
+    save(WriteKind::User, |file| file.quantize = Some(settings))
+}
+
 /// The external-sync choice; Internal with no ports if never saved.
 pub(crate) fn load_midi_sync() -> crate::midi_sync::MidiSyncSettings {
     let file = read_settings_or_default();
@@ -1834,6 +1850,27 @@ mod tests {
             assert_eq!(load_play_helpers().1, 0.0);
             save_play_helpers(true, 7.0).unwrap();
             assert_eq!(load_play_helpers(), (true, 1.0));
+        });
+    }
+
+    #[test]
+    fn the_quantize_settings_round_trip_default_when_absent_and_clamp_the_strength() {
+        use crate::grid_assist::QuantizeSettings;
+        with_temp_config_home(|| {
+            assert_eq!(load_quantize(), QuantizeSettings::default());
+            let edited = QuantizeSettings {
+                strength: 0.5,
+                starts: false,
+                ends: true,
+                keep_length: false,
+            };
+            save_quantize(edited).unwrap();
+            assert_eq!(load_quantize(), edited);
+            write_settings_text(r#"{"quantize": {"strength": 4.0, "ends": true}}"#);
+            let loaded = load_quantize();
+            assert!(loaded.strength == 1.0 && loaded.ends && loaded.starts);
+            write_settings_text(r#"{"quantize": "loud"}"#);
+            assert_eq!(load_quantize(), QuantizeSettings::default());
         });
     }
 

@@ -98,16 +98,61 @@ pub(crate) fn target_beat(beat: f64, division: u32, meter: TimeSignature) -> f64
 /// (`0.0..=1.0`): at 0 the start as played, bit for bit, at 1 exactly the
 /// target, in between that share of the way.
 pub(crate) fn recorded(start: f64, division: u32, meter: TimeSignature, strength: f64) -> f64 {
-    // Both ends are returned as they are, not through the blend, whose
-    // rounding could miss either by an ulp.
+    blend(start, target_beat(start, division, meter), strength)
+}
+
+/// `start` moved towards `target` by `strength` (`0.0..=1.0`). Both ends are returned as they
+/// are, not through the blend, whose rounding could miss either by an ulp.
+pub(crate) fn blend(start: f64, target: f64, strength: f64) -> f64 {
     if strength <= 0.0 {
         return start;
     }
-    let target = target_beat(start, division, meter);
     if strength >= 1.0 {
         return target;
     }
     start + (target - start) * strength
+}
+
+/// The piano roll's Quantize settings, saved per user (`settings.rs`): what "Quantize now" does.
+/// `strength` is `0.0..=1.0` (`blend`); `keep_length` matters only with `starts` and without
+/// `ends`.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct QuantizeSettings {
+    pub strength: f32,
+    pub starts: bool,
+    pub ends: bool,
+    pub keep_length: bool,
+}
+
+impl Default for QuantizeSettings {
+    fn default() -> Self {
+        Self {
+            strength: 1.0,
+            starts: true,
+            ends: false,
+            keep_length: true,
+        }
+    }
+}
+
+impl QuantizeSettings {
+    /// Whether a press can move anything.
+    pub(crate) fn does_anything(self) -> bool {
+        self.starts || self.ends
+    }
+
+    /// For the menu entry's hover: "starts, 100 %".
+    pub(crate) fn summary(self) -> String {
+        let what = match (self.starts, self.ends) {
+            (false, false) => "nothing (Starts and Ends are off)",
+            (true, false) if !self.keep_length => "starts, ends stay",
+            (true, false) => "starts",
+            (false, true) => "ends",
+            (true, true) => "starts and ends",
+        };
+        format!("{what}, {} %", (self.strength * 100.0).round())
+    }
 }
 
 /// How far `recorded` moves a note's start; its end moves by the same

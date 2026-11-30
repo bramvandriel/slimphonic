@@ -5,6 +5,7 @@
 
 use super::edit_ops::{chop_notes, duplicate_notes, glue_notes, legato_notes, quantize_notes};
 use super::push_undo;
+use crate::grid_assist::QuantizeSettings;
 use crate::midi_clip::{MidiClip, MidiNote};
 use crate::span_edit::SnapGrid;
 use crate::time_signature::TimeSignature;
@@ -121,8 +122,14 @@ impl Tool {
         self.runs_on(&self.acting_on(notes, selected))
     }
 
-    /// Runs the command as one undo step; nothing happens (no undo step) when it is inactive.
-    pub(super) fn apply(self, clip: &mut MidiClip, meter: TimeSignature) {
+    /// Runs the command as one undo step; nothing happens (no undo step) when it is inactive or
+    /// changes no note. `quantize` is what Quantize moves.
+    pub(super) fn apply(
+        self,
+        clip: &mut MidiClip,
+        meter: TimeSignature,
+        quantize: QuantizeSettings,
+    ) {
         let mut acting = self.acting_on(&clip.notes, &clip.selected_notes);
         if !self.runs_on(&acting) {
             return;
@@ -135,14 +142,28 @@ impl Tool {
             next_note_id,
             ..
         } = clip;
-        push_undo(notes, selected_notes, history);
+        // Glue and Chop reorder notes: a change is a different set, not a different order.
+        let sorted = |notes: &[MidiNote]| {
+            let mut v = notes.to_vec();
+            v.sort_by_key(|n| n.id);
+            v
+        };
+        let before = notes.to_vec();
+        let before_sorted = sorted(&before);
         match self {
-            Tool::Quantize => quantize_notes(notes, &acting, SnapGrid::new(*grid_division, meter)),
+            Tool::Quantize => {
+                let grid = SnapGrid::new(*grid_division, meter);
+                quantize_notes(notes, &mut acting, grid, quantize)
+            }
             Tool::Glue => glue_notes(notes, &mut acting),
             Tool::Legato => legato_notes(notes, &acting),
             Tool::Chop => chop_notes(notes, &mut acting, *grid_division, next_note_id),
             Tool::Duplicate => duplicate_notes(notes, &mut acting, next_note_id, meter.bar_beats()),
         }
+        if sorted(notes) == before_sorted {
+            return;
+        }
+        push_undo(&before, selected_notes, history);
         // A command on a selection leaves the result selected; on the whole clip, nothing.
         if !selected_notes.is_empty() {
             *selected_notes = acting;
@@ -161,6 +182,7 @@ pub(super) fn draw_tools_menu(
     notes: &[MidiNote],
     selected: &HashSet<u64>,
 ) -> Option<Tool> {
+    let quantize = super::quantize_dialog::saved(ui.ctx());
     let button = crate::ui::widgets::pill_button(ui, "Tools");
     #[cfg(test)]
     super::performance_pane::GEOMETRY.note(ui.ctx(), "tools", button.rect);
@@ -187,13 +209,31 @@ pub(super) fn draw_tools_menu(
                 format!("tool_{tool:?}"),
                 response.rect,
             );
-            let response = if active {
-                response
-            } else {
+            let response = if !active {
                 response.on_disabled_hover_text(tool.needs())
+            } else if tool == Tool::Quantize {
+                response.on_hover_text(format!("Quantize now: {}", quantize.summary()))
+            } else {
+                response
             };
             if response.clicked() {
                 picked = Some(tool);
+            }
+            if tool == Tool::Quantize {
+                // not a pill: menu entry
+                let more = ui.add(egui::Button::new("Quantize…"));
+                #[cfg(test)]
+                super::performance_pane::GEOMETRY.note(
+                    ui.ctx(),
+                    "quantize_dialog_entry",
+                    more.rect,
+                );
+                if more
+                    .on_hover_text("Strength, starts, ends and keep length")
+                    .clicked()
+                {
+                    super::quantize_dialog::open(ui.ctx());
+                }
             }
         }
         picked

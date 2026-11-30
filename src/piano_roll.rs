@@ -10,6 +10,7 @@ mod performance_pane;
 mod pitch_axis;
 mod pitch_tabs;
 mod played_view;
+mod quantize_dialog;
 mod tools_menu;
 
 use crate::midi_clip::{
@@ -95,7 +96,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Left / Right", "Move the selection one grid step"),
             ("{fine_nudge}", "Move the selection a fine step (1/48 beat)"),
             ("Ctrl + Up / Down", "Move the selection one octave (on the Scale tab the scale's own notes: 5 to 8 rows)"),
-            ("Alt + Q / Ctrl + U", "Quantize the notes' start to the grid (the Tools menu); every note when none is selected"),
+            ("Alt + Q / Ctrl + U", "Quantize now: the notes move to the grid by the last Quantize… settings (Tools menu); every note when none is selected"),
             ("Ctrl + G", "Glue touching/overlapping notes; every note when none is selected"),
             ("Ctrl + L", "Quick legato: stretch to meet the next note; every note when none is selected"),
             ("Alt + U", "Quick chop: split the selected notes by the grid"),
@@ -821,11 +822,11 @@ fn handle_edit_shortcuts(
 ) {
     // Typing in the name field must not edit notes: Backspace there would
     // otherwise delete the selection, the arrows would nudge it.
-    if ui.ctx().egui_wants_keyboard_input() {
+    if ui.ctx().egui_wants_keyboard_input() || quantize_dialog::is_open(ui.ctx()) {
         return;
     }
     if let Some(tool) = pressed_tool(ui) {
-        tool.apply(clip, meter);
+        tool.apply(clip, meter, quantize_dialog::saved(ui.ctx()));
     }
     let MidiClip {
         notes,
@@ -3485,9 +3486,8 @@ pub fn draw_panel(
     let ui = &mut body;
     let beats_per_bar_f = meter.bar_beats();
     let natural_length = clip.length_beats(beats_per_bar_f);
-    if let Some(tool) = tool {
-        tool.apply(clip, meter);
-    }
+    tool.into_iter()
+        .for_each(|t| t.apply(clip, meter, quantize_dialog::saved(ui.ctx())));
     handle_edit_shortcuts(
         ui,
         axis,
@@ -3500,6 +3500,7 @@ pub fn draw_panel(
         &mut preview_note_on,
         &mut preview_note_off,
     );
+    quantize_dialog::show(ui.ctx(), clip, meter);
     // A paste or an undo in the shortcuts above may have brought one back.
     retain_editable(&mut clip.selected_notes, &clip.notes, axis);
     let MidiClip {

@@ -7,6 +7,7 @@ use super::lock::EditableNotes;
 use super::PitchAxis;
 #[cfg(test)]
 use super::HIGH_NOTE;
+use crate::grid_assist::{self, QuantizeSettings};
 use crate::midi_clip::{ExpressionPoint, MidiNote, NoteExpression};
 use crate::span_edit::{self, SnapGrid};
 
@@ -154,14 +155,67 @@ pub(super) enum ResizeEdge {
     Right,
 }
 
-/// Alt+Q / Ctrl+U: snaps every selected note's start to the nearest grid line,
-/// leaving its length and pitch alone.
-pub(super) fn quantize_notes(notes: &mut [MidiNote], selected: &HashSet<u64>, grid: SnapGrid) {
-    for n in notes.iter_mut() {
-        if selected.contains(&n.id) {
-            n.start_beat = snap(n.start_beat, grid);
+/// Alt+Q / Ctrl+U and the dialog: moves the starts and / or the ends of `selected` towards
+/// the nearest grid line by the settings' strength. A start moved alone keeps the length or
+/// keeps the end (`keep_length`); an end never comes closer than `min_length_from` to its
+/// start. Of two same-pitch notes a moved start leaves on one start, the shorter is removed
+/// (and leaves `selected`).
+pub(super) fn quantize_notes(
+    notes: &mut Vec<MidiNote>,
+    selected: &mut HashSet<u64>,
+    grid: SnapGrid,
+    settings: QuantizeSettings,
+) {
+    let toward = |at: f32| {
+        let target = snap(at, grid);
+        grid_assist::blend(at as f64, target as f64, settings.strength as f64) as f32
+    };
+    let mut moved = HashSet::new();
+    for n in notes.iter_mut().filter(|n| selected.contains(&n.id)) {
+        let (start, end) = (n.start_beat, n.start_beat + n.length_beats);
+        let new_start = if settings.starts {
+            toward(start)
+        } else {
+            start
+        };
+        let new_end = match (settings.ends, settings.keep_length) {
+            (true, _) => toward(end),
+            (false, true) => new_start + n.length_beats,
+            (false, false) => end,
+        };
+        if new_start != start {
+            moved.insert(n.id);
+            n.start_beat = new_start;
+        }
+        // The length is only re-derived when the end is not simply carried along.
+        if settings.ends || !settings.keep_length {
+            let floor = span_edit::min_length_from(new_start, grid, true);
+            let length = (new_end - new_start).max(floor);
+            if length != n.length_beats {
+                n.set_length(length);
+            }
         }
     }
+    let mut lost = HashSet::new();
+    // reads every note: quantize changes time only, a locked note counts as a collision too
+    let all = notes.clone();
+    for (i, a) in all
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| moved.contains(&a.id))
+    {
+        for (j, b) in all.iter().enumerate().filter(|&(j, _)| j != i) {
+            let same_start = a.note == b.note && (a.start_beat - b.start_beat).abs() < 1e-4;
+            if same_start {
+                let a_loses =
+                    a.length_beats < b.length_beats || (a.length_beats == b.length_beats && i > j);
+                lost.insert(if a_loses { a.id } else { b.id });
+            }
+        }
+    }
+    // reads every note: removes the losers of the collisions above
+    notes.retain(|n| !lost.contains(&n.id));
+    selected.retain(|id| !lost.contains(id));
 }
 
 /// Ctrl+G: merges chains of touching/overlapping same-pitch notes within
@@ -612,7 +666,12 @@ pub(super) mod tests {
             release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
             expressions: Vec::new(),
         }];
-        quantize_notes(&mut notes, &HashSet::from([1]), grid);
+        quantize_notes(
+            &mut notes,
+            &mut HashSet::from([1]),
+            grid,
+            QuantizeSettings::default(),
+        );
         assert_eq!(notes[0].start_beat, 3.5);
         let right =
             resize_selection_result(&[(1, 3.0, 1.0)], 1, ResizeEdge::Right, -0.4, grid, true);
@@ -919,10 +978,94 @@ pub(super) mod tests {
     #[test]
     fn quantize_snaps_only_selected_notes() {
         let mut notes = vec![note(1, 60, 0.37, 1.0), note(2, 62, 1.4, 1.0)];
-        let selected: HashSet<u64> = [1].into_iter().collect();
-        quantize_notes(&mut notes, &selected, g(2)); // 1/2-beat grid
+        let mut selected: HashSet<u64> = [1].into_iter().collect();
+        quantize_notes(&mut notes, &mut selected, g(2), QuantizeSettings::default()); // 1/2-beat grid
         assert_eq!(notes[0].start_beat, 0.5);
         assert_eq!(notes[1].start_beat, 1.4); // untouched — not selected
+    }
+
+    fn quantized(
+        mut notes: Vec<MidiNote>,
+        starts: bool,
+        ends: bool,
+        keep_length: bool,
+        strength: f32,
+    ) -> Vec<MidiNote> {
+        let mut selected: HashSet<u64> = notes.iter().map(|n| n.id).collect();
+        let settings = QuantizeSettings {
+            strength,
+            starts,
+            ends,
+            keep_length,
+        };
+        quantize_notes(&mut notes, &mut selected, g(1), settings);
+        notes
+    }
+
+    fn span(n: &MidiNote) -> (f32, f32) {
+        (n.start_beat, n.start_beat + n.length_beats)
+    }
+
+    #[test]
+    fn quantize_at_half_strength_goes_half_way_and_twice_three_quarters() {
+        let once = quantized(vec![note(1, 60, 0.4, 1.0)], true, false, true, 0.5);
+        assert!((once[0].start_beat - 0.2).abs() < 1e-6);
+        let twice = quantized(once, true, false, true, 0.5);
+        assert!((twice[0].start_beat - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn quantize_at_full_strength_lands_and_at_zero_changes_nothing() {
+        let loose = vec![note(1, 60, 0.4, 1.0)];
+        assert_eq!(
+            quantized(loose.clone(), true, false, true, 1.0)[0].start_beat,
+            0.0
+        );
+        assert_eq!(quantized(loose.clone(), true, true, false, 0.0), loose);
+    }
+
+    #[test]
+    fn quantize_ends_sends_the_end_to_the_grid_one_step_after_the_start_at_least() {
+        let out = quantized(vec![note(1, 60, 0.2, 1.4)], false, true, true, 1.0);
+        assert_eq!(span(&out[0]), (0.2, 2.0));
+        let short = quantized(vec![note(1, 60, 2.0, 0.2)], false, true, true, 1.0);
+        assert_eq!(
+            span(&short[0]),
+            (2.0, 3.0),
+            "floored one step after the start"
+        );
+    }
+
+    #[test]
+    fn quantize_starts_keeps_the_length_or_the_end_as_asked() {
+        let loose = vec![note(1, 60, 0.4, 1.3)];
+        let kept = quantized(loose.clone(), true, false, true, 1.0);
+        assert_eq!(kept[0].length_beats, 1.3);
+        let end_stays = quantized(loose.clone(), true, false, false, 1.0);
+        assert!((span(&end_stays[0]).1 - 1.7).abs() < 1e-6 && end_stays[0].start_beat == 0.0);
+        let both = quantized(loose.clone(), true, true, true, 1.0);
+        assert_eq!(
+            span(&both[0]),
+            (0.0, 2.0),
+            "Keep length is ignored with Ends on"
+        );
+        assert_eq!(quantized(loose.clone(), false, false, true, 1.0), loose);
+    }
+
+    #[test]
+    fn quantize_never_starts_before_zero_and_keeps_the_longer_of_two_landing_together() {
+        let out = quantized(vec![note(1, 60, 0.3, 1.0)], true, false, true, 1.0);
+        assert_eq!(out[0].start_beat, 0.0);
+        let mut notes = vec![
+            note(1, 60, 1.9, 0.5),
+            note(2, 60, 2.1, 1.0),
+            note(3, 62, 2.1, 0.5),
+        ];
+        let mut selected: HashSet<u64> = [1, 2, 3].into_iter().collect();
+        quantize_notes(&mut notes, &mut selected, g(1), QuantizeSettings::default());
+        let ids: Vec<u64> = notes.iter().map(|n| n.id).collect();
+        assert_eq!(ids, [2, 3]);
+        assert!(!selected.contains(&1));
     }
 
     #[test]
