@@ -26,10 +26,11 @@ fn app_with_hierarchy() -> SlimphonicApp {
     app.tracks[auto].name = "Drums volume".to_string();
     app.tracks[auto].parent_id = Some(drums_id);
     app.tracks[auto].linked_to = Some(drums_id);
-    app.tracks[auto].automation_targets = vec![ParameterId::PluginParam(
+    app.tracks[auto].automation_targets = crate::lane_targets(vec![ParameterId::PluginParam(
         ParameterOwner::TrackStrip(drums_id),
         0,
-    )];
+    )]);
+    app.resolve_targets();
     let verb = app.add_track(InstrumentKind::Bus);
     app.tracks[verb].name = "Verb".to_string();
     app.tracks[verb].route_targets = vec![RouteEdge {
@@ -108,19 +109,22 @@ fn ids_hierarchy_and_routes_round_trip_by_id_after_a_reorder() {
 }
 
 #[test]
-fn lost_targets_round_trip_with_their_names_and_identity() {
+fn a_target_that_resolves_to_nothing_round_trips_with_its_name_and_identity() {
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let auto = app.add_automation_track();
-        let lost = crate::parameters::LostTarget {
-            name: "Bus — Delay — Time".to_string(),
-            saved: Some(crate::project::AutomationTargetData::MasterEffect {
-                slot_id: 5,
-                plugin: "clap:some.delay".to_string(),
-                parameter: 2,
+        let lost = crate::AutomationTarget {
+            saved: Some(crate::project::SavedTarget {
+                target: crate::project::AutomationTargetData::MasterEffect {
+                    slot_id: 5,
+                    plugin: "clap:some.delay".to_string(),
+                    parameter: 2,
+                },
+                name: "Bus — Delay — Time".to_string(),
             }),
+            id: None,
         };
-        app.tracks[auto].lost_targets = vec![lost.clone()];
+        app.tracks[auto].automation_targets = vec![lost.clone()];
         let dir = temp_project_dir("lost_targets");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         app.save_project(crate::app_state::SaveTier::Manual)
@@ -132,7 +136,7 @@ fn lost_targets_round_trip_with_their_names_and_identity() {
             .iter()
             .find(|t| t.kind == crate::TrackKind::Automation)
             .unwrap();
-        assert_eq!(reloaded.lost_targets, vec![lost]);
+        assert_eq!(reloaded.automation_targets, vec![lost]);
         std::fs::remove_dir_all(&dir).ok();
     });
 }

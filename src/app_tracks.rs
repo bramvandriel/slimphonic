@@ -1539,7 +1539,7 @@ impl SlimphonicApp {
         });
         drop(removed);
         drop(slot);
-        self.plugin_removed(chain_id.slot_owner(slot_id));
+        self.plugin_removed();
     }
 
     /// Brings back an effect slot an undo or redo restores: the same
@@ -2085,7 +2085,7 @@ impl SlimphonicApp {
         }
         // Automation bound to this track's parameters goes back to unbound
         // (and marks what was lost); placements are kept.
-        self.drop_targets_matching(|owner, _| owner.track_id() == Some(track.id));
+        self.resolve_targets();
         self.selection.retain(|id| id != removed_id);
         self.debug_check_hierarchy();
     }
@@ -2409,7 +2409,7 @@ impl SlimphonicApp {
             }
         }
         if !cleared.is_empty() {
-            self.drop_targets_matching(|o, i| cleared.contains(&(o, i)));
+            self.drop_cleared_targets(&cleared);
         }
     }
 

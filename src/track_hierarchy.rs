@@ -443,7 +443,7 @@ impl HierarchyNode for crate::Track {
         self.linked_to
     }
     fn targets(&self) -> Vec<ParameterId> {
-        self.automation_targets.clone()
+        self.live_targets().collect()
     }
     fn takes_kind(&self) -> Option<TrackKind> {
         self.child_track_kind()
@@ -459,7 +459,8 @@ impl HierarchyNodeMut for crate::Track {
     }
     fn retain_targets_allowed_under(&mut self, parent: u64) -> usize {
         let before = self.automation_targets.len();
-        self.automation_targets.retain(|&t| link_allows(parent, t));
+        self.automation_targets
+            .retain(|t| t.id.is_none_or(|id| link_allows(parent, id)));
         before - self.automation_targets.len()
     }
 }

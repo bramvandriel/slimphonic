@@ -98,35 +98,18 @@ pub(crate) struct ControllerLink {
     pub channel: u8,
     pub cc: u8,
     pub target: ParameterId,
+    /// The target by identity, named by the app once it can (`SlimphonicApp::resolve_targets`):
+    /// what is saved, and what `target` is re-found by when its plugin changes.
+    pub saved: Option<crate::project::AutomationTargetData>,
     pub mode: LinkMode,
     /// The user picked `mode`; until then it is the detected one.
     pub mode_overridden: bool,
     /// Set by "Detect again": the next wiggle of this CC after this time
     /// (`live_events::now_ns`) sets `mode`. Not saved.
     pub redetect_after_ns: Option<u64>,
-    /// False once the target's plugin was replaced or removed or its track
-    /// deleted; the device being unplugged is not part of it.
+    /// False while `saved` does not resolve (its plugin replaced, removed or missing, or its
+    /// track deleted); the device being unplugged is not part of it.
     pub active: bool,
-}
-
-impl ControllerLink {
-    /// An active link from its saved record, aimed at `target` (resolved by the caller).
-    pub(crate) fn from_saved(
-        data: &crate::project::ControllerLinkData,
-        mode: LinkMode,
-        target: ParameterId,
-    ) -> Self {
-        ControllerLink {
-            device: DeviceId::new(data.device.clone()),
-            channel: data.channel.min(15),
-            cc: data.cc.min(127),
-            target,
-            mode,
-            mode_overridden: data.mode_overridden,
-            redetect_after_ns: None,
-            active: true,
-        }
-    }
 }
 
 /// A linked CC message on its way from the MIDI thread to the GUI.

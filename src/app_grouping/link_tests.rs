@@ -4,7 +4,7 @@
 //! parent's instrument change or effect removal does to them.
 
 use super::*;
-use crate::parameters::{self, LostTarget, ParameterId, ParameterOwner};
+use crate::parameters::{self, ParameterId, ParameterOwner};
 use crate::{InstrumentKind, RouteTarget};
 use eframe::egui;
 
@@ -32,7 +32,8 @@ fn fresh_app() -> SlimphonicApp {
 /// A free Automation track automating `targets`, at the end of the list.
 fn free_automation(app: &mut SlimphonicApp, targets: Vec<ParameterId>) -> u64 {
     let i = app.add_automation_track();
-    app.tracks[i].automation_targets = targets;
+    app.tracks[i].automation_targets = crate::lane_targets(targets);
+    app.resolve_targets();
     app.tracks[i].id
 }
 
@@ -266,25 +267,32 @@ fn a_replaced_instrument_takes_its_targets_and_a_recording_track_frees_its_child
     let on_instrument = ParameterId::PluginParam(ParameterOwner::Instrument(synth), 0);
     let linked = app.add_automation_for(synth, true).unwrap();
     let li = idx(&app, linked);
-    app.tracks[li].automation_targets = vec![on_instrument, volume(synth)];
+    app.tracks[li].automation_targets = crate::lane_targets(vec![on_instrument, volume(synth)]);
+    app.resolve_targets();
     let free = free_automation(&mut app, vec![on_instrument, volume(other)]);
     settle(&mut app);
 
     // Instrument -> Bus: a Bus still holds linked tracks; the old
     // instrument's targets go, free and linked alike.
     app.change_instrument(idx(&app, synth), InstrumentKind::Bus);
-    assert_eq!(track(&app, linked).automation_targets, vec![volume(synth)]);
-    assert_eq!(track(&app, free).automation_targets, vec![volume(other)]);
+    assert_eq!(
+        track(&app, linked).live_targets().collect::<Vec<_>>(),
+        vec![volume(synth)]
+    );
+    assert_eq!(
+        track(&app, free).live_targets().collect::<Vec<_>>(),
+        vec![volume(other)]
+    );
     assert_eq!(track(&app, linked).linked_to, Some(synth));
     let message = app.status.take().map(|n| n.text).unwrap_or_default();
     assert!(message.contains("2 automation targets"), "{message}");
     app.undo();
     assert_eq!(
-        track(&app, linked).automation_targets,
+        track(&app, linked).live_targets().collect::<Vec<_>>(),
         vec![on_instrument, volume(synth)]
     );
     assert_eq!(
-        track(&app, free).automation_targets,
+        track(&app, free).live_targets().collect::<Vec<_>>(),
         vec![on_instrument, volume(other)]
     );
 
@@ -295,7 +303,10 @@ fn a_replaced_instrument_takes_its_targets_and_a_recording_track_frees_its_child
     assert_eq!(track(&app, synth).kind, TrackKind::Recording);
     assert_eq!(track(&app, linked).parent_id, None);
     assert_eq!(track(&app, linked).linked_to, None);
-    assert_eq!(track(&app, linked).automation_targets, vec![volume(synth)]);
+    assert_eq!(
+        track(&app, linked).live_targets().collect::<Vec<_>>(),
+        vec![volume(synth)]
+    );
     assert_eq!(app.track_order(), order);
     assert_eq!(track_hierarchy::check_invariants(&app.tracks), Ok(()));
     let message = app.status.take().map(|n| n.text).unwrap_or_default();
@@ -318,89 +329,6 @@ fn a_recording_track_in_a_group_frees_its_children_into_the_group() {
     assert_eq!(track(&app, linked).parent_id, Some(g));
     assert_eq!(track(&app, linked).linked_to, None);
     assert_eq!(track_hierarchy::check_invariants(&app.tracks), Ok(()));
-}
-
-#[test]
-fn a_removed_effect_takes_the_targets_on_it() {
-    let mut app = fresh_app();
-    let bus = new_id(app.add_track(InstrumentKind::Bus), &app);
-    let gone = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 7), 2);
-    let stays = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 8), 2);
-    let master = ParameterId::PluginParam(ParameterOwner::MasterEffect(7), 0);
-    let linked = app.add_automation_for(bus, true).unwrap();
-    let li = idx(&app, linked);
-    app.tracks[li].automation_targets = vec![gone, stays];
-    let free = free_automation(&mut app, vec![gone, master]);
-    assert_eq!(app.plugin_removed(ParameterOwner::TrackEffect(bus, 7)), 2);
-    assert_eq!(track(&app, linked).automation_targets, vec![stays]);
-    assert_eq!(track(&app, free).automation_targets, vec![master]);
-    assert_eq!(app.plugin_removed(ParameterOwner::MasterEffect(7)), 1);
-    assert!(track(&app, free).automation_targets.is_empty());
-}
-
-#[test]
-fn a_removed_effect_leaves_its_target_names_on_the_track_until_a_new_pick() {
-    let mut app = fresh_app();
-    let bus = new_id(app.add_track(InstrumentKind::Bus), &app);
-    let gone = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 7), 2);
-    let other = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 7), 3);
-    let free = free_automation(&mut app, vec![gone, other]);
-    app.automation_target_names = vec![
-        (gone, LostTarget::named("Bus — Delay — Time")),
-        (other, LostTarget::named("Bus — Delay — Mix")),
-    ];
-    app.plugin_removed(ParameterOwner::TrackEffect(bus, 7));
-    let expect = vec![
-        LostTarget::named("Bus — Delay — Time"),
-        LostTarget::named("Bus — Delay — Mix"),
-    ];
-    assert_eq!(track(&app, free).lost_targets, expect);
-    // A second removal naming the same parameter doesn't repeat it.
-    let fi = idx(&app, free);
-    app.tracks[fi].automation_targets = vec![gone];
-    app.plugin_removed(ParameterOwner::TrackEffect(bus, 7));
-    assert_eq!(track(&app, free).lost_targets, expect);
-    // Picking a target clears the warning.
-    let volume = ParameterId::PluginParam(ParameterOwner::TrackStrip(bus), 0);
-    assert!(app.tracks[fi].add_automation_target(volume));
-    assert!(track(&app, free).lost_targets.is_empty());
-}
-
-#[test]
-fn undoing_a_plugin_removal_clears_the_lost_names_and_redo_restores_them() {
-    let mut app = fresh_app();
-    let bus = new_id(app.add_track(InstrumentKind::Bus), &app);
-    let gone = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 7), 2);
-    let free = free_automation(&mut app, vec![gone]);
-    app.automation_target_names = vec![(gone, LostTarget::named("Bus — Delay — Time"))];
-    app.push_app_undo();
-    app.plugin_removed(ParameterOwner::TrackEffect(bus, 7));
-    assert_eq!(track(&app, free).lost_targets.len(), 1);
-    app.undo();
-    assert!(track(&app, free).lost_targets.is_empty());
-    assert_eq!(track(&app, free).automation_targets, vec![gone]);
-    app.redo();
-    assert_eq!(
-        track(&app, free).lost_targets,
-        vec![LostTarget::named("Bus — Delay — Time")]
-    );
-    assert!(track(&app, free).automation_targets.is_empty());
-}
-
-#[test]
-fn deleting_a_track_leaves_the_names_of_the_targets_on_it() {
-    let mut app = fresh_app();
-    let bus = new_id(app.add_track(InstrumentKind::Bus), &app);
-    let on_bus = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 7), 2);
-    let free = free_automation(&mut app, vec![on_bus]);
-    app.automation_target_names = vec![(on_bus, LostTarget::named("Verb — Delay — Time"))];
-    app.delete_tracks(&[bus], false);
-    assert!(app.tracks.iter().all(|t| t.id != bus));
-    assert!(track(&app, free).automation_targets.is_empty());
-    assert_eq!(
-        track(&app, free).lost_targets,
-        vec![LostTarget::named("Verb — Delay — Time")]
-    );
 }
 
 #[test]

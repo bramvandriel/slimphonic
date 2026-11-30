@@ -66,8 +66,8 @@ impl SlimphonicApp {
                     .tracks
                     .iter()
                     .filter(|t| t.automation_instances.iter().any(|i| i.clip_id == clip.id))
-                    .find_map(|t| t.automation_targets.first())?;
-                let param = params.iter().find(|p| p.id == *target)?;
+                    .find_map(|t| t.live_targets().next())?;
+                let param = params.iter().find(|p| p.id == target)?;
                 Some((clip.id, param.display_name.clone()))
             })
             .collect()

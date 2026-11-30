@@ -1119,10 +1119,7 @@ struct Track {
     sample_instances: Vec<SampleClipInstance>,
     /// The parameters this lane drives, every one of them getting the
     /// same curve (Automation tracks only).
-    automation_targets: Vec<parameters::ParameterId>,
-    /// The targets `plugin_removed` dropped, shown by name as a warning on the track until
-    /// the user picks a new target; each comes back when its plugin does.
-    lost_targets: Vec<parameters::LostTarget>,
+    automation_targets: Vec<AutomationTarget>,
     /// Placements of library automation clips (Automation tracks only).
     automation_instances: Vec<AutomationClipInstance>,
     /// This track's bound external input (Recording tracks only) -- see
@@ -1211,14 +1208,20 @@ impl Track {
     /// target_allowed`). Every target edit goes through this. Returns
     /// whether it was added.
     pub(crate) fn add_automation_target(&mut self, target: parameters::ParameterId) -> bool {
-        if self.automation_targets.contains(&target)
-            || !track_hierarchy::target_allowed(self.linked_to, target)
-        {
+        if self.drives(target) || !track_hierarchy::target_allowed(self.linked_to, target) {
             return false;
         }
-        self.automation_targets.push(target);
-        self.lost_targets.clear();
+        self.automation_targets.push(AutomationTarget::new(target));
         true
+    }
+
+    /// The parameters this lane drives now: its targets that resolve.
+    pub(crate) fn live_targets(&self) -> impl Iterator<Item = parameters::ParameterId> + '_ {
+        self.automation_targets.iter().filter_map(|t| t.id)
+    }
+
+    pub(crate) fn drives(&self, target: parameters::ParameterId) -> bool {
+        self.live_targets().any(|t| t == target)
     }
 
     /// Whether this track gets a real name-derived color: an Instrument
@@ -1277,7 +1280,6 @@ impl Track {
             midi_instances: Vec::new(),
             sample_instances: Vec::new(),
             automation_targets: Vec::new(),
-            lost_targets: Vec::new(),
             automation_instances: Vec::new(),
             audio_input: None,
             hardware: None,
@@ -1363,11 +1365,42 @@ pub(crate) enum WrapperTab {
     Generic,
 }
 
+/// One parameter an Automation track drives, kept by identity: `id` is where that identity
+/// points now (`SlimphonicApp::resolve_targets` refreshes it when a plugin or an instrument
+/// changes), `None` while its plugin is missing, replaced or the parameter gone. Such a target
+/// stays on the lane, drives nothing, is saved by identity and is drawn as lost. `saved` is
+/// `None` until the app has named it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AutomationTarget {
+    saved: Option<project::SavedTarget>,
+    id: Option<parameters::ParameterId>,
+}
+
+impl AutomationTarget {
+    pub(crate) fn new(id: parameters::ParameterId) -> Self {
+        AutomationTarget {
+            saved: None,
+            id: Some(id),
+        }
+    }
+}
+
+/// Tests: a lane's targets as they stand before the app names them.
+#[cfg(test)]
+pub(crate) fn lane_targets(
+    ids: impl IntoIterator<Item = parameters::ParameterId>,
+) -> Vec<AutomationTarget> {
+    ids.into_iter().map(AutomationTarget::new).collect()
+}
+
+#[cfg(test)]
+impl PartialEq<parameters::ParameterId> for AutomationTarget {
+    fn eq(&self, other: &parameters::ParameterId) -> bool {
+        self.id == Some(*other)
+    }
+}
+
 struct SlimphonicApp {
-    /// Name and saved identity of every parameter an Automation track targets, as of
-    /// the last Tracks-pane frame: `plugin_removed` runs after the plugin is
-    /// gone, when `list_parameters` can no longer name its parameters.
-    automation_target_names: Vec<(parameters::ParameterId, parameters::LostTarget)>,
     /// The last automatable parameter the user tweaked (see
     /// `parameters.rs`). Not yet surfaced in the UI.
     last_touched_parameter: Option<parameters::LastTouchedParameter>,
@@ -1375,9 +1408,6 @@ struct SlimphonicApp {
     recent_touches: parameters::RecentTouches,
     /// Hardware CCs bound to parameters (`app_midi_links.rs`).
     links: Vec<midi_links::ControllerLink>,
-    /// Saved links whose target does not resolve (its plugin missing, replaced or changed),
-    /// kept as the file had them and saved back; they join `links` when it resolves.
-    lost_links: Vec<project::ControllerLinkData>,
     /// The links or the controls they point at changed: the controls'
     /// `linked` flags are refreshed in the next frame's `update_links`.
     links_dirty: bool,
@@ -1688,11 +1718,9 @@ impl SlimphonicApp {
             web_catalog,
             online: Arc::new(Mutex::new(app_online_libraries::OnlineLibraries::new())),
             online_io: Arc::default(),
-            automation_target_names: Vec::new(),
             last_touched_parameter: None,
             recent_touches: parameters::RecentTouches::default(),
             links: Vec::new(),
-            lost_links: Vec::new(),
             links_dirty: false,
             linked_cc_dropped_reported: 0,
             link_burst: None,

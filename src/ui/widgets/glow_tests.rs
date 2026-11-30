@@ -72,7 +72,8 @@ fn app_with_automated_synth() -> (crate::SlimphonicApp, usize, usize) {
     let synth = app.add_track(crate::InstrumentKind::TriadicSynth);
     let lane = app.add_automation_track();
     let target = ParameterId::PluginParam(ParameterOwner::Instrument(app.tracks[synth].id), 0);
-    app.tracks[lane].automation_targets = vec![target];
+    app.tracks[lane].automation_targets = crate::lane_targets(vec![target]);
+    app.resolve_targets();
     (app, synth, lane)
 }
 
@@ -148,10 +149,11 @@ fn the_strip_knobs_glow_and_no_ring_is_drawn() {
     app.tracks[lane].color_override = Some(RED);
     let strip = app.add_track(crate::InstrumentKind::TriadicSynth);
     let id = app.tracks[strip].id;
-    app.tracks[lane].automation_targets = vec![ParameterId::PluginParam(
+    app.tracks[lane].automation_targets = crate::lane_targets(vec![ParameterId::PluginParam(
         ParameterOwner::TrackStrip(id),
         crate::parameters::strip::VOLUME,
-    )];
+    )]);
+    app.resolve_targets();
     app.mark_lane_coverage(&[]);
     let track = &app.tracks[strip];
     let param = crate::parameters::track_volume(track);

@@ -161,7 +161,6 @@ pub(crate) struct AppSnapshot {
     /// Master's chain power switch (not an undo step itself, restored by others).
     master_effects_on: bool,
     links: Vec<crate::midi_links::ControllerLink>,
-    lost_links: Vec<crate::project::ControllerLinkData>,
     song: SongSettings,
     /// Files Clean Up has parked in `samples/.cleaned/`; restoring reconciles the disk.
     parked_samples: Vec<crate::project::ParkedSample>,
@@ -244,8 +243,7 @@ struct TrackSnap {
     slot: SlotSnap,
     midi_instances: Vec<MidiClipInstance>,
     sample_instances: Vec<SampleClipInstance>,
-    automation_targets: Vec<parameters::ParameterId>,
-    lost_targets: Vec<parameters::LostTarget>,
+    automation_targets: Vec<crate::AutomationTarget>,
     automation_instances: Vec<AutomationClipInstance>,
     audio_input: Option<AudioInputBinding>,
     hardware: Option<crate::app_bus_hardware::BusHardware>,
@@ -519,7 +517,6 @@ impl SlimphonicApp {
                     midi_instances: c.midi_instances.clone(),
                     sample_instances: c.sample_instances.clone(),
                     automation_targets: c.automation_targets.clone(),
-                    lost_targets: c.lost_targets.clone(),
                     automation_instances: c.automation_instances.clone(),
                     audio_input: c.audio_input.clone(),
                     hardware: c.hardware.clone(),
@@ -557,7 +554,6 @@ impl SlimphonicApp {
                 .as_ref()
                 .is_none_or(|a| a.master_effects.is_enabled()),
             links: self.links.clone(),
-            lost_links: self.lost_links.clone(),
             song: self.song_settings(),
             parked_samples: self.save.parked_samples.clone(),
             params: Vec::new(),
@@ -1184,7 +1180,6 @@ impl SlimphonicApp {
             self.rerender_generators();
         }
         self.links = snapshot.links;
-        self.lost_links = snapshot.lost_links;
         self.links_dirty = true;
         let mut old_tracks: HashMap<u64, Track> =
             self.tracks.drain(..).map(|t| (t.id, t)).collect();
@@ -1281,7 +1276,6 @@ impl SlimphonicApp {
             track.midi_instances = cs.midi_instances;
             track.sample_instances = cs.sample_instances;
             track.automation_targets = cs.automation_targets;
-            track.lost_targets = cs.lost_targets;
             track.automation_instances = cs.automation_instances;
             track.audio_input = cs.audio_input;
             track.hardware = cs.hardware;
@@ -1410,6 +1404,8 @@ impl SlimphonicApp {
             );
         }
 
+        // Targets and links come back by identity: they drive again where their plugin did.
+        self.resolve_targets();
         // Same list, same order as building every track afresh would give,
         // published together with the restored routes.
         self.stage_routes();
@@ -1671,8 +1667,8 @@ impl SlimphonicApp {
         let master = self.audio.as_ref().map(|a| &*a.master_effects);
         self.tracks
             .iter()
-            .flat_map(|t| t.automation_targets.iter())
-            .filter_map(|id| parameters::control_of(&self.tracks, master, *id))
+            .flat_map(|t| t.live_targets())
+            .filter_map(|id| parameters::control_of(&self.tracks, master, id))
             .map(|c| Arc::as_ptr(&c.value))
             .collect()
     }
@@ -2439,7 +2435,7 @@ mod unsaved_rule_tests {
         let lane = a.add_automation_track();
         let target =
             ParameterId::PluginParam(ParameterOwner::TrackEffect(a.tracks[idx].id, slot.id), 0);
-        a.tracks[lane].automation_targets.push(target);
+        a.tracks[lane].add_automation_target(target);
         slot
     }
 
@@ -2743,8 +2739,10 @@ mod name_lane_target_tests {
             .sum()
     }
 
-    fn target(n: usize) -> ParameterId {
-        ParameterId::PluginParam(ParameterOwner::TrackStrip(99), n)
+    /// A real parameter: a new track's Volume.
+    fn target_on(app: &mut SlimphonicApp) -> ParameterId {
+        let idx = app.add_empty_instrument_track();
+        ParameterId::PluginParam(ParameterOwner::TrackStrip(app.tracks[idx].id), 0)
     }
 
     #[test]
@@ -2829,15 +2827,16 @@ mod name_lane_target_tests {
     #[test]
     fn adding_an_automation_target_is_one_step() {
         let mut app = app();
+        let target = target_on(&mut app);
         let idx = app.add_automation_track();
         let track = app.tracks[idx].id;
         app.mark_saved();
         let steps = app.undo.undo_stack.len();
-        app.apply_automation_targets_edit(track, AutomationTargetsAction::Add(target(1)));
+        app.apply_automation_targets_edit(track, AutomationTargetsAction::Add(target));
         assert_eq!(app.undo.undo_stack.len(), steps + 1);
         assert!(app.has_unsaved_work());
         // Already present: no second step.
-        app.apply_automation_targets_edit(track, AutomationTargetsAction::Add(target(1)));
+        app.apply_automation_targets_edit(track, AutomationTargetsAction::Add(target));
         assert_eq!(app.undo.undo_stack.len(), steps + 1);
         app.undo();
         assert!(app.tracks[idx].automation_targets.is_empty());
@@ -2846,16 +2845,17 @@ mod name_lane_target_tests {
     #[test]
     fn removing_an_automation_target_is_one_step() {
         let mut app = app();
+        let target = target_on(&mut app);
         let idx = app.add_automation_track();
         let track = app.tracks[idx].id;
-        app.apply_automation_targets_edit(track, AutomationTargetsAction::Add(target(1)));
+        app.apply_automation_targets_edit(track, AutomationTargetsAction::Add(target));
         app.mark_saved();
         let steps = app.undo.undo_stack.len();
-        app.apply_automation_targets_edit(track, AutomationTargetsAction::Remove(target(1)));
+        app.apply_automation_targets_edit(track, AutomationTargetsAction::Remove(target));
         assert_eq!(app.undo.undo_stack.len(), steps + 1);
         assert!(app.has_unsaved_work());
         app.undo();
-        assert_eq!(app.tracks[idx].automation_targets, vec![target(1)]);
+        assert_eq!(app.tracks[idx].automation_targets, vec![target]);
     }
 
     #[test]
@@ -2865,9 +2865,10 @@ mod name_lane_target_tests {
             device: DeviceId::new("pad"),
             channel: 0,
             cc: 1,
-            target: target(0),
+            target: ParameterId::PluginParam(ParameterOwner::TrackStrip(99), 0),
             mode: LinkMode::Absolute,
             mode_overridden: true,
+            saved: None,
             redetect_after_ns: None,
             active: true,
         });
@@ -2914,7 +2915,6 @@ mod track_view_undo_tests {
             midi_instances: _,
             sample_instances: _,
             automation_targets: _,
-            lost_targets: _,
             automation_instances: _,
             audio_input: _,
             hardware: _,

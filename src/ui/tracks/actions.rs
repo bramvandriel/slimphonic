@@ -199,10 +199,9 @@ impl SlimphonicApp {
         };
         let changes = match action {
             A::Add(id) => {
-                !track.automation_targets.contains(&id)
-                    && crate::track_hierarchy::target_allowed(track.linked_to, id)
+                !track.drives(id) && crate::track_hierarchy::target_allowed(track.linked_to, id)
             }
-            A::Remove(id) => track.automation_targets.contains(&id),
+            A::Remove(id) => track.drives(id),
         };
         if !changes {
             return;
@@ -213,9 +212,10 @@ impl SlimphonicApp {
                 A::Add(id) => {
                     track.add_automation_target(id);
                 }
-                A::Remove(id) => track.automation_targets.retain(|t| *t != id),
+                A::Remove(id) => track.automation_targets.retain(|t| t.id != Some(id)),
             }
         }
+        self.resolve_targets();
     }
 
     /// Applies the ruler's frame: a range gesture's checkpoint, range and

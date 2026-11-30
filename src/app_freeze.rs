@@ -1527,9 +1527,8 @@ impl SlimphonicApp {
             .iter()
             .filter(|t| t.kind == TrackKind::Automation)
         {
-            let aimed: Vec<&ParameterId> = lane
-                .automation_targets
-                .iter()
+            let aimed: Vec<ParameterId> = lane
+                .live_targets()
                 .filter(|t| {
                     let ParameterId::PluginParam(owner, _) = t;
                     match owner {

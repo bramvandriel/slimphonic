@@ -682,6 +682,12 @@ fn source_is_missing(path: &Path, owner: &str) -> bool {
 /// A loaded plugin's controls beside its saved parameter values.
 type SavedBases = (Vec<effects::EffectControl>, Vec<(String, f32)>);
 
+#[cfg(test)]
+thread_local! {
+    /// How many saved targets `resolve_target` has looked up on this thread: a frame adds none.
+    pub(crate) static RESOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl SlimphonicApp {
     /// Why Save As, New, Open and Revert can't run now, if they can't: a take's file lives in
     /// the hidden folder an unsaved project's Save As deletes, a take still being written keeps
@@ -787,7 +793,6 @@ impl SlimphonicApp {
         self.automation_library.clear();
         self.tempo_row = crate::app_state::TempoRowState::new();
         self.links.clear();
-        self.lost_links.clear();
         self.links_dirty = true;
         self.selection = crate::Selection::None;
         self.clip_selection.clear();
@@ -1277,9 +1282,8 @@ impl SlimphonicApp {
         let mut pending_hierarchy: Vec<(usize, Option<u64>, Option<u64>)> = Vec::new();
         // An Input Bus's hardware rope and the Bus its latency was measured for, as saved ids.
         let mut pending_ropes: Vec<(usize, Option<u64>, Option<u64>)> = Vec::new();
-        // Same for an automation target's owning track.
-        let mut pending_automation_targets: Vec<(usize, project::AutomationTargetData)> =
-            Vec::new();
+        // Entries of an older file's target and link lists that this version does not read.
+        let mut unread_targets = 0;
         // Every loaded plugin's controls beside its saved parameter values: a state blob
         // wins over them, and may hold a heard sample for a control an adjustment lane
         // covers, which is known only once the targets resolve (`restore_adjusted_bases`).
@@ -1632,26 +1636,17 @@ impl SlimphonicApp {
             if audit.events > events_before {
                 audit.tracks.push(idx);
             }
-            if let Some(track) = self.tracks.get_mut(idx) {
-                track.lost_targets = td
-                    .lost_targets
-                    .into_iter()
-                    .flatten()
-                    .map(|l| parameters::LostTarget {
-                        name: l.name,
-                        saved: Some(l.target),
-                    })
-                    .collect();
-            }
-            for target in td.automation_targets {
-                match target {
-                    Some(target) => pending_automation_targets.push((idx, target)),
-                    None => warnings.push(format!(
-                        "track {}: an automation target in a shape this version does not read was dropped",
-                        idx + 1
-                    )),
-                }
-            }
+            unread_targets += td.lost_targets.len()
+                + td.automation_targets.iter().filter(|t| t.is_none()).count();
+            self.tracks[idx].automation_targets = td
+                .automation_targets
+                .into_iter()
+                .flatten()
+                .map(|saved| crate::AutomationTarget {
+                    saved: Some(saved),
+                    id: None,
+                })
+                .collect();
             pending_route_targets.push((idx, td.route_targets));
 
             if let Some(handle) = self.tracks.get(idx).map(|t| t.track.clone()) {
@@ -1779,39 +1774,11 @@ impl SlimphonicApp {
             }
         }
 
-        // Resolved only now, after every chain and Master's have loaded:
-        // an effect-slot target needs its slot's fresh id.
-        let saved_track = |saved: u64| track_ids.get(&saved).copied();
-        for (owner_idx, target) in pending_automation_targets {
-            let fate = self.resolve_target(&target, saved_track);
-            let Some(track) = self.tracks.get_mut(owner_idx) else {
+        for data in project_file.links {
+            let Some(data) = data else {
+                unread_targets += 1;
                 continue;
             };
-            match fate {
-                parameters::TargetFate::Live(id) => track.automation_targets.push(id),
-                // A lost target keeps its identity: it resolves again if its plugin returns.
-                parameters::TargetFate::Waiting | parameters::TargetFate::Lost => {
-                    if matches!(fate, parameters::TargetFate::Lost) {
-                        warnings.push(format!(
-                            "track {}: an automation target no longer resolves (its plugin or parameter is gone) and was disconnected",
-                            owner_idx + 1
-                        ));
-                    }
-                    track.lost_targets.push(parameters::LostTarget {
-                        name: target.label(),
-                        saved: Some(target),
-                    });
-                }
-            }
-        }
-
-        let lanes = self.resolve_automation_tracks();
-        self.mark_lane_coverage(&lanes);
-        for (controls, params) in &saved_bases {
-            crate::app_tracks::restore_adjusted_bases(controls, params);
-        }
-
-        for data in project_file.links {
             let Some(mode) = crate::midi_links::LinkMode::from_id(&data.mode) else {
                 warnings.push(format!(
                     "a controller link on '{}' CC {} names the unknown mode '{}'; link dropped",
@@ -1819,38 +1786,32 @@ impl SlimphonicApp {
                 ));
                 continue;
             };
-            let fate = data
-                .target
-                .as_ref()
-                .map(|t| self.resolve_target(t, saved_track));
-            let target = match fate {
-                Some(parameters::TargetFate::Live(id)) => id,
-                Some(fate) => {
-                    if matches!(fate, parameters::TargetFate::Lost) {
-                        warnings.push(format!(
-                            "a controller link on '{}' CC {} no longer resolves (its plugin or parameter is gone); it is kept inactive",
-                            data.device, data.cc
-                        ));
-                    }
-                    self.lost_links.push(data);
-                    continue;
-                }
-                None => {
-                    warnings.push(format!(
-                        "a controller link on '{}' CC {} has a target in a shape this version does not read; link dropped",
-                        data.device, data.cc
-                    ));
-                    continue;
-                }
-            };
             // A device that isn't plugged in loads as is: `live_routes`
-            // leaves it out until the device appears.
-            self.links
-                .push(crate::midi_links::ControllerLink::from_saved(
-                    &data, mode, target,
-                ));
+            // leaves it out until the device appears. Inactive until `resolve_targets`.
+            self.links.push(crate::midi_links::ControllerLink {
+                device: crate::midi::DeviceId::new(data.device),
+                channel: data.channel.min(15),
+                cc: data.cc.min(127),
+                target: parameters::ParameterId::PluginParam(data.target.owner(), 0),
+                saved: Some(data.target),
+                mode,
+                mode_overridden: data.mode_overridden,
+                redetect_after_ns: None,
+                active: false,
+            });
         }
-        self.links_dirty = true;
+        self.resolve_targets();
+        let lanes = self.resolve_automation_tracks();
+        self.mark_lane_coverage(&lanes);
+        for (controls, params) in &saved_bases {
+            crate::app_tracks::restore_adjusted_bases(controls, params);
+        }
+
+        if unread_targets > 0 {
+            warnings.push(format!(
+                "{unread_targets} automation targets and controller links from an older version were dropped"
+            ));
+        }
 
         for (slot, source) in pending_sidechain_sources {
             match track_ids.get(&source) {
@@ -2241,10 +2202,7 @@ impl SlimphonicApp {
         if let parameters::ParameterOwner::TrackStrip(track_id) = owner {
             self.tracks.iter().any(|t| t.id == track_id).then_some(())?;
             let control = parameters::StripControl::from_index(index)?;
-            return Some(project::AutomationTargetData::TrackStrip {
-                track_id,
-                control: control.name().to_string(),
-            });
+            return Some(project::AutomationTargetData::TrackStrip { track_id, control });
         }
         let (plugin, parameter) = self.with_plugin_at(owner, |source, controls, _| {
             (source.identity(), effects::stable_id_at(controls, index))
@@ -2278,97 +2236,37 @@ impl SlimphonicApp {
     }
 
     /// The inverse of `target_to_data` and the one place a saved target is matched to a live
-    /// parameter, at load and whenever a lost one is retried: the owner is found by id, the
-    /// plugin there must be the one the target names, and the parameter is found by its stable
-    /// id. Anything else is `Lost`, never another parameter. `track_id` maps a saved track id
-    /// to this session's. Call it once every chain, Master's included, has loaded.
+    /// parameter: the owner is found by id, the plugin there must be the one the target names
+    /// and running, and the parameter is found by its stable id. Anything else is `None`,
+    /// never another parameter. Runs on events (`resolve_targets`), not per frame.
     pub(crate) fn resolve_target(
         &self,
         target: &project::AutomationTargetData,
-        track_id: impl Fn(u64) -> Option<u64>,
-    ) -> parameters::TargetFate {
-        use project::AutomationTargetData as T;
-        let (owner, plugin, parameter) = match target {
-            T::TrackStrip {
-                track_id: saved,
-                control,
-            } => {
-                let fate = track_id(*saved)
-                    .zip(parameters::StripControl::from_name(control))
-                    .filter(|(id, control)| {
-                        // A track without Input gain / Input pan (Samples) has no such knob.
-                        self.tracks.iter().any(|t| {
-                            t.id == *id
-                                && (t.has_input_knobs()
-                                    || !matches!(
-                                        control,
-                                        parameters::StripControl::InputGain
-                                            | parameters::StripControl::InputPan
-                                    ))
-                        })
-                    })
-                    .map_or(parameters::TargetFate::Lost, |(id, control)| {
-                        parameters::TargetFate::Live(parameters::ParameterId::PluginParam(
-                            parameters::ParameterOwner::TrackStrip(id),
-                            control.index(),
-                        ))
-                    });
-                return fate;
-            }
-            T::Instrument {
-                track_id: saved,
-                plugin,
-                parameter,
-            } => {
-                let Some(id) = track_id(*saved) else {
-                    return parameters::TargetFate::Lost;
+    ) -> Option<parameters::ParameterId> {
+        #[cfg(test)]
+        RESOLVES.with(|n| n.set(n.get() + 1));
+        let owner = target.owner();
+        let index = match (target, target.plugin_parameter()) {
+            (project::AutomationTargetData::TrackStrip { track_id, control }, _) => {
+                use parameters::StripControl as C;
+                // A track without Input gain / Input pan (Samples) has no such knob.
+                let has = |t: &crate::Track| {
+                    t.has_input_knobs() || !matches!(control, C::InputGain | C::InputPan)
                 };
-                (
-                    parameters::ParameterOwner::Instrument(id),
-                    plugin,
-                    parameter,
-                )
+                self.tracks
+                    .iter()
+                    .any(|t| t.id == *track_id && has(t))
+                    .then_some(control.index())?
             }
-            T::TrackEffect {
-                track_id: saved,
-                slot_id,
-                plugin,
-                parameter,
-            } => {
-                let Some(id) = track_id(*saved) else {
-                    return parameters::TargetFate::Lost;
-                };
-                (
-                    parameters::ParameterOwner::TrackEffect(id, *slot_id),
-                    plugin,
-                    parameter,
-                )
-            }
-            T::MasterEffect {
-                slot_id,
-                plugin,
-                parameter,
-            } => (
-                parameters::ParameterOwner::MasterEffect(*slot_id),
-                plugin,
-                parameter,
-            ),
+            (_, Some((plugin, parameter))) => self
+                .with_plugin_at(owner, |source, controls, running| {
+                    let same = running && source.identity() == plugin;
+                    same.then(|| effects::index_of_stable_id(controls, parameter))?
+                })
+                .flatten()?,
+            _ => return None,
         };
-        self.with_plugin_at(owner, |source, controls, running| {
-            if source.identity() != *plugin {
-                parameters::TargetFate::Lost
-            } else if !running {
-                parameters::TargetFate::Waiting
-            } else {
-                effects::index_of_stable_id(controls, *parameter).map_or(
-                    parameters::TargetFate::Lost,
-                    |i| {
-                        parameters::TargetFate::Live(parameters::ParameterId::PluginParam(owner, i))
-                    },
-                )
-            }
-        })
-        .unwrap_or(parameters::TargetFate::Lost)
+        Some(parameters::ParameterId::PluginParam(owner, index))
     }
 
     /// Writes `project.json` and the files it names, `tier` deciding how much (`SaveTier`).
@@ -2786,20 +2684,11 @@ impl SlimphonicApp {
                 kind: track.kind.as_project_str().to_string(),
                 midi_instances,
                 sample_instances,
-                lost_targets: track
-                    .lost_targets
-                    .iter()
-                    .filter_map(|l| {
-                        Some(Some(project::LostTargetData {
-                            target: l.saved.clone()?,
-                            name: l.name.clone(),
-                        }))
-                    })
-                    .collect(),
+                lost_targets: Vec::new(),
                 automation_targets: track
                     .automation_targets
                     .iter()
-                    .filter_map(|&t| self.target_to_data(t))
+                    .filter_map(|t| t.saved.clone())
                     .map(Some)
                     .collect(),
                 automation_instances,
@@ -2874,23 +2763,20 @@ impl SlimphonicApp {
                 .as_ref()
                 .is_some_and(|a| !a.master_effects.is_enabled()),
             tracks: track_data,
-            // An inactive link lost its target and is not saved; a loaded one that never
-            // resolved (`lost_links`) goes back as the file had it.
+            // A link whose target does not resolve now is saved by its identity all the same.
             links: self
                 .links
                 .iter()
-                .filter(|link| link.active)
                 .filter_map(|link| {
-                    Some(project::ControllerLinkData {
+                    Some(Some(project::ControllerLinkData {
                         device: link.device.as_str().to_string(),
                         channel: link.channel,
                         cc: link.cc,
-                        target: Some(self.target_to_data(link.target)?),
+                        target: link.saved.clone()?,
                         mode: link.mode.id().to_string(),
                         mode_overridden: link.mode_overridden,
-                    })
+                    }))
                 })
-                .chain(self.lost_links.iter().cloned())
                 .collect(),
         };
 

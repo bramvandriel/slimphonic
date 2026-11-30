@@ -146,8 +146,10 @@ fn clear_drops_the_automation_target_and_the_override_latch() {
     let cleared = ParameterId::PluginParam(owner, 0);
     let kept = ParameterId::PluginParam(owner, 5);
     let auto = probe.app.add_automation_track();
-    probe.app.tracks[auto].automation_targets.push(cleared);
-    probe.app.tracks[auto].automation_targets.push(kept);
+    probe.app.tracks[auto].add_automation_target(cleared);
+    probe.app.tracks[auto].add_automation_target(kept);
+    // What the app does after a target pick: the targets get their identity.
+    probe.app.resolve_targets();
     probe.slot.controls[0].latch_automation_override();
     assert!(probe.slot.controls[0].is_automation_overridden());
 
@@ -155,8 +157,9 @@ fn clear_drops_the_automation_target_and_the_override_latch() {
     unsafe { (ext.clear)(host, 0, CLAP_PARAM_CLEAR_ALL) };
     probe.app.poll_plugin_params();
 
+    // The frames that follow must not bring the target back: its plugin and parameter still exist.
+    probe.app.resolve_targets();
     assert_eq!(probe.app.tracks[auto].automation_targets, vec![kept]);
-    assert_eq!(probe.app.tracks[auto].lost_targets.len(), 1);
     assert!(!probe.slot.controls[0].is_automation_overridden());
 }
 

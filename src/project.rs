@@ -78,8 +78,8 @@ pub struct ProjectFile {
     pub master_effects_off: bool,
     pub tracks: Vec<TrackData>,
     /// Hardware CCs bound to parameters (`midi_links.rs`).
-    #[serde(default)]
-    pub links: Vec<ControllerLinkData>,
+    #[serde(default, deserialize_with = "readable_all")]
+    pub links: Vec<Option<ControllerLinkData>>,
 }
 
 /// The project's key as saved: the root as a pitch class (0 = C .. 11 = B) and the scale by
@@ -128,14 +128,12 @@ fn default_follow() -> String {
 /// One controller link as saved: the device's stable id, the CC, the
 /// target the way an Automation track names it, and the mode as
 /// `"absolute"`, `"relative-twos"`, `"relative-offset"` or `"relative-sign"`.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct ControllerLinkData {
     pub device: String,
     pub channel: u8,
     pub cc: u8,
-    /// `None` when the file's target is in a shape this version does not read.
-    #[serde(deserialize_with = "readable")]
-    pub target: Option<AutomationTargetData>,
+    pub target: AutomationTargetData,
     pub mode: String,
     /// The user picked the mode; absent in songs saved before it existed.
     #[serde(default)]
@@ -197,14 +195,13 @@ pub struct TrackData {
     /// Samples placed on this track's lane — only ever non-empty for a
     /// `"sample"`-kind track. See `SampleInstanceData`.
     pub sample_instances: Vec<SampleInstanceData>,
-    /// The parameters this track's lane drives — only ever non-empty for
-    /// an `"automation"`-kind track.
+    /// The parameters this track's lane drives, resolving or waiting — only ever non-empty
+    /// for an `"automation"`-kind track.
     #[serde(deserialize_with = "readable_all")]
-    pub automation_targets: Vec<Option<AutomationTargetData>>,
-    /// The targets lost to a removed or replaced plugin, kept by identity until it returns or
-    /// a new target is picked.
-    #[serde(deserialize_with = "readable_all")]
-    pub lost_targets: Vec<Option<LostTargetData>>,
+    pub automation_targets: Vec<Option<SavedTarget>>,
+    /// Only an older file has it (it is never written): counted in the load's one warning.
+    #[serde(default, skip_serializing)]
+    pub lost_targets: Vec<serde_json::Value>,
     /// Only non-empty for an `"automation"` track.
     pub automation_instances: Vec<AutomationInstanceData>,
     pub instrument: InstrumentData,
@@ -1120,8 +1117,11 @@ pub struct AutomationInstanceData {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "owner_kind")]
 pub enum AutomationTargetData {
-    /// One of the track's own knobs, by `parameters::StripControl::name`.
-    TrackStrip { track_id: u64, control: String },
+    /// One of the track's own knobs.
+    TrackStrip {
+        track_id: u64,
+        control: crate::parameters::StripControl,
+    },
     Instrument {
         track_id: u64,
         plugin: String,
@@ -1141,45 +1141,16 @@ pub enum AutomationTargetData {
     },
 }
 
-impl AutomationTargetData {
-    /// What a warning calls a target whose parameter name is not known.
-    pub fn label(&self) -> String {
-        match self {
-            AutomationTargetData::TrackStrip { control, .. } => control.clone(),
-            AutomationTargetData::Instrument {
-                plugin, parameter, ..
-            }
-            | AutomationTargetData::TrackEffect {
-                plugin, parameter, ..
-            }
-            | AutomationTargetData::MasterEffect {
-                plugin, parameter, ..
-            } => {
-                format!("{plugin} parameter {parameter}")
-            }
-        }
-    }
-}
-
-/// A target that lost its plugin, with the name the track's warning shows.
+/// An Automation track's target as saved: its identity and the name shown while it does not
+/// resolve (its plugin missing, replaced or the parameter gone).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LostTargetData {
+pub struct SavedTarget {
     pub target: AutomationTargetData,
     pub name: String,
 }
 
-/// Reads `T` or, when the file's value is in a shape this version does not know, `None`: one
-/// unreadable target costs that target and a warning, not the whole project.
-fn readable<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned,
-{
-    let value = serde_json::Value::deserialize(d)?;
-    Ok(serde_json::from_value(value).ok())
-}
-
-/// `readable` for each element of a list.
+/// Reads each element as `T` or, when the file's value is in a shape this version does not
+/// know, `None`: one unreadable target costs that target and a warning, not the project.
 fn readable_all<'de, D, T>(d: D) -> Result<Vec<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -2428,9 +2399,12 @@ mod tests {
                     sample_instances: Vec::new(),
                     // Targets the Sampler above by its id.
                     lost_targets: Vec::new(),
-                    automation_targets: vec![Some(AutomationTargetData::TrackStrip {
-                        track_id: 7,
-                        control: "volume".to_string(),
+                    automation_targets: vec![Some(SavedTarget {
+                        target: AutomationTargetData::TrackStrip {
+                            track_id: 7,
+                            control: crate::parameters::StripControl::Volume,
+                        },
+                        name: "Volume".to_string(),
                     })],
                     automation_instances: vec![AutomationInstanceData {
                         id: None,
@@ -2460,17 +2434,17 @@ mod tests {
                     frozen: None,
                 },
             ],
-            links: vec![ControllerLinkData {
+            links: vec![Some(ControllerLinkData {
                 device: "Pad:Pad MIDI 1".to_string(),
                 channel: 0,
                 cc: 74,
-                target: Some(AutomationTargetData::TrackStrip {
+                target: AutomationTargetData::TrackStrip {
                     track_id: 1,
-                    control: "volume".to_string(),
-                }),
+                    control: crate::parameters::StripControl::Volume,
+                },
                 mode: "absolute".to_string(),
                 mode_overridden: true,
-            }],
+            })],
         };
 
         write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
@@ -2541,7 +2515,7 @@ mod tests {
         assert_eq!(read_back.sample_library[0].natural_length_secs, 2.0);
         assert_eq!(read_back.tracks.len(), 2);
         assert_eq!(read_back.links.len(), 1);
-        assert_eq!(read_back.links[0].cc, 74);
+        assert_eq!(read_back.links[0].as_ref().map(|l| l.cc), Some(74));
         assert_eq!(read_back.tracks[0].name, "0. Sampler");
         assert_eq!(read_back.tracks[0].kind, "instrument");
         assert_eq!(read_back.tracks[0].sample_instances.len(), 1);
@@ -2603,8 +2577,14 @@ mod tests {
         assert_eq!(read_back.tracks[1].automation_instances.len(), 1);
         assert_eq!(read_back.tracks[1].automation_instances[0].clip_id, 1);
         match read_back.tracks[1].automation_targets.as_slice() {
-            [Some(AutomationTargetData::TrackStrip { track_id, control })] => {
-                assert_eq!((*track_id, control.as_str()), (7, "volume"))
+            [Some(SavedTarget {
+                target: AutomationTargetData::TrackStrip { track_id, control },
+                ..
+            })] => {
+                assert_eq!(
+                    (*track_id, *control),
+                    (7, crate::parameters::StripControl::Volume)
+                )
             }
             other => panic!("expected one volume TrackStrip of track 7, got {other:?}"),
         }

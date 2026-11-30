@@ -75,6 +75,7 @@ fn a_project_opened_with_an_adjusting_lane_keeps_the_saved_base() {
             index,
         );
         assert!(app.tracks[auto].add_automation_target(target));
+        app.resolve_targets();
         let clip = app.create_automation_clip(4.0);
         app.automation_library
             .iter_mut()

@@ -16,7 +16,7 @@ Paths are relative to `src/`.
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
 | `app_autosave.rs` | The autosave scheduler: `autosave_tick` (polled with the dirty check) asks `AutosaveState::due` and runs `save_project(tier)`; what blocks it; the take-start hook; a failure shown once. |
 | `app_automation/generated_tests.rs` | Test-only: a generated (LFO-macher) automation clip through the session model: renders, resolvers, guards, growth, save and load. |
-| `app_automation/identity_tests.rs` | Test-only: a saved target or link names its parameter by identity: a reorder keeps it, a changed plugin loses it, an old position-based target is dropped with a warning. |
+| `app_automation/identity_tests.rs` | Test-only: a saved target or link names its parameter by identity: a reorder keeps it, a changed plugin leaves it waiting, an old position-based target is dropped with one warning. |
 | `app_automation/mode_tests.rs` | Test-only: a lane's clips published one entry per target and mode (only Absolute clips crossfade). |
 | `app_tempo_row.rs` | The tempo row in the session: `project_map()` (the row compiled around the start tempo, cached until an input changes) and `played_map()` (the project map, or flat at the clock's tempo while a MIDI clock drives it), `placed_tempo_row`, `refresh_tempo_row` (clock flag, the segment-limit Status line), and the placement rule (`clip_fits`, `place_automation_instance`). |
 | `app_tempo_menu.rs` | The tempo menu and the start-tempo triangle in the session: Tap (`tempo_tap.rs`, one undo step per run), `tempo_field_value` (stopped: without adjustments; playing: heard) and the start-tempo edits, which alone ask to restretch. |
@@ -1440,17 +1440,18 @@ mechanism (see `plans/D.Automation.md` for the full design):
   track that may be free), used by the targets dialog (which then
   lists only the parent and has no "Add last tweaked"),
   `Track::add_automation_target` (every target edit), a drop that links
-  and `check_invariants`. When a plugin goes (a replaced instrument, a
-  removed effect, a deleted track), every Automation track's targets on
-  it go too (`SlimphonicApp::plugin_removed`), into the track's
-  `lost_targets` with the saved identity they were saved under. The file names a target by
-  identity, never position (`project::AutomationTargetData`): the track or effect slot by
-  id, the plugin by `PluginSource::identity`, the parameter by its stable id
-  (`EffectControl::stable_id`), a strip knob by `parameters::StripControl::name`. One
-  function matches a saved target to a live parameter, `SlimphonicApp::resolve_target`
-  (load, and `resolve_lost_targets` every frame for lost targets and `lost_links`): the
-  plugin in the slot must be the one named, else the target stays lost, never re-pointed. A
-  target whose plugin is only missing waits silently. A linked track's targets
+  and `check_invariants`. A lane's `automation_targets` hold each target's saved identity
+  (`AutomationTarget`: `project::SavedTarget` plus the parameter it resolves to now, `id`).
+  The file names a target by identity, never position (`project::AutomationTargetData`): the
+  track or effect slot by id, the plugin by `PluginSource::identity`, the parameter by its
+  stable id (`EffectControl::stable_id`), a strip knob by `parameters::StripControl`.
+  `SlimphonicApp::resolve_targets` re-finds every target and controller link by identity
+  (`resolve_target`, the one matcher) on events, never per frame: a load, an undo, an
+  instrument change, a removed or located plugin (`plugin_removed`). A target whose plugin
+  is missing, replaced or removed stays on the lane, drives nothing and is drawn as lost; it
+  drives again when its plugin does, and is never re-pointed. Removing a plugin edits no lane
+  (a plugin clearing a parameter's automation does remove it, `drop_cleared_targets`). A
+  control without a stable id (LADSPA) keeps its index and is not saved. A linked track's targets
   picker also has a "Recently tweaked" section above the tree: the touch
   history (`parameters::RecentTouches`, newest first, one entry per
   parameter, runtime only, 16 kept) filtered by `link_allows` to the
@@ -1613,10 +1614,9 @@ is absolute (the knob jumps) or relative, in one of three encodings (two's
 complement, binary offset, sign bit; `detect_mode` guesses from a wiggle).
 The Links dialog shows the mode as text, "(detected)" until the user picks
 one from the row's right-click menu (`mode_overridden`, saved; the menu also
-has "Detect again", which lets the next wiggle of that knob set it). Links are saved in the project (`ControllerLinkData`; inactive ones are
-not), undoable, and go inactive when the target plugin is replaced or the
-track is deleted (`drop_targets_matching` calls `deactivate_links_matching`
-and says so in the Status bar); an unplugged device is not "inactive".
+has "Detect again", which lets the next wiggle of that knob set it). Links are saved in the project by identity (`ControllerLinkData`, inactive ones too),
+undoable, and go inactive while the target does not resolve (the plugin replaced, missing
+or the track deleted: `resolve_targets`, which says so in the Status bar); an unplugged device is not "inactive".
 
 On the MIDI thread a linked CC is diverted into a mailbox (`LinkedCcEvent`)
 before any track ring, so a linked CC never reaches the instrument as raw
@@ -1626,7 +1626,7 @@ CC. Once a frame the GUI drains it and moves the knob with
 touched". The same thread tracks the last-moved CC (a burst of two messages
 within a second); the last tweaked knob and that CC form the pending pair,
 and neither expires: the CC stays for the session, the parameter until its
-target is removed (`drop_targets_matching`). The Status bar shows "device CC n |
+target is removed (`resolve_targets`). The Status bar shows "device CC n |
 param (track · plugin)" (an instrument parameter names the track alone; before
 any knob moved only "Last tweaked: param"), the Links button in the Top menu
 opens the Links dialog (every link in creation order with Remove and a

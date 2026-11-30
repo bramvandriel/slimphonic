@@ -75,15 +75,12 @@ impl Rig {
             .expect("a CLAP control has a stable id")
     }
 
+    /// What the targets dialog does: adds the targets, which the app then names.
     fn aim_lane_at(&mut self, targets: Vec<ParameterId>) {
-        self.app.tracks[self.auto].automation_targets = targets;
-        self.remember_names();
-    }
-
-    /// What the Tracks pane does every frame, so a plugin that goes can name its targets.
-    fn remember_names(&mut self) {
-        let params = parameters::list_parameters(&self.app.tracks, None);
-        self.app.automation_target_names = self.app.automation_target_names_for(&params);
+        for target in targets {
+            assert!(self.app.tracks[self.auto].add_automation_target(target));
+        }
+        self.app.resolve_targets();
     }
 
     /// The stable id of each parameter the lane drives now.
@@ -100,11 +97,26 @@ impl Rig {
 
 fn driven(app: &SlimphonicApp, auto: usize) -> Vec<Option<u32>> {
     app.tracks[auto]
-        .automation_targets
-        .iter()
-        .filter_map(|&t| parameters::control_of(&app.tracks, None, t))
+        .live_targets()
+        .filter_map(|t| parameters::control_of(&app.tracks, None, t))
         .map(|c| c.stable_id)
         .collect()
+}
+
+/// The lane's targets that drive nothing: waiting for their plugin, drawn as lost.
+fn waiting(app: &SlimphonicApp, auto: usize) -> usize {
+    app.tracks[auto]
+        .automation_targets
+        .iter()
+        .filter(|t| t.id.is_none())
+        .count()
+}
+
+fn lane_of(app: &SlimphonicApp) -> usize {
+    app.tracks
+        .iter()
+        .position(|t| t.kind == TrackKind::Automation)
+        .unwrap()
 }
 
 fn reopen(scratch: &Scratch) -> SlimphonicApp {
@@ -134,6 +146,7 @@ fn link(target: ParameterId) -> ControllerLink {
         target,
         mode: LinkMode::Absolute,
         mode_overridden: false,
+        saved: None,
         redetect_after_ns: None,
         active: true,
     }
@@ -145,14 +158,15 @@ fn reordering_effects_keeps_a_lane_on_its_parameter_also_after_save_and_reopen()
         let mut r = rig();
         let want = r.gate_stable_id(GATE_CONTROL);
         r.aim_lane_at(vec![r.gate_target(GATE_CONTROL)]);
-        let before = r.app.tracks[r.auto].automation_targets.clone();
+        let before: Vec<_> = r.app.tracks[r.auto].live_targets().collect();
 
         // The chain pane's drag edits the chain directly: the Gate moves to the front.
         r.app.tracks[r.bus].track.effects.edit(|slots| {
             let gate = slots.remove(1);
             slots.insert(0, gate);
         });
-        assert_eq!(r.app.tracks[r.auto].automation_targets, before);
+        r.app.resolve_targets();
+        assert!(r.app.tracks[r.auto].live_targets().eq(before.clone()));
         assert_eq!(r.driven(), [Some(want)]);
         // The value written through the target reaches that very control.
         let control = parameters::control_of(&r.app.tracks, None, before[0]).unwrap();
@@ -165,18 +179,14 @@ fn reordering_effects_keeps_a_lane_on_its_parameter_also_after_save_and_reopen()
         let scratch = Scratch::new("a3_reorder");
         r.save(&scratch);
         let reopened = reopen(&scratch);
-        let auto = reopened
-            .tracks
-            .iter()
-            .position(|t| t.kind == TrackKind::Automation)
-            .unwrap();
+        let auto = lane_of(&reopened);
         assert_eq!(driven(&reopened, auto), [Some(want)]);
         let bus = reopened
             .tracks
             .iter()
             .find(|t| t.kind == TrackKind::Bus)
             .unwrap();
-        let target = reopened.tracks[auto].automation_targets[0];
+        let target = reopened.tracks[auto].live_targets().next().unwrap();
         let control = parameters::control_of(&reopened.tracks, None, target).unwrap();
         assert!(Arc::ptr_eq(
             &control.value,
@@ -186,7 +196,7 @@ fn reordering_effects_keeps_a_lane_on_its_parameter_also_after_save_and_reopen()
 }
 
 #[test]
-fn replacing_the_instrument_loses_the_target_and_the_same_plugin_keeps_it() {
+fn replacing_the_instrument_leaves_the_target_waiting_and_the_same_plugin_resolves_it_again() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig();
         let id = r.app.tracks[r.sampler].id;
@@ -196,33 +206,30 @@ fn replacing_the_instrument_loses_the_target_and_the_same_plugin_keeps_it() {
             .stable_id;
         r.aim_lane_at(vec![target]);
 
+        // The same plugin loaded again keeps it.
+        let first = InstrumentKind::Sampler.bundled_source();
+        r.app
+            .change_instrument_to_plugin(r.sampler, &first, "Sampler");
+        assert_eq!(r.driven(), [want]);
+
         let other = InstrumentKind::TriadicSynth.bundled_source();
         r.app
             .change_instrument_to_plugin(r.sampler, &other, "Triadic");
-        r.app.resolve_lost_targets();
-        assert!(r.app.tracks[r.auto].automation_targets.is_empty());
-        assert_eq!(
-            r.app.tracks[r.auto].lost_targets.len(),
-            1,
-            "kept, by identity"
-        );
+        assert_eq!(waiting(&r.app, r.auto), 1, "kept, by identity");
         assert!(
             r.driven().is_empty(),
             "and driving nothing of the new synth"
         );
 
-        // The same plugin again: the lost target resolves to its parameter once more.
-        let first = InstrumentKind::Sampler.bundled_source();
         r.app
             .change_instrument_to_plugin(r.sampler, &first, "Sampler");
-        r.app.resolve_lost_targets();
-        assert!(r.app.tracks[r.auto].lost_targets.is_empty());
+        assert_eq!(waiting(&r.app, r.auto), 0);
         assert_eq!(r.driven(), [want]);
     });
 }
 
 #[test]
-fn a_saved_instrument_target_whose_plugin_changed_is_lost_and_never_drives_the_new_one() {
+fn a_saved_instrument_target_whose_plugin_changed_waits_and_never_drives_the_new_one() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig();
         let id = r.app.tracks[r.sampler].id;
@@ -241,24 +248,22 @@ fn a_saved_instrument_target_whose_plugin_changed_is_lost_and_never_drives_the_n
             plugin["state_path"] = serde_json::Value::Null;
             plugin["params"] = serde_json::json!([]);
         });
-        let app = reopen(&scratch);
-        let auto = app
-            .tracks
-            .iter()
-            .position(|t| t.kind == TrackKind::Automation)
-            .unwrap();
-        assert!(
-            app.tracks[auto].automation_targets.is_empty(),
-            "the target now points at {:?}",
-            app.tracks[auto].automation_targets
+        let mut app = reopen(&scratch);
+        let auto = lane_of(&app);
+        assert_eq!(waiting(&app, auto), 1, "kept, driving nothing");
+        // And it is written back as it was, still naming the Sampler.
+        let again = Scratch::new("a3_instrument_again");
+        app.save_project_as(again.path().to_path_buf()).unwrap();
+        let (first, second) = (json(scratch.path()), json(again.path()));
+        assert_eq!(
+            second["tracks"][auto]["automation_targets"],
+            first["tracks"][auto]["automation_targets"]
         );
-        assert_eq!(app.tracks[auto].lost_targets.len(), 1);
-        assert_eq!(status(&app).matches("no longer resolves").count(), 1);
     });
 }
 
 #[test]
-fn removing_an_effect_loses_its_targets_and_undo_brings_them_back_driving() {
+fn removing_an_effect_keeps_its_targets_by_identity_and_undo_brings_them_back_driving() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig();
         let want = r.gate_stable_id(GATE_CONTROL);
@@ -267,19 +272,65 @@ fn removing_an_effect_loses_its_targets_and_undo_brings_them_back_driving() {
         let gate = r.slots()[1].id;
 
         r.app.remove_effect(r.chain(), gate);
-        assert!(r.app.tracks[r.auto].automation_targets.is_empty());
-        assert_eq!(r.app.tracks[r.auto].lost_targets.len(), 1);
+        assert_eq!(waiting(&r.app, r.auto), 1);
         assert!(r.driven().is_empty());
 
         r.app.undo();
-        assert_eq!(r.app.tracks[r.auto].automation_targets, [target]);
-        assert!(r.app.tracks[r.auto].lost_targets.is_empty());
         assert_eq!(r.driven(), [Some(want)]);
+        assert!(r.app.tracks[r.auto].live_targets().eq([target]));
+        r.app.redo();
+        assert_eq!(waiting(&r.app, r.auto), 1);
+
+        // The file keeps the waiting target with its identity and its name.
+        let scratch = Scratch::new("a3_removed");
+        r.save(&scratch);
+        let saved = &json(scratch.path())["tracks"][r.auto]["automation_targets"][0];
+        assert_eq!(saved["target"]["owner_kind"], "TrackEffect");
+        assert!(!saved["name"].as_str().unwrap().is_empty());
+        assert_eq!(waiting(&reopen(&scratch), r.auto), 1);
     });
 }
 
 #[test]
-fn a_saved_target_whose_parameter_id_is_gone_is_lost_with_one_warning_and_the_rest_stay() {
+fn a_waiting_target_survives_edits_of_the_others_a_save_and_a_reopen() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let want = r.gate_stable_id(GATE_CONTROL);
+        r.aim_lane_at(vec![r.gate_target(GATE_CONTROL)]);
+        let gate = r.slots()[1].id;
+        r.app.remove_effect(r.chain(), gate);
+        assert_eq!(waiting(&r.app, r.auto), 1);
+
+        // The user adds another target to the lane and removes it again.
+        let volume = ParameterId::PluginParam(
+            ParameterOwner::TrackStrip(r.app.tracks[r.sampler].id),
+            parameters::strip::VOLUME,
+        );
+        let lane = r.app.tracks[r.auto].id;
+        use crate::ui::automation_targets_ui::AutomationTargetsAction as A;
+        r.app.apply_automation_targets_edit(lane, A::Add(volume));
+        assert_eq!(r.app.tracks[r.auto].automation_targets.len(), 2);
+        assert_eq!(waiting(&r.app, r.auto), 1, "the waiting one is still there");
+        r.app.apply_automation_targets_edit(lane, A::Remove(volume));
+        assert_eq!(waiting(&r.app, r.auto), 1);
+
+        // The plugin comes back (here by undoing the three steps): the target drives again.
+        for _ in 0..3 {
+            r.app.undo();
+        }
+        assert_eq!(r.driven(), [Some(want)]);
+        for _ in 0..3 {
+            r.app.redo();
+        }
+        let scratch = Scratch::new("a3_waiting");
+        r.save(&scratch);
+        let reopened = reopen(&scratch);
+        assert_eq!(waiting(&reopened, lane_of(&reopened)), 1);
+    });
+}
+
+#[test]
+fn a_saved_target_whose_parameter_id_is_gone_waits_and_the_rest_stay() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig();
         let keep = r.gate_stable_id(3);
@@ -288,17 +339,12 @@ fn a_saved_target_whose_parameter_id_is_gone_is_lost_with_one_warning_and_the_re
         r.save(&scratch);
         let auto = r.auto;
         edit_json(&scratch, |j| {
-            j["tracks"][auto]["automation_targets"][0]["parameter"] = 987_654.into();
+            j["tracks"][auto]["automation_targets"][0]["target"]["parameter"] = 987_654.into();
         });
         let app = reopen(&scratch);
-        let auto = app
-            .tracks
-            .iter()
-            .position(|t| t.kind == TrackKind::Automation)
-            .unwrap();
+        let auto = lane_of(&app);
         assert_eq!(driven(&app, auto), [Some(keep)]);
-        assert_eq!(app.tracks[auto].lost_targets.len(), 1);
-        assert_eq!(status(&app).matches("no longer resolves").count(), 1);
+        assert_eq!(waiting(&app, auto), 1);
     });
 }
 
@@ -315,13 +361,7 @@ fn strip_controls_are_saved_by_name_and_survive_a_track_reorder() {
         let name = r.app.tracks[r.sampler].name.clone();
         let order: Vec<u64> = r.app.tracks.iter().rev().map(|t| t.id).collect();
         r.app.reorder_tracks(&order);
-        let auto = r
-            .app
-            .tracks
-            .iter()
-            .position(|t| t.kind == TrackKind::Automation)
-            .unwrap();
-        assert_eq!(r.app.tracks[auto].automation_targets.len(), 2);
+        assert_eq!(r.app.tracks[lane_of(&r.app)].automation_targets.len(), 2);
 
         let scratch = Scratch::new("a3_strip");
         r.save(&scratch);
@@ -331,42 +371,29 @@ fn strip_controls_are_saved_by_name_and_survive_a_track_reorder() {
             .unwrap()
             .iter()
             .flat_map(|t| t["automation_targets"].as_array().unwrap().clone())
-            .map(|t| t["control"].as_str().unwrap().to_string())
+            .map(|t| t["target"]["control"].as_str().unwrap().to_string())
             .collect();
         names.sort();
         assert_eq!(names, ["input_pan", "volume"]);
 
         let app = reopen(&scratch);
-        let auto = app
-            .tracks
-            .iter()
-            .position(|t| t.kind == TrackKind::Automation)
-            .unwrap();
+        let auto = lane_of(&app);
         let sampler = app.tracks.iter().find(|t| t.name == name).unwrap();
-        assert_eq!(
-            app.tracks[auto].automation_targets,
-            [
-                ParameterId::PluginParam(
-                    ParameterOwner::TrackStrip(sampler.id),
-                    parameters::strip::VOLUME
-                ),
-                ParameterId::PluginParam(
-                    ParameterOwner::TrackStrip(sampler.id),
-                    parameters::strip::INPUT_PAN
-                ),
-            ]
-        );
-        assert!(app.tracks[auto].lost_targets.is_empty());
+        let strip = |index| ParameterId::PluginParam(ParameterOwner::TrackStrip(sampler.id), index);
+        assert!(app.tracks[auto].live_targets().eq([
+            strip(parameters::strip::VOLUME),
+            strip(parameters::strip::INPUT_PAN)
+        ]));
     });
 }
 
 #[test]
-fn a_controller_link_follows_its_parameter_through_a_reorder_and_is_lost_on_a_plugin_replace() {
+fn a_controller_link_follows_its_parameter_and_waits_when_its_plugin_is_replaced() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig();
         let want = r.gate_stable_id(GATE_CONTROL);
         let target = r.gate_target(GATE_CONTROL);
-        r.app.links.push(link(target));
+        r.app.add_link(link(target));
         r.app.tracks[r.bus]
             .track
             .effects
@@ -389,18 +416,97 @@ fn a_controller_link_follows_its_parameter_through_a_reorder_and_is_lost_on_a_pl
             plugin["params"] = serde_json::json!([]);
         });
         let app = reopen(&scratch);
-        assert!(app.links.is_empty());
-        assert_eq!(app.lost_links.len(), 1, "kept by identity");
-        assert_eq!(status(&app).matches("no longer resolves").count(), 1);
+        assert_eq!(app.links.len(), 1, "kept by identity");
+        assert!(!app.links[0].active);
     });
 }
 
 #[test]
-fn the_file_has_no_position_based_fields_and_an_old_position_target_is_dropped_with_a_warning() {
+fn a_link_lost_in_the_session_is_kept_inactive_and_saved_like_one_lost_at_load() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        r.app.add_link(link(r.gate_target(GATE_CONTROL)));
+        let gate = r.slots()[1].id;
+        r.app.remove_effect(r.chain(), gate);
+        assert_eq!(r.app.links.len(), 1);
+        assert!(!r.app.links[0].active);
+
+        r.app.undo();
+        assert!(r.app.links[0].active, "undo revives it");
+        r.app.redo();
+        let scratch = Scratch::new("a3_link_session");
+        r.save(&scratch);
+        assert_eq!(json(scratch.path())["links"].as_array().unwrap().len(), 1);
+        let app = reopen(&scratch);
+        assert_eq!(app.links.len(), 1);
+        assert!(!app.links[0].active);
+    });
+}
+
+#[test]
+fn a_target_that_may_not_be_on_a_linked_lane_stays_unresolved() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let linked = r
+            .app
+            .add_automation_for(r.app.tracks[r.bus].id, true)
+            .unwrap();
+        let li = r.app.tracks.iter().position(|t| t.id == linked).unwrap();
+        // A saved target of the Synth's instrument, on a lane linked to the Bus.
+        let synth = r.app.tracks[r.synth].id;
+        let on_synth = ParameterId::PluginParam(ParameterOwner::Instrument(synth), 0);
+        let data = r.app.target_to_data(on_synth).unwrap();
+        r.app.tracks[li]
+            .automation_targets
+            .push(crate::AutomationTarget {
+                saved: Some(crate::project::SavedTarget {
+                    target: data,
+                    name: "Synth".to_string(),
+                }),
+                id: None,
+            });
+        r.app.resolve_targets();
+        assert_eq!(
+            waiting(&r.app, li),
+            1,
+            "the Synth is not the Bus's parameter"
+        );
+    });
+}
+
+#[test]
+fn targets_resolve_on_events_never_per_frame() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let id = r.app.tracks[r.sampler].id;
+        r.aim_lane_at(
+            (0..4)
+                .map(|i| ParameterId::PluginParam(ParameterOwner::Instrument(id), i))
+                .collect(),
+        );
+        r.app.add_link(link(r.gate_target(GATE_CONTROL)));
+        let count = || crate::app_project_io::RESOLVES.with(|n| n.get());
+        let before = count();
+        for _ in 0..20 {
+            r.app.resolve_automation_tracks();
+            r.app.update_links();
+        }
+        assert_eq!(count(), before, "a frame looks nothing up");
+        r.app.resolve_targets();
+        assert_eq!(
+            count() - before,
+            4 + 1,
+            "one lookup per target and link, once"
+        );
+    });
+}
+
+#[test]
+fn the_file_has_no_position_based_fields_and_older_forms_are_dropped_with_one_warning() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig();
         r.aim_lane_at(vec![r.gate_target(GATE_CONTROL)]);
-        r.app.links.push(link(r.gate_target(GATE_CONTROL)));
+        r.app.add_link(link(r.gate_target(GATE_CONTROL)));
         let scratch = Scratch::new("a3_shape");
         r.save(&scratch);
         let saved = json(scratch.path());
@@ -410,7 +516,7 @@ fn the_file_has_no_position_based_fields_and_an_old_position_target_is_dropped_w
             "{text}"
         );
         let auto = r.auto;
-        let target = &saved["tracks"][auto]["automation_targets"][0];
+        let target = &saved["tracks"][auto]["automation_targets"][0]["target"];
         assert_eq!(target["owner_kind"], "TrackEffect");
         assert!(target["plugin"].as_str().unwrap().starts_with("clap:"));
         assert_eq!(target["parameter"], r.gate_stable_id(GATE_CONTROL));
@@ -422,17 +528,38 @@ fn the_file_has_no_position_based_fields_and_an_old_position_target_is_dropped_w
         });
         edit_json(&scratch, |j| {
             j["tracks"][auto]["automation_targets"][0] = old.clone();
+            j["tracks"][auto]["lost_targets"] = serde_json::json!(["Bus - Delay - Time"]);
             j["links"][0]["target"] = old.clone();
         });
         let app = reopen(&scratch);
-        let auto = app
-            .tracks
-            .iter()
-            .position(|t| t.kind == TrackKind::Automation)
-            .unwrap();
+        let auto = lane_of(&app);
         assert!(app.tracks[auto].automation_targets.is_empty());
-        assert!(app.tracks[auto].lost_targets.is_empty());
-        assert!(app.links.is_empty() && app.lost_links.is_empty());
-        assert_eq!(status(&app).matches("does not read").count(), 2);
+        assert!(app.links.is_empty());
+        assert_eq!(
+            status(&app)
+                .matches("3 automation targets and controller links from an older version")
+                .count(),
+            1,
+            "{}",
+            status(&app)
+        );
+    });
+}
+
+#[test]
+fn deleting_a_track_leaves_the_targets_on_it_waiting_with_their_names() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        r.aim_lane_at(vec![r.gate_target(GATE_CONTROL)]);
+        let bus = r.app.tracks[r.bus].id;
+        r.app.delete_tracks(&[bus], false);
+        let auto = lane_of(&r.app);
+        assert_eq!(waiting(&r.app, auto), 1);
+        assert!(!r.app.tracks[auto].automation_targets[0]
+            .saved
+            .as_ref()
+            .unwrap()
+            .name
+            .is_empty());
     });
 }

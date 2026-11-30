@@ -116,14 +116,17 @@ fn app_with_every_kind_off_neutral() -> SlimphonicApp {
     let auto = app.add_automation_track();
     let sample = app.tracks[1].id;
     let target = |index| ParameterId::PluginParam(ParameterOwner::TrackStrip(sample), index);
-    app.tracks[auto].automation_targets = vec![target(strip::INPUT_GAIN), target(strip::VOLUME)];
-    app.links.push(crate::midi_links::ControllerLink {
+    app.tracks[auto].automation_targets =
+        crate::lane_targets(vec![target(strip::INPUT_GAIN), target(strip::VOLUME)]);
+    app.resolve_targets();
+    app.add_link(crate::midi_links::ControllerLink {
         device: crate::midi::DeviceId::new("Pad"),
         channel: 0,
         cc: 7,
         target: target(strip::INPUT_PAN),
         mode: crate::midi_links::LinkMode::Absolute,
         mode_overridden: false,
+        saved: None,
         redetect_after_ns: None,
         active: true,
     });
@@ -240,7 +243,8 @@ fn a_recording_tracks_input_gain_loads_as_saved_and_its_automation_resolves() {
             ParameterOwner::TrackStrip(app.tracks[rec].id),
             strip::INPUT_GAIN,
         );
-        app.tracks[auto].automation_targets = vec![target];
+        app.tracks[auto].automation_targets = crate::lane_targets(vec![target]);
+        app.resolve_targets();
         let fresh = saved_and_reopened(&mut app);
         assert_eq!(fresh.tracks[rec].track.input_gain(), 60.0);
         assert_eq!(hidden_knob_warnings(&fresh), 0);
@@ -320,7 +324,10 @@ fn automation_and_links_cannot_target_a_samples_tracks_input_knob() {
             )],
             "the Samples track's Input gain target is dropped, Volume stays"
         );
-        assert!(fresh.links.is_empty(), "the link to Input pan is dropped");
+        assert!(
+            fresh.links.iter().all(|l| !l.active),
+            "the link to Input pan drives nothing"
+        );
     });
 }
 
@@ -334,7 +341,8 @@ fn an_automation_target_on_a_buss_input_knob_survives_a_reload() {
             ParameterOwner::TrackStrip(app.tracks[bus].id),
             strip::INPUT_GAIN,
         );
-        app.tracks[auto].automation_targets = vec![target];
+        app.tracks[auto].automation_targets = crate::lane_targets(vec![target]);
+        app.resolve_targets();
         // The Bus is no hardware Input: its knobs are not drawn, the target still resolves.
         assert!(!app.tracks[bus].shows_input_knobs());
         let id_listed = |app: &SlimphonicApp| {

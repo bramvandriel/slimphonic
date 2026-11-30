@@ -79,14 +79,16 @@ impl Rig {
             ParameterOwner::TrackEffect(bus_id, slots[0].id),
         ] {
             assert!(app.tracks[auto].add_automation_target(ParameterId::PluginParam(owner, 0)));
+            app.resolve_targets();
         }
-        app.links.push(crate::midi_links::ControllerLink {
+        app.add_link(crate::midi_links::ControllerLink {
             device: crate::midi::DeviceId::new("pad".to_string()),
             channel: 0,
             cc: 7,
             target: ParameterId::PluginParam(ParameterOwner::TrackEffect(bus_id, slots[0].id), 0),
             mode: crate::midi_links::LinkMode::Absolute,
             mode_overridden: false,
+            saved: None,
             redetect_after_ns: None,
             active: true,
         });
@@ -352,17 +354,21 @@ fn replace_lists_and_removes_the_automation_and_links_after_continue() {
         assert!(lines.iter().any(|l| l.contains("target")));
         assert!(lines.iter().any(|l| l.contains("controller link")));
         // The placeholder's link waits for its plugin: not live, but not dropped either.
-        assert_eq!(rig.app.lost_links.len(), 1, "listing cuts nothing");
+        assert!(
+            rig.app.links.iter().all(|l| !l.active),
+            "listing cuts nothing"
+        );
+        assert_eq!(rig.app.links.len(), 1);
         let steps = rig.app.undo.undo_stack.len();
         assert!(rig.app.replace_missing(target, &probe()));
         assert_eq!(rig.app.undo.undo_stack.len(), steps + 1);
         assert!(rig.app.replace_casualties(target).is_empty());
-        assert!(rig.app.links.is_empty() && rig.app.lost_links.is_empty());
+        assert!(rig.app.links.is_empty());
         let slots = rig.slots();
         assert!(slots[0].missing.is_none() && slots[0].id != rig.first_effect);
         assert!(slots[1].missing.is_some(), "the neighbour keeps its place");
         rig.app.undo();
-        assert_eq!(rig.app.lost_links.len(), 1);
+        assert_eq!(rig.app.links.len(), 1);
         assert_eq!(rig.app.replace_casualties(target).len(), 2);
         assert!(rig.app.missing_at(target).is_some());
     });

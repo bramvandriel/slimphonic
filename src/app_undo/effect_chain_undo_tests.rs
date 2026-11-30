@@ -160,13 +160,18 @@ fn removing_an_effect_undoes_with_its_whole_state() {
         let auto = app.add_automation_track();
         let target = ParameterId::PluginParam(ParameterOwner::TrackEffect(track_id, removed.id), 0);
         assert!(app.tracks[auto].add_automation_target(target));
+        app.resolve_targets();
         let steps = app.undo.undo_stack.len();
 
         app.remove_effect(EffectChainId::Track(track_id), removed.id);
         assert_eq!(app.undo.undo_stack.len(), steps + 1, "one step");
         assert_eq!(names(chain), ["Reverb", "Delay"]);
-        assert!(app.tracks[auto].automation_targets.is_empty());
-        assert_eq!(app.tracks[auto].lost_targets.len(), 1);
+        assert_eq!(app.tracks[auto].live_targets().count(), 0);
+        assert_eq!(
+            app.tracks[auto].automation_targets.len(),
+            1,
+            "the target waits"
+        );
         // Only the removed slot's state rides on the checkpoint.
         let checkpoint = app.undo.undo_stack.last().unwrap();
         let stashed: Vec<_> = checkpoint
@@ -190,8 +195,7 @@ fn removing_an_effect_undoes_with_its_whole_state() {
             assert_eq!(control(&back, "Threshold").value.get(), -20.0);
             assert!(back.is_bypassed() && back.passes_dry());
             assert_eq!(back.sidechain_source(), Some(source_id));
-            assert_eq!(app.tracks[auto].automation_targets, vec![target]);
-            assert!(app.tracks[auto].lost_targets.is_empty());
+            assert!(app.tracks[auto].live_targets().eq([target]));
             app.open_editor(EditorWindow::Effect(removed.id));
             assert_eq!(
                 app.open_editor_window(),
@@ -201,7 +205,7 @@ fn removing_an_effect_undoes_with_its_whole_state() {
 
             app.redo();
             assert_eq!(names(chain), ["Reverb", "Delay"]);
-            assert!(app.tracks[auto].automation_targets.is_empty());
+            assert_eq!(app.tracks[auto].live_targets().count(), 0);
             assert!(app.open_editor_window().is_none(), "its editor closed");
         }
     });
@@ -295,6 +299,7 @@ fn master_chain_edits_undo_and_redo() {
         let target = ParameterId::PluginParam(ParameterOwner::MasterEffect(gate_slot.id), 0);
         let auto = app.add_automation_track();
         assert!(app.tracks[auto].add_automation_target(target));
+        app.resolve_targets();
         let steps = app.undo.undo_stack.len();
 
         let before = ids(&master);
@@ -303,14 +308,14 @@ fn master_chain_edits_undo_and_redo() {
         app.remove_effect(EffectChainId::Master, gate_slot.id);
         assert_eq!(app.undo.undo_stack.len(), steps + 2);
         assert_eq!(names(&master), ["Reverb"]);
-        assert!(app.tracks[auto].automation_targets.is_empty());
+        assert_eq!(app.tracks[auto].live_targets().count(), 0);
 
         app.undo();
         assert_eq!(names(&master), ["Reverb", "Gate"]);
         let back = master.snapshot()[1].clone();
         assert_eq!(back.id, gate_slot.id);
         assert_eq!(control(&back, "Threshold").value.get(), -30.0);
-        assert_eq!(app.tracks[auto].automation_targets, vec![target]);
+        assert!(app.tracks[auto].live_targets().eq([target]));
         app.undo();
         assert_eq!(names(&master), ["Gate", "Reverb"]);
         assert!(Arc::ptr_eq(&master.snapshot()[0], &back), "only reordered");

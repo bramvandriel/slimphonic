@@ -63,14 +63,16 @@ fn project_with_plugins() -> (SlimphonicApp, u64, u64) {
         ParameterOwner::TrackEffect(bus_id, first),
     ] {
         assert!(app.tracks[auto].add_automation_target(ParameterId::PluginParam(owner, 0)));
+        app.resolve_targets();
     }
-    app.links.push(crate::midi_links::ControllerLink {
+    app.add_link(crate::midi_links::ControllerLink {
         device: crate::midi::DeviceId::new("pad".to_string()),
         channel: 0,
         cc: 7,
         target: ParameterId::PluginParam(ParameterOwner::TrackEffect(bus_id, first), 0),
         mode: crate::midi_links::LinkMode::Absolute,
         mode_overridden: false,
+        saved: None,
         redetect_after_ns: None,
         active: true,
     });
@@ -291,6 +293,33 @@ fn a_missing_instrument_is_silent() {
 }
 
 #[test]
+fn targets_an_undo_restores_onto_a_missing_plugin_are_still_saved() {
+    crate::settings::with_temp_config_home(|| {
+        let (first, second, third) = (
+            Scratch::new("undo_a"),
+            Scratch::new("undo_b"),
+            Scratch::new("undo_c"),
+        );
+        let mut app = save_unknown_and_resave(first.path(), second.path(), None);
+        let auto = app
+            .tracks
+            .iter()
+            .position(|t| t.kind == crate::TrackKind::Automation)
+            .unwrap();
+        app.push_app_undo();
+        app.tracks[auto].automation_targets.clear();
+        app.undo();
+        assert_eq!(app.tracks[auto].automation_targets.len(), 2);
+        app.save_project_as(third.path().to_path_buf()).unwrap();
+        assert_eq!(
+            json(third.path())["tracks"][2]["automation_targets"],
+            json(first.path())["tracks"][2]["automation_targets"]
+        );
+        assert_eq!(json(third.path())["links"], json(first.path())["links"]);
+    });
+}
+
+#[test]
 fn automation_and_links_on_a_missing_plugin_survive_load_and_write_nothing() {
     crate::settings::with_temp_config_home(|| {
         let (first, second) = (Scratch::new("auto_a"), Scratch::new("auto_b"));
@@ -302,14 +331,11 @@ fn automation_and_links_on_a_missing_plugin_survive_load_and_write_nothing() {
             .unwrap();
         // Nothing can be found in a plugin that does not run: both targets and the link wait
         // by identity (the track's warning glyph shows them), and write back unchanged.
-        assert_eq!(
-            reopened.tracks[auto].lost_targets.len(),
-            2,
-            "both targets kept"
-        );
-        assert!(reopened.tracks[auto].automation_targets.is_empty());
-        assert_eq!(reopened.lost_links.len(), 1, "the link kept");
-        assert!(reopened.links.is_empty());
+        let lane = &reopened.tracks[auto];
+        assert_eq!(lane.automation_targets.len(), 2, "both targets kept");
+        assert_eq!(lane.live_targets().count(), 0);
+        assert_eq!(reopened.links.len(), 1, "the link kept");
+        assert!(!reopened.links[0].active);
         // Saved back as it was.
         let targets_of = |dir: &Path| {
             let j = json(dir);
@@ -322,15 +348,7 @@ fn automation_and_links_on_a_missing_plugin_survive_load_and_write_nothing() {
         let (_, second_links) = targets_of(second.path());
         assert_eq!(second_links, first_links);
         assert_eq!(first_targets.as_array().unwrap().len(), 2);
-        assert_eq!(
-            json(second.path())["tracks"][2]["lost_targets"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|l| l["target"].clone())
-                .collect::<Vec<_>>(),
-            first_targets.as_array().unwrap().clone()
-        );
+        assert_eq!(targets_of(second.path()).0, first_targets);
     });
 }
 

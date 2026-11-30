@@ -264,20 +264,22 @@ fn a_midi_chain_slots_parameter_is_polled_automatable_and_its_target_survives_sa
 
         let auto = app.add_automation_track();
         assert!(app.tracks[auto].add_automation_target(target));
-        app.links.push(crate::midi_links::ControllerLink {
+        app.resolve_targets();
+        app.add_link(crate::midi_links::ControllerLink {
             device: crate::midi::DeviceId::new("pad".to_string()),
             channel: 0,
             cc: 7,
             target,
             mode: crate::midi_links::LinkMode::Absolute,
             mode_overridden: false,
+            saved: None,
             redetect_after_ns: None,
             active: true,
         });
         app.save_project_as(dir.path().to_path_buf()).expect("save");
         let saved = json(dir.path());
         // A MIDI-chain slot is named by its id like an audio slot: ids are unique per track.
-        let saved_target = &saved["tracks"][1]["automation_targets"][0];
+        let saved_target = &saved["tracks"][1]["automation_targets"][0]["target"];
         assert_eq!(saved_target["owner_kind"], "TrackEffect");
         assert_eq!(saved_target["slot_id"], slot.id);
 
@@ -365,20 +367,23 @@ fn removing_a_midi_chain_slot_disconnects_its_automation_target_and_undo_and_red
         let target = ParameterId::PluginParam(ParameterOwner::TrackEffect(track_id, slot.id), 0);
         let auto = app.add_automation_track();
         assert!(app.tracks[auto].add_automation_target(target));
+        app.resolve_targets();
 
         app.remove_effect(EffectChainId::TrackMidi(track_id), slot.id);
-        assert!(app.tracks[auto].automation_targets.is_empty());
-        assert_eq!(app.tracks[auto].lost_targets.len(), 1);
+        assert_eq!(app.tracks[auto].live_targets().count(), 0);
+        assert_eq!(
+            app.tracks[auto].automation_targets.len(),
+            1,
+            "the target waits"
+        );
         for round in 0..2 {
             app.undo();
-            assert_eq!(
-                app.tracks[auto].automation_targets,
-                [target],
+            assert!(
+                app.tracks[auto].live_targets().eq([target]),
                 "round {round}"
             );
-            assert!(app.tracks[auto].lost_targets.is_empty());
             app.redo();
-            assert!(app.tracks[auto].automation_targets.is_empty());
+            assert_eq!(app.tracks[auto].live_targets().count(), 0);
         }
     });
 }

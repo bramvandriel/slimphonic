@@ -276,7 +276,7 @@ impl SlimphonicApp {
                 o != owner
             });
             self.links_dirty = true;
-            self.drop_targets_matching(|o, _| o == owner);
+            self.resolve_targets();
         }
         true
     }
@@ -555,7 +555,9 @@ mod tests {
         let aimed = |slot: &effects::EffectSlot| {
             ParameterId::PluginParam(ParameterOwner::TrackEffect(a, slot.id), 0)
         };
-        r.app.tracks[auto].automation_targets = vec![aimed(&delay), aimed(&gate)];
+        r.app.tracks[auto].automation_targets =
+            crate::lane_targets(vec![aimed(&delay), aimed(&gate)]);
+        r.app.resolve_targets();
         let link = |target| ControllerLink {
             device: DeviceId::new("Pad:Pad MIDI 1"),
             channel: 0,
@@ -563,6 +565,7 @@ mod tests {
             target,
             mode: LinkMode::Absolute,
             mode_overridden: false,
+            saved: r.app.target_to_data(target),
             redetect_after_ns: None,
             active: true,
         };
@@ -578,7 +581,12 @@ mod tests {
         }));
 
         assert!(r.app.move_effect_to(track(a), delay.id, track(b)));
-        assert_eq!(r.app.tracks[auto].automation_targets, vec![aimed(&gate)]);
+        assert!(r.app.tracks[auto].live_targets().eq([aimed(&gate)]));
+        assert_eq!(
+            r.app.tracks[auto].automation_targets.len(),
+            2,
+            "the other waits"
+        );
         assert_eq!(r.app.links.len(), 1);
         assert_eq!(r.app.links[0].target, aimed(&gate));
         assert_eq!(r.app.status.text(), None, "no popup, no warning");
@@ -598,6 +606,7 @@ mod tests {
             target: ParameterId::PluginParam(ParameterOwner::TrackEffect(a, delay.id), 0),
             mode: LinkMode::Absolute,
             mode_overridden: false,
+            saved: None,
             redetect_after_ns: None,
             active: true,
         }];

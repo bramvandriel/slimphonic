@@ -12,7 +12,7 @@ use crate::app_bake::BakeCasualty;
 use crate::app_undo::RestoredEffect;
 use crate::lock::LockIgnorePoison;
 use crate::missing_plugin::{MissingPlugin, MissingReason};
-use crate::parameters::{ParameterId, ParameterOwner};
+use crate::parameters::ParameterOwner;
 use crate::plugin_source::PluginSource;
 use crate::{AnyPluginInfo, EffectChainId, InstrumentSlot, SlimphonicApp, TrackKind};
 
@@ -65,6 +65,11 @@ pub(crate) struct ReplaceDialog {
 pub(crate) struct MissingDialogs {
     pub locate: Option<LocatePicker>,
     pub replace: Option<ReplaceDialog>,
+}
+
+/// Whether the saved target names a parameter of the plugin at `owner`.
+fn aimed_at(target: Option<&crate::project::AutomationTargetData>, owner: ParameterOwner) -> bool {
+    target.is_some_and(|t| t.owner() == owner)
 }
 
 impl SlimphonicApp {
@@ -400,15 +405,6 @@ impl SlimphonicApp {
     /// links aimed at the missing plugin, in the bake dialog's words.
     pub(crate) fn replace_casualties(&self, target: MissingTarget) -> Vec<BakeCasualty> {
         let owner = target.owner();
-        let aimed = |id: &ParameterId| {
-            let ParameterId::PluginParam(o, _) = id;
-            *o == owner
-        };
-        let lost_aimed = |target: &Option<crate::project::AutomationTargetData>| {
-            target
-                .as_ref()
-                .is_some_and(|t| crate::parameters::aims_at(t, owner))
-        };
         let mut out = Vec::new();
         for track in self
             .tracks
@@ -418,13 +414,8 @@ impl SlimphonicApp {
             let count = track
                 .automation_targets
                 .iter()
-                .filter(|id| aimed(id))
-                .count()
-                + track
-                    .lost_targets
-                    .iter()
-                    .filter(|l| lost_aimed(&l.saved))
-                    .count();
+                .filter(|t| aimed_at(t.saved.as_ref().map(|s| &s.target), owner))
+                .count();
             if count > 0 {
                 out.push(BakeCasualty::AutomationTargets {
                     track: track.id,
@@ -432,12 +423,11 @@ impl SlimphonicApp {
                 });
             }
         }
-        let links = self.links.iter().filter(|l| aimed(&l.target)).count()
-            + self
-                .lost_links
-                .iter()
-                .filter(|l| lost_aimed(&l.target))
-                .count();
+        let links = self
+            .links
+            .iter()
+            .filter(|l| aimed_at(l.saved.as_ref(), owner))
+            .count();
         if links > 0 {
             out.push(BakeCasualty::ControllerLinks { count: links });
         }
@@ -485,7 +475,7 @@ impl SlimphonicApp {
                             new.set_sidechain_source(old.sidechain_source());
                             new.set_midi_source(old.midi_source());
                             self.swap_effect_slot(chain_id, &old, new);
-                            self.plugin_removed(owner);
+                            self.plugin_removed();
                         }),
                 }
             }
@@ -495,23 +485,14 @@ impl SlimphonicApp {
             self.status.error(format!("Failed to load {name}: {why}"));
             return false;
         }
-        self.links.retain(|l| {
-            let ParameterId::PluginParam(o, _) = l.target;
-            o != owner
-        });
-        // What was lost with the placeholder is cut with it.
-        self.lost_links.retain(|l| {
-            !l.target
-                .as_ref()
-                .is_some_and(|t| crate::parameters::aims_at(t, owner))
-        });
+        // What does not resolve to the new plugin is cut with the placeholder.
         for track in &mut self.tracks {
-            track.lost_targets.retain(|l| {
-                !l.saved
-                    .as_ref()
-                    .is_some_and(|t| crate::parameters::aims_at(t, owner))
+            track.automation_targets.retain(|t| {
+                t.id.is_some() || !aimed_at(t.saved.as_ref().map(|s| &s.target), owner)
             });
         }
+        self.links
+            .retain(|l| l.active || !aimed_at(l.saved.as_ref(), owner));
         self.links_dirty = true;
         true
     }

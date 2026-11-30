@@ -123,7 +123,8 @@ impl SlimphonicApp {
     }
 
     /// Adds `link` as one undo step.
-    pub(crate) fn add_link(&mut self, link: ControllerLink) {
+    pub(crate) fn add_link(&mut self, mut link: ControllerLink) {
+        link.saved = self.target_to_data(link.target);
         self.as_one_undo_step(|app| app.links.push(link));
         self.links_dirty = true;
     }
@@ -194,31 +195,6 @@ impl SlimphonicApp {
         }
     }
 
-    /// Turns off every link whose target `matches` (a plugin that is gone,
-    /// a deleted track): re-aiming it at the new plugin's same-numbered
-    /// parameter would be wrong. Tells the status line.
-    pub(crate) fn deactivate_links_matching(
-        &mut self,
-        matches: &dyn Fn(ParameterOwner, usize) -> bool,
-    ) {
-        let mut lost = 0;
-        for link in &mut self.links {
-            let ParameterId::PluginParam(owner, index) = link.target;
-            if link.active && matches(owner, index) {
-                link.active = false;
-                lost += 1;
-            }
-        }
-        if lost > 0 {
-            self.links_dirty = true;
-            self.status.warn(if lost == 1 {
-                "A controller link on the removed plugin went inactive.".to_string()
-            } else {
-                format!("{lost} controller links on the removed plugin went inactive.")
-            });
-        }
-    }
-
     /// Marks, on every control, whether a link drives it (the knob dot).
     pub(crate) fn refresh_linked_flags(&mut self) {
         let master = self.audio.as_ref().map(|a| &*a.master_effects);
@@ -231,53 +207,8 @@ impl SlimphonicApp {
         self.links_dirty = false;
     }
 
-    /// Retries every lost target and lost link: one that resolves now, because its plugin
-    /// came back (undo, a rescan, a missing plugin located), goes live again. A lost one
-    /// whose plugin is another stays lost; nothing is ever re-pointed.
-    pub(crate) fn resolve_lost_targets(&mut self) {
-        for idx in 0..self.tracks.len() {
-            let revived: Vec<(usize, ParameterId)> = self.tracks[idx]
-                .lost_targets
-                .iter()
-                .enumerate()
-                .filter_map(
-                    |(k, lost)| match self.resolve_target(lost.saved.as_ref()?, Some) {
-                        parameters::TargetFate::Live(id) => Some((k, id)),
-                        _ => None,
-                    },
-                )
-                .collect();
-            for (k, id) in revived.into_iter().rev() {
-                let track = &mut self.tracks[idx];
-                track.lost_targets.remove(k);
-                if !track.automation_targets.contains(&id) {
-                    track.automation_targets.push(id);
-                }
-            }
-        }
-        let revived: Vec<(usize, ParameterId)> = self
-            .lost_links
-            .iter()
-            .enumerate()
-            .filter_map(
-                |(k, data)| match self.resolve_target(data.target.as_ref()?, Some) {
-                    parameters::TargetFate::Live(id) => Some((k, id)),
-                    _ => None,
-                },
-            )
-            .collect();
-        for (k, id) in revived.into_iter().rev() {
-            let data = self.lost_links.remove(k);
-            if let Some(mode) = LinkMode::from_id(&data.mode) {
-                self.links.push(ControllerLink::from_saved(&data, mode, id));
-                self.links_dirty = true;
-            }
-        }
-    }
-
     /// Once a frame: moves the knobs the diverted CC messages drive.
     pub(crate) fn update_links(&mut self) {
-        self.resolve_lost_targets();
         if self.links_dirty {
             self.refresh_linked_flags();
         }
@@ -499,16 +430,14 @@ impl SlimphonicApp {
             app.tracks
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| {
-                    t.kind == TrackKind::Automation && t.automation_targets == [target]
-                })
+                .filter(|(_, t)| t.kind == TrackKind::Automation && t.live_targets().eq([target]))
                 .map(|(i, _)| i)
                 .collect()
         };
         for track in &self.tracks {
             if track.kind == TrackKind::Automation
                 && track.automation_targets.len() > 1
-                && track.automation_targets.contains(&target)
+                && track.drives(target)
             {
                 warnings.push(format!(
                     "{display}: automation on {} also drives other targets, left as is",
@@ -531,6 +460,7 @@ impl SlimphonicApp {
                 .unwrap_or_else(|| self.add_top_level_automation(false));
                 let idx = self.tracks.iter().position(|t| t.id == id).unwrap_or(0);
                 self.tracks[idx].add_automation_target(target);
+                self.resolve_targets();
                 exact_tracks = exact(self);
                 idx
             }
@@ -682,6 +612,7 @@ mod tests {
             target,
             mode,
             mode_overridden: false,
+            saved: None,
             redetect_after_ns: None,
             active: true,
         }
@@ -1001,9 +932,9 @@ mod tests {
             std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
             let mut damaged = app_with_ports(&[PAD_PORT]);
             damaged.open_project(dir.clone()).expect("open");
-            assert!(damaged.links.is_empty());
+            assert_eq!(damaged.links.len(), 1, "the unresolved one waits");
+            assert!(!damaged.links[0].active);
             let message = damaged.status.text().unwrap_or_default().to_string();
-            assert!(message.contains("no longer resolves"), "{message}");
             assert!(message.contains("unknown mode"), "{message}");
             std::fs::remove_dir_all(&dir).ok();
         });
@@ -1154,6 +1085,7 @@ mod automation_record_tests {
             target,
             mode: LinkMode::Absolute,
             mode_overridden: false,
+            saved: None,
             redetect_after_ns: None,
             active: true,
         }

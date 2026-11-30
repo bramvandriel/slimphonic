@@ -390,7 +390,6 @@ impl SlimphonicApp {
                 &self.tracks,
                 self.audio.as_ref().map(|a| a.master_effects.as_ref()),
             );
-            self.automation_target_names = self.automation_target_names_for(&automation_target_params);
             // The last knob the user moved anywhere, for the dialog's "Add
             // last tweaked" shortcut; cloned out before the row loop borrows
             // `self.tracks`.

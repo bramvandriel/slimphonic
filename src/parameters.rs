@@ -46,60 +46,6 @@ pub(crate) enum ParameterId {
     PluginParam(ParameterOwner, usize),
 }
 
-/// An Automation track's target that lost its plugin: the name the track's warning shows and,
-/// while known, the saved identity it comes back by when that plugin returns
-/// (`SlimphonicApp::resolve_lost_targets`).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct LostTarget {
-    pub name: String,
-    pub saved: Option<crate::project::AutomationTargetData>,
-}
-
-/// Whether the saved target names a parameter of the plugin at `owner`.
-pub(crate) fn aims_at(
-    target: &crate::project::AutomationTargetData,
-    owner: ParameterOwner,
-) -> bool {
-    use crate::project::AutomationTargetData as T;
-    match target {
-        T::TrackStrip { .. } => false,
-        T::Instrument { track_id, .. } => owner == ParameterOwner::Instrument(*track_id),
-        T::TrackEffect {
-            track_id, slot_id, ..
-        } => owner == ParameterOwner::TrackEffect(*track_id, *slot_id),
-        T::MasterEffect { slot_id, .. } => owner == ParameterOwner::MasterEffect(*slot_id),
-    }
-}
-
-impl LostTarget {
-    /// Tests: a target known by its name only.
-    #[cfg(test)]
-    pub(crate) fn named(name: &str) -> Self {
-        LostTarget {
-            name: name.to_string(),
-            saved: None,
-        }
-    }
-
-    /// A target whose parameter was no longer known when it went.
-    pub(crate) fn unknown() -> Self {
-        LostTarget {
-            name: "(unknown parameter)".to_string(),
-            saved: None,
-        }
-    }
-}
-
-/// What a saved target is now (`SlimphonicApp::resolve_target`).
-pub(crate) enum TargetFate {
-    /// The parameter, found by identity.
-    Live(ParameterId),
-    /// Its plugin is the right one but is not running (missing): nothing to find yet.
-    Waiting,
-    /// The owner, the plugin or the parameter is gone or another.
-    Lost,
-}
-
 /// How a `Parameter`'s live value is read/written.
 enum ParameterAccessor {
     PluginParam(Arc<atomic_value::AtomicF32>),
@@ -164,49 +110,59 @@ pub(crate) mod strip {
     pub(crate) const INPUT_PAN: usize = 3;
 }
 
-/// A track's own knob by name, the spelling the project file saves it under.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// A track's own knob; the project file saves it by name, `index` is its `ParameterId` index.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum StripControl {
-    Volume,
-    Pan,
-    InputGain,
-    InputPan,
+    Volume = strip::VOLUME as isize,
+    Pan = strip::PAN as isize,
+    InputGain = strip::INPUT_GAIN as isize,
+    InputPan = strip::INPUT_PAN as isize,
 }
 
 impl StripControl {
-    const ALL: [StripControl; 4] = [
-        StripControl::Volume,
-        StripControl::Pan,
-        StripControl::InputGain,
-        StripControl::InputPan,
-    ];
-
-    /// The saved spelling.
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            StripControl::Volume => "volume",
-            StripControl::Pan => "pan",
-            StripControl::InputGain => "input_gain",
-            StripControl::InputPan => "input_pan",
-        }
-    }
-
-    pub(crate) fn from_name(name: &str) -> Option<StripControl> {
-        Self::ALL.into_iter().find(|c| c.name() == name)
-    }
-
-    /// Its `ParameterId` index.
     pub(crate) fn index(self) -> usize {
-        match self {
-            StripControl::Volume => strip::VOLUME,
-            StripControl::Pan => strip::PAN,
-            StripControl::InputGain => strip::INPUT_GAIN,
-            StripControl::InputPan => strip::INPUT_PAN,
-        }
+        self as usize
     }
 
     pub(crate) fn from_index(index: usize) -> Option<StripControl> {
-        Self::ALL.into_iter().find(|c| c.index() == index)
+        use StripControl::*;
+        [Volume, Pan, InputGain, InputPan]
+            .into_iter()
+            .find(|c| c.index() == index)
+    }
+}
+
+impl crate::project::AutomationTargetData {
+    /// The plugin parameter it names: the plugin's identity and the control's stable id;
+    /// `None` for a track's own knob.
+    pub(crate) fn plugin_parameter(&self) -> Option<(&str, u32)> {
+        use crate::project::AutomationTargetData as T;
+        match self {
+            T::TrackStrip { .. } => None,
+            T::Instrument {
+                plugin, parameter, ..
+            }
+            | T::TrackEffect {
+                plugin, parameter, ..
+            }
+            | T::MasterEffect {
+                plugin, parameter, ..
+            } => Some((plugin, *parameter)),
+        }
+    }
+
+    /// The owner it names.
+    pub(crate) fn owner(&self) -> ParameterOwner {
+        use crate::project::AutomationTargetData as T;
+        match *self {
+            T::TrackStrip { track_id, .. } => ParameterOwner::TrackStrip(track_id),
+            T::Instrument { track_id, .. } => ParameterOwner::Instrument(track_id),
+            T::TrackEffect {
+                track_id, slot_id, ..
+            } => ParameterOwner::TrackEffect(track_id, slot_id),
+            T::MasterEffect { slot_id, .. } => ParameterOwner::MasterEffect(slot_id),
+        }
     }
 }
 

@@ -148,6 +148,7 @@ fn a_dropped_effect_lands_where_the_line_shows() {
             0,
         );
         assert!(app.tracks[auto].add_automation_target(target));
+        app.resolve_targets();
         app.select_track(idx);
         let delay = bundled("slimphonic_delay", "delay.clap");
 

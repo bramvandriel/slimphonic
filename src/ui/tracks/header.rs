@@ -738,10 +738,16 @@ pub(super) fn input_knob_rects(column: egui::Rect) -> (egui::Rect, egui::Rect) {
 }
 
 /// The warning glyph at the right end of an Automation track's name
-/// button while it has `lost_targets`; true when clicked (the caller opens
+/// button while a target of it does not resolve; true when clicked (the caller opens
 /// the target dialog). Drawn over the button, so it takes no row space.
 fn draw_lost_targets_glyph(ui: &mut egui::Ui, track: &Track, name: &egui::Response) -> bool {
-    if track.lost_targets.is_empty() {
+    let lost: Vec<&str> = track
+        .automation_targets
+        .iter()
+        .filter(|t| t.id.is_none())
+        .filter_map(|t| Some(t.saved.as_ref()?.name.as_str()))
+        .collect();
+    if lost.is_empty() {
         return false;
     }
     let size = KNOB_SIZE.min(name.rect.height());
@@ -768,12 +774,7 @@ fn draw_lost_targets_glyph(ui: &mut egui::Ui, track: &Track, name: &egui::Respon
     let clicked = response.clicked();
     response.on_hover_text(format!(
         "Lost target(s):\n{}\nPick a new target.",
-        track
-            .lost_targets
-            .iter()
-            .map(|l| l.name.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
+        lost.join("\n")
     ));
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -810,8 +811,8 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // opens the "connect" picker directly.
         // The name reads as the targets: one shown by
         // name, several as a count.
-        let target_names: Vec<String> = track
-            .automation_targets
+        let live: Vec<_> = track.live_targets().collect();
+        let target_names: Vec<String> = live
             .iter()
             .map(|id| {
                 row.automation_target_params
@@ -864,7 +865,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             &name_response,
             track.id,
             row.automation_target_params,
-            &track.automation_targets,
+            &live,
             row.last_touched_target,
             row.recent_touch_targets,
             track.linked_to,

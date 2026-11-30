@@ -123,6 +123,7 @@ fn an_effect_inserted_before_an_automated_one_keeps_the_target_on_it() {
             0,
         );
         assert!(app.tracks[auto].add_automation_target(target));
+        app.resolve_targets();
         app.add_effect_to_chain_at(
             &chain.effects,
             &bundled("slimphonic_gate", "gate.clap"),

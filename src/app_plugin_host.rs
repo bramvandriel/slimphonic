@@ -362,8 +362,8 @@ impl SlimphonicApp {
             .iter()
             .filter(|t| t.kind == TrackKind::Automation)
         {
-            for target in &track.automation_targets {
-                automated.entry(*target).or_insert(track.display_color());
+            for target in track.live_targets() {
+                automated.entry(target).or_insert(track.display_color());
             }
         }
         automated
@@ -479,8 +479,8 @@ mod tests {
         let blue = egui::Color32::from_rgb(0, 0, 255);
         app.set_track_color(first, Some(blue));
         app.set_track_color(second, Some(egui::Color32::RED));
-        app.tracks[first].automation_targets.push(target);
-        app.tracks[second].automation_targets.push(target);
+        app.tracks[first].add_automation_target(target);
+        app.tracks[second].add_automation_target(target);
         let wanted = |app: &SlimphonicApp, playing| {
             wanted_indications(&app.automated_params(), owner, &controls, playing)
         };

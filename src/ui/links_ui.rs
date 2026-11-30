@@ -237,6 +237,7 @@ impl SlimphonicApp {
             target,
             mode,
             mode_overridden: false,
+            saved: None,
             redetect_after_ns: None,
             active: true,
         });
@@ -706,7 +707,8 @@ mod tests {
         let (touched, moved) = app.pending_texts();
         assert!(touched.is_some() && moved.is_some());
         let ParameterId::PluginParam(owner, _) = target;
-        app.drop_targets_matching(|o, _| o == owner);
+        app.tracks.retain(|t| owner.track_id() != Some(t.id));
+        app.resolve_targets();
         assert!(app.pending_link_pair().is_none());
         assert!(app.pending_texts().0.is_none());
         assert!(app.pending_texts().1.is_some(), "the knob half stays");
@@ -740,6 +742,7 @@ mod tests {
                 target,
                 mode: LinkMode::Absolute,
                 mode_overridden: false,
+                saved: None,
                 redetect_after_ns: None,
                 active: true,
             });

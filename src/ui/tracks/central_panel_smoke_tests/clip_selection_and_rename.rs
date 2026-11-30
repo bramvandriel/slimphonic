@@ -345,10 +345,12 @@ fn a_free_automation_track_dragged_onto_an_instrument_links_or_snaps_back() {
     let fits = app.add_automation_track();
     let fits = app.tracks[fits].id;
     let foreign = app.add_automation_track();
-    app.tracks[foreign].automation_targets = vec![parameters::ParameterId::PluginParam(
-        parameters::ParameterOwner::TrackStrip(ids[1]),
-        parameters::strip::VOLUME,
-    )];
+    app.tracks[foreign].automation_targets =
+        crate::lane_targets(vec![parameters::ParameterId::PluginParam(
+            parameters::ParameterOwner::TrackStrip(ids[1]),
+            parameters::strip::VOLUME,
+        )]);
+    app.resolve_targets();
     let foreign = app.tracks[foreign].id;
     app.selection = crate::Selection::None;
     app.undo.undo_stack.clear();

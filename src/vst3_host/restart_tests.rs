@@ -554,6 +554,7 @@ fn a_reload_keeps_the_slot_and_its_automation_targets() {
         1,
     );
     assert!(app.tracks[auto].add_automation_target(target));
+    app.resolve_targets();
 
     state.request_restart(RESTART_RELOAD_COMPONENT);
     app.service_plugin_callbacks();
