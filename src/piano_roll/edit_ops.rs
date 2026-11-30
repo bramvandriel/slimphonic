@@ -342,24 +342,21 @@ pub(super) fn cut_notes(
         let Some(idx) = notes.iter().position(|n| n.id == *id) else {
             continue;
         };
-        let mut parts = vec![notes[idx].clone()];
-        for &beat in beats {
-            let last = parts.last().expect("never empty");
-            if let Some((left, right)) = split_note(last, beat, *next_note_id) {
-                *next_note_id += 1;
-                parts.pop();
-                parts.push(left);
-                parts.push(right);
-            }
-        }
-        if parts.len() == 1 {
+        let split = |n: &MidiNote, beat: f32| {
+            let halves = split_note(n, beat, *next_note_id);
+            *next_note_id += u64::from(halves.is_some());
+            halves
+        };
+        let Some(parts) = crate::span_edit::cut_parts(
+            &notes[idx],
+            beats,
+            split,
+            |n| n.length_beats,
+            drop_shorter,
+        ) else {
             continue;
-        }
+        };
         changed = true;
-        if drop_shorter && parts.len() == 2 {
-            let left_shorter = parts[0].length_beats < parts[1].length_beats - 1e-6;
-            parts.remove(if left_shorter { 0 } else { 1 });
-        }
         if selected.remove(id) {
             selected.extend(parts.iter().map(|p| p.id));
         }
@@ -409,8 +406,8 @@ pub(super) fn line_cut_targets(
 
 /// Where a repeating cut at `beat` cuts `n`: there and on every grid line after it before the
 /// note's end.
-pub(super) fn repeat_cut_beats(n: &MidiNote, beat: f32, grid: SnapGrid) -> Vec<f32> {
-    let end = n.start_beat + n.length_beats - MIN_CUT_PART;
+pub(super) fn repeat_cut_beats(end: f32, beat: f32, grid: SnapGrid) -> Vec<f32> {
+    let end = end - MIN_CUT_PART;
     let mut beats = vec![beat];
     let mut at = grid.next_point_after(beat);
     while at <= end {
@@ -1290,9 +1287,8 @@ pub(super) mod tests {
 
     #[test]
     fn a_repeating_cut_falls_on_every_grid_line_before_the_notes_end() {
-        let n = note(1, 60, 0.0, 2.0);
-        assert_eq!(repeat_cut_beats(&n, 0.75, g(2)), vec![0.75, 1.0, 1.5]);
-        assert_eq!(repeat_cut_beats(&n, 1.5, g(2)), vec![1.5]);
+        assert_eq!(repeat_cut_beats(2.0, 0.75, g(2)), vec![0.75, 1.0, 1.5]);
+        assert_eq!(repeat_cut_beats(2.0, 1.5, g(2)), vec![1.5]);
     }
 
     #[test]

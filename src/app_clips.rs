@@ -14,7 +14,6 @@ use crate::app_state::new_id;
 use crate::automation::AutomationLibraryClip;
 use crate::clip_placement::{
     resize_placement, resize_placement_on_map, InstanceDragState, PlacedClip, Placement,
-    PlacementLength,
 };
 use crate::lane_owner::LaneOwner;
 use crate::midi_clip::MidiClip;
@@ -163,6 +162,45 @@ impl Track {
                 Some(ClipInstanceCopy::Automation(inst.clone()))
             }
         }
+    }
+
+    /// Puts `parts` (one kind) in the lane's list where placement `old_id` stands, so the
+    /// stacking order (the list's order, for sample clips) is kept.
+    fn splice_instance_copies(&mut self, old_id: u64, parts: Vec<ClipInstanceCopy>) {
+        use ClipInstanceCopy as C;
+        match parts.first() {
+            Some(C::Midi(_)) => splice_by_id(
+                &mut self.midi_instances,
+                old_id,
+                parts.into_iter().filter_map(|p| match p {
+                    C::Midi(c) => Some(c),
+                    _ => None,
+                }),
+            ),
+            Some(C::Sample(_)) => splice_by_id(
+                &mut self.sample_instances,
+                old_id,
+                parts.into_iter().filter_map(|p| match p {
+                    C::Sample(c) => Some(c),
+                    _ => None,
+                }),
+            ),
+            Some(C::Automation(_)) => splice_by_id(
+                &mut self.automation_instances,
+                old_id,
+                parts.into_iter().filter_map(|p| match p {
+                    C::Automation(c) => Some(c),
+                    _ => None,
+                }),
+            ),
+            None => {}
+        }
+    }
+}
+
+fn splice_by_id<T: PlacedClip>(list: &mut Vec<T>, old_id: u64, parts: impl Iterator<Item = T>) {
+    if let Some(at) = list.iter().position(|c| c.id() == old_id) {
+        list.splice(at..=at, parts);
     }
 }
 
@@ -315,21 +353,100 @@ pub(crate) enum ClipInstanceCopy {
 }
 
 impl ClipInstanceCopy {
-    fn start_beat(&self) -> f32 {
+    fn as_placed(&self) -> &dyn PlacedClip {
         match self {
-            Self::Midi(c) => c.placement.start_beat,
-            Self::Sample(c) => c.placement.start_beat,
-            Self::Automation(c) => c.placement.start_beat,
+            Self::Midi(c) => c,
+            Self::Sample(c) => c,
+            Self::Automation(c) => c,
         }
+    }
+
+    fn as_placed_mut(&mut self) -> &mut dyn PlacedClip {
+        match self {
+            Self::Midi(c) => c,
+            Self::Sample(c) => c,
+            Self::Automation(c) => c,
+        }
+    }
+
+    fn id(&self) -> u64 {
+        self.as_placed().id()
+    }
+
+    fn start_beat(&self) -> f32 {
+        self.as_placed().placement().start_beat
     }
 
     /// Moves the copy's placement `by` beats later.
     fn shift_start(&mut self, by: f32) {
+        self.as_placed_mut().placement_mut().start_beat += by;
+    }
+
+    /// The length the lane draws, in map beats.
+    fn drawn_length(&self, libs: &ClipLibraries) -> f32 {
         match self {
-            Self::Midi(c) => c.placement.start_beat += by,
-            Self::Sample(c) => c.placement.start_beat += by,
-            Self::Automation(c) => c.placement.start_beat += by,
+            Self::Midi(c) => c.effective_length(libs.midi, libs.beats_per_bar),
+            Self::Sample(c) => c.length_beats(libs.sample, &libs.map),
+            Self::Automation(c) => c.effective_length(libs.automation),
         }
+    }
+
+    /// The copy cut at `beat`: the left part (this id) with its right edge there and the right
+    /// part (a new id) with its left edge there, each by the edge trim a drag makes (so a
+    /// sample clip keeps its audio under a tempo change and a generated clip its zero trim).
+    /// A sample's left part keeps the fade in and loses the fade out; the right the reverse.
+    /// `None` when `beat` is not inside the clip or either trim would stop short of it (below
+    /// the clip's minimum length).
+    fn split_at(&self, beat: f32, libs: &ClipLibraries) -> Option<(Self, Self)> {
+        use crate::clip_placement::InstanceDragKind;
+        let start = self.start_beat();
+        let drawn = self.drawn_length(libs);
+        if beat <= start || beat >= start + drawn {
+            return None;
+        }
+        let local = match self {
+            Self::Sample(_) => libs
+                .map
+                .local_len_beats(f64::from(start), f64::from(start + drawn))
+                as f32,
+            _ => drawn,
+        };
+        let mut state = InstanceDragState::of_placement(
+            self.id(),
+            self.as_placed().placement(),
+            InstanceDragKind::ResizeRight,
+            local,
+        );
+        let min = match self {
+            Self::Automation(c) => c.minimal_length(libs.automation, libs.beats_per_bar),
+            _ => None,
+        };
+        state.min_length = min.unwrap_or(0.0);
+        state.content_bounded = min.is_none();
+        let grid = crate::span_edit::SnapGrid::new(1, crate::time_signature::TimeSignature::COMMON);
+        let trim = |kind, delta| {
+            let mut part = self.clone();
+            let drag = InstanceDragState { kind, ..state };
+            let p = part.as_placed_mut().placement_mut();
+            match self {
+                Self::Sample(_) => resize_placement_on_map(p, &drag, delta, grid, false, &libs.map),
+                _ => resize_placement(p, &drag, delta, grid, false),
+            }
+            part
+        };
+        let mut left = trim(InstanceDragKind::ResizeRight, beat - (start + drawn));
+        let mut right = trim(InstanceDragKind::ResizeLeft, beat - start);
+        let landed = (left.start_beat() + left.drawn_length(libs) - beat).abs() < 1e-4
+            && (right.start_beat() - beat).abs() < 1e-4;
+        if !landed {
+            return None;
+        }
+        right.as_placed_mut().set_id(new_id());
+        if let (Self::Sample(l), Self::Sample(r)) = (&mut left, &mut right) {
+            l.fade_out = Default::default();
+            r.fade_in = Default::default();
+        }
+        Some((left, right))
     }
 }
 
@@ -409,27 +526,8 @@ impl ClipLibraries<'_> {
         kind: ClipKind,
         instance_id: u64,
     ) -> Option<(f32, f32)> {
-        match kind {
-            ClipKind::Midi => {
-                let inst = track.midi_instances.iter().find(|c| c.id == instance_id)?;
-                let len = inst.effective_length(self.midi, self.beats_per_bar);
-                Some((inst.start_beat, len))
-            }
-            ClipKind::Sample => {
-                let inst = track
-                    .sample_instances
-                    .iter()
-                    .find(|c| c.id == instance_id)?;
-                Some((inst.start_beat, inst.length_beats(self.sample, &self.map)))
-            }
-            ClipKind::Automation => {
-                let inst = track
-                    .automation_instances
-                    .iter()
-                    .find(|c| c.id == instance_id)?;
-                Some((inst.start_beat, inst.effective_length(self.automation)))
-            }
-        }
+        let copy = track.clip_instance_copy(kind, instance_id)?;
+        Some((copy.start_beat(), copy.drawn_length(self)))
     }
 
     /// The beat where `track`'s last placement of `kind` ends; 0 on an empty lane.
@@ -516,20 +614,8 @@ impl SlimphonicApp {
         }
         let start = crate::clip_placement::snapped_place(beat, self.snap_grid(), snap);
         if let Some(mut copy) = loaded.copy {
-            let new_id = match &mut copy {
-                ClipInstanceCopy::Midi(c) => {
-                    c.placement.start_beat = start;
-                    new_id()
-                }
-                ClipInstanceCopy::Sample(c) => {
-                    c.placement.start_beat = start;
-                    new_id()
-                }
-                ClipInstanceCopy::Automation(c) => {
-                    c.placement.start_beat = start;
-                    new_id()
-                }
-            };
+            copy.as_placed_mut().placement_mut().start_beat = start;
+            let new_id = new_id();
             self.finish_duplicate_clip_instance(&LaneOwner::Track(track_idx), new_id, copy);
             // No drop follows: this is not a drag's copy.
             self.duplicating_instance = None;
@@ -1351,117 +1437,65 @@ impl SlimphonicApp {
         }
     }
 
-    /// What cutting placement `sel` (on track `idx`) at the playhead would
-    /// make: the left part's length, the right part's copy and its new
-    /// instance id. `None` when the playhead is not strictly inside it.
-    fn split_plan(
-        &self,
-        idx: usize,
-        sel: SelectedClipInstance,
-    ) -> Option<(f32, ClipInstanceCopy, u64)> {
-        let mut copy = self.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id)?;
-        if matches!(&copy, ClipInstanceCopy::Automation(c) if c.is_generated(&self.automation_library))
-        {
-            // Its cycles start at its own start; a right half would restart them.
-            return None;
-        }
-        let beats_per_bar = self.bar_beats();
-        let (new_id, start, length) = match &copy {
-            ClipInstanceCopy::Midi(c) => (
-                new_id(),
-                c.placement.start_beat,
-                c.effective_length(&self.midi_library, beats_per_bar),
-            ),
-            ClipInstanceCopy::Sample(c) => (
-                new_id(),
-                c.placement.start_beat,
-                c.length_beats(&self.sample_library, &self.played_map()),
-            ),
-            ClipInstanceCopy::Automation(c) => (
-                new_id(),
-                c.placement.start_beat,
-                c.effective_length(&self.automation_library),
-            ),
-        };
-        let left = self.playhead_beats - start;
-        if left <= 0.0 || left >= length {
-            return None;
-        }
-        let placement = match &mut copy {
-            ClipInstanceCopy::Midi(c) => &mut c.placement,
-            ClipInstanceCopy::Sample(c) => &mut c.placement,
-            ClipInstanceCopy::Automation(c) => &mut c.placement,
-        };
-        placement.start_beat = start + left;
-        placement.trim_start += left;
-        placement.length = PlacementLength::Pinned(length - left);
-        Some((left, copy, new_id))
-    }
-
-    /// Whether the playhead is inside generated placement `sel`, which a split
-    /// refuses (`split_plan`).
-    fn splits_generated_clip(&self, idx: usize, sel: SelectedClipInstance) -> bool {
-        let Some(ClipInstanceCopy::Automation(c)) =
-            self.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id)
-        else {
-            return false;
-        };
-        let start = c.placement.start_beat;
-        c.is_generated(&self.automation_library)
-            && self.playhead_beats > start
-            && self.playhead_beats < start + c.effective_length(&self.automation_library)
-    }
-
-    /// Ctrl+E: every selected placement the playhead is inside, cut there.
-    /// Each original keeps the left part (pinned); a copy takes the right
-    /// (trimmed and pinned). The right parts replace those placements in
-    /// the selection, the others stay; one undo step. False when nothing
-    /// was cut.
-    pub(crate) fn split_selected_clips_at_playhead(&mut self) -> bool {
-        if self.refuse_if_selection_frozen() {
-            return false;
-        }
-        let members = self.selection_members();
-        if !members
+    /// Cuts each target clip at its beats (`span_edit::cut_parts`, each cut by
+    /// `ClipInstanceCopy::split_at`); the first part stays the clip's place in its lane, the
+    /// others are added after it. With `drop_shorter` a clip cut once loses its shorter part
+    /// (equal: the right). A cut clip that was selected leaves all its parts selected, the
+    /// selection is otherwise as it was. Tempo-row clips are never cut (they have no track).
+    /// One undo step; false, and none, when nothing was cut.
+    pub(crate) fn cut_clips(
+        &mut self,
+        targets: &[(SelectedClipInstance, Vec<f32>)],
+        drop_shorter: bool,
+    ) -> bool {
+        let libs = self.clip_libraries();
+        let plan: Vec<_> = targets
             .iter()
-            .filter_map(|(owner, sel, _)| Some((owner.track_idx()?, sel)))
-            .any(|(idx, sel)| self.split_plan(idx, *sel).is_some())
-        {
-            if members
-                .iter()
-                .filter_map(|(owner, sel, _)| Some((owner.track_idx()?, sel)))
-                .any(|(idx, sel)| self.splits_generated_clip(idx, *sel))
-            {
-                self.status.warn("A generated clip cannot be split yet.");
-            }
+            .filter_map(|(sel, beats)| {
+                let idx = self.lane_owner_of(sel)?.track_idx()?;
+                let copy = self.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id)?;
+                let parts = crate::span_edit::cut_parts(
+                    &copy,
+                    beats,
+                    |c, beat| c.split_at(beat, &libs),
+                    |c| c.drawn_length(&libs),
+                    drop_shorter,
+                )?;
+                Some((idx, *sel, parts))
+            })
+            .collect();
+        drop(libs);
+        if plan.is_empty() || plan.iter().any(|(idx, ..)| self.refuse_if_frozen(*idx)) {
             return false;
         }
         self.as_one_undo_step(|app| {
-            let mut after = Vec::with_capacity(members.len());
-            for (owner, sel, _) in members {
-                // The tempo row's clips are not split; they stay selected.
-                let Some(idx) = owner.track_idx() else {
-                    after.push(sel);
-                    continue;
-                };
-                // Planned one at a time: the new id advances with each copy.
-                let Some((left, copy, new_id)) = app.split_plan(idx, sel) else {
-                    after.push(sel);
-                    continue;
-                };
-                app.with_placement_mut(&LaneOwner::Track(idx), sel.kind, sel.instance_id, |p| {
-                    p.length = PlacementLength::Pinned(left);
-                });
-                app.finish_duplicate_clip_instance(&LaneOwner::Track(idx), new_id, copy);
-                app.duplicating_instance = None;
-                after.push(SelectedClipInstance {
-                    instance_id: new_id,
-                    ..sel
-                });
+            for (idx, sel, parts) in plan {
+                let ids: Vec<u64> = parts.iter().map(ClipInstanceCopy::id).collect();
+                app.tracks[idx].splice_instance_copies(sel.instance_id, parts);
+                if app.clip_selection.contains(&sel) {
+                    // A survivor with a new id leaves the old entry behind: it goes.
+                    if !ids.contains(&sel.instance_id) {
+                        app.clip_selection.retain(|s| *s != sel);
+                    }
+                    app.clip_selection.extend(
+                        ids.into_iter()
+                            .map(|instance_id| SelectedClipInstance { instance_id, ..sel }),
+                    );
+                }
             }
-            app.clip_selection.replace(after);
         });
         true
+    }
+
+    /// Ctrl+E: every selected placement the playhead is inside, cut there (`cut_clips`).
+    pub(crate) fn split_selected_clips_at_playhead(&mut self) -> bool {
+        let at = self.playhead_beats;
+        let targets: Vec<_> = self
+            .selection_members()
+            .into_iter()
+            .map(|(_, sel, _)| (sel, vec![at]))
+            .collect();
+        self.cut_clips(&targets, false)
     }
 
     /// Alt+Q / Ctrl+U: every selected placement's start moved onto the snap
@@ -1689,6 +1723,9 @@ impl SlimphonicApp {
         self.tracks.get_mut(idx).map(|t| &mut t.sample_instances)
     }
 }
+
+#[cfg(test)]
+mod cut_tests;
 
 #[cfg(test)]
 mod clip_kind_dispatch_tests {

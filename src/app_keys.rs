@@ -478,6 +478,36 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_e_selects_both_halves() {
+        let (mut app, ctx) = app();
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let midi_id = app.create_kept_midi_clip(Some(synth));
+        app.create_midi_instance(synth, midi_id, 4.0);
+        let inst = app.tracks[synth].midi_instances[0].id;
+        let sel = crate::app_clips::SelectedClipInstance::on_track(
+            app.tracks[synth].id,
+            crate::ClipKind::Midi,
+            inst,
+        );
+        app.clip_selection.single(sel);
+        app.playhead_beats = 5.0;
+        press(&mut app, &ctx, egui::Key::E, CTRL);
+        let ids: Vec<u64> = app.tracks[synth]
+            .midi_instances
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.iter().all(|id| {
+            let half = crate::app_clips::SelectedClipInstance {
+                instance_id: *id,
+                ..sel
+            };
+            app.clip_selection.contains(&half)
+        }));
+    }
+
+    #[test]
     fn ctrl_e_splits_every_selected_clip_under_the_playhead_as_one_undo_step() {
         let (mut app, ctx) = app();
         let a = app.add_track(InstrumentKind::TriadicSynth);
@@ -502,8 +532,9 @@ mod tests {
         assert_eq!(app.tracks[a].midi_instances.len(), 2);
         assert_eq!(app.tracks[b].midi_instances.len(), 2);
         let resolved = app.clip_selection_resolved();
-        assert_eq!(resolved.len(), 2, "both right halves are selected");
-        assert!(resolved.iter().all(|(_, _, p)| p.start_beat == 5.0));
+        assert_eq!(resolved.len(), 4, "both halves of both clips are selected");
+        let right_halves = resolved.iter().filter(|(_, _, p)| p.start_beat == 5.0);
+        assert_eq!(right_halves.count(), 2);
         assert_eq!(app.undo.undo_stack.len(), depth + 1, "one undo step");
         app.undo();
         assert_eq!(app.tracks[a].midi_instances.len(), 1);

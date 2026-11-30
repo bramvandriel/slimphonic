@@ -15,6 +15,7 @@ Paths are relative to `src/`.
 |---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
 | `app_autosave.rs` | The autosave scheduler: `autosave_tick` (polled with the dirty check) asks `AutosaveState::due` and runs `save_project(tier)`; what blocks it; the take-start hook; a failure shown once. |
+| `app_clips/cut_tests.rs` | Test-only: the clip cut (`cut_clips`, `ClipInstanceCopy::split_at`): fades, audio kept across a tempo ramp, an LFO-macher cut, the minimum length, drop-shorter, selection. |
 | `app_automation/generated_tests.rs` | Test-only: a generated (LFO-macher) automation clip through the session model: renders, resolvers, guards, growth, save and load. |
 | `app_automation/identity_tests.rs` | Test-only: a saved target or link names its parameter by identity: a reorder keeps it, a changed plugin leaves it waiting, a plugin that comes back or is reloaded finds it again, a deliberate removal drops it, an old position-based file fails to load. |
 | `app_automation/aiming_tests.rs` | Test-only: `aim_lane` and `link_on`, which aim a lane or a link as the app's own add does (named, resolved). |
@@ -955,7 +956,16 @@ inventing a third way to shape new state.
   copies selected. Delete/Backspace removes the set; the clip menu's Remove
   and the right-click delete take only the clicked clip (it leaves the
   selection, the rest stay). Ctrl+E (`split_selected_clips_at_playhead`, each clip the playhead is
-  inside) and Alt+Q/Ctrl+U (`quantize_selected_clips_start`) act on every
+  inside) is `cut_clips`, the one clip cut rule (notes cut through the same `span_edit::cut_parts`):
+  a cut is two edge trims of a clone (`ClipInstanceCopy::split_at`: the left part's right edge and
+  the right part's left edge, each as the drag makes it, so a sample clip's trim follows the tempo
+  map's seconds and its audio stays put; skipped when either would go below the clip's minimum
+  length); a sample clip's left part keeps the fade in and the right the fade out, the other
+  fade back to the default; an LFO-macher clip is cut too, its right part restarting its own
+  cycle (trim stays 0); a cut clip that was selected leaves all its parts selected, an unselected
+  one changes nothing in the selection; tempo-row clips are not cut (no track). Limit: a `ToTempo`
+  clip cut exactly across a tempo step has its right part take the ratio at its own start, as a
+  left-edge trim does. Alt+Q/Ctrl+U (`quantize_selected_clips_start`) act on every
   member. Left/Right (`nudge_selected_clips`, from `app_keys.rs`, not while
   the Browser has the keyboard) move the set by one grid step, or by
   `span_edit::FINE_NUDGE_BEATS` (1/48 beat, unsnapped) with the precision
@@ -1524,8 +1534,7 @@ mechanism (see `plans/D.Automation.md` for the full design):
   it, it never trims (`trim_start` stays 0, `pin_generated_instance_trims`). Every
   point-editing path refuses a generated clip (`is_generated`, `editable_points`:
   lane hit tests, the five `AutomationPointEdit` methods, the eraser's point hits,
-  the lane double-click, the piano roll's clip-bound lane); a split is refused with a
-  Status bar line. Placing: the Browser's Generators group drags `NewLfoMacher` onto
+  the lane double-click, the piano roll's clip-bound lane); a split restarts the right part's cycle. Placing: the Browser's Generators group drags `NewLfoMacher` onto
   an Automation lane or below the tracks, an empty Automation lane's menu
   (Shift+right-click with the default scheme) offers "New LFO-macher"
   (`add_lfo_macher_at`, one undo step, the editor stays closed), a double-click on a

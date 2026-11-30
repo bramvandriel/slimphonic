@@ -289,6 +289,34 @@ pub(crate) fn resize_right(
     (end - start).clamp(min_len, max_length)
 }
 
+/// Cuts `item` at each of `beats` (ascending), each cut splitting the part on the right
+/// through `split` (the two halves, or `None` when the beat cuts nothing; the left half
+/// carries the old identity). With `drop_shorter` an item cut into exactly two parts loses
+/// the shorter by `len` (of two equal ones, the right). `None` when nothing was cut.
+pub(crate) fn cut_parts<T: Clone>(
+    item: &T,
+    beats: &[f32],
+    mut split: impl FnMut(&T, f32) -> Option<(T, T)>,
+    len: impl Fn(&T) -> f32,
+    drop_shorter: bool,
+) -> Option<Vec<T>> {
+    let mut parts = vec![item.clone()];
+    for &beat in beats {
+        if let Some((left, right)) = split(parts.last()?, beat) {
+            parts.pop();
+            parts.extend([left, right]);
+        }
+    }
+    if parts.len() == 1 {
+        return None;
+    }
+    if drop_shorter && parts.len() == 2 {
+        let left_shorter = len(&parts[0]) < len(&parts[1]) - 1e-6;
+        parts.remove(usize::from(!left_shorter));
+    }
+    Some(parts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

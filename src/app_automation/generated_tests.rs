@@ -357,23 +357,6 @@ fn a_lane_double_click_on_a_generated_clip_opens_the_editor_not_a_point() {
 }
 
 #[test]
-fn a_split_of_a_generated_instance_is_refused_with_a_status_line() {
-    let mut app = app();
-    let (track, _) = placed(&mut app, LfoGenerator::default(), 0.0);
-    let instance_id = app.tracks[track].automation_instances[0].id;
-    app.clip_selection
-        .replace(vec![crate::app_clips::SelectedClipInstance::on_track(
-            app.tracks[track].id,
-            crate::ClipKind::Automation,
-            instance_id,
-        )]);
-    app.playhead_beats = 4.0;
-    assert!(!app.split_selected_clips_at_playhead());
-    assert_eq!(app.tracks[track].automation_instances.len(), 1);
-    assert!(app.status.text().unwrap().contains("cannot be split"));
-}
-
-#[test]
 fn pinning_trims_zeroes_a_generated_instances_trim_only() {
     let mut app = app();
     let (track, _) = placed(&mut app, LfoGenerator::default(), 0.0);
