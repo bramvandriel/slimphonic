@@ -1,0 +1,15 @@
+[package]
+name = "project_package"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+# Standalone workspace root: referenced by path from the main binary.
+[workspace]
+
+[dev-dependencies]
+test_tmp = { path = "../test_tmp" }

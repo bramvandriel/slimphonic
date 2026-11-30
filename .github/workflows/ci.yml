@@ -89,6 +89,11 @@ jobs:
           key: ${{ hashFiles('crates/*/Cargo.lock', 'plugins/*/Cargo.lock') }}
       # The self-test asks `cargo tree --offline` which crates the app and each plugin compile;
       # a fresh runner has none downloaded, so fetch every project's first.
+      # project_package's tests run the system zip tools against what the crate writes and reads.
+      - name: Zip tools for the project_package tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends unzip zip p7zip-full
       - name: Fetch every project's dependencies
         run: |
           set -euo pipefail
