@@ -692,8 +692,8 @@ impl SlimphonicApp {
     /// and dropping content must never change a track's kind.
     /// Auditions `path` through the Browser's preview voice: from the
     /// decode cache when it's there, otherwise once the worker delivers
-    /// it (`poll_preview_decodes`), or streamed if the file is too large
-    /// to cache -- see `sample_preview.rs`.
+    /// it (`poll_preview_decodes`), or streamed if the file is long
+    /// -- see `sample_preview.rs`.
     pub(crate) fn preview_sample(&mut self, path: &std::path::Path) {
         let Some(audio) = &self.audio else { return };
         match self.preview_decoder.play(path, audio.sample_rate) {

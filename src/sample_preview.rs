@@ -2,14 +2,14 @@
 //! never waits on `symphonia` or the sinc resampler (see `plans/
 //! 20260918.PreviewPrefetch.md`).
 //!
-//! Two mechanisms, chosen per file by `PREFETCH_SIZE_CAP_BYTES`:
+//! Two mechanisms, chosen per file by its length (`is_long`):
 //!
-//! - **Cached** (small files): one normal-priority worker thread decodes
+//! - **Cached** (short files): one normal-priority worker thread decodes
 //!   whole files into `AudioBuffer`s the GUI keeps in a three-entry
 //!   cache: the row above the cursor, the cursor, the row below. Moving
 //!   the cursor one row usually finds the sample already decoded, and
 //!   only the new neighbour in the direction of travel is decoded.
-//! - **Streamed** (large files): a short-lived streamer thread per
+//! - **Streamed** (long files): a short-lived streamer thread per
 //!   preview decodes and resamples into a `PreviewStream` ring while the
 //!   audio thread already plays it. Never prefetched, never cached.
 //!
@@ -23,15 +23,19 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use eframe::egui;
 
 use crate::audio::{self, AudioBuffer, PreviewStream};
 use crate::one_shot::{catch_job, WorkerThread, WORKER_DIED};
 
-/// Files at or under this size on disk are decoded whole and cached;
-/// larger ones stream. About two minutes of 16-bit stereo WAV.
-pub(crate) const PREFETCH_SIZE_CAP_BYTES: u64 = 20 * 1024 * 1024;
+/// Files longer than this by their header stream, so a long sample starts at
+/// once; shorter ones are decoded whole and cached.
+const STREAM_MIN_SECONDS: f64 = 10.0;
+/// Where the header gives no length (plain MP3 / OGG): compressed audio
+/// longer than a few seconds exceeds this on disk, so larger files stream.
+const STREAM_MIN_BYTES_UNKNOWN_LENGTH: u64 = 512 * 1024;
 
 /// Above, cursor, below.
 pub(crate) const WINDOW_SIZE: usize = 3;
@@ -101,6 +105,9 @@ pub(crate) struct PreviewDecoder {
     play_cancel: Arc<AtomicBool>,
     /// The stream currently playing (or filling), and its file.
     stream: Option<(PathBuf, Arc<PreviewStream>)>,
+    /// When the pending preview was asked for and what it is (extension and
+    /// length), until its first audio is handed to the player.
+    start: Option<(Instant, String)>,
 }
 
 type Worker = WorkerThread<Request, Reply>;
@@ -124,6 +131,7 @@ impl PreviewDecoder {
             window_cancel: Arc::new(AtomicBool::new(false)),
             play_cancel: Arc::new(AtomicBool::new(false)),
             stream: None,
+            start: None,
         }
     }
 
@@ -150,15 +158,20 @@ impl PreviewDecoder {
             self.pending_play = None;
             return PlayOutcome::Cached(buffer.clone());
         }
-        if should_stream(path) {
+        let probe = probe(path);
+        self.start = Some((Instant::now(), probe.detail));
+        if let Some(decoder) = probe.decoder {
             self.pending_play = None;
-            return match self.start_stream(path, sample_rate) {
+            return match self.start_stream(decoder, path, sample_rate) {
                 Ok(stream) => PlayOutcome::Stream(stream),
                 Err(e) => PlayOutcome::Error(e),
             };
         }
         self.pending_play = Some(key.clone());
         if !self.in_flight.contains(&key) {
+            // A decode-ahead still running must not hold the click up.
+            self.window_cancel.store(true, Ordering::Relaxed);
+            self.window_cancel = Arc::new(AtomicBool::new(false));
             self.play_cancel.store(true, Ordering::Relaxed);
             self.play_cancel = Arc::new(AtomicBool::new(false));
             let cancel = self.play_cancel.clone();
@@ -202,7 +215,7 @@ impl PreviewDecoder {
             };
             if self.cache.contains_key(&key)
                 || self.in_flight.contains(&key)
-                || should_stream(&path)
+                || probe(&path).decoder.is_some()
             {
                 continue;
             }
@@ -216,7 +229,23 @@ impl PreviewDecoder {
     pub(crate) fn poll(&mut self) -> Option<Result<Arc<AudioBuffer>, String>> {
         self.reap_if_dead();
         let replies = self.worker.as_ref().map_or_else(Vec::new, Worker::replies);
-        self.apply(replies).or_else(|| self.undelivered_play.take())
+        let landed = self.apply(replies).or_else(|| self.undelivered_play.take());
+        let streaming = self
+            .stream
+            .as_ref()
+            .is_some_and(|(_, s)| s.queued() > 0 || s.is_finished());
+        if streaming || landed.as_ref().is_some_and(Result::is_ok) {
+            if let Some(line) = self.start_report(Instant::now()) {
+                crate::app_state::frame_trace_log(&line);
+            }
+        }
+        landed
+    }
+
+    /// The slow-job line for the preview that has just begun to sound, if it took long.
+    fn start_report(&mut self, now: Instant) -> Option<String> {
+        let (asked, detail) = self.start.take()?;
+        crate::app_state::slow_job_line("preview start", now - asked, &detail)
     }
 
     /// A worker thread that is gone answers what it held with an error and is dropped; the
@@ -237,6 +266,7 @@ impl PreviewDecoder {
 
     fn apply(&mut self, replies: Vec<Reply>) -> Option<Result<Arc<AudioBuffer>, String>> {
         let mut landed = None;
+        let mut retry = Vec::new();
         for reply in replies {
             self.in_flight.remove(&reply.key);
             let is_pending = self.pending_play.as_ref() == Some(&reply.key);
@@ -251,6 +281,13 @@ impl PreviewDecoder {
                     }
                 }
                 Err(e) => {
+                    // A prefetch a click pre-empted is wanted again if its row is still near.
+                    if !is_pending
+                        && e == audio::DECODE_CANCELLED
+                        && self.window.contains(&reply.key.path)
+                    {
+                        retry.push(reply.key.clone());
+                    }
                     if is_pending {
                         self.pending_play = None;
                         if e != audio::DECODE_CANCELLED {
@@ -260,6 +297,12 @@ impl PreviewDecoder {
                 }
             }
         }
+        for key in retry {
+            if !self.cache.contains_key(&key) && !self.in_flight.contains(&key) {
+                let cancel = self.window_cancel.clone();
+                self.request(key, RequestKind::Prefetch, cancel);
+            }
+        }
         landed
     }
 
@@ -267,6 +310,7 @@ impl PreviewDecoder {
     /// when it lands, and a stream stops.
     pub(crate) fn stop(&mut self) {
         self.pending_play = None;
+        self.start = None;
         self.cancel_stream();
     }
 
@@ -300,10 +344,10 @@ impl PreviewDecoder {
 
     fn start_stream(
         &mut self,
+        decoder: audio::AudioFileDecoder,
         path: &Path,
         sample_rate: u32,
     ) -> Result<Arc<PreviewStream>, String> {
-        let decoder = audio::AudioFileDecoder::open(path)?;
         let stream = Arc::new(PreviewStream::new(STREAM_RING_FRAMES * 2));
         let producer = stream.clone();
         let display = path.display().to_string();
@@ -317,9 +361,41 @@ impl PreviewDecoder {
     }
 }
 
-/// Larger than the cap on disk, or unreadable (let the decode report it).
-fn should_stream(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.len() > PREFETCH_SIZE_CAP_BYTES)
+/// Long by its header (or, with no length there, by its size on disk).
+fn is_long(frames: Option<u64>, rate: Option<u32>, bytes: u64) -> bool {
+    match (frames, rate) {
+        (Some(frames), Some(rate)) if rate > 0 => frames as f64 / rate as f64 > STREAM_MIN_SECONDS,
+        _ => bytes > STREAM_MIN_BYTES_UNKNOWN_LENGTH,
+    }
+}
+
+struct Probe {
+    /// The opened file, kept only when it streams.
+    decoder: Option<audio::AudioFileDecoder>,
+    /// Extension and length, for the slow-start log line.
+    detail: String,
+}
+
+/// Reads only the header (`AudioFileDecoder::open` decodes no audio), on the GUI thread like
+/// the streamed route's open always was. An unreadable file is not long: the worker reports it.
+fn probe(path: &Path) -> Probe {
+    let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("?");
+    let Ok(decoder) = audio::AudioFileDecoder::open(path) else {
+        return Probe {
+            decoder: None,
+            detail: ext.to_string(),
+        };
+    };
+    let (frames, rate) = (decoder.frame_count(), decoder.sample_rate());
+    let detail = match (frames, rate) {
+        (Some(f), Some(r)) if r > 0 => format!("{ext}, {:.0} s", f as f64 / r as f64),
+        _ => format!("{ext}, {} KB", bytes / 1024),
+    };
+    Probe {
+        decoder: is_long(frames, rate, bytes).then_some(decoder),
+        detail,
+    }
 }
 
 /// The cursor's file plus the nearest file above and below it in
@@ -650,5 +726,116 @@ mod tests {
         stream.cancel();
         handle.join().unwrap();
         let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn a_long_file_streams_from_its_first_chunk_and_a_short_one_is_cached() {
+        // 12 s of silence is a few hundred KB: far under the old 20 MB rule.
+        let long = silent_wav("long", 44_100 * 12);
+        let short = silent_wav("short", 44_100 * 3);
+        let mut decoder = PreviewDecoder::new();
+        let PlayOutcome::Stream(stream) = decoder.play(&long, 48_000) else {
+            panic!("12 s should stream");
+        };
+        for _ in 0..400 {
+            if stream.queued() > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(stream.queued() > 0, "audio is in the ring");
+        assert!(
+            stream.queued() < 12 * 48_000 * 2,
+            "it started before the file was decoded whole"
+        );
+        stream.cancel();
+        assert!(matches!(decoder.play(&short, 48_000), PlayOutcome::Pending));
+        assert!(wait_for(&mut decoder).expect("decode never landed").is_ok());
+        assert!(matches!(
+            decoder.play(&short, 48_000),
+            PlayOutcome::Cached(_)
+        ));
+        for f in [long, short] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
+    /// The header-less case is decided by `is_long` alone: a plain MP3 or OGG reports no
+    /// frame count, and no encoder is available under test to build one.
+    #[test]
+    fn a_file_with_no_header_length_streams_only_past_the_size_fallback() {
+        assert!(!is_long(
+            None,
+            Some(44_100),
+            STREAM_MIN_BYTES_UNKNOWN_LENGTH
+        ));
+        assert!(is_long(
+            None,
+            Some(44_100),
+            STREAM_MIN_BYTES_UNKNOWN_LENGTH + 1
+        ));
+        assert!(!is_long(Some(44_100 * 10), Some(44_100), 100_000_000));
+        assert!(is_long(Some(44_100 * 10 + 1), Some(44_100), 1));
+    }
+
+    #[test]
+    fn the_window_prefetches_short_neighbours_but_not_long_ones() {
+        let short = silent_wav("wshort", 441);
+        let long = silent_wav("wlong", 44_100 * 12);
+        let mut decoder = PreviewDecoder::new();
+        decoder.set_window([Some(short.clone()), None, Some(long.clone())], 48_000);
+        assert_eq!(
+            decoder.in_flight.len(),
+            1,
+            "only the short one is requested"
+        );
+        assert!(decoder.in_flight.iter().all(|k| k.path == short));
+        for f in [short, long] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
+    #[test]
+    fn a_play_cancels_the_decode_ahead_and_the_neighbour_is_asked_again() {
+        let a = silent_wav("pre_a", 441);
+        let b = silent_wav("pre_b", 441);
+        let mut decoder = PreviewDecoder::new();
+        decoder.set_window([Some(a.clone()), None, None], 48_000);
+        let ahead = decoder.window_cancel.clone();
+        assert!(matches!(decoder.play(&b, 48_000), PlayOutcome::Pending));
+        assert!(ahead.load(Ordering::Relaxed), "the prefetch was cancelled");
+        assert!(wait_for(&mut decoder)
+            .expect("the play never started")
+            .is_ok());
+        for _ in 0..400 {
+            decoder.poll();
+            if decoder.cache.keys().any(|k| k.path == a) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            decoder.cache.keys().any(|k| k.path == a),
+            "the neighbour is still wanted, so it is decoded after the play"
+        );
+        for f in [a, b] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
+    #[test]
+    fn a_slow_preview_start_is_reported_with_its_extension_and_length() {
+        let mut decoder = PreviewDecoder::new();
+        let asked = Instant::now();
+        decoder.start = Some((asked, "ogg, 95 s".to_string()));
+        let line = decoder.start_report(asked + std::time::Duration::from_millis(500));
+        assert_eq!(
+            line.as_deref(),
+            Some("slow job preview start 500 ms: ogg, 95 s")
+        );
+        decoder.start = Some((asked, "wav, 12 s".to_string()));
+        assert!(decoder
+            .start_report(asked + std::time::Duration::from_millis(50))
+            .is_none());
     }
 }

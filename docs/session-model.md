@@ -206,7 +206,7 @@ Paths are relative to `src/`.
 | `presets/triadic_factory.rs` | The Triadic Synth's factory presets, written as `.triadic` files, plus a check that each renders at a sane level. |
 | `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; the hand-written schema types (`ProjectFile`, `TrackData`), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
 | `routing_graph.rs` | The routing graph's one cycle check (`would_create_cycle`) and `reroute_around`. |
-| `sample_preview.rs` | Off-thread decoding for the Samples tab's preview (`PreviewDecoder`, prefetch window). |
+| `sample_preview.rs` | Off-thread decoding for the Samples tab's preview (`PreviewDecoder`, prefetch window): files over 10 s by header (plain MP3/OGG: over 512 KB) stream from the first chunk, shorter ones are cached; a click cancels a decode-ahead. |
 | `settings.rs` | App-level settings persisted across restarts, independent of any project (sample roots, the MIDI device registry, recent projects). |
 | `span_edit.rs` | Time-span editing shared by clips and piano-roll notes: grid snapping, minimum span, edge moves. |
 | `time_signature.rs` | The meter, and the one place a time signature becomes a length in quarter-note beats. |
