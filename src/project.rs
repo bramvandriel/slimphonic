@@ -128,12 +128,14 @@ fn default_follow() -> String {
 /// One controller link as saved: the device's stable id, the CC, the
 /// target the way an Automation track names it, and the mode as
 /// `"absolute"`, `"relative-twos"`, `"relative-offset"` or `"relative-sign"`.
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ControllerLinkData {
     pub device: String,
     pub channel: u8,
     pub cc: u8,
-    pub target: AutomationTargetData,
+    /// `None` when the file's target is in a shape this version does not read.
+    #[serde(deserialize_with = "readable")]
+    pub target: Option<AutomationTargetData>,
     pub mode: String,
     /// The user picked the mode; absent in songs saved before it existed.
     #[serde(default)]
@@ -197,9 +199,12 @@ pub struct TrackData {
     pub sample_instances: Vec<SampleInstanceData>,
     /// The parameters this track's lane drives — only ever non-empty for
     /// an `"automation"`-kind track.
-    pub automation_targets: Vec<AutomationTargetData>,
-    /// Names of the targets lost to a removed plugin, until a new one is picked.
-    pub lost_targets: Vec<String>,
+    #[serde(deserialize_with = "readable_all")]
+    pub automation_targets: Vec<Option<AutomationTargetData>>,
+    /// The targets lost to a removed or replaced plugin, kept by identity until it returns or
+    /// a new target is picked.
+    #[serde(deserialize_with = "readable_all")]
+    pub lost_targets: Vec<Option<LostTargetData>>,
     /// Only non-empty for an `"automation"` track.
     pub automation_instances: Vec<AutomationInstanceData>,
     pub instrument: InstrumentData,
@@ -1108,39 +1113,83 @@ pub struct AutomationInstanceData {
     pub placement: PlacementData,
 }
 
-/// An Automation track's target, mirroring `ParameterId::PluginParam`.
-/// The track by id; an effect slot by its position in the chain (slot
-/// ids aren't persisted; chains reconstruct in written order).
-#[derive(Debug, Serialize, Deserialize)]
-pub struct AutomationTargetData {
-    pub owner: ParameterOwnerData,
-    pub param_index: usize,
-}
-
-/// Mirrors `parameters::ParameterOwner`: a track by id, a slot by
-/// position (and, for a track's slot, which of its chains).
-#[derive(Debug, Serialize, Deserialize)]
+/// A parameter the way the file names it: by identity, never by position. The owner is the
+/// track or the effect slot by id; a plugin's parameter also names the plugin it was made for
+/// (`PluginSource::identity`) and its own stable id, so a slot whose plugin changed, or a
+/// plugin that lost the parameter, finds nothing instead of another parameter.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "owner_kind")]
-pub enum ParameterOwnerData {
-    /// Built-in Volume (`param_index` 0) or Pan (1).
-    TrackStrip {
-        track_id: u64,
-    },
+pub enum AutomationTargetData {
+    /// One of the track's own knobs, by `parameters::StripControl::name`.
+    TrackStrip { track_id: u64, control: String },
     Instrument {
         track_id: u64,
+        plugin: String,
+        parameter: u32,
     },
+    /// A slot of either of the track's chains: slot ids are unique across them.
     TrackEffect {
         track_id: u64,
-        slot_index: usize,
-    },
-    /// A slot of the track's MIDI effects chain, by its position there.
-    TrackMidiEffect {
-        track_id: u64,
-        slot_index: usize,
+        slot_id: u64,
+        plugin: String,
+        parameter: u32,
     },
     MasterEffect {
-        slot_index: usize,
+        slot_id: u64,
+        plugin: String,
+        parameter: u32,
     },
+}
+
+impl AutomationTargetData {
+    /// What a warning calls a target whose parameter name is not known.
+    pub fn label(&self) -> String {
+        match self {
+            AutomationTargetData::TrackStrip { control, .. } => control.clone(),
+            AutomationTargetData::Instrument {
+                plugin, parameter, ..
+            }
+            | AutomationTargetData::TrackEffect {
+                plugin, parameter, ..
+            }
+            | AutomationTargetData::MasterEffect {
+                plugin, parameter, ..
+            } => {
+                format!("{plugin} parameter {parameter}")
+            }
+        }
+    }
+}
+
+/// A target that lost its plugin, with the name the track's warning shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LostTargetData {
+    pub target: AutomationTargetData,
+    pub name: String,
+}
+
+/// Reads `T` or, when the file's value is in a shape this version does not know, `None`: one
+/// unreadable target costs that target and a warning, not the whole project.
+fn readable<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+/// `readable` for each element of a list.
+fn readable_all<'de, D, T>(d: D) -> Result<Vec<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let values = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(values
+        .into_iter()
+        .map(|v| serde_json::from_value(v).ok())
+        .collect())
 }
 
 /// A track's loaded instrument.
@@ -2379,10 +2428,10 @@ mod tests {
                     sample_instances: Vec::new(),
                     // Targets the Sampler above by its id.
                     lost_targets: Vec::new(),
-                    automation_targets: vec![AutomationTargetData {
-                        owner: ParameterOwnerData::TrackStrip { track_id: 7 },
-                        param_index: 0,
-                    }],
+                    automation_targets: vec![Some(AutomationTargetData::TrackStrip {
+                        track_id: 7,
+                        control: "volume".to_string(),
+                    })],
                     automation_instances: vec![AutomationInstanceData {
                         id: None,
                         clip_id: 1,
@@ -2415,10 +2464,10 @@ mod tests {
                 device: "Pad:Pad MIDI 1".to_string(),
                 channel: 0,
                 cc: 74,
-                target: AutomationTargetData {
-                    owner: ParameterOwnerData::TrackStrip { track_id: 1 },
-                    param_index: 0,
-                },
+                target: Some(AutomationTargetData::TrackStrip {
+                    track_id: 1,
+                    control: "volume".to_string(),
+                }),
                 mode: "absolute".to_string(),
                 mode_overridden: true,
             }],
@@ -2554,13 +2603,10 @@ mod tests {
         assert_eq!(read_back.tracks[1].automation_instances.len(), 1);
         assert_eq!(read_back.tracks[1].automation_instances[0].clip_id, 1);
         match read_back.tracks[1].automation_targets.as_slice() {
-            [AutomationTargetData {
-                owner: ParameterOwnerData::TrackStrip { track_id },
-                param_index: 0,
-            }] => assert_eq!(*track_id, 7),
-            other => {
-                panic!("expected one TrackStrip{{track_id: 7}}, param_index 0, got {other:?}")
+            [Some(AutomationTargetData::TrackStrip { track_id, control })] => {
+                assert_eq!((*track_id, control.as_str()), (7, "volume"))
             }
+            other => panic!("expected one volume TrackStrip of track 7, got {other:?}"),
         }
         match &read_back.tracks[0].instrument {
             InstrumentData::Plugin {
@@ -2754,7 +2800,7 @@ mod tests {
     #[test]
     fn a_link_round_trips_its_override_and_a_song_without_the_key_loads_as_detected() {
         let json = r#"{"device":"Pad","channel":0,"cc":74,
-            "target":{"owner":{"owner_kind":"TrackStrip","track_id":1},"param_index":0},"mode":"absolute"}"#;
+            "target":{"owner_kind":"TrackStrip","track_id":1,"control":"volume"},"mode":"absolute"}"#;
         let old: ControllerLinkData = serde_json::from_str(json).unwrap();
         assert!(!old.mode_overridden);
         let again: ControllerLinkData = serde_json::from_str(

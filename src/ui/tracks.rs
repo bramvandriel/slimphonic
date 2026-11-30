@@ -390,16 +390,7 @@ impl SlimphonicApp {
                 &self.tracks,
                 self.audio.as_ref().map(|a| a.master_effects.as_ref()),
             );
-            self.automation_target_names = self
-                .tracks
-                .iter()
-                .filter(|t| t.kind == crate::TrackKind::Automation)
-                .flat_map(|t| t.automation_targets.iter())
-                .filter_map(|id| {
-                    let p = automation_target_params.iter().find(|p| p.id == *id)?;
-                    Some((*id, p.display_name.clone()))
-                })
-                .collect();
+            self.automation_target_names = self.automation_target_names_for(&automation_target_params);
             // The last knob the user moved anywhere, for the dialog's "Add
             // last tweaked" shortcut; cloned out before the row loop borrows
             // `self.tracks`.

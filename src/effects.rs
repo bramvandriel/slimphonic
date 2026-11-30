@@ -550,16 +550,13 @@ pub struct EffectControl {
     pub stable_id: Option<u32>,
 }
 
-/// The seam for saved automation targets and controller links (unit A3); no caller yet.
 /// The control with this stable id; the first of two that share one (a buggy plugin).
 /// A short scan: control lists are a few hundred long and the lookup runs on load.
-#[allow(dead_code)]
 pub fn index_of_stable_id(controls: &[EffectControl], id: u32) -> Option<usize> {
     controls.iter().position(|c| c.stable_id == Some(id))
 }
 
 /// The stable id of the control at `index`.
-#[allow(dead_code)]
 pub fn stable_id_at(controls: &[EffectControl], index: usize) -> Option<u32> {
     controls.get(index)?.stable_id
 }

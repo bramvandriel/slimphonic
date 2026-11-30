@@ -231,8 +231,53 @@ impl SlimphonicApp {
         self.links_dirty = false;
     }
 
+    /// Retries every lost target and lost link: one that resolves now, because its plugin
+    /// came back (undo, a rescan, a missing plugin located), goes live again. A lost one
+    /// whose plugin is another stays lost; nothing is ever re-pointed.
+    pub(crate) fn resolve_lost_targets(&mut self) {
+        for idx in 0..self.tracks.len() {
+            let revived: Vec<(usize, ParameterId)> = self.tracks[idx]
+                .lost_targets
+                .iter()
+                .enumerate()
+                .filter_map(
+                    |(k, lost)| match self.resolve_target(lost.saved.as_ref()?, Some) {
+                        parameters::TargetFate::Live(id) => Some((k, id)),
+                        _ => None,
+                    },
+                )
+                .collect();
+            for (k, id) in revived.into_iter().rev() {
+                let track = &mut self.tracks[idx];
+                track.lost_targets.remove(k);
+                if !track.automation_targets.contains(&id) {
+                    track.automation_targets.push(id);
+                }
+            }
+        }
+        let revived: Vec<(usize, ParameterId)> = self
+            .lost_links
+            .iter()
+            .enumerate()
+            .filter_map(
+                |(k, data)| match self.resolve_target(data.target.as_ref()?, Some) {
+                    parameters::TargetFate::Live(id) => Some((k, id)),
+                    _ => None,
+                },
+            )
+            .collect();
+        for (k, id) in revived.into_iter().rev() {
+            let data = self.lost_links.remove(k);
+            if let Some(mode) = LinkMode::from_id(&data.mode) {
+                self.links.push(ControllerLink::from_saved(&data, mode, id));
+                self.links_dirty = true;
+            }
+        }
+    }
+
     /// Once a frame: moves the knobs the diverted CC messages drive.
     pub(crate) fn update_links(&mut self) {
+        self.resolve_lost_targets();
         if self.links_dirty {
             self.refresh_linked_flags();
         }
@@ -951,7 +996,7 @@ mod tests {
             let path = dir.join("project.json");
             let mut json: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            json["links"][0]["target"]["owner"]["track_id"] = 987_654.into();
+            json["links"][0]["target"]["track_id"] = 987_654.into();
             json["links"][1]["mode"] = "sideways".into();
             std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
             let mut damaged = app_with_ports(&[PAD_PORT]);

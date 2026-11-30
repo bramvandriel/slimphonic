@@ -108,11 +108,19 @@ fn ids_hierarchy_and_routes_round_trip_by_id_after_a_reorder() {
 }
 
 #[test]
-fn lost_target_names_round_trip() {
+fn lost_targets_round_trip_with_their_names_and_identity() {
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let auto = app.add_automation_track();
-        app.tracks[auto].lost_targets = vec!["Bus — Delay — Time".to_string()];
+        let lost = crate::parameters::LostTarget {
+            name: "Bus — Delay — Time".to_string(),
+            saved: Some(crate::project::AutomationTargetData::MasterEffect {
+                slot_id: 5,
+                plugin: "clap:some.delay".to_string(),
+                parameter: 2,
+            }),
+        };
+        app.tracks[auto].lost_targets = vec![lost.clone()];
         let dir = temp_project_dir("lost_targets");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         app.save_project(crate::app_state::SaveTier::Manual)
@@ -124,10 +132,7 @@ fn lost_target_names_round_trip() {
             .iter()
             .find(|t| t.kind == crate::TrackKind::Automation)
             .unwrap();
-        assert_eq!(
-            reloaded.lost_targets,
-            vec!["Bus — Delay — Time".to_string()]
-        );
+        assert_eq!(reloaded.lost_targets, vec![lost]);
         std::fs::remove_dir_all(&dir).ok();
     });
 }

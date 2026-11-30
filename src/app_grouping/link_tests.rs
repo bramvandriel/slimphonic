@@ -4,7 +4,7 @@
 //! parent's instrument change or effect removal does to them.
 
 use super::*;
-use crate::parameters::{self, ParameterId, ParameterOwner};
+use crate::parameters::{self, LostTarget, ParameterId, ParameterOwner};
 use crate::{InstrumentKind, RouteTarget};
 use eframe::egui;
 
@@ -346,13 +346,13 @@ fn a_removed_effect_leaves_its_target_names_on_the_track_until_a_new_pick() {
     let other = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 7), 3);
     let free = free_automation(&mut app, vec![gone, other]);
     app.automation_target_names = vec![
-        (gone, "Bus — Delay — Time".to_string()),
-        (other, "Bus — Delay — Mix".to_string()),
+        (gone, LostTarget::named("Bus — Delay — Time")),
+        (other, LostTarget::named("Bus — Delay — Mix")),
     ];
     app.plugin_removed(ParameterOwner::TrackEffect(bus, 7));
     let expect = vec![
-        "Bus — Delay — Time".to_string(),
-        "Bus — Delay — Mix".to_string(),
+        LostTarget::named("Bus — Delay — Time"),
+        LostTarget::named("Bus — Delay — Mix"),
     ];
     assert_eq!(track(&app, free).lost_targets, expect);
     // A second removal naming the same parameter doesn't repeat it.
@@ -372,7 +372,7 @@ fn undoing_a_plugin_removal_clears_the_lost_names_and_redo_restores_them() {
     let bus = new_id(app.add_track(InstrumentKind::Bus), &app);
     let gone = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 7), 2);
     let free = free_automation(&mut app, vec![gone]);
-    app.automation_target_names = vec![(gone, "Bus — Delay — Time".to_string())];
+    app.automation_target_names = vec![(gone, LostTarget::named("Bus — Delay — Time"))];
     app.push_app_undo();
     app.plugin_removed(ParameterOwner::TrackEffect(bus, 7));
     assert_eq!(track(&app, free).lost_targets.len(), 1);
@@ -382,7 +382,7 @@ fn undoing_a_plugin_removal_clears_the_lost_names_and_redo_restores_them() {
     app.redo();
     assert_eq!(
         track(&app, free).lost_targets,
-        vec!["Bus — Delay — Time".to_string()]
+        vec![LostTarget::named("Bus — Delay — Time")]
     );
     assert!(track(&app, free).automation_targets.is_empty());
 }
@@ -393,13 +393,13 @@ fn deleting_a_track_leaves_the_names_of_the_targets_on_it() {
     let bus = new_id(app.add_track(InstrumentKind::Bus), &app);
     let on_bus = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 7), 2);
     let free = free_automation(&mut app, vec![on_bus]);
-    app.automation_target_names = vec![(on_bus, "Verb — Delay — Time".to_string())];
+    app.automation_target_names = vec![(on_bus, LostTarget::named("Verb — Delay — Time"))];
     app.delete_tracks(&[bus], false);
     assert!(app.tracks.iter().all(|t| t.id != bus));
     assert!(track(&app, free).automation_targets.is_empty());
     assert_eq!(
         track(&app, free).lost_targets,
-        vec!["Verb — Delay — Time".to_string()]
+        vec![LostTarget::named("Verb — Delay — Time")]
     );
 }
 

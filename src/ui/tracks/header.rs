@@ -768,7 +768,12 @@ fn draw_lost_targets_glyph(ui: &mut egui::Ui, track: &Track, name: &egui::Respon
     let clicked = response.clicked();
     response.on_hover_text(format!(
         "Lost target(s):\n{}\nPick a new target.",
-        track.lost_targets.join("\n")
+        track
+            .lost_targets
+            .iter()
+            .map(|l| l.name.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     ));
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

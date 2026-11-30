@@ -1047,6 +1047,31 @@ impl SlimphonicApp {
         }
     }
 
+    /// The name and saved identity of every parameter an Automation track targets, for
+    /// `drop_targets_matching` to file them under when their plugin goes (the Tracks pane
+    /// keeps them in `automation_target_names`). `params` is `list_parameters` as of now.
+    pub(crate) fn automation_target_names_for(
+        &self,
+        params: &[crate::parameters::Parameter],
+    ) -> Vec<(
+        crate::parameters::ParameterId,
+        crate::parameters::LostTarget,
+    )> {
+        self.tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Automation)
+            .flat_map(|t| t.automation_targets.iter())
+            .filter_map(|id| {
+                let p = params.iter().find(|p| p.id == *id)?;
+                let lost = crate::parameters::LostTarget {
+                    name: p.display_name.clone(),
+                    saved: self.target_to_data(*id),
+                };
+                Some((*id, lost))
+            })
+            .collect()
+    }
+
     /// Drops every Automation track's targets on `owner`, a plugin that is
     /// gone (a removed effect, a replaced instrument), as a deleted track's
     /// are: free and linked tracks alike, their clips kept. Says how many
@@ -1085,12 +1110,12 @@ impl SlimphonicApp {
                     .partition(|&crate::parameters::ParameterId::PluginParam(o, i)| matches(o, i));
             dropped += gone.len();
             for id in gone {
-                let name = names
+                let lost = names
                     .iter()
                     .find(|(known, _)| *known == id)
-                    .map_or_else(|| "(unknown parameter)".to_string(), |(_, n)| n.clone());
-                if !track.lost_targets.contains(&name) {
-                    track.lost_targets.push(name);
+                    .map_or_else(crate::parameters::LostTarget::unknown, |(_, l)| l.clone());
+                if !track.lost_targets.contains(&lost) {
+                    track.lost_targets.push(lost);
                 }
             }
             track.automation_targets = kept;
@@ -1841,6 +1866,8 @@ mod automation_persistence_tests {
 
 #[cfg(test)]
 mod generated_tests;
+#[cfg(test)]
+mod identity_tests;
 #[cfg(test)]
 mod mode_tests;
 

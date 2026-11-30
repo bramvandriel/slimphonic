@@ -109,6 +109,26 @@ pub(crate) struct ControllerLink {
     pub active: bool,
 }
 
+impl ControllerLink {
+    /// An active link from its saved record, aimed at `target` (resolved by the caller).
+    pub(crate) fn from_saved(
+        data: &crate::project::ControllerLinkData,
+        mode: LinkMode,
+        target: ParameterId,
+    ) -> Self {
+        ControllerLink {
+            device: DeviceId::new(data.device.clone()),
+            channel: data.channel.min(15),
+            cc: data.cc.min(127),
+            target,
+            mode,
+            mode_overridden: data.mode_overridden,
+            redetect_after_ns: None,
+            active: true,
+        }
+    }
+}
+
 /// A linked CC message on its way from the MIDI thread to the GUI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LinkedCcEvent {

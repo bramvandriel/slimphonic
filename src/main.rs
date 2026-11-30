@@ -1120,9 +1120,9 @@ struct Track {
     /// The parameters this lane drives, every one of them getting the
     /// same curve (Automation tracks only).
     automation_targets: Vec<parameters::ParameterId>,
-    /// Display names of the targets `plugin_removed` dropped, shown as a
-    /// warning on the track until the user picks a new target.
-    lost_targets: Vec<String>,
+    /// The targets `plugin_removed` dropped, shown by name as a warning on the track until
+    /// the user picks a new target; each comes back when its plugin does.
+    lost_targets: Vec<parameters::LostTarget>,
     /// Placements of library automation clips (Automation tracks only).
     automation_instances: Vec<AutomationClipInstance>,
     /// This track's bound external input (Recording tracks only) -- see
@@ -1364,10 +1364,10 @@ pub(crate) enum WrapperTab {
 }
 
 struct SlimphonicApp {
-    /// Display names of every parameter an Automation track targets, as of
+    /// Name and saved identity of every parameter an Automation track targets, as of
     /// the last Tracks-pane frame: `plugin_removed` runs after the plugin is
     /// gone, when `list_parameters` can no longer name its parameters.
-    automation_target_names: Vec<(parameters::ParameterId, String)>,
+    automation_target_names: Vec<(parameters::ParameterId, parameters::LostTarget)>,
     /// The last automatable parameter the user tweaked (see
     /// `parameters.rs`). Not yet surfaced in the UI.
     last_touched_parameter: Option<parameters::LastTouchedParameter>,
@@ -1375,6 +1375,9 @@ struct SlimphonicApp {
     recent_touches: parameters::RecentTouches,
     /// Hardware CCs bound to parameters (`app_midi_links.rs`).
     links: Vec<midi_links::ControllerLink>,
+    /// Saved links whose target does not resolve (its plugin missing, replaced or changed),
+    /// kept as the file had them and saved back; they join `links` when it resolves.
+    lost_links: Vec<project::ControllerLinkData>,
     /// The links or the controls they point at changed: the controls'
     /// `linked` flags are refreshed in the next frame's `update_links`.
     links_dirty: bool,
@@ -1689,6 +1692,7 @@ impl SlimphonicApp {
             last_touched_parameter: None,
             recent_touches: parameters::RecentTouches::default(),
             links: Vec::new(),
+            lost_links: Vec::new(),
             links_dirty: false,
             linked_cc_dropped_reported: 0,
             link_burst: None,

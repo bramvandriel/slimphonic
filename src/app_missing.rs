@@ -404,6 +404,11 @@ impl SlimphonicApp {
             let ParameterId::PluginParam(o, _) = id;
             *o == owner
         };
+        let lost_aimed = |target: &Option<crate::project::AutomationTargetData>| {
+            target
+                .as_ref()
+                .is_some_and(|t| crate::parameters::aims_at(t, owner))
+        };
         let mut out = Vec::new();
         for track in self
             .tracks
@@ -414,7 +419,12 @@ impl SlimphonicApp {
                 .automation_targets
                 .iter()
                 .filter(|id| aimed(id))
-                .count();
+                .count()
+                + track
+                    .lost_targets
+                    .iter()
+                    .filter(|l| lost_aimed(&l.saved))
+                    .count();
             if count > 0 {
                 out.push(BakeCasualty::AutomationTargets {
                     track: track.id,
@@ -422,7 +432,12 @@ impl SlimphonicApp {
                 });
             }
         }
-        let links = self.links.iter().filter(|l| aimed(&l.target)).count();
+        let links = self.links.iter().filter(|l| aimed(&l.target)).count()
+            + self
+                .lost_links
+                .iter()
+                .filter(|l| lost_aimed(&l.target))
+                .count();
         if links > 0 {
             out.push(BakeCasualty::ControllerLinks { count: links });
         }
@@ -484,6 +499,19 @@ impl SlimphonicApp {
             let ParameterId::PluginParam(o, _) = l.target;
             o != owner
         });
+        // What was lost with the placeholder is cut with it.
+        self.lost_links.retain(|l| {
+            !l.target
+                .as_ref()
+                .is_some_and(|t| crate::parameters::aims_at(t, owner))
+        });
+        for track in &mut self.tracks {
+            track.lost_targets.retain(|l| {
+                !l.saved
+                    .as_ref()
+                    .is_some_and(|t| crate::parameters::aims_at(t, owner))
+            });
+        }
         self.links_dirty = true;
         true
     }

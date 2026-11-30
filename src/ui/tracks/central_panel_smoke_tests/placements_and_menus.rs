@@ -20,7 +20,8 @@ fn the_lost_targets_glyph_shows_only_on_a_standard_row_with_lost_targets() {
         "nothing lost, no glyph"
     );
 
-    app.tracks[auto].lost_targets = vec!["Bus — Delay — Time".to_string()];
+    app.tracks[auto].lost_targets =
+        vec![crate::parameters::LostTarget::named("Bus — Delay — Time")];
     frame(&mut app, &ctx, vec![]);
     frame(&mut app, &ctx, vec![]);
     assert!(lost_glyph_rect(&ctx, id).is_some(), "lost targets show it");

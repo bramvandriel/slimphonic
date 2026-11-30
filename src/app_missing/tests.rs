@@ -351,17 +351,18 @@ fn replace_lists_and_removes_the_automation_and_links_after_continue() {
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines.iter().any(|l| l.contains("target")));
         assert!(lines.iter().any(|l| l.contains("controller link")));
-        assert_eq!(rig.app.links.len(), 1, "listing cuts nothing");
+        // The placeholder's link waits for its plugin: not live, but not dropped either.
+        assert_eq!(rig.app.lost_links.len(), 1, "listing cuts nothing");
         let steps = rig.app.undo.undo_stack.len();
         assert!(rig.app.replace_missing(target, &probe()));
         assert_eq!(rig.app.undo.undo_stack.len(), steps + 1);
         assert!(rig.app.replace_casualties(target).is_empty());
-        assert!(rig.app.links.is_empty());
+        assert!(rig.app.links.is_empty() && rig.app.lost_links.is_empty());
         let slots = rig.slots();
         assert!(slots[0].missing.is_none() && slots[0].id != rig.first_effect);
         assert!(slots[1].missing.is_some(), "the neighbour keeps its place");
         rig.app.undo();
-        assert_eq!(rig.app.links.len(), 1);
+        assert_eq!(rig.app.lost_links.len(), 1);
         assert_eq!(rig.app.replace_casualties(target).len(), 2);
         assert!(rig.app.missing_at(target).is_some());
     });

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use crate::clap_host::test_probe_tests::probe_info;
-use crate::parameters::{self, ParameterId, ParameterOwner};
+use crate::parameters::{ParameterId, ParameterOwner};
 use crate::{AnyPluginInfo, InstrumentKind, InstrumentSlot, SlimphonicApp};
 
 /// A scratch folder that removes itself, also when an assert fails.
@@ -300,18 +300,16 @@ fn automation_and_links_on_a_missing_plugin_survive_load_and_write_nothing() {
             .iter()
             .position(|t| t.kind == crate::TrackKind::Automation)
             .unwrap();
-        let targets = reopened.tracks[auto].automation_targets.clone();
-        assert_eq!(targets.len(), 2, "both targets kept");
-        assert_eq!(reopened.links.len(), 1, "the link kept");
-        assert!(reopened.links[0].active);
-        assert!(reopened.tracks[auto].lost_targets.is_empty());
-        for target in targets.iter().copied().chain([reopened.links[0].target]) {
-            assert!(
-                parameters::control_of(&reopened.tracks, None, target).is_none(),
-                "nothing there to write to"
-            );
-            assert!(reopened.target_to_data(target).is_some(), "still saved");
-        }
+        // Nothing can be found in a plugin that does not run: both targets and the link wait
+        // by identity (the track's warning glyph shows them), and write back unchanged.
+        assert_eq!(
+            reopened.tracks[auto].lost_targets.len(),
+            2,
+            "both targets kept"
+        );
+        assert!(reopened.tracks[auto].automation_targets.is_empty());
+        assert_eq!(reopened.lost_links.len(), 1, "the link kept");
+        assert!(reopened.links.is_empty());
         // Saved back as it was.
         let targets_of = |dir: &Path| {
             let j = json(dir);
@@ -320,8 +318,19 @@ fn automation_and_links_on_a_missing_plugin_survive_load_and_write_nothing() {
                 j["links"].clone(),
             )
         };
-        assert_eq!(targets_of(second.path()), targets_of(first.path()));
-        assert_eq!(targets_of(second.path()).0.as_array().unwrap().len(), 2);
+        let (first_targets, first_links) = targets_of(first.path());
+        let (_, second_links) = targets_of(second.path());
+        assert_eq!(second_links, first_links);
+        assert_eq!(first_targets.as_array().unwrap().len(), 2);
+        assert_eq!(
+            json(second.path())["tracks"][2]["lost_targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["target"].clone())
+                .collect::<Vec<_>>(),
+            first_targets.as_array().unwrap().clone()
+        );
     });
 }
 

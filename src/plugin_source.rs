@@ -260,6 +260,20 @@ impl PluginSource {
         }
     }
 
+    /// The plugin's own identity, the same on every machine: what a saved parameter
+    /// reference names (`PluginKey` text, a LADSPA plugin by file name and index).
+    pub(crate) fn identity(&self) -> String {
+        match self {
+            PluginSource::Ladspa { path, index } => format!(
+                "ladspa:{}:{index}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            PluginSource::Clap { .. } | PluginSource::Vst3 { .. } => {
+                self.key().map(|key| key.to_string()).unwrap_or_default()
+            }
+        }
+    }
+
     /// The library file the plugin loads from.
     pub fn path(&self) -> &Path {
         match self {

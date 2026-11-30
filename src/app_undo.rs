@@ -161,6 +161,7 @@ pub(crate) struct AppSnapshot {
     /// Master's chain power switch (not an undo step itself, restored by others).
     master_effects_on: bool,
     links: Vec<crate::midi_links::ControllerLink>,
+    lost_links: Vec<crate::project::ControllerLinkData>,
     song: SongSettings,
     /// Files Clean Up has parked in `samples/.cleaned/`; restoring reconciles the disk.
     parked_samples: Vec<crate::project::ParkedSample>,
@@ -244,7 +245,7 @@ struct TrackSnap {
     midi_instances: Vec<MidiClipInstance>,
     sample_instances: Vec<SampleClipInstance>,
     automation_targets: Vec<parameters::ParameterId>,
-    lost_targets: Vec<String>,
+    lost_targets: Vec<parameters::LostTarget>,
     automation_instances: Vec<AutomationClipInstance>,
     audio_input: Option<AudioInputBinding>,
     hardware: Option<crate::app_bus_hardware::BusHardware>,
@@ -556,6 +557,7 @@ impl SlimphonicApp {
                 .as_ref()
                 .is_none_or(|a| a.master_effects.is_enabled()),
             links: self.links.clone(),
+            lost_links: self.lost_links.clone(),
             song: self.song_settings(),
             parked_samples: self.save.parked_samples.clone(),
             params: Vec::new(),
@@ -1182,6 +1184,7 @@ impl SlimphonicApp {
             self.rerender_generators();
         }
         self.links = snapshot.links;
+        self.lost_links = snapshot.lost_links;
         self.links_dirty = true;
         let mut old_tracks: HashMap<u64, Track> =
             self.tracks.drain(..).map(|t| (t.id, t)).collect();

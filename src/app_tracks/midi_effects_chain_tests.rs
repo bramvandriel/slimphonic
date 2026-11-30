@@ -276,9 +276,10 @@ fn a_midi_chain_slots_parameter_is_polled_automatable_and_its_target_survives_sa
         });
         app.save_project_as(dir.path().to_path_buf()).expect("save");
         let saved = json(dir.path());
-        let owner = &saved["tracks"][1]["automation_targets"][0]["owner"];
-        assert_eq!(owner["owner_kind"], "TrackMidiEffect");
-        assert_eq!(owner["slot_index"], 0);
+        // A MIDI-chain slot is named by its id like an audio slot: ids are unique per track.
+        let saved_target = &saved["tracks"][1]["automation_targets"][0];
+        assert_eq!(saved_target["owner_kind"], "TrackEffect");
+        assert_eq!(saved_target["slot_id"], slot.id);
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened
