@@ -409,6 +409,9 @@ mod file_drop_tests;
 mod arpeggiatore_window_tests;
 
 #[cfg(test)]
+mod stereo_imager_window_tests;
+
+#[cfg(test)]
 mod effects_ui_tests;
 
 #[cfg(test)]

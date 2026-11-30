@@ -40,6 +40,7 @@ mod missing_plugin_ui;
 mod mixer;
 mod piano_ui;
 pub(crate) mod point_menu;
+mod stereo_imager_ui;
 pub(crate) use mixer::MasterMeterState;
 pub(crate) mod online_libraries_ui;
 pub(crate) mod panel_probe;

@@ -80,6 +80,7 @@ Paths are relative to `src/`.
 | `ui/sampler_ui/panel_tests.rs` | Test-only: the Sampler's panel through real frames (the rows, knobs, panes and their sizes); parent of `resize_tests`. |
 | `ui/sampler_ui/envelope_visible_points_tests.rs` | Test-only: which envelope points the Sampler's envelope view shows. |
 | `ui/sampler_ui/panel_tests/resize_tests.rs` | Test-only: the Sampler's waveform following its window: extra width widens the plot at the same seconds per point (a whole sample stays whole, narrowing restores the view), extra height makes it taller with the lower panes moving down, peak buckets one per drawn point (256..=4096) recomputed once per resize, a marker drag at the wider size. |
+| `ui/stereo_imager_ui.rs` | Slim Stereo Imager's panel (`BundledEffectKind::StereoImager`; no switches, every control live): Basic (Width and Pan large, the Swap L/R and polarity pills, the reserved correlation strip) and Advanced (the reserved vectorscope square beside three rows of medium knobs and the Solo pills), controls by name through the shared knob and pill calls, one measured size; `Panes` hands the readouts' places to the next unit; the splits' log taper in `tapered_knob_format`. |
 | `ui/saturation_ui.rs` | The Saturation's panel: Character pills, curve view, custom curve. |
 | `ui/schrittmacher_ui.rs` | The Schrittmacher editor panel: the clip's name ("Clip name") on its own line, preset bar, global controls, eight step rows. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/timeline.rs` | The timeline cluster shared by lanes and piano roll: `TimelineView`, zoom, pan, ruler, playhead. |
@@ -210,6 +211,8 @@ Paths are relative to `src/`.
 | `ui/parametric_eq_ui/lane.rs` | One graph of the EQ panel (`Lane`: the single graph, the Mid half or the Side half; `GraphLane`: its bands, gain and analyzer data). |
 | `ui/parametric_eq_ui/shape_tests.rs` | Test-only: a hash of every shape the EQ's single graph paints, in each Display mode. |
 | `ui/parametric_eq_ui/split_tests.rs` | Test-only: the EQ's split graph: when it appears, the heading pills, each half's curve, spectra and tokens, size and axis labels. |
+| `ui/stereo_imager_ui/tests.rs` | Test-only: the Stereo Imager panel headless inside a `ParamUndo`: a control and one undo step per parameter, a reset, two panes in one row at one height, one centre per line, borderless pills that fit, the value texts, Solo, one size whatever the controls hold, the reserved places, the splits' taper, the probe against the bundled plugin. |
+| `ui/effects_ui/stereo_imager_window_tests.rs` | Test-only: the Stereo Imager in its wrapper window on a track's effect chain, the real `.clap`: its panel and not the generic one, one fixed size, the stereo tap. |
 | `ui/chorus_ui/tests.rs` | Test-only: the Chorus panel headless: every control and pane drawn, Hz free and the division synced, one row in signal order, the three Type pills, a double-click reset, the measured size, tapers, borderless pills, the probe against the bundled plugin. |
 | `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input, the history and the window size. |
 | `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/midi_generator/CLAUDE.md`. |

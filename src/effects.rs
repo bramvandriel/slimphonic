@@ -113,6 +113,7 @@ pub enum BundledEffectKind {
     Saturation,
     TransientShaper,
     Chorus,
+    StereoImager,
     /// The one MIDI effect here: no audio, so no tap and no wet/dry.
     Arpeggiatore,
     /// Pitch correction (Zuiver pitch-correct): a note input, no analyzer.
@@ -120,7 +121,7 @@ pub enum BundledEffectKind {
 }
 
 impl BundledEffectKind {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::ParametricEq,
         Self::Delay,
         Self::Reverb,
@@ -131,6 +132,7 @@ impl BundledEffectKind {
         Self::Saturation,
         Self::TransientShaper,
         Self::Chorus,
+        Self::StereoImager,
         Self::Arpeggiatore,
         Self::Zuiver,
     ];
@@ -147,6 +149,7 @@ impl BundledEffectKind {
             Self::Saturation => crate::BUNDLED_SATURATION_ID,
             Self::TransientShaper => crate::BUNDLED_TRANSIENT_SHAPER_ID,
             Self::Chorus => crate::BUNDLED_CHORUS_ID,
+            Self::StereoImager => crate::BUNDLED_STEREO_IMAGER_ID,
             Self::Arpeggiatore => crate::BUNDLED_ARPEGGIATORE_ID,
             Self::Zuiver => crate::BUNDLED_ZUIVER_ID,
         }
@@ -162,7 +165,7 @@ impl BundledEffectKind {
     /// sidechain signal the slot is fed.
     pub fn spectrum_tap_layout(self) -> Option<TapLayout> {
         match self {
-            Self::ParametricEq | Self::Limiter => Some(TapLayout::Stereo),
+            Self::ParametricEq | Self::Limiter | Self::StereoImager => Some(TapLayout::Stereo),
             Self::Wummsgeber => Some(TapLayout::Sidechain),
             Self::Gate | Self::Compressor | Self::Saturation | Self::TransientShaper => {
                 Some(TapLayout::Mono)

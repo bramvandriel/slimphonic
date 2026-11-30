@@ -1081,6 +1081,24 @@ Time knob is the same call). **Tone**: High cut, Low cut and Colour as three `wi
 fixed, 430.8 x 154 measured once per display scale (`measure_panel_size`); Rate, Low cut and High
 cut tapers are declared in `tapered_knob_format`.
 
+## The Slim Stereo Imager's panel
+
+`ui/stereo_imager_ui.rs` (`BundledEffectKind::StereoImager`, found by plugin id; a stereo spectrum
+tap for the readouts to come): two panes in a row at one height, no power switch on either (every
+control is always live), controls looked up by name through the shared knob and pill calls.
+**Basic**: Width and Pan as large knobs (Pan's arc grows from the middle), the Swap L/R, Ø L and
+Ø R pills under them, then a strip (`CORRELATION_STRIP_HEIGHT`) kept empty for the correlation bar;
+the pane's title row has room at the right for "Mono input". **Advanced**: a square for the
+vectorscope as tall as the controls beside it (an empty plate now), then three rows of medium
+knobs (Mid gain, Side gain, Rotation, Output; Pan L, Pan R, Delay L, Delay R; Low width, Mid width,
+High width, Low split, High split, Stereoize), each labelled with its parameter's full name so the
+two "Mid" knobs read apart, and the Solo pills (Off, Mid, Side, Left, Right) closing the pane; a
+lit Solo has the ordinary lit look. The square's side comes from drawing the pane once without it
+(the pane's own spacing decides the height). Values read "100 %", "L50 / C / R100", "+3.0 dB",
+"+10°", "5.0 ms" (its hover also gives the samples), the splits as a frequency on a log taper
+(`tapered_knob_format`). `Panes` returns the places of the readouts. The window is fixed, one
+measured size per display scale (`measure_panel_size`).
+
 ## The Zuiver's panel
 
 `ui/zuiver_ui.rs` (`BundledEffectKind::Zuiver`): a read-only `ZuiverView` in (`zuiver_view`, built from
