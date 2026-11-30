@@ -49,6 +49,10 @@ struct SettingsFile {
     /// default.
     #[serde(default)]
     quantize: Option<crate::grid_assist::QuantizeSettings>,
+    /// What a new project does with its samples (`project::SamplesChoice`); absent means leave
+    /// them where they are.
+    #[serde(default)]
+    samples_choice: Option<crate::project::SamplesChoice>,
     /// The folder the Drum Kit's "Export kit..." last wrote into; absent means home.
     #[serde(default)]
     drumkit_export_folder: Option<PathBuf>,
@@ -1377,6 +1381,13 @@ pub(crate) fn save_quantize(settings: crate::grid_assist::QuantizeSettings) -> R
     save(WriteKind::User, |file| file.quantize = Some(settings))
 }
 
+/// What a new project does with its samples; leave them where they are if never chosen.
+pub(crate) fn load_samples_choice() -> crate::project::SamplesChoice {
+    read_settings_or_default()
+        .samples_choice
+        .unwrap_or_default()
+}
+
 /// The folder the Drum Kit's "Export kit..." last wrote into, if it was ever used.
 pub(crate) fn load_drumkit_export_folder() -> Option<PathBuf> {
     read_settings_or_default().drumkit_export_folder
@@ -1865,6 +1876,22 @@ mod tests {
             assert_eq!(load_play_helpers().1, 0.0);
             save_play_helpers(true, 7.0).unwrap();
             assert_eq!(load_play_helpers(), (true, 1.0));
+        });
+    }
+
+    #[test]
+    fn a_hand_set_samples_default_applies_to_a_new_project() {
+        use crate::project::SamplesChoice;
+        with_temp_config_home(|| {
+            assert_eq!(load_samples_choice(), SamplesChoice::Reference);
+            write_settings_text(r#"{"samples_choice": "collect"}"#);
+            assert_eq!(load_samples_choice(), SamplesChoice::Collect);
+            let mut app = crate::SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+            assert_eq!(app.save.samples, SamplesChoice::Collect);
+            app.save.samples = SamplesChoice::Reference;
+            app.reset_to_blank_project();
+            assert_eq!(app.save.samples, SamplesChoice::Collect);
+            app.remove_session_marker();
         });
     }
 

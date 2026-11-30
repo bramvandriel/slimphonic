@@ -80,6 +80,41 @@ pub struct ProjectFile {
     /// Hardware CCs bound to parameters (`midi_links.rs`).
     #[serde(default)]
     pub links: Vec<ControllerLinkData>,
+    /// Whether a Save copies outside samples into the project. Required: a file without it
+    /// is malformed like any other.
+    pub samples_choice: SamplesChoice,
+}
+
+/// Where the project's samples live: copied into its folder by every Save, or left where
+/// they are (smaller, but the project then opens fully only on this computer).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SamplesChoice {
+    Collect,
+    #[default]
+    Reference,
+}
+
+impl SamplesChoice {
+    pub const ALL: [SamplesChoice; 2] = [SamplesChoice::Reference, SamplesChoice::Collect];
+
+    /// The pill text in Save As.
+    pub fn label(self) -> &'static str {
+        match self {
+            SamplesChoice::Collect => "Collect into project",
+            SamplesChoice::Reference => "Keep references",
+        }
+    }
+
+    /// The pill's hover.
+    pub fn hover(self) -> &'static str {
+        match self {
+            SamplesChoice::Collect => "Copies every sample into the project.",
+            SamplesChoice::Reference => {
+                "Smaller; opens fully only on this computer and cannot be worked on together."
+            }
+        }
+    }
 }
 
 /// The project's key as saved: the root as a pitch class (0 = C .. 11 = B) and the scale by
@@ -2414,6 +2449,7 @@ mod tests {
                     frozen: None,
                 },
             ],
+            samples_choice: SamplesChoice::Collect,
             links: vec![ControllerLinkData {
                 device: "Pad:Pad MIDI 1".to_string(),
                 channel: 0,

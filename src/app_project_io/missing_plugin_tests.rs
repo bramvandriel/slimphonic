@@ -245,6 +245,7 @@ fn the_sample_path_of_a_missing_instrument_round_trips() {
     crate::settings::with_temp_config_home(|| {
         let (first, second) = (Scratch::new("sample_a"), Scratch::new("sample_b"));
         let mut app = new_app();
+        app.save.samples = crate::project::SamplesChoice::Collect;
         let idx = app.add_track(InstrumentKind::Sampler);
         let wav = crate::app_samples::sample_clip_instance_tests::temp_wav(
             "missing_sample",

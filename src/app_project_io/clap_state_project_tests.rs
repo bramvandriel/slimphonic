@@ -321,6 +321,7 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
     let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.save.samples = crate::project::SamplesChoice::Collect;
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
         // A tenth of a second of a 440 Hz tone, outside any project.
         let outside = std::env::temp_dir().join(format!(

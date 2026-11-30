@@ -30,7 +30,8 @@ pub(crate) enum BusyJob {
     OpenProject(PathBuf),
     /// A Manual save of the project's own folder.
     Save(AfterSave),
-    SaveAs(PathBuf),
+    /// A Save As into the folder, with the Samples row's choice (kept only if it saves).
+    SaveAs(PathBuf, crate::project::SamplesChoice),
     Revert(crate::app_versions::Version),
     /// Any other slow GUI-thread call, run with the app once the cursor is shown. It carries
     /// owned data and track or chain ids, never indices: the job runs a frame after the click.

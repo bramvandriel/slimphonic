@@ -90,6 +90,7 @@ fn a_missing_sample_source_skips_one_clip_with_a_warning_not_the_whole_save() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("missing");
         let mut app = new_app();
+        app.save.samples = crate::project::SamplesChoice::Collect;
         let good = rig.0.join("outside/good.wav");
         let gone = rig.0.join("outside/gone.wav");
         add_sample(&mut app, 1, &gone);

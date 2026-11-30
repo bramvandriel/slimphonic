@@ -1837,6 +1837,7 @@ pub(crate) mod sample_clip_instance_tests {
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
             let mut app = SlimphonicApp::new(ctx, None, None);
+            app.save.samples = crate::project::SamplesChoice::Collect;
             let idx = app.add_track(InstrumentKind::Sample);
             let path = temp_wav("rename_updates_library", 44100, 4410);
             app.create_sample_instance(idx, &path, 0.0);

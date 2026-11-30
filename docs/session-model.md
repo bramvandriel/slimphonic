@@ -117,6 +117,7 @@ Paths are relative to `src/`.
 | `app_project_io/save_cost_bench.rs` | Test-only: `bench_save_project_cost` (ignored): what a save costs on 8 synths, 100 clips and a 50 MB sample. |
 | `app_project_io/failed_load_tests.rs` | Test-only: a load that fails after the clear leaves a blank unsaved project; a Model write never reuses another plugin's state file. |
 | `app_project_io/save_as_tests.rs` | Test-only: Save As and project-file writing. |
+| `app_project_io/samples_choice_tests.rs` | Test-only: Collect into project or Keep references, through the busy jobs. |
 | `app_project_io/clap_state_project_tests.rs` | Test-only: a CLAP plugin's full state through a project, with real binaries. |
 | `app_project_io/track_id_tests.rs` | Test-only: track ids through save, load and undo. |
 | `app_project_io/collaboration_id_tests.rs` | Test-only: ids of tracks, clips, placements and effect slots stay unique across sessions and are never renumbered. |
@@ -2055,17 +2056,38 @@ Manual write does not hold the current state.
 `SaveTier` (`app_state/autosave.rs`):
 
 - **Manual** (Ctrl+S, Save As, the questions): `project.json`, the `.mid` files and every
-  plugin's state; referenced media, plugin state files included, is copied into `samples/`, frozen files are
-  moved, the recent entry is noted. Needs a folder the user chose. The only tier that fsyncs.
+  plugin's state; frozen files are moved, the recent entry is noted, and referenced media
+  (plugin state files included) is copied into `samples/` only when the project's
+  `samples_choice` is Collect. Needs a folder the user chose. The only tier that fsyncs.
 - **Full** (autosave, transport stopped): the model, the `.mid` files and every plugin's state,
   into whatever folder the project lives in, the hidden one included. No media copy, no recent.
   No fsync either (`durability_of`): it runs on the GUI thread, where one fsync on a busy disk
   froze a frame for seconds; the writes are still atomic renames, so an app crash loses nothing.
-  One rule for all media: only the user's own Save gathers it. A plugin state's sample file
-  (a Drum Kit pad) outside the project keeps its own absolute path in a Full write (an earlier
-  Manual copy of it is still named), and the next Manual save copies it in.
+  One rule for all media: only the user's own Save under Collect gathers it. A plugin state's
+  sample file (a Drum Kit pad) outside the project keeps its own absolute path in a Full write
+  (an earlier Manual copy of it is still named), and the next Collect Manual save copies it in.
 - **Model** (autosave, transport playing): the model and the `.mid` files only. No plugin is
   asked for its state (the last Full write's state files stay), no fsync.
+
+The sample choice (`SamplesChoice`, `SaveState::samples`, `project.json`'s required
+`samples_choice`; a new project starts from `settings.json`'s `samples_choice`, default
+Reference: the key exists, no screen sets it yet) is decided once per save in `save_project_from`
+as a `plugin_files::Gather`, whose `takes(path)` is the one predicate for the model's samples
+(`gather_media`) and for the files plugin states name (`ProjectFiles`):
+
+`all || path is under an owned folder`: `all` is the Collect choice; the owned folders are the
+one a Save As leaves (its `samples/`, `frozen/`, takes and bakes go with it) and the download
+staging `project-downloads/`. Keep references applies only to the user's own files elsewhere.
+
+| Tier | Choice | Gathers media | Frozen files | Recent list |
+|---|---|---|---|---|
+| Manual | Collect | everything outside, plugin state files too | saved | noted |
+| Manual | Reference | only owned folders (above) | saved | noted |
+| Full, Model | either | no | no | no |
+
+A Manual save counts what stays outside (`SaveState::left_outside`: the project's own sample
+references plus the files plugin states named) and the Status line says so. File > Collect
+samples sets Collect and saves (`collect_samples`), behind the busy cursor.
 
 The scheduler is `autosave_tick` (`app_autosave.rs`), polled with the dirty check:
 `AutosaveState::due` returns a tier once 5 s have passed since the last change

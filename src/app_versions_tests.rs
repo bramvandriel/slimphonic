@@ -201,6 +201,7 @@ fn revert_keeps_sample_paths_intact() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("samples");
         let mut app = new_app();
+        app.save.samples = crate::project::SamplesChoice::Collect;
         let track = app.add_track(InstrumentKind::Sample);
         let wav = crate::app_samples::sample_clip_instance_tests::temp_wav("revert", 44100, 4410);
         app.create_sample_instance(track, &wav, 0.0);

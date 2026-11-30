@@ -34,6 +34,31 @@ enum Mode {
     List,
 }
 
+/// Which files a save copies into the project. Under "Collect into project" every outside
+/// file; otherwise only the ones that are not the user's to keep elsewhere: those under a
+/// folder the app owns or cleans up (the previous project home, whose `samples/` and
+/// `frozen/` go with it on Save As, and the staging folder of online downloads).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Gather {
+    pub(crate) all: bool,
+    pub(crate) owned: Vec<PathBuf>,
+}
+
+impl Gather {
+    #[cfg(test)]
+    pub(crate) fn everything() -> Self {
+        Gather {
+            all: true,
+            owned: Vec::new(),
+        }
+    }
+
+    /// Whether a save copies `path` in.
+    pub(crate) fn takes(&self, path: &Path) -> bool {
+        self.all || self.owned.iter().any(|dir| path.starts_with(dir))
+    }
+}
+
 /// One project save, open or listing: the project folder, what the mapping did, and what it
 /// could not do.
 pub(crate) struct ProjectFiles {
@@ -47,9 +72,8 @@ pub(crate) struct ProjectFiles {
     /// what it loaded from the original, so a later save or listing finds the copy through
     /// this even once the original is gone.
     copies: RefCell<FileCopies>,
-    /// Whether this save gathers media into the project (the user's own Save); an autosave
-    /// leaves an outside file where it is.
-    gathers: bool,
+    /// What this save copies into the project; an autosave copies nothing.
+    gather: Gather,
     /// What this scope copied into the project and what it only checked, for the slow-save line.
     copied: Cell<CopyCounts>,
     warnings: RefCell<LoadWarnings>,
@@ -84,34 +108,34 @@ impl Drop for Restore {
 }
 
 impl ProjectFiles {
-    fn new(dir: &Path, mode: Mode, copies: FileCopies, gathers: bool) -> Rc<Self> {
+    fn new(dir: &Path, mode: Mode, copies: FileCopies, gather: Gather) -> Rc<Self> {
         Rc::new(ProjectFiles {
             dir: dir.to_path_buf(),
             mode,
             mapped: RefCell::default(),
             named: RefCell::default(),
             copies: RefCell::new(copies),
-            gathers,
+            gather,
             copied: Cell::default(),
             warnings: RefCell::default(),
         })
     }
 
-    /// A save into `dir`, knowing what earlier saves copied (`copies`); `gathers` is true
-    /// for the user's own Save, which copies outside files in (always synced to disk).
-    pub(crate) fn saving(dir: &Path, copies: FileCopies, gathers: bool) -> Rc<Self> {
-        Self::new(dir, Mode::Save, copies, gathers)
+    /// A save into `dir`, knowing what earlier saves copied (`copies`); `gather` says what
+    /// the user's own Save copies in (always synced to disk).
+    pub(crate) fn saving(dir: &Path, copies: FileCopies, gather: Gather) -> Rc<Self> {
+        Self::new(dir, Mode::Save, copies, gather)
     }
 
     /// An open of the project in `dir`.
     pub(crate) fn opening(dir: &Path) -> Rc<Self> {
-        Self::new(dir, Mode::Open, FileCopies::new(), false)
+        Self::new(dir, Mode::Open, FileCopies::new(), Gather::default())
     }
 
     /// A listing of the files states name, changing nothing; a file an earlier save copied
     /// in (`copies`) is listed as its copy.
     pub(crate) fn listing(dir: &Path, copies: FileCopies) -> Rc<Self> {
-        Self::new(dir, Mode::List, copies, false)
+        Self::new(dir, Mode::List, copies, Gather::default())
     }
 
     /// What every save so far copied in, this one included.
@@ -173,7 +197,7 @@ impl ProjectFiles {
                     }
                     _ => path.to_path_buf(),
                 };
-                let answer = if self.gathers || source.starts_with(&self.dir) {
+                let answer = if self.gather.takes(&source) || source.starts_with(&self.dir) {
                     self.copy_in(&source)
                 } else {
                     self.leave_outside(path)
@@ -329,7 +353,7 @@ mod tests {
             .join("samples/lost.wav")
             .to_string_lossy()
             .into_owned();
-        let save = ProjectFiles::saving(&project, FileCopies::new(), true);
+        let save = ProjectFiles::saving(&project, FileCopies::new(), Gather::everything());
         let (first, again, gone, relative, lost_inside) = save.run(|| {
             (
                 abstract_path(&kick_str),
@@ -397,13 +421,13 @@ mod tests {
         // The original gone, a later save names the earlier copy without a warning, and a
         // save elsewhere copies that copy in.
         std::fs::remove_file(&kick).unwrap();
-        let resave = ProjectFiles::saving(&project, copies.clone(), true);
+        let resave = ProjectFiles::saving(&project, copies.clone(), Gather::everything());
         assert_eq!(
             resave.run(|| abstract_path(&kick_str)).as_deref(),
             Some("samples/kick.wav")
         );
         assert!(resave.take_warnings().into_status_message("x").is_none());
-        let save_as = ProjectFiles::saving(&moved, copies, true);
+        let save_as = ProjectFiles::saving(&moved, copies, Gather::everything());
         assert_eq!(
             save_as.run(|| abstract_path(&kick_str)).as_deref(),
             Some("samples/kick.wav")
@@ -437,19 +461,19 @@ mod tests {
         };
         let count = || std::fs::read_dir(project.join("samples")).unwrap().count();
 
-        let first = ProjectFiles::saving(&project, FileCopies::new(), true);
+        let first = ProjectFiles::saving(&project, FileCopies::new(), Gather::everything());
         let expected = ["samples/kick.wav", "samples/kick (2).wav"].map(String::from);
         assert_eq!(names(&first), expected);
         let mut copies = first.copies();
         for _ in 0..2 {
-            let later = ProjectFiles::saving(&project, copies, true);
+            let later = ProjectFiles::saving(&project, copies, Gather::everything());
             assert_eq!(names(&later), expected);
             assert_eq!(count(), 2, "a later save copied again");
             copies = later.copies();
         }
 
         std::fs::write(&kick_b, b"BBBBBBB").unwrap();
-        let changed = ProjectFiles::saving(&project, copies, true);
+        let changed = ProjectFiles::saving(&project, copies, Gather::everything());
         assert_eq!(names(&changed)[1], "samples/kick (3).wav");
         assert_eq!(count(), 3);
         for dir in [outside, project] {
@@ -467,7 +491,7 @@ mod tests {
     }
 
     fn save_names(project: &Path, sources: &[PathBuf]) -> (Vec<String>, CopyCounts) {
-        let save = ProjectFiles::saving(project, FileCopies::new(), true);
+        let save = ProjectFiles::saving(project, FileCopies::new(), Gather::everything());
         let names = save.run(|| {
             sources
                 .iter()
@@ -578,18 +602,18 @@ mod tests {
         let kick_str = kick.to_string_lossy().into_owned();
         let in_samples = || project.join("samples").exists();
 
-        let auto = ProjectFiles::saving(&project, FileCopies::new(), false);
+        let auto = ProjectFiles::saving(&project, FileCopies::new(), Gather::default());
         assert_eq!(auto.run(|| abstract_path(&kick_str)), None);
         assert!(!in_samples(), "an autosave wrote into samples/");
         assert_eq!(auto.named_files().iter().collect::<Vec<_>>(), [&kick]);
         assert!(auto.take_warnings().into_status_message("x").is_none());
 
-        let manual = ProjectFiles::saving(&project, auto.copies(), true);
+        let manual = ProjectFiles::saving(&project, auto.copies(), Gather::everything());
         let copied = manual.run(|| abstract_path(&kick_str));
         assert_eq!(copied.as_deref(), Some("samples/kick.wav"));
         assert!(project.join("samples/kick.wav").is_file());
 
-        let later = ProjectFiles::saving(&project, manual.copies(), false);
+        let later = ProjectFiles::saving(&project, manual.copies(), Gather::default());
         assert_eq!(
             later.run(|| abstract_path(&kick_str)).as_deref(),
             Some("samples/kick.wav")

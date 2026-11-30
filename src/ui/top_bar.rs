@@ -78,12 +78,18 @@ pub(crate) struct FolderPicker {
     new_folder_name: String,
     /// Open only: the highlighted project folder in the list.
     selected: Option<PathBuf>,
+    /// Save As only: the Samples row's choice, starting as the project's own.
+    samples: crate::project::SamplesChoice,
 }
 
 impl FolderPicker {
     /// Starts where the current project lives (its parent folder), else
     /// in the working directory.
-    fn new(mode: PickerMode, project_dir: Option<&std::path::Path>) -> Self {
+    fn new(
+        mode: PickerMode,
+        project_dir: Option<&std::path::Path>,
+        samples: crate::project::SamplesChoice,
+    ) -> Self {
         let current_dir = project_dir
             .and_then(|d| d.parent())
             .map(|d| d.to_path_buf())
@@ -94,6 +100,7 @@ impl FolderPicker {
             current_dir,
             new_folder_name: String::new(),
             selected: None,
+            samples,
         }
     }
 }
@@ -111,6 +118,7 @@ impl FolderPicker {
             current_dir,
             new_folder_name: String::new(),
             selected: None,
+            samples: Default::default(),
         }
     }
 }
@@ -119,6 +127,10 @@ enum PickerAction {
     Confirm(PathBuf),
     Cancel,
 }
+
+/// What a Save says after the count of samples it left outside the project.
+const OUTSIDE_NOTE: &str =
+    "outside this project; it opens fully only on this computer and cannot be worked on together.";
 
 /// The Audio Settings popup's area id.
 const AUDIO_SETTINGS_POPUP: &str = "audio_settings_popup";
@@ -643,7 +655,11 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn file_open(&mut self) {
-        self.folder_picker = Some(FolderPicker::new(PickerMode::Open, self.save.home.saved()));
+        self.folder_picker = Some(FolderPicker::new(
+            PickerMode::Open,
+            self.save.home.saved(),
+            self.save.samples,
+        ));
     }
 
     /// Save; a never-saved project chooses where first, then saves.
@@ -657,9 +673,16 @@ impl SlimphonicApp {
 
     /// A save that worked: its load-safety issues as a Warn, else "Project saved.".
     pub(crate) fn post_save_result(&mut self, issues: Option<String>) {
-        match issues {
-            Some(issues) => self.status.warn(issues),
-            None => self.status.info("Project saved."),
+        let outside = match self.save.left_outside {
+            0 => None,
+            1 => Some(format!("1 sample stays {OUTSIDE_NOTE}")),
+            n => Some(format!("{n} samples stay {OUTSIDE_NOTE}")),
+        };
+        match (issues, outside) {
+            (Some(issues), Some(outside)) => self.status.warn(format!("{issues} {outside}")),
+            (Some(issues), None) => self.status.warn(issues),
+            (None, Some(outside)) => self.status.info(outside),
+            (None, None) => self.status.info("Project saved."),
         }
     }
 
@@ -667,6 +690,7 @@ impl SlimphonicApp {
         self.folder_picker = Some(FolderPicker::new(
             PickerMode::SaveAs,
             self.save.home.saved(),
+            self.save.samples,
         ));
     }
 
@@ -721,6 +745,19 @@ impl SlimphonicApp {
             }
             if self.save_as_menu_item(ui).clicked() {
                 self.file_save_as();
+                ui.close();
+            }
+            let saved = !self.save.home.is_unsaved();
+            // not a pill: menu entry
+            let collect = ui
+                .add_enabled(saved, egui::Button::new("Collect samples"))
+                .on_hover_text(if saved {
+                    crate::project::SamplesChoice::Collect.hover()
+                } else {
+                    "Save the project first"
+                });
+            if collect.clicked() {
+                self.run_busy(|app, _| app.collect_samples());
                 ui.close();
             }
             let blocked = self.export_blocked_reason();
@@ -1843,6 +1880,10 @@ impl SlimphonicApp {
         ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
             let ctx = &ui.ctx().clone();
             egui::CentralPanel::default().show_inside(ui, |ui| {
+                if mode == PickerMode::SaveAs {
+                    draw_samples_row(ui, &mut picker.samples);
+                    ui.separator();
+                }
                 // The shared folder-browser widget (`file_browser.rs`,
                 // originally the Samples browser's own "Manage sample
                 // libraries" -> "+ Add Library…" flow) -- this was the
@@ -1885,6 +1926,7 @@ impl SlimphonicApp {
             }
         });
 
+        let samples_picked = picker.samples;
         match action {
             Some(PickerAction::Confirm(dir)) => {
                 self.folder_picker = None;
@@ -1901,7 +1943,7 @@ impl SlimphonicApp {
                         }
                     }
                     PickerMode::SaveAs => {
-                        self.queue_busy_job(BusyJob::SaveAs(dir));
+                        self.queue_busy_job(BusyJob::SaveAs(dir, samples_picked));
                     }
                 }
             }
@@ -1912,6 +1954,20 @@ impl SlimphonicApp {
             None => {}
         }
     }
+}
+
+/// Save As's "Samples" row: the two choices as pills, the lit one is the choice.
+fn draw_samples_row(ui: &mut egui::Ui, choice: &mut crate::project::SamplesChoice) {
+    ui.horizontal(|ui| {
+        ui.label("Samples:");
+        for option in crate::project::SamplesChoice::ALL {
+            let pill = crate::ui::widgets::pill_toggle(ui, option.label(), *choice == option)
+                .on_hover_text(option.hover());
+            if pill.clicked() {
+                *choice = option;
+            }
+        }
+    });
 }
 
 /// What the user did to the Status bar's notice this frame.
@@ -2481,7 +2537,11 @@ impl SlimphonicApp {
                 self.quit_now(ctx);
             }
             (true, 1) => {
-                self.folder_picker = Some(FolderPicker::new(PickerMode::SaveAs, None));
+                self.folder_picker = Some(FolderPicker::new(
+                    PickerMode::SaveAs,
+                    None,
+                    self.save.samples,
+                ));
                 self.status
                     .warn("Choose where to save the project, then quit again.");
             }
@@ -2713,6 +2773,42 @@ mod quit_tests {
         let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
             let ctx = &ui.ctx().clone();
             app.draw_new_project_question(ctx)
+        });
+    }
+
+    #[test]
+    fn the_save_as_samples_row_shows_and_sets_the_choice() {
+        use super::draw_samples_row;
+        use crate::project::SamplesChoice;
+        use crate::ui::widgets::modal_tests::Screen;
+        let screen = Screen::new();
+        let mut choice = SamplesChoice::Reference;
+        screen.settle(&mut |ui| draw_samples_row(ui, &mut choice));
+        screen.click_text("Collect into project", &mut |ui| {
+            draw_samples_row(ui, &mut choice)
+        });
+        assert_eq!(choice, SamplesChoice::Collect);
+        screen.click_text("Keep references", &mut |ui| {
+            draw_samples_row(ui, &mut choice)
+        });
+        assert_eq!(choice, SamplesChoice::Reference);
+    }
+
+    #[test]
+    fn collect_samples_is_inactive_until_the_project_is_saved() {
+        use crate::ui::widgets::modal_tests::Screen;
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let screen = Screen::new();
+            screen.settle(&mut |ui| app.file_menu_entries(ui));
+            screen.click_text("Collect samples", &mut |ui| app.file_menu_entries(ui));
+            assert!(
+                app.dialogs.busy.take_due().is_empty(),
+                "never saved: no job"
+            );
+            app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
+            screen.click_text("Collect samples", &mut |ui| app.file_menu_entries(ui));
+            assert_eq!(app.dialogs.busy.take_due().len(), 1);
         });
     }
 

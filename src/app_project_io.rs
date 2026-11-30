@@ -515,6 +515,8 @@ struct SaveWriter<'a> {
     autosave: std::cell::RefCell<&'a mut AutosaveState>,
     durability: Durability,
     tier: SaveTier,
+    /// What this write copies into the project (`Gather`).
+    gather: crate::plugin_files::Gather,
     /// The state files this write names, becoming `state_paths` when a Full or Manual write
     /// succeeds.
     fresh_paths: std::cell::RefCell<crate::app_state::StatePaths>,
@@ -703,6 +705,7 @@ impl SlimphonicApp {
             return Err(reason.to_string());
         }
         let is_current = self.save.home.saved() == Some(dir.as_path());
+        let leaving = (!is_current).then(|| self.save.home.dir().to_path_buf());
         if !is_current && std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some())
         {
             return Err(format!(
@@ -728,7 +731,7 @@ impl SlimphonicApp {
             &mut self.save.home,
             crate::app_state::ProjectHome::Saved(dir),
         );
-        let result = self.save_project(SaveTier::Manual);
+        let result = self.save_project_from(SaveTier::Manual, leaving.as_deref());
         if result.is_ok() {
             self.leave_safe_mode();
         }
@@ -848,6 +851,7 @@ impl SlimphonicApp {
         self.grid_division = crate::DEFAULT_GRID_DIVISION;
         self.snap_enabled = true;
         self.declick_clip_edges = true;
+        self.save.samples = crate::settings::load_samples_choice();
         self.swing = crate::swing::Swing::STRAIGHT;
         self.key = crate::computer_keyboard::DEFAULT_KEY;
         self.count_in = Default::default();
@@ -951,6 +955,7 @@ impl SlimphonicApp {
         self.grid_division = project_file.grid_division;
         self.snap_enabled = project_file.snap_enabled;
         self.declick_clip_edges = project_file.declick_clip_edges;
+        self.save.samples = project_file.samples_choice;
         self.swing = crate::swing::Swing::STRAIGHT
             .with_amount(project_file.swing)
             .unwrap_or_else(|| {
@@ -2292,6 +2297,16 @@ impl SlimphonicApp {
     /// plugin's state files are fetched by Manual and Full (Model asks no plugin), and only Manual copies the files they name in (`plugin_files`). `Ok(Some)`:
     /// saved, with what could not be copied (a missing file keeps its path).
     pub(crate) fn save_project(&mut self, tier: SaveTier) -> Result<Option<String>, String> {
+        self.save_project_from(tier, None)
+    }
+
+    /// `save_project`; `previous` is the folder a Save As leaves, whose own files (takes,
+    /// bakes, the copies it made) come along whatever the sample choice.
+    fn save_project_from(
+        &mut self,
+        tier: SaveTier,
+        previous: Option<&Path>,
+    ) -> Result<Option<String>, String> {
         let dir = match (tier, self.save.home.saved()) {
             (SaveTier::Manual, None) => return Err("No project folder selected yet.".to_string()),
             _ => self.save.home.dir().to_path_buf(),
@@ -2299,15 +2314,31 @@ impl SlimphonicApp {
         self.version_before_write();
         let started = std::time::Instant::now();
         let durability = durability_of(tier);
+        // Decided once. Under "Keep references" a user's own file elsewhere stays put; a file
+        // the app owns or cleans up (the folder this save leaves, the download staging) never.
+        let gather = if tier == SaveTier::Manual {
+            crate::plugin_files::Gather {
+                all: self.save.samples == project::SamplesChoice::Collect,
+                owned: previous
+                    .map(Path::to_path_buf)
+                    .into_iter()
+                    .chain([self.online().project_staging.clone()])
+                    .collect(),
+            }
+        } else {
+            Default::default()
+        };
         let files = ProjectFiles::saving(
             &dir,
             std::mem::take(&mut self.plugin_file_copies),
-            // The same rule as `write_project_with`'s `copies_media`.
-            tier == SaveTier::Manual,
+            gather.clone(),
         );
-        let written = files.run(|| self.write_project(&dir, durability, tier));
+        let written = files.run(|| self.write_project(&dir, durability, tier, gather));
         self.plugin_file_copies = files.copies();
         written?;
+        if tier == SaveTier::Manual {
+            self.save.left_outside = self.samples_outside(&dir, files.named_files());
+        }
         // This write holds every clip a finished take placed: the marker need not list them.
         self.save.marker.drop_placed_takes();
         self.sync_session_marker();
@@ -2336,6 +2367,7 @@ impl SlimphonicApp {
         dir: &Path,
         durability: Durability,
         tier: SaveTier,
+        gather: crate::plugin_files::Gather,
     ) -> Result<(), String> {
         // Taken out so the writer does not borrow `self` while the record is built from it.
         let mut autosave = std::mem::take(&mut self.save.autosave);
@@ -2343,6 +2375,7 @@ impl SlimphonicApp {
             autosave: std::cell::RefCell::new(&mut autosave),
             durability,
             tier,
+            gather,
             fresh_paths: Default::default(),
         };
         let result = self.write_project_with(dir, &writer);
@@ -2364,53 +2397,94 @@ impl SlimphonicApp {
         result
     }
 
-    fn write_project_with(&mut self, dir: &Path, w: &SaveWriter) -> Result<(), String> {
-        let dir = dir.to_path_buf();
-        // Only the user's own Save gathers the media into the folder; an autosave leaves
-        // every file where it is.
-        let copies_media = w.tier == SaveTier::Manual;
+    /// How many sample files the project names outside its `samples/` folder: its own
+    /// references plus `named`, the files plugin states named in the last save.
+    fn samples_outside(&self, dir: &Path, mut named: std::collections::BTreeSet<PathBuf>) -> usize {
+        named.extend(self.own_sample_paths());
+        named
+            .iter()
+            .filter(|path| !project::is_in_samples_dir(dir, path))
+            .count()
+    }
+
+    /// Every sample file the model itself names: each instrument's, then the library's clips.
+    fn own_sample_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        let instruments = self.tracks.iter().filter_map(|track| match &track.slot {
+            InstrumentSlot::Plugin(handle) => handle.sample_path.lock_ignore_poison().clone(),
+            InstrumentSlot::Missing { sample_path, .. } => sample_path.clone(),
+            InstrumentSlot::Empty => None,
+        });
+        instruments.chain(self.sample_library.iter().map(|clip| clip.path.clone()))
+    }
+
+    /// File > Collect samples: copies every outside sample into the project and saves, so the
+    /// project is "Collect into project" from now on. The caller runs it behind the busy cursor.
+    pub(crate) fn collect_samples(&mut self) {
+        let before = std::mem::replace(&mut self.save.samples, project::SamplesChoice::Collect);
+        match self.save_project(SaveTier::Manual) {
+            Ok(issues) => self.post_save_result(issues),
+            Err(e) => {
+                self.save.samples = before;
+                self.status.error(format!("Collect samples failed: {e}"));
+            }
+        }
+    }
+
+    /// Copies the project's sample files that `gather` takes into `dir/samples/`: the
+    /// instrument sample, a missing slot's, each library clip. Run by the user's Save, which
+    /// is also what "Collect samples" does.
+    fn gather_media(
+        &mut self,
+        dir: &Path,
+        gather: &crate::plugin_files::Gather,
+    ) -> Result<(), String> {
         for track in &mut self.tracks {
             match &mut track.slot {
-                InstrumentSlot::Plugin(handle) if copies_media => {
+                InstrumentSlot::Plugin(handle) => {
                     let current = handle.sample_path.lock_ignore_poison().clone();
                     if let Some(path) = current {
-                        if !project::is_in_samples_dir(&dir, &path)
+                        if gather.takes(&path)
+                            && !project::is_in_samples_dir(dir, &path)
                             && !source_is_missing(&path, &track.name)
                         {
                             let new_path =
-                                project::copy_into_samples(&dir, &path, Durability::Synced)
+                                project::copy_into_samples(dir, &path, Durability::Synced)
                                     .map_err(|e| e.to_string())?;
                             *handle.sample_path.lock_ignore_poison() = Some(new_path);
                         }
                     }
                 }
                 // A file that is gone keeps its path: nothing running needs it.
-                InstrumentSlot::Missing { sample_path, .. } if copies_media => {
+                InstrumentSlot::Missing { sample_path, .. } => {
                     if let Some(path) = sample_path.as_mut() {
-                        if !project::is_in_samples_dir(&dir, path) && path.is_file() {
-                            *path = project::copy_into_samples(&dir, path, Durability::Synced)
+                        if gather.takes(path)
+                            && !project::is_in_samples_dir(dir, path)
+                            && path.is_file()
+                        {
+                            *path = project::copy_into_samples(dir, path, Durability::Synced)
                                 .map_err(|e| e.to_string())?;
                         }
                     }
                 }
-                InstrumentSlot::Plugin(_)
-                | InstrumentSlot::Missing { .. }
-                | InstrumentSlot::Empty => {}
+                InstrumentSlot::Empty => {}
             }
         }
         // Library entries live once project-wide, so copy each once.
         let staging = self.online().project_staging.clone();
-        for clip in self.sample_library.iter_mut().filter(|_| copies_media) {
+        for clip in self.sample_library.iter_mut() {
             // A sound downloaded for the project is filed under the name the user gave it
             // in the Project list, not the site's (Bram, 2026-10-30). Copied, not moved:
             // an undo step from before the save still names the staged file.
-            if !project::is_in_samples_dir(&dir, &clip.path)
+            if !project::is_in_samples_dir(dir, &clip.path)
                 && source_is_missing(&clip.path, &clip.name)
             {
                 continue;
             }
+            if !gather.takes(&clip.path) {
+                continue;
+            }
             if clip.path.starts_with(&staging) {
-                let samples = project::samples_dir(&dir);
+                let samples = project::samples_dir(dir);
                 std::fs::create_dir_all(&samples).map_err(|e| e.to_string())?;
                 let ext = clip
                     .path
@@ -2421,12 +2495,20 @@ impl SlimphonicApp {
                 crate::platform::fs::copy_atomic(&clip.path, &target, Durability::Synced)
                     .map_err(|e| e.to_string())?;
                 clip.path = target;
-            } else if !project::is_in_samples_dir(&dir, &clip.path) {
-                clip.path = project::copy_into_samples(&dir, &clip.path, Durability::Synced)
+            } else if gather.takes(&clip.path) && !project::is_in_samples_dir(dir, &clip.path) {
+                clip.path = project::copy_into_samples(dir, &clip.path, Durability::Synced)
                     .map_err(|e| e.to_string())?;
             }
         }
-        if copies_media {
+        Ok(())
+    }
+
+    fn write_project_with(&mut self, dir: &Path, w: &SaveWriter) -> Result<(), String> {
+        let dir = dir.to_path_buf();
+        // Only the user's own Save touches media; an autosave leaves every file where it is.
+        let is_users_save = w.tier == SaveTier::Manual;
+        if is_users_save {
+            self.gather_media(&dir, &w.gather)?;
             self.save_frozen_files(&dir);
         }
 
@@ -2765,6 +2847,7 @@ impl SlimphonicApp {
                 .is_some_and(|a| !a.master_effects.is_enabled()),
             tracks: track_data,
             // A link whose target does not resolve now is saved by its identity all the same.
+            samples_choice: self.save.samples,
             links: self
                 .links
                 .iter()
@@ -2819,7 +2902,7 @@ impl SlimphonicApp {
         if w.tier != SaveTier::Model {
             project::cleanup_unused_plugin_state(&dir, &kept_plugin_state_paths);
         }
-        if copies_media {
+        if is_users_save {
             let _ = crate::settings::remember_recent_project(&dir);
         }
         Ok(())
@@ -2859,23 +2942,11 @@ impl SlimphonicApp {
                 keep.insert(c);
             }
         }
-        for track in &self.tracks {
-            let sample_path = match &track.slot {
-                InstrumentSlot::Plugin(handle) => handle.sample_path.lock_ignore_poison().clone(),
-                InstrumentSlot::Missing { sample_path, .. } => sample_path.clone(),
-                InstrumentSlot::Empty => None,
-            };
-            if let Some(Ok(c)) = sample_path.map(|p| p.canonicalize()) {
-                keep.insert(c);
-            }
-        }
-        // Sample tracks reference `sample_library` directly, so those
-        // paths must be kept too.
-        for clip in &self.sample_library {
-            if let Ok(c) = clip.path.canonicalize() {
-                keep.insert(c);
-            }
-        }
+        // Sample tracks reference `sample_library` directly, so those paths are kept too.
+        keep.extend(
+            self.own_sample_paths()
+                .filter_map(|p| p.canonicalize().ok()),
+        );
         keep
     }
 
@@ -3205,6 +3276,9 @@ mod stale_reference_tests;
 
 #[cfg(test)]
 mod save_as_tests;
+
+#[cfg(test)]
+mod samples_choice_tests;
 
 /// A CLAP plugin's full `clap.state` round-trips through a project, with
 /// real plugin binaries: Vital (a third-party synth, skipped where it
