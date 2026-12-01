@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
+use crate::one_shot::WorkerThread;
+
 /// Buffers by key, each with the device rate it was resampled to: a lookup at another rate
 /// misses, so a rate change decodes again.
 pub(crate) struct DecodedAudioCache<K> {
@@ -116,8 +118,7 @@ pub(crate) struct Decoded {
 }
 
 struct Live {
-    tx: Sender<Request>,
-    rx: Receiver<Decoded>,
+    worker: WorkerThread<Request, Decoded>,
     /// Set after every send: a running full render looks at it to see whether to yield.
     new_request: Arc<AtomicBool>,
 }
@@ -130,6 +131,8 @@ struct Live {
 pub(crate) struct ClipDecodeWorker {
     ctx: Option<egui::Context>,
     live: Option<Live>,
+    /// Replies read off a thread that died, handed out by the next `poll`.
+    backlog: Vec<Decoded>,
     hook: Arc<hook::Hook>,
 }
 
@@ -152,16 +155,27 @@ impl ClipDecodeWorker {
     pub(crate) fn want(&mut self, keys: Vec<WantedKey>) {
         let ctx = self.ctx.clone();
         let hook = self.hook.clone();
+        // The caller sends the whole wanted set each time, so a new thread loses nothing.
+        if self.live.as_ref().is_some_and(|l| l.worker.is_dead()) {
+            eprintln!("clip decode: the decode thread died, starting a new one");
+            self.backlog.extend(
+                self.live
+                    .take()
+                    .into_iter()
+                    .flat_map(|l| l.worker.replies()),
+            );
+        }
         let live = self.live.get_or_insert_with(|| spawn(ctx, hook));
-        let _ = live.tx.send(Request::Wanted { keys });
+        live.worker.send(Request::Wanted { keys });
         live.new_request.store(true, Ordering::Release);
     }
 
     /// Every reply that arrived since the last call.
     pub(crate) fn poll(&mut self) -> Vec<Decoded> {
-        self.live
-            .as_ref()
-            .map_or_else(Vec::new, |live| live.rx.try_iter().collect())
+        let fresh = self.live.as_ref().map(|live| live.worker.replies());
+        let mut got = std::mem::take(&mut self.backlog);
+        got.extend(fresh.into_iter().flatten());
+        got
     }
 }
 
@@ -466,20 +480,13 @@ fn worker_loop(
 }
 
 fn spawn(ctx: Option<egui::Context>, hook: Arc<hook::Hook>) -> Live {
-    let (req_tx, req_rx) = std::sync::mpsc::channel::<Request>();
-    let (reply_tx, reply_rx) = std::sync::mpsc::channel::<Decoded>();
     let new_request = Arc::new(AtomicBool::new(false));
     let flag = new_request.clone();
-    // no settings on this thread: decodes the files it is sent
-    let spawned = std::thread::Builder::new()
-        .name("clip-decode".into())
-        .spawn(move || worker_loop(req_rx, reply_tx, ctx, flag, hook));
-    if spawned.is_err() {
-        eprintln!("clip decode: failed to spawn the decode thread");
-    }
+    let worker = WorkerThread::spawn("clip-decode", move |req_rx, reply_tx| {
+        worker_loop(req_rx, reply_tx, ctx, flag, hook)
+    });
     Live {
-        tx: req_tx,
-        rx: reply_rx,
+        worker,
         new_request,
     }
 }
@@ -675,6 +682,22 @@ mod tests {
             DecodeResult::Superseded => panic!("superseded"),
             DecodeResult::Err(e) => panic!("{e}"),
         }
+    }
+
+    #[test]
+    fn a_decode_worker_that_died_is_restarted_on_the_next_request() {
+        let wav = TempWav::new("died", 4_800);
+        let mut worker = ClipDecodeWorker::default();
+        let dead = WorkerThread::spawn("decode_test_dead", |_, _| {});
+        while !dead.is_dead() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        worker.live = Some(Live {
+            worker: dead,
+            new_request: Arc::new(AtomicBool::new(false)),
+        });
+        worker.want(vec![wanted(1, crate::clip_mix::ratio_q(1.5), &wav)]);
+        assert_eq!(replies(&mut worker, 2).len(), 2);
     }
 
     #[test]

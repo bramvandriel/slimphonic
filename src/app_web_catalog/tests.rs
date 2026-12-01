@@ -215,7 +215,7 @@ fn a_refusal_is_a_failed_job_and_sends_nothing() {
 }
 
 #[test]
-fn a_dead_worker_fails_its_job_and_the_next_one_runs() {
+fn the_catalogue_worker_that_died_is_restarted_on_the_next_request() {
     let rig = Rig::with_plugin();
     let catalog = rig.catalog(|_| {});
     let mut worker = WebCatalogWorker::new();

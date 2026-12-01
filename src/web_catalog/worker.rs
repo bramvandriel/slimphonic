@@ -10,9 +10,8 @@ use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::install::{self, InstallError, PlannedInstall, Record, Step, UninstallOutcome};
@@ -20,6 +19,7 @@ use super::manifest::Snapshot;
 use super::refresh::{self, Outcome, RefreshSource};
 use super::tools::ToolCtx;
 use super::{github, images};
+use crate::one_shot::WorkerThread;
 
 /// How long `Drop` waits for a cancelled job to wind down before it lets the thread go.
 const DROP_JOIN_LIMIT: Duration = Duration::from_millis(1500);
@@ -163,12 +163,6 @@ struct Job {
     cancel: Arc<AtomicBool>,
 }
 
-struct Live {
-    handle: JoinHandle<()>,
-    jobs: Sender<Job>,
-    replies: Receiver<Reply>,
-}
-
 struct Pending {
     lane: Lane,
     catalog_id: String,
@@ -178,7 +172,7 @@ struct Pending {
 type Cancels = HashMap<(Lane, String), Arc<AtomicBool>>;
 
 pub(crate) struct WebCatalogWorker {
-    live: Option<Live>,
+    live: Option<WorkerThread<Job, Reply>>,
     cancels: Cancels,
     /// Jobs sent whose final reply has not been read yet: what a dead thread leaves unanswered.
     pending: Vec<Pending>,
@@ -213,13 +207,12 @@ impl WebCatalogWorker {
                 uninstall: request.is_uninstall(),
             });
         }
-        let live = self.live.get_or_insert_with(spawn);
-        if live.jobs.send(Job { request, cancel }).is_err() {
+        let live = self
+            .live
+            .get_or_insert_with(|| WorkerThread::spawn("web-catalog", run));
+        if !live.send(Job { request, cancel }) {
             // The thread ended between the check and the send.
-            if let Some(live) = self.live.take() {
-                let _ = live.handle.join();
-                self.fail_everything(live.replies);
-            }
+            self.bury();
         }
     }
 
@@ -240,24 +233,25 @@ impl WebCatalogWorker {
     fn reap_if_dead(&mut self) {
         let Some(live) = &self.live else { return };
         // Asked before draining: everything a finished thread sent is then already queued.
-        let dead = live.handle.is_finished();
-        while let Ok(reply) = live.replies.try_recv() {
-            Self::note(&mut self.pending, &mut self.cancels, &reply);
-            self.backlog.push(reply);
-        }
-        if dead {
-            if let Some(live) = self.live.take() {
-                let _ = live.handle.join();
-                self.fail_everything(live.replies);
-            }
+        if live.is_dead() {
+            self.bury();
+        } else {
+            self.absorb_replies();
         }
     }
 
-    fn fail_everything(&mut self, replies: Receiver<Reply>) {
-        while let Ok(reply) = replies.try_recv() {
+    fn absorb_replies(&mut self) {
+        let Some(live) = &self.live else { return };
+        for reply in live.replies() {
             Self::note(&mut self.pending, &mut self.cancels, &reply);
             self.backlog.push(reply);
         }
+    }
+
+    /// Reads the last replies of a thread that is gone, drops it and fails what it held.
+    fn bury(&mut self) {
+        self.absorb_replies();
+        self.live = None;
         self.backlog.push(Reply::Died);
         for job in std::mem::take(&mut self.pending) {
             self.cancels.remove(&(job.lane, job.catalog_id.clone()));
@@ -297,35 +291,14 @@ impl Drop for WebCatalogWorker {
             flag.store(true, Ordering::Relaxed);
         }
         let Some(live) = self.live.take() else { return };
-        let _ = live.jobs.send(Job {
+        let _ = live.send(Job {
             request: Request::Shutdown,
             cancel: Arc::new(AtomicBool::new(true)),
         });
         let deadline = Instant::now() + DROP_JOIN_LIMIT;
-        while !live.handle.is_finished() && Instant::now() < deadline {
+        while !live.is_dead() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        if live.handle.is_finished() {
-            let _ = live.handle.join();
-        }
-    }
-}
-
-fn spawn() -> Live {
-    let (jobs, job_rx) = channel::<Job>();
-    let (reply_tx, replies) = channel::<Reply>();
-    let root = crate::settings::inherit_test_root();
-    let handle = std::thread::Builder::new()
-        .name("web-catalog".into())
-        .spawn(move || {
-            root.apply();
-            run(job_rx, reply_tx)
-        })
-        .expect("spawning the web-catalog thread");
-    Live {
-        handle,
-        jobs,
-        replies,
     }
 }
 
