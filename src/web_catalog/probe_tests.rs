@@ -169,6 +169,59 @@ fn the_quarantine_marker_round_trips() {
     assert!(q.pending().is_empty());
 }
 
+fn marker_files(q_dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(q_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_quarantine_marker_is_named_by_a_hash_that_never_changes() {
+    let dir = temp_dir("marker_name").join("quarantine");
+    let q = Quarantine::new(dir.clone());
+    std::mem::forget(q.arm(Path::new("/home/x/.clap/Some Plugin.clap")).unwrap());
+    assert_eq!(
+        marker_files(&dir),
+        vec!["Some_Plugin.clap-467ff9025611245b.json"]
+    );
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+#[test]
+fn a_marker_from_a_previous_run_is_found_reported_and_released() {
+    let dir = temp_dir("marker_restart").join("quarantine");
+    let a = PathBuf::from("/home/x/.clap/Some Plugin.clap");
+    std::mem::forget(Quarantine::new(dir.clone()).arm(&a).unwrap());
+
+    let q = Quarantine::new(dir.clone());
+    assert_eq!(q.unreported(), vec![a.clone()]);
+    q.mark_reported(std::slice::from_ref(&a));
+    assert!(Quarantine::new(dir.clone()).unreported().is_empty());
+    assert_eq!(Quarantine::new(dir.clone()).pending(), vec![a.clone()]);
+    Quarantine::new(dir.clone()).clear(&a);
+    assert!(q.pending().is_empty());
+    assert!(marker_files(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+#[test]
+fn a_marker_under_an_old_style_name_is_dropped_not_kept_forever() {
+    let dir = temp_dir("marker_old").join("quarantine");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = dir.join("Old.clap-0123456789abcdef.json");
+    std::fs::write(&old, r#"{"path":"/home/x/.clap/Old.clap","written_at":1}"#).unwrap();
+    let q = Quarantine::new(dir.clone());
+    assert!(q.pending().is_empty());
+    assert!(q.unreported().is_empty());
+    assert!(q.pending_editors().is_empty());
+    assert!(!old.exists(), "an unreleasable marker is deleted");
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
 #[test]
 fn display_texts_are_status_bar_ready() {
     assert_eq!(

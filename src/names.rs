@@ -23,6 +23,13 @@ pub(crate) const RESERVED_STEMS: [&str; 22] = [
 /// Suffixes `make_unique_name` tries, in order.
 const NAME_SUFFIXES: &str = "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+/// FNV-1a: a hash that does not change with the toolchain, for names that persist on disk.
+pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
 /// The stem of a file named after `name` (a track, a clip, a song): safe on every OS, so
 /// "AC/DC" gives "AC_DC" and "../x" gives "_x".
 pub(crate) fn file_stem(name: &str) -> String {

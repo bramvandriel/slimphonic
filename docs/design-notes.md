@@ -3441,3 +3441,12 @@ that a plain click, a Browser drop and a Paint drag all go through.
   piano roll's cut press runs through egui's drag response and its paint run lives in its own
   `DragState`, so a shared input handler or a `PaintStroke` widget would have added code, not
   removed it.
+
+## Slim Stereo Imager (Bram 2026-11-30, `plans/20261130.SlimStereoImager.md` v6.1)
+
+Shipped: a bundled CLAP effect and its panel (`ui/stereo_imager_ui.rs`, readouts in `stereo_imager_ui/readouts.rs`).
+
+- **D1** the name is Slim Stereo Imager. **D2** two panes: Basic (Width, Swap L/R, Polarity per channel, Pan) with no latency and no filtering. **D3** no Bass Mono in Basic: Width of the lowest band at 0 % covers it. **D4** Advanced always there: Mid and Side gain, Solo, vectorscope, bands, Dual pan, Rotation, a delay per channel, Stereoize. **D5** three bands, split on `crates/crossover`, no new crossover code. **D6** no on/off switches: every default keeps the signal, moving a control turns its stage on (the bands release one second after all three widths are back at 100 %).
+- The pan law moved into `crates/stereo` and the Mixer, the EQ, the Piano and the Triadic Synth call it there; Stereoize's smear is `delay_line::SchroederAllpass`.
+- Left over: the knob rows' grid, Pan L / Pan R arcs at rest, the Delay's sample count in the hover (plan item; the panel's hover now gives it), the tap read only by the panel.
+- Benchmark 2026-12-01 (balanced profile, per block): still 1.73 us, basic 7.09, everything 18.53, moving 46.49.

@@ -40,10 +40,7 @@ impl<const N: usize> OnceSet<N> {
 
 /// FNV-1a, never 0 (an empty slot).
 fn key_hash(key: &[u8]) -> u64 {
-    let hash = key.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-    });
-    hash.max(1)
+    crate::names::fnv1a(key).max(1)
 }
 
 /// How many distinct callbacks one plugin instance is warned about.

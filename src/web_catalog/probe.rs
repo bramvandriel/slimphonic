@@ -10,7 +10,6 @@
 //! a marker file behind while the load runs, so a crash there is found at the next start-up.
 
 use std::fmt;
-use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -249,8 +248,6 @@ impl Quarantine {
     }
 
     fn marker_for(&self, path: &Path, kind: MarkerKind) -> PathBuf {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        path.hash(&mut hasher);
         let name: String = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -267,7 +264,7 @@ impl Quarantine {
             .collect();
         self.dir.join(format!(
             "{name}-{:016x}{}.json",
-            hasher.finish(),
+            crate::names::fnv1a(path.as_os_str().as_encoded_bytes()),
             kind.file_infix()
         ))
     }
@@ -341,14 +338,33 @@ impl Quarantine {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return Vec::new();
         };
-        let mut found: Vec<PathBuf> = entries
-            .flatten()
-            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
-            .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
-            .filter(|doc| doc["kind"].as_str().unwrap_or(MarkerKind::Load.name()) == kind.name())
-            .filter(|doc| wanted(doc))
-            .filter_map(|doc| doc["path"].as_str().map(PathBuf::from))
-            .collect();
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            let Some(doc) = std::fs::read_to_string(entry.path())
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            else {
+                continue;
+            };
+            let marker_kind = doc["kind"].as_str().unwrap_or(MarkerKind::Load.name());
+            let Some(path) = doc["path"].as_str().map(PathBuf::from) else {
+                continue;
+            };
+            let this_kind = if marker_kind == MarkerKind::Editor.name() {
+                MarkerKind::Editor
+            } else {
+                MarkerKind::Load
+            };
+            // A marker under a name this build would not give it could never be released
+            // by name: it goes.
+            if entry.path() != self.marker_for(&path, this_kind) {
+                let _ = std::fs::remove_file(entry.path());
+                continue;
+            }
+            if marker_kind == kind.name() && wanted(&doc) {
+                found.push(path);
+            }
+        }
         found.sort();
         found
     }
