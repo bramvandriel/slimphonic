@@ -1,8 +1,6 @@
-//! The Stereo Imager's three readouts: the correlation bar and the "Mono input" mark in the Basic
-//! pane, the vectorscope in the Advanced pane. The maths is pure (`Correlation`, `MonoInput`,
-//! `scope_point`) and counts AUDIO time from the tap's frame stamps, never GUI frames, so it
-//! reads the same at any frame rate; `Readouts` is the per-slot state that feeds them from the
-//! plugin's stereo spectrum tap, once per GUI frame.
+//! The Stereo Imager's readouts: the correlation bar and "Mono input" mark (Basic pane) and the
+//! vectorscope (Advanced pane). The maths counts AUDIO time from the tap's frame stamps, never
+//! GUI frames, so it reads the same at any frame rate.
 
 use std::sync::{Arc, Mutex};
 
@@ -41,17 +39,11 @@ const TRACK_HEIGHT: f32 = 2.0;
 const DIMMED: f32 = 0.4;
 
 fn mean_square(samples: &[f32]) -> f64 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    samples
-        .iter()
-        .map(|&s| f64::from(s) * f64::from(s))
-        .sum::<f64>()
-        / samples.len() as f64
+    // An empty slice gives NaN, which no threshold below accepts.
+    samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / samples.len() as f64
 }
 
-/// The correlation of left and right over about the last 300 ms: exponentially decaying sums.
+/// Left against right over about 300 ms: exponentially decaying sums.
 #[derive(Default)]
 pub(super) struct Correlation {
     ll: f64,
@@ -67,9 +59,9 @@ impl Correlation {
     pub(super) fn push(&mut self, left: &[f32], right: &[f32], elapsed: u64, sample_rate: u32) {
         let tau = CORRELATION_SECONDS * f64::from(sample_rate);
         let decay = (-(elapsed as f64) / tau).exp();
-        self.ll *= decay;
-        self.rr *= decay;
-        self.lr *= decay;
+        for sum in [&mut self.ll, &mut self.rr, &mut self.lr] {
+            *sum *= decay;
+        }
         for (&l, &r) in left.iter().zip(right) {
             let (l, r) = (f64::from(l), f64::from(r));
             self.ll += l * l;
@@ -110,7 +102,7 @@ impl MonoInput {
     }
 }
 
-/// A vectorscope's point for a frame: mono is a vertical line, a hard-left signal leans left.
+/// A frame's vectorscope point: mono is a vertical line, hard left leans left.
 pub(super) fn scope_point(left: f32, right: f32) -> (f32, f32) {
     let root_half = std::f32::consts::FRAC_1_SQRT_2;
     ((right - left) * root_half, (left + right) * root_half)
@@ -127,8 +119,7 @@ pub(super) struct Readouts {
 }
 
 impl Readouts {
-    /// Reads what the tap gathered since the last call (at most `READ_CAP` frames); true when
-    /// audible audio arrived, so the panel asks for another frame.
+    /// Reads the tap since the last call; true when audible audio arrived.
     fn advance(&mut self, tap: &SpectrumTap, sample_rate: u32) -> bool {
         let slice = tap.read_since(self.last_stamp.unwrap_or(0), READ_CAP);
         let Some(stereo) = &slice.stereo else {
@@ -143,8 +134,7 @@ impl Readouts {
         if n == 0 {
             return false;
         }
-        // The input's mid and side cover the latest `n` frames: the same span, give or take
-        // the block that landed between the two reads, which a level judgement does not feel.
+        // The input's mid and side cover the latest `n` frames, give or take a block.
         let (mut mid, mut side) = (vec![0.0; n], vec![0.0; n]);
         let got = tap
             .copy_latest_mid_side(Some(&mut mid), None, Some(&mut side), None)
@@ -173,15 +163,9 @@ impl Readouts {
         }
         true
     }
-
-    /// The scope's display gain: loud material fits, quiet material is scaled up.
-    fn scope_gain(&self) -> f32 {
-        0.92 / self.scope_peak.max(self.ring.peak()).max(SCOPE_MIN_PEAK)
-    }
 }
 
-/// The slot's `Readouts` advanced by one read of its tap, shared out of egui memory; asks for
-/// another frame only while audible audio arrives.
+/// The slot's `Readouts` advanced by one tap read; repaints only while audible audio arrives.
 pub(super) fn advance_readouts(
     ui: &egui::Ui,
     salt: usize,
@@ -202,8 +186,15 @@ pub(super) fn advance_readouts(
 
 /// Draws the three readouts into the places `Panes` names.
 pub(super) fn draw_readouts(ui: &mut egui::Ui, panes: &Panes, readouts: &Readouts, salt: usize) {
-    draw_correlation(ui, panes.correlation, &readouts.correlation, salt);
-    draw_scope(ui, panes.scope, readouts, salt);
+    draw_correlation(ui, panes.correlation, &readouts.correlation);
+    draw_scope(ui, panes.scope, readouts);
+    for (rect, name, help) in [
+        (panes.correlation, "correlation_bar", CORRELATION_HELP),
+        (panes.scope, "vectorscope", SCOPE_HELP),
+    ] {
+        ui.interact(rect, egui::Id::new((salt, name)), egui::Sense::hover())
+            .on_hover_text(help);
+    }
     if readouts.mono.raised {
         let size = callout_size(ui, CalloutKind::Warning);
         let at = egui::pos2(panes.basic.right() - size.x - 4.0, panes.basic.top() + 4.0);
@@ -215,11 +206,9 @@ pub(super) fn draw_readouts(ui: &mut egui::Ui, panes: &Panes, readouts: &Readout
 }
 
 /// A thin track from -1 to +1 with ticks at the ends and the centre, a fill from the centre to
-/// the marker and the marker itself; dimmed while a side is silent.
-fn draw_correlation(ui: &mut egui::Ui, strip: egui::Rect, c: &Correlation, salt: usize) {
-    let visuals = ui.visuals();
+/// the marker, dimmed while a side is silent.
+fn draw_correlation(ui: &mut egui::Ui, strip: egui::Rect, c: &Correlation) {
     let grey = crate::theme::palette().selection_stroke;
-    let (track, tick) = (visuals.extreme_bg_color, visuals.weak_text_color());
     let fade = |color: egui::Color32| {
         if c.active {
             color
@@ -230,55 +219,40 @@ fn draw_correlation(ui: &mut egui::Ui, strip: egui::Rect, c: &Correlation, salt:
     let painter = ui.painter_at(strip);
     let (left, right) = (strip.left() + MARKER_SIZE.x, strip.right() - MARKER_SIZE.x);
     let middle = strip.center();
-    let track_rect = egui::Rect::from_min_max(
-        egui::pos2(left, middle.y - TRACK_HEIGHT / 2.0),
-        egui::pos2(right, middle.y + TRACK_HEIGHT / 2.0),
+    let track = egui::Rect::from_x_y_ranges(
+        left..=right,
+        middle.y - TRACK_HEIGHT / 2.0..=middle.y + TRACK_HEIGHT / 2.0,
     );
-    painter.rect_filled(track_rect, 0.0, track);
+    painter.rect_filled(track, 0.0, ui.visuals().extreme_bg_color);
+    let tick = ui.visuals().weak_text_color().gamma_multiply(DIMMED);
     for x in [left, middle.x, right] {
         // line, not a border: a tick on the correlation track
-        painter.line_segment(
-            [
-                egui::pos2(x, middle.y - strip.height() / 2.0),
-                egui::pos2(x, middle.y + strip.height() / 2.0),
-            ],
-            egui::Stroke::new(1.0_f32, tick.gamma_multiply(DIMMED)),
-        );
+        painter.vline(x, strip.y_range(), egui::Stroke::new(1.0_f32, tick));
     }
     let x = middle.x + c.value * (right - left) / 2.0;
-    painter.rect_filled(
-        egui::Rect::from_x_y_ranges(x.min(middle.x)..=x.max(middle.x), track_rect.y_range()),
-        0.0,
-        fade(grey.gamma_multiply(0.5)),
-    );
-    painter.rect_filled(
-        egui::Rect::from_center_size(egui::pos2(x, middle.y), MARKER_SIZE),
-        0.0,
-        fade(grey),
-    );
-    ui.interact(
-        strip,
-        egui::Id::new((salt, "correlation_bar")),
-        egui::Sense::hover(),
-    )
-    .on_hover_text(CORRELATION_HELP);
+    let fill = egui::Rect::from_x_y_ranges(x.min(middle.x)..=x.max(middle.x), track.y_range());
+    painter.rect_filled(fill, 0.0, fade(grey.gamma_multiply(0.5)));
+    let marker = egui::Rect::from_center_size(egui::pos2(x, middle.y), MARKER_SIZE);
+    painter.rect_filled(marker, 0.0, fade(grey));
 }
 
 /// The output as a phosphor XY trace over the faint left and right axes.
-fn draw_scope(ui: &mut egui::Ui, rect: egui::Rect, readouts: &Readouts, salt: usize) {
+fn draw_scope(ui: &mut egui::Ui, rect: egui::Rect, readouts: &Readouts) {
     let grey = crate::theme::palette().selection_stroke;
     let painter = ui.painter_at(rect);
     let inner = rect.shrink(6.0);
     let axis = egui::Stroke::new(1.0_f32, grey.gamma_multiply(0.15));
-    // line, not a border: the left and right axes of the vectorscope
-    painter.line_segment([inner.left_top(), inner.right_bottom()], axis);
-    // line, not a border: the left and right axes of the vectorscope
-    painter.line_segment([inner.left_bottom(), inner.right_top()], axis);
-    paint_phosphor_xy(&painter, rect, &readouts.ring, readouts.scope_gain(), grey);
-    ui.interact(
-        rect,
-        egui::Id::new((salt, "vectorscope")),
-        egui::Sense::hover(),
-    )
-    .on_hover_text(SCOPE_HELP);
+    for (from, to) in [
+        (inner.left_top(), inner.right_bottom()),
+        (inner.left_bottom(), inner.right_top()),
+    ] {
+        // line, not a border: the left and right axes of the vectorscope
+        painter.line_segment([from, to], axis);
+    }
+    // Display gain: loud material fits, quiet material is scaled up.
+    let peak = readouts
+        .scope_peak
+        .max(readouts.ring.peak())
+        .max(SCOPE_MIN_PEAK);
+    paint_phosphor_xy(&painter, rect, &readouts.ring, 0.92 / peak, grey);
 }

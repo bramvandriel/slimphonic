@@ -2,11 +2,9 @@
 //! the Swap L/R and polarity pills, a reserved strip for the correlation bar) and Advanced (a
 //! reserved square for the vectorscope beside three rows of medium knobs and the Solo pills).
 //! Neither pane has a switch: every control is always live. Like the Chorus's it reads and
-//! writes the slot's controls through the shared knob and pill calls (every edit is a parameter
-//! edit), looks them up by name and shares one pane height, found with probe passes drawn
-//! against `probe_controls` so a measurement never writes a real control. The window sizes off
-//! `measure_panel_size`. The readouts (correlation bar, "Mono input", vectorscope) draw into
-//! the places `draw_panes` reserves and returns (`readouts.rs`).
+//! writes the slot's controls through the shared knob and pill calls, looks them up by name and
+//! shares one pane height, found by drawing against `probe_controls` so a measurement never
+//! writes a real control. The readouts (`readouts.rs`) draw into the places `draw_panes` returns.
 
 use std::sync::Arc;
 
@@ -19,9 +17,9 @@ use super::panel_probe::{
     invisible_probe, probe_controls_from, PerScale, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
 use super::widgets::{
-    control_pills, indexed_pills, knob_column, knob_control_ui, l_knob_column_width,
-    pan_knob_control_ui, panel_scroll_area, pill_width_tight, text_width, titled_pane, toggle_pill,
-    KnobFormat, KnobSize, PillSpec, PANEL_ROW_GAP, PILL_SPACING,
+    control_pills, db_format, indexed_pills, knob_column, knob_control_ui, l_knob_column_width,
+    ms_format, pan_knob_control_ui, panel_scroll_area, pill_width_tight, text_width, titled_pane,
+    toggle_pill, KnobFormat, KnobSize, PillSpec, PANEL_ROW_GAP, PERCENT_FORMAT, PILL_SPACING,
 };
 use crate::effects;
 
@@ -37,183 +35,76 @@ const COLUMN_PADDING: f32 = 8.0;
 
 const SOLO_LABELS: [&str; 5] = ["Off", "Mid", "Side", "Left", "Right"];
 const SOLO_HELP: &str = "Solo: listen to one part; ignored when exporting.";
-/// The Basic pane's pills: parameter (also the label unless it differs), label, hover.
-const BASIC_PILLS: [(&str, &str, &str); 3] = [
-    (
-        "Swap L/R",
-        "Swap L/R",
-        "Swap L/R: exchanges the left and right channels.",
-    ),
-    (
-        "\u{d8} L",
-        "\u{d8} L",
-        "Inverts the polarity of the left channel.",
-    ),
-    (
-        "\u{d8} R",
-        "\u{d8} R",
-        "Inverts the polarity of the right channel.",
-    ),
+/// The Basic pane's pills: parameter (also the label) and hover.
+const BASIC_PILLS: [(&str, &str); 3] = [
+    ("Swap L/R", "Exchanges the left and right channels."),
+    ("\u{d8} L", "Inverts the polarity of the left channel."),
+    ("\u{d8} R", "Inverts the polarity of the right channel."),
 ];
 
-/// A knob: the parameter (its label too), how it reads, whether its arc grows from the middle,
-/// and its hover.
-#[derive(Clone, Copy)]
-struct Knob {
-    param: &'static str,
-    format: KnobFormat,
-    bipolar: bool,
-    help: &'static str,
-}
+/// A knob: the parameter (its label too), how it reads and its hover. A pan or an angle draws
+/// its arc from the middle.
+type KnobSpec = (&'static str, KnobFormat, &'static str);
 
-const fn knob(param: &'static str, format: KnobFormat, bipolar: bool, help: &'static str) -> Knob {
-    Knob {
-        param,
-        format,
-        bipolar,
-        help,
-    }
-}
-
-fn percent_text(value: f32) -> String {
-    format!("{value:.0} %")
-}
-fn pan_text(value: f32) -> String {
-    match value.round() as i32 {
-        0 => "C".to_string(),
-        n if n < 0 => format!("L{}", -n),
-        n => format!("R{n}"),
-    }
-}
-fn db_text(value: f32) -> String {
-    format!("{value:+.1} dB")
-}
-fn degrees_text(value: f32) -> String {
-    format!("{value:+.0}\u{b0}")
-}
-fn plain_number(value: f32) -> String {
-    format!("{value:.1}")
-}
-fn typed_number(value: f32) -> f32 {
-    value
-}
-const fn mapped(show: fn(f32) -> String) -> KnobFormat {
-    KnobFormat::Mapped {
-        show,
-        number: plain_number,
-        from_number: typed_number,
-    }
-}
-const PERCENT: KnobFormat = mapped(percent_text);
-const PAN: KnobFormat = mapped(pan_text);
-const DB: KnobFormat = mapped(db_text);
-const DEGREES: KnobFormat = mapped(degrees_text);
-const MS: KnobFormat = KnobFormat::Raw {
-    decimals: 1,
-    suffix: " ms",
+const PAN_FORMAT: KnobFormat = KnobFormat::Pan {
+    centre: 0.0,
+    half_range: 100.0,
 };
+const DEGREES: KnobFormat = KnobFormat::Raw {
+    decimals: 0,
+    suffix: "\u{b0}",
+};
+const DB: KnobFormat = db_format(1);
+const MS: KnobFormat = ms_format(1);
 
-const WIDTH_HELP: &str = "Width: 0 % is mono, 100 % unchanged, 200 % doubles the side signal.";
-const BASIC_KNOBS: [Knob; 2] = [
-    knob("Width", PERCENT, false, WIDTH_HELP),
-    knob(
+const BASIC_KNOBS: [KnobSpec; 2] = [
+    (
+        "Width",
+        PERCENT_FORMAT,
+        "0 % is mono, 100 % unchanged, 200 % doubles the side signal.",
+    ),
+    (
         "Pan",
-        PAN,
-        true,
-        "Pan: moves the whole image; a centred sound gets up to 6 dB louder on one side at full \
-         pan, so lower Output if it clips.",
+        PAN_FORMAT,
+        "Moves the whole image; at full pan a centred sound is up to 6 dB louder on one side.",
     ),
 ];
 
-const ADVANCED_ROWS: [&[Knob]; 3] = [
+const ADVANCED_ROWS: [&[KnobSpec]; 3] = [
     &[
-        knob(
-            "Mid gain",
-            DB,
-            false,
-            "Mid gain: level of what both channels share, the centre.",
-        ),
-        knob(
+        ("Mid gain", DB, "Level of what both channels share, the centre."),
+        (
             "Side gain",
             DB,
-            false,
-            "Side gain: level of what differs between the channels; multiplies with Width.",
+            "Level of what differs between the channels; multiplies with Width.",
         ),
-        knob(
-            "Rotation",
-            DEGREES,
-            true,
-            "Rotation: turns the image; overlaps Pan but keeps centred sounds at constant power.",
-        ),
-        knob(
-            "Output",
-            DB,
-            false,
-            "Output: the level after every stage.",
-        ),
+        ("Rotation", DEGREES, "Turns the image, keeping centred sounds at constant power."),
+        ("Output", DB, "Level after every stage."),
     ],
     &[
-        knob(
-            "Pan L",
-            PAN,
-            true,
-            "Pan L: where the left input channel sits; reversed edges swap the channels.",
-        ),
-        knob(
-            "Pan R",
-            PAN,
-            true,
-            "Pan R: where the right input channel sits; reversed edges swap the channels.",
-        ),
-        knob(
-            "Delay L",
-            MS,
-            false,
-            "Delay L: delays the left channel; shifting one side sounds wide but thins out in mono.",
-        ),
-        knob(
-            "Delay R",
-            MS,
-            false,
-            "Delay R: delays the right channel; shifting one side sounds wide but thins out in mono.",
-        ),
+        ("Pan L", PAN_FORMAT, "Where the left input channel sits."),
+        ("Pan R", PAN_FORMAT, "Where the right input channel sits."),
+        ("Delay L", MS, "Delays the left channel; one side late sounds wide but thins out in mono."),
+        ("Delay R", MS, "Delays the right channel; one side late sounds wide but thins out in mono."),
     ],
     &[
-        knob(
-            "Low width",
-            PERCENT,
-            false,
-            "Low width: width of the low band; using the bands turns the phase around the two split frequencies.",
-        ),
-        knob(
-            "Mid width",
-            PERCENT,
-            false,
-            "Mid width: width of the mid band; using the bands turns the phase around the two split frequencies.",
-        ),
-        knob(
-            "High width",
-            PERCENT,
-            false,
-            "High width: width of the high band; using the bands turns the phase around the two split frequencies.",
-        ),
-        knob(
+        ("Low width", PERCENT_FORMAT, "Width of the low band."),
+        ("Mid width", PERCENT_FORMAT, "Width of the mid band."),
+        ("High width", PERCENT_FORMAT, "Width of the high band."),
+        (
             "Low split",
             KnobFormat::Frequency,
-            false,
-            "Low split: where the low band ends and the mid band starts.",
+            "Where the low band ends and the mid band starts. Using the bands turns the phase around the two split frequencies.",
         ),
-        knob(
+        (
             "High split",
             KnobFormat::Frequency,
-            false,
-            "High split: where the mid band ends and the high band starts.",
+            "Where the mid band ends and the high band starts.",
         ),
-        knob(
+        (
             "Stereoize",
-            PERCENT,
-            false,
-            "Stereoize: makes a mono sound stereo; the mono sum is unchanged, each channel alone is coloured.",
+            PERCENT_FORMAT,
+            "Makes a mono sound stereo; the mono sum is unchanged.",
         ),
     ],
 ];
@@ -257,37 +148,19 @@ fn draw_panel_contents(
     tap: Option<&Arc<effects::SpectrumTap>>,
 ) -> (egui::Vec2, Panes) {
     ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
-    let probe_c = probe_controls();
-    let probe_salt = salt.wrapping_add(PROBE_SALT);
-    // The scope is as tall as the controls beside it, which only the pane's own spacing knows:
-    // draw the panes once without it to measure them.
-    let side = {
-        let mut probe = invisible_probe(ui, "stereo_imager_group_probe");
-        draw_panes(
-            &mut probe,
-            &probe_c,
-            probe_salt,
-            sample_rate,
-            0.0,
-            0.0,
-            None,
-        )
-        .controls
-        .height()
-    };
-    let height = {
-        let mut probe = invisible_probe(ui, "stereo_imager_panes_probe");
-        let panes = draw_panes(
-            &mut probe,
-            &probe_c,
-            probe_salt.wrapping_add(1),
-            sample_rate,
-            side,
-            0.0,
-            None,
-        );
-        panes.basic.height().max(panes.advanced.height())
-    };
+    // One invisible pass finds the scope's side (the controls' height, which only the pane's own
+    // spacing knows) and the shared pane height.
+    let probe = draw_panes(
+        &mut invisible_probe(ui, "stereo_imager_probe"),
+        &probe_controls(),
+        salt.wrapping_add(PROBE_SALT),
+        sample_rate,
+        0.0,
+        0.0,
+        None,
+    );
+    let side = probe.controls.height();
+    let height = probe.basic.height().max(probe.advanced.height());
     let shared = tap.map(|tap| advance_readouts(ui, salt, tap, sample_rate));
     let drawn = panel_scroll_area().show(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
@@ -326,34 +199,38 @@ fn draw_panes(
     .inner
 }
 
-/// One medium or large knob under its label, `width` wide, hover `help`; with a time format the
-/// hover also says how many samples the value is.
+/// One medium or large knob under its label, `width` wide; a delay's hover also gives the
+/// samples.
 fn draw_knob(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     (salt, sample_rate): (usize, u32),
-    spec: &Knob,
+    &(param, format, help): &KnobSpec,
     (size, width): (KnobSize, f32),
 ) {
-    let Some(ctrl) = find(c, spec.param) else {
+    let Some(ctrl) = find(c, param) else {
         return;
     };
-    let id = egui::Id::new((salt, spec.param));
-    let response = knob_column(ui, spec.param, width, |ui| {
-        if spec.bipolar {
-            pan_knob_control_ui(ui, id, ctrl, size, spec.format)
+    let id = egui::Id::new((salt, param));
+    let response = knob_column(ui, param, width, |ui| {
+        if matches!(
+            format,
+            KnobFormat::Pan { .. }
+                | KnobFormat::Raw {
+                    suffix: "\u{b0}",
+                    ..
+                }
+        ) {
+            pan_knob_control_ui(ui, id, ctrl, size, format)
         } else {
-            knob_control_ui(ui, id, ctrl, size, spec.format)
+            knob_control_ui(ui, id, ctrl, size, format)
         }
     });
-    if matches!(spec.format, KnobFormat::Raw { suffix: " ms", .. }) {
+    if matches!(param, "Delay L" | "Delay R") {
         let samples = (ctrl.value.get() * sample_rate as f32 / 1000.0).round();
-        response.on_hover_text(format!(
-            "{} {samples:.0} samples at {sample_rate} Hz.",
-            spec.help
-        ));
+        response.on_hover_text(format!("{help} {samples:.0} samples at {sample_rate} Hz."));
     } else {
-        response.on_hover_text(spec.help);
+        response.on_hover_text(help);
     }
 }
 
@@ -362,7 +239,7 @@ fn draw_knob_row(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     ids: (usize, u32),
-    knobs: &[Knob],
+    knobs: &[KnobSpec],
     (size, row_width): (KnobSize, f32),
 ) {
     let column = row_width / knobs.len() as f32;
@@ -382,27 +259,23 @@ fn draw_basic_pane(
     salt: usize,
     min_height: f32,
 ) -> (egui::Rect, egui::Rect) {
-    let (pane, strip) = titled_pane(ui, "Basic", min_height, None, |ui| {
-        let labels = BASIC_PILLS.map(|(_, label, _)| label);
+    titled_pane(ui, "Basic", min_height, None, |ui| {
+        let labels = BASIC_PILLS.map(|(param, _)| param);
         let columns = (2.0 * l_knob_column_width() + ui.spacing().item_spacing.x)
             .max(3.0 * pill_width_tight(ui, &labels) + 2.0 * PILL_SPACING);
         draw_knob_row(ui, c, (salt, 0), &BASIC_KNOBS, (KnobSize::L, columns));
         let pill = (columns - 2.0 * PILL_SPACING) / 3.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = PILL_SPACING;
-            for (param, label, help) in BASIC_PILLS {
+            for (param, help) in BASIC_PILLS {
                 if let Some(ctrl) = find(c, param) {
-                    toggle_pill(ui, ctrl, label, pill).on_hover_text(help);
+                    toggle_pill(ui, ctrl, param, pill).on_hover_text(help);
                 }
             }
         });
-        ui.allocate_exact_size(
-            egui::vec2(columns, CORRELATION_STRIP_HEIGHT),
-            egui::Sense::hover(),
-        )
-        .0
-    });
-    (pane, strip)
+        let strip = egui::vec2(columns, CORRELATION_STRIP_HEIGHT);
+        ui.allocate_exact_size(strip, egui::Sense::hover()).0
+    })
 }
 
 /// The three rows of medium knobs and the Solo pills under them: what sits right of the scope.
@@ -416,16 +289,16 @@ fn draw_controls(
     let widest = ADVANCED_ROWS
         .iter()
         .flat_map(|row| row.iter())
-        .map(|k| text_width(ui, k.param, egui::TextStyle::Body))
+        .map(|(param, ..)| text_width(ui, param, egui::TextStyle::Body))
         .fold(0.0, f32::max);
-    let width = ADVANCED_ROWS.iter().map(|r| r.len()).max().unwrap_or(0) as f32
-        * (widest.ceil() + COLUMN_PADDING);
+    let columns = ADVANCED_ROWS.iter().map(|row| row.len()).max().unwrap_or(0) as f32;
+    let width = columns * (widest.ceil() + COLUMN_PADDING);
     ui.vertical(|ui| {
         for row in ADVANCED_ROWS {
             draw_knob_row(ui, c, (salt, sample_rate), row, (KnobSize::M, width));
         }
         if let Some(solo) = find(c, "Solo") {
-            let pill = pill_width_tight(ui, &SOLO_LABELS);
+            let pill = (width - 4.0 * PILL_SPACING) / 5.0;
             let specs: Vec<PillSpec> = indexed_pills(&SOLO_LABELS)
                 .into_iter()
                 .map(|spec| spec.with_hover(SOLO_HELP))

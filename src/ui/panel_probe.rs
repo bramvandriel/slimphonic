@@ -279,7 +279,8 @@ pub(crate) fn find_text(shapes: &[egui::epaint::ClippedShape], text: &str) -> Op
         walk(&s.shape, &mut |shape| {
             if let egui::Shape::Text(t) = shape {
                 if t.galley.text() == text {
-                    found = Some(egui::Rect::from_min_size(t.pos, t.galley.size()));
+                    // A centred label's galley rect starts left of the shape's position.
+                    found = Some(t.galley.rect.translate(t.pos.to_vec2()));
                 }
             }
         });

@@ -1100,8 +1100,7 @@ knobs (Mid gain, Side gain, Rotation, Output; Pan L, Pan R, Delay L, Delay R; Lo
 High width, Low split, High split, Stereoize), each labelled with its parameter's full name so the
 two "Mid" knobs read apart, and the Solo pills (Off, Mid, Side, Left, Right) closing the pane; a
 lit Solo has the ordinary lit look. The square's side comes from drawing the pane once without it
-(the pane's own spacing decides the height). Values read "100 %", "L50 / C / R100", "+3.0 dB",
-"+10°", "5.0 ms" (its hover also gives the samples), the splits as a frequency on a log taper
+(the pane's own spacing decides the height). Values read in the house formats: "100%" (`PERCENT_FORMAT`), "-50 % / 0 % / +100 %" (`KnobFormat::Pan`, one for Pan, Pan L and Pan R; a pan or an angle draws its arc from the middle), "3.0 dB", "10°", "5.0 ms" (its hover also gives the samples), the splits as a frequency on a log taper
 (`tapered_knob_format`). `Panes` returns the places of the readouts; `stereo_imager_ui/readouts.rs` holds their pure maths and the per-slot state (egui memory under the slot's salt), read once per frame from the slot's stereo tap (at most 2048 frames) and repainting only while audible audio arrives. The window is fixed, one
 measured size per display scale (`measure_panel_size`).
 

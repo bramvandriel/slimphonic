@@ -6,7 +6,8 @@
 
 use super::*;
 use crate::param_undo::{GestureInput, ParamUndo};
-use crate::ui::panel_probe::walk;
+use crate::ui::panel_probe::{find_text, walk};
+use crate::ui::widgets::PERCENT_FORMAT;
 
 const SCREEN: egui::Vec2 = egui::vec2(1200.0, 700.0);
 const SAMPLE_RATE: u32 = 48_000;
@@ -81,18 +82,21 @@ impl Rig {
     }
 
     fn text(&self, text: &str) -> egui::Rect {
-        let mut found = None;
+        find_text(&self.shapes, text).unwrap_or_else(|| panic!("{text:?} was not drawn"))
+    }
+
+    /// Whether an accent arc is drawn on the knob under `label`.
+    fn arc_on(&self, label: &str) -> bool {
+        let knob = self.knob_under(label).expand(3.0);
+        let mut found = false;
         for s in &self.shapes {
             walk(&s.shape, &mut |shape| {
-                // A centred label's galley rect is centred on the shape's position.
-                if let egui::Shape::Text(t) = shape {
-                    if t.galley.text() == text {
-                        found = Some(t.galley.rect.translate(t.pos.to_vec2()));
-                    }
+                if let egui::Shape::Path(p) = shape {
+                    found |= p.stroke.width == 2.5 && p.points.iter().all(|at| knob.contains(*at));
                 }
             });
         }
-        found.unwrap_or_else(|| panic!("{text:?} was not drawn"))
+        found
     }
 
     /// The knob face (the black disc) under the label `label`.
@@ -259,19 +263,38 @@ fn the_two_panes_sit_in_one_row_at_one_height() {
 #[test]
 fn each_rows_elements_share_one_vertical_centre() {
     let rig = Rig::new();
-    let centres = |names: &[&str]| -> Vec<f32> {
-        names
-            .iter()
-            .flat_map(|n| [rig.text(n).center().y, rig.knob_under(n).center().y])
-            .collect()
-    };
+    let centres =
+        |names: &[&str]| -> Vec<f32> { names.iter().map(|n| rig.text(n).center().y).collect() };
     let same = |values: Vec<f32>, what: &str| {
         let first = values[0];
         assert!(
-            values.iter().step_by(2).all(|v| (v - first).abs() < 0.5),
+            values.iter().all(|v| (v - first).abs() < 0.5),
             "{what}: {values:?}"
         );
     };
+    let knob_centres = |names: &[&str]| -> Vec<f32> {
+        names.iter().map(|n| rig.knob_under(n).center().y).collect()
+    };
+    same(knob_centres(&["Width", "Pan"]), "large knob faces");
+    same(
+        knob_centres(&["Mid gain", "Side gain", "Rotation", "Output"]),
+        "row 1 faces",
+    );
+    same(
+        knob_centres(&["Pan L", "Pan R", "Delay L", "Delay R"]),
+        "row 2 faces",
+    );
+    same(
+        knob_centres(&[
+            "Low width",
+            "Mid width",
+            "High width",
+            "Low split",
+            "High split",
+            "Stereoize",
+        ]),
+        "row 3 faces",
+    );
     same(centres(&["Width", "Pan"]), "large knobs");
     same(
         centres(&["Mid gain", "Side gain", "Rotation", "Output"]),
@@ -331,16 +354,39 @@ fn the_pills_are_borderless_and_fit_their_labels() {
 
 #[test]
 fn the_value_texts_read_as_specified() {
-    assert_eq!(PERCENT.display(100.0), "100 %");
-    assert_eq!(PERCENT.display(200.0), "200 %");
-    assert_eq!(PAN.display(-50.0), "L50");
-    assert_eq!(PAN.display(0.0), "C");
-    assert_eq!(PAN.display(100.0), "R100");
-    assert_eq!(DB.display(3.0), "+3.0 dB");
-    assert_eq!(DB.display(-6.0), "-6.0 dB");
+    assert_eq!(PERCENT_FORMAT.display(100.0), "100%");
+    assert_eq!(PAN_FORMAT.display(-50.0), "-50 %");
+    assert_eq!(PAN_FORMAT.display(0.0), "0 %");
+    assert_eq!(PAN_FORMAT.display(100.0), "+100 %");
+    assert_eq!(DB.display(3.0), "3.0 dB");
     assert_eq!(MS.display(5.0), "5.0 ms");
     assert_eq!(KnobFormat::Frequency.display(3000.0), "3.00 kHz");
-    assert_eq!(DEGREES.display(10.0), "+10\u{b0}");
+    assert_eq!(DEGREES.display(10.0), "10\u{b0}");
+}
+
+#[test]
+fn pan_and_rotation_arcs_grow_from_the_middle_and_pan_l_and_r_follow() {
+    let mut rig = Rig::new();
+    for name in ["Pan", "Rotation"] {
+        assert!(!rig.arc_on(name), "{name} is empty at rest");
+        rig.control(name).value.set(rig.control(name).max() / 2.0);
+        rig.frame(vec![]);
+        assert!(rig.arc_on(name), "{name} grows when turned");
+    }
+    for name in ["Pan L", "Pan R"] {
+        rig.control(name).value.set(0.0);
+        rig.frame(vec![]);
+        assert!(!rig.arc_on(name), "{name} is empty in the middle");
+    }
+    assert!(rig.arc_on("Width"), "a plain knob sweeps from its start");
+}
+
+#[test]
+fn a_probe_without_one_parameter_draws_without_a_panic() {
+    let mut rig = Rig::new();
+    rig.controls.retain(|c| &*c.name() != "Pan R");
+    rig.frame(vec![]);
+    rig.text("Pan L");
 }
 
 #[test]
@@ -445,12 +491,10 @@ fn the_two_splits_use_a_log_taper() {
 fn the_probe_matches_the_bundled_plugin_and_names_all_20_parameters() {
     let probe = probe_controls();
     crate::ui::panel_probe::assert_probe_matches_bundled_plugin("Slim Stereo Imager", &probe);
-    let Some(info) = crate::clap_host::scan_plugins()
+    let info = crate::clap_host::scan_plugins()
         .into_iter()
         .find(|p| p.name == "Slim Stereo Imager")
-    else {
-        return;
-    };
+        .expect("the scan finds the bundled plugin");
     let (_effect, real) = crate::clap_host::instantiate(&info, 48_000, 512).unwrap();
     assert_eq!(real.len(), 20);
     for r in &real {
