@@ -116,6 +116,7 @@ Paths are relative to `src/`.
 | `app_project_io/atomic_write_tests.rs` | Test-only: a save never destroys the project it replaces: atomic writes, sweeps that spare foreign files, Save As into a non-empty folder, unchanged files not rewritten. |
 | `app_project_io/autosave_tests.rs` | Test-only: the Full and Model tiers through a real folder: no plugin asked, no media copied, state and parameter values on reload, the revision, a failure shown once. |
 | `app_project_io/save_cost_bench.rs` | Test-only: `bench_save_project_cost` (ignored): what a save costs on 8 synths, 100 clips and a 50 MB sample. |
+| `app_project_io/write_volume_bench.rs` | Test-only: `bench_project_writes` (ignored): bytes, files and save time per edit and per modelled hour on a 50-track song, today's folder against the planned per-piece format, plus the piece-hash and folder-poll timings. |
 | `app_project_io/failed_load_tests.rs` | Test-only: a load that fails after the clear leaves a blank unsaved project; a Model write never reuses another plugin's state file. |
 | `app_project_io/save_as_tests.rs` | Test-only: Save As and project-file writing. |
 | `app_project_io/samples_choice_tests.rs` | Test-only: Collect into project or Keep references, through the busy jobs. |
