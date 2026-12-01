@@ -681,6 +681,36 @@ pub(crate) fn scale_keyboard_picker_button(
     response
 }
 
+/// What a dialog window's frame returned, and whether the user asked to close it.
+pub(crate) struct DialogOutcome<R> {
+    pub(crate) value: R,
+    /// The window's close button or Escape. A content closure that must see Escape first (an
+    /// open popup, a field being edited) consumes the key before it returns.
+    pub(crate) close: bool,
+}
+
+/// The shell every dialog that opens in its own OS window is drawn through, so they all close
+/// alike. `builder` carries the title, size and placement; `content` fills the window.
+pub(crate) fn dialog_viewport<R>(
+    ctx: &egui::Context,
+    id: egui::ViewportId,
+    builder: egui::ViewportBuilder,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> DialogOutcome<R> {
+    let mut content = Some(content);
+    let mut value = None;
+    let close = ctx.show_viewport_immediate(id, builder, |ui, _class| {
+        let ctx = ui.ctx().clone();
+        super::note_misdrop(&ctx);
+        value = content.take().map(|content| content(ui));
+        ctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape))
+    });
+    DialogOutcome {
+        value: value.expect("an immediate viewport draws once"),
+        close,
+    }
+}
+
 /// The size a `BrowseDialog` window opens at.
 const BROWSE_DIALOG_SIZE: egui::Vec2 = egui::vec2(380.0, 520.0);
 
@@ -749,20 +779,11 @@ impl BrowseDialog {
         if let Some(pos) = ui.memory(|m| m.data.get_temp::<egui::Pos2>(self.id.with("pos"))) {
             builder = builder.with_position(pos);
         }
-        let mut add = Some(add);
-        let mut done = None;
-        let mut close_requested = false;
-        ui.ctx()
-            .show_viewport_immediate(viewport_id, builder, |ui, _class| {
-                let ctx = &ui.ctx().clone();
-                egui::CentralPanel::default().show_inside(ui, |ui| {
-                    if let Some(add) = add.take() {
-                        done = add(ui);
-                    }
-                });
-                close_requested = ctx.input(|i| i.viewport().close_requested());
-            });
-        if done.is_some() || close_requested {
+        let outcome = dialog_viewport(ui.ctx(), viewport_id, builder, |ui| {
+            egui::CentralPanel::default().show_inside(ui, add).inner
+        });
+        let done = outcome.value;
+        if done.is_some() || outcome.close {
             ui.memory_mut(|m| m.data.insert_temp(self.id.with("open"), false));
         }
         done
@@ -905,6 +926,32 @@ mod browse_dialog_tests {
         let size = egui::vec2(380.0, 520.0);
         let at = dialog_top_left(egui::pos2(580.0, 390.0), &viewport(), size).unwrap();
         assert!(at.y + size.y <= 1080.0, "{at:?}");
+    }
+
+    #[test]
+    fn escape_closes_the_browse_dialog() {
+        let ctx = crate::fonts::context();
+        crate::headless_frame::draw_viewports_in_the_frame(&ctx);
+        let dialog = BrowseDialog::at(egui::Id::new("escape_browse"));
+        let vp = egui::ViewportId::from_hash_of("escape_browse_window");
+        let mut states = Vec::new();
+        for events in [
+            Vec::new(),
+            vec![super::super::modal_tests::key(egui::Key::Escape)],
+        ] {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            crate::headless_frame::run_frame(&ctx, input, |ui| {
+                if states.is_empty() {
+                    dialog.toggle(ui);
+                }
+                dialog.show(ui, vp, "Browse", |_| None::<()>);
+                states.push(dialog.is_open(ui));
+            });
+        }
+        assert_eq!(states, [true, false]);
     }
 }
 

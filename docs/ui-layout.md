@@ -172,6 +172,7 @@ conversation, not ad hoc descriptions like "the left panel":
   Kit track with the kit imported (`add_drum_kit_track_with_kit`, `drumkit_ui::import_kit`), one undo
   step per kit; a kit that loads no pad leaves no track and no step, and the Status line says why.
   Audio and MIDI files land on the focus track at the playhead as one undo step.
+  Every dialog that opens in its own OS window (folder picker, library dialog, plugin manager, plugin inspector, `BrowseDialog`) is drawn through `widgets::dialog_viewport`, which closes it on Escape or its close button and calls `note_misdrop`; a content closure that must see Escape first consumes the key before it returns.
   The windows of their own that take no files (piano roll, automation editor, Bus window, plugin
   manager, plugin inspector, library dialog) each call `widgets::note_misdrop` in their frame; winit
   shows every X11 window as accepting a file drag, so a drop there posts "Files can be dropped on the

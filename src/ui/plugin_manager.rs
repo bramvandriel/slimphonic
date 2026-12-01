@@ -14,6 +14,7 @@ use super::web_inspector::{
 use super::web_tab::{
     answer_download, download_question, row_status, show_install_question, state_label,
 };
+use super::widgets::dialog_viewport;
 use crate::app_web_catalog::{EntryStatus, WebCatalog};
 use crate::plugin_key::PluginKey;
 use crate::web_catalog::manifest::PluginKind;
@@ -476,9 +477,8 @@ impl SlimphonicApp {
         let mut answer = None;
         let mut close = false;
         let mut rescan = false;
-        ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
+        let outcome = dialog_viewport(ctx, viewport, builder, |ui| {
             let ctx = &ui.ctx().clone();
-            crate::ui::widgets::note_misdrop(ctx);
             if waiting {
                 // A running job's progress and a fetched picture are read each frame.
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -568,9 +568,13 @@ impl SlimphonicApp {
             if let Some(question) = &question {
                 answer = show_install_question(ctx, question);
             }
-            close |= ctx.input(|i| i.viewport().close_requested())
-                || (question.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+            // The install question has no Escape of its own: the key is taken here so it
+            // does not also close the manager.
+            if question.is_some() {
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            }
         });
+        close |= outcome.close;
         if let Some(item) = clicked_item {
             manager.selected = Some(item);
         }

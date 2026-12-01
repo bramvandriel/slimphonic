@@ -15,8 +15,8 @@ use eframe::egui;
 
 use super::file_browser::{draw_folder_browser, FolderPick};
 use super::widgets::{
-    daw_toggle_button_painted, dialog_popup_with, scale_keyboard_picker_button, vu_light_ui,
-    KnobSize,
+    daw_toggle_button_painted, dialog_popup_with, dialog_viewport, scale_keyboard_picker_button,
+    vu_light_ui, KnobSize,
 };
 use crate::midi::{DeviceId, Direction};
 use crate::midi_sync::{self, SyncChoice, SyncMode};
@@ -1877,8 +1877,7 @@ impl SlimphonicApp {
 
         let mut action: Option<PickerAction> = None;
 
-        ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
-            let ctx = &ui.ctx().clone();
+        let outcome = dialog_viewport(ctx, viewport_id, builder, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
                 if mode == PickerMode::SaveAs {
                     draw_samples_row(ui, &mut picker.samples);
@@ -1921,10 +1920,10 @@ impl SlimphonicApp {
                     ui.weak(hint);
                 }
             });
-            if ctx.input(|i| i.viewport().close_requested()) {
-                action = Some(PickerAction::Cancel);
-            }
         });
+        if outcome.close {
+            action = Some(PickerAction::Cancel);
+        }
 
         let samples_picked = picker.samples;
         match action {
@@ -3758,5 +3757,35 @@ mod status_bar_tests {
         assert!(app.status.text().is_some(), "a press alone keeps it");
         frame(&ctx, &mut app, vec![button(false)]);
         assert_eq!(app.status.text(), None);
+    }
+}
+
+#[cfg(test)]
+mod folder_picker_escape_tests {
+    use crate::SlimphonicApp;
+    use eframe::egui;
+
+    #[test]
+    fn escape_closes_the_folder_picker() {
+        let ctx = crate::fonts::context();
+        crate::headless_frame::draw_viewports_in_the_frame(&ctx);
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.file_open();
+        let frame = |app: &mut SlimphonicApp, events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            crate::headless_frame::run_frame(&ctx, input, |ui| {
+                app.draw_folder_picker_window(ui.ctx());
+            });
+        };
+        frame(&mut app, Vec::new());
+        assert!(app.folder_picker.is_some());
+        frame(
+            &mut app,
+            vec![crate::ui::widgets::modal_tests::key(egui::Key::Escape)],
+        );
+        assert!(app.folder_picker.is_none());
     }
 }

@@ -10,6 +10,7 @@ use super::web_tab::{
     apply, download_fraction, draw_download_bar, format_size, row_actions, row_status, state_label,
     RowAction,
 };
+use super::widgets::dialog_viewport;
 use super::window_placement::EditorWindow;
 use crate::app_web_catalog::{EntryStatus, GitHubView, JobState, RefreshState};
 use crate::theme;
@@ -523,12 +524,10 @@ impl SlimphonicApp {
         let uninstall_note = self.web_catalog.uninstall_note(&id);
         let running = matches!(&status, EntryStatus::Busy(job) if job.is_active());
         let mut clicked = None;
-        let mut close = false;
         let mut clicks = Clicks::default();
         let placements = &mut self.window_placements;
-        ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
+        let outcome = dialog_viewport(ctx, viewport, builder, |ui| {
             let ctx = &ui.ctx().clone();
-            crate::ui::widgets::note_misdrop(ctx);
             placements.observe(key, ctx.input(|i| i.viewport().outer_rect).map(|r| r.min));
             if running || waiting {
                 // The job's progress is read from the catalogue each frame.
@@ -544,9 +543,8 @@ impl SlimphonicApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| clicks = draw_content(ui, &entry, &status, &extras));
             });
-            close =
-                ctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
         });
+        let close = outcome.close;
 
         self.apply_entry_clicks(ctx, &entry, &clicks);
         if let Some(button) = clicked {

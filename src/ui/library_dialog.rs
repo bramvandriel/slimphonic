@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use super::file_browser::{draw_folder_browser, FolderPick};
-use super::widgets::{tab_strip, InlineRename, RenameEvent, TAB_STRIP_HEIGHT};
+use super::widgets::{dialog_viewport, tab_strip, InlineRename, RenameEvent, TAB_STRIP_HEIGHT};
 
 pub(crate) const TAB_LABELS: [&str; 2] = ["Add library", "Manage libraries"];
 
@@ -209,9 +209,7 @@ pub(crate) fn show_window(
     );
     let mut edits = Vec::new();
     let mut close = false;
-    ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
-        let ctx = &ui.ctx().clone();
-        crate::ui::widgets::note_misdrop(ctx);
+    let outcome = dialog_viewport(ctx, viewport_id, builder, |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             edits = dialog.show(ui, noun, libraries);
             // The Add tab's Close sits beside Use This Folder; the Manage
@@ -224,11 +222,8 @@ pub(crate) fn show_window(
             }
             close |= std::mem::take(&mut dialog.close_requested);
         });
-        if ctx.input(|i| i.viewport().close_requested()) {
-            close = true;
-        }
     });
-    (edits, close)
+    (edits, close || outcome.close)
 }
 
 #[cfg(test)]
@@ -336,5 +331,28 @@ mod tests {
         let mut dialog = LibraryDialog::new_managing(PathBuf::from("/tmp"));
         let edits = frame(&ctx, &mut dialog, pointer(egui::pos2(1.0, 1.0), None));
         assert!(edits.is_empty());
+    }
+
+    #[test]
+    fn escape_closes_the_library_dialog() {
+        let ctx = crate::fonts::context();
+        crate::headless_frame::draw_viewports_in_the_frame(&ctx);
+        let mut dialog = LibraryDialog::new_managing(PathBuf::from("/tmp"));
+        let mut closes = Vec::new();
+        for events in [
+            Vec::new(),
+            vec![crate::ui::widgets::modal_tests::key(egui::Key::Escape)],
+        ] {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            crate::headless_frame::run_frame(&ctx, input, |ui| {
+                closes.push(
+                    show_window(ui.ctx(), "lib", "Libraries", "sample", &mut dialog, &rows()).1,
+                );
+            });
+        }
+        assert_eq!(closes, [false, true]);
     }
 }

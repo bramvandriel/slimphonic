@@ -295,3 +295,50 @@ fn stacked_modals_answer_top_first() {
     screen.click_text("Lower yes", &mut only_lower);
     assert_eq!(lower.get(), Some(0));
 }
+
+/// One frame of `dialog_viewport` with `events`; whether it asked to close.
+fn dialog_frame(screen: &Screen, events: Vec<egui::Event>, builder: egui::ViewportBuilder) -> bool {
+    let mut close = false;
+    screen.frame(events, &mut |ui| {
+        let id = egui::ViewportId::from_hash_of("dialog_shell_test");
+        let builder = builder.clone();
+        close = dialog_viewport(ui.ctx(), id, builder, |_| ()).close;
+    });
+    close
+}
+
+#[test]
+fn escape_closes_a_dialog_window() {
+    let screen = Screen::new();
+    crate::headless_frame::draw_viewports_in_the_frame(&screen.ctx);
+    let builder = egui::ViewportBuilder::default().with_title("T");
+    assert!(!dialog_frame(&screen, Vec::new(), builder.clone()));
+    assert!(dialog_frame(&screen, vec![key(egui::Key::Escape)], builder));
+}
+
+#[test]
+fn the_close_button_closes_a_dialog_window() {
+    let screen = Screen::new();
+    crate::headless_frame::draw_viewports_in_the_frame(&screen.ctx);
+    let id = egui::ViewportId::from_hash_of("dialog_shell_test");
+    let mut closes = Vec::new();
+    // The headless renderer draws the dialog into the root's frame, so the root's events are its.
+    for asked in [false, true] {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        if asked {
+            let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            info.events.push(egui::ViewportEvent::Close);
+        }
+        crate::headless_frame::run_frame(&screen.ctx, input, |ui| {
+            let builder = egui::ViewportBuilder::default().with_title("T");
+            closes.push(dialog_viewport(ui.ctx(), id, builder, |_| ()).close);
+        });
+    }
+    assert_eq!(closes, [false, true]);
+}
