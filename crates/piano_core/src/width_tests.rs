@@ -148,3 +148,29 @@ fn the_banks_spread_follows_width() {
     let (l, r) = tail(1.0);
     assert!(l != r);
 }
+
+/// The pan law as the piano had it before it took the Mixer's curve, at position `t` 0..1.
+fn old_pan_gains(t: f32) -> (f32, f32) {
+    let p = t * std::f32::consts::FRAC_PI_2;
+    (
+        std::f32::consts::SQRT_2 * p.cos(),
+        std::f32::consts::SQRT_2 * p.sin(),
+    )
+}
+
+#[test]
+fn the_pan_agrees_with_the_old_curve_at_the_centre_and_the_edges_and_differs_between() {
+    assert_eq!(width::pan_gains(0.0, 1.0), (1.0, 1.0));
+    // The edges (a huge width clamps the position): equal to the last bits.
+    for (x, t) in [(-0.5, 0.0), (0.5, 1.0)] {
+        let (l, r) = width::pan_gains(x, 1.0e3);
+        let (ol, or) = old_pan_gains(t);
+        assert!(
+            (l - ol).abs() < 1e-6 && (r - or).abs() < 1e-6,
+            "{x}: {l} {r}"
+        );
+    }
+    // A quarter of the way to the edge (t 0.75) the Mixer's curve keeps more of the far side.
+    let (l, _) = width::pan_gains(0.3125, 1.0);
+    assert!(l > old_pan_gains(0.75).0 + 0.01, "{l}");
+}

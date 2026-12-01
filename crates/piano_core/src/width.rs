@@ -42,11 +42,7 @@ pub(crate) fn pan_gains(x: f32, width: f32) -> (f32, f32) {
     if x == 0.0 || width <= 0.0 {
         return (1.0, 1.0);
     }
-    let p = (0.5 + x * SPREAD * width).clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
-    (
-        std::f32::consts::SQRT_2 * p.cos(),
-        std::f32::consts::SQRT_2 * p.sin(),
-    )
+    stereo::constant_power_unity(0.5 + x * SPREAD * width)
 }
 
 /// Width across one smoothing cell, as the cell's own two ends and how far into the cell a

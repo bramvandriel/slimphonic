@@ -64,11 +64,11 @@ pub fn unison_voice(n: usize, k: usize) -> (f64, f64) {
     )
 }
 
-/// Equal-power pan law: `pan` -1 (left) .. +1 (right), both gains
+/// The Mixer's pan law (`stereo::constant_power`): `pan` -1 (left) .. +1 (right), both gains
 /// 1/sqrt(2) at centre, so loudness doesn't bump as a sound pans through.
 pub fn pan_gains(pan: f64) -> (f64, f64) {
-    let angle = (pan * 0.5 + 0.5) * (PI / 2.0);
-    (angle.cos(), angle.sin())
+    let (l, r) = stereo::constant_power((pan * 0.5 + 0.5) as f32);
+    (f64::from(l), f64::from(r))
 }
 
 /// One channel's 2-pole state-variable filter state (the trapezoidal
@@ -407,10 +407,10 @@ mod tests {
     #[test]
     fn pan_is_equal_power() {
         let (l, r) = pan_gains(0.0);
-        assert!((l - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
-        assert!((l * l + r * r - 1.0).abs() < 1e-12);
+        assert!((l - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert!((l * l + r * r - 1.0).abs() < 1e-6);
         let (l, r) = pan_gains(-1.0);
-        assert!((l - 1.0).abs() < 1e-12 && r.abs() < 1e-12);
+        assert_eq!((l, r), (1.0, 0.0));
     }
 
     #[test]

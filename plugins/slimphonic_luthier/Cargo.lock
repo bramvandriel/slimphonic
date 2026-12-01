@@ -65,6 +65,7 @@ version = "0.1.0"
 dependencies = [
  "biquad",
  "decibel",
+ "stereo",
 ]
 
 [[package]]
@@ -157,6 +158,14 @@ dependencies = [
  "rt_handoff",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "stereo"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "delay_line",
 ]
 
 [[package]]

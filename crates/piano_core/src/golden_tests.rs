@@ -26,6 +26,9 @@
 //! 2026-11-23), which re-pinned the two electric renders and the chorus pin. The four grand
 //! hashes did not move.
 //!
+//! The voices' pan now follows the Mixer's curve (`stereo::constant_power_unity`, Bram
+//! 2026-11-30), which re-pinned the six renders (the chorus pin is mono-in and did not move).
+//!
 //! D2 re-pinned the two electric renders: their Drive (0.6) is now the soft clip in `ep_fx.rs`,
 //! not `warmth` (Bram, 2026-11-22). The four grand hashes and the chorus pin did not move.
 
@@ -193,29 +196,29 @@ fn render_kind(file_rate: u32, channels: u16, host_rate: u32, kind: SetKind) -> 
 
 #[test]
 fn the_stereo_48_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(48_000, 2, 44_100), 0x31c22ff729161f0f);
+    assert_eq!(render_scenario(48_000, 2, 44_100), 0xd3e6b6f603cd4441);
 }
 
 #[test]
 fn the_stereo_48_khz_set_at_48_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(48_000, 2, 48_000), 0x81882042fac4bee0);
+    assert_eq!(render_scenario(48_000, 2, 48_000), 0xbf2a7111aae92fa4);
 }
 
 #[test]
 fn the_mono_32_khz_set_at_44_1_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(32_000, 1, 44_100), 0x4896eb99374aefec);
+    assert_eq!(render_scenario(32_000, 1, 44_100), 0x08758903ad90f1af);
 }
 
 #[test]
 fn the_mono_32_khz_set_at_48_khz_renders_to_its_pinned_bits() {
-    assert_eq!(render_scenario(32_000, 1, 48_000), 0x5bcbe136fa414fa3);
+    assert_eq!(render_scenario(32_000, 1, 48_000), 0x21f366099b6efbe7);
 }
 
 #[test]
 fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 44_100, SetKind::Electric),
-        0x1459856c1c1f2af1
+        0x76c39a88dcb7c47d
     );
 }
 
@@ -223,7 +226,7 @@ fn the_mono_32_khz_set_as_an_electric_one_at_44_1_khz_renders_to_its_pinned_bits
 fn the_mono_32_khz_set_as_an_electric_one_at_48_khz_renders_to_its_pinned_bits() {
     assert_eq!(
         render_kind(32_000, 1, 48_000, SetKind::Electric),
-        0xc64546242391d66f
+        0xde15a089d9ef6e6d
     );
 }
 

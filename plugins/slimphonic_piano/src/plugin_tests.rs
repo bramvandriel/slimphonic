@@ -788,7 +788,7 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
         out.extend_from_slice(&r);
     }
     assert!(out.iter().any(|s| s.abs() > 0.001), "the blocks sound");
-    assert_eq!(hash_bits(&out), 0xb4ba_dc09_5847_869f);
+    assert_eq!(hash_bits(&out), 0x064e_6054_f171_3a16);
 }
 
 /// `events` (time-sorted, as CLAP delivers them) in one block that allocates nothing, then

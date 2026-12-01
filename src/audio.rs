@@ -1963,13 +1963,14 @@ pub(crate) fn test_block_transport(
     begin_block(&shared, &mut routing, 48_000, 256, 256, &map, false).transport
 }
 
-/// The one pan law, the Mixer's: constant power, `pan` 0 (left) ..= 1
+/// The one pan law, the Mixer's (`stereo::constant_power`, with its `constant_power_unity`): constant power, `pan` 0 (left) ..= 1
 /// (right), as the (left, right) gains; -3 dB each at the center.
 pub(crate) fn pan_law(pan: f32) -> (f32, f32) {
     stereo::constant_power(pan)
 }
 
-/// The Master's balance law: `pan` 0 (left) ..= 1 (right) as the (left,
+/// The Master's balance law (`stereo::balance`'s shape on 0..1, kept apart because turning
+/// 0..1 into -1..1 is not bit-exact near the left edge): `pan` 0 (left) ..= 1 (right) as the (left,
 /// right) gains. Unity at the centre, so a centred Master leaves the mix
 /// untouched; turned to one side it only lowers the other side, linearly to
 /// silence at the end.

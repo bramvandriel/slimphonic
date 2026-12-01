@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 biquad = { path = "../biquad" }
 decibel = { path = "../decibel" }
+stereo = { path = "../stereo" }
 
 [dev-dependencies]
 alloc_counter = { path = "../alloc_counter" }

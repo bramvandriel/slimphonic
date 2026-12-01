@@ -613,7 +613,10 @@ impl VoiceLfo {
             let x = self.from[o] + (self.to[o] - self.from[o]) * t;
             match self.target[o] {
                 OscTarget::Level => m.level_offset[o] = x,
-                OscTarget::Pan => m.balance[o] = ((1.0 - x).min(1.0), (1.0 + x).min(1.0)),
+                OscTarget::Pan => {
+                    let (l, r) = stereo::balance(x as f32);
+                    m.balance[o] = (f64::from(l), f64::from(r));
+                }
                 OscTarget::Fine => m.ratio[o] = x,
                 OscTarget::ModAmount => m.mod_amount_offset[o] = x,
                 // Chaos steps per grid point; Detune and Width move the

@@ -23,12 +23,8 @@ pub enum Kind {
     Brightness,
 }
 
-/// A pan's left and right gains: the balance law, a plain linear split (not equal-power),
-/// `(1, 1)` at the centre and full level on the nearer side. `pan` is -1 (left) to 1 (right).
-pub fn balance_gains(pan: f32) -> (f32, f32) {
-    let pan = pan.clamp(-1.0, 1.0);
-    ((1.0 - pan.max(0.0)).min(1.0), (1.0 + pan.min(0.0)).min(1.0))
-}
+/// A pan's left and right gains: the one balance law, `stereo::balance`.
+pub use stereo::balance as balance_gains;
 
 /// How long a change of pan, pressure or brightness takes to arrive.
 const RAMP_SECS: f32 = 0.005;

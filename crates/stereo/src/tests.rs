@@ -84,6 +84,29 @@ fn pan_centre_is_bit_exact() {
 }
 
 #[test]
+fn constant_power_unity_is_constant_power_times_root_two() {
+    for t in [0.0, 0.1, 0.25, 0.5, 0.8, 1.0] {
+        let (l, r) = constant_power(t);
+        assert_eq!(
+            constant_power_unity(t),
+            (std::f32::consts::SQRT_2 * l, std::f32::consts::SQRT_2 * r)
+        );
+    }
+    let (l, r) = constant_power_unity(0.5);
+    assert!((l - 1.0).abs() < 1e-6 && (r - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn balance_only_turns_the_far_side_down() {
+    assert_eq!(balance(0.0), (1.0, 1.0));
+    assert_eq!(balance(-1.0), (1.0, 0.0));
+    assert_eq!(balance(1.0), (0.0, 1.0));
+    assert_eq!(balance(0.5), (0.5, 1.0));
+    assert_eq!(balance(-0.5), (1.0, 0.5));
+    assert_eq!(balance(7.0), (0.0, 1.0));
+}
+
+#[test]
 fn hard_left_reaches_right_at_full_pan() {
     // A signal only on the left, the pair panned fully right: it is only on the right, at
     // its full level.

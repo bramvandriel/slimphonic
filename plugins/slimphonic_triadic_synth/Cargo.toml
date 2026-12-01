@@ -20,6 +20,7 @@ clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 note_values = { path = "../../crates/note_values" }
 note_expression = { path = "../../crates/note_expression" }
 xorshift = { path = "../../crates/xorshift" }
+stereo = { path = "../../crates/stereo" }
 
 [dev-dependencies]
 alloc_counter = { path = "../../crates/alloc_counter" }

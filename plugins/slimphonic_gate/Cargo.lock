@@ -58,6 +58,7 @@ version = "0.1.0"
 dependencies = [
  "biquad",
  "decibel",
+ "stereo",
 ]
 
 [[package]]
@@ -74,4 +75,12 @@ dependencies = [
  "clap_plugin_support",
  "clap_test_host",
  "dynamics_core",
+]
+
+[[package]]
+name = "stereo"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "delay_line",
 ]

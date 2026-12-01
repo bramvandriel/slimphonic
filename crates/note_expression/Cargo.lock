@@ -18,10 +18,23 @@ name = "decibel"
 version = "0.1.0"
 
 [[package]]
+name = "delay_line"
+version = "0.1.0"
+
+[[package]]
 name = "note_expression"
 version = "0.1.0"
 dependencies = [
  "alloc_counter",
  "biquad",
  "decibel",
+ "stereo",
+]
+
+[[package]]
+name = "stereo"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "delay_line",
 ]

@@ -1,4 +1,4 @@
-//! Shared stereo building blocks: Mid/Side, the constant-power pan law, the image positions
+//! Shared stereo building blocks: Mid/Side, the constant-power pan law and the balance law, the image positions
 //! of a stereo pair, rotation and the Stereoize decorrelator. Plain functions and small
 //! `Copy` state; nothing allocates and nothing panics.
 
@@ -36,6 +36,22 @@ pub mod mid_side {
 pub fn constant_power(t: f32) -> (f32, f32) {
     let t = t.clamp(0.0, 1.0);
     ((1.0 - t).sqrt(), t.sqrt())
+}
+
+/// [`constant_power`] times sqrt 2: unity at the centre, so a centred source is untouched.
+#[inline]
+pub fn constant_power_unity(t: f32) -> (f32, f32) {
+    let (l, r) = constant_power(t);
+    (std::f32::consts::SQRT_2 * l, std::f32::consts::SQRT_2 * r)
+}
+
+/// The balance law: `pan` -1 (left) ..= 1 (right) as the (left, right) gains, a linear
+/// split that only turns the far side down: `(1, 1)` at the centre, full level on the
+/// nearer side, silence on the far one at the edge.
+#[inline]
+pub fn balance(pan: f32) -> (f32, f32) {
+    let pan = pan.clamp(-1.0, 1.0);
+    ((1.0 - pan.max(0.0)).min(1.0), (1.0 + pan.min(0.0)).min(1.0))
 }
 
 /// The four gains `(l_to_l, l_to_r, r_to_l, r_to_r)` of a stereo pair whose left and right

@@ -14,6 +14,10 @@ name = "decibel"
 version = "0.1.0"
 
 [[package]]
+name = "delay_line"
+version = "0.1.0"
+
+[[package]]
 name = "envelope"
 version = "0.1.0"
 
@@ -27,6 +31,7 @@ version = "0.1.0"
 dependencies = [
  "biquad",
  "decibel",
+ "stereo",
 ]
 
 [[package]]
@@ -45,6 +50,14 @@ version = "0.1.0"
 dependencies = [
  "decibel",
  "resampling",
+]
+
+[[package]]
+name = "stereo"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "delay_line",
 ]
 
 [[package]]
