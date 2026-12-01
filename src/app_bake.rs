@@ -15,9 +15,10 @@ use std::path::PathBuf;
 use crate::app_freeze::RunPurpose;
 use crate::audio::{self, TapPoint};
 use crate::effects::{EffectChain, EffectRole};
+use crate::lane_owner::LaneOwner;
 use crate::lock::LockIgnorePoison;
 use crate::parameters::ParameterOwner;
-use crate::{SlimphonicApp, TrackKind};
+use crate::{ClipRef, SlimphonicApp, TrackKind};
 use eframe::egui;
 
 /// One connection a bake would cut. Holds ids, not names, so the line reads
@@ -553,7 +554,11 @@ impl SlimphonicApp {
             if leaving {
                 idx = self.replace_with_sample_track(idx);
             }
-            self.place_sample_instance(idx, sample_id, b.start_beat);
+            self.place_clip(
+                &LaneOwner::Track(idx),
+                ClipRef::Sample(sample_id),
+                b.start_beat,
+            );
         }
         self.clean_up_after_bake(&casualties, &removed_owners);
         self.refresh_frozen_audio();

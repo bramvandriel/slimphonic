@@ -1080,22 +1080,16 @@ impl SlimphonicApp {
             .unwrap_or_else(|| "MIDI clip".to_string())
     }
 
-    /// Places a new instance of `midi_id` on `track_idx` at `start_beat`
-    /// (already snapped; clamped non-negative), length unpinned so it
-    /// tracks the clip. No-op if `midi_id` is gone.
+    /// `place_clip` for a MIDI clip as one undo step (start already snapped). No-op if
+    /// `midi_id` is gone.
     pub(crate) fn create_midi_instance(&mut self, track_idx: usize, midi_id: u64, start_beat: f32) {
-        if !self.midi_library.iter().any(|c| c.id == midi_id) {
-            return;
-        }
-        let start_beat = start_beat.max(0.0);
-        self.push_app_undo();
-        let id = new_id();
-        if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.midi_instances.push(MidiClipInstance {
-                id,
-                midi_id,
-                placement: crate::clip_placement::Placement::at(start_beat),
-            });
+        if self.midi_library.iter().any(|c| c.id == midi_id) {
+            self.push_app_undo();
+            self.place_clip(
+                &LaneOwner::Track(track_idx),
+                crate::ClipRef::Midi(midi_id),
+                start_beat,
+            );
         }
     }
 
@@ -1127,23 +1121,6 @@ impl SlimphonicApp {
             Self::midi_instances_mut,
             &LaneOwner::Track(track_idx),
             instance_id,
-        );
-    }
-
-    /// Finishes a Ctrl+drag duplicate: `dup` is a clone with `new_id`
-    /// predicted before the row loop borrowed `self.tracks`; this bumps the
-    /// counter past it and inserts it.
-    pub(crate) fn finish_duplicate_midi_instance(
-        &mut self,
-        track_idx: usize,
-        new_id: u64,
-        dup: MidiClipInstance,
-    ) {
-        self.finish_duplicate_placed_clip(
-            Self::midi_instances_mut,
-            &LaneOwner::Track(track_idx),
-            new_id,
-            dup,
         );
     }
 }
@@ -1285,7 +1262,11 @@ mod midi_instance_placement_tests {
         let mut dup = original.clone();
         dup.trim_start = 0.5; // as if the user had trimmed it before Ctrl+dragging a copy
         let new_id = new_id();
-        app.finish_duplicate_midi_instance(idx, new_id, dup);
+        app.finish_duplicate_clip_instance(
+            &LaneOwner::Track(idx),
+            new_id,
+            crate::app_clips::ClipInstanceCopy::Midi(dup),
+        );
 
         assert_eq!(
             app.tracks[idx].midi_instances.len(),

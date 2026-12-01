@@ -16,11 +16,12 @@ Paths are relative to `src/`.
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
 | `app_autosave.rs` | The autosave scheduler: `autosave_tick` (polled with the dirty check) asks `AutosaveState::due` and runs `save_project(tier)`; what blocks it; the take-start hook; a failure shown once. |
 | `app_clips/cut_tests.rs` | Test-only: the clip cut (`cut_clips`, `ClipInstanceCopy::split_at`): fades, audio kept across a tempo ramp, an LFO-macher cut, the minimum length, drop-shorter, selection. |
+| `app_clips/placement_tests.rs` | Test-only: `clip_fits` for every clip kind and lane, and one undo step per Browser drop. |
 | `app_automation/generated_tests.rs` | Test-only: a generated (LFO-macher) automation clip through the session model: renders, resolvers, guards, growth, save and load. |
 | `app_automation/identity_tests.rs` | Test-only: a saved target or link names its parameter by identity: a reorder keeps it, a changed plugin leaves it waiting, a plugin that comes back or is reloaded finds it again, a deliberate removal drops it, an old position-based file fails to load. |
 | `app_automation/aiming_tests.rs` | Test-only: `aim_lane` and `link_on`, which aim a lane or a link as the app's own add does (named, resolved). |
 | `app_automation/mode_tests.rs` | Test-only: a lane's clips published one entry per target and mode (only Absolute clips crossfade). |
-| `app_tempo_row.rs` | The tempo row in the session: `project_map()` (the row compiled around the start tempo, cached until an input changes) and `played_map()` (the project map, or flat at the clock's tempo while a MIDI clock drives it), `placed_tempo_row`, `refresh_tempo_row` (clock flag, the segment-limit Status line), and the placement rule (`clip_fits`, `place_automation_instance`). |
+| `app_tempo_row.rs` | The tempo row in the session: `project_map()` (the row compiled around the start tempo, cached until an input changes) and `played_map()` (the project map, or flat at the clock's tempo while a MIDI clock drives it), `placed_tempo_row`, `refresh_tempo_row` (clock flag, the segment-limit Status line), and the placement rule (`clip_fits`, `place_clip`). |
 | `app_tempo_menu.rs` | The tempo menu and the start-tempo triangle in the session: Tap (`tempo_tap.rs`, one undo step per run), `tempo_field_value` (stopped: without adjustments; playing: heard) and the start-tempo edits, which alone ask to restretch. |
 | `app_tempo_menu/tests.rs` | Test-only: the menu, Tap and the field through the real top bar. |
 | `app_tempo_row/tests.rs` | Test-only: the song map, the placement rule, undo, save and load and a bad file for the tempo row. |
@@ -897,7 +898,10 @@ inventing a third way to shape new state.
   (`app_clips.rs`, `clip_placement.rs`'s `apply_resize`, `ui/tracks.rs`'s
   generic `hit_test_body`/`hit_test_edges`/`classify_press`) — Rust has no
   inheritance; this composition is the "base clip". The same library clip can be
-  placed many times, or zero times (kept for later reuse). A sample clip follows
+  placed many times, or zero times (kept for later reuse). A new placement is built in one
+  place, `ClipInstanceCopy::fresh`, and put on a lane by one function, `SlimphonicApp::place_clip`
+  (`app_clips.rs`: `clip_fits` for any clip kind, no undo step of its own: the caller's gesture
+  takes it; `stamp_clips` and a duplicate go through `place_copy`). A sample clip follows
   REAPER's "Beats (position only)" on the tempo map (`clip_mix::clip_frames`): it starts at
   `seconds_at(start_beat)`, its length, trim and fades are fixed in seconds at `bpm_at(start_beat)`
   (a `ToTempo` clip stretches by that ratio), and it is drawn to `beat_at(start + length)`
@@ -1600,7 +1604,7 @@ stacked ones multiply); Add is saved and placed but does not play yet. `automati
 (`AutomationLibraryClip::fits(owner)`) is the one placement rule: the domain matches the owner,
 never (Tempo, Add), and a piano-roll lane takes Absolute only. It is applied at the lane applied at the lane
 drop, the drop below the tracks, click-to-place, paste (`clip_fits`,
-`place_automation_instance`) and on load; a tempo clip never carries a generator.
+`place_clip`) and on load; a tempo clip never carries a generator.
 `automation::tempo::compile` cuts the row (evaluated in `f32` by `evaluate_tempo_row`) into
 segments within 0.05 BPM of the true tempo, at most 1024 (the tolerance doubles past that and the
 Status bar says so); a row that never leaves the start tempo compiles to the flat map exactly,

@@ -90,24 +90,17 @@ impl SlimphonicApp {
         }
         let clip_id = self.as_one_undo_step(|app| {
             let id = app.create_generated_automation_clip(automation::lfo::LfoGenerator::default());
-            app.create_automation_instance(track_idx, id, start_beat);
+            app.place_clip(
+                &LaneOwner::Track(track_idx),
+                ClipRef::Automation(id),
+                start_beat,
+            );
             id
         });
         self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(
             clip_id,
         )));
         Some(clip_id)
-    }
-
-    /// Places `clip_id` on `track_idx`'s automation lane at `start_beat`
-    /// — mirrors `create_midi_instance`.
-    pub(crate) fn create_automation_instance(
-        &mut self,
-        track_idx: usize,
-        clip_id: u64,
-        start_beat: f32,
-    ) {
-        self.place_automation_instance(&LaneOwner::Track(track_idx), clip_id, start_beat);
     }
 
     /// Whether library clip `clip_id` is an LFO-macher's, whose points
@@ -285,7 +278,11 @@ impl SlimphonicApp {
             }
             clip.discard_if_closed_untouched = Some(automation::UntouchedClip::of(clip));
         }
-        self.create_automation_instance(track_idx, clip_id, start_beat);
+        self.place_clip(
+            &LaneOwner::Track(track_idx),
+            ClipRef::Automation(clip_id),
+            start_beat,
+        );
     }
 
     /// The current value of `track_idx`'s first automation target, as the
@@ -491,7 +488,11 @@ impl SlimphonicApp {
             match dup {
                 Some(dup) => {
                     let new_id = new_id();
-                    self.finish_duplicate_automation_instance(owner, new_id, dup);
+                    self.finish_duplicate_clip_instance(
+                        owner,
+                        new_id,
+                        crate::app_clips::ClipInstanceCopy::Automation(dup),
+                    );
                 }
                 None => self.push_app_undo(),
             }
@@ -886,16 +887,6 @@ impl SlimphonicApp {
             new_start_beat,
             snap,
         );
-    }
-
-    /// Finishes a Ctrl+drag duplicate of an automation instance.
-    pub(crate) fn finish_duplicate_automation_instance(
-        &mut self,
-        owner: &LaneOwner,
-        new_id: u64,
-        dup: AutomationClipInstance,
-    ) {
-        self.finish_duplicate_placed_clip(Self::instances_mut, owner, new_id, dup);
     }
 
     /// Removes one placement; the library clip is untouched.

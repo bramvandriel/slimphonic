@@ -107,6 +107,18 @@ impl SlimphonicApp {
             .unwrap_or_else(|| "sample clip".to_string())
     }
 
+    /// Whether `owner` is a sample or recording track; if not, the Status bar says so.
+    pub(crate) fn lane_takes_samples(&mut self, owner: &LaneOwner) -> bool {
+        let Some(track) = owner.track_idx().and_then(|i| self.tracks.get(i)) else {
+            return false;
+        };
+        if track.kind.supports_sample_clips() {
+            return true;
+        }
+        self.status.warn(format!("{} isn't a sample or recording track — drop a sample on one of those, or an instrument track's Sampler.", track.name));
+        false
+    }
+
     /// Places a sample dropped on a Sample or Recording track at
     /// `start_beat` (already snapped), sized to its real duration at the
     /// current tempo. A no-op with a status message on the wrong track
@@ -118,9 +130,7 @@ impl SlimphonicApp {
         path: &std::path::Path,
         start_beat: f32,
     ) -> Option<u64> {
-        let track = self.tracks.get(track_idx)?;
-        if !track.kind.supports_sample_clips() {
-            self.status.warn(format!("{} isn't a sample or recording track — drop a sample on one of those, or an instrument track's Sampler.", track.name));
+        if !self.lane_takes_samples(&LaneOwner::Track(track_idx)) {
             return None;
         }
         self.push_app_undo();
@@ -132,37 +142,12 @@ impl SlimphonicApp {
                 return None;
             }
         };
-        self.place_sample_instance(track_idx, sample_id, start_beat);
+        self.place_clip(
+            &LaneOwner::Track(track_idx),
+            crate::ClipRef::Sample(sample_id),
+            start_beat,
+        );
         Some(sample_id)
-    }
-
-    /// One untrimmed instance of library sample `sample_id` on track
-    /// `track_idx`'s lane at `start_beat`. No undo step of its own.
-    pub(crate) fn place_sample_instance(
-        &mut self,
-        track_idx: usize,
-        sample_id: u64,
-        start_beat: f32,
-    ) {
-        let start_beat = start_beat.max(0.0);
-        let id = new_id();
-        if let Some(track) = self.tracks.get_mut(track_idx) {
-            track.sample_instances.push(SampleClipInstance {
-                id,
-                sample_id,
-                // Untrimmed, so it follows the sample's true length at
-                // any tempo until an edge is dragged.
-                placement: crate::clip_placement::Placement {
-                    start_beat,
-                    trim_start: 0.0,
-                    length: crate::clip_placement::PlacementLength::FollowsClip,
-                },
-                fade_in: Default::default(),
-                fade_out: Default::default(),
-                gain_db: 0.0,
-                stretch: Default::default(),
-            });
-        }
     }
 
     /// Finds an existing library entry for `path` by canonical path (so a
@@ -667,21 +652,6 @@ impl SlimphonicApp {
                 }
             }
         }
-    }
-
-    /// Finishes a Ctrl+drag duplicate of a sample clip.
-    pub(crate) fn finish_duplicate_sample_instance(
-        &mut self,
-        track_idx: usize,
-        new_id: u64,
-        dup: SampleClipInstance,
-    ) {
-        self.finish_duplicate_placed_clip(
-            Self::sample_instances_mut,
-            &LaneOwner::Track(track_idx),
-            new_id,
-            dup,
-        );
     }
 
     /// Drops a WAV onto a track: feeds it to the loaded instrument via
@@ -1523,7 +1493,11 @@ pub(crate) mod sample_clip_instance_tests {
         let mut dup = original.clone();
         dup.start_beat = 10.0; // as if the drag had already moved the copy before drop
         let new_id = new_id();
-        app.finish_duplicate_sample_instance(idx, new_id, dup);
+        app.finish_duplicate_clip_instance(
+            &LaneOwner::Track(idx),
+            new_id,
+            crate::app_clips::ClipInstanceCopy::Sample(dup),
+        );
 
         assert_eq!(
             app.tracks[idx].sample_instances.len(),
@@ -1593,7 +1567,11 @@ pub(crate) mod sample_clip_instance_tests {
         let (mut app, idx, path, order) = two_clips("stack_duplicate");
         let copy = app.tracks[idx].sample_instances[0].clone();
         let new_id = new_id();
-        app.finish_duplicate_sample_instance(idx, new_id, copy);
+        app.finish_duplicate_clip_instance(
+            &LaneOwner::Track(idx),
+            new_id,
+            crate::app_clips::ClipInstanceCopy::Sample(copy),
+        );
         assert_eq!(ids(&app, idx), vec![order[0], order[1], new_id]);
         std::fs::remove_file(&path).ok();
     }

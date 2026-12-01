@@ -8,11 +8,12 @@ use crate::app_state::new_id;
 use crate::automation::{self, SpanEdit, SpanInstance};
 use crate::clip_placement::{Placement, PlacementLength};
 use crate::effects::EffectControl;
+use crate::lane_owner::LaneOwner;
 use crate::midi_links::{
     clamp_delta, percent_for_absolute, step_percent, ControllerLink, LastMovedCc, LinkMode,
 };
 use crate::parameters::{self, LastTouchedParameter, ParameterId, ParameterOwner};
-use crate::{AutomationClipInstance, SlimphonicApp, TrackKind};
+use crate::{AutomationClipInstance, ClipRef, SlimphonicApp, TrackKind};
 
 /// One linked knob's moves during the running take (Latch, plan 5.4): kept
 /// from its first move until Stop, when they become an automation clip.
@@ -470,7 +471,7 @@ impl SlimphonicApp {
         if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
             clip.name = display;
         }
-        self.create_automation_instance(home, clip_id, start);
+        self.place_clip(&LaneOwner::Track(home), ClipRef::Automation(clip_id), start);
         true
     }
 

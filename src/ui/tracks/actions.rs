@@ -1157,7 +1157,11 @@ impl SlimphonicApp {
                 let snapped =
                     crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
                 self.push_app_undo();
-                self.create_automation_instance(idx, clip_id, snapped);
+                self.place_clip(
+                    &LaneOwner::Track(idx),
+                    ClipRef::Automation(clip_id),
+                    snapped,
+                );
                 self.focus_track(idx);
                 self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(
                     clip_id,

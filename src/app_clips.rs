@@ -340,7 +340,7 @@ impl LoadedClip {
     pub(crate) fn new(clip: ClipRef) -> Self {
         Self {
             clip,
-            copy: ClipInstanceCopy::fresh(clip),
+            copy: ClipInstanceCopy::fresh(clip, 0.0),
         }
     }
 
@@ -385,10 +385,10 @@ impl ClipInstanceCopy {
         }
     }
 
-    /// An untrimmed placement of `clip` at beat 0 that follows the clip's own length; the id
-    /// is the stamp's to set.
-    fn fresh(clip: ClipRef) -> Self {
-        let placement = crate::clip_placement::Placement::at(0.0);
+    /// The one construction of a new placement: untrimmed, at `start_beat` (not below 0),
+    /// following the clip's own length; the id is the placing function's to set.
+    fn fresh(clip: ClipRef, start_beat: f32) -> Self {
+        let placement = crate::clip_placement::Placement::at(start_beat.max(0.0));
         match clip {
             ClipRef::Midi(midi_id) => Self::Midi(MidiClipInstance {
                 id: 0,
@@ -668,10 +668,8 @@ impl SlimphonicApp {
                     for &start in starts {
                         let mut copy = loaded.copy.clone();
                         copy.as_placed_mut().placement_mut().start_beat = start.max(0.0);
-                        app.finish_duplicate_clip_instance(&owner, new_id(), copy);
+                        app.place_copy(&owner, new_id(), copy);
                     }
-                    // No drop follows: these are not a drag's copies.
-                    app.duplicating_instance = None;
                 })
             },
         );
@@ -1605,21 +1603,42 @@ impl SlimphonicApp {
             selection_before: self.clip_selection.clone(),
             mark: self.undo_mark(),
         });
-        match copy {
-            ClipInstanceCopy::Midi(dup) => self.finish_duplicate_midi_instance(
-                owner.track_idx().unwrap_or(usize::MAX),
-                new_id,
-                dup,
-            ),
-            ClipInstanceCopy::Sample(dup) => self.finish_duplicate_sample_instance(
-                owner.track_idx().unwrap_or(usize::MAX),
-                new_id,
-                dup,
-            ),
-            ClipInstanceCopy::Automation(dup) => {
-                self.finish_duplicate_automation_instance(owner, new_id, dup)
-            }
+        self.push_app_undo();
+        self.place_copy(owner, new_id, copy);
+    }
+
+    /// The one placing function for a new placement: `clip` untrimmed at `start_beat` on
+    /// `owner`'s lane, if it fits there (`clip_fits` says why not in the Status bar). Takes
+    /// no undo step: the caller's gesture owns it. Returns the new instance's id.
+    pub(crate) fn place_clip(
+        &mut self,
+        owner: &LaneOwner,
+        clip: ClipRef,
+        start_beat: f32,
+    ) -> Option<u64> {
+        if !self.clip_fits(clip, owner) {
+            return None;
         }
+        let id = new_id();
+        self.place_copy(owner, id, ClipInstanceCopy::fresh(clip, start_beat))
+            .then_some(id)
+    }
+
+    /// Puts `copy` on `owner`'s lane under `id`, on top of the lane's others; no fit check and
+    /// no undo step (a stamp repeats an exact placement, a duplicate is a clone).
+    pub(crate) fn place_copy(
+        &mut self,
+        owner: &LaneOwner,
+        id: u64,
+        mut copy: ClipInstanceCopy,
+    ) -> bool {
+        copy.as_placed_mut().set_id(id);
+        match copy {
+            ClipInstanceCopy::Midi(c) => self.midi_instances_mut(owner).map(|l| l.push(c)),
+            ClipInstanceCopy::Sample(c) => self.sample_instances_mut(owner).map(|l| l.push(c)),
+            ClipInstanceCopy::Automation(c) => self.instances_mut(owner).map(|l| l.push(c)),
+        }
+        .is_some()
     }
 
     /// A release nothing claimed (`SlimphonicApp::update`'s catch-all): the drag ends, and a
@@ -1712,22 +1731,6 @@ impl SlimphonicApp {
         }
     }
 
-    /// Finishes a Ctrl+drag duplicate: `dup` is a clone whose `new_id` was drawn before the
-    /// row loop borrowed `self.tracks`; this inserts it.
-    pub(crate) fn finish_duplicate_placed_clip<T: PlacedClip>(
-        &mut self,
-        list: for<'a> fn(&'a mut Self, &LaneOwner) -> Option<&'a mut Vec<T>>,
-        owner: &LaneOwner,
-        new_id: u64,
-        mut dup: T,
-    ) {
-        self.push_app_undo();
-        dup.set_id(new_id);
-        if let Some(l) = list(self, owner) {
-            l.push(dup);
-        }
-    }
-
     /// A track's MIDI instances (`owner` is always a track for MIDI).
     pub(crate) fn midi_instances_mut<'a>(
         &'a mut self,
@@ -1747,8 +1750,33 @@ impl SlimphonicApp {
     }
 }
 
+/// The test suites' short forms of `place_clip`.
+#[cfg(test)]
+impl SlimphonicApp {
+    pub(crate) fn create_automation_instance(&mut self, track: usize, clip: u64, start: f32) {
+        self.place_clip(&LaneOwner::Track(track), ClipRef::Automation(clip), start);
+    }
+
+    pub(crate) fn place_automation_instance(
+        &mut self,
+        owner: &LaneOwner,
+        clip: u64,
+        start: f32,
+    ) -> bool {
+        self.place_clip(owner, ClipRef::Automation(clip), start)
+            .is_some()
+    }
+
+    pub(crate) fn place_sample_instance(&mut self, track: usize, sample: u64, start: f32) {
+        self.place_clip(&LaneOwner::Track(track), ClipRef::Sample(sample), start);
+    }
+}
+
 #[cfg(test)]
 mod cut_tests;
+
+#[cfg(test)]
+mod placement_tests;
 
 #[cfg(test)]
 mod clip_kind_dispatch_tests {

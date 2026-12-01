@@ -4,16 +4,14 @@
 //! draws it and returns them).
 
 use crate::app_clips::SelectedClipInstance;
-use crate::app_state::new_id;
 use crate::automation::tempo::{self, PlacedTempoRow};
 use crate::automation::{AutomationPoint, ClipDomain, ClipMode, PlacedAutomationClip};
-use crate::clip_placement::Placement;
 use crate::editor_window::EditorWindow;
 use crate::lane_owner::LaneOwner;
 use crate::tempo_map::TempoMap;
 use crate::track_layout::{HeightState, HeightStep, TrackHeight};
 use crate::ui::tracks::{LaneAction, TempoRowOutput};
-use crate::{AutomationClipInstance, ClipKind, ClipRef, DragPayload, SlimphonicApp};
+use crate::{ClipKind, ClipRef, DragPayload, SlimphonicApp};
 use std::hash::{Hash, Hasher};
 
 /// What the Status bar says when something that is not a tempo clip is offered to the row.
@@ -316,7 +314,11 @@ impl SlimphonicApp {
                 clip.discard_if_closed_untouched = Some(crate::automation::UntouchedClip::of(clip));
             }
         }
-        self.place_automation_instance(&LaneOwner::TempoRow, clip_id, new.start_beat);
+        self.place_clip(
+            &LaneOwner::TempoRow,
+            ClipRef::Automation(clip_id),
+            new.start_beat,
+        );
         self.open_editor(EditorWindow::Automation(clip_id));
     }
 
@@ -373,7 +375,7 @@ impl SlimphonicApp {
                 clip.domain = ClipDomain::Tempo;
                 clip.mode = ClipMode::Multiply;
             }
-            app.place_automation_instance(&LaneOwner::TempoRow, id, start_beat);
+            app.place_clip(&LaneOwner::TempoRow, ClipRef::Automation(id), start_beat);
             id
         });
         self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(
@@ -440,7 +442,7 @@ impl SlimphonicApp {
                 let snapped =
                     crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
                 self.as_one_undo_step(|app| {
-                    app.place_automation_instance(&LaneOwner::TempoRow, clip_id, snapped);
+                    app.place_clip(&LaneOwner::TempoRow, ClipRef::Automation(clip_id), snapped);
                 });
                 self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(
                     clip_id,
@@ -477,10 +479,14 @@ impl SlimphonicApp {
     }
 
     /// Whether library clip `clip` may be placed on `owner`; if not, the Status bar says why.
-    /// Only automation clips have a domain; every other clip fits anywhere it is offered.
+    /// An automation clip fits by its domain and mode, a sample clip on a sample or recording
+    /// track, a MIDI clip on any track (a track that plays no notes is the caller's gate,
+    /// `can_place_new_clip`).
     pub(crate) fn clip_fits(&mut self, clip: ClipRef, owner: &LaneOwner) -> bool {
-        let ClipRef::Automation(id) = clip else {
-            return true;
+        let id = match clip {
+            ClipRef::Midi(_) => return true,
+            ClipRef::Sample(_) => return self.lane_takes_samples(owner),
+            ClipRef::Automation(id) => id,
         };
         let (domain, mode) = self
             .automation_library
@@ -500,29 +506,6 @@ impl SlimphonicApp {
             .to_string(),
         );
         false
-    }
-
-    /// Places automation clip `clip_id` on `owner`'s lane at `start_beat`; refused (and said in
-    /// the Status bar) if its kind does not fit there. Returns whether it was placed.
-    pub(crate) fn place_automation_instance(
-        &mut self,
-        owner: &LaneOwner,
-        clip_id: u64,
-        start_beat: f32,
-    ) -> bool {
-        if !self.clip_fits(ClipRef::Automation(clip_id), owner) {
-            return false;
-        }
-        let id = new_id();
-        let Some(list) = self.instances_mut(owner) else {
-            return false;
-        };
-        list.push(AutomationClipInstance {
-            id,
-            clip_id,
-            placement: Placement::at(start_beat),
-        });
-        true
     }
 }
 
