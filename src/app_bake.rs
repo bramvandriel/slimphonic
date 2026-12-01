@@ -248,11 +248,19 @@ impl SlimphonicApp {
             .iter()
             .flat_map(|(id, tap)| self.bake_removed_owners(*id, *tap))
             .collect();
-        let links = self
-            .links
-            .iter()
-            .filter(|l| owners.contains(&l.saved.target.owner()))
-            .count();
+        // The new Sample track has no input knobs, so those of a baked Instrument track go too
+        // (their effect is in the baked sound); its fader and pan follow.
+        let cut = |target: &crate::project::AutomationTargetData| {
+            use crate::parameters::StripControl::{InputGain, InputPan};
+            matches!(
+                target,
+                crate::project::AutomationTargetData::TrackStrip {
+                    track_id,
+                    control: InputGain | InputPan,
+                } if audio_only.contains(track_id)
+            ) || owners.contains(&target.owner())
+        };
+        let links = self.links.iter().filter(|l| cut(&l.saved.target)).count();
         if links > 0 {
             out.push(BakeCasualty::ControllerLinks { count: links });
         }
@@ -264,7 +272,7 @@ impl SlimphonicApp {
             let lost = t
                 .automation_targets
                 .iter()
-                .filter(|t| owners.contains(&t.saved.target.owner()))
+                .filter(|t| cut(&t.saved.target))
                 .count();
             if lost == 0 {
                 continue;
@@ -461,13 +469,6 @@ impl SlimphonicApp {
                     .collect()
             })
             .collect();
-        // Only an Instrument track took MIDI; read before the kinds change.
-        let audio_only: Vec<u64> = self
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Instrument && baked.iter().any(|b| b.id == t.id))
-            .map(|t| t.id)
-            .collect();
         let library_len = self.sample_library.len();
         self.push_app_undo();
         for (b, emptied) in baked.iter().zip(&chains) {
@@ -554,7 +555,7 @@ impl SlimphonicApp {
             }
             self.place_sample_instance(idx, sample_id, b.start_beat);
         }
-        self.clean_up_after_bake(&audio_only, &casualties, &removed_owners);
+        self.clean_up_after_bake(&casualties, &removed_owners);
         self.refresh_frozen_audio();
         self.prune_decoded_caches(None);
         Ok(())
@@ -579,7 +580,8 @@ impl SlimphonicApp {
         fresh.height = old.height;
         fresh.folded = old.folded;
         fresh.height_before_fold = old.height_before_fold;
-        fresh.color_override = old.color_override;
+        // A Sample track has no name colour of its own: pin the one the old track showed.
+        fresh.color_override = old.color();
         fresh.muted = old.muted;
         fresh.solo = old.solo;
         fresh.route_targets = old.route_targets.clone();
@@ -626,58 +628,15 @@ impl SlimphonicApp {
         idx
     }
 
-    /// Cuts what `casualties` listed, inside the bake's undo step (the
-    /// checkpoint taken first restores all of it: `AppSnapshot` holds the
-    /// claims, links, automation targets, the removed track and the slots'
-    /// MIDI sources).
+    /// Cuts the links and automation targets `casualties` listed on the effects a wet bake
+    /// unloads, inside the bake's undo step (the checkpoint taken first restores them). The
+    /// replaced track's own MIDI routes, claims and targets went with it
+    /// (`replace_with_sample_track`).
     fn clean_up_after_bake(
         &mut self,
-        audio_only: &[u64],
         casualties: &[BakeCasualty],
         removed_owners: &[ParameterOwner],
     ) {
-        for casualty in casualties {
-            match casualty {
-                // A route is cut at its slot; a slot that went with a wet
-                // bake is no longer in any chain.
-                BakeCasualty::MidiRoute { .. } => {
-                    let master = self.audio.as_ref().map(|a| a.master_effects.snapshot());
-                    let chains = self
-                        .tracks
-                        .iter()
-                        .map(|t| t.track.effects.snapshot())
-                        .chain(master);
-                    for slots in chains {
-                        for slot in &slots {
-                            for id in audio_only {
-                                if slot.midi.disconnect_from(*id) {
-                                    // Flagged as a deleted source so undo links it
-                                    // again (`restore_chain`); `set_midi_source`
-                                    // would forget the flag, so only its epoch
-                                    // bump is repeated.
-                                    slot.midi_epoch
-                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                }
-                            }
-                        }
-                    }
-                }
-                BakeCasualty::DeviceClaims { .. } => {
-                    for track in self.tracks.iter_mut() {
-                        if audio_only.contains(&track.id) {
-                            track.midi_claims.clear();
-                        }
-                    }
-                }
-                // A Group's MIDI reaches Instrument children only
-                // (`midi_destination`), and the baked track is now a Sample
-                // track: nothing to change.
-                BakeCasualty::GroupFanOut { .. } => {}
-                BakeCasualty::ControllerLinks { .. }
-                | BakeCasualty::AutomationTargets { .. }
-                | BakeCasualty::AutomationTrackEmptied { .. } => {}
-            }
-        }
         if casualties.iter().any(|c| {
             matches!(
                 c,
@@ -1047,6 +1006,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_name_coloured_instrument_track_bakes_into_a_sample_track_of_the_same_colour() {
+        let mut r = rig("Lead tint");
+        let shown = r
+            .track()
+            .color()
+            .expect("an instrument track has a name colour");
+        assert_eq!(r.track().color_override, None);
+        r.bake(TapPoint::Dry);
+        assert_eq!(r.track().kind, TrackKind::Sample);
+        assert_eq!(r.track().color(), Some(shown));
+        let clip_colour = r.track().display_color();
+        assert_eq!(clip_colour, Some(shown), "its clip draws in it");
+    }
+
     /// A rig whose track sits second in the list, behind `first`, with a route from `first`
     /// into it and a look to carry over.
     fn rig_with_a_route_into_the_baked_track() -> (Rig, u64) {
@@ -1198,7 +1172,10 @@ mod tests {
                 ParameterId::PluginParam(ParameterOwner::TrackStrip(r.id), strip::INPUT_GAIN),
             ],
         );
-        r.bake(TapPoint::Dry);
+        r.app.publish_midi_notes(4.0);
+        r.app.begin_bake(&[r.id], TapPoint::Dry);
+        r.app.answer_bake(true);
+        run_to_the_end(&mut r);
         let new_id = r.track().id;
         let auto = r
             .app
@@ -1272,7 +1249,10 @@ mod tests {
                 strip::VOLUME,
             )],
         );
-        r.bake(TapPoint::Dry);
+        r.app.publish_midi_notes(4.0);
+        r.app.begin_bake(&[r.id], TapPoint::Dry);
+        r.app.answer_bake(true);
+        run_to_the_end(&mut r);
         let new_id = r.track().id;
         let auto = r
             .app
@@ -1600,6 +1580,33 @@ mod tests {
                 TapPoint::Dry,
             ),
             (
+                "input gain automation",
+                Box::new(|r: &mut Rig| {
+                    let auto = r.app.add_automation_track();
+                    r.app.aim_lane(
+                        auto,
+                        vec![crate::parameters::ParameterId::PluginParam(
+                            ParameterOwner::TrackStrip(r.id),
+                            crate::parameters::strip::INPUT_GAIN,
+                        )],
+                    );
+                    r.app.selection = Selection::Master;
+                }),
+                TapPoint::Dry,
+            ),
+            (
+                "input pan link",
+                Box::new(|r: &mut Rig| {
+                    let target = crate::parameters::ParameterId::PluginParam(
+                        ParameterOwner::TrackStrip(r.id),
+                        crate::parameters::strip::INPUT_PAN,
+                    );
+                    let link = r.app.link_on("test:device", target, 1);
+                    r.app.add_link(link);
+                }),
+                TapPoint::Dry,
+            ),
+            (
                 "automation targets",
                 Box::new(|r: &mut Rig| {
                     let auto = r.app.add_automation_track();
@@ -1719,7 +1726,8 @@ mod tests {
             match what {
                 "midi route" => assert_eq!(sources, vec![None], "{what}"),
                 "device claims" => assert_eq!(claims, 0, "{what}"),
-                "controller link" => assert_eq!(links, 0, "{what}"),
+                "controller link" | "input pan link" => assert_eq!(links, 0, "{what}"),
+                "input gain automation" => assert_eq!(autos, vec![0], "{what}"),
                 "automation targets" => assert_eq!(autos, vec![1], "{what}"),
                 "linked automation track left empty" => assert!(autos.is_empty(), "{what}"),
                 "effect target on a wet bake" => assert_eq!(autos, vec![0], "{what}"),
@@ -1730,10 +1738,11 @@ mod tests {
             match what {
                 "midi route" => assert_eq!(other_midi_source(&r), vec![Some(r.id)], "{what}"),
                 "device claims" => assert_eq!(r.track().midi_claims.len(), 1, "{what}"),
-                "controller link" => {
+                "controller link" | "input pan link" => {
                     assert_eq!(r.app.links.len(), 1, "{what}");
                     assert!(r.app.links[0].active, "{what}");
                 }
+                "input gain automation" => assert_eq!(auto_targets(&r), vec![1], "{what}"),
                 "automation targets" => assert_eq!(auto_targets(&r), vec![2], "{what}"),
                 "linked automation track left empty" => {
                     assert_eq!(auto_targets(&r), vec![1], "{what}")

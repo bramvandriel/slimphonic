@@ -898,8 +898,6 @@ impl SlimphonicApp {
         }
         // A plugin's state names the files a save copied in relative to the folder.
         let files = ProjectFiles::opening(&dir);
-        // Its plugins are fresh instances naming the project's own files.
-        self.plugin_file_copies.clear();
         // Reading changes nothing, so its failure leaves the open project as it was; a failed
         // apply has already cleared it and leaves a blank one, never a half-loaded session
         // tied to the old folder.

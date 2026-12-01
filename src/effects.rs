@@ -1228,6 +1228,14 @@ impl EffectSlot {
         self.latency_line.lock_ignore_poison().is_some()
     }
 
+    /// Tests: holds the line's lock the way a busy audio thread would.
+    #[cfg(test)]
+    pub(crate) fn hold_latency_line_for_test(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<LatencyLine>> {
+        self.latency_line.lock_ignore_poison()
+    }
+
     /// Main thread: replaces the line by one for the current latency that carries the old
     /// line's newest frames and phase over, so a slot that is dry meanwhile plays on. None for
     /// a slot that never plays dry (its plugin bypasses itself) or sits in a MIDI chain.
@@ -2812,7 +2820,7 @@ impl EffectChain {
     /// (a skipped slot gets its pending params and its incoming notes
     /// suspended, nothing else), each slot's lock (a miss counts one) and
     /// its transport, delayed by the latency before it. `visit` does the
-    /// slot's own work. Returns the missed `try_lock`s.
+    /// slot's own work. Returns the missed `try_lock`s (a missed latency line included).
     fn walk_slots(&self, block: &ChainBlock, mut visit: impl FnMut(SlotVisit<'_>)) -> u32 {
         let mut missed = 0;
         let Ok(slots) = self.slots.try_lock_audio() else {
@@ -2860,9 +2868,20 @@ impl EffectChain {
                 late = late.saturating_add(slot.latency.load(Ordering::Relaxed));
             }
             // A MIDI chain's slots never use their lines: their notes are not audio.
-            let mut guard = (self.role == EffectRole::Audio)
-                .then(|| slot.latency_line.try_lock_ignore_poison().ok())
-                .flatten();
+            let mut guard = None;
+            if self.role == EffectRole::Audio {
+                match slot.latency_line.try_lock_ignore_poison() {
+                    Ok(taken) => guard = Some(taken),
+                    Err(_) => {
+                        missed += 1;
+                        if dry {
+                            // No line to delay the bypassed input: as a missed processor.
+                            visit(SlotVisit::Missed(slot, None));
+                            continue;
+                        }
+                    }
+                }
+            }
             let mut line = guard.as_deref_mut().and_then(Option::as_mut);
             let runs = match line.as_deref_mut() {
                 Some(line) => line.begin(dry),

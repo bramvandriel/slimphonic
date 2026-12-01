@@ -68,6 +68,25 @@ fn a_load_that_panics_after_the_clear_leaves_a_blank_unsaved_project() {
 }
 
 #[test]
+fn an_unreadable_project_keeps_the_copies_the_open_one_made() {
+    crate::settings::with_temp_config_home(|| {
+        let a = Rig::new("copies_a");
+        let empty = Rig::new("copies_empty");
+        let mut app = saved_synth(&a.0);
+        let copies = crate::plugin_files::FileCopies::from([(
+            PathBuf::from("/outside/kick.wav"),
+            a.0.join("kick.wav"),
+        )]);
+        app.plugin_file_copies = copies.clone();
+        assert!(app.open_project(empty.0.clone()).is_err());
+        assert_eq!(
+            app.plugin_file_copies, copies,
+            "a refused open changed nothing"
+        );
+    });
+}
+
+#[test]
 fn an_unreadable_project_leaves_the_open_one_alone() {
     crate::settings::with_temp_config_home(|| {
         let a = Rig::new("alone_a");

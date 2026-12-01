@@ -285,6 +285,33 @@ fn a_missed_lock_for_one_block_plays_the_delayed_input_without_a_jump() {
 }
 
 #[test]
+fn a_missed_line_lock_on_a_bypassed_slot_is_counted_and_passes_that_blocks_input_through() {
+    let blocks = [250usize; 16];
+    let plain = left_of(&single(None, ramp), &blocks, |_| ());
+    let slot = latency_slot(LATENCY);
+    slot.set_bypassed(true);
+    let harness = single(Some(&slot), ramp);
+    let mut got = Vec::new();
+    let mut counts = Vec::new();
+    for (i, frames) in blocks.iter().enumerate() {
+        let held = (i == 8).then(|| slot.hold_latency_line_for_test());
+        got.extend(harness.render_frames(*frames).chunks(2).map(|f| f[0]));
+        drop(held);
+        counts.push(counter(&harness, "lost_effect_lock"));
+    }
+    assert_eq!(counts[7], 0, "no miss before");
+    assert_eq!(counts[8], 1, "the missed line is counted once");
+    assert_eq!(counts[15], 1, "and only once");
+    let missed = 8 * 250..9 * 250;
+    for n in missed {
+        assert!(
+            (got[n] - plain[n]).abs() < 1e-5,
+            "frame {n} passes undelayed"
+        );
+    }
+}
+
+#[test]
 fn the_sums_count_a_bypassed_slot_as_they_count_an_active_one() {
     let chain = EffectChain::new();
     let (first, second) = (latency_slot(100), latency_slot(40));

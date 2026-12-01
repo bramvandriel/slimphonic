@@ -165,7 +165,12 @@ fn paint_rig(tool: crate::ui::widgets::EditTool) -> (SlimphonicApp, PathBuf, Pat
     app.create_sample_instance(samples, &path, 0.0);
     app.sample_library[0].name = "Kick".into();
     app.loaded_clip = None;
-    let root = std::env::temp_dir().join(format!("slimphonic_paint_brush_{}", std::process::id()));
+    // One folder per rig: the two paint tests run in parallel, and one removing its folder
+    // emptied the other's library.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root =
+        std::env::temp_dir().join(format!("slimphonic_paint_brush_{}_{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     std::fs::copy(&path, root.join("tom.wav")).unwrap();
