@@ -95,8 +95,6 @@ impl<T: Copy + PartialEq> Switch<T> {
     }
 }
 
-/// The longest far-ear delay in seconds (Woodworth at hard pan is 0.656 ms), the line's size.
-const MAX_HEAD_DELAY_SECS: f32 = 0.0007;
 /// How far the far ear's delay may move per sample: caps the pitch wobble of a moving read.
 const DELAY_STEP: f32 = 0.005;
 /// Within this many samples of its target a delay has arrived (the tail would never end).
@@ -136,7 +134,7 @@ impl Head {
             x1: 0.0,
             y1: 0.0,
         };
-        let size = (MAX_HEAD_DELAY_SECS * sample_rate).ceil() as usize + 4;
+        let size = (stereo::head::time_difference(1.0) * sample_rate).ceil() as usize + 4;
         let mut head = Self {
             lines: [DelayLine::new(size), DelayLine::new(size)],
             ears: [[ear(), ear()], [ear(), ear()]],

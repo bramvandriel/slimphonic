@@ -3450,3 +3450,12 @@ Shipped: a bundled CLAP effect and its panel (`ui/stereo_imager_ui.rs`, readouts
 - The pan law moved into `crates/stereo` and the Mixer, the EQ, the Piano and the Triadic Synth call it there; Stereoize's smear is `delay_line::SchroederAllpass`.
 - Left over: the knob rows' grid, Pan L / Pan R arcs at rest, the Delay's sample count in the hover (plan item; the panel's hover now gives it), the tap read only by the panel.
 - Benchmark 2026-12-01 (balanced profile, per block): still 1.73 us, basic 7.09, everything 18.53, moving 46.49.
+
+### Position: Time and Shadow (`plans/20261201.StereoImager.Position.md`, 2026-12-01)
+
+Shipped: Rotation and Delay L / R are gone (19 parameters, `stereo::rotate` removed); Time and Shadow
+place each channel as a head hears it (`stereo::head`: Woodworth delay, Brown-Duda shadow shelf).
+Decided: a complementary near/far pair, so Shadow alone keeps the mono sum exactly; hard pan = 90
+degrees (a headphone model); Time capped at the head's 0.66 ms; no Mono-safe switch, because the mono
+line (`mono_dip`) shows the dip. Known and accepted: the far side loses about 2 dB at 10 kHz while its
+delay is under one sample.

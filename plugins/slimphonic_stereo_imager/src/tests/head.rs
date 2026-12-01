@@ -107,8 +107,8 @@ fn lag_of(a: &[f32], b: &[f32]) -> f32 {
             .map(|i| a[i] as f64 * b[i - lag] as f64)
             .sum()
     };
-    let scores: Vec<f64> = (0..80).map(corr).collect();
-    let best = (1..79)
+    let scores: Vec<f64> = (0..200).map(corr).collect();
+    let best = (1..199)
         .max_by(|&x, &y| scores[x].total_cmp(&scores[y]))
         .unwrap();
     let (m, c, p) = (scores[best - 1], scores[best], scores[best + 1]);
@@ -254,7 +254,7 @@ fn the_stage_releases_when_both_amounts_return_and_re_engages_clean() {
             .iter()
             .chain(&out.1[20_000..])
             .all(|x| *x == 0.0),
-        "no stale audio after re-engaging"
+        "no stale filter state after re-engaging"
     );
 }
 
@@ -346,4 +346,68 @@ fn state_is_version_2_and_an_older_one_is_refused() {
     let mut old = bytes;
     old[4..8].copy_from_slice(&1u32.to_le_bytes());
     assert!(!plugin().load(&old));
+}
+
+#[test]
+fn the_mono_sum_holds_while_shadow_and_pan_glide() {
+    // The same Pan glide with and without Shadow: Time 0, so the mono sums must agree.
+    let (l, r) = (noise(12_000, 90), noise(12_000, 91));
+    let mut with = Chain::new(RATE, &head(-0.6, [-1.0, 0.4], 0.0, 0.0));
+    let mut without = Chain::new(RATE, &head(-0.6, [-1.0, 0.4], 0.0, 0.0));
+    let mut worst = 0.0f32;
+    for i in 0..l.len() {
+        if i == 3000 {
+            with.set_targets(&head(0.7, [-1.0, 0.4], 0.0, 1.0));
+            without.set_targets(&head(0.7, [-1.0, 0.4], 0.0, 0.0));
+        }
+        let (a, b) = (with.tick(l[i], r[i]), without.tick(l[i], r[i]));
+        worst = worst.max(((a.0 + a.1) - (b.0 + b.1)).abs());
+    }
+    println!("mono sum worst difference {worst}");
+    assert!(worst < 1e-3, "{worst}");
+}
+
+#[test]
+fn one_channel_crossing_the_centre_has_no_step() {
+    // Positions -0.5 and 0.3 with Pan sweeping so only the left channel passes the centre.
+    let frames = 24_000;
+    let sine = |i: usize, hz: f32| 0.5 * (i as f32 * hz * std::f32::consts::TAU / RATE).sin();
+    let natural = (0..frames - 1)
+        .map(|i| (sine(i + 1, 330.0) - sine(i, 330.0)).abs())
+        .fold(0.0, f32::max);
+    let mut chain = Chain::new(RATE, &head(0.0, [-0.5, 0.3], 1.0, 1.0));
+    let (mut step, mut last) = (0.0f32, (0.0, 0.0));
+    for i in 0..frames {
+        if i % 64 == 0 {
+            let pan = 0.6 * i as f32 / frames as f32;
+            chain.set_targets(&head(pan, [-0.5, 0.3], 1.0, 1.0));
+        }
+        let out = chain.tick(sine(i, 220.0), sine(i, 330.0));
+        if i > 0 {
+            step = step.max((out.0 - last.0).abs()).max((out.1 - last.1).abs());
+        }
+        last = out;
+    }
+    let bound = 2.0 * std::f32::consts::SQRT_2 * natural;
+    println!("largest step {step}, bound {bound}");
+    assert!(step < bound, "step {step}, bound {bound}");
+}
+
+#[test]
+fn hard_pan_at_192_khz_reads_inside_the_line() {
+    let rate = 192_000.0;
+    let response = |time| {
+        let mut chain = Chain::new(rate, &head(0.0, [1.0, 1.0], 0.0, 1.0));
+        chain.set_targets(&head(0.0, [1.0, 1.0], time, 1.0));
+        for _ in 0..40_000 {
+            chain.tick(0.0, 0.0);
+        }
+        (0..600)
+            .map(|i| chain.tick(if i == 10 { 1.0 } else { 0.0 }, 0.0).0)
+            .collect::<Vec<f32>>()
+    };
+    let lag = lag_of(&response(1.0), &response(0.0));
+    let want = 0.000_656 * rate;
+    println!("192 kHz: measured {lag} samples, want {want}");
+    assert!((lag - want).abs() < 1.0, "measured {lag}, want {want}");
 }

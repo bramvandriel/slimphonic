@@ -759,7 +759,7 @@ fn the_readouts_leave_the_panels_size_and_pane_heights_alone() {
     );
     let measured = measure_panel_size();
     assert!(
-        (measured.x - 852.0).abs() < 1.0 && (measured.y - 189.0).abs() < 1.0,
+        (measured.x - 870.94).abs() < 1.0 && (measured.y - 208.0).abs() < 1.0,
         "{measured:?}"
     );
 }
@@ -788,4 +788,62 @@ fn no_repaint_is_asked_when_no_audio_arrives() {
         std::time::Duration::MAX,
         "nothing new arrived"
     );
+}
+
+/// The line for knob values (percent) given by name; unnamed knobs read 0.
+fn line_for(values: &[(&str, f32)]) -> String {
+    mono_line(|name| {
+        values
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(0.0, |(_, v)| *v)
+    })
+}
+
+const HARD: [(&str, f32); 2] = [("Pan L", -100.0), ("Pan R", 100.0)];
+
+#[test]
+fn the_mono_line_says_safe_when_time_and_shadow_are_zero() {
+    assert_eq!(line_for(&[]), "Mono: safe");
+    assert_eq!(
+        line_for(&[HARD[0], HARD[1], ("Shadow", 100.0)]),
+        "Mono: safe"
+    );
+}
+
+#[test]
+fn the_mono_line_names_the_dip_and_its_frequency() {
+    let line = line_for(&[("Pan L", -50.0), ("Pan R", 50.0), ("Time", 100.0)]);
+    assert!(
+        line.starts_with("Mono: -") && line.contains(" dB at "),
+        "{line}"
+    );
+    assert!(line.ends_with(" Hz") || line.ends_with(" kHz"), "{line}");
+    println!("time 100: {line}");
+}
+
+#[test]
+fn the_mono_line_follows_pan() {
+    let at = |pan| {
+        line_for(&[
+            ("Pan", pan),
+            ("Pan L", -50.0),
+            ("Pan R", 50.0),
+            ("Time", 100.0),
+        ])
+    };
+    assert_ne!(at(0.0), at(50.0));
+    let hard = line_for(&[HARD[0], HARD[1], ("Time", 100.0), ("Shadow", 100.0)]);
+    println!("hard, time 100 shadow 100: {hard}");
+    println!(
+        "hard, time 100 shadow 0: {}",
+        line_for(&[HARD[0], HARD[1], ("Time", 100.0)])
+    );
+}
+
+#[test]
+fn the_mono_line_is_drawn_under_the_position_row() {
+    let rig = Rig::new();
+    let (row, line) = (rig.text("Shadow"), rig.text("Mono: safe"));
+    assert!(line.top() > row.bottom());
 }

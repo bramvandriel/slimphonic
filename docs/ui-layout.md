@@ -1096,33 +1096,34 @@ text exactly that) once the INPUT's side has been 60 dB under its mid for one se
 a Width of 0 % does not raise it). **Advanced**: a square for the vectorscope as tall as the controls
 beside it (the output as a phosphor XY trace rotated 45 degrees, mono a vertical line, over faint
 left and right axes, auto gain with a slow release), then three rows of medium
-knobs (Mid gain, Side gain, Rotation, Output; Pan L, Pan R, Delay L, Delay R; Low width, Mid width,
+knobs (Mid gain, Side gain, Output; Pan L, Pan R, Time, Shadow, with the mono line under that row; Low width, Mid width,
 High width, Low split, High split, Stereoize), each labelled with its parameter's full name so the
 two "Mid" knobs read apart, and the Solo pills (Off, Mid, Side, Left, Right) closing the pane; a
 lit Solo has the ordinary lit look. The square's side comes from drawing the pane once without it
-(the pane's own spacing decides the height). Values read in the house formats: "100%" (`PERCENT_FORMAT`), "-50 % / 0 % / +100 %" (`KnobFormat::Pan`, one for Pan, Pan L and Pan R; a pan or an angle draws its arc from the middle), "3.0 dB", "10°", "5.0 ms" (its hover also gives the samples), the splits as a frequency on a log taper
+(the pane's own spacing decides the height). Values read in the house formats: "100%" (`PERCENT_FORMAT`), "-50 % / 0 % / +100 %" (`KnobFormat::Pan`, one for Pan, Pan L and Pan R; a pan draws its arc from the middle), "3.0 dB", the splits as a frequency on a log taper
 (`tapered_knob_format`). `Panes` returns the places of the readouts; `stereo_imager_ui/readouts.rs` holds their pure maths and the per-slot state (egui memory under the slot's salt), read once per frame from the slot's stereo tap (at most 2048 frames) and repainting only while audible audio arrives. The window is fixed, one
 measured size per display scale (`measure_panel_size`).
 
 **What the controls do** (the plugin, `plugins/slimphonic_stereo_imager/src/chain.rs`). There is no
 on/off switch anywhere: every default leaves the sound as it is, a control moved off its default
 turns its stage on, and a double-click puts it back (a stage at its defaults costs nothing and is
-bit-exact). The order is Polarity, Swap, Delays, Stereoize, the side stage (Mid gain, Side gain,
-Width, the three bands), Pan, Rotation, Output, Solo. **Width** (0 to 200 %) scales only the side
+bit-exact). The order is Polarity, Swap, Stereoize, the side stage (Mid gain, Side gain,
+Width, the three bands), Pan with the head, Output, Solo. **Width** (0 to 200 %) scales only the side
 (left minus right, halved) and leaves the mid alone: 0 % is mono (left equals right whatever else is
 set), 200 % twice the side. **Pan** is a stereo pan, a balance of the pair, not a mono pan: each
 channel moves towards the edge Pan turns to with the Mixer's constant-power law, so a sound
 panned fully to the left is still audible fully to the right, never silent, and a centred sound
 is up to 6 dB louder on the one side at full Pan (Output is the remedy). Pan L and Pan R place the
-two channels separately (rest at -100 % and +100 %). **Rotation** (-45 to +45 degrees) turns the
-pair; it keeps the power of centred material and at +45 degrees a hard right source turns
-anti-phase. **The three bands** (Low, Mid, High width, split at Low split 40-800 Hz and High split
+two channels separately (rest at -100 % and +100 %). **Time** and **Shadow** (0-100 %) place a
+channel the way a head hears it (hard pan = 90 degrees): Time delays the far side up to 0.66 ms,
+Shadow dulls it and lets it hear the sound; Shadow alone keeps the mono sum, Time costs it. The
+**mono line** (`mono_line`, from `stereo::head::mono_dip` after Pan) under that row reads "Mono: safe"
+or "Mono: -11 dB at 1.2 kHz", the worst dip in a mono sum and where. **The three bands** (Low, Mid, High width, split at Low split 40-800 Hz and High split
 1-12 kHz) widen or narrow the side per band; they engage when any band width leaves 100 % and
 release one second after all three are back at 100 % (a sweep through 100 % never releases them),
 and while they run the phase turns, as in any crossover; the splits alone change nothing.
 **Stereoize** adds a smeared, high-passed (220 Hz) copy of the mid to the side: the mono sum stays
-exactly as it was and each channel is coloured, the bass stays centred. **Delay L / R** (0-20 ms)
-are whole samples, so the highs stay. **Solo** (Off, Mid, Side, Left, Right) listens to one part of
+exactly as it was and each channel is coloured, the bass stays centred. **Solo** (Off, Mid, Side, Left, Right) listens to one part of
 the image and is ignored when exporting, so a render never contains it.
 
 ## The Zuiver's panel

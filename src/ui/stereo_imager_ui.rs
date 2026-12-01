@@ -109,6 +109,28 @@ const ADVANCED_ROWS: [&[KnobSpec]; 3] = [
     ],
 ];
 
+/// The Position row (Pan L, Pan R, Time, Shadow): the mono line sits under it.
+const POSITION_ROW: usize = 1;
+const MONO_HELP: &str = "How much quieter the worst frequency gets when this mix is played in mono, because of Time and Shadow. Time 0 is always safe.";
+
+/// "Mono: safe", or the worst dip Time and Shadow cause in a mono sum and where it falls;
+/// `value` reads a knob by name in its own units (percent).
+fn mono_line(value: impl Fn(&str) -> f32) -> String {
+    let pan = value("Pan") / 100.0;
+    let at = |name| stereo::moved_position(pan, value(name) / 100.0);
+    let dip = stereo::head::mono_dip(
+        at("Pan L"),
+        at("Pan R"),
+        value("Shadow") / 100.0,
+        value("Time") / 100.0,
+    );
+    match dip {
+        None => "Mono: safe".to_owned(),
+        Some((db, hz)) if hz >= 1000.0 => format!("Mono: {db:.0} dB at {:.1} kHz", hz / 1000.0),
+        Some((db, hz)) => format!("Mono: {db:.0} dB at {hz:.0} Hz"),
+    }
+}
+
 /// Where the readouts' places are.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Panes {
@@ -280,8 +302,14 @@ fn draw_controls(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -
     let columns = ADVANCED_ROWS.iter().map(|row| row.len()).max().unwrap_or(0) as f32;
     let width = columns * (widest.ceil() + COLUMN_PADDING);
     ui.vertical(|ui| {
-        for row in ADVANCED_ROWS {
+        for (i, row) in ADVANCED_ROWS.iter().enumerate() {
             draw_knob_row(ui, c, salt, row, (KnobSize::M, width));
+            if i == POSITION_ROW {
+                ui.label(mono_line(|name| {
+                    find(c, name).map_or(0.0, |k| k.value.get())
+                }))
+                .on_hover_text(MONO_HELP);
+            }
         }
         if let Some(solo) = find(c, "Solo") {
             let pill = (width - 4.0 * PILL_SPACING) / 5.0;

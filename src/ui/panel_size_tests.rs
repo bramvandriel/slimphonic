@@ -51,7 +51,7 @@ fn every_bundled_panel_measures_the_size_it_always_did() {
         ("reverb", 385.0, 184.0),
         ("sampler", 786.0, 484.125),
         ("saturation", 358.0, 319.0),
-        ("stereo-imager", 851.9375, 189.0),
+        ("stereo-imager", 870.9375, 208.0),
         ("transient-shaper", 456.0, 249.0),
         ("wummsgeber", 623.0, 293.0),
         ("zuiver", 468.75, 185.0),
