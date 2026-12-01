@@ -6,29 +6,20 @@ use crate::project::SamplesChoice;
 use crate::{SampleLibraryClip, SlimphonicApp};
 use eframe::egui;
 use std::path::{Path, PathBuf};
+use test_tmp::TestDir;
 
 /// A temp folder holding the project and an `outside/` sample, removed on drop.
-struct Rig(PathBuf);
+struct Rig(TestDir);
 
 impl Rig {
     fn new(name: &str) -> Rig {
-        let dir =
-            std::env::temp_dir().join(format!("slim_samples_choice_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Rig(dir)
+        Rig(TestDir::new(&format!("slim_samples_choice_{name}")))
     }
     fn project(&self) -> PathBuf {
         self.0.join("project")
     }
     fn outside(&self) -> PathBuf {
         self.0.join("outside/kick.wav")
-    }
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

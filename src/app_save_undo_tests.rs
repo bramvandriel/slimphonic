@@ -5,25 +5,17 @@ use crate::app_state::SaveTier;
 use crate::{InstrumentKind, SampleLibraryClip, SlimphonicApp};
 use eframe::egui;
 use std::path::{Path, PathBuf};
+use test_tmp::TestDir;
 
 /// A temp folder, removed on drop.
-struct Rig(PathBuf);
+struct Rig(TestDir);
 
 impl Rig {
     fn new(name: &str) -> Rig {
-        let dir = std::env::temp_dir().join(format!("slim_saveundo_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Rig(dir)
+        Rig(TestDir::new(&format!("slim_saveundo_{name}")))
     }
     fn project(&self) -> PathBuf {
         self.0.join("project")
-    }
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

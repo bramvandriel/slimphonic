@@ -8,22 +8,19 @@ use crate::platform::{os, process};
 use crate::SlimphonicApp;
 use eframe::egui;
 use std::path::{Path, PathBuf};
+use test_tmp::TestDir;
 
 /// A temp project folder, removed on drop together with the markers the test left.
-struct Rig(PathBuf);
+struct Rig(TestDir);
 
 impl Rig {
     fn new(name: &str) -> Rig {
-        let dir = std::env::temp_dir().join(format!("slim_marker_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Rig(dir)
+        Rig(TestDir::new(&format!("slim_marker_{name}")))
     }
 }
 
 impl Drop for Rig {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
         if let Some(sessions) = crate::settings::sessions_dir() {
             let _ = std::fs::remove_dir_all(sessions);
         }
@@ -41,7 +38,8 @@ fn new_app() -> SlimphonicApp {
 /// A saved project in `rig`, left by an app that has since gone (its marker removed).
 fn saved_project(rig: &Rig) {
     let mut app = new_app();
-    app.save_project_as(rig.0.clone()).expect("first save");
+    app.save_project_as(rig.0.to_path_buf())
+        .expect("first save");
     app.remove_session_marker();
 }
 
@@ -79,11 +77,11 @@ fn a_stale_marker_reopens_its_project() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("reopen");
         saved_project(&rig);
-        let old = dead(&rig.0, Stage::Open);
+        let old = dead(rig.0.path(), Stage::Open);
         old.write(&sessions()).unwrap();
 
         let mut app = new_app();
-        assert_eq!(app.save.home.saved(), Some(rig.0.as_path()));
+        assert_eq!(app.save.home.saved(), Some(rig.0.path()));
         let status = app.status.text().unwrap().to_string();
         assert!(status.starts_with("Recovered "), "{status}");
         assert!(status.contains("the last few seconds may be missing"));
@@ -98,7 +96,7 @@ fn a_stale_marker_reopens_its_project() {
         );
         let own = session_marker::read_all(&sessions()).remove(0).2;
         assert_eq!(own.stage, Stage::Open);
-        assert_eq!(own.project_dir, rig.0);
+        assert_eq!(own.project_dir, rig.0.path());
     });
 }
 
@@ -107,7 +105,7 @@ fn a_live_marker_is_left_alone() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("live");
         saved_project(&rig);
-        let other = live(&rig.0);
+        let other = live(rig.0.path());
         other.write(&sessions()).unwrap();
 
         let app = new_app();
@@ -124,7 +122,7 @@ fn a_different_boot_id_is_stale() {
         saved_project(&rig);
         // This very process, as it was in another boot.
         marker(
-            &rig.0,
+            rig.0.path(),
             std::process::id(),
             process::own_start_time(),
             "another boot",
@@ -134,7 +132,7 @@ fn a_different_boot_id_is_stale() {
         .unwrap();
 
         let app = new_app();
-        assert_eq!(app.save.home.saved(), Some(rig.0.as_path()));
+        assert_eq!(app.save.home.saved(), Some(rig.0.path()));
     });
 }
 
@@ -143,7 +141,9 @@ fn a_reopening_marker_starts_blank_with_a_line() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("loop");
         saved_project(&rig);
-        dead(&rig.0, Stage::Reopening).write(&sessions()).unwrap();
+        dead(rig.0.path(), Stage::Reopening)
+            .write(&sessions())
+            .unwrap();
 
         let app = new_app();
         assert!(app.save.home.is_unsaved());
@@ -159,11 +159,11 @@ fn a_second_open_of_a_live_folder_is_refused() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("refuse");
         saved_project(&rig);
-        live(&rig.0).write(&sessions()).unwrap();
+        live(rig.0.path()).write(&sessions()).unwrap();
 
         let mut app = new_app();
-        assert!(app.open_project(rig.0.clone()).is_err());
-        app.request_open_project(rig.0.clone());
+        assert!(app.open_project(rig.0.to_path_buf()).is_err());
+        app.request_open_project(rig.0.to_path_buf());
         app.run_busy_jobs(&egui::Context::default());
         let status = app.status.text().unwrap().to_string();
         assert!(
@@ -209,7 +209,8 @@ fn a_terminate_request_writes_removes_the_marker_and_closes() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("terminate");
         let mut app = new_app();
-        app.save_project_as(rig.0.clone()).expect("first save");
+        app.save_project_as(rig.0.to_path_buf())
+            .expect("first save");
         assert_eq!(marker_files().len(), 1);
         app.project_name = "Changed by the last edit".to_string();
         app.save.marker.terminate_requested = true;
@@ -219,7 +220,7 @@ fn a_terminate_request_writes_removes_the_marker_and_closes() {
             let ctx = &ui.ctx().clone();
             app.handle_terminate_request(ctx);
         });
-        let saved = crate::project::read(&rig.0).expect("project.json");
+        let saved = crate::project::read(rig.0.path()).expect("project.json");
         assert_eq!(saved.project_name, "Changed by the last edit");
         assert!(marker_files().is_empty());
         assert!(output.viewport_output[&egui::ViewportId::ROOT]

@@ -123,6 +123,7 @@ clap_test_host = { path = "crates/clap_test_host" }
 # The Drum Kit's bus tests compute its neutral Transients stage (an LR4
 # all-pass) independently (src/clap_host/bundled_plugin_tests.rs).
 crossover = { path = "crates/crossover" }
+test_tmp = { path = "crates/test_tmp" }
 # Export tests read tags back and decode with gapless on, as audio_decode does.
 symphonia = { version = "0.5", features = ["aiff", "mp3", "aac", "isomp4"] }
 

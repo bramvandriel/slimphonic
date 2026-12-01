@@ -4,19 +4,14 @@
 use super::navigation_tests::{frame, frame_at, lists, search_for};
 use super::*;
 use crate::app_samples::sample_clip_instance_tests::write_test_wav;
+use test_tmp::TestDir;
 
 /// A library folder under the system temp dir, removed when the rig drops.
-struct Rig(PathBuf);
+struct Rig(TestDir);
 
 impl Rig {
     fn new(tag: &str) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "slimphonic_sample_search_{tag}_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        Self(root)
+        Self(TestDir::new(&format!("slimphonic_sample_search_{tag}")))
     }
 
     fn wav(&self, name: &str) {
@@ -24,16 +19,10 @@ impl Rig {
     }
 }
 
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn app_with_library(rig: &Rig, ctx: &egui::Context) -> SlimphonicApp {
     let mut app = SlimphonicApp::new(ctx.clone(), None, None);
     app.left_tab = LeftTab::Samples;
-    app.sample_libraries = vec![SampleLibrary::new("Drums".into(), rig.0.clone())];
+    app.sample_libraries = vec![SampleLibrary::new("Drums".into(), rig.0.to_path_buf())];
     app
 }
 
@@ -62,7 +51,7 @@ fn an_unchanged_query_does_no_work_on_later_frames() {
         }
         assert_eq!(app.sample_dir_cache.search.ranks, ranks);
         assert!(
-            !app.sample_dir_cache.is_folder_row(&rig.0),
+            !app.sample_dir_cache.is_folder_row(rig.0.path()),
             "a search lists no folder through the tree cache"
         );
     });
@@ -159,7 +148,7 @@ fn rescan_finds_a_new_file_and_a_search_shows_it() {
             !lists(&frame(&mut app, &ctx, Vec::new()), "kick_two"),
             "nothing watches the folder"
         );
-        app.sample_dir_cache.rescan(&rig.0);
+        app.sample_dir_cache.rescan(rig.0.path());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut texts = frame(&mut app, &ctx, Vec::new());
         while !lists(&texts, "kick_two") && std::time::Instant::now() < deadline {
@@ -196,8 +185,8 @@ fn a_symlink_back_up_the_tree_is_indexed_once_and_the_walk_ends() {
     let rig = Rig::new("loop");
     std::fs::create_dir_all(rig.0.join("a")).unwrap();
     rig.wav("a/kick.wav");
-    std::os::unix::fs::symlink(&rig.0, rig.0.join("a/up")).unwrap();
-    let files = super::sample_search::scan(&rig.0);
+    std::os::unix::fs::symlink(rig.0.path(), rig.0.join("a/up")).unwrap();
+    let files = super::sample_search::scan(rig.0.path());
     assert_eq!(files.len(), 1, "the looped folder is walked once");
 }
 

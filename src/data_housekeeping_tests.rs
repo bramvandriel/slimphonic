@@ -7,27 +7,18 @@ use eframe::egui;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+use test_tmp::TestDir;
 
 /// A temp folder, removed on drop.
-struct Rig(PathBuf);
+struct Rig(TestDir);
 
 impl Rig {
     fn new(name: &str) -> Rig {
-        let dir =
-            std::env::temp_dir().join(format!("slim_housekeeping_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Rig(dir)
+        Rig(TestDir::new(&format!("slim_housekeeping_{name}")))
     }
 
     fn data(&self) -> PathBuf {
         self.0.join("data")
-    }
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -102,9 +93,9 @@ fn canonical(path: &Path) -> PathBuf {
 #[test]
 fn an_old_unused_staged_file_is_removed_with_the_folder_it_leaves_empty() {
     let rig = Rig::new("old_unused");
-    let old = aged_file(&rig.0, "Pack/loop.wav", 31 * DAY);
+    let old = aged_file(rig.0.path(), "Pack/loop.wav", 31 * DAY);
 
-    let removed = prune_staged_downloads(&rig.0, &HashSet::new(), SystemTime::now());
+    let removed = prune_staged_downloads(rig.0.path(), &HashSet::new(), SystemTime::now());
 
     assert_eq!(removed, vec![old]);
     assert!(!rig.0.join("Pack").exists());
@@ -114,23 +105,23 @@ fn an_old_unused_staged_file_is_removed_with_the_folder_it_leaves_empty() {
 #[test]
 fn an_old_staged_file_the_open_project_uses_is_kept() {
     let rig = Rig::new("old_used");
-    let old = aged_file(&rig.0, "loop.wav", 90 * DAY);
+    let old = aged_file(rig.0.path(), "loop.wav", 90 * DAY);
     let used = HashSet::from([canonical(&old)]);
 
-    assert!(prune_staged_downloads(&rig.0, &used, SystemTime::now()).is_empty());
+    assert!(prune_staged_downloads(rig.0.path(), &used, SystemTime::now()).is_empty());
     assert!(old.exists());
 }
 
 #[test]
 fn a_new_staged_file_and_one_with_a_future_time_are_kept() {
     let rig = Rig::new("new");
-    let new = aged_file(&rig.0, "new.wav", 29 * DAY);
+    let new = aged_file(rig.0.path(), "new.wav", 29 * DAY);
     let future = rig.0.join("future.wav");
     std::fs::write(&future, b"x").unwrap();
     let file = std::fs::File::options().write(true).open(&future).unwrap();
     file.set_modified(SystemTime::now() + 40 * DAY).unwrap();
 
-    assert!(prune_staged_downloads(&rig.0, &HashSet::new(), SystemTime::now()).is_empty());
+    assert!(prune_staged_downloads(rig.0.path(), &HashSet::new(), SystemTime::now()).is_empty());
     assert!(new.exists() && future.exists());
 }
 
@@ -138,7 +129,7 @@ fn a_new_staged_file_and_one_with_a_future_time_are_kept() {
 #[test]
 fn a_symlink_in_the_staging_folder_is_never_followed_out_of_it() {
     let rig = Rig::new("link");
-    let outside = aged_file(&rig.0, "outside/precious.wav", 90 * DAY);
+    let outside = aged_file(rig.0.path(), "outside/precious.wav", 90 * DAY);
     let staging = rig.0.join("staging");
     std::fs::create_dir_all(&staging).unwrap();
     std::os::unix::fs::symlink(&outside, staging.join("link.wav")).unwrap();
@@ -205,12 +196,12 @@ fn app_staging_in(staging: &Path) -> SlimphonicApp {
 fn closing_prunes_old_unused_staged_files_only() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("exit_prune");
-        let old = aged_file(&rig.0, "old.wav", 45 * DAY);
-        let kept = aged_file(&rig.0, "recent.wav", 2 * DAY);
+        let old = aged_file(rig.0.path(), "old.wav", 45 * DAY);
+        let kept = aged_file(rig.0.path(), "recent.wav", 2 * DAY);
         let root = crate::settings::unsaved_root().unwrap();
         unsaved_folder(&root, "20261101-100000-1", r#"{"clips": ["other.wav"]}"#);
 
-        app_staging_in(&rig.0).prune_staged_downloads_on_exit();
+        app_staging_in(rig.0.path()).prune_staged_downloads_on_exit();
 
         assert!(!old.exists() && kept.exists());
         std::fs::remove_dir_all(&root).ok();
@@ -221,11 +212,11 @@ fn closing_prunes_old_unused_staged_files_only() {
 fn closing_prunes_nothing_when_an_unsaved_project_cannot_be_read() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("exit_unreadable");
-        let old = aged_file(&rig.0, "old.wav", 45 * DAY);
+        let old = aged_file(rig.0.path(), "old.wav", 45 * DAY);
         let root = crate::settings::unsaved_root().unwrap();
         unsaved_folder(&root, "20261101-100000-1", "{ half written");
 
-        app_staging_in(&rig.0).prune_staged_downloads_on_exit();
+        app_staging_in(rig.0.path()).prune_staged_downloads_on_exit();
 
         assert!(old.exists());
         std::fs::remove_dir_all(&root).ok();
@@ -236,7 +227,7 @@ fn closing_prunes_nothing_when_an_unsaved_project_cannot_be_read() {
 fn closing_keeps_an_old_staged_file_an_unsaved_project_names() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("exit_named");
-        let old = aged_file(&rig.0, "old.wav", 45 * DAY);
+        let old = aged_file(rig.0.path(), "old.wav", 45 * DAY);
         let root = crate::settings::unsaved_root().unwrap();
         unsaved_folder(
             &root,
@@ -244,7 +235,7 @@ fn closing_keeps_an_old_staged_file_an_unsaved_project_names() {
             r#"{"clips": ["staging/old.wav"]}"#,
         );
 
-        app_staging_in(&rig.0).prune_staged_downloads_on_exit();
+        app_staging_in(rig.0.path()).prune_staged_downloads_on_exit();
 
         assert!(old.exists());
         std::fs::remove_dir_all(&root).ok();

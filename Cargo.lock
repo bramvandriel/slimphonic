@@ -3039,6 +3039,7 @@ dependencies = [
  "stretch",
  "swing",
  "symphonia",
+ "test_tmp",
  "vst3_abi",
  "wav_meta",
  "wav_writer",
@@ -3404,6 +3405,10 @@ dependencies = [
  "rustix 1.1.6",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "test_tmp"
+version = "0.1.0"
 
 [[package]]
 name = "thiserror"

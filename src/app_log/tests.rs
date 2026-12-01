@@ -2,6 +2,7 @@
 //! since the redirect takes the streams for good) a panic's message reaching the file.
 
 use super::*;
+use test_tmp::TestDir;
 
 fn at(day: u32, hour: u32) -> Option<LocalTime> {
     Some(LocalTime {
@@ -15,15 +16,11 @@ fn at(day: u32, hour: u32) -> Option<LocalTime> {
 }
 
 /// A scratch directory removed on drop, so a failing assert leaves nothing behind.
-struct Rig(PathBuf);
+struct Rig(TestDir);
 
 impl Rig {
     fn new(tag: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("slimphonic_app_log_{tag}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Rig(dir)
+        Rig(TestDir::new(&format!("slimphonic_app_log_{tag}")))
     }
 
     fn log(&self) -> PathBuf {
@@ -32,12 +29,6 @@ impl Rig {
 
     fn previous(&self) -> PathBuf {
         self.0.join(format!("{FILE_NAME}{PREVIOUS_SUFFIX}"))
-    }
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -58,7 +49,7 @@ fn the_log_never_grows_past_its_cap() {
     let last = std::fs::read_to_string(rig.log()).unwrap();
     assert!(last.ends_with("line number 0499\n"), "{last}");
     // Only the two files exist.
-    assert_eq!(std::fs::read_dir(&rig.0).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(rig.0.path()).unwrap().count(), 2);
 }
 
 #[test]

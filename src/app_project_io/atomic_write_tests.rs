@@ -7,24 +7,21 @@ use crate::InstrumentKind;
 use eframe::egui;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+use test_tmp::TestDir;
 
 /// A temp folder, removed on drop (permissions restored first so the removal can work).
-struct Rig(PathBuf);
+struct Rig(TestDir);
 
 impl Rig {
     fn new(name: &str) -> Rig {
-        let dir = std::env::temp_dir().join(format!("slim_atomic_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Rig(dir)
+        Rig(TestDir::new(&format!("slim_atomic_{name}")))
     }
 }
 
 impl Drop for Rig {
     fn drop(&mut self) {
         #[cfg(unix)]
-        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::set_permissions(&*self.0, std::fs::Permissions::from_mode(0o755));
     }
 }
 
@@ -65,18 +62,19 @@ fn a_failed_project_write_leaves_the_old_project_readable() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("failed");
         let mut app = app_with_clip();
-        app.save_project_as(rig.0.clone()).expect("first save");
-        let first = project::read(&rig.0).expect("read");
+        app.save_project_as(rig.0.to_path_buf())
+            .expect("first save");
+        let first = project::read(rig.0.path()).expect("read");
 
         app.midi_library[0].notes.push(note(2, 64));
         app.tempo_bpm += 10.0;
-        std::fs::set_permissions(&rig.0, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::set_permissions(rig.0.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
         let refused = app.save_project(crate::app_state::SaveTier::Manual);
-        std::fs::set_permissions(&rig.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(rig.0.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         if refused.is_ok() {
             return; // running as root: the mode bits do not bind
         }
-        let after = project::read(&rig.0).expect("the old project still reads");
+        let after = project::read(rig.0.path()).expect("the old project still reads");
         assert_eq!(after.tempo_bpm, first.tempo_bpm);
     });
 }
@@ -86,7 +84,8 @@ fn a_foreign_file_in_midi_and_plugins_survives_a_save() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("foreign");
         let mut app = app_with_clip();
-        app.save_project_as(rig.0.clone()).expect("first save");
+        app.save_project_as(rig.0.to_path_buf())
+            .expect("first save");
         std::fs::create_dir_all(rig.0.join("plugins")).unwrap();
         for foreign in ["midi/notes.txt", "midi/song.mid", "plugins/preset.bin"] {
             std::fs::write(rig.0.join(foreign), b"mine").unwrap();
@@ -112,7 +111,7 @@ fn save_as_refuses_a_folder_that_is_not_empty() {
         let rig = Rig::new("not_empty");
         std::fs::write(rig.0.join("photo.jpg"), b"x").unwrap();
         let mut app = app_with_clip();
-        let refused = app.save_project_as(rig.0.clone());
+        let refused = app.save_project_as(rig.0.to_path_buf());
         assert!(refused.unwrap_err().contains("is not empty"));
         assert!(app.save.home.is_unsaved());
         assert!(!rig.0.join("project.json").exists());
@@ -124,8 +123,9 @@ fn save_as_into_the_current_folder_is_a_save() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("current");
         let mut app = app_with_clip();
-        app.save_project_as(rig.0.clone()).expect("first");
-        app.save_project_as(rig.0.clone()).expect("same folder");
+        app.save_project_as(rig.0.to_path_buf()).expect("first");
+        app.save_project_as(rig.0.to_path_buf())
+            .expect("same folder");
     });
 }
 
@@ -134,8 +134,9 @@ fn an_unchanged_mid_file_is_not_rewritten() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("unchanged");
         let mut app = app_with_clip();
-        app.save_project_as(rig.0.clone()).expect("first save");
-        let mid = the_mid_file(&rig.0);
+        app.save_project_as(rig.0.to_path_buf())
+            .expect("first save");
+        let mid = the_mid_file(rig.0.path());
         let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
         let set_old = || {
             std::fs::File::options()

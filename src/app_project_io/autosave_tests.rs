@@ -9,24 +9,7 @@ use crate::audio_backend::fake::FakeBackend;
 use crate::edit_history::GestureEdge;
 use crate::InstrumentKind;
 use eframe::egui;
-
-/// A temp project folder, removed on drop.
-struct Rig(PathBuf);
-
-impl Rig {
-    fn new(name: &str) -> Rig {
-        let dir = std::env::temp_dir().join(format!("slim_autosave_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Rig(dir)
-    }
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use test_tmp::TestDir;
 
 /// Only the user's own Save waits for the disk: an autosave runs on the GUI thread, where an
 /// fsync on a busy disk froze a frame for seconds, and a crash of the app loses nothing a
@@ -45,10 +28,10 @@ fn app_on_fake() -> SlimphonicApp {
 }
 
 /// A saved project with one synth track.
-fn saved_synth(rig: &Rig) -> SlimphonicApp {
+fn saved_synth(rig: &TestDir) -> SlimphonicApp {
     let mut app = app_on_fake();
     app.add_track(InstrumentKind::TriadicSynth);
-    app.save_project_as(rig.0.clone()).expect("first save");
+    app.save_project_as(rig.to_path_buf()).expect("first save");
     app
 }
 
@@ -59,8 +42,10 @@ fn tick(app: &mut SlimphonicApp, secs: f64) {
     app.autosave_tick(pair);
 }
 
-fn revision(rig: &Rig) -> u64 {
-    project::read(&rig.0).expect("project.json reads").revision
+fn revision(rig: &TestDir) -> u64 {
+    project::read(rig.path())
+        .expect("project.json reads")
+        .revision
 }
 
 /// Moves the first control of track 0 away from where it is and returns the new value.
@@ -90,7 +75,7 @@ fn first_control_value(app: &SlimphonicApp) -> f32 {
 #[test]
 fn one_change_while_playing_writes_once() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("once");
+        let rig = TestDir::new("once");
         let mut app = saved_synth(&rig);
         app.begin_playing();
         assert!(app.audio.as_ref().unwrap().is_playing());
@@ -109,7 +94,7 @@ fn one_change_while_playing_writes_once() {
 #[test]
 fn a_model_write_asks_no_plugin_for_state_and_copies_no_file() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("model");
+        let rig = TestDir::new("model");
         let mut app = saved_synth(&rig);
         let wav = crate::app_samples::sample_clip_instance_tests::temp_wav("autosave", 48_000, 480);
         let id = new_id();
@@ -130,7 +115,7 @@ fn a_model_write_asks_no_plugin_for_state_and_copies_no_file() {
         tick(&mut app, 16.0);
         assert_eq!(state_fetches(), asked, "no plugin was asked for its state");
         assert!(
-            !std::fs::read_dir(rig.0.join("samples"))
+            !std::fs::read_dir(rig.join("samples"))
                 .unwrap()
                 .any(|_| true),
             "no media was copied"
@@ -143,7 +128,7 @@ fn a_model_write_asks_no_plugin_for_state_and_copies_no_file() {
 #[test]
 fn the_full_write_after_a_stop_fetches_state() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("full");
+        let rig = TestDir::new("full");
         let mut app = saved_synth(&rig);
         app.begin_playing();
         nudge_first_control(&app);
@@ -170,7 +155,7 @@ fn the_full_write_after_a_stop_fetches_state() {
 #[test]
 fn a_model_write_after_a_param_change_reloads_with_the_new_value() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("param");
+        let rig = TestDir::new("param");
         let mut app = saved_synth(&rig);
         let old = first_control_value(&app);
         app.begin_playing();
@@ -179,7 +164,7 @@ fn a_model_write_after_a_param_change_reloads_with_the_new_value() {
         tick(&mut app, 10.0);
         tick(&mut app, 16.0);
         let mut reopened = app_on_fake();
-        reopened.open_project(rig.0.clone()).expect("open");
+        reopened.open_project(rig.to_path_buf()).expect("open");
         assert_eq!(first_control_value(&reopened), new);
     });
 }
@@ -187,7 +172,7 @@ fn a_model_write_after_a_param_change_reloads_with_the_new_value() {
 #[test]
 fn a_plugin_added_during_playback_reloads_at_its_parameter_values() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("added");
+        let rig = TestDir::new("added");
         let mut app = saved_synth(&rig);
         app.begin_playing();
         let path = crate::plugin_library::bundled_clap("slimphonic_reverb", "reverb.clap");
@@ -209,7 +194,7 @@ fn a_plugin_added_during_playback_reloads_at_its_parameter_values() {
         tick(&mut app, 10.0);
         tick(&mut app, 16.0);
         let mut reopened = app_on_fake();
-        reopened.open_project(rig.0.clone()).expect("open");
+        reopened.open_project(rig.to_path_buf()).expect("open");
         let slot = reopened.tracks[0].track.effects.snapshot()[0].clone();
         assert_eq!(slot.controls[0].value.get(), target);
     });
@@ -218,7 +203,7 @@ fn a_plugin_added_during_playback_reloads_at_its_parameter_values() {
 #[test]
 fn the_revision_increments_per_write() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("revision");
+        let rig = TestDir::new("revision");
         let mut app = saved_synth(&rig);
         let first = revision(&rig);
         app.save_project(SaveTier::Full).expect("full");
@@ -226,7 +211,7 @@ fn the_revision_increments_per_write() {
         app.save_project(SaveTier::Manual).expect("manual");
         assert_eq!(revision(&rig), first + 3);
         let mut reopened = app_on_fake();
-        reopened.open_project(rig.0.clone()).expect("open");
+        reopened.open_project(rig.to_path_buf()).expect("open");
         assert_eq!(reopened.save.autosave.revision, first + 3);
     });
 }
@@ -234,11 +219,11 @@ fn the_revision_increments_per_write() {
 #[test]
 fn a_failed_autosave_is_reported_once() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("failed");
+        let rig = TestDir::new("failed");
         let mut app = saved_synth(&rig);
         // A file where the folder's `midi` directory belongs makes every write fail.
-        std::fs::remove_dir_all(rig.0.join("midi")).unwrap();
-        std::fs::write(rig.0.join("midi"), b"in the way").unwrap();
+        std::fs::remove_dir_all(rig.join("midi")).unwrap();
+        std::fs::write(rig.join("midi"), b"in the way").unwrap();
         nudge_first_control(&app);
         tick(&mut app, 10.0);
         tick(&mut app, 16.0);
@@ -246,7 +231,7 @@ fn a_failed_autosave_is_reported_once() {
         assert!(first.starts_with("Autosave failed"), "{first}");
         tick(&mut app, 22.0);
         assert_eq!(app.status.text(), None, "the same cause is not shown again");
-        std::fs::remove_file(rig.0.join("midi")).unwrap();
+        std::fs::remove_file(rig.join("midi")).unwrap();
         tick(&mut app, 28.0);
         assert!(app.save.autosave.failed.is_none(), "a success clears it");
     });
@@ -255,16 +240,18 @@ fn a_failed_autosave_is_reported_once() {
 #[test]
 fn a_model_write_right_after_open_keeps_the_loaded_state_paths() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("after_open");
+        let rig = TestDir::new("after_open");
         // No engine: the plugins are asked directly, where a fake engine's heartbeat never
         // comes.
         let mut first = SlimphonicApp::new(egui::Context::default(), None, None);
         first.add_track(InstrumentKind::TriadicSynth);
         add_reverb(&mut first);
-        first.save_project_as(rig.0.clone()).expect("first save");
+        first
+            .save_project_as(rig.to_path_buf())
+            .expect("first save");
         drop(first);
         let named = || {
-            std::fs::read_to_string(rig.0.join("project.json"))
+            std::fs::read_to_string(rig.join("project.json"))
                 .unwrap()
                 .matches("\"state_path\": \"plugins/")
                 .count()
@@ -273,7 +260,7 @@ fn a_model_write_right_after_open_keeps_the_loaded_state_paths() {
         assert!(before > 0, "the first save wrote a plugin state");
 
         let mut app = app_on_fake();
-        app.open_project(rig.0.clone()).expect("open");
+        app.open_project(rig.to_path_buf()).expect("open");
         app.begin_playing();
         nudge_first_control(&app);
         let asked = state_fetches();
@@ -321,7 +308,7 @@ fn a_long_drag_is_saved_whole(
     read: impl Fn(&SlimphonicApp) -> f32,
 ) {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new(name);
+        let rig = TestDir::new(name);
         let mut app = saved_synth(&rig);
         let start = read(&app);
         let steps = app.undo.undo_stack.len();
@@ -338,7 +325,7 @@ fn a_long_drag_is_saved_whole(
         tick(&mut app, 30.0);
         assert!(!app.has_unsaved_work(), "the autosave wrote it");
         let mut reopened = app_on_fake();
-        reopened.open_project(rig.0.clone()).expect("open");
+        reopened.open_project(rig.to_path_buf()).expect("open");
         assert_eq!(read(&reopened), last);
         assert_eq!(app.undo.undo_stack.len(), steps + 1, "one step");
         app.undo();

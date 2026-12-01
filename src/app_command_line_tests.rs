@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui;
+use test_tmp::TestDir;
 
 use crate::app_command_line::{parse, CommandLine};
 use crate::missing_plugin::MissingReason;
@@ -13,24 +14,6 @@ use crate::{AnyPluginInfo, InstrumentSlot, SlimphonicApp};
 
 fn args(list: &[&str]) -> Vec<OsString> {
     list.iter().map(OsString::from).collect()
-}
-
-/// A temp project folder, removed on drop.
-struct Rig(PathBuf);
-
-impl Rig {
-    fn new(name: &str) -> Rig {
-        let dir = std::env::temp_dir().join(format!("slim_safe_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Rig(dir)
-    }
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 fn app() -> SlimphonicApp {
@@ -46,7 +29,7 @@ fn reverb() -> AnyPluginInfo {
 }
 
 /// A saved project with a Triadic Synth track and a Reverb on it.
-fn saved_project(rig: &Rig) {
+fn saved_project(rig: &TestDir) {
     let mut app = app();
     let idx = app.add_track_with_clap_plugin(
         &crate::bundled_triadic_synth_path(),
@@ -55,7 +38,7 @@ fn saved_project(rig: &Rig) {
     );
     let track = app.tracks[idx].track.clone();
     app.add_effect_to_chain(&track.effects, &reverb());
-    app.save_project_as(rig.0.clone()).expect("first save");
+    app.save_project_as(rig.to_path_buf()).expect("first save");
     app.remove_session_marker();
 }
 
@@ -116,10 +99,10 @@ fn safe_mode_parses_the_folder_and_nothing_else() {
 #[test]
 fn safe_mode_opens_the_folder_with_every_plugin_kept_unloaded() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("open");
+        let rig = TestDir::new("open");
         saved_project(&rig);
-        let mut app = safe_app(&rig.0);
-        assert_eq!(app.save.home.saved(), Some(rig.0.as_path()));
+        let mut app = safe_app(rig.path());
+        assert_eq!(app.save.home.saved(), Some(rig.path()));
         assert_eq!(kept_reasons(&app), vec![MissingReason::SafeMode; 2]);
         let status = app.status.text().unwrap().to_string();
         assert_eq!(
@@ -136,14 +119,14 @@ fn safe_mode_opens_the_folder_with_every_plugin_kept_unloaded() {
 #[test]
 fn a_save_in_safe_mode_writes_the_kept_state_unchanged() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("save");
+        let rig = TestDir::new("save");
         saved_project(&rig);
-        let before = state_files(&rig.0);
+        let before = state_files(rig.path());
         assert!(!before.is_empty());
-        let mut app = safe_app(&rig.0);
+        let mut app = safe_app(rig.path());
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("saves");
-        assert_eq!(state_files(&rig.0), before);
+        assert_eq!(state_files(rig.path()), before);
         assert!(app.save.safe_mode && app.title_suffix().contains("safe mode"));
         app.remove_session_marker();
     });
@@ -152,10 +135,10 @@ fn a_save_in_safe_mode_writes_the_kept_state_unchanged() {
 #[test]
 fn open_clears_safe_mode_and_loads_plugins() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("clear");
+        let rig = TestDir::new("clear");
         saved_project(&rig);
-        let mut app = safe_app(&rig.0);
-        app.open_project(rig.0.clone()).expect("opens");
+        let mut app = safe_app(rig.path());
+        app.open_project(rig.to_path_buf()).expect("opens");
         assert!(!app.save.safe_mode);
         assert!(kept_reasons(&app).is_empty());
         assert!(app.tracks[0].slot.handle().is_some());
@@ -168,10 +151,10 @@ fn open_clears_safe_mode_and_loads_plugins() {
 fn safe_mode_skips_crash_recovery() {
     use crate::app_state::{SessionMarker, Stage};
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("skip");
+        let rig = TestDir::new("skip");
         saved_project(&rig);
         let stale = SessionMarker {
-            project_dir: rig.0.clone(),
+            project_dir: rig.to_path_buf(),
             pid: u32::MAX - 1,
             process_start: 1,
             boot_id: crate::platform::os::boot_id(),
@@ -181,7 +164,7 @@ fn safe_mode_skips_crash_recovery() {
         let sessions = crate::settings::sessions_dir().unwrap();
         stale.write(&sessions).unwrap();
         let before = std::fs::read(stale.path_in(&sessions)).unwrap();
-        let mut app = safe_app(&rig.0);
+        let mut app = safe_app(rig.path());
         assert!(app
             .status
             .text()

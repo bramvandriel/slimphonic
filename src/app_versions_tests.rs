@@ -6,24 +6,7 @@ use crate::app_state::SaveTier;
 use crate::{InstrumentKind, SlimphonicApp};
 use eframe::egui;
 use std::path::{Path, PathBuf};
-
-/// A temp project folder, removed on drop.
-struct Rig(PathBuf);
-
-impl Rig {
-    fn new(name: &str) -> Rig {
-        let dir = std::env::temp_dir().join(format!("slim_versions_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Rig(dir)
-    }
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use test_tmp::TestDir;
 
 fn new_app() -> SlimphonicApp {
     SlimphonicApp::new(egui::Context::default(), None, None)
@@ -31,12 +14,12 @@ fn new_app() -> SlimphonicApp {
 
 /// A project saved in `rig` and opened again, so no version exists and the next write is the
 /// session's first.
-fn opened_project(rig: &Rig) -> SlimphonicApp {
+fn opened_project(rig: &TestDir) -> SlimphonicApp {
     let mut app = new_app();
     app.add_track(InstrumentKind::TriadicSynth);
-    app.save_project_as(rig.0.clone()).expect("first save");
-    std::fs::remove_dir_all(rig.0.join("versions")).unwrap();
-    app.open_project(rig.0.clone()).expect("reopens");
+    app.save_project_as(rig.to_path_buf()).expect("first save");
+    std::fs::remove_dir_all(rig.join("versions")).unwrap();
+    app.open_project(rig.to_path_buf()).expect("reopens");
     app
 }
 
@@ -69,36 +52,40 @@ fn ending(names: &[String], suffix: &str) -> Vec<String> {
 #[test]
 fn the_first_autosave_writes_an_opened_version_before_touching_the_file() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("opened");
+        let rig = TestDir::new("opened");
         let mut app = opened_project(&rig);
-        let before = std::fs::read(rig.0.join("project.json")).unwrap();
+        let before = std::fs::read(rig.join("project.json")).unwrap();
         app.tempo_bpm = 91.0;
         app.save_project(SaveTier::Full).unwrap();
-        let names = version_names(&rig.0);
+        let names = version_names(rig.path());
         let opened = ending(&names, "-opened");
         assert_eq!(opened.len(), 1, "{names:?}");
-        let kept = std::fs::read(rig.0.join("versions").join(&opened[0]).join("project.json"));
+        let kept = std::fs::read(rig.join("versions").join(&opened[0]).join("project.json"));
         assert_eq!(kept.unwrap(), before);
-        assert_ne!(std::fs::read(rig.0.join("project.json")).unwrap(), before);
+        assert_ne!(std::fs::read(rig.join("project.json")).unwrap(), before);
         app.save_project(SaveTier::Full).unwrap();
-        assert_eq!(ending(&version_names(&rig.0), "-opened").len(), 1, "once");
+        assert_eq!(
+            ending(&version_names(rig.path()), "-opened").len(),
+            1,
+            "once"
+        );
     });
 }
 
 #[test]
 fn a_manual_save_writes_a_manual_version_after() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("manual");
+        let rig = TestDir::new("manual");
         let mut app = opened_project(&rig);
         app.tempo_bpm = 93.0;
         app.save_project(SaveTier::Manual).unwrap();
-        let names = version_names(&rig.0);
+        let names = version_names(rig.path());
         let manual = ending(&names, "-manual");
         assert_eq!(manual.len(), 1, "{names:?}");
-        let kept = std::fs::read(rig.0.join("versions").join(&manual[0]).join("project.json"));
+        let kept = std::fs::read(rig.join("versions").join(&manual[0]).join("project.json"));
         assert_eq!(
             kept.unwrap(),
-            std::fs::read(rig.0.join("project.json")).unwrap()
+            std::fs::read(rig.join("project.json")).unwrap()
         );
     });
 }
@@ -106,10 +93,10 @@ fn a_manual_save_writes_a_manual_version_after() {
 #[test]
 fn fifteen_minutes_of_editing_writes_a_timed_version() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("timed");
+        let rig = TestDir::new("timed");
         let mut app = opened_project(&rig);
         app.save_project(SaveTier::Full).unwrap();
-        assert!(ending(&version_names(&rig.0), "-timed").is_empty());
+        assert!(ending(&version_names(rig.path()), "-timed").is_empty());
         // 901 one-second edits.
         for second in 0..901 {
             app.save
@@ -117,7 +104,7 @@ fn fifteen_minutes_of_editing_writes_a_timed_version() {
                 .note_change(1000.0 + f64::from(second), (second as u64, 0));
         }
         app.save_project(SaveTier::Full).unwrap();
-        assert_eq!(ending(&version_names(&rig.0), "-timed").len(), 1);
+        assert_eq!(ending(&version_names(rig.path()), "-timed").len(), 1);
         assert!(
             !app.save.autosave.timed_version_due(),
             "counting starts over"
@@ -128,7 +115,7 @@ fn fifteen_minutes_of_editing_writes_a_timed_version() {
 #[test]
 fn twelve_timed_versions_leave_three_and_every_manual() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("prune");
+        let rig = TestDir::new("prune");
         let mut app = opened_project(&rig);
         app.save_project(SaveTier::Full).unwrap();
         for n in 0..12 {
@@ -140,7 +127,7 @@ fn twelve_timed_versions_leave_three_and_every_manual() {
                 .unwrap();
         }
         app.write_version(VersionWhy::Timed).unwrap();
-        let names = version_names(&rig.0);
+        let names = version_names(rig.path());
         assert_eq!(ending(&names, "-timed").len(), 3, "{names:?}");
         // The newest timed ones stay.
         assert!(names.iter().any(|n| n.starts_with("20260101-100011-")));
@@ -169,7 +156,7 @@ fn the_keep_rules_drop_the_oldest_of_a_kind() {
 #[test]
 fn revert_leaves_a_manual_version_of_the_current_state_and_reloads_the_chosen_one() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("revert");
+        let rig = TestDir::new("revert");
         let mut app = opened_project(&rig);
         app.tempo_bpm = 90.0;
         app.save_project(SaveTier::Manual).unwrap();
@@ -177,7 +164,7 @@ fn revert_leaves_a_manual_version_of_the_current_state_and_reloads_the_chosen_on
         app.tempo_bpm = 140.0;
         app.revert_to(&chosen).unwrap();
         assert_eq!(app.tempo_bpm, 90.0);
-        assert_eq!(app.save.home.saved(), Some(rig.0.as_path()));
+        assert_eq!(app.save.home.saved(), Some(rig.path()));
         assert_eq!(
             app.status.text(),
             Some(format!("Reverted to {}", chosen.label()).as_str())
@@ -199,13 +186,13 @@ fn revert_leaves_a_manual_version_of_the_current_state_and_reloads_the_chosen_on
 #[test]
 fn revert_keeps_sample_paths_intact() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("samples");
+        let rig = TestDir::new("samples");
         let mut app = new_app();
         app.save.samples = crate::project::SamplesChoice::Collect;
         let track = app.add_track(InstrumentKind::Sample);
         let wav = crate::app_samples::sample_clip_instance_tests::temp_wav("revert", 44100, 4410);
         app.create_sample_instance(track, &wav, 0.0);
-        app.save_project_as(rig.0.clone()).expect("first save");
+        app.save_project_as(rig.to_path_buf()).expect("first save");
         // The project's own copy must carry the clip from here on.
         let _ = std::fs::remove_file(&wav);
         app.save_project(SaveTier::Manual).unwrap();
@@ -216,7 +203,7 @@ fn revert_keeps_sample_paths_intact() {
         assert!(!app.sample_library.is_empty());
         for clip in &app.sample_library {
             assert!(clip.path.is_file(), "{:?} must resolve", clip.path);
-            assert!(clip.path.starts_with(&rig.0), "{:?}", clip.path);
+            assert!(clip.path.starts_with(rig.path()), "{:?}", clip.path);
         }
     });
 }
@@ -224,29 +211,29 @@ fn revert_keeps_sample_paths_intact() {
 #[test]
 fn revert_removes_a_mid_the_version_lacks() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("mid");
+        let rig = TestDir::new("mid");
         let mut app = opened_project(&rig);
         app.save_project(SaveTier::Manual).unwrap();
         let chosen = manual_versions(&app).remove(0);
         app.add_midi_clip_at(0, 0.0);
         app.save_project(SaveTier::Full).unwrap();
         let mids = |dir: &Path| file_count(&dir.join("midi"));
-        assert_eq!(mids(&rig.0), 1, "the clip wrote its file");
+        assert_eq!(mids(rig.path()), 1, "the clip wrote its file");
         app.revert_to(&chosen).unwrap();
-        assert_eq!(mids(&rig.0), 0);
+        assert_eq!(mids(rig.path()), 0);
     });
 }
 
 #[test]
 fn versions_copy_only_the_projects_own_files() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("own");
+        let rig = TestDir::new("own");
         let mut app = opened_project(&rig);
         app.add_midi_clip_at(0, 0.0);
         app.save_project(SaveTier::Full).unwrap();
-        std::fs::create_dir_all(rig.0.join("plugins")).unwrap();
-        std::fs::write(rig.0.join("midi/leftover.mid.1-2.tmp"), b"x").unwrap();
-        std::fs::write(rig.0.join("plugins/notes.txt"), b"x").unwrap();
+        std::fs::create_dir_all(rig.join("plugins")).unwrap();
+        std::fs::write(rig.join("midi/leftover.mid.1-2.tmp"), b"x").unwrap();
+        std::fs::write(rig.join("plugins/notes.txt"), b"x").unwrap();
         app.save_project(SaveTier::Manual).unwrap();
         let version = manual_versions(&app).remove(0);
         assert_eq!(
@@ -269,7 +256,7 @@ fn file_count(dir: &Path) -> usize {
 #[test]
 fn an_unsaved_projects_versions_move_with_save_as() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("move");
+        let rig = TestDir::new("move");
         let mut app = new_app();
         app.add_track(InstrumentKind::TriadicSynth);
         app.save_project(SaveTier::Full).unwrap();
@@ -277,8 +264,8 @@ fn an_unsaved_projects_versions_move_with_save_as() {
             .unwrap();
         let hidden = app.save.home.dir().to_path_buf();
         assert!(app.save.home.is_unsaved());
-        app.save_project_as(rig.0.join("saved")).unwrap();
-        let names = version_names(&rig.0.join("saved"));
+        app.save_project_as(rig.join("saved")).unwrap();
+        let names = version_names(&rig.join("saved"));
         assert!(
             names.contains(&"20260101-100000-timed".to_string()),
             "{names:?}"
@@ -307,7 +294,7 @@ fn folder_bytes(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
 #[test]
 fn revert_refuses_a_version_this_build_cannot_open_and_changes_nothing() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("unopenable");
+        let rig = TestDir::new("unopenable");
         let mut app = opened_project(&rig);
         app.save_project(SaveTier::Manual).unwrap();
         let chosen = manual_versions(&app).remove(0);
@@ -319,16 +306,16 @@ fn revert_refuses_a_version_this_build_cannot_open_and_changes_nothing() {
         std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
         app.tempo_bpm = 140.0;
         app.save_project(SaveTier::Full).unwrap();
-        let before = folder_bytes(&rig.0);
+        let before = folder_bytes(rig.path());
         let tracks = app.tracks.len();
         let err = app.revert_to(&chosen).unwrap_err();
         assert_eq!(
             err,
             "this version cannot be opened by this build of Slimphonic; nothing was changed"
         );
-        assert_eq!(folder_bytes(&rig.0), before, "the folder is untouched");
+        assert_eq!(folder_bytes(rig.path()), before, "the folder is untouched");
         assert_eq!((app.tempo_bpm, app.tracks.len()), (140.0, tracks));
-        app.open_project(rig.0.clone())
+        app.open_project(rig.to_path_buf())
             .expect("the project still reopens");
     });
 }
@@ -336,12 +323,12 @@ fn revert_refuses_a_version_this_build_cannot_open_and_changes_nothing() {
 #[test]
 fn the_save_after_a_revert_writes_project_json_when_the_disk_differs() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("after_revert");
+        let rig = TestDir::new("after_revert");
         let mut app = opened_project(&rig);
         app.save_project(SaveTier::Manual).unwrap();
         let chosen = manual_versions(&app).remove(0);
         app.revert_to(&chosen).unwrap();
-        let json = rig.0.join("project.json");
+        let json = rig.join("project.json");
         std::fs::write(&json, b"{}").unwrap();
         app.save_project(SaveTier::Full).unwrap();
         assert!(
