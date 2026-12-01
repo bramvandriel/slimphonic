@@ -51,6 +51,7 @@ version = "0.1.0"
 dependencies = [
  "delay_line",
  "mix_law",
+ "smoothing",
 ]
 
 [[package]]
@@ -165,6 +166,7 @@ version = "0.1.0"
 dependencies = [
  "biquad",
  "decibel",
+ "smoothing",
  "stereo",
 ]
 

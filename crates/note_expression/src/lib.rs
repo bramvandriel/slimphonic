@@ -11,6 +11,7 @@
 mod tilt;
 
 use decibel::db_to_gain;
+use smoothing::LinearRamp;
 
 pub use tilt::{Tilt, TILT_CORNER_HZ};
 
@@ -37,53 +38,19 @@ const CUTOFF_OCTAVES: f32 = 3.0;
 /// The tilt's gain above its corner at brightness 1 (and its cut at 0).
 const TILT_DB: f32 = 12.0;
 
-/// A linear ramp that counts frames.
-#[derive(Clone, Copy, Debug)]
-struct Ramp {
-    now: f32,
-    target: f32,
-    step: f32,
-    left: u32,
-}
-
-impl Ramp {
-    const fn at(value: f32) -> Self {
-        Self {
-            now: value,
-            target: value,
-            step: 0.0,
-            left: 0,
-        }
-    }
-
-    fn aim(&mut self, target: f32, frames: u32, jump: bool) {
-        self.target = target;
-        if jump || frames == 0 || target == self.now {
-            self.now = target;
-            self.left = 0;
-        } else {
-            self.step = (target - self.now) / frames as f32;
-            self.left = frames;
-        }
-    }
-
-    #[inline]
-    fn next(&mut self) -> f32 {
-        if self.left > 0 {
-            self.left -= 1;
-            self.now = if self.left == 0 {
-                self.target
-            } else {
-                self.now + self.step
-            };
-        }
-        self.now
+/// Heads for `target` over `frames`, or lands on it at once when `jump`, with no frames, or
+/// already there.
+fn aim(ramp: &mut LinearRamp, target: f32, frames: u32, jump: bool) {
+    if jump || frames == 0 || target == ramp.value() {
+        ramp.snap(target);
+    } else {
+        ramp.set_target(target, frames);
     }
 }
 
 /// A ramp that multiplies by a constant ratio per frame, for a quantity that is an exponential
 /// of the linear brightness offset (it needs no `powf` per frame). It runs beside the offset's
-/// own [`Ramp`] and ends on the frame that one ends on.
+/// own [`LinearRamp`] and ends on the frame that one ends on.
 #[derive(Clone, Copy, Debug)]
 struct Geometric {
     now: f32,
@@ -130,11 +97,11 @@ pub struct NoteExpressions {
     pressure_db: f32,
     tune_ratio: f32,
     tune_semitones: f32,
-    gain_l: Ramp,
-    gain_r: Ramp,
+    gain_l: LinearRamp,
+    gain_r: LinearRamp,
     /// Brightness offset `o = 2v - 1`, linear; the tilt's gain `10^(12 o / 20)` and the
     /// cutoff factor `2^(3 o)` follow it geometrically.
-    offset: Ramp,
+    offset: LinearRamp,
     tilt_gain: Geometric,
     cutoff_ratio: Geometric,
     /// No frame has used the values yet: a value set now is the voice's starting value, not
@@ -163,9 +130,9 @@ impl NoteExpressions {
             pressure_db: 0.0,
             tune_ratio: 1.0,
             tune_semitones: 0.0,
-            gain_l: Ramp::at(1.0),
-            gain_r: Ramp::at(1.0),
-            offset: Ramp::at(0.0),
+            gain_l: LinearRamp::new(1.0),
+            gain_r: LinearRamp::new(1.0),
+            offset: LinearRamp::new(0.0),
             tilt_gain: Geometric::at(1.0),
             cutoff_ratio: Geometric::at(1.0),
             fresh: true,
@@ -198,8 +165,8 @@ impl NoteExpressions {
             }
             Kind::Brightness => {
                 let offset = (value.clamp(0.0, 1.0) * 2.0 - 1.0) as f32;
-                self.offset.aim(offset, self.ramp_frames, self.fresh);
-                let ramping = self.offset.left > 0;
+                aim(&mut self.offset, offset, self.ramp_frames, self.fresh);
+                let ramping = self.offset.left() > 0;
                 self.tilt_gain
                     .aim(db_to_gain(TILT_DB * offset), self.ramp_frames, ramping);
                 self.cutoff_ratio
@@ -230,8 +197,8 @@ impl NoteExpressions {
     fn aim_gains(&mut self) {
         let (l, r) = balance_gains(self.pan);
         let swell = db_to_gain(self.pressure_db);
-        self.gain_l.aim(l * swell, self.ramp_frames, self.fresh);
-        self.gain_r.aim(r * swell, self.ramp_frames, self.fresh);
+        aim(&mut self.gain_l, l * swell, self.ramp_frames, self.fresh);
+        aim(&mut self.gain_r, r * swell, self.ramp_frames, self.fresh);
     }
 
     /// The voice is about to render its first frame: a value set from now on ramps (a value
@@ -256,19 +223,19 @@ impl NoteExpressions {
     /// ramped over about 5 ms from the event; exactly `(1.0, 1.0)` while neutral.
     #[inline]
     pub fn next_gains(&mut self) -> (f32, f32) {
-        (self.gain_l.next(), self.gain_r.next())
+        (self.gain_l.tick(), self.gain_r.tick())
     }
 
     /// The next frame's brightness offset `o = 2v - 1` (-1..1, 0 neutral), ramped over about
     /// 5 ms. [`Self::tilt_gain`] is the matching tilt gain.
     #[inline]
     pub fn next_brightness(&mut self) -> f32 {
-        if self.offset.left > 0 {
-            let last = self.offset.left == 1;
+        if self.offset.left() > 0 {
+            let last = self.offset.left() == 1;
             self.tilt_gain.next(last);
             self.cutoff_ratio.next(last);
         }
-        self.offset.next()
+        self.offset.tick()
     }
 
     /// `10^(12 o / 20)` for the offset [`Self::next_brightness`] last returned.
@@ -288,16 +255,16 @@ impl NoteExpressions {
     pub fn gains_are_unity(&self) -> bool {
         self.pan == 0.0
             && self.pressure_db == 0.0
-            && self.gain_l.left == 0
-            && self.gain_r.left == 0
-            && self.gain_l.now == 1.0
-            && self.gain_r.now == 1.0
+            && self.gain_l.left() == 0
+            && self.gain_r.left() == 0
+            && self.gain_l.value() == 1.0
+            && self.gain_r.value() == 1.0
     }
 
     /// Whether brightness is at neutral and settled (the voice may skip its tilt).
     #[inline]
     pub fn brightness_is_neutral(&self) -> bool {
-        self.offset.left == 0 && self.offset.now == 0.0
+        self.offset.left() == 0 && self.offset.value() == 0.0
     }
 
     /// Everything neutral: the voice's output is what it would be with no expressions.

@@ -114,3 +114,47 @@ fn rate_limited_tick_matches_plain_tick_for_small_steps() {
         assert!((va - vb).abs() < 1e-6, "expected rate limiting to be a no-op for a step already under max_step, got {va} vs {vb}");
     }
 }
+
+#[test]
+fn a_ramp_lands_exactly_on_its_target() {
+    let mut ramp = LinearRamp::new(0.3);
+    ramp.set_target(0.7, 7);
+    let mut last = 0.0;
+    for _ in 0..7 {
+        last = ramp.tick();
+    }
+    assert_eq!(last, 0.7);
+    assert!(ramp.settled());
+}
+
+#[test]
+fn a_ramp_of_length_zero_jumps() {
+    let mut ramp = LinearRamp::new(1.0);
+    ramp.set_target(-2.0, 0);
+    assert_eq!(ramp.value(), -2.0);
+    assert!(ramp.settled());
+}
+
+#[test]
+fn a_retarget_mid_ramp_starts_from_the_current_value() {
+    let mut ramp = LinearRamp::new(0.0);
+    ramp.set_target(1.0, 4);
+    ramp.tick();
+    ramp.tick();
+    let mid = ramp.value();
+    assert_eq!(mid, 0.5);
+    ramp.set_target(0.0, 4);
+    assert_eq!(ramp.value(), mid);
+    assert_eq!(ramp.left(), 4);
+    assert_eq!(ramp.tick(), 0.375);
+}
+
+#[test]
+fn a_settled_ramp_holds_bit_exactly() {
+    let mut ramp = LinearRamp::new(0.1);
+    ramp.set_target(0.2, 3);
+    ramp.advance(100);
+    for _ in 0..10 {
+        assert_eq!(ramp.tick().to_bits(), 0.2f32.to_bits());
+    }
+}

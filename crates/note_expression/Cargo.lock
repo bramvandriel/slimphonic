@@ -29,6 +29,7 @@ dependencies = [
  "alloc_counter",
  "biquad",
  "decibel",
+ "smoothing",
  "stereo",
 ]
 

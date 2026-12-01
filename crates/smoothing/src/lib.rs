@@ -120,5 +120,90 @@ impl OnePoleSmoother {
     }
 }
 
+/// A straight line from a start value to a target in a whole number of steps, then exactly
+/// the target. The value is `from + (to - from) * pos / len`, never accumulated, so it lands
+/// on the target bit for bit and is the same bits however a block is cut ([`Self::advance`]).
+#[derive(Clone, Copy, Debug)]
+pub struct LinearRamp {
+    from: f32,
+    to: f32,
+    pos: u32,
+    len: u32,
+}
+
+impl LinearRamp {
+    /// At rest on `value`.
+    pub const fn new(value: f32) -> Self {
+        Self::at_rest(value, 0)
+    }
+
+    /// At rest on `value`, remembering `len` for the callers that retarget with it.
+    pub const fn at_rest(value: f32, len: u32) -> Self {
+        Self {
+            from: value,
+            to: value,
+            pos: len,
+            len,
+        }
+    }
+
+    /// Heads for `target` from the value it has now, arriving after `len` steps (a `len` of 0
+    /// jumps). Always restarts the count, even to the target it already heads for.
+    pub fn set_target(&mut self, target: f32, len: u32) {
+        self.from = self.value();
+        self.to = target;
+        self.pos = 0;
+        self.len = len;
+    }
+
+    /// Jumps to `value` and stays there, keeping the length.
+    pub fn snap(&mut self, value: f32) {
+        *self = Self::at_rest(value, self.len);
+    }
+
+    /// The value now: exactly the target once the ramp has run.
+    #[inline]
+    pub fn value(&self) -> f32 {
+        if self.pos >= self.len {
+            self.to
+        } else {
+            self.from + (self.to - self.from) * (self.pos as f32 / self.len as f32)
+        }
+    }
+
+    /// One step on, and the value there.
+    #[inline]
+    pub fn tick(&mut self) -> f32 {
+        self.step();
+        self.value()
+    }
+
+    #[inline]
+    pub fn step(&mut self) {
+        self.pos = (self.pos + 1).min(self.len);
+    }
+
+    pub fn advance(&mut self, steps: u64) {
+        self.pos = (self.pos as u64 + steps).min(self.len as u64) as u32;
+    }
+
+    pub fn target(&self) -> f32 {
+        self.to
+    }
+
+    pub fn length(&self) -> u32 {
+        self.len
+    }
+
+    pub fn settled(&self) -> bool {
+        self.pos >= self.len
+    }
+
+    /// Steps still to run until the target is reached.
+    pub fn left(&self) -> u32 {
+        self.len.saturating_sub(self.pos)
+    }
+}
+
 #[cfg(test)]
 mod tests;

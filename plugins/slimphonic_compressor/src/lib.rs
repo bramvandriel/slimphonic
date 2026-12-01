@@ -50,7 +50,7 @@ use dynamics_core::{
     amount_to_ratio, level_db, ChannelGain, DetectorMode, DynamicsProcessor, GainComputer,
     GainMode, LookaheadBuffer,
 };
-use smoothing::OnePoleSmoother;
+use smoothing::{LinearRamp, OnePoleSmoother};
 use std::ffi::{c_char, c_void, CStr};
 
 mod mini_curve;
@@ -163,17 +163,13 @@ fn makeup_db(threshold_db: f32, amount_percent: f32, knee_db: f32) -> f32 {
     at_reference.max(at_full_scale).clamp(0.0, MAKEUP_MAX_DB)
 }
 
-/// A linear gain that walks to its target in `GAIN_RAMP_SECS`, one equal
-/// step a sample, and sits exactly on it after (a gain of 1 is a
-/// bit-exact pass). Before the first sample after a reset a new target is
-/// taken at once: a state loaded into a fresh instance starts at its
-/// settings instead of ramping up to them.
+/// A linear gain that walks to its target in `GAIN_RAMP_SECS` and sits exactly on it after (a
+/// gain of 1 is a bit-exact pass). Before the first sample after a reset a new target is taken
+/// at once: a state loaded into a fresh instance starts at its settings instead of ramping up
+/// to them.
 #[derive(Clone, Copy)]
 struct GainRamp {
-    current: f32,
-    target: f32,
-    step: f32,
-    steps_left: u32,
+    ramp: LinearRamp,
     ramp_samples: u32,
     started: bool,
 }
@@ -181,46 +177,32 @@ struct GainRamp {
 impl GainRamp {
     fn new(sample_rate: f32) -> Self {
         Self {
-            current: 1.0,
-            target: 1.0,
-            step: 0.0,
-            steps_left: 0,
+            ramp: LinearRamp::new(1.0),
             ramp_samples: ((GAIN_RAMP_SECS * sample_rate).round() as u32).max(1),
             started: false,
         }
     }
 
     fn set_target(&mut self, target: f32) {
-        if target == self.target {
+        if target == self.ramp.target() {
             return;
         }
-        self.target = target;
         if self.started {
-            self.steps_left = self.ramp_samples;
-            self.step = (target - self.current) / self.ramp_samples as f32;
+            self.ramp.set_target(target, self.ramp_samples);
         } else {
-            self.current = target;
+            self.ramp.snap(target);
         }
     }
 
     /// Back to before the first sample: sits on the target.
     fn reset(&mut self) {
-        self.current = self.target;
-        self.steps_left = 0;
+        self.ramp.snap(self.ramp.target());
         self.started = false;
     }
 
     fn next(&mut self) -> f32 {
         self.started = true;
-        if self.steps_left > 0 {
-            self.steps_left -= 1;
-            self.current = if self.steps_left == 0 {
-                self.target
-            } else {
-                self.current + self.step
-            };
-        }
-        self.current
+        self.ramp.tick()
     }
 }
 

@@ -31,8 +31,9 @@
 
 use delay_line::DelayLine;
 use mix_law::dry_wet_gains;
+use smoothing::LinearRamp;
 pub use sweep::CELL;
-use sweep::{Ramp, Sweep};
+use sweep::{retarget, Sweep};
 
 mod sweep;
 
@@ -313,7 +314,7 @@ pub struct Chorus {
     sample_rate: f32,
     lines: [DelayLine; 2],
     sweep: Sweep,
-    mix: Ramp,
+    mix: LinearRamp,
     /// The last chunk was not rendered (the mix rests at 0): the caller's wet chain holds
     /// nothing and is told to clear before the next use.
     resting: bool,
@@ -334,7 +335,7 @@ impl Chorus {
             sample_rate,
             lines: [DelayLine::new(capacity), DelayLine::new(capacity)],
             sweep: Sweep::new(sample_rate, ChorusSettings::default().clamped()),
-            mix: Ramp::settled(0.0, ramp_len),
+            mix: LinearRamp::at_rest(0.0, ramp_len),
             resting: true,
         }
     }
@@ -386,7 +387,7 @@ impl Chorus {
     pub fn reset(&mut self) {
         self.lines.iter_mut().for_each(DelayLine::reset);
         self.sweep = Sweep::new(self.sample_rate, *self.sweep.settings());
-        self.mix = Ramp::settled(0.0, self.mix.len);
+        self.mix = LinearRamp::at_rest(0.0, self.mix.length());
         self.resting = true;
     }
 
@@ -436,13 +437,13 @@ impl Chorus {
         } else {
             0.0
         };
-        self.mix.retarget(target);
+        retarget(&mut self.mix, target);
         let mut at = 0;
         while at < n {
-            let idle = self.mix.to == 0.0 && self.mix.done();
+            let idle = self.mix.target() == 0.0 && self.mix.settled();
             let end = if idle {
                 n
-            } else if self.mix.to == 0.0 {
+            } else if self.mix.target() == 0.0 {
                 (at + CHUNK).min(n).min(at + self.mix.left() as usize)
             } else {
                 (at + CHUNK).min(n)
@@ -492,7 +493,7 @@ impl Chorus {
     /// (the house law).
     fn blend(&mut self, left: &mut [f32], right: &mut [f32], wet_l: &[f32], wet_r: &[f32]) {
         for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
-            let m = self.mix.now();
+            let m = self.mix.value();
             self.mix.step();
             let (dry, wet) = dry_wet_gains(m);
             *l = dry * *l + wet * wet_l[i];

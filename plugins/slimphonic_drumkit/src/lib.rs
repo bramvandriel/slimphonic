@@ -3031,7 +3031,7 @@ mod handoff_tests {
             out.extend_from_slice(&r);
         }
         assert!(out.iter().any(|s| s.abs() > 0.001), "the blocks sound");
-        assert_eq!(hash_bits(&out), 0xffa9_ff0e_b7b7_cbe4);
+        assert_eq!(hash_bits(&out), 0x140e_c8a6_4cf6_5b38);
     }
 
     /// A second hit mid-block renders exactly as if the block had been

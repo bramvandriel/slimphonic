@@ -6,63 +6,16 @@ use crate::{
     SHIMMER_HZ, SWITCH_MS,
 };
 use delay_line::DelayLine;
+use smoothing::LinearRamp;
 
 /// Delays in samples (a read position, so `1` is the sample just written): per side, per tap.
 type Delays = [[f32; MAX_TAPS]; 2];
 
-/// A value that moves in a straight line to a target over `len` steps, counted as integers so
-/// block cuts and `advance` stay bit-exact: the mix, a layer's gain, the depth glide.
-#[derive(Clone, Copy)]
-pub(crate) struct Ramp {
-    from: f32,
-    pub(crate) to: f32,
-    pos: u32,
-    pub(crate) len: u32,
-}
-
-impl Ramp {
-    pub(crate) fn settled(value: f32, len: u32) -> Self {
-        Self {
-            from: value,
-            to: value,
-            pos: len,
-            len,
-        }
-    }
-
-    /// Exactly the target once the ramp has run.
-    pub(crate) fn now(&self) -> f32 {
-        if self.pos >= self.len {
-            self.to
-        } else {
-            self.from + (self.to - self.from) * (self.pos as f32 / self.len as f32)
-        }
-    }
-
-    pub(crate) fn done(&self) -> bool {
-        self.pos >= self.len
-    }
-
-    /// Steps still to run until the target is reached.
-    pub(crate) fn left(&self) -> u32 {
-        self.len.saturating_sub(self.pos)
-    }
-
-    pub(crate) fn step(&mut self) {
-        self.pos = (self.pos + 1).min(self.len);
-    }
-
-    pub(crate) fn advance(&mut self, frames: u64) {
-        self.pos = (self.pos as u64 + frames).min(self.len as u64) as u32;
-    }
-
-    /// Heads for `to` from where the ramp is now (nothing happens when it already does).
-    pub(crate) fn retarget(&mut self, to: f32) {
-        if to != self.to {
-            self.from = self.now();
-            self.to = to;
-            self.pos = 0;
-        }
+/// Heads for `to` from where the ramp is now, over its own length (nothing happens when it
+/// already does).
+pub(crate) fn retarget(ramp: &mut LinearRamp, to: f32) {
+    if to != ramp.target() {
+        ramp.set_target(to, ramp.length());
     }
 }
 
@@ -81,9 +34,9 @@ struct Layer {
     /// A cell has been read: the delays below and `glide` hold real values (a layer started
     /// mid-cell waits for the next cell; the first reading snaps the depth).
     ready: bool,
-    fade: Ramp,
+    fade: LinearRamp,
     /// The depth in ms as the cells see it (stepped once per cell).
-    glide: Ramp,
+    glide: LinearRamp,
     /// `1 / sqrt(taps)`, the taps' sum scaled to equal power (a Type keeps its tap count).
     norm: f32,
     /// Delays at the start of this cell and of the next, and the per-frame step between them.
@@ -103,8 +56,8 @@ impl Layer {
             settings,
             live: true,
             ready: false,
-            fade: Ramp::settled(gain, fade_len),
-            glide: Ramp::settled(0.0, glide_cells),
+            fade: LinearRamp::at_rest(gain, fade_len),
+            glide: LinearRamp::at_rest(0.0, glide_cells),
             norm: 1.0 / (settings.voicing.tap_count as f32).sqrt(),
             from: [[0.0; MAX_TAPS]; 2],
             to: [[0.0; MAX_TAPS]; 2],
@@ -116,12 +69,12 @@ impl Layer {
     /// change found it (the first reading snaps).
     fn glided_depth(&mut self, target: f32) -> f32 {
         if self.ready {
-            self.glide.retarget(target);
+            retarget(&mut self.glide, target);
             self.glide.step();
         } else {
-            self.glide = Ramp::settled(target, self.glide.len);
+            self.glide = LinearRamp::at_rest(target, self.glide.length());
         }
-        self.glide.now()
+        self.glide.value()
     }
 
     /// The delays of one cell at `k`.
@@ -335,7 +288,7 @@ impl Sweep {
             .iter()
             .position(|l| l.live && l.settings.same_type(&settings));
         let slot = known.unwrap_or_else(|| {
-            let gain = |l: &Layer| l.fade.now();
+            let gain = |l: &Layer| l.fade.value();
             (0..MAX_LAYERS)
                 .min_by(|&a, &b| {
                     let (a, b) = (&self.layers[a], &self.layers[b]);
@@ -350,7 +303,7 @@ impl Sweep {
         }
         if known != Some(self.selected) {
             for (i, l) in self.layers.iter_mut().enumerate() {
-                l.fade.retarget(if i == slot { 1.0 } else { 0.0 });
+                retarget(&mut l.fade, if i == slot { 1.0 } else { 0.0 });
             }
             self.selected = slot;
             self.fading = true;
@@ -363,7 +316,7 @@ impl Sweep {
         if self.layers[self.selected].ready {
             for l in self.layers.iter_mut().filter(|l| l.live) {
                 l.fade.step();
-                l.live = l.fade.to != 0.0 || !l.fade.done();
+                l.live = l.fade.target() != 0.0 || !l.fade.settled();
             }
         }
         self.update_fading();
@@ -371,7 +324,7 @@ impl Sweep {
 
     fn update_fading(&mut self) {
         let live = self.layers.iter().filter(|l| l.live).count();
-        self.fading = live > 1 || !self.layers[self.selected].fade.done();
+        self.fading = live > 1 || !self.layers[self.selected].fade.settled();
     }
 
     /// Follows `clock` from the first frame rendered next, or runs free again from the phase
@@ -480,7 +433,7 @@ impl Sweep {
         }
         let mut sum: Option<[f32; 2]> = None;
         for l in self.layers.iter().filter(|l| l.live && l.ready) {
-            let gain = l.fade.now();
+            let gain = l.fade.value();
             if gain <= 0.0 {
                 continue;
             }
@@ -524,7 +477,7 @@ impl Sweep {
         }
         for l in self.layers.iter_mut().filter(|l| l.live) {
             l.fade.advance(frames);
-            l.live = l.fade.to != 0.0 || !l.fade.done();
+            l.live = l.fade.target() != 0.0 || !l.fade.settled();
             l.ready = false;
         }
         self.update_fading();

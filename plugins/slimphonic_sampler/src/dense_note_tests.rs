@@ -184,5 +184,5 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
         _ => vec![],
     });
     assert!(l.iter().any(|s| s.abs() > 0.01), "the render sounds");
-    assert_eq!(hash(&l) ^ hash(&r).rotate_left(1), 0x4bc1_53c9_5a3c_95cf);
+    assert_eq!(hash(&l) ^ hash(&r).rotate_left(1), 0xe591_f1f3_7d06_bb31);
 }

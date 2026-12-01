@@ -1366,7 +1366,7 @@ fn a_dense_block_of_notes_and_parameter_changes_renders_as_pinned() {
         out.extend_from_slice(&r);
     }
     assert!(out.iter().any(|s| s.abs() > 0.001), "the block sounds");
-    assert_eq!(hash_bits(&out), 0xd1e5_3bd0_b388_6cfe);
+    assert_eq!(hash_bits(&out), 0xcbbc_66b5_dfc8_677e);
 }
 
 /// Every note-on of a dense block has its note-off in the same block: no event is dropped, so
