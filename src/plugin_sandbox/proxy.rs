@@ -888,16 +888,17 @@ impl Instrument for SandboxedInstrument {
         self.pipeline
             .set_transport(transport, transport.playhead_samples);
         let (a, b) = self.pipeline.run(stereo, None);
-        for frame in a..b {
-            let (l, r) = (stereo[frame * CHANNELS], stereo[frame * CHANNELS + 1]);
-            let out = &mut output[frame * out_channels..(frame + 1) * out_channels];
-            out[0] += l * gain_l;
-            if let Some((second, rest)) = out[1..].split_first_mut() {
-                *second += r * gain_r;
-                let mono = (l + r) * 0.5 * (gain_l + gain_r) * 0.5;
-                rest.iter_mut().for_each(|c| *c += mono);
-            }
-        }
+        let pairs = stereo[a * CHANNELS..b * CHANNELS]
+            .as_chunks::<CHANNELS>()
+            .0
+            .iter()
+            .map(|&[l, r]| (l, r));
+        crate::plugin_channels::add_pairs_to_stream(
+            pairs,
+            &mut output[a * out_channels..b * out_channels],
+            out_channels,
+            (gain_l, gain_r),
+        );
     }
 
     /// What is in flight is void (silent); as in-process, what was queued is dropped except

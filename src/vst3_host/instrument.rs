@@ -480,28 +480,13 @@ impl Instrument for Vst3Instrument {
             },
         );
 
-        // A mono output is both left and right.
-        let out = self.buses.main_out();
-        let (out_l, out_r) = (&out[0], &out[out.len() - 1]);
-        for frame in 0..frame_count {
-            let base = frame * out_channels;
-            let l = out_l[frame];
-            let r = out_r[frame];
-            if out_channels >= 1 {
-                output[base] += l * gain_l;
-            }
-            if out_channels >= 2 {
-                output[base + 1] += r * gain_r;
-            }
-            let mono = (l + r) * 0.5 * (gain_l + gain_r) * 0.5;
-            for c in output
-                .iter_mut()
-                .skip(base + 2)
-                .take(out_channels.saturating_sub(2))
-            {
-                *c += mono;
-            }
-        }
+        crate::plugin_channels::add_port_to_stream(
+            self.buses.main_out(),
+            output,
+            out_channels,
+            frame_count,
+            (gain_l, gain_r),
+        );
     }
 
     fn deliver_pending_params(&mut self) {

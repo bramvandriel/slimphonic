@@ -157,7 +157,9 @@ whatever the format:
 | 2 or more | channel c from stream channel c; a mono stream feeds 0 and 1; channels the stream lacks are silent | channel c to stream channel c; a mono stream gets the mean of 0 and 1, and so does every stream channel the port lacks |
 
 The mean is over channels 0 and 1 only, so a mono port hears what a stereo one does and the
-sandbox's stereo wire carries all of it. Each format keeps its own port model: CLAP hands
+sandbox's stereo wire carries all of it. An instrument's output is added to the stream
+through `add_port_to_stream` instead (left and right times the track's two gains, a mono port
+as both, so it follows the pan, the rest of the stream the mean). Each format keeps its own port model: CLAP hands
 `process` a buffer for every declared port, `channel_count` as declared (`PortBuffers`, the main
 port the one flagged `CLAP_AUDIO_PORT_IS_MAIN`, `port_type` unread: the count is what sizes the
 buffers), `constant_mask` 0 on every input and the plugin's on its outputs ignored (the header

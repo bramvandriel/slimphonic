@@ -1,7 +1,9 @@
 //! The channel rule (`plugin_channels`), one test per row, plus an ignored benchmark against
 //! the per-format loops it replaced.
 
-use crate::plugin_channels::{port_to_stream, stream_to_port};
+use crate::plugin_channels::{
+    add_pairs_to_stream, add_port_to_stream, port_to_stream, stream_to_port,
+};
 
 const FRAMES: usize = 4;
 
@@ -109,6 +111,57 @@ fn a_stereo_port_out_goes_channel_for_channel() {
         [channel(&output, 2, 0), channel(&output, 2, 1)],
         [stereo[0].clone(), stereo[1].clone()]
     );
+}
+
+#[test]
+fn a_mono_instrument_is_panned_the_same_in_clap_and_vst3() {
+    // Both formats' instruments end in this one function; hard left leaves the right silent.
+    let mono = vec![vec![0.5, -0.25, 1.0, 0.0]];
+    let mut output = vec![0.0; 4 * 2];
+    add_port_to_stream(&mono, &mut output, 2, 4, (0.75, 0.0));
+    assert_eq!(channel(&output, 2, 0), [0.375, -0.1875, 0.75, 0.0]);
+    assert_eq!(channel(&output, 2, 1), [0.0; 4]);
+}
+
+#[test]
+fn a_mono_instrument_at_the_centre_gets_each_sides_own_gain() {
+    let mono = vec![vec![0.5, 1.0]];
+    let mut output = vec![1.0; 2 * 3];
+    add_port_to_stream(&mono, &mut output, 3, 2, (0.5, 0.25));
+    assert_eq!(
+        channel(&output, 3, 0),
+        [1.25, 1.5],
+        "added to what the stream held"
+    );
+    assert_eq!(channel(&output, 3, 1), [1.125, 1.25]);
+    assert_eq!(
+        channel(&output, 3, 2),
+        [1.1875, 1.375],
+        "the mean at the mean gain"
+    );
+}
+
+#[test]
+fn a_stereo_instrument_adds_left_and_right_by_their_gains_and_ignores_extra_channels() {
+    let three = vec![vec![1.0, 0.5], vec![-1.0, 0.5], vec![9.0, 9.0]];
+    let mut output = vec![0.0; 2 * 2];
+    add_port_to_stream(&three, &mut output, 2, 2, (0.5, 1.0));
+    assert_eq!(output, [0.5, -1.0, 0.25, 0.5]);
+    let mut again = vec![0.0; 2 * 2];
+    add_pairs_to_stream(
+        [(1.0, -1.0), (0.5, 0.5)].into_iter(),
+        &mut again,
+        2,
+        (0.5, 1.0),
+    );
+    assert_eq!(again, output, "the pair form is the same rule");
+}
+
+#[test]
+fn a_mono_instrument_on_a_mono_stream_adds_only_its_left_gain() {
+    let mut output = vec![1.0; 2];
+    add_port_to_stream(&[vec![0.5, 1.0]], &mut output, 1, 2, (0.5, 0.25));
+    assert_eq!(output, [1.25, 1.5]);
 }
 
 #[test]

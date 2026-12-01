@@ -559,38 +559,13 @@ impl crate::instrument::Instrument for ClapInstrument {
             },
         );
 
-        let out_bufs = self.ports.main_out();
-        let n_out = out_bufs.len();
-        if n_out == 0 {
-            return;
-        }
-        #[allow(clippy::needless_range_loop)] // `frame` also places the interleaved sample
-        for frame in 0..frame_count {
-            let base = frame * out_channels;
-            if n_out >= 2 {
-                let l = out_bufs[0][frame];
-                let r = out_bufs[1][frame];
-                if out_channels >= 1 {
-                    output[base] += l * gain_l;
-                }
-                if out_channels >= 2 {
-                    output[base + 1] += r * gain_r;
-                }
-                let mono = (l + r) * 0.5 * (gain_l + gain_r) * 0.5;
-                for c in output
-                    .iter_mut()
-                    .skip(base + 2)
-                    .take(out_channels.saturating_sub(2))
-                {
-                    *c += mono;
-                }
-            } else {
-                let m = out_bufs[0][frame] * (gain_l + gain_r) * 0.5;
-                for c in output.iter_mut().skip(base).take(out_channels) {
-                    *c += m;
-                }
-            }
-        }
+        crate::plugin_channels::add_port_to_stream(
+            self.ports.main_out(),
+            output,
+            out_channels,
+            frame_count,
+            (gain_l, gain_r),
+        );
     }
 
     fn reset(&mut self) {

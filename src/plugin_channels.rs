@@ -1,6 +1,6 @@
 //! The one channel mapping between a track's interleaved stream and a plugin port's
 //! channels, for every format (CLAP, LADSPA, VST3), a main input, a sidechain and a main
-//! output alike. Plain loops over preallocated slices: these run on the audio thread.
+//! output alike; an instrument's output joins the stream through `add_port_to_stream`. Plain loops over preallocated slices: these run on the audio thread.
 //!
 //! | Port | Into the plugin | Out of the plugin |
 //! |---|---|---|
@@ -80,6 +80,53 @@ pub fn port_to_stream(port: &[Vec<f32>], stream: &mut [f32], channels: usize, fr
                 for (c, out) in extra.iter_mut().enumerate() {
                     *out = rest.get(c).map_or(mid, |channel| channel[i]);
                 }
+            }
+        }
+    }
+}
+
+/// Adds an instrument's main output port into `stream` (interleaved, `channels` wide, not 0):
+/// channel 0 times `gain_l` to stream channel 0, channel 1 times `gain_r` to 1, the mean of both
+/// at the mean gain to the rest. A mono port is left and right, so it follows the pan.
+pub fn add_port_to_stream(
+    port: &[Vec<f32>],
+    stream: &mut [f32],
+    channels: usize,
+    frames: usize,
+    gains: (f32, f32),
+) {
+    let (Some(left), Some(right)) = (port.first(), port.get(1).or(port.first())) else {
+        return;
+    };
+    let pairs = left.iter().zip(right).take(frames).map(|(&l, &r)| (l, r));
+    add_pairs_to_stream(pairs, stream, channels, gains);
+}
+
+/// `add_port_to_stream` for left/right pairs, one per frame, from the stream's first frame.
+pub fn add_pairs_to_stream(
+    pairs: impl Iterator<Item = (f32, f32)>,
+    stream: &mut [f32],
+    channels: usize,
+    (gain_l, gain_r): (f32, f32),
+) {
+    match channels {
+        1 => {
+            for (out, (l, _)) in stream.iter_mut().zip(pairs) {
+                *out += l * gain_l;
+            }
+        }
+        2 => {
+            for ([out_l, out_r], (l, r)) in stream.as_chunks_mut::<2>().0.iter_mut().zip(pairs) {
+                *out_l += l * gain_l;
+                *out_r += r * gain_r;
+            }
+        }
+        _ => {
+            for (frame, (l, r)) in stream.chunks_exact_mut(channels).zip(pairs) {
+                let mono = (l + r) * 0.5 * (gain_l + gain_r) * 0.5;
+                frame[0] += l * gain_l;
+                frame[1] += r * gain_r;
+                frame[2..].iter_mut().for_each(|c| *c += mono);
             }
         }
     }
