@@ -11,8 +11,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::panel_probe::{
-    invisible_probe, probe_controls_from, probe_effect_slot, PerScale, MEASURED_SIZE_SAFETY_MARGIN,
-    PROBE_SALT,
+    invisible_probe, probe_controls_from, probe_effect_slot, PerScale, SafetyMargin, PROBE_SALT,
 };
 use super::widgets::{
     draw_scroll_scope, dynamics_scroll_scope, label_knob_row_width, label_knob_row_with,
@@ -384,7 +383,8 @@ fn measured_size_in(ctx: egui::Context) -> egui::Vec2 {
             &probe_effect_slot("Transient Shaper", probe_controls()),
             false,
         )
-    }) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+    })
+    .with_margin()
 }
 
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
@@ -538,8 +538,10 @@ mod size_tests {
                     "{scale} on {screen:?}: the panel took {used:?}, measured {measured:?}"
                 );
                 assert!(
-                    measured.x - used.x <= 2.0 * MEASURED_SIZE_SAFETY_MARGIN
-                        && measured.y - used.y <= 2.0 * MEASURED_SIZE_SAFETY_MARGIN,
+                    measured.x - used.x
+                        <= 2.0 * crate::ui::panel_probe::MEASURED_SIZE_SAFETY_MARGIN
+                        && measured.y - used.y
+                            <= 2.0 * crate::ui::panel_probe::MEASURED_SIZE_SAFETY_MARGIN,
                     "{scale} on {screen:?}: {used:?} leaves slack in {measured:?}"
                 );
             }

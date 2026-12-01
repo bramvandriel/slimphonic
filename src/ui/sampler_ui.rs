@@ -2086,7 +2086,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
             Default::default(),
             pick_sample_file,
         );
-        size + egui::Vec2::splat(super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN)
+        size
     })
 }
 

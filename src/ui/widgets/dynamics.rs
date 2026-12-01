@@ -1358,13 +1358,12 @@ pub(crate) fn measure_dynamics_panel(
     top_row_width: f32,
     draw: impl FnOnce(&mut egui::Ui) -> egui::Vec2,
 ) -> egui::Vec2 {
-    use crate::ui::panel_probe::MEASURED_SIZE_SAFETY_MARGIN;
     cell.measure(|ui| {
         let size = draw(ui);
         egui::vec2(
             size.x.max(top_row_width),
             size.y + DYNAMICS_TOP_ROW_HEIGHT + PANEL_ROW_GAP,
-        ) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+        )
     })
 }
 

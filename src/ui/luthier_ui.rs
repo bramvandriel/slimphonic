@@ -61,7 +61,7 @@ mod canvas;
 mod ruler;
 mod top_view;
 
-use super::panel_probe::{probe_frame_styled, PerScale, MEASURED_SIZE_SAFETY_MARGIN};
+use super::panel_probe::{probe_frame_styled, PerScale};
 use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
     button_pill, knob_control_ui, pan_knob_control_ui, percent_of_control, step_fine_knobs,
@@ -2536,7 +2536,6 @@ pub(crate) fn measure_panel_size(
         let mut shown = workshop;
         let mut selection = Selection::default();
         draw_panel(ui, controls, None, 0, None, &mut shown, &mut selection)
-            + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
 
@@ -3355,7 +3354,7 @@ mod tests {
                 let mut workshop = false;
                 let mut selection = Selection::default();
                 size = draw_panel(ui, &controls, None, 0, None, &mut workshop, &mut selection)
-                    + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
+                    + egui::Vec2::splat(crate::ui::panel_probe::MEASURED_SIZE_SAFETY_MARGIN);
             });
         });
         size
@@ -3373,7 +3372,7 @@ mod tests {
                     let mut workshop = false;
                     let mut selection = Selection::default();
                     draw_panel(ui, &controls, None, 0, None, &mut workshop, &mut selection)
-                        + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+                        + egui::Vec2::splat(crate::ui::panel_probe::MEASURED_SIZE_SAFETY_MARGIN)
                 });
             assert_eq!(measured, panel_size_in_app(ppp), "at ppp {ppp}");
         }

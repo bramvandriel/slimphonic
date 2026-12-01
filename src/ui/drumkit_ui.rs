@@ -1428,7 +1428,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
                         .size();
                 });
             });
-        size + egui::Vec2::splat(super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN)
+        super::panel_probe::SafetyMargin::with_margin(size)
     })
 }
 

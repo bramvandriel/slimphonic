@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::panel_probe::{probe_controls_from, PerScale, MEASURED_SIZE_SAFETY_MARGIN};
+use super::panel_probe::{probe_controls_from, PerScale};
 use super::widgets::{
     dropdown, dropdown_width_for, knob_column, knob_control_ui_value_in_centre,
     pane_horizontal_margins, titled_pane, DropdownOpts, KnobFormat, KnobSize, PANEL_ROW_GAP,
@@ -250,7 +250,6 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
     MEASURED.measure(|ui| {
         *ui.visuals_mut() = crate::theme::plugin_visuals(ui.visuals().selection.bg_fill);
         draw_panel_contents(ui, &probe_controls(), 1, None)
-            + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
 

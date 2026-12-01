@@ -145,15 +145,35 @@ impl<T: Clone, K: PartialEq + Copy> PerScale<T, K> {
     }
 }
 
+/// A measured size or length that takes the safety margin.
+pub(crate) trait SafetyMargin {
+    fn with_margin(self) -> Self;
+}
+
+impl SafetyMargin for egui::Vec2 {
+    fn with_margin(self) -> Self {
+        self + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+    }
+}
+
+impl SafetyMargin for f32 {
+    fn with_margin(self) -> Self {
+        self + MEASURED_SIZE_SAFETY_MARGIN
+    }
+}
+
 impl<T: Clone> PerScale<T> {
     /// The value for the current scale; `make` runs on the first ask at that scale.
     pub(crate) fn get_or_make(&self, make: impl FnOnce() -> T) -> T {
         self.get_or_measure(crate::fonts::probe_pixels_per_point(), (), make)
     }
+}
 
-    /// `probe_frame` at the current scale, once per scale.
+impl<T: Clone + SafetyMargin> PerScale<T> {
+    /// `probe_frame` at the current scale, once per scale, plus the safety margin: the one
+    /// place a measured panel size gets it.
     pub(crate) fn measure(&self, draw: impl FnOnce(&mut egui::Ui) -> T) -> T {
-        self.get_or_make(|| probe_frame(draw))
+        self.get_or_make(|| probe_frame(draw).with_margin())
     }
 }
 

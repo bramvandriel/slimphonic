@@ -1467,7 +1467,7 @@ fn measure_panel_size_uncached(
             });
         });
     }
-    size + egui::Vec2::splat(super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN)
+    super::panel_probe::SafetyMargin::with_margin(size)
 }
 
 /// Where the panel drew its parts this frame, for the tests' pointer input.

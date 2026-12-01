@@ -24,7 +24,7 @@ use crate::effects::find_control as find;
 
 use super::effects_ui::repaint_delay_for;
 use super::icons::LEADS_TO;
-use super::panel_probe::{invisible_probe, PerScale, MEASURED_SIZE_SAFETY_MARGIN};
+use super::panel_probe::{invisible_probe, PerScale};
 use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
     adsr_indices, control_choice_pill, control_cycle_pill, control_pill_scrollbar, control_pills,
@@ -386,7 +386,6 @@ pub(crate) fn measure_panel_size(
     MEASURED.measure(|ui| {
         let mut test_note_held = false;
         draw_triadic_synth_panel(ui, handle, track, &mut test_note_held, None)
-            + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
 

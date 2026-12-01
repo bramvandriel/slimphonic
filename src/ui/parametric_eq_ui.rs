@@ -17,7 +17,7 @@ use crate::effects::{EffectControl, SpectrumTap, TapLayout};
 use crate::{name_color, theme};
 use biquad::{FilterKind, FilterParams};
 
-use super::panel_probe::{probe_controls_from, PerScale, MEASURED_SIZE_SAFETY_MARGIN};
+use super::panel_probe::{probe_controls_from, PerScale};
 use super::widgets::db_format;
 use super::widgets::{
     button_pill, drag_axis_value, heat_color, knob_column, knob_control_ui,
@@ -1135,7 +1135,7 @@ pub(crate) fn measure_panel_height() -> f32 {
         let controls = probe_controls();
         let tap = SpectrumTap::new(TapLayout::Stereo);
         ui.set_width(PANEL_WIDTH);
-        draw_panel(ui, 0, &controls, 48_000, Some(&tap)) + MEASURED_SIZE_SAFETY_MARGIN
+        draw_panel(ui, 0, &controls, 48_000, Some(&tap))
     })
 }
 

@@ -15,9 +15,7 @@ use crate::plugin_readouts::EnvelopeReading;
 use wummsgeber_core::{ShapePreset, MAX_SHAPE_POINTS, MIN_SHAPE_POINTS, PRESETS};
 
 use super::automation_ui::{segment_screen_points, CurveEditRules, CurveMapping, EndPointTimes};
-use super::panel_probe::{
-    probe_controls_from, probe_effect_slot, probe_frame, PerScale, MEASURED_SIZE_SAFETY_MARGIN,
-};
+use super::panel_probe::{probe_controls_from, probe_effect_slot, probe_frame, PerScale};
 use super::timeline::paint_grid_line;
 use super::widgets::db_format;
 use super::widgets::{
@@ -207,15 +205,17 @@ fn pane_layout() -> PaneLayout {
 /// (`StyleGuideAndTips.md` section 1).
 fn controls_row_width() -> f32 {
     static WIDTH: PerScale<f32> = PerScale::new();
-    WIDTH.measure(|ui| {
-        let controls = probe_controls();
-        ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
-        ui.horizontal(|ui| {
-            draw_controls_row(ui, &controls, 0, None);
+    WIDTH.get_or_make(|| {
+        probe_frame(|ui| {
+            let controls = probe_controls();
+            ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
+            ui.horizontal(|ui| {
+                draw_controls_row(ui, &controls, 0, None);
+            })
+            .response
+            .rect
+            .width()
         })
-        .response
-        .rect
-        .width()
     })
 }
 
@@ -966,7 +966,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
     MEASURED.measure(|ui| {
         let slot = probe_effect_slot("Wummsgeber", probe_controls());
         let grid = SnapGrid::new(4, TimeSignature::COMMON);
-        draw_panel(ui, &slot, grid, 120.0) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+        draw_panel(ui, &slot, grid, 120.0)
     })
 }
 

@@ -3143,13 +3143,6 @@ mod tests {
         assert!((r.app.played_map().start_bpm - 100.0).abs() < 0.5);
     }
 
-    /// FNV-1a: a hash that does not change with the toolchain.
-    fn fnv(bytes: &[u8]) -> u64 {
-        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
-        })
-    }
-
     #[test]
     fn in_internal_mode_the_project_map_is_the_played_map_and_a_freeze_is_bit_identical() {
         let mut r = rig();
@@ -3160,7 +3153,7 @@ mod tests {
         let bytes = std::fs::read(&files[0]).unwrap();
         // Taken on the code before the two maps were told apart.
         assert_eq!(
-            (bytes.len(), fnv(&bytes)),
+            (bytes.len(), crate::names::fnv1a(&bytes)),
             (960_044, 2_279_684_120_802_790_349)
         );
         assert_eq!(r.app.project_map(), r.app.played_map());

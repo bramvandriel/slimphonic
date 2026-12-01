@@ -12,9 +12,7 @@ use eframe::egui;
 
 use crate::effects::find_control as find;
 
-use super::panel_probe::{
-    invisible_probe, probe_controls_from, PerScale, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
-};
+use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::widgets::{
     control_pill_row, l_knob_column_width, label_knob_row_width, label_knob_row_with,
     labeled_knob_control_sized, pane_horizontal_margins, panel_scroll_area, param_rate_control,
@@ -261,10 +259,7 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
 /// the effect editor's default size.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: PerScale<egui::Vec2> = PerScale::new();
-    MEASURED.measure(|ui| {
-        draw_panel_contents(ui, &probe_controls(), 1)
-            + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
-    })
+    MEASURED.measure(|ui| draw_panel_contents(ui, &probe_controls(), 1))
 }
 
 #[cfg(test)]

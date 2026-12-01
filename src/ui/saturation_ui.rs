@@ -22,8 +22,7 @@ use waveshaping::{Waveshaper, CUSTOM_CURVE_MAX_POINTS, CUSTOM_CURVE_MIN_POINTS};
 
 use super::automation_ui::{paint_curve, CurveEditRules, CurveMapping, EndPointTimes};
 use super::panel_probe::{
-    invisible_probe, probe_controls_from, probe_effect_slot, PerScale, MEASURED_SIZE_SAFETY_MARGIN,
-    PROBE_SALT,
+    invisible_probe, probe_controls_from, probe_effect_slot, probe_frame, PerScale, PROBE_SALT,
 };
 use super::widgets::{control_pills, indexed_pills, PANEL_ROW_GAP};
 use super::widgets::{db_format, io_graph_frame, PERCENT_FORMAT};
@@ -176,30 +175,32 @@ fn panel_width() -> f32 {
     /// Room either side of a Character band label inside its pill.
     const BAND_PILL_TEXT_PADDING: f32 = 2.0;
     static WIDTH: PerScale<f32> = PerScale::new();
-    WIDTH.measure(|ui| {
-        let controls = probe_controls();
-        ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
-        let row = ui
-            .horizontal(|ui| draw_controls_row(ui, &controls, 0, None))
-            .response
-            .rect
-            .width();
-        let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-        let widest_label = CHARACTER_LABELS
-            .iter()
-            .map(|label| {
-                ui.painter()
-                    .layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE)
-                    .size()
-                    .x
-            })
-            .fold(0.0, f32::max);
-        let pill = widest_label + 2.0 * BAND_PILL_TEXT_PADDING;
-        let band = pill * CHARACTER_LABELS.len() as f32
-            + PILL_SPACING * (CHARACTER_LABELS.len() - 1) as f32;
-        row.max(band)
-            .ceil()
-            .max(GRAPH_WIDTH + PANEL_ROW_GAP + MIN_WAVEFORM_WIDTH)
+    WIDTH.get_or_make(|| {
+        probe_frame(|ui| {
+            let controls = probe_controls();
+            ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
+            let row = ui
+                .horizontal(|ui| draw_controls_row(ui, &controls, 0, None))
+                .response
+                .rect
+                .width();
+            let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+            let widest_label = CHARACTER_LABELS
+                .iter()
+                .map(|label| {
+                    ui.painter()
+                        .layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE)
+                        .size()
+                        .x
+                })
+                .fold(0.0, f32::max);
+            let pill = widest_label + 2.0 * BAND_PILL_TEXT_PADDING;
+            let band = pill * CHARACTER_LABELS.len() as f32
+                + PILL_SPACING * (CHARACTER_LABELS.len() - 1) as f32;
+            row.max(band)
+                .ceil()
+                .max(GRAPH_WIDTH + PANEL_ROW_GAP + MIN_WAVEFORM_WIDTH)
+        })
     })
 }
 
@@ -456,7 +457,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: PerScale<egui::Vec2> = PerScale::new();
     MEASURED.measure(|ui| {
         let slot = probe_effect_slot("Saturation", probe_controls());
-        draw_panel(ui, &slot) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+        draw_panel(ui, &slot)
     })
 }
 
@@ -533,7 +534,8 @@ mod tests {
     /// kerning; the pills snap to 1/32 pt, so up to 354.1); must not grow back.
     #[test]
     fn the_saturation_panel_is_no_wider_than_354() {
-        let content = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
+        let content = measure_panel_size()
+            - egui::Vec2::splat(crate::ui::panel_probe::MEASURED_SIZE_SAFETY_MARGIN);
         assert!(content.x <= 354.1, "{content:?}");
     }
 
@@ -544,7 +546,7 @@ mod tests {
             size.x > 0.0 && size.x.is_finite() && size.x < 1000.0,
             "{size:?}"
         );
-        let content = size - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
+        let content = size - egui::Vec2::splat(crate::ui::panel_probe::MEASURED_SIZE_SAFETY_MARGIN);
         assert!(content.y <= OLD_CONTENT_HEIGHT, "{content:?}");
         // Every row is drawn at the panel's width, the band included.
         assert!((content.x - panel_width()).abs() < 0.1, "{content:?}");

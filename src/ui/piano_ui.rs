@@ -323,25 +323,17 @@ fn probe_controls(sound: Sound) -> Vec<effects::EffectControl> {
 /// plus the safety margin (`StyleGuideAndTips.md` section 5). One window size serves all three sounds.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: PerScale<egui::Vec2> = PerScale::new();
-    MEASURED.get_or_make(|| {
+    MEASURED.measure(|ui| {
         let handle = probe_instrument_handle(
             crate::BUNDLED_PIANO_ID,
             "Slim Piano",
             probe_controls(Sound::Electric),
         );
-        let mut size = egui::Vec2::ZERO;
         let view = piano_view(&handle.controls, None);
-        let _ =
-            crate::headless_frame::run_frame(&crate::fonts::context(), Default::default(), |ui| {
-                egui::CentralPanel::default().show_inside(ui, |ui| {
-                    size = ui
-                        .scope(|ui| draw_view(ui, &view, &handle.controls, 0))
-                        .response
-                        .rect
-                        .size();
-                });
-            });
-        size + egui::Vec2::splat(super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN)
+        ui.scope(|ui| draw_view(ui, &view, &handle.controls, 0))
+            .response
+            .rect
+            .size()
     })
 }
 

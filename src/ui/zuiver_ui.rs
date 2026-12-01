@@ -13,8 +13,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::panel_probe::{
-    invisible_probe, probe_controls_from, probe_effect_slot, PerScale, MEASURED_SIZE_SAFETY_MARGIN,
-    PROBE_SALT,
+    invisible_probe, probe_controls_from, probe_effect_slot, PerScale, PROBE_SALT,
 };
 use super::widgets::{
     control_choice_pill, dynamics_knob_sized, equal_column_piano, equal_column_scale_row,
@@ -603,8 +602,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
             PRECISE_LATENCY_MS * 48,
             std::sync::atomic::Ordering::Relaxed,
         );
-        let size = draw_panel(ui, &slot, 48_000, 0);
-        size + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+        draw_panel(ui, &slot, 48_000, 0)
     })
 }
 
