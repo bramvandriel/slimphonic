@@ -139,7 +139,7 @@ impl AudioState {
         };
         self.engines = std::array::from_fn(|i| build(&self.sets[i]));
         self.resonance_coeff = 1.0 - (-(GRID as f64) / (RESONANCE_GLIDE_SECS * sample_rate)).exp();
-        self.gain_coeff = 1.0 - (-1.0 / (LEVEL_GLIDE_SECS * sample_rate)).exp();
+        self.gain_coeff = smoothing::one_pole_gain_secs(LEVEL_GLIDE_SECS, sample_rate);
         self.applied = [f64::NAN; PARAM_COUNT];
         self.sleep_gap.forget();
         self.route_pedal_noises();

@@ -5,8 +5,8 @@
 //! audio now leaving was pushed with, read back from a history of the smoothed gain: an
 //! automated Gain does not dip.
 
-use biquad::OnePoleSmoother;
 use delay_line::DelayLine;
+use smoothing::OnePoleSmoother;
 
 /// Both the Gain and the Match ramp take this long (the 63 % time constant).
 const SMOOTH_MS: f32 = 10.0;

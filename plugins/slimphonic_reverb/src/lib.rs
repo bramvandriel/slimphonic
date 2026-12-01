@@ -321,10 +321,10 @@ struct AudioState {
     #[cfg(test)]
     tail_muted: bool,
 
-    predelay_smoother: biquad::OnePoleSmoother,
-    size_smoother: biquad::OnePoleSmoother,
-    diffusion_smoother: biquad::OnePoleSmoother,
-    mix_smoother: biquad::OnePoleSmoother,
+    predelay_smoother: smoothing::OnePoleSmoother,
+    size_smoother: smoothing::OnePoleSmoother,
+    diffusion_smoother: smoothing::OnePoleSmoother,
+    mix_smoother: smoothing::OnePoleSmoother,
 }
 
 impl AudioState {
@@ -349,7 +349,7 @@ impl AudioState {
         self.shimmer_feedback = 0.0;
         self.ducker = Ducker::new(sr);
         self.sleep_gap.forget();
-        self.predelay_smoother = biquad::OnePoleSmoother::new(
+        self.predelay_smoother = smoothing::OnePoleSmoother::new(
             shared
                 .predelay_ms
                 .get()
@@ -359,17 +359,17 @@ impl AudioState {
             PREDELAY_SMOOTH_MS,
             sr,
         );
-        self.size_smoother = biquad::OnePoleSmoother::new(
+        self.size_smoother = smoothing::OnePoleSmoother::new(
             shared.size.get().clamp(SIZE_MIN as f32, SIZE_MAX as f32),
             SIZE_SMOOTH_MS,
             sr,
         );
-        self.diffusion_smoother = biquad::OnePoleSmoother::new(
+        self.diffusion_smoother = smoothing::OnePoleSmoother::new(
             (shared.diffusion_pct.get() / 100.0).clamp(0.0, 1.0),
             SIZE_SMOOTH_MS,
             sr,
         );
-        self.mix_smoother = biquad::OnePoleSmoother::new(
+        self.mix_smoother = smoothing::OnePoleSmoother::new(
             (shared.mix_pct.get() / 100.0).clamp(0.0, 1.0),
             MIX_SMOOTH_MS,
             sr,
@@ -629,22 +629,22 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             early_muted: false,
             #[cfg(test)]
             tail_muted: false,
-            predelay_smoother: biquad::OnePoleSmoother::new(
+            predelay_smoother: smoothing::OnePoleSmoother::new(
                 PARAM_SPECS[PARAM_PREDELAY_MS as usize].default as f32 * 0.001 * sample_rate,
                 PREDELAY_SMOOTH_MS,
                 sample_rate,
             ),
-            size_smoother: biquad::OnePoleSmoother::new(
+            size_smoother: smoothing::OnePoleSmoother::new(
                 PARAM_SPECS[PARAM_SIZE as usize].default as f32,
                 SIZE_SMOOTH_MS,
                 sample_rate,
             ),
-            diffusion_smoother: biquad::OnePoleSmoother::new(
+            diffusion_smoother: smoothing::OnePoleSmoother::new(
                 PARAM_SPECS[PARAM_DIFFUSION as usize].default as f32 / 100.0,
                 SIZE_SMOOTH_MS,
                 sample_rate,
             ),
-            mix_smoother: biquad::OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
+            mix_smoother: smoothing::OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
         },
     )
 }

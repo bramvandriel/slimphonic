@@ -2,11 +2,11 @@
 //! dependency. Layered bottom-up: [`BiquadCoeffs`] (five normalized
 //! coefficients from [`FilterParams`]), [`Biquad`] (one running Direct
 //! Form II Transposed section), [`BiquadCascade`] (1–4 sections for
-//! slope), [`OnePoleSmoother`] (parameter glide against zipper noise),
-//! and [`EqBand`] + [`process_block`] (one band driven by
+//! slope), and [`EqBand`] + [`process_block`] (one band driven by
 //! sample-accurate [`ParamEvent`]s). [`KWeighting`] is BS.1770's
 //! loudness weighting built from two sections.
 
+use smoothing::OnePoleSmoother;
 use std::f64::consts::PI;
 
 mod k_weighting;
@@ -32,7 +32,7 @@ pub enum FilterKind {
 }
 
 /// The musical parameters coefficients derive from; smoothed via
-/// [`OnePoleSmoother`] before conversion, never as raw coefficients
+/// [`smoothing::OnePoleSmoother`] before conversion, never as raw coefficients
 /// (which don't interpolate stably or musically).
 #[derive(Clone, Copy)]
 pub struct FilterParams {
@@ -401,113 +401,6 @@ impl BiquadCascade {
             y = stage.prime_f64(y);
         }
         narrow_without_subnormals(y)
-    }
-}
-
-/// A one-pole smoother gliding a parameter toward a target, so a fast
-/// knob or automation move doesn't zipper.
-#[derive(Clone, Copy)]
-pub struct OnePoleSmoother {
-    current: f32,
-    target: f32,
-    /// Set by [`Self::rearm`]: the next [`Self::follow`] jumps instead of gliding.
-    rearmed: bool,
-    /// Per-sample decay coefficient derived from the time constant —
-    /// see [`OnePoleSmoother::new`].
-    coeff: f32,
-}
-
-/// How close, relative to the target (at least 1, so a target of 0 arrives too), a
-/// smoother counts as having reached it ([`OnePoleSmoother::tick_arriving`]).
-pub const ARRIVED: f32 = 1e-4;
-
-impl OnePoleSmoother {
-    /// `time_constant_ms` is the 63% time constant; 5–20ms kills zipper
-    /// noise without sluggishness.
-    pub fn new(initial: f32, time_constant_ms: f32, sample_rate: f32) -> Self {
-        let coeff = (-1.0 / (time_constant_ms * 0.001 * sample_rate)).exp();
-        Self {
-            current: initial,
-            target: initial,
-            rearmed: false,
-            coeff,
-        }
-    }
-
-    pub fn set_target(&mut self, target: f32) {
-        self.target = target;
-    }
-
-    pub fn target(&self) -> f32 {
-        self.target
-    }
-
-    /// For activate and reset: the next [`Self::follow`] takes its target at once.
-    pub fn rearm(&mut self) {
-        self.rearmed = true;
-    }
-
-    /// [`Self::set_target`], except the first call after [`Self::rearm`] jumps, so a
-    /// state loaded into a fresh instance starts at its value instead of gliding
-    /// from the default.
-    pub fn follow(&mut self, target: f32) {
-        if self.rearmed {
-            self.snap(target);
-        } else {
-            self.set_target(target);
-        }
-    }
-
-    /// Jumps to a target of 0 once within `epsilon` of it, so a fade-out ends
-    /// exactly there instead of chasing the exponential's tail.
-    pub fn cut_below(&mut self, epsilon: f32) {
-        if self.target == 0.0 && self.current < epsilon {
-            self.snap(0.0);
-        }
-    }
-
-    /// Advances one sample toward `target` and returns the new value.
-    #[inline]
-    pub fn tick(&mut self) -> f32 {
-        self.current = self.target + (self.current - self.target) * self.coeff;
-        self.current
-    }
-
-    /// [`Self::tick`], except within [`ARRIVED`] of the target it snaps there and returns
-    /// it: the exponential stalls some hundred ulps short of its target, so a stage that
-    /// skips its work at rest (a gain of exactly 1) would never see it arrive.
-    #[inline]
-    pub fn tick_arriving(&mut self) -> f32 {
-        let value = self.tick();
-        if (value - self.target).abs() <= ARRIVED * self.target.abs().max(1.0) {
-            self.snap(self.target);
-            return self.target;
-        }
-        value
-    }
-
-    /// [`Self::tick`] with the per-sample step capped at `max_step`.
-    /// Exponential smoothing's step is proportional to the jump, so a
-    /// target that jumps far (a tempo-synced delay snapping between
-    /// divisions) moves a delay-line read position fast enough to
-    /// pitch-shift audibly ("ticks and high pitched harmonics" while
-    /// turning Sync). A bigger jump now just takes longer to settle.
-    #[inline]
-    pub fn tick_rate_limited(&mut self, max_step: f32) -> f32 {
-        let step = (self.target - self.current) * (1.0 - self.coeff);
-        self.current += step.clamp(-max_step, max_step);
-        self.current
-    }
-
-    pub fn value(&self) -> f32 {
-        self.current
-    }
-
-    /// Jumps straight to `value`, for initialization or a reset.
-    pub fn snap(&mut self, value: f32) {
-        self.current = value;
-        self.target = value;
-        self.rearmed = false;
     }
 }
 
@@ -1395,108 +1288,6 @@ mod tests {
                     "{stages}-stage cascade vs. {stages}x a single stage's stopband attenuation"
                 ),
             );
-        }
-    }
-
-    #[test]
-    fn one_pole_smoother_moves_toward_target_without_overshoot() {
-        let mut smoother = OnePoleSmoother::new(0.0, 10.0, SR);
-        smoother.set_target(1.0);
-        let mut prev = smoother.value();
-        // ~10.4 time constants: exp(-10.4) is negligible.
-        for _ in 0..5000 {
-            let v = smoother.tick();
-            assert!(v >= prev, "a one-pole smoother moving toward a higher target must never step backward, went from {prev} to {v}");
-            assert!(v <= 1.0 + 1e-6, "a one-pole smoother must never overshoot its own target, got {v} for a target of 1.0");
-            prev = v;
-        }
-        assert!(prev > 0.999, "expected the smoother to have essentially reached its target after 5000 samples, got {prev}");
-    }
-
-    #[test]
-    fn one_pole_smoother_snap_has_no_glide() {
-        let mut smoother = OnePoleSmoother::new(0.0, 10.0, SR);
-        smoother.snap(5.0);
-        assert_eq!(smoother.value(), 5.0);
-        assert_eq!(
-            smoother.tick(),
-            5.0,
-            "a snapped smoother must not glide away from the value it was just snapped to"
-        );
-    }
-
-    #[test]
-    fn tick_arriving_reaches_a_target_that_is_not_zero_and_stays_exactly_on_it() {
-        let mut smoother = OnePoleSmoother::new(1.0, 10.0, SR);
-        smoother.set_target(4.0);
-        let mut last = 0.0;
-        for _ in 0..20_000 {
-            last = smoother.tick_arriving();
-        }
-        assert_eq!(last, 4.0);
-        assert_eq!(smoother.tick_arriving(), 4.0);
-    }
-
-    #[test]
-    fn tick_arriving_reaches_a_target_of_zero_and_stays_exactly_on_it() {
-        let mut smoother = OnePoleSmoother::new(1.0, 10.0, SR);
-        smoother.set_target(0.0);
-        let mut last = 1.0;
-        for _ in 0..20_000 {
-            last = smoother.tick_arriving();
-        }
-        assert_eq!(last, 0.0);
-        assert_eq!(smoother.tick_arriving(), 0.0);
-    }
-
-    #[test]
-    fn the_first_value_after_rearm_is_taken_at_once_and_later_ones_glide() {
-        let mut smoother = OnePoleSmoother::new(1.0, 10.0, SR);
-        smoother.follow(0.5);
-        assert!(smoother.tick() > 0.99, "without a rearm it glides");
-        smoother.rearm();
-        smoother.follow(0.25);
-        assert_eq!(smoother.tick(), 0.25);
-        smoother.follow(1.0);
-        let next = smoother.tick();
-        assert!(next > 0.25 && next < 0.26, "later ones glide: {next}");
-        smoother.snap(1e-5);
-        smoother.follow(0.0);
-        smoother.cut_below(1e-4);
-        assert_eq!(smoother.value(), 0.0);
-    }
-
-    #[test]
-    fn rate_limited_tick_never_steps_more_than_max_step_per_sample() {
-        // A huge jump: `tick_rate_limited` must never exceed `max_step`.
-        let mut smoother = OnePoleSmoother::new(0.0, 10.0, SR);
-        smoother.set_target(10_000.0);
-        let max_step = 2.0_f32;
-        let mut prev = smoother.value();
-        for _ in 0..20_000 {
-            let v = smoother.tick_rate_limited(max_step);
-            let step = (v - prev).abs();
-            assert!(
-                step <= max_step + 1e-4,
-                "step {step} exceeded max_step {max_step}"
-            );
-            prev = v;
-        }
-        assert!((prev - 10_000.0).abs() < 1.0, "expected the rate-limited smoother to still reach essentially its target eventually, got {prev}");
-    }
-
-    #[test]
-    fn rate_limited_tick_matches_plain_tick_for_small_steps() {
-        // Once the natural step is under `max_step`, rate limiting is a
-        // no-op.
-        let mut a = OnePoleSmoother::new(0.0, 10.0, SR);
-        let mut b = OnePoleSmoother::new(0.0, 10.0, SR);
-        a.set_target(0.01);
-        b.set_target(0.01);
-        for _ in 0..100 {
-            let va = a.tick();
-            let vb = b.tick_rate_limited(1000.0); // a cap far above any step this tiny target could ever produce
-            assert!((va - vb).abs() < 1e-6, "expected rate limiting to be a no-op for a step already under max_step, got {va} vs {vb}");
         }
     }
 

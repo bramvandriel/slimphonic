@@ -28,7 +28,6 @@
 //!
 //! Rebuild after editing: `scripts/ritual.sh rebuild-clap drumkit`.
 
-use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     absolute_state_path, abstract_state_path, apply_f64_values, does_nothing, event_walk, ext,
@@ -41,6 +40,7 @@ use pad::{LayerRules, LayerSpec, PadVoice};
 use resampling::AdsrParams;
 use rt_handoff::Mailbox;
 use sample_asset::SampleAsset;
+use smoothing::OnePoleSmoother;
 use state::STATE_EXT;
 #[cfg(test)]
 use state::{

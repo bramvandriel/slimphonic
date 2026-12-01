@@ -14,6 +14,7 @@ crate-type = ["cdylib"]
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 decibel = { path = "../../crates/decibel" }
+smoothing = { path = "../../crates/smoothing" }
 piano_core = { path = "../../crates/piano_core" }
 note_expression = { path = "../../crates/note_expression" }
 

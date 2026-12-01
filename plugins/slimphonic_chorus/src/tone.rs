@@ -3,7 +3,8 @@
 //! (`warmth::Warmth`, an exact bypass at 0) and Width (`mid + w * side`). The dry never comes
 //! here.
 
-use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, OnePoleSmoother, BUTTERWORTH_Q};
+use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, BUTTERWORTH_Q};
+use smoothing::OnePoleSmoother;
 use warmth::Warmth;
 
 /// The High cut sits at least this far above the Low cut, so the two never cross.

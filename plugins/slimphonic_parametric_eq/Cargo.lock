@@ -11,6 +11,7 @@ name = "biquad"
 version = "0.1.0"
 dependencies = [
  "decibel",
+ "smoothing",
 ]
 
 [[package]]
@@ -70,9 +71,14 @@ dependencies = [
  "clap_plugin_support",
  "clap_test_host",
  "decibel",
+ "smoothing",
  "stereo",
  "waveshaping",
 ]
+
+[[package]]
+name = "smoothing"
+version = "0.1.0"
 
 [[package]]
 name = "stereo"

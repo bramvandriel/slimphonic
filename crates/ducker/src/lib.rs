@@ -73,7 +73,7 @@ impl Ducker {
     pub fn new(sample_rate: f32) -> Self {
         Self {
             hold_samples: (DUCK_DETECTOR_HOLD_MS * 0.001 * sample_rate) as u32,
-            detector_fall: (-1.0 / (DUCK_DETECTOR_RELEASE_MS * 0.001 * sample_rate)).exp(),
+            detector_fall: smoothing::one_pole_coeff(DUCK_DETECTOR_RELEASE_MS, sample_rate),
             level: 0.0,
             hold_left: 0,
             gain_db: 0.0,

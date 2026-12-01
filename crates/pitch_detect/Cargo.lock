@@ -11,6 +11,7 @@ name = "biquad"
 version = "0.1.0"
 dependencies = [
  "decibel",
+ "smoothing",
 ]
 
 [[package]]
@@ -30,3 +31,7 @@ dependencies = [
  "decibel",
  "fft",
 ]
+
+[[package]]
+name = "smoothing"
+version = "0.1.0"

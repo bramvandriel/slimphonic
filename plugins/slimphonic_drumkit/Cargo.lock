@@ -24,6 +24,7 @@ name = "biquad"
 version = "0.1.0"
 dependencies = [
  "decibel",
+ "smoothing",
 ]
 
 [[package]]
@@ -71,6 +72,7 @@ name = "compressor"
 version = "0.1.0"
 dependencies = [
  "decibel",
+ "smoothing",
 ]
 
 [[package]]
@@ -227,11 +229,16 @@ dependencies = [
  "resampling",
  "rt_handoff",
  "sample_asset",
+ "smoothing",
  "test_tmp",
  "transient_core",
  "warmth",
  "xorshift",
 ]
+
+[[package]]
+name = "smoothing"
+version = "0.1.0"
 
 [[package]]
 name = "stereo"

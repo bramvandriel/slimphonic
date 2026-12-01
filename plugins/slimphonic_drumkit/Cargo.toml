@@ -24,6 +24,7 @@ rt_handoff = { path = "../../crates/rt_handoff" }
 audio_decode = { path = "../../crates/audio_decode" }
 xorshift = { path = "../../crates/xorshift" }
 biquad = { path = "../../crates/biquad" }
+smoothing = { path = "../../crates/smoothing" }
 
 [dev-dependencies]
 alloc_counter = { path = "../../crates/alloc_counter" }

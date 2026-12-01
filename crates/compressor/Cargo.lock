@@ -7,8 +7,13 @@ name = "compressor"
 version = "0.1.0"
 dependencies = [
  "decibel",
+ "smoothing",
 ]
 
 [[package]]
 name = "decibel"
+version = "0.1.0"
+
+[[package]]
+name = "smoothing"
 version = "0.1.0"

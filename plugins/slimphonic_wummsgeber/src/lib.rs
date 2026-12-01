@@ -24,13 +24,13 @@
 
 mod mini_curve;
 
-use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
     ParamEvents, ParamSpec, PluginInfo, PluginParams, SegmentWalker,
 };
 use crossover::Lr4Crossover;
+use smoothing::OnePoleSmoother;
 use std::borrow::Cow;
 use std::ffi::{c_char, c_void, CStr};
 use wummsgeber_core::{

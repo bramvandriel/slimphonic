@@ -11,7 +11,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-biquad = { path = "../../crates/biquad" }
+smoothing = { path = "../../crates/smoothing" }
 dynamics_core = { path = "../../crates/dynamics_core" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }

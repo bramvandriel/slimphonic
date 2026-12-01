@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 decibel = { path = "../decibel" }
+smoothing = { path = "../smoothing" }
 
 [dev-dependencies]
 xorshift = { path = "../xorshift" }

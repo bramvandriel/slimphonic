@@ -12,7 +12,6 @@
 //! allocates on the audio thread. Main-thread callbacks (`state_load`,
 //! `params.*`, `latency.get`) touch only atomics (see `Shared`).
 
-use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
@@ -21,6 +20,7 @@ use clap_plugin_support::{
 use dynamics_core::{
     DetectorMode, DynamicsProcessor, GainComputer, GainMode, LookaheadBuffer, GATE_HYSTERESIS_DB,
 };
+use smoothing::OnePoleSmoother;
 use std::ffi::{c_char, c_void, CStr};
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).

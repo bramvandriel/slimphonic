@@ -30,6 +30,7 @@ name = "biquad"
 version = "0.1.0"
 dependencies = [
  "decibel",
+ "smoothing",
 ]
 
 [[package]]
@@ -228,6 +229,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
+name = "note_expression"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "decibel",
+ "stereo",
+]
+
+[[package]]
 name = "ogg_next_sys"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -253,10 +263,12 @@ dependencies = [
  "decibel",
  "delay_line",
  "dither",
+ "note_expression",
  "resampling",
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "stereo",
  "string_resonance",
  "waveshaping",
  "xorshift",
@@ -287,6 +299,7 @@ dependencies = [
 name = "pitch_detect"
 version = "0.1.0"
 dependencies = [
+ "biquad",
  "decibel",
  "fft",
 ]
@@ -315,6 +328,7 @@ version = "0.1.0"
 dependencies = [
  "biquad",
  "envelope",
+ "note_expression",
  "stretch",
 ]
 
@@ -421,6 +435,18 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "smoothing"
+version = "0.1.0"
+
+[[package]]
+name = "stereo"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "delay_line",
+]
 
 [[package]]
 name = "stretch"

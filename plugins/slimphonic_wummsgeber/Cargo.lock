@@ -11,6 +11,7 @@ name = "biquad"
 version = "0.1.0"
 dependencies = [
  "decibel",
+ "smoothing",
 ]
 
 [[package]]
@@ -72,13 +73,17 @@ name = "slimphonic_wummsgeber"
 version = "0.1.0"
 dependencies = [
  "alloc_counter",
- "biquad",
  "clap_abi",
  "clap_plugin_support",
  "clap_test_host",
  "crossover",
+ "smoothing",
  "wummsgeber_core",
 ]
+
+[[package]]
+name = "smoothing"
+version = "0.1.0"
 
 [[package]]
 name = "stereo"

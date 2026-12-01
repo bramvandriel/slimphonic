@@ -11,4 +11,9 @@ name = "ducker"
 version = "0.1.0"
 dependencies = [
  "decibel",
+ "smoothing",
 ]
+
+[[package]]
+name = "smoothing"
+version = "0.1.0"

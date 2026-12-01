@@ -1,9 +1,10 @@
 //! The chain's building blocks: the two kinds of crossfade, the head stage and the
 //! three-band side processing. Every decision here is taken per frame.
 
-use biquad::{flush_denormal, OnePoleSmoother};
+use biquad::flush_denormal;
 use crossover::{Lr4Allpass, Lr4Split3};
 use delay_line::DelayLine;
+use smoothing::OnePoleSmoother;
 
 /// The glide of every continuous control.
 pub const GLIDE_MS: f32 = 10.0;

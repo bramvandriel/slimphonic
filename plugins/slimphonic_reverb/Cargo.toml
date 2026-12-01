@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 biquad = { path = "../../crates/biquad" }
+smoothing = { path = "../../crates/smoothing" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 delay_line = { path = "../../crates/delay_line" }

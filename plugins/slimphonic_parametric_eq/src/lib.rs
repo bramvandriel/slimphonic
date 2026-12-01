@@ -34,7 +34,8 @@ mod params;
 #[global_allocator]
 static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
-use biquad::{EqBand, FilterKind, OnePoleSmoother};
+use biquad::{EqBand, FilterKind};
+use smoothing::OnePoleSmoother;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use waveshaping::{HalfbandStage, STAGE_LATENCY_FRAMES as OVERSAMPLE_LATENCY_SAMPLES};

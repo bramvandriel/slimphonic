@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 wummsgeber_core = { path = "../../crates/wummsgeber_core" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
-biquad = { path = "../../crates/biquad" }
+smoothing = { path = "../../crates/smoothing" }
 crossover = { path = "../../crates/crossover" }
 
 [dev-dependencies]

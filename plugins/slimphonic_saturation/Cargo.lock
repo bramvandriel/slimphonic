@@ -11,6 +11,7 @@ name = "biquad"
 version = "0.1.0"
 dependencies = [
  "decibel",
+ "smoothing",
 ]
 
 [[package]]
@@ -76,8 +77,13 @@ dependencies = [
  "curve",
  "decibel",
  "mix_law",
+ "smoothing",
  "waveshaping",
 ]
+
+[[package]]
+name = "smoothing"
+version = "0.1.0"
 
 [[package]]
 name = "stereo"

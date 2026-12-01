@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 decibel = { path = "../decibel" }
+smoothing = { path = "../smoothing" }
 
 # Standalone workspace root: referenced by path from the main binary and
 # from the bundled plugins, which are separate Cargo projects.

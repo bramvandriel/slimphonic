@@ -4,7 +4,7 @@
 //! depends on where the host cuts blocks.
 
 use crate::stages::{Bands, Fade, Head, Switch, GLIDE_MS};
-use biquad::OnePoleSmoother;
+use smoothing::OnePoleSmoother;
 use stereo::{image_gains, mid_side, moved_position, Stereoize};
 
 /// A switch's crossfade between its two states (old and new mixed linearly).

@@ -290,7 +290,8 @@ impl AudioState {
             }
             return;
         }
-        let coef = 1.0 - (-1.0 / (OUTPUT_GAIN_SLEW_SECS * self.sample_rate_or_default())).exp();
+        let coef =
+            smoothing::one_pole_gain_secs(OUTPUT_GAIN_SLEW_SECS, self.sample_rate_or_default());
         for (l, r) in out_l.iter_mut().zip(out_r.iter_mut()) {
             self.output_gain_follow += coef * (target - self.output_gain_follow);
             self.output_gain += coef * (self.output_gain_follow - self.output_gain);
@@ -536,7 +537,7 @@ impl AudioState {
             comb_makeup,
             filter_keytrack_amt: p[PARAM_FILTER_KEYTRACK] / 100.0,
             filter_mix: filter_mix_fraction(p[PARAM_FILTER_MIX]),
-            mix_coef: 1.0 - (-1.0 / (MIX_SLEW_SECS * sr)).exp(),
+            mix_coef: smoothing::one_pole_gain_secs(MIX_SLEW_SECS, sr),
             gate_step: 1.0 / (FILTER_SWITCH_SECS * sr),
             comb_ratio: self.osc_ratio(comb_osc),
             comb_osc,
@@ -569,7 +570,7 @@ impl AudioState {
             stack_keeps_state,
             fm_octaves,
             fm_sine_mean: fm_octaves.map(|c| bessel_i0(c * std::f64::consts::LN_2)),
-            fm_mean_coef: 1.0 - (-1.0 / (FM_MEAN_SECS * sr)).exp(),
+            fm_mean_coef: smoothing::one_pole_gain_secs(FM_MEAN_SECS, sr),
         }
     }
 }

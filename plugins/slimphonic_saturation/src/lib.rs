@@ -18,7 +18,6 @@
 
 mod dsp;
 
-use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
@@ -26,6 +25,7 @@ use clap_plugin_support::{
     RenderMode, SegmentWalker, SleepGap,
 };
 use dsp::{Character, CurveKind, Oversampling, RmsFollower, SaturationChannel};
+use smoothing::OnePoleSmoother;
 use std::borrow::Cow;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, Ordering};

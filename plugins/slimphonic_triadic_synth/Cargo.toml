@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 decibel = { path = "../../crates/decibel" }
+smoothing = { path = "../../crates/smoothing" }
 analog_character = { path = "../../crates/analog_character" }
 chaos_osc = { path = "../../crates/chaos_osc" }
 envelope = { path = "../../crates/envelope" }

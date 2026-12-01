@@ -41,7 +41,6 @@
 //! Every parameter is a plain atomic read fresh each block; main-thread
 //! callbacks (`state_load`, `params.*`) touch only atomics (see `Shared`).
 
-use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
@@ -51,6 +50,7 @@ use dynamics_core::{
     amount_to_ratio, level_db, ChannelGain, DetectorMode, DynamicsProcessor, GainComputer,
     GainMode, LookaheadBuffer,
 };
+use smoothing::OnePoleSmoother;
 use std::ffi::{c_char, c_void, CStr};
 
 mod mini_curve;

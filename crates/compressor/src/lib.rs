@@ -46,8 +46,7 @@ impl Compressor {
         if time_ms <= 0.0 {
             return 0.0;
         }
-        let tau_secs = time_ms * 0.001;
-        (-1.0 / (tau_secs * sample_rate.max(1.0))).exp()
+        smoothing::one_pole_coeff(time_ms, sample_rate.max(1.0))
     }
 
     /// `cache`'s coefficient for `time_ms`, worked out again only when the time moved.

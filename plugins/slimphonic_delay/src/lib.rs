@@ -29,7 +29,7 @@ mod character_tests;
 #[cfg(test)]
 mod dsp_precision_tests;
 
-use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, OnePoleSmoother, BUTTERWORTH_Q};
+use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, BUTTERWORTH_Q};
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, ext, ext_lookup, param_values, passes_to_fall, returns_true, tail_frames,
@@ -38,6 +38,7 @@ use clap_plugin_support::{
 };
 use dsp::{DelayLine, Diffuser, FeedbackClip, Lfo};
 use ducker::{DuckSettings, Ducker};
+use smoothing::OnePoleSmoother;
 use std::ffi::{c_char, c_void, CStr};
 use waveshaping::OfflineOversampler2x;
 

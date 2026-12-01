@@ -18,6 +18,7 @@ name = "biquad"
 version = "0.1.0"
 dependencies = [
  "decibel",
+ "smoothing",
 ]
 
 [[package]]
@@ -96,10 +97,15 @@ dependencies = [
  "fft",
  "note_expression",
  "note_values",
+ "smoothing",
  "stereo",
  "wav_writer",
  "xorshift",
 ]
+
+[[package]]
+name = "smoothing"
+version = "0.1.0"
 
 [[package]]
 name = "stereo"

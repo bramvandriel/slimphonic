@@ -217,7 +217,7 @@ pub(crate) struct RmsFollower {
 
 impl RmsFollower {
     pub(crate) fn new(sample_rate: f32, time_constant_ms: f32) -> Self {
-        let coeff = (-1.0 / (time_constant_ms * 0.001 * sample_rate)).exp();
+        let coeff = smoothing::one_pole_coeff(time_constant_ms, sample_rate);
         Self {
             mean_sq: 0.0,
             coeff,
