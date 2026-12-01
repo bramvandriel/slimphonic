@@ -1087,16 +1087,22 @@ cut tapers are declared in `tapered_knob_format`.
 tap for the readouts to come): two panes in a row at one height, no power switch on either (every
 control is always live), controls looked up by name through the shared knob and pill calls.
 **Basic**: Width and Pan as large knobs (Pan's arc grows from the middle), the Swap L/R, Ø L and
-Ø R pills under them, then a strip (`CORRELATION_STRIP_HEIGHT`) kept empty for the correlation bar;
-the pane's title row has room at the right for "Mono input". **Advanced**: a square for the
-vectorscope as tall as the controls beside it (an empty plate now), then three rows of medium
+Ø R pills under them, then the correlation bar (`CORRELATION_STRIP_HEIGHT`): the OUTPUT's left against
+right over the last ~300 ms, -1 to +1 on a thin track with ticks at both ends and the middle, a fill
+from the centre to a marker in the selection grey, dimmed while either side is silent (it rests at
+the last value). The pane's top right holds the warning mark "Mono input" (`widgets::callout`, the
+text exactly that) once the INPUT's side has been 60 dB under its mid for one second of audio
+(counted from the tap's frame stamps; cleared at once by a side signal, unchanged through silence;
+a Width of 0 % does not raise it). **Advanced**: a square for the vectorscope as tall as the controls
+beside it (the output as a phosphor XY trace rotated 45 degrees, mono a vertical line, over faint
+left and right axes, auto gain with a slow release), then three rows of medium
 knobs (Mid gain, Side gain, Rotation, Output; Pan L, Pan R, Delay L, Delay R; Low width, Mid width,
 High width, Low split, High split, Stereoize), each labelled with its parameter's full name so the
 two "Mid" knobs read apart, and the Solo pills (Off, Mid, Side, Left, Right) closing the pane; a
 lit Solo has the ordinary lit look. The square's side comes from drawing the pane once without it
 (the pane's own spacing decides the height). Values read "100 %", "L50 / C / R100", "+3.0 dB",
 "+10°", "5.0 ms" (its hover also gives the samples), the splits as a frequency on a log taper
-(`tapered_knob_format`). `Panes` returns the places of the readouts. The window is fixed, one
+(`tapered_knob_format`). `Panes` returns the places of the readouts; `stereo_imager_ui/readouts.rs` holds their pure maths and the per-slot state (egui memory under the slot's salt), read once per frame from the slot's stereo tap (at most 2048 frames) and repainting only while audible audio arrives. The window is fixed, one
 measured size per display scale (`measure_panel_size`).
 
 ## The Zuiver's panel

@@ -6,13 +6,14 @@
 //! edit), looks them up by name and shares one pane height, found with probe passes drawn
 //! against `probe_controls` so a measurement never writes a real control. The window sizes off
 //! `measure_panel_size`. The readouts (correlation bar, "Mono input", vectorscope) draw into
-//! the places `draw_panes` reserves and returns.
+//! the places `draw_panes` reserves and returns (`readouts.rs`).
 
 use std::sync::Arc;
 
 use eframe::egui;
 
 use crate::effects::find_control as find;
+use crate::lock::LockIgnorePoison;
 
 use super::panel_probe::{
     invisible_probe, probe_controls_from, PerScale, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
@@ -23,6 +24,9 @@ use super::widgets::{
     KnobFormat, KnobSize, PillSpec, PANEL_ROW_GAP, PILL_SPACING,
 };
 use crate::effects;
+
+mod readouts;
+use readouts::{advance_readouts, draw_readouts, Readouts};
 
 /// The correlation bar's strip under the Basic pane's pills.
 pub(crate) const CORRELATION_STRIP_HEIGHT: f32 = 14.0;
@@ -214,9 +218,8 @@ const ADVANCED_ROWS: [&[Knob]; 3] = [
     ],
 ];
 
-/// Where the readouts' places are, for the next unit and the tests.
+/// Where the readouts' places are.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Panes {
     pub(crate) basic: egui::Rect,
     pub(crate) advanced: egui::Rect,
@@ -233,15 +236,25 @@ pub(crate) fn draw_panel(
     slot: &Arc<effects::EffectSlot>,
     sample_rate: u32,
 ) -> egui::Vec2 {
-    draw_panel_contents(ui, &slot.controls, Arc::as_ptr(slot) as usize, sample_rate).0
+    let salt = Arc::as_ptr(slot) as usize;
+    draw_panel_contents(
+        ui,
+        &slot.controls,
+        salt,
+        sample_rate,
+        slot.spectrum_tap.as_ref(),
+    )
+    .0
 }
 
-/// Split out so `measure_panel_size` can lay it out against `probe_controls`.
+/// Split out so `measure_panel_size` can lay it out against `probe_controls`; the readouts
+/// draw only when the slot has a `tap` (the measuring passes have none).
 fn draw_panel_contents(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     sample_rate: u32,
+    tap: Option<&Arc<effects::SpectrumTap>>,
 ) -> (egui::Vec2, Panes) {
     ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
     let probe_c = probe_controls();
@@ -250,9 +263,17 @@ fn draw_panel_contents(
     // draw the panes once without it to measure them.
     let side = {
         let mut probe = invisible_probe(ui, "stereo_imager_group_probe");
-        draw_panes(&mut probe, &probe_c, probe_salt, sample_rate, 0.0, 0.0)
-            .controls
-            .height()
+        draw_panes(
+            &mut probe,
+            &probe_c,
+            probe_salt,
+            sample_rate,
+            0.0,
+            0.0,
+            None,
+        )
+        .controls
+        .height()
     };
     let height = {
         let mut probe = invisible_probe(ui, "stereo_imager_panes_probe");
@@ -263,12 +284,15 @@ fn draw_panel_contents(
             sample_rate,
             side,
             0.0,
+            None,
         );
         panes.basic.height().max(panes.advanced.height())
     };
+    let shared = tap.map(|tap| advance_readouts(ui, salt, tap, sample_rate));
     let drawn = panel_scroll_area().show(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
-        draw_panes(ui, c, salt, sample_rate, side, height)
+        let readouts = shared.as_ref().map(|shared| shared.lock_ignore_poison());
+        draw_panes(ui, c, salt, sample_rate, side, height, readouts.as_deref())
     });
     (drawn.content_size, drawn.inner)
 }
@@ -281,18 +305,23 @@ fn draw_panes(
     sample_rate: u32,
     scope_side: f32,
     min_height: f32,
+    readouts: Option<&Readouts>,
 ) -> Panes {
     ui.horizontal(|ui| {
         let (basic, correlation) = draw_basic_pane(ui, c, salt, min_height);
         let (advanced, (scope, controls)) =
             draw_advanced_pane(ui, c, salt, sample_rate, scope_side, min_height);
-        Panes {
+        let panes = Panes {
             basic,
             advanced,
             scope,
             controls,
             correlation,
+        };
+        if let Some(readouts) = readouts {
+            draw_readouts(ui, &panes, readouts, salt);
         }
+        panes
     })
     .inner
 }
@@ -476,7 +505,7 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: PerScale<egui::Vec2> = PerScale::new();
     MEASURED.measure(|ui| {
-        draw_panel_contents(ui, &probe_controls(), 1, 48_000).0
+        draw_panel_contents(ui, &probe_controls(), 1, 48_000, None).0
             + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }

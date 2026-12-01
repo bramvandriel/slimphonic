@@ -19,6 +19,8 @@ struct Rig {
     shapes: Vec<egui::epaint::ClippedShape>,
     panes: Option<Panes>,
     size: egui::Vec2,
+    tap: Option<Arc<effects::SpectrumTap>>,
+    repaint_delay: std::time::Duration,
 }
 
 impl Rig {
@@ -34,6 +36,8 @@ impl Rig {
             shapes: Vec::new(),
             panes: None,
             size: egui::Vec2::ZERO,
+            tap: None,
+            repaint_delay: std::time::Duration::MAX,
         };
         rig.frame(vec![]);
         rig
@@ -47,19 +51,20 @@ impl Rig {
             events,
             ..Default::default()
         };
-        let (controls, undo) = (&self.controls, &mut self.undo);
+        let (controls, undo, tap) = (&self.controls, &mut self.undo, self.tap.as_ref());
         let mut drawn = None;
         let out = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
                 let gesture = GestureInput::from_ctx(ui.ctx());
                 undo.frame(controls, gesture, || {
-                    drawn = Some(draw_panel_contents(ui, controls, 1, SAMPLE_RATE));
+                    drawn = Some(draw_panel_contents(ui, controls, 1, SAMPLE_RATE, tap));
                 });
             });
         });
         let (size, panes) = drawn.unwrap();
         self.size = size;
         self.panes = Some(panes);
+        self.repaint_delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         self.shapes = out.shapes;
     }
 
@@ -300,7 +305,7 @@ fn each_rows_elements_share_one_vertical_centre() {
 fn the_pills_are_borderless_and_fit_their_labels() {
     let controls = probe_controls();
     crate::ui::panel_probe::assert_pills_are_borderless(8, |ui| {
-        draw_panel_contents(ui, &controls, 1, SAMPLE_RATE);
+        draw_panel_contents(ui, &controls, 1, SAMPLE_RATE, None);
     });
     let rig = Rig::new();
     let mut pills = Vec::new();
@@ -418,7 +423,7 @@ fn the_two_splits_use_a_log_taper() {
         false,
         &controls,
         |ui| {
-            draw_panel_contents(ui, &controls, 1, SAMPLE_RATE);
+            draw_panel_contents(ui, &controls, 1, SAMPLE_RATE, None);
         },
     );
     for (name, min, max) in [
@@ -455,4 +460,296 @@ fn the_probe_matches_the_bundled_plugin_and_names_all_20_parameters() {
             r.name()
         );
     }
+}
+
+// --- the readouts ---
+
+/// A deterministic noise in -1..1.
+fn noise(seed: &mut u32) -> f32 {
+    *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    (*seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+}
+
+fn sine(amplitude: f32, i: usize) -> f32 {
+    amplitude * (i as f32 * 0.05).sin()
+}
+
+#[test]
+fn identical_channels_correlate_at_plus_one_and_inverted_ones_at_minus_one() {
+    let wave: Vec<f32> = (0..9_600).map(|i| sine(0.5, i)).collect();
+    let inverted: Vec<f32> = wave.iter().map(|v| -v).collect();
+    let mut same = readouts::Correlation::default();
+    same.push(&wave, &wave, 9_600, SAMPLE_RATE);
+    assert!((same.value - 1.0).abs() < 1e-4, "{}", same.value);
+    let mut opposite = readouts::Correlation::default();
+    opposite.push(&wave, &inverted, 9_600, SAMPLE_RATE);
+    assert!((opposite.value + 1.0).abs() < 1e-4, "{}", opposite.value);
+}
+
+#[test]
+fn independent_noise_correlates_near_zero() {
+    let (mut a, mut b) = (1, 99);
+    let left: Vec<f32> = (0..48_000).map(|_| noise(&mut a) * 0.5).collect();
+    let right: Vec<f32> = (0..48_000).map(|_| noise(&mut b) * 0.5).collect();
+    let mut c = readouts::Correlation::default();
+    for (l, r) in left.chunks(480).zip(right.chunks(480)) {
+        c.push(l, r, 480, SAMPLE_RATE);
+    }
+    assert!(c.value.abs() < 0.1, "{}", c.value);
+}
+
+#[test]
+fn silence_holds_the_last_correlation_and_dims_it() {
+    let wave: Vec<f32> = (0..9_600).map(|i| sine(0.5, i)).collect();
+    let mut c = readouts::Correlation::default();
+    c.push(&wave, &wave, 9_600, SAMPLE_RATE);
+    assert!(c.active);
+    for _ in 0..120 {
+        c.push(&[0.0; 4_800], &[0.0; 4_800], 4_800, SAMPLE_RATE);
+    }
+    assert!(!c.active);
+    assert!((c.value - 1.0).abs() < 1e-4, "{}", c.value);
+}
+
+/// A mid sine and a side `side_db` under it, fed in chunks of `chunk` frames for `frames`.
+fn mono_after(side_db: f32, frames: usize, chunk: usize) -> bool {
+    let side_gain = 10f32.powf(side_db / 20.0);
+    let mid: Vec<f32> = (0..frames).map(|i| sine(0.5, i)).collect();
+    let side: Vec<f32> = mid.iter().map(|v| v * side_gain).collect();
+    let mut mono = readouts::MonoInput::default();
+    for (m, s) in mid.chunks(chunk).zip(side.chunks(chunk)) {
+        mono.push(m, s, m.len() as u64, SAMPLE_RATE);
+    }
+    mono.raised
+}
+
+#[test]
+fn mono_input_is_raised_after_a_second_of_audio_and_not_after_nine_tenths() {
+    assert!(!mono_after(-120.0, 43_200, 4_800));
+    assert!(mono_after(-120.0, 48_000, 4_800));
+}
+
+#[test]
+fn the_mono_rule_does_not_depend_on_how_the_audio_arrives() {
+    for chunk in [64, 480, 4_800, 48_000] {
+        assert!(mono_after(-120.0, 48_000, chunk), "chunk {chunk}");
+        assert!(!mono_after(-120.0, 47_000, chunk), "chunk {chunk}");
+    }
+}
+
+#[test]
+fn the_mono_threshold_sits_at_minus_60_db() {
+    assert!(!mono_after(-59.0, 96_000, 4_800));
+    assert!(mono_after(-61.0, 96_000, 4_800));
+}
+
+#[test]
+fn a_side_signal_clears_mono_input_at_once_and_silence_holds_it() {
+    let loud: Vec<f32> = (0..4_800).map(|i| sine(0.5, i)).collect();
+    let mut mono = readouts::MonoInput::default();
+    for _ in 0..10 {
+        mono.push(&loud, &[0.0; 4_800], 4_800, SAMPLE_RATE);
+    }
+    assert!(mono.raised);
+    mono.push(&[0.0; 4_800], &[0.0; 4_800], 4_800, SAMPLE_RATE);
+    assert!(mono.raised, "silence leaves it as it was");
+    mono.push(&loud, &loud, 4, SAMPLE_RATE);
+    assert!(!mono.raised, "a side signal clears it");
+}
+
+#[test]
+fn the_scope_maps_mono_to_a_vertical_line_and_hard_left_to_the_left() {
+    let (x, y) = readouts::scope_point(0.5, 0.5);
+    assert!(x.abs() < 1e-6 && y > 0.0);
+    let (x, _) = readouts::scope_point(0.5, 0.0);
+    assert!(x < 0.0);
+}
+
+/// Feeds `rig`'s tap `frames` frames of a stereo input (`pre`) and output (`post`), one block
+/// of 480 at a time, left and right made by `lr`.
+fn feed(
+    rig: &mut Rig,
+    frames: usize,
+    pre: impl Fn(usize) -> (f32, f32),
+    post: impl Fn(usize) -> (f32, f32),
+) {
+    let tap = rig
+        .tap
+        .get_or_insert_with(|| effects::SpectrumTap::new(effects::TapLayout::Stereo));
+    for start in (0..frames).step_by(480) {
+        let block = |f: &dyn Fn(usize) -> (f32, f32)| -> Vec<f32> {
+            (start..start + 480)
+                .flat_map(|i| [f(i).0, f(i).1])
+                .collect()
+        };
+        tap.capture_pre(&block(&pre), 2);
+        tap.push_post(&block(&post), 2);
+        // The GUI drains between blocks; a full transfer ring would drop frames.
+        tap.read_since(0, 0);
+    }
+}
+
+fn mono_mark_drawn(rig: &Rig) -> bool {
+    let mut found = false;
+    for s in &rig.shapes {
+        walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Text(t) = shape {
+                found |= t.galley.text() == crate::ui::icons::WARNING;
+            }
+        });
+    }
+    found
+}
+
+/// The correlation marker's centre, if drawn.
+fn marker(rig: &Rig) -> Option<egui::Pos2> {
+    let mut found = None;
+    for s in &rig.shapes {
+        walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Rect(r) = shape {
+                if (r.rect.size() - readouts::MARKER_SIZE).abs().max_elem() < 0.01 {
+                    found = Some(r.rect.center());
+                }
+            }
+        });
+    }
+    found
+}
+
+#[test]
+fn the_bar_sits_at_the_right_end_for_a_mono_output_and_left_of_centre_out_of_phase() {
+    let mut rig = Rig::new();
+    feed(
+        &mut rig,
+        24_000,
+        |i| (sine(0.5, i), sine(0.5, i)),
+        |i| (sine(0.5, i), sine(0.5, i)),
+    );
+    rig.frame(vec![]);
+    let strip = rig.panes().correlation;
+    let at = marker(&rig).expect("a marker");
+    assert!(at.x > strip.right() - 6.0, "{at:?} in {strip:?}");
+
+    let mut rig = Rig::new();
+    feed(
+        &mut rig,
+        24_000,
+        |i| (sine(0.5, i), sine(0.5, i)),
+        |i| (sine(0.5, i), -sine(0.5, i)),
+    );
+    rig.frame(vec![]);
+    let strip = rig.panes().correlation;
+    let at = marker(&rig).expect("a marker");
+    assert!(at.x < strip.center().x, "{at:?} in {strip:?}");
+}
+
+#[test]
+fn mono_input_appears_after_a_second_of_a_mono_input_and_goes_with_a_stereo_one() {
+    let mut rig = Rig::new();
+    let mono = |i| (sine(0.5, i), sine(0.5, i));
+    // One GUI frame per 1,920 frames of audio, as the frames come in live.
+    for _ in 0..22 {
+        feed(&mut rig, 1_920, mono, mono);
+        rig.frame(vec![]);
+    }
+    assert!(!mono_mark_drawn(&rig), "not yet after 0.88 s");
+    for _ in 0..4 {
+        feed(&mut rig, 1_920, mono, mono);
+        rig.frame(vec![]);
+    }
+    assert!(mono_mark_drawn(&rig));
+    assert_eq!(readouts::MONO_INPUT_TEXT, "Mono input");
+    feed(&mut rig, 1_920, |i| (sine(0.5, i), sine(0.3, i + 7)), mono);
+    rig.frame(vec![]);
+    assert!(!mono_mark_drawn(&rig));
+}
+
+#[test]
+fn width_at_zero_makes_the_bar_mono_without_the_input_warning() {
+    let mut rig = Rig::new();
+    let stereo = |i| (sine(0.5, i), sine(0.3, i * 3 + 1));
+    let summed = |i| {
+        let (l, r) = stereo(i);
+        ((l + r) / 2.0, (l + r) / 2.0)
+    };
+    feed(&mut rig, 96_000, stereo, summed);
+    rig.frame(vec![]);
+    let strip = rig.panes().correlation;
+    assert!(marker(&rig).expect("a marker").x > strip.right() - 6.0);
+    assert!(!mono_mark_drawn(&rig), "the warning judges the input");
+}
+
+#[test]
+fn the_scope_draws_a_vertical_trace_for_a_mono_output() {
+    let mut rig = Rig::new();
+    let mono = |i| (sine(0.5, i), sine(0.5, i));
+    feed(&mut rig, 4_800, mono, mono);
+    rig.frame(vec![]);
+    let scope = rig.panes().scope;
+    let mut xs = Vec::new();
+    for s in &rig.shapes {
+        walk(&s.shape, &mut |shape| {
+            if let egui::Shape::LineSegment { points, stroke } = shape {
+                if (stroke.width - 1.3).abs() < 0.01 {
+                    xs.extend(points.map(|p| (p.x, p.y)));
+                }
+            }
+        });
+    }
+    assert!(!xs.is_empty(), "a trace");
+    assert!(xs.iter().all(|(x, _)| (x - scope.center().x).abs() < 0.5));
+    let (lo, hi) = xs.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+        (lo.min(p.1), hi.max(p.1))
+    });
+    assert!(hi - lo > scope.height() * 0.5, "{lo} {hi}");
+}
+
+#[test]
+fn the_readouts_leave_the_panels_size_and_pane_heights_alone() {
+    let plain = Rig::new();
+    let mut tapped = Rig::new();
+    feed(
+        &mut tapped,
+        96_000,
+        |i| (sine(0.5, i), sine(0.5, i)),
+        |i| (sine(0.5, i), sine(0.5, i)),
+    );
+    tapped.frame(vec![]);
+    assert_eq!(plain.size, tapped.size);
+    assert_eq!(plain.panes().basic.height(), tapped.panes().basic.height());
+    assert_eq!(
+        tapped.panes().basic.height(),
+        tapped.panes().advanced.height()
+    );
+    let measured = measure_panel_size();
+    assert!(
+        (measured.x - 852.0).abs() < 1.0 && (measured.y - 189.0).abs() < 1.0,
+        "{measured:?}"
+    );
+}
+
+#[test]
+fn no_repaint_is_asked_when_no_audio_arrives() {
+    let mut rig = Rig::new();
+    rig.tap = Some(effects::SpectrumTap::new(effects::TapLayout::Stereo));
+    for _ in 0..3 {
+        rig.frame(vec![]);
+    }
+    assert_eq!(rig.repaint_delay, std::time::Duration::MAX);
+    feed(
+        &mut rig,
+        4_800,
+        |i| (sine(0.5, i), sine(0.2, i)),
+        |i| (sine(0.5, i), sine(0.2, i)),
+    );
+    rig.frame(vec![]);
+    assert!(rig.repaint_delay < std::time::Duration::MAX);
+    for _ in 0..3 {
+        rig.frame(vec![]);
+    }
+    assert_eq!(
+        rig.repaint_delay,
+        std::time::Duration::MAX,
+        "nothing new arrived"
+    );
 }

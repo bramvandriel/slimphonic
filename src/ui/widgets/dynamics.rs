@@ -533,7 +533,7 @@ fn glide_end(ui: &egui::Ui, tap: &effects::SpectrumTap, newest: u64) -> f64 {
 
 /// The next frame for a moving strip: the display's own pace, or about 10 per second while
 /// the engine is busy. A strip that does not move asks for nothing.
-fn request_strip_repaint(ctx: &egui::Context) {
+pub(crate) fn request_strip_repaint(ctx: &egui::Context) {
     if crate::ui::audio_load::is_busy(ctx) {
         let predicted_dt = ctx.input(|i| i.predicted_dt);
         ctx.request_repaint_after(crate::ui::effects_ui::repaint_delay_for(
