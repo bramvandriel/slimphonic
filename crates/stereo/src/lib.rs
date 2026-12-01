@@ -1,5 +1,5 @@
 //! Shared stereo building blocks: Mid/Side, the constant-power pan law and the balance law, the image positions
-//! of a stereo pair, the head model (`head`), rotation and the Stereoize decorrelator. Plain functions and small
+//! of a stereo pair, the head model (`head`) and the Stereoize decorrelator. Plain functions and small
 //! `Copy` state; nothing allocates and nothing panics.
 
 use biquad::{BiquadCascade, BiquadCoeffs, FilterKind, FilterParams, BUTTERWORTH_Q};
@@ -62,31 +62,24 @@ pub fn balance(pan: f32) -> (f32, f32) {
 #[inline]
 pub fn image_gains(pan: f32, pos_l: f32, pos_r: f32) -> (f32, f32, f32, f32) {
     let pan = pan.clamp(-1.0, 1.0);
-    let (l_to_l, l_to_r) = moved_position(pan, pos_l);
-    let (r_to_l, r_to_r) = moved_position(pan, pos_r);
+    let place = |pos| constant_power((moved_position(pan, pos) + 1.0) * 0.5);
+    let (l_to_l, l_to_r) = place(pos_l);
+    let (r_to_l, r_to_r) = place(pos_r);
     (l_to_l, l_to_r, r_to_l, r_to_r)
 }
 
 /// Where a source at `pos` sits after `pan` (both -1..=1) moved it towards the edge the pan
-/// turns to, as the (left, right) gains of [`constant_power`]. The one place that move lives.
+/// turns to (-1..=1): what the head model needs and [`image_gains`] places with
+/// [`constant_power`]. The one place that move lives.
 #[inline]
-pub fn moved_position(pan: f32, pos: f32) -> (f32, f32) {
+pub fn moved_position(pan: f32, pos: f32) -> f32 {
     let pos = pos.clamp(-1.0, 1.0);
     let pan = pan.clamp(-1.0, 1.0);
-    let pos = if pan > 0.0 {
+    if pan > 0.0 {
         pos + pan * (1.0 - pos)
     } else {
         pos + pan * (1.0 + pos)
-    };
-    constant_power((pos + 1.0) * 0.5)
-}
-
-/// Rotates the pair by `radians`: an orthogonal map, so the power is kept. 0 is an exact
-/// pass-through; +45 degrees turns a hard-right source anti-phase (L = -R).
-#[inline]
-pub fn rotate(l: f32, r: f32, radians: f32) -> (f32, f32) {
-    let (s, c) = radians.sin_cos();
-    (c * l - s * r, s * l + c * r)
+    }
 }
 
 /// The high-pass under the decorrelator: keeps the bass out of the side.

@@ -1,5 +1,5 @@
 use super::*;
-use std::f32::consts::{FRAC_PI_4, TAU};
+use std::f32::consts::TAU;
 
 #[global_allocator]
 static ALLOCATOR: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
@@ -156,20 +156,6 @@ fn encode_then_decode_is_close() {
 }
 
 #[test]
-fn rotation_is_orthogonal() {
-    let mut noise = Noise(3);
-    for i in 0..200 {
-        let angle = (i as f32 / 200.0 - 0.5) * 2.0 * TAU;
-        let (l, r) = (noise.next(), noise.next());
-        let (a, b) = rotate(l, r, angle);
-        assert!((a * a + b * b - (l * l + r * r)).abs() < 1e-5);
-    }
-    assert_eq!(rotate(0.3, -0.7, 0.0), (0.3, -0.7));
-    let (l, r) = rotate(0.0, 1.0, FRAC_PI_4);
-    assert!((l + r).abs() < 1e-6 && r > 0.7);
-}
-
-#[test]
 fn stereoize_keeps_mono_sum() {
     let mut noise = Noise(11);
     for amount in [0.0f32, 0.3, 0.7, 1.0] {
@@ -280,7 +266,6 @@ fn stereoize_never_allocates() {
     for n in 0..4096 {
         let m = (n as f32 * 0.01).sin();
         let (l, r) = mid_side::decode(m, z.tick(m, 0.5));
-        let (l, r) = rotate(l, r, 0.3);
         let (l, r) = mid_side::side_step(l, r, 0.5);
         acc = l * r + image_gains(0.2, -1.0, 1.0).0;
     }

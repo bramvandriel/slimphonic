@@ -1,7 +1,7 @@
-//! The chain's building blocks: the two kinds of crossfade, the delay per channel and the
+//! The chain's building blocks: the two kinds of crossfade, the head stage and the
 //! three-band side processing. Every decision here is taken per frame.
 
-use biquad::OnePoleSmoother;
+use biquad::{flush_denormal, OnePoleSmoother};
 use crossover::{Lr4Allpass, Lr4Split3};
 use delay_line::DelayLine;
 
@@ -49,7 +49,7 @@ impl Fade {
     }
 }
 
-/// A choice that crossfades from its old value to its new one (Solo, a delay's tap). A new
+/// A choice that crossfades from its old value to its new one (Solo). A new
 /// value waits until the running fade has ended, so a value that moves every block never
 /// restarts the fade from 0 (a restart steps the output).
 #[derive(Clone, Copy)]
@@ -95,57 +95,148 @@ impl<T: Copy + PartialEq> Switch<T> {
     }
 }
 
-/// One channel's delay: whole samples, so the highs stay; both a tap of 0 (the input
-/// itself) and a change of tap (a 10 ms crossfade) cost no click and no pitch glide.
-pub struct Delay {
-    line: DelayLine,
-    taps: Switch<usize>,
-    max_tap: usize,
+/// The longest far-ear delay in seconds (Woodworth at hard pan is 0.656 ms), the line's size.
+const MAX_HEAD_DELAY_SECS: f32 = 0.0007;
+/// How far the far ear's delay may move per sample: caps the pitch wobble of a moving read.
+const DELAY_STEP: f32 = 0.005;
+/// Within this many samples of its target a delay has arrived (the tail would never end).
+const DELAY_ARRIVED: f32 = 1e-4;
+
+/// One input channel as one ear hears it: a delay read, and the shelf that is the near ear's
+/// `N` or the far ear's `1 - N` (the pair always adds to the input).
+struct Ear {
+    /// `[b0, b1, a1]` of the section, gliding.
+    coeffs: [OnePoleSmoother; 3],
+    /// The delay in samples (0 for the near ear); rate-limited.
+    delay: OnePoleSmoother,
+    x1: f32,
+    y1: f32,
 }
 
-impl Delay {
-    /// The line is the plugin's one allocation per channel: 20 ms at this rate.
-    pub fn new(sample_rate: f32, ms: f32) -> Self {
-        let max_tap = (0.02 * sample_rate).ceil() as usize;
-        let tap = ((ms * sample_rate * 0.001).round() as usize).min(max_tap);
-        Self {
-            line: DelayLine::new(max_tap + 4),
-            taps: Switch::new(tap, 10.0, sample_rate),
-            max_tap,
-        }
+/// The head model between Pan and Output: each input channel is sent to each output as that
+/// ear would hear it, the far one later and duller (`stereo::head`). Built per output side,
+/// so a Pan glide through the centre moves every coefficient and delay continuously. While
+/// Shadow and Time (values and targets) are 0 it is skipped and holds nothing.
+pub struct Head {
+    lines: [DelayLine; 2],
+    /// `[input channel][output side]`.
+    ears: [[Ear; 2]; 2],
+    shadow: OnePoleSmoother,
+    sample_rate: f32,
+    live: bool,
+}
+
+impl Head {
+    /// Allocates the two lines. `positions` are the channels' places after Pan.
+    pub fn new(sample_rate: f32, positions: [f32; 2], shadow: f32, time: f32) -> Self {
+        let glide = |v: f32| OnePoleSmoother::new(v, GLIDE_MS, sample_rate);
+        let ear = || Ear {
+            coeffs: [glide(0.5), glide(0.0), glide(0.0)],
+            delay: glide(0.0),
+            x1: 0.0,
+            y1: 0.0,
+        };
+        let size = (MAX_HEAD_DELAY_SECS * sample_rate).ceil() as usize + 4;
+        let mut head = Self {
+            lines: [DelayLine::new(size), DelayLine::new(size)],
+            ears: [[ear(), ear()], [ear(), ear()]],
+            shadow: glide(shadow),
+            sample_rate,
+            live: false,
+        };
+        head.set_targets(positions, shadow, time);
+        head.snap();
+        head
     }
 
-    pub fn set(&mut self, ms: f32, sample_rate: f32) {
-        self.taps
-            .set(((ms * sample_rate * 0.001).round() as usize).min(self.max_tap));
+    /// No sin or cos per sample: everything is worked out here, the glides run on in `tick`.
+    pub fn set_targets(&mut self, positions: [f32; 2], shadow: f32, time: f32) {
+        self.shadow.set_target(shadow);
+        let mut moving = shadow != 0.0;
+        for (channel, &p) in self.ears.iter_mut().zip(&positions) {
+            let [b0, b1, a1] = stereo::head::shelf(p, self.sample_rate);
+            let delay = time * stereo::head::time_difference(p) * self.sample_rate;
+            // Right is the near ear for a source right of centre; at 0 the pair is equal.
+            for (side, ear) in channel.iter_mut().enumerate() {
+                let near = (side == 1) == (p > 0.0);
+                let (coeffs, delay) = if near {
+                    ([b0, b1, a1], 0.0)
+                } else {
+                    ([1.0 - b0, a1 - b1, a1], delay)
+                };
+                for (smoother, v) in ear.coeffs.iter_mut().zip(coeffs) {
+                    smoother.set_target(v);
+                    if !self.live {
+                        smoother.snap(v);
+                    }
+                }
+                ear.delay.set_target(delay);
+                moving |= delay != 0.0;
+            }
+        }
+        self.live |= moving;
     }
 
     pub fn snap(&mut self) {
-        self.taps.snap();
-        self.line.reset();
+        self.shadow.snap(self.shadow.target());
+        let mut moving = self.shadow.target() != 0.0;
+        for ear in self.ears.iter_mut().flatten() {
+            for smoother in ear.coeffs.iter_mut().chain([&mut ear.delay]) {
+                smoother.snap(smoother.target());
+            }
+            moving |= ear.delay.target() != 0.0;
+        }
+        self.live = moving;
+        self.clear();
     }
 
-    pub fn settled(&self) -> bool {
-        self.taps.settled()
+    /// Lines and filters empty: the next engagement starts clean.
+    fn clear(&mut self) {
+        self.lines.iter_mut().for_each(DelayLine::reset);
+        for ear in self.ears.iter_mut().flatten() {
+            (ear.x1, ear.y1) = (0.0, 0.0);
+        }
     }
 
-    /// The line is written on every frame, so a tap that leaves 0 reads current audio.
+    pub fn live(&self) -> bool {
+        self.live
+    }
+
+    /// One frame: `input` is (left, right), `gains` the level law's `[l to l, l to r, r to l,
+    /// r to r]`. With Shadow s a channel's near output is `(1 - s) g x + s S N(x)` and its far
+    /// one `(1 - s) g x' + s S (x' - N(x'))`, `x'` the delayed input and `S` the two gains'
+    /// sum: both add to `S x` while the delay is 0, so Shadow alone keeps the mono sum.
     #[inline]
-    pub fn write(&mut self, x: f32) {
-        self.line.write(x);
-    }
-
-    #[inline]
-    pub fn tick(&mut self, x: f32) -> f32 {
-        let (from, to, w) = self.taps.tick();
-        let read = |tap: usize| if tap == 0 { x } else { self.line.read_int(tap) };
-        let y = if self.taps.settled() {
-            read(to)
-        } else {
-            read(from) * (1.0 - w) + read(to) * w
-        };
-        self.write(x);
-        y
+    pub fn tick(&mut self, input: [f32; 2], gains: [f32; 4]) -> (f32, f32) {
+        let s = self.shadow.tick_arriving();
+        let mut out = [0.0f32; 2];
+        for (c, (line, channel)) in self.lines.iter_mut().zip(&mut self.ears).enumerate() {
+            line.write(input[c]);
+            let sum = gains[2 * c] + gains[2 * c + 1];
+            for (side, ear) in channel.iter_mut().enumerate() {
+                let delay = ear.delay.tick_rate_limited(DELAY_STEP);
+                if (delay - ear.delay.target()).abs() < DELAY_ARRIVED {
+                    ear.delay.snap(ear.delay.target());
+                }
+                let v = line.read_lagrange3(1.0 + ear.delay.value());
+                let [b0, b1, a1] = ear.coeffs.each_mut().map(|c| c.tick_arriving());
+                let y = flush_denormal(b0 * v + b1 * ear.x1 - a1 * ear.y1);
+                (ear.x1, ear.y1) = (v, y);
+                out[side] += (1.0 - s) * gains[2 * c + side] * v + s * sum * y;
+            }
+        }
+        if s == 0.0
+            && self.shadow.target() == 0.0
+            && self
+                .ears
+                .iter()
+                .flatten()
+                .all(|e| e.delay.value() == 0.0 && e.delay.target() == 0.0)
+        {
+            self.live = false;
+            self.clear();
+        }
+        (out[0], out[1])
     }
 }
 

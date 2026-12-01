@@ -1,5 +1,5 @@
-//! The advanced stages: skipping at the defaults, the bands' engage / hold / release, the
-//! delays, Dual pan, Rotation, Stereoize, Solo.
+//! The advanced stages: skipping at the defaults, the bands' engage / hold / release, Dual
+//! pan, Stereoize, Solo. The head (Time, Shadow) is in `head.rs`.
 
 #![allow(clippy::needless_range_loop)]
 
@@ -244,15 +244,13 @@ fn width_zero_is_mono_with_every_other_stage_set() {
     let (l, r) = (noise(frames, 30), noise(frames, 31));
     let mut events = moved_away(0);
     events.push(set(PARAM_WIDTH, 0.0));
-    // Pan and Rotation place the point image, so they stay out; so does Solo.
+    // Pan places the point image, so it stays out; so does Solo. Time and Shadow stay in: the
+    // mirrored positions hear the one signal alike.
     events.extend([
         set(PARAM_PAN, 0.0),
-        set(PARAM_ROTATION, 0.0),
         set(PARAM_PAN_L, -100.0),
         set(PARAM_PAN_R, 100.0),
         set(PARAM_SOLO, 0.0),
-        set(PARAM_DELAY_L, 0.0),
-        set(PARAM_DELAY_R, 4.0),
     ]);
     let out = render(&plugin(), (&l, &r), &events, 480);
     // The width has glided to 0 after about 100 ms.
@@ -266,7 +264,8 @@ fn everything_away_at_width_zero() -> Settings {
         width: 0.0,
         mid_gain: 2.0,
         side_gain: 2.0,
-        delay_ms: [0.0, 4.0],
+        time: 0.8,
+        shadow: 0.6,
         band_widths: [0.0, 1.5, 0.3],
         stereoize: 1.0,
         ..Settings::default()
@@ -285,102 +284,6 @@ fn width_zero_is_mono_while_the_bands_fade_and_stereoize_ramps() {
     for i in 0..8000 {
         let (a, b) = chain.tick(l[i], r[i]);
         assert_eq!(a.to_bits(), b.to_bits(), "left = right at {i}");
-    }
-}
-
-#[test]
-fn a_delay_of_n_samples_delays_that_channel_by_exactly_n() {
-    let frames = 6000;
-    let (l, r) = (noise(frames, 32), noise(frames, 33));
-    // 0.5 ms = 24 samples; 1.25 ms = 60.
-    let out = render(
-        &plugin(),
-        (&l, &r),
-        &[set(PARAM_DELAY_L, 0.5), set(PARAM_DELAY_R, 1.25)],
-        480,
-    );
-    for i in 600..frames {
-        assert_eq!(out.0[i], l[i - 24], "left at {i}");
-        assert_eq!(out.1[i], r[i - 60], "right at {i}");
-    }
-}
-
-#[test]
-fn a_delay_moved_off_zero_reads_no_stale_audio() {
-    let frames = 100_000;
-    let mut l = noise(frames, 34);
-    l[2000..].fill(0.0);
-    let r = l.clone();
-    let out = render(
-        &plugin(),
-        (&l, &r),
-        &[TimedEvent::Param(50_000, PARAM_DELAY_L, 5.0)],
-        480,
-    );
-    assert!(
-        out.0[50_000..].iter().all(|x| *x == 0.0),
-        "no old audio appears"
-    );
-    // Fresh signal after the move comes through, delayed.
-    let mut l = vec![0.0f32; frames];
-    l[60_000..].copy_from_slice(&noise(frames - 60_000, 35));
-    let out = render(
-        &plugin(),
-        (&l, &l),
-        &[TimedEvent::Param(50_000, PARAM_DELAY_L, 5.0)],
-        480,
-    );
-    assert_eq!(out.0[61_000], l[61_000 - 240]);
-}
-
-#[test]
-fn a_delay_change_does_not_click() {
-    let frames = 20_000;
-    let x = sine(frames, 200.0, 0.5);
-    // The middle ones land inside the first fade.
-    let events = [
-        TimedEvent::Param(5000, PARAM_DELAY_L, 3.0),
-        TimedEvent::Param(5100, PARAM_DELAY_L, 0.4),
-        TimedEvent::Param(5200, PARAM_DELAY_L, 2.0),
-        TimedEvent::Param(12_000, PARAM_DELAY_L, 0.4),
-    ];
-    let out = render(&plugin(), (&x, &x), &events, 480);
-    let natural = max_step(&x);
-    let step = max_step(&out.0);
-    // A hard tap change would step by up to 0.28.
-    assert!(
-        step < natural + 0.005,
-        "step {step}, the sine's own {natural}"
-    );
-}
-
-#[test]
-fn a_delay_swept_by_automation_every_block_has_no_step_and_ends_on_its_target() {
-    let frames = 24_000;
-    let x = sine(frames, 1000.0, 0.5);
-    let natural = max_step(&x);
-    for block in [32, 64, 128, 256, 512, 4096] {
-        // 0 -> 20 ms in 0.25 s, a new value at every block start.
-        let targets: Vec<(usize, f64)> = (0..12_000 / block + 1)
-            .map(|b| {
-                (
-                    b * block,
-                    20.0 * (b as f64 * block as f64 / 12_000.0).min(1.0),
-                )
-            })
-            .collect();
-        let events: Vec<TimedEvent> = targets
-            .iter()
-            .map(|&(frame, ms)| TimedEvent::Param(frame as u32, PARAM_DELAY_L, ms))
-            .collect();
-        let out = render(&plugin(), (&x, &x), &events, block);
-        let step = max_step(&out.0);
-        assert!(
-            step <= natural * 1.5,
-            "blocks of {block}: step {step}, the sine's own {natural}"
-        );
-        let tap = (targets.last().unwrap().1 * 48.0).round() as usize;
-        assert_eq!(out.0[20_000], x[20_000 - tap], "blocks of {block}");
     }
 }
 
@@ -442,34 +345,11 @@ fn pan_and_dual_pan_compose_as_the_formula_says() {
 }
 
 #[test]
-fn rotation_keeps_the_power_and_turns_a_hard_right_source_anti_phase() {
-    let (l, r) = (noise(9600, 40), noise(9600, 41));
-    let out = render(&plugin(), (&l, &r), &[set(PARAM_ROTATION, 30.0)], 480);
-    let power = |a: &[f32], b: &[f32]| -> f64 {
-        a[6000..]
-            .iter()
-            .zip(&b[6000..])
-            .map(|(x, y)| (*x as f64).powi(2) + (*y as f64).powi(2))
-            .sum()
-    };
-    let ratio = power(&out.0, &out.1) / power(&l, &r);
-    assert!((ratio - 1.0).abs() < 1e-4, "power ratio {ratio}");
-
-    let silent = vec![0.0f32; 9600];
-    let out = render(&plugin(), (&silent, &r), &[set(PARAM_ROTATION, 45.0)], 480);
-    for i in 6000..9600 {
-        assert!((out.0[i] + out.1[i]).abs() < 1e-6, "anti-phase at {i}");
-        assert!(
-            (out.1[i] - r[i] * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5,
-            "at {i}"
-        );
-    }
-}
-
-#[test]
-fn a_reset_leaves_no_pre_reset_audio_in_a_delay() {
+fn a_reset_leaves_no_pre_reset_audio_in_the_heads_lines() {
     let settings = Settings {
-        delay_ms: [5.0, 5.0],
+        positions: [0.8, 0.8],
+        time: 1.0,
+        shadow: 1.0,
         ..Settings::default()
     };
     let mut chain = Chain::new(RATE as f32, &settings);

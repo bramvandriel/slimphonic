@@ -16,8 +16,8 @@ use crate::lock::LockIgnorePoison;
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::widgets::{
     control_pills, db_format, indexed_pills, knob_column, knob_control_ui, l_knob_column_width,
-    ms_format, pan_knob_control_ui, panel_scroll_area, pill_width_tight, text_width, titled_pane,
-    toggle_pill, KnobFormat, KnobSize, PillSpec, PANEL_ROW_GAP, PERCENT_FORMAT, PILL_SPACING,
+    pan_knob_control_ui, panel_scroll_area, pill_width_tight, text_width, titled_pane, toggle_pill,
+    KnobFormat, KnobSize, PillSpec, PANEL_ROW_GAP, PERCENT_FORMAT, PILL_SPACING,
 };
 use crate::effects;
 
@@ -48,12 +48,7 @@ const PAN_FORMAT: KnobFormat = KnobFormat::Pan {
     centre: 0.0,
     half_range: 100.0,
 };
-const DEGREES: KnobFormat = KnobFormat::Raw {
-    decimals: 0,
-    suffix: "\u{b0}",
-};
 const DB: KnobFormat = db_format(1);
-const MS: KnobFormat = ms_format(1);
 
 const BASIC_KNOBS: [KnobSpec; 2] = [
     (
@@ -76,14 +71,21 @@ const ADVANCED_ROWS: [&[KnobSpec]; 3] = [
             DB,
             "Level of what differs between the channels; multiplies with Width.",
         ),
-        ("Rotation", DEGREES, "Turns the image, keeping centred sounds at constant power."),
         ("Output", DB, "Level after every stage."),
     ],
     &[
         ("Pan L", PAN_FORMAT, "Where the left input channel sits."),
         ("Pan R", PAN_FORMAT, "Where the right input channel sits."),
-        ("Delay L", MS, "Delays the left channel; one side late sounds wide but thins out in mono."),
-        ("Delay R", MS, "Delays the right channel; one side late sounds wide but thins out in mono."),
+        (
+            "Time",
+            PERCENT_FORMAT,
+            "Delays the far side as a head would (up to 0.66 ms). Most audible on headphones; costs mono compatibility.",
+        ),
+        (
+            "Shadow",
+            PERCENT_FORMAT,
+            "Lets the far side hear the sound, duller, as a head would. Safe in mono.",
+        ),
     ],
     &[
         ("Low width", PERCENT_FORMAT, "Width of the low band."),
@@ -152,7 +154,6 @@ fn draw_panel_contents(
         &mut invisible_probe(ui, "stereo_imager_probe"),
         &probe_controls(),
         salt.wrapping_add(PROBE_SALT),
-        sample_rate,
         0.0,
         0.0,
         None,
@@ -163,7 +164,7 @@ fn draw_panel_contents(
     let drawn = panel_scroll_area().show(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
         let readouts = shared.as_ref().map(|shared| shared.lock_ignore_poison());
-        draw_panes(ui, c, salt, sample_rate, side, height, readouts.as_deref())
+        draw_panes(ui, c, salt, side, height, readouts.as_deref())
     });
     (drawn.content_size, drawn.inner)
 }
@@ -173,15 +174,13 @@ fn draw_panes(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
-    sample_rate: u32,
     scope_side: f32,
     min_height: f32,
     readouts: Option<&Readouts>,
 ) -> Panes {
     ui.horizontal(|ui| {
         let (basic, correlation) = draw_basic_pane(ui, c, salt, min_height);
-        let (advanced, (scope, controls)) =
-            draw_advanced_pane(ui, c, salt, sample_rate, scope_side, min_height);
+        let (advanced, (scope, controls)) = draw_advanced_pane(ui, c, salt, scope_side, min_height);
         let panes = Panes {
             basic,
             advanced,
@@ -197,12 +196,11 @@ fn draw_panes(
     .inner
 }
 
-/// One medium or large knob under its label, `width` wide; a delay's hover also gives the
-/// samples.
+/// One medium or large knob under its label, `width` wide.
 fn draw_knob(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
-    (salt, sample_rate): (usize, u32),
+    salt: usize,
     &(param, format, help): &KnobSpec,
     (size, width): (KnobSize, f32),
 ) {
@@ -224,19 +222,14 @@ fn draw_knob(
             knob_control_ui(ui, id, ctrl, size, format)
         }
     });
-    if matches!(param, "Delay L" | "Delay R") {
-        let samples = (ctrl.value.get() * sample_rate as f32 / 1000.0).round();
-        response.on_hover_text(format!("{help} {samples:.0} samples at {sample_rate} Hz."));
-    } else {
-        response.on_hover_text(help);
-    }
+    response.on_hover_text(help);
 }
 
 /// `knobs` in a row `row_width` wide, each in an equal column.
 fn draw_knob_row(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
-    ids: (usize, u32),
+    salt: usize,
     knobs: &[KnobSpec],
     (size, row_width): (KnobSize, f32),
 ) {
@@ -244,7 +237,7 @@ fn draw_knob_row(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for spec in knobs {
-            draw_knob(ui, c, ids, spec, (size, column));
+            draw_knob(ui, c, salt, spec, (size, column));
         }
     });
 }
@@ -261,7 +254,7 @@ fn draw_basic_pane(
         let labels = BASIC_PILLS.map(|(param, _)| param);
         let columns = (2.0 * l_knob_column_width() + ui.spacing().item_spacing.x)
             .max(3.0 * pill_width_tight(ui, &labels) + 2.0 * PILL_SPACING);
-        draw_knob_row(ui, c, (salt, 0), &BASIC_KNOBS, (KnobSize::L, columns));
+        draw_knob_row(ui, c, salt, &BASIC_KNOBS, (KnobSize::L, columns));
         let pill = (columns - 2.0 * PILL_SPACING) / 3.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = PILL_SPACING;
@@ -278,12 +271,7 @@ fn draw_basic_pane(
 
 /// The three rows of medium knobs and the Solo pills under them: what sits right of the scope.
 /// A row's columns share the widest label's width, so all rows span the same width.
-fn draw_controls(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    salt: usize,
-    sample_rate: u32,
-) -> egui::Rect {
+fn draw_controls(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> egui::Rect {
     let widest = ADVANCED_ROWS
         .iter()
         .flat_map(|row| row.iter())
@@ -293,7 +281,7 @@ fn draw_controls(
     let width = columns * (widest.ceil() + COLUMN_PADDING);
     ui.vertical(|ui| {
         for row in ADVANCED_ROWS {
-            draw_knob_row(ui, c, (salt, sample_rate), row, (KnobSize::M, width));
+            draw_knob_row(ui, c, salt, row, (KnobSize::M, width));
         }
         if let Some(solo) = find(c, "Solo") {
             let pill = (width - 4.0 * PILL_SPACING) / 5.0;
@@ -317,7 +305,6 @@ fn draw_advanced_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
-    sample_rate: u32,
     scope_side: f32,
     min_height: f32,
 ) -> (egui::Rect, (egui::Rect, egui::Rect)) {
@@ -331,7 +318,7 @@ fn draw_advanced_pane(
                 super::widgets::PILL_ROUNDING,
                 ui.visuals().extreme_bg_color,
             );
-            let controls = draw_controls(ui, c, salt, sample_rate);
+            let controls = draw_controls(ui, c, salt);
             (scope, controls)
         })
         .inner
@@ -352,9 +339,8 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Solo", 0.0, 4.0, 0.0),
         ("Pan L", -100.0, 100.0, -100.0),
         ("Pan R", -100.0, 100.0, 100.0),
-        ("Rotation", -45.0, 45.0, 0.0),
-        ("Delay L", 0.0, 20.0, 0.0),
-        ("Delay R", 0.0, 20.0, 0.0),
+        ("Time", 0.0, 100.0, 0.0),
+        ("Shadow", 0.0, 100.0, 0.0),
         ("Low width", 0.0, 200.0, 100.0),
         ("Mid width", 0.0, 200.0, 100.0),
         ("High width", 0.0, 200.0, 100.0),

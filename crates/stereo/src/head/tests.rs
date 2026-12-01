@@ -45,7 +45,12 @@ fn alphas_are_the_published_values_and_the_shelf_follows_them() {
 
 #[test]
 fn shelf_is_exactly_a_half_at_the_centre() {
-    assert_eq!(shelf(0.0, FS), [0.5, 0.5, 0.0]);
+    // A pole and a zero that cancel: b1 = a1 / 2 exactly, so the section is a flat 0.5.
+    let [b0, b1, a1] = shelf(0.0, FS);
+    assert_eq!((b0, b1), (0.5, 0.5 * a1));
+    for hz in [20.0, 1000.0, 15_000.0] {
+        assert!((shelf_db(0.0, hz) - db(0.5)).abs() < 1e-4, "{hz} Hz");
+    }
 }
 
 #[test]
@@ -144,7 +149,7 @@ fn mono_dip_is_none_at_time_zero_and_for_a_hard_pan_without_shadow() {
 
 #[test]
 fn moved_position_feeds_image_gains() {
-    let (l, r) = moved_position(0.5, -1.0);
+    let (l, r) = crate::constant_power((moved_position(0.5, -1.0) + 1.0) * 0.5);
     let (a, b, _, _) = image_gains(0.5, -1.0, 1.0);
     assert_eq!((l, r), (a, b));
 }

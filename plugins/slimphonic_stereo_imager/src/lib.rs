@@ -1,6 +1,6 @@
 //! The bundled Slim Stereo Imager, a CLAP effect: Polarity, Swap L/R, Width and a stereo Pan
-//! as the basic controls, and the advanced ones (Mid and Side gain, Solo, Dual pan, Rotation,
-//! a delay per channel, Width per band, Stereoize, Output), one chain (`chain.rs`, its blocks
+//! as the basic controls, and the advanced ones (Mid and Side gain, Solo, Dual pan, Time and
+//! Shadow (the head), Width per band, Stereoize, Output), one chain (`chain.rs`, its blocks
 //! in `stages.rs`) whose every stage is skipped while its controls sit at their defaults.
 //! Latency 0.
 //!
@@ -39,17 +39,16 @@ const PARAM_SIDE_GAIN: u32 = 6;
 const PARAM_SOLO: u32 = 7;
 const PARAM_PAN_L: u32 = 8;
 const PARAM_PAN_R: u32 = 9;
-const PARAM_ROTATION: u32 = 10;
-const PARAM_DELAY_L: u32 = 11;
-const PARAM_DELAY_R: u32 = 12;
-const PARAM_LOW_WIDTH: u32 = 13;
-const PARAM_MID_WIDTH: u32 = 14;
-const PARAM_HIGH_WIDTH: u32 = 15;
-const PARAM_LOW_SPLIT: u32 = 16;
-const PARAM_HIGH_SPLIT: u32 = 17;
-const PARAM_STEREOIZE: u32 = 18;
-const PARAM_OUTPUT: u32 = 19;
-const PARAM_COUNT: u32 = 20;
+const PARAM_TIME: u32 = 10;
+const PARAM_SHADOW: u32 = 11;
+const PARAM_LOW_WIDTH: u32 = 12;
+const PARAM_MID_WIDTH: u32 = 13;
+const PARAM_HIGH_WIDTH: u32 = 14;
+const PARAM_LOW_SPLIT: u32 = 15;
+const PARAM_HIGH_SPLIT: u32 = 16;
+const PARAM_STEREOIZE: u32 = 17;
+const PARAM_OUTPUT: u32 = 18;
+const PARAM_COUNT: u32 = 19;
 
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Width", 0.0, 200.0, 100.0),
@@ -62,9 +61,8 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::choice("Solo", &["Off", "Mid", "Side", "Left", "Right"], 0),
     ParamSpec::new("Pan L", -100.0, 100.0, -100.0),
     ParamSpec::new("Pan R", -100.0, 100.0, 100.0),
-    ParamSpec::new("Rotation", -45.0, 45.0, 0.0),
-    ParamSpec::new("Delay L", 0.0, 20.0, 0.0),
-    ParamSpec::new("Delay R", 0.0, 20.0, 0.0),
+    ParamSpec::new("Time", 0.0, 100.0, 0.0),
+    ParamSpec::new("Shadow", 0.0, 100.0, 0.0),
     ParamSpec::new("Low width", 0.0, 200.0, 100.0),
     ParamSpec::new("Mid width", 0.0, 200.0, 100.0),
     ParamSpec::new("High width", 0.0, 200.0, 100.0),
@@ -120,11 +118,9 @@ impl PluginParams for Shared {
     fn value_to_text(id: u32, value: f64) -> Option<String> {
         Some(match id {
             PARAM_WIDTH | PARAM_LOW_WIDTH | PARAM_MID_WIDTH | PARAM_HIGH_WIDTH
-            | PARAM_STEREOIZE => format!("{value:.0} %"),
+            | PARAM_STEREOIZE | PARAM_TIME | PARAM_SHADOW => format!("{value:.0} %"),
             PARAM_PAN | PARAM_PAN_L | PARAM_PAN_R => pan_text(value),
             PARAM_MID_GAIN | PARAM_SIDE_GAIN | PARAM_OUTPUT => format!("{value:.1} dB"),
-            PARAM_ROTATION => format!("{value:+.1}\u{b0}"),
-            PARAM_DELAY_L | PARAM_DELAY_R => format!("{value:.1} ms"),
             PARAM_LOW_SPLIT => format!("{value:.0} Hz"),
             PARAM_HIGH_SPLIT => format!("{:.2} kHz", value / 1000.0),
             // The switches and Solo show their words.
@@ -215,8 +211,8 @@ impl Shared {
                 p(PARAM_SOLO).round() as u8
             },
             positions: [p(PARAM_PAN_L) * 0.01, p(PARAM_PAN_R) * 0.01],
-            rotation: p(PARAM_ROTATION).to_radians(),
-            delay_ms: [p(PARAM_DELAY_L), p(PARAM_DELAY_R)],
+            time: p(PARAM_TIME) * 0.01,
+            shadow: p(PARAM_SHADOW) * 0.01,
             band_widths: [PARAM_LOW_WIDTH, PARAM_MID_WIDTH, PARAM_HIGH_WIDTH]
                 .map(|id| p(id) * 0.01),
             splits_hz: [p(PARAM_LOW_SPLIT), p(PARAM_HIGH_SPLIT)],
@@ -340,7 +336,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 // clap.state
 
 const STATE_MAGIC: u32 = 0x5349_4d47; // "SIMG"
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 
@@ -410,7 +406,7 @@ static PLUGIN_INFO: PluginInfo = PluginInfo {
     name: c"Slim Stereo Imager",
     vendor: c"Slimphonic",
     version: c"0.1.0",
-    description: c"Width, pan, swap, polarity, delay and bands for a stereo signal",
+    description: c"Width, pan, swap, polarity, head model and bands for a stereo signal",
     features: &[c"audio-effect", c"stereo", c"utility"],
 };
 

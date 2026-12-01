@@ -48,15 +48,17 @@ pub fn alphas(position: f32) -> (f32, f32) {
 }
 
 /// `[b0, b1, a1]` of the near-ear shelf N(s) = (1 + an s/B) / (2 + (an + af) s/B), bilinear at
-/// `sample_rate`: y = b0 x + b1 x1 - a1 y1. Exactly `[0.5, 0.5, 0.0]` at the centre.
+/// `sample_rate`: y = b0 x + b1 x1 - a1 y1. At the centre the zero cancels the pole
+/// (`b0` exactly 0.5, `b1` exactly `a1 / 2`): a flat 0.5, continuous with the positions around it.
 pub fn shelf(position: f32, sample_rate: f32) -> [f32; 3] {
     let (an, af) = alphas(position);
-    if position == 0.0 {
-        // The formulas give 0.5 only to rounding.
-        return [0.5, 0.5, 0.0];
-    }
     let k = 2.0 * sample_rate / BETA;
     let d = 2.0 + (an + af) * k;
+    if position == 0.0 {
+        // The formulas give 0.5 only to rounding.
+        let a1 = (2.0 - (an + af) * k) / d;
+        return [0.5, 0.5 * a1, a1];
+    }
     [
         (1.0 + an * k) / d,
         (1.0 - an * k) / d,

@@ -181,17 +181,16 @@ impl Rig {
     }
 }
 
-const ALL_KNOBS: [&str; 16] = [
+const ALL_KNOBS: [&str; 15] = [
     "Width",
     "Pan",
     "Mid gain",
     "Side gain",
-    "Rotation",
     "Output",
     "Pan L",
     "Pan R",
-    "Delay L",
-    "Delay R",
+    "Time",
+    "Shadow",
     "Low width",
     "Mid width",
     "High width",
@@ -203,7 +202,7 @@ const ALL_KNOBS: [&str; 16] = [
 #[test]
 fn every_parameter_has_a_control_and_a_drag_or_click_is_one_undo_step() {
     let mut rig = Rig::new();
-    assert_eq!(rig.controls.len(), 20);
+    assert_eq!(rig.controls.len(), 19);
     let mut seen = 0;
     for name in ALL_KNOBS.into_iter() {
         let before = rig.value(name);
@@ -229,7 +228,7 @@ fn every_parameter_has_a_control_and_a_drag_or_click_is_one_undo_step() {
     assert_eq!(rig.value("Solo"), 2.0);
     assert!(rig.undo_once() && !rig.undo_once());
     seen += 1;
-    assert_eq!(seen, 20, "one control per parameter");
+    assert_eq!(seen, 19, "one control per parameter");
 }
 
 #[test]
@@ -277,11 +276,11 @@ fn each_rows_elements_share_one_vertical_centre() {
     };
     same(knob_centres(&["Width", "Pan"]), "large knob faces");
     same(
-        knob_centres(&["Mid gain", "Side gain", "Rotation", "Output"]),
+        knob_centres(&["Mid gain", "Side gain", "Output"]),
         "row 1 faces",
     );
     same(
-        knob_centres(&["Pan L", "Pan R", "Delay L", "Delay R"]),
+        knob_centres(&["Pan L", "Pan R", "Time", "Shadow"]),
         "row 2 faces",
     );
     same(
@@ -296,11 +295,8 @@ fn each_rows_elements_share_one_vertical_centre() {
         "row 3 faces",
     );
     same(centres(&["Width", "Pan"]), "large knobs");
-    same(
-        centres(&["Mid gain", "Side gain", "Rotation", "Output"]),
-        "row 1",
-    );
-    same(centres(&["Pan L", "Pan R", "Delay L", "Delay R"]), "row 2");
+    same(centres(&["Mid gain", "Side gain", "Output"]), "row 1");
+    same(centres(&["Pan L", "Pan R", "Time", "Shadow"]), "row 2");
     same(
         centres(&[
             "Low width",
@@ -359,20 +355,16 @@ fn the_value_texts_read_as_specified() {
     assert_eq!(PAN_FORMAT.display(0.0), "0 %");
     assert_eq!(PAN_FORMAT.display(100.0), "+100 %");
     assert_eq!(DB.display(3.0), "3.0 dB");
-    assert_eq!(MS.display(5.0), "5.0 ms");
     assert_eq!(KnobFormat::Frequency.display(3000.0), "3.00 kHz");
-    assert_eq!(DEGREES.display(10.0), "10\u{b0}");
 }
 
 #[test]
-fn pan_and_rotation_arcs_grow_from_the_middle_and_pan_l_and_r_follow() {
+fn the_pan_arc_grows_from_the_middle_and_pan_l_and_r_follow() {
     let mut rig = Rig::new();
-    for name in ["Pan", "Rotation"] {
-        assert!(!rig.arc_on(name), "{name} is empty at rest");
-        rig.control(name).value.set(rig.control(name).max() / 2.0);
-        rig.frame(vec![]);
-        assert!(rig.arc_on(name), "{name} grows when turned");
-    }
+    assert!(!rig.arc_on("Pan"), "Pan is empty at rest");
+    rig.control("Pan").value.set(rig.control("Pan").max() / 2.0);
+    rig.frame(vec![]);
+    assert!(rig.arc_on("Pan"), "Pan grows when turned");
     for name in ["Pan L", "Pan R"] {
         rig.control(name).value.set(0.0);
         rig.frame(vec![]);
@@ -488,7 +480,7 @@ fn the_two_splits_use_a_log_taper() {
 }
 
 #[test]
-fn the_probe_matches_the_bundled_plugin_and_names_all_20_parameters() {
+fn the_probe_matches_the_bundled_plugin_and_names_all_19_parameters() {
     let probe = probe_controls();
     crate::ui::panel_probe::assert_probe_matches_bundled_plugin("Slim Stereo Imager", &probe);
     let info = crate::clap_host::scan_plugins()
@@ -496,7 +488,7 @@ fn the_probe_matches_the_bundled_plugin_and_names_all_20_parameters() {
         .find(|p| p.name == "Slim Stereo Imager")
         .expect("the scan finds the bundled plugin");
     let (_effect, real) = crate::clap_host::instantiate(&info, 48_000, 512).unwrap();
-    assert_eq!(real.len(), 20);
+    assert_eq!(real.len(), 19);
     for r in &real {
         assert!(
             find(&probe, &r.name()).is_some(),

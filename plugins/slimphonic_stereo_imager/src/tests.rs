@@ -71,7 +71,8 @@ mod alloc_tests {
         assert_eq!(text(PARAM_PAN, 100.0), "R100");
         assert_eq!(text(PARAM_HIGH_SPLIT, 3000.0), "3.00 kHz");
         assert_eq!(text(PARAM_OUTPUT, -6.0), "-6.0 dB");
-        assert_eq!(text(PARAM_DELAY_L, 5.0), "5.0 ms");
+        assert_eq!(text(PARAM_TIME, 50.0), "50 %");
+        assert_eq!(text(PARAM_SHADOW, 100.0), "100 %");
         assert_eq!(text(PARAM_SOLO, 2.0), "Side");
         assert_eq!(Shared::text_to_value(PARAM_PAN, "l50"), Some(-50.0));
         assert_eq!(
@@ -168,14 +169,14 @@ mod timing_tests {
     /// Every advanced control moved, the bands engaged and (48,000 frames later) released, a
     /// delay and a Solo change among them.
     fn advanced_events() -> Vec<TimedEvent> {
-        let moves: [(u32, u32, f64); 19] = [
+        let moves: [(u32, u32, f64); 21] = [
             (300, PARAM_MID_GAIN, -3.0),
             (400, PARAM_SIDE_GAIN, 4.0),
             (600, PARAM_PAN_L, -40.0),
             (650, PARAM_PAN_R, 70.0),
-            (700, PARAM_ROTATION, 20.0),
-            (800, PARAM_DELAY_L, 3.2),
-            (900, PARAM_DELAY_R, 7.0),
+            (700, PARAM_TIME, 20.0),
+            (800, PARAM_SHADOW, 32.0),
+            (900, PARAM_TIME, 70.0),
             (1000, PARAM_LOW_WIDTH, 30.0),
             (1100, PARAM_HIGH_WIDTH, 170.0),
             (1200, PARAM_LOW_SPLIT, 300.0),
@@ -184,10 +185,12 @@ mod timing_tests {
             (1500, PARAM_OUTPUT, -2.0),
             (2000, PARAM_SOLO, 3.0),
             (2400, PARAM_SOLO, 0.0),
-            (2500, PARAM_DELAY_L, 1.0),
+            (2500, PARAM_SHADOW, 10.0),
             (3000, PARAM_LOW_WIDTH, 100.0),
             (3000, PARAM_HIGH_WIDTH, 100.0),
             (4000, PARAM_STEREOIZE, 0.0),
+            (5000, PARAM_TIME, 0.0),
+            (5000, PARAM_SHADOW, 0.0),
         ];
         moves
             .iter()
@@ -232,6 +235,7 @@ mod timing_tests {
 }
 
 mod advanced;
+mod head;
 
 mod chain_tests {
     use super::*;

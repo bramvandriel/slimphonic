@@ -1,11 +1,11 @@
-//! The whole chain, one frame at a time: Polarity -> Swap -> Delay L / R -> Stereoize ->
-//! the side stage (Mid gain, one side multiplier, the bands) -> Pan / Dual pan -> Rotation ->
-//! Output -> Solo. Every skip and fade decision is taken per frame, so the output never
+//! The whole chain, one frame at a time: Polarity -> Swap -> Stereoize -> the side stage
+//! (Mid gain, one side multiplier, the bands) -> Pan / Dual pan with the head (Time, Shadow)
+//! -> Output -> Solo. Every skip and fade decision is taken per frame, so the output never
 //! depends on where the host cuts blocks.
 
-use crate::stages::{Bands, Delay, Fade, Switch, GLIDE_MS};
+use crate::stages::{Bands, Fade, Head, Switch, GLIDE_MS};
 use biquad::OnePoleSmoother;
-use stereo::{image_gains, mid_side, rotate, Stereoize};
+use stereo::{image_gains, mid_side, moved_position, Stereoize};
 
 /// A switch's crossfade between its two states (old and new mixed linearly).
 const SWITCH_FADE_MS: f32 = 5.0;
@@ -26,8 +26,10 @@ pub struct Settings {
     pub solo: u8,
     /// The two channels' positions, -1 ..= 1.
     pub positions: [f32; 2],
-    pub rotation: f32,
-    pub delay_ms: [f32; 2],
+    /// The far ear's delay as a share of the head's, 0..=1.
+    pub time: f32,
+    /// How much of each channel goes through the head's shadow, 0..=1.
+    pub shadow: f32,
     pub band_widths: [f32; 3],
     pub splits_hz: [f32; 2],
     /// 0..=1.
@@ -47,8 +49,8 @@ impl Default for Settings {
             side_gain: 1.0,
             solo: 0,
             positions: [-1.0, 1.0],
-            rotation: 0.0,
-            delay_ms: [0.0; 2],
+            time: 0.0,
+            shadow: 0.0,
             band_widths: [1.0; 3],
             splits_hz: [120.0, 3000.0],
             stereoize: 0.0,
@@ -62,13 +64,16 @@ impl Settings {
         let (a, b, c, d) = image_gains(self.pan, self.positions[0], self.positions[1]);
         [a, b, c, d]
     }
+
+    /// Where Pan leaves the two channels, -1 ..= 1: what the head hears.
+    fn moved_positions(&self) -> [f32; 2] {
+        self.positions.map(|p| moved_position(self.pan, p))
+    }
 }
 
 pub struct Chain {
-    sample_rate: f32,
     swap: Fade,
     polarity: [Fade; 2],
-    delays: [Delay; 2],
     stereoize: Stereoize,
     /// The square root of the amount: Stereoize's gain is 0.8 times it, and gliding the gain
     /// (not the amount) lands on 0 without a step.
@@ -83,26 +88,23 @@ pub struct Chain {
     /// right to right. The gains glide, not the knob (the constant-power law is steep at
     /// the edge).
     pan: [OnePoleSmoother; 4],
-    rotation: OnePoleSmoother,
+    head: Head,
     output: OnePoleSmoother,
     solo: Switch<u8>,
     /// The last targets are the defaults.
     defaults: bool,
-    /// Every stage stands at its default and settled: a frame is the input, bar the delay
-    /// lines' writes. Never true while a target is away from its default.
+    /// Every stage stands at its default and settled: a frame is the input. Never true while a target is away from its default.
     idle: bool,
 }
 
 impl Chain {
-    /// A chain standing at `s`, nothing gliding. Allocates (the delay lines, Stereoize).
+    /// A chain standing at `s`, nothing gliding. Allocates (the head's lines, Stereoize).
     pub fn new(sample_rate: f32, s: &Settings) -> Self {
         let glide = |v: f32| OnePoleSmoother::new(v, GLIDE_MS, sample_rate);
         let fade = |on| Fade::new(on, SWITCH_FADE_MS, sample_rate);
         let mut chain = Self {
-            sample_rate,
             swap: fade(s.swap),
             polarity: [fade(s.polarity_l), fade(s.polarity_r)],
-            delays: s.delay_ms.map(|ms| Delay::new(sample_rate, ms)),
             stereoize: Stereoize::new(sample_rate),
             stereoize_gain: glide(s.stereoize.sqrt()),
             stereoize_live: s.stereoize != 0.0,
@@ -111,7 +113,7 @@ impl Chain {
             width: glide(s.width),
             bands: Bands::new(sample_rate, s.band_widths, s.splits_hz),
             pan: s.pan_gains().map(glide),
-            rotation: glide(s.rotation),
+            head: Head::new(sample_rate, s.moved_positions(), s.shadow, s.time),
             output: glide(s.output),
             solo: Switch::new(s.solo, SWITCH_FADE_MS, sample_rate),
             defaults: false,
@@ -126,9 +128,6 @@ impl Chain {
         self.swap.set(s.swap);
         self.polarity[0].set(s.polarity_l);
         self.polarity[1].set(s.polarity_r);
-        for (delay, ms) in self.delays.iter_mut().zip(s.delay_ms) {
-            delay.set(ms, self.sample_rate);
-        }
         self.stereoize_gain.set_target(s.stereoize.sqrt());
         self.mid_gain.set_target(s.mid_gain);
         self.side_gain.set_target(s.side_gain);
@@ -137,7 +136,7 @@ impl Chain {
         for (smoother, gain) in self.pan.iter_mut().zip(s.pan_gains()) {
             smoother.set_target(gain);
         }
-        self.rotation.set_target(s.rotation);
+        self.head.set_targets(s.moved_positions(), s.shadow, s.time);
         self.output.set_target(s.output);
         self.solo.set(s.solo);
         self.defaults = *s == Settings::default();
@@ -155,7 +154,7 @@ impl Chain {
     pub fn snap(&mut self) {
         self.swap.snap();
         self.polarity.iter_mut().for_each(Fade::snap);
-        self.delays.iter_mut().for_each(Delay::snap);
+        self.head.snap();
         self.stereoize.reset();
         self.stereoize_live = self.stereoize_gain.target() != 0.0;
         self.idle = false;
@@ -164,7 +163,6 @@ impl Chain {
             &mut self.mid_gain,
             &mut self.side_gain,
             &mut self.width,
-            &mut self.rotation,
             &mut self.output,
         ]
         .into_iter()
@@ -179,8 +177,6 @@ impl Chain {
     #[inline]
     pub fn tick(&mut self, l: f32, r: f32) -> (f32, f32) {
         if self.idle {
-            self.delays[0].write(l);
-            self.delays[1].write(r);
             return (l, r);
         }
         let out = self.full_tick(l, r);
@@ -197,7 +193,6 @@ impl Chain {
             &self.mid_gain,
             &self.side_gain,
             &self.width,
-            &self.rotation,
             &self.output,
         ]
         .into_iter()
@@ -205,7 +200,7 @@ impl Chain {
         .all(rest)
             && self.swap.settled()
             && self.polarity.iter().all(Fade::settled)
-            && self.delays.iter().all(Delay::settled)
+            && !self.head.live()
             && !self.stereoize_live
             && !self.bands.active()
             && self.solo.settled()
@@ -226,18 +221,13 @@ impl Chain {
         if swap != 0.0 {
             (l, r) = (l * (1.0 - swap) + r * swap, r * (1.0 - swap) + l * swap);
         }
-        l = self.delays[0].tick(l);
-        r = self.delays[1].tick(r);
-
         (l, r) = self.side_stage(l, r);
 
         let [ll, lr, rl, rr] = self.pan.each_mut().map(|g| g.tick_arriving());
-        if (ll, lr, rl, rr) != (1.0, 0.0, 0.0, 1.0) {
+        if self.head.live() {
+            (l, r) = self.head.tick([l, r], [ll, lr, rl, rr]);
+        } else if (ll, lr, rl, rr) != (1.0, 0.0, 0.0, 1.0) {
             (l, r) = (l * ll + r * rl, l * lr + r * rr);
-        }
-        let rotation = self.rotation.tick_arriving();
-        if rotation != 0.0 {
-            (l, r) = rotate(l, r, rotation);
         }
         let output = self.output.tick_arriving();
         if output != 1.0 {

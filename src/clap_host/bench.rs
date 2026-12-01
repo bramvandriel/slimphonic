@@ -800,7 +800,7 @@ fn bench_clap_host() {
         )
     });
     report("stereo_imager", "basic", &m);
-    // Everything on: the delays, Stereoize, the gains, Dual pan, Rotation and the bands.
+    // Everything on: the head (Time, Shadow), Stereoize, the gains, Dual pan and the bands.
     let m = pair("slimphonic_stereo_imager", "stereo_imager.clap", &|p| {
         effect_subject(
             p,
@@ -814,9 +814,8 @@ fn bench_clap_host() {
                 ("Side gain", 3.0),
                 ("Pan L", -60.0),
                 ("Pan R", 80.0),
-                ("Rotation", 15.0),
-                ("Delay L", 2.0),
-                ("Delay R", 5.0),
+                ("Time", 60.0),
+                ("Shadow", 70.0),
                 ("Low width", 40.0),
                 ("High width", 160.0),
                 ("Stereoize", 60.0),
