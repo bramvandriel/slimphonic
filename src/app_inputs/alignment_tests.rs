@@ -1845,9 +1845,7 @@ fn a_take_track_loaded_with_other_channels_rebinds_to_its_bus() {
         rig.app
             .save_project(crate::app_state::SaveTier::Manual)
             .expect("saves");
-        let file = dir.join("project.json");
-        let json = std::fs::read_to_string(&file).unwrap();
-        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let mut value = crate::project::read_json(&dir);
         let mut edited = 0;
         for t in value["tracks"].as_array_mut().unwrap() {
             if t["audio_input"]["kind"] == "Parent" {
@@ -1855,8 +1853,8 @@ fn a_take_track_loaded_with_other_channels_rebinds_to_its_bus() {
                 edited += 1;
             }
         }
-        assert_eq!(edited, 1, "the take's Parent binding was found in {json}");
-        std::fs::write(&file, serde_json::to_string(&value).unwrap()).unwrap();
+        assert_eq!(edited, 1, "the take's Parent binding was found in {value}");
+        crate::project::write_json(&dir, &value);
         rig.app.open_project(dir).expect("opens");
         let take = rig.app.tracks.iter().find(|t| t.is_take_track()).unwrap();
         let bus = rig

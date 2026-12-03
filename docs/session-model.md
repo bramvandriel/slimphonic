@@ -110,6 +110,8 @@ Paths are relative to `src/`.
 | `app_plugin_host.rs` | Per-frame host services for hosted plugins: main-thread callbacks, run-loop fds, the `clap.log` drain, track hints. |
 | `app_project_io.rs` | Project new/open/save and the sample-folder housekeeping that runs while saving. |
 | `app_project_io/bus_hardware_tests.rs` | Test-only: a Bus's hardware through the project file: the round trip, a vanished port, hardware on a non-Bus. |
+| `app_project_io/pieces_io.rs` | Save's half of the piece format: every piece through `SaveWriter::write_if_changed` (an unchanged piece is not rewritten), tombstones for the tracks and clips that are gone. |
+| `app_project_io/pieces_io_tests.rs` | Test-only: a song as pieces: saved and reopened equal, a change rewrites only its own piece, tombstones, half-arrived tracks, an old `project.json` refused, Save As's new id, versions. |
 | `app_project_io/bypass_tests.rs` | Test-only: an effect slot's bypass through a project file, including Master's chain. |
 | `app_project_io/stale_reference_tests.rs` | Test-only: a saved project's references to missing or stale ids. |
 | `app_project_io/project_map_tests.rs` | Test-only: a save while following a clock writes the project's own tempo. |
@@ -213,7 +215,7 @@ Paths are relative to `src/`.
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, categories, `PresetFile`. |
 | `presets/triadic_factory.rs` | The Triadic Synth's factory presets, written as `.triadic` files, plus a check that each renders at a sane level. |
 | `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; the hand-written schema types (`ProjectFile`, `TrackData`), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
-| `project/pieces.rs` | The song as pieces (Collaboration plan, section 4): `split`/`join` between `ProjectFile` and Song, Master, Sound, Lane, Clip and the per-machine rest (every field of `ProjectFile` and `TrackData` has one home, enforced by exhaustive destructuring), the `Envelope` with its manifest, `encode`/`decode` through `LoadWarnings`, `piece_hash` (SHA-256), `song_files`. Not called by Save or Load yet. |
+| `project/pieces.rs` | The song as pieces (Collaboration plan, section 4): `split`/`join` between `ProjectFile` and Song, Master, Sound, Lane, Clip and the per-machine rest (every field of `ProjectFile` and `TrackData` has one home, enforced by exhaustive destructuring), the `Envelope` with its manifest, `encode`/`decode` through `LoadWarnings`, `song_files`, `piece_names` (the one walk of the folders), `read_pieces`, `encode_all`, `is_project_dir`. Save and Load go through it. |
 | `project/pieces_tests.rs` | Test-only: the split's round trip, stable bytes and hashes, refused input, a track needing both halves, `song_files`. |
 | `routing_graph.rs` | The routing graph's one cycle check (`would_create_cycle`) and `reroute_around`. |
 | `sample_preview.rs` | Off-thread decoding for the Samples tab's preview (`PreviewDecoder`, prefetch window): files over 10 s by header (plain MP3/OGG: over 512 KB) stream from the first chunk, shorter ones are cached; a click cancels a decode-ahead. |
@@ -1732,8 +1734,23 @@ OS window, so its right-press never reaches the main window's eraser).
 
 ## Project file format (`project.rs`)
 
-A plain folder: `project.json` (everything except raw media) +
-`samples/` (WAVs the project uses, copied in on save if not already
+A plain folder of per-piece files (`project/pieces.rs`, Collaboration plan section 4), so a
+change rewrites only its own piece (`SaveWriter::write_if_changed` skips bytes the last save
+wrote):
+
+- `song.json`: format version, project id, tempo, meter, key, swing, the tempo row, Samples choice. Its presence is what makes a folder a project (`pieces::is_project_dir`, the one check).
+- `master/master.json`: the master chain, volume, pan.
+- `tracks/<id>/sound.json`: a track's kind, instrument, effects, MIDI effects, mixer values, mute, sends.
+- `tracks/<id>/lane.json`: name, colour, parent, order key, the clips placed, automation lanes.
+- `clips/<id>.json`: one library clip (MIDI, sample or automation entry).
+- `machine.json`: INTERIM, what stays on this machine (solo, loop, count-in, grid, view heights, device choices); a later unit moves it to a side file.
+
+A track exists when both its `sound.json` and `lane.json` do. Deleting a track or clip writes
+`"deleted": true` into its piece files (a tombstone; `join` skips them), because an absent file
+cannot be told from one that has not arrived. A folder holding only an old `project.json` is
+refused ("made by an older Slimphonic: this version cannot read it") and left untouched. The
+project id (`SaveState::project_id`) is kept by Save and new for a Save As into another folder.
+Besides the pieces: `samples/` (WAVs the project uses, copied in on save if not already
 there, the files a plugin's state names included: `plugin_files.rs`) +
 `plugins/` (each plugin's saved state) + `midi/` (one real `.mid` file per
 MIDI clip, with a tempo and a time-signature meta event). A file a

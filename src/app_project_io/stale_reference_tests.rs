@@ -12,8 +12,8 @@ fn temp_project_dir(name: &str) -> std::path::PathBuf {
     dir
 }
 
-/// A project.json this version can't read (an older format) fails
-/// with a reason naming the version that saved it, keeps the open
+/// A folder holding only an older `project.json` fails with the one refusal message,
+/// is left as it is, keeps the open
 /// project as it was, and shows a dialog until it is dismissed.
 #[test]
 fn an_unreadable_project_fails_with_a_dialog_and_keeps_the_open_one() {
@@ -30,7 +30,7 @@ fn an_unreadable_project_fails_with_a_dialog_and_keeps_the_open_one() {
         let err = app
             .open_project(dir.clone())
             .expect_err("an old format fails");
-        assert!(err.contains("saved by Slimphonic 0.0.1"), "{err}");
+        assert!(err.contains("made by an older Slimphonic"), "{err}");
         assert_eq!(app.tracks.len(), 1, "the open project stays");
 
         app.report_open_failure("old", err);

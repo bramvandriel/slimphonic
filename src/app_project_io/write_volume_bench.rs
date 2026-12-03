@@ -545,9 +545,9 @@ fn pieces(root: &Value, dir: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
-/// Today's project tree (what `project.json` holds) with every state path left as it is.
+/// Today's project tree (what the pieces hold together) with every state path left as it is.
 fn project_value(dir: &Path) -> Value {
-    serde_json::to_value(project::read(dir).expect("project.json reads")).unwrap()
+    project::read_json(dir)
 }
 
 #[derive(Clone, Copy)]
@@ -1032,9 +1032,7 @@ fn plugin_sizes(song: &Song) {
 }
 
 fn describe_song(song: &Song, label: &str) {
-    let json = std::fs::metadata(song.dir.join("project.json"))
-        .unwrap()
-        .len();
+    let json = std::fs::metadata(song.dir.join("song.json")).unwrap().len();
     let mut states = 0;
     walk(&song.dir.join("plugins"), &mut |_, meta| {
         states += meta.len()
@@ -1042,7 +1040,7 @@ fn describe_song(song: &Song, label: &str) {
     let mut midi = 0;
     walk(&song.dir.join("midi"), &mut |_, meta| midi += meta.len());
     println!(
-        "[bench] {label}: {} tracks, project.json {json} bytes, plugin states {states}, midi {midi}, folder total {} bytes ({} files), third-party plugin: {}",
+        "[bench] {label}: {} tracks, song.json {json} bytes, plugin states {states}, midi {midi}, folder total {} bytes ({} files), third-party plugin: {}",
         song.app.tracks.len(),
         folder_bytes(&song.dir),
         snapshot(&song.dir).len(),

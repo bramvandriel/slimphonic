@@ -12,7 +12,7 @@ fn a_pickable_folder_selects_on_click_and_confirms_on_double_click() {
     let plain = root.join("b_plain");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::create_dir_all(&plain).unwrap();
-    std::fs::write(project.join("project.json"), "{}").unwrap();
+    std::fs::write(project.join("song.json"), "{}").unwrap();
 
     let ctx = crate::fonts::context();
     let mut time = 0.0;
@@ -33,7 +33,7 @@ fn a_pickable_folder_selects_on_click_and_confirms_on_double_click() {
                     "pick_test",
                     &mut name,
                     |_| None,
-                    |d| d.join("project.json").is_file(),
+                    |d| d.join("song.json").is_file(),
                     None,
                     "Open",
                     true,

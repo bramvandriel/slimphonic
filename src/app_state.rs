@@ -44,7 +44,7 @@ pub(crate) use frame_trace::{
     FrameTrace, StreamErrorLog, SLOW_SAVE,
 };
 pub(crate) use hardware_buses::{HardwareBuses, Listening, Measurement, MidiOutRun};
-pub(crate) use id_counters::new_id;
+pub(crate) use id_counters::{new_id, new_project_id};
 #[cfg(test)]
 pub(crate) use id_counters::{test_ids_made, use_random_ids_on_this_thread};
 pub(crate) use input_state::{InputState, LevelRow};

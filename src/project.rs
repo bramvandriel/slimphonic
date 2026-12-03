@@ -1,4 +1,4 @@
-//! The on-disk project format: a folder with `project.json`, `samples/`
+//! The on-disk project format: a folder with `song.json` and its piece files, `samples/`
 //! (the WAVs used) and `midi/` (one `.mid` per clip). Zip the folder and
 //! you have a portable project; samples and MIDI open anywhere.
 
@@ -19,9 +19,7 @@ use crate::midi_performance::{
     self, Arp, Chance, Flam, Humanize, Performance, Strum, StrumDirection, Velocity,
 };
 
-// Wired in by the piece-format units that follow (Save and Load); only tests call it until then.
-#[cfg_attr(not(test), allow(dead_code))]
-mod pieces;
+pub(crate) mod pieces;
 #[cfg(test)]
 mod pieces_tests;
 
@@ -34,10 +32,6 @@ fn default_swing() -> f32 {
 #[derive(Serialize, Deserialize)]
 pub struct ProjectFile {
     pub daw_version: String,
-    /// One more with every write of any tier; the session that opens the project carries
-    /// on from it (`AutosaveState::revision`).
-    #[serde(default)]
-    pub revision: u64,
     pub project_name: String,
     pub tempo_bpm: f32,
     pub time_sig_num: u32,
@@ -896,7 +890,7 @@ pub struct ExpressionPointData {
     pub value: f32,
 }
 
-/// Whether a kind lives in `project.json` rather than the `.mid`: only Pan, which MPE has
+/// Whether a kind lives in the song rather than the `.mid`: only Pan, which MPE has
 /// no slot for; Tuning and Pressure are the `.mid`'s own (MPE, `midi_file`).
 fn kind_lives_in_project_file(kind: crate::midi_clip::NoteExpressionKind) -> bool {
     kind == crate::midi_clip::NoteExpressionKind::Pan
@@ -1209,54 +1203,105 @@ impl InstrumentData {
     }
 }
 
-pub fn read(dir: &Path) -> Result<ProjectFile, String> {
-    let text = std::fs::read_to_string(dir.join("project.json"))
-        .map_err(|e| format!("project.json can't be read: {e}"))?;
-    serde_json::from_str(&text).map_err(|e| {
-        // Pre-1.0 the format changes without migration, so the usual cause
-        // is a project saved by an older build: say which, if it says.
-        let saved_by = serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|v| v.get("daw_version")?.as_str().map(str::to_string))
-            .map(|v| match v == env!("CARGO_PKG_VERSION") {
-                true => format!(" (saved by an earlier build of Slimphonic {v})"),
-                false => format!(" (saved by Slimphonic {v})"),
-            })
-            .unwrap_or_default();
-        format!(
-            "project.json doesn't match this version of Slimphonic{saved_by}; \
-             it may be from an older version or damaged. Details: {e}"
-        )
+/// A song read from its folder: what `apply_project` builds, the song's id and the problems
+/// the read met (a piece skipped), to be reported with the load's own.
+pub struct SongRead {
+    pub file: ProjectFile,
+    pub project_id: u64,
+    pub warnings: LoadWarnings,
+}
+
+/// Reads the song in `dir` from its pieces; `Err` when it is not a song this version reads.
+pub fn read_song(dir: &Path) -> Result<SongRead, String> {
+    let mut warnings = LoadWarnings::default();
+    let pieces = pieces::read_pieces(dir, &mut warnings)?;
+    let project_id = pieces.song.project_id;
+    let file = pieces::join(pieces, &mut warnings);
+    Ok(SongRead {
+        file,
+        project_id,
+        warnings,
     })
 }
 
-/// Writes `project.json` (temp + rename: a failed write leaves the old project readable).
-/// The tests write projects back with it; the save goes through `to_json` and `write_text`.
+/// `read_song` for the tests, which look at the `ProjectFile` only.
+#[cfg(test)]
+pub fn read(dir: &Path) -> Result<ProjectFile, String> {
+    read_song(dir).map(|song| song.file)
+}
+
+/// The saved song as the one JSON tree of a `ProjectFile`, which the tests that hand-edit a
+/// saved project walk by key.
+#[cfg(test)]
+pub fn read_json(dir: &Path) -> serde_json::Value {
+    serde_json::to_value(read(dir).expect("the song reads")).expect("a song is JSON")
+}
+
+/// The saved song as JSON text, for the tests that look for a key or a value in it.
+#[cfg(test)]
+pub fn read_text(dir: &Path) -> String {
+    serde_json::to_string_pretty(&read_json(dir)).expect("a song is JSON")
+}
+
+/// `read_json`, `edit`, and the whole song written back.
+#[cfg(test)]
+pub fn edit_json(dir: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+    let mut json = read_json(dir);
+    edit(&mut json);
+    write_json(dir, &json);
+}
+
+/// Makes the second track's folder hold the first track's pieces (so it names an id that is not
+/// its own), as a copy of one track folder over another would; returns the second's id.
+#[cfg(test)]
+pub fn copy_one_track_folder_over_another(dir: &Path) -> u64 {
+    let mut ids: Vec<u64> = std::fs::read_dir(dir.join("tracks"))
+        .expect("tracks/ exists")
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .collect();
+    ids.sort();
+    for file in ["sound.json", "lane.json"] {
+        let from = dir.join("tracks").join(ids[0].to_string()).join(file);
+        let to = dir.join("tracks").join(ids[1].to_string()).join(file);
+        std::fs::copy(from, to).expect("the piece copies");
+    }
+    ids[1]
+}
+
+/// `write` for a song given as its JSON tree.
+#[cfg(test)]
+pub fn write_json(dir: &Path, json: &serde_json::Value) {
+    let file = serde_json::from_value(json.clone()).expect("the edited song is still a song");
+    write(dir, &file, crate::platform::fs::Durability::Unsynced).expect("the song writes");
+}
+
+/// Writes `project` into `dir` as a save of the whole song would, replacing every piece (the
+/// tests edit a saved project and write it back). The song keeps its id.
 #[cfg(test)]
 pub fn write(
     dir: &Path,
     project: &ProjectFile,
     durability: crate::platform::fs::Durability,
 ) -> Result<(), String> {
-    write_text(dir, &to_json(project)?, durability)
-}
-
-/// `write` for text `to_json` already made.
-pub fn write_text(
-    dir: &Path,
-    text: &str,
-    durability: crate::platform::fs::Durability,
-) -> Result<(), String> {
-    std::fs::create_dir_all(samples_dir(dir)).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(dir.join("midi")).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(dir.join("plugins")).map_err(|e| e.to_string())?;
-    crate::platform::fs::write_atomic(&dir.join("project.json"), text.as_bytes(), durability)
-        .map_err(|e| e.to_string())
-}
-
-/// The project's JSON text, as `write` puts it on disk.
-pub fn to_json(project: &ProjectFile) -> Result<String, String> {
-    serde_json::to_string_pretty(project).map_err(|e| e.to_string())
+    let id = read_song(dir).map_or(1, |song| song.project_id);
+    let pieces = pieces::split(
+        serde_json::from_value(serde_json::to_value(project).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?,
+        id,
+    )?;
+    for stale in ["tracks", "clips"] {
+        let _ = std::fs::remove_dir_all(dir.join(stale));
+    }
+    for sub in ["samples", "midi", "plugins"] {
+        std::fs::create_dir_all(dir.join(sub)).map_err(|e| e.to_string())?;
+    }
+    for (name, bytes) in pieces::encode_all(&pieces)? {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap_or(dir)).map_err(|e| e.to_string())?;
+        crate::platform::fs::write_atomic(&path, &bytes, durability).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// `<project_dir>/samples/`: where every audio file the project uses is kept.
@@ -2224,11 +2269,10 @@ mod tests {
     }
 
     #[test]
-    fn project_json_round_trips() {
+    fn the_song_round_trips() {
         let dir = temp_dir("json");
         let file = ProjectFile {
             daw_version: "0.1.0".to_string(),
-            revision: 0,
             project_name: "Test Song".to_string(),
             tempo_bpm: 128.0,
             time_sig_num: 3,
@@ -2266,7 +2310,7 @@ mod tests {
                     target: MidiAutomationTargetData::Cc { number: 74 },
                     instances: vec![AutomationInstanceData {
                         id: None,
-                        clip_id: 1,
+                        clip_id: 3,
                         placement: PlacementData {
                             start_beat: 0.0,
                             trim_start: 0.0,
@@ -2276,7 +2320,7 @@ mod tests {
                 }],
             }],
             sample_library: vec![SampleLibraryData {
-                id: 1,
+                id: 2,
                 name: "Kick".to_string(),
                 color: Some("#12abef".to_string()),
                 path: "samples/kick.wav".to_string(),
@@ -2287,7 +2331,7 @@ mod tests {
             automation_library: vec![AutomationLibraryData {
                 domain: Some("knob".to_string()),
                 mode: Some("absolute".to_string()),
-                id: 1,
+                id: 3,
                 name: "Fade".to_string(),
                 points: vec![
                     AutomationPointData {
@@ -2340,7 +2384,7 @@ mod tests {
                     }],
                     sample_instances: vec![SampleInstanceData {
                         id: None,
-                        sample_id: 1,
+                        sample_id: 2,
                         placement: PlacementData {
                             start_beat: 8.0,
                             trim_start: 0.0,
@@ -2429,7 +2473,7 @@ mod tests {
                     }],
                     automation_instances: vec![AutomationInstanceData {
                         id: None,
-                        clip_id: 1,
+                        clip_id: 3,
                         placement: PlacementData {
                             start_beat: 0.0,
                             trim_start: 0.0,
@@ -2473,7 +2517,7 @@ mod tests {
         };
 
         write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
-        assert!(dir.join("project.json").exists());
+        assert!(dir.join("song.json").exists());
         assert!(dir.join("samples").is_dir());
         assert!(dir.join("midi").is_dir());
 
@@ -2489,9 +2533,7 @@ mod tests {
             })
         );
         // A song saved before swing existed opens straight.
-        let mut json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("project.json")).unwrap())
-                .unwrap();
+        let mut json = read_json(&dir);
         json.as_object_mut().unwrap().remove("swing");
         let old: ProjectFile = serde_json::from_value(json).unwrap();
         assert_eq!(old.swing, crate::swing::SWING_MIN);
@@ -2506,13 +2548,10 @@ mod tests {
         );
         // A song saved before the count-in rows and the follow mode existed
         // loads with the defaults.
-        let path = dir.join("project.json");
-        let mut json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut json = read_json(&dir);
         let object = json.as_object_mut().unwrap();
         assert!(object.remove("count_in").is_some() && object.remove("follow").is_some());
-        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
-        let old = read(&dir).unwrap();
+        let old: ProjectFile = serde_json::from_value(json).unwrap();
         assert_eq!(old.count_in, CountInData::default());
         assert_eq!(old.follow, "off");
         write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
@@ -2532,7 +2571,7 @@ mod tests {
         }
         assert_eq!(
             read_back.midi_library[0].automation_lanes[0].instances[0].clip_id,
-            1
+            3
         );
         assert_eq!(read_back.sample_library.len(), 1);
         assert_eq!(read_back.sample_library[0].name, "Kick");
@@ -2544,7 +2583,7 @@ mod tests {
         assert_eq!(read_back.tracks[0].name, "0. Sampler");
         assert_eq!(read_back.tracks[0].kind, "instrument");
         assert_eq!(read_back.tracks[0].sample_instances.len(), 1);
-        assert_eq!(read_back.tracks[0].sample_instances[0].sample_id, 1);
+        assert_eq!(read_back.tracks[0].sample_instances[0].sample_id, 2);
         assert_eq!(
             read_back.tracks[0].sample_instances[0].placement.start_beat,
             8.0
@@ -2600,7 +2639,7 @@ mod tests {
             file.tracks[1].height_before_fold
         );
         assert_eq!(read_back.tracks[1].automation_instances.len(), 1);
-        assert_eq!(read_back.tracks[1].automation_instances[0].clip_id, 1);
+        assert_eq!(read_back.tracks[1].automation_instances[0].clip_id, 3);
         match read_back.tracks[1].automation_targets.as_slice() {
             [SavedTarget {
                 target: AutomationTargetData::TrackStrip { track_id, control },

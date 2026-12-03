@@ -101,15 +101,15 @@ fn autosave_never_writes_a_failed_load_into_the_previous_folder() {
         let b = Rig::new("auto_b");
         let _b_app = saved_synth(b.0.path());
         let mut app = saved_synth(a.0.path());
-        let before = std::fs::read(a.0.join("project.json")).unwrap();
+        let before = std::fs::read(a.0.join("song.json")).unwrap();
         failing_open(&mut app, b.0.path());
         app.add_track(InstrumentKind::TriadicSynth);
         app.ui_time = 100.0;
         let _ = app.save_project(SaveTier::Model);
         assert_eq!(
-            std::fs::read(a.0.join("project.json")).unwrap(),
+            std::fs::read(a.0.join("song.json")).unwrap(),
             before,
-            "A's project.json is untouched"
+            "A's song.json is untouched"
         );
     });
 }

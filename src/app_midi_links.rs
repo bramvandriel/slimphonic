@@ -928,12 +928,10 @@ mod tests {
             assert_eq!(reopened.links[0].target, volume_of(&reopened, 0));
 
             // A hand-edited file: one target gone, one mode unknown.
-            let path = dir.join("project.json");
-            let mut json: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            json["links"][0]["target"]["target"]["track_id"] = 987_654.into();
-            json["links"][1]["mode"] = "sideways".into();
-            std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+            crate::project::edit_json(&dir, |json| {
+                json["links"][0]["target"]["target"]["track_id"] = 987_654.into();
+                json["links"][1]["mode"] = "sideways".into();
+            });
             let mut damaged = app_with_ports(&[PAD_PORT]);
             damaged.open_project(dir.clone()).expect("open");
             assert_eq!(damaged.links.len(), 1, "the unresolved one waits");

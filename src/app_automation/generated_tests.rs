@@ -506,13 +506,11 @@ fn a_saved_length_shorter_than_the_fades_is_lifted() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     app.save_project_as(dir.clone()).unwrap();
-    let file = dir.join("project.json");
-    let mut json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    for entry in json["automation_library"].as_array_mut().unwrap() {
-        entry["length_beats"] = serde_json::json!(4.0);
-    }
-    std::fs::write(&file, json.to_string()).unwrap();
+    crate::project::edit_json(&dir, |json| {
+        for entry in json["automation_library"].as_array_mut().unwrap() {
+            entry["length_beats"] = serde_json::json!(4.0);
+        }
+    });
     let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
     reopened.open_project(dir.clone()).expect("open");
     std::fs::remove_dir_all(&dir).ok();
@@ -531,8 +529,7 @@ fn a_generated_clips_points_are_not_written_to_the_file() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     app.save_project_as(dir.clone()).unwrap();
-    let json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("project.json")).unwrap()).unwrap();
+    let json: serde_json::Value = crate::project::read_json(&dir);
     let entry = json["automation_library"]
         .as_array()
         .unwrap()

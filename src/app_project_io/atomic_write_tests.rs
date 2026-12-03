@@ -114,7 +114,7 @@ fn save_as_refuses_a_folder_that_is_not_empty() {
         let refused = app.save_project_as(rig.0.to_path_buf());
         assert!(refused.unwrap_err().contains("is not empty"));
         assert!(app.save.home.is_unsaved());
-        assert!(!rig.0.join("project.json").exists());
+        assert!(!rig.0.join("song.json").exists());
     });
 }
 

@@ -101,11 +101,9 @@ pub(crate) fn point_plugins_at(dir: &Path, id: &str, path: Option<&str>) {
             _ => {}
         }
     }
-    let file = dir.join("project.json");
-    let mut json: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    walk(&mut json, id, path);
-    std::fs::write(&file, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+    crate::project::edit_json(dir, |json| {
+        walk(json, id, path);
+    });
 }
 
 /// The saved states under `<dir>/plugins`, by file name with the slot id
@@ -126,7 +124,7 @@ pub(crate) fn state_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 }
 
 pub(crate) fn json(dir: &Path) -> serde_json::Value {
-    serde_json::from_slice(&std::fs::read(dir.join("project.json")).unwrap()).unwrap()
+    crate::project::read_json(dir)
 }
 
 /// Saves `project_with_plugins` to `first`, makes its plugins unknown there

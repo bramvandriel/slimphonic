@@ -49,11 +49,9 @@ fn a_project_file_with_a_tempo_of_1000_opens_at_300() {
         std::fs::create_dir_all(&dir.0).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         app.save_project_as(dir.0.clone()).expect("save");
-        let path = dir.0.join("project.json");
-        let mut json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        json["tempo_bpm"] = serde_json::json!(1000.0);
-        std::fs::write(&path, json.to_string()).unwrap();
+        crate::project::edit_json(&dir.0, |json| {
+            json["tempo_bpm"] = serde_json::json!(1000.0);
+        });
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(dir.0.clone()).expect("open");
         assert_eq!(reopened.tempo_bpm, 300.0);

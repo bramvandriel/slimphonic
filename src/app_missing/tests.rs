@@ -117,11 +117,9 @@ impl Rig {
                 _ => {}
             }
         }
-        let file = saved.join("project.json");
-        let mut json: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        walk(&mut json, &gone, &mut libs);
-        std::fs::write(&file, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+        crate::project::edit_json(&saved, |json| {
+            walk(json, &gone, &mut libs);
+        });
         let mut app = new_app();
         app.open_project(saved).expect("open");
         let synth = app

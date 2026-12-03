@@ -230,7 +230,7 @@ fn delete_leaves_a_file_outside_the_project_alone() {
 fn plant_version(rig: &Rig, project_json: &str, state: Option<&str>) -> PathBuf {
     let version = rig.dir.join("versions").join("20200101-000000-manual");
     std::fs::create_dir_all(version.join("plugins")).unwrap();
-    std::fs::write(version.join("project.json"), project_json).unwrap();
+    std::fs::write(version.join("song.json"), project_json).unwrap();
     if let Some(state) = state {
         std::fs::write(version.join("plugins").join("track_0.clapstate"), state).unwrap();
     }

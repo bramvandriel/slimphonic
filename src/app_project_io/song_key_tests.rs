@@ -22,11 +22,9 @@ fn reopened(name: &str, edit: impl FnOnce(&mut serde_json::Value)) -> Slimphonic
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     app.key = (9, KeyboardScale::Dorian);
     app.save_project_as(dir.0.clone()).expect("save");
-    let path = dir.0.join("project.json");
-    let mut json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    edit(&mut json);
-    std::fs::write(&path, json.to_string()).unwrap();
+    crate::project::edit_json(&dir.0, |json| {
+        edit(json);
+    });
     let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
     opened.key = (0, KeyboardScale::Major);
     opened.open_project(dir.0.clone()).expect("open");

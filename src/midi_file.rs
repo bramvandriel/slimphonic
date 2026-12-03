@@ -43,7 +43,7 @@ pub struct SmfNote {
     pub release_velocity: u8,
     /// The note's Tuning (MPE pitch bend, semitones within ±`MPE_WIDE_BEND_RANGE`), Pressure
     /// (channel pressure) and Brightness (CC74) curves; a kind without an entry is neutral.
-    /// Pan lives in project.json, not here.
+    /// Pan lives in the song's pieces, not here.
     pub expressions: Vec<NoteExpression>,
 }
 

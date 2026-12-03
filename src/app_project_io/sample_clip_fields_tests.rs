@@ -63,18 +63,16 @@ fn fades_gain_and_the_declick_flag_round_trip_through_the_project_file() {
 fn tempo_and_stretch_round_trip() {
     crate::settings::with_temp_config_home(|| {
         let (dir, wav) = saved_project("stretch_round_trip");
-        let path = dir.join("project.json");
-        let mut json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        json["sample_library"][0]["tempo_bpm"] = serde_json::json!(100.0);
-        let track = json["tracks"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
-            .unwrap();
-        track["sample_instances"][0]["stretch"] = serde_json::json!({"ratio": 1.5});
-        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        crate::project::edit_json(&dir, |json| {
+            json["sample_library"][0]["tempo_bpm"] = serde_json::json!(100.0);
+            let track = json["tracks"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
+                .unwrap();
+            track["sample_instances"][0]["stretch"] = serde_json::json!({"ratio": 1.5});
+        });
 
         let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
         opened.open_project(dir.clone()).expect("open");
@@ -111,18 +109,16 @@ fn tempo_and_stretch_round_trip() {
 fn a_bad_ratio_or_tempo_loads_with_a_line() {
     crate::settings::with_temp_config_home(|| {
         let (dir, wav) = saved_project("bad_stretch");
-        let path = dir.join("project.json");
-        let mut json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        json["sample_library"][0]["tempo_bpm"] = serde_json::json!(5.0);
-        let track = json["tracks"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
-            .unwrap();
-        track["sample_instances"][0]["stretch"] = serde_json::json!({"ratio": 99.0});
-        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        crate::project::edit_json(&dir, |json| {
+            json["sample_library"][0]["tempo_bpm"] = serde_json::json!(5.0);
+            let track = json["tracks"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
+                .unwrap();
+            track["sample_instances"][0]["stretch"] = serde_json::json!({"ratio": 99.0});
+        });
 
         let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
         opened.open_project(dir.clone()).expect("open");
@@ -146,8 +142,7 @@ fn a_bad_ratio_or_tempo_loads_with_a_line() {
 fn a_project_without_the_stretch_fields_loads_unstretched() {
     crate::settings::with_temp_config_home(|| {
         let (dir, wav) = saved_project("no_stretch_fields");
-        let path = dir.join("project.json");
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = crate::project::read_text(&dir);
         assert!(
             !text.contains("\"stretch\""),
             "an unstretched clip writes no key"
@@ -171,20 +166,18 @@ fn a_project_without_the_stretch_fields_loads_unstretched() {
 fn a_hand_edited_invalid_fade_loads_as_the_default_with_one_warning() {
     crate::settings::with_temp_config_home(|| {
         let (dir, wav) = saved_project("invalid_fields");
-        let path = dir.join("project.json");
-        let mut json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let sample_track = json["tracks"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
-            .unwrap();
-        let inst = &mut sample_track["sample_instances"][0];
-        inst["fade_in"]["curve"] = serde_json::json!(7.0);
-        inst["fade_out"]["manual_secs"] = serde_json::json!(-1.0);
-        inst["gain_db"] = serde_json::json!(500.0);
-        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        crate::project::edit_json(&dir, |json| {
+            let sample_track = json["tracks"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
+                .unwrap();
+            let inst = &mut sample_track["sample_instances"][0];
+            inst["fade_in"]["curve"] = serde_json::json!(7.0);
+            inst["fade_out"]["manual_secs"] = serde_json::json!(-1.0);
+            inst["gain_db"] = serde_json::json!(500.0);
+        });
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(dir.clone()).expect("open");
@@ -214,19 +207,17 @@ fn a_hand_edited_invalid_fade_loads_as_the_default_with_one_warning() {
 fn a_fade_from_before_the_one_curve_loads_with_the_automatic_curve() {
     crate::settings::with_temp_config_home(|| {
         let (dir, wav) = saved_project("old_fade_keys");
-        let path = dir.join("project.json");
-        let mut json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let sample_track = json["tracks"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
-            .unwrap();
-        let inst = &mut sample_track["sample_instances"][0];
-        inst["fade_in"] =
-            serde_json::json!({"manual_secs": 0.25, "shape": "single", "tension": -0.6});
-        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        crate::project::edit_json(&dir, |json| {
+            let sample_track = json["tracks"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|t| !t["sample_instances"].as_array().unwrap().is_empty())
+                .unwrap();
+            let inst = &mut sample_track["sample_instances"][0];
+            inst["fade_in"] =
+                serde_json::json!({"manual_secs": 0.25, "shape": "single", "tension": -0.6});
+        });
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(dir.clone()).expect("open");
@@ -263,15 +254,13 @@ fn an_old_project_s_hidden_sampler_is_ignored_with_one_warning() {
         std::fs::create_dir_all(&dir).unwrap();
         app.save_project_as(dir.clone()).expect("save");
         // An older file: the Sample and Recording tracks carry a Sampler.
-        let path = dir.join("project.json");
-        let mut json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let tracks = json["tracks"].as_array_mut().unwrap();
-        let sampler = tracks[0]["instrument"].clone();
-        assert_eq!(sampler["kind"], "Plugin");
-        tracks[1]["instrument"] = sampler.clone();
-        tracks[2]["instrument"] = sampler;
-        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        crate::project::edit_json(&dir, |json| {
+            let tracks = json["tracks"].as_array_mut().unwrap();
+            let sampler = tracks[0]["instrument"].clone();
+            assert_eq!(sampler["kind"], "Plugin");
+            tracks[1]["instrument"] = sampler.clone();
+            tracks[2]["instrument"] = sampler;
+        });
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(dir.clone()).expect("open");

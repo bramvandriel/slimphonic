@@ -1,11 +1,13 @@
 //! Versions on disk: the project folder keeps the state it had when opened, after each manual
 //! Save and every 15 minutes of editing, ten in all, and File > Revert to... brings one back.
-//! A version is a copy of `project.json`, `midi/` and `plugins/` under `<home>/versions/`;
+//! A version is a copy of the song's piece files, `midi/` and `plugins/` under `<home>/versions/`;
 //! media stays where it is. The hooks run inside `save_project`; the scheduler is
 //! `app_autosave.rs`.
 
 use crate::app_state::SaveTier;
+use crate::load_safety::LoadWarnings;
 use crate::platform::fs::{copy_atomic, write_atomic, Durability};
+use crate::project::pieces::{self, is_project_dir, SONG_FILE};
 use crate::project::OWN_FILES;
 use crate::SlimphonicApp;
 use std::path::{Path, PathBuf};
@@ -109,7 +111,7 @@ fn prune(dir: &Path) {
     }
 }
 
-/// The versions under `root`, newest first. A folder without `project.json` (a copy that
+/// The versions under `root`, newest first. A folder without a `song.json` (a copy that
 /// stopped half-way) is not one.
 fn list_dir(root: &Path) -> Vec<Version> {
     let mut found: Vec<Version> = std::fs::read_dir(root)
@@ -117,7 +119,7 @@ fn list_dir(root: &Path) -> Vec<Version> {
         .flatten()
         .flatten()
         .filter_map(|entry| Version::parse(entry.path()))
-        .filter(|v| v.path.join("project.json").is_file())
+        .filter(|v| is_project_dir(&v.path))
         .collect();
     found.sort_by(|a, b| b.path.cmp(&a.path));
     found
@@ -144,15 +146,22 @@ pub(crate) fn without_files_versions_name(
 }
 
 /// `remaining` without the files whose name the project-shaped `folder` (a version, an unsaved
-/// project's hidden folder) holds in its `project.json` or `plugins/` files. Only a plugin can
+/// project's hidden folder) holds in its piece or `plugins/` files. Only a plugin can
 /// read its state, so the files are searched for each name instead: a false hit keeps a file,
-/// never loses one. `Err` when any of them cannot be read or `project.json` is not JSON.
+/// never loses one. `Err` when any of them cannot be read or `song.json` is not JSON.
 pub(crate) fn without_files_named_in(
     folder: &Path,
     remaining: Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>, ()> {
     let mut remaining = remaining;
-    let mut files = vec![folder.join("project.json")];
+    let song = folder.join(SONG_FILE);
+    let mut files = vec![song.clone()];
+    files.extend(
+        piece_files(folder)
+            .into_iter()
+            .map(|f| folder.join(f))
+            .filter(|f| f != &song),
+    );
     match std::fs::read_dir(folder.join("plugins")) {
         Ok(entries) => {
             for entry in entries {
@@ -167,7 +176,7 @@ pub(crate) fn without_files_named_in(
     }
     for (i, file) in files.iter().enumerate() {
         let bytes = std::fs::read(file).map_err(|_| ())?;
-        // A half-written project file must not pass as "names nothing".
+        // A half-written Song must not pass as "names nothing".
         if i == 0 && serde_json::from_slice::<serde_json::Value>(&bytes).is_err() {
             return Err(());
         }
@@ -194,9 +203,17 @@ fn file_names(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Copies `project.json`, the files of `midi/` and of `plugins/` from `from` into `to`, the
-/// project file last so an interrupted copy leaves nothing that loads half-way. With `sweep`,
-/// files shaped like the project's own that `from` lacks are removed from `to`.
+/// The piece files of the song in `dir` (not its samples, which versions leave where they are).
+fn piece_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = pieces::song_files(dir, &mut LoadWarnings::default());
+    files.retain(|f| !f.starts_with("samples"));
+    files
+}
+
+/// Copies the piece files, the files of `midi/` and of `plugins/` from `from` into `to`, the
+/// Song last so an interrupted copy leaves nothing that loads half-way. With `sweep`,
+/// files shaped like the project's own that `from` lacks are removed from `to`, a track
+/// added since included (its pieces would load).
 fn copy_parts(from: &Path, to: &Path, durability: Durability, sweep: bool) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     for (sub, is_own) in OWN_FILES {
@@ -223,8 +240,22 @@ fn copy_parts(from: &Path, to: &Path, durability: Durability, sweep: bool) -> Re
             }
         }
     }
-    let bytes = std::fs::read(from.join("project.json")).map_err(io)?;
-    write_atomic(&to.join("project.json"), &bytes, durability).map_err(io)
+    let copied = piece_files(from);
+    for file in copied
+        .iter()
+        .filter(|f| f.as_path() != Path::new(SONG_FILE))
+    {
+        let target = to.join(file);
+        std::fs::create_dir_all(target.parent().unwrap_or(to)).map_err(io)?;
+        copy_atomic(&from.join(file), &target, durability).map_err(io)?;
+    }
+    if sweep {
+        for file in piece_files(to).iter().filter(|f| !copied.contains(f)) {
+            let _ = std::fs::remove_file(to.join(file));
+        }
+    }
+    let bytes = std::fs::read(from.join(SONG_FILE)).map_err(io)?;
+    write_atomic(&to.join(SONG_FILE), &bytes, durability).map_err(io)
 }
 
 /// `yyyymmdd-hhmmss` on the local clock, moved on by whole seconds past any `why` version
@@ -267,7 +298,7 @@ impl SlimphonicApp {
         stamp: &str,
     ) -> Result<PathBuf, String> {
         let dir = self.save.home.dir().to_path_buf();
-        if !dir.join("project.json").is_file() {
+        if !is_project_dir(&dir) {
             return Err("nothing is written yet".to_string());
         }
         let target = dir

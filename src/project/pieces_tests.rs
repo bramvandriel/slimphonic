@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use super::pieces::*;
-use super::{to_json, ProjectFile};
+use super::ProjectFile;
 use crate::load_safety::LoadWarnings;
 use test_tmp::TestDir;
 
@@ -154,7 +154,7 @@ fn rich() -> ProjectFile {
 }
 
 fn json_of(file: &ProjectFile) -> String {
-    to_json(file).unwrap()
+    serde_json::to_string_pretty(file).unwrap()
 }
 
 fn joined(pieces: Pieces) -> ProjectFile {

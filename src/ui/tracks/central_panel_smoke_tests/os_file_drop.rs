@@ -285,7 +285,7 @@ fn track_names(app: &SlimphonicApp) -> Vec<&str> {
 fn a_dropped_project_folder_and_a_dropped_project_json_each_open_the_project() {
     crate::settings::with_temp_config_home(|| {
         let project = SavedProject::new("opens");
-        for dropped in [project.0.clone(), project.0.join("project.json")] {
+        for dropped in [project.0.clone(), project.0.join("song.json")] {
             let mut app = app();
             drop_files(&mut app, &[&dropped]);
             assert_eq!(track_names(&app), ["Marker"], "{}", dropped.display());

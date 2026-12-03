@@ -52,10 +52,7 @@ fn saved(name: &str) -> Rig {
 }
 
 fn edit_json(rig: &Rig, edit: impl FnOnce(&mut Value)) {
-    let file = rig.dir.join("project.json");
-    let mut json: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    edit(&mut json);
-    std::fs::write(&file, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+    crate::project::edit_json(&rig.dir, edit);
 }
 
 /// The placement of the one clip of `list` (`midi_instances`, `sample_instances`,

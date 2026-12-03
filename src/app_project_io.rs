@@ -38,6 +38,9 @@ mod failed_load_tests;
 pub(crate) mod missing_plugin_tests;
 #[cfg(test)]
 mod path_tests;
+mod pieces_io;
+#[cfg(test)]
+mod pieces_io_tests;
 #[cfg(test)]
 mod placement_tests;
 #[cfg(test)]
@@ -414,17 +417,17 @@ pub(crate) fn read_saved_state(
     }
 }
 
-/// The read phase of an open: `dir`'s `project.json`, parsed and checked, nothing applied.
+/// The read phase of an open: `dir`'s pieces, parsed and checked, nothing applied.
 /// Revert runs it on a version first, so a version this build cannot open is refused untouched.
 pub(crate) fn read_project_dir(
     files: &std::rc::Rc<ProjectFiles>,
     dir: &std::path::Path,
-) -> Result<project::ProjectFile, String> {
+) -> Result<project::SongRead, String> {
     crate::load_safety::load_guarded(|| {
         files.run(|| {
-            let file = project::read(dir)?;
-            refuse_oversized_ids(&file)?;
-            Ok(file)
+            let song = project::read_song(dir)?;
+            refuse_oversized_ids(&song.file)?;
+            Ok(song)
         })
     })
 }
@@ -681,11 +684,6 @@ pub(crate) fn audio_input_from_data(data: project::AudioInputData) -> Option<Aud
     })
 }
 
-/// Whether `dir` holds a saved project.
-pub(crate) fn is_project_dir(dir: &std::path::Path) -> bool {
-    dir.join("project.json").is_file()
-}
-
 /// Whether a sample a save would copy into the project is gone from disk (a stale path, such
 /// as an undo step naming a file Save As removed). It keeps its path and costs one warning
 /// line, not the whole save.
@@ -736,8 +734,11 @@ impl SlimphonicApp {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "Untitled Project".to_string()),
         );
+        // A copy in another folder is another song, with its own id.
+        let previous_id = self.save.project_id;
         if !is_current {
             self.save.autosave.forget_files();
+            self.save.project_id = crate::app_state::new_project_id();
         }
         let hidden = match &self.save.home {
             crate::app_state::ProjectHome::Unsaved(old) => Some(old.clone()),
@@ -763,6 +764,7 @@ impl SlimphonicApp {
             }
             (Err(_), _) => {
                 self.save.home = previous;
+                self.save.project_id = previous_id;
                 self.project_name = previous_name;
             }
             _ => {}
@@ -856,6 +858,7 @@ impl SlimphonicApp {
         self.undo.redo_stack.clear();
         self.project_name = "Untitled Project".to_string();
         self.save.home = crate::app_state::ProjectHome::new_unsaved();
+        self.save.project_id = crate::app_state::new_project_id();
         self.freeze.set_scratch(self.save.home.dir().join("frozen"));
         self.save.autosave.last_full = None;
         self.save.dirty = false;
@@ -880,7 +883,7 @@ impl SlimphonicApp {
         self.master_pan = 50.0;
     }
 
-    /// Loads a project from `dir` (must contain `project.json`), replacing
+    /// Loads a project from `dir` (must hold a `song.json`), replacing
     /// whatever's currently open. `load_guarded`-wrapped: a genuinely
     /// unexpected panic during load becomes a clean error instead of
     /// taking the process down (the validation and warning-collection
@@ -904,8 +907,8 @@ impl SlimphonicApp {
         // apply has already cleared it and leaves a blank one, never a half-loaded session
         // tied to the old folder.
         let read = read_project_dir(&files, &dir);
-        let opened = read.and_then(|file| {
-            crate::load_safety::load_guarded(|| files.run(|| self.apply_project(dir, file)))
+        let opened = read.and_then(|song| {
+            crate::load_safety::load_guarded(|| files.run(|| self.apply_project(dir, song)))
                 .inspect_err(|_| self.reset_to_blank_project())
         });
         if opened.is_ok() {
@@ -916,17 +919,18 @@ impl SlimphonicApp {
     }
 
     /// The apply phase of an open: clears the session and builds `project_file` into it.
-    fn apply_project(
-        &mut self,
-        dir: PathBuf,
-        project_file: project::ProjectFile,
-    ) -> Result<(), String> {
+    fn apply_project(&mut self, dir: PathBuf, song: project::SongRead) -> Result<(), String> {
+        let project::SongRead {
+            file: project_file,
+            project_id,
+            warnings: read_warnings,
+        } = song;
         // One instance for the whole load, flushed once at the end into
         // `self.status` -- every sub-step below records into
         // this instead of writing `status` directly, so several
         // problems in one project don't overwrite each other down to
         // just the last one (see load_safety.rs's own doc comment).
-        let mut warnings = LoadWarnings::default();
+        let mut warnings = read_warnings;
         let mut audit = PlacementAudit::default();
         let mut taken_ids = std::collections::HashSet::new();
 
@@ -946,7 +950,7 @@ impl SlimphonicApp {
         failed_load_tests::panic_if_armed();
 
         self.project_name = project_file.project_name;
-        self.save.autosave.revision = project_file.revision;
+        self.save.project_id = project_id;
         self.tempo_bpm = song_tempo_from_data(project_file.tempo_bpm, &mut warnings);
         self.offer_project_tempo_to_link();
         let meter = TimeSignature::new(project_file.time_sig_num, project_file.time_sig_den);
@@ -2299,7 +2303,7 @@ impl SlimphonicApp {
         Some(parameters::ParameterId::PluginParam(owner, index))
     }
 
-    /// Writes `project.json` and the files it names, `tier` deciding how much (`SaveTier`).
+    /// Writes the song's pieces and the files they name, `tier` deciding how much (`SaveTier`).
     /// Manual copies referenced samples into `samples/` first, moves frozen files and notes
     /// the recent entry, and needs a project folder the user chose; Full and Model write into
     /// whatever folder the project lives in. Every tier regenerates the `.mid` files, and a
@@ -2369,7 +2373,7 @@ impl SlimphonicApp {
     }
 
     /// `save_project` into `dir`, inside its `ProjectFiles` scope. Every file goes through
-    /// `write_atomic`; `project.json` comes after the `.mid` and state files it names, and the
+    /// `write_atomic`; the Song comes after the `.mid` and state files it names, and the
     /// sweeps after that, so a save that stops half-way leaves a project that still loads.
     fn write_project(
         &mut self,
@@ -2805,7 +2809,6 @@ impl SlimphonicApp {
 
         let project_file = project::ProjectFile {
             daw_version: project::DAW_VERSION.to_string(),
-            revision: w.autosave.borrow().revision + 1,
             project_name: self.project_name.clone(),
             tempo_bpm: self.tempo_bpm,
             time_sig_num: self.time_sig_num,
@@ -2890,21 +2893,9 @@ impl SlimphonicApp {
             })
             .collect();
 
-        let text = project::to_json(&project_file)?;
-        let json_path = dir.join("project.json");
-        if !w
-            .autosave
-            .borrow()
-            .written
-            .unchanged(&json_path, text.as_bytes())
-        {
-            project::write_text(&dir, &text, w.durability)?;
-            w.autosave
-                .borrow_mut()
-                .written
-                .record(&json_path, text.as_bytes());
-        }
-        // Only after project.json names the new files: removes what a rename, a deleted clip or
+        let pieces = project::pieces::split(project_file, self.save.project_id)?;
+        w.write_pieces(&dir, &pieces)?;
+        // Only after the Song names the new files: removes what a rename, a deleted clip or
         // a replaced plugin left behind, and only files shaped like the ones the save writes.
         project::cleanup_unused_midi(&dir, &kept_midi_paths);
         // The Model tier named files it did not write, so it cannot tell which are unused.
@@ -3176,7 +3167,7 @@ impl SlimphonicApp {
 
 impl SlimphonicApp {
     /// A Drum Kit's pad samples live only in its `clap.state`, so a pad
-    /// whose file is gone loads empty with nothing in `project.json` to
+    /// whose file is gone loads empty with nothing in the song to
     /// check; the plugin reports which state paths it couldn't load.
     fn report_unloaded_drum_pads(&self, idx: usize, warnings: &mut LoadWarnings) {
         let unloaded = self
@@ -3203,11 +3194,11 @@ impl SlimphonicApp {
 }
 
 /// Regression tests for the "loads what it can, reports the rest"
-/// contract `open_project` is supposed to hold when project.json
+/// contract `open_project` is supposed to hold when the song
 /// contains a stale by-position or by-id reference (a hand-edit, or a
 /// sibling file that failed to load) -- see
 /// plans/20260924.UntrustedInputHardening.md. Each hand-edits a
-/// freshly-saved, otherwise-valid project.json via `project::read`/
+/// freshly-saved, otherwise-valid song via `project::read`/
 /// `project::write` rather than raw string patching, so the mutation
 /// is precise and the rest of the file stays exactly what a real save
 /// would have produced.

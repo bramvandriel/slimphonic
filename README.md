@@ -50,7 +50,7 @@ and the UI are strictly separated.
   port, an Input Bus records what a synth or an effect unit returns, and Measure latency
   times the round trip (five pings) so the return lines up; audio out needs JACK
   (ALSA offers inputs and MIDI out).
-- Projects are plain folders: `project.json`, `samples/*.wav`,
+- Projects are plain folders: `song.json` and its piece files, `samples/*.wav`,
   `midi/*.mid`.
 - Continuous save with crash recovery: the project is written a few seconds after every
   change and reopened after a crash; `slimphonic --safe-mode <folder>` opens a project without

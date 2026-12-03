@@ -122,11 +122,7 @@ pub(crate) fn named_by_unsaved_projects(
         let folder = entry.map_err(|e| e.to_string())?.path();
         let unreadable = |()| format!("{} could not be read", folder.display());
         // A folder without a project file is not a project yet (the first save writes it last).
-        let has_project = !matches!(
-            folder.join("project.json").symlink_metadata(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound
-        );
-        if has_project {
+        if crate::project::pieces::is_project_dir(&folder) {
             unnamed = crate::app_versions::without_files_named_in(&folder, unnamed)
                 .map_err(unreadable)?;
         }

@@ -33,6 +33,16 @@ pub(crate) fn new_id() -> u64 {
         TEST_NEXT.with(|n| n.set(Some(next + 1)));
         return next;
     }
+    random_id()
+}
+
+/// A new song's id (`project::pieces::Song::project_id`). Random in tests too: a test's
+/// first track still gets id 0.
+pub(crate) fn new_project_id() -> u64 {
+    random_id()
+}
+
+fn random_id() -> u64 {
     static STATE: std::sync::LazyLock<RandomState> = std::sync::LazyLock::new(RandomState::new);
     static DRAWS: AtomicU64 = AtomicU64::new(0);
     let mut hasher = STATE.build_hasher();

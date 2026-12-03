@@ -286,14 +286,11 @@ impl SlimphonicApp {
             return;
         }
         marker.stage = Stage::Reopening;
-        if marker.write(&sessions).is_err() || !crate::app_project_io::is_project_dir(&dir) {
+        if marker.write(&sessions).is_err() || !crate::project::pieces::is_project_dir(&dir) {
             let _ = std::fs::remove_file(&path);
             return;
         }
-        let at = std::fs::metadata(dir.join("project.json"))
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(clock_label);
+        let at = crate::project::pieces::last_saved(&dir).and_then(clock_label);
         self.save.marker.reopening_from = Some(path.clone());
         if let Err(e) = self.open_project(dir) {
             self.save.marker.reopening_from = None;

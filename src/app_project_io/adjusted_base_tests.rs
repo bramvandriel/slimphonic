@@ -84,23 +84,20 @@ fn a_project_opened_with_an_adjusting_lane_keeps_the_saved_base() {
         app.create_automation_instance(auto, clip, 0.0);
         app.save_project_as(dir.0.clone()).expect("save");
 
-        let path = dir.0.join("project.json");
-        let mut json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        set_saved_param(&mut json, "Threshold", -5.0);
-        std::fs::write(&path, json.to_string()).unwrap();
+        crate::project::edit_json(&dir.0, |json| {
+            set_saved_param(json, "Threshold", -5.0);
+        });
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(dir.0.clone()).expect("open");
         assert!((threshold(&reopened) - -5.0).abs() < 1e-3, "the base");
 
         // The same project with the lane's clip made Absolute: the saved value wins there too.
-        let mut json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        set_saved_param(&mut json, "Threshold", -5.0);
-        let library = json["automation_library"].as_array_mut().unwrap();
-        library[0]["mode"] = "absolute".into();
-        std::fs::write(&path, json.to_string()).unwrap();
+        crate::project::edit_json(&dir.0, |json| {
+            set_saved_param(json, "Threshold", -5.0);
+            let library = json["automation_library"].as_array_mut().unwrap();
+            library[0]["mode"] = "absolute".into();
+        });
         let mut absolute = SlimphonicApp::new(egui::Context::default(), None, None);
         absolute.open_project(dir.0.clone()).expect("open");
         assert!(

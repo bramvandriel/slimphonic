@@ -2235,11 +2235,9 @@ mod tests {
     }
 
     fn edit_project(dir: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
-        let path = dir.join("project.json");
-        let mut json: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        edit(&mut json["tracks"][0]["frozen"]);
-        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        crate::project::edit_json(dir, |json| {
+            edit(&mut json["tracks"][0]["frozen"]);
+        });
     }
 
     #[test]
@@ -2483,7 +2481,7 @@ mod tests {
             saved.contains(&name) && saved.contains("not found"),
             "{saved}"
         );
-        assert!(dir.join("project.json").is_file());
+        assert!(dir.join("song.json").is_file());
         assert!(frozen_names(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2551,15 +2549,13 @@ mod tests {
             let mut r = rig();
             r.freeze(TapPoint::Dry);
             r.app.save_project_as(dir.clone()).unwrap();
-            let file = dir.join("project.json");
-            let mut json: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-            for track in json["tracks"].as_array_mut().unwrap() {
-                for instance in track["midi_instances"].as_array_mut().unwrap() {
-                    instance["placement"]["start_beat"] = serde_json::json!(-1.0);
+            crate::project::edit_json(&dir, |json| {
+                for track in json["tracks"].as_array_mut().unwrap() {
+                    for instance in track["midi_instances"].as_array_mut().unwrap() {
+                        instance["placement"]["start_beat"] = serde_json::json!(-1.0);
+                    }
                 }
-            }
-            std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+            });
             let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
             app.open_project(dir.clone()).unwrap();
             let track = app

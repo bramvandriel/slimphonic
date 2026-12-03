@@ -804,7 +804,7 @@ impl SlimphonicApp {
                         ui.close();
                         // Stat fresh: the file could have been renamed or
                         // deleted since the menu opened.
-                        if entry.path.join("project.json").is_file() {
+                        if crate::project::pieces::is_project_dir(&entry.path) {
                             // open_project sets its own status on
                             // success (a plain "ready" or any load
                             // warnings) -- only its Err case needs
@@ -813,7 +813,7 @@ impl SlimphonicApp {
                         } else {
                             self.report_open_failure(
                                 &entry.name,
-                                "its folder or project.json is missing (renamed or deleted since it was last opened).".to_string(),
+                                "its folder or song.json is missing (renamed or deleted since it was last opened).".to_string(),
                             );
                         }
                     }
@@ -1844,7 +1844,7 @@ impl SlimphonicApp {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        let target_is_project = crate::app_project_io::is_project_dir(&target);
+        let target_is_project = crate::project::pieces::is_project_dir(&target);
         let (confirm_label, confirm_enabled, hint) = match mode {
             PickerMode::Open if target_is_project => {
                 (format!("Open \"{target_name}\""), true, None)
@@ -1890,9 +1890,9 @@ impl SlimphonicApp {
                 // up-directory/subfolder-list/create-folder/confirm shell
                 // until merged into one. `entry_suffix` is this dialog's
                 // own escape hatch: a folder that already has a
-                // `project.json` gets marked "(project)", something the
+                // `song.json` gets marked "(project)", something the
                 // shared widget itself has no business knowing about.
-                let is_project = crate::app_project_io::is_project_dir;
+                let is_project = crate::project::pieces::is_project_dir;
                 match draw_folder_browser(
                     ui,
                     &picker.current_dir,

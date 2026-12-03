@@ -77,7 +77,7 @@ struct SettingsFile {
     link_enabled: Option<bool>,
     link_start_stop_sync: Option<bool>,
     /// Project folders opened or saved, most recent first, capped at
-    /// `RECENT_PROJECTS_MAX`; display order comes from each `project.json`'s
+    /// `RECENT_PROJECTS_MAX`; display order comes from each song's
     /// mtime.
     #[serde(default)]
     recent_projects: Vec<String>,
@@ -595,7 +595,7 @@ impl Default for TrackLayoutConfig {
 const RECENT_PROJECTS_MAX: usize = 16;
 
 /// One "Recent" entry; `last_saved` is `None` if the folder or its
-/// `project.json` is gone.
+/// song is gone.
 #[derive(Clone)]
 pub(crate) struct RecentProject {
     pub(crate) path: PathBuf,
@@ -781,7 +781,7 @@ pub(crate) fn unsaved_label(folder_name: &str) -> String {
     }
 }
 
-/// The unsaved folders under the root that hold a `project.json`.
+/// The unsaved folders under the root that hold a song.
 fn orphaned_unsaved_projects() -> Vec<RecentProject> {
     let Some(root) = unsaved_root() else {
         return Vec::new();
@@ -792,9 +792,7 @@ fn orphaned_unsaved_projects() -> Vec<RecentProject> {
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
-            let saved = std::fs::metadata(path.join("project.json"))
-                .and_then(|m| m.modified())
-                .ok()?;
+            let saved = crate::project::pieces::last_saved(&path)?;
             Some(RecentProject {
                 name: unsaved_label(&entry.file_name().to_string_lossy()),
                 path,
@@ -809,7 +807,7 @@ fn orphaned_unsaved_projects() -> Vec<RecentProject> {
 /// How long an orphaned unsaved project is kept.
 pub(crate) const UNSAVED_KEEP_DAYS: u64 = 30;
 
-/// Removes the unsaved folders whose `project.json` (or the folder itself, when there is
+/// Removes the unsaved folders whose song (or the folder itself, when there is
 /// none) is older than 30 days; returns how many.
 pub(crate) fn prune_old_unsaved_projects() -> usize {
     let Some(root) = unsaved_root() else {
@@ -819,11 +817,9 @@ pub(crate) fn prune_old_unsaved_projects() -> usize {
     let mut removed = 0;
     for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
         let path = entry.path();
-        let modified = std::fs::metadata(path.join("project.json"))
-            .or_else(|_| std::fs::metadata(&path))
-            .and_then(|m| m.modified());
+        let modified = crate::project::pieces::last_saved(&path)
+            .or_else(|| std::fs::metadata(&path).ok()?.modified().ok());
         let old = modified
-            .ok()
             .and_then(|m| m.elapsed().ok())
             .is_some_and(|age| age > limit);
         if old && std::fs::remove_dir_all(&path).is_ok() {
@@ -1025,7 +1021,7 @@ static SETTINGS_CACHE: LazyLock<Mutex<PolledCache<Result<SettingsFile, String>>>
     LazyLock::new(Default::default);
 
 /// The whole "Recent" list with the unsaved folders' orphans, keyed by the settings file and
-/// watching it, the unsaved root and every listed project's `project.json`.
+/// watching it, the unsaved root and every listed project's `song.json`.
 static RECENT_CACHE: LazyLock<Mutex<PolledCache<Vec<RecentProject>>>> =
     LazyLock::new(Default::default);
 
@@ -1540,13 +1536,17 @@ pub(crate) fn load_recent_projects(current_unsaved: Option<&Path>) -> Vec<Recent
 }
 
 /// What the "Recent" list is built from: the settings file, the unsaved root and each listed
-/// project's `project.json`.
+/// project's `song.json`.
 fn recent_watch_list(settings: &Path) -> Vec<PathBuf> {
     let listed = read_settings_or_default().recent_projects;
     [settings.to_path_buf()]
         .into_iter()
         .chain(unsaved_root())
-        .chain(listed.iter().map(|p| Path::new(p).join("project.json")))
+        .chain(
+            listed
+                .iter()
+                .map(|p| Path::new(p).join(crate::project::pieces::SONG_FILE)),
+        )
         .collect()
 }
 
@@ -1562,9 +1562,7 @@ fn recent_with_orphans() -> Vec<RecentProject> {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| path.display().to_string());
-            let last_saved = std::fs::metadata(path.join("project.json"))
-                .and_then(|m| m.modified())
-                .ok();
+            let last_saved = crate::project::pieces::last_saved(&path);
             RecentProject {
                 path,
                 name,
@@ -2575,7 +2573,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("project.json"), "{}").unwrap();
+        std::fs::write(dir.join("song.json"), "{}").unwrap();
         dir
     }
 
@@ -2717,11 +2715,11 @@ mod tests {
         with_temp_config_home(|| {
             let project = settings_dir().unwrap().join("a_project");
             std::fs::create_dir_all(&project).unwrap();
-            std::fs::write(project.join("project.json"), "{}").unwrap();
+            std::fs::write(project.join("song.json"), "{}").unwrap();
             remember_recent_project(&project).unwrap();
             assert!(load_recent_projects(None)[0].last_saved.is_some());
             // Frames with the menu open do not stat the project again ...
-            std::fs::remove_file(project.join("project.json")).unwrap();
+            std::fs::remove_file(project.join("song.json")).unwrap();
             for _ in 0..20 {
                 assert!(load_recent_projects(None)[0].last_saved.is_some());
             }

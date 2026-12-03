@@ -141,14 +141,13 @@ fn the_saved_flag_is_applied_after_the_plugin_state() {
         let dir = empty_dir("flag_after_state");
         app.save_project_as(dir.clone()).expect("save");
         // The state says off; flip only the flag in the file.
-        let file = dir.join("project.json");
-        let text = std::fs::read_to_string(&file).unwrap();
+        let text = crate::project::read_text(&dir);
         assert_eq!(text.matches("\"bypassed\": false").count(), 1, "{text}");
-        std::fs::write(
-            &file,
-            text.replace("\"bypassed\": false", "\"bypassed\": true"),
-        )
-        .unwrap();
+        crate::project::write_json(
+            &dir,
+            &serde_json::from_str(&text.replace("\"bypassed\": false", "\"bypassed\": true"))
+                .unwrap(),
+        );
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(dir.clone()).expect("open");

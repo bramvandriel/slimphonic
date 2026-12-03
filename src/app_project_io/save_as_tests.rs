@@ -1,4 +1,5 @@
 use super::*;
+use crate::project::pieces::is_project_dir;
 use crate::InstrumentKind;
 use eframe::egui;
 
@@ -122,14 +123,12 @@ fn a_chain_switched_off_stays_off_across_save_and_reload() {
         assert!(reopened.tracks[on].track.effects.is_enabled());
         assert!(!reopened.audio.as_ref().unwrap().master_effects.is_enabled());
 
-        let path = dir.join("project.json");
-        let mut json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        json.as_object_mut().unwrap().remove("master_effects_off");
-        for track in json["tracks"].as_array_mut().unwrap() {
-            track.as_object_mut().unwrap().remove("effects_off");
-        }
-        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        crate::project::edit_json(&dir, |json| {
+            json.as_object_mut().unwrap().remove("master_effects_off");
+            for track in json["tracks"].as_array_mut().unwrap() {
+                track.as_object_mut().unwrap().remove("effects_off");
+            }
+        });
         let mut old = on_fake();
         old.open_project(dir.clone())
             .expect("open without the fields");
@@ -321,30 +320,32 @@ fn a_compressor_without_a_source_opens_with_its_sidechain_param_off() {
         app.save_project_as(dir.clone()).expect("save as");
         // As an older Compressor's project reads: its state refused
         // (here: gone), its params saying Sidechain on.
-        let file = dir.join("project.json");
-        let mut json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        fn edit(v: &mut serde_json::Value, edited: &mut usize) {
-            if let Some(plugin) = v.get_mut("plugin").filter(|p| p.get("params").is_some()) {
-                plugin["state_path"] = serde_json::Value::Null;
-                let params = plugin["params"].as_array_mut().unwrap();
-                for p in params.iter_mut() {
-                    if p[0] == "Sidechain" {
-                        p[1] = serde_json::json!(1.0);
-                        *edited += 1;
+        crate::project::edit_json(&dir, |json| {
+            fn edit(v: &mut serde_json::Value, edited: &mut usize) {
+                if let Some(plugin) = v.get_mut("plugin").filter(|p| p.get("params").is_some()) {
+                    plugin["state_path"] = serde_json::Value::Null;
+                    let params = plugin["params"].as_array_mut().unwrap();
+                    for p in params.iter_mut() {
+                        if p[0] == "Sidechain" {
+                            p[1] = serde_json::json!(1.0);
+                            *edited += 1;
+                        }
                     }
                 }
+                match v {
+                    serde_json::Value::Object(map) => {
+                        map.values_mut().for_each(|c| edit(c, edited))
+                    }
+                    serde_json::Value::Array(items) => {
+                        items.iter_mut().for_each(|c| edit(c, edited))
+                    }
+                    _ => {}
+                }
             }
-            match v {
-                serde_json::Value::Object(map) => map.values_mut().for_each(|c| edit(c, edited)),
-                serde_json::Value::Array(items) => items.iter_mut().for_each(|c| edit(c, edited)),
-                _ => {}
-            }
-        }
-        let mut edited = 0;
-        edit(&mut json, &mut edited);
-        assert_eq!(edited, 1, "the Compressor's saved Sidechain param");
-        std::fs::write(&file, serde_json::to_string(&json).unwrap()).unwrap();
+            let mut edited = 0;
+            edit(json, &mut edited);
+            assert_eq!(edited, 1, "the Compressor's saved Sidechain param");
+        });
 
         let mut reopened = on_fake();
         reopened.open_project(dir.clone()).expect("open");
@@ -705,7 +706,7 @@ fn orphaned_unsaved_folders_are_listed_in_recent_and_old_ones_pruned() {
         let make = |name: &str, age_days: u64| {
             let dir = root.join(name);
             std::fs::create_dir_all(&dir).unwrap();
-            let file = std::fs::File::create(dir.join("project.json")).unwrap();
+            let file = std::fs::File::create(dir.join("song.json")).unwrap();
             let age = std::time::Duration::from_secs(age_days * 86_400);
             file.set_modified(std::time::SystemTime::now() - age)
                 .unwrap();
@@ -722,7 +723,7 @@ fn orphaned_unsaved_folders_are_listed_in_recent_and_old_ones_pruned() {
             .unwrap();
         let own = app.save.home.dir().to_path_buf();
         std::fs::create_dir_all(&own).unwrap();
-        std::fs::write(own.join("project.json"), "{}").unwrap();
+        std::fs::write(own.join("song.json"), "{}").unwrap();
 
         let listed = crate::settings::load_recent_projects(Some(&own));
         let names: Vec<_> = listed.iter().map(|p| p.name.as_str()).collect();
@@ -807,7 +808,7 @@ fn the_project_file_has_no_velocity_centre() {
         let (_app, dir) = saved_with_performance("performance_no_centre", |clip| {
             clip.performance.velocity.range = 0.5;
         });
-        let text = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        let text = crate::project::read_text(&dir.0);
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             json["midi_library"][0]["performance"]["velocity"],
@@ -823,7 +824,7 @@ fn a_new_clips_performance_writes_no_block() {
         let file = project::read(&dir.0).unwrap();
         assert!(file.midi_library[0].performance.is_none());
         assert!(!file.midi_library[0].skips_midi_effects);
-        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        let json = crate::project::read_text(&dir.0);
         assert!(!json.contains("\"performance\"") && !json.contains("skips_midi_effects"));
         let (back, _) = reopened(&dir);
         assert_eq!(
@@ -887,7 +888,7 @@ fn the_flag_is_saved_only_when_true() {
         let file = project::read(&dir.0).unwrap();
         assert!(file.midi_library[0].performance.is_none());
         assert!(file.midi_library[0].skips_midi_effects);
-        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        let json = crate::project::read_text(&dir.0);
         assert!(json.contains("\"skips_midi_effects\": true"), "{json}");
         let (back, msg) = reopened(&dir);
         assert!(!msg.contains("issues"), "a clean load: {msg:?}");
@@ -895,7 +896,7 @@ fn the_flag_is_saved_only_when_true() {
     });
     crate::settings::with_temp_config_home(|| {
         let (_app, dir) = saved_with_performance("flag_false", |_| {});
-        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        let json = crate::project::read_text(&dir.0);
         assert!(!json.contains("skips_midi_effects"), "false is not written");
         let (back, _) = reopened(&dir);
         assert!(!back.midi_library[0].skips_midi_effects);
@@ -908,7 +909,7 @@ fn the_pianos_scale_tab_is_saved_only_when_it_is_the_scale_tab() {
         let (_app, dir) = saved_with_performance("pitch_view_scale", |clip| {
             clip.pitch_view = crate::midi_clip::PitchView::Scale;
         });
-        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        let json = crate::project::read_text(&dir.0);
         assert!(json.contains("\"pitch_view\": \"scale\""), "{json}");
         let (back, msg) = reopened(&dir);
         assert!(!msg.contains("issues"), "a clean load: {msg:?}");
@@ -919,7 +920,7 @@ fn the_pianos_scale_tab_is_saved_only_when_it_is_the_scale_tab() {
     });
     crate::settings::with_temp_config_home(|| {
         let (_app, dir) = saved_with_performance("pitch_view_piano", |_| {});
-        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        let json = crate::project::read_text(&dir.0);
         assert!(!json.contains("\"pitch_view\""), "Piano is not written");
         let (back, _) = reopened(&dir);
         assert_eq!(
@@ -951,7 +952,7 @@ fn enabled_is_saved_only_when_false() {
         let (_app, dir) = saved_with_performance("enabled_true", |clip| {
             clip.performance.velocity.offset = 5;
         });
-        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        let json = crate::project::read_text(&dir.0);
         assert!(
             json.contains("\"performance\"") && !json.contains("\"enabled\""),
             "{json}"
@@ -964,7 +965,7 @@ fn enabled_is_saved_only_when_false() {
         let (_app, dir) = saved_with_performance("enabled_false", |clip| {
             clip.performance.enabled = false;
         });
-        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        let json = crate::project::read_text(&dir.0);
         assert!(json.contains("\"enabled\": false"), "{json}");
         let (back, _) = reopened(&dir);
         assert!(!back.midi_library[0].performance.enabled);
@@ -977,7 +978,7 @@ fn the_project_file_has_no_midi_effects_string() {
         let (_app, dir) = saved_with_performance("no_midi_effects_string", |clip| {
             clip.skips_midi_effects = true;
         });
-        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        let json = crate::project::read_text(&dir.0);
         assert!(
             !json.contains("\"midi_effects\": \"") && !json.contains("bypass"),
             "{json}"
@@ -1104,7 +1105,7 @@ fn strum_values_survive_save_and_reopen_and_out_of_range_or_unknown_ones_warn_an
             back.midi_library[0].performance,
             app.midi_library[0].performance
         );
-        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        let json = crate::project::read_text(&dir.0);
         assert!(json.contains("\"alternate\""), "saved by its id");
 
         let mut file = project::read(&dir.0).unwrap();
@@ -1151,7 +1152,7 @@ fn arp_values_survive_save_and_reopen_and_an_unknown_pattern_or_a_rate_off_the_g
             back.midi_library[0].performance,
             app.midi_library[0].performance
         );
-        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        let json = crate::project::read_text(&dir.0);
         assert!(json.contains("\"octave_bass\""), "saved by its id");
 
         let mut file = project::read(&dir.0).unwrap();
@@ -1259,7 +1260,7 @@ fn an_absent_pattern_round_trips() {
                 (back.arp.pattern, back.strum.direction),
                 (pattern, direction)
             );
-            let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+            let json = crate::project::read_text(&dir.0);
             assert_eq!(json.contains("\"pattern\""), pattern.is_some(), "{name}");
             assert_eq!(
                 json.contains("\"direction\""),
@@ -1283,7 +1284,7 @@ fn the_project_file_has_no_section_enabled_keys() {
             p.velocity.offset = 5;
             p.chance.chance = 50;
         });
-        let json = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        let json = crate::project::read_text(&dir.0);
         let file: serde_json::Value = serde_json::from_str(&json).unwrap();
         let performance = &file["midi_library"][0]["performance"];
         assert!(

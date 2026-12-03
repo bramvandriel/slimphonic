@@ -42,10 +42,9 @@ fn tick(app: &mut SlimphonicApp, secs: f64) {
     app.autosave_tick(pair);
 }
 
-fn revision(rig: &TestDir) -> u64 {
-    project::read(rig.path())
-        .expect("project.json reads")
-        .revision
+/// How many writes this session has made (the song file carries no count).
+fn revision(app: &SlimphonicApp) -> u64 {
+    app.save.autosave.revision
 }
 
 /// Moves the first control of track 0 away from where it is and returns the new value.
@@ -79,15 +78,15 @@ fn one_change_while_playing_writes_once() {
         let mut app = saved_synth(&rig);
         app.begin_playing();
         assert!(app.audio.as_ref().unwrap().is_playing());
-        let before = revision(&rig);
+        let before = revision(&app);
         nudge_first_control(&app);
         tick(&mut app, 10.0);
         tick(&mut app, 14.0);
-        assert_eq!(revision(&rig), before, "not before the quiet time");
+        assert_eq!(revision(&app), before, "not before the quiet time");
         tick(&mut app, 15.5);
-        assert_eq!(revision(&rig), before + 1);
+        assert_eq!(revision(&app), before + 1);
         tick(&mut app, 100.0);
-        assert_eq!(revision(&rig), before + 1, "one change is one write");
+        assert_eq!(revision(&app), before + 1, "one change is one write");
     });
 }
 
@@ -134,7 +133,7 @@ fn the_full_write_after_a_stop_fetches_state() {
         nudge_first_control(&app);
         tick(&mut app, 10.0);
         tick(&mut app, 16.0);
-        let written = revision(&rig);
+        let written = revision(&app);
         app.stop_all();
         assert!(!app.audio.as_ref().unwrap().is_playing());
         let asked = state_fetches();
@@ -144,7 +143,7 @@ fn the_full_write_after_a_stop_fetches_state() {
             state_fetches() > asked,
             "the stop's Full write asked the plugin"
         );
-        assert_eq!(revision(&rig), written + 1);
+        assert_eq!(revision(&app), written + 1);
         assert!(
             !app.differs_from_saved(),
             "a Full write is what the asterisk follows"
@@ -205,14 +204,14 @@ fn the_revision_increments_per_write() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("revision");
         let mut app = saved_synth(&rig);
-        let first = revision(&rig);
+        let first = revision(&app);
         app.save_project(SaveTier::Full).expect("full");
         app.save_project(SaveTier::Model).expect("model");
         app.save_project(SaveTier::Manual).expect("manual");
-        assert_eq!(revision(&rig), first + 3);
+        assert_eq!(revision(&app), first + 3);
         let mut reopened = app_on_fake();
         reopened.open_project(rig.to_path_buf()).expect("open");
-        assert_eq!(reopened.save.autosave.revision, first + 3);
+        assert_eq!(reopened.save.autosave.revision, 0, "a count per session");
     });
 }
 
@@ -251,8 +250,7 @@ fn a_model_write_right_after_open_keeps_the_loaded_state_paths() {
             .expect("first save");
         drop(first);
         let named = || {
-            std::fs::read_to_string(rig.join("project.json"))
-                .unwrap()
+            crate::project::read_text(&rig)
                 .matches("\"state_path\": \"plugins/")
                 .count()
         };

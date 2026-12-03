@@ -86,7 +86,7 @@ fn ids_hierarchy_and_routes_round_trip_by_id_after_a_reorder() {
 
         let file = project::read(&dir).expect("read back");
         let file_ids: Vec<u64> = file.tracks.iter().map(|t| t.id).collect();
-        assert_eq!(file_ids, saved_ids, "project.json stores each track's id");
+        assert_eq!(file_ids, saved_ids, "the song stores each track's id");
 
         // A fresh session keeps the saved ids.
         let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -311,25 +311,27 @@ fn a_link_to_a_missing_track_is_reported() {
 }
 
 #[test]
-fn a_duplicate_track_id_gets_a_fresh_one_and_is_reported() {
+fn a_track_folder_holding_another_tracks_id_is_left_out_and_reported() {
     crate::settings::with_temp_config_home(|| {
         let mut app = app_with_hierarchy();
         let dir = temp_project_dir("duplicate");
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        // Verb (first in the file) takes the linked track's id.
-        let mut file = project::read(&dir).expect("read back");
-        let auto_id = file.tracks[2].id;
-        file.tracks[0].id = auto_id;
-        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
+        // Two track folders can no more hold one id than two files can have one name: the
+        // second one holds the first's pieces, which name an id that is not its own.
+        project::copy_one_track_folder_over_another(&dir);
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");
         let ids: std::collections::HashSet<u64> = reloaded.tracks.iter().map(|t| t.id).collect();
-        assert_eq!(ids.len(), 3, "every track has its own id");
+        assert_eq!(
+            ids.len(),
+            reloaded.tracks.len(),
+            "every track has its own id"
+        );
         let msg = reloaded.status.text().unwrap_or_default().to_string();
-        assert!(msg.contains("already taken"), "{msg}");
+        assert!(msg.contains("holds the id"), "{msg}");
         assert_eq!(check_invariants(&reloaded.tracks), Ok(()));
 
         std::fs::remove_dir_all(&dir).ok();

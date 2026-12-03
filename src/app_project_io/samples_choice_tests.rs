@@ -62,7 +62,7 @@ fn sample_files(dir: &Path) -> usize {
 }
 
 fn json(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join("project.json")).unwrap()
+    crate::project::read_text(dir)
 }
 
 #[test]
@@ -83,15 +83,19 @@ fn a_new_project_leaves_its_samples_where_they_are_and_says_how_many() {
             .iter()
             .any(|r| r.path == rig.project()));
         let mut second = app.sample_library[0].clone();
+        second.id = crate::app_state::new_id();
         second.path = rig.0.join("outside/snare.wav");
         std::fs::write(&second.path, b"RIFF").unwrap();
         app.sample_library.push(second);
         save_job(&mut app);
-        assert!(app
-            .status
-            .text()
-            .unwrap()
-            .starts_with("2 samples stay outside"));
+        assert!(
+            app.status
+                .text()
+                .unwrap()
+                .starts_with("2 samples stay outside"),
+            "{:?}",
+            app.status.text()
+        );
         app.remove_session_marker();
     });
 }
@@ -125,8 +129,11 @@ fn the_choice_round_trips_and_a_file_without_it_does_not_open() {
             reopened.open_project(rig.project()).expect("opens");
             assert_eq!(reopened.save.samples, choice);
 
-            let stripped = json(&rig.project()).replace("samples_choice", "other_field");
-            std::fs::write(rig.project().join("project.json"), stripped).unwrap();
+            let song = rig.project().join("song.json");
+            let stripped = std::fs::read_to_string(&song)
+                .unwrap()
+                .replace("samples_choice", "other_field");
+            std::fs::write(&song, stripped).unwrap();
             let err = reopened.open_project(rig.project()).unwrap_err();
             assert!(err.contains("samples_choice"), "{err}");
             app.remove_session_marker();

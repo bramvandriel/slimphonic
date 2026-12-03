@@ -323,15 +323,13 @@ fn a_track_input_round_trips_through_the_project_file_and_a_missing_source_is_a_
     drop(app);
 
     // A hand-edited file whose source track does not exist.
-    let file = dir.0.join("project.json");
-    let mut json: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    for track in json["tracks"].as_array_mut().unwrap() {
-        if track["audio_input"]["kind"] == "Track" {
-            track["audio_input"]["source_track_id"] = 9999.into();
+    crate::project::edit_json(&dir.0, |json| {
+        for track in json["tracks"].as_array_mut().unwrap() {
+            if track["audio_input"]["kind"] == "Track" {
+                track["audio_input"]["source_track_id"] = 9999.into();
+            }
         }
-    }
-    std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+    });
     let (app, _driver) = reopen(&dir.0);
     let loaded_rec = app
         .tracks

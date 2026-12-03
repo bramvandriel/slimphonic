@@ -144,7 +144,7 @@ fn a_symlink_in_the_staging_folder_is_never_followed_out_of_it() {
 fn unsaved_folder(root: &Path, name: &str, json: &str) -> PathBuf {
     let folder = root.join(name);
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("project.json"), json).unwrap();
+    std::fs::write(folder.join("song.json"), json).unwrap();
     folder
 }
 

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -31,6 +32,15 @@ pub const FORMAT_VERSION: u32 = 1;
 /// The piece names inside a song folder.
 pub const SONG_FILE: &str = "song.json";
 pub const MASTER_FILE: &str = "master/master.json";
+/// The per-machine part, one file until the side file keyed by project id replaces it.
+pub const MACHINE_FILE: &str = "machine.json";
+/// What an older Slimphonic wrote: its presence without a `song.json` is a refused folder.
+pub const OLD_PROJECT_FILE: &str = "project.json";
+
+/// Whether `dir` holds a saved song: the one "is this a project" check.
+pub fn is_project_dir(dir: &Path) -> bool {
+    dir.join(SONG_FILE).is_file()
+}
 
 pub fn sound_file(track_id: u64) -> String {
     format!("tracks/{track_id}/sound.json")
@@ -76,6 +86,10 @@ pub struct Master {
 #[derive(Serialize, Deserialize)]
 pub struct Sound {
     pub id: u64,
+    /// A tombstone: the track was deleted. The file stays, an absent one cannot be told
+    /// from one that has not arrived (plan section 4).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
     pub kind: String,
     pub instrument: InstrumentData,
     pub effects: Vec<EffectSlotData>,
@@ -100,6 +114,9 @@ pub struct Sound {
 #[derive(Serialize, Deserialize)]
 pub struct Lane {
     pub id: u64,
+    /// A tombstone, as `Sound::deleted`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
     pub name: String,
     pub color: Option<String>,
     pub parent_id: Option<u64>,
@@ -126,6 +143,9 @@ pub enum ClipBody {
 /// libraries in stored order and ids are random, so the order is saved like a Lane's).
 #[derive(Serialize, Deserialize)]
 pub struct Clip {
+    /// A tombstone, as `Sound::deleted`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
     /// The same string key as `Lane::order`, from the clip's position in its library.
     pub order: String,
     pub body: ClipBody,
@@ -142,6 +162,7 @@ impl Clip {
 }
 
 /// What stays on this machine and never travels in the song folder (the side file, B4).
+#[derive(Serialize, Deserialize)]
 pub struct Machine {
     pub grid_division: u32,
     pub snap_enabled: bool,
@@ -154,12 +175,14 @@ pub struct Machine {
     pub tracks: Vec<TrackMachine>,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct TempoRowView {
     pub shown: bool,
     pub height: TrackHeightData,
 }
 
 /// One track's per-machine fields.
+#[derive(Serialize, Deserialize)]
 pub struct TrackMachine {
     pub id: u64,
     pub midi_claims: Vec<MidiClaimData>,
@@ -173,6 +196,22 @@ pub struct TrackMachine {
     pub frozen: Option<FrozenData>,
     pub hardware_port: Option<PortPickData>,
     pub audio_input_bound: Option<AudioInputData>,
+}
+
+impl Default for Machine {
+    /// A machine that has never opened the song.
+    fn default() -> Self {
+        Machine {
+            grid_division: crate::DEFAULT_GRID_DIVISION,
+            snap_enabled: true,
+            count_in: CountInData::default(),
+            follow: super::default_follow(),
+            loop_range: None,
+            links: Vec::new(),
+            tempo_row: None,
+            tracks: Vec::new(),
+        }
+    }
 }
 
 /// A whole song cut into pieces. A track exists when its Sound and its Lane both do.
@@ -201,7 +240,6 @@ fn standard_height() -> TrackHeightData {
 pub fn split(file: ProjectFile, project_id: u64) -> Result<Pieces, String> {
     let ProjectFile {
         daw_version: _,
-        revision: _,
         project_name,
         tempo_bpm,
         time_sig_num,
@@ -228,6 +266,7 @@ pub fn split(file: ProjectFile, project_id: u64) -> Result<Pieces, String> {
     } = file;
 
     let placed = |index: usize, body: ClipBody| Clip {
+        deleted: false,
         order: order_key(index),
         body,
     };
@@ -315,6 +354,7 @@ pub fn split(file: ProjectFile, project_id: u64) -> Result<Pieces, String> {
         };
         sounds.push(Sound {
             id,
+            deleted: false,
             kind,
             instrument,
             effects,
@@ -334,6 +374,7 @@ pub fn split(file: ProjectFile, project_id: u64) -> Result<Pieces, String> {
         });
         lanes.push(Lane {
             id,
+            deleted: false,
             name,
             color,
             parent_id,
@@ -397,7 +438,7 @@ pub fn split(file: ProjectFile, project_id: u64) -> Result<Pieces, String> {
     })
 }
 
-/// Puts the pieces back together. Tracks come out in Lane order (key, then id); a Sound or a
+/// Puts the pieces back together. A tombstoned piece is skipped. Tracks come out in Lane order (key, then id); a Sound or a
 /// Lane without its other half makes no track (the half may still be arriving). Each library
 /// comes out in its clips' order keys (ties by id). A second Sound, Lane or Clip piece with an
 /// id already seen is dropped with one warning (tempo clips in the Song count as Clip pieces).
@@ -455,8 +496,12 @@ pub fn join(pieces: Pieces, warnings: &mut LoadWarnings) -> ProjectFile {
         let Some(sound) = sounds.remove(&lane.id) else {
             continue;
         };
+        if lane.deleted || sound.deleted {
+            continue;
+        }
         let Lane {
             id,
+            deleted: _,
             name,
             color,
             parent_id,
@@ -469,6 +514,7 @@ pub fn join(pieces: Pieces, warnings: &mut LoadWarnings) -> ProjectFile {
         } = lane;
         let Sound {
             id: _,
+            deleted: _,
             kind,
             instrument,
             effects,
@@ -567,6 +613,7 @@ pub fn join(pieces: Pieces, warnings: &mut LoadWarnings) -> ProjectFile {
         "Clip",
         warnings,
     );
+    clips.retain(|c| !c.deleted);
     clips.sort_by(|a, b| (&a.order, a.id()).cmp(&(&b.order, b.id())));
     for Clip { body, .. } in clips {
         match body {
@@ -590,7 +637,6 @@ pub fn join(pieces: Pieces, warnings: &mut LoadWarnings) -> ProjectFile {
 
     ProjectFile {
         daw_version: DAW_VERSION.to_string(),
-        revision: 0,
         project_name,
         tempo_bpm,
         time_sig_num,
@@ -636,7 +682,9 @@ pub fn encode<T: Serialize>(
     serde_json::to_vec_pretty(&Envelope { manifest, piece }).map_err(|e| e.to_string())
 }
 
-/// The piece's hash: SHA-256 of its file's bytes, lower-case hex.
+/// The piece's hash: SHA-256 of its file's bytes, lower-case hex. No save names a companion
+/// file by content yet (the manifests are empty), so only the tests ask for it.
+#[cfg(test)]
 pub fn piece_hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -788,7 +836,7 @@ fn entries(dir: &Path, warnings: &mut LoadWarnings) -> Vec<String> {
 const MAX_PIECE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A piece file's bytes, or `None` with one warning when it is over [`MAX_PIECE_BYTES`].
-fn read_piece(path: &Path, warnings: &mut LoadWarnings) -> Option<Vec<u8>> {
+pub fn read_piece(path: &Path, warnings: &mut LoadWarnings) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     let read =
@@ -814,26 +862,50 @@ fn is_id(name: &str) -> bool {
     name.parse::<u64>().is_ok_and(|id| id.to_string() == name)
 }
 
-/// Every file of the song in `dir`, relative to it and sorted: the pieces, the companion files
-/// their manifests name that exist, and the write-once files in `samples/`. Locks, people,
-/// versions and anything else are not the song's. The package, versions, Clean Up and
-/// Save As all ask this one list.
-pub fn song_files(dir: &Path, warnings: &mut LoadWarnings) -> Vec<PathBuf> {
-    let mut pieces = vec![SONG_FILE.to_string(), MASTER_FILE.to_string()];
+/// One piece file of a song, by what it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PieceName {
+    Song,
+    Master,
+    Machine,
+    Sound(u64),
+    Lane(u64),
+    Clip(u64),
+}
+
+impl PieceName {
+    /// The file's name relative to the song folder.
+    pub fn file(self) -> String {
+        match self {
+            PieceName::Song => SONG_FILE.to_string(),
+            PieceName::Master => MASTER_FILE.to_string(),
+            PieceName::Machine => MACHINE_FILE.to_string(),
+            PieceName::Sound(id) => sound_file(id),
+            PieceName::Lane(id) => lane_file(id),
+            PieceName::Clip(id) => clip_file(id),
+        }
+    }
+}
+
+/// The piece files present in `dir`, sorted by name, found by listing its folders (an id comes
+/// from a folder or file name, a name that is no id is not a piece). A file or folder that is
+/// a link, or not what it should be, is skipped with one warning; the one walk of a song's
+/// folders, for load, Save's tombstones and `song_files`.
+pub fn piece_names(dir: &Path, warnings: &mut LoadWarnings) -> Vec<PieceName> {
+    let mut names = vec![PieceName::Song, PieceName::Master, PieceName::Machine];
     for track in entries(&dir.join("tracks"), warnings) {
-        if is_id(&track) {
-            pieces.push(format!("tracks/{track}/sound.json"));
-            pieces.push(format!("tracks/{track}/lane.json"));
+        if let Some(id) = track.parse().ok().filter(|_| is_id(&track)) {
+            names.push(PieceName::Sound(id));
+            names.push(PieceName::Lane(id));
         }
     }
     for name in entries(&dir.join("clips"), warnings) {
-        if name.strip_suffix(".json").is_some_and(is_id) {
-            pieces.push(format!("clips/{name}"));
+        if let Some(id) = name.strip_suffix(".json").filter(|n| is_id(n)) {
+            names.push(PieceName::Clip(id.parse().unwrap_or_default()));
         }
     }
-    let mut files = Vec::new();
-    for piece in pieces {
-        let path = dir.join(&piece);
+    names.retain(|name| {
+        let path = dir.join(name.file());
         let folder = path.parent().unwrap_or(dir);
         let linked = folder != dir && std::fs::symlink_metadata(folder).is_ok_and(|m| !m.is_dir());
         if linked {
@@ -841,12 +913,35 @@ pub fn song_files(dir: &Path, warnings: &mut LoadWarnings) -> Vec<PathBuf> {
                 "{}: not a folder of its own, skipped",
                 folder.display()
             ));
-            continue;
+            return false;
         }
-        if !is_real(&path, false, warnings) {
-            continue;
-        }
-        if let Some(bytes) = read_piece(&path, warnings) {
+        is_real(&path, false, warnings)
+    });
+    names
+}
+
+/// When the song in `dir` was last written: the newest modified time of its piece files.
+pub fn last_saved(dir: &Path) -> Option<std::time::SystemTime> {
+    piece_names(dir, &mut LoadWarnings::default())
+        .into_iter()
+        .filter_map(|name| {
+            std::fs::metadata(dir.join(name.file()))
+                .ok()?
+                .modified()
+                .ok()
+        })
+        .max()
+}
+
+/// Every file of the song in `dir`, relative to it and sorted: the pieces, the companion files
+/// their manifests name that exist, and the write-once files in `samples/`. Locks, people,
+/// versions and anything else are not the song's. The package, versions, Clean Up and
+/// Save As all ask this one list.
+pub fn song_files(dir: &Path, warnings: &mut LoadWarnings) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for name in piece_names(dir, warnings) {
+        let piece = name.file();
+        if let Some(bytes) = read_piece(&dir.join(&piece), warnings) {
             if let Some(envelope) = decode::<IgnoredAny>(&piece, &bytes, warnings) {
                 for file in envelope.manifest.keys() {
                     let companion = Path::new(&piece).with_file_name(file);
@@ -867,4 +962,90 @@ pub fn song_files(dir: &Path, warnings: &mut LoadWarnings) -> Vec<PathBuf> {
     files.sort();
     files.dedup();
     files
+}
+
+/// The pieces of the song in `dir`. Refused (`Err`) without a readable Song or Master, or in
+/// a folder an older Slimphonic made; any other damaged piece is skipped with one warning, and
+/// a missing or damaged `machine.json` gives this machine's defaults.
+pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, String> {
+    if !is_project_dir(dir) {
+        return Err(if dir.join(OLD_PROJECT_FILE).is_file() {
+            "made by an older Slimphonic: this version cannot read it".to_string()
+        } else {
+            format!(
+                "{SONG_FILE} can't be read: no such file in {}",
+                dir.display()
+            )
+        });
+    }
+    let (mut song, mut master, mut machine) = (None, None, Machine::default());
+    let (mut sounds, mut lanes, mut clips) = (Vec::new(), Vec::new(), Vec::new());
+    for name in piece_names(dir, warnings) {
+        let file = name.file();
+        let Some(bytes) = read_piece(&dir.join(&file), warnings) else {
+            continue;
+        };
+        match name {
+            PieceName::Song => song = decode_song(&bytes, warnings),
+            PieceName::Master => master = decode::<Master>(&file, &bytes, warnings),
+            PieceName::Machine => {
+                machine = decode::<Machine>(&file, &bytes, warnings)
+                    .map_or_else(Machine::default, |e| e.piece);
+            }
+            PieceName::Sound(id) => sounds.extend(decode_sound(id, &bytes, warnings)),
+            PieceName::Lane(id) => lanes.extend(decode_lane(id, &bytes, warnings)),
+            PieceName::Clip(id) => clips.extend(decode_clip(id, &bytes, warnings)),
+        }
+    }
+    let mut refused = |file: &str| {
+        std::mem::take(warnings)
+            .into_status_message(&format!("{file} cannot be read"))
+            .unwrap_or_else(|| format!("{file} is missing"))
+    };
+    let song = song.ok_or_else(|| refused(SONG_FILE))?;
+    let master = master.ok_or_else(|| refused(MASTER_FILE))?;
+    Ok(Pieces {
+        song: song.piece,
+        master: master.piece,
+        sounds: sounds.into_iter().map(|e| e.piece).collect(),
+        lanes: lanes.into_iter().map(|e| e.piece).collect(),
+        clips: clips.into_iter().map(|e| e.piece).collect(),
+        machine,
+    })
+}
+
+/// Every piece file of `pieces` as (name, bytes), the Song last: a save that stops half-way
+/// leaves the old Song, which still loads. The manifests are empty until companion files are
+/// named by content.
+pub fn encode_all(pieces: &Pieces) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let none = BTreeMap::new;
+    let mut files = Vec::new();
+    for clip in &pieces.clips {
+        files.push((clip_file(clip.id()), encode(clip, none())?));
+    }
+    for sound in &pieces.sounds {
+        files.push((sound_file(sound.id), encode(sound, none())?));
+    }
+    for lane in &pieces.lanes {
+        files.push((lane_file(lane.id), encode(lane, none())?));
+    }
+    files.push((MASTER_FILE.to_string(), encode(&pieces.master, none())?));
+    files.push((MACHINE_FILE.to_string(), encode(&pieces.machine, none())?));
+    files.push((SONG_FILE.to_string(), encode(&pieces.song, none())?));
+    Ok(files)
+}
+
+/// A piece file's bytes as a tombstone (`"deleted": true`, the rest kept), or `None` when it
+/// already is one or is not a piece.
+pub fn tombstone(bytes: &[u8]) -> Option<Vec<u8>> {
+    let Envelope {
+        manifest,
+        mut piece,
+    } = serde_json::from_slice::<Envelope<serde_json::Value>>(bytes).ok()?;
+    let fields = piece.as_object_mut()?;
+    if fields.get("deleted").and_then(|d| d.as_bool()) == Some(true) {
+        return None;
+    }
+    fields.insert("deleted".to_string(), true.into());
+    encode(&piece, manifest).ok()
 }

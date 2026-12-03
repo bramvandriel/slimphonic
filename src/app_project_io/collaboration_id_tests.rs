@@ -168,11 +168,9 @@ fn strip_placement_and_slot_ids(dir: &Dir) {
             _ => {}
         }
     }
-    let path = dir.0.join("project.json");
-    let mut value: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    strip(&mut value);
-    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+    crate::project::edit_json(&dir.0, |value| {
+        strip(value);
+    });
 }
 
 #[test]
@@ -220,25 +218,24 @@ fn a_project_saved_before_placement_and_slot_ids_loads_clean_and_gets_them_at_th
 }
 
 #[test]
-fn two_tracks_with_one_saved_id_load_with_one_warning_and_two_distinct_ids() {
+fn a_track_folder_holding_another_tracks_id_loads_with_one_warning_and_no_second_track() {
     crate::settings::with_temp_config_home(|| {
         let dir = Dir::new("duplicate");
         let mut app = new_app();
         app.add_track(InstrumentKind::Bus);
         app.add_track(InstrumentKind::Bus);
         save(&mut app, &dir);
-        let path = dir.0.join("project.json");
-        let mut value: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let first = value["tracks"][0]["id"].clone();
-        value["tracks"][1]["id"] = first;
-        std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+        crate::project::copy_one_track_folder_over_another(&dir.0);
 
         let mut reopened = new_app();
         open_in(&mut reopened, &dir);
-        assert_ne!(reopened.tracks[0].id, reopened.tracks[1].id);
+        assert_eq!(
+            reopened.tracks.len(),
+            1,
+            "an id is one track, in the pieces"
+        );
         let status = reopened.status.text().unwrap_or_default().to_string();
-        assert_eq!(status.matches("already taken").count(), 1, "{status}");
+        assert_eq!(status.matches("holds the id").count(), 2, "{status}");
     });
 }
 

@@ -1564,6 +1564,15 @@ Letters are chronological. **Done** (`plans/done/`):
 - **E./H. Collaboration** — research only: shared-folder sync with
   ULIDs, per-unit files, advisory lock files and conflict prompts. No
   code.
+- **20261129. Collaboration, stage B (format)** — `project.json` is gone: a song is
+  `song.json`, `master/master.json`, `tracks/<id>/{sound,lane}.json`, `clips/<id>.json`
+  (`project/pieces.rs`), Save writes only the pieces whose bytes changed, Load joins them
+  (a track needs both halves; a deleted one is a `"deleted": true` tombstone; an old
+  `project.json` folder is refused untouched). INTERIM: the per-machine part is one file,
+  `machine.json`, in the song folder until the side file keyed by project id replaces it.
+  Plugin-state, `.mid` and sample names are as before; manifests stay empty (content-named
+  files are the next unit). The project id lives in `SaveState::project_id`. `revision` is no
+  longer saved (autosave counts per session).
 - **20261009. Web plugin catalogue** — the Browser's Web tab: a curated
   catalogue of free plugins, installed into the user's own
   `~/.clap`/`~/.vst3` on their behalf (no root). **We link, never

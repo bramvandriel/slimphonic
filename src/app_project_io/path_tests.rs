@@ -27,10 +27,7 @@ fn opened_with(name: &str, edit: impl FnOnce(&mut Value)) -> (Dir, SlimphonicApp
     let idx = app.add_track(InstrumentKind::Sampler);
     app.add_midi_clip_at(idx, 0.0);
     app.save_project_as(dir.0.clone()).expect("save");
-    let file = dir.0.join("project.json");
-    let mut json: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    edit(&mut json);
-    std::fs::write(&file, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+    crate::project::edit_json(&dir.0, edit);
     let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
     reopened.open_project(dir.0.clone()).expect("opens");
     assert_eq!(reopened.tracks.len(), 1, "the rest of the project opens");
@@ -123,7 +120,7 @@ fn a_refused_path_is_not_written_back_and_the_next_open_is_clean() {
     });
     for tier in [SaveTier::Model, SaveTier::Manual] {
         app.save_project(tier).expect("save");
-        let text = std::fs::read_to_string(dir.0.join("project.json")).unwrap();
+        let text = crate::project::read_text(&dir.0);
         for bad in ["x.wav", "y.wav", "z.clapstate", "\"path\": \"\""] {
             assert!(!text.contains(bad), "{tier:?} wrote {bad}");
         }

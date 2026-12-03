@@ -15,7 +15,7 @@ fn a_save_while_following_writes_the_projects_own_tempo() {
         let rig = TestDir::new("following");
         app.save_project_as(rig.to_path_buf())
             .expect("following save");
-        let json = std::fs::read_to_string(rig.join("project.json")).unwrap();
+        let json = crate::project::read_text(&rig);
         let saved: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(saved["tempo_bpm"], 120.0);
     });

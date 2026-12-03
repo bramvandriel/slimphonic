@@ -131,11 +131,7 @@ fn a_midi_chain_slot_and_its_plugin_state_survive_save_and_reopen_and_a_file_wit
         saved.remove("midi_effects");
         saved.remove("midi_effects_off");
         std::fs::create_dir_all(second.path()).unwrap();
-        std::fs::write(
-            second.path().join("project.json"),
-            serde_json::to_vec_pretty(&file).unwrap(),
-        )
-        .unwrap();
+        crate::project::write_json(second.path(), &file);
         let mut without = SlimphonicApp::new(egui::Context::default(), None, None);
         without
             .open_project(second.path().to_path_buf())

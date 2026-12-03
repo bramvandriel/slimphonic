@@ -114,20 +114,17 @@ fn a_manual_save_waits_one_frame_behind_the_busy_cursor() {
         let ctx = crate::fonts::context();
         let mut app = app_on(&ctx);
         app.open_project(project.0.clone()).expect("opens");
-        let before = std::fs::read(project.0.join("project.json")).unwrap();
+        let before = crate::project::read_text(&project.0);
         app.add_empty_instrument_track();
         let queued = frame(&mut app, &ctx, |app| app.file_save());
         assert_eq!(cursor(&queued), egui::CursorIcon::Wait);
         assert_eq!(
-            std::fs::read(project.0.join("project.json")).unwrap(),
+            crate::project::read_text(&project.0),
             before,
             "nothing is written in the frame that queued the save"
         );
         let ran = frame(&mut app, &ctx, |_| {});
-        assert_ne!(
-            std::fs::read(project.0.join("project.json")).unwrap(),
-            before
-        );
+        assert_ne!(crate::project::read_text(&project.0), before);
         assert_eq!(cursor(&ran), egui::CursorIcon::Default);
         assert!(!app
             .status
@@ -209,7 +206,7 @@ fn an_ordinary_autosave_shows_no_busy_cursor_and_writes_in_its_own_frame() {
         });
         assert_eq!(cursor(&out), egui::CursorIcon::Default);
         assert!(
-            app.save.home.dir().join("project.json").is_file(),
+            app.save.home.dir().join("song.json").is_file(),
             "the autosave wrote at once"
         );
         app.remove_session_marker();

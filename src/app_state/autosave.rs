@@ -1,7 +1,6 @@
 //! What is on disk and when the next automatic write is due: the pair `(edit revision, plugin
 //! hash)` each tier last wrote, the quiet/cap timers, the state files the last Full or Manual
-//! write produced, and the last failure. Memory only, except `revision`, which `project.json`
-//! carries. The scheduler is `app_autosave.rs`; `due` is pure so the tests call it directly.
+//! write produced, and the last failure. Memory only. The scheduler is `app_autosave.rs`; `due` is pure so the tests call it directly.
 
 use std::collections::HashMap;
 
@@ -65,7 +64,7 @@ pub(crate) struct AutosaveState {
     /// The last autosave failure shown; the same message is not shown again until a write
     /// succeeds.
     pub(crate) failed: Option<String>,
-    /// `project.json`'s `revision`: one more per write of any tier.
+    /// One more per successful write of any tier, counted from the open.
     pub(crate) revision: u64,
     /// The session's first write has already kept the project as it was opened.
     pub(crate) versioned_open: bool,

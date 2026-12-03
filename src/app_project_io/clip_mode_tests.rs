@@ -45,11 +45,9 @@ fn app_with_both() -> (SlimphonicApp, u64, u64) {
 }
 
 fn edited_json(dir: &Dir, edit: impl FnOnce(&mut serde_json::Value)) {
-    let path = dir.0.join("project.json");
-    let mut json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    edit(&mut json);
-    std::fs::write(&path, json.to_string()).unwrap();
+    crate::project::edit_json(&dir.0, |json| {
+        edit(json);
+    });
 }
 
 #[test]
@@ -58,9 +56,7 @@ fn domain_and_mode_round_trip_through_the_project_file() {
         let dir = dir("round_trip");
         let (mut app, knob, tempo) = app_with_both();
         app.save_project_as(dir.0.clone()).expect("save");
-        let json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(dir.0.join("project.json")).unwrap())
-                .unwrap();
+        let json: serde_json::Value = crate::project::read_json(&dir.0);
         let lib = json["automation_library"].as_array().unwrap();
         assert!(lib.iter().all(|c| c.get("kind").is_none()));
         let mut reopened = new_app();

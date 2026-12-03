@@ -217,19 +217,17 @@ fn project_with_claim_loads_without_the_device() {
 fn a_saved_keys_or_pads_claim_loads_as_the_whole_device() {
     crate::settings::with_temp_config_home(|| {
         let (dir, _) = saved_project_with_claim("old_half");
-        let path = dir.join("project.json");
-        let mut json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        for track in json["tracks"].as_array_mut().unwrap() {
-            if let Some(claims) = track["midi_claims"].as_array_mut() {
-                for claim in claims.iter_mut() {
-                    claim["half"] = "keys".into();
+        crate::project::edit_json(&dir, |json| {
+            for track in json["tracks"].as_array_mut().unwrap() {
+                if let Some(claims) = track["midi_claims"].as_array_mut() {
+                    for claim in claims.iter_mut() {
+                        claim["half"] = "keys".into();
+                    }
+                    let again = claims.clone();
+                    claims.extend(again);
                 }
-                let again = claims.clone();
-                claims.extend(again);
             }
-        }
-        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        });
         let mut other = SlimphonicApp::new(egui::Context::default(), None, None);
         other.open_project(dir.clone()).expect("opens");
         let track = other.tracks.iter().find(|t| t.name == "A").unwrap();

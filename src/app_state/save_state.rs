@@ -92,10 +92,13 @@ pub(crate) struct SaveState {
     pub(crate) safe_mode: bool,
     /// Plugins kept unloaded by the open in safe mode, for the Status line.
     pub(crate) safe_mode_kept: usize,
-    /// Whether a Save copies outside samples in (`project.json`'s `samples_choice`).
+    /// Whether a Save copies outside samples in (`song.json`'s `samples_choice`).
     pub(crate) samples: crate::project::SamplesChoice,
     /// Sample files the last user's Save left outside the project (the Status line's count).
     pub(crate) left_outside: usize,
+    /// The open song's id (`song.json`): kept by Save, read on open, new for a new song and
+    /// for a Save As into another folder.
+    pub(crate) project_id: u64,
 }
 
 impl SaveState {
@@ -114,6 +117,7 @@ impl SaveState {
             safe_mode_kept: 0,
             samples: crate::settings::load_samples_choice(),
             left_outside: 0,
+            project_id: super::id_counters::new_project_id(),
         }
     }
 }

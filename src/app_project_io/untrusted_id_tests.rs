@@ -31,10 +31,7 @@ fn saved(name: &str, kind: InstrumentKind) -> Dir {
 }
 
 fn edit_json(dir: &Dir, edit: impl FnOnce(&mut Value)) {
-    let file = dir.0.join("project.json");
-    let mut json: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    edit(&mut json);
-    std::fs::write(&file, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+    crate::project::edit_json(&dir.0, edit);
 }
 
 fn refused(dir: &Dir) -> String {

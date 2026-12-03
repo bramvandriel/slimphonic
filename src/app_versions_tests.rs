@@ -54,15 +54,15 @@ fn the_first_autosave_writes_an_opened_version_before_touching_the_file() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("opened");
         let mut app = opened_project(&rig);
-        let before = std::fs::read(rig.join("project.json")).unwrap();
+        let before = std::fs::read(rig.join("song.json")).unwrap();
         app.tempo_bpm = 91.0;
         app.save_project(SaveTier::Full).unwrap();
         let names = version_names(rig.path());
         let opened = ending(&names, "-opened");
         assert_eq!(opened.len(), 1, "{names:?}");
-        let kept = std::fs::read(rig.join("versions").join(&opened[0]).join("project.json"));
+        let kept = std::fs::read(rig.join("versions").join(&opened[0]).join("song.json"));
         assert_eq!(kept.unwrap(), before);
-        assert_ne!(std::fs::read(rig.join("project.json")).unwrap(), before);
+        assert_ne!(std::fs::read(rig.join("song.json")).unwrap(), before);
         app.save_project(SaveTier::Full).unwrap();
         assert_eq!(
             ending(&version_names(rig.path()), "-opened").len(),
@@ -82,11 +82,8 @@ fn a_manual_save_writes_a_manual_version_after() {
         let names = version_names(rig.path());
         let manual = ending(&names, "-manual");
         assert_eq!(manual.len(), 1, "{names:?}");
-        let kept = std::fs::read(rig.join("versions").join(&manual[0]).join("project.json"));
-        assert_eq!(
-            kept.unwrap(),
-            std::fs::read(rig.join("project.json")).unwrap()
-        );
+        let kept = std::fs::read(rig.join("versions").join(&manual[0]).join("song.json"));
+        assert_eq!(kept.unwrap(), std::fs::read(rig.join("song.json")).unwrap());
     });
 }
 
@@ -175,7 +172,7 @@ fn revert_leaves_a_manual_version_of_the_current_state_and_reloads_the_chosen_on
             .filter(|v| v.why == VersionWhy::Manual)
             .collect();
         assert_eq!(manual.len(), 2);
-        let current = std::fs::read_to_string(manual[0].path.join("project.json")).unwrap();
+        let current = std::fs::read_to_string(manual[0].path.join("song.json")).unwrap();
         assert!(
             current.contains("140"),
             "the state before the revert is kept"
@@ -299,11 +296,9 @@ fn revert_refuses_a_version_this_build_cannot_open_and_changes_nothing() {
         app.save_project(SaveTier::Manual).unwrap();
         let chosen = manual_versions(&app).remove(0);
         // A version from before the schema's required `samples_choice`.
-        let path = chosen.path.join("project.json");
-        let mut json: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        json.as_object_mut().unwrap().remove("samples_choice");
-        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        let song = chosen.path.join("song.json");
+        let text = std::fs::read_to_string(&song).unwrap();
+        std::fs::write(&song, text.replace("samples_choice", "other_field")).unwrap();
         app.tempo_bpm = 140.0;
         app.save_project(SaveTier::Full).unwrap();
         let before = folder_bytes(rig.path());
@@ -321,14 +316,14 @@ fn revert_refuses_a_version_this_build_cannot_open_and_changes_nothing() {
 }
 
 #[test]
-fn the_save_after_a_revert_writes_project_json_when_the_disk_differs() {
+fn the_save_after_a_revert_writes_song_json_when_the_disk_differs() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("after_revert");
         let mut app = opened_project(&rig);
         app.save_project(SaveTier::Manual).unwrap();
         let chosen = manual_versions(&app).remove(0);
         app.revert_to(&chosen).unwrap();
-        let json = rig.join("project.json");
+        let json = rig.join("song.json");
         std::fs::write(&json, b"{}").unwrap();
         app.save_project(SaveTier::Full).unwrap();
         assert!(

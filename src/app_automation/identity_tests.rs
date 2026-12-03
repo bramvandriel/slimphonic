@@ -126,12 +126,9 @@ fn reopen(scratch: &Scratch) -> SlimphonicApp {
     app
 }
 
-/// Edits the saved `project.json` in place.
+/// Edits the saved song in place.
 fn edit_json(scratch: &Scratch, edit: impl FnOnce(&mut serde_json::Value)) {
-    let file = scratch.path().join("project.json");
-    let mut value = json(scratch.path());
-    edit(&mut value);
-    std::fs::write(file, serde_json::to_vec(&value).unwrap()).unwrap();
+    crate::project::edit_json(scratch.path(), edit);
 }
 
 fn status(app: &SlimphonicApp) -> String {
@@ -668,11 +665,26 @@ fn the_file_has_no_position_based_fields_and_an_older_form_fails_to_load() {
             "owner": {"owner_kind": "TrackEffect", "track_id": 1, "slot_index": 0},
             "param_index": 2
         });
-        edit_json(&scratch, |j| {
-            j["tracks"][auto]["automation_targets"][0] = old;
-        });
+        // The lane piece that holds the targets, rewritten with the old form in them.
+        for lane in std::fs::read_dir(scratch.path().join("tracks"))
+            .unwrap()
+            .flatten()
+        {
+            let path = lane.path().join("lane.json");
+            let mut piece: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            if let Some(targets) = piece["piece"]["automation_targets"].as_array_mut() {
+                if !targets.is_empty() {
+                    targets[0] = old.clone();
+                    std::fs::write(&path, piece.to_string()).unwrap();
+                }
+            }
+        }
         let mut app = new_app();
-        assert!(app.open_project(scratch.path().to_path_buf()).is_err());
+        // A lane piece in the old form is damaged: its track is left out, with a warning.
+        app.open_project(scratch.path().to_path_buf()).unwrap();
+        assert!(app.tracks.iter().all(|t| t.automation_targets.is_empty()));
+        assert!(status(&app).contains("lane.json"), "{}", status(&app));
     });
 }
 

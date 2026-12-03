@@ -220,7 +220,7 @@ fn a_terminate_request_writes_removes_the_marker_and_closes() {
             let ctx = &ui.ctx().clone();
             app.handle_terminate_request(ctx);
         });
-        let saved = crate::project::read(rig.0.path()).expect("project.json");
+        let saved = crate::project::read(rig.0.path()).expect("the song reads");
         assert_eq!(saved.project_name, "Changed by the last edit");
         assert!(marker_files().is_empty());
         assert!(output.viewport_output[&egui::ViewportId::ROOT]
@@ -259,7 +259,7 @@ fn a_terminate_request_keeps_an_unsaved_folder() {
         app.save.marker.terminate_requested = true;
         app.handle_terminate_request(&egui::Context::default());
         assert!(app.save.home.is_unsaved());
-        assert!(crate::app_project_io::is_project_dir(app.save.home.dir()));
+        assert!(crate::project::pieces::is_project_dir(app.save.home.dir()));
         assert!(marker_files().is_empty());
         let _ = std::fs::remove_dir_all(app.save.home.dir());
     });
