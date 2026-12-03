@@ -125,20 +125,20 @@ fn rich() -> ProjectFile {
         "follow": "smooth", "loop_range": {"start": 4.0, "end": 12.0},
         "master_volume": 90.0, "master_pan": 55.0,
         "midi_library": [
-            {"id": 100, "name": "Bass", "midi_file": "midi/Bass_100.mid",
+            {"id": 150, "name": "Bass", "midi_file": "midi/Bass_150.mid",
              "automation_lanes": [{"target": {"kind": "Cc", "number": 74},
                                    "instances": [{"id": 1, "clip_id": 300, "placement": placement(0.0)}]}],
              "generator": {"kind": "Schrittmacher", "phase": "clip-start", "mode": "pulse",
                            "rows": [schrittmacher_row(36), schrittmacher_row(38)]},
              "note_expressions": [], "skips_midi_effects": true, "pitch_view": "scale"},
-            {"id": 101, "name": "Plain", "midi_file": "midi/Plain_101.mid",
+            {"id": 100, "name": "Plain", "midi_file": "midi/Plain_100.mid",
              "automation_lanes": [], "generator": null}],
         "sample_library": [{"id": 200, "name": "Kick", "color": "#00ff00",
                             "path": "samples/kick.wav", "natural_length_secs": 2.0,
                             "tempo_bpm": 100.0}],
-        "automation_library": [automation_clip(300, "knob", "absolute"),
-                               automation_clip(301, "tempo", "absolute"),
-                               automation_clip(302, "tempo", "add")],
+        "automation_library": [automation_clip(302, "tempo", "add"),
+                               automation_clip(300, "knob", "absolute"),
+                               automation_clip(301, "tempo", "absolute")],
         "tempo_row": {"shown": true, "height": height("collapsed"),
                       "instances": [{"id": 20, "clip_id": 301, "placement": placement(0.0)},
                                     {"id": 21, "clip_id": 302, "placement": placement(16.0)}]},
@@ -436,9 +436,119 @@ fn song_files_lists_every_piece_and_nothing_else() {
         expected.push(format!("tracks/{id}/lane.json"));
         expected.push(format!("tracks/{id}/abc.clapstate"));
     }
-    for id in [100, 101, 200, 300] {
+    for id in [100, 150, 200, 300] {
         expected.push(format!("clips/{id}.json"));
     }
     expected.sort();
     assert_eq!(files, expected);
+}
+
+fn library_ids(file: &ProjectFile) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
+    (
+        file.midi_library.iter().map(|c| c.id).collect(),
+        file.sample_library.iter().map(|c| c.id).collect(),
+        file.automation_library.iter().map(|c| c.id).collect(),
+    )
+}
+
+#[test]
+fn library_order_survives_a_reload() {
+    let mut pieces = split(rich(), 1).unwrap();
+    assert_eq!(
+        library_ids(&rich()),
+        (vec![150, 100], vec![200], vec![302, 300, 301])
+    );
+    // Pieces arrive in any order; the keys decide.
+    pieces.clips.reverse();
+    assert_eq!(library_ids(&joined(pieces)), library_ids(&rich()));
+}
+
+#[test]
+fn a_shared_input_choice_beats_this_machines_bound_device() {
+    let mut pieces = split(rich(), 1).unwrap();
+    assert!(pieces.machine.tracks[0].audio_input_bound.is_some());
+    pieces.sounds[0].audio_input = serde_json::from_value(json!({
+        "kind": "Parent", "channels": {"kind": "Mono", "channel": 0}, "display_name": "In 1"
+    }))
+    .unwrap();
+    let file = joined(pieces);
+    let shared = serde_json::to_value(&file.tracks[0].audio_input).unwrap();
+    assert_eq!(shared["kind"], "Parent");
+    // Without a shared choice this machine's device is restored.
+    let file = joined(split(rich(), 1).unwrap());
+    assert_eq!(
+        serde_json::to_value(&file.tracks[0].audio_input).unwrap()["kind"],
+        "Bound"
+    );
+}
+
+#[test]
+fn a_piece_whose_id_differs_from_its_file_name_is_refused() {
+    let pieces = split(rich(), 1).unwrap();
+    let sound = encode(&pieces.sounds[0], BTreeMap::new()).unwrap();
+    let lane = encode(&pieces.lanes[0], BTreeMap::new()).unwrap();
+    let clip = encode(&pieces.clips[0], BTreeMap::new()).unwrap();
+    let mut warnings = LoadWarnings::default();
+    assert!(decode_sound(10, &sound, &mut warnings).is_some());
+    assert!(decode_lane(10, &lane, &mut warnings).is_some());
+    assert!(decode_clip(pieces.clips[0].id(), &clip, &mut warnings).is_some());
+    for refused in [
+        decode_sound(11, &sound, &mut warnings).is_none(),
+        decode_lane(11, &lane, &mut warnings).is_none(),
+        decode_clip(1, &clip, &mut warnings).is_none(),
+    ] {
+        assert!(refused);
+    }
+    assert_eq!(warnings.into_list().len(), 3);
+}
+
+#[test]
+fn a_repeated_clip_or_lane_id_is_reported() {
+    let mut pieces = split(rich(), 1).unwrap();
+    let clip = serde_json::to_value(&pieces.clips[0]).unwrap();
+    pieces.clips.push(serde_json::from_value(clip).unwrap());
+    // A tempo clip in the Song and a library clip share an id too.
+    let tempo = serde_json::to_value(&pieces.song.tempo_clips[0]).unwrap();
+    pieces.clips.push(serde_json::from_value(tempo).unwrap());
+    let lane = serde_json::to_value(&pieces.lanes[0]).unwrap();
+    pieces.lanes.push(serde_json::from_value(lane).unwrap());
+    let mut warnings = LoadWarnings::default();
+    let file = join(pieces, &mut warnings);
+    assert_eq!(warnings.into_list().len(), 3);
+    assert_eq!(file.tracks.len(), 6);
+    assert_eq!(library_ids(&file), library_ids(&rich()));
+}
+
+#[test]
+fn a_manifest_key_that_is_not_a_plain_name_is_refused() {
+    for key in [".", "a/b"] {
+        let bytes = encode(
+            &split(rich(), 1).unwrap().master,
+            BTreeMap::from([(key.to_string(), piece_hash(b"x"))]),
+        )
+        .unwrap();
+        let mut warnings = LoadWarnings::default();
+        assert!(
+            decode::<Master>(MASTER_FILE, &bytes, &mut warnings).is_none(),
+            "{key}"
+        );
+        assert_eq!(warnings.into_list().len(), 1, "{key}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn song_files_skips_a_symlink() {
+    let dir = TestDir::new("song_files_link");
+    let outside = TestDir::new("song_files_outside");
+    std::fs::write(outside.join("song.json"), b"{}").unwrap();
+    std::fs::write(outside.join("secret.wav"), b"x").unwrap();
+    std::os::unix::fs::symlink(outside.join("song.json"), dir.join("song.json")).unwrap();
+    std::fs::create_dir_all(dir.join("samples")).unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.wav"), dir.join("samples/a.wav")).unwrap();
+    std::fs::write(dir.join("samples/b.wav"), b"x").unwrap();
+    let mut warnings = LoadWarnings::default();
+    let files = song_files(dir.path(), &mut warnings);
+    assert_eq!(files, vec![std::path::PathBuf::from("samples/b.wav")]);
+    assert_eq!(warnings.into_list().len(), 2);
 }

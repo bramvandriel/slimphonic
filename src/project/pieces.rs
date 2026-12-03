@@ -60,7 +60,7 @@ pub struct Song {
     /// The tempo row's placements (its height and whether it is shown are per machine).
     pub tempo_instances: Vec<AutomationInstanceData>,
     /// The automation clips of the tempo domain: they belong to the song, not to a lane.
-    pub tempo_clips: Vec<AutomationLibraryData>,
+    pub tempo_clips: Vec<Clip>,
 }
 
 /// The Master bus's chain and strip.
@@ -113,21 +113,30 @@ pub struct Lane {
     pub automation_instances: Vec<AutomationInstanceData>,
 }
 
-/// One library clip.
+/// One library clip's content.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "clip_kind")]
-pub enum Clip {
+pub enum ClipBody {
     Midi(MidiLibraryData),
     Sample(SampleLibraryData),
     Automation(AutomationLibraryData),
 }
 
+/// One library clip: its content and its place in its library (the Clips tab shows the
+/// libraries in stored order and ids are random, so the order is saved like a Lane's).
+#[derive(Serialize, Deserialize)]
+pub struct Clip {
+    /// The same string key as `Lane::order`, from the clip's position in its library.
+    pub order: String,
+    pub body: ClipBody,
+}
+
 impl Clip {
     pub fn id(&self) -> u64 {
-        match self {
-            Clip::Midi(c) => c.id,
-            Clip::Sample(c) => c.id,
-            Clip::Automation(c) => c.id,
+        match &self.body {
+            ClipBody::Midi(c) => c.id,
+            ClipBody::Sample(c) => c.id,
+            ClipBody::Automation(c) => c.id,
         }
     }
 }
@@ -218,17 +227,30 @@ pub fn split(file: ProjectFile, project_id: u64) -> Result<Pieces, String> {
         samples_choice,
     } = file;
 
+    let placed = |index: usize, body: ClipBody| Clip {
+        order: order_key(index),
+        body,
+    };
+    let mut clips: Vec<Clip> = midi_library
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| placed(i, ClipBody::Midi(c)))
+        .collect();
+    clips.extend(
+        sample_library
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| placed(i, ClipBody::Sample(c))),
+    );
     let (tempo_clips, knob_clips): (Vec<_>, Vec<_>) = automation_library
         .into_iter()
-        .partition(|c| c.domain.as_deref() == Some("tempo"));
-    let mut clips: Vec<Clip> = midi_library.into_iter().map(Clip::Midi).collect();
-    clips.extend(sample_library.into_iter().map(Clip::Sample));
-    clips.extend(knob_clips.into_iter().map(Clip::Automation));
-    let mut seen: Vec<u64> = clips
-        .iter()
-        .map(Clip::id)
-        .chain(tempo_clips.iter().map(|c| c.id))
-        .collect();
+        .enumerate()
+        .map(|(i, c)| placed(i, ClipBody::Automation(c)))
+        .partition(
+            |c| matches!(&c.body, ClipBody::Automation(a) if a.domain.as_deref() == Some("tempo")),
+        );
+    clips.extend(knob_clips);
+    let mut seen: Vec<u64> = clips.iter().chain(&tempo_clips).map(Clip::id).collect();
     seen.sort_unstable();
     if let Some(pair) = seen.windows(2).find(|p| p[0] == p[1]) {
         return Err(format!("two library clips share the id {}", pair[0]));
@@ -376,8 +398,9 @@ pub fn split(file: ProjectFile, project_id: u64) -> Result<Pieces, String> {
 }
 
 /// Puts the pieces back together. Tracks come out in Lane order (key, then id); a Sound or a
-/// Lane without its other half makes no track (the half may still be arriving). The libraries
-/// come out sorted by id. A second piece with a track's id is dropped with one warning.
+/// Lane without its other half makes no track (the half may still be arriving). Each library
+/// comes out in its clips' order keys (ties by id). A second Sound, Lane or Clip piece with an
+/// id already seen is dropped with one warning (tempo clips in the Song count as Clip pieces).
 pub fn join(pieces: Pieces, warnings: &mut LoadWarnings) -> ProjectFile {
     let Pieces {
         song,
@@ -418,16 +441,13 @@ pub fn join(pieces: Pieces, warnings: &mut LoadWarnings) -> ProjectFile {
         tracks: machines,
     } = machine;
 
-    let mut sounds: BTreeMap<u64, Sound> =
-        sounds.into_iter().fold(BTreeMap::new(), |mut map, sound| {
-            let id = sound.id;
-            if map.insert(id, sound).is_some() {
-                warnings.push(format!("track {id}: two Sound pieces, one was dropped"));
-            }
-            map
-        });
+    let mut sounds: BTreeMap<u64, Sound> = unique(sounds, |s| s.id, "Sound", warnings)
+        .into_iter()
+        .map(|s| (s.id, s))
+        .collect();
     let mut machines: BTreeMap<u64, TrackMachine> =
         machines.into_iter().map(|m| (m.id, m)).collect();
+    let mut lanes = unique(std::mem::take(&mut lanes), |l| l.id, "Lane", warnings);
     lanes.sort_by(|a, b| (&a.order, a.id).cmp(&(&b.order, b.id)));
 
     let mut tracks = Vec::new();
@@ -523,7 +543,11 @@ pub fn join(pieces: Pieces, warnings: &mut LoadWarnings) -> ProjectFile {
             midi_effects,
             midi_effects_off,
             route_targets,
-            audio_input: audio_input_bound.unwrap_or(audio_input),
+            // A rope or Parent in the shared Sound beats this machine's device binding.
+            audio_input: match audio_input {
+                AudioInputData::None => audio_input_bound.unwrap_or(AudioInputData::None),
+                shared => shared,
+            },
             hardware,
             returns_from,
             latency_base_frames,
@@ -536,17 +560,21 @@ pub fn join(pieces: Pieces, warnings: &mut LoadWarnings) -> ProjectFile {
 
     let mut midi_library = Vec::new();
     let mut sample_library = Vec::new();
-    let mut automation_library = tempo_clips;
-    for clip in clips {
-        match clip {
-            Clip::Midi(c) => midi_library.push(c),
-            Clip::Sample(c) => sample_library.push(c),
-            Clip::Automation(c) => automation_library.push(c),
+    let mut automation_library = Vec::new();
+    let mut clips = unique(
+        tempo_clips.into_iter().chain(clips).collect(),
+        Clip::id,
+        "Clip",
+        warnings,
+    );
+    clips.sort_by(|a, b| (&a.order, a.id()).cmp(&(&b.order, b.id())));
+    for Clip { body, .. } in clips {
+        match body {
+            ClipBody::Midi(c) => midi_library.push(c),
+            ClipBody::Sample(c) => sample_library.push(c),
+            ClipBody::Automation(c) => automation_library.push(c),
         }
     }
-    midi_library.sort_by_key(|c| c.id);
-    sample_library.sort_by_key(|c| c.id);
-    automation_library.sort_by_key(|c| c.id);
 
     let tempo_row = match (tempo_view, tempo_instances.is_empty()) {
         (None, true) => None,
@@ -590,6 +618,9 @@ pub fn join(pieces: Pieces, warnings: &mut LoadWarnings) -> ProjectFile {
 }
 
 /// A piece as a file holds it: the piece and the checksums of the companion files it names.
+/// A piece's hash covers exactly these two fields. Provenance (writer, lock generation, save
+/// serial; plan section 4) must stay outside the hashed bytes when a later unit adds it, or
+/// every write would change the hash.
 #[derive(Serialize, Deserialize)]
 pub struct Envelope<T> {
     /// File name (relative to the piece's own folder) to lower-case hex SHA-256.
@@ -647,6 +678,38 @@ pub fn decode<T: DeserializeOwned>(
     Some(envelope)
 }
 
+/// `decode` for a piece that names its own id: refused, with one warning, when the id inside
+/// differs from the one in the file's name.
+fn decode_with_id<T: DeserializeOwned>(
+    name: &str,
+    id: u64,
+    id_of: impl Fn(&T) -> u64,
+    bytes: &[u8],
+    warnings: &mut LoadWarnings,
+) -> Option<Envelope<T>> {
+    let envelope = decode::<T>(name, bytes, warnings)?;
+    if id_of(&envelope.piece) != id {
+        warnings.push(format!(
+            "{name}: not read, it holds the id {}",
+            id_of(&envelope.piece)
+        ));
+        return None;
+    }
+    Some(envelope)
+}
+
+pub fn decode_sound(id: u64, bytes: &[u8], warnings: &mut LoadWarnings) -> Option<Envelope<Sound>> {
+    decode_with_id(&sound_file(id), id, |s: &Sound| s.id, bytes, warnings)
+}
+
+pub fn decode_lane(id: u64, bytes: &[u8], warnings: &mut LoadWarnings) -> Option<Envelope<Lane>> {
+    decode_with_id(&lane_file(id), id, |l: &Lane| l.id, bytes, warnings)
+}
+
+pub fn decode_clip(id: u64, bytes: &[u8], warnings: &mut LoadWarnings) -> Option<Envelope<Clip>> {
+    decode_with_id(&clip_file(id), id, Clip::id, bytes, warnings)
+}
+
 /// The Song from `song.json`'s bytes; a song of another format version is refused.
 pub fn decode_song(bytes: &[u8], warnings: &mut LoadWarnings) -> Option<Envelope<Song>> {
     let envelope = decode::<Song>(SONG_FILE, bytes, warnings)?;
@@ -660,11 +723,54 @@ pub fn decode_song(bytes: &[u8], warnings: &mut LoadWarnings) -> Option<Envelope
     Some(envelope)
 }
 
-/// The names of `dir`'s entries, sorted; a missing folder has none.
+/// `items` without a later one whose id repeats an earlier one's, one warning per drop.
+fn unique<T>(
+    items: Vec<T>,
+    id: impl Fn(&T) -> u64,
+    what: &str,
+    warnings: &mut LoadWarnings,
+) -> Vec<T> {
+    let mut seen = std::collections::BTreeSet::new();
+    items
+        .into_iter()
+        .filter(|item| {
+            let first = seen.insert(id(item));
+            if !first {
+                warnings.push(format!(
+                    "{what} {}: two pieces, the later one was dropped",
+                    id(item)
+                ));
+            }
+            first
+        })
+        .collect()
+}
+
+/// Whether `path` is a regular file (or, with `dir`, a real directory), judged without
+/// following a symlink. Missing is a quiet no; anything else that is not one (a symlink, a
+/// socket) is skipped with one warning, so a link cannot pull in a file from outside the song.
+fn is_real(path: &Path, dir: bool, warnings: &mut LoadWarnings) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    let ok = if dir { meta.is_dir() } else { meta.is_file() };
+    if !ok {
+        let want = if dir { "a folder" } else { "a file" };
+        warnings.push(format!(
+            "{}: not {want} of its own, skipped",
+            path.display()
+        ));
+    }
+    ok
+}
+
+/// The names of `dir`'s entries, sorted; a missing or linked folder has none.
 fn entries(dir: &Path, warnings: &mut LoadWarnings) -> Vec<String> {
+    if !is_real(dir, true, warnings) {
+        return Vec::new();
+    }
     let read = match std::fs::read_dir(dir) {
         Ok(read) => read,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
         Err(e) => {
             warnings.push(format!("{}: cannot be listed ({e})", dir.display()));
             return Vec::new();
@@ -675,6 +781,32 @@ fn entries(dir: &Path, warnings: &mut LoadWarnings) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// The most bytes `song_files` reads of one piece file. A piece is small JSON (a few hundred
+/// KB at most); the cap only stops a huge or endless file from filling memory.
+const MAX_PIECE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A piece file's bytes, or `None` with one warning when it is over [`MAX_PIECE_BYTES`].
+fn read_piece(path: &Path, warnings: &mut LoadWarnings) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let read =
+        std::fs::File::open(path).and_then(|f| f.take(MAX_PIECE_BYTES + 1).read_to_end(&mut bytes));
+    match read {
+        Ok(_) if bytes.len() as u64 > MAX_PIECE_BYTES => {
+            warnings.push(format!(
+                "{}: over {MAX_PIECE_BYTES} bytes, not read",
+                path.display()
+            ));
+            None
+        }
+        Ok(_) => Some(bytes),
+        Err(e) => {
+            warnings.push(format!("{}: cannot be read ({e})", path.display()));
+            None
+        }
+    }
 }
 
 /// A decimal id as `split` names folders and files (no sign, no leading zeros).
@@ -701,22 +833,35 @@ pub fn song_files(dir: &Path, warnings: &mut LoadWarnings) -> Vec<PathBuf> {
     }
     let mut files = Vec::new();
     for piece in pieces {
-        let Ok(bytes) = std::fs::read(dir.join(&piece)) else {
+        let path = dir.join(&piece);
+        let folder = path.parent().unwrap_or(dir);
+        let linked = folder != dir && std::fs::symlink_metadata(folder).is_ok_and(|m| !m.is_dir());
+        if linked {
+            warnings.push(format!(
+                "{}: not a folder of its own, skipped",
+                folder.display()
+            ));
             continue;
-        };
-        if let Some(envelope) = decode::<IgnoredAny>(&piece, &bytes, warnings) {
-            for file in envelope.manifest.keys() {
-                let companion = Path::new(&piece).with_file_name(file);
-                if dir.join(&companion).is_file() {
-                    files.push(companion);
+        }
+        if !is_real(&path, false, warnings) {
+            continue;
+        }
+        if let Some(bytes) = read_piece(&path, warnings) {
+            if let Some(envelope) = decode::<IgnoredAny>(&piece, &bytes, warnings) {
+                for file in envelope.manifest.keys() {
+                    let companion = Path::new(&piece).with_file_name(file);
+                    if is_real(&dir.join(&companion), false, warnings) {
+                        files.push(companion);
+                    }
                 }
             }
         }
         files.push(PathBuf::from(piece));
     }
     for name in entries(&dir.join("samples"), warnings) {
-        if dir.join("samples").join(&name).is_file() {
-            files.push(Path::new("samples").join(name));
+        let sample = Path::new("samples").join(name);
+        if is_real(&dir.join(&sample), false, warnings) {
+            files.push(sample);
         }
     }
     files.sort();
