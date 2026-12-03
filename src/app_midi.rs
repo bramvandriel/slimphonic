@@ -1579,16 +1579,19 @@ mod midi_orphan_cleanup_tests {
     }
 
     pub(crate) fn midi_file_count(dir: &std::path::Path) -> usize {
-        std::fs::read_dir(dir.join("midi"))
-            .map(|entries| entries.flatten().filter(|e| e.path().is_file()).count())
+        std::fs::read_dir(dir.join("clips"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "mid"))
+                    .count()
+            })
             .unwrap_or(0)
     }
 
-    /// The "rename-orphan bug": `.mid` files are named after the current
-    /// clip name, so a rename left the old file behind until
-    /// `cleanup_unused_midi` swept it on the next save.
+    /// A `.mid` is named by its clip's id, so a rename never leaves an old file beside a new.
     #[test]
-    pub(crate) fn renaming_a_midi_clip_removes_its_old_mid_file_on_next_save() {
+    pub(crate) fn renaming_a_midi_clip_keeps_its_one_mid_file() {
         // `save_project` writes the real settings file unless sandboxed.
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
@@ -1617,10 +1620,9 @@ mod midi_orphan_cleanup_tests {
         });
     }
 
-    /// A deleted clip's `.mid` file lingered forever; the same sweep
-    /// fixes this half.
+    /// A deleted clip is a tombstone: its piece and its notes stay until the pruning.
     #[test]
-    pub(crate) fn deleting_a_midi_clip_removes_its_mid_file_on_next_save() {
+    pub(crate) fn deleting_a_midi_clip_keeps_its_mid_file_with_the_tombstone() {
         crate::settings::with_temp_config_home(|| {
             let ctx = egui::Context::default();
             let mut app = SlimphonicApp::new(ctx, None, None);
@@ -1643,8 +1645,8 @@ mod midi_orphan_cleanup_tests {
 
             assert_eq!(
                 midi_file_count(&dir),
-                0,
-                "deleting the clip and re-saving must remove its now-orphaned .mid file"
+                1,
+                "the tombstoned clip keeps its notes beside its piece"
             );
 
             std::fs::remove_dir_all(&dir).ok();

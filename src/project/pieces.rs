@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -62,6 +61,20 @@ pub fn lane_file(track_id: u64) -> String {
 pub fn clip_file(clip_id: u64) -> String {
     format!("clips/{clip_id}.json")
 }
+
+/// A MIDI library clip's notes, a Standard MIDI File beside its piece and part of it: rewritten
+/// in place when the clip changes.
+pub fn clip_notes_file(clip_id: u64) -> String {
+    format!("clips/{clip_id}.mid")
+}
+
+/// The folder (relative to the song) a track's state files sit in, beside its Sound.
+pub fn sound_folder(track_id: u64) -> String {
+    format!("tracks/{track_id}")
+}
+
+/// The Master's state files sit beside `master.json`.
+pub const MASTER_FOLDER: &str = "master";
 
 /// The song-wide settings, the tempo row's placements and the tempo clips.
 #[derive(Serialize, Deserialize)]
@@ -691,13 +704,125 @@ pub fn encode<T: Serialize>(
     serde_json::to_vec_pretty(&Envelope { manifest, piece }).map_err(|e| e.to_string())
 }
 
-/// The piece's hash: SHA-256 of its file's bytes, lower-case hex. No save names a companion
-/// file by content yet (the manifests are empty), so only the tests ask for it.
-#[cfg(test)]
-pub fn piece_hash(bytes: &[u8]) -> String {
+/// SHA-256 of `bytes`, lower-case hex: a piece's hash, a state file's name, a sample's suffix.
+pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Whether `name` is `<64 hex digits>.<clapstate|vst3state>`: what `write_content_named` makes
+/// of a plugin's state, and all a sweep may delete.
+pub fn is_state_file_name(name: &str) -> bool {
+    let Some((hash, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    matches!(extension, "clapstate" | "vst3state")
+        && hash.len() == 64
+        && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Writes `bytes` into `folder` as `<sha256 hex>.<extension>` and returns that name. A file of
+/// the name is the same bytes, so it is left alone: a content-named file is written once, and
+/// a half-arrived one can never be mistaken for another.
+pub fn write_content_named(
+    folder: &Path,
+    bytes: &[u8],
+    extension: &str,
+    durability: crate::platform::fs::Durability,
+) -> std::io::Result<String> {
+    let name = format!("{}.{extension}", sha256_hex(bytes));
+    let path = folder.join(&name);
+    if !path.is_file() {
+        std::fs::create_dir_all(folder)?;
+        crate::platform::fs::write_atomic(&path, bytes, durability)?;
+    }
+    Ok(name)
+}
+
+/// The state files a track's Sound names inside its own folder, name to hash (the name is the
+/// hash).
+pub fn sound_manifest(sound: &Sound) -> BTreeMap<String, String> {
+    let slots = sound.effects.iter().chain(&sound.midi_effects);
+    state_manifest(
+        &sound_folder(sound.id),
+        sound
+            .instrument
+            .state_path()
+            .into_iter()
+            .chain(slots.filter_map(|s| s.plugin.state_path.as_deref())),
+    )
+}
+
+/// The state files the Master's chain names inside `master/`.
+pub fn master_manifest(master: &Master) -> BTreeMap<String, String> {
+    state_manifest(
+        MASTER_FOLDER,
+        master
+            .master_effects
+            .iter()
+            .filter_map(|s| s.plugin.state_path.as_deref()),
+    )
+}
+
+/// The files among `paths` (relative to the song) that sit directly in `folder` and are
+/// content-named state files, each with its hash: the name without its extension.
+fn state_manifest<'a>(
+    folder: &str,
+    paths: impl Iterator<Item = &'a str>,
+) -> BTreeMap<String, String> {
+    paths
+        .filter_map(|path| Path::new(path).strip_prefix(folder).ok()?.to_str())
+        .filter(|name| is_state_file_name(name))
+        .map(|name| {
+            let hash = name.split('.').next().unwrap_or_default();
+            (name.to_string(), hash.to_string())
+        })
+        .collect()
+}
+
+/// Every state file of the song in `dir`, relative to it and sorted, found on disk in the
+/// Master's and the tracks' folders.
+#[cfg(test)]
+pub fn state_files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut folders = vec![PathBuf::from(MASTER_FOLDER)];
+    folders.extend(
+        std::fs::read_dir(dir.join("tracks"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| Path::new("tracks").join(e.file_name())),
+    );
+    let mut files: Vec<PathBuf> = folders
+        .iter()
+        .flat_map(|folder| {
+            std::fs::read_dir(dir.join(folder))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| folder.join(e.file_name()))
+        })
+        .filter(|f| {
+            f.to_str()
+                .is_some_and(|f| f.rsplit('/').next().is_some_and(is_state_file_name))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Each folder that holds state files and the names the song's live pieces give them: the
+/// Master's and every track's that is not deleted.
+pub fn state_manifests(pieces: &Pieces) -> Vec<(String, BTreeMap<String, String>)> {
+    std::iter::once((MASTER_FOLDER.to_string(), master_manifest(&pieces.master)))
+        .chain(
+            pieces
+                .sounds
+                .iter()
+                .filter(|s| !s.deleted)
+                .map(|s| (sound_folder(s.id), sound_manifest(s))),
+        )
         .collect()
 }
 
@@ -1064,23 +1189,42 @@ pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, St
 }
 
 /// Every piece file of `pieces` as (name, bytes), the Song last: a save that stops half-way
-/// leaves the old Song, which still loads. The manifests are empty until companion files are
-/// named by content.
-pub fn encode_all(pieces: &Pieces) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let none = BTreeMap::new;
+/// leaves the old Song, which still loads. A Sound's and the Master's manifests name their
+/// state files; a MIDI clip's names its notes file, whose hash `notes` has by clip id.
+pub fn encode_all(
+    pieces: &Pieces,
+    notes: &std::collections::HashMap<u64, String>,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut files = Vec::new();
     for clip in &pieces.clips {
-        files.push((clip_file(clip.id()), encode(clip, none())?));
+        let manifest = notes
+            .get(&clip.id())
+            .map(|hash| {
+                let file = clip_notes_file(clip.id());
+                (file.trim_start_matches("clips/").to_string(), hash.clone())
+            })
+            .into_iter()
+            .collect();
+        files.push((clip_file(clip.id()), encode(clip, manifest)?));
     }
     for sound in &pieces.sounds {
-        files.push((sound_file(sound.id), encode(sound, none())?));
+        files.push((sound_file(sound.id), encode(sound, sound_manifest(sound))?));
     }
     for lane in &pieces.lanes {
-        files.push((lane_file(lane.id), encode(lane, none())?));
+        files.push((lane_file(lane.id), encode(lane, BTreeMap::new())?));
     }
-    files.push((MASTER_FILE.to_string(), encode(&pieces.master, none())?));
-    files.push((MACHINE_FILE.to_string(), encode(&pieces.machine, none())?));
-    files.push((SONG_FILE.to_string(), encode(&pieces.song, none())?));
+    files.push((
+        MASTER_FILE.to_string(),
+        encode(&pieces.master, master_manifest(&pieces.master))?,
+    ));
+    files.push((
+        MACHINE_FILE.to_string(),
+        encode(&pieces.machine, BTreeMap::new())?,
+    ));
+    files.push((
+        SONG_FILE.to_string(),
+        encode(&pieces.song, BTreeMap::new())?,
+    ));
     Ok(files)
 }
 

@@ -23,6 +23,11 @@ fn plugin(name: &str, state: &str) -> Value {
     })
 }
 
+/// The state file a track's slot `n` is saved as: in the track's folder, named by `n` as its hash.
+fn state_path(track_id: u64, n: u64) -> String {
+    format!("tracks/{track_id}/{n:064x}.clapstate")
+}
+
 fn slot(id: u64, state: &str) -> Value {
     json!({"id": id, "plugin": plugin("Fx", state), "bypassed": true,
            "sidechain_source_track_id": 2, "midi_source_track_id": 3})
@@ -54,10 +59,10 @@ fn track(id: u64, kind: &str) -> Value {
             "automation_targets": [{"name": "Volume", "target": {
                 "owner_kind": "TrackStrip", "track_id": 1, "control": "volume"}}],
             "automation_instances": [{"id": 13, "clip_id": 300, "placement": placement(2.0)}],
-            "instrument": {"kind": "Plugin", "plugin": plugin("Synth", "plugins/track_1.clapstate"),
+            "instrument": {"kind": "Plugin", "plugin": plugin("Synth", &state_path(id, 1)),
                            "sample_path": "samples/kick.wav"},
-            "effects": [slot(5, "plugins/effect_5.clapstate")], "effects_off": true,
-            "midi_effects": [slot(6, "plugins/effect_6.clapstate")], "midi_effects_off": true,
+            "effects": [slot(5, &state_path(id, 5))], "effects_off": true,
+            "midi_effects": [slot(6, &state_path(id, 6))], "midi_effects_off": true,
         })
         .as_object()
         .unwrap()
@@ -125,13 +130,13 @@ fn rich() -> ProjectFile {
         "follow": "smooth", "loop_range": {"start": 4.0, "end": 12.0},
         "master_volume": 90.0, "master_pan": 55.0,
         "midi_library": [
-            {"id": 150, "name": "Bass", "midi_file": "midi/Bass_150.mid",
+            {"id": 150, "name": "Bass", "midi_file": "clips/150.mid",
              "automation_lanes": [{"target": {"kind": "Cc", "number": 74},
                                    "instances": [{"id": 1, "clip_id": 300, "placement": placement(0.0)}]}],
              "generator": {"kind": "Schrittmacher", "phase": "clip-start", "mode": "pulse",
                            "rows": [schrittmacher_row(36), schrittmacher_row(38)]},
              "note_expressions": [], "skips_midi_effects": true, "pitch_view": "scale"},
-            {"id": 100, "name": "Plain", "midi_file": "midi/Plain_100.mid",
+            {"id": 100, "name": "Plain", "midi_file": "clips/100.mid",
              "automation_lanes": [], "generator": null}],
         "sample_library": [{"id": 200, "name": "Kick", "color": "#00ff00",
                             "path": "samples/kick.wav", "natural_length_secs": 2.0,
@@ -142,7 +147,7 @@ fn rich() -> ProjectFile {
         "tempo_row": {"shown": true, "height": height("collapsed"),
                       "instances": [{"id": 20, "clip_id": 301, "placement": placement(0.0)},
                                     {"id": 21, "clip_id": 302, "placement": placement(16.0)}]},
-        "master_effects": [slot(7, "plugins/effect_7.clapstate")], "master_effects_off": true,
+        "master_effects": [slot(7, "master/0000000000000000000000000000000000000000000000000000000000000007.clapstate")], "master_effects_off": true,
         "tracks": tracks,
         "links": [{"device": "Pad:1", "channel": 0, "cc": 74, "mode": "absolute",
                    "mode_overridden": true,
@@ -245,18 +250,18 @@ fn the_same_project_serialises_to_the_same_bytes_twice() {
 #[test]
 fn a_piece_hash_changes_only_when_its_piece_changes() {
     let hashes = |pieces: &Pieces| -> Vec<String> {
-        let mut all = vec![piece_hash(&encode(&pieces.song, BTreeMap::new()).unwrap())];
-        all.push(piece_hash(
+        let mut all = vec![sha256_hex(&encode(&pieces.song, BTreeMap::new()).unwrap())];
+        all.push(sha256_hex(
             &encode(&pieces.master, BTreeMap::new()).unwrap(),
         ));
         for s in &pieces.sounds {
-            all.push(piece_hash(&encode(s, BTreeMap::new()).unwrap()));
+            all.push(sha256_hex(&encode(s, BTreeMap::new()).unwrap()));
         }
         for l in &pieces.lanes {
-            all.push(piece_hash(&encode(l, BTreeMap::new()).unwrap()));
+            all.push(sha256_hex(&encode(l, BTreeMap::new()).unwrap()));
         }
         for c in &pieces.clips {
-            all.push(piece_hash(&encode(c, BTreeMap::new()).unwrap()));
+            all.push(sha256_hex(&encode(c, BTreeMap::new()).unwrap()));
         }
         all
     };
@@ -281,10 +286,10 @@ fn a_manifest_changes_its_pieces_hash() {
     let plain = encode(&pieces.master, BTreeMap::new()).unwrap();
     let named = encode(
         &pieces.master,
-        BTreeMap::from([("0a1b.clapstate".to_string(), piece_hash(b"state"))]),
+        BTreeMap::from([("0a1b.clapstate".to_string(), sha256_hex(b"state"))]),
     )
     .unwrap();
-    assert_ne!(piece_hash(&plain), piece_hash(&named));
+    assert_ne!(sha256_hex(&plain), sha256_hex(&named));
 }
 
 #[test]
@@ -324,7 +329,7 @@ fn a_piece_name_with_dot_dot_is_refused() {
     }
     let escaping = encode(
         &split(rich(), 1).unwrap().master,
-        BTreeMap::from([("../../state".to_string(), piece_hash(b"x"))]),
+        BTreeMap::from([("../../state".to_string(), sha256_hex(b"x"))]),
     )
     .unwrap();
     let mut warnings = LoadWarnings::default();
@@ -392,7 +397,7 @@ fn song_files_lists_every_piece_and_nothing_else() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();
     };
-    let state = BTreeMap::from([("abc.clapstate".to_string(), piece_hash(b"s"))]);
+    let state = BTreeMap::from([("abc.clapstate".to_string(), sha256_hex(b"s"))]);
     write(SONG_FILE, &encode(&pieces.song, BTreeMap::new()).unwrap());
     write(
         MASTER_FILE,
@@ -524,7 +529,7 @@ fn a_manifest_key_that_is_not_a_plain_name_is_refused() {
     for key in [".", "a/b"] {
         let bytes = encode(
             &split(rich(), 1).unwrap().master,
-            BTreeMap::from([(key.to_string(), piece_hash(b"x"))]),
+            BTreeMap::from([(key.to_string(), sha256_hex(b"x"))]),
         )
         .unwrap();
         let mut warnings = LoadWarnings::default();
@@ -551,4 +556,65 @@ fn song_files_skips_a_symlink() {
     let files = song_files(dir.path(), &mut warnings);
     assert_eq!(files, vec![std::path::PathBuf::from("samples/b.wav")]);
     assert_eq!(warnings.into_list().len(), 2);
+}
+
+#[test]
+fn a_manifest_names_exactly_the_pieces_state_files() {
+    let pieces = split(rich(), 1).unwrap();
+    let sound = pieces.sounds.iter().find(|s| s.id == 10).unwrap();
+    let names: Vec<String> = [1, 5, 6].iter().map(|n| format!("{n:064x}")).collect();
+    let expected: BTreeMap<String, String> = names
+        .iter()
+        .map(|hash| (format!("{hash}.clapstate"), hash.clone()))
+        .collect();
+    assert_eq!(sound_manifest(sound), expected);
+    assert_eq!(
+        master_manifest(&pieces.master).keys().collect::<Vec<_>>(),
+        [&format!("{:064x}.clapstate", 7)]
+    );
+
+    // Written into the piece files, and a file of another folder or shape is not named.
+    let files = encode_all(
+        &pieces,
+        &std::collections::HashMap::from([(100, "ab".to_string())]),
+    )
+    .unwrap();
+    let manifest_of = |name: &str| -> BTreeMap<String, String> {
+        let bytes = &files.iter().find(|(n, _)| n == name).unwrap().1;
+        decode::<Value>(name, bytes, &mut LoadWarnings::default())
+            .unwrap()
+            .manifest
+    };
+    assert_eq!(manifest_of(&sound_file(10)), expected);
+    assert_eq!(manifest_of(&lane_file(10)), BTreeMap::new());
+    assert_eq!(
+        manifest_of(&clip_file(100)),
+        BTreeMap::from([("100.mid".to_string(), "ab".to_string())])
+    );
+    assert_eq!(manifest_of(&clip_file(150)), BTreeMap::new());
+}
+
+#[test]
+fn a_content_named_file_is_written_once_and_named_by_its_hash() {
+    let dir = TestDir::new("content_named");
+    let folder = dir.path().join("tracks/1");
+    let sync = crate::platform::fs::Durability::Unsynced;
+    let name = write_content_named(&folder, b"state", "clapstate", sync).unwrap();
+    assert_eq!(name, format!("{}.clapstate", sha256_hex(b"state")));
+    assert!(is_state_file_name(&name));
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    let path = folder.join(&name);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    assert_eq!(
+        write_content_named(&folder, b"state", "clapstate", sync).unwrap(),
+        name
+    );
+    assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), old);
+    let other = write_content_named(&folder, b"other", "clapstate", sync).unwrap();
+    assert_ne!(other, name);
 }

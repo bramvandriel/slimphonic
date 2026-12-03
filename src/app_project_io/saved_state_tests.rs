@@ -43,9 +43,9 @@ fn read(
 }
 
 fn state_files(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir.join("plugins"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
+    crate::project::pieces::state_files_in(dir)
+        .into_iter()
+        .map(|f| dir.join(f))
         .collect()
 }
 

@@ -33,16 +33,6 @@ pub(crate) enum StateOwner {
     Effect(u64),
 }
 
-impl StateOwner {
-    /// The state file's name without its extension.
-    pub(crate) fn file_stem(self) -> String {
-        match self {
-            StateOwner::Instrument(track) => format!("track_{track}"),
-            StateOwner::Effect(slot) => format!("effect_{slot}"),
-        }
-    }
-}
-
 /// The state file (relative path) each plugin got, beside the plugin it was made for.
 pub(crate) type StatePaths = HashMap<StateOwner, (crate::plugin_source::PluginSource, String)>;
 

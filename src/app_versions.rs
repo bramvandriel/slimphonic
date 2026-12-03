@@ -8,7 +8,6 @@ use crate::app_state::SaveTier;
 use crate::load_safety::LoadWarnings;
 use crate::platform::fs::{copy_atomic, write_atomic, Durability};
 use crate::project::pieces::{self, is_project_dir, SONG_FILE};
-use crate::project::OWN_FILES;
 use crate::SlimphonicApp;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -146,7 +145,7 @@ pub(crate) fn without_files_versions_name(
 }
 
 /// `remaining` without the files whose name the project-shaped `folder` (a version, an unsaved
-/// project's hidden folder) holds in its piece or `plugins/` files. Only a plugin can
+/// project's hidden folder) holds in its piece files and the state files they name. Only a plugin can
 /// read its state, so the files are searched for each name instead: a false hit keeps a file,
 /// never loses one. `Err` when any of them cannot be read or `song.json` is not JSON.
 pub(crate) fn without_files_named_in(
@@ -162,18 +161,6 @@ pub(crate) fn without_files_named_in(
             .map(|f| folder.join(f))
             .filter(|f| f != &song),
     );
-    match std::fs::read_dir(folder.join("plugins")) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry.map_err(|_| ())?;
-                if entry.file_type().is_ok_and(|t| t.is_file()) {
-                    files.push(entry.path());
-                }
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(()),
-    }
     for (i, file) in files.iter().enumerate() {
         let bytes = std::fs::read(file).map_err(|_| ())?;
         // A half-written Song must not pass as "names nothing".
@@ -196,17 +183,6 @@ pub(crate) fn without_files_named_in(
     Ok(remaining)
 }
 
-/// Names of the regular files directly in `dir`.
-fn file_names(dir: &Path) -> Vec<String> {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().is_file())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect()
-}
-
 /// The piece files of the song in `dir` (not its samples, which versions leave where they are).
 fn piece_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = pieces::song_files(dir, &mut LoadWarnings::default());
@@ -214,37 +190,14 @@ fn piece_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Copies the piece files, the files of `midi/` and of `plugins/` from `from` into `to`, the
+/// Copies the piece files and the files their manifests name from `from` into `to`, the
 /// Song last. An interrupted copy can leave a mix of the two songs' pieces: the caller forgets
-/// what it knew of `to` first. With `sweep`,
-/// files shaped like the project's own that `from` lacks are removed from `to`, a track
-/// added since included (its pieces would load).
+/// what it knew of `to` first. With `sweep`, the pieces and files `from` lacks are removed
+/// from `to`, a track added since included (its pieces would load).
 fn copy_parts(from: &Path, to: &Path, durability: Durability, sweep: bool) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
-    for (sub, is_own) in OWN_FILES {
-        let names: Vec<String> = file_names(&from.join(sub))
-            .into_iter()
-            .filter(|name| is_own(name))
-            .collect();
-        if !names.is_empty() {
-            std::fs::create_dir_all(to.join(sub)).map_err(io)?;
-        }
-        for name in &names {
-            copy_atomic(
-                &from.join(sub).join(name),
-                &to.join(sub).join(name),
-                durability,
-            )
-            .map_err(io)?;
-        }
-        if sweep {
-            for name in file_names(&to.join(sub)) {
-                if is_own(&name) && !names.contains(&name) {
-                    let _ = std::fs::remove_file(to.join(sub).join(name));
-                }
-            }
-        }
-    }
+    // What `to` holds before its pieces are overwritten: their manifests name its state files.
+    let before = if sweep { piece_files(to) } else { Vec::new() };
     let copied = piece_files(from);
     for file in copied
         .iter()
@@ -254,10 +207,8 @@ fn copy_parts(from: &Path, to: &Path, durability: Durability, sweep: bool) -> Re
         std::fs::create_dir_all(target.parent().unwrap_or(to)).map_err(io)?;
         copy_atomic(&from.join(file), &target, durability).map_err(io)?;
     }
-    if sweep {
-        for file in piece_files(to).iter().filter(|f| !copied.contains(f)) {
-            let _ = std::fs::remove_file(to.join(file));
-        }
+    for file in before.iter().filter(|f| !copied.contains(f)) {
+        let _ = std::fs::remove_file(to.join(file));
     }
     let bytes = std::fs::read(from.join(SONG_FILE)).map_err(io)?;
     write_atomic(&to.join(SONG_FILE), &bytes, durability).map_err(io)

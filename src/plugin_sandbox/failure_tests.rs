@@ -515,9 +515,9 @@ fn a_child_killed_in_the_middle_of_a_save_leaves_the_previous_state_in_the_proje
         rig.app
             .save_project_as(dir.clone())
             .expect("the first save");
-        let files: Vec<PathBuf> = std::fs::read_dir(dir.join("plugins"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
+        let files: Vec<PathBuf> = crate::project::pieces::state_files_in(&dir)
+            .into_iter()
+            .map(|f| dir.join(f))
             .collect();
         let [state_file] = &files[..] else {
             panic!("one state file: {files:?}");

@@ -45,14 +45,14 @@ Paths are relative to `src/`.
 | `app_session_marker_tests.rs` | Test-only: reopen after a crash, live and stale markers (boot id), the crash-loop guard, the refusal, the lazy folder, the clean quit. |
 | `app_supervisor.rs` | The relaunch supervisor: `supervise()` in `main` makes the first process a parent that runs the app as a child (`SLIMPHONIC_CHILD=1`) and respawns it once after a crash with a session marker. |
 | `app_supervisor_tests.rs` | Test-only: respawn once, no respawn after a clean exit, SIGTERM, code 143 or a missing marker, respawn after code 0 or 70 with a marker, the crash window, the SIGTERM forwarding. |
-| `app_versions.rs` | Versions on disk: `write_version` copies `project.json`, `midi/` and `plugins/` into `<home>/versions/<yyyymmdd-hhmmss>-<opened|manual|timed>/`, the keep rules (`names_to_prune`), `list_versions`, the hooks `save_project` calls, `revert_to` and the Revert dialog. |
+| `app_versions.rs` | Versions on disk: `write_version` copies the song's files (`pieces::song_files`: pieces, the files their manifests name) into `<home>/versions/<yyyymmdd-hhmmss>-<opened|manual|timed>/`, the keep rules (`names_to_prune`), `list_versions`, the hooks `save_project` calls, `revert_to` and the Revert dialog. |
 | `app_versions_tests.rs` | Test-only: when each kind is written, the keep rules, Revert, versions moving with Save As. |
 | `app_save_undo_tests.rs` | Test-only: Save As out of the hidden folder starts a fresh undo history; undo after a regular save still saves; a missing sample source skips one clip with a warning. |
 | `app_state/session_marker.rs` | `SessionMarker` (project folder, pid, process start time, boot id, `Stage`, takes), its JSON file in `settings::sessions_dir()` and the liveness test; `SessionMarkerState` in `SaveState`. |
 | `app_state/autosave_tests.rs` | Test-only: `due`'s rule (quiet time, cap, playing vs stopped, blocked). |
 | `app_state/written_files.rs` | `WrittenFiles`: hashes of the files the last save wrote, so an unchanged file is not rewritten (memory only; inside `SaveState`). |
 | `app_state/save_state.rs` | `SaveState`: the open project folder, saved revision, dirty flag, window title sent and the quit and New-after-save flags. |
-| `app_state/id_counters.rs` | the one id source, `new_id()` (no state, no app handle: effect slots draw from it too). Ids of tracks, library clips, clip instances and effect slots are random, below 2^53, never 0, so two machines adding to one project do not collide; nothing remembers what was handed out. Saved ids load unchanged and nothing is renumbered, so a re-opened project keeps every id and `plugins/track_<id>` / `effect_<id>` name (`clear_previous_project` therefore forgets every piece of state keyed by an id). Placement and effect-slot ids are saved as optional `id` fields (absent: drawn at load, written at the next save; a duplicate saved track id gets a new one and a `LoadWarnings` line, a duplicate placement or slot id a new one). A predicted id (a Ctrl+drag copy) is drawn once, at the press. Tests count from 0 per thread instead (`use_random_ids_on_this_thread` switches to the real source). Default names count names, not ids. |
+| `app_state/id_counters.rs` | the one id source, `new_id()` (no state, no app handle: effect slots draw from it too). Ids of tracks, library clips, clip instances and effect slots are random, below 2^53, never 0, so two machines adding to one project do not collide; nothing remembers what was handed out. Saved ids load unchanged and nothing is renumbered, so a re-opened project keeps every id and state file name (`clear_previous_project` therefore forgets every piece of state keyed by an id). Placement and effect-slot ids are saved as optional `id` fields (absent: drawn at load, written at the next save; a duplicate saved track id gets a new one and a `LoadWarnings` line, a duplicate placement or slot id a new one). A predicted id (a Ctrl+drag copy) is drawn once, at the press. Tests count from 0 per thread instead (`use_random_ids_on_this_thread` switches to the real source). Default names count names, not ids. |
 | `app_state/input_state.rs` | `InputState`: the audio backend name the inputs were last connected on (a change relists the sources and reconnects the bound tracks), and a test-only input backend override. |
 | `app_state/undo_state.rs` | `UndoState` (`SlimphonicApp::undo`): the app undo and redo snapshot stacks, the `as_one_undo_step` depth, the plugin-parameter gesture being folded the revision the open gesture left (`gesture_step`: a drag's `Continue` folds into its own step as an edit, or opens one) and the steps' serial behind `UndoMark` (`undo_mark`, `made_step_since`, `retract_to`: whether a step was made since, and taking it back as never made, whatever the history's length). |
 | `app_state/tracks_view.rs` | `TracksView`: the Tracks pane's scroll, zoom, follow mode (saved with the project), the shared row layout and the selected clip's rect. |
@@ -214,8 +214,8 @@ Paths are relative to `src/`.
 | `plugin_prefs.rs` | Per-plugin preferences keyed by `PluginKey`: hidden-by sources and category overrides, with format aliasing; and the Sampler's remembered Slicer method and knobs (`remembered_slicing`, `remember_slicing` on a Method or Knobs edit, written to `settings.json`'s `sampler_slicing` once it has rested 0.5 s, `write_rested_slicing` every frame; a test without `with_temp_config_home` reads none). |
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, categories, `PresetFile`. |
 | `presets/triadic_factory.rs` | The Triadic Synth's factory presets, written as `.triadic` files, plus a check that each renders at a sane level. |
-| `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; the hand-written schema types (`ProjectFile`, `TrackData`), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
-| `project/pieces.rs` | The song as pieces (Collaboration plan, section 4): `split`/`join` between `ProjectFile` and Song, Master, Sound, Lane, Clip and the per-machine rest (every field of `ProjectFile` and `TrackData` has one home, enforced by exhaustive destructuring), the `Envelope` with its manifest, `encode`/`decode` through `LoadWarnings`, `song_files`, `piece_names` (the one walk of the folders), `read_pieces`, `encode_all`, `is_project_dir`. Save and Load go through it. |
+| `project.rs` | The on-disk project format: `song.json` and its pieces, `samples/`; the hand-written schema types (`ProjectFile`, `TrackData`), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
+| `project/pieces.rs` | The song as pieces (Collaboration plan, section 4): `split`/`join` between `ProjectFile` and Song, Master, Sound, Lane, Clip and the per-machine rest (every field of `ProjectFile` and `TrackData` has one home, enforced by exhaustive destructuring), the `Envelope` with its manifest, `encode`/`decode` through `LoadWarnings`, `song_files`, `piece_names` (the one walk of the folders), `read_pieces`, `encode_all` (fills the manifests), `sha256_hex`, `write_content_named` (the one write-once content-named writer), `is_project_dir`. Save and Load go through it. |
 | `project/pieces_tests.rs` | Test-only: the split's round trip, stable bytes and hashes, refused input, a track needing both halves, `song_files`. |
 | `routing_graph.rs` | The routing graph's one cycle check (`would_create_cycle`) and `reroute_around`. |
 | `sample_preview.rs` | Off-thread decoding for the Samples tab's preview (`PreviewDecoder`, prefetch window): files over 10 s by header (plain MP3/OGG: over 512 KB) stream from the first chunk, shorter ones are cached; a click cancels a decode-ahead. |
@@ -660,7 +660,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   (`SaveState::parked_samples`, in the snapshot; restore reconciles the disk) and are
   deleted when the project closes or opens another (`purge_parked_samples`). A file any kept
   version names is not unused (`app_versions::without_files_versions_name` searches each
-  version's `project.json` and `plugins/` files for the file's name, since only a plugin can
+  version's piece files and the state files they name for the file's name, since only a plugin can
   parse its state); a version that cannot be read skips the run ("Clean Up skipped: version
   <name> could not be read"). A rotated-out version frees its files for the next Clean Up.
   Parameter undo comes with the control, like automation: every user edit
@@ -1742,7 +1742,8 @@ wrote):
 - `master/master.json`: the master chain, volume, pan.
 - `tracks/<id>/sound.json`: a track's kind, instrument, effects, MIDI effects, mixer values, mute, sends.
 - `tracks/<id>/lane.json`: name, colour, parent, order key, the clips placed, automation lanes.
-- `clips/<id>.json`: one library clip (MIDI, sample or automation entry).
+- `clips/<id>.json`: one library clip (MIDI, sample or automation entry); a MIDI clip's notes are the real `.mid` beside it, `clips/<id>.mid` (`pieces::clip_notes_file`), rewritten in place when the clip changes and named in the clip's manifest with its SHA-256.
+- `tracks/<id>/<sha256 hex>.clapstate|vst3state` and `master/<sha256 hex>.…`: a plugin's saved state, named by the SHA-256 of its bytes and written once (`pieces::write_content_named`: a file of that name is left alone, so two people's files cannot collide and a half-arrived one is never taken for the old). The Sound's (or Master's) manifest lists the ones it names (`pieces::sound_manifest`, filled by `encode_all` from the pieces' own `state_path`s). A Model autosave writes none: the pieces keep naming the files of the last Full or Manual save, and a Full or Manual save removes the state files of the Master's and the live tracks' folders that no live piece names (`project::remove_unused_state_files`). A state file named but absent is one warning per plugin, and the plugin loads from its saved parameters.
 - `machine.json`: INTERIM, what stays on this machine (solo, loop, count-in, grid, view heights, device choices); a later unit moves it to a side file.
 
 A track exists when both its `sound.json` and `lane.json` do. Deleting a track or clip writes
@@ -1756,8 +1757,7 @@ refused ("made by an older Slimphonic: this version cannot read it") and left un
 project id (`SaveState::project_id`) is kept by Save and new for a Save As into another folder.
 Besides the pieces: `samples/` (WAVs the project uses, copied in on save if not already
 there, the files a plugin's state names included: `plugin_files.rs`) +
-`plugins/` (each plugin's saved state) + `midi/` (one real `.mid` file per
-MIDI clip, with a tempo and a time-signature meta event). A file a
+the plugin states and `.mid` files above (a `.mid` carries a tempo and a time-signature meta event). A file a
 plugin's state names (a Drum Kit pad's sample) is mapped while the plugin
 saves or loads its state, LV2 `state:mapPath` style: a save
 (`ProjectFiles::saving`, around the whole `save_project`) copies a file

@@ -65,15 +65,10 @@ fn all_ids(app: &SlimphonicApp) -> Vec<u64> {
 }
 
 fn state_files(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir.join("plugins"))
-        .map(|d| {
-            d.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort();
-    names
+    crate::project::pieces::state_files_in(dir)
+        .iter()
+        .map(|f| f.display().to_string())
+        .collect()
 }
 
 fn save(app: &mut SlimphonicApp, dir: &Dir) {
@@ -127,7 +122,7 @@ fn reopening_a_project_in_a_running_session_keeps_every_id_and_state_file_name()
         save(&mut app, &dir);
         let ids = all_ids(&app);
         let files = state_files(&dir.0);
-        assert!(files.iter().any(|f| f.starts_with("effect_")), "{files:?}");
+        assert!(!files.is_empty(), "{files:?}");
 
         open_in(&mut app, &dir);
         assert_eq!(all_ids(&app), ids);
@@ -179,6 +174,7 @@ fn a_project_saved_before_placement_and_slot_ids_loads_clean_and_gets_them_at_th
         let dir = Dir::new("old_file");
         let mut app = project_with_one_of_each();
         save(&mut app, &dir);
+        let before_states = state_files(&dir.0);
         strip_placement_and_slot_ids(&dir);
         let before = project::read(&dir.0).expect("read");
         assert!(before.tracks[0].effects[0].id.is_none());
@@ -202,17 +198,10 @@ fn a_project_saved_before_placement_and_slot_ids_loads_clean_and_gets_them_at_th
             file.tracks[0].midi_instances[0].id,
             Some(old.tracks[0].midi_instances[0].id)
         );
-        let after = state_files(&dir.0);
-        assert!(
-            after
-                .iter()
-                .any(|f| f.starts_with(&format!("effect_{}", slot.id))),
-            "{after:?}"
-        );
         assert_eq!(
-            after.iter().filter(|f| f.starts_with("effect_")).count(),
-            1,
-            "the old file was swept: {after:?}"
+            state_files(&dir.0),
+            before_states,
+            "the same files, none left over"
         );
     });
 }

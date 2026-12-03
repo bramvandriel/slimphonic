@@ -9,7 +9,7 @@ use test_tmp::TestDir;
 
 /// Every `.mid` of a saved project, by file name.
 fn mid_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut files: Vec<_> = std::fs::read_dir(dir.join("midi"))
+    let mut files: Vec<_> = std::fs::read_dir(dir.join("clips"))
         .unwrap()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "mid"))
@@ -98,7 +98,7 @@ fn a_clips_file_is_a_standard_midi_file_without_tempo_or_meter_events() {
         let (name, bytes) = mid_files(rig.path()).remove(0);
         assert_eq!(&bytes[..4], b"MThd");
         assert_eq!(&bytes[14..18], b"MTrk");
-        let (contents, warnings) = midi_file::read_smf(&rig.join("midi").join(name)).unwrap();
+        let (contents, warnings) = midi_file::read_smf(&rig.join("clips").join(name)).unwrap();
         assert!(warnings.into_status_message("test").is_none());
         assert_eq!(contents.notes.len(), 2);
         assert_eq!(contents.tempo_bpm, None);

@@ -203,9 +203,9 @@ fn a_failed_autosave_is_reported_once() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("failed");
         let mut app = saved_synth(&rig);
-        // A file where the folder's `midi` directory belongs makes every write fail.
-        std::fs::remove_dir_all(rig.join("midi")).unwrap();
-        std::fs::write(rig.join("midi"), b"in the way").unwrap();
+        // A file where the folder's `clips` directory belongs makes every write fail.
+        std::fs::remove_dir_all(rig.join("clips")).unwrap();
+        std::fs::write(rig.join("clips"), b"in the way").unwrap();
         nudge_first_control(&app);
         tick(&mut app, 10.0);
         tick(&mut app, 16.0);
@@ -213,7 +213,7 @@ fn a_failed_autosave_is_reported_once() {
         assert!(first.starts_with("Autosave failed"), "{first}");
         tick(&mut app, 22.0);
         assert_eq!(app.status.text(), None, "the same cause is not shown again");
-        std::fs::remove_file(rig.join("midi")).unwrap();
+        std::fs::remove_file(rig.join("clips")).unwrap();
         tick(&mut app, 28.0);
         assert!(app.save.autosave.failed.is_none(), "a success clears it");
     });
@@ -234,7 +234,7 @@ fn a_model_write_right_after_open_keeps_the_loaded_state_paths() {
         drop(first);
         let named = || {
             crate::project::read_text(&rig)
-                .matches("\"state_path\": \"plugins/")
+                .matches("\"state_path\": \"")
                 .count()
         };
         let before = named();

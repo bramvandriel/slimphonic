@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::app_state::SaveTier;
+use crate::load_safety::LoadWarnings;
 use crate::project::pieces::{self, is_project_dir};
 use crate::track_layout::{HeightState, TrackHeight};
 use crate::InstrumentKind;
@@ -160,13 +161,18 @@ fn a_plugin_knob_move_rewrites_its_sound_piece_and_its_state_file() {
         let before = snapshot(rig.path());
         let synth = nudge_first_control(&app);
         app.save_project(SaveTier::Manual).expect("save again");
-        assert_eq!(
-            changed_files(&before, &snapshot(rig.path())),
-            [
-                format!("plugins/track_{synth}.clapstate"),
-                format!("tracks/{synth}/sound.json")
-            ]
+        let changed = changed_files(&before, &snapshot(rig.path()));
+        let folder = format!("tracks/{synth}/");
+        assert!(
+            changed.contains(&format!("{folder}sound.json")),
+            "{changed:?}"
         );
+        let states = changed.iter().filter(|f| f.ends_with("state")).count();
+        assert_eq!(
+            states, 2,
+            "the old state file goes, a new one comes: {changed:?}"
+        );
+        assert_eq!(changed.len(), 3, "{changed:?}");
     });
 }
 
@@ -529,5 +535,195 @@ fn an_old_format_folder_can_be_picked_and_gets_the_older_slimphonic_message() {
         std::fs::create_dir_all(partial.join("tracks/1")).unwrap();
         std::fs::write(partial.join("tracks/1/sound.json"), "{}").unwrap();
         assert!(!pieces::looks_like_a_song(partial.path()));
+    });
+}
+
+/// The saved song's state files, by path in the song.
+fn state_files(dir: &Path) -> Vec<String> {
+    pieces::state_files_in(dir)
+        .iter()
+        .map(|f| f.display().to_string())
+        .collect()
+}
+
+/// The state files the Sound piece of track `id` names, as written on disk.
+fn sound_manifest_on_disk(dir: &Path, id: u64) -> Vec<String> {
+    let bytes = std::fs::read(dir.join(pieces::sound_file(id))).unwrap();
+    let envelope = pieces::decode_sound(id, &bytes, &mut LoadWarnings::default()).unwrap();
+    envelope.manifest.into_keys().collect()
+}
+
+#[test]
+fn a_state_file_is_named_by_its_content_and_sits_in_its_tracks_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("content_name");
+        let mut app = busy_song();
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        let synth = nudge_first_control(&app);
+        let files = state_files(rig.path());
+        assert!(!files.is_empty(), "the synth keeps a state");
+        for file in &files {
+            let name = file.rsplit('/').next().unwrap();
+            let hash = name.split('.').next().unwrap();
+            assert_eq!(
+                hash,
+                pieces::sha256_hex(&std::fs::read(rig.join(file)).unwrap())
+            );
+            assert!(file.starts_with(&format!("tracks/{synth}/")), "{file}");
+        }
+        let json = crate::project::read_text(rig.path());
+        assert!(files.iter().all(|f| json.contains(f.as_str())), "{files:?}");
+        assert!(!rig.join("plugins").exists() && !rig.join("midi").exists());
+    });
+}
+
+#[test]
+fn saving_an_unchanged_plugin_writes_no_state_file() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("unchanged_state");
+        let mut app = busy_song();
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        let before = snapshot(rig.path());
+        app.save_project(SaveTier::Manual).expect("save again");
+        let changed = changed_files(&before, &snapshot(rig.path()));
+        assert!(!changed.iter().any(|f| f.ends_with("state")), "{changed:?}");
+    });
+}
+
+#[test]
+fn a_changed_plugin_state_adds_a_file_and_the_sound_piece_names_it() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("changed_state");
+        let mut app = busy_song();
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        let old = state_files(rig.path());
+        let synth = nudge_first_control(&app);
+        app.save_project(SaveTier::Full).expect("save again");
+        let new: Vec<String> = state_files(rig.path())
+            .into_iter()
+            .filter(|f| !old.contains(f))
+            .collect();
+        assert_eq!(new.len(), 1, "{new:?}");
+        let name = new[0].rsplit('/').next().unwrap().to_string();
+        assert_eq!(sound_manifest_on_disk(rig.path(), synth), [name]);
+    });
+}
+
+#[test]
+fn a_model_autosave_writes_no_state_file() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("model_state");
+        let mut app = busy_song();
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        let old = state_files(rig.path());
+        let synth = nudge_first_control(&app);
+        app.save_project(SaveTier::Model).expect("model write");
+        assert_eq!(state_files(rig.path()), old, "no file added or removed");
+        // The Sound still names the file the last full write made.
+        assert_eq!(sound_manifest_on_disk(rig.path(), synth).len(), old.len());
+    });
+}
+
+#[test]
+fn the_unused_state_file_is_removed_on_the_next_full_save() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("unused_state");
+        let mut app = busy_song();
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        let old = state_files(rig.path());
+        nudge_first_control(&app);
+        app.save_project(SaveTier::Model).expect("model write");
+        assert_eq!(
+            state_files(rig.path()),
+            old,
+            "a Model write cannot tell what is unused"
+        );
+        app.save_project(SaveTier::Full).expect("full save");
+        let now = state_files(rig.path());
+        assert_eq!(now.len(), old.len());
+        assert!(now.iter().all(|f| !old.contains(f)), "{old:?} -> {now:?}");
+    });
+}
+
+#[test]
+fn a_missing_state_file_warns_once_and_the_plugin_loads_from_params() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("missing_state");
+        let mut app = busy_song();
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        let files = state_files(rig.path());
+        assert_eq!(files.len(), 1, "{files:?}");
+        std::fs::remove_file(rig.join(&files[0])).unwrap();
+        let reopened = open(&rig);
+        let msg = reopened.status.text().unwrap_or_default().to_string();
+        assert_eq!(msg.matches("saved state file").count(), 1, "{msg:?}");
+        assert!(reopened
+            .tracks
+            .iter()
+            .any(|t| matches!(t.slot, crate::InstrumentSlot::Plugin(_))));
+    });
+}
+
+#[test]
+fn a_midi_clips_notes_sit_beside_its_piece() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("notes_beside");
+        let mut app = busy_song();
+        let id = app.create_kept_midi_clip(Some(0));
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        assert!(rig.join(pieces::clip_file(id)).is_file());
+        let notes = rig.join(pieces::clip_notes_file(id));
+        assert!(notes.is_file());
+        assert!(!rig.join("midi").exists());
+        let bytes = std::fs::read(rig.join(pieces::clip_file(id))).unwrap();
+        let envelope = pieces::decode_clip(id, &bytes, &mut LoadWarnings::default()).unwrap();
+        assert_eq!(
+            envelope.manifest.get(&format!("{id}.mid")),
+            Some(&pieces::sha256_hex(&std::fs::read(&notes).unwrap()))
+        );
+        // Rewritten in place when the clip changes.
+        let before = std::fs::read(&notes).unwrap();
+        app.midi_library
+            .iter_mut()
+            .find(|c| c.id == id)
+            .unwrap()
+            .notes
+            .push(crate::midi_clip::MidiNote {
+                id: 99,
+                note: 64,
+                start_beat: 1.0,
+                length_beats: 1.0,
+                velocity: 90,
+                release_velocity: 64,
+                expressions: Vec::new(),
+            });
+        app.save_project(SaveTier::Manual).expect("save again");
+        assert_ne!(std::fs::read(&notes).unwrap(), before);
+    });
+}
+
+#[test]
+fn a_version_and_a_revert_carry_the_content_named_files() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("version_files");
+        let mut app = busy_song();
+        let id = app.create_kept_midi_clip(Some(0));
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project(SaveTier::Manual).expect("manual");
+        let chosen = app
+            .list_versions()
+            .into_iter()
+            .find(|v| v.why == crate::app_versions::VersionWhy::Manual)
+            .expect("a manual version");
+        let kept = state_files(rig.path());
+        assert_eq!(state_files(&chosen.path), kept);
+        assert!(chosen.path.join(pieces::clip_notes_file(id)).is_file());
+
+        nudge_first_control(&app);
+        app.save_project(SaveTier::Full).expect("full save");
+        assert_ne!(state_files(rig.path()), kept);
+        app.revert_to(&chosen).expect("revert");
+        assert_eq!(state_files(rig.path()), kept);
+        assert!(rig.join(pieces::clip_notes_file(id)).is_file());
     });
 }

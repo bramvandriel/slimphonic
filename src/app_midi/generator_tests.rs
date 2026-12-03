@@ -610,12 +610,9 @@ mod save_and_load {
     fn a_missing_or_corrupt_mid_file_keeps_the_generator_clip() {
         crate::settings::with_temp_config_home(|| {
             let (dir, saved) = saved_with_a_generator("lost_mid", Phase::ClipStart);
-            let mid = std::fs::read_dir(dir.join("midi"))
-                .unwrap()
-                .next()
-                .unwrap()
-                .unwrap()
-                .path();
+            let mid = dir.join(crate::project::pieces::clip_notes_file(
+                saved.midi_library[0].id,
+            ));
 
             for corrupt in [false, true] {
                 if corrupt {

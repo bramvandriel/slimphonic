@@ -237,10 +237,9 @@ fn gui_paths_complete_and_do_their_work_while_every_render_lock_is_held() {
             after_counts, before_counts,
             "(render-lock uses outside the audio thread, structural locks) during GUI paths"
         );
-        let states: Vec<_> = std::fs::read_dir(project_dir.join("plugins"))
-            .expect("plugin states were written")
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().to_string())
+        let states: Vec<String> = crate::project::pieces::state_files_in(&project_dir)
+            .iter()
+            .map(|f| f.display().to_string())
             .collect();
         // The TriadicSynth has no `clap.state`; the Drum Kit's and the
         // Sampler's hold the pad and the sample just loaded.
@@ -252,7 +251,9 @@ fn gui_paths_complete_and_do_their_work_while_every_render_lock_is_held() {
                 .unwrap()
                 .id;
             assert!(
-                states.contains(&format!("track_{id}.clapstate")),
+                states
+                    .iter()
+                    .any(|f| f.starts_with(&format!("tracks/{id}/")) && f.ends_with(".clapstate")),
                 "track {id}'s state was saved: {states:?}"
             );
         }

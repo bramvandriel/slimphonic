@@ -47,7 +47,7 @@ fn app_with_clip() -> SlimphonicApp {
 }
 
 fn the_mid_file(dir: &Path) -> PathBuf {
-    std::fs::read_dir(dir.join("midi"))
+    std::fs::read_dir(dir.join("clips"))
         .unwrap()
         .flatten()
         .map(|e| e.path())
@@ -80,27 +80,25 @@ fn a_failed_project_write_leaves_the_old_project_readable() {
 }
 
 #[test]
-fn a_foreign_file_in_midi_and_plugins_survives_a_save() {
+fn a_foreign_file_beside_the_pieces_survives_a_save_and_a_stale_state_file_goes() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("foreign");
         let mut app = app_with_clip();
         app.save_project_as(rig.0.to_path_buf())
             .expect("first save");
-        std::fs::create_dir_all(rig.0.join("plugins")).unwrap();
-        for foreign in ["midi/notes.txt", "midi/song.mid", "plugins/preset.bin"] {
-            std::fs::write(rig.0.join(foreign), b"mine").unwrap();
+        std::fs::create_dir_all(rig.0.join("master")).unwrap();
+        let foreign = ["clips/notes.txt", "master/preset.bin"];
+        for file in foreign {
+            std::fs::write(rig.0.join(file), b"mine").unwrap();
         }
-        let stale = rig.0.join("midi/Old_999.mid");
-        let stale_state = rig.0.join("plugins/track_999.clapstate");
-        std::fs::write(&stale, b"x").unwrap();
+        let stale_state = rig.0.join(format!("master/{}.clapstate", "0".repeat(64)));
         std::fs::write(&stale_state, b"x").unwrap();
 
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("second save");
-        for foreign in ["midi/notes.txt", "midi/song.mid", "plugins/preset.bin"] {
-            assert!(rig.0.join(foreign).is_file(), "{foreign} must survive");
+        for file in foreign {
+            assert!(rig.0.join(file).is_file(), "{file} must survive");
         }
-        assert!(!stale.exists(), "the project's own stale clip file goes");
         assert!(!stale_state.exists(), "the project's own stale state goes");
     });
 }
@@ -160,31 +158,19 @@ fn an_unchanged_mid_file_is_not_rewritten() {
 }
 
 #[test]
-fn only_project_named_files_are_swept() {
-    for name in ["Clip_1.mid", "my_song_20.mid", "_3.mid"] {
-        assert!(project::is_project_midi_name(name), "{name}");
+fn only_content_named_state_files_are_swept() {
+    let hash = "ab".repeat(32);
+    for name in [format!("{hash}.clapstate"), format!("{hash}.vst3state")] {
+        assert!(project::pieces::is_state_file_name(&name), "{name}");
     }
     for name in [
-        "song.mid",
-        "notes.txt",
-        "Clip_x.mid",
-        "Clip_.mid",
-        "Clip_1.midi",
-        "1.mid",
+        "preset.bin".to_string(),
+        "track_1.clapstate".to_string(),
+        format!("{hash}.bin"),
+        format!("{}.clapstate", "AB".repeat(32)),
+        format!("{}.clapstate", "ab".repeat(31)),
+        hash,
     ] {
-        assert!(!project::is_project_midi_name(name), "{name}");
-    }
-    for name in ["track_1.clapstate", "effect_22.vst3state"] {
-        assert!(project::is_project_state_name(name), "{name}");
-    }
-    for name in [
-        "preset.bin",
-        "track_.clapstate",
-        "track_1.bin",
-        "other_1.clapstate",
-        "track_1x.clapstate",
-        "track_1",
-    ] {
-        assert!(!project::is_project_state_name(name), "{name}");
+        assert!(!project::pieces::is_state_file_name(&name), "{name}");
     }
 }

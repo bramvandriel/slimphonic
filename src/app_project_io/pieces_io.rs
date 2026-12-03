@@ -4,23 +4,30 @@
 //! into tombstones; a piece on disk that never joined the song is left alone. A `saving`
 //! marker stands in the folder while the pieces are written.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::SaveWriter;
 use crate::load_safety::LoadWarnings;
-use crate::project::pieces::{self, PieceName, Pieces, SAVING_MARKER};
+use crate::project::{
+    self,
+    pieces::{self, PieceName, Pieces, SAVING_MARKER},
+};
 
 impl SaveWriter<'_> {
     /// Writes `pieces` into `dir`: tombstones first, the Song last (as `encode_all` orders).
-    /// The marker goes down before the first write and comes off after the Song.
-    pub(super) fn write_pieces(&self, dir: &Path, pieces: &Pieces) -> Result<(), String> {
-        for sub in ["samples", "plugins"] {
-            std::fs::create_dir_all(dir.join(sub)).map_err(|e| e.to_string())?;
-        }
+    /// The marker goes down before the first write and comes off after the Song. `notes` is
+    /// the SHA-256 of each MIDI clip's `.mid`, which that clip's manifest names.
+    pub(super) fn write_pieces(
+        &self,
+        dir: &Path,
+        pieces: &Pieces,
+        notes: &HashMap<u64, String>,
+    ) -> Result<(), String> {
+        std::fs::create_dir_all(dir.join("samples")).map_err(|e| e.to_string())?;
         let now = pieces::live_pieces(pieces);
         let mut writes = self.tombstones(dir, &now);
-        for (name, bytes) in pieces::encode_all(pieces)? {
+        for (name, bytes) in pieces::encode_all(pieces, notes)? {
             writes.push((dir.join(name), bytes));
         }
         let marker = dir.join(SAVING_MARKER);
@@ -37,6 +44,18 @@ impl SaveWriter<'_> {
         let _ = std::fs::remove_file(&marker);
         self.autosave.borrow_mut().live = now;
         Ok(())
+    }
+
+    /// Removes the state files no live piece names, from the folders of the Master and of every
+    /// live track: a replaced plugin's or a changed state's old file. Only files shaped like
+    /// the ones the save writes, and no other piece's folder.
+    pub(super) fn remove_unused_state(&self, pieces: &Pieces) -> usize {
+        pieces::state_manifests(pieces)
+            .iter()
+            .map(|(folder, named)| {
+                project::remove_unused_state_files(&self.dir.join(folder), named)
+            })
+            .sum()
     }
 
     fn is_written(&self, path: &Path, bytes: &[u8]) -> bool {
@@ -97,12 +116,12 @@ pub(crate) fn write_song_for_tests(
         .map(|song| song.live)
         .unwrap_or_default();
     let writer = SaveWriter {
+        dir: dir.to_path_buf(),
         autosave: std::cell::RefCell::new(&mut autosave),
         durability,
         tier: crate::app_state::SaveTier::Manual,
         gather: Default::default(),
         fresh_paths: Default::default(),
     };
-    writer.write_pieces(dir, pieces)?;
-    std::fs::create_dir_all(dir.join("midi")).map_err(|e| e.to_string())
+    writer.write_pieces(dir, pieces, &HashMap::new())
 }

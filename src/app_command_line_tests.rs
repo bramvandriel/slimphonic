@@ -44,10 +44,11 @@ fn saved_project(rig: &TestDir) {
 
 /// Every plugin state file's bytes (the names may renumber), sorted.
 fn state_files(dir: &Path) -> Vec<Vec<u8>> {
-    let mut files: Vec<_> = std::fs::read_dir(dir.join("plugins"))
-        .expect("the save wrote plugin states")
-        .map(|e| std::fs::read(e.unwrap().path()).unwrap())
+    let mut files: Vec<_> = crate::project::pieces::state_files_in(dir)
+        .iter()
+        .map(|f| std::fs::read(dir.join(f)).unwrap())
         .collect();
+    assert!(!files.is_empty(), "the save wrote plugin states");
     files.sort();
     files
 }

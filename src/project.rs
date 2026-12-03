@@ -1,6 +1,6 @@
 //! The on-disk project format: a folder with `song.json` and its piece files, `samples/`
-//! (the WAVs used) and `midi/` (one `.mid` per clip). Zip the folder and
-//! you have a portable project; samples and MIDI open anywhere.
+//! (the WAVs used), `clips/<id>.mid` (a MIDI clip's notes) and content-named plugin states.
+//! Zip the folder and you have a portable project; samples and MIDI open anywhere.
 
 use std::io;
 use std::ops::RangeInclusive;
@@ -472,7 +472,8 @@ pub struct PluginData {
     pub source: PluginSourceData,
     pub display_name: String,
     pub params: Vec<(String, f32)>,
-    /// Relative path into `<project>/plugins/` to the plugin's saved state
+    /// Relative path into the project of the plugin's saved state, a content-named file in
+    /// its track's or the Master's folder
     /// (`plugin_source::SavedPluginState::encode`: a `clap.state` blob, a
     /// VST3 component and controller pair), or `None` if it keeps none or
     /// declined to give it. When present and accepted it wins over `params`
@@ -705,7 +706,7 @@ pub struct ClipFadeData {
 pub struct MidiLibraryData {
     pub id: u64,
     pub name: String,
-    /// Relative path (e.g. "midi/Bass Loop.mid") to this clip's notes, a
+    /// Relative path (e.g. "clips/150.mid") to this clip's notes, a
     /// real standalone Standard MIDI File.
     pub midi_file: String,
     /// Clip-bound automation lanes
@@ -1194,7 +1195,7 @@ pub enum InstrumentData {
 }
 
 impl InstrumentData {
-    /// The saved plugin-state file under `plugins/`, if any.
+    /// The saved plugin-state file, if any.
     pub fn state_path(&self) -> Option<&str> {
         match self {
             InstrumentData::Empty => None,
@@ -1575,85 +1576,26 @@ pub fn purge_cleaned_samples(project_dir: &Path) -> usize {
     removed
 }
 
-/// A subfolder name and the test for the file names the save gives its files.
-pub type OwnFiles = (&'static str, fn(&str) -> bool);
-
-/// The project folder's subfolders the save writes into, each with the test for the names the
-/// save gives its files: what a sweep may delete and what a version copies.
-pub const OWN_FILES: [OwnFiles; 2] = [
-    ("midi", is_project_midi_name),
-    ("plugins", is_project_state_name),
-];
-
-/// Deletes every file of `<project_dir>/<sub>/` that `is_own` accepts and `keep` (canonical
-/// paths) lacks; any other file is left. Everything `is_own` accepts is rewritten fresh each
-/// save, so nothing irreplaceable is at risk. Returns the count.
-pub fn sweep_unused(
-    project_dir: &Path,
-    sub: &str,
-    is_own: fn(&str) -> bool,
-    keep: &std::collections::HashSet<PathBuf>,
+/// Deletes the plugin state files of `folder` that `named` (file name to hash) lacks; any other
+/// file is left. A state file is content-named and rewritten whenever a save needs it, so
+/// nothing irreplaceable is at risk. Returns the count.
+pub fn remove_unused_state_files(
+    folder: &Path,
+    named: &std::collections::BTreeMap<String, String>,
 ) -> usize {
-    let Ok(entries) = std::fs::read_dir(project_dir.join(sub)) else {
+    let Ok(entries) = std::fs::read_dir(folder) else {
         return 0;
     };
-    let mut removed = 0;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-        let ours = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(is_own);
-        if ours && !keep.contains(&canonical) && std::fs::remove_file(&path).is_ok() {
-            removed += 1;
-        }
-    }
-    removed
-}
-
-/// `sweep_unused` over the clip files in `midi/`, run after every save's writes.
-pub fn cleanup_unused_midi(project_dir: &Path, keep: &std::collections::HashSet<PathBuf>) -> usize {
-    let (sub, is_own) = OWN_FILES[0];
-    sweep_unused(project_dir, sub, is_own, keep)
-}
-
-/// Whether `name` has the shape of a clip file the save writes: `<clip name>_<id>.mid`.
-pub fn is_project_midi_name(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".mid") else {
-        return false;
-    };
-    let Some((_, id)) = stem.rsplit_once('_') else {
-        return false;
-    };
-    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
-}
-
-/// Whether `name` has the shape of a plugin state file the save writes:
-/// `track_<id>` or `effect_<id>` with a `clapstate` or `vst3state` extension.
-pub fn is_project_state_name(name: &str) -> bool {
-    let Some((stem, extension)) = name.rsplit_once('.') else {
-        return false;
-    };
-    if !matches!(extension, "clapstate" | "vst3state") {
-        return false;
-    }
-    let id = stem
-        .strip_prefix("track_")
-        .or_else(|| stem.strip_prefix("effect_"));
-    id.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-}
-
-/// `sweep_unused` over the plugin state files in `plugins/`.
-pub fn cleanup_unused_plugin_state(
-    project_dir: &Path,
-    keep: &std::collections::HashSet<PathBuf>,
-) -> usize {
-    let (sub, is_own) = OWN_FILES[1];
-    sweep_unused(project_dir, sub, is_own, keep)
+    entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            entry.path().is_file()
+                && pieces::is_state_file_name(&name)
+                && !named.contains_key(&name)
+                && std::fs::remove_file(entry.path()).is_ok()
+        })
+        .count()
 }
 
 const LFO_SHAPES: [(&str, LfoShape); 8] = [
@@ -2513,7 +2455,6 @@ mod tests {
         write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
         assert!(dir.join("song.json").exists());
         assert!(dir.join("samples").is_dir());
-        assert!(dir.join("midi").is_dir());
 
         let read_back = read(&dir).unwrap();
         assert_eq!(read_back.project_name, "Test Song");

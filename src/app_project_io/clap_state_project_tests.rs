@@ -346,13 +346,11 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
             std::fs::read(&copy).unwrap(),
             std::fs::read(&outside).unwrap()
         );
-        let state_file = std::fs::read_dir(dir.join("plugins"))
-            .unwrap()
-            .flatten()
-            .map(|e| e.path())
+        let state_file = crate::project::pieces::state_files_in(&dir)
+            .into_iter()
             .find(|p| p.extension().is_some_and(|e| e == "clapstate"))
             .expect("the Drum Kit's state file");
-        let state = std::fs::read(state_file).unwrap();
+        let state = std::fs::read(dir.join(state_file)).unwrap();
         let relative = format!("samples/{}", file_name.to_string_lossy());
         let holds = |needle: &[u8]| state.windows(needle.len()).any(|w| w == needle);
         assert!(

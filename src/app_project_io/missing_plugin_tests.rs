@@ -106,21 +106,18 @@ pub(crate) fn point_plugins_at(dir: &Path, id: &str, path: Option<&str>) {
     });
 }
 
-/// The saved states under `<dir>/plugins`, by file name with the slot id
-/// taken out (`track_*`, `effect_*`), in a stable order.
+/// The saved states of the song, each by its path in the song (the same bytes make the same
+/// name), in a stable order.
 pub(crate) fn state_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir.join("plugins"))
+    crate::project::pieces::state_files_in(dir)
         .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| {
-            let name = e.file_name().to_string_lossy().to_string();
-            let kind = name.split('_').next().unwrap_or_default().to_string();
-            (kind, std::fs::read(e.path()).unwrap())
+        .map(|f| {
+            (
+                f.display().to_string(),
+                std::fs::read(dir.join(&f)).unwrap(),
+            )
         })
-        .collect();
-    files.sort();
-    files
+        .collect()
 }
 
 pub(crate) fn json(dir: &Path) -> serde_json::Value {
@@ -150,11 +147,8 @@ fn a_project_with_an_unknown_clap_id_loads_with_the_slot_kept_and_saves_the_same
             .save_project_as(first.path().to_path_buf())
             .expect("save");
         let before = state_files(first.path());
-        assert_eq!(
-            before.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
-            ["effect", "effect", "track"],
-            "the plugins keep a state"
-        );
+        // The two effects share one state, so one file.
+        assert_eq!(before.len(), 2, "the plugins keep a state");
         let params_before = json(first.path());
         point_plugins_at(first.path(), "unknown.plugin.id", None);
 

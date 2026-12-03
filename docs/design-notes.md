@@ -1570,8 +1570,7 @@ Letters are chronological. **Done** (`plans/done/`):
   (a track needs both halves; a deleted one is a `"deleted": true` tombstone; an old
   `project.json` folder is refused untouched). INTERIM: the per-machine part is one file,
   `machine.json`, in the song folder until the side file keyed by project id replaces it.
-  Plugin-state, `.mid` and sample names are as before; manifests stay empty (content-named
-  files are the next unit). The project id lives in `SaveState::project_id`. `revision` is no
+  Plugin-state, `.mid` and sample names were as before in that unit (B23b below changes them). The project id lives in `SaveState::project_id`. `revision` is no
   longer saved or kept. Review round: Save tombstones only pieces the session had (`AutosaveState::live`), a `saving` marker flags a torn save, Revert forgets the write cache first.
 - **20261009. Web plugin catalogue** — the Browser's Web tab: a curated
   catalogue of free plugins, installed into the user's own
@@ -3468,3 +3467,15 @@ Decided: a complementary near/far pair, so Shadow alone keeps the mono sum exact
 degrees (a headphone model); Time capped at the head's 0.66 ms; no Mono-safe switch, because the mono
 line (`mono_dip`) shows the dip. Known and accepted: the far side loses about 2 dB at 10 kHz while its
 delay is under one sample.
+
+### Collaboration B23b: state, notes and samples by content (2026-12-04)
+
+Plugin state files are `tracks/<id>/<sha256>.clapstate|vst3state` (Master: `master/`), written
+once and named in the Sound's or Master's manifest; a Model autosave writes none and a Full or
+Manual save removes the unnamed ones of the live pieces' folders (tombstoned tracks' folders are
+not walked). A MIDI clip's notes are `clips/<id>.mid` beside its piece (manifest entry with the
+file's SHA-256), rewritten in place; `midi/` and `plugins/` no longer exist, and a folder in that
+layout is simply invalid input (a missing state file is the existing warning). Versions and
+Revert copy exactly `pieces::song_files`; Revert removes the files the version lacks, listed
+before the pieces are overwritten. `OWN_FILES` and the midi sweep are gone: a deleted clip keeps
+its `.mid` with its tombstone.
