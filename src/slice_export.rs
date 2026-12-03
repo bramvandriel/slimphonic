@@ -88,6 +88,7 @@ fn export_slices_with(
 
     let highest = export.slices.iter().map(|s| s.number).max().unwrap_or(0);
     let mut out = SliceFiles::default();
+    let mut fresh = Vec::new();
     for (index, span) in export.slices.iter().enumerate() {
         let frames = render_slice(&asset, span);
         if frames.is_empty() {
@@ -95,18 +96,38 @@ fn export_slices_with(
             continue;
         }
         let stem = slice_file_stem(&sample_stem, span.number, highest);
-        let path = crate::project::free_sample_path(&export.samples, &stem, "wav");
-        let written = write_atomic_with(&path, Durability::Synced, |tmp| {
+        // Written beside its place first: its name comes from what it holds.
+        let part = export.samples.join(".slice.wav");
+        let stored = write_atomic_with(&part, Durability::Synced, |tmp| {
             write(tmp, asset.channels, asset.sample_rate, &frames)
+        })
+        .and_then(|()| {
+            crate::project::store_sample(
+                &export.samples,
+                &stem,
+                &part,
+                crate::project::Place::Move,
+                Durability::Synced,
+            )
         });
-        if let Err(e) = written {
-            // All of the export or none of it: the files already written go too.
-            for file in &out.files {
-                let _ = std::fs::remove_file(&file.path);
+        match stored {
+            Ok(done) => {
+                // A reused file belongs to someone else: it stays if this export is undone.
+                fresh.extend((done.written > 0).then(|| done.path.clone()));
+                out.files.push(SliceFile {
+                    index,
+                    path: done.path,
+                });
             }
-            return Err(format!("could not write {}: {e}", path.display()));
+            Err(e) => {
+                // All of the export or none of it: the files already written go too.
+                let _ = std::fs::remove_file(&part);
+                for file in &fresh {
+                    let _ = std::fs::remove_file(file);
+                }
+                return Err(format!("could not write {}: {e}", stem));
+            }
         }
-        out.files.push(SliceFile { index, path });
     }
     Ok(out)
 }

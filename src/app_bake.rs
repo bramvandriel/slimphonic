@@ -105,7 +105,18 @@ pub(crate) struct BakedTrack {
     name: String,
     tap: TapPoint,
     file: PathBuf,
+    /// This bake wrote the file; a bake of the same bytes as one already there reuses it.
+    fresh: bool,
     start_beat: f32,
+}
+
+impl BakedTrack {
+    /// Takes back a file this bake made, never one it only found.
+    fn discard(&self) {
+        if self.fresh {
+            let _ = std::fs::remove_file(&self.file);
+        }
+    }
 }
 
 /// A bake waiting for the user's answer in the confirm dialog.
@@ -376,13 +387,27 @@ impl SlimphonicApp {
                 .expect("an unbounded range");
             match audio::crop_track_render(&stem.path, &dest, &run.map, run.meter_denominator, 0.0)
             {
-                Ok(Some(out)) => baked.push(BakedTrack {
-                    id: *id,
-                    name: name.clone(),
-                    tap: *tap,
-                    file: dest,
-                    start_beat: out.start_beat as f32,
-                }),
+                Ok(Some(out)) => {
+                    // Named by what it holds, like every sample the project keeps.
+                    let stem = dest.file_stem().map(|s| s.to_string_lossy().into_owned());
+                    match crate::project::store_sample(
+                        &dir,
+                        stem.as_deref().unwrap_or("baked"),
+                        &dest,
+                        crate::project::Place::Move,
+                        crate::platform::fs::Durability::Synced,
+                    ) {
+                        Ok(stored) => baked.push(BakedTrack {
+                            id: *id,
+                            name: name.clone(),
+                            tap: *tap,
+                            file: stored.path,
+                            fresh: stored.written > 0,
+                            start_beat: out.start_beat as f32,
+                        }),
+                        Err(e) => notes.push(format!("Bake of {name} failed: {e}")),
+                    }
+                }
                 Ok(None) => silent.push(name.clone()),
                 Err(e) => notes.push(format!("Bake of {name} failed: {e}")),
             }
@@ -431,9 +456,7 @@ impl SlimphonicApp {
                 many => format!("Baked {} tracks.", many.len()),
             },
             Err(e) => {
-                for b in &baked {
-                    let _ = std::fs::remove_file(&b.file);
-                }
+                baked.iter().for_each(BakedTrack::discard);
                 format!("Bake failed: {e}")
             }
         };
@@ -720,9 +743,7 @@ impl SlimphonicApp {
                 self.status.info(line);
             }
             (false, ready) => {
-                for b in ready.iter().flatten() {
-                    let _ = std::fs::remove_file(&b.file);
-                }
+                ready.iter().flatten().for_each(BakedTrack::discard);
                 self.bake.skipped.clear();
                 if ready.is_some() {
                     self.status.info("Bake cancelled.");
@@ -822,12 +843,18 @@ mod tests {
     }
 
     impl Rig {
+        /// The file names in `samples/`, without the content hash in each.
         fn samples(&self) -> Vec<String> {
             let mut names: Vec<String> = std::fs::read_dir(self.dir.join("samples"))
                 .into_iter()
                 .flatten()
                 .flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .map(|e| {
+                    let path = e.path();
+                    let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+                    let plain = crate::project::sample_stem_without_hash(&stem);
+                    format!("{plain}.{}", path.extension().unwrap().to_string_lossy())
+                })
                 .collect();
             names.sort();
             names
@@ -932,9 +959,12 @@ mod tests {
 
     /// The one file a bake left in the samples folder.
     fn only_file(r: &Rig) -> PathBuf {
-        let names = r.samples();
-        assert_eq!(names.len(), 1, "{names:?}");
-        r.dir.join("samples").join(&names[0])
+        let files: Vec<PathBuf> = std::fs::read_dir(r.dir.join("samples"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        files[0].clone()
     }
 
     #[test]
@@ -1915,13 +1945,8 @@ mod tests {
         assert_eq!(r.track().kind, TrackKind::Sample);
         assert_eq!(r.app.tracks[idx2].kind, TrackKind::Sample);
         assert_eq!(r.app.undo.undo_stack.len(), 1, "one undo step");
-        assert_eq!(
-            r.samples(),
-            vec![
-                "First baked 1.wav".to_string(),
-                "Second baked 1.wav".to_string()
-            ]
-        );
+        // Two renders of the same sound are one file, named by its content.
+        assert_eq!(r.samples(), vec!["First baked 1.wav".to_string()]);
         assert_eq!(r.app.status.text(), Some("Baked 2 tracks."));
         r.app.undo();
         assert_eq!(r.track().kind, TrackKind::Instrument);
@@ -2045,19 +2070,13 @@ mod tests {
     }
 
     #[test]
-    fn a_second_bake_takes_the_next_free_number() {
+    fn a_second_bake_of_the_same_sound_is_the_same_file() {
         crate::settings::with_temp_config_home(|| {
             let (mut r, _) = real_plugin_rig("Twice");
             r.bake(TapPoint::Dry);
             r.app.undo();
             r.bake(TapPoint::Dry);
-            assert_eq!(
-                r.samples(),
-                vec![
-                    "Twice baked 1.wav".to_string(),
-                    "Twice baked 2.wav".to_string()
-                ]
-            );
+            assert_eq!(r.samples(), vec!["Twice baked 1.wav".to_string()]);
         });
     }
 }

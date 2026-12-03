@@ -3479,3 +3479,12 @@ layout is simply invalid input (a missing state file is the existing warning). V
 Revert copy exactly `pieces::song_files`; Revert removes the files the version lacks, listed
 before the pieces are overwritten. `OWN_FILES` and the midi sweep are gone: a deleted clip keeps
 its `.mid` with its tombstone.
+
+Samples (same unit, second commit): `samples/<stem>-<hash8>.<ext>` through `project::store_sample`
+(copy or move). Decided: dedup by the full hash under any stem (`Kick.wav` and `kick.wav` are one
+file), hashing on the GUI thread; the old age/length shortcut and the numbered `kick (2)` names are
+gone. A bake or slice export of bytes already in `samples/` reuses that file and never deletes it on
+failure. Two takes or two bakes of identical audio are one file. Left as they were: a take still
+recording keeps its temporary name in `samples/` (the per-machine move is later), a crashed
+session's recovered take keeps the name it was recorded under, and the Drum Kit's pad name shows
+the file stem including the suffix (the plugin reads the path).

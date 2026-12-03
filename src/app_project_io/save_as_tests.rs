@@ -645,7 +645,8 @@ fn save_as_moves_the_unsaved_folder_and_leaves_none_behind() {
         let dir = empty_dir("hidden_moves");
         app.save_project_as(dir.clone()).expect("save as");
         assert!(!hidden.exists(), "the hidden folder is deleted");
-        assert!(dir.join("samples").join("take.wav").is_file());
+        let moved = &app.sample_library[0].path;
+        assert!(moved.is_file() && moved.starts_with(dir.join("samples")));
         assert!(app.sample_library.iter().all(|c| c.path.starts_with(&dir)));
         std::fs::remove_dir_all(&dir).ok();
     });

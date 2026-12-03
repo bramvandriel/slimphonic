@@ -1992,7 +1992,11 @@ impl Drop for Project {
 impl Rig {
     /// `slicer` with `count` Divisions on a saved project of its own.
     fn sending(tag: &str, count: u8) -> (Self, Project) {
-        let mut rig = Self::slicer(tag);
+        // A rising ramp: every slice holds other bytes, so each is a file of its own.
+        let ramp: Vec<f32> = (0..96_000).map(|i| 0.9 * i as f32 / 96_000.0).collect();
+        let mut rig = Self::new(tag, &ramp);
+        rig.control("Sample Tempo").value.set(120.0);
+        rig.click_text("Slicer");
         let dir = std::env::temp_dir().join(format!(
             "slimphonic_test_slicer_send_{tag}_{}",
             std::process::id()
@@ -2310,7 +2314,16 @@ fn send_to_drum_kit_makes_pads_for_the_active_slices_only() {
         assert_eq!(named, ["Slice 01", "Slice 03", "Slice 04"]);
         let mut files: Vec<String> = std::fs::read_dir(project.0.join("samples"))
             .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .map(|e| {
+                let stem = e
+                    .unwrap()
+                    .path()
+                    .file_stem()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                format!("{}.wav", crate::project::sample_stem_without_hash(&stem))
+            })
             .collect();
         files.sort();
         let stem = rig.wav.file_stem().unwrap().to_string_lossy().into_owned();

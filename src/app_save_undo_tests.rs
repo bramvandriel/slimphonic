@@ -97,7 +97,8 @@ fn a_missing_sample_source_skips_one_clip_with_a_warning_not_the_whole_save() {
         );
         assert_eq!(app.sample_library[0].path, gone, "the stale path is kept");
         assert!(
-            rig.project().join("samples/good.wav").is_file(),
+            crate::project::sample_path_for(&rig.project().join("samples"), "good", &good)
+                .is_file(),
             "the other clip is copied"
         );
         assert!(rig.project().join("song.json").is_file());

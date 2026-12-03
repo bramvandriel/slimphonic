@@ -165,6 +165,14 @@ struct Rig {
     tag: String,
 }
 
+impl Drop for Rig {
+    fn drop(&mut self) {
+        for clip in &self.app.sample_library {
+            let _ = std::fs::remove_file(&clip.path);
+        }
+    }
+}
+
 impl Rig {
     /// The app on a fake engine with `devices` as its inputs.
     fn new(tag: &str, devices: Vec<Device>) -> Self {
@@ -343,8 +351,8 @@ impl Rig {
         corrections
     }
 
-    /// The placed take on `track_id`: its start in beats and its samples
-    /// (removing the file).
+    /// The placed take on `track_id`: its start in beats and its samples. Takes of identical
+    /// audio are one file (named by content); the rig's `Drop` removes the files.
     fn take(&self, track_id: u64) -> (f32, Vec<f32>) {
         let track = self.app.tracks.iter().find(|t| t.id == track_id).unwrap();
         assert_eq!(track.sample_instances.len(), 1, "one take placed");
@@ -356,7 +364,6 @@ impl Rig {
             .find(|c| c.id == instance.sample_id)
             .unwrap();
         let bytes = std::fs::read(&clip.path).unwrap();
-        let _ = std::fs::remove_file(&clip.path);
         let samples = bytes[wav_writer::WAV_HEADER_LEN as usize..]
             .as_chunks::<4>()
             .0

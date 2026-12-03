@@ -39,19 +39,28 @@ impl Rig {
         .unwrap()
     }
 
-    /// Every name in the samples folder, sorted.
+    /// Every name in the samples folder without its content hash, sorted.
     fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(self.samples())
             .map(|entries| {
                 entries
                     .flatten()
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .map(|e| {
+                        let path = e.path();
+                        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+                        format!("{}.wav", crate::project::sample_stem_without_hash(&stem))
+                    })
                     .collect()
             })
             .unwrap_or_default();
         names.sort();
         names
     }
+}
+
+/// A rising ramp: every slice of it holds other bytes, so none is the same file as another.
+fn ramp(n: usize) -> Vec<f32> {
+    (0..n).map(|i| 0.9 * i as f32 / n as f32).collect()
 }
 
 impl Drop for Rig {
@@ -210,33 +219,22 @@ fn a_mono_source_gives_mono_files_and_a_stereo_one_stereo_at_their_own_rate() {
 }
 
 #[test]
-fn slice_files_are_named_after_the_sample_and_a_taken_name_gets_a_suffix() {
+fn slice_files_are_named_after_the_sample_and_by_their_content() {
     let rig = Rig::new("names");
-    let source = rig.source("Amen break.wav", 1, 48_000, &vec![0.5; 4800]);
+    let source = rig.source("Amen break.wav", 1, 48_000, &ramp(4800));
     let slices = [span(1, 0.0, 0.5), span(2, 0.5, 1.0)];
     let first = rig.export(&source, SampleEdits::default(), &slices);
-    assert_eq!(
-        first.files[0].path,
-        rig.samples().join("Amen break slice 01.wav")
-    );
-    assert_eq!(
-        first.files[1].path,
-        rig.samples().join("Amen break slice 02.wav")
-    );
+    let readable = |path: &Path| {
+        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        crate::project::sample_stem_without_hash(&stem).to_string()
+    };
+    assert_eq!(readable(&first.files[0].path), "Amen break slice 01");
+    assert_eq!(readable(&first.files[1].path), "Amen break slice 02");
+    assert_eq!(first.files[0].path.parent(), Some(rig.samples().as_path()));
+    // The same bytes again are the same files, not copies.
     let again = rig.export(&source, SampleEdits::default(), &slices);
-    assert_eq!(
-        again.files[0].path,
-        rig.samples().join("Amen break slice 01 (2).wav")
-    );
-    assert_eq!(
-        rig.names(),
-        [
-            "Amen break slice 01 (2).wav",
-            "Amen break slice 01.wav",
-            "Amen break slice 02 (2).wav",
-            "Amen break slice 02.wav"
-        ]
-    );
+    assert_eq!(again.files, first.files);
+    assert_eq!(rig.names().len(), 2);
 }
 
 #[test]
@@ -248,32 +246,9 @@ fn a_hundred_slices_or_more_number_with_three_digits() {
 }
 
 #[test]
-fn the_namer_keeps_a_free_name_and_numbers_a_taken_one_from_two() {
-    let rig = Rig::new("namer");
-    let samples = rig.samples();
-    std::fs::create_dir_all(&samples).unwrap();
-    assert_eq!(
-        crate::project::free_sample_path(&samples, "kick", "wav"),
-        samples.join("kick.wav")
-    );
-    std::fs::write(samples.join("kick.wav"), b"x").unwrap();
-    std::fs::write(samples.join("kick (2).wav"), b"x").unwrap();
-    assert_eq!(
-        crate::project::free_sample_path(&samples, "kick", "wav"),
-        samples.join("kick (3).wav")
-    );
-    // A name that came from elsewhere is made safe to write, a separator kept as `_`
-    // rather than the name cut to its last part (`names::file_stem`).
-    assert_eq!(
-        crate::project::free_sample_path(&samples, "a/b: c", "wav"),
-        samples.join("a_b_ c.wav")
-    );
-}
-
-#[test]
 fn a_slice_with_no_frame_is_skipped_and_counted() {
     let rig = Rig::new("empty");
-    let source = rig.source("loop.wav", 1, 48_000, &vec![0.5; 4800]);
+    let source = rig.source("loop.wav", 1, 48_000, &ramp(4800));
     let out = rig.export(
         &source,
         SampleEdits::default(),
@@ -288,7 +263,7 @@ fn a_slice_with_no_frame_is_skipped_and_counted() {
 #[test]
 fn a_failed_write_leaves_no_file_of_the_export_behind() {
     let rig = Rig::new("fails");
-    let source = rig.source("loop.wav", 1, 48_000, &vec![0.5; 4800]);
+    let source = rig.source("loop.wav", 1, 48_000, &ramp(4800));
     let export = SliceExport {
         source,
         edits: SampleEdits::default(),
@@ -307,7 +282,7 @@ fn a_failed_write_leaves_no_file_of_the_export_behind() {
     });
     let error = result.unwrap_err();
     assert!(
-        error.contains("loop slice 03.wav") && error.contains("disk full"),
+        error.contains("loop slice 03") && error.contains("disk full"),
         "{error}"
     );
     assert_eq!(
@@ -337,7 +312,7 @@ fn an_unreadable_source_is_an_error_that_names_it() {
 #[test]
 fn a_file_takes_its_slices_number_in_the_sampler() {
     let rig = Rig::new("numbers");
-    let source = rig.source("loop.wav", 1, 48_000, &vec![0.5; 4800]);
+    let source = rig.source("loop.wav", 1, 48_000, &ramp(4800));
     rig.export(
         &source,
         SampleEdits::default(),

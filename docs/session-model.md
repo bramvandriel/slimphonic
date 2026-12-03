@@ -1774,11 +1774,7 @@ just to list the files). The plugin reaches the mapping from inside its
 `absolute_state_path`, "as is" without it): the bundled Drum Kit uses it.
 The Sampler needs none (its file is the host's `sample_path`, sent as raw
 PCM), and VST3 has no such mechanism. The folder is `project::samples_dir`;
-a new file the app writes there takes a name from `project::free_sample_path`
-(`<stem>.<ext>`, made safe, `<stem> (2).<ext>` ... when taken), as do copies
-(`copy_into_samples`), sounds downloaded for the project and slice files
-(`slice_export.rs`, `<sample stem> slice NN.wav`); a bake (`<track> baked N.wav`)
-and a take (`<track> take N (<date>).wav`) count their own number instead. Positions are stored in engine beats
+every sample entering the project is named `<stem>-<hash8>.<ext>` (`project::sample_file_name`: the stem through `names::file_stem`, hash8 the first 8 hex of the SHA-256 of the file's bytes) by `project::store_sample`, the one writer: copies on save (`copy_into_samples`, plugin-state files, downloads from the staging folder under the name the user gave), slice files (`slice_export.rs`, `<sample stem> slice NN`), bakes (`<track> baked N`) and a finished take (renamed from the writer's temporary `<track> take N (<date>)` in `complete_take`). The same bytes arriving twice are one file, whatever stem the first had (an existing file whose name ends in the hash and whose bytes hash the same is reused); the same stem with other bytes is another file. A sample is referenced from its piece, never listed in a manifest; display names drop the suffix (`sample_stem_without_hash`). Positions are stored in engine beats
 (quarters), so a meter change never moves anything; the time signature is
 checked on load (`TimeSignature::is_supported`, else 4/4 with a warning).
 The tempo row (`tempo_row`, written while the row is shown or has clips; `shown` defaults to hidden)

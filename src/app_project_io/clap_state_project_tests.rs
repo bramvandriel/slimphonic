@@ -340,8 +340,9 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
         let dir = empty_dir("drumkit_copied_in");
         let issues = app.save_project_as(dir.clone()).expect("save");
         assert_eq!(issues, None);
-        let file_name = outside.file_name().unwrap();
-        let copy = dir.join("samples").join(file_name);
+        let stem = outside.file_stem().unwrap().to_string_lossy().into_owned();
+        let copy = crate::project::sample_path_for(&dir.join("samples"), &stem, &outside);
+        let file_name = copy.file_name().unwrap();
         assert_eq!(
             std::fs::read(&copy).unwrap(),
             std::fs::read(&outside).unwrap()
@@ -351,7 +352,7 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
             .find(|p| p.extension().is_some_and(|e| e == "clapstate"))
             .expect("the Drum Kit's state file");
         let state = std::fs::read(dir.join(state_file)).unwrap();
-        let relative = format!("samples/{}", file_name.to_string_lossy());
+        let relative = crate::project::relative_to(&dir, &copy);
         let holds = |needle: &[u8]| state.windows(needle.len()).any(|w| w == needle);
         assert!(
             holds(relative.as_bytes()),
@@ -383,7 +384,7 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
         let names = reopened.tracks[0].track.note_names_cached();
         assert_eq!(
             crate::midi_clip::note_name_override(36, &names),
-            outside.file_stem().map(|s| s.to_string_lossy()).as_deref()
+            copy.file_stem().map(|s| s.to_string_lossy()).as_deref()
         );
         assert!(pad_energy(&reopened, 0, 36) > 1.0, "pad 1 plays its sample");
         assert_eq!(pad_energy(&reopened, 0, 38), 0.0, "pad 3 holds nothing");

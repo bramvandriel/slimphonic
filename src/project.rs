@@ -1304,153 +1304,178 @@ pub fn samples_dir(project_dir: &Path) -> PathBuf {
     project_dir.join("samples")
 }
 
-/// A path for a new file in the samples folder `samples` that no file holds:
-/// `<stem>.<ext>`, the stem made safe to write on every OS (`names::file_stem`), or
-/// `<stem> (2).<ext>`, `<stem> (3).<ext>`, ... when that name is taken.
-pub fn free_sample_path(samples: &Path, stem: &str, ext: &str) -> PathBuf {
-    sample_path_where(samples, stem, ext, |path| path.exists())
-}
-
-/// `free_sample_path`'s names, the first one `taken` does not say is taken.
-fn sample_path_where(
-    samples: &Path,
-    stem: &str,
-    ext: &str,
-    taken: impl Fn(&Path) -> bool,
-) -> PathBuf {
-    use crate::names::{file_stem, unique_name};
-    let name = unique_name(&format!("{}.{ext}", file_stem(stem)), |n| {
-        taken(&samples.join(n))
-    });
-    samples.join(name)
-}
-
 /// True if `path` is already located inside `<project_dir>/samples/`.
 pub fn is_in_samples_dir(project_dir: &Path, path: &Path) -> bool {
     path.starts_with(samples_dir(project_dir))
 }
 
-/// Copies `source` into `<project_dir>/samples/`, picking a non-colliding
-/// name if a different file of that name exists; returns the copy's
-/// path, or `source` unchanged if it's already the project's copy.
+/// How `store_sample` puts a file into `samples/`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// The source stays where it is.
+    Copy,
+    /// The source is the app's own temporary (a take, a bake, a slice): it goes away.
+    Move,
+}
+
+/// Where a sample ended up and what that took.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CopyOutcome {
+    /// The file inside `samples/`.
+    pub path: PathBuf,
+    /// Bytes written (0 when the same bytes were already there, or the source was already
+    /// inside `samples/`).
+    pub written: u64,
+    /// A file of the same bytes was already there and was reused.
+    pub checked: bool,
+    /// Bytes read to name the file and to prove a reused one identical.
+    pub read: u64,
+}
+
+/// A sample's file name: `<stem>-<hash8>.<ext>`, the stem made safe to write on every OS
+/// (`names::file_stem`), `hash8` the first 8 hex digits of the SHA-256 of the file's bytes. The
+/// one place a sample entering the project is named.
+pub fn sample_file_name(stem: &str, hash: &str, ext: &str) -> String {
+    let stem = crate::names::file_stem(stem);
+    // A copy of a copy keeps its name: its own hash is not added twice.
+    let plain = stem
+        .strip_suffix(&format!("-{}", &hash[..8]))
+        .unwrap_or(&stem);
+    format!("{plain}-{}.{ext}", &hash[..8])
+}
+
+/// Where `store_sample` puts `file` under `stem` in `samples`, for a test to expect.
+#[cfg(test)]
+pub fn sample_path_for(samples: &Path, stem: &str, file: &Path) -> PathBuf {
+    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("wav");
+    samples.join(sample_file_name(stem, &hash_file(file).unwrap(), ext))
+}
+
+/// `stem` without the `-<hash8>` that `sample_file_name` added, for showing a name.
+pub fn sample_stem_without_hash(stem: &str) -> &str {
+    match stem.rsplit_once('-') {
+        Some((head, hash))
+            if !head.is_empty()
+                && hash.len() == 8
+                && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+        {
+            head
+        }
+        _ => stem,
+    }
+}
+
+/// SHA-256 of a file's bytes, lower-case hex, read in chunks.
+fn hash_file(path: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let (mut hasher, mut chunk) = (Sha256::new(), vec![0u8; 64 * 1024]);
+    loop {
+        let n = file.read(&mut chunk)?;
+        if n == 0 {
+            return Ok(hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect());
+        }
+        hasher.update(&chunk[..n]);
+    }
+}
+
+/// Puts `source` into `samples` under its content name (`sample_file_name`, `stem` for the
+/// readable part). The same bytes arriving twice give one file, whatever stem the first had:
+/// an existing file whose name ends in this hash and whose bytes hash the same is reused;
+/// another file of the stem's name with other bytes gets another name. A file of the name is
+/// written once, atomically.
+pub fn store_sample(
+    samples: &Path,
+    stem: &str,
+    source: &Path,
+    place: Place,
+    durability: crate::platform::fs::Durability,
+) -> io::Result<CopyOutcome> {
+    let hash = hash_file(source)?;
+    let len = std::fs::metadata(source)?.len();
+    let ext = source.extension().and_then(|e| e.to_str()).unwrap_or("wav");
+    let name = sample_file_name(stem, &hash, ext);
+    let suffix = format!("-{}.{ext}", &hash[..8]);
+    let mut outcome = CopyOutcome {
+        path: samples.join(&name),
+        written: 0,
+        checked: false,
+        read: len,
+    };
+    std::fs::create_dir_all(samples)?;
+    let same_hash = |entry: &std::fs::DirEntry| {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        file.ends_with(&suffix)
+            && entry.path().is_file()
+            && std::fs::metadata(entry.path()).is_ok_and(|m| m.len() == len)
+            && hash_file(&entry.path()).is_ok_and(|h| h == hash)
+    };
+    let existing = std::fs::read_dir(samples)?
+        .flatten()
+        .find(|entry| same_hash(entry))
+        .map(|entry| entry.path());
+    match existing {
+        Some(path) => {
+            outcome.path = path;
+            outcome.checked = true;
+            outcome.read += len;
+            if place == Place::Move && source != outcome.path {
+                let _ = std::fs::remove_file(source);
+            }
+        }
+        None if place == Place::Move && std::fs::rename(source, &outcome.path).is_ok() => {
+            outcome.written = len;
+        }
+        None => {
+            outcome.written = crate::platform::fs::copy_atomic(source, &outcome.path, durability)?;
+            if place == Place::Move {
+                let _ = std::fs::remove_file(source);
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+/// `store_sample` for a file the project keeps a copy of, named after the file itself; a file
+/// already inside `<project_dir>/samples/` is as it should be and comes back unchanged.
+pub fn copy_into_samples_counting(
+    project_dir: &Path,
+    source: &Path,
+    durability: crate::platform::fs::Durability,
+) -> io::Result<CopyOutcome> {
+    if is_in_samples_dir(project_dir, source) {
+        return Ok(CopyOutcome {
+            path: source.to_path_buf(),
+            written: 0,
+            checked: false,
+            read: 0,
+        });
+    }
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("sample");
+    store_sample(
+        &samples_dir(project_dir),
+        stem,
+        source,
+        Place::Copy,
+        durability,
+    )
+}
+
+/// `copy_into_samples_counting`'s path.
 pub fn copy_into_samples(
     project_dir: &Path,
     source: &Path,
     durability: crate::platform::fs::Durability,
 ) -> io::Result<PathBuf> {
-    copy_into_samples_counting(project_dir, source, durability, None).map(|done| done.path)
-}
-
-/// What `copy_into_samples_counting` did for one file.
-#[derive(Debug, PartialEq, Eq)]
-pub struct CopyOutcome {
-    /// The file inside `samples/`.
-    pub path: PathBuf,
-    /// Bytes written (0 when the file was already there, or already inside `samples/`).
-    pub written: u64,
-    /// The copy was already there and was checked against the source.
-    pub checked: bool,
-    /// Bytes read to prove a copy identical (both files, in full); 0 when its length and
-    /// modification time vouched for it.
-    pub read: u64,
-}
-
-/// `copy_into_samples`, also saying what it wrote and what it only checked. With
-/// `age_vouches`, an existing copy for which it answers true is taken as the source's copy
-/// when its length and modification time say so (`copy_is_current`) instead of being read in
-/// full; any other is compared byte by byte. The caller refuses a copy another source already
-/// answered for in the same save: two files of one name and length would pass as one.
-pub fn copy_into_samples_counting(
-    project_dir: &Path,
-    source: &Path,
-    durability: crate::platform::fs::Durability,
-    age_vouches: Option<&dyn Fn(&Path) -> bool>,
-) -> io::Result<CopyOutcome> {
-    let samples_dir = samples_dir(project_dir);
-    std::fs::create_dir_all(&samples_dir)?;
-    let mut outcome = CopyOutcome {
-        path: source.to_path_buf(),
-        written: 0,
-        checked: false,
-        read: 0,
-    };
-
-    if is_in_samples_dir(project_dir, source) {
-        return Ok(outcome);
-    }
-
-    let file_name = source
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
-    let len = std::fs::metadata(source)?.len();
-    let read = std::cell::Cell::new(0u64);
-    let identical = |copy: &Path| {
-        if age_vouches.is_some_and(|vouches| vouches(copy)) && copy_is_current(source, copy) {
-            return true;
-        }
-        let same = same_file_content(source, copy).unwrap_or(false);
-        if same {
-            read.set(read.get() + 2 * len);
-        }
-        same
-    };
-    let mut dest = samples_dir.join(file_name);
-    if dest.exists() && !identical(&dest) {
-        // The first numbered name that is free or already holds this very file, so a source
-        // copied before is found again instead of copied once more.
-        let stem = source
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("sample");
-        let ext = source.extension().and_then(|s| s.to_str()).unwrap_or("wav");
-        dest = sample_path_where(&samples_dir, stem, ext, |path| {
-            path.exists() && !identical(path)
-        });
-    }
-    if dest.exists() {
-        outcome.checked = true;
-    } else {
-        outcome.written = crate::platform::fs::copy_atomic(source, &dest, durability)?;
-    }
-    outcome.read = read.get();
-    outcome.path = dest;
-    Ok(outcome)
-}
-
-/// Whether `copy` can be taken as the copy of `source` without reading either: the same
-/// length and not older than the source, so it was made from it at or after its last change.
-/// Accepted risk: a source rewritten in place to the same length within the file system's
-/// timestamp resolution, or a different file of the same name and length that is older than
-/// the copy, passes as unchanged.
-fn copy_is_current(source: &Path, copy: &Path) -> bool {
-    let (Ok(from), Ok(to)) = (std::fs::metadata(source), std::fs::metadata(copy)) else {
-        return false;
-    };
-    match (from.modified(), to.modified()) {
-        (Ok(from_time), Ok(to_time)) => from.len() == to.len() && to_time >= from_time,
-        _ => false,
-    }
-}
-
-/// Whether two files hold the same bytes: lengths first, then both streamed in chunks.
-fn same_file_content(a: &Path, b: &Path) -> io::Result<bool> {
-    use std::io::Read;
-    let (file_a, file_b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
-    if file_a.metadata()?.len() != file_b.metadata()?.len() {
-        return Ok(false);
-    }
-    let (mut a, mut b) = (io::BufReader::new(file_a), io::BufReader::new(file_b));
-    let (mut chunk_a, mut chunk_b) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
-    loop {
-        let n = a.read(&mut chunk_a)?;
-        if n == 0 {
-            return Ok(true);
-        }
-        b.read_exact(&mut chunk_b[..n])?;
-        if chunk_a[..n] != chunk_b[..n] {
-            return Ok(false);
-        }
-    }
+    copy_into_samples_counting(project_dir, source, durability).map(|done| done.path)
 }
 
 /// A path relative to `project_dir` with forward slashes; falls back to
@@ -2607,120 +2632,84 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    fn copy(dir: &Path, source: &Path) -> PathBuf {
+        copy_into_samples(dir, source, crate::platform::fs::Durability::Synced).unwrap()
+    }
+
     #[test]
-    fn a_source_copied_under_a_numbered_name_is_found_again_not_copied_anew() {
-        let dir = temp_dir("copy_numbered");
-        let outside = temp_dir("copy_numbered_src");
+    fn the_same_sample_imported_twice_is_one_file() {
+        let dir = temp_dir("copy_twice");
+        let outside = temp_dir("copy_twice_src");
         let (a, b) = (outside.join("a"), outside.join("b"));
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
-        std::fs::write(a.join("kick.wav"), b"AAAA").unwrap();
-        std::fs::write(b.join("kick.wav"), b"BBBBB").unwrap();
-        std::fs::write(a.join("same_length.wav"), b"1234").unwrap();
-        std::fs::write(b.join("same_length.wav"), b"1235").unwrap();
+        std::fs::write(a.join("Kick.wav"), b"AAAA").unwrap();
+        // Another folder, another case, the same bytes.
+        std::fs::write(b.join("kick.wav"), b"AAAA").unwrap();
 
-        let first = copy_into_samples(
-            &dir,
-            &a.join("kick.wav"),
-            crate::platform::fs::Durability::Synced,
-        )
-        .unwrap();
-        let second = copy_into_samples(
-            &dir,
-            &b.join("kick.wav"),
-            crate::platform::fs::Durability::Synced,
-        )
-        .unwrap();
-        assert_eq!(first, dir.join("samples/kick.wav"));
-        assert_eq!(second, dir.join("samples/kick (2).wav"));
-        for _ in 0..2 {
-            assert_eq!(
-                copy_into_samples(
-                    &dir,
-                    &b.join("kick.wav"),
-                    crate::platform::fs::Durability::Synced
-                )
-                .unwrap(),
-                second
-            );
-            assert_eq!(
-                copy_into_samples(
-                    &dir,
-                    &a.join("kick.wav"),
-                    crate::platform::fs::Durability::Synced
-                )
-                .unwrap(),
-                first
-            );
-        }
-        // Equal lengths still compare by content.
-        let one = copy_into_samples(
-            &dir,
-            &a.join("same_length.wav"),
-            crate::platform::fs::Durability::Synced,
-        )
-        .unwrap();
-        let two = copy_into_samples(
-            &dir,
-            &b.join("same_length.wav"),
-            crate::platform::fs::Durability::Synced,
-        )
-        .unwrap();
-        assert_ne!(one, two);
+        let first = copy(&dir, &a.join("Kick.wav"));
         assert_eq!(
-            copy_into_samples(
-                &dir,
-                &b.join("same_length.wav"),
-                crate::platform::fs::Durability::Synced
-            )
-            .unwrap(),
-            two
+            first,
+            sample_path_for(&dir.join("samples"), "Kick", &a.join("Kick.wav"))
         );
-        assert_eq!(std::fs::read_dir(dir.join("samples")).unwrap().count(), 4);
+        assert_eq!(copy(&dir, &a.join("Kick.wav")), first);
+        assert_eq!(
+            copy(&dir, &b.join("kick.wav")),
+            first,
+            "the hash decides, not the stem"
+        );
+        // A copy of the copy (Save As) keeps its name instead of adding the hash again.
+        let other = temp_dir("copy_twice_other");
+        assert_eq!(copy(&other, &first).file_name(), first.file_name());
+        std::fs::remove_dir_all(&other).ok();
+        assert_eq!(std::fs::read_dir(dir.join("samples")).unwrap().count(), 1);
 
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&outside).ok();
     }
 
     #[test]
-    fn copy_into_samples_handles_name_collisions() {
-        let dir = temp_dir("copy");
-        let outside = temp_dir("copy_src");
-        let source_a = outside.join("kick.wav");
-        let source_b_dir = outside.join("other");
-        std::fs::create_dir_all(&source_b_dir).unwrap();
-        let source_b = source_b_dir.join("kick.wav");
+    fn two_samples_with_one_name_and_other_bytes_get_two_files() {
+        let dir = temp_dir("copy_names");
+        let outside = temp_dir("copy_names_src");
+        let (a, b) = (outside.join("a"), outside.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        // Equal lengths still differ by content.
+        std::fs::write(a.join("kick.wav"), b"1234").unwrap();
+        std::fs::write(b.join("kick.wav"), b"1235").unwrap();
 
-        std::fs::write(&source_a, b"AAAA").unwrap();
-        std::fs::write(&source_b, b"BBBB").unwrap(); // same name, different content
-
-        let copied_a =
-            copy_into_samples(&dir, &source_a, crate::platform::fs::Durability::Synced).unwrap();
-        assert_eq!(copied_a, dir.join("samples/kick.wav"));
-
-        let copied_b =
-            copy_into_samples(&dir, &source_b, crate::platform::fs::Durability::Synced).unwrap();
-        assert_ne!(
-            copied_b, copied_a,
-            "different content with the same filename must not collide"
+        let (one, two) = (
+            copy(&dir, &a.join("kick.wav")),
+            copy(&dir, &b.join("kick.wav")),
         );
-        assert!(copied_b.exists());
-
-        // Re-copying the same source again should be a no-op, not create a
-        // third file.
-        let copied_a_again =
-            copy_into_samples(&dir, &source_a, crate::platform::fs::Durability::Synced).unwrap();
-        assert_eq!(copied_a_again, copied_a);
-
-        let entries: Vec<_> = std::fs::read_dir(dir.join("samples")).unwrap().collect();
-        assert_eq!(
-            entries.len(),
-            2,
-            "expected exactly two distinct files in samples/"
-        );
+        assert_ne!(one, two);
+        for path in [&one, &two] {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(
+                name.starts_with("kick-") && name.ends_with(".wav"),
+                "{name}"
+            );
+        }
+        assert_eq!(std::fs::read(&one).unwrap(), b"1234");
+        assert_eq!(std::fs::read(&two).unwrap(), b"1235");
+        assert_eq!(copy(&dir, &b.join("kick.wav")), two);
+        assert_eq!(std::fs::read_dir(dir.join("samples")).unwrap().count(), 2);
 
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&outside).ok();
+    }
+
+    #[test]
+    fn a_sample_stem_shows_without_its_hash() {
+        assert_eq!(sample_stem_without_hash("kick-0123abcd"), "kick");
+        assert_eq!(sample_stem_without_hash("kick-0123ABCD"), "kick-0123ABCD");
+        assert_eq!(sample_stem_without_hash("kick-0123abc"), "kick-0123abc");
+        assert_eq!(sample_stem_without_hash("-0123abcd"), "-0123abcd");
+        assert_eq!(
+            sample_file_name("a/b: c", &"0".repeat(64), "wav"),
+            "a_b_ c-00000000.wav"
+        );
     }
 
     #[test]

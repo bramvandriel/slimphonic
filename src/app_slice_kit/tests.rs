@@ -199,7 +199,10 @@ impl Rig {
             .into_iter()
             .flatten()
             .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .map(|e| {
+                let stem = e.path().file_stem().unwrap().to_string_lossy().into_owned();
+                format!("{}.wav", crate::project::sample_stem_without_hash(&stem))
+            })
             .collect();
         names.sort();
         names
@@ -243,7 +246,7 @@ fn forty_slices_land_on_forty_pads_with_keys_and_each_slices_gain_and_pitch() {
         assert_eq!(distinct.len(), 40, "{keys:?}");
         assert!(rig
             .pad_path(39)
-            .is_some_and(|p| p.ends_with("Loop slice 40.wav")));
+            .is_some_and(|p| p.contains("Loop slice 40-") && p.ends_with(".wav")));
         assert_eq!(rig.pad_path(40), None, "no pad past the slices");
         let names = rig.kit().note_names_cached();
         let name_of = |pad: usize| {
@@ -393,9 +396,9 @@ fn one_undo_step_removes_the_kit_track_and_its_clip_and_redo_brings_them_back() 
     });
 }
 
-/// A second send makes a second track with files of its own, the namer's suffix on each.
+/// A second send makes a second track; the same slices are the same files.
 #[test]
-fn a_second_send_makes_a_second_track_and_suffixed_files() {
+fn a_second_send_makes_a_second_track_on_the_same_files() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::tone("again", 2);
         rig.send_and_wait();
@@ -406,15 +409,10 @@ fn a_second_send_makes_a_second_track_and_suffixed_files() {
         // The newest lands right under the Sampler.
         assert!(rig
             .pad_path(0)
-            .is_some_and(|p| p.ends_with("Loop slice 01 (2).wav")));
+            .is_some_and(|p| p.contains("Loop slice 01-")));
         assert_eq!(
             rig.sample_files(),
-            [
-                "Loop slice 01 (2).wav",
-                "Loop slice 01.wav",
-                "Loop slice 02 (2).wav",
-                "Loop slice 02.wav"
-            ]
+            ["Loop slice 01.wav", "Loop slice 02.wav"]
         );
     });
 }

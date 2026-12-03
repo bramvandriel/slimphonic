@@ -100,6 +100,11 @@ fn a_new_project_leaves_its_samples_where_they_are_and_says_how_many() {
     });
 }
 
+/// Where a save puts the copy of the rig's outside `kick.wav`.
+fn kick_copy(rig: &Rig) -> std::path::PathBuf {
+    crate::project::sample_path_for(&rig.project().join("samples"), "kick", &rig.outside())
+}
+
 #[test]
 fn under_copy_into_project_a_save_copies_and_says_plain_saved() {
     crate::settings::with_temp_config_home(|| {
@@ -107,7 +112,7 @@ fn under_copy_into_project_a_save_copies_and_says_plain_saved() {
         let mut app = app_with_outside_sample(&rig);
         app.save.samples = SamplesChoice::Collect;
         save_as_job(&mut app, &rig.project());
-        assert!(rig.project().join("samples/kick.wav").is_file());
+        assert!(kick_copy(&rig).is_file());
         assert_eq!(app.status.text(), Some("Project saved."));
         app.remove_session_marker();
     });
@@ -157,7 +162,7 @@ fn collect_samples_copies_everything_in_flips_the_choice_and_saves_in_one_job() 
         }
         run_jobs(&mut app);
         assert_eq!(app.save.samples, SamplesChoice::Collect);
-        assert!(rig.project().join("samples/kick.wav").is_file());
+        assert!(kick_copy(&rig).is_file());
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(rig.project()).expect("opens");
         assert!(reopened.sample_library[0].path.starts_with(rig.project()));
@@ -204,7 +209,7 @@ fn a_drum_pad_sample_follows_the_choice() {
             });
             assert_eq!(loaded, Some(true));
             save_as_job(&mut app, &rig.project());
-            let copied = rig.project().join("samples/kick.wav").is_file();
+            let copied = kick_copy(&rig).is_file();
             assert_eq!(copied, choice == SamplesChoice::Collect, "{choice:?}");
             if choice == SamplesChoice::Reference {
                 assert!(
@@ -308,10 +313,8 @@ fn a_staged_file_a_drum_pad_names_is_copied_in_even_under_keep_references() {
             .with_clap_main_thread(|main| main.load_drum_pad(0, &staged.display().to_string()));
         assert_eq!(loaded, Some(true));
         save_as_job(&mut app, &rig.project());
-        let copy = rig
-            .project()
-            .join("samples")
-            .join(staged.file_name().unwrap());
+        let stem = staged.file_stem().unwrap().to_string_lossy().into_owned();
+        let copy = crate::project::sample_path_for(&rig.project().join("samples"), &stem, &staged);
         let _ = std::fs::remove_file(&staged);
         assert!(copy.is_file(), "copied in under Keep references");
         app.remove_session_marker();

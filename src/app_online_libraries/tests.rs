@@ -333,7 +333,10 @@ fn saved_under_its_project_name() {
     let project = dir.join("project");
     app.save_project_as(project.clone()).unwrap();
     let clip = app.sample_library.iter().find(|c| c.id == id).unwrap();
-    assert_eq!(clip.path, project.join("samples/Big kick.wav"));
+    assert_eq!(
+        clip.path,
+        crate::project::sample_path_for(&project.join("samples"), "Big kick", &staged)
+    );
     assert!(clip.path.is_file());
     assert!(
         staged.is_file(),

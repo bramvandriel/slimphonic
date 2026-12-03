@@ -243,13 +243,7 @@ impl ProjectFiles {
         } else if !path.is_file() {
             return None;
         } else {
-            let unclaimed = |copy: &Path| !self.named.borrow().contains(copy);
-            match crate::project::copy_into_samples_counting(
-                &self.dir,
-                path,
-                Durability::Synced,
-                Some(&unclaimed),
-            ) {
+            match crate::project::copy_into_samples_counting(&self.dir, path, Durability::Synced) {
                 Ok(done) => {
                     let mut counts = self.copied.get();
                     if done.written > 0 {
@@ -332,6 +326,14 @@ mod tests {
         dir
     }
 
+    /// The name a save gives the copy of `source` named `stem`, relative to `project`.
+    fn copy_name(project: &Path, stem: &str, source: &Path) -> String {
+        crate::project::relative_to(
+            project,
+            &crate::project::sample_path_for(&project.join("samples"), stem, source),
+        )
+    }
+
     #[test]
     fn outside_a_scope_every_path_stays_as_it_is() {
         assert_eq!(abstract_path("/tmp/x.wav"), None);
@@ -347,6 +349,7 @@ mod tests {
         let kick = outside.join("kick.wav");
         std::fs::write(&kick, b"kick").unwrap();
         let kick_str = kick.to_string_lossy().into_owned();
+        let kick_rel = copy_name(&project, "kick", &kick);
         let missing = outside.join("gone.wav").to_string_lossy().into_owned();
 
         let lost = project
@@ -363,21 +366,15 @@ mod tests {
                 abstract_path(&lost),
             )
         });
-        assert_eq!(first.as_deref(), Some("samples/kick.wav"));
+        assert_eq!(first.as_deref(), Some(kick_rel.as_str()));
         assert_eq!(again, first);
         assert_eq!(gone, None);
         assert_eq!(relative, None);
         assert_eq!(lost_inside.as_deref(), Some("samples/lost.wav"));
-        assert_eq!(
-            std::fs::read(project.join("samples/kick.wav")).unwrap(),
-            b"kick"
-        );
+        assert_eq!(std::fs::read(project.join(&kick_rel)).unwrap(), b"kick");
         assert_eq!(
             save.named_files().into_iter().collect::<Vec<_>>(),
-            [
-                project.join("samples/kick.wav"),
-                project.join("samples/lost.wav")
-            ]
+            [project.join(&kick_rel), project.join("samples/lost.wav")]
         );
         let message = save.take_warnings().into_status_message("Saved").unwrap();
         assert!(
@@ -389,19 +386,14 @@ mod tests {
         let open = ProjectFiles::opening(&moved);
         let (mapped, absolute, escaping) = open.run(|| {
             (
-                absolute_path("samples/kick.wav"),
+                absolute_path(&kick_rel),
                 absolute_path(&kick_str),
                 absolute_path("../elsewhere.wav"),
             )
         });
         assert_eq!(
             mapped,
-            Some(
-                moved
-                    .join("samples/kick.wav")
-                    .to_string_lossy()
-                    .into_owned()
-            )
+            Some(moved.join(&kick_rel).to_string_lossy().into_owned())
         );
         assert_eq!((absolute, escaping), (None, None));
 
@@ -410,12 +402,12 @@ mod tests {
         list.run(|| abstract_path(&kick_str));
         assert_eq!(list.named_files().iter().collect::<Vec<_>>(), [&kick]);
         let copies = save.copies();
-        assert_eq!(copies.get(&kick), Some(&project.join("samples/kick.wav")));
+        assert_eq!(copies.get(&kick), Some(&project.join(&kick_rel)));
         let list = ProjectFiles::listing(&project, copies.clone());
         list.run(|| abstract_path(&kick_str));
         assert_eq!(
             list.named_files().into_iter().collect::<Vec<_>>(),
-            [project.join("samples/kick.wav")]
+            [project.join(&kick_rel)]
         );
 
         // The original gone, a later save names the earlier copy without a warning, and a
@@ -424,29 +416,23 @@ mod tests {
         let resave = ProjectFiles::saving(&project, copies.clone(), Gather::everything());
         assert_eq!(
             resave.run(|| abstract_path(&kick_str)).as_deref(),
-            Some("samples/kick.wav")
+            Some(kick_rel.as_str())
         );
         assert!(resave.take_warnings().into_status_message("x").is_none());
         let save_as = ProjectFiles::saving(&moved, copies, Gather::everything());
         assert_eq!(
             save_as.run(|| abstract_path(&kick_str)).as_deref(),
-            Some("samples/kick.wav")
+            Some(kick_rel.as_str())
         );
-        assert_eq!(
-            std::fs::read(moved.join("samples/kick.wav")).unwrap(),
-            b"kick"
-        );
-        assert_eq!(
-            save_as.copies().get(&kick),
-            Some(&moved.join("samples/kick.wav"))
-        );
+        assert_eq!(std::fs::read(moved.join(&kick_rel)).unwrap(), b"kick");
+        assert_eq!(save_as.copies().get(&kick), Some(&moved.join(&kick_rel)));
         for dir in [outside, project, moved] {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
 
-    /// Two kits' `kick.wav` land as `kick.wav` and `kick (2).wav`; every later save, with the
-    /// copies carried over, names the same two and writes nothing, until an original changes.
+    /// Two kits' `kick.wav` land as two content-named files; every later save, with the copies
+    /// carried over, names the same two and writes nothing, until an original changes.
     #[test]
     fn a_later_save_reuses_the_copies_it_made_and_copies_only_a_changed_original() {
         let (outside, project) = (temp_dir("again_out"), temp_dir("again_proj"));
@@ -462,7 +448,7 @@ mod tests {
         let count = || std::fs::read_dir(project.join("samples")).unwrap().count();
 
         let first = ProjectFiles::saving(&project, FileCopies::new(), Gather::everything());
-        let expected = ["samples/kick.wav", "samples/kick (2).wav"].map(String::from);
+        let expected = [&kick_a, &kick_b].map(|k| copy_name(&project, "kick", k));
         assert_eq!(names(&first), expected);
         let mut copies = first.copies();
         for _ in 0..2 {
@@ -474,7 +460,7 @@ mod tests {
 
         std::fs::write(&kick_b, b"BBBBBBB").unwrap();
         let changed = ProjectFiles::saving(&project, copies, Gather::everything());
-        assert_eq!(names(&changed)[1], "samples/kick (3).wav");
+        assert_eq!(names(&changed)[1], copy_name(&project, "kick", &kick_b));
         assert_eq!(count(), 3);
         for dir in [outside, project] {
             let _ = std::fs::remove_dir_all(dir);
@@ -501,10 +487,10 @@ mod tests {
         (names, save.copied())
     }
 
-    /// After a restart the copies map is empty: a copy of the same length that is not older
-    /// than its source is taken as the source's copy without reading either file.
+    /// After a restart the copies map is empty: a file of the source's hash is its copy, proved
+    /// by reading both.
     #[test]
-    fn a_fresh_save_takes_an_existing_copy_of_the_same_length_and_age_without_reading_it() {
+    fn a_fresh_save_finds_the_existing_copies_by_content_and_writes_nothing() {
         let (outside, project) = (temp_dir("fresh_out"), temp_dir("fresh_proj"));
         let sources: Vec<PathBuf> = (0..5)
             .map(|n| {
@@ -526,19 +512,20 @@ mod tests {
             again,
             CopyCounts {
                 checked: 5,
+                read: 5 * 2 * 8,
                 ..Default::default()
             },
-            "nothing written, nothing read"
+            "nothing written, every file read twice"
         );
         for dir in [outside, project] {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
 
-    /// A source newer than its copy is compared: unchanged bytes are reused (and counted as
-    /// read), changed bytes of the same length are copied under a new name.
+    /// Unchanged bytes are reused (and counted as read twice), changed bytes are copied under
+    /// the name of their new content, the old copy staying.
     #[test]
-    fn a_source_newer_than_its_copy_is_compared_and_copied_when_it_differs() {
+    fn a_changed_original_is_copied_under_its_new_content_name() {
         let (outside, project) = (temp_dir("newer_out"), temp_dir("newer_proj"));
         let (same, changed) = (outside.join("same.wav"), outside.join("changed.wav"));
         std::fs::write(&same, b"AAAA").unwrap();
@@ -553,7 +540,8 @@ mod tests {
         }
         let (again, counts) = save_names(&project, &sources);
         assert_eq!(again[0], names[0]);
-        assert_eq!(again[1], "samples/changed (2).wav");
+        assert_ne!(again[1], names[1]);
+        assert_eq!(again[1], copy_name(&project, "changed", &changed));
         assert_eq!(
             counts,
             CopyCounts {
@@ -563,17 +551,13 @@ mod tests {
                 read: 8,
             }
         );
-        assert_eq!(
-            std::fs::read(project.join("samples/changed.wav")).unwrap(),
-            b"BBBB"
-        );
+        assert_eq!(std::fs::read(project.join(&names[1])).unwrap(), b"BBBB");
         for dir in [outside, project] {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
 
-    /// Two different files of one name and length: the second is never taken for the first's
-    /// copy on age alone while the first is already answered in the same save.
+    /// Two different files of one name and length keep their own content and their own names.
     #[test]
     fn two_sources_of_one_name_and_length_in_one_save_keep_their_own_content() {
         let (outside, project) = (temp_dir("pair_out"), temp_dir("pair_proj"));
@@ -585,7 +569,10 @@ mod tests {
         std::fs::write(&kick_b, b"BBBB").unwrap();
         let (_, _) = save_names(&project, &[kick_a.clone(), kick_b.clone()]);
         let (names, counts) = save_names(&project, &[kick_a, kick_b]);
-        assert_eq!(names, ["samples/kick.wav", "samples/kick (2).wav"]);
+        assert_eq!(
+            names,
+            [&a.join("kick.wav"), &b.join("kick.wav")].map(|k| copy_name(&project, "kick", k))
+        );
         assert_eq!(counts.files, 0);
         for dir in [outside, project] {
             let _ = std::fs::remove_dir_all(dir);
@@ -600,6 +587,7 @@ mod tests {
         let kick = outside.join("kick.wav");
         std::fs::write(&kick, b"kick").unwrap();
         let kick_str = kick.to_string_lossy().into_owned();
+        let kick_rel = copy_name(&project, "kick", &kick);
         let in_samples = || project.join("samples").exists();
 
         let auto = ProjectFiles::saving(&project, FileCopies::new(), Gather::default());
@@ -610,13 +598,13 @@ mod tests {
 
         let manual = ProjectFiles::saving(&project, auto.copies(), Gather::everything());
         let copied = manual.run(|| abstract_path(&kick_str));
-        assert_eq!(copied.as_deref(), Some("samples/kick.wav"));
-        assert!(project.join("samples/kick.wav").is_file());
+        assert_eq!(copied.as_deref(), Some(kick_rel.as_str()));
+        assert!(project.join(&kick_rel).is_file());
 
         let later = ProjectFiles::saving(&project, manual.copies(), Gather::default());
         assert_eq!(
             later.run(|| abstract_path(&kick_str)).as_deref(),
-            Some("samples/kick.wav")
+            Some(kick_rel.as_str())
         );
         assert_eq!(
             std::fs::read_dir(project.join("samples")).unwrap().count(),
@@ -625,7 +613,7 @@ mod tests {
         );
         assert_eq!(
             later.named_files().into_iter().collect::<Vec<_>>(),
-            [project.join("samples/kick.wav")]
+            [project.join(&kick_rel)]
         );
         for dir in [outside, project] {
             let _ = std::fs::remove_dir_all(dir);

@@ -1659,6 +1659,17 @@ impl SlimphonicApp {
             let _ = std::fs::remove_file(&path);
             return;
         }
+        // The finished file takes its content name (the writer's own name was temporary).
+        let path = match self.name_finished_take(&path) {
+            Ok(named) => named,
+            // A file the writer never made has its own error report.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => path,
+            Err(e) => {
+                self.status
+                    .warn(format!("Recording kept as {}: {e}", path.display()));
+                path
+            }
+        };
         self.push_app_undo();
         // The writer already folded this file's overview live, block by
         // block, as it wrote -- register it with that overview directly
@@ -1707,6 +1718,21 @@ impl SlimphonicApp {
             ));
             self.offer_session_tempo(take.session_bpm_at_start);
         }
+    }
+
+    /// Renames a finished take to its content name inside the folder it was written in.
+    fn name_finished_take(&self, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+        let (Some(samples), Some(stem)) = (path.parent(), path.file_stem()) else {
+            return Ok(path.to_path_buf());
+        };
+        crate::project::store_sample(
+            samples,
+            &stem.to_string_lossy(),
+            path,
+            crate::project::Place::Move,
+            crate::platform::fs::Durability::Unsynced,
+        )
+        .map(|done| done.path)
     }
 
     /// A take recorded at a session tempo other than the project's says so on the Status bar
@@ -2903,7 +2929,7 @@ pub(crate) mod take_tests {
         update_until_no_take(&mut app);
         app.takes.finish_takes_for_exit();
 
-        let path = writer.path().to_path_buf();
+        let path = app.sample_library[0].path.clone();
         let bytes = std::fs::read(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         let samples: Vec<f32> = bytes[wav_writer::WAV_HEADER_LEN as usize..]
@@ -2917,6 +2943,47 @@ pub(crate) mod take_tests {
             samples.iter().all(|&s| s == 0.5),
             "no leftover audio in the take"
         );
+    }
+
+    /// The writer's own name is temporary: the placed clip's file is named by what it holds.
+    #[test]
+    fn a_finished_take_is_renamed_to_its_content_name() {
+        let (mut app, idx) = app_with_armed_track("content_name");
+        let capture = FakeCapture::new();
+        app.tracks[idx].track.set_input(Some(capture.clone()));
+        app.playing = true;
+        app.update_recording();
+        capture.take.push(&[0.25; 960]);
+        let writer = app
+            .takes
+            .active_takes
+            .values()
+            .next()
+            .unwrap()
+            .writer
+            .clone();
+        let temporary = writer.path().to_path_buf();
+        assert!(wait_for(|| writer.frames_written() == 960));
+        app.playing = false;
+        update_until_no_take(&mut app);
+        app.takes.finish_takes_for_exit();
+
+        let path = app.sample_library[0].path.clone();
+        let stem = temporary
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_ne!(path, temporary);
+        assert!(!temporary.exists(), "the temporary name is gone");
+        assert_eq!(path.parent(), temporary.parent());
+        let hash8 = &crate::project::pieces::sha256_hex(&std::fs::read(&path).unwrap())[..8];
+        assert_eq!(
+            path.file_name().unwrap().to_string_lossy(),
+            format!("{}-{hash8}.wav", crate::names::file_stem(&stem))
+        );
+        assert_eq!(app.sample_library[0].name, crate::names::file_stem(&stem));
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Lists once with a panic, then normally.
