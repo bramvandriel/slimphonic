@@ -213,6 +213,8 @@ Paths are relative to `src/`.
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, categories, `PresetFile`. |
 | `presets/triadic_factory.rs` | The Triadic Synth's factory presets, written as `.triadic` files, plus a check that each renders at a sane level. |
 | `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; the hand-written schema types (`ProjectFile`, `TrackData`), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
+| `project/pieces.rs` | The song as pieces (Collaboration plan, section 4): `split`/`join` between `ProjectFile` and Song, Master, Sound, Lane, Clip and the per-machine rest (every field of `ProjectFile` and `TrackData` has one home, enforced by exhaustive destructuring), the `Envelope` with its manifest, `encode`/`decode` through `LoadWarnings`, `piece_hash` (SHA-256), `song_files`. Not called by Save or Load yet. |
+| `project/pieces_tests.rs` | Test-only: the split's round trip, stable bytes and hashes, refused input, a track needing both halves, `song_files`. |
 | `routing_graph.rs` | The routing graph's one cycle check (`would_create_cycle`) and `reroute_around`. |
 | `sample_preview.rs` | Off-thread decoding for the Samples tab's preview (`PreviewDecoder`, prefetch window): files over 10 s by header (plain MP3/OGG: over 512 KB) stream from the first chunk, shorter ones are cached; a click cancels a decode-ahead. |
 | `settings.rs` | App-level settings persisted across restarts, independent of any project (sample roots, the MIDI device registry, recent projects). |

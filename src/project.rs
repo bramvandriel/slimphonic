@@ -19,6 +19,12 @@ use crate::midi_performance::{
     self, Arp, Chance, Flam, Humanize, Performance, Strum, StrumDirection, Velocity,
 };
 
+// Wired in by the piece-format units that follow (Save and Load); only tests call it until then.
+#[cfg_attr(not(test), allow(dead_code))]
+mod pieces;
+#[cfg(test)]
+mod pieces_tests;
+
 pub const DAW_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn default_swing() -> f32 {

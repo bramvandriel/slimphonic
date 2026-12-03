@@ -1,0 +1,444 @@
+//! The piece split: every field has one home, the join is exact, bytes and hashes are stable,
+//! and bad input is refused with one warning.
+
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
+
+use super::pieces::*;
+use super::{to_json, ProjectFile};
+use crate::load_safety::LoadWarnings;
+use test_tmp::TestDir;
+
+fn placement(start: f64) -> Value {
+    json!({"start_beat": start, "trim_start": 0.5, "length": 4.0})
+}
+
+fn plugin(name: &str, state: &str) -> Value {
+    json!({
+        "source": {"format": "Clap", "plugin_path": "/p/x.clap", "plugin_id": "x.y"},
+        "display_name": name,
+        "params": [["Cutoff", 0.25], ["Drive", 0.75]],
+        "state_path": state,
+    })
+}
+
+fn slot(id: u64, state: &str) -> Value {
+    json!({"id": id, "plugin": plugin("Fx", state), "bypassed": true,
+           "sidechain_source_track_id": 2, "midi_source_track_id": 3})
+}
+
+fn height(state: &str) -> Value {
+    json!({"state": state, "expanded_multiple": 2.5})
+}
+
+/// A track with every field set to something other than its default; kinds tweak it.
+fn track(id: u64, kind: &str) -> Value {
+    // Three macros: one `json!` of this size passes the compiler's recursion limit.
+    let mut track = json!({
+        "id": id, "parent_id": 1, "linked_to": 2,
+        "midi_claims": [{"device": "Pad:1"}],
+        "height": height("expanded"), "folded": true, "height_before_fold": height("standard"),
+        "name": format!("Track {id}"), "color": "#12abef",
+        "input_volume": 81.0, "input_pan": 31.0, "output_volume": 76.0, "pan": 41.0,
+        "muted": true, "solo": true, "kind": kind,
+        "midi_instances": [{"id": 11, "midi_id": 100, "placement": placement(0.0)}],
+        "sample_instances": [{
+            "id": 12, "sample_id": 200, "placement": placement(8.0),
+            "fade_in": {"manual_secs": 0.25, "curve": -0.5},
+            "fade_out": {"manual_secs": null, "curve": null},
+            "gain_db": -3.5, "stretch": {"ratio": 1.2}}],
+    });
+    track.as_object_mut().unwrap().extend(
+        json!({
+            "automation_targets": [{"name": "Volume", "target": {
+                "owner_kind": "TrackStrip", "track_id": 1, "control": "volume"}}],
+            "automation_instances": [{"id": 13, "clip_id": 300, "placement": placement(2.0)}],
+            "instrument": {"kind": "Plugin", "plugin": plugin("Synth", "plugins/track_1.clapstate"),
+                           "sample_path": "samples/kick.wav"},
+            "effects": [slot(5, "plugins/effect_5.clapstate")], "effects_off": true,
+            "midi_effects": [slot(6, "plugins/effect_6.clapstate")], "midi_effects_off": true,
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    track.as_object_mut().unwrap().extend(
+        json!({
+        "route_targets": [{"target": {"kind": "Master"}, "gain": 90.0},
+                          {"target": {"kind": "Track", "track_id": 1}, "gain": 60.0}],
+        "audio_input": {"kind": "Bound", "source_id": "alsa_input.x", "source_channels": 4,
+                        "source_name": "M4", "channels": {"kind": "Stereo", "left": 0, "right": 1},
+                        "display_name": "M4 1+2"},
+        "hardware": {"kind": "output", "signal": "audio",
+                     "port": {"kind": "Audio", "device": "hw:1", "ports": ["a", "b"]}},
+        "returns_from": 4,
+        "latency_base_frames": 480, "latency_trim": 0.5, "latency_measured_for": 4,
+        "groovebox": {"length": 16, "rows": 2, "selected": 1, "name": "Beat", "slots": [
+            {"rows": [{"note_length": 2, "offset_pct": 10, "velocity": 100,
+                       "steps": [100, 0, 90, 0], "pitch": [1, 0, 0, 0], "pan": [0, 2, 0, 0]}]}]},
+        "frozen": {"render": 3, "tap": "wet", "start_beat": 0.0, "frames": 96000,
+                   "sample_rate": 48000, "meter_denominator": 4, "song_end_beats": 32.0,
+                   "song_end_secs": 16.0, "stale": false},
+    })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    track
+}
+
+fn schrittmacher_row(note: u8) -> Value {
+    json!({"note": note, "rate": "1/16", "length": 1, "velocity": 100, "offset_pct": 0,
+           "steps": [100, 0, 0, 0, 100, 0, 0, 0, 100, 0, 0, 0, 100, 0, 0, 0],
+           "pitch": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12], "pan": []})
+}
+
+fn automation_clip(id: u64, domain: &str, mode: &str) -> Value {
+    json!({"id": id, "name": format!("Clip {id}"), "domain": domain, "mode": mode,
+           "points": [{"id": 1, "time_beats": 0.0, "value": 0.0, "tension": 0.0},
+                      {"id": 2, "time_beats": 4.0, "value": 100.0, "tension": 0.5}],
+           "length_beats": 4.0, "generator": null})
+}
+
+/// Every track kind, every library kind, a generator clip, a tempo row and a signature change.
+fn rich() -> ProjectFile {
+    let kinds = [
+        "instrument",
+        "bus",
+        "sample",
+        "recording",
+        "automation",
+        "group",
+    ];
+    let tracks: Vec<Value> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, kind)| track(10 + i as u64, kind))
+        .collect();
+    serde_json::from_value(json!({
+        "daw_version": super::DAW_VERSION, "revision": 0,
+        "project_name": "Rich", "tempo_bpm": 128.0, "time_sig_num": 7, "time_sig_den": 8,
+        "grid_division": 32, "snap_enabled": false, "declick_clip_edges": false, "swing": 62.0,
+        "key": {"root": 9, "scale": "dorian"},
+        "count_in": {"on_record": false, "on_play": true, "bars": 2},
+        "follow": "smooth", "loop_range": {"start": 4.0, "end": 12.0},
+        "master_volume": 90.0, "master_pan": 55.0,
+        "midi_library": [
+            {"id": 100, "name": "Bass", "midi_file": "midi/Bass_100.mid",
+             "automation_lanes": [{"target": {"kind": "Cc", "number": 74},
+                                   "instances": [{"id": 1, "clip_id": 300, "placement": placement(0.0)}]}],
+             "generator": {"kind": "Schrittmacher", "phase": "clip-start", "mode": "pulse",
+                           "rows": [schrittmacher_row(36), schrittmacher_row(38)]},
+             "note_expressions": [], "skips_midi_effects": true, "pitch_view": "scale"},
+            {"id": 101, "name": "Plain", "midi_file": "midi/Plain_101.mid",
+             "automation_lanes": [], "generator": null}],
+        "sample_library": [{"id": 200, "name": "Kick", "color": "#00ff00",
+                            "path": "samples/kick.wav", "natural_length_secs": 2.0,
+                            "tempo_bpm": 100.0}],
+        "automation_library": [automation_clip(300, "knob", "absolute"),
+                               automation_clip(301, "tempo", "absolute"),
+                               automation_clip(302, "tempo", "add")],
+        "tempo_row": {"shown": true, "height": height("collapsed"),
+                      "instances": [{"id": 20, "clip_id": 301, "placement": placement(0.0)},
+                                    {"id": 21, "clip_id": 302, "placement": placement(16.0)}]},
+        "master_effects": [slot(7, "plugins/effect_7.clapstate")], "master_effects_off": true,
+        "tracks": tracks,
+        "links": [{"device": "Pad:1", "channel": 0, "cc": 74, "mode": "absolute",
+                   "mode_overridden": true,
+                   "target": {"name": "Volume", "target": {
+                       "owner_kind": "TrackStrip", "track_id": 10, "control": "volume"}}}],
+        "samples_choice": "collect",
+    }))
+    .expect("the fixture matches the schema")
+}
+
+fn json_of(file: &ProjectFile) -> String {
+    to_json(file).unwrap()
+}
+
+fn joined(pieces: Pieces) -> ProjectFile {
+    let mut warnings = LoadWarnings::default();
+    let file = join(pieces, &mut warnings);
+    assert!(warnings.into_list().is_empty());
+    file
+}
+
+#[test]
+fn a_split_and_joined_project_is_equal() {
+    let pieces = split(rich(), 77).unwrap();
+    assert_eq!(pieces.song.project_id, 77);
+    assert_eq!(json_of(&joined(pieces)), json_of(&rich()));
+}
+
+/// Adding a field to `ProjectFile` or `TrackData` stops `split` and `join` compiling (both
+/// destructure the structs without `..`); this checks the fixture really sets each field away
+/// from its default, so the round trip above would catch a field dropped on the way.
+#[test]
+fn every_field_of_a_track_and_of_the_top_level_has_exactly_one_home() {
+    let file = rich();
+    let top = serde_json::to_value(&file).unwrap();
+    let first = serde_json::to_value(&file.tracks[0]).unwrap();
+    // The fixture's optional fields are all written (none skipped for being default).
+    for key in ["tempo_row", "links", "key", "loop_range"] {
+        assert!(!top[key].is_null(), "top-level {key} is set");
+    }
+    for key in [
+        "hardware",
+        "returns_from",
+        "groovebox",
+        "frozen",
+        "midi_effects",
+        "latency_base_frames",
+        "latency_trim",
+        "latency_measured_for",
+    ] {
+        let v = &first[key];
+        assert!(
+            !v.is_null() && v != &json!([]) && v != &json!(0) && v != &json!(0.0),
+            "{key}"
+        );
+    }
+    let pieces = split(rich(), 1).unwrap();
+    let sound = serde_json::to_value(&pieces.sounds[0]).unwrap();
+    let lane = serde_json::to_value(&pieces.lanes[0]).unwrap();
+    // The id names the track in both halves; it is the one field every piece repeats.
+    for key in first.as_object().unwrap().keys().filter(|k| *k != "id") {
+        let homes = [&sound, &lane]
+            .iter()
+            .filter(|piece| piece.get(key).is_some())
+            .count();
+        let per_machine = [
+            "midi_claims",
+            "height",
+            "folded",
+            "height_before_fold",
+            "solo",
+            "latency_base_frames",
+            "latency_trim",
+            "latency_measured_for",
+            "frozen",
+        ];
+        match (homes, per_machine.contains(&key.as_str())) {
+            (1, false) | (0, true) => {}
+            (n, machine) => panic!("{key}: {n} piece homes, per machine {machine}"),
+        }
+    }
+    assert_eq!(json_of(&joined(pieces)), json_of(&file));
+}
+
+#[test]
+fn the_same_project_serialises_to_the_same_bytes_twice() {
+    let bytes = |pieces: &Pieces| -> Vec<Vec<u8>> {
+        let none = BTreeMap::new;
+        let mut all = vec![encode(&pieces.song, none()).unwrap()];
+        all.push(encode(&pieces.master, none()).unwrap());
+        all.extend(pieces.sounds.iter().map(|p| encode(p, none()).unwrap()));
+        all.extend(pieces.lanes.iter().map(|p| encode(p, none()).unwrap()));
+        all.extend(pieces.clips.iter().map(|p| encode(p, none()).unwrap()));
+        all
+    };
+    let (a, b) = (split(rich(), 1).unwrap(), split(rich(), 1).unwrap());
+    assert_eq!(bytes(&a), bytes(&b));
+}
+
+#[test]
+fn a_piece_hash_changes_only_when_its_piece_changes() {
+    let hashes = |pieces: &Pieces| -> Vec<String> {
+        let mut all = vec![piece_hash(&encode(&pieces.song, BTreeMap::new()).unwrap())];
+        all.push(piece_hash(
+            &encode(&pieces.master, BTreeMap::new()).unwrap(),
+        ));
+        for s in &pieces.sounds {
+            all.push(piece_hash(&encode(s, BTreeMap::new()).unwrap()));
+        }
+        for l in &pieces.lanes {
+            all.push(piece_hash(&encode(l, BTreeMap::new()).unwrap()));
+        }
+        for c in &pieces.clips {
+            all.push(piece_hash(&encode(c, BTreeMap::new()).unwrap()));
+        }
+        all
+    };
+    let before = hashes(&split(rich(), 1).unwrap());
+    let mut moved = split(rich(), 1).unwrap();
+    moved.sounds[2].output_volume = 12.0;
+    let after = hashes(&moved);
+    let changed: Vec<usize> = (0..before.len())
+        .filter(|&i| before[i] != after[i])
+        .collect();
+    // Song, Master, then the sounds: the third sound sits at index 2 + 2.
+    assert_eq!(changed, vec![4]);
+    assert_eq!(before[0].len(), 64);
+    assert!(before[0]
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+}
+
+#[test]
+fn a_manifest_changes_its_pieces_hash() {
+    let pieces = split(rich(), 1).unwrap();
+    let plain = encode(&pieces.master, BTreeMap::new()).unwrap();
+    let named = encode(
+        &pieces.master,
+        BTreeMap::from([("0a1b.clapstate".to_string(), piece_hash(b"state"))]),
+    )
+    .unwrap();
+    assert_ne!(piece_hash(&plain), piece_hash(&named));
+}
+
+#[test]
+fn a_truncated_piece_is_refused_with_a_warning() {
+    let bytes = encode(&split(rich(), 1).unwrap().master, BTreeMap::new()).unwrap();
+    let mut warnings = LoadWarnings::default();
+    assert!(decode::<Master>(MASTER_FILE, &bytes[..bytes.len() / 2], &mut warnings).is_none());
+    assert_eq!(warnings.into_list().len(), 1);
+}
+
+#[test]
+fn a_hand_edited_piece_with_a_wrong_type_is_refused_with_a_warning() {
+    let bytes = encode(&split(rich(), 1).unwrap().master, BTreeMap::new()).unwrap();
+    let edited = String::from_utf8(bytes)
+        .unwrap()
+        .replace("\"master_volume\": 90.0", "\"master_volume\": \"loud\"");
+    let mut warnings = LoadWarnings::default();
+    assert!(decode::<Master>(MASTER_FILE, edited.as_bytes(), &mut warnings).is_none());
+    assert_eq!(warnings.into_list().len(), 1);
+}
+
+#[test]
+fn a_piece_name_with_dot_dot_is_refused() {
+    let bytes = encode(&split(rich(), 1).unwrap().master, BTreeMap::new()).unwrap();
+    for name in [
+        "../master/master.json",
+        "/etc/master.json",
+        "tracks/../../x.json",
+        "",
+    ] {
+        let mut warnings = LoadWarnings::default();
+        assert!(
+            decode::<Master>(name, &bytes, &mut warnings).is_none(),
+            "{name}"
+        );
+        assert_eq!(warnings.into_list().len(), 1, "{name}");
+    }
+    let escaping = encode(
+        &split(rich(), 1).unwrap().master,
+        BTreeMap::from([("../../state".to_string(), piece_hash(b"x"))]),
+    )
+    .unwrap();
+    let mut warnings = LoadWarnings::default();
+    assert!(decode::<Master>(MASTER_FILE, &escaping, &mut warnings).is_none());
+    assert_eq!(warnings.into_list().len(), 1);
+}
+
+#[test]
+fn a_song_of_another_format_version_is_refused() {
+    let mut pieces = split(rich(), 1).unwrap();
+    pieces.song.format_version = FORMAT_VERSION + 1;
+    let bytes = encode(&pieces.song, BTreeMap::new()).unwrap();
+    let mut warnings = LoadWarnings::default();
+    assert!(decode_song(&bytes, &mut warnings).is_none());
+    assert_eq!(warnings.into_list().len(), 1);
+}
+
+#[test]
+fn a_track_needs_both_halves() {
+    let mut no_lane = split(rich(), 1).unwrap();
+    no_lane.lanes.retain(|l| l.id != 12);
+    let file = joined(no_lane);
+    assert_eq!(file.tracks.len(), 5);
+    assert!(file.tracks.iter().all(|t| t.id != 12));
+
+    let mut no_sound = split(rich(), 1).unwrap();
+    no_sound.sounds.retain(|s| s.id != 12);
+    let file = joined(no_sound);
+    assert_eq!(file.tracks.len(), 5);
+    assert!(file.tracks.iter().all(|t| t.id != 12));
+}
+
+#[test]
+fn tracks_come_back_in_lane_order_with_ties_broken_by_id() {
+    let mut pieces = split(rich(), 1).unwrap();
+    for lane in &mut pieces.lanes {
+        lane.order = "same".to_string();
+    }
+    let ids: Vec<u64> = joined(pieces).tracks.iter().map(|t| t.id).collect();
+    assert_eq!(ids, vec![10, 11, 12, 13, 14, 15]);
+}
+
+#[test]
+fn a_repeated_id_is_refused_or_reported() {
+    let mut file = rich();
+    file.midi_library[1].id = 200;
+    assert!(split(file, 1).is_err());
+
+    let mut pieces = split(rich(), 1).unwrap();
+    let again = serde_json::to_value(&pieces.sounds[0]).unwrap();
+    pieces.sounds.push(serde_json::from_value(again).unwrap());
+    let mut warnings = LoadWarnings::default();
+    let file = join(pieces, &mut warnings);
+    assert_eq!(file.tracks.len(), 6);
+    assert_eq!(warnings.into_list().len(), 1);
+}
+
+#[test]
+fn song_files_lists_every_piece_and_nothing_else() {
+    let dir = TestDir::new("song_files");
+    let root = dir.path();
+    let pieces = split(rich(), 1).unwrap();
+    let write = |name: &str, bytes: &[u8]| {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    };
+    let state = BTreeMap::from([("abc.clapstate".to_string(), piece_hash(b"s"))]);
+    write(SONG_FILE, &encode(&pieces.song, BTreeMap::new()).unwrap());
+    write(
+        MASTER_FILE,
+        &encode(&pieces.master, BTreeMap::new()).unwrap(),
+    );
+    for s in &pieces.sounds {
+        write(&sound_file(s.id), &encode(s, state.clone()).unwrap());
+        write(&format!("tracks/{}/abc.clapstate", s.id), b"s");
+    }
+    for l in &pieces.lanes {
+        write(&lane_file(l.id), &encode(l, BTreeMap::new()).unwrap());
+    }
+    for c in &pieces.clips {
+        write(&clip_file(c.id()), &encode(c, BTreeMap::new()).unwrap());
+    }
+    write("samples/kick-1234abcd.wav", b"riff");
+    // Not the song's: other people's files, an unnamed state file, strays, an old project.
+    write("locks/a.json", b"{}");
+    write("people/a.json", b"{}");
+    write("versions/x/song.json", b"{}");
+    write("project.json", b"{}");
+    write("notes.txt", b"hi");
+    write("tracks/10/unlisted.clapstate", b"s");
+    write("tracks/not-an-id/sound.json", b"{}");
+    write("tracks/10/other.json", b"{}");
+
+    let mut warnings = LoadWarnings::default();
+    let files: Vec<String> = song_files(root, &mut warnings)
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    assert!(warnings.into_list().is_empty());
+
+    let mut expected = vec![
+        "song.json".to_string(),
+        "master/master.json".to_string(),
+        "samples/kick-1234abcd.wav".to_string(),
+    ];
+    for id in 10..16 {
+        expected.push(format!("tracks/{id}/sound.json"));
+        expected.push(format!("tracks/{id}/lane.json"));
+        expected.push(format!("tracks/{id}/abc.clapstate"));
+    }
+    for id in [100, 101, 200, 300] {
+        expected.push(format!("clips/{id}.json"));
+    }
+    expected.sort();
+    assert_eq!(files, expected);
+}
