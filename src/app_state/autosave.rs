@@ -64,8 +64,10 @@ pub(crate) struct AutosaveState {
     /// The last autosave failure shown; the same message is not shown again until a write
     /// succeeds.
     pub(crate) failed: Option<String>,
-    /// One more per successful write of any tier, counted from the open.
-    pub(crate) revision: u64,
+    /// The Sound, Lane and Clip pieces the session has on disk and holds in the song: filled
+    /// on open from what joined and by every save, so a save tombstones only what the session
+    /// had and removed, never a piece it did not load.
+    pub(crate) live: std::collections::HashSet<crate::project::pieces::PieceName>,
     /// The session's first write has already kept the project as it was opened.
     pub(crate) versioned_open: bool,
     /// Seconds of editing since the last version, counted as the cap counts: a change adds the
@@ -152,12 +154,18 @@ impl AutosaveState {
         is_new
     }
 
+    /// The folder may no longer be what the last write left (a revert copies into it): the
+    /// next save writes every piece, and what it holds is learned again by the open.
+    pub(crate) fn forget_disk(&mut self) {
+        self.written.clear();
+        self.live.clear();
+    }
+
     /// New or Open: nothing of the previous project's files is known.
     pub(crate) fn forget_files(&mut self) {
-        self.written.clear();
+        self.forget_disk();
         self.state_paths.clear();
         self.failed = None;
-        self.revision = 0;
     }
 }
 

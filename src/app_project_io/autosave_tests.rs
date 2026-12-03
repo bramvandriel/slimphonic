@@ -1,5 +1,5 @@
 //! The autosave tiers through a real project folder: what a Full and a Model write do and do
-//! not do, the plugin state and parameter values on reload, the revision and the failure line.
+//! not do, the plugin state and parameter values on reload, the failure line.
 //! `AutosaveState::due` itself is tested in `app_state/autosave_tests.rs`.
 
 use super::*;
@@ -42,9 +42,9 @@ fn tick(app: &mut SlimphonicApp, secs: f64) {
     app.autosave_tick(pair);
 }
 
-/// How many writes this session has made (the song file carries no count).
-fn revision(app: &SlimphonicApp) -> u64 {
-    app.save.autosave.revision
+/// The song as it stands on disk, for "was anything written".
+fn on_disk(rig: &TestDir) -> String {
+    project::read_text(rig.path())
 }
 
 /// Moves the first control of track 0 away from where it is and returns the new value.
@@ -78,15 +78,16 @@ fn one_change_while_playing_writes_once() {
         let mut app = saved_synth(&rig);
         app.begin_playing();
         assert!(app.audio.as_ref().unwrap().is_playing());
-        let before = revision(&app);
+        let before = on_disk(&rig);
         nudge_first_control(&app);
         tick(&mut app, 10.0);
         tick(&mut app, 14.0);
-        assert_eq!(revision(&app), before, "not before the quiet time");
+        assert_eq!(on_disk(&rig), before, "not before the quiet time");
         tick(&mut app, 15.5);
-        assert_eq!(revision(&app), before + 1);
+        let written = on_disk(&rig);
+        assert_ne!(written, before);
         tick(&mut app, 100.0);
-        assert_eq!(revision(&app), before + 1, "one change is one write");
+        assert_eq!(on_disk(&rig), written, "one change is one write");
     });
 }
 
@@ -133,7 +134,6 @@ fn the_full_write_after_a_stop_fetches_state() {
         nudge_first_control(&app);
         tick(&mut app, 10.0);
         tick(&mut app, 16.0);
-        let written = revision(&app);
         app.stop_all();
         assert!(!app.audio.as_ref().unwrap().is_playing());
         let asked = state_fetches();
@@ -143,7 +143,6 @@ fn the_full_write_after_a_stop_fetches_state() {
             state_fetches() > asked,
             "the stop's Full write asked the plugin"
         );
-        assert_eq!(revision(&app), written + 1);
         assert!(
             !app.differs_from_saved(),
             "a Full write is what the asterisk follows"
@@ -196,22 +195,6 @@ fn a_plugin_added_during_playback_reloads_at_its_parameter_values() {
         reopened.open_project(rig.to_path_buf()).expect("open");
         let slot = reopened.tracks[0].track.effects.snapshot()[0].clone();
         assert_eq!(slot.controls[0].value.get(), target);
-    });
-}
-
-#[test]
-fn the_revision_increments_per_write() {
-    crate::settings::with_temp_config_home(|| {
-        let rig = TestDir::new("revision");
-        let mut app = saved_synth(&rig);
-        let first = revision(&app);
-        app.save_project(SaveTier::Full).expect("full");
-        app.save_project(SaveTier::Model).expect("model");
-        app.save_project(SaveTier::Manual).expect("manual");
-        assert_eq!(revision(&app), first + 3);
-        let mut reopened = app_on_fake();
-        reopened.open_project(rig.to_path_buf()).expect("open");
-        assert_eq!(reopened.save.autosave.revision, 0, "a count per session");
     });
 }
 

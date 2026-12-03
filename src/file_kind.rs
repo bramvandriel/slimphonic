@@ -43,7 +43,7 @@ impl FileKind {
     /// `of`, and a folder that holds a `song.json` is a project as well: for what the file
     /// manager drops, where a project is a folder. Looks only at whether that one file exists.
     pub(crate) fn of_dropped(path: &Path) -> FileKind {
-        if path.is_dir() && crate::project::pieces::is_project_dir(path) {
+        if path.is_dir() && crate::project::pieces::looks_like_a_song(path) {
             return FileKind::Project;
         }
         Self::of(path)

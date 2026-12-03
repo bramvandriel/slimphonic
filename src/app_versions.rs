@@ -180,6 +180,10 @@ pub(crate) fn without_files_named_in(
         if i == 0 && serde_json::from_slice::<serde_json::Value>(&bytes).is_err() {
             return Err(());
         }
+        // A deleted track's or clip's piece keeps its names, but names nothing in use.
+        if pieces::is_tombstone(&bytes) {
+            continue;
+        }
         let text = String::from_utf8_lossy(&bytes);
         remaining.retain(|path| {
             let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else {
@@ -211,7 +215,8 @@ fn piece_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Copies the piece files, the files of `midi/` and of `plugins/` from `from` into `to`, the
-/// Song last so an interrupted copy leaves nothing that loads half-way. With `sweep`,
+/// Song last. An interrupted copy can leave a mix of the two songs' pieces: the caller forgets
+/// what it knew of `to` first. With `sweep`,
 /// files shaped like the project's own that `from` lacks are removed from `to`, a track
 /// added since included (its pieces would load).
 fn copy_parts(from: &Path, to: &Path, durability: Durability, sweep: bool) -> Result<(), String> {
@@ -378,9 +383,10 @@ impl SlimphonicApp {
         let dir = self.save.home.dir().to_path_buf();
         let stamp = free_stamp(&dir.join(VERSIONS_DIR), VersionWhy::Manual)?;
         self.write_version_unpruned(VersionWhy::Manual, &stamp)?;
+        // Whatever way the copy ends, the folder is no longer what the last write left: the next
+        // save writes every piece, and the reopen below learns what the folder holds.
+        self.save.autosave.forget_disk();
         copy_parts(&version.path, &dir, Durability::Synced, true)?;
-        // The files on disk are the version's now: the next save writes what memory holds.
-        self.save.autosave.written.clear();
         prune(&dir);
         self.open_project(dir)?;
         self.status.info(format!("Reverted to {}", version.label()));

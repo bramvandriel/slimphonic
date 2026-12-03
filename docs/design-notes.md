@@ -1572,7 +1572,7 @@ Letters are chronological. **Done** (`plans/done/`):
   `machine.json`, in the song folder until the side file keyed by project id replaces it.
   Plugin-state, `.mid` and sample names are as before; manifests stay empty (content-named
   files are the next unit). The project id lives in `SaveState::project_id`. `revision` is no
-  longer saved (autosave counts per session).
+  longer saved or kept. Review round: Save tombstones only pieces the session had (`AutosaveState::live`), a `saving` marker flags a torn save, Revert forgets the write cache first.
 - **20261009. Web plugin catalogue** — the Browser's Web tab: a curated
   catalogue of free plugins, installed into the user's own
   `~/.clap`/`~/.vst3` on their behalf (no root). **We link, never

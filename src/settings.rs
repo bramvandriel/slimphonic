@@ -793,6 +793,10 @@ fn orphaned_unsaved_projects() -> Vec<RecentProject> {
         .filter_map(|entry| {
             let path = entry.path();
             let saved = crate::project::pieces::last_saved(&path)?;
+            // Pieces without their Song are a folder still arriving, not a song to open.
+            if !crate::project::pieces::is_project_dir(&path) {
+                return None;
+            }
             Some(RecentProject {
                 name: unsaved_label(&entry.file_name().to_string_lossy()),
                 path,

@@ -40,6 +40,8 @@ pub(crate) mod missing_plugin_tests;
 mod path_tests;
 mod pieces_io;
 #[cfg(test)]
+pub(crate) use pieces_io::write_song_for_tests;
+#[cfg(test)]
 mod pieces_io_tests;
 #[cfg(test)]
 mod placement_tests;
@@ -923,6 +925,7 @@ impl SlimphonicApp {
         let project::SongRead {
             file: project_file,
             project_id,
+            live,
             warnings: read_warnings,
         } = song;
         // One instance for the whole load, flushed once at the end into
@@ -951,6 +954,7 @@ impl SlimphonicApp {
 
         self.project_name = project_file.project_name;
         self.save.project_id = project_id;
+        self.save.autosave.live = live;
         self.tempo_bpm = song_tempo_from_data(project_file.tempo_bpm, &mut warnings);
         self.offer_project_tempo_to_link();
         let meter = TimeSignature::new(project_file.time_sig_num, project_file.time_sig_den);
@@ -2397,7 +2401,6 @@ impl SlimphonicApp {
         self.save.autosave = autosave;
         if result.is_ok() {
             let autosave = &mut self.save.autosave;
-            autosave.revision += 1;
             autosave.failed = None;
             let pair = self.change_pair();
             if tier == SaveTier::Model {

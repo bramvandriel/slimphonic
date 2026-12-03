@@ -1747,8 +1747,12 @@ wrote):
 
 A track exists when both its `sound.json` and `lane.json` do. Deleting a track or clip writes
 `"deleted": true` into its piece files (a tombstone; `join` skips them), because an absent file
-cannot be told from one that has not arrived. A folder holding only an old `project.json` is
-refused ("made by an older Slimphonic: this version cannot read it") and left untouched. The
+cannot be told from one that has not arrived. Only a piece the session had joined into the song
+(`AutosaveState::live`: filled by the open, by every save, emptied by `forget_disk`/`forget_files`)
+is tombstoned when it leaves; a piece that never joined (damaged, half arrived) is never
+touched. A `saving` marker file stands in the folder while a save writes pieces; one left behind
+gives one warning at the next open. Clean Up and the version scans skip tombstoned pieces. A folder holding only an old `project.json` is
+refused ("made by an older Slimphonic: this version cannot read it") and left untouched (the Open picker and Recent list accept such a folder, `pieces::looks_like_a_song`, so the message shows). The
 project id (`SaveState::project_id`) is kept by Save and new for a Save As into another folder.
 Besides the pieces: `samples/` (WAVs the project uses, copied in on save if not already
 there, the files a plugin's state names included: `plugin_files.rs`) +

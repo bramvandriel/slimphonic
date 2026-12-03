@@ -1208,6 +1208,8 @@ impl InstrumentData {
 pub struct SongRead {
     pub file: ProjectFile,
     pub project_id: u64,
+    /// The pieces that joined into the song: what a later save may tombstone.
+    pub live: std::collections::HashSet<pieces::PieceName>,
     pub warnings: LoadWarnings,
 }
 
@@ -1216,10 +1218,12 @@ pub fn read_song(dir: &Path) -> Result<SongRead, String> {
     let mut warnings = LoadWarnings::default();
     let pieces = pieces::read_pieces(dir, &mut warnings)?;
     let project_id = pieces.song.project_id;
+    let live = pieces::live_pieces(&pieces);
     let file = pieces::join(pieces, &mut warnings);
     Ok(SongRead {
         file,
         project_id,
+        live,
         warnings,
     })
 }
@@ -1276,8 +1280,9 @@ pub fn write_json(dir: &Path, json: &serde_json::Value) {
     write(dir, &file, crate::platform::fs::Durability::Unsynced).expect("the song writes");
 }
 
-/// Writes `project` into `dir` as a save of the whole song would, replacing every piece (the
-/// tests edit a saved project and write it back). The song keeps its id.
+/// Writes `project` into `dir` through Save's own piece writer (the tests edit a saved project
+/// and write it back); a track or clip no longer in `project` is tombstoned. The song keeps
+/// its id.
 #[cfg(test)]
 pub fn write(
     dir: &Path,
@@ -1290,18 +1295,7 @@ pub fn write(
             .map_err(|e| e.to_string())?,
         id,
     )?;
-    for stale in ["tracks", "clips"] {
-        let _ = std::fs::remove_dir_all(dir.join(stale));
-    }
-    for sub in ["samples", "midi", "plugins"] {
-        std::fs::create_dir_all(dir.join(sub)).map_err(|e| e.to_string())?;
-    }
-    for (name, bytes) in pieces::encode_all(&pieces)? {
-        let path = dir.join(name);
-        std::fs::create_dir_all(path.parent().unwrap_or(dir)).map_err(|e| e.to_string())?;
-        crate::platform::fs::write_atomic(&path, &bytes, durability).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    crate::app_project_io::write_song_for_tests(dir, &pieces, durability)
 }
 
 /// `<project_dir>/samples/`: where every audio file the project uses is kept.

@@ -23,6 +23,7 @@ fn busy_song() -> SlimphonicApp {
     let clip = app.create_midi_clip(Some(synth));
     app.create_midi_instance(synth, clip, 0.0);
     let verb = app.add_track(InstrumentKind::Bus);
+    app.tracks[verb].name = "Verb".to_string();
     let verb_id = app.tracks[verb].id;
     app.tracks[synth].route_targets = vec![crate::RouteEdge {
         target: crate::RouteTarget::Track(verb_id),
@@ -42,7 +43,7 @@ fn busy_song() -> SlimphonicApp {
 }
 
 /// Every file under `dir` but the versions: bytes and modified time.
-fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+fn snapshot(dir: &Path) -> Snapshot {
     let mut out = BTreeMap::new();
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
@@ -65,16 +66,15 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
     out
 }
 
-/// The piece files (`*.json`) whose bytes differ between two snapshots, by relative name.
-fn changed_pieces(
-    before: &BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)>,
-    after: &BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)>,
-) -> Vec<String> {
-    after
-        .iter()
-        .filter(|(name, _)| name.extension().is_some_and(|e| e == "json"))
-        .filter(|(name, (bytes, _))| before.get(*name).map(|b| &b.0) != Some(bytes))
-        .map(|(name, _)| name.to_string_lossy().into_owned())
+type Snapshot = BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)>;
+
+/// The files whose bytes or modified time differ between two snapshots (a file written again
+/// with the same bytes counts), by relative name.
+fn changed_files(before: &Snapshot, after: &Snapshot) -> Vec<String> {
+    let all: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).collect();
+    all.into_iter()
+        .filter(|name| before.get(*name) != after.get(*name))
+        .map(|name| name.to_string_lossy().into_owned())
         .collect()
 }
 
@@ -142,15 +142,31 @@ fn a_knob_move_rewrites_one_sound_piece_and_nothing_else() {
         let mut app = busy_song();
         app.save_project_as(rig.to_path_buf()).expect("save");
         let before = snapshot(rig.path());
+        // A mixer knob of a track with no plugin of its own.
+        let bus = app.tracks.iter().find(|t| t.name == "Verb").expect("a bus");
+        bus.track.set_output_gain(bus.track.output_gain() * 0.5);
+        let sound = format!("tracks/{}/sound.json", bus.id);
+        app.save_project(SaveTier::Manual).expect("save again");
+        assert_eq!(changed_files(&before, &snapshot(rig.path())), [sound]);
+    });
+}
+
+#[test]
+fn a_plugin_knob_move_rewrites_its_sound_piece_and_its_state_file() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("plugin_knob");
+        let mut app = busy_song();
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        let before = snapshot(rig.path());
         let synth = nudge_first_control(&app);
         app.save_project(SaveTier::Manual).expect("save again");
-        let after = snapshot(rig.path());
-        let changed = changed_pieces(&before, &after);
-        let sound = format!("tracks/{synth}/sound.json");
-        assert_eq!(changed, [sound]);
-        for name in ["song.json", "machine.json", "master/master.json"] {
-            assert_eq!(before[Path::new(name)], after[Path::new(name)], "{name}");
-        }
+        assert_eq!(
+            changed_files(&before, &snapshot(rig.path())),
+            [
+                format!("plugins/track_{synth}.clapstate"),
+                format!("tracks/{synth}/sound.json")
+            ]
+        );
     });
 }
 
@@ -165,7 +181,7 @@ fn soloing_and_scrolling_rewrite_only_machine_json() {
         app.tracks[1].height.state = HeightState::Expanded;
         app.save_project(SaveTier::Manual).expect("save again");
         assert_eq!(
-            changed_pieces(&before, &snapshot(rig.path())),
+            changed_files(&before, &snapshot(rig.path())),
             ["machine.json"]
         );
     });
@@ -261,6 +277,8 @@ fn a_version_restores_the_pieces() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("version");
         let mut app = busy_song();
+        let spare = app.add_track(InstrumentKind::Bus);
+        let removed = app.tracks[spare].id;
         app.save_project_as(rig.to_path_buf()).expect("save");
         app.tempo_bpm = 100.0;
         app.save_project(SaveTier::Manual).expect("manual");
@@ -271,10 +289,20 @@ fn a_version_restores_the_pieces() {
             .find(|v| v.why == crate::app_versions::VersionWhy::Manual)
             .expect("a manual version");
         let kept = crate::project::read_json(&chosen.path);
-        app.add_track(InstrumentKind::Bus);
+        app.delete_tracks(&[removed], false);
+        let added = app.add_track(InstrumentKind::Bus);
+        let added = app.tracks[added].id;
         app.tempo_bpm = 140.0;
         app.save_project(SaveTier::Manual).expect("manual again");
         app.revert_to(&chosen).expect("revert");
+        assert!(
+            app.tracks.iter().any(|t| t.id == removed),
+            "the deleted track is back"
+        );
+        assert!(
+            app.tracks.iter().all(|t| t.id != added),
+            "the added track is gone"
+        );
         assert_eq!(app.tracks.len(), tracks, "the track added since is gone");
         assert_eq!(app.tempo_bpm, 100.0);
         assert_eq!(crate::project::read_json(rig.path()), kept);
@@ -292,4 +320,214 @@ fn is_project_dir_means_song_json() {
     );
     std::fs::write(rig.join("song.json"), "{}").unwrap();
     assert!(is_project_dir(rig.path()));
+}
+
+/// A saved song of three Bus tracks with the pieces of the first one's track id, in `rig`.
+fn three_buses(rig: &TestDir) -> (SlimphonicApp, Vec<u64>) {
+    let mut app = new_app();
+    for _ in 0..3 {
+        app.add_track(InstrumentKind::Bus);
+    }
+    app.save_project_as(rig.to_path_buf()).expect("save");
+    let ids = track_ids(rig.path());
+    (app, ids)
+}
+
+fn open(rig: &TestDir) -> SlimphonicApp {
+    let mut app = new_app();
+    app.open_project(rig.to_path_buf()).expect("open");
+    app
+}
+
+#[test]
+fn a_damaged_lane_survives_a_save_and_the_track_returns_when_it_is_repaired() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("damaged_lane");
+        let (_, ids) = three_buses(&rig);
+        let lane = rig.join(pieces::lane_file(ids[0]));
+        let sound = rig.join(pieces::sound_file(ids[0]));
+        let healthy = std::fs::read_to_string(&lane).unwrap();
+        std::fs::write(&lane, &healthy[..healthy.len() / 2]).unwrap();
+        let sound_before = snapshot(rig.path())[Path::new(&pieces::sound_file(ids[0]))].clone();
+
+        let mut app = open(&rig);
+        assert_eq!(app.tracks.len(), 2);
+        app.save_project(SaveTier::Manual).expect("save");
+        assert_eq!(std::fs::read(&sound).unwrap(), sound_before.0);
+        assert_eq!(
+            snapshot(rig.path())[Path::new(&pieces::sound_file(ids[0]))],
+            sound_before,
+            "the healthy half is not even rewritten"
+        );
+        std::fs::write(&lane, healthy).unwrap();
+        assert_eq!(open(&rig).tracks.len(), 3, "repaired, the track is back");
+    });
+}
+
+#[test]
+fn a_half_arrived_track_is_untouched_by_a_save() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("half_save");
+        let (_, ids) = three_buses(&rig);
+        std::fs::remove_file(rig.join(pieces::lane_file(ids[0]))).unwrap();
+        let before = snapshot(rig.path());
+
+        let mut app = open(&rig);
+        app.tempo_bpm = 101.0;
+        app.save_project(SaveTier::Manual).expect("save");
+        let after = snapshot(rig.path());
+        let folder = format!("tracks/{}/", ids[0]);
+        for (name, kept) in &before {
+            if name.starts_with(&folder) {
+                assert_eq!(&after[name], kept, "{name:?}");
+            }
+        }
+        assert!(!rig.join(pieces::lane_file(ids[0])).exists());
+    });
+}
+
+#[test]
+fn a_delete_then_undo_then_save_writes_the_piece_live_again() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("undo_delete");
+        let (mut app, ids) = three_buses(&rig);
+        app.delete_tracks(&[ids[1]], false);
+        app.save_project(SaveTier::Manual).expect("save");
+        let sound = rig.join(pieces::sound_file(ids[1]));
+        assert!(pieces::is_tombstone(&std::fs::read(&sound).unwrap()));
+        app.undo();
+        assert_eq!(app.tracks.len(), 3);
+        app.save_project(SaveTier::Manual).expect("save again");
+        assert!(!pieces::is_tombstone(&std::fs::read(&sound).unwrap()));
+        assert_eq!(open(&rig).tracks.len(), 3);
+    });
+}
+
+#[test]
+fn a_tombstone_from_an_earlier_session_stays_deleted_and_is_not_rewritten() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("old_tombstone");
+        let (mut app, ids) = three_buses(&rig);
+        app.delete_tracks(&[ids[1]], false);
+        app.save_project(SaveTier::Manual).expect("save");
+        drop(app);
+        let before = snapshot(rig.path());
+
+        let mut again = open(&rig);
+        assert_eq!(again.tracks.len(), 2);
+        again.save_project(SaveTier::Manual).expect("save again");
+        let after = snapshot(rig.path());
+        let folder = format!("tracks/{}/", ids[1]);
+        for (name, kept) in before.iter().filter(|(n, _)| n.starts_with(&folder)) {
+            assert_eq!(&after[name], kept, "{name:?} is not rewritten");
+        }
+        assert_eq!(open(&rig).tracks.len(), 2);
+    });
+}
+
+#[test]
+fn a_deleted_tracks_state_file_is_freed_by_clean_up() {
+    let rig = TestDir::new("freed");
+    let samples = rig.join("samples");
+    std::fs::create_dir_all(&samples).unwrap();
+    let (live, gone) = (samples.join("live.wav"), samples.join("gone.wav"));
+    for file in [&live, &gone] {
+        std::fs::write(file, b"RIFF").unwrap();
+    }
+    let piece = |name: &str, deleted: bool| {
+        let deleted = if deleted { ", \"deleted\": true" } else { "" };
+        format!(
+            "{{\"manifest\": {{}}, \"piece\": {{\"id\": 1{deleted}, \"path\": \"samples/{name}\"}}}}"
+        )
+    };
+    std::fs::write(rig.join("song.json"), "{}").unwrap();
+    for (id, name, deleted) in [(1, "live.wav", false), (2, "gone.wav", true)] {
+        let dir = rig.join(format!("tracks/{id}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sound.json"), piece(name, deleted)).unwrap();
+    }
+    let left = crate::app_versions::without_files_named_in(rig.path(), vec![live, gone.clone()])
+        .expect("reads");
+    assert_eq!(left, [gone], "only the deleted track's file is free");
+}
+
+#[test]
+fn a_revert_that_fails_half_way_leaves_no_stale_write_cache() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("revert_fails");
+        let (mut app, ids) = three_buses(&rig);
+        app.save_project(SaveTier::Manual).expect("manual");
+        let chosen = app
+            .list_versions()
+            .into_iter()
+            .find(|v| v.why == crate::app_versions::VersionWhy::Manual)
+            .expect("a version");
+        // The copy fails on the second track: a file stands where its folder must go.
+        let blocked = rig.join(format!("tracks/{}", ids[1]));
+        std::fs::remove_dir_all(&blocked).unwrap();
+        std::fs::write(&blocked, b"in the way").unwrap();
+        assert!(app.revert_to(&chosen).is_err());
+        std::fs::remove_file(&blocked).unwrap();
+        app.save_project(SaveTier::Manual).expect("save after");
+        for id in &ids {
+            assert!(
+                rig.join(pieces::sound_file(*id)).is_file(),
+                "{id} was rewritten"
+            );
+        }
+    });
+}
+
+#[test]
+fn an_interrupted_save_is_reported_on_the_next_open() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("torn");
+        three_buses(&rig);
+        std::fs::write(rig.join(pieces::SAVING_MARKER), b"saving").unwrap();
+        let mut app = new_app();
+        app.open_project(rig.to_path_buf()).expect("opens as it is");
+        assert_eq!(app.tracks.len(), 3);
+        let status = app.status.text().unwrap_or_default().to_string();
+        assert_eq!(
+            status
+                .matches("The last save of this song was interrupted")
+                .count(),
+            1,
+            "{status}"
+        );
+        app.save_project(SaveTier::Manual).expect("save");
+        assert!(!rig.join(pieces::SAVING_MARKER).exists());
+    });
+}
+
+#[test]
+fn a_completed_save_leaves_no_marker() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("marker");
+        let (mut app, _) = three_buses(&rig);
+        assert!(!rig.join(pieces::SAVING_MARKER).exists());
+        app.tempo_bpm = 111.0;
+        app.save_project(SaveTier::Manual).expect("save");
+        assert!(!rig.join(pieces::SAVING_MARKER).exists());
+        assert!(!pieces::song_files(rig.path(), &mut Default::default())
+            .iter()
+            .any(|f| f.ends_with(pieces::SAVING_MARKER)));
+    });
+}
+
+#[test]
+fn an_old_format_folder_can_be_picked_and_gets_the_older_slimphonic_message() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("old_pick");
+        std::fs::write(rig.join("project.json"), "{}").unwrap();
+        assert!(pieces::looks_like_a_song(rig.path()));
+        assert!(!is_project_dir(rig.path()));
+        let err = new_app().open_project(rig.to_path_buf()).unwrap_err();
+        assert!(err.contains("made by an older Slimphonic"), "{err}");
+
+        let partial = TestDir::new("pieces_only");
+        std::fs::create_dir_all(partial.join("tracks/1")).unwrap();
+        std::fs::write(partial.join("tracks/1/sound.json"), "{}").unwrap();
+        assert!(!pieces::looks_like_a_song(partial.path()));
+    });
 }

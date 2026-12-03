@@ -37,9 +37,18 @@ pub const MACHINE_FILE: &str = "machine.json";
 /// What an older Slimphonic wrote: its presence without a `song.json` is a refused folder.
 pub const OLD_PROJECT_FILE: &str = "project.json";
 
+/// Present while a save is writing: a crash leaves it behind, and the next open says so.
+pub const SAVING_MARKER: &str = "saving";
+
 /// Whether `dir` holds a saved song: the one "is this a project" check.
 pub fn is_project_dir(dir: &Path) -> bool {
     dir.join(SONG_FILE).is_file()
+}
+
+/// A song, or a folder an older Slimphonic made (which opening answers with its one message):
+/// what the Open picker and the Recent list accept.
+pub fn looks_like_a_song(dir: &Path) -> bool {
+    is_project_dir(dir) || dir.join(OLD_PROJECT_FILE).is_file()
 }
 
 pub fn sound_file(track_id: u64) -> String {
@@ -863,7 +872,7 @@ fn is_id(name: &str) -> bool {
 }
 
 /// One piece file of a song, by what it holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PieceName {
     Song,
     Master,
@@ -964,6 +973,41 @@ pub fn song_files(dir: &Path, warnings: &mut LoadWarnings) -> Vec<PathBuf> {
     files
 }
 
+/// The Sound, Lane and Clip pieces that make up the song as it stands: a track counts when
+/// both its halves are there and neither is a tombstone. A save tombstones the ones that
+/// leave this set, so a piece that never joined (damaged, still arriving) is never touched.
+pub fn live_pieces(pieces: &Pieces) -> std::collections::HashSet<PieceName> {
+    let lanes: std::collections::HashSet<u64> = pieces
+        .lanes
+        .iter()
+        .filter(|l| !l.deleted)
+        .map(|l| l.id)
+        .collect();
+    let mut live = std::collections::HashSet::new();
+    for sound in pieces
+        .sounds
+        .iter()
+        .filter(|s| !s.deleted && lanes.contains(&s.id))
+    {
+        live.insert(PieceName::Sound(sound.id));
+        live.insert(PieceName::Lane(sound.id));
+    }
+    live.extend(
+        pieces
+            .clips
+            .iter()
+            .filter(|c| !c.deleted)
+            .map(|c| PieceName::Clip(c.id())),
+    );
+    live
+}
+
+/// Whether a piece file's bytes are a tombstone.
+pub fn is_tombstone(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Envelope<serde_json::Value>>(bytes)
+        .is_ok_and(|e| e.piece.get("deleted").and_then(|d| d.as_bool()) == Some(true))
+}
+
 /// The pieces of the song in `dir`. Refused (`Err`) without a readable Song or Master, or in
 /// a folder an older Slimphonic made; any other damaged piece is skipped with one warning, and
 /// a missing or damaged `machine.json` gives this machine's defaults.
@@ -996,6 +1040,11 @@ pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, St
             PieceName::Lane(id) => lanes.extend(decode_lane(id, &bytes, warnings)),
             PieceName::Clip(id) => clips.extend(decode_clip(id, &bytes, warnings)),
         }
+    }
+    if dir.join(SAVING_MARKER).exists() {
+        warnings.push(
+            "The last save of this song was interrupted; check it, or use a version to go back.",
+        );
     }
     let mut refused = |file: &str| {
         std::mem::take(warnings)
