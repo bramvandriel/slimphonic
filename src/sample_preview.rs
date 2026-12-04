@@ -108,6 +108,8 @@ pub(crate) struct PreviewDecoder {
     /// When the pending preview was asked for and what it is (extension and
     /// length), until its first audio is handed to the player.
     start: Option<(Instant, String)>,
+    /// The Preview gain in dB (this machine's setting, never in the song).
+    pub(crate) gain_db: f32,
 }
 
 type Worker = WorkerThread<Request, Reply>;
@@ -120,6 +122,10 @@ impl Default for PreviewDecoder {
 
 impl PreviewDecoder {
     pub(crate) fn new() -> Self {
+        Self::with_gain_db(crate::audio::PREVIEW_GAIN_DEFAULT_DB)
+    }
+
+    pub(crate) fn with_gain_db(gain_db: f32) -> Self {
         Self {
             ctx: None,
             worker: None,
@@ -132,6 +138,7 @@ impl PreviewDecoder {
             play_cancel: Arc::new(AtomicBool::new(false)),
             stream: None,
             start: None,
+            gain_db,
         }
     }
 

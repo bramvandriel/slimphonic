@@ -224,6 +224,7 @@ impl SlimphonicApp {
     pub(super) fn draw_project_samples(&mut self, ui: &mut egui::Ui) {
         // The broom cleans the project's WAVs only, so it sits on this heading.
         let sort = heading_with_sort(ui, "Project", |ui| {
+            self.draw_preview_gain_knob(ui);
             if !self.save.home.is_unsaved() {
                 self.draw_clean_up_pill(ui);
             }
@@ -253,6 +254,52 @@ impl SlimphonicApp {
             self.preview_decoder.clear();
         }
         ui.add_space(4.0);
+    }
+
+    /// The Preview gain knob at the right end of the "Project" heading's line: how loud the
+    /// Browser's audition plays, straight to the output (this machine's setting, no undo step).
+    /// Double-click resets to -6 dB.
+    fn draw_preview_gain_knob(&mut self, ui: &mut egui::Ui) {
+        use crate::audio::{PREVIEW_GAIN_DEFAULT_DB, PREVIEW_GAIN_MAX_DB, PREVIEW_GAIN_MIN_DB};
+        let mut db = self.preview_decoder.gain_db;
+        let response = crate::ui::widgets::knob_ui(
+            ui,
+            egui::Id::new("preview_gain_knob"),
+            &mut db,
+            PREVIEW_GAIN_MIN_DB,
+            PREVIEW_GAIN_MAX_DB,
+            crate::ui::widgets::KnobSize::S,
+            PREVIEW_GAIN_DEFAULT_DB,
+            crate::ui::widgets::db_format(0),
+            None,
+            None,
+        );
+        if response.double_clicked() {
+            self.reset_preview_gain();
+        } else if response.changed() {
+            self.preview_decoder.gain_db = db;
+            // Saved when the gesture ends, not on every frame of a drag.
+            if !response.dragged() {
+                self.save_preview_gain();
+            }
+        }
+        if response.drag_stopped() {
+            self.save_preview_gain();
+        }
+        response.on_hover_text("Preview gain");
+    }
+
+    /// Back to -6 dB (the knob's reset), kept like any change.
+    pub(crate) fn reset_preview_gain(&mut self) {
+        self.preview_decoder.gain_db = crate::audio::PREVIEW_GAIN_DEFAULT_DB;
+        self.save_preview_gain();
+    }
+
+    fn save_preview_gain(&mut self) {
+        if let Err(e) = crate::settings::save_preview_gain_db(self.preview_decoder.gain_db) {
+            self.status
+                .error(format!("Could not save the Preview gain: {e}"));
+        }
     }
 
     /// The icon-only broom on the "Project" heading's line: moves the unused WAVs out of

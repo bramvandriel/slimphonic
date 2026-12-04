@@ -153,6 +153,9 @@ struct SettingsFile {
     /// The Audio popup's Backend choice (`BackendSetting::id`); missing means Auto.
     #[serde(default)]
     backend: Option<String>,
+    /// The Samples tab's Preview gain in dB; missing means the default.
+    #[serde(default)]
+    preview_gain_db: Option<f32>,
     /// The Export dialog's remembered choices.
     #[serde(default)]
     export: ExportSettings,
@@ -1438,6 +1441,21 @@ pub(crate) fn save_midi_sync(sync: &crate::midi_sync::MidiSyncSettings) -> Resul
     })
 }
 
+/// The Browser's Preview gain in dB, clamped to its range; the default if never saved.
+pub(crate) fn load_preview_gain_db() -> f32 {
+    use crate::audio::{PREVIEW_GAIN_DEFAULT_DB, PREVIEW_GAIN_MAX_DB, PREVIEW_GAIN_MIN_DB};
+    let db = read_settings_or_default().preview_gain_db;
+    db.filter(|db| db.is_finite())
+        .map_or(PREVIEW_GAIN_DEFAULT_DB, |db| {
+            db.clamp(PREVIEW_GAIN_MIN_DB, PREVIEW_GAIN_MAX_DB)
+        })
+}
+
+/// Saves the Preview gain, leaving other settings untouched.
+pub(crate) fn save_preview_gain_db(db: f32) -> Result<(), String> {
+    save(WriteKind::User, |file| file.preview_gain_db = Some(db))
+}
+
 /// Whether Ableton Link was left on; off if never saved.
 pub(crate) fn load_link_enabled() -> bool {
     read_settings_or_default().link_enabled.unwrap_or(false)
@@ -2163,6 +2181,28 @@ mod tests {
                 (4, crate::computer_keyboard::NoteSpelling::ByKey)
             );
         });
+    }
+
+    #[test]
+    fn the_preview_gain_survives_a_restart_and_is_not_in_the_song() {
+        with_temp_config_home(|| {
+            assert_eq!(load_preview_gain_db(), -6.0);
+            save_preview_gain_db(-13.5).unwrap();
+            forget_cached_files();
+            assert_eq!(load_preview_gain_db(), -13.5);
+            save_preview_gain_db(-60.0).unwrap();
+            assert_eq!(load_preview_gain_db(), -24.0, "clamped into the range");
+            save_link_enabled(true).unwrap();
+            assert_eq!(
+                load_preview_gain_db(),
+                -24.0,
+                "other settings don't clobber it"
+            );
+        });
+        assert!(
+            !include_str!("project.rs").contains("preview_gain"),
+            "the song never holds it"
+        );
     }
 
     #[test]

@@ -1802,7 +1802,9 @@ impl SlimphonicApp {
             unloadable_plugins,
             plugin_file_copies: plugin_files::FileCopies::new(),
             sample_dir_cache: ui::SampleDirCache::default(),
-            preview_decoder: sample_preview::PreviewDecoder::new(),
+            preview_decoder: sample_preview::PreviewDecoder::with_gain_db(
+                settings::load_preview_gain_db(),
+            ),
             waveform_overview_worker: waveform_overview::WaveformOverviewWorker::new(),
             midi_browser: ui::FileBrowser::new(),
             // Tests stay off the user's real MIDI ports.
@@ -2211,6 +2213,7 @@ impl eframe::App for SlimphonicApp {
             audio.set_master_volume(self.master_volume);
             audio.set_master_pan(self.master_pan);
             audio.set_metronome_enabled(self.metronome_enabled);
+            audio.set_preview_gain_db(self.preview_decoder.gain_db);
         }
         if let Some(audio) = &self.audio {
             self.playing = audio.is_playing();

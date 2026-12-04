@@ -711,3 +711,125 @@ fn the_click_is_not_panned_by_the_master() {
     assert!(peak(0) > 0.2);
     assert_eq!(peak(0), peak(1), "the click is centred whatever the pan");
 }
+
+/// A Browser preview of `frames` frames of `value`, at `gain_db`.
+fn play_preview(harness: &MixHarness, value: f32, frames: usize, gain_db: f32) {
+    harness.preview.set_gain_db(gain_db);
+    harness.preview.play(Arc::new(AudioBuffer {
+        samples: vec![value; frames * 2],
+        frames,
+    }));
+}
+
+#[test]
+fn a_preview_does_not_move_the_meter_point_readings() {
+    let readings = |preview: bool| {
+        let (_track, harness) = constant_master(100.0);
+        if preview {
+            play_preview(&harness, 0.9, 4096, 0.0);
+        }
+        for _ in 0..4 {
+            harness.render_block();
+        }
+        (
+            harness.master_level_dbfs.get(),
+            harness.master_level_lufs.get(),
+        )
+    };
+    assert_eq!(readings(true), readings(false));
+}
+
+#[test]
+fn a_preview_is_heard_without_the_master_chains_delay() {
+    let harness = MixHarness::new(Vec::new());
+    harness
+        .master_effects
+        .edit(|slots| slots.push(latency_slot(4097)));
+    play_preview(&harness, 0.5, 4096, 0.0);
+    let output = harness.render_frames(64);
+    assert!((output[0] - 0.5).abs() < 1e-5, "first sample {}", output[0]);
+}
+
+#[test]
+fn a_preview_skips_the_master_effects() {
+    let harness = MixHarness::new(Vec::new());
+    harness
+        .master_effects
+        .edit(|slots| slots.push(master_slot(Box::new(DuckingEffect { gain: 0.25 }), 0)));
+    play_preview(&harness, 0.5, 4096, -6.0);
+    let want = 0.5 * decibel::db_to_gain(-6.0);
+    let output = harness.render_frames(256);
+    assert!(
+        output.iter().all(|s| (s - want).abs() < 1e-5),
+        "{:?}",
+        &output[..4]
+    );
+}
+
+#[test]
+fn a_render_is_bit_identical_with_a_preview_playing() {
+    let blocks = |preview: bool| {
+        let (_track, harness) = constant_master(30.0);
+        harness.render.enter_with_taps(&[], 64);
+        if preview {
+            play_preview(&harness, 0.9, 4096, 0.0);
+        }
+        harness.render_frames(512)
+    };
+    assert_eq!(blocks(true), blocks(false));
+}
+
+#[test]
+fn the_preview_gain_scales_the_preview_and_nothing_else() {
+    let mixed = |preview: Option<f32>| {
+        let (_track, harness) = constant_master(10.0);
+        harness.playing.store(true, Ordering::Relaxed);
+        harness.metronome_enabled.store(true, Ordering::Relaxed);
+        if let Some(db) = preview {
+            play_preview(&harness, 0.25, 4096, db);
+        }
+        harness.render_frames(512)
+    };
+    let without = mixed(None);
+    for db in [-24.0, 0.0] {
+        let with = mixed(Some(db));
+        let want = 0.25 * decibel::db_to_gain(db);
+        for (i, (a, b)) in with.iter().zip(&without).enumerate() {
+            assert!(
+                (a - b - want).abs() < 1e-4,
+                "{db} dB, sample {i}: {}",
+                a - b
+            );
+        }
+    }
+}
+
+#[test]
+fn the_preview_gain_ramps_without_a_step() {
+    let harness = MixHarness::new(Vec::new());
+    play_preview(&harness, 0.5, 8192, 0.0);
+    let steady = harness.render_frames(256);
+    harness.preview.set_gain_db(-24.0);
+    let ramped = harness.render_frames(256);
+    let lowest = 0.5 * decibel::db_to_gain(-24.0);
+    let max_step = (0.5 - lowest) / 256.0 * 1.01;
+    let left: Vec<f32> = std::iter::once(steady[steady.len() - 2])
+        .chain(ramped.chunks(2).map(|f| f[0]))
+        .collect();
+    assert!(
+        left.windows(2).all(|w| (w[0] - w[1]).abs() <= max_step),
+        "no step larger than {max_step}"
+    );
+    assert!(
+        *left.last().unwrap() < lowest + 2.0 * max_step,
+        "the block ends at the new gain"
+    );
+}
+
+#[test]
+fn a_preview_still_passes_the_final_clip_stage() {
+    let (_track, harness) = constant_master(100.0);
+    play_preview(&harness, 1.0, 4096, 0.0);
+    let output = harness.render_frames(512);
+    assert!(output.iter().all(|s| s.abs() <= 1.001), "over the ceiling");
+}

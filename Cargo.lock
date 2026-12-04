@@ -3037,6 +3037,7 @@ dependencies = [
  "serde_json",
  "sfz",
  "sha2",
+ "smoothing",
  "stereo",
  "stretch",
  "swing",

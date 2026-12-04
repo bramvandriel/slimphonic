@@ -97,7 +97,9 @@ conversation, not ad hoc descriptions like "the left panel":
   project's sample clips, or "no project samples yet"; a row's right-click menu has Change color,
   Rename and Delete: Delete is one undo step that removes the clip and its placements and parks
   its WAV in `samples/.cleaned/` as the broom does, a file outside the project's `samples/`
-  being left alone; an icon-only broom pill
+  being left alone; a small `Preview gain` knob (-24..0 dB, default -6, double-click resets; `settings.json`'s
+  `preview_gain_db`, never the song) sits left of `Sort`, so a Browser audition goes straight to the
+  output, past the Master effects; an icon-only broom pill
   right-aligned on its heading cleans up unused WAVs when the project has a folder; a `Sort` pill sits at its far right, and the Clips tab's
   `Project MIDI` heading carries one too),
   then a `Libraries` heading over the filter box and the libraries. `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test

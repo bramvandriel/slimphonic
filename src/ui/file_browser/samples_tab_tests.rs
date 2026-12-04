@@ -221,3 +221,14 @@ fn the_samples_sort_pill_reorders_the_sample_library_in_one_undo_step() {
         let _ = std::fs::remove_file(path);
     }
 }
+
+#[test]
+fn the_preview_gain_resets_to_minus_six() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        app.preview_decoder.gain_db = -20.0;
+        app.reset_preview_gain();
+        assert_eq!(app.preview_decoder.gain_db, -6.0);
+        assert_eq!(crate::settings::load_preview_gain_db(), -6.0);
+    });
+}

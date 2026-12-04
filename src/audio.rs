@@ -1252,6 +1252,11 @@ impl AudioEngine {
         }
     }
 
+    /// The Browser's Preview gain (`PREVIEW_GAIN_MIN_DB..=PREVIEW_GAIN_MAX_DB`).
+    pub fn set_preview_gain_db(&self, db: f32) {
+        self.shared.preview.set_gain_db(db);
+    }
+
     pub fn set_metronome_enabled(&self, enabled: bool) {
         self.shared
             .metronome_enabled
@@ -2069,12 +2074,6 @@ fn mix_callback(
     if let Some(phases) = scratch.phases.as_mut() {
         phases.begin_chunk();
     }
-    // Mixed in first so it passes through the master chain/pan/clip like
-    // everything else.
-    if !rendering {
-        shared.preview.process_into(output, out_channels);
-    }
-
     let frame_count = output.len() / out_channels;
     // The only reader of the tempo map: installed once, before anything converts song time,
     // so the whole block (the workers included, which the join below waits for) sees one map.

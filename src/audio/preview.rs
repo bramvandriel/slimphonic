@@ -89,7 +89,16 @@ pub struct PreviewPlayer {
     pub(super) playing_generation: AtomicU64,
     /// Reset by the audio thread whenever it installs a new source.
     pub(super) position_frames: AtomicU64,
+    /// The Preview gain (linear), written by the GUI; the audio thread ramps to it per block.
+    pub(super) gain: AtomicF32,
+    /// The gain the last block ended on: audio thread only.
+    applied_gain: AtomicF32,
 }
+
+/// The Preview gain's range and default in dB: no boost, a preview sits under the song.
+pub const PREVIEW_GAIN_MIN_DB: f32 = -24.0;
+pub const PREVIEW_GAIN_MAX_DB: f32 = 0.0;
+pub const PREVIEW_GAIN_DEFAULT_DB: f32 = -6.0;
 
 /// `PreviewPlayer::playing_generation` with nothing to play; generations
 /// count up from 1.
@@ -101,7 +110,15 @@ impl PreviewPlayer {
             source: Published::new((0, None)),
             playing_generation: AtomicU64::new(PREVIEW_STOPPED),
             position_frames: AtomicU64::new(0),
+            gain: AtomicF32::new(decibel::db_to_gain(PREVIEW_GAIN_DEFAULT_DB)),
+            applied_gain: AtomicF32::new(decibel::db_to_gain(PREVIEW_GAIN_DEFAULT_DB)),
         }
+    }
+
+    /// GUI: the Preview gain, clamped to its range.
+    pub(super) fn set_gain_db(&self, db: f32) {
+        let db = db.clamp(PREVIEW_GAIN_MIN_DB, PREVIEW_GAIN_MAX_DB);
+        self.gain.set(decibel::db_to_gain(db));
     }
 
     /// GUI, once per frame: see `Published::collect_retired`.
@@ -150,12 +167,15 @@ impl PreviewPlayer {
         );
     }
 
-    /// Audio-thread side: adds the next block of the preview into `output`
-    /// and stops once the source is exhausted. Extra channels beyond
-    /// stereo get the L/R average.
+    /// Audio-thread side: adds the next block of the preview into `output` (it adds, never
+    /// overwrites), at the Preview gain ramped across the block, and stops once the source is
+    /// exhausted. Extra channels beyond stereo get the L/R average.
     pub(super) fn process_into(&self, output: &mut [f32], channels: usize) {
+        let target = self.gain.get();
         if self.source.refresh() {
             self.position_frames.store(0, Ordering::Relaxed);
+            // A new preview starts at the gain as it is, not ramping from the last one's.
+            self.applied_gain.set(target);
         }
         if channels == 0 {
             return;
@@ -168,6 +188,8 @@ impl PreviewPlayer {
             return;
         }
         let frame_count = output.len() / channels;
+        let mut ramp = smoothing::LinearRamp::at_rest(self.applied_gain.get(), 0);
+        ramp.set_target(target, frame_count as u32);
         let mut finished = false;
         match source.as_ref() {
             None => finished = true,
@@ -179,7 +201,9 @@ impl PreviewPlayer {
                         break;
                     }
                     let (l, r) = (buffer.samples[pos * 2], buffer.samples[pos * 2 + 1]);
-                    mix_preview_frame(output, channels, frame, l, r);
+                    let g = ramp.value();
+                    ramp.step();
+                    mix_preview_frame(output, channels, frame, l * g, r * g);
                     pos += 1;
                 }
                 self.position_frames.store(pos as u64, Ordering::Relaxed);
@@ -197,7 +221,9 @@ impl PreviewPlayer {
                         if stream.pop(&mut pair) < 2 {
                             break;
                         }
-                        mix_preview_frame(output, channels, frame, pair[0], pair[1]);
+                        let g = ramp.value();
+                        ramp.step();
+                        mix_preview_frame(output, channels, frame, pair[0] * g, pair[1] * g);
                         frames_read += 1;
                     }
                     if frames_read < frame_count && stream.is_finished() && stream.queued() < 2 {
@@ -208,6 +234,7 @@ impl PreviewPlayer {
                 }
             }
         }
+        self.applied_gain.set(ramp.target());
         if finished {
             self.finish(*generation);
         }
@@ -239,6 +266,13 @@ mod preview_player_tests {
         })
     }
 
+    /// At 0 dB, so a sample plays as it is.
+    fn player() -> PreviewPlayer {
+        let player = PreviewPlayer::new();
+        player.set_gain_db(0.0);
+        player
+    }
+
     fn render(player: &PreviewPlayer) -> Vec<f32> {
         let mut out = vec![0.0f32; 64 * 2];
         player.process_into(&mut out, 2);
@@ -250,7 +284,7 @@ mod preview_player_tests {
     /// one playing.
     #[test]
     fn a_finishing_source_never_stops_its_replacement() {
-        let player = PreviewPlayer::new();
+        let player = player();
         player.play(buffer(64, 0.25));
         assert_eq!(render(&player)[0], 0.25);
         let (old_generation, _) = **player.source.current().unwrap();
@@ -266,7 +300,7 @@ mod preview_player_tests {
 
     #[test]
     fn a_preview_stops_once_played_through() {
-        let player = PreviewPlayer::new();
+        let player = player();
         player.play(buffer(100, 0.25));
         assert_eq!(render(&player)[127], 0.25);
         let second = render(&player);

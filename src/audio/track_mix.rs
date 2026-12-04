@@ -1241,7 +1241,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     }
 }
 
-/// The master stage: inserts, pan, the chart's meter point, the metronome, the oversampled
+/// The master stage: inserts, pan, the chart's meter point, the preview and the metronome, the oversampled
 /// hard clip, and the knob VU readings.
 pub(super) fn render_master(
     shared: &EngineShared,
@@ -1370,8 +1370,10 @@ pub(super) fn render_master(
         shared.render.record_pre_clip(metered);
     }
 
-    // The metronome: after the meter point, before the clip. Not in an export.
+    // The Browser's preview and the metronome: after the meter point, before the clip, past the
+    // Master chain, pan and its delay. Not in an export.
     if !clock.rendering {
+        shared.preview.process_into(output, out_channels);
         render_metronome(shared, metronome, output, out_channels, sample_rate, clock);
     }
 
