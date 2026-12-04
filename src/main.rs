@@ -1667,6 +1667,9 @@ impl SlimphonicApp {
         let (available_plugins, unloadable_plugins) = (plugin_scan.plugins, plugin_scan.unloadable);
         let adopted_notice = web_catalog.set_scanned(&available_plugins);
         let pruned = settings::prune_old_unsaved_projects();
+        if let Some(root) = settings::state_dir() {
+            project::pieces::prune_old_machine_folders(&root, std::time::SystemTime::now());
+        }
         let pruned_notice =
             (pruned > 0).then(|| format!("Removed {pruned} unsaved projects older than 30 days"));
         let save = app_state::SaveState::new();

@@ -311,6 +311,94 @@ pub fn forget_machine(dir: &Path, project_id: u64) {
     let _ = std::fs::remove_dir_all(machine_folder_or_temp(dir, project_id));
 }
 
+/// `forget_machine` for a machine folder found by walking `projects/`: its side file and itself.
+fn remove_machine_folder(folder: &Path) {
+    let _ = std::fs::remove_file(folder.with_extension("json"));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Removes every machine folder (and side file) under `root/projects` that nothing touched for
+/// `UNSAVED_KEEP_DAYS` before `now` and that holds no take; returns how many pairs. A take of
+/// any size, a symlink, an unreadable entry or any error keeps the pair: recorded audio is never
+/// deleted here. An emptied project id folder goes too; anything not shaped like the layout stays.
+pub(crate) fn prune_old_machine_folders(root: &Path, now: std::time::SystemTime) -> usize {
+    let limit = std::time::Duration::from_secs(crate::settings::UNSAVED_KEEP_DAYS * 86_400);
+    let mut removed = 0;
+    for id in std::fs::read_dir(root.join("projects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let id_path = id.path();
+        let is_id = id
+            .file_name()
+            .to_str()
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if !is_id || !id.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let mut keys = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(&id_path).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_str().unwrap_or("");
+            let key = name.strip_suffix(".json").unwrap_or(name);
+            if key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                keys.insert(key.to_string());
+            }
+        }
+        for key in keys {
+            let folder = id_path.join(&key);
+            let stale = last_used(&folder, &id_path.join(format!("{key}.json")))
+                .and_then(|used| now.duration_since(used).ok().map(|age| age > limit))
+                .unwrap_or(false);
+            if stale && !holds_takes(&folder) {
+                remove_machine_folder(&folder);
+                removed += 1;
+            }
+        }
+        // Fails while another machine folder is in it, which is the point.
+        let _ = std::fs::remove_dir(&id_path);
+    }
+    removed
+}
+
+/// Whether `takes/` under `folder` has any entry, or cannot be told (kept either way).
+fn holds_takes(folder: &Path) -> bool {
+    match std::fs::read_dir(folder.join("takes")) {
+        Ok(mut entries) => entries.next().is_none_or(|_| true),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// The newest modification time of the side file, the folder and everything under it; `None`
+/// at a symlink or anything unreadable.
+fn last_used(folder: &Path, side_file: &Path) -> Option<std::time::SystemTime> {
+    fn newest(path: &Path) -> Option<std::time::SystemTime> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+        let mut latest = meta.modified().ok()?;
+        if meta.is_dir() {
+            for entry in std::fs::read_dir(path).ok()? {
+                latest = latest.max(newest(&entry.ok()?.path())?);
+            }
+        }
+        Some(latest)
+    }
+    let side = match std::fs::symlink_metadata(side_file) {
+        Ok(_) => Some(newest(side_file)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+    };
+    let dir = match std::fs::symlink_metadata(folder) {
+        Ok(_) => Some(newest(folder)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return None,
+    };
+    side.max(dir)
+}
+
 /// This machine's half of the song's pieces: a side file beside its machine folder.
 pub fn machine_file(dir: &Path, project_id: u64) -> Option<PathBuf> {
     machine_folder(dir, project_id).map(|folder| folder.with_extension("json"))

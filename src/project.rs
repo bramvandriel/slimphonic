@@ -21,6 +21,8 @@ use crate::midi_performance::{
 
 pub(crate) mod pieces;
 #[cfg(test)]
+mod pieces_prune_tests;
+#[cfg(test)]
 mod pieces_tests;
 
 pub const DAW_VERSION: &str = env!("CARGO_PKG_VERSION");

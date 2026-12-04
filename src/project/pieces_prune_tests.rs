@@ -1,0 +1,165 @@
+//! Old per-machine song folders are removed at startup, unless they hold a take.
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use super::pieces::prune_old_machine_folders;
+use test_tmp::TestDir;
+
+const KEY: &str = "0123456789abcdef";
+const OTHER_KEY: &str = "fedcba9876543210";
+const DAY: u64 = 86_400;
+
+fn days_ago(now: SystemTime, days: u64) -> SystemTime {
+    now - Duration::from_secs(days * DAY)
+}
+
+fn age(path: &Path, when: SystemTime) {
+    let file = File::options().read(true).open(path).unwrap();
+    file.set_modified(when).unwrap();
+}
+
+/// `projects/7/<key>/frozen/a.wav` plus `<key>.json`, every one of them stamped `when`.
+fn machine(root: &Path, id: &str, key: &str, when: SystemTime) -> PathBuf {
+    let folder = root.join("projects").join(id).join(key);
+    fs::create_dir_all(folder.join("frozen")).unwrap();
+    fs::write(folder.join("frozen").join("a.wav"), b"x").unwrap();
+    fs::write(folder.with_extension("json"), b"{}").unwrap();
+    for path in [
+        folder.join("frozen").join("a.wav"),
+        folder.join("frozen"),
+        folder.clone(),
+        folder.with_extension("json"),
+    ] {
+        age(&path, when);
+    }
+    folder
+}
+
+#[test]
+fn a_machine_folder_unused_for_31_days_without_takes_is_removed_with_its_side_file() {
+    let root = TestDir::new("prune_machine_old");
+    let now = SystemTime::now();
+    let folder = machine(&root, "7", KEY, days_ago(now, 31));
+    assert_eq!(prune_old_machine_folders(&root, now), 1);
+    assert!(!folder.exists());
+    assert!(!folder.with_extension("json").exists());
+}
+
+#[test]
+fn one_used_29_days_ago_is_kept() {
+    let root = TestDir::new("prune_machine_recent");
+    let now = SystemTime::now();
+    let folder = machine(&root, "7", KEY, days_ago(now, 29));
+    assert_eq!(prune_old_machine_folders(&root, now), 0);
+    assert!(folder.is_dir() && folder.with_extension("json").is_file());
+}
+
+#[test]
+fn one_with_a_take_is_kept_however_old() {
+    let old = |now| days_ago(now, 400);
+    for (name, make) in [
+        (
+            "file",
+            (|takes: &Path| fs::write(takes.join("t.wav"), b"audio").unwrap()) as fn(&Path),
+        ),
+        ("empty file", |takes| {
+            fs::write(takes.join("t.wav"), b"").unwrap()
+        }),
+        ("sub-folder", |takes| {
+            fs::create_dir(takes.join("sub")).unwrap()
+        }),
+    ] {
+        let root = TestDir::new("prune_machine_take");
+        let now = SystemTime::now();
+        let folder = machine(&root, "7", KEY, old(now));
+        let takes = folder.join("takes");
+        fs::create_dir(&takes).unwrap();
+        make(&takes);
+        // The take's own time is old too, as is the rest.
+        for path in fs::read_dir(&takes).unwrap().flatten() {
+            if path.path().is_file() {
+                age(&path.path(), old(now));
+            }
+        }
+        age(&takes, old(now));
+        age(&folder, old(now));
+        assert_eq!(prune_old_machine_folders(&root, now), 0, "{name}");
+        assert!(takes.is_dir(), "{name}");
+    }
+}
+
+#[test]
+fn a_recent_file_deep_inside_keeps_it() {
+    let root = TestDir::new("prune_machine_deep");
+    let now = SystemTime::now();
+    let folder = machine(&root, "7", KEY, days_ago(now, 90));
+    age(&folder.join("frozen").join("a.wav"), days_ago(now, 2));
+    assert_eq!(prune_old_machine_folders(&root, now), 0);
+    assert!(folder.is_dir());
+}
+
+#[test]
+fn a_side_file_without_a_folder_is_pruned_and_a_folder_without_a_side_file_too() {
+    let root = TestDir::new("prune_machine_halves");
+    let now = SystemTime::now();
+    let old = days_ago(now, 40);
+    let only_file = machine(&root, "7", KEY, old);
+    fs::remove_dir_all(&only_file).unwrap();
+    let only_folder = machine(&root, "8", OTHER_KEY, old);
+    fs::remove_file(only_folder.with_extension("json")).unwrap();
+    assert_eq!(prune_old_machine_folders(&root, now), 2);
+    assert!(!only_file.with_extension("json").exists());
+    assert!(!only_folder.exists());
+}
+
+#[test]
+fn an_empty_project_id_folder_is_removed_and_one_with_another_machine_folder_stays() {
+    let root = TestDir::new("prune_machine_ids");
+    let now = SystemTime::now();
+    let old = days_ago(now, 40);
+    machine(&root, "7", KEY, old);
+    machine(&root, "8", KEY, old);
+    let kept = machine(&root, "8", OTHER_KEY, days_ago(now, 1));
+    assert_eq!(prune_old_machine_folders(&root, now), 2);
+    assert!(!root.join("projects").join("7").exists());
+    assert!(kept.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_inside_keeps_the_folder_and_is_never_followed() {
+    let root = TestDir::new("prune_machine_symlink");
+    let now = SystemTime::now();
+    let outside = TestDir::new("prune_machine_symlink_target");
+    fs::write(outside.join("precious.txt"), b"keep").unwrap();
+    let folder = machine(&root, "7", KEY, days_ago(now, 90));
+    std::os::unix::fs::symlink(outside.path(), folder.join("frozen").join("link")).unwrap();
+    assert_eq!(prune_old_machine_folders(&root, now), 0);
+    assert!(folder.is_dir());
+    assert!(outside.join("precious.txt").is_file());
+}
+
+#[test]
+fn entries_that_are_not_machine_folders_are_left_alone() {
+    let root = TestDir::new("prune_machine_foreign");
+    let now = SystemTime::now();
+    let old = days_ago(now, 90);
+    let projects = root.join("projects");
+    let odd_key = machine(&root, "7", "not-a-machine-key", old);
+    let odd_id = machine(&root, "notes", KEY, old);
+    fs::write(projects.join("stray.txt"), b"x").unwrap();
+    age(&projects.join("stray.txt"), old);
+    fs::write(projects.join("7").join("readme.txt"), b"x").unwrap();
+    assert_eq!(prune_old_machine_folders(&root, now), 0);
+    assert!(odd_key.is_dir() && odd_id.is_dir());
+    assert!(projects.join("stray.txt").is_file());
+    assert!(projects.join("7").join("readme.txt").is_file());
+}
+
+#[test]
+fn a_missing_projects_folder_is_no_error() {
+    let root = TestDir::new("prune_machine_none");
+    assert_eq!(prune_old_machine_folders(&root, SystemTime::now()), 0);
+}
