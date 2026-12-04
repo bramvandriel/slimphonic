@@ -265,7 +265,7 @@ fn build_song(root: &Path, tag: &str, sketch: bool) -> Song {
         .position(|c| Some(c.id) == first_clip)
         .unwrap();
     let dir = root.join(format!("song_{tag}"));
-    app.save_project_as(dir.clone()).expect("first save");
+    app.save_project_as(dir.clone(), None).expect("first save");
     Song {
         app,
         dir,

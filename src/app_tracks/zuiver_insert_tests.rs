@@ -169,7 +169,7 @@ fn loading_a_project_keeps_the_saved_notes() {
             .unwrap()
             .value
             .set(own as f32);
-        app.save_project_as(dir.0.clone()).expect("saves");
+        app.save_project_as(dir.0.clone(), None).expect("saves");
         app.key = (2, KeyboardScale::NaturalMinor);
         app.open_project(dir.0.clone()).expect("reopens");
         let reopened = app.tracks[0].track.effects.snapshot()[0].clone();

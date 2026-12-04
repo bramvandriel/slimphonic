@@ -128,12 +128,13 @@ pub(crate) fn json(dir: &Path) -> serde_json::Value {
 /// (`path` as `point_plugins_at`), opens it and saves it to `second`.
 fn save_unknown_and_resave(first: &Path, second: &Path, path: Option<&str>) -> SlimphonicApp {
     let (mut app, _, _) = project_with_plugins();
-    app.save_project_as(first.to_path_buf()).expect("save");
+    app.save_project_as(first.to_path_buf(), None)
+        .expect("save");
     point_plugins_at(first, "unknown.plugin.id", path);
     let mut reopened = new_app();
     reopened.open_project(first.to_path_buf()).expect("open");
     reopened
-        .save_project_as(second.to_path_buf())
+        .save_project_as(second.to_path_buf(), None)
         .expect("save again");
     reopened
 }
@@ -144,7 +145,7 @@ fn a_project_with_an_unknown_clap_id_loads_with_the_slot_kept_and_saves_the_same
         let (first, second) = (Scratch::new("kept_a"), Scratch::new("kept_b"));
         let (mut original, _, _) = project_with_plugins();
         original
-            .save_project_as(first.path().to_path_buf())
+            .save_project_as(first.path().to_path_buf(), None)
             .expect("save");
         let before = state_files(first.path());
         // The two effects share one state, so one file.
@@ -177,7 +178,7 @@ fn a_project_with_an_unknown_clap_id_loads_with_the_slot_kept_and_saves_the_same
             .all(|s| s.missing.is_some() && s.controls.is_empty()));
 
         reopened
-            .save_project_as(second.path().to_path_buf())
+            .save_project_as(second.path().to_path_buf(), None)
             .expect("save again");
         assert_eq!(state_files(second.path()), before, "the state bytes");
         // Parameters and identity too (only the plugin id was edited, so
@@ -245,7 +246,7 @@ fn the_sample_path_of_a_missing_instrument_round_trips() {
             4800,
         );
         app.load_wav_as_sampler(idx, &wav);
-        app.save_project_as(first.path().to_path_buf())
+        app.save_project_as(first.path().to_path_buf(), None)
             .expect("save");
         let _ = std::fs::remove_file(&wav);
         let saved = json(first.path())["tracks"][0]["instrument"]["sample_path"].clone();
@@ -261,7 +262,7 @@ fn the_sample_path_of_a_missing_instrument_round_trips() {
         };
         assert!(sample_path.as_ref().is_some_and(|p| p.is_file()));
         reopened
-            .save_project_as(second.path().to_path_buf())
+            .save_project_as(second.path().to_path_buf(), None)
             .expect("save again");
         let again = json(second.path())["tracks"][0]["instrument"]["sample_path"].clone();
         assert_eq!(again, saved);
@@ -307,7 +308,8 @@ fn targets_an_undo_restores_onto_a_missing_plugin_are_still_saved() {
         app.tracks[auto].automation_targets.clear();
         app.undo();
         assert_eq!(app.tracks[auto].automation_targets.len(), 2);
-        app.save_project_as(third.path().to_path_buf()).unwrap();
+        app.save_project_as(third.path().to_path_buf(), None)
+            .unwrap();
         assert_eq!(
             json(third.path())["tracks"][2]["automation_targets"],
             json(first.path())["tracks"][2]["automation_targets"]
@@ -371,7 +373,8 @@ fn a_project_with_the_removed_recorder_opens_with_a_missing_plugin_warning() {
     crate::settings::with_temp_config_home(|| {
         let dir = Scratch::new("recorder");
         let (mut app, _, _) = project_with_plugins();
-        app.save_project_as(dir.path().to_path_buf()).expect("save");
+        app.save_project_as(dir.path().to_path_buf(), None)
+            .expect("save");
         point_plugins_at(
             dir.path(),
             "com.slimphonic.recorder",

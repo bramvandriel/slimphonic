@@ -214,7 +214,9 @@ fn a_reopened_project_keeps_its_manual_points_and_its_own_method() {
             .prefs
             .remember_slicing(SliceMethod::Beats, SliceKnobs::DEFAULT, 0.0);
         std::fs::create_dir_all(&rig.project).unwrap();
-        rig.app.save_project_as(rig.project.clone()).expect("save");
+        rig.app
+            .save_project_as(rig.project.clone(), None)
+            .expect("save");
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened.open_project(rig.project.clone()).expect("open");
         let table = reopened.tracks[rig.idx]

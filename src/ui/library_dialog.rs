@@ -111,6 +111,7 @@ impl LibraryDialog {
             "Use This Folder",
             true,
             "Close",
+            "New folder:",
         ) {
             FolderPick::None | FolderPick::Select(_) => {}
             FolderPick::BrowseInto(d) => self.browsing = d,

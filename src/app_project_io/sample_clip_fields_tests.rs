@@ -27,7 +27,7 @@ fn saved_project(name: &str) -> (PathBuf, PathBuf) {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    app.save_project_as(dir.clone()).expect("save");
+    app.save_project_as(dir.clone(), None).expect("save");
     (dir, wav)
 }
 
@@ -87,7 +87,7 @@ fn tempo_and_stretch_round_trip() {
             crate::clip_mix::ClipStretch::Ratio(1.5)
         );
         opened.tracks[idx].sample_instances[0].stretch = crate::clip_mix::ClipStretch::ToTempo;
-        opened.save_project_as(dir.clone()).expect("save");
+        opened.save_project_as(dir.clone(), None).expect("save");
         let mut again = SlimphonicApp::new(egui::Context::default(), None, None);
         again.open_project(dir.clone()).expect("open");
         let idx = again
@@ -252,7 +252,7 @@ fn an_old_project_s_hidden_sampler_is_ignored_with_one_warning() {
             std::env::temp_dir().join(format!("slimphonic_old_sampler_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        app.save_project_as(dir.clone()).expect("save");
+        app.save_project_as(dir.clone(), None).expect("save");
         // An older file: the Sample and Recording tracks carry a Sampler.
         crate::project::edit_json(&dir, |json| {
             let tracks = json["tracks"].as_array_mut().unwrap();

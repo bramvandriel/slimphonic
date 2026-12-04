@@ -62,7 +62,7 @@ fn a_failed_project_write_leaves_the_old_project_readable() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("failed");
         let mut app = app_with_clip();
-        app.save_project_as(rig.0.to_path_buf())
+        app.save_project_as(rig.0.to_path_buf(), None)
             .expect("first save");
         let first = project::read(rig.0.path()).expect("read");
 
@@ -84,7 +84,7 @@ fn a_foreign_file_beside_the_pieces_survives_a_save_and_a_stale_state_file_goes(
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("foreign");
         let mut app = app_with_clip();
-        app.save_project_as(rig.0.to_path_buf())
+        app.save_project_as(rig.0.to_path_buf(), None)
             .expect("first save");
         std::fs::create_dir_all(rig.0.join("master")).unwrap();
         let foreign = ["clips/notes.txt", "master/preset.bin"];
@@ -109,7 +109,7 @@ fn save_as_refuses_a_folder_that_is_not_empty() {
         let rig = Rig::new("not_empty");
         std::fs::write(rig.0.join("photo.jpg"), b"x").unwrap();
         let mut app = app_with_clip();
-        let refused = app.save_project_as(rig.0.to_path_buf());
+        let refused = app.save_project_as(rig.0.to_path_buf(), None);
         assert!(refused.unwrap_err().contains("is not empty"));
         assert!(app.save.home.is_unsaved());
         assert!(!rig.0.join("song.json").exists());
@@ -121,8 +121,9 @@ fn save_as_into_the_current_folder_is_a_save() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("current");
         let mut app = app_with_clip();
-        app.save_project_as(rig.0.to_path_buf()).expect("first");
-        app.save_project_as(rig.0.to_path_buf())
+        app.save_project_as(rig.0.to_path_buf(), None)
+            .expect("first");
+        app.save_project_as(rig.0.to_path_buf(), None)
             .expect("same folder");
     });
 }
@@ -132,7 +133,7 @@ fn an_unchanged_mid_file_is_not_rewritten() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("unchanged");
         let mut app = app_with_clip();
-        app.save_project_as(rig.0.to_path_buf())
+        app.save_project_as(rig.0.to_path_buf(), None)
             .expect("first save");
         let mid = the_mid_file(rig.0.path());
         let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);

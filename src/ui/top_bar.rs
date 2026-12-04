@@ -1885,12 +1885,6 @@ impl SlimphonicApp {
                 let label = format!("Save \"{song_name}\"");
                 if song_name.is_empty() {
                     (label, false, Some("Give the song a name.".to_string()))
-                } else if crate::project::pieces::looks_like_a_song(&picker.current_dir) {
-                    (
-                        label,
-                        false,
-                        Some("This folder is a project — choose a place outside it.".to_string()),
-                    )
                 } else {
                     let refusal = match format {
                         crate::app_state::SaveFormat::Folder => {
@@ -1983,6 +1977,11 @@ impl SlimphonicApp {
                     &confirm_label,
                     confirm_enabled,
                     "Cancel",
+                    if mode == PickerMode::SaveAs {
+                        "New folder in this place:"
+                    } else {
+                        "New folder:"
+                    },
                 ) {
                     FolderPick::None => {}
                     FolderPick::BrowseInto(d) => {
@@ -2037,6 +2036,7 @@ impl SlimphonicApp {
                     PickerMode::SaveAs => {
                         self.queue_busy_job(BusyJob::SaveAs(
                             save_dir,
+                            song_name,
                             samples_picked,
                             format_picked,
                         ));
@@ -3042,7 +3042,7 @@ mod quit_tests {
     fn saved_app_with_a_change(dir: &std::path::Path) -> SlimphonicApp {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         app.add_empty_instrument_track();
-        app.save_project_as(dir.to_path_buf()).expect("save");
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
         app.add_empty_instrument_track();
         assert!(app.has_unsaved_work());
         app
@@ -3134,7 +3134,7 @@ mod quit_tests {
             let mut other = SlimphonicApp::new(egui::Context::default(), None, None);
             other.add_empty_instrument_track();
             other.add_empty_instrument_track();
-            other.save_project_as(dir.0.clone()).expect("save");
+            other.save_project_as(dir.0.clone(), None).expect("save");
             let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
             app.add_empty_instrument_track();
             let home = app.save.home.dir().to_path_buf();
@@ -3445,7 +3445,7 @@ mod cpu_popup_tests {
                 .join(format!("slimphonic_declick_switch_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            app.save_project_as(dir.clone()).expect("save");
+            app.save_project_as(dir.clone(), None).expect("save");
             let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
             assert!(reopened.declick_clip_edges);
             reopened.open_project(dir.clone()).expect("open");

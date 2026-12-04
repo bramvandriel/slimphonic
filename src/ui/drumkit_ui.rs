@@ -1548,6 +1548,7 @@ fn export_dialog_body(
         "Export",
         !name.trim().is_empty(),
         "Cancel",
+        "New folder:",
     );
     let done = match pick {
         FolderPick::BrowseInto(into) => {

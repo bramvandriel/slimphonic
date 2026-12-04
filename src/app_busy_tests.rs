@@ -74,7 +74,7 @@ fn saved_project(dir: &Dir, name: &str) {
     let mut saver = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = saver.add_empty_instrument_track();
     saver.tracks[idx].name = name.to_string();
-    saver.save_project_as(dir.0.clone()).expect("saves");
+    saver.save_project_as(dir.0.clone(), None).expect("saves");
     saver.remove_session_marker();
 }
 

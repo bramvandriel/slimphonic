@@ -60,6 +60,8 @@ fn without_extension(name: &str) -> &str {
 /// The folder name Save As gives a song called `name`: a safe file name plus the project
 /// extension, never doubled when the user typed it.
 pub fn project_folder_name(name: &str) -> String {
+    // Trailing dots go first: "a.slimphonic." is "a.slimphonic" typed with a stray dot.
+    let name = name.trim().trim_end_matches(['.', ' ']);
     format!(
         "{}{PROJECT_SUFFIX}",
         crate::names::file_stem(without_extension(name))
@@ -79,9 +81,36 @@ pub fn shown_folder_name(dir: &Path) -> String {
     )
 }
 
-/// Why Save As may not write the project into `dir`, decided before anything is written: a
-/// file of that name is there, or a folder that is not empty (unless it is this project's own).
+/// Why a Save As may not land at `target`: a folder above it is a song (a song nested in a
+/// song would be read as part of the outer one) or the app's hidden folder of never-saved songs.
+fn inside_another_song(target: &Path) -> Option<String> {
+    if crate::settings::unsaved_root().is_some_and(|root| target.starts_with(root)) {
+        return Some(
+            "This place is the app's hidden folder of unsaved songs — choose another place."
+                .to_string(),
+        );
+    }
+    target
+        .ancestors()
+        .skip(1)
+        .find(|d| looks_like_a_song(d))
+        .map(|song| {
+            format!(
+                "This place is inside the project \"{}\" — choose a place outside it.",
+                shown_folder_name(song)
+            )
+        })
+}
+
+/// Why Save As may not write the project into `dir`, decided before anything is written: it
+/// is inside another song, a file of that name is there, or a folder that is not empty (unless
+/// it is this project's own).
 pub fn save_as_refusal(dir: &Path, is_current: bool) -> Option<String> {
+    if !is_current {
+        if let Some(inside) = inside_another_song(dir) {
+            return Some(inside);
+        }
+    }
     let name = dir.file_name().map_or_else(
         || dir.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
@@ -137,11 +166,14 @@ pub fn package_of_working(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Why Save As may not make the package `package` with working folder `working`, decided before
-/// anything is written: a folder of the package's name, another package file, or a working
+/// anything is written: a place inside another song, a folder of the package's name, another package file, or a working
 /// folder for that song (of any day) is there. The open song's own package is no refusal.
 pub fn save_as_package_refusal(package: &Path, working: &Path, is_current: bool) -> Option<String> {
     if is_current {
         return None;
+    }
+    if let Some(inside) = inside_another_song(package) {
+        return Some(inside);
     }
     let name = package
         .file_name()

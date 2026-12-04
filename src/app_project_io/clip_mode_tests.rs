@@ -55,7 +55,7 @@ fn domain_and_mode_round_trip_through_the_project_file() {
     crate::settings::with_temp_config_home(|| {
         let dir = dir("round_trip");
         let (mut app, knob, tempo) = app_with_both();
-        app.save_project_as(dir.0.clone()).expect("save");
+        app.save_project_as(dir.0.clone(), None).expect("save");
         let json: serde_json::Value = crate::project::read_json(&dir.0);
         let lib = json["automation_library"].as_array().unwrap();
         assert!(lib.iter().all(|c| c.get("kind").is_none()));
@@ -85,7 +85,7 @@ fn an_old_clip_without_a_mode_is_reported_once_and_dropped_its_instances_wait_an
     crate::settings::with_temp_config_home(|| {
         let dir = dir("old_clip");
         let (mut app, knob, tempo) = app_with_both();
-        app.save_project_as(dir.0.clone()).expect("save");
+        app.save_project_as(dir.0.clone(), None).expect("save");
         // The old shape: a `kind` string and neither `domain` nor `mode`.
         edited_json(&dir, |json| {
             for clip in json["automation_library"].as_array_mut().unwrap() {
@@ -124,7 +124,7 @@ fn an_unknown_mode_string_is_reported_and_dropped() {
     crate::settings::with_temp_config_home(|| {
         let dir = dir("unknown_mode");
         let (mut app, knob, tempo) = app_with_both();
-        app.save_project_as(dir.0.clone()).expect("save");
+        app.save_project_as(dir.0.clone(), None).expect("save");
         edited_json(&dir, |json| {
             for clip in json["automation_library"].as_array_mut().unwrap() {
                 if clip["id"] == knob {

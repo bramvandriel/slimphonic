@@ -38,7 +38,7 @@ impl Drop for Rig {
 fn saved_synth(dir: &Path) -> SlimphonicApp {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     app.add_track(InstrumentKind::TriadicSynth);
-    app.save_project_as(dir.to_path_buf()).expect("save");
+    app.save_project_as(dir.to_path_buf(), None).expect("save");
     app
 }
 

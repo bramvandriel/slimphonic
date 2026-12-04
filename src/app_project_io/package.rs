@@ -30,10 +30,12 @@ pub(super) fn read_serial(working: &Path) -> u64 {
 
 impl SlimphonicApp {
     /// Save As into the package `package`: the song's working folder is the one this song
-    /// already has for it, else a new one beside it, dated today.
+    /// already has for it, else a new one beside it, dated today. `name` as for
+    /// `save_project_as_into`.
     pub(crate) fn save_project_as_package(
         &mut self,
         package: PathBuf,
+        name: Option<&str>,
     ) -> Result<Option<String>, String> {
         let working = match &self.save.home {
             crate::app_state::ProjectHome::Package {
@@ -42,7 +44,7 @@ impl SlimphonicApp {
             } if *open == package => working.clone(),
             _ => pieces::working_folder_of(&package, pieces::today()),
         };
-        self.save_project_as_into(working, Some(package))
+        self.save_project_as_into(working, Some(package), name)
     }
 
     /// The pack step of a user's save of a package home (nothing for the other homes): the

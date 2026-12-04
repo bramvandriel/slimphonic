@@ -26,7 +26,7 @@ fn saved(name: &str, kind: InstrumentKind) -> Dir {
     if kind == InstrumentKind::Sampler {
         app.add_midi_clip_at(idx, 0.0);
     }
-    app.save_project_as(dir.clone()).expect("save");
+    app.save_project_as(dir.clone(), None).expect("save");
     Dir(dir)
 }
 

@@ -408,7 +408,7 @@ fn saved_and_reopened(app: &mut SlimphonicApp, tag: &str) -> SlimphonicApp {
     let dir = std::env::temp_dir().join(format!("slimphonic_lfo_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    app.save_project_as(dir.clone()).expect("save");
+    app.save_project_as(dir.clone(), None).expect("save");
     let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
     reopened.open_project(dir.clone()).expect("open");
     std::fs::remove_dir_all(&dir).ok();
@@ -505,7 +505,7 @@ fn a_saved_length_shorter_than_the_fades_is_lifted() {
     let dir = std::env::temp_dir().join(format!("slimphonic_lfo_short_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    app.save_project_as(dir.clone()).unwrap();
+    app.save_project_as(dir.clone(), None).unwrap();
     crate::project::edit_json(&dir, |json| {
         for entry in json["automation_library"].as_array_mut().unwrap() {
             entry["length_beats"] = serde_json::json!(4.0);
@@ -528,7 +528,7 @@ fn a_generated_clips_points_are_not_written_to_the_file() {
     let dir = std::env::temp_dir().join(format!("slimphonic_lfo_nopoints_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    app.save_project_as(dir.clone()).unwrap();
+    app.save_project_as(dir.clone(), None).unwrap();
     let json: serde_json::Value = crate::project::read_json(&dir);
     let entry = json["automation_library"]
         .as_array()

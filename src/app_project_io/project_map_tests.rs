@@ -13,7 +13,7 @@ fn a_save_while_following_writes_the_projects_own_tempo() {
         app.tempo_row.external_bpm = Some(100.0);
         app.tempo_row.follow_trim = 0.003;
         let rig = TestDir::new("following");
-        app.save_project_as(rig.to_path_buf())
+        app.save_project_as(rig.to_path_buf(), None)
             .expect("following save");
         let json = crate::project::read_text(&rig);
         let saved: serde_json::Value = serde_json::from_str(&json).unwrap();

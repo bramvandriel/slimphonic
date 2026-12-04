@@ -31,7 +31,8 @@ fn app_on_fake() -> SlimphonicApp {
 fn saved_synth(rig: &TestDir) -> SlimphonicApp {
     let mut app = app_on_fake();
     app.add_track(InstrumentKind::TriadicSynth);
-    app.save_project_as(rig.to_path_buf()).expect("first save");
+    app.save_project_as(rig.to_path_buf(), None)
+        .expect("first save");
     app
 }
 
@@ -229,7 +230,7 @@ fn a_model_write_right_after_open_keeps_the_loaded_state_paths() {
         first.add_track(InstrumentKind::TriadicSynth);
         add_reverb(&mut first);
         first
-            .save_project_as(rig.to_path_buf())
+            .save_project_as(rig.to_path_buf(), None)
             .expect("first save");
         drop(first);
         let named = || {

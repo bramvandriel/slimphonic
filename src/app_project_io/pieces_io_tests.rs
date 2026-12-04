@@ -115,7 +115,8 @@ fn a_song_saved_and_reopened_is_equal() {
     crate::settings::with_temp_config_home(|| {
         let (first, second) = (TestDir::new("equal_a"), TestDir::new("equal_b"));
         let mut app = busy_song();
-        app.save_project_as(first.to_path_buf()).expect("save");
+        app.save_project_as(first.to_path_buf(), None)
+            .expect("save");
         let saved = crate::project::read_json(first.path());
         assert!(saved["tracks"].as_array().unwrap().len() >= 4);
         assert_eq!(saved["loop_range"]["start"], 4.0);
@@ -127,7 +128,7 @@ fn a_song_saved_and_reopened_is_equal() {
         assert_eq!(reopened.tempo_bpm, 97.0);
         assert!(reopened.tracks.iter().any(|t| t.solo));
         reopened
-            .save_project_as(second.to_path_buf())
+            .save_project_as(second.to_path_buf(), None)
             .expect("save again");
         // The name is the folder's, so the copy's differs.
         let mut again = crate::project::read_json(second.path());
@@ -141,7 +142,7 @@ fn a_knob_move_rewrites_one_sound_piece_and_nothing_else() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("knob");
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         let before = snapshot(rig.path());
         // A mixer knob of a track with no plugin of its own.
         let bus = app.tracks.iter().find(|t| t.name == "Verb").expect("a bus");
@@ -157,7 +158,7 @@ fn a_plugin_knob_move_rewrites_its_sound_piece_and_its_state_file() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("plugin_knob");
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         // A version would keep the old state file.
         std::fs::remove_dir_all(rig.join("versions")).unwrap();
         let before = snapshot(rig.path());
@@ -183,7 +184,7 @@ fn soloing_and_scrolling_write_nothing_into_the_song_folder() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("machine");
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         let before = snapshot(rig.path());
         let side = side_file(&app, rig.path());
         let side_before = std::fs::read(&side).expect("the side file is written");
@@ -212,7 +213,7 @@ fn the_per_machine_data_survives_a_reopen() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("machine_reopen");
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         app.tracks[1].solo = true;
         app.song_loop.range = crate::loop_range::LoopRange::new(2.0, 6.0);
         app.save_project(SaveTier::Manual).expect("save again");
@@ -231,7 +232,7 @@ fn a_folder_copied_by_hand_does_not_share_the_side_file() {
     crate::settings::with_temp_config_home(|| {
         let (rig, copy) = (TestDir::new("machine_orig"), TestDir::new("machine_copy"));
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         app.tracks[0].solo = true;
         app.save_project(SaveTier::Manual).expect("save again");
         for file in pieces::song_files(rig.path(), &mut LoadWarnings::default()) {
@@ -262,8 +263,10 @@ fn save_as_carries_the_per_machine_data_to_the_new_folder() {
     crate::settings::with_temp_config_home(|| {
         let (first, second) = (TestDir::new("machine_a"), TestDir::new("machine_b"));
         let mut app = busy_song();
-        app.save_project_as(first.to_path_buf()).expect("save");
-        app.save_project_as(second.to_path_buf()).expect("save as");
+        app.save_project_as(first.to_path_buf(), None)
+            .expect("save");
+        app.save_project_as(second.to_path_buf(), None)
+            .expect("save as");
         assert_ne!(
             side_file(&app, second.path()),
             pieces::machine_file(first.path(), app.save.project_id).unwrap()
@@ -281,7 +284,7 @@ fn a_damaged_side_file_gives_defaults_and_one_warning() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("machine_damaged");
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         std::fs::write(side_file(&app, rig.path()), b"{ not json").unwrap();
         let mut warnings = LoadWarnings::default();
         let read = pieces::read_pieces(rig.path(), &mut warnings).expect("the song reads");
@@ -300,7 +303,7 @@ fn a_machine_json_in_the_song_folder_is_ignored() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("machine_ignored");
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         let stray = rig.join("machine.json");
         std::fs::write(&stray, b"{ not json").unwrap();
         let mut warnings = LoadWarnings::default();
@@ -325,7 +328,7 @@ fn a_version_holds_no_per_machine_data() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("machine_version");
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         app.save_project(SaveTier::Manual).expect("manual");
         let chosen = app
             .list_versions()
@@ -427,7 +430,7 @@ fn a_deleted_track_stays_deleted_when_its_files_linger() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("deleted");
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         let gone = app.tracks[1].id;
         let kept = app.tracks.len() - 1;
         app.delete_tracks(&[gone], false);
@@ -455,7 +458,7 @@ fn a_half_arrived_track_does_not_appear() {
         app.add_track(InstrumentKind::Bus);
         app.add_track(InstrumentKind::Bus);
         app.add_track(InstrumentKind::Bus);
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         let ids = track_ids(rig.path());
         std::fs::remove_file(rig.join(pieces::lane_file(ids[0]))).unwrap();
         std::fs::remove_file(rig.join(pieces::sound_file(ids[1]))).unwrap();
@@ -472,7 +475,8 @@ fn save_as_gives_the_copy_its_own_project_id() {
     crate::settings::with_temp_config_home(|| {
         let (first, second) = (TestDir::new("id_a"), TestDir::new("id_b"));
         let mut app = busy_song();
-        app.save_project_as(first.to_path_buf()).expect("save");
+        app.save_project_as(first.to_path_buf(), None)
+            .expect("save");
         let id = crate::project::read_song(first.path()).unwrap().project_id;
         app.save_project(SaveTier::Manual).expect("save again");
         assert_eq!(
@@ -480,7 +484,8 @@ fn save_as_gives_the_copy_its_own_project_id() {
             id,
             "a save keeps the id"
         );
-        app.save_project_as(second.to_path_buf()).expect("save as");
+        app.save_project_as(second.to_path_buf(), None)
+            .expect("save as");
         let copy = crate::project::read_song(second.path()).unwrap().project_id;
         assert_ne!(copy, id);
     });
@@ -493,7 +498,7 @@ fn a_version_restores_the_pieces() {
         let mut app = busy_song();
         let spare = app.add_track(InstrumentKind::Bus);
         let removed = app.tracks[spare].id;
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         app.tempo_bpm = 100.0;
         app.save_project(SaveTier::Manual).expect("manual");
         let tracks = app.tracks.len();
@@ -544,7 +549,7 @@ fn three_buses(rig: &TestDir) -> (SlimphonicApp, Vec<u64>) {
     for _ in 0..3 {
         app.add_track(InstrumentKind::Bus);
     }
-    app.save_project_as(rig.to_path_buf()).expect("save");
+    app.save_project_as(rig.to_path_buf(), None).expect("save");
     let ids = track_ids(rig.path());
     (app, ids)
 }
@@ -683,7 +688,7 @@ fn a_failed_save_as_leaves_deletes_still_tombstoned_on_the_next_save() {
         // A folder that cannot be made: its parent is a file.
         let file = rig.join("a-file");
         std::fs::write(&file, b"x").unwrap();
-        assert!(app.save_project_as(file.join("inside")).is_err());
+        assert!(app.save_project_as(file.join("inside"), None).is_err());
 
         app.save_project(SaveTier::Manual).expect("save back");
 
@@ -733,7 +738,7 @@ fn a_crash_between_the_notes_and_the_clip_piece_is_reported() {
         let synth = app.add_track(InstrumentKind::TriadicSynth);
         let clip = app.create_midi_clip(Some(synth));
         app.create_midi_instance(synth, clip, 0.0);
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         // The new notes landed; the clip piece naming their hash did not.
         let notes = rig.join(pieces::clip_notes_file(clip));
         let mut bytes = std::fs::read(&notes).unwrap();
@@ -786,7 +791,7 @@ fn a_state_file_is_named_by_its_content_and_sits_in_its_tracks_folder() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("content_name");
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         let synth = nudge_first_control(&app);
         let files = state_files(rig.path());
         assert!(!files.is_empty(), "the synth keeps a state");
@@ -810,7 +815,7 @@ fn saving_an_unchanged_plugin_writes_no_state_file() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("unchanged_state");
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         let before = snapshot(rig.path());
         app.save_project(SaveTier::Manual).expect("save again");
         let changed = changed_files(&before, &snapshot(rig.path()));
@@ -823,7 +828,7 @@ fn a_changed_plugin_state_adds_a_file_and_the_sound_piece_names_it() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("changed_state");
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         let old = state_files(rig.path());
         let synth = nudge_first_control(&app);
         app.save_project(SaveTier::Full).expect("save again");
@@ -842,7 +847,7 @@ fn a_model_autosave_writes_no_state_file() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("model_state");
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         let old = state_files(rig.path());
         let synth = nudge_first_control(&app);
         app.save_project(SaveTier::Model).expect("model write");
@@ -857,7 +862,7 @@ fn the_unused_state_file_is_removed_on_the_next_full_save() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("unused_state");
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         std::fs::remove_dir_all(rig.join("versions")).unwrap();
         let old = state_files(rig.path());
         nudge_first_control(&app);
@@ -879,7 +884,7 @@ fn a_missing_state_file_warns_once_and_the_plugin_loads_from_params() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("missing_state");
         let mut app = busy_song();
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         let files = state_files(rig.path());
         assert_eq!(files.len(), 1, "{files:?}");
         std::fs::remove_file(rig.join(&files[0])).unwrap();
@@ -899,7 +904,7 @@ fn a_midi_clips_notes_sit_beside_its_piece() {
         let rig = TestDir::new("notes_beside");
         let mut app = busy_song();
         let id = app.create_kept_midi_clip(Some(0));
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         assert!(rig.join(pieces::clip_file(id)).is_file());
         let notes = rig.join(pieces::clip_notes_file(id));
         assert!(notes.is_file());
@@ -937,7 +942,7 @@ fn a_version_and_a_revert_carry_the_note_files_and_keep_the_state_files() {
         let rig = TestDir::new("version_files");
         let mut app = busy_song();
         let id = app.create_kept_midi_clip(Some(0));
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         app.save_project(SaveTier::Manual).expect("manual");
         let chosen = app
             .list_versions()
@@ -993,7 +998,7 @@ fn piece_file_count(dir: &Path) -> usize {
 /// A song with a synth, saved as a folder with its first (Manual) version.
 fn saved_synth(rig: &TestDir) -> SlimphonicApp {
     let mut app = busy_song();
-    app.save_project_as(rig.to_path_buf()).expect("save");
+    app.save_project_as(rig.to_path_buf(), None).expect("save");
     app
 }
 
@@ -1006,7 +1011,7 @@ fn saved_lone_synth(rig: &TestDir) -> SlimphonicApp {
     for track in &mut app.tracks {
         track.view.show_editor = false;
     }
-    app.save_project_as(rig.to_path_buf()).expect("save");
+    app.save_project_as(rig.to_path_buf(), None).expect("save");
     app
 }
 
@@ -1112,7 +1117,7 @@ fn revert_after_many_edits_restores_every_tracks_state() {
         let mut app = busy_song();
         app.add_track(InstrumentKind::TriadicSynth);
         let synths = [0, 1];
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         set_first_control(&app, synths[0], 0.15);
         set_first_control(&app, synths[1], 0.85);
         app.save_project(SaveTier::Manual).expect("manual");

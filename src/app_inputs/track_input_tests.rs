@@ -327,7 +327,7 @@ fn a_track_input_round_trips_through_the_project_file() {
     )));
     let _ = std::fs::remove_dir_all(&dir.0);
     std::fs::create_dir_all(&dir.0).unwrap();
-    rig.app.save_project_as(dir.0.clone()).unwrap();
+    rig.app.save_project_as(dir.0.clone(), None).unwrap();
 
     let reopen = |dir: &std::path::Path| {
         let (backend, driver) = FakeBackend::new((RATE, RATE));

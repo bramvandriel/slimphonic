@@ -48,7 +48,7 @@ fn a_project_file_with_a_tempo_of_1000_opens_at_300() {
         std::fs::remove_dir_all(&dir.0).ok();
         std::fs::create_dir_all(&dir.0).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        app.save_project_as(dir.0.clone()).expect("save");
+        app.save_project_as(dir.0.clone(), None).expect("save");
         crate::project::edit_json(&dir.0, |json| {
             json["tempo_bpm"] = serde_json::json!(1000.0);
         });

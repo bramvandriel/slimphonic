@@ -313,7 +313,7 @@ fn a_tempo_row_round_trips_through_the_project_file() {
             expanded_multiple: None,
         };
         let map = app.played_map();
-        app.save_project_as(dir.0.clone()).expect("save");
+        app.save_project_as(dir.0.clone(), None).expect("save");
 
         let mut reopened = new_app();
         reopened.open_project(dir.0.clone()).expect("open");
@@ -356,7 +356,7 @@ fn a_project_without_a_row_saves_none_and_a_hidden_empty_row_is_not_saved() {
         let dir = scratch_dir("absent");
         let mut app = new_app();
         app.tempo_row.shown = false;
-        app.save_project_as(dir.0.clone()).expect("save");
+        app.save_project_as(dir.0.clone(), None).expect("save");
         let json: serde_json::Value = crate::project::read_json(&dir.0);
         assert!(json.get("tempo_row").is_none());
         let mut reopened = new_app();
@@ -377,7 +377,7 @@ fn a_bad_file_loads_with_warnings_and_the_offending_instances_dropped() {
         let adj = adjustment(&mut app, 0.5, 4.0);
         on_row(&mut app, ramp, 0.0);
         on_row(&mut app, adj, 8.0);
-        app.save_project_as(dir.0.clone()).expect("save");
+        app.save_project_as(dir.0.clone(), None).expect("save");
 
         crate::project::edit_json(&dir.0, |json| {
             let placement = json["tempo_row"]["instances"][0]["placement"].clone();
@@ -435,7 +435,7 @@ fn a_tempo_clip_of_an_unknown_mode_is_dropped_and_its_placement_waits() {
         let mut app = new_app();
         let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
         on_row(&mut app, ramp, 0.0);
-        app.save_project_as(dir.0.clone()).expect("save");
+        app.save_project_as(dir.0.clone(), None).expect("save");
         crate::project::edit_json(&dir.0, |json| {
             json["automation_library"][0]["mode"] = serde_json::json!("swing");
         });
@@ -472,7 +472,7 @@ fn a_row_past_the_segment_limit_says_so_once_in_the_status_bar() {
 }
 
 fn saved_json_of(app: &mut SlimphonicApp, dir: &Dir) -> serde_json::Value {
-    app.save_project_as(dir.0.clone()).expect("save");
+    app.save_project_as(dir.0.clone(), None).expect("save");
     crate::project::read_json(&dir.0)
 }
 
@@ -700,7 +700,7 @@ fn a_generated_tempo_clip_round_trips_through_the_project_file() {
         let id = lfo_on_row(&mut app, 8.0);
         set_rate(&mut app, id, LfoRate::Hz(1.5));
         let map = app.played_map();
-        app.save_project_as(dir.0.clone()).expect("save");
+        app.save_project_as(dir.0.clone(), None).expect("save");
 
         let mut reopened = new_app();
         reopened.open_project(dir.0.clone()).expect("open");

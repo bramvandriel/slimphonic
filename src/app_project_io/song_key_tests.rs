@@ -21,7 +21,7 @@ fn reopened(name: &str, edit: impl FnOnce(&mut serde_json::Value)) -> Slimphonic
     std::fs::create_dir_all(&dir.0).unwrap();
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     app.key = (9, KeyboardScale::Dorian);
-    app.save_project_as(dir.0.clone()).expect("save");
+    app.save_project_as(dir.0.clone(), None).expect("save");
     crate::project::edit_json(&dir.0, |json| {
         edit(json);
     });

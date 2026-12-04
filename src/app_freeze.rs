@@ -2175,7 +2175,7 @@ mod tests {
         r.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         r.freeze(TapPoint::Wet);
         assert!(r.app.tracks[r.idx].is_frozen());
-        r.app.save_project_as(dir.clone()).unwrap();
+        r.app.save_project_as(dir.clone(), None).unwrap();
         let frozen = r.app.frozen_dir();
         (dir, r.id, frozen)
     }
@@ -2221,7 +2221,7 @@ mod tests {
     fn freezing_a_track_writes_nothing_into_the_song_folder() {
         let dir = test_tmp::TestDir::new("freeze-nothing-shared");
         let mut r = rig();
-        r.app.save_project_as(dir.to_path_buf()).unwrap();
+        r.app.save_project_as(dir.to_path_buf(), None).unwrap();
         let before = test_tmp::snapshot(&dir);
         assert!(!before.is_empty());
         r.freeze(TapPoint::Wet);
@@ -2274,12 +2274,12 @@ mod tests {
         if std::fs::File::open(&bad).is_ok() {
             return; // running as root: nothing stops a read
         }
-        assert!(r.app.save_project_as(dir.to_path_buf()).is_err());
+        assert!(r.app.save_project_as(dir.to_path_buf(), None).is_err());
         assert_eq!(r.app.frozen_dir(), before);
         assert!(file.is_file(), "the render is where it was");
         assert!(r.app.tracks[r.idx].is_frozen());
         std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o644)).unwrap();
-        r.app.save_project_as(dir.to_path_buf()).unwrap();
+        r.app.save_project_as(dir.to_path_buf(), None).unwrap();
         let (app, driver) = reopen(&dir);
         assert!(
             app.tracks.iter().any(|t| t.is_frozen()),
@@ -2504,7 +2504,7 @@ mod tests {
         let scratch_file = r.app.frozen_path(r.id, 1);
         assert!(scratch_file.starts_with(&r.app.freeze.scratch));
         assert!(scratch_file.is_file());
-        r.app.save_project_as(dir.clone()).unwrap();
+        r.app.save_project_as(dir.clone(), None).unwrap();
         assert!(!scratch_file.exists(), "moved out of the scratch folder");
         assert_eq!(
             r.app.frozen_dir(),
@@ -2525,7 +2525,7 @@ mod tests {
         let new = temp_dir("save-as-new");
         let (mut app, driver) = reopen(&old);
         assert!(app.tracks.iter().any(|t| t.is_frozen()));
-        app.save_project_as(new.clone()).unwrap();
+        app.save_project_as(new.clone(), None).unwrap();
         drop(driver);
         let new_frozen = app.frozen_dir();
         assert_ne!(new_frozen, old_frozen, "a new song id and a new key");
@@ -2548,7 +2548,7 @@ mod tests {
         let mut r = rig();
         r.freeze(TapPoint::Dry);
         r.app.unfreeze_tracks(&[r.id]);
-        r.app.save_project_as(dir.clone()).unwrap();
+        r.app.save_project_as(dir.clone(), None).unwrap();
         let frozen = r.app.frozen_dir();
         let render = file_name(r.id, 1);
         assert!(frozen.join(&render).is_file(), "undo names it");
@@ -2572,7 +2572,7 @@ mod tests {
         r.freeze(TapPoint::Dry);
         std::fs::remove_file(r.app.frozen_path(r.id, 1)).unwrap();
         let name = r.app.tracks[r.idx].name.clone();
-        let saved = r.app.save_project_as(dir.clone()).unwrap().unwrap();
+        let saved = r.app.save_project_as(dir.clone(), None).unwrap().unwrap();
         assert!(
             saved.contains(&name) && saved.contains("not found"),
             "{saved}"
@@ -2586,7 +2586,7 @@ mod tests {
     fn file_new_points_freezes_back_at_the_scratch_folder() {
         let dir = temp_dir("file-new");
         let mut r = rig();
-        r.app.save_project_as(dir.clone()).unwrap();
+        r.app.save_project_as(dir.clone(), None).unwrap();
         assert_eq!(
             r.app.frozen_dir(),
             frozen_dir_of(&dir, r.app.save.project_id)
@@ -2647,7 +2647,7 @@ mod tests {
             let dir = temp_dir("dropped-clip");
             let mut r = rig();
             r.freeze(TapPoint::Dry);
-            r.app.save_project_as(dir.clone()).unwrap();
+            r.app.save_project_as(dir.clone(), None).unwrap();
             crate::project::edit_json(&dir, |json| {
                 for track in json["tracks"].as_array_mut().unwrap() {
                     for instance in track["midi_instances"].as_array_mut().unwrap() {
@@ -3032,7 +3032,7 @@ mod tests {
         let dir = temp_dir("stale-save");
         let mut r = frozen_rig(TapPoint::Wet);
         r.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        r.app.save_project_as(dir.clone()).unwrap();
+        r.app.save_project_as(dir.clone(), None).unwrap();
         let (mut clean, driver) = reopen(&dir);
         let id = clean.tracks[0].id;
         assert!(clean.tracks[0].is_frozen());
@@ -3044,7 +3044,7 @@ mod tests {
 
         r.app.tempo_bpm = 90.0;
         assert!(goes_stale(&mut r.app, r.id));
-        r.app.save_project_as(dir.clone()).unwrap();
+        r.app.save_project_as(dir.clone(), None).unwrap();
         let (mut stale, driver) = reopen(&dir);
         let id = stale.tracks[0].id;
         assert!(stale.tracks[0].is_frozen_stale());
@@ -3069,7 +3069,7 @@ mod tests {
         );
         r.freeze(TapPoint::Wet);
         r.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-        r.app.save_project_as(dir.clone()).unwrap();
+        r.app.save_project_as(dir.clone(), None).unwrap();
         let (mut app, driver) = reopen(&dir);
         let id = app.tracks[0].id;
         assert!(app.tracks[0].is_frozen());

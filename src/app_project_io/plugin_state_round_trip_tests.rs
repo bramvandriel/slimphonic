@@ -14,7 +14,7 @@ fn empty_dir(name: &str) -> PathBuf {
 }
 
 fn save_and_reopen(app: &mut SlimphonicApp, dir: &Path) -> SlimphonicApp {
-    app.save_project_as(dir.to_path_buf()).expect("save");
+    app.save_project_as(dir.to_path_buf(), None).expect("save");
     let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
     reopened.open_project(dir.to_path_buf()).expect("open");
     reopened

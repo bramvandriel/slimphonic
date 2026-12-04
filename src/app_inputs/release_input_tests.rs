@@ -88,7 +88,7 @@ fn save_as_is_refused_while_a_take_runs_and_the_take_file_survives() {
         let path = app.takes.active_takes[&id].writer.path().to_path_buf();
         let target = std::env::temp_dir().join(format!("slim-save-as-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&target);
-        let result = app.save_project_as(target.clone());
+        let result = app.save_project_as(target.clone(), None);
         assert!(result.is_err(), "refused: {result:?}");
         assert!(
             app.save.home.is_unsaved(),

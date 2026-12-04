@@ -81,7 +81,7 @@ fn three_buses(rig: &test_tmp::TestDir) -> (SlimphonicApp, [u64; 3]) {
         app.add_track(InstrumentKind::Bus);
     }
     let ids = [app.tracks[0].id, app.tracks[1].id, app.tracks[2].id];
-    app.save_project_as(rig.to_path_buf()).expect("save");
+    app.save_project_as(rig.to_path_buf(), None).expect("save");
     (app, ids)
 }
 
@@ -288,7 +288,7 @@ fn recorded_input(rig: &test_tmp::TestDir) -> (SlimphonicApp, [u64; 2]) {
     let ids = [app.tracks[source].id, app.tracks[rec].id];
     assert!(app.connect_route(ids[0], RouteTarget::Track(ids[1]), 100.0));
     app.connect_track_source(rec, ids[0], crate::audio_input::InputChannels::Mono(0));
-    app.save_project_as(rig.to_path_buf()).expect("save");
+    app.save_project_as(rig.to_path_buf(), None).expect("save");
     (app, ids)
 }
 
@@ -418,7 +418,7 @@ fn placed(name: &str) -> (Placed, SlimphonicApp) {
     app.add_automation_clip_at(auto, 0.0);
     let lanes = [synth, sample, auto].map(|i| app.tracks[i].id);
     let clips = [midi, app.sample_library[0].id, app.automation_library[0].id];
-    app.save_project_as(rig.to_path_buf()).expect("save");
+    app.save_project_as(rig.to_path_buf(), None).expect("save");
     (
         Placed {
             rig,
@@ -680,7 +680,7 @@ fn a_tempo_row_placement_of_a_missing_clip_is_kept() {
             .unwrap();
         (entry.domain, entry.mode) = (domain, mode);
         assert!(app.place_automation_instance(&crate::lane_owner::LaneOwner::TempoRow, clip, 0.0));
-        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project_as(rig.to_path_buf(), None).expect("save");
         project::edit_json(&rig, |json| {
             json["automation_library"] = serde_json::json!([])
         });

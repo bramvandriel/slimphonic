@@ -342,7 +342,7 @@ mod gui_scale {
             assert_eq!(state.gui_scales.lock_ignore_poison().last(), Some(&1.25));
 
             let dir = tempfile_dir();
-            app.save_project_as(dir.clone()).unwrap();
+            app.save_project_as(dir.clone(), None).unwrap();
             let project = crate::project::read_text(&dir);
             assert!(
                 !project.contains("gui_scale"),
@@ -393,7 +393,7 @@ mod gui_scale {
                 [FAKE_KEY.to_string()]
             );
             let dir = tempfile_dir();
-            app.save_project_as(dir.clone()).unwrap();
+            app.save_project_as(dir.clone(), None).unwrap();
             let project = crate::project::read_text(&dir);
             assert!(
                 !project.contains("keys_to"),

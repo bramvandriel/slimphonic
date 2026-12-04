@@ -38,7 +38,7 @@ fn new_app() -> SlimphonicApp {
 /// A saved project in `rig`, left by an app that has since gone (its marker removed).
 fn saved_project(rig: &Rig) {
     let mut app = new_app();
-    app.save_project_as(rig.0.to_path_buf())
+    app.save_project_as(rig.0.to_path_buf(), None)
         .expect("first save");
     app.remove_session_marker();
 }
@@ -272,7 +272,7 @@ fn a_take_interrupted_by_a_crash_is_recovered_from_the_machine_folder() {
         let idx = app.add_track(crate::InstrumentKind::Recording);
         let track_id = app.tracks[idx].id;
         let project = rig.0.join("project");
-        app.save_project_as(project.clone()).expect("save");
+        app.save_project_as(project.clone(), None).expect("save");
         let takes = crate::project::pieces::machine_folder(&project, app.save.project_id)
             .expect("a state folder")
             .join("takes");
@@ -318,7 +318,7 @@ fn crashed_with_entry(
     let idx = app.add_track(crate::InstrumentKind::Recording);
     let track_id = app.tracks[idx].id;
     let project = rig.0.join("project");
-    app.save_project_as(project.clone()).expect("save");
+    app.save_project_as(project.clone(), None).expect("save");
     prepare(&mut app, idx, &project);
     app.save_project(SaveTier::Manual).expect("second save");
     let machine = crate::project::pieces::machine_folder(&project, app.save.project_id)
@@ -759,7 +759,7 @@ fn crashed_package(rig: &Rig) -> (PathBuf, PathBuf) {
     let mut app = new_app();
     app.add_track(crate::InstrumentKind::Sample);
     let package = rig.0.join("Song.slimphonic");
-    app.save_project_as_package(package.clone())
+    app.save_project_as_package(package.clone(), None)
         .expect("first save");
     let working = app.save.home.dir().to_path_buf();
     app.remove_session_marker();

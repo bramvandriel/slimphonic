@@ -265,7 +265,7 @@ impl SavedProject {
         let mut saver = app();
         let idx = saver.add_empty_instrument_track();
         saver.tracks[idx].name = "Marker".to_string();
-        saver.save_project_as(dir.clone()).expect("saves");
+        saver.save_project_as(dir.clone(), None).expect("saves");
         saver.remove_session_marker();
         Self(dir)
     }
@@ -388,7 +388,9 @@ fn a_dropped_package_file_opens() {
         let package = place.join("Dropped.slimphonic");
         let mut maker = app();
         maker.add_track(InstrumentKind::Sample);
-        maker.save_project_as_package(package.clone()).unwrap();
+        maker
+            .save_project_as_package(package.clone(), None)
+            .unwrap();
         maker.release_working_folder();
         drop(maker);
 

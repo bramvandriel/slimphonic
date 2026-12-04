@@ -2532,7 +2532,7 @@ pub(crate) mod take_tests {
             let song = test_tmp::TestDir::new("take-crash-after-finish");
             let (mut app, idx) = app_with_armed_track("marker_renamed");
             let track_id = app.tracks[idx].id;
-            app.save_project_as(song.to_path_buf()).unwrap();
+            app.save_project_as(song.to_path_buf(), None).unwrap();
             let temporary = record_a_short_take(&mut app, idx);
             app.playing = false;
             update_until_no_take(&mut app);
@@ -2622,7 +2622,7 @@ pub(crate) mod take_tests {
         crate::settings::with_temp_config_home(|| {
             let song = test_tmp::TestDir::new("take-move-failed");
             let (mut app, idx) = app_with_armed_track("move_failed");
-            app.save_project_as(song.to_path_buf()).unwrap();
+            app.save_project_as(song.to_path_buf(), None).unwrap();
             // A file where `samples/` should be: the move cannot create its folder.
             std::fs::remove_dir_all(song.join("samples")).ok();
             std::fs::write(song.join("samples"), b"in the way").unwrap();
@@ -3207,7 +3207,7 @@ pub(crate) mod take_tests {
         crate::settings::with_temp_config_home(|| {
             let song = test_tmp::TestDir::new("take-nothing-shared");
             let (mut app, idx) = app_with_armed_track("nothing_shared");
-            app.save_project_as(song.to_path_buf()).unwrap();
+            app.save_project_as(song.to_path_buf(), None).unwrap();
             let before = test_tmp::snapshot(&song);
             let temporary = record_a_short_take(&mut app, idx);
             assert!(temporary.is_file());
@@ -3240,7 +3240,7 @@ pub(crate) mod take_tests {
             app.takes.finish_takes_for_exit();
             let hidden = app.sample_library[0].path.clone();
             let bytes = std::fs::read(&hidden).unwrap();
-            app.save_project_as(song.to_path_buf()).unwrap();
+            app.save_project_as(song.to_path_buf(), None).unwrap();
             let kept = app.sample_library[0].path.clone();
             assert_eq!(kept.parent(), Some(song.join("samples").as_path()));
             assert_eq!(std::fs::read(&kept).unwrap(), bytes);

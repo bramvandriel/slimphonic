@@ -695,6 +695,54 @@ fn save_as_refuses_a_file_and_a_filled_folder_but_not_an_empty_one() {
 }
 
 #[test]
+fn save_as_refuses_a_place_anywhere_inside_another_project() {
+    let dir = TestDir::new("save_as_nested");
+    let outer = dir.join("Outer.slimphonic");
+    std::fs::create_dir_all(outer.join("deeper/still")).unwrap();
+    std::fs::write(outer.join(SONG_FILE), b"{}").unwrap();
+    let nested = outer.join("deeper/still/Song.slimphonic");
+    let refused = save_as_refusal(&nested, false).expect("two levels inside a song");
+    assert!(
+        refused.contains("inside the project \"Outer\""),
+        "{refused}"
+    );
+    assert!(save_as_package_refusal(&nested, &nested, false).is_some());
+    assert_eq!(save_as_refusal(&dir.join("Fine.slimphonic"), false), None);
+}
+
+#[test]
+fn save_as_refuses_the_hidden_unsaved_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let hidden = crate::settings::unsaved_root()
+            .unwrap()
+            .join("20261204-1-1");
+        assert!(save_as_refusal(&hidden.join("S.slimphonic"), false)
+            .unwrap()
+            .contains("hidden folder"));
+        assert!(save_as_package_refusal(&hidden.join("S.slimphonic"), &hidden, false).is_some());
+    });
+}
+
+#[test]
+fn saving_the_open_song_onto_its_own_folder_is_still_allowed() {
+    let dir = TestDir::new("save_as_own");
+    let outer = dir.join("Outer.slimphonic");
+    let own = outer.join("Own.slimphonic");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(outer.join(SONG_FILE), b"{}").unwrap();
+    std::fs::write(own.join(SONG_FILE), b"{}").unwrap();
+    assert_eq!(save_as_refusal(&own, true), None);
+    assert_eq!(save_as_package_refusal(&own, &own, true), None);
+}
+
+#[test]
+fn a_name_ending_in_the_suffix_and_a_dot_is_not_doubled() {
+    assert_eq!(project_folder_name("a.slimphonic."), "a.slimphonic");
+    assert_eq!(project_folder_name("a.slimphonic. "), "a.slimphonic");
+    assert_eq!(project_folder_name("a.slimphonic"), "a.slimphonic");
+}
+
+#[test]
 fn a_working_folder_is_named_by_its_package_and_maps_back_to_it() {
     let package = std::path::Path::new("/x/Night Drive.slimphonic");
     let working = working_folder_of(package, (2026, 12, 4));

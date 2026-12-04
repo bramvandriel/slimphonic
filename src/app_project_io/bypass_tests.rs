@@ -38,7 +38,7 @@ fn app_on_fake() -> SlimphonicApp {
 }
 
 fn save_and_reopen(app: &mut SlimphonicApp, dir: &Path, reopened: SlimphonicApp) -> SlimphonicApp {
-    app.save_project_as(dir.to_path_buf()).expect("save");
+    app.save_project_as(dir.to_path_buf(), None).expect("save");
     let mut reopened = reopened;
     reopened.open_project(dir.to_path_buf()).expect("open");
     reopened
@@ -139,7 +139,7 @@ fn the_saved_flag_is_applied_after_the_plugin_state() {
         let chain = app.tracks[idx].track.clone();
         app.add_effect_to_chain(&chain.effects, &probe());
         let dir = empty_dir("flag_after_state");
-        app.save_project_as(dir.clone()).expect("save");
+        app.save_project_as(dir.clone(), None).expect("save");
         // The state says off; flip only the flag in the file.
         let text = crate::project::read_text(&dir);
         assert_eq!(text.matches("\"bypassed\": false").count(), 1, "{text}");

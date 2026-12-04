@@ -303,7 +303,9 @@ pub(crate) enum FolderPick {
 /// set, else on `dir`, and is enabled per `confirm_enabled`. Callers
 /// that only pick plain folders pass `|_| false`, `None`, `true`.
 /// `dismiss_label` names the button beside it that answers `Cancel`
-/// ("Cancel" for a picker, "Close" where it closes a whole dialog).
+/// ("Cancel" for a picker, "Close" where it closes a whole dialog). `new_folder_label` names the
+/// row that makes a folder ("New folder:"; Save As says where, so it is not taken for the song's
+/// name).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_folder_browser(
     ui: &mut egui::Ui,
@@ -316,6 +318,7 @@ pub(crate) fn draw_folder_browser(
     confirm_label: &str,
     confirm_enabled: bool,
     dismiss_label: &str,
+    new_folder_label: &str,
 ) -> FolderPick {
     let mut result = FolderPick::None;
     ui.horizontal(|ui| {
@@ -368,7 +371,7 @@ pub(crate) fn draw_folder_browser(
         });
     ui.separator();
     ui.horizontal(|ui| {
-        ui.label("New folder:");
+        ui.label(new_folder_label);
         crate::ui::widgets::flat_field(ui, |ui| ui.text_edit_singleline(new_folder_name));
         if crate::ui::widgets::pill_button(ui, "Create").clicked()
             && !new_folder_name.trim().is_empty()

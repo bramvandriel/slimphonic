@@ -347,7 +347,7 @@ mod tests {
             app.apply_groovebox_edit(id, g.clone(), GestureEdge::Instant);
 
             let dir = project_dir("round_trip");
-            app.save_project_as(dir.clone()).expect("save as");
+            app.save_project_as(dir.clone(), None).expect("save as");
             let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
             reopened.open_project(dir.clone()).expect("open");
             let msg = reopened.status.text().unwrap_or_default().to_string();
@@ -362,7 +362,7 @@ mod tests {
         crate::settings::with_temp_config_home(|| {
             let (mut app, _) = app_with(crate::BUNDLED_GROOVEBOX_ID);
             let dir = project_dir("bad");
-            app.save_project_as(dir.clone()).expect("save as");
+            app.save_project_as(dir.clone(), None).expect("save as");
             let mut file = crate::project::read(&dir).unwrap();
             let g = file.tracks[0].groovebox.as_mut().unwrap();
             g.length = 13;

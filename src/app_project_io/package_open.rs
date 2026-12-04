@@ -174,8 +174,14 @@ fn skip_warnings(report: &project_package::Report, warnings: &mut LoadWarnings) 
 
 /// Unpacks `package` into a new working folder beside it: the free space is checked against
 /// the entries' sizes, the files go into `<working>.partial`, and only a complete unpack is
-/// renamed to the working folder. A failure leaves nothing.
-fn unpack_beside(package: &Path, warnings: &mut LoadWarnings) -> Result<PathBuf, String> {
+/// renamed to the working folder. A failure leaves nothing. `replacing` is the open song's own
+/// working folder to unpack afresh under the same name: it is removed only once the new
+/// unpack is complete, so a failed unpack leaves it as it was.
+fn unpack_beside(
+    package: &Path,
+    replacing: Option<PathBuf>,
+    warnings: &mut LoadWarnings,
+) -> Result<PathBuf, String> {
     let shown = pieces::shown_folder_name(package);
     let entries = project_package::list(package).map_err(|e| e.to_string())?;
     let needed = entries
@@ -189,13 +195,18 @@ fn unpack_beside(package: &Path, warnings: &mut LoadWarnings) -> Result<PathBuf,
             free / 1_000_000
         ));
     }
-    let working = pieces::working_folder_of(package, pieces::today());
+    let working = replacing
+        .clone()
+        .unwrap_or_else(|| pieces::working_folder_of(package, pieces::today()));
     let mut partial_name = working.file_name().unwrap_or_default().to_os_string();
     partial_name.push(PARTIAL_SUFFIX);
     let partial = working.with_file_name(partial_name);
     let unpacked = project_package::unpack(package, &partial)
         .map_err(|e| e.to_string())
         .and_then(|report| {
+            if replacing.is_some() {
+                std::fs::remove_dir_all(&working).map_err(|e| e.to_string())?;
+            }
             std::fs::rename(&partial, &working).map_err(|e| e.to_string())?;
             Ok(report)
         });
@@ -255,16 +266,15 @@ impl SlimphonicApp {
     /// The package's open: leftovers decided first, then unpacked if there is none, then the
     /// ordinary folder open with the Package home.
     /// A leftover that is the open song's own working folder and that leaving drops (`leaving`)
-    /// is deleted and unpacked afresh, so the dropped edits never come back as "saved"; one
-    /// that is kept is continued like any other.
+    /// is unpacked afresh into `.partial` and swapped in once complete, so the dropped edits
+    /// never come back as "saved" and a failed unpack leaves the folder; one that is kept is
+    /// continued like any other.
     fn open_package(&mut self, package: PathBuf, leaving: Option<&Path>) -> Result<(), String> {
         let shown = pieces::shown_folder_name(&package);
         let (workings, partials) = leftovers_of(&package);
         let mut leftover = workings.last().cloned();
         // `leaving` only ever names the open song's own folder.
-        if let Some(working) = leftover.take_if(|w| leaving == Some(w.as_path())) {
-            let _ = std::fs::remove_dir_all(working);
-        }
+        let replacing = leftover.take_if(|w| leaving == Some(w.as_path()));
         if let Some(working) = &leftover {
             if self.open_in_another_window(working) {
                 return Err(format!(
@@ -294,10 +304,11 @@ impl SlimphonicApp {
         }
         let mut warnings = LoadWarnings::default();
         let continued = leftover.is_some();
-        let fresh = leftover.is_none();
+        // A replaced folder is the open song's own: a failed open of it never deletes it.
+        let fresh = leftover.is_none() && replacing.is_none();
         let working = match leftover {
             Some(working) => working,
-            None => unpack_beside(&package, &mut warnings)?,
+            None => unpack_beside(&package, replacing, &mut warnings)?,
         };
         let package_open = PackageOpen { package, warnings };
         match self.open_project_in(working.clone(), Some(package_open)) {

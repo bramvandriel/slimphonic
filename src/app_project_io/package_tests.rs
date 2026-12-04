@@ -76,7 +76,8 @@ fn save_as_package_writes_one_file_and_a_working_folder_beside_it() {
         let mut app = unsaved_song();
         let hidden = working_of(&app);
         let package = place.package("Night Drive");
-        app.save_project_as_package(package.clone()).expect("save");
+        app.save_project_as_package(package.clone(), None)
+            .expect("save");
 
         assert!(package.is_file());
         let working = working_of(&app);
@@ -101,7 +102,8 @@ fn the_package_lists_exactly_the_songs_files_and_package_json() {
         let place = Place::new("list");
         let mut app = unsaved_song();
         let package = place.package("Song");
-        app.save_project_as_package(package.clone()).expect("save");
+        app.save_project_as_package(package.clone(), None)
+            .expect("save");
         let working = working_of(&app);
         // What a package never holds (D4), and a file that is nobody's.
         for stray in [
@@ -142,7 +144,8 @@ fn unpacking_the_package_gives_a_folder_that_opens_as_the_same_song() {
         let place = Place::new("unpack");
         let mut app = unsaved_song();
         let package = place.package("Song");
-        app.save_project_as_package(package.clone()).expect("save");
+        app.save_project_as_package(package.clone(), None)
+            .expect("save");
         let take = app.sample_library[0].path.clone();
         let bytes = std::fs::read(&take).unwrap();
 
@@ -167,7 +170,8 @@ fn a_save_bumps_the_serial_and_replaces_the_package_atomically() {
         let place = Place::new("serial");
         let mut app = unsaved_song();
         let package = place.package("Song");
-        app.save_project_as_package(package.clone()).expect("save");
+        app.save_project_as_package(package.clone(), None)
+            .expect("save");
         let first = std::fs::read(&package).unwrap();
         edit(&mut app);
         app.save_project(SaveTier::Manual).expect("save again");
@@ -189,7 +193,7 @@ fn an_edit_keeps_the_asterisk_until_the_package_is_saved_even_after_an_autosave(
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("asterisk");
         let mut app = unsaved_song();
-        app.save_project_as_package(place.package("Song"))
+        app.save_project_as_package(place.package("Song"), None)
             .expect("save");
         assert!(!app.differs_from_saved());
         edit(&mut app);
@@ -210,7 +214,8 @@ fn a_folder_project_is_marked_saved_by_the_full_autosave_as_before() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("folder_full");
         let mut app = unsaved_song();
-        app.save_project_as(place.package("Song")).expect("save");
+        app.save_project_as(place.package("Song"), None)
+            .expect("save");
         edit(&mut app);
         assert!(app.differs_from_saved());
         app.save_project(SaveTier::Full).expect("autosave");
@@ -224,7 +229,8 @@ fn a_failed_pack_keeps_the_old_package_and_the_song_changed() {
         let place = Place::new("failed_pack");
         let mut app = unsaved_song();
         let package = place.package("Song");
-        app.save_project_as_package(package.clone()).expect("save");
+        app.save_project_as_package(package.clone(), None)
+            .expect("save");
         let old = std::fs::read(&package).unwrap();
         edit(&mut app);
         let working = working_of(&app);
@@ -271,7 +277,7 @@ fn a_failed_save_as_package_rolls_back_to_the_previous_home() {
         // The working folder's name fits the disk's 255-byte limit; the package's temporary
         // file (the name plus a suffix) does not: the first step succeeds, the pack fails.
         let package = place.package(&"s".repeat(220));
-        let result = app.save_project_as_package(package.clone());
+        let result = app.save_project_as_package(package.clone(), None);
         let Err(message) = result else {
             return; // a disk with longer names
         };
@@ -302,9 +308,9 @@ fn save_as_from_a_folder_to_a_package_leaves_the_folder_untouched() {
         let place = Place::new("folder_to_package");
         let mut app = unsaved_song();
         let folder = place.0.join("Folder.slimphonic");
-        app.save_project_as(folder.clone()).expect("folder");
+        app.save_project_as(folder.clone(), None).expect("folder");
         let before = snapshot(&folder);
-        app.save_project_as_package(place.package("Pack"))
+        app.save_project_as_package(place.package("Pack"), None)
             .expect("package");
         assert_eq!(snapshot(&folder), before);
         assert!(matches!(app.save.home, ProjectHome::Package { .. }));
@@ -321,13 +327,13 @@ fn save_as_from_a_package_to_a_folder_leaves_the_package_and_its_working_folder(
         let place = Place::new("package_to_folder");
         let mut app = unsaved_song();
         let package = place.package("Pack");
-        app.save_project_as_package(package.clone())
+        app.save_project_as_package(package.clone(), None)
             .expect("package");
         let working = working_of(&app);
         let (old_package, old_working) = (std::fs::read(&package).unwrap(), snapshot(&working));
         edit(&mut app);
         let folder = place.0.join("Folder.slimphonic");
-        app.save_project_as(folder.clone()).expect("folder");
+        app.save_project_as(folder.clone(), None).expect("folder");
         assert_eq!(app.save.home, ProjectHome::Saved(folder));
         assert_eq!(std::fs::read(&package).unwrap(), old_package);
         assert_eq!(snapshot(&working), old_working);
@@ -344,11 +350,13 @@ fn save_as_from_a_package_to_another_package_leaves_the_first() {
         let place = Place::new("package_to_package");
         let mut app = unsaved_song();
         let first = place.package("First");
-        app.save_project_as_package(first.clone()).expect("first");
+        app.save_project_as_package(first.clone(), None)
+            .expect("first");
         let first_working = working_of(&app);
         let old_package = std::fs::read(&first).unwrap();
         let second = place.package("Second");
-        app.save_project_as_package(second.clone()).expect("second");
+        app.save_project_as_package(second.clone(), None)
+            .expect("second");
         assert_eq!(app.save.home.package(), Some(second.as_path()));
         assert_ne!(working_of(&app), first_working);
         assert_eq!(serial_in(&second), 1);
@@ -370,7 +378,9 @@ fn save_as_package_refuses_a_folder_or_a_package_of_that_name() {
 
         let folder = place.package("Dir");
         std::fs::create_dir(&folder).unwrap();
-        let refused = app.save_project_as_package(folder.clone()).unwrap_err();
+        let refused = app
+            .save_project_as_package(folder.clone(), None)
+            .unwrap_err();
         assert_eq!(
             refused,
             "A folder named \"Dir.slimphonic\" is already there — choose another name."
@@ -378,7 +388,7 @@ fn save_as_package_refuses_a_folder_or_a_package_of_that_name() {
 
         let file = place.package("File");
         std::fs::write(&file, b"zip?").unwrap();
-        let refused = app.save_project_as_package(file.clone()).unwrap_err();
+        let refused = app.save_project_as_package(file.clone(), None).unwrap_err();
         assert_eq!(
             refused,
             "A package named \"File.slimphonic\" is already there — choose another name."
@@ -387,7 +397,7 @@ fn save_as_package_refuses_a_folder_or_a_package_of_that_name() {
 
         std::fs::create_dir(place.0.join("Work_20200101.slimphonic-open")).unwrap();
         let refused = app
-            .save_project_as_package(place.package("Work"))
+            .save_project_as_package(place.package("Work"), None)
             .unwrap_err();
         assert_eq!(
             refused,
@@ -397,9 +407,10 @@ fn save_as_package_refuses_a_folder_or_a_package_of_that_name() {
         assert_eq!(app.save.home, ProjectHome::Unsaved(hidden));
         // Its own package is no refusal.
         let own = place.package("Own");
-        app.save_project_as_package(own.clone()).expect("first");
+        app.save_project_as_package(own.clone(), None)
+            .expect("first");
         let working = working_of(&app);
-        app.save_project_as_package(own)
+        app.save_project_as_package(own, None)
             .expect("its own package again");
         assert_eq!(working_of(&app), working);
     });
@@ -411,7 +422,8 @@ fn the_recent_list_and_the_title_name_the_package() {
         let place = Place::new("recent");
         let mut app = unsaved_song();
         let package = place.package("Night Drive");
-        app.save_project_as_package(package.clone()).expect("save");
+        app.save_project_as_package(package.clone(), None)
+            .expect("save");
         let recent = crate::settings::load_recent_projects(None);
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].path, std::fs::canonicalize(&package).unwrap());
@@ -434,7 +446,8 @@ fn the_machine_folder_is_keyed_by_the_package() {
         let place = Place::new("key");
         let mut app = unsaved_song();
         let package = place.package("Song");
-        app.save_project_as_package(package.clone()).expect("save");
+        app.save_project_as_package(package.clone(), None)
+            .expect("save");
         let id = app.save.project_id;
         let by_package = pieces::machine_folder(&package, id).unwrap();
         assert_eq!(
@@ -462,7 +475,8 @@ use super::package_open::{open_target, OpenPlan};
 fn package_at_rest(place: &Place, name: &str) -> (PathBuf, SlimphonicApp) {
     let mut app = unsaved_song();
     let package = place.package(name);
-    app.save_project_as_package(package.clone()).expect("save");
+    app.save_project_as_package(package.clone(), None)
+        .expect("save");
     let working = working_of(&app);
     app.release_working_folder();
     assert!(!working.exists());
@@ -550,12 +564,41 @@ fn opening_a_package_twice_in_a_row_is_a_reload_and_not_a_continued_session() {
 }
 
 #[test]
+fn a_failed_fresh_unpack_keeps_the_open_songs_working_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("failed_unpack");
+        let (package, _) = package_at_rest(&place, "Song");
+        let mut app = fresh_app();
+        app.open_path(package.clone()).unwrap();
+        let working = working_of(&app);
+        // A file where the unpack wants its `.partial` folder makes the unpack fail the way a
+        // full disk does, after the leave decision named this folder for replacement.
+        let mut blocker = working.file_name().unwrap().to_os_string();
+        blocker.push(".partial");
+        let blocker = working.with_file_name(blocker);
+        std::fs::write(&blocker, b"not a folder").unwrap();
+        let id = app.save.project_id;
+
+        assert!(app.open_path(package.clone()).is_err());
+        assert!(
+            working.join(pieces::SONG_FILE).is_file(),
+            "the folder is intact"
+        );
+        assert_eq!(working_of(&app), working);
+        assert_eq!(app.save.project_id, id);
+        assert_eq!(app.project_name, "Song");
+        std::fs::remove_file(&blocker).unwrap();
+    });
+}
+
+#[test]
 fn closing_after_a_save_removes_the_working_folder_and_keeps_the_package() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("close_saved");
         let mut app = unsaved_song();
         let package = place.package("Song");
-        app.save_project_as_package(package.clone()).expect("save");
+        app.save_project_as_package(package.clone(), None)
+            .expect("save");
         edit(&mut app);
         app.save_project(SaveTier::Manual).expect("save again");
         let working = working_of(&app);
@@ -594,7 +637,8 @@ fn dont_save_removes_the_working_folder() {
         let place = Place::new("dont_save");
         let mut app = unsaved_song();
         let package = place.package("Song");
-        app.save_project_as_package(package.clone()).expect("save");
+        app.save_project_as_package(package.clone(), None)
+            .expect("save");
         let bytes = std::fs::read(&package).unwrap();
         let working = working_of(&app);
         edit(&mut app);
@@ -663,7 +707,8 @@ fn a_failed_pack_never_lets_the_folder_go() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("failed_pack_close");
         let mut app = unsaved_song();
-        app.save_project_as_package(place.package("Song")).unwrap();
+        app.save_project_as_package(place.package("Song"), None)
+            .unwrap();
         let working = working_of(&app);
         edit(&mut app);
         std::fs::set_permissions(place.0.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -914,7 +959,7 @@ fn frozen_audio_and_takes_survive_close_and_reopen_of_a_package() {
         let place = Place::new("machine");
         let mut app = unsaved_song();
         let package = place.package("Song");
-        app.save_project_as_package(package.clone()).unwrap();
+        app.save_project_as_package(package.clone(), None).unwrap();
         let machine = pieces::machine_folder(&package, app.save.project_id).unwrap();
         for file in ["frozen/f.wav", "takes/t.wav"] {
             std::fs::create_dir_all(machine.join(file).parent().unwrap()).unwrap();
@@ -1000,7 +1045,7 @@ fn a_failed_save_as_package_leaves_the_session_marker_as_it_was() {
 
         // The first step succeeds, the pack fails (a name the disk cannot hold twice).
         let package = place.package(&"s".repeat(220));
-        let Err(_) = app.save_project_as_package(package) else {
+        let Err(_) = app.save_project_as_package(package, None) else {
             return; // a disk with longer names
         };
         assert_eq!(app.save.marker.takes.len(), 1, "the take is still tracked");
@@ -1023,7 +1068,7 @@ fn a_failed_pack_leaves_the_working_folders_serial_equal_to_the_packages() {
         let place = Place::new("failed_serial");
         let mut app = unsaved_song();
         let package = place.package("Song");
-        app.save_project_as_package(package.clone()).unwrap();
+        app.save_project_as_package(package.clone(), None).unwrap();
         let working = working_of(&app);
         edit(&mut app);
         if failed_save(&mut app, &place).is_none() {
@@ -1042,7 +1087,7 @@ fn after_a_failed_save_and_a_crash_the_package_opens_and_continues_in_the_workin
         let place = Place::new("failed_crash");
         let mut app = unsaved_song();
         let package = place.package("Song");
-        app.save_project_as_package(package.clone()).unwrap();
+        app.save_project_as_package(package.clone(), None).unwrap();
         let tracks = app.tracks.len();
         edit(&mut app);
         if failed_save(&mut app, &place).is_none() {
@@ -1154,7 +1199,7 @@ fn revert_in_a_package_keeps_the_package_home_and_marks_it_changed() {
         let place = Place::new("revert");
         let mut app = unsaved_song();
         let package = place.package("Song");
-        app.save_project_as_package(package.clone()).unwrap();
+        app.save_project_as_package(package.clone(), None).unwrap();
         app.tempo_bpm = 90.0;
         app.save_project(SaveTier::Manual).unwrap();
         app.tempo_bpm = 100.0;
@@ -1181,7 +1226,7 @@ fn a_recently_saved_package_sorts_among_the_recent_songs() {
         let place = Place::new("recent_sort");
         let mut app = unsaved_song();
         let package = place.package("Song");
-        app.save_project_as_package(package.clone()).unwrap();
+        app.save_project_as_package(package.clone(), None).unwrap();
         let recent = crate::settings::load_recent_projects(None);
         assert!(
             recent[0].last_saved.is_some(),
@@ -1189,7 +1234,7 @@ fn a_recently_saved_package_sorts_among_the_recent_songs() {
         );
         let other = TestDir::new("slim_package_recent_folder");
         let mut folder = unsaved_song();
-        folder.save_project_as(other.join("Folder")).unwrap();
+        folder.save_project_as(other.join("Folder"), None).unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         std::fs::File::options()
             .write(true)

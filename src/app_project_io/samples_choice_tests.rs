@@ -49,6 +49,7 @@ fn run_jobs(app: &mut SlimphonicApp) {
 fn save_as_job(app: &mut SlimphonicApp, dir: &Path) {
     app.queue_busy_job(BusyJob::SaveAs(
         dir.to_path_buf(),
+        crate::project::pieces::shown_folder_name(dir),
         app.save.samples,
         Default::default(),
     ));
@@ -334,6 +335,7 @@ fn a_failed_save_as_leaves_the_choice_alone() {
         std::fs::write(rig.project().join("in_the_way.txt"), b"x").unwrap();
         app.queue_busy_job(BusyJob::SaveAs(
             rig.project(),
+            "Song".to_string(),
             SamplesChoice::Collect,
             Default::default(),
         ));

@@ -38,7 +38,8 @@ fn saved_project(rig: &TestDir) {
     );
     let track = app.tracks[idx].track.clone();
     app.add_effect_to_chain(&track.effects, &reverb());
-    app.save_project_as(rig.to_path_buf()).expect("first save");
+    app.save_project_as(rig.to_path_buf(), None)
+        .expect("first save");
     app.remove_session_marker();
 }
 

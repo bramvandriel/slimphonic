@@ -51,7 +51,7 @@ fn save_as_of_an_unsaved_project_starts_a_fresh_undo_history() {
         app.add_track(InstrumentKind::Bus);
         app.undo();
         assert!(!app.undo.undo_stack.is_empty() && !app.undo.redo_stack.is_empty());
-        app.save_project_as(rig.project()).expect("saves");
+        app.save_project_as(rig.project(), None).expect("saves");
         assert!(!hidden.exists(), "the hidden folder went");
         assert!(app.undo.undo_stack.is_empty() && app.undo.redo_stack.is_empty());
         app.undo();
@@ -67,7 +67,8 @@ fn undo_after_a_regular_save_still_saves() {
         let mut app = new_app();
         let outside = rig.0.join("outside/kick.wav");
         add_sample(&mut app, 1, &outside);
-        app.save_project_as(rig.project()).expect("first save");
+        app.save_project_as(rig.project(), None)
+            .expect("first save");
         app.push_app_undo();
         app.add_track(InstrumentKind::Bus);
         assert_eq!(app.save_project(SaveTier::Manual), Ok(None));
@@ -89,7 +90,7 @@ fn a_missing_sample_source_skips_one_clip_with_a_warning_not_the_whole_save() {
         add_sample(&mut app, 2, &good);
         std::fs::remove_file(&gone).unwrap();
         let issues = app
-            .save_project_as(rig.project())
+            .save_project_as(rig.project(), None)
             .expect("the save goes through");
         assert!(
             issues.is_some_and(|m| m.contains("gone.wav")),

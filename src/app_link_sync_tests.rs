@@ -143,7 +143,7 @@ fn project_at_100() -> Dir {
     std::fs::remove_dir_all(&dir.0).ok();
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     app.tempo_bpm = 100.0;
-    app.save_project_as(dir.0.clone()).expect("saves");
+    app.save_project_as(dir.0.clone(), None).expect("saves");
     dir
 }
 

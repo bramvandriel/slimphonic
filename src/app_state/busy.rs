@@ -30,10 +30,11 @@ pub(crate) enum BusyJob {
     OpenProject(PathBuf),
     /// A Manual save of the project's own folder.
     Save(AfterSave),
-    /// A Save As to the `<name>.slimphonic` path, as a folder or a package, with the Samples
-    /// row's choice (kept only if it saves).
+    /// A Save As to the `<name>.slimphonic` path, as a folder or a package, under the song name
+    /// as typed, with the Samples row's choice (kept only if it saves).
     SaveAs(
         PathBuf,
+        String,
         crate::project::SamplesChoice,
         crate::app_state::SaveFormat,
     ),

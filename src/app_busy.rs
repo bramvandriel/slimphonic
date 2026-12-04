@@ -43,11 +43,11 @@ impl SlimphonicApp {
                 },
                 Err(e) => self.status.error(format!("Save failed: {e}")),
             },
-            BusyJob::SaveAs(path, samples, format) => {
+            BusyJob::SaveAs(path, name, samples, format) => {
                 let before = std::mem::replace(&mut self.save.samples, samples);
                 let saved = match format {
-                    SaveFormat::Folder => self.save_project_as(path),
-                    SaveFormat::Package => self.save_project_as_package(path),
+                    SaveFormat::Folder => self.save_project_as(path, Some(&name)),
+                    SaveFormat::Package => self.save_project_as_package(path, Some(&name)),
                 };
                 if saved.is_err() {
                     self.save.samples = before;

@@ -513,7 +513,7 @@ fn a_child_killed_in_the_middle_of_a_save_leaves_the_previous_state_in_the_proje
             rig.block();
         }
         rig.app
-            .save_project_as(dir.clone())
+            .save_project_as(dir.clone(), None)
             .expect("the first save");
         let files: Vec<PathBuf> = crate::project::pieces::state_files_in(&dir)
             .into_iter()

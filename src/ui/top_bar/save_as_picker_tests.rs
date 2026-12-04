@@ -143,6 +143,44 @@ fn a_typed_suffix_is_not_doubled() {
 }
 
 #[test]
+fn the_song_keeps_the_typed_name_while_the_folder_name_is_made_safe() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("x");
+        rig.picker().song_name = "AC/DC".to_string();
+        rig.click("Save \"AC/DC\"");
+        assert!(rig.saved_as("AC_DC.slimphonic"));
+        assert_eq!(rig.app.project_name, "AC/DC");
+        let song = std::fs::read_to_string(rig.place.join("AC_DC.slimphonic/song.json")).unwrap();
+        assert!(song.contains("AC/DC"), "song.json holds the typed name");
+        // A folder reopens under the name its song.json holds (a package, under its file's name).
+        let mut again = SlimphonicApp::new(rig.ctx.clone(), None, None);
+        again
+            .open_project(rig.place.join("AC_DC.slimphonic"))
+            .unwrap();
+        assert_eq!(again.project_name, "AC/DC");
+    });
+}
+
+#[test]
+fn save_as_inside_a_song_is_refused_and_its_new_folder_row_says_where() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("Song");
+        let texts = rig.frame(Vec::new());
+        assert!(texts.iter().any(|(t, _)| t == "New folder in this place:"));
+        let outer = rig.place.join("Outer.slimphonic");
+        let inner = outer.join("deeper");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(outer.join("song.json"), b"{}").unwrap();
+        rig.picker().current_dir = inner;
+        rig.frame(Vec::new());
+        let texts = rig.frame(Vec::new());
+        assert!(texts
+            .iter()
+            .any(|(t, _)| t.contains("inside the project \"Outer\"")));
+    });
+}
+
+#[test]
 fn an_unsafe_name_is_made_safe() {
     with_temp_config_home(|| {
         let mut rig = Rig::new("x");
@@ -169,7 +207,7 @@ fn save_as_refuses_when_a_file_of_that_name_exists() {
         assert!(rig.app.folder_picker.is_some(), "the dialog stays open");
         assert_eq!(std::fs::read(&file).unwrap(), b"not a folder");
         // The same refusal holds under the dialog.
-        let refused = rig.app.save_project_as(file.clone()).unwrap_err();
+        let refused = rig.app.save_project_as(file.clone(), None).unwrap_err();
         assert!(refused.contains("A file named"), "{refused}");
         assert_eq!(std::fs::read(&file).unwrap(), b"not a folder");
     });
@@ -202,7 +240,7 @@ fn a_project_row_is_not_a_place_to_save_into() {
         let mut rig = Rig::new("Other");
         let mut first = SlimphonicApp::new(rig.ctx.clone(), None, None);
         let existing = rig.place.join("First.slimphonic");
-        first.save_project_as(existing.clone()).expect("save");
+        first.save_project_as(existing.clone(), None).expect("save");
         // The row shows the name without the extension, with the project mark.
         let at = rig.center_of("First  (project)");
         rig.click_at(at);
@@ -271,7 +309,9 @@ fn the_open_dialog_lists_packages_and_opens_one() {
         let package = place.join("Night Drive.slimphonic");
         let mut maker = SlimphonicApp::new(egui::Context::default(), None, None);
         maker.add_track(crate::InstrumentKind::Sample);
-        maker.save_project_as_package(package.clone()).unwrap();
+        maker
+            .save_project_as_package(package.clone(), None)
+            .unwrap();
         std::fs::write(place.join("notes.txt"), b"x").unwrap();
 
         let ctx = crate::fonts::context();
@@ -311,7 +351,7 @@ fn the_save_as_dialog_does_not_list_a_package_file() {
         let mut rig = Rig::new("Song");
         let mut maker = SlimphonicApp::new(egui::Context::default(), None, None);
         let package = rig.place.join("Other.slimphonic");
-        maker.save_project_as_package(package).unwrap();
+        maker.save_project_as_package(package, None).unwrap();
         maker.release_working_folder();
         let drawn = rig.frame(Vec::new());
         assert!(!drawn.iter().any(|(t, _)| t.contains("Other")), "{drawn:?}");

@@ -90,7 +90,7 @@ impl Rig {
 
     fn save(&mut self, scratch: &Scratch) {
         self.app
-            .save_project_as(scratch.path().to_path_buf())
+            .save_project_as(scratch.path().to_path_buf(), None)
             .expect("save");
     }
 }
@@ -249,7 +249,8 @@ fn a_saved_instrument_target_whose_plugin_changed_waits_and_never_drives_the_new
         assert_eq!(waiting(&app, auto), 1, "kept, driving nothing");
         // And it is written back as it was, still naming the Sampler.
         let again = Scratch::new("a3_instrument_again");
-        app.save_project_as(again.path().to_path_buf()).unwrap();
+        app.save_project_as(again.path().to_path_buf(), None)
+            .unwrap();
         let (first, second) = (json(scratch.path()), json(again.path()));
         assert_eq!(
             second["tracks"][auto]["automation_targets"],
@@ -794,7 +795,8 @@ fn an_unresolved_target_survives_open_and_save_untouched() {
         let mut app = reopen(&first);
         let auto = lane_of(&app);
         assert_eq!(waiting(&app, auto), 1, "kept on open");
-        app.save_project_as(second.path().to_path_buf()).unwrap();
+        app.save_project_as(second.path().to_path_buf(), None)
+            .unwrap();
         let lane = |dir: &Scratch| json(dir.path())["tracks"][auto]["automation_targets"].clone();
         assert_eq!(lane(&first), lane(&second));
         assert_eq!(lane(&first).as_array().map(Vec::len), Some(1));

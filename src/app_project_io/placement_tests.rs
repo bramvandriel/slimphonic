@@ -47,7 +47,7 @@ fn saved(name: &str) -> Rig {
     app.create_sample_instance(sample, &rig.wav, 0.0);
     let auto = app.add_automation_track();
     app.add_automation_clip_at(auto, 0.0);
-    app.save_project_as(rig.dir.clone()).expect("save");
+    app.save_project_as(rig.dir.clone(), None).expect("save");
     rig
 }
 
