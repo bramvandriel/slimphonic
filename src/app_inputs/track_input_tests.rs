@@ -255,6 +255,28 @@ fn nothing_is_connected_for_an_unresolved_recording_input() {
 }
 
 #[test]
+fn erasing_the_rope_says_that_the_input_was_released() {
+    let mut rig = Rig::new("erase says");
+    let source = rig.source("Source", 0);
+    let rec = rig.recording();
+    rig.bind(rec, source, InputChannels::Mono(0));
+    let target = RouteTarget::Track(rig.app.tracks[rec].id);
+    let line = format!(
+        "{}: input released, its rope is gone",
+        rig.app.tracks[rec].name
+    );
+    assert!(rig.app.remove_route(source, target));
+    rig.app.update_recording();
+    assert_eq!(rig.app.status.text(), Some(line.as_str()));
+    // Once: a later line is not overwritten by the next frames.
+    rig.app.status.warn("something else");
+    for _ in 0..3 {
+        rig.app.update_recording();
+    }
+    assert_eq!(rig.app.status.text(), Some("something else"));
+}
+
+#[test]
 fn a_recording_input_of_a_deleted_track_reads_removed_and_returns_with_undo() {
     let mut rig = Rig::new("delete source");
     let source = rig.source("Source", 0);

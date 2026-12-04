@@ -170,7 +170,7 @@ impl SlimphonicApp {
         // A take track feeds its Input Bus (computed, `Track::take_feed_edge`).
         self.extend_take_feeds(&mut edges);
         // A hardware rope runs from an Output Bus to the Input Bus it returns to.
-        self.extend_hardware_ropes(&mut edges);
+        edges.extend(self.hardware_rope_edges());
         edges
     }
 

@@ -28,7 +28,7 @@ Paths are relative to `src/`.
 | `app_state.rs` | The `SlimphonicApp` state groups, one struct per concern, re-exported from `app_state/`. |
 | `app_state/takes.rs` | `Takes`: the recording-take state (audio, MIDI and automation takes, offsets, held-off tracks) and the queries over it (`take_running`, `midi_take_running`, `running_take_notes`, `finish_takes_for_exit`). |
 | `app_state/computer_keys.rs` | `ComputerKeys`: the computer keyboard played as MIDI (switch, layout, held keys, target tracks) and the effect wrapper's held keys. |
-| `app_state/routing.rs` | `RoutingView` (`SlimphonicApp::routing`, in a `RefCell` because `stage_routes` has `&self`): the `collab::resolve` result for the song as it is now, refilled from the tracks' routes, parents, slot picks, names and the computed edges (take feeds, hardware ropes) and re-resolved only when their hash changes; `stage_routes` publishes from it. Memory only. |
+| `app_state/routing.rs` | `RoutingView` (`SlimphonicApp::routing`, in a `RefCell` because `stage_routes` has `&self`): the `collab::resolve` result for the song as it is now, refilled from the tracks' routes, parents, slot picks, names and the computed edges (take feeds; hardware ropes are decided in the resolver itself) and re-resolved only when their hash changes; `stage_routes` publishes from it. Memory only. |
 | `app_state/routing_tests.rs` | Test-only: the published graph equals the stored routes of a healthy song, one resolve per change of inputs, an in-memory loop is cut before publishing, undo brings the view back. |
 | `app_state/renames.rs` | `Renames`: the in-place rename boxes (track, library MIDI clip, Automation row, clip popup and its anchor, sample file, sample library). |
 | `app_state/busy.rs` | `Busy`, `BusyJob`, `AfterSave`: the busy job slot, one queue of the operations that block the GUI thread, plus the end-of-pass hook that puts the busy cursor on every viewport while one waits; `app_busy.rs` runs them. |
@@ -1784,7 +1784,7 @@ just to list the files). The plugin reaches the mapping from inside its
 `absolute_state_path`, "as is" without it): the bundled Drum Kit uses it.
 The Sampler needs none (its file is the host's `sample_path`, sent as raw
 PCM), and VST3 has no such mechanism. The folder is `project::samples_dir`;
-every sample entering the project is named `<stem>-<hash8>.<ext>` (`project::sample_file_name`: the stem through `names::file_stem`, hash8 the first 8 hex of the SHA-256 of the file's bytes) by `project::store_sample`, the one writer: copies on save (`copy_into_samples`, plugin-state files, downloads from the staging folder under the name the user gave), slice files (`slice_export.rs`, `<sample stem> slice NN`), bakes (`<track> baked N`) and a finished take (renamed from the writer's temporary `<track> take N (<date>)` in `complete_take`). The same bytes arriving twice are one file, whatever stem the first had (an existing file whose name ends in the hash and whose bytes hash the same is reused); a name taken by other bytes is never overwritten, the hash in the name lengthens (8, 16, 32, 64 digits). Deleting a Project sample clip, or discarding an export pass's take, removes or parks the file only when `SlimphonicApp::sample_file_may_go` says nothing else names it (the filter Clean Up uses: the session, plugin states, kept versions). A sample is referenced from its piece, never listed in a manifest; display names drop the suffix (`sample_stem_without_hash`). Positions are stored in engine beats
+every sample entering the project is named `<stem>-<hash8>.<ext>` (`project::sample_file_name`: the stem through `names::file_stem`, hash8 the first 8 hex of the SHA-256 of the file's bytes) by `project::store_sample`, the one writer: copies on save (`copy_into_samples`, plugin-state files, downloads from the staging folder under the name the user gave), slice files (`slice_export.rs`, `<sample stem> slice NN`), bakes (`<track> baked N`) and a finished take (renamed from the writer's temporary `<track> take N (<date>)` in `complete_take`). The same bytes arriving twice are one file, whatever stem the first had (an existing file whose name ends in the hash and whose bytes hash the same is reused); a name taken by other bytes is never overwritten, the hash in the name lengthens (8, 16, 32, 64 digits). Deleting a Project sample clip, or discarding an export pass's take, removes or parks the file only when `SlimphonicApp::sample_file_may_go` says nothing else names it (the filter Clean Up uses: the session, plugin states, kept versions). A sample is referenced from its piece, never listed in a manifest; display names drop the suffix (`sample_asset::sample_stem_without_hash`). Positions are stored in engine beats
 (quarters), so a meter change never moves anything; the time signature is
 checked on load (`TimeSignature::is_supported`, else 4/4 with a warning).
 The tempo row (`tempo_row`, written while the row is shown or has clips; `shown` defaults to hidden)
@@ -1849,7 +1849,7 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   `Signal` Audio | MIDI, a `PortPick`); `None` is a plain Bus. One Bus has one kind (D2). Audio
   Output and Audio/MIDI Input pick ports from `PortLists` (the backend's `outputs()` and input
   sources, the cached MIDI port lists); `set_hardware` is the one writer and removes or restores the Output Bus's Master
-  `RouteEdge` (an Output Bus stages none); a changed kind takes the hardware rope out of effect (it stays stored and waits, `rope_in_effect`; the resolver's `Reference::HardwareRope` says why and the Mixer draws it as a warning stub like a cut cable; engine, hardware and the loop check see only ropes in effect) and settles the take or send track (`settle_child`, below). `apply_bus_action` takes every `BusAction` of the Bus
+  `RouteEdge` (an Output Bus stages none); a changed kind takes the hardware rope out of effect (it stays stored and waits, `hardware_rope_edges` lists the ones in effect; the resolver's `Reference::HardwareRope` says why and the Mixer draws it as a warning stub like a cut cable; the same resolver pass keeps the lower holder id's rope when two come from one Output Bus and puts a rope that would close a loop with the cables and taps in effect out of effect (the rope yields, never a cable), so undo, redo or a kind change back to Output never brings a loop; engine, hardware and the loop check see only ropes in effect) and settles the take or send track (`settle_child`, below). `apply_bus_action` takes every `BusAction` of the Bus
   window (`SetKind`, `SetSignal`, `SetPort`, `SetArm`, `SetLatencyBase`, `SetLatencyTrim`,
   `MeasureLatency`, `Close`); a change of the Bus's hardware is one undo step (the hardware is in
   `TrackSnap`), a re-pick of the same value none;
@@ -1893,8 +1893,9 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
 - **The project file.** A Bus's `TrackData::hardware` (`BusHardwareData`), `returns_from`,
   `latency_base_frames`, `latency_trim`, `latency_measured_for`, and a take track's input as
   `AudioInputData::Parent`. Loading drops a record on a non-Bus, a port that cannot be right or a
-  `returns_from` that names a missing or non-Output Bus or would close a loop through the hardware
-  (D14) and an Output Bus's effect chain (D3), each with one `LoadWarnings` line; a
+  foreign input on an Input Bus (D19) and an Output Bus's effect chain (D3), each with one
+  `LoadWarnings` line; a `returns_from` is always kept, and the resolver says whether it is in
+  effect (missing or non-Output Bus, a second rope from one Output Bus, a loop: the Mixer stub); a
   saved port the hardware no longer offers stays as saved, with one line naming the Bus
   (`warn_about_missing_ports`, skipped for audio inputs while the source list is still empty).
 - **`InputOrigin::Parent`** (`main.rs`): a take track's audio input, "tap my Input Bus's device";
@@ -1921,8 +1922,7 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   starts at 0 (D15). A deleted Bus or changed kind cuts the rope (`drop_stale_hardware_ropes`).
   Takes need no extra offset: the latency is the Bus's own, so the stamps' lateness carries it.
   Project keys on a Bus's `TrackData`: `returns_from`, `latency_base_frames`, `latency_trim`,
-  `latency_measured_for`; a `returns_from` naming a missing or non-Output Bus is dropped with one
-  `LoadWarnings` line.
+  `latency_measured_for`; a `returns_from` naming a missing or non-Output Bus stays stored and waits.
 - **Measure latency** (`app_bus_hardware.rs` `begin_latency_measurement` / `poll_latency_measurement`,
   the pure rules in `hardware_latency.rs`, the state in `app_state::Measurement`): five pings, 300 ms
   apart, planned in the engine's output frame clock (`PingPlan`) and published on the Output Bus's
@@ -2131,6 +2131,11 @@ as a `plugin_files::Gather`, whose `takes(path)` is the one predicate for the mo
 `all || path is under an owned folder`: `all` is the Collect choice; the owned folders are the
 one a Save As leaves (its `samples/`, takes and bakes go with it) and the download
 staging `project-downloads/`. Keep references applies only to the user's own files elsewhere.
+
+Every copy `gather_media` makes goes through one rule (`collected`, with `Gather::owns`): a copy
+that fails for a source in an owned folder fails the save (nothing else would hold the file); for
+any other source it is a warning naming the file, the item keeps its path and the save ends
+"with issues". A finished take's MOVE into `samples/` keeps its own rule: it fails the save.
 
 | Tier | Choice | Gathers media | Frozen files | Recent list |
 |---|---|---|---|---|

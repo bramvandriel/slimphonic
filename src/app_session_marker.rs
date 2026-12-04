@@ -192,8 +192,12 @@ impl SlimphonicApp {
             else {
                 continue;
             };
-            // A header written seconds before the crash undersells the audio on disk.
-            let _ = wav_writer::repair_header(&file);
+            // A header written seconds before the crash undersells the audio on disk. Only a
+            // take still in the machine's folder is in progress: a file in the song's samples
+            // is finished and the marker is untrusted.
+            if file == entry.path {
+                let _ = wav_writer::repair_header(&file);
+            }
             let frames = crate::audio::AudioFileDecoder::open(&file)
                 .ok()
                 .and_then(|d| d.frame_count())

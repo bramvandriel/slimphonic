@@ -571,6 +571,36 @@ fn a_take_cut_off_by_a_crash_is_recovered_at_its_full_length() {
 }
 
 #[test]
+fn a_take_already_in_samples_is_never_repaired() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("take_in_samples");
+        let finished = std::cell::RefCell::new(PathBuf::new());
+        crashed_with_entry(
+            &rig,
+            |_, _, _| {},
+            |track_id, machine, project| {
+                // The take's move happened: only the song's samples/ holds it, and its header
+                // claims less than the audio behind it (the marker is untrusted).
+                let samples = project.join("samples");
+                std::fs::create_dir_all(&samples).unwrap();
+                let moved = samples.join("take-00000000.wav");
+                write_cut_off_take(&moved, 3 * 44100, 44100);
+                *finished.borrow_mut() = moved.clone();
+                take_entry(track_id, machine.join("Take 1.wav"), Some(moved))
+            },
+        );
+        let moved = finished.into_inner();
+        let before = std::fs::read(&moved).unwrap();
+        let _ = new_app();
+        assert_eq!(
+            std::fs::read(&moved).unwrap(),
+            before,
+            "its bytes are as they were"
+        );
+    });
+}
+
+#[test]
 fn a_take_with_no_frames_is_still_treated_as_empty() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("take_no_frames");

@@ -726,6 +726,7 @@ impl SlimphonicApp {
             .focus_track_idx()
             .and_then(|idx| self.tracks.get(idx))
             .map(|c| c.id);
+        let hardware_ropes = self.hardware_rope_edges();
         let view = self.routing_view();
         let selected_edges: Vec<RouteEdge> = selected_source_id
             .map(|id| view.routes_of(id).to_vec())
@@ -745,7 +746,6 @@ impl SlimphonicApp {
         let dragging_output_bus = dragging_source_id
             .and_then(|id| self.tracks.iter().find(|t| t.id == id))
             .is_some_and(|t| t.sends_to_hardware());
-        let hardware_ropes = self.hardware_rope_edges();
         let shown_out_cables = self.shown_out_cables(&view, &hardware_ropes);
         drop(view);
         let selected_is_output_bus = self

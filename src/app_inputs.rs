@@ -578,7 +578,11 @@ impl SlimphonicApp {
             if in_effect && !connected {
                 self.reconnect_track_input(idx);
             } else if !in_effect && connected {
+                // Releasing makes `connected` false, so the line comes once, at the transition.
+                let name = track.name.clone();
                 self.release_track_input(track.id);
+                self.status
+                    .warn(format!("{name}: input released, its rope is gone"));
             }
         }
     }

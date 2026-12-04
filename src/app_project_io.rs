@@ -745,6 +745,28 @@ fn source_is_missing(path: &Path, owner: &str) -> bool {
     true
 }
 
+/// The one rule for a copy "Collect samples" makes: a copy that worked gives its path. One that
+/// failed is a hard error when its source is in a folder this save removes on success (nothing
+/// else would hold the file); otherwise a warning, and the item keeps the source's path.
+fn collected<E: std::fmt::Display>(
+    gather: &crate::plugin_files::Gather,
+    source: &Path,
+    owner: &str,
+    copy: Result<PathBuf, E>,
+) -> Result<PathBuf, String> {
+    match copy {
+        Ok(copied) => Ok(copied),
+        Err(e) if gather.owns(source) => Err(e.to_string()),
+        Err(e) => {
+            crate::plugin_files::warn(format!(
+                "{owner}: {} could not be copied into the project ({e}); it stays where it is",
+                source.display()
+            ));
+            Ok(source.to_path_buf())
+        }
+    }
+}
+
 /// A loaded plugin's controls beside its saved parameter values.
 type SavedBases = (Vec<effects::EffectControl>, Vec<(String, f32)>);
 
@@ -2501,9 +2523,8 @@ impl SlimphonicApp {
                             && !project::is_in_samples_dir(dir, &path)
                             && !source_is_missing(&path, &track.name)
                         {
-                            let new_path =
-                                project::copy_into_samples(dir, &path, Durability::Synced)
-                                    .map_err(|e| e.to_string())?;
+                            let copied = project::copy_into_samples(dir, &path, Durability::Synced);
+                            let new_path = collected(gather, &path, &track.name, copied)?;
                             *handle.sample_path.lock_ignore_poison() = Some(new_path);
                         }
                     }
@@ -2515,8 +2536,8 @@ impl SlimphonicApp {
                             && !project::is_in_samples_dir(dir, path)
                             && path.is_file()
                         {
-                            *path = project::copy_into_samples(dir, path, Durability::Synced)
-                                .map_err(|e| e.to_string())?;
+                            let copied = project::copy_into_samples(dir, path, Durability::Synced);
+                            *path = collected(gather, path, &track.name, copied)?;
                         }
                     }
                 }
@@ -2533,19 +2554,25 @@ impl SlimphonicApp {
                 // it in `takes/` for good); another song's stays for that song.
                 let own = project::pieces::is_takes_file_of(&clip.path, dir, self.save.project_id);
                 let stem = clip.path.file_stem().unwrap_or_default().to_string_lossy();
-                clip.path = project::store_sample(
+                let place = if own {
+                    project::Place::Move
+                } else {
+                    project::Place::Copy
+                };
+                let stored = project::store_sample(
                     &project::samples_dir(dir),
                     &stem,
                     &clip.path,
-                    if own {
-                        project::Place::Move
-                    } else {
-                        project::Place::Copy
-                    },
+                    place,
                     Durability::Synced,
                 )
-                .map_err(|e| e.to_string())?
-                .path;
+                .map(|stored| stored.path);
+                // A move that fails fails the save: nothing else names the take's file.
+                clip.path = if own {
+                    stored.map_err(|e| e.to_string())?
+                } else {
+                    collected(gather, &clip.path, &clip.name, stored)?
+                };
                 continue;
             }
             // A sound downloaded for the project is filed under the name the user gave it
@@ -2561,18 +2588,18 @@ impl SlimphonicApp {
             }
             if clip.path.starts_with(&staging) {
                 let samples = project::samples_dir(dir);
-                clip.path = project::store_sample(
+                let stored = project::store_sample(
                     &samples,
                     &clip.name,
                     &clip.path,
                     project::Place::Copy,
                     Durability::Synced,
                 )
-                .map_err(|e| e.to_string())?
-                .path;
-            } else if gather.takes(&clip.path) && !project::is_in_samples_dir(dir, &clip.path) {
-                clip.path = project::copy_into_samples(dir, &clip.path, Durability::Synced)
-                    .map_err(|e| e.to_string())?;
+                .map(|stored| stored.path);
+                clip.path = collected(gather, &clip.path, &clip.name, stored)?;
+            } else if !project::is_in_samples_dir(dir, &clip.path) {
+                let copied = project::copy_into_samples(dir, &clip.path, Durability::Synced);
+                clip.path = collected(gather, &clip.path, &clip.name, copied)?;
             }
         }
         Ok(())

@@ -1311,15 +1311,22 @@ fn app_whose_save_as_fails(
     outside: &test_tmp::TestDir,
 ) -> Option<(SlimphonicApp, PathBuf, PathBuf, PathBuf)> {
     use std::os::unix::fs::PermissionsExt;
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    // The failing file is in a folder the save owns (the download staging): a copy that fails
+    // there fails the save, where one outside it is only a warning.
+    // A folder of its own: tests running side by side share the staging folder.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let staging = app.online().project_staging.join(format!("failing_{n}"));
+    std::fs::create_dir_all(&staging).unwrap();
     let (good, bad, pad) = (
         outside.join("good.wav"),
-        outside.join("bad.wav"),
+        staging.join("bad.wav"),
         outside.join("pad.wav"),
     );
     for (path, frames) in [(&good, 4410), (&bad, 8820), (&pad, 2205)] {
         crate::app_samples::sample_clip_instance_tests::write_test_wav(path, 44100, frames);
     }
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
     let kit = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Kit");
     if let InstrumentSlot::Plugin(handle) = &app.tracks[kit].slot {
@@ -1559,15 +1566,15 @@ fn a_save_as_copies_a_stranded_take_and_leaves_the_original() {
 fn a_failed_save_as_still_keeps_the_as_opened_version_on_the_next_save() {
     crate::settings::with_temp_config_home(|| {
         use std::os::unix::fs::PermissionsExt;
-        let outside = test_tmp::TestDir::new("save_as_versioned");
-        let bad = outside.join("bad.wav");
-        crate::app_samples::sample_clip_instance_tests::write_test_wav(&bad, 44100, 8820);
         let home = empty_dir("versioned_home");
         let mut first = SlimphonicApp::new(egui::Context::default(), None, None);
         first.save_project_as(home.clone()).expect("first save");
         let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
         opened.open_project(home.clone()).expect("open");
         opened.save.samples = crate::project::SamplesChoice::Collect;
+        // In the folder the Save As leaves, which the save owns.
+        let bad = home.join("bad.wav");
+        crate::app_samples::sample_clip_instance_tests::write_test_wav(&bad, 44100, 8820);
         assert!(!opened.save.autosave.versioned_open);
         let idx = opened.add_track(InstrumentKind::Recording);
         opened.create_sample_instance(idx, &bad, 0.0);
@@ -1653,5 +1660,108 @@ fn a_frozen_render_that_cannot_be_copied_fails_the_save_as() {
         );
         std::fs::remove_dir_all(&dir).ok();
         app.discard_unsaved_home();
+    });
+}
+
+/// A saved song set to collect its samples.
+fn collecting_song() -> (SlimphonicApp, PathBuf) {
+    let dir = empty_dir("collect_warns");
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    app.save_project_as(dir.clone()).expect("first save");
+    app.save.samples = crate::project::SamplesChoice::Collect;
+    (app, dir)
+}
+
+/// Makes `file` unreadable, so a copy of it fails (false running as root, which reads it
+/// anyway: the test returns).
+fn make_unreadable(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::File::open(file).is_err()
+}
+
+fn write_wav(file: &Path) {
+    crate::app_samples::sample_clip_instance_tests::write_test_wav(file, 44100, 4410);
+}
+
+/// The save went on with a warning, and the song reopens with its one clip at `file`.
+fn assert_saved_with_a_warning(app: &mut SlimphonicApp, dir: &Path, file: &Path) {
+    let saved = app.save_project(crate::app_state::SaveTier::Manual);
+    assert!(
+        matches!(&saved, Ok(Some(warning)) if warning.contains("could not be copied")),
+        "{saved:?}"
+    );
+    assert_eq!(app.sample_library[0].path, file, "the clip keeps its path");
+    make_readable(file);
+    let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+    reopened.open_project(dir.to_path_buf()).expect("reopens");
+    assert_eq!(reopened.sample_library.len(), 1);
+    assert_eq!(reopened.sample_library[0].path, file);
+}
+
+#[test]
+fn an_ordinary_save_with_collect_samples_warns_and_saves_when_a_clip_cannot_be_copied() {
+    crate::settings::with_temp_config_home(|| {
+        let outside = test_tmp::TestDir::new("collect_warns_clip");
+        let bad = outside.join("bad.wav");
+        write_wav(&bad);
+        let (mut app, dir) = collecting_song();
+        let idx = app.add_track(InstrumentKind::Recording);
+        app.create_sample_instance(idx, &bad, 0.0);
+        if !make_unreadable(&bad) {
+            return;
+        }
+        assert_saved_with_a_warning(&mut app, &dir, &bad);
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+#[test]
+fn an_ordinary_save_with_collect_samples_warns_and_saves_when_an_instrument_sample_cannot_be_copied(
+) {
+    crate::settings::with_temp_config_home(|| {
+        let outside = test_tmp::TestDir::new("collect_warns_kit");
+        let pad = outside.join("pad.wav");
+        write_wav(&pad);
+        let (mut app, dir) = collecting_song();
+        let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+        let kit = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Kit");
+        if let InstrumentSlot::Plugin(handle) = &app.tracks[kit].slot {
+            *handle.sample_path.lock_ignore_poison() = Some(pad.clone());
+        }
+        if !make_unreadable(&pad) {
+            return;
+        }
+        let saved = app.save_project(crate::app_state::SaveTier::Manual);
+        assert!(matches!(&saved, Ok(Some(_))), "{saved:?}");
+        assert_eq!(
+            kit_sample(&app),
+            Some(pad.clone()),
+            "the sample keeps its path"
+        );
+        make_readable(&pad);
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+#[test]
+fn an_ordinary_save_with_collect_samples_warns_and_saves_when_another_songs_take_cannot_be_copied()
+{
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, dir) = collecting_song();
+        // A take in another song's machine folder: copied in, never moved.
+        let takes = crate::project::pieces::machine_folder(&dir, app.save.project_id + 1)
+            .unwrap()
+            .join("takes");
+        std::fs::create_dir_all(&takes).unwrap();
+        let take = takes.join("Take 1.wav");
+        write_wav(&take);
+        let idx = app.add_track(InstrumentKind::Recording);
+        app.create_sample_instance(idx, &take, 1.0);
+        if !make_unreadable(&take) {
+            return;
+        }
+        assert_saved_with_a_warning(&mut app, &dir, &take);
+        let _ = std::fs::remove_dir_all(&dir);
     });
 }

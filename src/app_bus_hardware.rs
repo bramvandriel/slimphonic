@@ -12,13 +12,16 @@ use crate::app_state::{Listening, Measurement, MidiOutRun};
 use crate::audio::{HardwareOut, MidiOutTarget};
 use crate::audio_backend::{ExtraOutput, ExtraOutputsError, OutputDevice};
 use crate::audio_input::{InputChannels, InputPick};
+use crate::collab::resolve::Reference;
 use crate::hardware_latency::{self, Outcome, PingPlan};
 use crate::midi::note_sender::{NoteOutQueue, NoteSender};
 use crate::midi::DeviceId;
 use crate::one_shot::{JobPoll, OneShot};
 use crate::routing_graph::would_create_cycle;
 use crate::ui::bus_window::{BusAction, BusView, InputAudioView, LatencyDirection, LatencyRow};
-use crate::{ArmState, AudioInputBinding, InputOrigin, SlimphonicApp, Track, TrackKind};
+use crate::{
+    ArmState, AudioInputBinding, InputOrigin, RouteTarget, SlimphonicApp, Track, TrackKind,
+};
 
 /// Said when ropes into a Bus that became an Input Bus are cut.
 fn foreign_inputs_text(cut: usize, bus: &str) -> String {
@@ -670,6 +673,7 @@ impl SlimphonicApp {
                 .find(|t| t.id == id)
                 .map(|t| t.name.clone())
         };
+        let ropes = self.hardware_rope_edges();
         let row = |input: &Track, other: u64, direction: LatencyDirection| {
             // `latency_measured_for` names the Output Bus, whichever end the window is.
             let output = match direction {
@@ -708,13 +712,13 @@ impl SlimphonicApp {
             Some(HardwareKind::Output) => self
                 .tracks
                 .iter()
-                .filter(|t| t.is_input_bus() && t.returns_from == Some(track.id))
+                .filter(|t| ropes.contains(&(track.id, t.id)))
                 .filter_map(|input| row(input, input.id, LatencyDirection::ToInput))
                 .collect(),
-            Some(HardwareKind::Input) => track
-                .returns_from
-                .filter(|_| track.is_input_bus())
-                .and_then(|from| row(track, from, LatencyDirection::FromOutput))
+            Some(HardwareKind::Input) => ropes
+                .iter()
+                .find(|&&(_, to)| to == track.id)
+                .and_then(|&(from, _)| row(track, from, LatencyDirection::FromOutput))
                 .into_iter()
                 .collect(),
             None => Vec::new(),
@@ -969,8 +973,9 @@ impl SlimphonicApp {
             .iter()
             .find(|t| t.id == input_id && t.is_input_bus())
             .ok_or("No such Input Bus")?;
-        let output_id = input
-            .returns_from
+        let output_id = (self.hardware_rope_edges().iter())
+            .find(|&&(_, to)| to == input_id)
+            .map(|&(from, _)| from)
             .ok_or(crate::ui::bus_window::NO_ROPE_HINT)?;
         let output = self
             .tracks
@@ -1301,8 +1306,8 @@ impl SlimphonicApp {
     /// take track, the hardware ropes that name it and what the engine plays.
     fn on_hardware_changed(&mut self, bus_id: u64, before: Option<&BusHardware>) -> SettleReport {
         self.end_latency_measurement_of(bus_id);
-        // A new port or signal makes the round trip another one. A kind change cuts the rope
-        // instead and keeps the numbers for the same pair roped again (D15).
+        // A new port or signal makes the round trip another one. A kind change takes the rope
+        // out of effect (the resolver) and keeps the numbers for the same pair roped again (D15).
         let now = self
             .tracks
             .iter()
@@ -1668,31 +1673,25 @@ impl SlimphonicApp {
             .collect()
     }
 
-    /// Every hardware rope as `(Output Bus, Input Bus)`: part of `connection_edges`, so a loop
-    /// back into the Output Bus is refused (D14).
+    /// Every hardware rope in effect as `(Output Bus, Input Bus)`: part of `connection_edges`,
+    /// so a loop back into the Output Bus is refused (D14). The resolver decides
+    /// (`Reference::HardwareRope`): a stored rope whose Output Bus is missing, no longer one,
+    /// already returns to a lower Input Bus or would close a loop stays stored but is not there
+    /// for the engine, the hardware or the loop check (the Mixer shows why).
     pub(crate) fn hardware_rope_edges(&self) -> Vec<(u64, u64)> {
-        let mut edges = Vec::new();
-        self.extend_hardware_ropes(&mut edges);
-        edges
-    }
-
-    /// `hardware_rope_edges` appended to `out`.
-    pub(crate) fn extend_hardware_ropes(&self, out: &mut Vec<(u64, u64)>) {
-        out.extend(
-            self.tracks
-                .iter()
-                .filter_map(|t| Some((self.rope_in_effect(t)?, t.id))),
-        );
-    }
-
-    /// The Output Bus Input Bus `track`'s rope returns from while that rope is in effect: a
-    /// stored rope to a Bus that is missing or no longer an Output Bus stays stored but is not
-    /// there for the engine, the hardware or the loop check (the Mixer shows why).
-    fn rope_in_effect(&self, track: &crate::Track) -> Option<u64> {
-        let from = track.returns_from.filter(|_| track.is_input_bus())?;
-        (self.tracks.iter())
-            .any(|t| t.id == from && t.sends_to_hardware())
-            .then_some(from)
+        let view = self.routing_view();
+        let resolved = view.resolved();
+        self.tracks
+            .iter()
+            .filter(|t| t.is_input_bus())
+            .filter_map(|t| {
+                let from = t.returns_from?;
+                let out = resolved.unresolved.iter().any(|u| {
+                    u.what == Reference::HardwareRope && u.owner == RouteTarget::Track(t.id)
+                });
+                (!out).then_some((from, t.id))
+            })
+            .collect()
     }
 
     /// Roping Output Bus `from`'s OUT into Input Bus `to`'s IN, as one undo step. Refused (and
@@ -1788,9 +1787,9 @@ impl SlimphonicApp {
     }
 
     /// After a load: each Input Bus's saved rope and measured-for ids become this session's. A
-    /// rope to a Bus that is missing stays stored and waits (`rope_in_effect`); a second rope
-    /// from one Output Bus (v1 is one to one) and one that would close a loop are dropped with
-    /// one line.
+    /// rope stays stored and the resolver decides whether it is in effect: a Bus that is missing
+    /// waits, a second rope from one Output Bus (v1 is one to one) and one that would close a
+    /// loop are out of effect with their reason in the Mixer.
     pub(crate) fn resolve_hardware_ropes(
         &mut self,
         saved: &[(usize, Option<u64>, Option<u64>)],
@@ -1826,36 +1825,20 @@ impl SlimphonicApp {
             let Some(saved_from) = returns_from else {
                 continue;
             };
-            let name = self.tracks[idx].name.clone();
             // A missing Bus keeps its saved id: it may arrive, and it reads "waiting".
             let from = track_ids.get(&saved_from).copied().unwrap_or(saved_from);
             self.tracks[idx].returns_from = Some(from);
-            if self.rope_in_effect(&self.tracks[idx]).is_none() {
-                continue;
-            }
-            // v1 is one Output Bus to one Input Bus (see `connect_hardware_rope`).
-            self.tracks[idx].returns_from = None;
-            if !self.returns_into(from).is_empty() {
-                warnings.push(format!(
-                    "Bus \"{name}\": its Output Bus already returns to another Input Bus, rope dropped"
-                ));
-            } else if would_create_cycle(&self.connection_edges(), from, self.tracks[idx].id) {
-                warnings.push(format!(
-                    "Bus \"{name}\": its rope would make a loop through the hardware, dropped"
-                ));
-            } else {
-                self.tracks[idx].returns_from = Some(from);
-            }
         }
     }
 
     /// What the engine needs of each Input Bus's rope, to see when to publish again: the Bus,
     /// where it returns from, the latency it adds and whether its take track plays takes.
     fn returns_picture(&self) -> Vec<(u64, u64, u32, bool)> {
+        let ropes = self.hardware_rope_edges();
         self.tracks
             .iter()
             .filter_map(|t| {
-                let from = self.rope_in_effect(t)?;
+                let &(from, _) = ropes.iter().find(|&&(_, to)| to == t.id)?;
                 Some((
                     t.id,
                     from,
@@ -1869,8 +1852,10 @@ impl SlimphonicApp {
     /// Gives every Input Bus its return latency: the applied latency while it plays live, none
     /// while its take track plays takes (the Bus no longer waits for the hardware's return).
     fn publish_returns(&mut self) {
+        let ropes = self.hardware_rope_edges();
         for track in &self.tracks {
-            let frames = if self.rope_in_effect(track).is_some() && !self.plays_takes(track.id) {
+            let roped = ropes.iter().any(|&(_, to)| to == track.id);
+            let frames = if roped && !self.plays_takes(track.id) {
                 track.applied_latency_frames()
             } else {
                 0

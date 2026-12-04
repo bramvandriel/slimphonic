@@ -2258,11 +2258,13 @@ mod tests {
     #[test]
     fn a_failed_save_as_leaves_the_frozen_audio_where_it_was() {
         use std::os::unix::fs::PermissionsExt;
-        let outside = test_tmp::TestDir::new("freeze-save-as-fails");
-        let bad = outside.join("bad.wav");
-        crate::app_samples::sample_clip_instance_tests::write_test_wav(&bad, 44100, 4410);
         let dir = test_tmp::TestDir::new("freeze-save-as-fails-dir");
         let mut r = rig();
+        // In the folder the Save As leaves: a copy that fails there fails the save.
+        let hidden = r.app.save.home.dir().to_path_buf();
+        std::fs::create_dir_all(&hidden).unwrap();
+        let bad = hidden.join("bad.wav");
+        crate::app_samples::sample_clip_instance_tests::write_test_wav(&bad, 44100, 4410);
         r.freeze(TapPoint::Wet);
         let (before, file) = (r.app.frozen_dir(), r.app.frozen_path(r.id, 1));
         let recording = r.app.add_track(crate::InstrumentKind::Recording);

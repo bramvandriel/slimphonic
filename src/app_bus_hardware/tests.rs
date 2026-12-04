@@ -623,6 +623,117 @@ fn a_hardware_rope_works_again_when_its_bus_arrives() {
     );
 }
 
+/// What the Mixer says about `id`'s rope when it is not in effect.
+fn rope_reasons(app: &SlimphonicApp, id: u64) -> Vec<String> {
+    app.routing_view()
+        .unresolved_for(crate::RouteTarget::Track(id))
+        .map(|(_, why)| why)
+        .collect()
+}
+
+/// The rope `out` -> `input` is stored, then `out` is made plain, the cable `input` -> `out` is
+/// drawn (nothing sees the dormant rope) and `out` is made an Output Bus again.
+fn rope_returning_into_a_loop() -> (SlimphonicApp, u64, u64) {
+    let (mut app, out, input, _) = rope_rig();
+    assert_eq!(app.connect_hardware_rope(out, input), Ok(()));
+    app.apply_bus_action(out, BusAction::SetKind(None));
+    app.sync_hardware_buses();
+    assert!(app.connect_route(input, RouteTarget::Track(out), 100.0));
+    app.apply_bus_action(out, BusAction::SetKind(Some(HardwareKind::Output)));
+    app.sync_hardware_buses();
+    (app, out, input)
+}
+
+#[test]
+fn a_rope_that_would_close_a_loop_stays_out_of_effect_when_its_bus_becomes_an_output_again() {
+    let (app, out, input) = rope_returning_into_a_loop();
+    assert_eq!(bus(&app, input).returns_from, Some(out), "stored");
+    assert!(app.hardware_rope_edges().is_empty());
+    assert!(app.returns_picture().is_empty());
+    assert!(!app.connection_edges().contains(&(out, input)));
+    assert_eq!(bus(&app, input).track.return_latency(), 0);
+    assert_eq!(rope_reasons(&app, input), ["would close a loop"]);
+    assert!(
+        app.routes_between(input, RouteTarget::Track(out)),
+        "the cable stays"
+    );
+}
+
+#[test]
+fn a_rope_that_was_out_of_effect_for_a_loop_comes_into_effect_when_the_loop_is_removed() {
+    let (mut app, out, input) = rope_returning_into_a_loop();
+    assert!(app.remove_route(input, RouteTarget::Track(out)));
+    app.sync_hardware_buses();
+    assert_eq!(app.hardware_rope_edges(), [(out, input)]);
+    assert!(rope_reasons(&app, input).is_empty());
+}
+
+/// Two Input Buses roped from one Output Bus: `(app, out, first, second)`, `first` the lower id.
+fn two_ropes_from_one_output_bus() -> (SlimphonicApp, u64, u64, u64) {
+    let (mut app, out, first, _) = rope_rig();
+    let second = app.add_track(InstrumentKind::Bus);
+    let second = app.tracks[second].id;
+    app.apply_bus_action(second, BusAction::SetKind(Some(HardwareKind::Input)));
+    assert_eq!(app.connect_hardware_rope(out, first), Ok(()));
+    // The first is a plain Bus for a moment, so the second rope is allowed, then it is back.
+    app.apply_bus_action(first, BusAction::SetKind(None));
+    assert_eq!(app.connect_hardware_rope(out, second), Ok(()));
+    app.apply_bus_action(first, BusAction::SetKind(Some(HardwareKind::Input)));
+    app.sync_hardware_buses();
+    assert!(first < second);
+    (app, out, first, second)
+}
+
+#[test]
+fn a_second_rope_from_one_output_bus_stays_out_of_effect() {
+    let (app, out, first, second) = two_ropes_from_one_output_bus();
+    assert_eq!(bus(&app, first).returns_from, Some(out), "stored");
+    assert_eq!(bus(&app, second).returns_from, Some(out), "stored");
+    // The lower track id keeps the Output Bus.
+    assert_eq!(app.hardware_rope_edges(), [(out, first)]);
+    assert!(rope_reasons(&app, first).is_empty());
+    assert_eq!(
+        rope_reasons(&app, second),
+        ["its Output Bus already returns to another Input Bus"]
+    );
+    assert_eq!(bus(&app, second).track.return_latency(), 0);
+}
+
+#[test]
+fn undo_and_redo_across_a_kind_change_never_publish_a_loop() {
+    let (mut app, out, input) = rope_returning_into_a_loop();
+    let looped = |app: &SlimphonicApp| {
+        app.hardware_rope_edges().contains(&(out, input))
+            && app.routes_between(input, RouteTarget::Track(out))
+    };
+    assert!(!looped(&app));
+    for _ in 0..3 {
+        app.undo();
+        app.sync_hardware_buses();
+        assert!(!looped(&app));
+    }
+    for _ in 0..3 {
+        app.redo();
+        app.sync_hardware_buses();
+        assert!(!looped(&app));
+        assert!(app
+            .returns_picture()
+            .iter()
+            .all(|&(_, from, _, _)| from != out
+                || !app.routes_between(input, RouteTarget::Track(out))));
+    }
+}
+
+#[test]
+fn the_bus_window_shows_no_latency_row_for_a_rope_out_of_effect() {
+    let (app, out, first, second) = two_ropes_from_one_output_bus();
+    let rows = app.bus_view(out).unwrap().latency_rows;
+    assert_eq!(rows.len(), 1, "only the rope in effect has a row");
+    assert_eq!(rows[0].input_bus_id, first);
+    assert_eq!(app.bus_view(first).unwrap().latency_rows.len(), 1);
+    assert!(app.bus_view(second).unwrap().latency_rows.is_empty());
+}
+
 /// An Output Bus whose port feeds an Input Bus's device again, delayed by `delay` frames
 /// (`None`: nothing comes back), on the fake backend; the app measures through it.
 struct Loopback {

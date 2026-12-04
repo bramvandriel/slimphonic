@@ -211,7 +211,7 @@ fn reopened(dir: &TempDir) -> SlimphonicApp {
 }
 
 #[test]
-fn a_rope_that_closes_a_loop_through_the_hardware_loads_dropped() {
+fn a_rope_that_closes_a_loop_through_the_hardware_loads_kept_and_out_of_effect() {
     crate::settings::with_temp_config_home(|| {
         let dir = TempDir::new("rope_loop");
         let mut app = roped_pair();
@@ -224,13 +224,23 @@ fn a_rope_that_closes_a_loop_through_the_hardware_loads_dropped() {
             });
         });
         let reloaded = reopened(&dir);
-        assert_eq!(reloaded.tracks[1].returns_from, None, "the rope is dropped");
+        let input = reloaded.tracks[1].id;
+        assert_eq!(
+            reloaded.tracks[1].returns_from,
+            Some(out_id),
+            "the rope is kept"
+        );
         assert_eq!(
             reloaded.tracks[1].latency_base_frames, 480,
             "the latency stays"
         );
-        let msg = reloaded.status.text().unwrap_or_default().to_string();
-        assert!(msg.contains("loop through the hardware"), "{msg}");
+        assert!(reloaded.hardware_rope_edges().is_empty(), "not in effect");
+        let why: Vec<String> = reloaded
+            .routing_view()
+            .unresolved_for(crate::RouteTarget::Track(input))
+            .map(|(_, why)| why)
+            .collect();
+        assert_eq!(why, ["would close a loop"]);
     });
 }
 

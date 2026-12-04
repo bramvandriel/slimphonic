@@ -83,7 +83,7 @@ pub(crate) struct Model<'a> {
     /// Names for labels, including those of tracks not in the song yet.
     pub(crate) names: &'a [(u64, String)],
     /// Edges `(from, to)` that close loops with the others but are never cut or reported:
-    /// take feeds and hardware ropes, which the song computes rather than stores.
+    /// take feeds, which the song computes rather than stores.
     pub(crate) fixed: &'a [(u64, u64)],
     /// The clips in the libraries.
     pub(crate) clips: &'a [ClipId],
@@ -142,7 +142,8 @@ pub(crate) enum Reference {
     AutomationTarget {
         index: usize,
     },
-    /// An Input Bus's hardware rope whose Output Bus is missing or no longer one.
+    /// An Input Bus's hardware rope whose Output Bus is missing, no longer one, already
+    /// returns to a lower Input Bus or would close a loop.
     HardwareRope,
     /// A Recording track's input taken from a track that is missing or no longer routes here.
     RecordingInput,
@@ -263,7 +264,9 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
     }
 
     // Hardware ropes and inputs from a track: stored on the holder, in effect while their
-    // source is there and fits.
+    // source is there and fits. A rope that fits joins the loop check below as an edge; of two
+    // ropes from one Output Bus the lower holder id keeps it (`order` runs by id).
+    let mut rope_edges: Vec<Edge> = Vec::new();
     for &i in &order {
         let t = &model.tracks[i];
         let owner = RouteTarget::Track(t.id);
@@ -274,7 +277,13 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
                 Some(n) if !n.output_bus => {
                     Why::NotAllowed("it no longer returns from an Output Bus")
                 }
-                Some(_) => return None,
+                Some(_) if rope_edges.iter().any(|e| e.from == from) => {
+                    Why::NotAllowed("its Output Bus already returns to another Input Bus")
+                }
+                Some(_) => {
+                    rope_edges.push(Edge::new(from, t.id, Slot::Rope));
+                    return None;
+                }
             };
             Some((Reference::HardwareRope, from, why))
         });
@@ -366,7 +375,8 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
     );
     let mut cut_routes: Vec<(usize, usize)> = Vec::new();
     let mut cut_taps: Vec<(usize, usize)> = Vec::new();
-    for e in cut_cycles(&edges) {
+    let cuts = cut_cycles(&edges);
+    for e in &cuts {
         match e.slot {
             Slot::Route(i, k) => {
                 cut_routes.push((i, k));
@@ -386,8 +396,21 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
                     why: Why::Loop,
                 });
             }
-            Slot::Parent(_) | Slot::Fixed => {}
+            Slot::Parent(_) | Slot::Fixed | Slot::Rope => {}
         }
+    }
+    // A rope yields to the cables and taps in effect: it is the one that closes the loop.
+    let mut with_ropes: Vec<Edge> = (edges.iter().filter(|e| !cuts.contains(e)))
+        .map(|e| Edge::new(e.from, e.to, Slot::Fixed))
+        .collect();
+    with_ropes.extend(rope_edges);
+    for e in cut_cycles(&with_ropes) {
+        unresolved.push(Unresolved {
+            owner: RouteTarget::Track(e.to),
+            what: Reference::HardwareRope,
+            target: e.from,
+            why: Why::Loop,
+        });
     }
 
     let mut tracks: Vec<ResolvedTrack> = Vec::new();
@@ -490,6 +513,8 @@ enum Slot {
     Parent(usize),
     Route(usize, usize),
     Tap(usize, usize),
+    /// An Input Bus's hardware rope, from its Output Bus (`from`) to the holder (`to`).
+    Rope,
     /// A computed edge (`Model::fixed`): closes loops, is never cut.
     Fixed,
 }

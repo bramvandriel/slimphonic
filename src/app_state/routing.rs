@@ -276,11 +276,10 @@ impl RoutingView {
                 }
             }
         }
-        // The edges the song computes: a take feeding its Input Bus and a hardware rope. Sorted
-        // so the loop cut does not depend on the track order.
+        // The edges the song computes: a take feeding its Input Bus. Sorted so the loop cut does
+        // not depend on the track order.
         self.fixed.clear();
         app.extend_take_feeds(&mut self.fixed);
-        app.extend_hardware_ropes(&mut self.fixed);
         self.fixed.sort_unstable();
     }
 
