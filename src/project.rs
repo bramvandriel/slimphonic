@@ -1346,18 +1346,8 @@ pub struct CopyOutcome {
 fn sample_file_name_with(stem: &str, hash: &str, ext: &str, digits: usize) -> String {
     let stem = crate::names::file_stem(stem);
     // A copy of a copy keeps its name: a hash is not added twice, whatever its length.
-    let plain = split_trailing_hash(&stem).map_or(stem.as_str(), |(head, _)| head);
+    let plain = sample_asset::split_trailing_hash(&stem).map_or(stem.as_str(), |(head, _)| head);
     format!("{plain}-{}.{ext}", &hash[..digits])
-}
-
-/// `stem` as (name, hash) when it ends in `-<hex>` of 8, 16, 32 or 64 lower-case hex digits,
-/// the lengths `store_sample` names a file with.
-fn split_trailing_hash(stem: &str) -> Option<(&str, &str)> {
-    let (head, hash) = stem.rsplit_once('-')?;
-    (!head.is_empty()
-        && [8, 16, 32, 64].contains(&hash.len())
-        && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-    .then_some((head, hash))
 }
 
 /// Where `store_sample` puts `file` under `stem` in `samples`, for a test to expect.
@@ -1370,11 +1360,6 @@ pub fn sample_path_for(samples: &Path, stem: &str, file: &Path) -> PathBuf {
         ext,
         8,
     ))
-}
-
-/// `stem` without the `-<hash>` that `sample_file_name_with` added, for showing a name.
-pub fn sample_stem_without_hash(stem: &str) -> &str {
-    split_trailing_hash(stem).map_or(stem, |(head, _)| head)
 }
 
 /// SHA-256 of a file's bytes, lower-case hex, read in chunks.
@@ -2741,11 +2726,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_stem_shows_without_its_hash() {
-        assert_eq!(sample_stem_without_hash("kick-0123abcd"), "kick");
-        assert_eq!(sample_stem_without_hash("kick-0123ABCD"), "kick-0123ABCD");
-        assert_eq!(sample_stem_without_hash("kick-0123abc"), "kick-0123abc");
-        assert_eq!(sample_stem_without_hash("-0123abcd"), "-0123abcd");
+    fn a_sample_file_name_is_made_safe_and_hashed() {
         assert_eq!(
             sample_file_name_with("a/b: c", &"0".repeat(64), "wav", 8),
             "a_b_ c-00000000.wav"
@@ -2755,15 +2736,6 @@ mod tests {
     #[test]
     fn a_lengthened_name_shows_without_its_hash_and_is_not_hashed_twice() {
         let long = format!("kick-{}", "0123abcd".repeat(2));
-        assert_eq!(sample_stem_without_hash(&long), "kick");
-        assert_eq!(
-            sample_stem_without_hash(&format!("kick-{}", "ab".repeat(32))),
-            "kick"
-        );
-        assert_eq!(
-            sample_stem_without_hash("kick-0123abcd0123abc"),
-            "kick-0123abcd0123abc"
-        );
         let hash = "0123abcd".repeat(8);
         // A stem that already carries its 8-digit hash gets the 16-digit one in its place.
         assert_eq!(

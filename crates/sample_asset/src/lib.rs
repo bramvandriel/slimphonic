@@ -6,10 +6,12 @@
 //! [`LoopedSampleSource`] (implementing `resampling::PlaybackSource`
 //! with loop wrapping and crossfades), the zero-crossing search
 //! ([`zero_crossing_near`], [`snap_to_zero_crossing`]), and the Slicer's
-//! [`SliceTable`].
+//! [`SliceTable`], and the project sample file name's `-<hash>` suffix ([`sample_stem_without_hash`]).
 
 use resampling::PlaybackSource;
 
+mod sample_name;
+pub use sample_name::*;
 mod slice_table;
 pub use slice_table::*;
 

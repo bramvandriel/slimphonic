@@ -48,7 +48,7 @@ impl Rig {
                     .map(|e| {
                         let path = e.path();
                         let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
-                        format!("{}.wav", crate::project::sample_stem_without_hash(&stem))
+                        format!("{}.wav", sample_asset::sample_stem_without_hash(&stem))
                     })
                     .collect()
             })
@@ -226,7 +226,7 @@ fn slice_files_are_named_after_the_sample_and_by_their_content() {
     let first = rig.export(&source, SampleEdits::default(), &slices);
     let readable = |path: &Path| {
         let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
-        crate::project::sample_stem_without_hash(&stem).to_string()
+        sample_asset::sample_stem_without_hash(&stem).to_string()
     };
     assert_eq!(readable(&first.files[0].path), "Amen break slice 01");
     assert_eq!(readable(&first.files[1].path), "Amen break slice 02");

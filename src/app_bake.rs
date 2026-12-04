@@ -788,7 +788,7 @@ mod tests {
                 .map(|e| {
                     let path = e.path();
                     let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
-                    let plain = crate::project::sample_stem_without_hash(&stem);
+                    let plain = sample_asset::sample_stem_without_hash(&stem);
                     format!("{plain}.{}", path.extension().unwrap().to_string_lossy())
                 })
                 .collect();

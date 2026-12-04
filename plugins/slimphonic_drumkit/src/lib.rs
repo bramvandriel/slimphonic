@@ -241,11 +241,12 @@ fn load_audio_file(path: &str, end: u32) -> Result<SampleAsset, String> {
     ))
 }
 
-/// The loaded file's stem, a pad's name until the user renames it.
+/// The loaded file's stem without a project sample's `-<hash>`, a pad's name until the user
+/// renames it.
 fn sample_display_name(path: &str) -> String {
     std::path::Path::new(path)
         .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
+        .map(|s| sample_asset::sample_stem_without_hash(&s.to_string_lossy()).to_string())
         .unwrap_or_else(|| path.to_string())
 }
 
@@ -1842,6 +1843,18 @@ mod groovebox_entry_tests {
             kit.get_value(GLUE_PARAM_ID)
         );
         assert_eq!(groovebox.save().expect("state"), state);
+    }
+}
+
+#[cfg(test)]
+mod pad_name_tests {
+    #[test]
+    fn a_pad_named_from_a_project_sample_shows_no_hash() {
+        assert_eq!(
+            super::sample_display_name("/song/samples/kick-1a2b3c4d.wav"),
+            "kick"
+        );
+        assert_eq!(super::sample_display_name("/kits/my-song.wav"), "my-song");
     }
 }
 

@@ -201,7 +201,7 @@ impl Rig {
             .flatten()
             .map(|e| {
                 let stem = e.path().file_stem().unwrap().to_string_lossy().into_owned();
-                format!("{}.wav", crate::project::sample_stem_without_hash(&stem))
+                format!("{}.wav", sample_asset::sample_stem_without_hash(&stem))
             })
             .collect();
         names.sort();

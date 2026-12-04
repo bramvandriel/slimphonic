@@ -2322,7 +2322,7 @@ fn send_to_drum_kit_makes_pads_for_the_active_slices_only() {
                     .unwrap()
                     .to_string_lossy()
                     .into_owned();
-                format!("{}.wav", crate::project::sample_stem_without_hash(&stem))
+                format!("{}.wav", sample_asset::sample_stem_without_hash(&stem))
             })
             .collect();
         files.sort();

@@ -54,7 +54,7 @@ pub(crate) fn sample_display_name(path: &Path) -> String {
     });
     let stem = Path::new(stripped)
         .file_stem()
-        .map(|s| crate::project::sample_stem_without_hash(&s.to_string_lossy()).to_string())
+        .map(|s| sample_asset::sample_stem_without_hash(&s.to_string_lossy()).to_string())
         .unwrap_or_default();
     if stem.trim().is_empty() {
         path.file_stem()

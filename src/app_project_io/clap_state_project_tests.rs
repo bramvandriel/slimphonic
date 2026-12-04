@@ -384,7 +384,9 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
         let names = reopened.tracks[0].track.note_names_cached();
         assert_eq!(
             crate::midi_clip::note_name_override(36, &names),
-            copy.file_stem().map(|s| s.to_string_lossy()).as_deref()
+            copy.file_stem()
+                .map(|s| sample_asset::sample_stem_without_hash(&s.to_string_lossy()).to_string())
+                .as_deref()
         );
         assert!(pad_energy(&reopened, 0, 36) > 1.0, "pad 1 plays its sample");
         assert_eq!(pad_energy(&reopened, 0, 38), 0.0, "pad 3 holds nothing");

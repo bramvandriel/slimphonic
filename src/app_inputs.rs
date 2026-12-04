@@ -2255,7 +2255,7 @@ fn finished_take_exists(samples: &std::path::Path, name: &str) -> bool {
                 && file
                     .file_stem()
                     .and_then(|s| s.to_str())
-                    .is_some_and(|s| crate::project::sample_stem_without_hash(s) == stem)
+                    .is_some_and(|s| sample_asset::sample_stem_without_hash(s) == stem)
         })
 }
 
