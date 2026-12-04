@@ -127,7 +127,7 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   frames (both read after the first playing block; `master_path_latency`
   is what `compute_latency_compensation_into` returns, stored per block),
   writes the range and the tail (`TailMode`) to a temporary float WAV,
-  and watches the cancel flag. Stems ride the same pass: `render_tracks`
+  and watches the cancel flag. The master sum skips an edge whose gain is exactly 0 (the sidechain-only cable, a Reference track's cable: a NaN there would otherwise be NaN x 0 in the mix; bit-identical for finite input), and a Reference track's output stage is unity (`TrackHandle::set_unity_output`, staged from the kind each frame: no fader ramp, no output pan law), so its tap, `output` and meters carry one level. Stems ride the same pass: `render_tracks`
   copies each stem track's post-fader block, after its compensation
   delay, into a preallocated `StemTaps` buffer (in `RenderMode`, the
   callback only `try_lock`s it); the sink writes one temp file per stem,

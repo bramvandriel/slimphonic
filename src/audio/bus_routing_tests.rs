@@ -754,6 +754,7 @@ mod note_log_tests;
 mod note_timing_tests;
 mod own_track_notes_tests;
 mod realtime_safety_tests;
+mod reference_tests;
 mod render_tests;
 mod reset_tests;
 mod routing_tests;

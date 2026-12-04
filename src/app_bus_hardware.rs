@@ -445,6 +445,17 @@ impl Track {
         })
     }
 
+    /// The cable a Reference track has: to Master at gain 0 (a sidechain-only cable, so it
+    /// takes part in latency compensation and in a Master slot's sidechain pick but adds
+    /// nothing to the mix). Computed, never stored in `route_targets`, so no route edit can
+    /// touch it; the Mixer draws it without eraser or gain.
+    pub(crate) fn reference_edge(&self) -> Option<crate::RouteEdge> {
+        self.kind.is_outside_mix().then_some(crate::RouteEdge {
+            target: crate::RouteTarget::Master,
+            gain: 0.0,
+        })
+    }
+
     /// Whether the MIDI device claims of this track route live events to it: not while an
     /// unmuted MIDI take track plays its clips instead of the live port.
     pub(crate) fn hears_its_claims(&self) -> bool {

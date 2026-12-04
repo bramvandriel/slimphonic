@@ -2817,6 +2817,17 @@ mod tests {
     }
 
     #[test]
+    fn the_stems_list_leaves_a_reference_unchecked() {
+        let mut app = mixed_tracks_app();
+        let reference = app.add_track(crate::InstrumentKind::Reference);
+        let id = app.tracks[reference].id;
+        let picks = app.stem_picks();
+        let pick = picks.iter().find(|p| p.track_id == id).expect("listed");
+        assert!(!pick.checked && !pick.routed_to_master);
+        assert!(!pick.muted);
+    }
+
+    #[test]
     fn export_is_disabled_with_a_reason_while_the_stem_checklist_is_empty() {
         let app = mixed_tracks_app();
         let mut info = info();

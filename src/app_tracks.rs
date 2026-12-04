@@ -1810,13 +1810,20 @@ impl SlimphonicApp {
             if let Some(track) = self.tracks.get_mut(idx) {
                 track.kind = TrackKind::Bus;
             }
-        } else if kind == InstrumentKind::Sample || kind == InstrumentKind::Recording {
+        } else if matches!(
+            kind,
+            InstrumentKind::Sample | InstrumentKind::Recording | InstrumentKind::Reference
+        ) {
             if let Some(track) = self.tracks.get_mut(idx) {
-                track.kind = if kind == InstrumentKind::Recording {
-                    TrackKind::Recording
-                } else {
-                    TrackKind::Sample
+                track.kind = match kind {
+                    InstrumentKind::Recording => TrackKind::Recording,
+                    InstrumentKind::Reference => TrackKind::Reference,
+                    _ => TrackKind::Sample,
                 };
+                // Its one cable is computed (`Track::reference_edge`), never stored.
+                if track.kind.is_outside_mix() {
+                    track.route_targets.clear();
+                }
             }
             // The clip player plays what gets placed; the slot stays empty.
         } else {
@@ -2596,6 +2603,8 @@ impl SlimphonicApp {
                 .routes
                 .iter()
                 .find(|e| e.target == RouteTarget::Master)
+                .copied()
+                .or_else(|| track.reference_edge())
                 .filter(|_| !sends_to_hardware);
             let to_tracks: Vec<(Arc<audio::TrackHandle>, f32)> = resolved
                 .routes
@@ -2612,6 +2621,7 @@ impl SlimphonicApp {
                         .map(|t| (t.track.clone(), e.gain)),
                 })
                 .collect();
+            track.track.set_unity_output(track.kind.is_outside_mix());
             track.track.set_routes_to_master(master_edge.is_some());
             track
                 .track

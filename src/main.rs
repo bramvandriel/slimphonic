@@ -620,6 +620,8 @@ enum InstrumentKind {
     /// workflow -- see `TrackKind::Recording`/`TrackKind::supports_
     /// sample_clips`.
     Recording,
+    /// A reference track (`TrackKind::Reference`): a song to compare the mix against.
+    Reference,
 }
 
 impl InstrumentKind {
@@ -636,6 +638,9 @@ impl InstrumentKind {
             InstrumentKind::Recording => unreachable!(
                 "Recording has no bundled plugin -- callers must special-case it before calling this"
             ),
+            InstrumentKind::Reference => unreachable!(
+                "Reference has no bundled plugin -- callers must special-case it before calling this"
+            ),
         };
         plugin_source::PluginSource::clap(&path, id)
     }
@@ -646,6 +651,7 @@ impl InstrumentKind {
             InstrumentKind::Bus => "Bus (no instrument)",
             InstrumentKind::Sample => "Samples track",
             InstrumentKind::Recording => "Recording track",
+            InstrumentKind::Reference => "Reference track",
         }
     }
     /// The short name a track gets when named after this kind.
@@ -653,6 +659,7 @@ impl InstrumentKind {
         match self {
             InstrumentKind::Bus => "Bus",
             InstrumentKind::Sample => "Samples",
+            InstrumentKind::Reference => "Reference",
             // An unconnected Recording track's default name; a connected
             // input renames it to "<icon> <input name>" instead
             // (`app_inputs::connect_track_input`).
@@ -819,6 +826,9 @@ enum TrackKind {
     /// Notes only: MIDI clips, piano roll, keys and recording, no instrument, no audio, no
     /// knobs, no effects. A hardware Bus's MIDI child today; not offered in the Add menu yet.
     Midi,
+    /// A finished song to compare the mix against (plan `20261203.ReferenceTrack`): plays sample
+    /// clips like a Sample track, with Gain and Pan, but is outside the mix (`is_outside_mix`).
+    Reference,
 }
 
 impl TrackKind {
@@ -832,6 +842,7 @@ impl TrackKind {
             TrackKind::Automation => "automation",
             TrackKind::Group => "group",
             TrackKind::Midi => "midi",
+            TrackKind::Reference => "reference",
         }
     }
     /// Inverse of `as_project_str`; `None` for a tag this build doesn't
@@ -845,6 +856,7 @@ impl TrackKind {
             "automation" => Some(TrackKind::Automation),
             "group" => Some(TrackKind::Group),
             "midi" => Some(TrackKind::Midi),
+            "reference" => Some(TrackKind::Reference),
             _ => None,
         }
     }
@@ -858,7 +870,32 @@ impl TrackKind {
     /// functionality that's written against this predicate covers
     /// Recording for free.
     fn supports_sample_clips(self) -> bool {
-        matches!(self, TrackKind::Sample | TrackKind::Recording)
+        matches!(
+            self,
+            TrackKind::Sample | TrackKind::Recording | TrackKind::Reference
+        )
+    }
+
+    /// Whether the kind plays beside the song, not in it: its level never reaches Master (its one
+    /// cable is computed at gain 0, `Track::reference_edge`), it takes no Mute or Solo and stays
+    /// out of Solo's reckoning, its output stage is unity, and it is left out of stems.
+    pub(crate) fn is_outside_mix(self) -> bool {
+        self == TrackKind::Reference
+    }
+
+    /// Whether a cable, a send or a membership can point at a track of this kind: a Group takes
+    /// it as a child, a track as a route target, an effect as a sidechain source's destination.
+    /// False for a Reference, whose audio goes nowhere but Master's sidechain and the A/B.
+    pub(crate) fn is_target(self) -> bool {
+        !self.is_outside_mix()
+    }
+
+    /// Whether Freeze and Bake apply: the kinds with a signal of their own that joins the mix.
+    pub(crate) fn can_render_into_a_file(self) -> bool {
+        matches!(
+            self,
+            TrackKind::Instrument | TrackKind::Sample | TrackKind::Recording
+        )
     }
 
     /// Whether this kind sounds MIDI itself: the kinds a MIDI destination answers with
@@ -916,21 +953,25 @@ impl TrackKind {
     /// (`Track::is_take_track`, `Track::is_send_track`; the
     /// hierarchy rules narrow to the one the Bus's signal wants); Recording and
     /// Automation tracks hold nothing. Nothing accepts a Group, which is how a
-    /// Group stays at depth 0.
+    /// Group stays at depth 0. A Reference is no child of anything (`is_target`).
     pub(crate) fn accepts_child(self, child: TrackKind) -> bool {
         match self {
-            TrackKind::Group => child != TrackKind::Group,
+            TrackKind::Group => child != TrackKind::Group && child.is_target(),
             TrackKind::Instrument | TrackKind::Sample => child == TrackKind::Automation,
             TrackKind::Bus => matches!(
                 child,
                 TrackKind::Automation | TrackKind::Recording | TrackKind::Midi
             ),
-            TrackKind::Recording | TrackKind::Automation | TrackKind::Midi => false,
+            TrackKind::Recording
+            | TrackKind::Automation
+            | TrackKind::Midi
+            | TrackKind::Reference => false,
         }
     }
 
     /// Whether every child of this kind is a Linked Automation Track,
-    /// bound to automating this track's own parameters only.
+    /// bound to automating this track's own parameters only. False for a Reference: no child
+    /// (its Gain is still automated from a free lane).
     pub(crate) fn links_children(self) -> bool {
         matches!(
             self,
@@ -1184,10 +1225,12 @@ impl Track {
             .is_some_and(|f| f.tap == audio::TapPoint::Wet)
     }
 
-    /// Whether the header draws the Input gain / Input pan knobs: an Instrument, a Recording
+    /// Whether the header draws the Input gain / Input pan knobs: an Instrument, a Reference
+    /// (its Gain and Pan, the only level it has), a Recording
     /// track with a bound input, a Bus standing for a hardware audio Input.
     pub(crate) fn shows_input_knobs(&self) -> bool {
         self.kind == TrackKind::Instrument
+            || self.kind == TrackKind::Reference
             || (self.accepts_audio_input()
                 && (self.kind == TrackKind::Bus || self.audio_input.is_some()))
     }
@@ -1198,7 +1241,7 @@ impl Track {
     pub(crate) fn has_input_knobs(&self) -> bool {
         matches!(
             self.kind,
-            TrackKind::Instrument | TrackKind::Bus | TrackKind::Recording
+            TrackKind::Instrument | TrackKind::Bus | TrackKind::Recording | TrackKind::Reference
         )
     }
 

@@ -354,6 +354,20 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
                     target: to,
                     why: missing(to),
                 }),
+                // A Reference takes no cable (`TrackKind::is_target`).
+                RouteTarget::Track(to)
+                    if model
+                        .tracks
+                        .iter()
+                        .any(|x| x.id == to && !x.kind.is_target()) =>
+                {
+                    unresolved.push(Unresolved {
+                        owner: RouteTarget::Track(t.id),
+                        what: Reference::Route,
+                        target: to,
+                        why: Why::NotAllowed("a reference track takes no cable"),
+                    })
+                }
                 RouteTarget::Track(to) => edges.push(Edge::new(t.id, to, Slot::Route(i, k))),
                 RouteTarget::Master => {}
             }
@@ -423,7 +437,14 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
         for (k, e) in t.routes.iter().enumerate() {
             let in_effect = match e.target {
                 RouteTarget::Master => true,
-                RouteTarget::Track(to) => exists(to) && !cut_routes.contains(&(i, k)),
+                RouteTarget::Track(to) => {
+                    exists(to)
+                        && !cut_routes.contains(&(i, k))
+                        && !model
+                            .tracks
+                            .iter()
+                            .any(|x| x.id == to && !x.kind.is_target())
+                }
             };
             if in_effect {
                 routes.push(*e);

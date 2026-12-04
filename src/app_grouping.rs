@@ -115,7 +115,9 @@ impl SlimphonicApp {
     pub(crate) fn refusal_message(&self, refusal: Refusal) -> String {
         match refusal {
             Refusal::ParentRefuses { child, parent } => {
-                let reason = if self.kind_of(child) == Some(TrackKind::Group) {
+                let reason = if self.kind_of(child).is_some_and(|k| !k.is_target()) {
+                    "a reference track is outside the mix"
+                } else if self.kind_of(child) == Some(TrackKind::Group) {
                     "a Group can't go into another track"
                 } else if self.kind_of(parent).is_some_and(TrackKind::links_children) {
                     "only a free Automation track can be linked to it"
@@ -136,6 +138,10 @@ impl SlimphonicApp {
             ),
             Refusal::HasParent { track } => format!(
                 "Can't group '{}': only top-level tracks can be grouped.",
+                self.name_of(track)
+            ),
+            Refusal::NotGroupable { track } => format!(
+                "Can't group '{}': a reference track is outside the mix.",
                 self.name_of(track)
             ),
             Refusal::IsAGroup { track } => format!(

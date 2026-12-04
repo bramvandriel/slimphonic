@@ -1403,13 +1403,15 @@ fn the_add_menu_offers_no_midi_track() {
         InstrumentKind::Bus,
         InstrumentKind::Sample,
         InstrumentKind::Recording,
+        InstrumentKind::Reference,
     ] {
         match kind {
             InstrumentKind::Sampler
             | InstrumentKind::TriadicSynth
             | InstrumentKind::Bus
             | InstrumentKind::Sample
-            | InstrumentKind::Recording => {}
+            | InstrumentKind::Recording
+            | InstrumentKind::Reference => {}
         }
         let idx = app.add_track(kind);
         assert_ne!(app.tracks[idx].kind, TrackKind::Midi);

@@ -736,3 +736,192 @@ fn a_bundled_plugin_loads_under_its_shown_name_as_effect_and_as_instrument() {
         assert_eq!(app.tracks[at].name, "Delay");
     });
 }
+
+fn app_with_reference() -> (SlimphonicApp, usize, usize) {
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let song = app.add_track(InstrumentKind::Sampler);
+    let reference = app.add_track(InstrumentKind::Reference);
+    (app, song, reference)
+}
+
+#[test]
+fn a_reference_plays_sample_clips() {
+    let (mut app, _, reference) = app_with_reference();
+    assert!(app.tracks[reference].kind.supports_sample_clips());
+    let path =
+        crate::app_samples::sample_clip_instance_tests::temp_wav("reference_clip", 44100, 4410);
+    app.create_sample_instance(reference, &path, 0.0);
+    std::fs::remove_file(&path).ok();
+    assert_eq!(app.tracks[reference].sample_instances.len(), 1);
+}
+
+#[test]
+fn a_reference_is_not_a_route_target() {
+    let (mut app, song, reference) = app_with_reference();
+    let (song_id, reference_id) = (app.tracks[song].id, app.tracks[reference].id);
+    assert!(!TrackKind::Reference.is_target());
+    assert!(!app.connect_route(song_id, RouteTarget::Track(reference_id), 100.0));
+    assert!(!app.connect_route(song_id, RouteTarget::Track(reference_id), 0.0));
+    // A hand-edited cable into one is not in effect.
+    app.tracks[song].route_targets.push(RouteEdge {
+        target: RouteTarget::Track(reference_id),
+        gain: 100.0,
+    });
+    assert!(app
+        .routing_view()
+        .routes_of(song_id)
+        .iter()
+        .all(|e| e.target != RouteTarget::Track(reference_id)));
+}
+
+#[test]
+fn a_reference_is_not_groupable() {
+    let (mut app, _, reference) = app_with_reference();
+    assert!(!TrackKind::Group.accepts_child(TrackKind::Reference));
+    for parent in [
+        TrackKind::Instrument,
+        TrackKind::Sample,
+        TrackKind::Bus,
+        TrackKind::Reference,
+    ] {
+        assert!(!parent.accepts_child(TrackKind::Reference));
+        assert!(!TrackKind::Reference.accepts_child(parent));
+    }
+    let id = app.tracks[reference].id;
+    assert_eq!(app.group_tracks(&[id]), None);
+    assert!(app.tracks.iter().all(|t| t.kind != TrackKind::Group));
+}
+
+#[test]
+fn a_reference_cannot_be_frozen_or_baked() {
+    let (mut app, _, reference) = app_with_reference();
+    let id = app.tracks[reference].id;
+    assert!(!crate::app_freeze::can_freeze(TrackKind::Reference));
+    app.begin_freeze(&[id], crate::audio::TapPoint::Dry);
+    assert!(!app.freeze.is_running());
+    app.begin_bake(&[id], crate::audio::TapPoint::Wet);
+    assert!(!app.freeze.is_running());
+    assert!(app
+        .status
+        .text()
+        .unwrap_or_default()
+        .contains("can't be baked"));
+}
+
+#[test]
+fn a_reference_has_gain_and_pan_as_its_input_stage() {
+    let (app, song, reference) = app_with_reference();
+    assert!(app.tracks[reference].shows_input_knobs());
+    assert!(app.tracks[reference].has_input_knobs());
+    assert!(app.tracks[song].shows_input_knobs());
+    assert!(!app.tracks[reference].kind.links_children());
+}
+
+#[test]
+fn a_new_reference_has_no_stored_cable_and_a_computed_one_to_master_at_gain_zero() {
+    let (app, song, reference) = app_with_reference();
+    let reference = &app.tracks[reference];
+    assert!(reference.route_targets.is_empty(), "nothing stored");
+    let edge = reference.reference_edge().expect("a computed cable");
+    assert_eq!((edge.target, edge.gain), (RouteTarget::Master, 0.0));
+    assert!(app.tracks[song].reference_edge().is_none());
+    app.stage_routes();
+    let (to, master, gain) = reference.track.staged_edges();
+    assert_eq!(
+        (to.len(), master, gain),
+        (0, true, 0.0),
+        "the engine is staged with it"
+    );
+}
+
+#[test]
+fn adding_deleting_and_renaming_a_reference_are_undone_and_redone() {
+    let (mut app, _, reference) = app_with_reference();
+    let id = app.tracks[reference].id;
+    assert_eq!(app.tracks[reference].name, "Reference");
+    app.rename_tracks(&[reference], "Their master");
+    assert_eq!(app.tracks[reference].name, "Their master");
+    app.undo();
+    assert_eq!(app.tracks[reference].name, "Reference");
+    app.redo();
+    assert_eq!(app.tracks[reference].name, "Their master");
+
+    app.remove_track(reference);
+    assert!(app.tracks.iter().all(|t| t.id != id));
+    app.undo();
+    let back = app.tracks.iter().find(|t| t.id == id).expect("restored");
+    assert_eq!(back.kind, TrackKind::Reference);
+    assert!(back.route_targets.is_empty(), "still no stored cable");
+    app.redo();
+    assert!(app.tracks.iter().all(|t| t.id != id));
+    // The deletion, the rename, then the add.
+    for _ in 0..3 {
+        app.undo();
+    }
+    assert!(
+        app.tracks.iter().all(|t| t.kind != TrackKind::Reference),
+        "the add is undone"
+    );
+    app.redo();
+    assert!(app.tracks.iter().any(|t| t.kind == TrackKind::Reference));
+}
+
+#[test]
+fn clip_edits_on_a_reference_are_undone_and_redone() {
+    let (mut app, _, reference) = app_with_reference();
+    let path =
+        crate::app_samples::sample_clip_instance_tests::temp_wav("reference_undo", 44100, 4410);
+    app.create_sample_instance(reference, &path, 0.0);
+    std::fs::remove_file(&path).ok();
+    assert_eq!(app.tracks[reference].sample_instances.len(), 1);
+    app.undo();
+    assert!(app.tracks[reference].sample_instances.is_empty());
+    app.redo();
+    assert_eq!(app.tracks[reference].sample_instances.len(), 1);
+}
+
+#[test]
+fn solo_elsewhere_does_not_silence_a_reference_and_a_reference_is_never_soloed() {
+    let (mut app, song, reference) = app_with_reference();
+    let other = app.add_track(InstrumentKind::Sampler);
+    app.tracks[song].solo = true;
+    app.recompute_daw_mutes();
+    assert!(
+        !app.tracks[reference].effective_muted(),
+        "a Solo elsewhere leaves it audible"
+    );
+    assert!(
+        app.tracks[other].daw_muted,
+        "regular tracks behave as before"
+    );
+
+    // A reference never counts as soloed, even if a file says so.
+    app.tracks[song].solo = false;
+    app.tracks[reference].solo = true;
+    app.recompute_daw_mutes();
+    assert!(!app.tracks[other].daw_muted && !app.tracks[song].daw_muted);
+}
+
+#[test]
+fn the_reference_cable_cannot_be_erased_repointed_or_given_a_gain_and_no_second_cable_or_send_can_be_added(
+) {
+    let (mut app, song, reference) = app_with_reference();
+    let (song_id, id) = (app.tracks[song].id, app.tracks[reference].id);
+    app.erase_route(id, RouteTarget::Master);
+    assert!(!app.remove_route(id, RouteTarget::Master));
+    assert!(
+        !app.connect_route(id, RouteTarget::Master, 100.0),
+        "no second cable"
+    );
+    assert!(
+        !app.connect_route(id, RouteTarget::Track(song_id), 0.0),
+        "no send"
+    );
+    assert!(!app.connect_route(id, RouteTarget::Track(song_id), 100.0));
+    app.draw_rope(id, RouteTarget::Track(song_id), 100.0);
+    assert!(app.tracks[reference].route_targets.is_empty());
+    assert_eq!(
+        app.tracks[reference].reference_edge().map(|e| e.gain),
+        Some(0.0)
+    );
+}

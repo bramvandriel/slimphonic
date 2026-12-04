@@ -187,6 +187,8 @@ pub(crate) enum Refusal {
     HasParent { track: u64 },
     /// A Group can't be grouped.
     IsAGroup { track: u64 },
+    /// A track no Group takes (`TrackKind::is_target`: a Reference) can't be grouped.
+    NotGroupable { track: u64 },
 }
 
 /// A copy of a node with an edit applied, for checking the result before
@@ -378,6 +380,8 @@ pub(crate) fn group_refusal<T: HierarchyNode>(nodes: &[T], ids: &[u64]) -> Optio
         let node = find(nodes, id)?;
         if node.node_kind() == TrackKind::Group {
             Some(Refusal::IsAGroup { track: id })
+        } else if !node.node_kind().is_target() {
+            Some(Refusal::NotGroupable { track: id })
         } else if node.parent_id().is_some() {
             Some(Refusal::HasParent { track: id })
         } else {

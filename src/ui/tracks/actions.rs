@@ -456,6 +456,9 @@ impl SlimphonicApp {
                 PickedInstrument::Recording => {
                     self.add_track(InstrumentKind::Recording);
                 }
+                PickedInstrument::Reference => {
+                    self.add_track(InstrumentKind::Reference);
+                }
                 PickedInstrument::EmptyInstrument => {
                     self.add_empty_instrument_track();
                 }
@@ -487,6 +490,7 @@ impl SlimphonicApp {
                 PickedInstrument::Bus
                 | PickedInstrument::Sample
                 | PickedInstrument::Recording
+                | PickedInstrument::Reference
                 | PickedInstrument::EmptyInstrument
                 | PickedInstrument::Automation
                 | PickedInstrument::Group => {}

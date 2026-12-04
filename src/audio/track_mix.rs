@@ -195,7 +195,12 @@ pub(super) fn render_tracks(
                 Some(stem) => (track.id() == stem).then_some(1.0),
                 None => direct_to_master[i].then_some(direct_to_master_gain[i]),
             };
-            if let (Some(edge_gain), true) = (into_master, out.len() == output.len()) {
+            // A 0-gain edge adds nothing, so skip it: `x * 0.0` is NaN for a NaN or infinite
+            // sample (a Reference track's plugin must never reach the mix). Bit-identical
+            // for finite input; one compare per edge per block.
+            if let (Some(edge_gain), true) =
+                (into_master.filter(|&g| g != 0.0), out.len() == output.len())
+            {
                 for (frame, &master_g) in master_gain_curve.iter().enumerate() {
                     let g = master_g * edge_gain;
                     let base = frame * out_channels;
@@ -1161,36 +1166,40 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
 
     // Fader/pan, applied once to the whole strip, ramped (see
     // `ramp_gain`).
-    let out_gain = track.volume_control.delivered_value(ctx.block_serial) / 100.0;
-    if out_channels >= 2 {
-        let (pan_l, pan_r) = pan_law(track.pan_control.delivered_value(ctx.block_serial) / 100.0);
-        let gain_l = out_gain * pan_l;
-        let gain_r = out_gain * pan_r;
-        let ended_l = ramp_gain(
-            track_scratch,
-            0,
-            out_channels,
-            load_f32(&track.last_gain_l_bits),
-            gain_l,
-        );
-        let ended_r = ramp_gain(
-            track_scratch,
-            1,
-            out_channels,
-            load_f32(&track.last_gain_r_bits),
-            gain_r,
-        );
-        store_f32(&track.last_gain_l_bits, ended_l);
-        store_f32(&track.last_gain_r_bits, ended_r);
-    } else {
-        let ended = ramp_gain(
-            track_scratch,
-            0,
-            1,
-            load_f32(&track.last_gain_l_bits),
-            out_gain,
-        );
-        store_f32(&track.last_gain_l_bits, ended);
+    // A Reference track's output stage is unity: its tap, output and meters carry one level.
+    if !track.unity_output() {
+        let out_gain = track.volume_control.delivered_value(ctx.block_serial) / 100.0;
+        if out_channels >= 2 {
+            let (pan_l, pan_r) =
+                pan_law(track.pan_control.delivered_value(ctx.block_serial) / 100.0);
+            let gain_l = out_gain * pan_l;
+            let gain_r = out_gain * pan_r;
+            let ended_l = ramp_gain(
+                track_scratch,
+                0,
+                out_channels,
+                load_f32(&track.last_gain_l_bits),
+                gain_l,
+            );
+            let ended_r = ramp_gain(
+                track_scratch,
+                1,
+                out_channels,
+                load_f32(&track.last_gain_r_bits),
+                gain_r,
+            );
+            store_f32(&track.last_gain_l_bits, ended_l);
+            store_f32(&track.last_gain_r_bits, ended_r);
+        } else {
+            let ended = ramp_gain(
+                track_scratch,
+                0,
+                1,
+                load_f32(&track.last_gain_l_bits),
+                out_gain,
+            );
+            store_f32(&track.last_gain_l_bits, ended);
+        }
     }
 
     // Plugin-delay compensation: delay this track's final output by

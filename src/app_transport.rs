@@ -110,7 +110,8 @@ impl SlimphonicApp {
                     .filter_map(find)
                     .filter(|g| g.kind == TrackKind::Group)
             };
-            let any_solo = tracks.iter().any(|t| t.solo);
+            // A Reference is outside the mix: never soloed, never silenced by a Solo.
+            let any_solo = tracks.iter().any(|t| t.solo && !t.kind.is_outside_mix());
             tracks
                 .iter()
                 .map(|t| {
@@ -122,7 +123,7 @@ impl SlimphonicApp {
                                 .into_iter()
                                 .filter_map(find)
                                 .any(|m| m.solo));
-                    group_muted || (any_solo && !soloed)
+                    !t.kind.is_outside_mix() && (group_muted || (any_solo && !soloed))
                 })
                 .collect()
         };

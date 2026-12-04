@@ -745,3 +745,82 @@ fn a_loaded_slot_with_no_pick_never_listens_to_a_silent_sidechain() {
         }
     });
 }
+
+#[test]
+fn a_master_slot_can_pick_a_reference_as_its_sidechain_source() {
+    let mut app = new_app();
+    let song = app.add_track(InstrumentKind::Sampler);
+    let reference = app.add_track(InstrumentKind::Reference);
+    app.add_effect_to_chain(&app.tracks[song].track.clone().effects, &gate());
+    let slot = app.tracks[song].track.effects.snapshot()[0].clone();
+    let reference_id = id(&app, reference);
+
+    assert!(
+        app.routes_between(reference_id, RouteTarget::Master),
+        "the computed cable"
+    );
+    app.add_slot_route(SIDECHAIN, &slot, RouteTarget::Master, reference_id);
+    assert_eq!(slot.chosen(SIDECHAIN), Some(reference_id));
+    assert!(
+        app.tracks[reference].route_targets.is_empty(),
+        "no cable was stored for it"
+    );
+    // A track's own slot does not take a reference: no cable can end there.
+    slot.set_live(SIDECHAIN, None);
+    let own = RouteTarget::Track(id(&app, song));
+    app.add_slot_route(SIDECHAIN, &slot, own, reference_id);
+    assert_eq!(slot.chosen(SIDECHAIN), None);
+}
+
+#[test]
+fn a_reference_round_trips_through_save_and_reopen() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = test_tmp::TestDir::new("reference_round_trip");
+        let mut app = new_app();
+        app.add_track(InstrumentKind::Sampler);
+        let reference = app.add_track(InstrumentKind::Reference);
+        app.tracks[reference].track.set_input_gain(80.0);
+        let reference_id = id(&app, reference);
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
+
+        let json = std::fs::read_to_string(dir.join("project.json")).unwrap_or_default();
+        let back = open_in(&dir);
+        let at = back
+            .tracks
+            .iter()
+            .position(|t| t.id == reference_id)
+            .expect("reopened");
+        assert_eq!(back.tracks[at].kind, crate::TrackKind::Reference, "{json}");
+        assert!(back.tracks[at].route_targets.is_empty());
+        assert_eq!(back.tracks[at].track.input_gain(), 80.0);
+        back.stage_routes();
+        let (_, master, gain) = back.tracks[at].track.staged_edges();
+        assert_eq!((master, gain), (true, 0.0));
+        for mut app in [app, back] {
+            app.graceful_shutdown_plugins();
+        }
+    });
+}
+
+#[test]
+fn stored_cables_on_a_reference_are_dropped_on_load_with_one_warning() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = test_tmp::TestDir::new("reference_stored_cable");
+        let mut app = new_app();
+        let reference = app.add_track(InstrumentKind::Reference);
+        app.tracks[reference].route_targets.push(master_at(100.0));
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        let back = open_in(&dir);
+        assert!(back.tracks[reference].route_targets.is_empty());
+        let text = back.status.text().unwrap_or_default();
+        assert_eq!(
+            text.matches("a reference track has no stored cables")
+                .count(),
+            1,
+            "{text}"
+        );
+        for mut app in [app, back] {
+            app.graceful_shutdown_plugins();
+        }
+    });
+}

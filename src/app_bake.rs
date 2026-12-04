@@ -287,6 +287,7 @@ impl SlimphonicApp {
             let may_bake = match track.kind {
                 TrackKind::Instrument => true,
                 TrackKind::Sample | TrackKind::Recording => tap == TapPoint::Wet,
+                // A Reference (`!can_render_into_a_file`) is outside the mix: nothing to bake.
                 _ => false,
             };
             if may_bake {

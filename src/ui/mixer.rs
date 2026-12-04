@@ -204,7 +204,7 @@ fn out_cable_colour(
         let connected = hardware_ropes.iter().any(|&(out, _)| out == track.id);
         return connected.then_some(HARDWARE_ROPE_GREY);
     }
-    let connected = routed || track.take_feed_edge().is_some();
+    let connected = routed || track.take_feed_edge().is_some() || track.reference_edge().is_some();
     connected.then(|| track_color(track))
 }
 
@@ -1424,9 +1424,13 @@ impl SlimphonicApp {
                 edges
             };
             // A take track's rope to its Bus shows while either is selected, and has no eraser.
-            let feed = track.take_feed_edge().map(|e| e.target);
+            let feed = track
+                .take_feed_edge()
+                .or(track.reference_edge())
+                .map(|e| e.target);
             if focus_id == Some(track.id) || (focus_id.is_some() && focus_id == track.linked_to) {
                 edges.extend(track.take_feed_edge());
+                edges.extend(track.reference_edge());
             }
             if let Some(from) = frame
                 .track_endpoint_positions
@@ -1771,28 +1775,31 @@ fn draw_mixer_row(
         egui::Sense::click(),
     );
     row_frame(ui, strip_height, |ui| {
-        let knob = strip_param_knob(
-            ui,
-            egui::Id::new(("mixer_pan", i)),
-            &parameters::track_pan(track),
-            &track.track.pan_control,
-            KnobSize::L,
-            Some((pan_vu_fill, pan_vu_clipping)),
-        );
-        frame
-            .knob_steps
-            .extend(knob.step(crate::app_undo::KnobTarget::StripPan(track.id)));
-        let knob = strip_param_knob(
-            ui,
-            egui::Id::new(("mixer_vol", i)),
-            &parameters::track_volume(track),
-            &track.track.volume_control,
-            KnobSize::L,
-            Some((vol_vu_fill, vol_vu_clipping)),
-        );
-        frame
-            .knob_steps
-            .extend(knob.step(crate::app_undo::KnobTarget::StripVolume(track.id)));
+        // A Reference has no output stage: no fader, no output pan.
+        if !track.kind.is_outside_mix() {
+            let knob = strip_param_knob(
+                ui,
+                egui::Id::new(("mixer_pan", i)),
+                &parameters::track_pan(track),
+                &track.track.pan_control,
+                KnobSize::L,
+                Some((pan_vu_fill, pan_vu_clipping)),
+            );
+            frame
+                .knob_steps
+                .extend(knob.step(crate::app_undo::KnobTarget::StripPan(track.id)));
+            let knob = strip_param_knob(
+                ui,
+                egui::Id::new(("mixer_vol", i)),
+                &parameters::track_volume(track),
+                &track.track.volume_control,
+                KnobSize::L,
+                Some((vol_vu_fill, vol_vu_clipping)),
+            );
+            frame
+                .knob_steps
+                .extend(knob.step(crate::app_undo::KnobTarget::StripVolume(track.id)));
+        }
 
         let already_pulling = frame.dragging_source_id == Some(track.id);
         let gain_before = endpoint_value;

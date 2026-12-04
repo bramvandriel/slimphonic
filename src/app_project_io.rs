@@ -1894,6 +1894,16 @@ impl SlimphonicApp {
                     ),
                 })
                 .collect();
+            // A Reference's one cable is computed (`Track::reference_edge`): stored ones are
+            // not read.
+            if self.tracks[idx].kind.is_outside_mix() && !self.tracks[idx].route_targets.is_empty()
+            {
+                warnings.push(format!(
+                    "track \"{}\": a reference track has no stored cables, dropped",
+                    self.tracks[idx].name
+                ));
+                self.tracks[idx].route_targets.clear();
+            }
 
             if let Some(handle) = self.tracks.get(idx).map(|t| t.track.clone()) {
                 for chain in handle.effect_chains() {

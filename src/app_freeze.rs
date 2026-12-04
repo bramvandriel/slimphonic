@@ -50,13 +50,10 @@ pub(crate) enum FreezeAction {
     BakeWithEffects,
 }
 
-/// Instrument, Sample and Recording tracks can be frozen; Bus, Group,
+/// Instrument, Sample and Recording tracks can be frozen; Bus, Group, Reference,
 /// Automation and Midi tracks have no signal of their own to render.
 pub(crate) fn can_freeze(kind: TrackKind) -> bool {
-    matches!(
-        kind,
-        TrackKind::Instrument | TrackKind::Sample | TrackKind::Recording
-    )
+    kind.can_render_into_a_file()
 }
 
 /// The Status bar line for an edit a frozen track refuses.

@@ -70,6 +70,8 @@ pub(super) enum PickedInstrument {
     Group,
     Sample,
     Recording,
+    /// A reference track (`TrackKind::Reference`).
+    Reference,
     Automation,
     /// A bare Instrument track named "(empty)"; the user picks a plugin
     /// from its name button afterwards.
@@ -204,7 +206,7 @@ pub(super) fn armed_pulse_fraction(
 /// Whether this kind's row draws Mute/Solo or reserves the width;
 /// Automation makes no sound of its own.
 pub(super) fn track_shows_mute_solo(kind: crate::TrackKind) -> bool {
-    kind != crate::TrackKind::Automation
+    kind != crate::TrackKind::Automation && !kind.is_outside_mix()
 }
 
 /// Why the track's instrument is not playing, for its name pill's ⚠ and hover: missing, or

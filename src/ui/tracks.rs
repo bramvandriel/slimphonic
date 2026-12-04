@@ -848,6 +848,16 @@ impl SlimphonicApp {
                                 {
                                     actions.new_track_slot = Some(PickedInstrument::Group);
                                 }
+                                if ui
+                                    // not a pill: menu entry
+                                    .button("+ Reference track")
+                                    .on_hover_text(
+                                        "A finished song to compare your mix against: outside the mix",
+                                    )
+                                    .clicked()
+                                {
+                                    actions.new_track_slot = Some(PickedInstrument::Reference);
+                                }
                             });
                         });
 

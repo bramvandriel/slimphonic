@@ -335,6 +335,9 @@ pub struct TrackHandle {
     /// Set by the GUI while a Groovebox Play has taken this instrument: it plays none of its
     /// Group's chain output, as it plays none of the Group's clips without a chain.
     group_notes_withheld: AtomicBool,
+    /// Set by the GUI for a Reference track (`TrackKind::is_outside_mix`): its output stage is
+    /// unity (no fader, no output pan law), so its tap, `output` and meters carry one level.
+    unity_output: AtomicBool,
     /// How many effect slots take this track as their MIDI source, kept by
     /// the GUI (`SlimphonicApp::sync_midi_inputs`); the note log is written
     /// only while it is above zero.
@@ -576,6 +579,7 @@ impl TrackHandle {
             group_midi_latency: AtomicU32::new(0),
             is_note_group: AtomicBool::new(false),
             group_notes_withheld: AtomicBool::new(false),
+            unity_output: AtomicBool::new(false),
             note_listeners: AtomicU32::new(0),
             last_cost_ns: AtomicU32::new(0),
             process_on_caller: AtomicBool::new(false),
@@ -1100,6 +1104,15 @@ impl TrackHandle {
     /// Stores the log's lateness for this block, before the log is marked.
     pub(super) fn set_note_log_lateness(&self, late: u32) {
         self.note_out_late.store(late, Ordering::Relaxed);
+    }
+
+    /// GUI: whether this track skips its output stage (a Reference track).
+    pub fn set_unity_output(&self, v: bool) {
+        self.unity_output.store(v, Ordering::Relaxed);
+    }
+
+    pub(super) fn unity_output(&self) -> bool {
+        self.unity_output.load(Ordering::Relaxed)
     }
 
     /// How many effect slots take this track's notes (GUI-maintained).

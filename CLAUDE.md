@@ -188,7 +188,7 @@ inventing a third way to shape new state (full text, with the history of
 why: `docs/session-model.md`).
 
 - **One `Track` struct, one `TrackKind` enum** (`Instrument`, `Bus`,
-  `Sample`, `Recording`, `Automation`, `Group`, `Midi`), not seven track types. Each
+  `Sample`, `Recording`, `Automation`, `Group`, `Midi`, `Reference`), not eight track types. Each
   kind turns pieces on or off inside shared rendering/drag/reorder code
   (`draw_track_name_button`, `track_shows_mute_solo`,
   `Track::shows_input_knobs`). A `Group` is a Bus with membership

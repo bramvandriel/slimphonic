@@ -1150,3 +1150,17 @@ fn a_primary_drag_from_an_empty_lane_reorders_nothing() {
     frame_at(&mut app, &ctx, 101.0, vec![button(end, false)]);
     assert_eq!(app.track_order(), ids);
 }
+
+/// A Reference is outside the mix, so its row has no Mute and no Solo (the A/B button takes
+/// their place in a later unit); every other kind but Automation keeps them.
+#[test]
+fn a_reference_shows_no_mute_or_solo() {
+    use crate::TrackKind as K;
+    assert!(!super::super::header::track_shows_mute_solo(K::Reference));
+    for kind in [K::Instrument, K::Sample, K::Recording, K::Bus, K::Group] {
+        assert!(
+            super::super::header::track_shows_mute_solo(kind),
+            "{kind:?}"
+        );
+    }
+}

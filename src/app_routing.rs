@@ -211,7 +211,13 @@ impl SlimphonicApp {
         let Some(source) = self.tracks.iter().find(|t| t.id == source_id) else {
             return false;
         };
-        if source.route_targets.iter().any(|e| e.target == target)
+        // A Reference takes no other cable or send, and no cable ends on one: its one cable
+        // is computed (`reference_edge`).
+        let to_a_reference = matches!(target, RouteTarget::Track(to)
+            if self.tracks.iter().any(|t| t.id == to && !t.kind.is_target()));
+        if source.kind.is_outside_mix()
+            || to_a_reference
+            || source.route_targets.iter().any(|e| e.target == target)
             || source.take_feed_edge().is_some_and(|e| e.target == target)
         {
             return false;
@@ -319,9 +325,11 @@ impl SlimphonicApp {
 
     /// Whether a route `source_id` -> `target` exists.
     pub(crate) fn routes_between(&self, source_id: u64, target: RouteTarget) -> bool {
-        self.tracks
-            .iter()
-            .any(|t| t.id == source_id && t.route_targets.iter().any(|e| e.target == target))
+        self.tracks.iter().any(|t| {
+            t.id == source_id
+                && (t.route_targets.iter().any(|e| e.target == target)
+                    || t.reference_edge().is_some_and(|e| e.target == target))
+        })
     }
 
     /// Removes the connection from track `source_id` to `target`, if there
