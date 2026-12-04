@@ -45,8 +45,6 @@ Paths are relative to `src/`.
 | `app_state/autosave.rs` | `AutosaveState`, `SaveTier`, `StateOwner`: the pair each tier last wrote, the quiet (5 s) and cap (60 s) timers, `due`, the state files of the last Full or Manual write, the last failure, the revision. |
 | `app_session_marker.rs` | The session marker's owner: writes it when the project home changes (open, Save As, New, the first write into the hidden folder), removes it on a clean quit, reopens a crashed session's project at start, refuses a folder another live window has open. |
 | `app_session_marker_tests.rs` | Test-only: reopen after a crash, live and stale markers (boot id), the crash-loop guard, the refusal, the lazy folder, the clean quit. |
-| `app_supervisor.rs` | The relaunch supervisor: `supervise()` in `main` makes the first process a parent that runs the app as a child (`SLIMPHONIC_CHILD=1`) and respawns it once after a crash with a session marker. |
-| `app_supervisor_tests.rs` | Test-only: respawn once, no respawn after a clean exit, SIGTERM, code 143 or a missing marker, respawn after code 0 or 70 with a marker, the crash window, the SIGTERM forwarding. |
 | `app_versions.rs` | Versions on disk: `write_version` copies the pieces and note files (`piece_files`: `pieces::song_files` without `samples/` and without state files) into `<home>/versions/<yyyymmdd-hhmmss>-<opened|manual|timed>/`, the keep rules (`names_to_prune`), `remove_unused_state` (the one pass that deletes a state file: only when neither the song's pieces nor any version name it), `list_versions`, the hooks `save_project` calls, `revert_to` and the Revert dialog. |
 | `app_versions_tests.rs` | Test-only: when each kind is written, the keep rules, Revert, versions moving with Save As. |
 | `app_save_undo_tests.rs` | Test-only: Save As out of the hidden folder starts a fresh undo history; undo after a regular save still saves; a missing sample source skips one clip with a warning. |
@@ -2080,7 +2078,7 @@ themselves (`open_project`, `save_project`, ...) stay direct calls for code that
 
 The project is written a few seconds after every change, and a crashed session reopens by
 itself. One save path (`save_project(tier)` in `app_project_io.rs`) serves Ctrl+S, the
-autosave, the questions and the terminate path; every file it writes goes temp + rename
+autosave, and the questions; every file it writes goes temp + rename
 (`platform::fs::write_atomic`), the sweeps run after `project.json` and remove only files shaped
 like the project's own, and a file whose bytes are unchanged is not rewritten
 (`app_state/written_files.rs`).
@@ -2094,7 +2092,7 @@ write into it (finished takes and bakes in `samples/`, the autosave), so a
 blank app leaves nothing. `ProjectHome::saved()` is the user's folder (Export, Samples tab,
 Open/Save As start), `dir()` either. Save As moves everything in (versions included) and
 deletes the hidden folder; Quit, New's and Open's Close on a never-saved project delete it
-(`discard_unsaved_home`). A crash or a terminate leaves it: Open Recent lists every such
+(`discard_unsaved_home`). A crash or a kill leaves it: Open Recent lists every such
 folder holding a `project.json` as "Unsaved <date time>" after the saved ones (never
 remembered as a saved recent), and `SlimphonicApp::new` prunes those older than 30 days. The
 title and the `*` work for an unsaved project as for a saved one; the `*` means the last Full or
@@ -2179,12 +2177,10 @@ their projects stay in Open Recent. Opening a folder a live marker (another pid)
 refused with "<name> is open in another Slimphonic window". Tests get a markers folder only
 inside `with_temp_config_home` (a per-test settings folder; a spawned thread carries it with `settings::inherit_test_root`).
 
-The terminate path: a logout, `kill` or Ctrl-C (SIGTERM, SIGHUP, SIGINT) reaches
-`platform::signals::on_terminate`, whose callback sets `TERMINATE_REQUESTED` and wakes the GUI;
-the next `update` takes `terminate_now`, which asks nothing: `save_project(SaveTier::Full)`
-(an unsaved project into its hidden folder, which stays as an Open Recent orphan; a failed write
-goes to stderr), then the marker is removed and the window closes. The handler sets no signal
-mask, so spawned children still die on SIGTERM.
+A logout, `kill` or Ctrl-C (SIGTERM, SIGHUP, SIGINT) is not handled: the default action ends the
+app at once, the marker stays and the next start recovers the project from the continuous save,
+so at most the last few seconds are lost. There is no relaunch after a crash either: one process,
+and the user starts the app again.
 
 ### Takes in the marker
 
@@ -2233,21 +2229,6 @@ kept, and a folder that cannot be read means nothing is pruned that run
 (`app_versions::without_files_named_in` does the searching: names, not a parse, as for Clean
 Up). One `[housekeeping]` stderr line says what went.
 
-### The supervisor
-
-`app_supervisor.rs`: the first process of a normal start is a supervisor with no window, audio
-or settings; it spawns its own executable with the same arguments and `SLIMPHONIC_CHILD=1`
-(`tools::spawn_inheriting`: stdio and environment inherited, own process group), forwards
-SIGTERM, SIGHUP and SIGINT to the child as SIGTERM and waits. A death by
-SIGTERM/SIGHUP/SIGINT/SIGKILL, code 143 (`EXIT_WITHOUT_A_FRAME`) or any end without the marker
-ends the supervisor with the child's code (128 + signal). Any other end (SIGSEGV, SIGABRT, a
-non-zero code, or code 0, since a clean quit removes the marker before it exits, so 0 with the
-marker left is a plugin's `exit`) with `sessions/<child pid>.json` still on disk prints
-"Slimphonic stopped (<signal or code>); restarting", waits a second and starts the child again,
-which recovers the project from that marker; a second crash within 60 s, or a crash with no
-marker, ends it with the code. `SLIMPHONIC_SMOKE`, `SLIMPHONIC_SUPERVISOR=0` and tests run the
-app in the process itself.
-
 ### Safe mode
 
 `slimphonic --safe-mode <folder>` (`app_command_line.rs`) opens a project whose plugin crashes on
@@ -2255,8 +2236,7 @@ load: `SaveState::safe_mode` makes `try_load_instrument_onto_track` and `load_ef
 return the kept-missing form with `MissingReason::SafeMode` instead of instantiating, so every
 slot keeps its saved parameters and state and a save writes them back unchanged. It skips
 `recover_crashed_session` (a stale marker stays for the next normal start), shows "(safe mode)"
-in the title and a Status line counting the kept plugins; Open, New and Save As end it. The
-supervisor passes the argument to its child like any other.
+in the title and a Status line counting the kept plugins; Open, New and Save As end it.
 
 ### What a crash loses
 

@@ -947,14 +947,13 @@ captured and inspected.
   start prints a Status line ("Slimphonic crashed last time (SIGSEGV) in Vital (Vital.clap
   +0x3a1f20), thread x") and a block in the log, then deletes the record. A fault inside libc is
   named "probably", after the first plugin or own-code word on the stack. The offset is
-  file-relative: `addr2line -f -e <the .clap or .so> 0x3a1f20`. The supervisor, the smoke run,
+  file-relative: `addr2line -f -e <the .clap or .so> 0x3a1f20`. The smoke run,
   child modes and tests leave no record, and neither does a SIGKILL. An `exit` called while the
   app runs (a plugin quitting the process) is recorded too: `install_exit_recorder` registers a
   glibc `on_exit` hook that, in the run state `Running` (set at install; `Closing` from
-  `on_exit`, `Ended` once `run_native` returned or in `exit_without_a_frame`), writes an exit
+  `on_exit`, `Ended` once `run_native` returned ), writes an exit
   record (`signal` 0, `code` the exit status, the stack from the hook up) through the same
-  one-writer, no-allocation path and ends with `_exit(70)`, which the supervisor restarts like a
-  crash; in `Closing` it also removes the session marker and ends with `_exit(0)`, so the quit
+  one-writer, no-allocation path and ends with `_exit(70)`, a crash; in `Closing` it also removes the session marker and ends with `_exit(0)`, so the quit
   stays a quit. The reader skips the stack to the first system-library word (libc's exit path)
   and names the first suspect after it: "Slimphonic was closed last time by an exit call in X
   (file +0x..)", with Crash protection turned on as for a crash.

@@ -1,5 +1,5 @@
 //! `--safe-mode <folder>`: the parsing, the open with every plugin kept unloaded, the save
-//! that writes the kept states back, the end of safe mode and the supervisor passing it on.
+//! that writes the kept states back and the end of safe mode.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -176,24 +176,4 @@ fn safe_mode_skips_crash_recovery() {
         assert_eq!(std::fs::read(stale.path_in(&sessions)).unwrap(), before);
         app.remove_session_marker();
     });
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn the_supervisor_passes_safe_mode_through() {
-    let dir = std::env::temp_dir().join(format!("slim_safe_args_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let out = dir.join("args");
-    let script = format!("echo \"$@\" > {}", out.display());
-    let child_args = args(&["-c", &script, "sh", "--safe-mode", "x"]);
-    let code = crate::app_supervisor::run(
-        || crate::web_catalog::tools::spawn_inheriting(Path::new("/bin/sh"), &child_args),
-        |_| false,
-        std::time::Duration::ZERO,
-    );
-    let seen = std::fs::read_to_string(&out).unwrap_or_default();
-    let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(code, 0);
-    assert_eq!(seen.trim(), "--safe-mode x");
 }

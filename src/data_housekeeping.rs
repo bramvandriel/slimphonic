@@ -137,7 +137,7 @@ pub(crate) fn named_by_unsaved_projects(
 }
 
 impl SlimphonicApp {
-    /// From `on_exit`, which only the process that owns the window reaches (the supervisor, the
+    /// From `on_exit`, which only the process that owns the window reaches (the
     /// plugin sandbox and the web child never build an app); a smoke run leaves the data
     /// folder alone. Synchronous: a folder of tens of megabytes goes in milliseconds.
     pub(crate) fn housekeep_data_dir_on_exit(&self) {

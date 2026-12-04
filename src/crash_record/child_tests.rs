@@ -381,7 +381,6 @@ fn a_child_crashed_on_purpose_leaves_no_core_dump() {
     for (file, entry) in [
         ("plugin_sandbox/tests.rs", "fn host_child_entry"),
         ("web_catalog/probe_tests.rs", "fn probe_child_entry"),
-        ("app_supervisor_tests.rs", "fn child_rig"),
     ] {
         let text = std::fs::read_to_string(src.join(file)).unwrap();
         let body = &text[text.find(entry).unwrap()..];

@@ -2458,8 +2458,9 @@ Added the same evening: a `manual-link` entry
   no per-project off switch); never a full save during playback (a Model tier: model and `.mid`
   files only, no plugin asked, no fsync), a take, an Export or a latency measurement; a crash is
   found by a session marker, not a crash handler (pid, start time and boot id; a `Reopening`
-  stage stops a crash loop); a relaunch supervisor restarts the app after a crash signal and
-  never after a deliberate kill. Shipped (branch hashes): U1 `4464039f` (crash-safe writes, Save
+  stage stops a crash loop); a logout or kill is no clean quit: the signal's default action ends the app, the marker stays
+  and the next start recovers (the relaunch supervisor and the terminate path were removed again
+  on 2026-12-04). Shipped (branch hashes): U1 `4464039f` (crash-safe writes, Save
   As refuses a non-empty folder, unchanged files not rewritten, a save-cost bench), U2a
   `e2517102` (`ProjectHome`) and U2b `c110e04d` (the hidden folder), U3a `4a3183c3` + `9b701543`
   (the three tiers and the scheduler), U3b `01658a11` (Quit, New and Open ask one question), U4a

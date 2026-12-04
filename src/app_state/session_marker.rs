@@ -124,18 +124,12 @@ pub(crate) struct SessionMarkerState {
     pub(crate) takes: Vec<TrackedTake>,
     /// The takes the marker file on disk lists.
     pub(crate) written_takes: Vec<TakeEntry>,
-    /// A terminate signal arrived (or a test said so); `update` takes the terminate path.
-    pub(crate) terminate_requested: bool,
 }
 
 pub(crate) struct TrackedTake {
     pub(crate) entry: TakeEntry,
     pub(crate) placed: bool,
 }
-
-/// Set from the signal thread; `update` moves it into the marker state.
-pub(crate) static TERMINATE_REQUESTED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 
 impl SessionMarkerState {
     /// The project on disk now holds every placed take's clip: they leave the marker.

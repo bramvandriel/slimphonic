@@ -10,11 +10,9 @@ comment and its public items. "Area" is the document to read before changing it.
 |---|---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle (track-bound and clip-bound), the LFO-macher's clips (creating one, `refresh_generated_automation` setting the render tempo, `grow_instances_to_minimum`, `apply_lfo_edits`) and resolving both into the audio thread's flattened shapes each frame. | `docs/session-model.md` |
 | `app_command_line.rs` | The command line: `--safe-mode <folder>` (the rest is left for eframe). | `docs/session-model.md` |
-| `app_command_line_tests.rs` | Test-only: the parsing, safe mode's open, save and end, the supervisor passing it on. | `docs/session-model.md` |
+| `app_command_line_tests.rs` | Test-only: the parsing, safe mode's open, save and end. | `docs/session-model.md` |
 | `app_session_marker.rs` | The session marker (a file per running window naming its project): written on a home change, removed on a clean quit, reopens a crashed session's project, the crash-loop guard, the same-folder refusal. | `docs/session-model.md` |
 | `app_session_marker_tests.rs` | Test-only: the session marker's reopen, guard and refusal. | `docs/session-model.md` |
-| `app_supervisor.rs` | The relaunch supervisor: the first process of a normal start runs the app as its own child and starts it again once after a crash that left a session marker (exit code 0 with the marker left counts as one); never after a clean exit, a deliberate signal or `EXIT_WITHOUT_A_FRAME`. | `docs/session-model.md` |
-| `app_supervisor_tests.rs` | Test-only: the supervisor against fake children (this test binary re-run on ignored role tests). | `docs/session-model.md` |
 | `app_busy.rs` | The busy job slot's runner (`run_busy_jobs`, one `match` over `BusyJob`): the slow GUI-thread operations queued by their entry points run one frame later, behind the busy cursor. The slot is `app_state/busy.rs`. | `docs/session-model.md` |
 | `app_busy_tests.rs` | Test-only: the busy job slot through whole app frames (the cursor, one frame later, order, save then quit or open). | `docs/session-model.md` |
 | `app_autosave.rs` | The autosave scheduler (`autosave_tick`, what blocks it, the take-start hook); the tiers themselves are `save_project` in `app_project_io.rs`. | `docs/session-model.md` |
@@ -81,10 +79,9 @@ comment and its public items. "Area" is the document to read before changing it.
 | `versioned.rs` | `Versioned<T>`: a value whose `&mut` access bumps a process-unique generation, so a per-frame pass compares one integer to know it changed (`MidiClip::notes`). | `docs/session-model.md` |
 | `effects.rs` | The format-neutral insert-effect chain (`Effect`, `EffectChain`, `EffectSlot`, `EffectControl`, `SlotSource`/`SlotInput`: a slot's sidechain and MIDI sources) for LADSPA, CLAP and VST3. | `docs/plugin-hosting.md` |
 | `embedded_gui.rs` | Embeds a hosted plugin's native X11 GUI (CLAP or VST3) into a borderless companion window. | `src/clap_host/CLAUDE.md` |
-| `env_switch.rs` | Every boolean `SLIMPHONIC_*` switch, one value table: `parse`/`read` (on unless an off spelling: `JACK_AUTO_RECONNECT`, `REALTIME`, `INHIBIT`, `SUPERVISOR`) and `parse_off_by_default`/`read_off_by_default` (`SMOKE`, the debug switches), called once per run. | `docs/session-model.md` |
+| `env_switch.rs` | Every boolean `SLIMPHONIC_*` switch, one value table: `parse`/`read` (on unless an off spelling: `JACK_AUTO_RECONNECT`, `REALTIME`, `INHIBIT`) and `parse_off_by_default`/`read_off_by_default` (`SMOKE`, the debug switches), called once per run. | `docs/session-model.md` |
 | `env_switch/tests.rs` | Test-only: the two value tables. | `docs/session-model.md` |
 | `export_pipeline.rs` | Export's post stage: the render's temporary float master turned into the chosen files (WAV via `wav_writer`, the rest via `sndfile`). | `docs/session-model.md` |
-| `frame_watchdog.rs` | A deadline thread that does not wait for a GUI frame: the smoke run's end and a terminate request give up through it when the window is never drawn. | `docs/session-model.md` |
 | `fd_waker.rs` | One process-wide thread that wakes the GUI when a watched fd (companion X11 connection, plugin run-loop fd) is ready. | `docs/plugin-hosting.md` |
 | `file_kind.rs` | What kind of file a path names by its extension (`FileKind::of`), each kind's extensions and its name in a sentence (`described`), and the one case-insensitive match (`has_extension`). | `docs/session-model.md` |
 | `file_kind/tests.rs` | Test-only: every kind's extensions in any case, no extension in two tables, what is Other, a kind described with its extensions. | `docs/session-model.md` |

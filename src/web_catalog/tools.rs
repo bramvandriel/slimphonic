@@ -1174,15 +1174,6 @@ pub(crate) fn spawn_long_lived(
     })
 }
 
-/// Starts `program` with `args`, stdio and environment inherited, in a process group of its
-/// own: the relaunch supervisor's child (`app_supervisor.rs`).
-pub(crate) fn spawn_inheriting(program: &Path, args: &[OsString]) -> std::io::Result<Child> {
-    let mut cmd = Command::new(program);
-    cmd.args(args);
-    crate::platform::process::in_own_process_group(&mut cmd);
-    cmd.spawn()
-}
-
 /// Shows `dir` in the system's file manager. The opener may live as long as the window it
 /// opens, so it is not waited for here: a thread of its own reaps it. Stdio is `/dev/null`,
 /// the environment inherited (the opener needs the user's display and session bus).

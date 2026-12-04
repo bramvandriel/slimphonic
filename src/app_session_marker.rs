@@ -3,9 +3,7 @@
 //! the next start blank) and refuses a folder another live Slimphonic has open.
 //! The file and its liveness test are `app_state/session_marker.rs`.
 
-use crate::app_state::{
-    session_marker, SessionMarker, Stage, TakeEntry, TrackedTake, TERMINATE_REQUESTED,
-};
+use crate::app_state::{session_marker, SessionMarker, Stage, TakeEntry, TrackedTake};
 use crate::SlimphonicApp;
 use std::path::{Path, PathBuf};
 
@@ -37,46 +35,6 @@ fn project_label(dir: &Path) -> String {
 fn clock_label(time: std::time::SystemTime) -> Option<String> {
     let t = crate::platform::stdout::local_time(time)?;
     Some(format!("{:02}:{:02}", t.hour, t.minute))
-}
-
-/// How long a terminate request waits for a frame before the process gives up on one.
-pub(crate) const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// Called on the signal thread: asks the next frame to save and close, and, should no frame
-/// come within `grace` (a window nobody is drawing), runs `give_up`.
-pub(crate) fn request_terminate(
-    grace: std::time::Duration,
-    give_up: impl FnOnce() + Send + 'static,
-) {
-    raise_terminate(&TERMINATE_REQUESTED, grace, give_up);
-}
-
-/// `request_terminate` on a given flag: a test watches its own, since any app frame another
-/// test pumps takes the shared one.
-pub(crate) fn raise_terminate(
-    flag: &'static std::sync::atomic::AtomicBool,
-    grace: std::time::Duration,
-    give_up: impl FnOnce() + Send + 'static,
-) {
-    flag.store(true, std::sync::atomic::Ordering::SeqCst);
-    crate::fd_waker::request_repaint();
-    crate::frame_watchdog::after_unless(
-        grace,
-        || !flag.load(std::sync::atomic::Ordering::SeqCst),
-        give_up,
-    );
-}
-
-/// The code `exit_without_a_frame` ends with (128 + SIGTERM, as a kill would): the supervisor
-/// reads it as a deliberate end, not a crash to restart.
-pub(crate) const EXIT_WITHOUT_A_FRAME: i32 = 143;
-
-/// Ends the process as a kill would: the session marker stays, so the next start offers the
-/// recovery, and the continuous save already holds the project.
-pub(crate) fn exit_without_a_frame() {
-    eprintln!("Terminate: no frame came to save in; leaving the session marker for recovery.");
-    crate::platform::signals::mark_run_ended();
-    std::process::exit(EXIT_WITHOUT_A_FRAME);
 }
 
 impl SlimphonicApp {
@@ -198,22 +156,6 @@ impl SlimphonicApp {
         if changed {
             self.sync_session_marker();
         }
-    }
-
-    /// A logout, `kill` or Ctrl-C: the work is written without a question (an unsaved
-    /// project into its hidden folder, which stays for Open Recent), the marker goes and the
-    /// window closes.
-    pub(crate) fn handle_terminate_request(&mut self, ctx: &eframe::egui::Context) {
-        if TERMINATE_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            self.save.marker.terminate_requested = true;
-        }
-        if !std::mem::take(&mut self.save.marker.terminate_requested) {
-            return;
-        }
-        if let Err(e) = self.save_project(crate::app_state::SaveTier::Full) {
-            eprintln!("Terminate: the project was not written: {e}");
-        }
-        self.quit_now(ctx);
     }
 
     /// Places the takes a crashed session left that the reopened project does not hold, and

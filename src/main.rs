@@ -57,9 +57,6 @@ mod app_session_marker_tests;
 mod app_slice_kit;
 mod app_smoke;
 mod app_state;
-mod app_supervisor;
-#[cfg(test)]
-mod app_supervisor_tests;
 mod app_tempo_menu;
 mod app_tempo_row;
 mod app_tracks;
@@ -93,7 +90,6 @@ mod env_switch;
 mod export_pipeline;
 mod fd_waker;
 mod file_kind;
-mod frame_watchdog;
 mod grid_assist;
 mod hardware_latency;
 mod headless_frame;
@@ -2119,7 +2115,6 @@ impl eframe::App for SlimphonicApp {
         self.run_busy_jobs(ctx);
         self.perf.frame_trace.mark("busy jobs");
         self.drive_smoke_run(ctx);
-        self.handle_terminate_request(ctx);
         self.handle_quit_request(ctx);
         self.draw_tempo_restretch_dialog(ctx);
         self.draw_new_project_question(ctx);
@@ -3080,19 +3075,9 @@ fn main() -> eframe::Result<()> {
     if let Some(code) = plugin_sandbox::child_mode_entry() {
         std::process::exit(code);
     }
-    // The relaunch supervisor: the parent of the real run, owning no window or audio.
-    if let Some(code) = app_supervisor::supervise() {
-        std::process::exit(code);
-    }
     app_log::redirect_for_gui_run();
     crash_record::install_for_gui_run();
     let _panic_is_no_exit_call = platform::signals::RunEndsOnUnwind;
-    platform::signals::on_terminate(|| {
-        app_session_marker::request_terminate(
-            app_session_marker::TERMINATE_GRACE,
-            app_session_marker::exit_without_a_frame,
-        );
-    });
     // A smoke run plays on the user's desktop: its window must not take the keyboard.
     let smoke = app_smoke::requested();
     let native_options = eframe::NativeOptions {

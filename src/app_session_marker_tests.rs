@@ -204,67 +204,6 @@ fn a_clean_quit_removes_the_marker() {
     });
 }
 
-#[test]
-fn a_terminate_request_writes_removes_the_marker_and_closes() {
-    crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("terminate");
-        let mut app = new_app();
-        app.save_project_as(rig.0.to_path_buf())
-            .expect("first save");
-        assert_eq!(marker_files().len(), 1);
-        app.project_name = "Changed by the last edit".to_string();
-        app.save.marker.terminate_requested = true;
-
-        let ctx = egui::Context::default();
-        let output = crate::headless_frame::run_frame(&ctx, egui::RawInput::default(), |ui| {
-            let ctx = &ui.ctx().clone();
-            app.handle_terminate_request(ctx);
-        });
-        let saved = crate::project::read(rig.0.path()).expect("the song reads");
-        assert_eq!(saved.project_name, "Changed by the last edit");
-        assert!(marker_files().is_empty());
-        assert!(output.viewport_output[&egui::ViewportId::ROOT]
-            .commands
-            .iter()
-            .any(|c| matches!(c, egui::ViewportCommand::Close)));
-    });
-}
-
-#[test]
-fn a_terminate_signal_ends_the_app_without_a_frame() {
-    let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = ended.clone();
-    static OWN_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    crate::app_session_marker::raise_terminate(
-        &OWN_FLAG,
-        std::time::Duration::from_millis(10),
-        move || flag.store(true, std::sync::atomic::Ordering::SeqCst),
-    );
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !ended.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < until {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(
-        ended.load(std::sync::atomic::Ordering::SeqCst),
-        "no frame was pumped"
-    );
-}
-
-#[test]
-fn a_terminate_request_keeps_an_unsaved_folder() {
-    crate::settings::with_temp_config_home(|| {
-        let _rig = Rig::new("terminate_unsaved");
-        let mut app = new_app();
-        app.project_name = "Never saved".to_string();
-        app.save.marker.terminate_requested = true;
-        app.handle_terminate_request(&egui::Context::default());
-        assert!(app.save.home.is_unsaved());
-        assert!(crate::project::pieces::is_project_dir(app.save.home.dir()));
-        assert!(marker_files().is_empty());
-        let _ = std::fs::remove_dir_all(app.save.home.dir());
-    });
-}
-
 /// A project with one Recording track and a marker of a dead process naming a take for it: in
 /// the machine folder, or (`held_by_the_model`) already moved into `samples/` and placed.
 /// Returns the track's id and the project folder.

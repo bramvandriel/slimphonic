@@ -1,5 +1,5 @@
 //! What the command line asks for. Only `--safe-mode <folder>` is ours; every other argument
-//! stays for eframe/winit, and the supervisor passes all of them on to its child.
+//! stays for eframe/winit.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
