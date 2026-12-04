@@ -357,6 +357,53 @@ impl PcmWavFile {
     }
 }
 
+/// What `repair_header` did to a file.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Repair {
+    /// Not a file `WavFile` wrote (or shorter than its header): left untouched.
+    NotOurs,
+    /// The header already described the file.
+    Unchanged,
+    /// The header's sizes now describe `frames` whole frames.
+    Repaired { frames: u64 },
+}
+
+/// Makes the header of a take a crash cut off describe all the audio that reached the disk
+/// (`flush_header` runs only every few seconds). Only the layout `WavFile` writes is touched;
+/// a torn last frame is cut off the file.
+pub fn repair_header(path: &Path) -> std::io::Result<Repair> {
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let len = file.metadata()?.len();
+    let mut head = [0u8; WAV_HEADER_LEN as usize];
+    if len < WAV_HEADER_LEN || file.read_exact(&mut head).is_err() {
+        return Ok(Repair::NotOurs);
+    }
+    let channels = u16::from_le_bytes([head[22], head[23]]);
+    let sample_rate = u32::from_le_bytes([head[24], head[25], head[26], head[27]]);
+    // Bounds first: `header_bytes` multiplies these, and the file is untrusted.
+    if !(1..=256).contains(&channels) || !(1..=768_000).contains(&sample_rate) {
+        return Ok(Repair::NotOurs);
+    }
+    // Everything but the two size fields must be what the writer writes for this format.
+    let template = header_bytes(channels, sample_rate, 0);
+    if head[..4] != template[..4] || head[8..40] != template[8..40] {
+        return Ok(Repair::NotOurs);
+    }
+    let block_align = channels as u64 * (BITS_PER_SAMPLE as u64 / 8);
+    let frames = (len - WAV_HEADER_LEN) / block_align;
+    let expected = header_bytes(channels, sample_rate, frames * block_align);
+    if head == expected && len == WAV_HEADER_LEN + frames * block_align {
+        return Ok(Repair::Unchanged);
+    }
+    file.set_len(WAV_HEADER_LEN + frames * block_align)?;
+    WavFile::write_header(&mut file, channels, sample_rate, frames)?;
+    file.sync_all()?;
+    Ok(Repair::Repaired { frames })
+}
+
 /// A float WAV file being recorded: samples are appended as they come,
 /// and the header's size fields follow on each `flush_header`.
 pub struct WavFile {
@@ -731,5 +778,91 @@ mod tests {
         write_wav_pcm(&path, 1, 8_000, 16, &[40_000, -40_000], &WavTags::default()).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[44..48], &[0xff, 0x7f, 0x00, 0x80]);
+    }
+
+    /// Writes `frames` mono or stereo frames, then returns the path (header already final).
+    fn take_file(dir: &TestDir, name: &str, channels: u16, frames: usize) -> std::path::PathBuf {
+        let path = dir.join(name);
+        let mut file = WavFile::create(&path, channels, 48_000).unwrap();
+        let samples: Vec<f32> = (0..frames * channels as usize)
+            .map(|i| i as f32 * 0.001)
+            .collect();
+        file.append_samples(&samples, &mut Vec::new()).unwrap();
+        file.finalize();
+        path
+    }
+
+    fn set_header_frames(path: &Path, channels: u16, frames: u64) {
+        let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        WavFile::write_header(&mut file, channels, 48_000, frames).unwrap();
+    }
+
+    #[test]
+    fn a_header_that_claims_less_than_the_file_holds_is_repaired() {
+        for channels in [1u16, 2, 6] {
+            let dir = TestDir::new("wav_writer");
+            let path = take_file(&dir, "cut.wav", channels, 3000);
+            let whole = std::fs::read(&path).unwrap();
+            set_header_frames(&path, channels, 1000);
+            assert_eq!(
+                repair_header(&path).unwrap(),
+                Repair::Repaired { frames: 3000 }
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), whole);
+        }
+    }
+
+    #[test]
+    fn a_zero_frame_header_with_data_is_repaired() {
+        let dir = TestDir::new("wav_writer");
+        let path = take_file(&dir, "zero.wav", 2, 500);
+        let whole = std::fs::read(&path).unwrap();
+        set_header_frames(&path, 2, 0);
+        assert_eq!(
+            repair_header(&path).unwrap(),
+            Repair::Repaired { frames: 500 }
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), whole);
+    }
+
+    #[test]
+    fn a_torn_last_frame_is_left_out() {
+        let dir = TestDir::new("wav_writer");
+        let path = take_file(&dir, "torn.wav", 2, 100);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(&[1, 2, 3, 4, 5]);
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            repair_header(&path).unwrap(),
+            Repair::Repaired { frames: 100 }
+        );
+        let fixed = std::fs::read(&path).unwrap();
+        assert_eq!(fixed.len() as u64, WAV_HEADER_LEN + 100 * 8);
+        assert_eq!(&fixed[..44], &header_bytes(2, 48_000, 800));
+    }
+
+    #[test]
+    fn a_correct_header_is_left_untouched() {
+        let dir = TestDir::new("wav_writer");
+        let path = take_file(&dir, "fine.wav", 2, 100);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(repair_header(&path).unwrap(), Repair::Unchanged);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_file_that_is_not_ours_is_left_untouched() {
+        let dir = TestDir::new("wav_writer");
+        let tagged = dir.join("tagged.wav");
+        write_wav_pcm(&tagged, 2, 48_000, 16, &[1, 2, 3, 4], &TAGS).unwrap();
+        let text = dir.join("text.wav");
+        std::fs::write(&text, vec![b'x'; 200]).unwrap();
+        let short = dir.join("short.wav");
+        std::fs::write(&short, b"RIFF").unwrap();
+        for path in [tagged, text, short] {
+            let before = std::fs::read(&path).unwrap();
+            assert_eq!(repair_header(&path).unwrap(), Repair::NotOurs);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
     }
 }

@@ -530,6 +530,68 @@ fn a_marker_final_path_outside_samples_is_refused() {
     });
 }
 
+/// A float take the take writer left: `frames` mono frames of audio, then the header put back
+/// to claim `claimed` frames, as a crash between two header flushes leaves it.
+fn write_cut_off_take(path: &Path, frames: usize, claimed: u64) {
+    let mut file = wav_writer::WavFile::create(path, 1, 44100).unwrap();
+    file.append_samples(&vec![0.25; frames], &mut Vec::new())
+        .unwrap();
+    file.finalize();
+    let mut bytes = std::fs::read(path).unwrap();
+    bytes[..44].copy_from_slice(&wav_writer::header_bytes(1, 44100, claimed * 4));
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn a_take_cut_off_by_a_crash_is_recovered_at_its_full_length() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("take_full_length");
+        let (track_id, _) = crashed_with_entry(
+            &rig,
+            |_, _, _| {},
+            |track_id, machine, _| {
+                let path = machine.join("Take 1.wav");
+                write_cut_off_take(&path, 3 * 44100, 44100);
+                take_entry(track_id, path, None)
+            },
+        );
+        let app = new_app();
+        let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
+        assert_eq!(track.sample_instances.len(), 1);
+        let clip = app
+            .sample_library
+            .iter()
+            .find(|c| c.id == track.sample_instances[0].sample_id)
+            .unwrap();
+        let frames = crate::audio::AudioFileDecoder::open(&clip.path)
+            .unwrap()
+            .frame_count();
+        assert_eq!(frames, Some(3 * 44100));
+    });
+}
+
+#[test]
+fn a_take_with_no_frames_is_still_treated_as_empty() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("take_no_frames");
+        let wav = std::cell::RefCell::new(PathBuf::new());
+        let (track_id, _) = crashed_with_entry(
+            &rig,
+            |_, _, _| {},
+            |track_id, machine, _| {
+                let path = machine.join("Take 1.wav");
+                write_cut_off_take(&path, 0, 0);
+                *wav.borrow_mut() = path.clone();
+                take_entry(track_id, path, None)
+            },
+        );
+        let app = new_app();
+        let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
+        assert!(track.sample_instances.is_empty());
+        assert!(!wav.borrow().exists());
+    });
+}
+
 #[test]
 fn a_take_that_crashed_before_its_header_was_updated_is_not_deleted() {
     crate::settings::with_temp_config_home(|| {

@@ -192,6 +192,8 @@ impl SlimphonicApp {
             else {
                 continue;
             };
+            // A header written seconds before the crash undersells the audio on disk.
+            let _ = wav_writer::repair_header(&file);
             let frames = crate::audio::AudioFileDecoder::open(&file)
                 .ok()
                 .and_then(|d| d.frame_count())

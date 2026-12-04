@@ -2197,8 +2197,8 @@ of any tier after that drops it, so the model and the marker never both describe
 Recovery places each entry whose file exists and which no sample clip of the loaded project
 references, through `place_take_clip` (the one placement path `complete_take` uses), on its
 track if it still takes sample clips, else on a new Recording track named after the file; the
-Status line names the takes. The take writer rewrites the WAV header every few seconds, so a
-crashed take is readable up to the last flush.
+Status line names the takes. The take writer rewrites the WAV header every few seconds; recovery
+first runs `wav_writer::repair_header` on the file, so a crashed take comes back at all the audio on disk.
 
 ### Versions and Revert
 
