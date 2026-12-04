@@ -2600,6 +2600,11 @@ impl SlimphonicApp {
                 let Some(source) = slot.chosen(effects::SlotInput::Midi) else {
                     continue;
                 };
+                // A pick whose track is not in the song stays: it may arrive. Only a source
+                // that is here and does not route to the owner loses its pick.
+                if !self.tracks.iter().any(|t| t.id == source) {
+                    continue;
+                }
                 if !routes_to(source, owner) {
                     slot.midi.clear_chosen_if(source);
                 } else if let Some(entry) = listeners.iter_mut().find(|(id, _)| *id == source) {

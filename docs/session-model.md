@@ -1813,7 +1813,11 @@ sidechain sources, effect MIDI sources) names a track by id; an effect slot is s
 by its position in the chain. On load a track keeps its saved id unless
 this session already used it or another track in the file took it
 first (then it gets a fresh one and references follow through a map);
-a broken hierarchy or a routing loop is reported and repaired. A plugin,
+a broken hierarchy is reported and repaired. A cable, sidechain pick or MIDI-source pick that
+names a track the song does not have is kept as stored, saved back untouched and shown by the
+Mixer as not in effect ("waiting for ..." or "removed" for a tombstoned track, `SongRead::removed`
+into `RoutingView`); a loop is cut only in the resolver, at the edge leaving the highest id; one
+load line counts them. A plugin,
 effect or instrument, is one `PluginData` (its `PluginSourceData`,
 tagged by `format`, the display name, the parameter values and a
 `state_path`): its `SavedPluginState` goes in `plugins/` as

@@ -1253,6 +1253,17 @@ pub fn missing_companions(dir: &Path) -> Vec<PathBuf> {
     missing
 }
 
+/// The ids of the tracks whose Sound or Lane piece is a tombstone: a cable naming one is
+/// "removed", not "waiting".
+pub fn removed_tracks(pieces: &Pieces) -> Vec<u64> {
+    let mut ids: Vec<u64> = (pieces.sounds.iter().filter(|s| s.deleted).map(|s| s.id))
+        .chain(pieces.lanes.iter().filter(|l| l.deleted).map(|l| l.id))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
 /// The Sound, Lane and Clip pieces that make up the song as it stands: a track counts when
 /// both its halves are there and neither is a tombstone. A save tombstones the ones that
 /// leave this set, so a piece that never joined (damaged, still arriving) is never touched.

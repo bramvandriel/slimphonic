@@ -35,6 +35,8 @@ pub(crate) struct RoutingView {
     master_slots: Vec<SlotView>,
     fixed: Vec<(u64, u64)>,
     names: Vec<(u64, String)>,
+    /// Tracks the song's pieces say were deleted.
+    removed: Vec<u64>,
 }
 
 fn slot_view(slot: &EffectSlot, midi_chain: bool) -> SlotView {
@@ -48,6 +50,16 @@ fn slot_view(slot: &EffectSlot, midi_chain: bool) -> SlotView {
 impl RoutingView {
     pub(crate) fn resolved(&self) -> &Resolved {
         &self.resolved
+    }
+
+    /// The tracks the opened song marks as deleted; empty for a new song.
+    pub(crate) fn set_removed(&mut self, removed: Vec<u64>) {
+        self.removed = removed;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn removed(&self) -> &[u64] {
+        &self.removed
     }
 
     /// The cables of track `id` that are in effect, in stored order; none for an unknown id.
@@ -114,7 +126,10 @@ impl RoutingView {
     /// A resolve of the song as it is now, from nothing cached (what the cache must equal).
     #[cfg(test)]
     pub(crate) fn fresh(app: &SlimphonicApp) -> Resolved {
-        let mut view = RoutingView::default();
+        let mut view = RoutingView {
+            removed: app.routing.borrow().removed.clone(),
+            ..Default::default()
+        };
         view.gather(app);
         resolve(&view.model())
     }
@@ -123,7 +138,7 @@ impl RoutingView {
         Model {
             tracks: &self.tracks,
             master_slots: &self.master_slots,
-            removed: &[],
+            removed: &self.removed,
             names: &self.names,
             fixed: &self.fixed,
             // Grouping still stores the member's cable to its Group; B6a2-6 turns this on.
@@ -207,6 +222,7 @@ impl RoutingView {
             .for_each(|s| (s.midi_chain, s.sidechain, s.midi).hash(&mut h));
         self.fixed.hash(&mut h);
         self.names.hash(&mut h);
+        self.removed.hash(&mut h);
         h.finish()
     }
 }

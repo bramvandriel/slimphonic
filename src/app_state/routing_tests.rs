@@ -437,3 +437,151 @@ fn deleting_the_source_track_still_clears_the_pick_with_its_warning() {
         app.graceful_shutdown_plugins();
     });
 }
+
+/// Cuts a track's Lane piece in half (the track does not load); returns the healthy text.
+fn damage_lane(dir: &test_tmp::TestDir, id: u64) -> String {
+    let lane = dir.join(crate::project::pieces::lane_file(id));
+    let healthy = std::fs::read_to_string(&lane).unwrap();
+    std::fs::write(&lane, &healthy[..healthy.len() / 2]).unwrap();
+    healthy
+}
+
+/// An instrument track routed into a Bus whose gate picks that track for its sidechain and
+/// its notes, saved in `dir`.
+fn song_with_gate_picking_the_first(dir: &test_tmp::TestDir) -> (SlimphonicApp, [u64; 2]) {
+    let mut app = new_app();
+    for _ in 0..2 {
+        app.add_track(InstrumentKind::Bus);
+    }
+    let ids = [id(&app, 0), id(&app, 1)];
+    app.tracks[0].kind = crate::TrackKind::Instrument;
+    assert!(app.connect_route(ids[0], RouteTarget::Track(ids[1]), 100.0));
+    app.add_effect_to_chain(&app.tracks[1].track.clone().effects, &gate());
+    let slot = app.tracks[1].track.effects.snapshot()[0].clone();
+    slot.set_source(SIDECHAIN, Some(ids[0]));
+    slot.set_source(MIDI, Some(ids[0]));
+    app.save_project_as(dir.to_path_buf()).expect("save");
+    (app, ids)
+}
+
+fn open_in(dir: &test_tmp::TestDir) -> SlimphonicApp {
+    let mut app = new_app();
+    app.open_project(dir.to_path_buf()).expect("open");
+    app
+}
+
+#[test]
+fn a_sidechain_pick_of_a_missing_track_survives_open_and_save_and_returns() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = test_tmp::TestDir::new("sidechain_missing");
+        let (app, ids) = song_with_gate_picking_the_first(&dir);
+        let healthy = damage_lane(&dir, ids[0]);
+
+        let mut waiting = open_in(&dir);
+        assert_eq!(waiting.tracks.len(), 1);
+        let slot = waiting.tracks[0].track.effects.snapshot()[0].clone();
+        waiting.stage_routes();
+        assert_eq!(slot.chosen(SIDECHAIN), Some(ids[0]));
+        assert_eq!(
+            slot.sidechain_source(),
+            None,
+            "nothing listens to a missing track"
+        );
+        assert_eq!(follows_sidechain(&slot), 0.0);
+        waiting
+            .save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
+
+        std::fs::write(dir.join(crate::project::pieces::lane_file(ids[0])), healthy).unwrap();
+        let back = open_in(&dir);
+        let slot = back.tracks[1].track.effects.snapshot()[0].clone();
+        back.stage_routes();
+        assert_eq!(slot.sidechain_source(), Some(ids[0]), "back with no edit");
+        for mut app in [app, waiting, back] {
+            app.graceful_shutdown_plugins();
+        }
+    });
+}
+
+#[test]
+fn a_midi_pick_of_a_missing_track_is_not_cleared_by_the_cable_rule() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = test_tmp::TestDir::new("midi_missing");
+        let (app, ids) = song_with_gate_picking_the_first(&dir);
+        let healthy = damage_lane(&dir, ids[0]);
+
+        let waiting = open_in(&dir);
+        let slot = waiting.tracks[0].track.effects.snapshot()[0].clone();
+        waiting.stage_routes();
+        // The rule clears a pick whose source is here and does not route to the owner (see
+        // `a_midi_pick_is_still_cleared_when_its_cable_goes`); a source that is not here is
+        // waiting, not unrouted.
+        assert_eq!(slot.chosen(MIDI), Some(ids[0]));
+        assert_eq!(slot.midi_source(), None);
+
+        std::fs::write(dir.join(crate::project::pieces::lane_file(ids[0])), healthy).unwrap();
+        let back = open_in(&dir);
+        let slot = back.tracks[1].track.effects.snapshot()[0].clone();
+        back.stage_routes();
+        assert_eq!(slot.midi_source(), Some(ids[0]));
+        for mut app in [app, waiting, back] {
+            app.graceful_shutdown_plugins();
+        }
+    });
+}
+
+#[test]
+fn a_healthy_song_opens_with_no_routing_warning_and_the_same_published_graph() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, _) = healthy_song();
+        let before = staged(&app);
+        let dir = test_tmp::TestDir::new("healthy_open");
+        app.save_project_as(dir.to_path_buf()).expect("save");
+        let reopened = open_in(&dir);
+        assert_eq!(staged(&reopened), before);
+        let message = reopened.status.text().unwrap_or_default().to_string();
+        assert!(!message.contains("not in effect"), "{message}");
+        assert!(!message.contains("route"), "{message}");
+        for mut app in [app, reopened] {
+            app.graceful_shutdown_plugins();
+        }
+    });
+}
+
+#[test]
+fn the_removed_set_is_reset_by_new_and_by_opening_another_song() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = test_tmp::TestDir::new("removed_reset");
+        let other = test_tmp::TestDir::new("removed_reset_other");
+        let (app, ids) = song_with_gate_picking_the_first(&dir);
+        let mut second = new_app();
+        second.add_track(InstrumentKind::Bus);
+        second.save_project_as(other.to_path_buf()).expect("save");
+        for file in [
+            crate::project::pieces::sound_file(ids[0]),
+            crate::project::pieces::lane_file(ids[0]),
+        ] {
+            let bytes = std::fs::read(dir.join(&file)).unwrap();
+            std::fs::write(
+                dir.join(&file),
+                crate::project::pieces::tombstone(&bytes).unwrap(),
+            )
+            .unwrap();
+        }
+
+        let mut opened = open_in(&dir);
+        assert_eq!(opened.routing.borrow().removed(), [ids[0]]);
+        opened
+            .open_project(other.to_path_buf())
+            .expect("open another");
+        assert!(opened.routing.borrow().removed().is_empty());
+
+        let mut again = open_in(&dir);
+        assert_eq!(again.routing.borrow().removed(), [ids[0]]);
+        again.reset_to_blank_project();
+        assert!(again.routing.borrow().removed().is_empty());
+        for mut app in [app, second, opened, again] {
+            app.graceful_shutdown_plugins();
+        }
+    });
+}

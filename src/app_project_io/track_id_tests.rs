@@ -450,7 +450,7 @@ fn invalid_heights_in_a_hand_edited_project_are_reported_and_repaired() {
 }
 
 #[test]
-fn a_routing_loop_in_a_hand_edited_project_is_broken_and_reported() {
+fn a_routing_loop_in_a_hand_edited_project_stays_stored_and_is_reported_as_not_in_effect() {
     crate::settings::with_temp_config_home(|| {
         let mut app = app_with_hierarchy();
         let dir = temp_project_dir("loop");
@@ -472,11 +472,14 @@ fn a_routing_loop_in_a_hand_edited_project_is_broken_and_reported() {
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.clone()).expect("opens anyway");
         assert_same_structure(&reloaded);
-        let edges = reloaded.connection_edges();
         let drums_id = by_name(&reloaded, "Drums").id;
-        assert!(!edges.contains(&(drums_id, by_name(&reloaded, "Verb").id)));
+        let verb_id = by_name(&reloaded, "Verb").id;
+        assert!(
+            reloaded.connection_edges().contains(&(drums_id, verb_id)),
+            "the cable is still stored"
+        );
         let msg = reloaded.status.text().unwrap_or_default().to_string();
-        assert!(msg.contains("routing loop"), "{msg}");
+        assert!(msg.contains("not in effect"), "{msg}");
 
         std::fs::remove_dir_all(&dir).ok();
     });

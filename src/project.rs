@@ -1211,6 +1211,8 @@ pub struct SongRead {
     pub project_id: u64,
     /// The pieces that joined into the song: what a later save may tombstone.
     pub live: std::collections::HashSet<pieces::PieceName>,
+    /// Tracks deleted by a tombstone, which the song's references to them are told apart by.
+    pub removed: Vec<u64>,
     pub warnings: LoadWarnings,
 }
 
@@ -1220,11 +1222,13 @@ pub fn read_song(dir: &Path) -> Result<SongRead, String> {
     let pieces = pieces::read_pieces(dir, &mut warnings)?;
     let project_id = pieces.song.project_id;
     let live = pieces::live_pieces(&pieces);
+    let removed = pieces::removed_tracks(&pieces);
     let file = pieces::join(pieces, &mut warnings);
     Ok(SongRead {
         file,
         project_id,
         live,
+        removed,
         warnings,
     })
 }

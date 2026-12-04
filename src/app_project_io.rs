@@ -959,6 +959,7 @@ impl SlimphonicApp {
         self.plugin_file_copies.clear();
         self.clear_frozen_state();
         self.clip_audio.clear();
+        self.routing.borrow_mut().set_removed(Vec::new());
     }
 
     /// Empties the Master effect chain: editors closed, the slots dropped
@@ -1053,6 +1054,7 @@ impl SlimphonicApp {
             file: project_file,
             project_id,
             live,
+            removed,
             warnings: read_warnings,
         } = song;
         // One instance for the whole load, flushed once at the end into
@@ -1065,6 +1067,7 @@ impl SlimphonicApp {
         let mut taken_ids = std::collections::HashSet::new();
 
         self.clear_previous_project();
+        self.routing.borrow_mut().set_removed(removed);
         let tracked = self.save.parked_samples.len();
         let old_dir = self.save.home.saved().map(std::path::Path::to_path_buf);
         let purged = self.purge_parked_samples();
@@ -1865,60 +1868,29 @@ impl SlimphonicApp {
             }
         }
 
+        // An id that names no track in the file stays as stored: the resolver shows the cable
+        // as not in effect and a save writes it back (`collab::resolve`).
         for (owner_idx, route_data) in pending_route_targets {
-            let original_count = route_data.len();
-            let resolved: Vec<RouteEdge> = route_data
+            let routes: Vec<RouteEdge> = route_data
                 .into_iter()
-                .filter_map(|edge| {
-                    let target = match edge.target {
+                .map(|edge| RouteEdge {
+                    target: match edge.target {
                         project::RouteTargetData::Master => RouteTarget::Master,
-                        project::RouteTargetData::Track { track_id } => {
-                            RouteTarget::Track(*track_ids.get(&track_id)?)
-                        }
-                    };
-                    Some(RouteEdge {
-                        target,
-                        gain: level_from_data(
-                            edge.gain,
-                            DEFAULT_VOLUME,
-                            VOLUME_MAX,
-                            (owner_idx + 1, "route gain"),
-                            &mut warnings,
+                        project::RouteTargetData::Track { track_id } => RouteTarget::Track(
+                            track_ids.get(&track_id).copied().unwrap_or(track_id),
                         ),
-                    })
+                    },
+                    gain: level_from_data(
+                        edge.gain,
+                        DEFAULT_VOLUME,
+                        VOLUME_MAX,
+                        (owner_idx + 1, "route gain"),
+                        &mut warnings,
+                    ),
                 })
                 .collect();
-            if resolved.len() < original_count {
-                warnings.push(format!(
-                    "track {}: {} route(s) to a track that no longer exists were dropped",
-                    owner_idx + 1,
-                    original_count - resolved.len()
-                ));
-            }
             if let Some(track) = self.tracks.get_mut(owner_idx) {
-                track.route_targets = resolved;
-            }
-        }
-        // A routing loop (a hand-edited file) is broken where it closes.
-        let mut kept_edges: Vec<(u64, u64)> = Vec::new();
-        for (idx, track) in self.tracks.iter_mut().enumerate() {
-            let before = track.route_targets.len();
-            track.route_targets.retain(|edge| match edge.target {
-                RouteTarget::Master => true,
-                RouteTarget::Track(to) => {
-                    let loops = crate::routing_graph::would_create_cycle(&kept_edges, track.id, to);
-                    if !loops {
-                        kept_edges.push((track.id, to));
-                    }
-                    !loops
-                }
-            });
-            if track.route_targets.len() < before {
-                warnings.push(format!(
-                    "track {}: {} route(s) closing a routing loop were dropped",
-                    idx + 1,
-                    before - track.route_targets.len()
-                ));
+                track.route_targets = routes;
             }
         }
 
@@ -1974,28 +1946,20 @@ impl SlimphonicApp {
             crate::app_tracks::restore_adjusted_bases(controls, params);
         }
 
+        // The pick is kept even when its track is missing; nothing listens until it resolves.
         for (slot, source) in pending_sidechain_sources {
-            match track_ids.get(&source) {
-                Some(id) => slot.set_source(SlotInput::Sidechain, Some(*id)),
-                None => {
-                    // So a plugin following the choice agrees it has none.
-                    slot.follow_sidechain(false);
-                    warnings.push(
-                        "an effect's sidechain source track no longer exists; sidechain link dropped"
-                            .to_string(),
-                    );
-                }
-            }
+            slot.follow_sidechain(false);
+            slot.set_source(
+                SlotInput::Sidechain,
+                Some(track_ids.get(&source).copied().unwrap_or(source)),
+            );
         }
 
         for (slot, source) in pending_midi_sources {
-            match track_ids.get(&source) {
-                Some(id) => slot.set_source(SlotInput::Midi, Some(*id)),
-                None => warnings.push(format!(
-                    "effect {}: MIDI source track {source} not found, cleared",
-                    slot.display_name
-                )),
-            }
+            slot.set_source(
+                SlotInput::Midi,
+                Some(track_ids.get(&source).copied().unwrap_or(source)),
+            );
         }
 
         self.warn_about_missing_ports(&mut warnings);
@@ -2085,6 +2049,19 @@ impl SlimphonicApp {
         }
         self.debug_check_hierarchy();
         self.stage_routes();
+        // Unresolved cables and picks stay stored; one line says so (the Mixer says why).
+        let waiting = self
+            .routing_view()
+            .resolved()
+            .unresolved
+            .iter()
+            .filter(|u| u.what != crate::collab::resolve::Reference::Parent)
+            .count();
+        if waiting > 0 {
+            warnings.push(format!(
+                "{waiting} cable(s) or source pick(s) are not in effect; the Mixer shows why."
+            ));
+        }
         if let Some(audio) = &self.audio {
             let handles: Vec<_> = self.tracks.iter().map(|t| t.track.clone()).collect();
             audio.set_track_order(&handles);
@@ -2791,23 +2768,16 @@ impl SlimphonicApp {
                 generator: clip.generator().map(project::lfo_to_data),
             })
             .collect();
-        // Tracks by id, effect slots by position. A target whose
-        // track/slot is gone is dropped.
-        let has_track = |id: u64| self.tracks.iter().any(|t| t.id == id);
-        // Same for a route's destination track.
+        // A route to a track that is not here is written as it is: it may arrive.
         let route_targets_data = |route_targets: &[RouteEdge]| -> Vec<project::RouteEdgeData> {
             route_targets
                 .iter()
-                .filter_map(|edge| {
-                    let target = match edge.target {
+                .map(|edge| project::RouteEdgeData {
+                    target: match edge.target {
                         RouteTarget::Master => project::RouteTargetData::Master,
-                        RouteTarget::Track(id) => has_track(id)
-                            .then_some(project::RouteTargetData::Track { track_id: id })?,
-                    };
-                    Some(project::RouteEdgeData {
-                        target,
-                        gain: edge.gain,
-                    })
+                        RouteTarget::Track(id) => project::RouteTargetData::Track { track_id: id },
+                    },
+                    gain: edge.gain,
                 })
                 .collect()
         };
@@ -2815,8 +2785,6 @@ impl SlimphonicApp {
         // Plugin states wait for the callback to deliver pending param
         // changes while it runs (`TrackHandle::save_instrument_state`).
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
-        // A pick naming a track that is gone is not written.
-        let kept = |slot: &effects::EffectSlot, kind| slot.chosen(kind).filter(|&id| has_track(id));
         let effect_chain_data =
             |chain: &effects::EffectChain, folder: &str| -> Vec<project::EffectSlotData> {
                 chain
@@ -2839,8 +2807,8 @@ impl SlimphonicApp {
                             ),
                         },
                         bypassed: slot.is_bypassed(),
-                        sidechain_source_track_id: kept(slot, SlotInput::Sidechain),
-                        midi_source_track_id: kept(slot, SlotInput::Midi),
+                        sidechain_source_track_id: slot.chosen(SlotInput::Sidechain),
+                        midi_source_track_id: slot.chosen(SlotInput::Midi),
                     })
                     .collect()
             };
