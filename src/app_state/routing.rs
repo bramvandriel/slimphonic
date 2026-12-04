@@ -8,7 +8,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::collab::resolve::{
-    label, resolve, Model, Pick, Reference, Resolved, ResolvedSlot, SlotView, TrackView, Unresolved,
+    label, resolve, Model, Reference, Resolved, ResolvedSlot, SlotView, TrackView, Unresolved,
 };
 use crate::effects::{EffectSlot, SlotInput};
 use crate::{RouteEdge, RouteTarget, SlimphonicApp};
@@ -42,13 +42,6 @@ fn slot_view(slot: &EffectSlot, midi_chain: bool) -> SlotView {
         midi_chain,
         sidechain: slot.chosen(SlotInput::Sidechain),
         midi: slot.chosen(SlotInput::Midi),
-    }
-}
-
-fn in_effect(pick: Pick) -> Option<u64> {
-    match pick {
-        Pick::Is(id) => Some(id),
-        Pick::None | Pick::Unresolved => None,
     }
 }
 
@@ -88,7 +81,7 @@ impl RoutingView {
         let publish = |slots: &[Arc<EffectSlot>],
                        resolved: &mut dyn Iterator<Item = &ResolvedSlot>| {
             for (slot, r) in slots.iter().zip(resolved) {
-                slot.publish_sources(in_effect(r.sidechain), in_effect(r.midi));
+                slot.publish_sources(r.sidechain.in_effect(), r.midi.in_effect());
             }
         };
         // A track's resolved slots are its audio chain's, then its MIDI chain's.

@@ -1428,16 +1428,12 @@ impl EffectSlot {
 
     /// Tests: a pick that is chosen and already in effect, as the audio thread tests need.
     #[cfg(test)]
-    pub fn set_midi_source(&self, id: Option<u64>) {
-        self.midi.choose(id);
-        self.apply_midi_source(id);
-    }
-
-    /// Tests: see `set_midi_source`.
-    #[cfg(test)]
-    pub fn set_sidechain_source(&self, id: Option<u64>) {
-        self.sidechain.choose(id);
-        self.apply_sidechain_source(id);
+    pub fn set_live(&self, kind: SlotInput, id: Option<u64>) {
+        self.set_source(kind, id);
+        match kind {
+            SlotInput::Sidechain => self.apply_sidechain_source(id),
+            SlotInput::Midi => self.apply_midi_source(id),
+        }
     }
 
     /// Tests only: runs `f` on the CLAP effect, holding its lock.
@@ -3057,7 +3053,7 @@ mod sidechain_tests {
             processor,
             None,
         );
-        slot.set_sidechain_source(Some(sidechain_source));
+        slot.set_live(crate::effects::SlotInput::Sidechain, Some(sidechain_source));
         chain.edit(|slots| slots.push(slot));
         chain
     }
@@ -3305,7 +3301,7 @@ mod sidechain_tests {
             }),
             Some(tap.clone()),
         );
-        slot.set_sidechain_source(Some(9));
+        slot.set_live(crate::effects::SlotInput::Sidechain, Some(9));
         chain.edit(|slots| slots.push(slot));
         let transport = crate::instrument::TransportInfo {
             tempo_bpm: 120.0,

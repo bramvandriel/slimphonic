@@ -190,8 +190,8 @@ fn rig_in_group(
         0,
         Vec::new(),
     );
-    vocoder.set_sidechain_source(Some(1));
-    vocoder.set_midi_source(Some(1));
+    vocoder.set_live(crate::effects::SlotInput::Sidechain, Some(1));
+    vocoder.set_live(crate::effects::SlotInput::Midi, Some(1));
     let receiver = chain_track(2, vec![before.clone(), vocoder.clone()]);
     source.set_route_targets(vec![(receiver.clone(), 100.0)]);
     source.set_routes_to_master(false);
@@ -352,7 +352,7 @@ fn an_unlistened_source_and_a_cleared_pick_end_the_held_note() {
 
     let rig = rig_playing_until_held();
     let at = rig.frames();
-    rig.vocoder.set_midi_source(None);
+    rig.vocoder.set_live(crate::effects::SlotInput::Midi, None);
     rig.run(40);
     assert_eq!(rig.seen.lock_ignore_poison().offs, vec![at], "cleared");
 }
@@ -383,7 +383,7 @@ fn bypassing_the_slot_ends_the_held_note_at_the_next_call() {
 #[test]
 fn a_slot_without_a_pick_receives_nothing() {
     let rig = rig(1024, vec![placed(FIRST, 6000)]);
-    rig.vocoder.set_midi_source(None);
+    rig.vocoder.set_live(crate::effects::SlotInput::Midi, None);
     rig.run(40);
     let seen = rig.seen.lock_ignore_poison();
     assert!(seen.ons.is_empty() && seen.offs.is_empty());

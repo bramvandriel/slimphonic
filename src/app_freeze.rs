@@ -2814,10 +2814,12 @@ mod tests {
         let mut r = rig();
         let source = add_second_track(&mut r);
         let slot = r.handle().effects.snapshot()[0].clone();
-        match input {
-            crate::effects::SlotInput::Sidechain => slot.set_sidechain_source(Some(source)),
-            crate::effects::SlotInput::Midi => slot.set_midi_source(Some(source)),
+        if input == crate::effects::SlotInput::Midi {
+            // The rope is the route for MIDI: the pick is in effect only with it.
+            assert!(r.app.connect_route(source, RouteTarget::Track(r.id), 0.0));
         }
+        slot.set_source(input, Some(source));
+        r.app.stage_routes();
         r.freeze(tap);
         assert!(!goes_stale(&mut r.app, r.id));
         let idx = r.app.tracks.iter().position(|t| t.id == source).unwrap();
@@ -3165,12 +3167,14 @@ mod tests {
         };
         let other_idx = r.app.tracks.iter().position(|t| t.id == other).unwrap();
         let loop_back = slot("Loop");
-        loop_back.set_sidechain_source(Some(r.id));
+        // A loop the resolver would cut, set live: the digest walk must end on one anyway.
+        loop_back.set_live(crate::effects::SlotInput::Sidechain, Some(r.id));
         r.app.tracks[other_idx]
             .track
             .effects
             .edit(|slots| slots.push(loop_back));
-        r.handle().effects.snapshot()[0].set_sidechain_source(Some(other));
+        r.handle().effects.snapshot()[0]
+            .set_live(crate::effects::SlotInput::Sidechain, Some(other));
         let first = r.app.freeze_digest(r.id, TapPoint::Wet);
         assert_eq!(first.upstream.len(), 1);
         assert_eq!(first, r.app.freeze_digest(r.id, TapPoint::Wet));

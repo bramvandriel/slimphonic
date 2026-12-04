@@ -143,7 +143,7 @@ fn a_dropped_effect_lands_where_the_line_shows() {
         app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
         app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_reverb", "reverb.clap"));
         let reverb = chain.effects.snapshot()[1].clone();
-        reverb.set_sidechain_source(Some(77));
+        reverb.set_live(crate::effects::SlotInput::Sidechain, Some(77));
         let auto = app.add_automation_track();
         let target = ParameterId::PluginParam(
             ParameterOwner::TrackEffect(app.tracks[idx].id, reverb.id),
@@ -888,13 +888,13 @@ fn undo_of_a_bypass_click_restores_it_on_a_kept_slot() {
 fn undo_of_a_sidechain_pick_restores_it() {
     let (_ctx, mut app) = saved_rig();
     let slot = app.tracks[0].track.effects.snapshot()[0].clone();
-    slot.set_sidechain_source(Some(5));
+    slot.set_live(crate::effects::SlotInput::Sidechain, Some(5));
     app.push_effect_step(crate::app_undo::EffectStep::Source(
         slot.id,
         crate::effects::SlotInput::Sidechain,
         None,
     ));
-    slot.set_sidechain_source(Some(9));
+    slot.set_live(crate::effects::SlotInput::Sidechain, Some(9));
     app.push_effect_step(crate::app_undo::EffectStep::Source(
         slot.id,
         crate::effects::SlotInput::Sidechain,

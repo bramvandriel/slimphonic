@@ -99,7 +99,8 @@ fn healthy_song() -> (SlimphonicApp, usize) {
     assert!(app.connect_route(a, RouteTarget::Track(b), 50.0));
     app.tracks[0].route_targets[0].gain = 80.0;
     app.add_effect_to_chain(&app.tracks[1].track.clone().effects, &gate());
-    app.tracks[1].track.effects.snapshot()[0].set_sidechain_source(Some(a));
+    app.tracks[1].track.effects.snapshot()[0]
+        .set_live(crate::effects::SlotInput::Sidechain, Some(a));
     let group = app
         .group_tracks(&[c, d])
         .expect("two top-level buses group");
@@ -199,7 +200,8 @@ fn the_view_is_recomputed_only_when_its_inputs_change() {
             a.tracks[0].parent_id = Some(id(a, group))
         });
         one_more(&mut app, "a slot pick", &|a| {
-            a.tracks[1].track.effects.snapshot()[0].set_sidechain_source(None)
+            a.tracks[1].track.effects.snapshot()[0]
+                .set_live(crate::effects::SlotInput::Sidechain, None)
         });
         one_more(&mut app, "a rename", &|a| {
             a.tracks[0].name = "Renamed".to_string()
@@ -292,6 +294,49 @@ fn a_pick_is_chosen_first_and_in_effect_after_the_publish() {
     });
 }
 
+fn follows_sidechain(slot: &crate::effects::EffectSlot) -> f32 {
+    crate::effects::find_control(
+        &slot.controls,
+        crate::effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM,
+    )
+    .expect("the Gate's hidden Sidechain param")
+    .value
+    .get()
+}
+
+#[test]
+fn a_slot_rebuilt_while_its_pick_is_cut_does_not_listen_to_a_silent_sidechain() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, [a, ..], slot) = a_sidechain_that_closes_a_loop();
+        app.stage_routes();
+        slot.follow_sidechain(true);
+        app.reload_effect(crate::EffectChainId::Track(a), slot.id);
+        let rebuilt = app.tracks[0].track.effects.snapshot()[0].clone();
+        assert!(!Arc::ptr_eq(&rebuilt, &slot));
+        assert!(rebuilt.chosen(SIDECHAIN).is_some(), "the pick is kept");
+        assert_eq!(rebuilt.sidechain_source(), None);
+        assert_eq!(follows_sidechain(&rebuilt), 0.0);
+        app.graceful_shutdown_plugins();
+    });
+}
+
+#[test]
+fn a_rebuilt_slot_with_a_pick_in_effect_follows_it_after_the_publish() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, _) = healthy_song();
+        let (a, b) = (id(&app, 0), id(&app, 1));
+        let slot = app.tracks[1].track.effects.snapshot()[0].clone();
+        app.stage_routes();
+        assert_eq!(follows_sidechain(&slot), 1.0);
+        app.reload_effect(crate::EffectChainId::Track(b), slot.id);
+        let rebuilt = app.tracks[1].track.effects.snapshot()[0].clone();
+        assert!(!Arc::ptr_eq(&rebuilt, &slot));
+        assert_eq!(rebuilt.sidechain_source(), Some(a));
+        assert_eq!(follows_sidechain(&rebuilt), 1.0);
+        app.graceful_shutdown_plugins();
+    });
+}
+
 #[test]
 fn the_in_effect_source_is_set_only_when_it_changes() {
     crate::settings::with_temp_config_home(|| {
@@ -344,21 +389,11 @@ fn saving_writes_the_chosen_pick_not_the_one_in_effect() {
         let (mut app, [_, _, c], slot) = a_sidechain_that_closes_a_loop();
         app.stage_routes();
         assert_eq!(slot.sidechain_source(), None);
-        let dir =
-            std::env::temp_dir().join(format!("slimphonic_chosen_pick_{}", std::process::id()));
-        // Removes the folder even when an assert fails.
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                std::fs::remove_dir_all(&self.0).ok();
-            }
-        }
-        let _cleanup = Cleanup(dir.clone());
-        std::fs::remove_dir_all(&dir).ok();
-        app.save_project_as(dir.clone()).expect("save as");
+        let dir = test_tmp::TestDir::new("chosen_pick");
+        app.save_project_as(dir.join("song")).expect("save as");
 
         let mut reopened = new_app();
-        reopened.open_project(dir.clone()).expect("open");
+        reopened.open_project(dir.join("song")).expect("open");
         let again = reopened.tracks[0].track.effects.snapshot()[0].clone();
         assert_eq!(again.chosen(SIDECHAIN), Some(c));
         app.graceful_shutdown_plugins();

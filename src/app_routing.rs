@@ -214,14 +214,6 @@ impl SlimphonicApp {
         if source.route_targets.iter().any(|e| e.target == target)
             || source.take_feed_edge().is_some_and(|e| e.target == target)
         {
-            // A stored cable that is not in effect says why.
-            if let RouteTarget::Track(to) = target {
-                let cut = self.routing_view().cut_cables(source_id, Some(to)).pop();
-                if let Some((_, why)) = cut {
-                    self.status
-                        .warn(format!("That cable is stored but not in effect: {why}."));
-                }
-            }
             return false;
         }
         if let RouteTarget::Track(to) = target {
@@ -265,6 +257,14 @@ impl SlimphonicApp {
     pub(crate) fn draw_rope(&mut self, source_id: u64, target: RouteTarget, gain: f32) {
         let checkpoint = self.snapshot_tracks();
         if !self.connect_route(source_id, target, gain) {
+            // A stored cable that is not in effect says why.
+            if let RouteTarget::Track(to) = target {
+                let cut = self.routing_view().cut_cables(source_id, Some(to)).pop();
+                if let Some((_, why)) = cut {
+                    self.status
+                        .warn(format!("That cable is stored but not in effect: {why}."));
+                }
+            }
             return;
         }
         // A sidechain rope (gain 0) is no recording source.
@@ -885,7 +885,7 @@ mod tests {
             &handle.effects,
             &crate::AnyPluginInfo::from_arc(std::sync::Arc::new(info)),
         );
-        handle.effects.snapshot()[0].set_sidechain_source(Some(rig.b));
+        handle.effects.snapshot()[0].set_live(crate::effects::SlotInput::Sidechain, Some(rig.b));
         assert!(rig.app.connection_edges().contains(&(rig.b, rig.y)));
         assert!(!rig
             .app
@@ -927,7 +927,7 @@ mod tests {
             };
             let links = || slots().map(|slot| slot.chosen(crate::effects::SlotInput::Sidechain));
             for slot in slots() {
-                slot.set_sidechain_source(Some(source_id));
+                slot.set_live(crate::effects::SlotInput::Sidechain, Some(source_id));
             }
 
             app.remove_track(source);
@@ -1006,10 +1006,10 @@ mod tests {
             rig.app.tracks[a_idx].kind = crate::TrackKind::Instrument;
             let a_track = rig.app.tracks[a_idx].track.clone();
             let own = gate_slot_on(&mut rig.app, &a_track.effects);
-            own.set_midi_source(Some(rig.a));
+            own.set_live(crate::effects::SlotInput::Midi, Some(rig.a));
             let x_track = rig.app.tracks[idx(&rig.app, rig.x)].track.clone();
             let bus = gate_slot_on(&mut rig.app, &x_track.effects);
-            bus.set_midi_source(Some(rig.x));
+            bus.set_live(crate::effects::SlotInput::Midi, Some(rig.x));
             rig.app.stage_routes();
             assert_eq!(own.midi_source(), Some(rig.a));
             assert_eq!(listeners(&rig.app, rig.a), 1);
@@ -1018,7 +1018,7 @@ mod tests {
             rig.app.set_routes(vec![(rig.a, Vec::new())]);
             assert_eq!(own.midi_source(), Some(rig.a), "no route to anything");
             assert_eq!(listeners(&rig.app, rig.a), 1);
-            own.set_midi_source(None);
+            own.set_live(crate::effects::SlotInput::Midi, None);
             rig.app.stage_routes();
             assert_eq!(listeners(&rig.app, rig.a), 0);
             rig.app.graceful_shutdown_plugins();
@@ -1067,7 +1067,7 @@ mod tests {
             let mut rig = rig();
             let x_track = rig.app.tracks[idx(&rig.app, rig.x)].track.clone();
             let slot = gate_slot_on(&mut rig.app, &x_track.effects);
-            slot.set_midi_source(Some(rig.a));
+            slot.set_live(crate::effects::SlotInput::Midi, Some(rig.a));
             rig.app.stage_routes();
             assert_eq!(slot.midi_source(), Some(rig.a));
 
@@ -1142,7 +1142,7 @@ mod tests {
             };
             let links = || slots().map(|slot| slot.chosen(crate::effects::SlotInput::Midi));
             for slot in slots() {
-                slot.set_midi_source(Some(source_id));
+                slot.set_live(crate::effects::SlotInput::Midi, Some(source_id));
             }
 
             app.remove_track(source);
@@ -1181,13 +1181,13 @@ mod tests {
             (slot.sidechain_source(), control.value.get())
         };
         assert_eq!(flag(), (None, 0.0));
-        handle.effects.snapshot()[0].set_sidechain_source(Some(rig.b));
+        handle.effects.snapshot()[0].set_live(crate::effects::SlotInput::Sidechain, Some(rig.b));
         assert_eq!(flag(), (Some(rig.b), 1.0));
-        handle.effects.snapshot()[0].set_sidechain_source(None);
+        handle.effects.snapshot()[0].set_live(crate::effects::SlotInput::Sidechain, None);
         assert_eq!(flag(), (None, 0.0));
 
         // Removing the slot and undoing that rebuilds it with both.
-        handle.effects.snapshot()[0].set_sidechain_source(Some(rig.b));
+        handle.effects.snapshot()[0].set_live(crate::effects::SlotInput::Sidechain, Some(rig.b));
         let slot_id = handle.effects.snapshot()[0].id;
         rig.app
             .remove_effect(crate::EffectChainId::Track(rig.y), slot_id);

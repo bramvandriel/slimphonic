@@ -656,7 +656,7 @@ fn a_slot_taking_notes_from_a_track_behind_a_sandboxed_midi_effect_gets_each_wit
         }),
         None,
     );
-    listener.set_midi_source(Some(1));
+    listener.set_live(crate::effects::SlotInput::Midi, Some(1));
     let receiver = engine.add_track(2);
     receiver.set_output_gain(100.0);
     receiver.set_pan(50.0);

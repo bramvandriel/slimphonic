@@ -178,7 +178,7 @@ fn an_io_change_rewires_the_buses_and_the_sidechain_follows() {
     let state = fake(true);
     state.record_buses.store(true, Ordering::Relaxed);
     let slot = slot_for(&state);
-    slot.set_sidechain_source(Some(7));
+    slot.set_live(crate::effects::SlotInput::Sidechain, Some(7));
     assert!(!slot.has_sidechain_port());
 
     state

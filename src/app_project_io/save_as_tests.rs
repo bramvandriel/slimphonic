@@ -157,7 +157,10 @@ fn a_master_effects_sidechain_source_survives_save_and_reload() {
             .remove(0);
         let master = app.audio.as_ref().unwrap().master_effects.clone();
         app.add_effect_to_chain(&master, &crate::AnyPluginInfo::from_arc(Arc::new(info)));
-        master.snapshot()[0].set_sidechain_source(Some(app.tracks[source].id));
+        master.snapshot()[0].set_live(
+            crate::effects::SlotInput::Sidechain,
+            Some(app.tracks[source].id),
+        );
 
         let dir = empty_dir("master_sidechain");
         app.save_project_as(dir.clone()).expect("save as");
@@ -187,7 +190,7 @@ fn a_master_effects_midi_source_survives_save_and_reload() {
             .remove(0);
         let master = app.audio.as_ref().unwrap().master_effects.clone();
         app.add_effect_to_chain(&master, &crate::AnyPluginInfo::from_arc(Arc::new(info)));
-        master.snapshot()[0].set_midi_source(Some(app.tracks[source].id));
+        master.snapshot()[0].set_live(crate::effects::SlotInput::Midi, Some(app.tracks[source].id));
 
         let dir = empty_dir("master_midi_source");
         app.save_project_as(dir.clone()).expect("save as");
@@ -228,7 +231,8 @@ fn an_effects_own_track_midi_pick_survives_save_and_reload() {
             &chain.effects,
             &crate::AnyPluginInfo::from_arc(Arc::new(info)),
         );
-        chain.effects.snapshot()[0].set_midi_source(Some(app.tracks[track].id));
+        chain.effects.snapshot()[0]
+            .set_live(crate::effects::SlotInput::Midi, Some(app.tracks[track].id));
 
         let dir = empty_dir("own_track_midi_source");
         app.save_project_as(dir.clone()).expect("save as");

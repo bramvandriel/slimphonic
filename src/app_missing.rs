@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use crate::app_bake::BakeCasualty;
 use crate::app_undo::RestoredEffect;
+use crate::effects::SlotInput;
 use crate::lock::LockIgnorePoison;
 use crate::missing_plugin::{MissingPlugin, MissingReason};
 use crate::parameters::ParameterOwner;
@@ -293,8 +294,8 @@ impl SlimphonicApp {
             source: source.clone(),
             display_name: missing.display_name.clone(),
             bypassed: old.is_bypassed(),
-            sidechain_source: old.chosen(crate::effects::SlotInput::Sidechain),
-            midi_source: old.chosen(crate::effects::SlotInput::Midi),
+            sidechain_source: old.chosen(SlotInput::Sidechain),
+            midi_source: old.chosen(SlotInput::Midi),
             params: missing.saved.params.clone(),
             state: missing.saved.state.clone(),
             missing: None,
@@ -337,6 +338,8 @@ impl SlimphonicApp {
         // The new instance lists its own controls: lanes and links find their parameters by
         // identity again (an instrument's twin is `try_load_instrument_onto_track`).
         self.resolve_targets();
+        // The new slot's picks are in effect now, not a frame later.
+        self.stage_routes();
     }
 
     /// Once a rescan: retries every placeholder whose plugin id the scan now
@@ -470,12 +473,9 @@ impl SlimphonicApp {
                         .instantiate_effect_slot(&source, &name, None, chain_id.role())
                         .map(|(new, _)| {
                             new.set_bypassed(old.is_bypassed());
-                            for kind in [
-                                crate::effects::SlotInput::Sidechain,
-                                crate::effects::SlotInput::Midi,
-                            ] {
-                                new.set_source(kind, old.chosen(kind));
-                            }
+                            let (sidechain, midi) = (SlotInput::Sidechain, SlotInput::Midi);
+                            new.set_source(sidechain, old.chosen(sidechain));
+                            new.set_source(midi, old.chosen(midi));
                             self.swap_effect_slot(chain_id, &old, new);
                         }),
                 }

@@ -125,7 +125,7 @@ fn instrument_track(id: u64, chain: Vec<Arc<EffectSlot>>) -> Arc<TrackHandle> {
 fn own_rig(latency: u32) -> (Arc<TrackHandle>, Shared, MixHarness) {
     let seen = Shared::default();
     let probe = Probe::slot(&seen);
-    probe.set_midi_source(Some(1));
+    probe.set_live(crate::effects::SlotInput::Midi, Some(1));
     let chain = if latency > 0 {
         vec![latency_slot(latency), probe]
     } else {
@@ -178,7 +178,7 @@ fn a_group_members_own_track_effect_hears_the_groups_notes_after_the_groups_midi
     for latency in [0, 300] {
         let seen = Shared::default();
         let probe = Probe::slot(&seen);
-        probe.set_midi_source(Some(1));
+        probe.set_live(crate::effects::SlotInput::Midi, Some(1));
         let chain = if latency > 0 {
             vec![latency_slot(latency), probe]
         } else {
@@ -271,7 +271,7 @@ fn live_keys_while_stopped_reach_an_effect_through_this_track_once() {
 fn routed_run(parallel: bool, latency: u32) -> Vec<(u64, TapKind, u8)> {
     let seen = Shared::default();
     let probe = Probe::slot(&seen);
-    probe.set_midi_source(Some(1));
+    probe.set_live(crate::effects::SlotInput::Midi, Some(1));
     let chain = if latency > 0 {
         vec![latency_slot(latency), probe]
     } else {
@@ -326,7 +326,7 @@ fn an_effect_with_no_pick_on_a_track_that_plays_notes_hears_nothing() {
     let (track, seen, harness) = own_rig(0);
     track
         .effects
-        .with_slots(|slots| slots[0].set_midi_source(None));
+        .with_slots(|slots| slots[0].set_live(crate::effects::SlotInput::Midi, None));
     track.set_midi_notes(vec![placed(KEY, FIRST, 6000)]);
     track.note_on(KEY + 1, 100);
     play(&harness, 40);

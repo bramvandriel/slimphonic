@@ -921,7 +921,7 @@ fn a_sidechain_from_a_track_that_is_no_stem_still_reaches_the_stem_s_effect() {
     let (a, _) = add_track(&engine, vec![note(60, 0.0, 2.0)], 0.0, false);
     let (b, _) = add_track(&engine, vec![note(64, 1.0, 1.0)], 0.0, false);
     let slot = effect_slot(Box::new(DuckEffect), 0);
-    slot.set_sidechain_source(Some(b.id()));
+    slot.set_live(crate::effects::SlotInput::Sidechain, Some(b.id()));
     a.effects.edit(|slots| slots.push(slot));
     let render_a = |engine: &mut AudioEngine, name: &str| {
         let dir = TempDir::new(name);
@@ -1046,7 +1046,7 @@ fn master_sidechain_rig(
     harness.commit_routes();
     let seen = Arc::new(Mutex::new(None));
     let slot = effect_slot(Box::new(SidechainRecorder(seen.clone())), 0);
-    slot.set_sidechain_source(Some(source(&track)));
+    slot.set_live(crate::effects::SlotInput::Sidechain, Some(source(&track)));
     harness.master_effects.edit(|slots| slots.push(slot));
     (harness, track, seen)
 }
@@ -1247,7 +1247,7 @@ fn a_wet_tap_waiting_for_a_slower_sidechain_source_is_still_aligned() {
     // A source 150 frames late: the track's whole input waits for it.
     let source = late_impulse_track(&engine, 2.0, 150);
     let slot = effect_slot(Box::new(GainEffect(0.5)), 0);
-    slot.set_sidechain_source(Some(source.id()));
+    slot.set_live(crate::effects::SlotInput::Sidechain, Some(source.id()));
     track.effects.edit(|slots| slots.push(slot));
     let dir = TempDir::new("taps-wait");
     let (files, audio) = render_taps(

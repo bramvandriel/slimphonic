@@ -312,7 +312,7 @@ mod taper_tests {
     fn every_heading_rule_fits_inside_its_pane() {
         let slot = probe_effect_slot("Compressor", probe_controls());
         // With a source, so the Sidechain pane is drawn in full colour.
-        slot.set_sidechain_source(Some(1));
+        slot.set_live(crate::effects::SlotInput::Sidechain, Some(1));
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
             draw_panel(ui, &slot);
         });
@@ -986,6 +986,6 @@ mod layout_tests {
 #[cfg(test)]
 fn slot_with_source() -> Arc<effects::EffectSlot> {
     let slot = probe_effect_slot("Compressor", probe_controls());
-    slot.set_sidechain_source(Some(1));
+    slot.set_live(crate::effects::SlotInput::Sidechain, Some(1));
     slot
 }

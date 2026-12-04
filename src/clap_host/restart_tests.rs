@@ -190,8 +190,10 @@ fn a_port_list_change_adding_a_sidechain_input_rewires_the_tap() {
     // Heard only through the sidechain.
     source.set_routes_to_master(false);
     rig.app.audio.as_ref().unwrap().commit_routes();
-    rig.slot
-        .set_sidechain_source(Some(rig.app.tracks[source_idx].id));
+    rig.slot.set_live(
+        crate::effects::SlotInput::Sidechain,
+        Some(rig.app.tracks[source_idx].id),
+    );
     assert!(!rig.slot.has_sidechain_port());
 
     let pump = Pump::start(rig.driver.clone());

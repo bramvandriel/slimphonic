@@ -231,7 +231,7 @@ fn a_sidechain_lines_up_with_a_source_that_has_latency() {
             slots.push(latency_slot(consumer_latency));
         }
         let copy = slot_of(Box::new(SidechainCopyEffect), 0, Vec::new());
-        copy.set_sidechain_source(Some(1));
+        copy.set_live(crate::effects::SlotInput::Sidechain, Some(1));
         slots.push(copy);
         let consumer = chain_track(2, slots);
         let chain = consumer.clone();
@@ -259,7 +259,7 @@ fn a_sidechain_lines_up_with_a_source_that_has_latency() {
 #[test]
 fn a_sidechain_source_that_cannot_be_waited_for_is_counted() {
     let copy = slot_of(Box::new(SidechainCopyEffect), 0, Vec::new());
-    copy.set_sidechain_source(Some(2));
+    copy.set_live(crate::effects::SlotInput::Sidechain, Some(2));
     let consumer = chain_track(1, vec![copy]);
     let mut buffer = vec![0.0f32; 16];
     let mut scratch = Vec::new();
@@ -337,7 +337,7 @@ fn a_synced_effect_after_a_latent_one_never_sees_a_negative_position_after_a_wra
 fn mix_callback_with_a_sidechain_wait_and_a_synced_slot_does_not_allocate() {
     let source = impulse_track(1, 480);
     let copy = slot_of(Box::new(SidechainCopyEffect), 0, Vec::new());
-    copy.set_sidechain_source(Some(1));
+    copy.set_live(crate::effects::SlotInput::Sidechain, Some(1));
     let consumer = chain_track(2, vec![latency_slot(128), copy, beat_click_slot()]);
     let harness = MixHarness::new(vec![source, consumer]);
     harness.playing.store(true, Ordering::Relaxed);

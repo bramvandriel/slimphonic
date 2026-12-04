@@ -3,6 +3,7 @@
 
 use crate::app_state::{new_id, AutosaveState, SaveTier, Severity, StateOwner};
 use crate::app_undo::RemovedEffect;
+use crate::effects::SlotInput;
 use crate::lane_owner::LaneOwner;
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
@@ -1975,7 +1976,7 @@ impl SlimphonicApp {
 
         for (slot, source) in pending_sidechain_sources {
             match track_ids.get(&source) {
-                Some(id) => slot.set_source(effects::SlotInput::Sidechain, Some(*id)),
+                Some(id) => slot.set_source(SlotInput::Sidechain, Some(*id)),
                 None => {
                     // So a plugin following the choice agrees it has none.
                     slot.follow_sidechain(false);
@@ -1989,7 +1990,7 @@ impl SlimphonicApp {
 
         for (slot, source) in pending_midi_sources {
             match track_ids.get(&source) {
-                Some(id) => slot.set_source(effects::SlotInput::Midi, Some(*id)),
+                Some(id) => slot.set_source(SlotInput::Midi, Some(*id)),
                 None => warnings.push(format!(
                     "effect {}: MIDI source track {source} not found, cleared",
                     slot.display_name
@@ -2814,6 +2815,8 @@ impl SlimphonicApp {
         // Plugin states wait for the callback to deliver pending param
         // changes while it runs (`TrackHandle::save_instrument_state`).
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
+        // A pick naming a track that is gone is not written.
+        let kept = |slot: &effects::EffectSlot, kind| slot.chosen(kind).filter(|&id| has_track(id));
         let effect_chain_data =
             |chain: &effects::EffectChain, folder: &str| -> Vec<project::EffectSlotData> {
                 chain
@@ -2836,12 +2839,8 @@ impl SlimphonicApp {
                             ),
                         },
                         bypassed: slot.is_bypassed(),
-                        sidechain_source_track_id: slot
-                            .chosen(effects::SlotInput::Sidechain)
-                            .filter(|&id| has_track(id)),
-                        midi_source_track_id: slot
-                            .chosen(effects::SlotInput::Midi)
-                            .filter(|&id| has_track(id)),
+                        sidechain_source_track_id: kept(slot, SlotInput::Sidechain),
+                        midi_source_track_id: kept(slot, SlotInput::Midi),
                     })
                     .collect()
             };

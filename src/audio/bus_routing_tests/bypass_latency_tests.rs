@@ -315,7 +315,7 @@ fn a_missed_line_lock_on_a_bypassed_slot_is_counted_and_passes_that_blocks_input
 fn the_sums_count_a_bypassed_slot_as_they_count_an_active_one() {
     let chain = EffectChain::new();
     let (first, second) = (latency_slot(100), latency_slot(40));
-    second.set_sidechain_source(Some(9));
+    second.set_live(crate::effects::SlotInput::Sidechain, Some(9));
     chain.edit(|slots| slots.extend([first.clone(), second.clone()]));
     let sums = |chain: &EffectChain| {
         (

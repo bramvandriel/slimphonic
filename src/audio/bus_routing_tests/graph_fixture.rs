@@ -281,7 +281,7 @@ pub(super) fn build(seed: u64, channels: usize) -> Fixture {
         if rng.chance(1, 3) {
             let slot = slot_of(Box::new(SidechainMixEffect), 0, Vec::new());
             let key = (i + 1 + rng.below(n as u64 - 1) as usize) % n;
-            slot.set_sidechain_source(Some(key as u64 + 1));
+            slot.set_live(crate::effects::SlotInput::Sidechain, Some(key as u64 + 1));
             slots.push(slot);
             sidechain_users += 1;
         }
@@ -293,7 +293,10 @@ pub(super) fn build(seed: u64, channels: usize) -> Fixture {
                 0,
                 Vec::new(),
             );
-            slot.set_midi_source(Some(note_source as u64 + 1));
+            slot.set_live(
+                crate::effects::SlotInput::Midi,
+                Some(note_source as u64 + 1),
+            );
             slots.push(slot);
         }
         if rng.chance(1, 2) {
@@ -304,7 +307,10 @@ pub(super) fn build(seed: u64, channels: usize) -> Fixture {
     // Every graph has one sidechain, so the ordering edges are always there.
     if sidechain_users == 0 {
         let slot = slot_of(Box::new(SidechainMixEffect), 0, Vec::new());
-        slot.set_sidechain_source(Some(((n - 1) % n) as u64 + 1));
+        slot.set_live(
+            crate::effects::SlotInput::Sidechain,
+            Some(((n - 1) % n) as u64 + 1),
+        );
         tracks[0].effects.edit(|chain| chain.push(slot));
     }
 

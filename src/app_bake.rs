@@ -1271,19 +1271,26 @@ mod tests {
         let mut r = rig("Keyed");
         let other = r.app.add_empty_instrument_track();
         let tap = unloadable_slot();
-        tap.set_sidechain_source(Some(r.id));
+        tap.set_source(crate::effects::SlotInput::Sidechain, Some(r.id));
         r.app.tracks[other]
             .track
             .effects
             .edit(|slots| slots.push(tap.clone()));
+        r.app.stage_routes();
+        assert_eq!(
+            tap.sidechain.get(),
+            Some(r.id),
+            "the publish put it in effect"
+        );
         r.bake(TapPoint::Dry);
         let new_id = r.track().id;
-        assert_eq!(tap.sidechain.get(), Some(new_id));
+        let chosen = || tap.chosen(crate::effects::SlotInput::Sidechain);
+        assert_eq!(chosen(), Some(new_id));
         r.app.status.take();
         r.app.undo();
-        assert_eq!(tap.sidechain.get(), Some(r.id));
+        assert_eq!(chosen(), Some(r.id));
         r.app.redo();
-        assert_eq!(tap.sidechain.get(), Some(new_id));
+        assert_eq!(chosen(), Some(new_id));
         let said = r.app.status.take().map(|n| n.text).unwrap_or_default();
         assert!(!said.contains("Sidechain"), "{said}");
     }
@@ -1592,8 +1599,9 @@ mod tests {
                         gain: 1.0,
                     }];
                     let slot = unloadable_slot();
-                    slot.set_midi_source(Some(r.id));
+                    slot.set_source(crate::effects::SlotInput::Midi, Some(r.id));
                     r.app.tracks[other].track.effects.edit(|s| s.push(slot));
+                    r.app.stage_routes();
                 }),
                 TapPoint::Dry,
             ),
@@ -2002,8 +2010,14 @@ mod tests {
         let mut r = rig("Source");
         let (idx2, id2) = add_late_track(&mut r, "Host");
         let slot = unloadable_slot();
-        slot.set_midi_source(Some(r.id));
+        slot.set_source(crate::effects::SlotInput::Midi, Some(r.id));
         r.app.tracks[idx2].track.effects.edit(|s| s.push(slot));
+        // The rope is the route for MIDI: the pick is in effect only with it.
+        r.app.tracks[r.idx].route_targets = vec![crate::RouteEdge {
+            target: RouteTarget::Track(id2),
+            gain: 1.0,
+        }];
+        r.app.stage_routes();
         let both = [(r.id, TapPoint::Dry), (id2, TapPoint::Dry)];
         let routes = |list: Vec<BakeCasualty>| {
             list.into_iter()

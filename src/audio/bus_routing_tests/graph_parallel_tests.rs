@@ -731,7 +731,7 @@ fn note_graph(consumers: usize, routed: bool) -> MixHarness {
             0,
             Vec::new(),
         );
-        slot.set_midi_source(Some(1));
+        slot.set_live(crate::effects::SlotInput::Midi, Some(1));
         track.effects.edit(|chain| chain.push(slot));
         routes.push((track.clone(), 100.0));
         tracks.push(track);

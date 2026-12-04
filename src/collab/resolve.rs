@@ -78,6 +78,16 @@ pub(crate) enum Pick {
     Unresolved,
 }
 
+impl Pick {
+    /// The id the audio thread is given: only a pick in effect has one.
+    pub(crate) fn in_effect(self) -> Option<u64> {
+        match self {
+            Pick::Is(id) => Some(id),
+            Pick::None | Pick::Unresolved => None,
+        }
+    }
+}
+
 /// Why a stored reference is not in effect.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Why {

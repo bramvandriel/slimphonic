@@ -1103,7 +1103,7 @@ mod gui_scale {
         let ctx = crate::fonts::context();
         let warn = Some(ctx.global_style().visuals.warn_fg_color);
         // A track that is not in the song: the reason alone.
-        slot.set_sidechain_source(Some(99));
+        slot.set_live(crate::effects::SlotInput::Sidechain, Some(99));
         picks.unresolved.push((
             slot.id,
             SlotInput::Sidechain,
@@ -1113,7 +1113,7 @@ mod gui_scale {
         assert_eq!(text_color(&out, "waiting for Ghost"), warn);
         assert!(text_rect(&out, "None").is_none());
         // A known track: its name, then the reason.
-        slot.set_sidechain_source(Some(2));
+        slot.set_live(crate::effects::SlotInput::Sidechain, Some(2));
         picks.unresolved[0].2 = "would close a loop".to_string();
         let (_, _, out) = sidechain_frame(&ctx, &slot, &picks, BarLayer::Plain, vec![]);
         assert_eq!(text_color(&out, "Kick (would close a loop)"), warn);
@@ -1136,7 +1136,7 @@ mod gui_scale {
         assert!(!overlay_shown(&ctx, popup_id));
 
         // Hats is selected but no longer routed in: its row is only to read.
-        slot.set_sidechain_source(Some(3));
+        slot.set_live(crate::effects::SlotInput::Sidechain, Some(3));
         let (popup_id, out) = open_sidechain(&ctx, &slot, &picks, DOCKED);
         let row = text_rect(&out, "Hats (not routed)")
             .expect("the row")

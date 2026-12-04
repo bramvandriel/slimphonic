@@ -422,7 +422,7 @@ fn bundled_effect_slot(
         plugin_id: info.plugin_id.clone(),
     };
     let slot = crate::effects::EffectSlot::new(name.into(), source, controls, effect, None);
-    slot.set_sidechain_source(sidechain_source);
+    slot.set_live(crate::effects::SlotInput::Sidechain, sidechain_source);
     slot
 }
 
@@ -1169,7 +1169,7 @@ fn bench_rig(points: bool) -> (MixHarness, Arc<TrackHandle>) {
     source.set_note_listeners(1);
     source.set_curved_notes(dense_notes(points));
     let sink = slot_of(Box::new(NoteSink), 0, Vec::new());
-    sink.set_midi_source(Some(1));
+    sink.set_live(crate::effects::SlotInput::Midi, Some(1));
     tracks[1] = chain_track(2, vec![sink]);
     let harness = MixHarness::new(tracks);
     harness.song_end_beats.set(2.0f32);

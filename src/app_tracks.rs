@@ -1561,6 +1561,9 @@ impl SlimphonicApp {
         // After the state, which may hold the plugin's own bypass param:
         // both were saved together, so they agree.
         slot.set_bypassed(restored.bypassed);
+        // Captured params may say "follow the sidechain"; the publish sets it when a source
+        // comes into effect.
+        slot.follow_sidechain(false);
         slot.set_source(effects::SlotInput::Sidechain, restored.sidechain_source);
         slot.set_source(effects::SlotInput::Midi, restored.midi_source);
         Ok(slot)

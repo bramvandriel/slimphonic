@@ -155,7 +155,7 @@ fn removing_an_effect_undoes_with_its_whole_state() {
         let removed = chain.snapshot()[1].clone();
         control(&removed, "Threshold").value.set(-20.0);
         removed.toggle_bypass_by_user();
-        removed.set_sidechain_source(Some(source_id));
+        removed.set_live(crate::effects::SlotInput::Sidechain, Some(source_id));
         let bytes = state_bytes(&removed);
         let auto = app.add_automation_track();
         let target = ParameterId::PluginParam(ParameterOwner::TrackEffect(track_id, removed.id), 0);

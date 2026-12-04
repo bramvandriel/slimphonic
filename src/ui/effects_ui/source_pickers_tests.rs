@@ -252,7 +252,7 @@ fn a_new_sidechain_input_adds_a_silent_route_and_the_source_in_one_undo_step() {
         gain: 100.0,
     });
     app.tracks[kick].route_targets.clear();
-    slot.set_sidechain_source(None);
+    slot.set_live(crate::effects::SlotInput::Sidechain, None);
     app.add_slot_route(crate::effects::SlotInput::Sidechain, &slot, target, kick_id);
     assert_eq!(
         slot.chosen(crate::effects::SlotInput::Sidechain),
@@ -484,7 +484,7 @@ fn a_sidechain_pick_whose_track_has_not_arrived_reaches_the_picker_as_waiting() 
             .map(|(_, _, why)| why.clone())
     };
     assert_eq!(reason(&sidechain_picks(&app), SlotInput::Sidechain), None);
-    slot.set_sidechain_source(Some(987_654_321));
+    slot.set_live(crate::effects::SlotInput::Sidechain, Some(987_654_321));
     let picks = sidechain_picks(&app);
     assert_eq!(
         reason(&picks, SlotInput::Sidechain),

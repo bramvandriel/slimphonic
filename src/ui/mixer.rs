@@ -746,8 +746,8 @@ impl SlimphonicApp {
             .and_then(|id| self.tracks.iter().find(|t| t.id == id))
             .is_some_and(|t| t.sends_to_hardware());
         let hardware_ropes = self.hardware_rope_edges();
+        let shown_out_cables = self.shown_out_cables(&view, &hardware_ropes);
         drop(view);
-        let shown_out_cables = self.shown_out_cables(&hardware_ropes);
         let selected_is_output_bus = self
             .focus_track_idx()
             .and_then(|idx| self.tracks.get(idx))
@@ -1298,14 +1298,24 @@ impl SlimphonicApp {
     /// The ropes `draw_ropes` paints this frame: the focus track's own, the ones into it
     /// (thinner, landing on its IN), and a just-added one from any other source while it fades.
     /// Each carries its cables in effect and its cut ones (stubs).
-    fn rope_sources(&self, focus_id: Option<u64>, now: f64) -> Vec<Rope> {
-        let view = self.routing_view();
+    /// `with_edges` is false for a caller that wants only the sources.
+    fn rope_sources(
+        &self,
+        view: &crate::app_state::RoutingView,
+        focus_id: Option<u64>,
+        now: f64,
+        with_edges: bool,
+    ) -> Vec<Rope> {
         let rope = |source_id, only, fade, taper| Rope {
             source_id,
             only,
             fade,
             taper,
-            edges: view.routes_of(source_id).to_vec(),
+            edges: if with_edges {
+                view.routes_of(source_id).to_vec()
+            } else {
+                Vec::new()
+            },
             stubs: Vec::new(),
         };
         let mut sources: Vec<Rope> = focus_id
@@ -1350,10 +1360,14 @@ impl SlimphonicApp {
     /// The tracks whose OUT has a cable drawn this frame: `rope_sources` and the focus Bus's
     /// hardware ropes. An OUT is filled with its cable's colour exactly when its cable shows,
     /// so a connection the focus track does not take part in leaves the connector plain.
-    fn shown_out_cables(&self, hardware_ropes: &[(u64, u64)]) -> std::collections::HashSet<u64> {
+    fn shown_out_cables(
+        &self,
+        view: &crate::app_state::RoutingView,
+        hardware_ropes: &[(u64, u64)],
+    ) -> std::collections::HashSet<u64> {
         let focus_id = self.focus_track_id();
         let mut shown: std::collections::HashSet<u64> = self
-            .rope_sources(focus_id, self.ui_time)
+            .rope_sources(view, focus_id, self.ui_time, false)
             .into_iter()
             .map(|r| r.source_id)
             .collect();
@@ -1388,7 +1402,7 @@ impl SlimphonicApp {
             }
         }
         let focus_id = self.focus_track_id();
-        let sources = self.rope_sources(focus_id, now);
+        let sources = self.rope_sources(&self.routing_view(), focus_id, now, true);
         let mut any_rope_drawn = false;
         for Rope {
             source_id,
@@ -3034,7 +3048,7 @@ mod knob_gesture_tests {
             app.select_track(focus);
             let id = app.tracks[focus].id;
             let drawn: Vec<_> = {
-                app.rope_sources(Some(id), 0.0)
+                app.rope_sources(&app.routing_view(), Some(id), 0.0, true)
                     .into_iter()
                     .map(|r| (r.source_id, r.only))
                     .collect()
@@ -3187,7 +3201,7 @@ mod knob_gesture_tests {
     fn drawing_a_cable_that_is_stored_but_cut_says_why() {
         let (_ctx, mut app, cut) = looped_rig();
         let (id, target) = (app.tracks[cut].id, cut_target(&app, cut));
-        assert!(!app.connect_route(id, RouteTarget::Track(target), 100.0));
+        app.draw_rope(id, RouteTarget::Track(target), 100.0);
         assert_eq!(
             app.status.text(),
             Some("That cable is stored but not in effect: would close a loop.")
@@ -3197,6 +3211,15 @@ mod knob_gesture_tests {
             1,
             "still the one stored"
         );
+    }
+
+    #[test]
+    fn a_picker_connect_over_a_cut_cable_says_nothing() {
+        let (_ctx, mut app, cut) = looped_rig();
+        let (id, target) = (app.tracks[cut].id, cut_target(&app, cut));
+        app.status.take();
+        assert!(!app.connect_route(id, RouteTarget::Track(target), 0.0));
+        assert_eq!(app.status.text(), None);
     }
 
     #[test]
