@@ -2153,8 +2153,11 @@ a drop, `--safe-mode <path>`, crash recovery) goes through `open_path`, which as
 working folder of an existing package lands here too, so the user never edits one as a folder
 project) or `Refused(reason)`. Opening a package: a working folder of that package beside it
 (any day) that another window of this app has open refuses the open ("already open"); one whose
-`song.json` project id is not the package's, or whose `package.json` serial differs from the package's refuses it too (the package was replaced; the
-"which one do you keep" question is not built); nothing is touched by either. Then stale
+`song.json` project id is not the package's (decided only when both decode), whose `song.json` cannot be read
+(the package's fails the open with the load error; the working copy's refuses it), or whose `package.json` serial is neither the package's
+nor its +1 refuses it too (the package was replaced; the "which one do you keep" question is not built, and every
+refusal says "move the folder aside", never "delete"); nothing is touched by any of them. A leftover one save ahead, or with no readable
+serial, is a save that did not finish (killed during the zip): continued like the next one, with its own Status line. Then stale
 `<package>.<unique>.tmp` files and `.partial` folders of that package are deleted. A leftover that is the
 open song's own working folder and that the leave decision drops (unchanged, or "Don't save") is
 deleted and the package unpacked afresh, never reloaded as saved. A leftover with

@@ -788,6 +788,170 @@ fn a_leftover_of_a_replaced_package_is_refused_and_nothing_is_touched() {
     });
 }
 
+/// A package at rest, opened and edited once, the session gone: its working folder as a kill
+/// leaves it, and that folder.
+fn leftover_after_a_kill(place: &Place) -> (PathBuf, PathBuf, usize) {
+    let (package, _) = package_at_rest(place, "Song");
+    let mut app = fresh_app();
+    app.open_path(package.clone()).unwrap();
+    edit(&mut app);
+    app.save_project(SaveTier::Full).expect("an autosave");
+    let (working, tracks) = (working_of(&app), app.tracks.len());
+    crash(app);
+    (package, working, tracks)
+}
+
+fn set_working_serial(working: &Path, serial: u64) {
+    std::fs::write(
+        working.join("package.json"),
+        format!(r#"{{"save_serial":{serial}}}"#),
+    )
+    .unwrap();
+}
+
+/// Rewrites `entry` of `package` with `bytes`, the rest as it was.
+fn replace_entry(package: &Path, entry: &str, bytes: &[u8]) {
+    let scratch = TestDir::new("slim_package_entry");
+    project_package::unpack(package, &scratch.join("x")).unwrap();
+    std::fs::write(scratch.join("x").join(entry), bytes).unwrap();
+    let files: Vec<PathBuf> = project_package::list(package)
+        .unwrap()
+        .into_iter()
+        .map(|e| PathBuf::from(e.name))
+        .collect();
+    project_package::write(package, &scratch.join("x"), &files).unwrap();
+}
+
+#[test]
+fn a_working_copy_one_save_ahead_is_continued_as_an_unfinished_save() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("one_ahead");
+        let (package, working, tracks) = leftover_after_a_kill(&place);
+        let serial = serial_in(&package);
+        set_working_serial(&working, serial + 1);
+
+        let mut again = fresh_app();
+        again.open_path(package.clone()).expect("continued");
+        assert_eq!(working_of(&again), working);
+        assert_eq!(again.tracks.len(), tracks, "the edit is there");
+        assert!(again.differs_from_saved(), "the package is behind");
+        assert!(again.status.text().unwrap().starts_with(
+            "The last save of this package did not finish; continued from the working copy, \
+             and the next Save writes the package again."
+        ));
+        again.save_project(SaveTier::Manual).expect("save");
+        assert_eq!(serial_in(&package), serial + 2);
+    });
+}
+
+#[test]
+fn a_working_copy_without_a_readable_serial_is_continued_when_it_is_the_same_song() {
+    crate::settings::with_temp_config_home(|| {
+        for (name, garbage) in [("gone", false), ("garbled", true)] {
+            let place = Place::new(&format!("no_serial_{name}"));
+            let (package, working, tracks) = leftover_after_a_kill(&place);
+            let info = working.join("package.json");
+            if garbage {
+                std::fs::write(&info, b"{not json").unwrap();
+            } else {
+                std::fs::remove_file(&info).unwrap();
+            }
+            let mut again = fresh_app();
+            again.open_path(package.clone()).expect("continued");
+            assert_eq!(again.tracks.len(), tracks);
+            assert!(again.differs_from_saved());
+            assert!(again
+                .status
+                .text()
+                .unwrap()
+                .starts_with("The last save of this package did not finish"));
+        }
+    });
+}
+
+#[test]
+fn a_working_copy_two_saves_ahead_or_behind_is_refused_and_untouched() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("two_apart");
+        let (package, working, _) = leftover_after_a_kill(&place);
+        let serial = serial_in(&package);
+        for other in [serial + 2, serial + 40] {
+            set_working_serial(&working, other);
+            let before = snapshot(place.0.path());
+            let refused = fresh_app().open_path(package.clone()).unwrap_err();
+            assert!(refused.contains("was changed since"), "{refused}");
+            assert_eq!(snapshot(place.0.path()), before, "nothing was touched");
+        }
+        // A package saved again meanwhile leaves the working copy behind it.
+        replace_entry(&package, "package.json", br#"{"save_serial":7}"#);
+        set_working_serial(&working, 5);
+        let before = snapshot(place.0.path());
+        assert!(fresh_app().open_path(package).is_err());
+        assert_eq!(snapshot(place.0.path()), before);
+    });
+}
+
+#[test]
+fn an_unreadable_song_file_in_the_working_copy_is_refused_without_advising_to_delete() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("working_song_garbled");
+        let (package, working, _) = leftover_after_a_kill(&place);
+        std::fs::write(working.join("song.json"), b"{not json").unwrap();
+        let before = snapshot(place.0.path());
+        let refused = fresh_app().open_path(package).unwrap_err();
+        assert!(refused.contains("cannot be read"), "{refused}");
+        assert!(refused.contains("move the folder aside"), "{refused}");
+        assert!(!refused.contains("delete"), "{refused}");
+        assert_eq!(snapshot(place.0.path()), before);
+    });
+}
+
+#[test]
+fn an_unreadable_song_file_in_the_package_fails_the_open_and_touches_nothing() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("package_song_garbled");
+        let (package, working, _) = leftover_after_a_kill(&place);
+        replace_entry(&package, "song.json", b"{not json");
+        let before = snapshot(place.0.path());
+        let mut app = fresh_app();
+        let failed = app.open_path(package).unwrap_err();
+        assert!(failed.contains("cannot be read"), "{failed}");
+        assert!(
+            !failed.contains("folder"),
+            "no advice about the folder: {failed}"
+        );
+        assert!(working.exists());
+        assert_eq!(snapshot(place.0.path()), before);
+        assert!(app.save.home.is_unsaved());
+    });
+}
+
+#[test]
+fn no_refusal_advises_deleting() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("no_delete_advice");
+        let (package, working, _) = leftover_after_a_kill(&place);
+        let mut refusals = Vec::new();
+        // Another song's package under this name.
+        let other_place = Place::new("no_delete_advice_other");
+        let (other, _) = package_at_rest(&other_place, "Other");
+        let mine = std::fs::read(&package).unwrap();
+        std::fs::copy(&other, &package).unwrap();
+        refusals.push(fresh_app().open_path(package.clone()).unwrap_err());
+        std::fs::write(&package, mine).unwrap();
+        // A serial far apart.
+        set_working_serial(&working, 99);
+        refusals.push(fresh_app().open_path(package.clone()).unwrap_err());
+        // An unreadable working copy.
+        std::fs::write(working.join("song.json"), b"{not json").unwrap();
+        refusals.push(fresh_app().open_path(package).unwrap_err());
+        for text in refusals {
+            assert!(text.contains("aside"), "{text}");
+            assert!(!text.to_lowercase().contains("delete"), "{text}");
+        }
+    });
+}
+
 #[test]
 fn opening_a_working_folder_opens_its_package() {
     crate::settings::with_temp_config_home(|| {
@@ -1074,9 +1238,15 @@ fn a_failed_pack_leaves_the_working_folders_serial_equal_to_the_packages() {
         if failed_save(&mut app, &place).is_none() {
             return;
         }
-        assert_eq!(super::package::read_serial(&working), serial_in(&package));
+        assert_eq!(
+            super::package::working_serial(&working),
+            Some(serial_in(&package))
+        );
         app.save_project(SaveTier::Manual).unwrap();
-        assert_eq!(super::package::read_serial(&working), serial_in(&package));
+        assert_eq!(
+            super::package::working_serial(&working),
+            Some(serial_in(&package))
+        );
         assert_eq!(serial_in(&package), 2);
     });
 }

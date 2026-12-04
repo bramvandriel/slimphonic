@@ -20,12 +20,13 @@ pub(super) struct PackageInfo {
     pub(super) save_serial: u64,
 }
 
-/// The serial the working folder last packed; 0 when it never did.
-pub(super) fn read_serial(working: &Path) -> u64 {
+/// The serial the working folder last packed; `None` when `package.json` is missing or
+/// unreadable.
+pub(super) fn working_serial(working: &Path) -> Option<u64> {
     std::fs::read(working.join(PACKAGE_INFO_FILE))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<PackageInfo>(&bytes).ok())
-        .map_or(0, |info| info.save_serial)
+        .map(|info| info.save_serial)
 }
 
 impl SlimphonicApp {
@@ -67,7 +68,7 @@ impl SlimphonicApp {
             )
         };
         let info = serde_json::to_vec(&PackageInfo {
-            save_serial: read_serial(&working) + 1,
+            save_serial: working_serial(&working).unwrap_or(0) + 1,
         })
         .map_err(|e| e.to_string())?;
         // The working folder carries the new serial only while the zip is made: a pack that

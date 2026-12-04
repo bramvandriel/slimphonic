@@ -11,13 +11,16 @@ use crate::platform::fs::free_bytes;
 use crate::project::pieces::{self, SONG_FILE, WORKING_SUFFIX};
 use crate::SlimphonicApp;
 
-use super::package::{read_serial, PackageInfo, PACKAGE_INFO_FILE};
+use super::package::{working_serial, PackageInfo, PACKAGE_INFO_FILE};
 
 /// What an unpack in progress is called until it is complete.
 const PARTIAL_SUFFIX: &str = ".partial";
 
 /// `package.json` is a few bytes; a bigger one is not ours.
 const PACKAGE_INFO_MAX: u64 = 4096;
+
+pub(crate) const UNFINISHED_SAVE_LINE: &str = "The last save of this package did not finish; \
+     continued from the working copy, and the next Save writes the package again.";
 
 pub(crate) const CONTINUED_LINE: &str =
     "Continued where the last session stopped; the package is saved again with the next Save.";
@@ -130,17 +133,36 @@ fn package_serial(package: &Path) -> Result<u64, String> {
         .map_or(0, |info| info.save_serial))
 }
 
-/// Whether the song in `working` is the package's: both `song.json` hold the same project id.
+/// Whether the song in `working` is the package's, by the project id in both `song.json`.
+/// An unreadable `song.json` is never taken for another song: the package's fails the open,
+/// the working folder's is its own refusal.
 fn same_song(working: &Path, package: &Path) -> Result<bool, String> {
     let id_of = |bytes: Option<Vec<u8>>| {
         bytes
             .and_then(|b| pieces::decode_song(&b, &mut LoadWarnings::default()))
             .map(|envelope| envelope.piece.project_id)
     };
+    let shown = |p: &Path| {
+        p.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
     let theirs = project_package::read_entry(package, SONG_FILE, pieces::MAX_PIECE_BYTES)
         .map_err(|e| e.to_string())?;
-    let ours = std::fs::read(working.join(SONG_FILE)).ok();
-    Ok(matches!((id_of(ours), id_of(theirs)), (Some(a), Some(b)) if a == b))
+    let Some(theirs) = id_of(theirs) else {
+        return Err(format!(
+            "The song in \"{}\" cannot be read.",
+            shown(package)
+        ));
+    };
+    let Some(ours) = id_of(std::fs::read(working.join(SONG_FILE)).ok()) else {
+        return Err(format!(
+            "The working copy \"{}\" cannot be read; move the folder aside to open the package.",
+            shown(working)
+        ));
+    };
+    Ok(ours == theirs)
 }
 
 /// Reopens the open song's own folder keeping its home: a package home stays the package's
@@ -273,6 +295,7 @@ impl SlimphonicApp {
         let shown = pieces::shown_folder_name(&package);
         let (workings, partials) = leftovers_of(&package);
         let mut leftover = workings.last().cloned();
+        let mut unfinished_save = false;
         // `leaving` only ever names the open song's own folder.
         let replacing = leftover.take_if(|w| leaving == Some(w.as_path()));
         if let Some(working) = &leftover {
@@ -281,21 +304,27 @@ impl SlimphonicApp {
                     "\"{shown}\" is already open in another Slimphonic window."
                 ));
             }
+            let folder = working.file_name().unwrap_or_default().to_string_lossy();
+            let file = package.file_name().unwrap_or_default().to_string_lossy();
             if !same_song(working, &package)? {
-                let folder = working.file_name().unwrap_or_default().to_string_lossy();
-                let file = package.file_name().unwrap_or_default().to_string_lossy();
                 return Err(format!(
                     "\"{folder}\" is not a working copy of \"{file}\"; \
-                     move or delete the folder to open the package."
+                     move the folder aside to open the package."
                 ));
             }
-            if read_serial(working) != package_serial(&package)? {
-                let folder = working.file_name().unwrap_or_default().to_string_lossy();
-                let file = package.file_name().unwrap_or_default().to_string_lossy();
-                return Err(format!(
-                    "\"{file}\" was changed since the working copy \"{folder}\" was made; \
-                     move or delete the folder \"{folder}\" to open the package."
-                ));
+            // One save ahead (or a serial the restore lost) is a save that did not finish:
+            // the working folder is the only copy of the work.
+            let packaged = package_serial(&package)?;
+            match working_serial(working) {
+                Some(w) if w == packaged => {}
+                Some(w) if w == packaged + 1 => unfinished_save = true,
+                None => unfinished_save = true,
+                Some(_) => {
+                    return Err(format!(
+                        "\"{file}\" was changed since the working copy \"{folder}\" was made; \
+                         move the folder \"{folder}\" aside to open the package."
+                    ));
+                }
             }
         }
         remove_stale_temp_files(&package);
@@ -315,10 +344,15 @@ impl SlimphonicApp {
             Ok(()) => {
                 if continued {
                     self.save.mark_package_behind();
+                    let line = if unfinished_save {
+                        UNFINISHED_SAVE_LINE
+                    } else {
+                        CONTINUED_LINE
+                    };
                     self.status
                         .amend(|shown| match shown.strip_prefix("Project ready.") {
-                            Some(rest) => format!("{CONTINUED_LINE}{rest}"),
-                            None => format!("{shown} {CONTINUED_LINE}"),
+                            Some(rest) => format!("{line}{rest}"),
+                            None => format!("{shown} {line}"),
                         });
                 }
                 Ok(())
