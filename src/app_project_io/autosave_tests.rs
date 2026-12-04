@@ -269,6 +269,17 @@ fn close_editors(app: &mut SlimphonicApp) {
     }
 }
 
+/// The synth's state as a fresh app loads it from `rig`, encoded: what a crash leaves.
+fn reopened_synth_bytes(rig: &TestDir) -> Vec<u8> {
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    app.open_project(rig.to_path_buf()).expect("open");
+    app.tracks[0]
+        .track
+        .save_instrument_state(None)
+        .expect("the synth has state")
+        .encode()
+}
+
 #[test]
 fn a_plugin_restored_by_undo_keeps_its_state_through_a_model_save_and_a_crash() {
     crate::settings::with_temp_config_home(|| {
@@ -285,6 +296,12 @@ fn a_plugin_restored_by_undo_keeps_its_state_through_a_model_save_and_a_crash() 
         // No further save: what a crash leaves.
         assert_eq!(state_names_on_disk(&rig), before);
         assert!(before.iter().all(|f| rig.join(f).is_file()));
+        let named = std::fs::read(rig.join(&before[0])).unwrap();
+        assert_eq!(
+            reopened_synth_bytes(&rig),
+            named,
+            "a reopen loads that state"
+        );
     });
 }
 
@@ -343,6 +360,15 @@ fn a_plugin_added_while_playing_has_its_state_in_the_model_save() {
         let after = state_names_on_disk(&rig);
         assert!(after.len() > before.len(), "{before:?} -> {after:?}");
         assert!(after.iter().all(|f| rig.join(f).is_file()));
+        let new = after.iter().find(|f| !before.contains(f)).unwrap();
+        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        reopened.open_project(rig.to_path_buf()).expect("open");
+        let slot = reopened.tracks[0].track.effects.snapshot()[0].clone();
+        let bytes = slot
+            .save_state(None)
+            .expect("the reverb has state")
+            .encode();
+        assert_eq!(bytes, std::fs::read(rig.join(new)).unwrap());
     });
 }
 
@@ -359,6 +385,91 @@ fn a_model_save_calls_state_only_for_slots_it_has_no_file_for() {
         assert_eq!(state_fetches(), asked + 1, "only the new slot is asked");
         app.save_project(SaveTier::Model).expect("model save");
         assert_eq!(state_fetches(), asked + 1, "and only once");
+    });
+}
+
+/// What a preset load does to the synth: another state goes in and the host counts the change.
+fn load_other_state(app: &SlimphonicApp) {
+    let track = &app.tracks[0].track;
+    let mut bytes = track.save_instrument_state(None).unwrap().encode();
+    // The first parameter value of the blob (after its magic, version and count).
+    bytes[12..20].copy_from_slice(&7.0f64.to_le_bytes());
+    assert!(track.load_instrument_state(&crate::plugin_source::SavedPluginState::Clap(bytes)));
+    track.instrument_readouts().mark_state_dirty();
+}
+
+#[test]
+fn a_plugin_that_gives_no_state_is_asked_once_per_playback() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("declined");
+        let mut app = saved_synth(&rig);
+        add_reverb(&mut app);
+        app.save_project(SaveTier::Full).expect("full save");
+        // The reverb's state file cannot be written: a folder has its name.
+        let names = state_names_on_disk(&rig);
+        let slot = app.tracks[0].track.effects.snapshot()[0].clone();
+        let bytes = slot.save_state(None).unwrap().encode();
+        let file = rig.join(
+            names
+                .iter()
+                .find(|n| std::fs::read(rig.join(n)).is_ok_and(|b| b == bytes))
+                .unwrap()
+                .clone(),
+        );
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        app.save
+            .autosave
+            .forget_state_path(StateOwner::Effect(slot.id));
+        let asked = state_fetches();
+        app.save_project(SaveTier::Model).expect("model save");
+        assert_eq!(state_fetches(), asked + 1, "asked once");
+        app.save_project(SaveTier::Model).expect("model save");
+        app.save_project(SaveTier::Model).expect("model save");
+        assert_eq!(state_fetches(), asked + 1, "not again while it plays");
+        app.save_project(SaveTier::Full).expect("full save");
+        let full = state_fetches();
+        app.save_project(SaveTier::Model).expect("model save");
+        assert_eq!(
+            state_fetches(),
+            full + 1,
+            "a Full save lets it be asked again"
+        );
+    });
+}
+
+#[test]
+fn a_preset_loaded_while_playing_is_in_the_next_model_save() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("preset_model");
+        let mut app = saved_synth(&rig);
+        let before = state_names_on_disk(&rig);
+        app.begin_playing();
+        load_other_state(&app);
+        app.save_project(SaveTier::Model).expect("model save");
+        let after = state_names_on_disk(&rig);
+        assert_ne!(after, before, "the new state is named, not the older file");
+        assert!(after.iter().all(|f| rig.join(f).is_file()));
+    });
+}
+
+#[test]
+fn an_undo_that_restores_state_while_playing_is_in_the_next_model_save() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("undo_state_model");
+        let mut app = saved_synth(&rig);
+        close_editors(&mut app);
+        let before = state_names_on_disk(&rig);
+        app.begin_playing();
+        app.push_app_undo();
+        app.stash_outgoing_instrument_state(0);
+        load_other_state(&app);
+        app.save_project(SaveTier::Model).expect("model save");
+        assert_ne!(state_names_on_disk(&rig), before);
+        // The undo loads the older state without the plugin saying anything.
+        app.undo();
+        app.save_project(SaveTier::Model).expect("model save");
+        assert_eq!(state_names_on_disk(&rig), before);
     });
 }
 

@@ -465,8 +465,13 @@ impl SlimphonicApp {
         for version in list_dir(&source) {
             let to = target.join(version.path.file_name().unwrap_or_default());
             if std::fs::rename(&version.path, &to).is_err() {
-                copy_parts(&version.path, &to, Durability::Unsynced, false)
-                    .map_err(|e| format!("version {}: {e}", version.label()))?;
+                // Not merged into a folder already there: the version arrives whole or not.
+                let _ = std::fs::remove_dir_all(&to);
+                copy_parts(&version.path, &to, Durability::Unsynced, false).map_err(|e| {
+                    // A folder without its song file is one `list_dir` never shows.
+                    let _ = std::fs::remove_dir_all(&to);
+                    format!("version {}: {e}", version.label())
+                })?;
             }
         }
         prune(self.save.home.dir());

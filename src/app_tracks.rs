@@ -725,6 +725,10 @@ impl SlimphonicApp {
         saved_state: Option<&SavedPluginState>,
     ) -> Option<bool> {
         let display_name = source.shown_name(display_name);
+        if let Some(track) = self.tracks.get(idx) {
+            let owner = StateOwner::Instrument(track.id);
+            self.save.autosave.forget_state_path(owner);
+        }
         match self.try_load_instrument_onto_track(
             idx,
             source,
@@ -1582,7 +1586,12 @@ impl SlimphonicApp {
             return slot;
         }
         match self.rebuild_effect_slot(&restored, role) {
-            Ok(slot) => slot,
+            Ok(slot) => {
+                self.save
+                    .autosave
+                    .forget_state_path(StateOwner::Effect(slot.id));
+                slot
+            }
             Err(e) => {
                 self.status
                     .error(format!("Failed to load {}: {e}", restored.display_name));

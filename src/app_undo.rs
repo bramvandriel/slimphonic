@@ -1203,6 +1203,9 @@ impl SlimphonicApp {
                         // one kept for the other direction.
                         if let Some(state) = cs.instrument_state {
                             stash_outgoing(cs.id, self.capture_instrument_state(&track));
+                            self.save
+                                .autosave
+                                .forget_state_path(crate::app_state::StateOwner::Instrument(cs.id));
                             if !track.track.load_instrument_state(&state) {
                                 self.status
                                     .warn(format!("{} refused its earlier state.", cs.name));

@@ -1596,6 +1596,10 @@ fn a_version_that_cannot_be_renamed_is_copied() {
         app.move_versions(&hidden).expect("copied");
         assert!(arrived.join(pieces::SONG_FILE).is_file());
         assert!(
+            !arrived.join("in_the_way").exists(),
+            "not merged into what was there"
+        );
+        assert!(
             hidden.join("versions").read_dir().unwrap().count() > 0,
             "the source stays for the caller to remove"
         );
@@ -1612,5 +1616,6 @@ fn save_as_keeps_the_old_folder_when_a_version_cannot_be_moved_or_copied() {
         std::fs::write(&arrived, b"in the way").unwrap();
         assert!(app.move_versions(&hidden).is_err());
         assert!(hidden.join("versions").read_dir().unwrap().count() > 0);
+        assert!(arrived.is_file(), "no half folder took the place");
     });
 }

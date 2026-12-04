@@ -22,7 +22,8 @@ pub(crate) enum SaveTier {
     Manual,
     /// Autosave with the transport stopped: model, `.mid` files and every plugin's state.
     Full,
-    /// Autosave while it plays: model and `.mid` files, no plugin asked, no fsync.
+    /// Autosave while it plays: model and `.mid` files, a plugin asked only for a slot with no
+    /// state file, no fsync.
     Model,
 }
 
@@ -51,6 +52,12 @@ pub(crate) struct AutosaveState {
     last_write_at: f64,
     /// The state file each plugin got in the last Full or Manual write (relative path).
     pub(crate) state_paths: StatePaths,
+    /// The plugin's state-dirty epoch when its entry was last written or checked: a later epoch
+    /// means the host knows the state changed, so the entry is stale.
+    pub(crate) state_epochs: HashMap<StateOwner, u64>,
+    /// Plugins a Model save asked and got no state from: not asked again until a Full or Manual
+    /// write (or a host-known change) clears them.
+    pub(crate) declined_state: HashMap<StateOwner, crate::plugin_source::PluginSource>,
     /// The last autosave failure shown; the same message is not shown again until a write
     /// succeeds.
     pub(crate) failed: Option<String>,
@@ -177,10 +184,19 @@ impl AutosaveState {
         self.failed = files.failed;
     }
 
+    /// The host changed this plugin's state itself (an Undo loading one, the same instrument
+    /// loaded again): the file named for it is no longer its state.
+    pub(crate) fn forget_state_path(&mut self, owner: StateOwner) {
+        self.state_paths.remove(&owner);
+        self.declined_state.remove(&owner);
+    }
+
     /// New or Open: nothing of the previous project's files is known.
     pub(crate) fn forget_files(&mut self) {
         self.forget_disk();
         self.state_paths.clear();
+        self.state_epochs.clear();
+        self.declined_state.clear();
         self.failed = None;
     }
 }
