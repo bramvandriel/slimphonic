@@ -2520,7 +2520,9 @@ impl SlimphonicApp {
     pub(crate) fn stage_routes(&self) {
         self.routing.borrow_mut().refresh(self);
         let view = self.routing.borrow();
-        debug_assert!(
+        // Test builds only: a fresh resolve every frame is too dear for a debug app.
+        #[cfg(test)]
+        assert!(
             *view.resolved() == crate::app_state::RoutingView::fresh(self),
             "the cached routing view is stale"
         );

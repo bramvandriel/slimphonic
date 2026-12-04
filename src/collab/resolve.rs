@@ -66,6 +66,9 @@ pub(crate) struct Model<'a> {
     /// Edges `(from, to)` that close loops with the others but are never cut or reported:
     /// take feeds and hardware ropes, which the song computes rather than stores.
     pub(crate) fixed: &'a [(u64, u64)],
+    /// Whether a Group member that stores a Master cable sends to its Group instead. Off until
+    /// grouping stops storing the member's cable itself (B6a2-6): until then what is stored plays.
+    pub(crate) derive_member_cables: bool,
 }
 
 /// A reference in effect, none stored, or one stored and not in effect (see `Resolved::unresolved`).
@@ -228,6 +231,7 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
                 .iter()
                 .any(|g| g.id == *p && g.kind == TrackKind::Group)
                 && t.kind.makes_audio()
+                && model.derive_member_cables
         });
         let master_cable = t.routes.iter().find(|e| e.target == RouteTarget::Master);
         if let (Some(g), Some(master_cable)) = (group, master_cable) {
@@ -411,7 +415,9 @@ impl Edge {
 /// and fixed edges alone is left alone. `edges` must be built in track-id order for the answer
 /// not to depend on the track order.
 fn cut_cycles(edges: &[Edge]) -> Vec<Edge> {
-    let mut alive: Vec<Edge> = edges.to_vec();
+    // Only an edge inside a strongly connected component can be on a loop, so a loop-free song
+    // never reaches the per-edge search below.
+    let mut alive = edges_in_components(edges);
     let mut cut = Vec::new();
     while let Some((start, cycle)) = alive
         .iter()
@@ -435,8 +441,87 @@ fn cut_cycles(edges: &[Edge]) -> Vec<Edge> {
     cut
 }
 
+/// The edges of `edges` (order kept) whose two ends lie in one strongly connected component:
+/// the self-loops and every edge that can be on a loop. Iterative Tarjan.
+fn edges_in_components(edges: &[Edge]) -> Vec<Edge> {
+    let mut ids: Vec<u64> = edges.iter().flat_map(|e| [e.from, e.to]).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let at = |id: u64| ids.binary_search(&id).unwrap_or_else(|i| i);
+    let mut out: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
+    for e in edges {
+        out[at(e.from)].push(at(e.to));
+    }
+    const NEW: usize = usize::MAX;
+    let (mut index, mut low) = (vec![NEW; ids.len()], vec![0; ids.len()]);
+    let (mut on_stack, mut component) = (vec![false; ids.len()], vec![NEW; ids.len()]);
+    let (mut stack, mut calls): (Vec<usize>, Vec<(usize, usize)>) = (Vec::new(), Vec::new());
+    let (mut counter, mut components) = (0, 0);
+    for root in 0..ids.len() {
+        if index[root] != NEW {
+            continue;
+        }
+        index[root] = counter;
+        low[root] = counter;
+        counter += 1;
+        stack.push(root);
+        on_stack[root] = true;
+        calls.push((root, 0));
+        while let Some(&(v, next)) = calls.last() {
+            if let Some(&w) = out[v].get(next) {
+                if let Some(top) = calls.last_mut() {
+                    top.1 += 1;
+                }
+                if index[w] == NEW {
+                    index[w] = counter;
+                    low[w] = counter;
+                    counter += 1;
+                    stack.push(w);
+                    on_stack[w] = true;
+                    calls.push((w, 0));
+                } else if on_stack[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+                continue;
+            }
+            calls.pop();
+            if low[v] == index[v] {
+                while let Some(w) = stack.pop() {
+                    on_stack[w] = false;
+                    component[w] = components;
+                    if w == v {
+                        break;
+                    }
+                }
+                components += 1;
+            }
+            if let Some(&(parent, _)) = calls.last() {
+                low[parent] = low[parent].min(low[v]);
+            }
+        }
+    }
+    edges
+        .iter()
+        .filter(|e| component[at(e.from)] == component[at(e.to)])
+        .copied()
+        .collect()
+}
+
+// How many loop searches ran on this thread (tests count them).
+#[cfg(test)]
+thread_local! {
+    static LOOP_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn loop_searches() -> usize {
+    LOOP_SEARCHES.with(std::cell::Cell::get)
+}
+
 /// The loop `edge` lies on, as its edges, if any: the edges of a path back from its end to its start.
 fn loop_through(alive: &[Edge], edge: &Edge) -> Option<Vec<Edge>> {
+    #[cfg(test)]
+    LOOP_SEARCHES.with(|n| n.set(n.get() + 1));
     let pairs: Vec<(u64, u64)> = alive.iter().map(|e| (e.from, e.to)).collect();
     if edge.from != edge.to && !reaches(&pairs, edge.to, edge.from) {
         return None;

@@ -42,6 +42,7 @@ fn run(tracks: &[TrackView], removed: &[u64]) -> Resolved {
         removed,
         names: &names,
         fixed: &[],
+        derive_member_cables: true,
     })
 }
 
@@ -88,6 +89,7 @@ fn a_route_to_a_removed_track_is_labelled_removed() {
         removed: &[9],
         names: &names,
         fixed: &[],
+        derive_member_cables: true,
     };
     assert_eq!(label(&model, &r.unresolved[0]), "removed");
 }
@@ -106,6 +108,7 @@ fn a_three_track_loop_is_cut_at_the_edge_leaving_the_highest_id() {
         removed: &[],
         names: &names,
         fixed: &[],
+        derive_member_cables: true,
     };
     assert_eq!(label(&model, &r.unresolved[0]), "would close a loop");
 }
@@ -303,6 +306,7 @@ fn a_loop_of_only_fixed_edges_is_left_alone() {
         removed: &[],
         names: &[],
         fixed: &fixed,
+        derive_member_cables: true,
     });
     assert!(r.unresolved.is_empty());
 }
@@ -319,6 +323,7 @@ fn a_rope_edge_counts_in_the_loop_cut() {
         removed: &[],
         names: &[],
         fixed: &fixed,
+        derive_member_cables: true,
     });
     assert_eq!(cut_owners(&r), [2]);
     assert!(r.track(2).unwrap().routes.is_empty());
@@ -362,6 +367,7 @@ fn the_labels_name_the_track() {
         removed: &[],
         names: &names,
         fixed: &[],
+        derive_member_cables: true,
     };
     let r = resolve(&model);
     assert_eq!(label(&model, &r.unresolved[0]), "waiting for Strings");
@@ -370,4 +376,51 @@ fn the_labels_name_the_track() {
         ..model
     };
     assert_eq!(label(&model, &r.unresolved[0]), "waiting for track 9");
+}
+
+#[test]
+fn a_loop_free_song_of_100_tracks_resolves_without_a_loop_search() {
+    let tracks: Vec<TrackView> = (1..=100).map(|i| routed(i, &[i + 1])).collect();
+    let before = loop_searches();
+    let r = run(&tracks, &[]);
+    assert_eq!(loop_searches(), before);
+    assert!(r.unresolved.iter().all(|u| u.target == 101));
+    let mut looped = tracks.clone();
+    looped[99] = routed(100, &[1]);
+    run(&looped, &[]);
+    assert!(loop_searches() > before, "a loop is still searched for");
+}
+
+fn permutations(items: &[TrackView]) -> Vec<Vec<TrackView>> {
+    if items.len() <= 1 {
+        return vec![items.to_vec()];
+    }
+    let mut all = Vec::new();
+    for i in 0..items.len() {
+        let mut rest = items.to_vec();
+        let first = rest.remove(i);
+        for mut p in permutations(&rest) {
+            p.insert(0, first.clone());
+            all.push(p);
+        }
+    }
+    all
+}
+
+#[test]
+fn two_overlapping_loops_and_a_tap_are_cut_the_same_in_any_track_order() {
+    // Loops 1-2-3 and 2-3-4 share the edge 2 -> 3; node 3 has two routes leaving it and node 1 a
+    // route and a tap (track 4's sidechain listens to 1).
+    let mut four = routed(4, &[2]);
+    four.slots = vec![SlotView {
+        sidechain: Some(1),
+        ..SlotView::default()
+    }];
+    let tracks = [routed(1, &[2]), routed(2, &[3]), routed(3, &[1, 4]), four];
+    let expected = run(&tracks, &[]);
+    assert!(!cut_owners(&expected).is_empty());
+    for order in permutations(&tracks) {
+        let r = run(&order, &[]);
+        assert_eq!(r.unresolved, expected.unresolved);
+    }
 }

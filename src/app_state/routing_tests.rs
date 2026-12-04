@@ -26,6 +26,13 @@ fn gate() -> AnyPluginInfo {
     AnyPluginInfo::from_arc(Arc::new(info))
 }
 
+fn master_at(gain: f32) -> crate::RouteEdge {
+    crate::RouteEdge {
+        target: RouteTarget::Master,
+        gain,
+    }
+}
+
 fn id(app: &SlimphonicApp, index: usize) -> u64 {
     app.tracks[index].id
 }
@@ -105,6 +112,18 @@ fn the_published_graph_equals_the_stored_routes_in_a_healthy_song() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, group) = healthy_song();
         add_take_feed(&mut app);
+        let members: Vec<usize> = (0..app.tracks.len())
+            .filter(|&i| app.tracks[i].parent_id == Some(id(&app, group)))
+            .collect();
+        let (first, second) = (members[0], members[1]);
+        // A member with a send to Master beside its Group cable, one that stores only a Master
+        // cable, and a third with no cable at all.
+        app.tracks[first].route_targets.push(master_at(70.0));
+        app.tracks[second].route_targets = vec![master_at(100.0)];
+        app.add_track(InstrumentKind::Bus);
+        let loose = app.tracks.len() - 1;
+        app.tracks[loose].route_targets.clear();
+        app.tracks[loose].parent_id = Some(id(&app, group));
         assert!(app.tracks[group].route_targets.len() <= 1);
         assert!(
             app.tracks.iter().any(|t| t.parent_id.is_some()),
@@ -115,6 +134,36 @@ fn the_published_graph_equals_the_stored_routes_in_a_healthy_song() {
             "the song has a take feed"
         );
         assert_eq!(staged(&app), stored_reference(&app));
+    });
+}
+
+#[test]
+fn a_grouped_track_with_a_parallel_master_send_keeps_both() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, group) = healthy_song();
+        let member = (0..app.tracks.len())
+            .find(|&i| app.tracks[i].parent_id == Some(id(&app, group)))
+            .expect("the Group has a member");
+        app.tracks[member].route_targets.push(master_at(70.0));
+        let published = staged(&app);
+        assert_eq!(published, stored_reference(&app));
+        let (_, to, master, gain) = &published[member];
+        assert_eq!((to.len(), *master, *gain), (1, true, 70.0));
+    });
+}
+
+#[test]
+fn a_member_with_only_a_master_cable_still_plays_to_master() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, group) = healthy_song();
+        let member = (0..app.tracks.len())
+            .find(|&i| app.tracks[i].parent_id == Some(id(&app, group)))
+            .expect("the Group has a member");
+        app.tracks[member].route_targets = vec![master_at(100.0)];
+        let published = staged(&app);
+        assert_eq!(published, stored_reference(&app));
+        let (_, to, master, _) = &published[member];
+        assert!(to.is_empty() && *master);
     });
 }
 
@@ -134,14 +183,15 @@ fn the_view_is_recomputed_only_when_its_inputs_change() {
             staged(app);
             staged(app);
             assert_eq!(resolves(), before + 1, "{what}");
+            assert_eq!(staged(app), stored_reference(app), "{what}");
         };
         one_more(&mut app, "a gain edit", &|a| {
             a.tracks[0].route_targets[0].gain = 30.0
         });
         one_more(&mut app, "a new cable", &|a| {
-            let first = id(a, 0);
-            a.tracks[1].route_targets.push(crate::RouteEdge {
-                target: RouteTarget::Track(first),
+            let to = id(a, group);
+            a.tracks[0].route_targets.push(crate::RouteEdge {
+                target: RouteTarget::Track(to),
                 gain: 100.0,
             });
         });

@@ -63,6 +63,7 @@ impl RoutingView {
     }
 
     /// A resolve of the song as it is now, from nothing cached (what the cache must equal).
+    #[cfg(test)]
     pub(crate) fn fresh(app: &SlimphonicApp) -> Resolved {
         let mut view = RoutingView::default();
         view.gather(app);
@@ -76,6 +77,8 @@ impl RoutingView {
             removed: &[],
             names: &self.names,
             fixed: &self.fixed,
+            // Grouping still stores the member's cable to its Group; B6a2-6 turns this on.
+            derive_member_cables: false,
         }
     }
 
@@ -126,8 +129,8 @@ impl RoutingView {
         // The edges the song computes: a take feeding its Input Bus and a hardware rope. Sorted
         // so the loop cut does not depend on the track order.
         self.fixed.clear();
-        self.fixed.extend(app.take_feeds());
-        self.fixed.extend(app.hardware_rope_edges());
+        app.extend_take_feeds(&mut self.fixed);
+        app.extend_hardware_ropes(&mut self.fixed);
         self.fixed.sort_unstable();
     }
 

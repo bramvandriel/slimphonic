@@ -168,21 +168,22 @@ impl SlimphonicApp {
             .collect();
         edges.extend(self.sidechain_taps());
         // A take track feeds its Input Bus (computed, `Track::take_feed_edge`).
-        edges.extend(self.take_feeds());
+        self.extend_take_feeds(&mut edges);
         // A hardware rope runs from an Output Bus to the Input Bus it returns to.
-        edges.extend(self.hardware_rope_edges());
+        self.extend_hardware_ropes(&mut edges);
         edges
     }
 
-    /// Every take track as `(take track, its Input Bus)`.
-    pub(crate) fn take_feeds(&self) -> Vec<(u64, u64)> {
-        self.tracks
-            .iter()
-            .filter_map(|t| match t.take_feed_edge()?.target {
-                RouteTarget::Track(bus) => Some((t.id, bus)),
-                RouteTarget::Master => None,
-            })
-            .collect()
+    /// Appends every take track as `(take track, its Input Bus)` to `out`.
+    pub(crate) fn extend_take_feeds(&self, out: &mut Vec<(u64, u64)>) {
+        out.extend(
+            self.tracks
+                .iter()
+                .filter_map(|t| match t.take_feed_edge()?.target {
+                    RouteTarget::Track(bus) => Some((t.id, bus)),
+                    RouteTarget::Master => None,
+                }),
+        );
     }
 
     /// Every effect sidechain tap as `(source, consumer track)`.

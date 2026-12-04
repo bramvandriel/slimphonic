@@ -1672,10 +1672,18 @@ impl SlimphonicApp {
     /// Every hardware rope as `(Output Bus, Input Bus)`: part of `connection_edges`, so a loop
     /// back into the Output Bus is refused (D14).
     pub(crate) fn hardware_rope_edges(&self) -> Vec<(u64, u64)> {
-        self.tracks
-            .iter()
-            .filter_map(|t| Some((t.returns_from.filter(|_| t.is_input_bus())?, t.id)))
-            .collect()
+        let mut edges = Vec::new();
+        self.extend_hardware_ropes(&mut edges);
+        edges
+    }
+
+    /// `hardware_rope_edges` appended to `out`.
+    pub(crate) fn extend_hardware_ropes(&self, out: &mut Vec<(u64, u64)>) {
+        out.extend(
+            self.tracks
+                .iter()
+                .filter_map(|t| Some((t.returns_from.filter(|_| t.is_input_bus())?, t.id))),
+        );
     }
 
     /// Roping Output Bus `from`'s OUT into Input Bus `to`'s IN, as one undo step. Refused (and
