@@ -252,6 +252,116 @@ fn a_model_write_right_after_open_keeps_the_loaded_state_paths() {
     });
 }
 
+/// The state files the song on disk names, sorted.
+fn state_names_on_disk(rig: &TestDir) -> Vec<String> {
+    let mut names: Vec<String> = project::read_text(rig)
+        .split("\"state_path\": \"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next().map(str::to_string))
+        .collect();
+    names.sort();
+    names
+}
+
+fn close_editors(app: &mut SlimphonicApp) {
+    for track in &mut app.tracks {
+        track.view.show_editor = false;
+    }
+}
+
+#[test]
+fn a_plugin_restored_by_undo_keeps_its_state_through_a_model_save_and_a_crash() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("undo_model");
+        let mut app = saved_synth(&rig);
+        close_editors(&mut app);
+        let before = state_names_on_disk(&rig);
+        assert!(!before.is_empty(), "the synth has a state file");
+        let id = app.tracks[0].id;
+        app.delete_tracks(&[id], false);
+        app.save_project(SaveTier::Full).expect("full save");
+        app.undo();
+        app.save_project(SaveTier::Model).expect("model save");
+        // No further save: what a crash leaves.
+        assert_eq!(state_names_on_disk(&rig), before);
+        assert!(before.iter().all(|f| rig.join(f).is_file()));
+    });
+}
+
+#[test]
+fn an_instrument_swapped_and_undone_keeps_its_state_through_a_model_save() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("swap_model");
+        let mut app = saved_synth(&rig);
+        close_editors(&mut app);
+        let before = state_names_on_disk(&rig);
+        let kind = InstrumentKind::Sampler;
+        app.change_instrument_to_plugin(0, &kind.bundled_source(), kind.label());
+        close_editors(&mut app);
+        app.save_project(SaveTier::Full).expect("full save");
+        app.undo();
+        app.save_project(SaveTier::Model).expect("model save");
+        assert_eq!(state_names_on_disk(&rig), before);
+    });
+}
+
+#[test]
+fn an_effect_removed_and_undone_keeps_its_state_through_a_model_save() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("effect_model");
+        let mut app = saved_synth(&rig);
+        close_editors(&mut app);
+        let synth_only = state_names_on_disk(&rig);
+        add_reverb(&mut app);
+        app.save_project(SaveTier::Full).expect("full save");
+        let before = state_names_on_disk(&rig);
+        assert!(
+            before.len() > synth_only.len(),
+            "the reverb has a state file"
+        );
+        let (track, slot) = (
+            app.tracks[0].id,
+            app.tracks[0].track.effects.snapshot()[0].id,
+        );
+        app.remove_effect(crate::EffectChainId::Track(track), slot);
+        app.save_project(SaveTier::Full).expect("full save");
+        app.undo();
+        app.save_project(SaveTier::Model).expect("model save");
+        assert_eq!(state_names_on_disk(&rig), before);
+    });
+}
+
+#[test]
+fn a_plugin_added_while_playing_has_its_state_in_the_model_save() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("added_model");
+        let mut app = saved_synth(&rig);
+        let before = state_names_on_disk(&rig);
+        app.begin_playing();
+        add_reverb(&mut app);
+        app.save_project(SaveTier::Model).expect("model save");
+        let after = state_names_on_disk(&rig);
+        assert!(after.len() > before.len(), "{before:?} -> {after:?}");
+        assert!(after.iter().all(|f| rig.join(f).is_file()));
+    });
+}
+
+#[test]
+fn a_model_save_calls_state_only_for_slots_it_has_no_file_for() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("fetch_count");
+        let mut app = saved_synth(&rig);
+        let asked = state_fetches();
+        app.save_project(SaveTier::Model).expect("model save");
+        assert_eq!(state_fetches(), asked, "every slot has its file");
+        add_reverb(&mut app);
+        app.save_project(SaveTier::Model).expect("model save");
+        assert_eq!(state_fetches(), asked + 1, "only the new slot is asked");
+        app.save_project(SaveTier::Model).expect("model save");
+        assert_eq!(state_fetches(), asked + 1, "and only once");
+    });
+}
+
 fn add_reverb(app: &mut SlimphonicApp) {
     let path = crate::plugin_library::bundled_clap("slimphonic_reverb", "reverb.clap");
     let info = crate::clap_host::plugins_in_file(&path)

@@ -2251,8 +2251,9 @@ supervisor passes the argument to its child like any other.
 
 ### What a crash loses
 
-An edit made inside a plugin's own GUI since the last stop (a Model write asks no plugin, so
-state changes during playback wait for the next Full write), and the undo history (snapshots
+An edit made inside a plugin's own GUI since the last stop (a Model write asks a plugin only when
+no state file is named for its slot, a plugin added or restored by Undo: once, then the file is
+named; state changes during playback wait for the next Full write), and the undo history (snapshots
 live in memory only). Everything else is at most one quiet time (5 s) or one cap (60 s) old.
 
 ## The routing resolver (`collab/resolve.rs`)

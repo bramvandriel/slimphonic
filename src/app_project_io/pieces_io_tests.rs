@@ -1570,3 +1570,47 @@ fn save_as_keeps_the_old_folder_when_a_state_copy_fails() {
         assert!(hidden.join(&kept[0]).is_file());
     });
 }
+
+/// A hidden folder with one version, and a Save As home `rig/saved` that is not yet made.
+fn hidden_with_one_version(rig: &TestDir) -> (SlimphonicApp, PathBuf, PathBuf) {
+    let mut app = new_app();
+    app.add_track(InstrumentKind::TriadicSynth);
+    app.save_project(SaveTier::Full).unwrap();
+    let hidden = app.save.home.dir().to_path_buf();
+    let version = app
+        .write_version_unpruned(crate::app_versions::VersionWhy::Timed, "20260101-100000")
+        .unwrap();
+    let name = version.file_name().unwrap().to_os_string();
+    app.save.home = crate::app_state::ProjectHome::Saved(rig.join("saved"));
+    (app, hidden, rig.join("saved/versions").join(name))
+}
+
+#[test]
+fn a_version_that_cannot_be_renamed_is_copied() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("version_copied");
+        let (app, hidden, arrived) = hidden_with_one_version(&rig);
+        // A non-empty folder under the version's name fails the rename like another
+        // filesystem does (the copy then goes in beside what is there).
+        std::fs::create_dir_all(arrived.join("in_the_way")).unwrap();
+        app.move_versions(&hidden).expect("copied");
+        assert!(arrived.join(pieces::SONG_FILE).is_file());
+        assert!(
+            hidden.join("versions").read_dir().unwrap().count() > 0,
+            "the source stays for the caller to remove"
+        );
+    });
+}
+
+#[test]
+fn save_as_keeps_the_old_folder_when_a_version_cannot_be_moved_or_copied() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("version_not_moved");
+        let (app, hidden, arrived) = hidden_with_one_version(&rig);
+        // A file under the version's name fails the rename and the copy.
+        std::fs::create_dir_all(arrived.parent().unwrap()).unwrap();
+        std::fs::write(&arrived, b"in the way").unwrap();
+        assert!(app.move_versions(&hidden).is_err());
+        assert!(hidden.join("versions").read_dir().unwrap().count() > 0);
+    });
+}

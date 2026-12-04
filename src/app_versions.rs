@@ -460,8 +460,14 @@ impl SlimphonicApp {
                     .map_err(|e| format!("{}: {e}", file.display()))?;
             }
         }
-        for entry in std::fs::read_dir(&source).into_iter().flatten().flatten() {
-            let _ = std::fs::rename(entry.path(), target.join(entry.file_name()));
+        // A rename fails across filesystems: the version is copied then, and `from` (which the
+        // caller removes only on `Ok`) keeps the original.
+        for version in list_dir(&source) {
+            let to = target.join(version.path.file_name().unwrap_or_default());
+            if std::fs::rename(&version.path, &to).is_err() {
+                copy_parts(&version.path, &to, Durability::Unsynced, false)
+                    .map_err(|e| format!("version {}: {e}", version.label()))?;
+            }
         }
         prune(self.save.home.dir());
         Ok(())

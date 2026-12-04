@@ -478,8 +478,8 @@ pub(crate) fn read_project_dir(
 /// One loaded plugin's record, its saved state (if any) written to
 /// `<project>/<folder>/<hash>.<extension>`. A failed write leaves
 /// `state_path` empty, like a plugin that keeps none: the plugin then
-/// reloads from its parameter values. The Model tier asks no plugin for its state: the
-/// record names the file the last Full or Manual write made.
+/// reloads from its parameter values. The Model tier asks a plugin for its state only when no
+/// file of the last Full or Manual write is named for it; otherwise the record names that file.
 fn plugin_to_data(
     w: &SaveWriter,
     folder: &str,
@@ -493,17 +493,20 @@ fn plugin_to_data(
         .iter()
         .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
         .collect();
-    let state_path = if w.tier == SaveTier::Model {
-        // Only for the plugin the file was made for: a swapped instrument keeps the owner id.
-        w.autosave
-            .borrow()
-            .state_paths
-            .get(&owner)
-            .filter(|(kept, _)| kept == source)
-            .map(|(_, path)| path.clone())
-    } else {
-        state().and_then(|state| write_state_file(w, folder, &state))
-    };
+    let kept = (w.tier == SaveTier::Model)
+        .then(|| {
+            // Only for the plugin the file was made for: a swapped instrument keeps the owner id.
+            w.autosave
+                .borrow()
+                .state_paths
+                .get(&owner)
+                .filter(|(kept, _)| kept == source)
+                .map(|(_, path)| path.clone())
+        })
+        .flatten();
+    // A slot with no file yet (added while playing, or brought back by Undo after a Full save
+    // dropped it) is asked once, so a crash before the next Full save still finds its state.
+    let state_path = kept.or_else(|| state().and_then(|state| write_state_file(w, folder, &state)));
     w.remember_state_path(owner, source, state_path.as_ref());
     plugin_data(source, display_name, params, state_path)
 }
@@ -2500,6 +2503,8 @@ impl SlimphonicApp {
             autosave.failed = None;
             let pair = self.change_pair();
             if tier == SaveTier::Model {
+                // Files written for slots that had none join the map the next Model save reads.
+                self.save.autosave.state_paths.extend(fresh);
                 self.save.autosave.mark_model(self.ui_time, pair);
             } else {
                 self.save.autosave.state_paths = fresh;
