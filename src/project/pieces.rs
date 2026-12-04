@@ -262,6 +262,21 @@ fn machine_folder_in(root: &Path, dir: &Path, project_id: u64) -> PathBuf {
         .join(&key[..16])
 }
 
+/// Whether `path` is a take file still in a machine folder's `takes/` (a move into `samples/`
+/// that failed leaves a clip pointing there).
+pub fn is_machine_take(path: &Path) -> bool {
+    let root = crate::settings::state_dir().map(|dir| dir.join("projects"));
+    let temp = std::env::temp_dir()
+        .join("slimphonic-state")
+        .join("projects");
+    path.parent()
+        .is_some_and(|takes| takes.file_name().is_some_and(|n| n == "takes"))
+        && [root, Some(temp)]
+            .into_iter()
+            .flatten()
+            .any(|projects| path.starts_with(projects))
+}
+
 /// Deletes this machine's folder and side file of the song in `dir` (a project that is gone).
 pub fn forget_machine(dir: &Path, project_id: u64) {
     if let Some(file) = machine_file(dir, project_id) {
@@ -273,6 +288,32 @@ pub fn forget_machine(dir: &Path, project_id: u64) {
 /// This machine's half of the song's pieces: a side file beside its machine folder.
 pub fn machine_file(dir: &Path, project_id: u64) -> Option<PathBuf> {
     machine_folder(dir, project_id).map(|folder| folder.with_extension("json"))
+}
+
+/// The side file's entries for tracks the session does not hold and did not remove: kept at the
+/// next save, so a track whose piece did not load keeps its solo, height and freeze.
+pub fn unloaded_machine_tracks(
+    dir: &Path,
+    project_id: u64,
+    session: &[TrackMachine],
+    removed: &std::collections::HashSet<u64>,
+) -> Vec<TrackMachine> {
+    read_machine(dir, project_id, &mut LoadWarnings::default())
+        .tracks
+        .into_iter()
+        .filter(|t| !removed.contains(&t.id) && session.iter().all(|s| s.id != t.id))
+        .collect()
+}
+
+/// The side file's bytes: `machine` with `kept` appended to its tracks.
+pub fn encode_machine(machine: &Machine, kept: &[TrackMachine]) -> Result<Vec<u8>, String> {
+    let mut value = serde_json::to_value(machine).map_err(|e| e.to_string())?;
+    if let Some(tracks) = value["tracks"].as_array_mut() {
+        for track in kept {
+            tracks.push(serde_json::to_value(track).map_err(|e| e.to_string())?);
+        }
+    }
+    encode(&value, Default::default())
 }
 
 /// This machine's half of the song in `dir`: the defaults when there is no side file, and one

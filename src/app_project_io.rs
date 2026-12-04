@@ -63,6 +63,23 @@ fn durability_of(tier: SaveTier) -> Durability {
     }
 }
 
+/// Takes away what a failed Save As wrote into a folder it found empty (`existed`) or missing,
+/// so the same folder can be chosen again.
+fn remove_partial_folder(dir: &Path, existed: bool) {
+    if !existed {
+        let _ = std::fs::remove_dir_all(dir);
+        return;
+    }
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let _ = if path.is_dir() {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        };
+    }
+}
+
 fn placement_to_data(p: &crate::clip_placement::Placement) -> project::PlacementData {
     project::PlacementData {
         start_beat: p.start_beat,
@@ -747,6 +764,15 @@ impl SlimphonicApp {
             return Err(reason.to_string());
         }
         let is_current = self.save.home.saved() == Some(dir.as_path());
+        // What a failed attempt may take away again: only a folder this attempt found empty or
+        // missing (`Some(true)`: it was there).
+        let fresh_folder = (!is_current)
+            .then(|| match std::fs::read_dir(&dir) {
+                Ok(mut entries) => entries.next().is_none().then_some(true),
+                Err(_) => Some(false),
+            })
+            .flatten();
+        let attempt_dir = dir.clone();
         let leaving = (!is_current).then(|| self.save.home.dir().to_path_buf());
         if !is_current && std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some())
         {
@@ -793,6 +819,9 @@ impl SlimphonicApp {
                 let _ = std::fs::remove_dir_all(old);
             }
             (Err(_), _) => {
+                if let Some(existed) = fresh_folder {
+                    remove_partial_folder(&attempt_dir, existed);
+                }
                 if let Some(files) = old_files {
                     self.save.autosave.restore_files(files);
                 }
@@ -2526,6 +2555,21 @@ impl SlimphonicApp {
         // Library entries live once project-wide, so copy each once.
         let staging = self.online().project_staging.clone();
         for clip in self.sample_library.iter_mut() {
+            // A finished take whose move into `samples/` failed still sits in the machine
+            // folder: the song takes it in now.
+            if project::pieces::is_machine_take(&clip.path) && clip.path.is_file() {
+                let stem = clip.path.file_stem().unwrap_or_default().to_string_lossy();
+                clip.path = project::store_sample(
+                    &project::samples_dir(dir),
+                    &stem,
+                    &clip.path,
+                    project::Place::Move,
+                    Durability::Synced,
+                )
+                .map_err(|e| e.to_string())?
+                .path;
+                continue;
+            }
             // A sound downloaded for the project is filed under the name the user gave it
             // in the Project list, not the site's (Bram, 2026-10-30). Copied, not moved:
             // an undo step from before the save still names the staged file.
@@ -2951,38 +2995,63 @@ impl SlimphonicApp {
         files.named_files()
     }
 
+    /// The files the session holds in memory, canonicalized: each instrument's sample and the
+    /// sample library's clips (sample tracks reference `sample_library` directly).
+    fn in_memory_sample_files(&self) -> std::collections::HashSet<PathBuf> {
+        self.own_sample_paths()
+            .filter_map(|p| p.canonicalize().ok())
+            .collect()
+    }
+
     /// Every file the project in `dir` uses, canonicalized: what its plugin states name, each
     /// instrument's sample and the sample library's clips.
     pub(crate) fn files_in_use(&self, dir: &Path) -> std::collections::HashSet<PathBuf> {
-        let mut keep = std::collections::HashSet::new();
-        for file in self.files_plugin_states_name(dir) {
-            if let Ok(c) = file.canonicalize() {
-                keep.insert(c);
-            }
-        }
-        // Sample tracks reference `sample_library` directly, so those paths are kept too.
+        let mut keep = self.in_memory_sample_files();
         keep.extend(
-            self.own_sample_paths()
-                .filter_map(|p| p.canonicalize().ok()),
+            self.files_plugin_states_name(dir)
+                .into_iter()
+                .filter_map(|file| file.canonicalize().ok()),
         );
         keep
     }
 
     /// The files of `dir/samples/` nothing names: no track, library clip or plugin state, and no
     /// kept version. `Err` (with the Status line) when a version cannot be read, since what it
-    /// names is unknown. The one filter behind Clean Up and behind a clip's delete or discard.
+    /// names is unknown. Clean Up's filter.
     fn unused_sample_files(&self, dir: &Path) -> Result<Vec<PathBuf>, String> {
         let unused = project::unused_samples(dir, &self.files_in_use(dir));
+        self.without_kept_versions(dir, unused)
+    }
+
+    fn without_kept_versions(
+        &self,
+        dir: &Path,
+        unused: Vec<PathBuf>,
+    ) -> Result<Vec<PathBuf>, String> {
         crate::app_versions::without_files_versions_name(dir, unused)
             .map_err(|version| format!("Clean Up skipped: version {version} could not be read"))
     }
 
-    /// Whether `path`, a file of `dir/samples/`, may go now: it is among the files nothing
-    /// names (`unused_sample_files`). A file that cannot be told is kept.
+    /// Whether `path`, a file of `dir/samples/`, may go now: Clean Up's filter for this one
+    /// file, the cheap checks first (the session's own users, then the plugin states, then the
+    /// kept versions). A file that cannot be told is kept.
     pub(crate) fn sample_file_may_go(&self, dir: &Path, path: &Path) -> bool {
-        let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok() == b.canonicalize().ok();
-        self.unused_sample_files(dir)
-            .is_ok_and(|unused| unused.iter().any(|file| same(file, path)))
+        let Ok(canonical) = path.canonicalize() else {
+            return false;
+        };
+        let in_samples = path.parent().and_then(|p| p.canonicalize().ok())
+            == project::samples_dir(dir).canonicalize().ok();
+        if !in_samples || self.in_memory_sample_files().contains(&canonical) {
+            return false;
+        }
+        let named_by_a_state = self
+            .files_plugin_states_name(dir)
+            .into_iter()
+            .any(|file| file.canonicalize().ok().as_ref() == Some(&canonical));
+        !named_by_a_state
+            && self
+                .without_kept_versions(dir, vec![path.to_path_buf()])
+                .is_ok_and(|left| !left.is_empty())
     }
 
     /// Moves every file under `samples/` no track, library clip or plugin state

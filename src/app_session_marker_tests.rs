@@ -277,14 +277,17 @@ fn crashed_with_a_take(rig: &Rig, held_by_the_model: bool) -> (u64, PathBuf) {
     std::fs::create_dir_all(project.join("samples")).unwrap();
     let wav = project.join("samples").join("take.wav");
     crate::app_samples::sample_clip_instance_tests::write_test_wav(&wav, 44100, 44100);
-    if held_by_the_model {
+    let held = held_by_the_model.then(|| {
         app.create_sample_instance(idx, &wav, 3.0);
-    }
+        app.tracks[idx].sample_instances[0].id
+    });
     app.save_project(SaveTier::Manual).expect("second save");
     app.remove_session_marker();
     let mut crashed = dead(&project, Stage::Open);
     crashed.takes.push(crate::app_state::TakeEntry {
         path: wav.clone(),
+        final_path: None,
+        instance_id: held,
         track_id,
         start_beat: 4.0,
         sample_rate: 44100,
@@ -340,6 +343,8 @@ fn a_take_interrupted_by_a_crash_is_recovered_from_the_machine_folder() {
         let mut crashed = dead(&project, Stage::Open);
         crashed.takes.push(crate::app_state::TakeEntry {
             path: wav.clone(),
+            final_path: None,
+            instance_id: None,
             track_id,
             start_beat: 4.0,
             sample_rate: 44100,
@@ -358,5 +363,152 @@ fn a_take_interrupted_by_a_crash_is_recovered_from_the_machine_folder() {
             name.starts_with("Take 1-") && name.ends_with(".wav"),
             "{name}"
         );
+    });
+}
+
+/// A saved project with a Recording track and a crashed session's marker naming `entry`'s take
+/// (given the track id, the machine `takes/` folder and the project folder); `prepare` runs
+/// before the second save. Returns the track's id and the project folder.
+fn crashed_with_entry(
+    rig: &Rig,
+    prepare: impl FnOnce(&mut SlimphonicApp, usize, &Path),
+    entry: impl FnOnce(u64, &Path, &Path) -> crate::app_state::TakeEntry,
+) -> (u64, PathBuf) {
+    let mut app = new_app();
+    let idx = app.add_track(crate::InstrumentKind::Recording);
+    let track_id = app.tracks[idx].id;
+    let project = rig.0.join("project");
+    app.save_project_as(project.clone()).expect("save");
+    prepare(&mut app, idx, &project);
+    app.save_project(SaveTier::Manual).expect("second save");
+    let machine = crate::project::pieces::machine_folder(&project, app.save.project_id)
+        .expect("a state folder")
+        .join("takes");
+    std::fs::create_dir_all(&machine).unwrap();
+    app.remove_session_marker();
+    let mut crashed = dead(&project, Stage::Open);
+    crashed.takes.push(entry(track_id, &machine, &project));
+    crashed.write(&sessions()).unwrap();
+    (track_id, project)
+}
+
+fn take_entry(
+    track_id: u64,
+    path: PathBuf,
+    final_path: Option<PathBuf>,
+) -> crate::app_state::TakeEntry {
+    crate::app_state::TakeEntry {
+        path,
+        final_path,
+        instance_id: None,
+        track_id,
+        start_beat: 4.0,
+        sample_rate: 44100,
+        trim_frames: 0,
+    }
+}
+
+fn write_wav(path: &Path, frames: u32) {
+    crate::app_samples::sample_clip_instance_tests::write_test_wav(path, 44100, frames);
+}
+
+#[test]
+fn recovery_never_places_an_older_take_of_the_same_name() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("take_older");
+        let older = rig
+            .0
+            .join("project")
+            .join("samples")
+            .join("Take 1-0badc0de.wav");
+        let (track_id, project) = crashed_with_entry(
+            &rig,
+            |_, _, project| {
+                // An older recording of the same name, other audio, already in the song.
+                std::fs::create_dir_all(project.join("samples")).unwrap();
+                write_wav(&project.join("samples").join("Take 1-0badc0de.wav"), 22050);
+            },
+            |track_id, machine, project| {
+                let wav = machine.join("Take 1.wav");
+                write_wav(&wav, 44100);
+                // The crash came after the marker named the final path, before the move.
+                let planned =
+                    crate::project::sample_path_for(&project.join("samples"), "Take 1", &wav);
+                take_entry(track_id, wav, Some(planned))
+            },
+        );
+        let app = new_app();
+        let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
+        assert_eq!(track.sample_instances.len(), 1);
+        let clip = app
+            .sample_library
+            .iter()
+            .find(|c| c.id == track.sample_instances[0].sample_id)
+            .unwrap();
+        assert_ne!(clip.path, older, "not the older take");
+        assert_eq!(clip.path.parent(), Some(project.join("samples").as_path()));
+        assert!(older.is_file(), "the older take is left alone");
+        assert!(!app.sample_library.iter().any(|c| c.path == older));
+    });
+}
+
+#[test]
+fn a_take_equal_to_an_existing_file_is_recovered_as_a_placement() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("take_equal");
+        let (track_id, project) = crashed_with_entry(
+            &rig,
+            |app, idx, project| {
+                // An earlier take of the same audio is placed at beat 3.
+                let samples = project.join("samples");
+                std::fs::create_dir_all(&samples).unwrap();
+                let probe = samples.join("probe.wav");
+                write_wav(&probe, 44100);
+                let named = crate::project::sample_path_for(&samples, "Take 1", &probe);
+                std::fs::rename(&probe, &named).unwrap();
+                app.create_sample_instance(idx, &named, 3.0);
+            },
+            |track_id, machine, _| {
+                let wav = machine.join("Take 2.wav");
+                write_wav(&wav, 44100);
+                take_entry(track_id, wav, None)
+            },
+        );
+        let app = new_app();
+        let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
+        let mut starts: Vec<f32> = track
+            .sample_instances
+            .iter()
+            .map(|i| i.placement.start_beat)
+            .collect();
+        starts.sort_by(f32::total_cmp);
+        assert_eq!(starts, vec![3.0, 4.0], "both takes are placed");
+        assert_eq!(app.sample_library.len(), 1, "one file, one library clip");
+        assert_eq!(
+            std::fs::read_dir(project.join("samples")).unwrap().count(),
+            1
+        );
+    });
+}
+
+#[test]
+fn recovery_deletes_the_file_of_an_empty_take() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("take_empty");
+        let wav = std::cell::RefCell::new(PathBuf::new());
+        let (track_id, _) = crashed_with_entry(
+            &rig,
+            |_, _, _| {},
+            |track_id, machine, _| {
+                let path = machine.join("Take 1.wav");
+                write_wav(&path, 0);
+                *wav.borrow_mut() = path.clone();
+                take_entry(track_id, path, None)
+            },
+        );
+        let app = new_app();
+        let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
+        assert!(track.sample_instances.is_empty());
+        assert!(!wav.borrow().exists());
     });
 }

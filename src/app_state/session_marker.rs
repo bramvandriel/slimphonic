@@ -18,7 +18,14 @@ pub(crate) enum Stage {
 /// clip needs (the inputs of `place_take_clip`; the length comes from the file itself).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TakeEntry {
+    /// The take's file in this machine's folder, while it records.
     pub(crate) path: PathBuf,
+    /// Where it goes in the song's `samples/`, written before the move so a crash finds the
+    /// take in exactly one of these two places.
+    pub(crate) final_path: Option<PathBuf>,
+    /// The placement the take made, once it exists: recovery places a take only when the
+    /// reopened project holds no such placement on the track.
+    pub(crate) instance_id: Option<u64>,
     pub(crate) track_id: u64,
     pub(crate) start_beat: f32,
     pub(crate) sample_rate: u32,

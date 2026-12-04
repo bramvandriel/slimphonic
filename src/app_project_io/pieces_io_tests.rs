@@ -579,6 +579,41 @@ fn a_damaged_lane_survives_a_save_and_the_track_returns_when_it_is_repaired() {
 }
 
 #[test]
+fn a_track_that_did_not_load_keeps_its_per_machine_entry() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("machine_entry_kept");
+        let (mut app, ids) = three_buses(&rig);
+        for track in app.tracks.iter_mut().filter(|t| t.id != ids[2]) {
+            track.solo = true;
+        }
+        app.save_project(SaveTier::Manual).expect("save");
+        let id = app.save.project_id;
+        let lane = rig.join(pieces::lane_file(ids[0]));
+        let healthy = std::fs::read_to_string(&lane).unwrap();
+        std::fs::write(&lane, &healthy[..healthy.len() / 2]).unwrap();
+
+        let mut app = open(&rig);
+        assert_eq!(app.tracks.len(), 2, "the damaged track did not load");
+        // A track the session removes loses its entry; the one that never loaded keeps its own.
+        app.delete_tracks(&[ids[1]], false);
+        app.save_project(SaveTier::Manual).expect("save");
+        let entries = |dir: &Path| -> Vec<u64> {
+            pieces::unloaded_machine_tracks(dir, id, &[], &Default::default())
+                .iter()
+                .map(|t| t.id)
+                .collect()
+        };
+        let kept = entries(rig.path());
+        assert!(kept.contains(&ids[0]), "{kept:?}");
+        assert!(!kept.contains(&ids[1]), "{kept:?}");
+        std::fs::write(&lane, healthy).unwrap();
+        let repaired = open(&rig);
+        let track = repaired.tracks.iter().find(|t| t.id == ids[0]).unwrap();
+        assert!(track.solo, "solo came back with the track");
+    });
+}
+
+#[test]
 fn a_half_arrived_track_is_untouched_by_a_save() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("half_save");

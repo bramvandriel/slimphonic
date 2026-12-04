@@ -132,21 +132,39 @@ impl SlimphonicApp {
         self.sync_session_marker();
     }
 
-    /// A finished take's file took its content name: the marker lists it under that name (and
-    /// is written at once), so a crash right after still finds it.
-    pub(crate) fn retarget_take_in_marker(&mut self, from: &Path, to: &Path) {
-        if from == to {
-            return;
-        }
-        for take in self
+    /// A finished take is about to move to `to` in `samples/`: the marker names it (and is
+    /// written at once) before the file moves, so a crash finds it in one of two places.
+    pub(crate) fn name_take_final_path_in_marker(&mut self, take: &Path, to: &Path) {
+        for tracked in self
             .save
             .marker
             .takes
             .iter_mut()
-            .filter(|t| t.entry.path == from)
+            .filter(|t| t.entry.path == take)
         {
-            take.entry.path = to.to_path_buf();
+            tracked.entry.final_path = Some(to.to_path_buf());
         }
+        self.sync_session_marker();
+    }
+
+    /// The take's placement exists in the model: the marker names it, so recovery does not
+    /// place the take a second time.
+    pub(crate) fn name_take_instance_in_marker(&mut self, take: &Path, instance_id: u64) {
+        for tracked in self
+            .save
+            .marker
+            .takes
+            .iter_mut()
+            .filter(|t| t.entry.path == take)
+        {
+            tracked.entry.instance_id = Some(instance_id);
+        }
+        self.sync_session_marker();
+    }
+
+    /// A take that holds no audio is not worth recovering: its entry goes at once.
+    pub(crate) fn drop_take_from_marker(&mut self, take: &Path) {
+        self.save.marker.takes.retain(|t| t.entry.path != take);
         self.sync_session_marker();
     }
 
@@ -204,40 +222,57 @@ impl SlimphonicApp {
         let mut placed = Vec::new();
         for mut entry in entries {
             let samples = crate::project::samples_dir(self.save.home.dir());
-            // A crash between a take's move into `samples/` and the marker's write leaves its
-            // old name.
-            if !entry.path.is_file() {
-                if let Some(named) = renamed_take(&samples, &entry.path) {
-                    entry.path = named;
-                }
-            }
-            if !entry.path.is_file() || self.existing_sample_clip_id(&entry.path).is_some() {
+            // Exactly two places: the final path (the move happened) or the machine folder.
+            let at_final = entry.final_path.clone().filter(|p| p.is_file());
+            let Some(file) = at_final
+                .clone()
+                .or_else(|| Some(entry.path.clone()).filter(|p| p.is_file()))
+            else {
                 continue;
-            }
-            let frames = crate::audio::AudioFileDecoder::open(&entry.path)
+            };
+            let frames = crate::audio::AudioFileDecoder::open(&file)
                 .ok()
                 .and_then(|d| d.frame_count())
                 .unwrap_or(0);
             if frames == 0 {
+                let _ = std::fs::remove_file(&entry.path);
                 continue;
             }
-            // Still in this machine's folder: it goes into the song like a finished take.
-            if !entry.path.starts_with(&samples) {
-                let moved = entry.path.file_stem().map(|stem| {
-                    crate::project::store_sample(
-                        &samples,
-                        &stem.to_string_lossy(),
-                        &entry.path,
-                        crate::project::Place::Move,
-                        crate::platform::fs::Durability::Unsynced,
-                    )
-                });
-                match moved {
-                    Some(Ok(done)) => entry.path = done.path,
-                    _ => continue,
+            // The take's own placement is in the project already (the same file may carry
+            // another take's placement too).
+            let held = entry.instance_id.is_some_and(|id| {
+                self.tracks
+                    .iter()
+                    .any(|t| t.sample_instances.iter().any(|i| i.id == id))
+            });
+            let file = if file.starts_with(&samples) {
+                // An interrupted move may have left its source behind.
+                if entry.path != file {
+                    let _ = std::fs::remove_file(&entry.path);
                 }
+                file
+            } else if held {
+                continue;
+            } else {
+                // Still in this machine's folder: it goes into the song like a finished take.
+                let stem = entry.path.file_stem().unwrap_or_default().to_string_lossy();
+                let moved = crate::project::store_sample(
+                    &samples,
+                    &stem,
+                    &file,
+                    crate::project::Place::Move,
+                    crate::platform::fs::Durability::Unsynced,
+                );
+                match moved {
+                    Ok(done) => done.path,
+                    Err(_) => continue,
+                }
+            };
+            if held {
+                continue;
             }
-            let Ok(sample_id) = self.find_or_create_sample_clip(&entry.path) else {
+            entry.final_path = Some(file.clone());
+            let Ok(sample_id) = self.find_or_create_sample_clip(&file) else {
                 continue;
             };
             let name = entry.path.file_stem().map_or_else(
@@ -256,7 +291,7 @@ impl SlimphonicApp {
                     idx
                 }
             };
-            self.place_take_clip(
+            entry.instance_id = self.place_take_clip(
                 track_idx,
                 sample_id,
                 entry.start_beat,
@@ -420,19 +455,4 @@ impl SlimphonicApp {
             self.save.marker.title_suffix = None;
         }
     }
-}
-
-/// The file a take of `path` was moved to (`<stem>-<hash8>.<ext>` in `samples`), if one is there.
-pub(crate) fn renamed_take(samples: &Path, path: &Path) -> Option<PathBuf> {
-    let stem = path.file_stem()?.to_str()?;
-    std::fs::read_dir(samples)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .find(|file| {
-            file.extension() == path.extension()
-                && file.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
-                    crate::project::sample_stem_without_hash(s) == stem && s != stem
-                })
-        })
 }

@@ -237,6 +237,30 @@ fn deleting_one_of_two_clips_on_one_file_keeps_the_file() {
 }
 
 #[test]
+fn deleting_a_clip_another_clip_shares_asks_no_plugin_for_its_state() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("delete_shared_no_fetch");
+        forget_versions(&r);
+        let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+        r.app
+            .add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
+        let first = r.app.sample_library[0].id;
+        second_clip_on_the_same_file(&mut r);
+
+        let asked = crate::app_state::state_fetches();
+        r.app.delete_sample_clip(first);
+
+        assert!(r.kept.exists(), "the other clip still plays it");
+        // The test seam counts every plugin state a save or a listing fetches on this thread.
+        assert_eq!(
+            crate::app_state::state_fetches(),
+            asked,
+            "no plugin was asked"
+        );
+    });
+}
+
+#[test]
 fn deleting_a_clip_whose_file_a_drum_kit_pad_uses_keeps_the_file() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("delete_pad");

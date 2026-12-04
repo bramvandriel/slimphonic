@@ -1337,11 +1337,19 @@ pub struct CopyOutcome {
 /// one place a sample entering the project is named.
 fn sample_file_name_with(stem: &str, hash: &str, ext: &str, digits: usize) -> String {
     let stem = crate::names::file_stem(stem);
-    // A copy of a copy keeps its name: its own hash is not added twice.
-    let plain = stem
-        .strip_suffix(&format!("-{}", &hash[..digits]))
-        .unwrap_or(&stem);
+    // A copy of a copy keeps its name: a hash is not added twice, whatever its length.
+    let plain = split_trailing_hash(&stem).map_or(stem.as_str(), |(head, _)| head);
     format!("{plain}-{}.{ext}", &hash[..digits])
+}
+
+/// `stem` as (name, hash) when it ends in `-<hex>` of 8, 16, 32 or 64 lower-case hex digits,
+/// the lengths `store_sample` names a file with.
+fn split_trailing_hash(stem: &str) -> Option<(&str, &str)> {
+    let (head, hash) = stem.rsplit_once('-')?;
+    (!head.is_empty()
+        && [8, 16, 32, 64].contains(&hash.len())
+        && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    .then_some((head, hash))
 }
 
 /// Where `store_sample` puts `file` under `stem` in `samples`, for a test to expect.
@@ -1356,18 +1364,9 @@ pub fn sample_path_for(samples: &Path, stem: &str, file: &Path) -> PathBuf {
     ))
 }
 
-/// `stem` without the `-<hash8>` that `sample_file_name_with` added, for showing a name.
+/// `stem` without the `-<hash>` that `sample_file_name_with` added, for showing a name.
 pub fn sample_stem_without_hash(stem: &str) -> &str {
-    match stem.rsplit_once('-') {
-        Some((head, hash))
-            if !head.is_empty()
-                && hash.len() == 8
-                && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
-        {
-            head
-        }
-        _ => stem,
-    }
+    split_trailing_hash(stem).map_or(stem, |(head, _)| head)
 }
 
 /// SHA-256 of a file's bytes, lower-case hex, read in chunks.
@@ -1389,30 +1388,22 @@ fn hash_file(path: &Path) -> io::Result<String> {
     }
 }
 
-/// Puts `source` into `samples` under its content name (`sample_file_name_with`, `stem` for the
-/// readable part). The same bytes arriving twice give one file, whatever stem the first had:
-/// an existing file whose name ends in this hash and whose bytes hash the same is reused;
-/// another file of the stem's name with other bytes gets another name. A file of the name is
-/// written once, atomically.
-pub fn store_sample(
-    samples: &Path,
-    stem: &str,
-    source: &Path,
-    place: Place,
-    durability: crate::platform::fs::Durability,
-) -> io::Result<CopyOutcome> {
+/// Where `store_sample` will put `source` under `stem`, and whether a file of these bytes is
+/// already there (then that file, whatever stem it has).
+pub struct SamplePlan {
+    pub path: PathBuf,
+    pub reused: bool,
+    len: u64,
+}
+
+/// The decision half of `store_sample`: hashes `source` and names (or finds) its file in
+/// `samples`, writing nothing. An existing file whose name ends in this hash and whose bytes
+/// hash the same is reused; a name taken by other bytes (a hash collision, or a file someone put
+/// there) is never overwritten: the name lengthens until it is free or holds these very bytes.
+pub fn plan_sample(samples: &Path, stem: &str, source: &Path) -> io::Result<SamplePlan> {
     let hash = hash_file(source)?;
     let len = std::fs::metadata(source)?.len();
     let ext = source.extension().and_then(|e| e.to_str()).unwrap_or("wav");
-    std::fs::create_dir_all(samples)?;
-    let mut outcome = CopyOutcome {
-        path: PathBuf::new(),
-        written: 0,
-        checked: false,
-        read: len,
-    };
-    // A name taken by other bytes (a hash collision, or a file someone put there) is never
-    // overwritten: the name lengthens until it is free or holds these very bytes.
     for digits in [8, 16, 32, 64] {
         let name = sample_file_name_with(stem, &hash, ext, digits);
         let suffix = format!("-{}.{ext}", &hash[..digits]);
@@ -1423,37 +1414,65 @@ pub fn store_sample(
                 && std::fs::metadata(entry.path()).is_ok_and(|m| m.len() == len)
                 && hash_file(&entry.path()).is_ok_and(|h| h == hash)
         };
-        let existing = std::fs::read_dir(samples)?
+        let existing = std::fs::read_dir(samples)
+            .into_iter()
+            .flatten()
             .flatten()
             .find(|entry| same_hash(entry))
             .map(|entry| entry.path());
         if let Some(path) = existing {
-            outcome.path = path;
-            outcome.checked = true;
-            outcome.read += len;
-            if place == Place::Move && source != outcome.path {
-                let _ = std::fs::remove_file(source);
-            }
-            return Ok(outcome);
+            return Ok(SamplePlan {
+                path,
+                reused: true,
+                len,
+            });
         }
-        outcome.path = samples.join(&name);
-        if outcome.path.symlink_metadata().is_ok() {
-            continue;
+        let path = samples.join(&name);
+        if path.symlink_metadata().is_err() {
+            return Ok(SamplePlan {
+                path,
+                reused: false,
+                len,
+            });
         }
-        if place == Place::Move && std::fs::rename(source, &outcome.path).is_ok() {
-            outcome.written = len;
-        } else {
-            outcome.written = crate::platform::fs::copy_atomic(source, &outcome.path, durability)?;
-            if place == Place::Move {
-                let _ = std::fs::remove_file(source);
-            }
-        }
-        return Ok(outcome);
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
         "no free content name for the sample",
     ))
+}
+
+/// Puts `source` into `samples` under its content name (`sample_file_name_with`, `stem` for the
+/// readable part; the choice is `plan_sample`'s). The same bytes arriving twice give one file,
+/// whatever stem the first had. A file of the name is written once, atomically.
+pub fn store_sample(
+    samples: &Path,
+    stem: &str,
+    source: &Path,
+    place: Place,
+    durability: crate::platform::fs::Durability,
+) -> io::Result<CopyOutcome> {
+    let plan = plan_sample(samples, stem, source)?;
+    std::fs::create_dir_all(samples)?;
+    let mut outcome = CopyOutcome {
+        path: plan.path,
+        written: 0,
+        checked: plan.reused,
+        read: if plan.reused { 2 * plan.len } else { plan.len },
+    };
+    if plan.reused {
+        if place == Place::Move && source != outcome.path {
+            let _ = std::fs::remove_file(source);
+        }
+    } else if place == Place::Move && std::fs::rename(source, &outcome.path).is_ok() {
+        outcome.written = plan.len;
+    } else {
+        outcome.written = crate::platform::fs::copy_atomic(source, &outcome.path, durability)?;
+        if place == Place::Move {
+            let _ = std::fs::remove_file(source);
+        }
+    }
+    Ok(outcome)
 }
 
 /// `store_sample` for a file the project keeps a copy of, named after the file itself; a file
@@ -2744,6 +2763,30 @@ mod tests {
         assert_eq!(
             sample_file_name_with("a/b: c", &"0".repeat(64), "wav", 8),
             "a_b_ c-00000000.wav"
+        );
+    }
+
+    #[test]
+    fn a_lengthened_name_shows_without_its_hash_and_is_not_hashed_twice() {
+        let long = format!("kick-{}", "0123abcd".repeat(2));
+        assert_eq!(sample_stem_without_hash(&long), "kick");
+        assert_eq!(
+            sample_stem_without_hash(&format!("kick-{}", "ab".repeat(32))),
+            "kick"
+        );
+        assert_eq!(
+            sample_stem_without_hash("kick-0123abcd0123abc"),
+            "kick-0123abcd0123abc"
+        );
+        let hash = "0123abcd".repeat(8);
+        // A stem that already carries its 8-digit hash gets the 16-digit one in its place.
+        assert_eq!(
+            sample_file_name_with("kick-0123abcd", &hash, "wav", 16),
+            format!("kick-{}.wav", &hash[..16])
+        );
+        assert_eq!(
+            sample_file_name_with(&long, &hash, "wav", 32),
+            format!("kick-{}.wav", &hash[..32])
         );
     }
 

@@ -1298,3 +1298,36 @@ fn the_project_file_has_no_section_enabled_keys() {
         }
     });
 }
+
+/// A Save As that stops half-way takes back what it wrote, so the folder can be chosen again.
+#[test]
+fn a_failed_save_as_can_be_retried_into_the_same_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    crate::settings::with_temp_config_home(|| {
+        let outside = test_tmp::TestDir::new("save_as_retry_sources");
+        let (good, bad) = (outside.join("good.wav"), outside.join("bad.wav"));
+        crate::app_samples::sample_clip_instance_tests::write_test_wav(&good, 44100, 4410);
+        crate::app_samples::sample_clip_instance_tests::write_test_wav(&bad, 44100, 8820);
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(InstrumentKind::Recording);
+        app.create_sample_instance(idx, &good, 0.0);
+        app.create_sample_instance(idx, &bad, 2.0);
+        app.save.samples = crate::project::SamplesChoice::Collect;
+        // The second sample cannot be read: the first is already copied when the save stops.
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&bad).is_ok() {
+            return; // running as root: nothing stops a read
+        }
+
+        let dir = empty_dir("retry");
+        assert!(app.save_project_as(dir.clone()).is_err());
+        assert!(
+            std::fs::read_dir(&dir).unwrap().next().is_none(),
+            "what the attempt wrote is gone"
+        );
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o644)).unwrap();
+        app.save_project_as(dir.clone()).expect("the retry");
+        assert!(is_project_dir(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
