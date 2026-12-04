@@ -1,7 +1,8 @@
 //! Versions on disk: the project folder keeps the state it had when opened, after each manual
 //! Save and every 15 minutes of editing, ten in all, and File > Revert to... brings one back.
-//! A version is a copy of the song's piece files, `midi/` and `plugins/` under `<home>/versions/`;
-//! media stays where it is. The hooks run inside `save_project`; the scheduler is
+//! A version is a copy of the song's piece files and note files under `<home>/versions/`;
+//! the write-once state and sample files stay where they are, and a version names them through
+//! its pieces: a state file goes only when neither the song nor any version names it. The hooks run inside `save_project`; the scheduler is
 //! `app_autosave.rs`.
 
 use crate::app_state::SaveTier;
@@ -9,6 +10,7 @@ use crate::load_safety::LoadWarnings;
 use crate::platform::fs::{copy_atomic, write_atomic, Durability};
 use crate::project::pieces::{self, is_project_dir, SONG_FILE};
 use crate::SlimphonicApp;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -105,8 +107,13 @@ fn prune(dir: &Path) {
         .into_iter()
         .filter_map(|v| v.path.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect();
-    for name in names_to_prune(&names) {
+    let dropped = names_to_prune(&names);
+    for name in &dropped {
         let _ = std::fs::remove_dir_all(root.join(name));
+    }
+    // What only a dropped version named may go now.
+    if !dropped.is_empty() {
+        remove_unused_state(dir);
     }
 }
 
@@ -133,23 +140,26 @@ pub(crate) fn without_files_versions_name(
 ) -> Result<Vec<PathBuf>, String> {
     let mut remaining = unused;
     for version in list_dir(&project_dir.join(VERSIONS_DIR)) {
-        remaining = without_files_named_in(&version.path, remaining).map_err(|()| {
-            version
-                .path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        })?;
+        remaining =
+            without_files_named_in(&version.path, project_dir, remaining).map_err(|()| {
+                version
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })?;
     }
     Ok(remaining)
 }
 
 /// `remaining` without the files whose name the project-shaped `folder` (a version, an unsaved
-/// project's hidden folder) holds in its piece files and the state files they name. Only a plugin can
+/// project's hidden folder) holds in its piece files and the state files they name, which sit
+/// in `song_dir` (`folder` itself, or the song a version belongs to). Only a plugin can
 /// read its state, so the files are searched for each name instead: a false hit keeps a file,
 /// never loses one. `Err` when any of them cannot be read or `song.json` is not JSON.
 pub(crate) fn without_files_named_in(
     folder: &Path,
+    song_dir: &Path,
     remaining: Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>, ()> {
     let mut remaining = remaining;
@@ -160,6 +170,13 @@ pub(crate) fn without_files_named_in(
             .into_iter()
             .map(|f| folder.join(f))
             .filter(|f| f != &song),
+    );
+    // A state file that is not there names nothing it could lose.
+    files.extend(
+        state_files_named_in(folder)?
+            .into_iter()
+            .map(|f| song_dir.join(f))
+            .filter(|f| f.is_file()),
     );
     // The files a deleted track's or clip's piece still lists are as deleted as the piece.
     let mut deleted = std::collections::HashSet::new();
@@ -202,14 +219,72 @@ pub(crate) fn without_files_named_in(
     Ok(remaining)
 }
 
-/// The piece files of the song in `dir` (not its samples, which versions leave where they are).
+/// The files a version copies from the song in `dir`: the pieces and the note files their
+/// manifests name, rewritten in place and so not safe to share. Not its samples, which versions
+/// leave where they are, and not its state files, which are write-once and which a version only
+/// names (`state_files_named_in`).
 fn piece_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = pieces::song_files(dir, &mut LoadWarnings::default());
-    files.retain(|f| !f.starts_with("samples"));
+    files.retain(|f| !f.starts_with("samples") && !is_state_file(f));
     files
 }
 
-/// Copies the piece files and the files their manifests name from `from` into `to`, the
+fn is_state_file(file: &Path) -> bool {
+    file.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(pieces::is_state_file_name)
+}
+
+/// The state files the live pieces of the project-shaped `folder` (the song, a version, an
+/// unsaved project) name, relative to the song folder; a deleted track's or clip's piece names
+/// none. `Err` when a piece cannot be read, so the caller keeps everything.
+fn state_files_named_in(folder: &Path) -> Result<HashSet<PathBuf>, ()> {
+    let mut named = HashSet::new();
+    for file in piece_files(folder) {
+        let bytes = std::fs::read(folder.join(&file)).map_err(|_| ())?;
+        if file.extension().is_none_or(|e| e != "json") || pieces::is_tombstone(&bytes) {
+            continue;
+        }
+        let json = serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|_| ())?;
+        let keys = json.get("manifest").and_then(|m| m.as_object());
+        named.extend(
+            keys.into_iter()
+                .flat_map(|m| m.keys())
+                .filter(|name| pieces::is_state_file_name(name))
+                .map(|name| file.with_file_name(name)),
+        );
+    }
+    Ok(named)
+}
+
+/// The state files any version under `<dir>/versions` names, relative to the song folder.
+fn state_files_versions_name(dir: &Path) -> Result<HashSet<PathBuf>, ()> {
+    let mut named = HashSet::new();
+    for version in list_dir(&dir.join(VERSIONS_DIR)) {
+        named.extend(state_files_named_in(&version.path)?);
+    }
+    Ok(named)
+}
+
+/// Deletes the state files in Master's and the tracks' folders that neither the song's pieces
+/// nor any version names: a replaced plugin's or a changed state's old file, a deleted track's.
+/// An unreadable piece or version keeps them all. A state file is content-named and written
+/// again when a save needs it, so only a version's plugin state is at risk, and a version names
+/// its files. Returns the count.
+pub(crate) fn remove_unused_state(dir: &Path) -> usize {
+    let (Ok(mut kept), Ok(by_versions)) =
+        (state_files_named_in(dir), state_files_versions_name(dir))
+    else {
+        return 0;
+    };
+    kept.extend(by_versions);
+    pieces::state_files_in(dir)
+        .into_iter()
+        .filter(|file| !kept.contains(file) && std::fs::remove_file(dir.join(file)).is_ok())
+        .count()
+}
+
+/// Copies the files a version holds (`piece_files`) from `from` into `to`, the
 /// Song last. An interrupted copy can leave a mix of the two songs' pieces: the caller forgets
 /// what it knew of `to` first. With `sweep`, the pieces and files `from` lacks are removed
 /// from `to`, a track added since included (its pieces would load).
@@ -327,12 +402,22 @@ impl SlimphonicApp {
         }
     }
 
-    /// Moves the versions of a hidden folder into the folder Save As made its home.
+    /// Moves the versions of a hidden folder into the folder Save As made its home, with the
+    /// state files only they name (the save copied the song's own).
     pub(crate) fn move_versions(&self, from: &Path) {
         let source = from.join(VERSIONS_DIR);
-        let target = self.save.home.dir().join(VERSIONS_DIR);
+        let home = self.save.home.dir();
+        let target = home.join(VERSIONS_DIR);
         if std::fs::create_dir_all(&target).is_err() {
             return;
+        }
+        for file in state_files_versions_name(from).unwrap_or_default() {
+            let to = home.join(&file);
+            let copied = std::fs::create_dir_all(to.parent().unwrap_or(home))
+                .and_then(|()| copy_atomic(&from.join(&file), &to, Durability::Unsynced));
+            if !to.exists() && copied.is_err() {
+                eprintln!("[versions] {} was not brought along", file.display());
+            }
         }
         for entry in std::fs::read_dir(&source).into_iter().flatten().flatten() {
             let _ = std::fs::rename(entry.path(), target.join(entry.file_name()));
@@ -340,8 +425,9 @@ impl SlimphonicApp {
         prune(self.save.home.dir());
     }
 
-    /// File > Revert to...: refuses a version that cannot be read, else keeps the current state as a manual version, puts `version`'s files
-    /// over the folder and reopens it.
+    /// File > Revert to...: refuses a version that cannot be read, else keeps the current state as
+    /// a manual version, puts `version`'s pieces and note files over the folder (the state files
+    /// they name are already there) and reopens it.
     pub(crate) fn revert_to(&mut self, version: &Version) -> Result<(), String> {
         if let Some(reason) = self.recording_blocks_reason() {
             return Err(reason.to_string());
@@ -355,6 +441,11 @@ impl SlimphonicApp {
             "this version cannot be opened by this build of Slimphonic; nothing was changed"
                 .to_string()
         })?;
+        let missing: Vec<PathBuf> = state_files_named_in(&version.path)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|file| !self.save.home.dir().join(file).is_file())
+            .collect();
         // The folder may lag the session by the autosave's quiet time.
         self.save_project(SaveTier::Full)?;
         // Unpruned until the copy is done: the chosen version must survive the new one.
@@ -374,8 +465,19 @@ impl SlimphonicApp {
             return Err(e);
         }
         prune(&dir);
+        // The pieces now name the version's state files, which the saves since kept.
+        remove_unused_state(&dir);
         self.open_project(dir)?;
-        self.status.info(format!("Reverted to {}", version.label()));
+        match missing.first() {
+            Some(first) => self.status.warn(format!(
+                "Reverted to {}, but {} state file(s) it names are missing, {} first: \
+                 those plugins load from their saved values",
+                version.label(),
+                missing.len(),
+                first.display()
+            )),
+            None => self.status.info(format!("Reverted to {}", version.label())),
+        }
         Ok(())
     }
 

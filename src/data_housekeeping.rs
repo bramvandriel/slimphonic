@@ -123,7 +123,7 @@ pub(crate) fn named_by_unsaved_projects(
         let unreadable = |()| format!("{} could not be read", folder.display());
         // A folder without a project file is not a project yet (the first save writes it last).
         if crate::project::pieces::is_project_dir(&folder) {
-            unnamed = crate::app_versions::without_files_named_in(&folder, unnamed)
+            unnamed = crate::app_versions::without_files_named_in(&folder, &folder, unnamed)
                 .map_err(unreadable)?;
         }
         unnamed = crate::app_versions::without_files_versions_name(&folder, unnamed)

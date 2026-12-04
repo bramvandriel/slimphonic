@@ -915,7 +915,6 @@ fn state_manifest<'a>(
 
 /// Every state file of the song in `dir`, relative to it and sorted, found on disk in the
 /// Master's and the tracks' folders.
-#[cfg(test)]
 pub fn state_files_in(dir: &Path) -> Vec<PathBuf> {
     let mut folders = vec![PathBuf::from(MASTER_FOLDER)];
     folders.extend(
@@ -941,20 +940,6 @@ pub fn state_files_in(dir: &Path) -> Vec<PathBuf> {
         .collect();
     files.sort();
     files
-}
-
-/// Each folder that holds state files and the names the song's live pieces give them: the
-/// Master's and every track's that is not deleted.
-pub fn state_manifests(pieces: &Pieces) -> Vec<(String, BTreeMap<String, String>)> {
-    std::iter::once((MASTER_FOLDER.to_string(), master_manifest(&pieces.master)))
-        .chain(
-            pieces
-                .sounds
-                .iter()
-                .filter(|s| !s.deleted)
-                .map(|s| (sound_folder(s.id), sound_manifest(s))),
-        )
-        .collect()
 }
 
 /// A piece from the bytes of the file `name` (relative to the song folder). Refused with one

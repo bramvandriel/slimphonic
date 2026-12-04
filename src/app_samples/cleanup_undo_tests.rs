@@ -340,15 +340,17 @@ fn delete_leaves_a_file_outside_the_project_alone() {
 }
 
 /// A version folder `20200101-000000-manual` whose project file holds `project_json` and, when
-/// given, a Master state file holding `state`.
+/// given, a Master piece naming a state file that holds `state` (in the song folder, where
+/// versions leave their state files).
 fn plant_version(rig: &Rig, project_json: &str, state: Option<&str>) -> PathBuf {
     let version = rig.dir.join("versions").join("20200101-000000-manual");
     std::fs::create_dir_all(version.join("master")).unwrap();
+    std::fs::create_dir_all(rig.dir.join("master")).unwrap();
     std::fs::write(version.join("song.json"), project_json).unwrap();
     if let Some(state) = state {
         // The Master's piece names the state file, as a save's manifest does.
         let name = format!("{}.clapstate", "ab".repeat(32));
-        std::fs::write(version.join("master").join(&name), state).unwrap();
+        std::fs::write(rig.dir.join("master").join(&name), state).unwrap();
         let master = serde_json::json!({"manifest": {name: "ab".repeat(32)}, "piece": {}});
         std::fs::write(version.join("master/master.json"), master.to_string()).unwrap();
     }

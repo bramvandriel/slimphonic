@@ -1,8 +1,10 @@
-//! What the project folder costs in writes, today and for the planned one-file-per-piece format
-//! (`plans/20261129.Collaboration.v9.md` section 4), on a 50-track song and a 3-track sketch.
+//! What the project folder costs in writes, on a 50-track song and a 3-track sketch: the real
+//! saves (one file per piece; a version copies the pieces and note files and names the state
+//! files, so its bytes are small) next to a model of the plan's section 4 pieces
+//! (`plans/20261129.Collaboration.v9.md`).
 //! `cargo test --release bench_project_writes -- --ignored --nocapture --test-threads=1`.
-//! The planned format is modelled, not built: today's `ProjectFile`, cut into pieces by the
-//! plan's field table, each piece serialised with `serde_json`.
+//! The model is today's `ProjectFile`, cut into pieces by the plan's field table, each piece
+//! serialised with `serde_json`.
 
 use super::*;
 use crate::app_state::SaveTier;

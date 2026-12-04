@@ -2983,7 +2983,7 @@ impl SlimphonicApp {
         // Only after the Song names the new files; the Model tier names files it did not
         // write, so it cannot tell which are unused.
         if w.tier != SaveTier::Model {
-            w.remove_unused_state(&pieces);
+            crate::app_versions::remove_unused_state(&dir);
         }
         if is_users_save {
             let _ = crate::settings::remember_recent_project(&dir);

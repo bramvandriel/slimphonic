@@ -47,7 +47,7 @@ Paths are relative to `src/`.
 | `app_session_marker_tests.rs` | Test-only: reopen after a crash, live and stale markers (boot id), the crash-loop guard, the refusal, the lazy folder, the clean quit. |
 | `app_supervisor.rs` | The relaunch supervisor: `supervise()` in `main` makes the first process a parent that runs the app as a child (`SLIMPHONIC_CHILD=1`) and respawns it once after a crash with a session marker. |
 | `app_supervisor_tests.rs` | Test-only: respawn once, no respawn after a clean exit, SIGTERM, code 143 or a missing marker, respawn after code 0 or 70 with a marker, the crash window, the SIGTERM forwarding. |
-| `app_versions.rs` | Versions on disk: `write_version` copies the song's files (`pieces::song_files`: pieces, the files their manifests name) into `<home>/versions/<yyyymmdd-hhmmss>-<opened|manual|timed>/`, the keep rules (`names_to_prune`), `list_versions`, the hooks `save_project` calls, `revert_to` and the Revert dialog. |
+| `app_versions.rs` | Versions on disk: `write_version` copies the pieces and note files (`piece_files`: `pieces::song_files` without `samples/` and without state files) into `<home>/versions/<yyyymmdd-hhmmss>-<opened|manual|timed>/`, the keep rules (`names_to_prune`), `remove_unused_state` (the one pass that deletes a state file: only when neither the song's pieces nor any version name it), `list_versions`, the hooks `save_project` calls, `revert_to` and the Revert dialog. |
 | `app_versions_tests.rs` | Test-only: when each kind is written, the keep rules, Revert, versions moving with Save As. |
 | `app_save_undo_tests.rs` | Test-only: Save As out of the hidden folder starts a fresh undo history; undo after a regular save still saves; a missing sample source skips one clip with a warning. |
 | `app_state/session_marker.rs` | `SessionMarker` (project folder, pid, process start time, boot id, `Stage`, takes), its JSON file in `settings::sessions_dir()` and the liveness test; `SessionMarkerState` in `SaveState`. |
@@ -664,7 +664,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   (`SaveState::parked_samples`, in the snapshot; restore reconciles the disk) and are
   deleted when the project closes or opens another (`purge_parked_samples`). A file any kept
   version names is not unused (`app_versions::without_files_versions_name` searches each
-  version's piece files and the state files they name for the file's name, since only a plugin can
+  version's piece files and the state files they name (found in the song folder) for the file's name, since only a plugin can
   parse its state); a version that cannot be read skips the run ("Clean Up skipped: version
   <name> could not be read"). A rotated-out version frees its files for the next Clean Up.
   Parameter undo comes with the control, like automation: every user edit
@@ -2192,7 +2192,11 @@ crashed take is readable up to the last flush.
 ### Versions and Revert
 
 `app_versions.rs`: the folder keeps `versions/<yyyymmdd-hhmmss>-opened|manual|timed/`, each a
-copy of `project.json`, `midi/` and `plugins/` (never media). `save_project` writes the
+copy of the pieces and the `.mid` note files (`piece_files`), never media and never a state file: a version
+names the write-once, content-named state files through its pieces' manifests and they stay in the
+song folder while any version names them (`remove_unused_state`, run after every Manual and Full
+save, after a prune that dropped a version and after a Revert; an unreadable piece or version keeps
+every state file; a deleted track's state files go by the same rule). `save_project` writes the
 `-opened` one before the session's first write of any tier (`AutosaveState::versioned_open`,
 cleared by New and Open; nothing is written while the folder has no `project.json`), a `-manual`
 one after each Manual save, and a `-timed` one after a Full or Model write once 15 minutes of
@@ -2202,8 +2206,8 @@ editing have passed since the last version (`editing_secs`, counted as the cap c
 picking one first reads and checks the version as an open does (`read_project_dir`): one this
 build cannot open is refused ("Revert failed: this version cannot be opened by this build of
 Slimphonic; nothing was changed") before anything on disk changes, never converted. Then it writes a Full save and a `-manual` version of the current state (so Revert is
-reversible), copies the chosen files over the folder through `write_atomic`, removes the
-project-shaped `.mid` and state files it lacks, forgets what the last save wrote (`WrittenFiles::clear`, so the next save rewrites
+reversible), copies the chosen pieces and `.mid` files over the folder through `write_atomic`, removes the
+pieces and `.mid` files it lacks (no state file is copied or swept; one the version names that is missing from the folder is reported in the Status line and the Revert goes on), forgets what the last save wrote (`WrittenFiles::clear`, so the next save rewrites
 `project.json` from memory), reopens the folder and says "Reverted to <label>". Sample paths survive it (`revert_keeps_sample_paths_intact`). A version that cannot
 be written never fails the save (stderr only).
 

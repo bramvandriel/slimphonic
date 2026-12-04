@@ -1639,28 +1639,6 @@ pub fn purge_cleaned_samples(project_dir: &Path) -> usize {
     removed
 }
 
-/// Deletes the plugin state files of `folder` that `named` (file name to hash) lacks; any other
-/// file is left. A state file is content-named and rewritten whenever a save needs it, so
-/// nothing irreplaceable is at risk. Returns the count.
-pub fn remove_unused_state_files(
-    folder: &Path,
-    named: &std::collections::BTreeMap<String, String>,
-) -> usize {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            entry.path().is_file()
-                && pieces::is_state_file_name(&name)
-                && !named.contains_key(&name)
-                && std::fs::remove_file(entry.path()).is_ok()
-        })
-        .count()
-}
-
 const LFO_SHAPES: [(&str, LfoShape); 8] = [
     ("sine", LfoShape::Sine),
     ("triangle", LfoShape::Triangle),

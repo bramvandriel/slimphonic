@@ -9,10 +9,7 @@ use std::path::Path;
 
 use super::SaveWriter;
 use crate::load_safety::LoadWarnings;
-use crate::project::{
-    self,
-    pieces::{self, PieceName, Pieces, SAVING_MARKER},
-};
+use crate::project::pieces::{self, PieceName, Pieces, SAVING_MARKER};
 
 impl SaveWriter<'_> {
     /// Writes `pieces` into `dir`: tombstones first, the Song last (as `encode_all` orders).
@@ -79,18 +76,6 @@ impl SaveWriter<'_> {
         if let Err(e) = written {
             crate::plugin_files::warn(format!("{}: not saved ({e})", path.display()));
         }
-    }
-
-    /// Removes the state files no live piece names, from the folders of the Master and of every
-    /// live track: a replaced plugin's or a changed state's old file. Only files shaped like
-    /// the ones the save writes, and no other piece's folder.
-    pub(super) fn remove_unused_state(&self, pieces: &Pieces) -> usize {
-        pieces::state_manifests(pieces)
-            .iter()
-            .map(|(folder, named)| {
-                project::remove_unused_state_files(&self.dir.join(folder), named)
-            })
-            .sum()
     }
 
     fn write_piece(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {

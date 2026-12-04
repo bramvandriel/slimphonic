@@ -158,6 +158,8 @@ fn a_plugin_knob_move_rewrites_its_sound_piece_and_its_state_file() {
         let rig = TestDir::new("plugin_knob");
         let mut app = busy_song();
         app.save_project_as(rig.to_path_buf()).expect("save");
+        // A version would keep the old state file.
+        std::fs::remove_dir_all(rig.join("versions")).unwrap();
         let before = snapshot(rig.path());
         let synth = nudge_first_control(&app);
         app.save_project(SaveTier::Manual).expect("save again");
@@ -771,8 +773,12 @@ fn a_deleted_tracks_state_file_is_freed_by_clean_up() {
         );
         std::fs::write(dir.join("sound.json"), sound).unwrap();
     }
-    let left = crate::app_versions::without_files_named_in(rig.path(), vec![live, gone.clone()])
-        .expect("reads");
+    let left = crate::app_versions::without_files_named_in(
+        rig.path(),
+        rig.path(),
+        vec![live, gone.clone()],
+    )
+    .expect("reads");
     assert_eq!(left, [gone], "only the deleted track's file is free");
 }
 
@@ -1032,6 +1038,7 @@ fn the_unused_state_file_is_removed_on_the_next_full_save() {
         let rig = TestDir::new("unused_state");
         let mut app = busy_song();
         app.save_project_as(rig.to_path_buf()).expect("save");
+        std::fs::remove_dir_all(rig.join("versions")).unwrap();
         let old = state_files(rig.path());
         nudge_first_control(&app);
         app.save_project(SaveTier::Model).expect("model write");
@@ -1105,7 +1112,7 @@ fn a_midi_clips_notes_sit_beside_its_piece() {
 }
 
 #[test]
-fn a_version_and_a_revert_carry_the_content_named_files() {
+fn a_version_and_a_revert_carry_the_note_files_and_keep_the_state_files() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("version_files");
         let mut app = busy_song();
@@ -1118,14 +1125,333 @@ fn a_version_and_a_revert_carry_the_content_named_files() {
             .find(|v| v.why == crate::app_versions::VersionWhy::Manual)
             .expect("a manual version");
         let kept = state_files(rig.path());
-        assert_eq!(state_files(&chosen.path), kept);
+        assert!(
+            state_files(&chosen.path).is_empty(),
+            "a version copies no state file"
+        );
         assert!(chosen.path.join(pieces::clip_notes_file(id)).is_file());
 
         nudge_first_control(&app);
         app.save_project(SaveTier::Full).expect("full save");
         assert_ne!(state_files(rig.path()), kept);
         app.revert_to(&chosen).expect("revert");
-        assert_eq!(state_files(rig.path()), kept);
+        let now = state_files(rig.path());
+        assert!(kept.iter().all(|f| now.contains(f)), "{kept:?} in {now:?}");
         assert!(rig.join(pieces::clip_notes_file(id)).is_file());
     });
+}
+
+/// The `n`-th plugin instrument's first control.
+fn nth_plugin_control(app: &SlimphonicApp, n: usize) -> &crate::effects::EffectControl {
+    let mut handles = app.tracks.iter().filter_map(|t| match &t.slot {
+        crate::InstrumentSlot::Plugin(handle) => Some(handle),
+        _ => None,
+    });
+    &handles.nth(n).expect("a plugin instrument").controls[0]
+}
+
+/// Puts the `n`-th plugin instrument at `fraction` of its first control's range.
+fn set_first_control(app: &SlimphonicApp, n: usize, fraction: f32) {
+    let control = nth_plugin_control(app, n);
+    control
+        .value
+        .set(control.min() + (control.max() - control.min()) * fraction);
+}
+
+fn first_control(app: &SlimphonicApp, n: usize) -> f32 {
+    nth_plugin_control(app, n).value.get()
+}
+
+/// Every file under `dir` outside `versions/` and `samples/` that is not a state file.
+fn piece_file_count(dir: &Path) -> usize {
+    snapshot(dir)
+        .keys()
+        .filter(|f| !f.starts_with("samples") && !f.to_string_lossy().ends_with("state"))
+        .count()
+}
+
+/// A song with a synth, saved as a folder with its first (Manual) version.
+fn saved_synth(rig: &TestDir) -> SlimphonicApp {
+    let mut app = busy_song();
+    app.save_project_as(rig.to_path_buf()).expect("save");
+    app
+}
+
+/// A synth and a Bus, neither grouped (the synth can be deleted alone), saved as a folder.
+fn saved_lone_synth(rig: &TestDir) -> SlimphonicApp {
+    let mut app = new_app();
+    app.add_track(InstrumentKind::TriadicSynth);
+    app.add_track(InstrumentKind::Bus);
+    // An open editor would hold the removal back a frame.
+    for track in &mut app.tracks {
+        track.view.show_editor = false;
+    }
+    app.save_project_as(rig.to_path_buf()).expect("save");
+    app
+}
+
+fn manual_save_with_control(app: &mut SlimphonicApp, synth: usize, fraction: f32) {
+    set_first_control(app, synth, fraction);
+    app.save_project(SaveTier::Manual).expect("manual save");
+}
+
+#[test]
+fn a_version_holds_no_state_files() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("version_no_state");
+        let app = saved_synth(&rig);
+        assert!(!state_files(rig.path()).is_empty(), "the song has state");
+        let version = app.list_versions().remove(0);
+        assert!(
+            snapshot(&version.path)
+                .keys()
+                .all(|f| !f.to_string_lossy().ends_with("state")),
+            "no state file in the version"
+        );
+        assert!(version.path.join("song.json").is_file());
+    });
+}
+
+#[test]
+fn a_state_file_a_version_names_survives_the_next_saves() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("version_keeps_state");
+        let mut app = saved_synth(&rig);
+        let first = state_files(rig.path());
+        for fraction in [0.2, 0.5, 0.8] {
+            manual_save_with_control(&mut app, 0, fraction);
+        }
+        let now = state_files(rig.path());
+        assert!(
+            first.iter().all(|f| now.contains(f)),
+            "{first:?} in {now:?}"
+        );
+        assert!(now.len() > first.len(), "the new states were written");
+    });
+}
+
+#[test]
+fn a_state_file_goes_when_the_last_version_naming_it_is_pruned() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("version_pruned_state");
+        let mut app = saved_synth(&rig);
+        let first = state_files(rig.path());
+        // Nine versions in all; the keep rule holds seven, so the first two go. The control
+        // rounds to a whole number and starts at 3: these eight fractions all differ from it
+        // and from each other.
+        for sixteenths in [1, 3, 7, 9, 11, 13, 15, 16] {
+            manual_save_with_control(&mut app, 0, sixteenths as f32 / 16.0);
+        }
+        assert_eq!(app.list_versions().len(), 7);
+        let now = state_files(rig.path());
+        assert!(
+            first.iter().all(|f| !now.contains(f)),
+            "{first:?} in {now:?}"
+        );
+        assert!(
+            now.len() <= 7,
+            "at most one state file per kept version: {now:?}"
+        );
+    });
+}
+
+#[test]
+fn revert_brings_the_plugin_state_back_without_copying_a_state_file() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("revert_state");
+        let mut app = saved_synth(&rig);
+        let synth = nudge_first_control(&app);
+        let value = first_control(&app, 0);
+        app.save_project(SaveTier::Manual).expect("manual");
+        let chosen = app.list_versions().remove(0);
+        let named = sound_manifest_on_disk(rig.path(), synth);
+        let bytes = std::fs::read(rig.join(format!("tracks/{synth}/{}", named[0]))).unwrap();
+        manual_save_with_control(&mut app, 0, 0.37);
+        assert_ne!(first_control(&app, 0), value);
+
+        // The save before the Revert may write; the Revert's own copy must not.
+        app.save_project(SaveTier::Full).expect("full save");
+        let before = snapshot(rig.path());
+        app.revert_to(&chosen).expect("revert");
+        let changed = changed_files(&before, &snapshot(rig.path()));
+        assert!(
+            changed.iter().all(|f| !f.ends_with("state")),
+            "no state file created or rewritten: {changed:?}"
+        );
+        assert_eq!(sound_manifest_on_disk(rig.path(), synth), named);
+        let file = rig.join(format!("tracks/{synth}/{}", named[0]));
+        assert_eq!(std::fs::read(file).unwrap(), bytes, "the version's state");
+        assert_eq!(first_control(&app, 0), value, "the reopened plugin");
+    });
+}
+
+#[test]
+fn revert_after_many_edits_restores_every_tracks_state() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("revert_many");
+        let mut app = busy_song();
+        app.add_track(InstrumentKind::TriadicSynth);
+        let synths = [0, 1];
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        set_first_control(&app, synths[0], 0.15);
+        set_first_control(&app, synths[1], 0.85);
+        app.save_project(SaveTier::Manual).expect("manual");
+        let chosen = app.list_versions().remove(0);
+        let values = |app: &SlimphonicApp| -> Vec<f32> {
+            synths.iter().map(|&i| first_control(app, i)).collect()
+        };
+        let wanted = values(&app);
+        for k in 1..=4 {
+            set_first_control(&app, synths[0], 0.3 + k as f32 / 20.0);
+            set_first_control(&app, synths[1], 0.4 - k as f32 / 20.0);
+            app.save_project(SaveTier::Manual).expect("edit");
+        }
+        app.revert_to(&chosen).expect("revert");
+        assert_eq!(values(&app), wanted);
+    });
+}
+
+#[test]
+fn an_unreadable_version_keeps_every_state_file() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("version_unreadable");
+        let mut app = saved_synth(&rig);
+        let synth = nudge_first_control(&app);
+        let junk = |name: &str| {
+            rig.join(format!(
+                "tracks/{synth}/{}.clapstate",
+                pieces::sha256_hex(name.as_bytes())
+            ))
+        };
+        std::fs::write(junk("a"), b"x").unwrap();
+        app.save_project(SaveTier::Full).expect("full save");
+        assert!(!junk("a").exists(), "an unnamed state file goes");
+
+        let version = app.list_versions().remove(0);
+        std::fs::write(version.path.join("song.json"), b"{").unwrap();
+        std::fs::write(junk("b"), b"x").unwrap();
+        app.save_project(SaveTier::Full).expect("full save");
+        assert!(junk("b").exists(), "an unreadable version may name it");
+    });
+}
+
+#[test]
+fn a_deleted_tracks_state_files_stay_while_a_version_names_them() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("deleted_state_stays");
+        let mut app = saved_lone_synth(&rig);
+        let synth = app
+            .tracks
+            .iter()
+            .find(|t| matches!(t.slot, crate::InstrumentSlot::Plugin(_)))
+            .unwrap()
+            .id;
+        let files = state_files(rig.path());
+        app.delete_tracks(&[synth], false);
+        app.save_project(SaveTier::Manual).expect("save");
+        assert!(
+            rig.join(pieces::sound_file(synth)).is_file(),
+            "the tombstone"
+        );
+        assert!(files.iter().all(|f| rig.join(f).is_file()), "{files:?}");
+    });
+}
+
+#[test]
+fn a_deleted_tracks_state_files_go_when_no_version_names_them() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("deleted_state_goes");
+        let mut app = saved_lone_synth(&rig);
+        let synth = app
+            .tracks
+            .iter()
+            .find(|t| matches!(t.slot, crate::InstrumentSlot::Plugin(_)))
+            .unwrap()
+            .id;
+        let files = state_files(rig.path());
+        app.delete_tracks(&[synth], false);
+        app.save_project(SaveTier::Manual).expect("save");
+        std::fs::remove_dir_all(rig.join("versions")).unwrap();
+        app.save_project(SaveTier::Full).expect("full save");
+        assert!(
+            rig.join(pieces::sound_file(synth)).is_file(),
+            "the tombstone"
+        );
+        assert!(files.iter().all(|f| !rig.join(f).exists()), "{files:?}");
+    });
+}
+
+#[test]
+fn save_as_brings_the_state_files_its_versions_name() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("save_as_states");
+        let mut app = new_app();
+        app.add_track(InstrumentKind::TriadicSynth);
+        set_first_control(&app, 0, 0.1);
+        app.save_project(SaveTier::Full).unwrap();
+        let old = state_files(app.save.home.dir());
+        app.write_version_unpruned(crate::app_versions::VersionWhy::Timed, "20260101-100000")
+            .unwrap();
+        set_first_control(&app, 0, 0.9);
+        app.save_project(SaveTier::Full).unwrap();
+        assert!(old.iter().all(|f| app.save.home.dir().join(f).is_file()));
+        app.save_project_as(rig.join("saved")).unwrap();
+        let now = state_files(&rig.join("saved"));
+        assert!(old.iter().all(|f| now.contains(f)), "{old:?} in {now:?}");
+        assert!(now.len() > old.len(), "and the live song's own");
+    });
+}
+
+#[test]
+fn a_revert_whose_state_file_is_missing_says_so_and_still_reverts() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("revert_missing_state");
+        let mut app = saved_synth(&rig);
+        let chosen = app.list_versions().remove(0);
+        let lost = state_files(rig.path());
+        app.tempo_bpm = 133.0;
+        manual_save_with_control(&mut app, 0, 0.77);
+        for file in &lost {
+            std::fs::remove_file(rig.join(file)).unwrap();
+        }
+        app.revert_to(&chosen).expect("the revert goes through");
+        assert_eq!(app.tempo_bpm, 97.0);
+        let status = app.status.text().unwrap_or_default().to_string();
+        assert!(status.contains("missing"), "{status}");
+    });
+}
+
+#[test]
+fn a_thousand_edits_leave_a_bounded_file_count() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("thousand_edits");
+        let mut app = saved_synth(&rig);
+        let pieces_alone = piece_file_count(rig.path());
+        let slots = state_files(rig.path()).len();
+        for k in 0..1000 {
+            manual_save_with_control(&mut app, 0, (k % 211) as f32 / 211.0);
+        }
+        // Versions hold at most 7 opened or manual and 3 timed, each a copy of the pieces; the
+        // song's own state plus one per slot per kept version. The clock is not stepped: the
+        // bound does not depend on which versions the stamps keep.
+        let kept = 10;
+        let bound = pieces_alone * (1 + kept) + slots * (1 + kept);
+        let total = walk_count(rig.path());
+        assert!(total <= bound, "{total} files, bound {bound}");
+    });
+}
+
+/// Every file under `dir`, versions included.
+fn walk_count(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| {
+            if e.path().is_dir() {
+                walk_count(&e.path())
+            } else {
+                1
+            }
+        })
+        .sum()
 }
