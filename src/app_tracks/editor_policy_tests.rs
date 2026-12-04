@@ -437,3 +437,178 @@ fn a_closed_editor_ends_its_focus_retry() {
     assert!(!focus_sent(&mut app, &ctx, 0.1, viewport));
     assert!(app.editor_focus.is_none());
 }
+
+fn pin(app: &mut SlimphonicApp, window: EditorWindow) {
+    app.open_editor(window);
+    app.editor_pins.set(window, true);
+}
+
+#[test]
+fn a_pinned_window_survives_opening_another_editor() {
+    let (mut app, _ctx) = app_with_layout();
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let b = app.add_track(InstrumentKind::TriadicSynth);
+    let (id_a, id_b) = (app.tracks[a].id, app.tracks[b].id);
+    pin(&mut app, EditorWindow::Instrument(id_a));
+    app.open_editor(EditorWindow::Instrument(id_b));
+    assert!(app.tracks[a].view.show_editor && app.tracks[b].view.show_editor);
+    let slot = add_effect(&mut app, a);
+    app.open_editor(EditorWindow::Effect(slot.id));
+    assert!(app.tracks[a].view.show_editor, "still there");
+    assert!(
+        !app.tracks[b].view.show_editor,
+        "an unpinned one is replaced"
+    );
+}
+
+#[test]
+fn a_pinned_window_survives_escape() {
+    let (mut app, ctx) = app_with_layout();
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let id = app.tracks[a].id;
+    pin(&mut app, EditorWindow::Instrument(id));
+    app.apply_editor_close_policy(&ctx, true);
+    assert_eq!(app.open_editor_window(), Some(EditorWindow::Instrument(id)));
+    assert!(app.editor_pins.is_pinned(EditorWindow::Instrument(id)));
+}
+
+#[test]
+fn the_close_button_unpins_first_and_closes_second() {
+    let (mut app, ctx) = app_with_layout();
+    crate::headless_frame::draw_viewports_in_the_frame(&ctx);
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let window = EditorWindow::Instrument(app.tracks[a].id);
+    pin(&mut app, window);
+    let mut time = 0.0;
+    let mut frame = |app: &mut SlimphonicApp, close: bool| {
+        time += 0.05;
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 900.0),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        if close {
+            let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            root.events.push(egui::ViewportEvent::Close);
+        }
+        let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            app.draw_instrument_windows(ctx);
+            app.apply_editor_close_policy(ctx, false);
+        });
+    };
+    frame(&mut app, false);
+    frame(&mut app, true);
+    assert_eq!(app.open_editor_window(), Some(window), "the window stays");
+    assert!(!app.editor_pins.is_pinned(window), "the toggle went dark");
+    frame(&mut app, true);
+    assert!(app.open_editor_window().is_none());
+}
+
+#[test]
+fn a_new_project_closes_a_pinned_window() {
+    let (mut app, ctx) = app_with_layout();
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let window = EditorWindow::Instrument(app.tracks[a].id);
+    pin(&mut app, window);
+    app.reset_to_blank_project();
+    app.apply_editor_close_policy(&ctx, false);
+    assert!(app.open_editor_window().is_none());
+    assert!(!app.editor_pins.any());
+}
+
+#[test]
+fn opening_a_project_closes_a_pinned_window() {
+    let (mut app, ctx) = app_with_layout();
+    let dir = test_tmp::TestDir::new("slim_pin_open");
+    app.save_project_as(dir.join("song")).unwrap();
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let window = EditorWindow::Instrument(app.tracks[a].id);
+    pin(&mut app, window);
+    app.open_project(dir.join("song")).unwrap();
+    app.apply_editor_close_policy(&ctx, false);
+    assert!(app.open_editor_window().is_none());
+    assert!(!app.editor_pins.any());
+}
+
+#[test]
+fn export_hides_a_pinned_window_and_shows_it_again_pinned() {
+    let (mut app, ctx) = app_with_layout();
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let window = EditorWindow::Instrument(app.tracks[a].id);
+    pin(&mut app, window);
+    app.close_editors_for_render();
+    assert!(app.open_editor_window().is_none(), "hidden while it runs");
+    app.apply_editor_close_policy(&ctx, false);
+    assert_eq!(app.open_editor_window(), Some(window), "shown again");
+    assert!(app.editor_pins.is_pinned(window), "still pinned");
+}
+
+#[test]
+fn the_piano_roll_leaves_a_pinned_window_open() {
+    let (mut app, _ctx) = app_with_layout();
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let window = EditorWindow::Instrument(app.tracks[a].id);
+    pin(&mut app, window);
+    let clip = clip_with_a_note(&mut app, a, 0.0);
+    assert!(app.tracks[a].view.show_editor, "the pinned window");
+    assert!(app
+        .midi_library
+        .iter()
+        .any(|c| c.id == clip && c.show_piano_roll));
+}
+
+#[test]
+fn two_windows_can_be_pinned() {
+    let (mut app, _ctx) = app_with_layout();
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let b = app.add_track(InstrumentKind::TriadicSynth);
+    let (id_a, id_b) = (app.tracks[a].id, app.tracks[b].id);
+    pin(&mut app, EditorWindow::Instrument(id_a));
+    pin(&mut app, EditorWindow::Instrument(id_b));
+    assert_eq!(app.open_editor_windows().len(), 2);
+}
+
+#[test]
+fn deleting_the_slot_closes_its_pinned_window() {
+    let (mut app, ctx) = app_with_layout();
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let slot = add_effect(&mut app, a);
+    pin(&mut app, EditorWindow::Effect(slot.id));
+    let chain = crate::EffectChainId::track(app.tracks[a].id, crate::effects::EffectRole::Audio);
+    app.remove_effect(chain, slot.id);
+    app.apply_editor_close_policy(&ctx, false);
+    assert!(!slot.show_editor.load(Ordering::Relaxed));
+    assert!(!app.editor_pins.any());
+}
+
+#[test]
+fn deleting_the_track_closes_its_pinned_window() {
+    let (mut app, ctx) = app_with_layout();
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let window = EditorWindow::Instrument(app.tracks[a].id);
+    pin(&mut app, window);
+    app.remove_track(a);
+    app.apply_editor_close_policy(&ctx, false);
+    assert!(app.open_editor_window().is_none());
+    assert!(!app.editor_pins.any());
+}
+
+#[test]
+fn a_pin_is_not_saved() {
+    let (mut app, ctx) = app_with_layout();
+    let dir = test_tmp::TestDir::new("slim_pin_saved");
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let window = EditorWindow::Instrument(app.tracks[a].id);
+    pin(&mut app, window);
+    app.save_project_as(dir.join("song")).unwrap();
+    let text = std::fs::read_to_string(dir.join("song/song.json")).unwrap();
+    assert!(!text.to_lowercase().contains("pin"), "nothing in the file");
+    app.open_project(dir.join("song")).unwrap();
+    app.apply_editor_close_policy(&ctx, false);
+    assert!(!app.editor_pins.any());
+    assert!(app.open_editor_window().is_none());
+}

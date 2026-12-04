@@ -3515,3 +3515,9 @@ state files of tombstoned pieces.
   succeeds (a hidden folder with its takes is deleted only then).
   Not built (stage C): writer ids in state names, the seven-day sample rule, kept versions, 60-day
   pruning.
+
+## Pin on plugin wrapper windows (P1, `plans/20261203.ReferenceTrack.md`, 2026-12-04)
+The one-editor policy gets one exception the user controls: a Pin toggle on every instrument and effect
+window (`app_state::EditorPins`, runtime only). `editor_may_close` is the single predicate; Escape and
+other editors opening skip a pinned window, its [X] unpins first. Project new/open close pinned windows
+too; Export and Freeze (Bake with them, one path) park pins and reopen the windows when no run is left.

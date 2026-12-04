@@ -593,6 +593,7 @@ mod wrapper_consistency {
                         facts,
                         None,
                         EffectWindowKeys::default(),
+                        false,
                     );
                 },
             ));
@@ -1333,6 +1334,7 @@ mod bar_mix_knob_undo {
                         &PluginFacts::default(),
                         None,
                         EffectWindowKeys::default(),
+                        false,
                     );
                 });
             }

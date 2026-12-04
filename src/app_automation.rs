@@ -27,6 +27,7 @@ impl SlimphonicApp {
     /// editor; the primitive `add_automation_clip_at` and project-load use.
     pub(crate) fn create_automation_clip(&mut self, length_beats: f32) -> u64 {
         // Closed before the clip exists: closing an untouched new clip rewrites the undo history.
+        // A pinned plugin window stays open.
         self.close_editor();
         let id = self.push_library_automation_clip(Vec::new(), length_beats);
         self.open_editor(EditorWindow::Automation(id));
@@ -263,6 +264,7 @@ impl SlimphonicApp {
     /// (`close_automation_editor`).
     pub(crate) fn add_automation_clip_at(&mut self, track_idx: usize, start_beat: f32) {
         // Before this step's checkpoint: closing an untouched new clip rewrites the history.
+        // A pinned plugin window stays open.
         self.close_editor();
         self.push_app_undo();
         let length_beats = self.bar_beats();

@@ -67,6 +67,7 @@ pub(super) fn draw_effect_editor_window(
     // The user's scale for this plugin's native GUI (`native_gui_scale`).
     gui_scale_choice: Option<u16>,
     keys: EffectWindowKeys,
+    pinned: bool,
 ) -> EffectWindowOutcome {
     if !slot.show_editor.load(Ordering::Relaxed) {
         return EffectWindowOutcome::default();
@@ -255,6 +256,7 @@ pub(super) fn draw_effect_editor_window(
                 // No Bypass here: that stays on the slot in the MIDI and audio effects pane.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     draw_header_knob(ui, slot, Some(accent), layer);
+                    bar.pin = pin_toggle(ui, layer, pinned);
                 });
             });
         });
@@ -414,7 +416,10 @@ pub(super) fn draw_effect_editor_window(
     });
     drop(param_undo);
     crate::app_tracks::EditorEscape::report_if_pressed(ctx);
-    if close_requested {
+    if close_requested && pinned {
+        // The window's [X] on a pinned window only unpins; the next one closes it.
+        bar.pin = Some(false);
+    } else if close_requested {
         // A hide, not a destroy; see `EffectSlot::hide_editor`.
         slot.hide_editor(ctx.input(|i| i.time));
     }
@@ -552,6 +557,7 @@ impl SlimphonicApp {
                             .key()
                             .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
                         keys_for(slot),
+                        self.editor_pins.is_pinned(EditorWindow::Effect(slot.id)),
                     );
                     self.perf.frame_trace.note_window(drawn.elapsed(), || {
                         format!("effect window {} on {}", slot.display_name, track.name)
@@ -611,6 +617,7 @@ impl SlimphonicApp {
                         .key()
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
                     keys_for(slot),
+                    self.editor_pins.is_pinned(EditorWindow::Effect(slot.id)),
                 );
                 self.perf.frame_trace.note_window(drawn.elapsed(), || {
                     format!("effect window {} on Master", slot.display_name)

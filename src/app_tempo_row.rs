@@ -289,6 +289,7 @@ impl SlimphonicApp {
     /// A new library clip on the tempo row, placed and opened in the editor, as one undo step.
     pub(crate) fn add_row_clip(&mut self, new: RowClip) {
         // Before this step's checkpoint: closing an untouched new clip rewrites the history.
+        // A pinned plugin window stays open.
         self.close_editor();
         self.push_app_undo();
         let points = [(0.0, new.line[0]), (new.length_beats, new.line[1])]

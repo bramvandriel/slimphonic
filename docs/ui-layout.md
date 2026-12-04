@@ -534,6 +534,12 @@ conversation, not ad hoc descriptions like "the left panel":
   edge (`wrapper_tab_strip` on `tab_strip_styled`); the tabs are filled
   with the window's background (the open one's label in the accent), bar
   labels are plain light grey (`bar_text`), buttons keep their own frames. Then the panel.
+  A **Pin** toggle sits at the bar's right edge on instrument and effect windows (`pin_toggle`, hover
+  "Keep this window open"); `EditorPins` (`app_state/editor_pins.rs`, runtime only, never saved) holds
+  the pinned windows and `SlimphonicApp::editor_may_close` is the one question every close path asks:
+  opening another editor, Escape, the clip editors and the tempo row leave a pinned window open. Its
+  own close button first unpins, the next closes. A new or opened project and a deleted slot or track
+  close it; Export and Freeze hide it and show it again, pinned, when the run ends.
   What the user may resize is one fact per bundled panel, `PanelResize` (`native_gui_service.rs`),
   stated beside the panel's size in `dedicated_effect_window_size` (effects) or the size match in
   `instrument_window.rs` (instruments), so a new kind cannot compile without it, and applied by

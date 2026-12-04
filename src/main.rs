@@ -1439,6 +1439,8 @@ struct SlimphonicApp {
     ui_time: f64,
     /// The editor window `open_editor` last opened, still being asked for focus.
     editor_focus: Option<app_state::EditorFocus>,
+    /// The editor windows the user pinned open (`SlimphonicApp::editor_may_close`).
+    editor_pins: app_state::EditorPins,
     /// Whether the main window has OS focus (one frame behind): a plugin
     /// wrapper's computer-keyboard grab lets go once the user switches to
     /// another application, and a Browser drag pins wrappers on top only
@@ -1721,6 +1723,7 @@ impl SlimphonicApp {
             retired_tracks: Vec::new(),
             ui_time: 0.0,
             editor_focus: None,
+            editor_pins: Default::default(),
             main_window_focused: true,
             clip_preview: None,
             clip_play: None,

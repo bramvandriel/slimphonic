@@ -8,6 +8,7 @@ mod busy;
 mod computer_keys;
 mod dialogs;
 mod editor_focus;
+mod editor_pins;
 mod frame_trace;
 #[cfg(test)]
 mod frame_trace_tests;
@@ -42,6 +43,7 @@ pub(crate) use busy::{AfterSave, Busy, BusyJob};
 pub(crate) use computer_keys::ComputerKeys;
 pub(crate) use dialogs::Dialogs;
 pub(crate) use editor_focus::EditorFocus;
+pub(crate) use editor_pins::EditorPins;
 pub(crate) use frame_trace::{
     add_native_gui_time, log as frame_trace_log, log_slow_job, slow_job_line, slow_save_line,
     FrameTrace, StreamErrorLog, SLOW_SAVE,

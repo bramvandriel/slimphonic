@@ -806,8 +806,9 @@ impl SlimphonicApp {
         self.save.autosave.forget_files();
         self.save.autosave.versioned_open = false;
         self.save.left = None;
-        // Editors first: a plugin editor is hidden before its plugin drops.
-        self.close_editor();
+        // Editors first: a plugin editor is hidden before its plugin drops. Pinned ones go
+        // too: the project they belong to is gone.
+        self.close_all_editors();
         // A measurement's ping sits on a Bus about to go.
         self.end_latency_measurement("Latency measurement stopped");
         self.forget_port_lists();

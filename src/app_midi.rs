@@ -533,7 +533,8 @@ impl SlimphonicApp {
     /// `default_midi_clip_name`). The clip discards itself if its piano
     /// roll closes while still empty.
     pub(crate) fn create_midi_clip(&mut self, source_track: Option<usize>) -> u64 {
-        // Before the checkpoint: closing an empty new clip rewrites the undo history.
+        // Before the checkpoint: closing an empty new clip rewrites the undo history. A pinned
+        // plugin window stays open.
         self.close_editor();
         self.push_app_undo();
         let name = default_midi_clip_name(&self.tracks, &self.midi_library, source_track);
@@ -582,6 +583,7 @@ impl SlimphonicApp {
 
     fn import_midi_file_impl(&mut self, path: &Path) -> Result<u64, String> {
         let (contents, warnings) = read_midi_file(path)?;
+        // A pinned plugin window stays open.
         self.close_editor();
         self.push_app_undo();
         let id = self.add_imported_midi_clip(path, contents);

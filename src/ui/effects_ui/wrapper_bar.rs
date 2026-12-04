@@ -369,6 +369,17 @@ pub(super) fn keyboard_pill(
     ))
 }
 
+/// The Pin at the bar's right edge, on both window kinds: lit while the app may not close the
+/// window (`SlimphonicApp::editor_may_close`). The new state when clicked.
+pub(super) fn pin_toggle(ui: &mut egui::Ui, layer: BarLayer, pinned: bool) -> Option<bool> {
+    let response = super::super::wrapper_overlay::hover_text(
+        super::super::widgets::pill_toggle(ui, "Pin", pinned),
+        layer,
+        "Keep this window open",
+    );
+    response.clicked().then_some(!pinned)
+}
+
 /// Plays a frame's grabbed letters and digits (`RoutedKeys::notes`) where the
 /// computer keyboard goes (`held_table` routes them as device 1), through its
 /// mapping (`keyboard`: root, scale and octave). They are raw X11 events from the plugin GUI's own connection,
@@ -512,6 +523,9 @@ pub(super) struct WrapperBarOutcome {
     pub(super) keys: crate::computer_keyboard::KeyboardFeed,
     /// Files dropped on the window, in order.
     pub(super) dropped_files: Vec<PathBuf>,
+    /// The Pin's new state: a click on it, or the close button on a pinned window (which
+    /// only unpins).
+    pub(super) pin: Option<bool>,
 }
 
 /// Which plugin window a `WrapperBarOutcome` came from.
@@ -521,6 +535,13 @@ pub(super) enum WindowTarget {
 }
 
 impl WindowTarget {
+    fn editor_window(&self) -> EditorWindow {
+        match self {
+            WindowTarget::Instrument(id) => EditorWindow::Instrument(*id),
+            WindowTarget::Effect(_, slot) => EditorWindow::Effect(slot.id),
+        }
+    }
+
     fn missing(&self) -> MissingTarget {
         match self {
             WindowTarget::Instrument(track) => MissingTarget::Instrument(*track),
@@ -539,6 +560,9 @@ impl SlimphonicApp {
         bar: WrapperBarOutcome,
     ) -> bool {
         self.computer_keys.keyboard_feed.absorb(bar.keys);
+        if let Some(on) = bar.pin {
+            self.editor_pins.set(target.editor_window(), on);
+        }
         let mut heads = bar.head_actions;
         let picked = bar.gui_scale_picked.is_some()
             || bar.keys_to_plugin_picked.is_some()

@@ -97,6 +97,7 @@ impl Rig {
                     &PluginFacts::default(),
                     None,
                     EffectWindowKeys::default(),
+                    false,
                 );
             });
             let mut texts = Vec::new();

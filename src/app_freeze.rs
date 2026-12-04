@@ -552,7 +552,8 @@ impl SlimphonicApp {
             return;
         }
         self.stop_all();
-        self.close_editor();
+        // Pinned windows hide too and come back, pinned, when the run ends.
+        self.close_editors_for_render();
         let live = if purpose == RunPurpose::Freeze {
             Vec::new()
         } else {

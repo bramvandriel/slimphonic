@@ -54,6 +54,7 @@ fn the_effect_window_shows_the_imagers_panel_and_not_the_generic_one() {
                     &PluginFacts::default(),
                     None,
                     EffectWindowKeys::default(),
+                    false,
                 );
             });
             texts.clear();

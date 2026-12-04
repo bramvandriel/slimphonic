@@ -38,6 +38,8 @@ struct InstrumentWindowFrame<'a> {
     transport_playing: bool,
     /// The running Groovebox Play: its track, where it is in the pattern, its slot.
     groovebox_play: Option<(u64, f32, usize)>,
+    /// The windows the user pinned open.
+    pins: &'a crate::app_state::EditorPins,
 }
 
 /// One thing an instrument editor window decided, applied by the app after the window loop
@@ -115,6 +117,7 @@ fn draw_instrument_window(
         sample_rate,
         transport_playing,
         groovebox_play,
+        pins,
     } = frame;
     let mut outcome = WindowOutcome::default();
     // `with_native_gui_mut`: a blocking lock is fine, the audio
@@ -365,6 +368,7 @@ fn draw_instrument_window(
     // as the sample (`sampler_browses`).
     let mut sampler_out = super::super::sampler_ui::SamplerPanelOutput::default();
     let mut bar = WrapperBarOutcome::default();
+    let pinned = pins.is_pinned(EditorWindow::Instrument(track.id));
     let mut status = None;
     let mut kit_status = None;
     let mut groovebox_space = false;
@@ -553,6 +557,9 @@ fn draw_instrument_window(
                                 && window_lanes.can(crate::edit_history::UndoStep::Redo)),
                     );
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    bar.pin = pin_toggle(ui, layer, pinned);
+                });
             });
         });
         if let Some(step) = undo_step {
@@ -751,6 +758,11 @@ fn draw_instrument_window(
     });
 
     crate::app_tracks::EditorEscape::report_if_pressed(ctx);
+    // The window's [X] on a pinned window only unpins; the next one closes it.
+    if close_requested && pinned {
+        bar.pin = Some(false);
+        close_requested = false;
+    }
     if close_requested {
         // The window's [X]: a hide, see `Track::hide_editor`.
         track.hide_editor(ctx.input(|i| i.time));
@@ -856,6 +868,7 @@ impl SlimphonicApp {
             prefs: &self.web_catalog.prefs,
             keyboard: self.midi.keyboard(),
             transport_playing: self.playing,
+            pins: &self.editor_pins,
             groovebox_play: self.groovebox_play.as_ref().and_then(|p| {
                 let (position, slot) = self.groovebox_play_state(p.track_id)?;
                 Some((p.track_id, position, slot))

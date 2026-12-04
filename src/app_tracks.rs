@@ -876,8 +876,7 @@ impl SlimphonicApp {
     }
 
     /// Every editor window whose flag is set (more than one only between a
-    /// stray flag write and the next `open_editor`).
-    #[cfg(test)]
+    /// stray flag write and the next `open_editor`, or with pins).
     fn open_editor_windows(&self) -> Vec<EditorWindow> {
         let instruments = self
             .tracks
@@ -1031,11 +1030,44 @@ impl SlimphonicApp {
         }
     }
 
-    /// Closes whatever editor is open, of any kind (a plugin editor is hidden,
-    /// not destroyed; a piano roll closes through `close_piano_roll`, which
-    /// also stops its clip play and discards a still-empty new clip).
+    /// The one question every close path asks: may the app close `window` now? Not while the
+    /// user pinned it, and not when it is the editor being opened (`keep`).
+    fn editor_may_close(&self, window: EditorWindow, keep: Option<EditorWindow>) -> bool {
+        keep != Some(window) && !self.editor_pins.is_pinned(window)
+    }
+
+    /// Closes whatever editor is open, of any kind, except pinned ones (a plugin editor is
+    /// hidden, not destroyed; a piano roll closes through `close_piano_roll`, which also
+    /// stops its clip play and discards a still-empty new clip). Escape, the clip editors,
+    /// the tempo row and the Bus window all come through here and leave pinned windows open.
     pub(crate) fn close_editor(&mut self) {
         self.close_editors_except(None);
+    }
+
+    /// Closes every editor, pinned ones too, and forgets the pins: a project ends.
+    pub(crate) fn close_all_editors(&mut self) {
+        self.editor_pins.clear();
+        self.close_editor();
+    }
+
+    /// Export and Freeze: every editor closes, pinned ones are parked and shown again,
+    /// still pinned, once the run ends (`reopen_parked_editors`).
+    pub(crate) fn close_editors_for_render(&mut self) {
+        self.editor_pins.park();
+        self.close_editor();
+    }
+
+    /// Once a frame: shows again the pinned windows a render hid, when none runs.
+    fn reopen_parked_editors(&mut self) {
+        let rendering =
+            self.freeze.is_running() || self.export_dialog.as_ref().is_some_and(|d| d.is_running());
+        if rendering {
+            return;
+        }
+        for window in self.editor_pins.take_parked() {
+            self.editor_pins.set(window, true);
+            self.open_editor(window);
+        }
     }
 
     fn close_editors_except(&mut self, keep: Option<EditorWindow>) {
@@ -1043,19 +1075,20 @@ impl SlimphonicApp {
         let now = self.ui_time;
         for i in 0..self.tracks.len() {
             let window = EditorWindow::Instrument(self.tracks[i].id);
-            if self.tracks[i].view.show_editor && keep != Some(window) {
+            if self.tracks[i].view.show_editor && self.editor_may_close(window, keep) {
                 self.commit_typed_name(window);
                 self.tracks[i].hide_editor(now);
             }
         }
-        for track in &mut self.tracks {
-            if track.view.show_bus_window && keep != Some(EditorWindow::Bus(track.id)) {
-                track.view.show_bus_window = false;
+        for i in 0..self.tracks.len() {
+            let window = EditorWindow::Bus(self.tracks[i].id);
+            if self.tracks[i].view.show_bus_window && self.editor_may_close(window, keep) {
+                self.tracks[i].view.show_bus_window = false;
             }
         }
         for slot in self.all_effect_slots() {
             if slot.show_editor.load(Ordering::Relaxed)
-                && keep != Some(EditorWindow::Effect(slot.id))
+                && self.editor_may_close(EditorWindow::Effect(slot.id), keep)
             {
                 slot.hide_editor(now);
             }
@@ -1063,7 +1096,9 @@ impl SlimphonicApp {
         let rolls: Vec<u64> = self
             .midi_library
             .iter()
-            .filter(|c| c.show_piano_roll && keep != Some(EditorWindow::PianoRoll(c.id)))
+            .filter(|c| {
+                c.show_piano_roll && self.editor_may_close(EditorWindow::PianoRoll(c.id), keep)
+            })
             .map(|c| c.id)
             .collect();
         for id in rolls {
@@ -1072,13 +1107,15 @@ impl SlimphonicApp {
         let automation: Vec<u64> = self
             .automation_library
             .iter()
-            .filter(|c| c.show_editor && keep != Some(EditorWindow::Automation(c.id)))
+            .filter(|c| {
+                c.show_editor && self.editor_may_close(EditorWindow::Automation(c.id), keep)
+            })
             .map(|c| c.id)
             .collect();
         for id in automation {
             self.close_automation_editor(id);
         }
-        if self.online().show && keep != Some(EditorWindow::OnlineLibraries) {
+        if self.online().show && self.editor_may_close(EditorWindow::OnlineLibraries, keep) {
             self.online().hide(now);
         }
     }
@@ -1149,6 +1186,12 @@ impl SlimphonicApp {
         let escaped_in_editor = ctx.data_mut(|d| d.remove_temp::<bool>(EditorEscape::id()));
         if close || escaped_in_editor.unwrap_or(false) {
             self.close_editor();
+        }
+        self.reopen_parked_editors();
+        // A pin ends with its window, whoever closed it (a deleted slot, a window's own X).
+        if self.editor_pins.any() {
+            let open = self.open_editor_windows();
+            self.editor_pins.retain_open(|w| open.contains(&w));
         }
     }
 
