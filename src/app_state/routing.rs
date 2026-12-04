@@ -8,8 +8,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::collab::resolve::{
-    label, resolve, ClipId, Model, Reference, Resolved, ResolvedSlot, SlotView, TrackView,
-    Unresolved,
+    label, resolve, ClipId, Model, Reference, Resolved, ResolvedSlot, SlotView, TargetView,
+    TrackView, Unresolved,
 };
 use crate::effects::{EffectSlot, SlotInput};
 use crate::{ClipKind, RouteEdge, RouteTarget, SlimphonicApp};
@@ -42,10 +42,12 @@ pub(crate) struct RoutingView {
     clips: Vec<ClipId>,
     removed_clips: Vec<ClipId>,
     placements: Vec<(RouteTarget, ClipId)>,
+    targets: Vec<TargetView>,
 }
 
 fn slot_view(slot: &EffectSlot, midi_chain: bool) -> SlotView {
     SlotView {
+        id: slot.id,
         midi_chain,
         sidechain: slot.chosen(SlotInput::Sidechain),
         midi: slot.chosen(SlotInput::Midi),
@@ -61,6 +63,13 @@ impl RoutingView {
     pub(crate) fn set_removed(&mut self, removed: Vec<u64>, removed_clips: Vec<ClipId>) {
         self.removed = removed;
         self.removed_clips = removed_clips;
+    }
+
+    /// Track `id` was deleted in this session: what names it reads "removed", not "waiting".
+    pub(crate) fn mark_removed(&mut self, id: u64) {
+        if !self.removed.contains(&id) {
+            self.removed.push(id);
+        }
     }
 
     /// The cables of track `id` that are in effect, in stored order; none for an unknown id.
@@ -92,6 +101,19 @@ impl RoutingView {
             }
         }
         out
+    }
+
+    /// Every automation target not in effect as (lane track, place in the lane, reason).
+    pub(crate) fn target_whys(&self) -> Vec<(u64, usize, String)> {
+        let model = self.model();
+        let whys = self.resolved.unresolved.iter();
+        let whys = whys.filter_map(|u| match (u.owner, u.what) {
+            (RouteTarget::Track(lane), Reference::AutomationTarget { index }) => {
+                Some((lane, index, label(&model, u)))
+            }
+            _ => None,
+        });
+        whys.collect()
     }
 
     /// `owner`'s cut cables as (target id, reason), only those to `to` when given.
@@ -160,6 +182,7 @@ impl RoutingView {
             clips: &self.clips,
             removed_clips: &self.removed_clips,
             placements: &self.placements,
+            targets: &self.targets,
         }
     }
 
@@ -231,6 +254,20 @@ impl RoutingView {
         let row = (app.tempo_row.instances.iter())
             .map(|i| (RouteTarget::Master, (ClipKind::Automation, i.clip_id)));
         self.placements.extend(row);
+        self.targets.clear();
+        for t in tracks {
+            for (index, target) in t.automation_targets.iter().enumerate() {
+                if target.id.is_none() {
+                    let owner = target.saved.target.owner();
+                    self.targets.push(TargetView {
+                        lane: t.id,
+                        index,
+                        track: owner.track_id(),
+                        slot: owner.slot_id(),
+                    });
+                }
+            }
+        }
         // The edges the song computes: a take feeding its Input Bus and a hardware rope. Sorted
         // so the loop cut does not depend on the track order.
         self.fixed.clear();
@@ -255,16 +292,22 @@ impl RoutingView {
             }
             t.slots.len().hash(&mut h);
             for s in &t.slots {
-                (s.midi_chain, s.sidechain, s.midi).hash(&mut h);
+                (s.id, s.midi_chain, s.sidechain, s.midi).hash(&mut h);
             }
         }
         self.master_slots
             .iter()
-            .for_each(|s| (s.midi_chain, s.sidechain, s.midi).hash(&mut h));
+            .for_each(|s| (s.id, s.midi_chain, s.sidechain, s.midi).hash(&mut h));
         self.fixed.hash(&mut h);
         self.names.hash(&mut h);
         self.removed.hash(&mut h);
-        (&self.clips, &self.removed_clips, &self.placements).hash(&mut h);
+        (
+            &self.clips,
+            &self.removed_clips,
+            &self.placements,
+            &self.targets,
+        )
+            .hash(&mut h);
         h.finish()
     }
 }

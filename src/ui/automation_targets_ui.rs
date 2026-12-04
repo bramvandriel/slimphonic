@@ -84,8 +84,8 @@ fn first_and_last_part(display_name: &str) -> String {
 
 /// Draws the dialog below `anchor` while its popup is open and returns
 /// what the user asked for this frame (at most one action). `params` is
-/// the session's full parameter list, `lane` the track's targets (a waiting one is listed by
-/// its saved name), `last_touched` the last knob the user moved anywhere,
+/// the session's full parameter list, `lane` the track's targets (one not in effect is listed
+/// by its saved name and `whys`, the resolver's reasons), `last_touched` the last knob the user moved anywhere,
 /// `recent` the last few, newest first (a linked track lists those in
 /// its parent's reach), `linked_to` the parent of a Linked Automation Track.
 #[allow(clippy::too_many_arguments)]
@@ -96,6 +96,7 @@ pub(crate) fn draw_automation_targets_popup(
     track_id: u64,
     params: &[Parameter],
     lane: &[AutomationTarget],
+    whys: &[(u64, usize, String)],
     last_touched: Option<&(ParameterId, String)>,
     recent: &[(ParameterId, String)],
     linked_to: Option<u64>,
@@ -153,7 +154,9 @@ pub(crate) fn draw_automation_targets_popup(
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_min_height(column_h);
-                        if let Some(a) = draw_targets_column(ui, &mut state, params, lane) {
+                        if let Some(a) = draw_targets_column(ui, &mut state, params, lane, &|at| {
+                            why_of(whys, track_id, at)
+                        }) {
                             action = Some(a);
                         }
                     },
@@ -370,6 +373,7 @@ fn draw_targets_column(
     state: &mut DialogState,
     params: &[Parameter],
     lane: &[AutomationTarget],
+    why: &dyn Fn(usize) -> String,
 ) -> Option<AutomationTargetsAction> {
     popup_title(ui, "Automation targets:");
     list_then_floor_button(ui, "automation_targets_list", |ui| {
@@ -377,9 +381,9 @@ fn draw_targets_column(
             ui.weak("None yet");
         }
         for (at, target) in lane.iter().enumerate() {
-            // A waiting target (its plugin missing or replaced) shows its saved name, greyed.
+            // A target not in effect shows its saved name and why, greyed.
             let name = target.id.map_or_else(
-                || format!("{} (waiting)", target.saved.name),
+                || format!("{} ({})", target.saved.name, why(at)),
                 |id| target_name(params, id),
             );
             let text = egui::RichText::new(truncate_label(&name, ROW_MAX_CHARS + 6));
@@ -404,6 +408,12 @@ fn draw_targets_column(
         }
     }
     action
+}
+
+/// The reason target `at` of lane `lane` is not in effect; "waiting" when the resolver has none.
+pub(crate) fn why_of(whys: &[(u64, usize, String)], lane: u64, at: usize) -> String {
+    let found = whys.iter().find(|(l, i, _)| (*l, *i) == (lane, at));
+    found.map_or_else(|| "waiting".to_string(), |(.., text)| text.clone())
 }
 
 /// A live target's name as the parameter list shows it.
@@ -494,7 +504,7 @@ mod tests {
         };
         let mut action = None;
         let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
-            action = draw_targets_column(ui, &mut state, &[], &lane);
+            action = draw_targets_column(ui, &mut state, &[], &lane, &|_| "waiting".to_string());
         });
         assert!(
             crate::ui::panel_probe::find_text(&out.shapes, "Bus — Delay — Time (waiting)")

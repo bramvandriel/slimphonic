@@ -101,6 +101,8 @@ pub(super) struct RowCtx<'a> {
     /// the pane worked out this frame that every member moves by.
     pub set_drag: Option<(&'a crate::app_clips::SetDragPlan, f32)>,
     pub automation_target_params: &'a [parameters::Parameter],
+    /// Why each automation target not in effect is not (lane track, place in the lane, reason).
+    pub target_whys: &'a [(u64, usize, String)],
     pub last_touched_target: Option<&'a (parameters::ParameterId, String)>,
     /// Recent touches, newest first, unfiltered (the picker narrows them).
     pub recent_touch_targets: &'a [(parameters::ParameterId, String)],

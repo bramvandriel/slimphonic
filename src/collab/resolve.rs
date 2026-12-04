@@ -12,6 +12,7 @@ use crate::{ClipKind, RouteEdge, RouteTarget, TrackKind};
 /// One effect slot's picks as stored.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct SlotView {
+    pub(crate) id: u64,
     /// A slot of the MIDI effects chain: it takes neither a sidechain nor a MIDI source.
     pub(crate) midi_chain: bool,
     pub(crate) sidechain: Option<u64>,
@@ -51,6 +52,18 @@ impl HierarchyNode for TrackView {
     }
 }
 
+/// An automation target that is not in effect: where it sits and what its saved owner is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct TargetView {
+    /// The automation track holding it and its place in that lane.
+    pub(crate) lane: u64,
+    pub(crate) index: usize,
+    /// The owner's track (`None`: a Master effect) and effect slot (`None`: a strip or an
+    /// instrument).
+    pub(crate) track: Option<u64>,
+    pub(crate) slot: Option<u64>,
+}
+
 /// A clip as the library names it: its kind and id (ids are only unique within a kind).
 pub(crate) type ClipId = (ClipKind, u64);
 
@@ -72,6 +85,8 @@ pub(crate) struct Model<'a> {
     pub(crate) removed_clips: &'a [ClipId],
     /// Every clip placement: the lane it sits on (Master for the tempo row) and its clip.
     pub(crate) placements: &'a [(RouteTarget, ClipId)],
+    /// Every automation target not in effect.
+    pub(crate) targets: &'a [TargetView],
 }
 
 /// A reference in effect, none stored, or one stored and not in effect (see `Resolved::unresolved`).
@@ -117,6 +132,10 @@ pub(crate) enum Reference {
     },
     /// A clip placement whose clip is not in the library: drawn as a stub, never played.
     ClipPlacement(ClipKind),
+    /// An automation target (its place in the lane) whose track, effect or plugin is not there.
+    AutomationTarget {
+        index: usize,
+    },
 }
 
 /// One stored reference that is not in effect.
@@ -166,6 +185,9 @@ pub(crate) fn label(model: &Model, u: &Unresolved) -> String {
         Why::Waiting if matches!(u.what, Reference::ClipPlacement(_)) => {
             "waiting for clip".to_string()
         }
+        Why::Waiting if matches!(u.what, Reference::AutomationTarget { .. }) => {
+            "waiting".to_string()
+        }
         Why::Waiting => match model.names.iter().find(|(id, _)| *id == u.target) {
             Some((_, name)) => format!("waiting for {name}"),
             None => format!("waiting for track {}", u.target),
@@ -204,6 +226,30 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
                 },
             });
         }
+    }
+
+    // A target whose track is gone, or whose effect slot is gone from a live chain, is removed
+    // when the song says so (a tombstone) or the slot was there; anything else may still arrive.
+    for t in model.targets {
+        let slots = match t.track {
+            Some(id) => model
+                .tracks
+                .iter()
+                .find(|n| n.id == id)
+                .map(|n| &n.slots[..]),
+            None => Some(model.master_slots),
+        };
+        let why = match (slots, t.slot) {
+            (None, _) => missing(t.track.unwrap_or_default()),
+            (Some(slots), Some(id)) if slots.iter().all(|s| s.id != id) => Why::Removed,
+            _ => Why::Waiting,
+        };
+        unresolved.push(Unresolved {
+            owner: RouteTarget::Track(t.lane),
+            what: Reference::AutomationTarget { index: t.index },
+            target: t.track.or(t.slot).unwrap_or_default(),
+            why,
+        });
     }
 
     // Parents: missing, refusing, then loops.

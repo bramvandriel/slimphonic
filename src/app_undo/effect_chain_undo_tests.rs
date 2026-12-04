@@ -138,7 +138,7 @@ fn adding_an_effect_is_one_undo_step() {
 /// A remove is one step. Undo rebuilds the plugin at its position under
 /// the same slot id with its whole state byte for byte, its (dry) bypass,
 /// its sidechain source and the Automation track's target on it, which
-/// the removal had dropped; its editor window key opens it. Redo removes
+/// stayed through the removal reading "removed"; its editor window key opens it. Redo removes
 /// it again, and a second undo still brings it back whole.
 #[test]
 fn removing_an_effect_undoes_with_its_whole_state() {
@@ -165,10 +165,8 @@ fn removing_an_effect_undoes_with_its_whole_state() {
         app.remove_effect(EffectChainId::Track(track_id), removed.id);
         assert_eq!(app.undo.undo_stack.len(), steps + 1, "one step");
         assert_eq!(names(chain), ["Reverb", "Delay"]);
-        assert!(
-            app.tracks[auto].automation_targets.is_empty(),
-            "none is left waiting"
-        );
+        assert_eq!(app.tracks[auto].automation_targets.len(), 1, "it stays");
+        assert!(app.tracks[auto].live_targets().next().is_none());
         // Only the removed slot's state rides on the checkpoint.
         let checkpoint = app.undo.undo_stack.last().unwrap();
         let stashed: Vec<_> = checkpoint

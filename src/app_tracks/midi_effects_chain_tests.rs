@@ -350,10 +350,10 @@ fn a_midi_chain_slots_parameters_are_listed_under_its_track_and_plugin_on_a_trac
     });
 }
 
-/// Removing a MIDI-chain slot drops the Automation track's target on it as for a removed audio
-/// slot; undo brings the target back, redo takes it again.
+/// Removing a MIDI-chain slot leaves the Automation track's target on it reading "removed", as
+/// for an audio slot; undo puts the target back in effect, redo leaves it removed again.
 #[test]
-fn removing_a_midi_chain_slot_disconnects_its_automation_target_and_undo_and_redo_follow() {
+fn removing_a_midi_chain_slot_keeps_its_automation_target_as_removed_and_undo_and_redo_follow() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, track_id) = app_with_bus();
         let chain = &handle(&app, track_id).midi_effects;
@@ -364,10 +364,8 @@ fn removing_a_midi_chain_slot_disconnects_its_automation_target_and_undo_and_red
         assert!(app.add_automation_target(auto, target));
 
         app.remove_effect(EffectChainId::TrackMidi(track_id), slot.id);
-        assert!(
-            app.tracks[auto].automation_targets.is_empty(),
-            "none is left waiting"
-        );
+        assert_eq!(app.tracks[auto].automation_targets.len(), 1, "it stays");
+        assert!(app.tracks[auto].live_targets().next().is_none());
         for round in 0..2 {
             app.undo();
             assert!(
@@ -375,7 +373,7 @@ fn removing_a_midi_chain_slot_disconnects_its_automation_target_and_undo_and_red
                 "round {round}"
             );
             app.redo();
-            assert!(app.tracks[auto].automation_targets.is_empty());
+            assert!(app.tracks[auto].live_targets().next().is_none());
         }
     });
 }

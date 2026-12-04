@@ -112,6 +112,15 @@ fn waiting(app: &SlimphonicApp, auto: usize) -> usize {
         .count()
 }
 
+/// The reasons the lane's targets are not in effect, as the Tracks pane reads them.
+fn whys(app: &SlimphonicApp, auto: usize) -> Vec<String> {
+    let lane = app.tracks[auto].id;
+    let whys = app.routing_view().target_whys();
+    let mut mine: Vec<_> = whys.into_iter().filter(|w| w.0 == lane).collect();
+    mine.sort_by_key(|w| w.1);
+    mine.into_iter().map(|w| w.2).collect()
+}
+
 fn lane_of(app: &SlimphonicApp) -> usize {
     app.tracks
         .iter()
@@ -250,7 +259,7 @@ fn a_saved_instrument_target_whose_plugin_changed_waits_and_never_drives_the_new
 }
 
 #[test]
-fn removing_an_effect_drops_its_targets_and_links_and_undo_brings_them_back_driving() {
+fn removing_an_effect_keeps_its_targets_as_removed() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig();
         let want = r.gate_stable_id(GATE_CONTROL);
@@ -260,15 +269,17 @@ fn removing_an_effect_drops_its_targets_and_links_and_undo_brings_them_back_driv
         let gate = r.slots()[1].id;
 
         r.app.remove_effect(r.chain(), gate);
-        assert!(r.app.tracks[r.auto].automation_targets.is_empty());
-        assert!(r.app.links.is_empty(), "no target or link is left waiting");
+        assert_eq!(waiting(&r.app, r.auto), 1, "the target stays");
+        assert_eq!(whys(&r.app, r.auto), ["removed"]);
+        assert!(r.app.links.is_empty(), "a controller link is still cut");
+        assert_eq!(status(&r.app), "", "the user's own removal gets no notice");
 
         r.app.undo();
         assert_eq!(r.driven(), [Some(want)]);
         assert!(r.app.tracks[r.auto].live_targets().eq([target]));
         assert!(r.app.links[0].active);
         r.app.redo();
-        assert!(r.app.tracks[r.auto].automation_targets.is_empty());
+        assert_eq!(whys(&r.app, r.auto), ["removed"]);
     });
 }
 
@@ -688,23 +699,104 @@ fn the_file_has_no_position_based_fields_and_an_older_form_fails_to_load() {
     });
 }
 
-#[test]
-fn deleting_a_track_drops_the_targets_and_links_aimed_at_it_and_undo_brings_them_back() {
-    crate::settings::with_temp_config_home(|| {
-        let mut r = rig();
-        let want = r.gate_stable_id(GATE_CONTROL);
-        let target = r.gate_target(GATE_CONTROL);
-        r.aim_lane_at(vec![target]);
-        r.app.add_link(link(&r.app, target));
-        let bus = r.app.tracks[r.bus].id;
-        r.app.delete_tracks(&[bus], false);
-        let auto = lane_of(&r.app);
-        assert!(r.app.tracks[auto].automation_targets.is_empty());
-        assert!(r.app.links.is_empty());
+/// The rig with its Gate target on the Automation lane and the Bus deleted.
+fn rig_with_the_bus_deleted() -> (Rig, ParameterId, u32) {
+    let mut r = rig();
+    let want = r.gate_stable_id(GATE_CONTROL);
+    let target = r.gate_target(GATE_CONTROL);
+    r.aim_lane_at(vec![target]);
+    r.app.add_link(link(&r.app, target));
+    let bus = r.app.tracks[r.bus].id;
+    r.app.delete_tracks(&[bus], false);
+    r.auto = lane_of(&r.app);
+    (r, target, want)
+}
 
+#[test]
+fn deleting_a_track_keeps_the_targets_aimed_at_it_as_removed() {
+    crate::settings::with_temp_config_home(|| {
+        let (r, _, _) = rig_with_the_bus_deleted();
+        assert_eq!(waiting(&r.app, r.auto), 1, "the target stays");
+        assert_eq!(whys(&r.app, r.auto), ["removed"]);
+        assert!(r.app.links.is_empty(), "a controller link is still cut");
+        assert_eq!(status(&r.app), "", "the user's own delete gets no notice");
+    });
+}
+
+#[test]
+fn undo_of_the_delete_puts_the_target_back_in_effect() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut r, _, want) = rig_with_the_bus_deleted();
         r.app.undo();
         let auto = lane_of(&r.app);
         assert_eq!(driven(&r.app, auto), [Some(want)]);
+        assert!(whys(&r.app, auto).is_empty());
         assert!(r.app.links[0].active);
+    });
+}
+
+#[test]
+fn a_removed_target_automates_nothing() {
+    crate::settings::with_temp_config_home(|| {
+        let (r, _, _) = rig_with_the_bus_deleted();
+        assert!(r.app.tracks[r.auto].live_targets().next().is_none());
+        assert!(driven(&r.app, r.auto).is_empty());
+    });
+}
+
+#[test]
+fn a_removed_target_can_be_deleted_by_hand() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut r, _, _) = rig_with_the_bus_deleted();
+        let lane = r.app.tracks[r.auto].id;
+        r.app.apply_automation_targets_edit(
+            lane,
+            crate::ui::automation_targets_ui::AutomationTargetsAction::Remove(0),
+        );
+        assert!(r.app.tracks[r.auto].automation_targets.is_empty());
+        r.app.undo();
+        assert_eq!(whys(&r.app, r.auto), ["removed"]);
+    });
+}
+
+#[test]
+fn a_target_of_a_track_that_never_arrived_reads_waiting() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig();
+        let ghost = ParameterOwner::TrackEffect(u64::MAX - 1, 7);
+        r.app.tracks[r.auto]
+            .automation_targets
+            .push(crate::AutomationTarget {
+                saved: crate::project::SavedTarget {
+                    target: crate::project::AutomationTargetData::TrackEffect {
+                        track_id: u64::MAX - 1,
+                        slot_id: 7,
+                        plugin: "clap:some.delay".to_string(),
+                        parameter: 2,
+                    },
+                    name: "Ghost — Delay — Time".to_string(),
+                },
+                id: None,
+            });
+        assert_eq!(ghost.track_id(), Some(u64::MAX - 1));
+        assert_eq!(whys(&r.app, r.auto), ["waiting"]);
+        r.app.routing.borrow_mut().mark_removed(u64::MAX - 1);
+        assert_eq!(whys(&r.app, r.auto), ["removed"], "a tombstone says so");
+    });
+}
+
+#[test]
+fn an_unresolved_target_survives_open_and_save_untouched() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut r, _, _) = rig_with_the_bus_deleted();
+        let (first, second) = (Scratch::new("b6b3_first"), Scratch::new("b6b3_second"));
+        r.save(&first);
+        let mut app = reopen(&first);
+        let auto = lane_of(&app);
+        assert_eq!(waiting(&app, auto), 1, "kept on open");
+        app.save_project_as(second.path().to_path_buf()).unwrap();
+        let lane = |dir: &Scratch| json(dir.path())["tracks"][auto]["automation_targets"].clone();
+        assert_eq!(lane(&first), lane(&second));
+        assert_eq!(lane(&first).as_array().map(Vec::len), Some(1));
     });
 }

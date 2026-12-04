@@ -269,10 +269,11 @@ impl SlimphonicApp {
                 Some(slots.remove(at))
             });
             drop(removed);
-            // The copy has a new slot id, so what aimed at the original goes: the move is the
-            // user's own doing, no notice (Bram, 2026-10-28).
+            // The copy has a new slot id, so lane targets do not follow it: they stay on the
+            // original's slot and read "removed"; its controller links go. The move is the
+            // user's own doing, no notice.
             let owner = from.slot_owner(slot_id);
-            self.drop_targets_aimed_at(|o| o == owner);
+            self.drop_links_aimed_at(|o| o == owner);
         }
         self.stage_routes();
         true
@@ -632,7 +633,8 @@ mod tests {
     }
 
     #[test]
-    fn a_move_drops_automation_and_links_aimed_at_the_effect_and_a_copy_never_gets_them() {
+    fn a_move_cuts_links_aimed_at_the_effect_keeps_its_targets_as_removed_and_a_copy_never_gets_them(
+    ) {
         let (mut r, [a, b, _]) = rig();
         let auto = r.app.add_track(InstrumentKind::Bus);
         r.app.tracks[auto].kind = TrackKind::Automation;
@@ -660,9 +662,12 @@ mod tests {
         assert!(r.app.tracks[auto].live_targets().eq([aimed(&gate)]));
         assert_eq!(
             r.app.tracks[auto].automation_targets.len(),
-            1,
-            "the moved effect's target is dropped, not left waiting"
+            2,
+            "the moved effect's target stays on its old slot"
         );
+        let whys = r.app.routing_view().target_whys();
+        assert_eq!(whys.len(), 1);
+        assert_eq!(whys[0].2, "removed");
         assert_eq!(r.app.links.len(), 1);
         assert_eq!(r.app.links[0].target, aimed(&gate));
         assert_eq!(r.app.status.text(), None, "no popup, no warning");

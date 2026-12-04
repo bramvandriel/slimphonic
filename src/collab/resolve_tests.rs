@@ -222,6 +222,7 @@ fn a_sidechain_on_a_midi_chain_slot_is_not_allowed() {
         midi_chain: true,
         sidechain: Some(1),
         midi: None,
+        ..SlotView::default()
     }];
     let r = run(&[t, track(2, TrackKind::Bus)], &[]);
     assert!(matches!(

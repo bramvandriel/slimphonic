@@ -1556,7 +1556,7 @@ impl SlimphonicApp {
     /// Removes slot `slot_id` from chain `chain` as one app undo step: its
     /// whole plugin state goes on that step (`stash_outgoing_effect`), so
     /// undo brings the same slot back as it was. Its editor closes first,
-    /// and the lane targets and controller links on it go (`drop_targets_aimed_at`).
+    /// and the controller links on it go; lane targets on it stay and read "removed".
     pub(crate) fn remove_effect(&mut self, chain_id: crate::EffectChainId, slot_id: u64) {
         let Some(chain) = self.effect_chain(chain_id) else {
             return;
@@ -1581,7 +1581,7 @@ impl SlimphonicApp {
         drop(removed);
         drop(slot);
         let owner = chain_id.slot_owner(slot_id);
-        self.drop_targets_aimed_at(|o| o == owner);
+        self.drop_links_aimed_at(|o| o == owner);
     }
 
     /// Brings back an effect slot an undo or redo restores: the same
@@ -2074,8 +2074,9 @@ impl SlimphonicApp {
         if let Some(audio) = &self.audio {
             audio.remove_track(&track.track);
         }
-        // Targets and links aimed at this track's parameters go with it; placements stay.
-        self.drop_targets_aimed_at(|o| o.track_id() == Some(removed_id));
+        // Links aimed at this track's parameters go with it; lane targets and placements stay.
+        self.routing.borrow_mut().mark_removed(removed_id);
+        self.drop_links_aimed_at(|o| o.track_id() == Some(removed_id));
         self.selection.retain(|id| id != removed_id);
         self.debug_check_hierarchy();
     }

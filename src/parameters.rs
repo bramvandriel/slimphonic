@@ -38,6 +38,16 @@ impl ParameterOwner {
             ParameterOwner::MasterEffect(_) => None,
         }
     }
+
+    /// The effect slot, `None` for a strip or an instrument.
+    pub(crate) fn slot_id(&self) -> Option<u64> {
+        match self {
+            ParameterOwner::TrackEffect(_, slot) | ParameterOwner::MasterEffect(slot) => {
+                Some(*slot)
+            }
+            ParameterOwner::TrackStrip(_) | ParameterOwner::Instrument(_) => None,
+        }
+    }
 }
 
 /// One automatable parameter anywhere in the session.

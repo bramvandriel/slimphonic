@@ -1080,12 +1080,24 @@ impl SlimphonicApp {
         true
     }
 
+    /// Re-finds every lane target and controller link by its identity and says on the status
+    /// line how many stopped resolving (`rematch_targets`).
+    pub(crate) fn resolve_targets(&mut self) {
+        let lost = self.rematch_targets();
+        if lost > 0 {
+            self.status.warn(format!(
+                "{lost} automation targets or controller links lost their plugin and wait for it."
+            ));
+        }
+    }
+
     /// Re-finds every lane target and controller link by its identity: the one place indices
     /// are matched again, run when a plugin or an instrument came, went or changed (never per
     /// frame, the placed shape reads the result). One that does not resolve (or is no longer
-    /// allowed on its lane) stays, drives nothing and shows as lost; a link then goes inactive.
-    /// Says on the status line how many stopped resolving.
-    pub(crate) fn resolve_targets(&mut self) {
+    /// allowed on its lane) stays, drives nothing and shows why (`collab::resolve`); a link then
+    /// goes inactive. Returns how many stopped resolving. A deliberate removal calls this
+    /// directly, so the user is not told about what they did themselves.
+    pub(crate) fn rematch_targets(&mut self) -> usize {
         let mut lost = 0;
         for lane in 0..self.tracks.len() {
             let linked_to = self.tracks[lane].linked_to;
@@ -1109,11 +1121,6 @@ impl SlimphonicApp {
             link.active = id.is_some();
             link.target = id.unwrap_or(link.target);
         }
-        if lost > 0 {
-            self.status.warn(format!(
-                "{lost} automation targets or controller links lost their plugin and wait for it."
-            ));
-        }
         // The pending pair and the recent touches go with a parameter that is gone.
         let master = self.audio.as_ref().map(|a| &*a.master_effects);
         let exists = |id: Option<crate::parameters::ParameterId>| {
@@ -1127,29 +1134,19 @@ impl SlimphonicApp {
             t.id.is_none_or(|id| crate::parameters::control_of(tracks, master, id).is_some())
         });
         self.links_dirty = true;
+        lost
     }
 
     /// A deliberate removal (an effect removed or moved away, a track deleted, a wet Bake): the
-    /// lane targets and controller links whose saved owner `goes`, waiting or not, are dropped,
-    /// so none is left waiting for what the user took away. Undo brings them back from its
-    /// snapshot. Returns how many went.
-    pub(crate) fn drop_targets_aimed_at(
+    /// controller links whose saved owner `goes` are dropped, so none is left waiting for what
+    /// the user took away, and the lane targets are re-matched: they stay and read "removed".
+    /// Undo brings the links back from its snapshot.
+    pub(crate) fn drop_links_aimed_at(
         &mut self,
         goes: impl Fn(crate::parameters::ParameterOwner) -> bool,
-    ) -> usize {
-        let mut dropped = 0;
-        for track in &mut self.tracks {
-            let before = track.automation_targets.len();
-            track
-                .automation_targets
-                .retain(|t| !goes(t.saved.target.owner()));
-            dropped += before - track.automation_targets.len();
-        }
-        let before = self.links.len();
+    ) {
         self.links.retain(|l| !goes(l.saved.target.owner()));
-        dropped += before - self.links.len();
-        self.links_dirty = true;
-        dropped
+        self.rematch_targets();
     }
 
     /// A plugin cleared these parameters' automation (`clap_host_params.clear`): their targets

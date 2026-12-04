@@ -407,6 +407,7 @@ impl SlimphonicApp {
             let instrument_plugins = header::instrument_plugins(prefs, &self.available_plugins);
             let dragged_plugin_kind =
                 drop_zones::dragged_plugin_kind(prefs, self.dragging.as_ref());
+            let target_whys = self.routing_view().target_whys();
             let automation_target_params: Vec<parameters::Parameter> = parameters::list_parameters(
                 &self.tracks,
                 self.audio.as_ref().map(|a| a.master_effects.as_ref()),
@@ -598,6 +599,7 @@ impl SlimphonicApp {
                             provisional_clips: &self.clip_audio.provisional,
                             clip_renders: &self.clip_audio.cache,
                             automation_target_params: &automation_target_params,
+                            target_whys: &target_whys,
                             last_touched_target: last_touched_target.as_ref(),
                             recent_touch_targets: &recent_touch_targets,
                             input_sources: &self.input_sources,

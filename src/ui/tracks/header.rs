@@ -3,6 +3,7 @@
 use super::row::{selection_click, start_track_drag, RowCtx};
 use super::*;
 use crate::track_selection::{ClickMods, RowVisual};
+use crate::ui::automation_targets_ui::why_of;
 use crate::ui::icons;
 use crate::ui::widgets::MenuUntilClosedExt;
 use crate::ui::widgets::{round_step_button, widget_state_scope, WidgetState};
@@ -822,6 +823,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             track.id,
             row.automation_target_params,
             &track.automation_targets,
+            row.target_whys,
             row.last_touched_target,
             row.recent_touch_targets,
             track.linked_to,
@@ -868,9 +870,12 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 return;
             }
             ui.label("Automating:");
-            for t in &track.automation_targets {
+            for (at, t) in track.automation_targets.iter().enumerate() {
                 let name = t.id.map_or_else(
-                    || format!("{} (waiting)", t.saved.name),
+                    || {
+                        let why = why_of(row.target_whys, track.id, at);
+                        format!("{} ({why})", t.saved.name)
+                    },
                     |id| {
                         crate::ui::automation_targets_ui::target_name(
                             row.automation_target_params,
