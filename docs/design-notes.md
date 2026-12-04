@@ -1570,9 +1570,9 @@ Letters are chronological. **Done** (`plans/done/`):
   (a track needs both halves; a deleted one is a `"deleted": true` tombstone; an old
   `project.json` folder is refused untouched). B4: the per-machine part is a side file under `settings::state_dir()/projects/<project id>/`,
   keyed by the project id and a hash of the folder's path (`pieces::machine_file`), never in the song folder or its versions.
-  B5: the same key names a machine folder (`pieces::machine_folder`, side file beside it) holding `frozen/` and `takes/`: frozen audio and the take still recording live there; `complete_take` (and crash recovery) moves a finished take into `samples/` under its content name through `store_sample`. A `frozen/` in a song folder is ignored. B5f: a finishing take is hashed in the machine folder, the marker names its final `samples/` path (`TakeEntry::final_path`), then it moves, then the placement's id goes into the marker (`instance_id`); recovery looks at exactly those two places and places a take unless its own placement is in the project. An empty or missing take leaves no marker entry. A clip left in a machine `takes/` folder by a failed move is moved into `samples/` by the next Manual save. The side file keeps the entries of tracks the session did not load. B5g: a failed Save As puts the session back as one (`SaveAsRollback`: library and instrument sample paths, plugin file copies, the freeze folder) and Save As always copies frozen audio; a stranded machine take is copied in, never moved; recovery acts only on a file directly in this song's `takes/` and a final path directly in its `samples/`, keeps a take whose header says 0 frames but has audio behind it (nothing repairs a header after a crash), and places a take whose move fails from the machine folder; a finished take moves `Synced`; a kept side-file entry's renders are not swept and a tombstoned track's entry goes; the machine key resolves symlinks of the nearest existing ancestor. Open: machine folders of songs that no longer exist are not pruned.
+  B5: the same key names a machine folder (`pieces::machine_folder`, side file beside it) holding `frozen/` and `takes/`: frozen audio and the take still recording live there; `complete_take` (and crash recovery) moves a finished take into `samples/` under its content name through `store_sample`. A `frozen/` in a song folder is ignored. B5f: a finishing take is hashed in the machine folder, the marker names its final `samples/` path (`TakeEntry::final_path`), then it moves, then the placement's id goes into the marker (`instance_id`); recovery looks at exactly those two places and places a take unless its own placement is in the project. An empty or missing take leaves no marker entry. A clip left in a machine `takes/` folder by a failed move is moved into `samples/` by the next Manual save. B5g: a failed Save As puts the session back as one (`SaveAsRollback`: library and instrument sample paths, plugin file copies, the freeze folder) and Save As always copies frozen audio; a stranded machine take is copied in, never moved; recovery acts only on a file directly in this song's `takes/` and a final path directly in its `samples/`, keeps a take whose header says 0 frames but has audio behind it (nothing repairs a header after a crash), and places a take whose move fails from the machine folder; a finished take moves `Synced`; the machine key resolves symlinks of the nearest existing ancestor. Open: machine folders of songs that no longer exist are not pruned.
   Plugin-state, `.mid` and sample names were as before in that unit (B23b below changes them). The project id lives in `SaveState::project_id`. `revision` is no
-  longer saved or kept. Review round: Save tombstones only pieces the session had (`AutosaveState::live`), a `saving` marker flags a torn save, Revert forgets the write cache first.
+  longer saved or kept. Review round: Save tombstones only pieces the session had (`AutosaveState::live`), Revert forgets the write cache first.
 - **20261009. Web plugin catalogue** — the Browser's Web tab: a curated
   catalogue of free plugins, installed into the user's own
   `~/.clap`/`~/.vst3` on their behalf (no root). **We link, never
@@ -3495,7 +3495,7 @@ Review fixes (same day): one "may this file go?" check (`sample_file_may_go`) fo
 export pass's discard; a finished take is renamed before the marker lists it as placed (recovery
 also follows a take renamed just before a crash); slice exports write through unique temporary
 names; a failed Save As gives back what the autosave knew (`take_files`/`restore_files`), a failed
-Revert keeps `live`; the `saving` marker covers `.mid` and state files; a `.mid` that differs from
+Revert keeps `live`; a `.mid` that differs from
 its manifest hash is warned at open; a version reports a missing companion; Clean Up ignores the
 state files of tombstoned pieces.
 
@@ -3503,6 +3503,10 @@ state files of tombstoned pieces.
   A version copies the pieces and `.mid` files only (`app_versions::piece_files`); the content-named
   state files stay in the song folder and `remove_unused_state` deletes one only when neither the
   song's pieces nor any version names it (after a Manual or Full save and a Revert; an unreadable version
-  keeps all). Revert copies no state file; Save As brings along the ones only versions name.
+  keeps all). Revert copies no state file; Save As brings no versions along.
+  20261204 X2: the `saving` marker and its open warning, the move of an unsaved song's versions on Save As
+  and the side-file entries kept for tracks that did not load are removed: a torn save opens without a
+  warning (atomic files, Song last), the hidden folder's versions go with it, a track that failed to
+  load loses its view state on the next save.
   Not built (stage C): writer ids in state names, the seven-day sample rule, kept versions, 60-day
   pruning.

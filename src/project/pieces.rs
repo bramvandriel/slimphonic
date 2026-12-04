@@ -34,9 +34,6 @@ pub const MASTER_FILE: &str = "master/master.json";
 /// What an older Slimphonic wrote: its presence without a `song.json` is a refused folder.
 pub const OLD_PROJECT_FILE: &str = "project.json";
 
-/// Present while a save is writing: a crash leaves it behind, and the next open says so.
-pub const SAVING_MARKER: &str = "saving";
-
 /// Whether `dir` holds a saved song: the one "is this a project" check.
 pub fn is_project_dir(dir: &Path) -> bool {
     dir.join(SONG_FILE).is_file()
@@ -319,33 +316,9 @@ pub fn machine_file(dir: &Path, project_id: u64) -> Option<PathBuf> {
     machine_folder(dir, project_id).map(|folder| folder.with_extension("json"))
 }
 
-/// The side file's entries for tracks the session does not hold and did not remove: kept at the
-/// next save, so a track whose piece did not load keeps its solo, height and freeze. An entry
-/// whose Sound piece on disk is a tombstone is gone for good and is not kept.
-pub fn unloaded_machine_tracks(
-    dir: &Path,
-    project_id: u64,
-    session: &std::collections::HashSet<u64>,
-    removed: &std::collections::HashSet<u64>,
-) -> Vec<TrackMachine> {
-    let deleted =
-        |id: u64| std::fs::read(dir.join(sound_file(id))).is_ok_and(|bytes| is_tombstone(&bytes));
-    read_machine(dir, project_id, &mut LoadWarnings::default())
-        .tracks
-        .into_iter()
-        .filter(|t| !removed.contains(&t.id) && !session.contains(&t.id) && !deleted(t.id))
-        .collect()
-}
-
-/// The side file's bytes: `machine` with `kept` appended to its tracks.
-pub fn encode_machine(machine: &Machine, kept: &[TrackMachine]) -> Result<Vec<u8>, String> {
-    let mut value = serde_json::to_value(machine).map_err(|e| e.to_string())?;
-    if let Some(tracks) = value["tracks"].as_array_mut() {
-        for track in kept {
-            tracks.push(serde_json::to_value(track).map_err(|e| e.to_string())?);
-        }
-    }
-    encode(&value, Default::default())
+/// The side file's bytes.
+pub fn encode_machine(machine: &Machine) -> Result<Vec<u8>, String> {
+    encode(machine, Default::default())
 }
 
 /// This machine's half of the song in `dir`: the defaults when there is no side file, and one
@@ -1364,11 +1337,6 @@ pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, St
                 ));
             }
         }
-    }
-    if dir.join(SAVING_MARKER).exists() {
-        warnings.push(
-            "The last save of this song was interrupted; check it, or use a version to go back.",
-        );
     }
     let mut refused = |file: &str| {
         std::mem::take(warnings)

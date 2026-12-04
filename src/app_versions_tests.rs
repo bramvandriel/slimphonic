@@ -270,20 +270,19 @@ fn versions_copy_only_the_projects_own_files() {
 }
 
 #[test]
-fn an_unsaved_projects_versions_move_with_save_as() {
+fn an_unsaved_projects_versions_go_with_its_hidden_folder_on_save_as() {
     crate::settings::with_temp_config_home(|| {
-        let rig = TestDir::new("move");
+        let rig = TestDir::new("not_moved");
         let mut app = new_app();
         app.add_track(InstrumentKind::TriadicSynth);
         app.save_project(SaveTier::Full).unwrap();
         app.write_version_unpruned(VersionWhy::Timed, "20260101-100000")
             .unwrap();
         let hidden = app.save.home.dir().to_path_buf();
-        assert!(app.save.home.is_unsaved());
         app.save_project_as(rig.join("saved")).unwrap();
         let names = version_names(&rig.join("saved"));
         assert!(
-            names.contains(&"20260101-100000-timed".to_string()),
+            !names.contains(&"20260101-100000-timed".to_string()),
             "{names:?}"
         );
         assert!(!hidden.exists(), "the hidden folder is gone");

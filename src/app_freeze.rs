@@ -975,28 +975,15 @@ impl SlimphonicApp {
         let _ = std::fs::remove_dir_all(&self.freeze.scratch);
     }
 
-    /// A save into `save_dir`: copies every file a track, an undo step or a track that did not
-    /// load names into this machine's `frozen` folder of that song, deletes the render files
-    /// there nothing names, and points the freezes at it. Always a copy: the folder it comes
+    /// A save into `save_dir`: copies every file a track or an undo step names into this
+    /// machine's `frozen` folder of that song, deletes the render files there nothing names, and points the freezes at it. Always a copy: the folder it comes
     /// from goes only when the whole Save As has succeeded. A file that is gone is a save
-    /// warning, never a failure. `removed` is the tracks the session removed.
-    pub(crate) fn save_frozen_files(&mut self, save_dir: &Path, removed: &HashSet<u64>) {
+    /// warning, never a failure.
+    pub(crate) fn save_frozen_files(&mut self, save_dir: &Path) {
         // Exists before the key is made, so the key is the one a later open computes.
         let _ = std::fs::create_dir_all(save_dir);
         let target = frozen_dir_of(save_dir, self.save.project_id);
-        let mut named = self.named_renders(None);
-        let session = self.tracks.iter().map(|t| t.id).collect();
-        let unloaded = project::pieces::unloaded_machine_tracks(
-            save_dir,
-            self.save.project_id,
-            &session,
-            removed,
-        );
-        named.extend(
-            unloaded
-                .iter()
-                .filter_map(|t| t.frozen.as_ref().map(|f| (t.id, f.render))),
-        );
+        let named = self.named_renders(None);
         if !named.is_empty() {
             if let Err(e) = std::fs::create_dir_all(&target) {
                 crate::plugin_files::warn(format!(

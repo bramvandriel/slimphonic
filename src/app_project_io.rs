@@ -549,11 +549,6 @@ fn plugin_data(
 /// its path relative to `dir`, for `PluginData::state_path`. `None` on a write failure.
 fn write_state_file(w: &SaveWriter, folder: &str, state: &SavedPluginState) -> Option<String> {
     let bytes = state.encode();
-    let name = project::pieces::content_name(&bytes, state.file_extension());
-    // A state file already there is the same bytes; only a new one makes a save torn if it stops.
-    if !w.dir.join(folder).join(&name).is_file() {
-        w.mark_saving().ok()?;
-    }
     let name = project::pieces::write_content_named(
         &w.dir.join(folder),
         &bytes,
@@ -578,33 +573,17 @@ struct SaveWriter<'a> {
     /// The state files this write names, becoming `state_paths` when a Full or Manual write
     /// succeeds.
     fresh_paths: std::cell::RefCell<crate::app_state::StatePaths>,
-    /// The `saving` marker stands in the folder (`mark_saving`).
-    marked: std::cell::Cell<bool>,
 }
 
 impl SaveWriter<'_> {
-    /// Puts the `saving` marker down before the first file of this save that changes (a note
-    /// file, a state file or a piece); `write_pieces` takes it off after the Song.
-    fn mark_saving(&self) -> std::io::Result<()> {
-        if self.marked.get() {
-            return Ok(());
-        }
-        let marker = self.dir.join(project::pieces::SAVING_MARKER);
-        crate::platform::fs::write_atomic(&marker, b"saving", self.durability)?;
-        self.marked.set(true);
-        Ok(())
-    }
-
     fn write_if_changed(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         if self.autosave.borrow().written.unchanged(path, bytes) {
             return Ok(());
         }
-        self.mark_saving()?;
         self.write_recorded(path, bytes)
     }
 
-    /// `write_if_changed` for a file of this machine outside the song folder: it never causes
-    /// the `saving` marker.
+    /// `write_if_changed` for a file of this machine outside the song folder.
     fn write_outside_song(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         if self.autosave.borrow().written.unchanged(path, bytes) {
             return Ok(());
@@ -839,17 +818,8 @@ impl SlimphonicApp {
                 // Undo steps name files in the folder that goes now.
                 self.undo.undo_stack.clear();
                 self.undo.redo_stack.clear();
-                // The hidden folder still holds what a version needs when it cannot come along.
-                match self.move_versions(&old) {
-                    Ok(()) => {
-                        project::pieces::forget_machine(&old, previous_id);
-                        let _ = std::fs::remove_dir_all(old);
-                    }
-                    Err(e) => self.status.warn(format!(
-                        "Saved, but the old versions stay in {}: {e}",
-                        old.display()
-                    )),
-                }
+                project::pieces::forget_machine(&old, previous_id);
+                let _ = std::fs::remove_dir_all(old);
             }
             (Err(_), _) => {
                 if let Some(existed) = fresh_folder {
@@ -2470,7 +2440,6 @@ impl SlimphonicApp {
             tier,
             gather,
             fresh_paths: Default::default(),
-            marked: Default::default(),
         };
         let result = self.write_project_with(dir, &writer);
         let SaveWriter { fresh_paths, .. } = writer;
@@ -2623,8 +2592,7 @@ impl SlimphonicApp {
         let is_users_save = w.tier == SaveTier::Manual;
         if is_users_save {
             self.gather_media(&dir, &w.gather)?;
-            let session = self.tracks.iter().map(|t| t.id).collect();
-            self.save_frozen_files(&dir, &w.removed_tracks(&session));
+            self.save_frozen_files(&dir);
         }
 
         std::fs::create_dir_all(dir.join("clips")).map_err(|e| e.to_string())?;

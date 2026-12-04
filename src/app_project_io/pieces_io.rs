@@ -1,21 +1,18 @@
 //! Save's half of the piece format (`project/pieces.rs`): every piece goes through
 //! `SaveWriter::write_if_changed`, so a piece whose bytes are what the last save wrote is not
 //! written again. A track or clip the session had and has since removed has its files turned
-//! into tombstones; a piece on disk that never joined the song is left alone. A `saving`
-//! marker stands in the folder while the pieces are written.
+//! into tombstones; a piece on disk that never joined the song is left alone.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use super::SaveWriter;
 use crate::load_safety::LoadWarnings;
-use crate::project::pieces::{self, PieceName, Pieces, SAVING_MARKER};
+use crate::project::pieces::{self, PieceName, Pieces};
 
 impl SaveWriter<'_> {
     /// Writes `pieces` into `dir`: tombstones first, the Song last (as `encode_all` orders).
-    /// The marker goes down before the first write of the save (`mark_saving`) and comes off
-    /// after the Song. `notes` is
-    /// the SHA-256 of each MIDI clip's `.mid`, which that clip's manifest names.
+    /// `notes` is the SHA-256 of each MIDI clip's `.mid`, which that clip's manifest names.
     pub(super) fn write_pieces(
         &self,
         dir: &Path,
@@ -31,45 +28,19 @@ impl SaveWriter<'_> {
         for (path, bytes) in writes {
             self.write_piece(&path, &bytes)?;
         }
-        // Absent when nothing was written, or left by a torn save this one repaired.
-        let _ = std::fs::remove_file(dir.join(SAVING_MARKER));
-        let session: HashSet<u64> = now
-            .iter()
-            .filter_map(|name| match name {
-                PieceName::Sound(id) => Some(*id),
-                _ => None,
-            })
-            .collect();
-        let removed = self.removed_tracks(&session);
         self.autosave.borrow_mut().live = now;
-        self.write_machine(dir, pieces, &removed);
+        self.write_machine(dir, pieces);
         Ok(())
     }
 
-    /// The tracks the session had on disk and no longer holds (`session` is every track it has).
-    pub(super) fn removed_tracks(&self, session: &HashSet<u64>) -> HashSet<u64> {
-        self.autosave
-            .borrow()
-            .live
-            .iter()
-            .filter_map(|name| match name {
-                PieceName::Sound(id) if !session.contains(id) => Some(*id),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// This machine's half of the song, into its side file outside the song folder: no marker,
-    /// and a failure is a warning, since the song itself is saved. Without a state folder
-    /// nothing is saved and the defaults come back. A track the session did not load (its piece
-    /// was damaged or had not arrived) keeps the entry it had; one in `removed` loses it.
-    fn write_machine(&self, dir: &Path, pieces: &Pieces, removed: &HashSet<u64>) {
+    /// This machine's half of the song, into its side file outside the song folder: a failure is a
+    /// warning, since the song itself is saved. Without a state folder nothing is saved and the
+    /// defaults come back.
+    fn write_machine(&self, dir: &Path, pieces: &Pieces) {
         let Some(path) = pieces::machine_file(dir, pieces.song.project_id) else {
             return;
         };
-        let session = pieces.machine.tracks.iter().map(|t| t.id).collect();
-        let kept = pieces::unloaded_machine_tracks(dir, pieces.song.project_id, &session, removed);
-        let written = pieces::encode_machine(&pieces.machine, &kept).and_then(|bytes| {
+        let written = pieces::encode_machine(&pieces.machine).and_then(|bytes| {
             self.write_outside_song(&path, &bytes)
                 .map_err(|e| e.to_string())
         });
@@ -138,7 +109,6 @@ pub(crate) fn write_song_for_tests(
         tier: crate::app_state::SaveTier::Manual,
         gather: Default::default(),
         fresh_paths: Default::default(),
-        marked: Default::default(),
     };
     writer.write_pieces(dir, pieces, &HashMap::new())
 }

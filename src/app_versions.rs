@@ -442,42 +442,6 @@ impl SlimphonicApp {
         }
     }
 
-    /// Moves the versions of a hidden folder into the folder Save As made its home, with the
-    /// state files only they name (the save copied the song's own). `Err` names what could not
-    /// come along; nothing is moved then, and the caller keeps `from`.
-    pub(crate) fn move_versions(&self, from: &Path) -> Result<(), String> {
-        let source = from.join(VERSIONS_DIR);
-        let home = self.save.home.dir();
-        let target = home.join(VERSIONS_DIR);
-        std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-        for version in list_dir(&source) {
-            let named = state_files_named_in(&version.path)
-                .map_err(|()| format!("version {} could not be read", version.label()))?;
-            for file in named.iter().filter(|f| from.join(f).is_file()) {
-                let to = home.join(file);
-                std::fs::create_dir_all(to.parent().unwrap_or(home))
-                    .and_then(|()| copy_atomic(&from.join(file), &to, Durability::Unsynced))
-                    .map_err(|e| format!("{}: {e}", file.display()))?;
-            }
-        }
-        // A rename fails across filesystems: the version is copied then, and `from` (which the
-        // caller removes only on `Ok`) keeps the original.
-        for version in list_dir(&source) {
-            let to = target.join(version.path.file_name().unwrap_or_default());
-            if std::fs::rename(&version.path, &to).is_err() {
-                // Not merged into a folder already there: the version arrives whole or not.
-                let _ = std::fs::remove_dir_all(&to);
-                copy_parts(&version.path, &to, Durability::Unsynced, false).map_err(|e| {
-                    // A folder without its song file is one `list_dir` never shows.
-                    let _ = std::fs::remove_dir_all(&to);
-                    format!("version {}: {e}", version.label())
-                })?;
-            }
-        }
-        prune(self.save.home.dir());
-        Ok(())
-    }
-
     /// File > Revert to...: refuses a version that cannot be read, else keeps the current state as
     /// a manual version, puts `version`'s pieces and note files over the folder (the state files
     /// they name are already there) and reopens it.
