@@ -42,7 +42,6 @@ fn run(tracks: &[TrackView], removed: &[u64]) -> Resolved {
         removed,
         names: &names,
         fixed: &[],
-        derive_member_cables: true,
         ..Default::default()
     })
 }
@@ -90,7 +89,6 @@ fn a_route_to_a_removed_track_is_labelled_removed() {
         removed: &[9],
         names: &names,
         fixed: &[],
-        derive_member_cables: true,
         ..Default::default()
     };
     assert_eq!(label(&model, &r.unresolved[0]), "removed");
@@ -110,7 +108,6 @@ fn a_three_track_loop_is_cut_at_the_edge_leaving_the_highest_id() {
         removed: &[],
         names: &names,
         fixed: &[],
-        derive_member_cables: true,
         ..Default::default()
     };
     assert_eq!(label(&model, &r.unresolved[0]), "would close a loop");
@@ -269,37 +266,6 @@ fn a_parent_of_the_wrong_kind_is_not_allowed() {
 }
 
 #[test]
-fn a_members_cable_follows_its_parent() {
-    let group = |id| track(id, TrackKind::Group);
-    let mut member = track(3, TrackKind::Instrument);
-    member.routes = vec![RouteEdge {
-        gain: 60.0,
-        ..master()
-    }];
-    member.parent_id = Some(1);
-    let at_60 = |id| RouteEdge {
-        target: RouteTarget::Track(id),
-        gain: 60.0,
-    };
-    let r = run(&[group(1), group(2), member.clone()], &[]);
-    assert_eq!(r.track(3).unwrap().routes, [at_60(1)]);
-    member.parent_id = Some(2);
-    let r = run(&[group(1), group(2), member.clone()], &[]);
-    assert_eq!(r.track(3).unwrap().routes, [at_60(2)]);
-    member.parent_id = None;
-    let r = run(&[group(1), group(2), member.clone()], &[]);
-    assert_eq!(r.track(3).unwrap().routes, member.routes);
-}
-
-#[test]
-fn a_member_without_an_output_cable_gets_none() {
-    let mut member = track(3, TrackKind::Instrument);
-    member.parent_id = Some(1);
-    let r = run(&[track(1, TrackKind::Group), member], &[]);
-    assert!(r.track(3).unwrap().routes.is_empty());
-}
-
-#[test]
 fn a_loop_of_only_fixed_edges_is_left_alone() {
     let tracks = [routed(1, &[]), routed(2, &[])];
     let fixed = [(1, 2), (2, 1)];
@@ -309,7 +275,6 @@ fn a_loop_of_only_fixed_edges_is_left_alone() {
         removed: &[],
         names: &[],
         fixed: &fixed,
-        derive_member_cables: true,
         ..Default::default()
     });
     assert!(r.unresolved.is_empty());
@@ -327,19 +292,10 @@ fn a_rope_edge_counts_in_the_loop_cut() {
         removed: &[],
         names: &[],
         fixed: &fixed,
-        derive_member_cables: true,
         ..Default::default()
     });
     assert_eq!(cut_owners(&r), [2]);
     assert!(r.track(2).unwrap().routes.is_empty());
-}
-
-#[test]
-fn a_member_whose_parent_waits_has_no_derived_cable() {
-    let mut member = track(3, TrackKind::Instrument);
-    member.parent_id = Some(9);
-    let r = run(&[member], &[]);
-    assert!(r.track(3).unwrap().routes.is_empty());
 }
 
 #[test]
@@ -357,7 +313,7 @@ fn everything_resolves_in_a_healthy_song() {
     let tracks = [group, member, free];
     let r = run(&tracks, &[]);
     assert!(r.unresolved.is_empty());
-    assert_eq!(r.track(2).unwrap().routes, [to(1)]);
+    assert_eq!(r.track(2).unwrap().routes, tracks[1].routes);
     assert_eq!(r.track(3).unwrap().routes, tracks[2].routes);
     assert_eq!(r.track(3).unwrap().slots[0].sidechain, Pick::Is(2));
 }
@@ -372,7 +328,6 @@ fn the_labels_name_the_track() {
         removed: &[],
         names: &names,
         fixed: &[],
-        derive_member_cables: true,
         ..Default::default()
     };
     let r = resolve(&model);

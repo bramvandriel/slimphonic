@@ -2,8 +2,7 @@
 //! MIDI-source picks and group parents are in effect, and which are only waiting, removed,
 //! refused or cut to break a loop. It reads a view and returns a `Resolved`; it never changes
 //! the song, so a reference that is not in effect now stays stored and takes effect when its
-//! target arrives. A Group member's cable to its Group is derived here from the parent, never
-//! stored. A loop, in routes plus sidechain taps or in parents, is cut at the edge leaving the
+//! target arrives. A loop, in routes plus sidechain taps or in parents, is cut at the edge leaving the
 //! highest track id of the loop, whatever the track order.
 
 use crate::routing_graph::reaches;
@@ -67,9 +66,6 @@ pub(crate) struct Model<'a> {
     /// Edges `(from, to)` that close loops with the others but are never cut or reported:
     /// take feeds and hardware ropes, which the song computes rather than stores.
     pub(crate) fixed: &'a [(u64, u64)],
-    /// Whether a Group member that stores a Master cable sends to its Group instead. Off until
-    /// grouping stops storing the member's cable itself (B6a2-6): until then what is stored plays.
-    pub(crate) derive_member_cables: bool,
     /// The clips in the libraries.
     pub(crate) clips: &'a [ClipId],
     /// Clips known to be removed (tombstones).
@@ -144,7 +140,7 @@ pub(crate) struct ResolvedSlot {
 pub(crate) struct ResolvedTrack {
     pub(crate) id: u64,
     pub(crate) parent: Pick,
-    /// The edges in effect in stored order, then the derived cable to the Group.
+    /// The edges in effect in stored order.
     pub(crate) routes: Vec<RouteEdge>,
     pub(crate) slots: Vec<ResolvedSlot>,
 }
@@ -245,9 +241,8 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
         });
     }
 
-    // Routes: stored edges to tracks that exist, the derived member cables, sidechain taps.
+    // Routes: stored edges to tracks that exist, sidechain taps.
     let mut edges: Vec<Edge> = Vec::new();
-    let mut derived: Vec<Option<RouteEdge>> = vec![None; model.tracks.len()];
     for &i in &order {
         let t = &model.tracks[i];
         for (k, e) in t.routes.iter().enumerate() {
@@ -260,26 +255,6 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
                 }),
                 RouteTarget::Track(to) => edges.push(Edge::new(t.id, to, Slot::Route(i, k))),
                 RouteTarget::Master => {}
-            }
-        }
-        // A member of a Group that sends to Master sends to its Group instead, at the Master
-        // cable's gain; a member with no Master cable stays unplugged.
-        let group = parents[i].filter(|p| {
-            model
-                .tracks
-                .iter()
-                .any(|g| g.id == *p && g.kind == TrackKind::Group)
-                && t.kind.makes_audio()
-                && model.derive_member_cables
-        });
-        let master_cable = t.routes.iter().find(|e| e.target == RouteTarget::Master);
-        if let (Some(g), Some(master_cable)) = (group, master_cable) {
-            derived[i] = Some(RouteEdge {
-                target: RouteTarget::Track(g),
-                gain: master_cable.gain,
-            });
-            if !t.routes.iter().any(|e| e.target == RouteTarget::Track(g)) {
-                edges.push(Edge::derived(t.id, g));
             }
         }
         for (s, slot) in t.slots.iter().enumerate() {
@@ -319,7 +294,7 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
                     why: Why::Loop,
                 });
             }
-            Slot::Parent(_) | Slot::Derived | Slot::Fixed => {}
+            Slot::Parent(_) | Slot::Fixed => {}
         }
     }
 
@@ -328,14 +303,13 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
         let mut routes: Vec<RouteEdge> = Vec::new();
         for (k, e) in t.routes.iter().enumerate() {
             let in_effect = match e.target {
-                RouteTarget::Master => derived[i].is_none(),
+                RouteTarget::Master => true,
                 RouteTarget::Track(to) => exists(to) && !cut_routes.contains(&(i, k)),
             };
             if in_effect {
                 routes.push(*e);
             }
         }
-        routes.extend(derived[i].filter(|d| !routes.iter().any(|e| e.target == d.target)));
         tracks.push(ResolvedTrack {
             id: t.id,
             parent: match (t.parent_id, parents[i]) {
@@ -424,8 +398,6 @@ enum Slot {
     Parent(usize),
     Route(usize, usize),
     Tap(usize, usize),
-    /// The member-to-Group cable: closes loops but is never the one cut (the parent is).
-    Derived,
     /// A computed edge (`Model::fixed`): closes loops, is never cut.
     Fixed,
 }
@@ -441,17 +413,14 @@ impl Edge {
     fn new(from: u64, to: u64, slot: Slot) -> Edge {
         Edge { from, to, slot }
     }
-    fn derived(from: u64, to: u64) -> Edge {
-        Edge::new(from, to, Slot::Derived)
-    }
     fn cuttable(&self) -> bool {
-        !matches!(self.slot, Slot::Derived | Slot::Fixed)
+        !matches!(self.slot, Slot::Fixed)
     }
 }
 
 /// The edges to cut so none of `edges` is on a loop: of each loop through a cuttable edge, the
-/// cuttable edge leaving the highest track id, repeated until none is left. A loop of derived
-/// and fixed edges alone is left alone. `edges` must be built in track-id order for the answer
+/// cuttable edge leaving the highest track id, repeated until none is left. A loop of fixed
+/// edges alone is left alone. `edges` must be built in track-id order for the answer
 /// not to depend on the track order.
 fn cut_cycles(edges: &[Edge]) -> Vec<Edge> {
     // Only an edge inside a strongly connected component can be on a loop, so a loop-free song

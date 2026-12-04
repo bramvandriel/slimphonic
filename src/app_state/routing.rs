@@ -157,8 +157,6 @@ impl RoutingView {
             removed: &self.removed,
             names: &self.names,
             fixed: &self.fixed,
-            // Grouping still stores the member's cable to its Group; B6a2-6 turns this on.
-            derive_member_cables: false,
             clips: &self.clips,
             removed_clips: &self.removed_clips,
             placements: &self.placements,

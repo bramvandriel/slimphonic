@@ -2585,43 +2585,19 @@ impl SlimphonicApp {
         self.sync_midi_inputs();
     }
 
-    /// The rope is the route for MIDI: clears every slot's MIDI source whose
-    /// track no longer routes to the slot's owner (flagged, so undo of the
-    /// route's removal brings the pick back with it), and tells each source
-    /// track how many slots listen to it. A track that plays notes is the source of
-    /// its own effects without a rope ("This track"). Runs with every route commit.
+    /// Tells each source track how many slots listen to it: the picks in effect (a pick whose
+    /// cable is gone stays stored and listens again when the cable returns) and the tracks
+    /// roped into a MIDI Output Bus. Runs with every route commit.
     pub(crate) fn sync_midi_inputs(&self) {
         // `stage_routes` has just refreshed the view and published the picks in effect.
         let view = self.routing.borrow();
-        let routes_to = |source: u64, owner: RouteTarget| {
-            self.tracks
-                .iter()
-                .find(|t| t.id == source)
-                .is_some_and(|t| {
-                    if owner == RouteTarget::Track(source) {
-                        t.kind.plays_notes()
-                    } else {
-                        t.route_targets.iter().any(|e| e.target == owner)
-                    }
-                })
-        };
         let mut listeners: Vec<(u64, u32)> = Vec::new();
-        let mut visit = |owner: RouteTarget, slots: &[Arc<effects::EffectSlot>]| {
+        let mut visit = |slots: &[Arc<effects::EffectSlot>]| {
             for slot in slots {
-                let Some(source) = slot.chosen(effects::SlotInput::Midi) else {
+                let Some(source) = slot.midi.get() else {
                     continue;
                 };
-                // A pick whose track is not in the song stays: it may arrive. Only a source
-                // that is here and does not route to the owner loses its pick.
-                if !self.tracks.iter().any(|t| t.id == source) {
-                    continue;
-                }
-                if !routes_to(source, owner) {
-                    slot.midi.clear_chosen_if(source);
-                } else if slot.midi.get() != Some(source) {
-                    // Behind a cable the view cut: stored, but no notes flow.
-                    continue;
-                } else if let Some(entry) = listeners.iter_mut().find(|(id, _)| *id == source) {
+                if let Some(entry) = listeners.iter_mut().find(|(id, _)| *id == source) {
                     entry.1 += 1;
                 } else {
                     listeners.push((source, 1));
@@ -2629,15 +2605,10 @@ impl SlimphonicApp {
             }
         };
         for track in &self.tracks {
-            track
-                .track
-                .effects
-                .with_slots(|slots| visit(RouteTarget::Track(track.id), slots));
+            track.track.effects.with_slots(&mut visit);
         }
         if let Some(audio) = &self.audio {
-            audio
-                .master_effects
-                .with_slots(|slots| visit(RouteTarget::Master, slots));
+            audio.master_effects.with_slots(&mut visit);
         }
         // A MIDI Output Bus forwards the notes of every track roped into it.
         for bus in self.tracks.iter().filter(|t| t.forwards_notes()) {

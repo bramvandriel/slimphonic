@@ -7,8 +7,8 @@ use crate::collab::resolve::Reference;
 /// (`kind`): which track feeds this slot's sidechain, or sends it notes.
 /// The MIDI one starts with "This track" when the effect's own track plays notes, then lists
 /// the Instrument tracks routed in (a Schrittmacher on one
-/// qualifies), has no "(not routed)" row (a pick without its rope is
-/// cleared, `sync_midi_inputs`), and says "New MIDI input:". The sidechain
+/// qualifies), has no "(not routed)" row (a pick without its rope stays,
+/// shown with the resolver's reason, and plays again with the rope), and says "New MIDI input:". The sidechain
 /// one lists the tracks routed into `owner`, then
 /// under "New sidechain input:" every other track that could be routed in;
 /// picking one of those asks the caller (the return value) for a gain-0 route
@@ -154,7 +154,7 @@ pub(super) fn draw_slot_source_picker(
               live keys and clips, after the track's MIDI effects. Instrument tracks routed \
               into this one send theirs, in step with its audio. A track under \"New MIDI \
               input\" gets a silent (0 %) route into this one when picked; erasing the \
-              cable clears the choice."
+              cable keeps the choice, not in effect until the cable is back."
             .to_string(),
         (_, SidechainSelection::NotRouted(t)) => format!(
             "{} still feeds this sidechain but is no longer routed into this \

@@ -402,24 +402,42 @@ fn saving_writes_the_chosen_pick_not_the_one_in_effect() {
 }
 
 #[test]
-fn a_midi_pick_is_still_cleared_when_its_cable_goes() {
+fn a_midi_pick_stays_when_its_cable_goes_and_returns_with_it() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = new_app();
-        for _ in 0..2 {
-            app.add_track(InstrumentKind::Bus);
-        }
-        let (a, b) = (id(&app, 0), id(&app, 1));
-        app.tracks[0].kind = crate::TrackKind::Instrument;
-        assert!(app.connect_route(a, RouteTarget::Track(b), 100.0));
-        app.add_effect_to_chain(&app.tracks[1].track.clone().effects, &gate());
+        let dir = test_tmp::TestDir::new("midi_cable_goes");
+        let (mut app, ids) = song_with_gate_picking_the_first(&dir);
+        let [a, b] = ids;
         let slot = app.tracks[1].track.effects.snapshot()[0].clone();
-        slot.set_source(MIDI, Some(a));
         app.stage_routes();
         assert_eq!(slot.midi_source(), Some(a));
+        assert_eq!(app.tracks[0].track.note_listeners(), 1);
+
         assert!(app.remove_route(a, RouteTarget::Track(b)));
         app.stage_routes();
-        assert_eq!(slot.chosen(MIDI), None);
-        assert_eq!(slot.midi_source(), None);
+        assert_eq!(slot.chosen(MIDI), Some(a), "the pick is kept");
+        assert_eq!(slot.midi_source(), None, "and not in effect");
+        assert_eq!(app.tracks[0].track.note_listeners(), 0);
+        let view = app.routing.borrow();
+        let said = view.unresolved_for(RouteTarget::Track(b)).any(|(u, text)| {
+            matches!(u.what, crate::collab::resolve::Reference::MidiSource { .. })
+                && text.contains("no longer routes here")
+        });
+        assert!(said, "the picker is told why");
+        drop(view);
+
+        // Saved and reopened while the cable is gone, the pick is still there.
+        app.save_project_as(dir.to_path_buf()).expect("save");
+        let mut reopened = open_in(&dir);
+        let again = reopened.tracks[1].track.effects.snapshot()[0].clone();
+        reopened.stage_routes();
+        assert_eq!(again.chosen(MIDI), Some(a));
+        assert_eq!(again.midi_source(), None);
+        reopened.graceful_shutdown_plugins();
+
+        assert!(app.connect_route(a, RouteTarget::Track(b), 100.0));
+        app.stage_routes();
+        assert_eq!(slot.midi_source(), Some(a), "back with the cable, no click");
+        assert_eq!(app.tracks[0].track.note_listeners(), 1);
         app.graceful_shutdown_plugins();
     });
 }
@@ -543,7 +561,7 @@ fn a_midi_pick_of_a_missing_track_is_not_cleared_by_the_cable_rule() {
         let slot = waiting.tracks[0].track.effects.snapshot()[0].clone();
         waiting.stage_routes();
         // The rule clears a pick whose source is here and does not route to the owner (see
-        // `a_midi_pick_is_still_cleared_when_its_cable_goes`); a source that is not here is
+        // `a_midi_pick_stays_when_its_cable_goes_and_returns_with_it`); a source that is not here is
         // waiting, not unrouted.
         assert_eq!(slot.chosen(MIDI), Some(ids[0]));
         assert_eq!(slot.midi_source(), None);

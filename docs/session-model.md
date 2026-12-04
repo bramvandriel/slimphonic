@@ -219,8 +219,8 @@ Paths are relative to `src/`.
 | `project.rs` | The on-disk project format: `song.json` and its pieces, `samples/`; the hand-written schema types (`ProjectFile`, `TrackData`), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
 | `project/pieces.rs` | The song as pieces (Collaboration plan, section 4): `split`/`join` between `ProjectFile` and Song, Master, Sound, Lane, Clip and the per-machine rest (every field of `ProjectFile` and `TrackData` has one home, enforced by exhaustive destructuring), the `Envelope` with its manifest, `encode`/`decode` through `LoadWarnings`, `song_files`, `piece_names` (the one walk of the folders), `read_pieces`, `encode_all` (fills the manifests), `sha256_hex`, `write_content_named` (the one write-once content-named writer), `is_project_dir`. Save and Load go through it. |
 | `project/pieces_tests.rs` | Test-only: the split's round trip, stable bytes and hashes, refused input, a track needing both halves, `song_files`. |
-| `collab/resolve.rs` | The routing resolver (Collaboration plan, stage B6a): `resolve(&Model) -> Resolved` decides from the song in memory which cables, sidechain picks, MIDI-source picks and group parents are in effect, and lists every stored reference that is not (`Why`: waiting, removed, loop, not allowed; `label` gives the text). Pure, never changes the song; a Group member's cable is derived from its parent, not stored; a loop in routes plus sidechain taps, or in parents, is cut at the edge leaving the highest track id. No caller yet (B6a2). |
-| `collab/resolve_tests.rs` | Test-only: waiting, removed and refused references, loop cuts in any track order, derived member cables. |
+| `collab/resolve.rs` | The routing resolver (Collaboration plan, stage B6a): `resolve(&Model) -> Resolved` decides from the song in memory which cables, sidechain picks, MIDI-source picks and group parents are in effect, and lists every stored reference that is not (`Why`: waiting, removed, loop, not allowed; `label` gives the text). Pure, never changes the song; a loop in routes plus sidechain taps, or in parents, is cut at the edge leaving the highest track id. No caller yet (B6a2). |
+| `collab/resolve_tests.rs` | Test-only: waiting, removed and refused references, loop cuts in any track order. |
 | `routing_graph.rs` | The routing graph's one cycle check (`would_create_cycle`) and `reroute_around`. |
 | `sample_preview.rs` | Off-thread decoding for the Samples tab's preview (`PreviewDecoder`, prefetch window): files over 10 s by header (plain MP3/OGG: over 512 KB) stream from the first chunk, shorter ones are cached; a click cancels a decode-ahead. |
 | `settings.rs` | App-level settings persisted across restarts, independent of any project (sample roots, the MIDI device registry, recent projects). |
@@ -1256,12 +1256,14 @@ undo while `cleared`) and the project file (`midi_source_track_id` beside
 a missing track is a load warning "effect <name>: MIDI source track <id>
 not found, cleared").
 
-**The rope is the route** for MIDI: `sync_midi_inputs`, run by
-`stage_routes` (every route commit, once a frame), clears any `midi` source
-whose track no longer routes to the slot's owner (flagged `cleared`, so
-undo of the eraser brings rope and pick back together; no undo step of its
-own) and keeps each source track's `note_listeners` count. The sidechain
-keeps its older rule (it survives a removed rope, "(not routed)").
+**The rope is the route** for MIDI: a `midi` pick needs its source to route to the slot's
+owner, and the resolver decides it (`Why::NotAllowed`, "its MIDI source no longer routes here").
+A pick whose rope goes stays stored, shown with that reason and not in effect, and plays again
+when the rope returns, as a sidechain pick does; only deleting the source track, the picker's
+"None" and the MIDI-chain kind rule clear one. `sync_midi_inputs`, run by `stage_routes` (every
+route commit, once a frame), keeps each source track's `note_listeners` count from the picks in
+effect and the MIDI Output Bus's ropes. Neither kind says anything in the Status bar when a
+cable goes.
 
 Engine side: `audio/CLAUDE.md` ("The note log") and `docs/plugin-hosting.md`
 ("Notes into an effect"). Prepared for the later **MIDI send track**
@@ -2268,5 +2270,5 @@ live in memory only). Everything else is at most one quiet time (5 s) or one cap
 ## The routing resolver (`collab/resolve.rs`)
 
 `resolve` reads a view of the tracks (stored routes, parents, per-slot sidechain and MIDI picks, the removed ids) and returns what is in effect plus every stored reference that is not, with a `Why`: waiting for a track that has not arrived, removed, cut to break a loop, or refused by the kinds. It never changes the song, so a waiting reference stays stored.
-A Group member's cable to its Group is derived from its resolved parent (at its Master cable's gain, else 100), never stored. A loop of any length in routes plus sidechain taps, and separately in parents, is cut at the edge leaving the highest track id, the same whatever the track order.
+A loop of any length in routes plus sidechain taps, and separately in parents, is cut at the edge leaving the highest track id, the same whatever the track order.
 Nothing calls it yet; unit B6a2 makes load, the engine publisher, the Mixer, Export, Freeze and Bake read it.
