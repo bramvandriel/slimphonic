@@ -65,14 +65,6 @@ impl ProjectHome {
     }
 }
 
-/// The home a Save As left, kept until a save into the new folder has succeeded: only then does a
-/// hidden folder (with the takes in it) go.
-pub(crate) struct LeftHome {
-    pub(crate) home: ProjectHome,
-    /// The song's id there, for the machine files the old folder leaves behind.
-    pub(crate) project_id: u64,
-}
-
 pub(crate) struct SaveState {
     /// The open project folder, or the hidden `Unsaved` one.
     pub(crate) home: ProjectHome,
@@ -107,9 +99,6 @@ pub(crate) struct SaveState {
     /// The open song's id (`song.json`): kept by Save, read on open, new for a new song and
     /// for a Save As into another folder.
     pub(crate) project_id: u64,
-    /// The folders Save As left, until a Manual save without issues retires them: a Save As that
-    /// fails half way keeps the new folder as home, and files may live only in any of these.
-    pub(crate) left: Vec<LeftHome>,
 }
 
 impl SaveState {
@@ -129,7 +118,6 @@ impl SaveState {
             samples: crate::settings::load_samples_choice(),
             left_outside: 0,
             project_id: super::id_counters::new_project_id(),
-            left: Vec::new(),
         }
     }
 }

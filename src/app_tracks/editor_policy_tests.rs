@@ -548,6 +548,39 @@ fn export_hides_a_pinned_window_and_shows_it_again_pinned() {
 }
 
 #[test]
+fn parked_windows_wait_for_the_export_dialog_to_close() {
+    let (mut app, ctx) = app_with_layout();
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let window = EditorWindow::Instrument(app.tracks[a].id);
+    pin(&mut app, window);
+    app.close_editors_for_render();
+    app.export_dialog = Some(crate::ui::export_ui::ExportDialog::new(
+        &Default::default(),
+        &app.export_context(),
+    ));
+    app.apply_editor_close_policy(&ctx, false);
+    assert!(app.open_editor_window().is_none(), "the dialog is still up");
+    app.export_dialog = None;
+    app.apply_editor_close_policy(&ctx, false);
+    assert_eq!(app.open_editor_window(), Some(window));
+    assert!(app.editor_pins.is_pinned(window));
+}
+
+#[test]
+fn a_parked_window_on_a_frozen_track_is_not_reopened() {
+    let (mut app, ctx) = app_with_layout();
+    let a = app.add_track(InstrumentKind::TriadicSynth);
+    let window = EditorWindow::Instrument(app.tracks[a].id);
+    pin(&mut app, window);
+    app.close_editors_for_render();
+    app.tracks[a].frozen = Some(crate::Frozen::stub());
+    app.apply_editor_close_policy(&ctx, false);
+    assert!(app.open_editor_window().is_none());
+    assert!(!app.editor_pins.is_pinned(window), "the pin is dropped");
+    assert!(app.freeze.notice.is_none(), "no freeze notice popped");
+}
+
+#[test]
 fn the_piano_roll_leaves_a_pinned_window_open() {
     let (mut app, _ctx) = app_with_layout();
     let a = app.add_track(InstrumentKind::TriadicSynth);

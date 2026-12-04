@@ -979,8 +979,8 @@ impl SlimphonicApp {
     /// A save into `save_dir`: copies every file a track or an undo step names into this
     /// machine's `frozen` folder of that song, deletes the render files there nothing names, and points the freezes at it. Always a copy: the folder it comes
     /// from goes only when the whole Save As has succeeded. A file that is gone is a save
-    /// warning, never a failure.
-    pub(crate) fn save_frozen_files(&mut self, save_dir: &Path) {
+    /// warning; a file that exists and cannot be copied fails the save.
+    pub(crate) fn save_frozen_files(&mut self, save_dir: &Path) -> Result<(), String> {
         // Exists before the key is made, so the key is the one a later open computes.
         let _ = std::fs::create_dir_all(save_dir);
         let target = frozen_dir_of(save_dir, self.save.project_id);
@@ -1015,11 +1015,8 @@ impl SlimphonicApp {
                 }
                 continue;
             }
-            if let Err(e) = copy_atomic(&source, &dest, Durability::Unsynced) {
-                crate::plugin_files::warn(format!(
-                    "frozen audio {name} could not be saved ({e}); it will load unfrozen"
-                ));
-            }
+            copy_atomic(&source, &dest, Durability::Unsynced)
+                .map_err(|e| format!("frozen audio {name} could not be saved ({e})"))?;
         }
         for entry in std::fs::read_dir(&target).into_iter().flatten().flatten() {
             let file_name_os = entry.file_name();
@@ -1032,6 +1029,7 @@ impl SlimphonicApp {
             }
         }
         self.freeze.dir = target;
+        Ok(())
     }
 
     /// The Status bar line when the cached audio the tracks play (frozen files and

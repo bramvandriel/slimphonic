@@ -77,6 +77,8 @@ pub(crate) struct ProjectFiles {
     /// What this scope copied into the project and what it only checked, for the slow-save line.
     copied: Cell<CopyCounts>,
     warnings: RefCell<LoadWarnings>,
+    /// The first problem that must fail the save: an existing file that could not be copied.
+    failure: RefCell<Option<String>>,
 }
 
 /// What a save did with the outside files states name: files really written into `samples/`,
@@ -118,6 +120,7 @@ impl ProjectFiles {
             gather,
             copied: Cell::default(),
             warnings: RefCell::default(),
+            failure: RefCell::default(),
         })
     }
 
@@ -158,6 +161,11 @@ impl ProjectFiles {
     /// What the mapping could not do (a missing file, a failed copy).
     pub(crate) fn take_warnings(&self) -> LoadWarnings {
         std::mem::take(&mut self.warnings.borrow_mut())
+    }
+
+    /// The problem that must fail the save (a copy of a file that exists failed), if any.
+    pub(crate) fn take_failure(&self) -> Option<String> {
+        self.failure.borrow_mut().take()
     }
 
     /// Every file a state named during the scope.
@@ -258,10 +266,13 @@ impl ProjectFiles {
                     done.path
                 }
                 Err(e) => {
-                    self.warnings.borrow_mut().push(format!(
-                        "{}: could not be copied into the project ({e}); its plugin keeps the path",
-                        path.display()
-                    ));
+                    // The file exists: a save that went on could delete its only copy.
+                    self.failure.borrow_mut().get_or_insert_with(|| {
+                        format!(
+                            "{}: could not be copied into the project ({e})",
+                            path.display()
+                        )
+                    });
                     return None;
                 }
             }
@@ -332,6 +343,38 @@ mod tests {
             project,
             &crate::project::sample_path_for(&project.join("samples"), stem, source),
         )
+    }
+
+    /// A file a plugin names that exists but cannot be copied in is a failure the save
+    /// reports, so a Save As does not delete the folder the file is still only in.
+    #[test]
+    fn a_plugin_sample_that_cannot_be_copied_fails_the_save_as_and_keeps_the_hidden_folder() {
+        let (outside, project) = (temp_dir("fail_out"), temp_dir("fail_proj"));
+        let kick = outside.join("kick.wav");
+        std::fs::write(&kick, b"kick").unwrap();
+        // A file where the samples folder goes: nothing can be copied in.
+        std::fs::write(project.join("samples"), b"in the way").unwrap();
+        let save = ProjectFiles::saving(&project, FileCopies::new(), Gather::everything());
+        let mapped = save.run(|| abstract_path(&kick.to_string_lossy()));
+        assert_eq!(mapped, None);
+        let failure = save.take_failure().expect("the save fails");
+        assert!(failure.contains("kick.wav"), "{failure}");
+        assert!(kick.is_file());
+        assert!(save.take_warnings().into_status_message("x").is_none());
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn a_missing_plugin_sample_is_still_only_a_warning() {
+        let (outside, project) = (temp_dir("gone_out"), temp_dir("gone_proj"));
+        let gone = outside.join("gone.wav");
+        let save = ProjectFiles::saving(&project, FileCopies::new(), Gather::everything());
+        assert_eq!(save.run(|| abstract_path(&gone.to_string_lossy())), None);
+        assert_eq!(save.take_failure(), None);
+        assert!(save.take_warnings().into_status_message("x").is_some());
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&project);
     }
 
     #[test]

@@ -2092,7 +2092,7 @@ never-saved project has a hidden folder, `settings::unsaved_root()/<yyyymmdd-hhm
 write into it (finished takes and bakes in `samples/`, the autosave), so a
 blank app leaves nothing. `ProjectHome::saved()` is the user's folder (Export, Samples tab,
 Open/Save As start), `dir()` either. Save As moves everything in except the versions made in the hidden folder (they go with it: the
-new song's Revert list starts empty) and deletes the hidden folder once a save into the new folder has succeeded; Quit, New's and Open's Close on a never-saved project delete it
+new song's Revert list starts empty) and deletes the hidden folder; Quit, New's and Open's Close on a never-saved project delete it
 (`discard_unsaved_home`). A crash or a kill leaves it: Open Recent lists every such
 folder holding a `project.json` as "Unsaved <date time>" after the saved ones (never
 remembered as a saved recent), and `SlimphonicApp::new` prunes those older than 30 days. The
@@ -2125,14 +2125,7 @@ as a `plugin_files::Gather`, whose `takes(path)` is the one predicate for the mo
 
 `all || path is under an owned folder`: `all` is the Collect choice; the owned folders are the
 one a Save As leaves (its `samples/`, takes and bakes go with it) and the download
-staging `project-downloads/`. A Save As that fails half way is not rolled back: the new folder is the
-home (new id and name, bookkeeping of what is on disk cleared, so the next save writes it all), the
-Status bar says "Save failed in <folder>: why", and the next save finishes it.
-`SaveState::left` lists every folder left behind (the first home and each failed target; all owned
-folders). While it is not empty the next due autosave with the transport stopped runs as Manual (it
-gathers; no tier writes the new folder before that), and none runs while playing. A Manual save
-without issues retires them: hidden ones are deleted, a folder the user chose never is. A save with
-issues keeps them and names them in its message (a soft copy failure must not lose the file). Keep references applies only to the user's own files elsewhere.
+staging `project-downloads/`. Keep references applies only to the user's own files elsewhere.
 
 | Tier | Choice | Gathers media | Frozen files | Recent list |
 |---|---|---|---|---|

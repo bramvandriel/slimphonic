@@ -64,6 +64,34 @@ fn durability_of(tier: SaveTier) -> Durability {
     }
 }
 
+/// The session's file knowledge a Save As rewrites on its way (`gather_media`, the plugin file
+/// copies, `save_frozen_files`), put back as one when the save fails.
+struct SaveAsRollback {
+    library: Vec<(u64, PathBuf)>,
+    instruments: Vec<(u64, Option<PathBuf>)>,
+    file_copies: crate::plugin_files::FileCopies,
+    freeze_dir: PathBuf,
+    /// `version_before_write` ran against the attempt's folder, not the song's.
+    versioned_open: bool,
+}
+
+/// Takes away what a failed Save As wrote into a folder it found empty (`existed`) or missing,
+/// so the same folder can be chosen again.
+fn remove_partial_folder(dir: &Path, existed: bool) {
+    if !existed {
+        let _ = std::fs::remove_dir_all(dir);
+        return;
+    }
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let _ = if path.is_dir() {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        };
+    }
+}
+
 fn placement_to_data(p: &crate::clip_placement::Placement) -> project::PlacementData {
     project::PlacementData {
         start_beat: p.start_beat,
@@ -734,15 +762,21 @@ impl SlimphonicApp {
     /// project's folder -- nothing is cleared (unlike `reset_to_blank_project`).
     /// Refuses a folder that has anything in it (unless it is this project's own), so a
     /// Save As can never overwrite or mix with another project. `Ok` as for `save_project`.
-    /// A save that fails half way is not undone: the new folder stays the home, the old one
-    /// (a hidden folder with its takes included) stays on disk until a save into the new folder
-    /// succeeds. The next autosave with the transport stopped runs as a Manual save, which
-    /// gathers the media and finishes the job (`autosave_tick`); nothing else writes there.
     pub(crate) fn save_project_as(&mut self, dir: PathBuf) -> Result<Option<String>, String> {
         if let Some(reason) = self.recording_blocks_reason() {
             return Err(reason.to_string());
         }
         let is_current = self.save.home.saved() == Some(dir.as_path());
+        // What a failed attempt may take away again: only a folder this attempt found empty or
+        // missing (`Some(true)`: it was there).
+        let fresh_folder = (!is_current)
+            .then(|| match std::fs::read_dir(&dir) {
+                Ok(mut entries) => entries.next().is_none().then_some(true),
+                Err(_) => Some(false),
+            })
+            .flatten();
+        let attempt_dir = dir.clone();
+        let leaving = (!is_current).then(|| self.save.home.dir().to_path_buf());
         if !is_current && std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some())
         {
             return Err(format!(
@@ -750,62 +784,107 @@ impl SlimphonicApp {
                 dir.display()
             ));
         }
-        self.project_name = dir
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Untitled Project".to_string());
+        let previous_name = std::mem::replace(
+            &mut self.project_name,
+            dir.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Untitled Project".to_string()),
+        );
+        // A copy in another folder is another song, with its own id.
+        let previous_id = self.save.project_id;
+        let rollback = self.save_as_rollback();
+        // What the old folder's files taught the autosave waits here: a failed save puts it
+        // back, so the next save still tombstones what was deleted meanwhile.
+        let old_files = (!is_current).then(|| self.save.autosave.take_files());
         if !is_current {
-            // Every folder a failed Save As left stays listed: files may live only in any of them.
-            self.save.left.push(crate::app_state::LeftHome {
-                home: self.save.home.clone(),
-                project_id: self.save.project_id,
-            });
-            // A copy in another folder is another song, with its own id that knows no files yet.
             self.save.project_id = crate::app_state::new_project_id();
-            self.save.autosave.forget_files();
         }
-        self.save.home = crate::app_state::ProjectHome::Saved(dir);
-        let result = self.save_project(SaveTier::Manual);
+        let hidden = match &self.save.home {
+            crate::app_state::ProjectHome::Unsaved(old) => Some(old.clone()),
+            crate::app_state::ProjectHome::Saved(_) => None,
+        };
+        // A failed save leaves the home it had: the hidden folder still holds the files.
+        let previous = std::mem::replace(
+            &mut self.save.home,
+            crate::app_state::ProjectHome::Saved(dir),
+        );
+        let result = self.save_project_from(SaveTier::Manual, leaving.as_deref());
         if result.is_ok() {
             self.leave_safe_mode();
-        } else if !is_current {
-            // The folder holds some of the files: the next save writes all of them again.
-            self.save.autosave.forget_disk();
+        }
+        match (&result, hidden) {
+            // Everything was copied or moved in by the save.
+            (Ok(_), Some(old)) => {
+                // Undo steps name files in the folder that goes now.
+                self.undo.undo_stack.clear();
+                self.undo.redo_stack.clear();
+                project::pieces::forget_machine(&old, previous_id);
+                let _ = std::fs::remove_dir_all(old);
+            }
+            (Err(_), _) => {
+                if let Some(existed) = fresh_folder {
+                    remove_partial_folder(&attempt_dir, existed);
+                }
+                if !is_current {
+                    project::pieces::forget_machine(&attempt_dir, self.save.project_id);
+                }
+                self.restore_after_failed_save_as(rollback);
+                if let Some(files) = old_files {
+                    self.save.autosave.restore_files(files);
+                }
+                self.save.home = previous;
+                self.save.project_id = previous_id;
+                self.project_name = previous_name;
+            }
+            _ => {}
         }
         result
     }
 
-    /// A save into the new folder succeeded without issues, so the folders a Save As left hold
-    /// nothing that is not there now: a hidden one goes (and the undo steps naming its files
-    /// with it), a folder the user chose stays. The first entry is the song's own home: only a
-    /// hidden one forgets its machine folder; the later ones are failed attempts whose song id
-    /// is abandoned.
-    fn remove_left_homes(&mut self) {
-        for (n, left) in std::mem::take(&mut self.save.left).into_iter().enumerate() {
-            let old = left.home.dir().to_path_buf();
-            if n > 0 || left.home.is_unsaved() {
-                project::pieces::forget_machine(&old, left.project_id);
-            }
-            if left.home.is_unsaved() {
-                self.undo.undo_stack.clear();
-                self.undo.redo_stack.clear();
-                let _ = std::fs::remove_dir_all(old);
-            }
+    /// What a Save As changes in the session before it can fail.
+    fn save_as_rollback(&self) -> SaveAsRollback {
+        let instruments = self.tracks.iter().map(|track| {
+            let path = match &track.slot {
+                InstrumentSlot::Plugin(handle) => handle.sample_path.lock_ignore_poison().clone(),
+                InstrumentSlot::Missing { sample_path, .. } => sample_path.clone(),
+                InstrumentSlot::Empty => None,
+            };
+            (track.id, path)
+        });
+        SaveAsRollback {
+            library: self
+                .sample_library
+                .iter()
+                .map(|clip| (clip.id, clip.path.clone()))
+                .collect(),
+            instruments: instruments.collect(),
+            file_copies: self.plugin_file_copies.clone(),
+            freeze_dir: self.freeze.dir.clone(),
+            versioned_open: self.save.autosave.versioned_open,
         }
     }
 
-    /// The sentence a save with issues adds while folders a Save As left are kept.
-    fn kept_left_homes_note(&self) -> String {
-        let names: Vec<String> = self
-            .save
-            .left
-            .iter()
-            .map(|left| left.home.dir().display().to_string())
-            .collect();
-        format!(
-            " The unsaved copy is kept in {} until a save succeeds without warnings.",
-            names.join(", ")
-        )
+    /// Puts back everything `save_as_rollback` noted, so a failed Save As leaves the session
+    /// naming the files it named before.
+    fn restore_after_failed_save_as(&mut self, rollback: SaveAsRollback) {
+        for (id, path) in rollback.library {
+            if let Some(clip) = self.sample_library.iter_mut().find(|c| c.id == id) {
+                clip.path = path;
+            }
+        }
+        for (id, path) in rollback.instruments {
+            let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) else {
+                continue;
+            };
+            match &mut track.slot {
+                InstrumentSlot::Plugin(handle) => *handle.sample_path.lock_ignore_poison() = path,
+                InstrumentSlot::Missing { sample_path, .. } => *sample_path = path,
+                InstrumentSlot::Empty => {}
+            }
+        }
+        self.plugin_file_copies = rollback.file_copies;
+        self.freeze.dir = rollback.freeze_dir;
+        self.save.autosave.versioned_open = rollback.versioned_open;
     }
 
     /// Deletes an unsaved project's hidden folder: the user chose not to keep it.
@@ -823,7 +902,6 @@ impl SlimphonicApp {
     fn clear_previous_project(&mut self) {
         self.save.autosave.forget_files();
         self.save.autosave.versioned_open = false;
-        self.save.left.clear();
         // Editors first: a plugin editor is hidden before its plugin drops. Pinned ones go
         // too: the project they belong to is gone.
         self.close_all_editors();
@@ -2282,6 +2360,16 @@ impl SlimphonicApp {
     /// plugin's state files are fetched by Manual and Full (Model asks no plugin), and only Manual copies the files they name in (`plugin_files`). `Ok(Some)`:
     /// saved, with what could not be copied (a missing file keeps its path).
     pub(crate) fn save_project(&mut self, tier: SaveTier) -> Result<Option<String>, String> {
+        self.save_project_from(tier, None)
+    }
+
+    /// `save_project`; `previous` is the folder a Save As leaves, whose own files (takes,
+    /// bakes, the copies it made) come along whatever the sample choice.
+    fn save_project_from(
+        &mut self,
+        tier: SaveTier,
+        previous: Option<&Path>,
+    ) -> Result<Option<String>, String> {
         let dir = match (tier, self.save.home.saved()) {
             (SaveTier::Manual, None) => return Err("No project folder selected yet.".to_string()),
             _ => self.save.home.dir().to_path_buf(),
@@ -2294,11 +2382,9 @@ impl SlimphonicApp {
         let gather = if tier == SaveTier::Manual {
             crate::plugin_files::Gather {
                 all: self.save.samples == project::SamplesChoice::Collect,
-                owned: self
-                    .save
-                    .left
-                    .iter()
-                    .map(|left| left.home.dir().to_path_buf())
+                owned: previous
+                    .map(Path::to_path_buf)
+                    .into_iter()
                     .chain([self.online().project_staging.clone()])
                     .collect(),
             }
@@ -2313,14 +2399,11 @@ impl SlimphonicApp {
         let written = files.run(|| self.write_project(&dir, durability, tier, gather));
         self.plugin_file_copies = files.copies();
         written?;
+        if let Some(failure) = files.take_failure() {
+            return Err(failure);
+        }
         if tier == SaveTier::Manual {
             self.save.left_outside = self.samples_outside(&dir, files.named_files());
-        }
-        let issues = files
-            .take_warnings()
-            .into_status_message("Project saved, with issues");
-        if tier == SaveTier::Manual && issues.is_none() {
-            self.remove_left_homes();
         }
         // This write holds every clip a finished take placed: the marker need not list them.
         self.save.marker.drop_placed_takes();
@@ -2337,10 +2420,9 @@ impl SlimphonicApp {
                 files.copied(),
             ));
         }
-        Ok(issues.map(|text| match self.save.left.is_empty() {
-            true => text,
-            false => text + &self.kept_left_homes_note(),
-        }))
+        Ok(files
+            .take_warnings()
+            .into_status_message("Project saved, with issues"))
     }
 
     /// `save_project` into `dir`, inside its `ProjectFiles` scope. Every file goes through
@@ -2514,7 +2596,7 @@ impl SlimphonicApp {
         let is_users_save = w.tier == SaveTier::Manual;
         if is_users_save {
             self.gather_media(&dir, &w.gather)?;
-            self.save_frozen_files(&dir);
+            self.save_frozen_files(&dir)?;
         }
 
         std::fs::create_dir_all(dir.join("clips")).map_err(|e| e.to_string())?;

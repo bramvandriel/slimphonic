@@ -1057,14 +1057,20 @@ impl SlimphonicApp {
         self.close_editor();
     }
 
-    /// Once a frame: shows again the pinned windows a render hid, when none runs.
+    /// Once a frame: shows again the pinned windows a render hid, when none runs and the
+    /// Export dialog (still showing its result) is closed. A window of a track that is now
+    /// frozen stays closed: its pin is dropped, and opening it would pop the freeze notice.
     fn reopen_parked_editors(&mut self) {
-        let rendering =
-            self.freeze.is_running() || self.export_dialog.as_ref().is_some_and(|d| d.is_running());
-        if rendering {
+        let waiting = self.freeze.is_running() || self.export_dialog.is_some();
+        if waiting {
             return;
         }
         for window in self.editor_pins.take_parked() {
+            if let EditorWindow::Instrument(id) = window {
+                if self.tracks.iter().any(|t| t.id == id && t.frozen.is_some()) {
+                    continue;
+                }
+            }
             self.editor_pins.set(window, true);
             self.open_editor(window);
         }

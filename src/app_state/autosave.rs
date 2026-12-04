@@ -67,6 +67,14 @@ pub(crate) struct AutosaveState {
     pub(crate) written: super::WrittenFiles,
 }
 
+/// See `AutosaveState::take_files`.
+pub(crate) struct KnownFiles {
+    state_paths: StatePaths,
+    written: super::WrittenFiles,
+    live: std::collections::HashSet<crate::project::pieces::PieceName>,
+    failed: Option<String>,
+}
+
 impl AutosaveState {
     /// A pair that is now on disk (a Manual or Full write, or the baseline of a fresh or
     /// opened project). `now` restarts the timers.
@@ -149,6 +157,24 @@ impl AutosaveState {
     pub(crate) fn forget_disk(&mut self) {
         self.written.clear();
         self.live.clear();
+    }
+
+    /// What the autosave knows of the folder's files, taken out (a Save As into another folder
+    /// starts knowing nothing); `restore_files` puts it back if that save fails.
+    pub(crate) fn take_files(&mut self) -> KnownFiles {
+        KnownFiles {
+            state_paths: std::mem::take(&mut self.state_paths),
+            written: std::mem::take(&mut self.written),
+            live: std::mem::take(&mut self.live),
+            failed: self.failed.take(),
+        }
+    }
+
+    pub(crate) fn restore_files(&mut self, files: KnownFiles) {
+        self.state_paths = files.state_paths;
+        self.written = files.written;
+        self.live = files.live;
+        self.failed = files.failed;
     }
 
     /// New or Open: nothing of the previous project's files is known.

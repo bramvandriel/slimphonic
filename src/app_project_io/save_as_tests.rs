@@ -1347,44 +1347,22 @@ fn kit_sample(app: &SlimphonicApp) -> Option<PathBuf> {
     })
 }
 
-/// A Save As that stops half-way is not taken back: the new folder is the home and says so.
+/// A Save As that stops half-way takes back what it wrote, so the folder can be chosen again.
 #[test]
-fn a_failed_save_as_keeps_the_new_folder_as_home_and_says_so() {
+fn a_failed_save_as_can_be_retried_into_the_same_folder() {
     crate::settings::with_temp_config_home(|| {
-        let outside = test_tmp::TestDir::new("save_as_keeps_home");
-        let Some((mut app, _, bad, _)) = app_whose_save_as_fails(&outside) else {
-            return;
-        };
-        let dir = empty_dir("keeps_home");
-        app.queue_busy_job(crate::app_state::BusyJob::SaveAs(
-            dir.clone(),
-            crate::project::SamplesChoice::Collect,
-        ));
-        app.run_busy_jobs(&egui::Context::default());
-        assert_eq!(app.save.home.saved(), Some(dir.as_path()));
-        assert!(app.differs_from_saved(), "the next save has work to do");
-        let message = app.status.text().unwrap_or_default();
-        assert!(
-            message.contains("failed") && message.contains(&*dir.to_string_lossy()),
-            "{message}"
-        );
-        make_readable(&bad);
-        let _ = std::fs::remove_dir_all(&dir);
-    });
-}
-
-#[test]
-fn saving_again_after_a_failed_save_as_completes_the_folder() {
-    crate::settings::with_temp_config_home(|| {
-        let outside = test_tmp::TestDir::new("save_as_completes");
+        let outside = test_tmp::TestDir::new("save_as_retry_sources");
         let Some((mut app, good, bad, _)) = app_whose_save_as_fails(&outside) else {
             return;
         };
-        let dir = empty_dir("completes");
+        let dir = empty_dir("retry");
         assert!(app.save_project_as(dir.clone()).is_err());
+        assert!(
+            std::fs::read_dir(&dir).unwrap().next().is_none(),
+            "what the attempt wrote is gone"
+        );
         make_readable(&bad);
-        app.save_project(crate::app_state::SaveTier::Manual)
-            .expect("the next save");
+        app.save_project_as(dir.clone()).expect("the retry");
         assert!(is_project_dir(&dir));
         for (clip, source) in app.sample_library.iter().zip([&good, &bad]) {
             assert!(
@@ -1394,40 +1372,71 @@ fn saving_again_after_a_failed_save_as_completes_the_folder() {
             );
             assert_eq!(
                 std::fs::read(&clip.path).unwrap(),
-                std::fs::read(source).unwrap()
+                std::fs::read(source).unwrap(),
+                "the right bytes"
             );
         }
         assert!(kit_sample(&app).unwrap().starts_with(dir.join("samples")));
-        // The same song saved cleanly into another folder has the same pieces.
-        let clean = empty_dir("completes_clean");
-        app.save_project_as(clean.clone()).expect("a clean save as");
-        let pieces = |folder: &Path| -> Vec<PathBuf> {
-            test_tmp::snapshot(folder)
-                .into_keys()
-                .filter(|path| !path.starts_with("machine"))
-                .collect()
-        };
-        assert_eq!(pieces(&dir), pieces(&clean));
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
-        reopened
-            .open_project(dir.clone())
-            .expect("the folder opens");
-        assert_eq!(reopened.sample_library.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&clean);
     });
 }
 
 #[test]
-fn a_failed_save_as_of_an_unsaved_song_keeps_its_takes_until_a_save_succeeds() {
+fn a_failed_save_as_leaves_every_clip_and_instrument_path_as_it_was() {
+    crate::settings::with_temp_config_home(|| {
+        let outside = test_tmp::TestDir::new("save_as_paths_kept");
+        let Some((mut app, good, bad, pad)) = app_whose_save_as_fails(&outside) else {
+            return;
+        };
+        let (home, id, frozen) = (
+            app.save.home.dir().to_path_buf(),
+            app.save.project_id,
+            app.freeze.dir.clone(),
+        );
+        let dir = empty_dir("paths_kept");
+        app.plugin_file_copies
+            .insert(outside.join("a.bin"), outside.join("b.bin"));
+        let copies = app.plugin_file_copies.clone();
+        let machine_files = || {
+            let projects = crate::settings::state_dir().unwrap().join("projects");
+            let mut found: Vec<PathBuf> = test_tmp::snapshot(&projects).into_keys().collect();
+            found.extend(
+                std::fs::read_dir(&projects)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path()),
+            );
+            found.sort();
+            found
+        };
+        let machine_before = machine_files();
+        assert!(app.save_project_as(dir.clone()).is_err());
+        assert_eq!(app.plugin_file_copies, copies);
+        assert_eq!(
+            machine_files(),
+            machine_before,
+            "the attempt's machine folder and side file are gone"
+        );
+        let clips: Vec<&PathBuf> = app.sample_library.iter().map(|c| &c.path).collect();
+        assert_eq!(clips, vec![&good, &bad]);
+        assert_eq!(kit_sample(&app), Some(pad));
+        assert_eq!((app.save.home.dir(), app.save.project_id), (&*home, id));
+        assert_eq!(app.freeze.dir, frozen);
+        make_readable(&bad);
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+#[test]
+fn a_failed_save_as_from_an_unsaved_song_then_a_good_one_keeps_its_takes() {
     crate::settings::with_temp_config_home(|| {
         let outside = test_tmp::TestDir::new("save_as_takes_kept");
         let Some((mut app, _, bad, _)) = app_whose_save_as_fails(&outside) else {
             return;
         };
         // A take that lives in the unsaved song's hidden folder: the only copy.
-        let hidden = app.save.home.dir().to_path_buf();
-        let hidden_samples = crate::project::samples_dir(&hidden);
+        let hidden_samples = crate::project::samples_dir(app.save.home.dir());
         std::fs::create_dir_all(&hidden_samples).unwrap();
         let take = hidden_samples.join("Take 1-00000000.wav");
         crate::app_samples::sample_clip_instance_tests::write_test_wav(&take, 44100, 3000);
@@ -1436,52 +1445,30 @@ fn a_failed_save_as_of_an_unsaved_song_keeps_its_takes_until_a_save_succeeds() {
         app.create_sample_instance(idx, &take, 4.0);
         // The take goes first in the library, so the attempt has copied it when `bad` fails.
         app.sample_library.rotate_right(1);
+        assert_eq!(app.sample_library[0].path, take);
 
-        let dir = empty_dir("takes_new");
-        assert!(app.save_project_as(dir.clone()).is_err());
-        assert!(take.is_file(), "the hidden folder is still there");
+        let (first, second) = (empty_dir("takes_first"), empty_dir("takes_second"));
+        assert!(app.save_project_as(first.clone()).is_err());
+        assert_eq!(app.sample_library[0].path, take, "the clip names it again");
         assert!(
-            app.sample_library.iter().all(|c| c.path.is_file()),
-            "every clip names a file that exists"
+            take.is_file(),
+            "the failed attempt left the hidden folder alone"
         );
         make_readable(&bad);
-        app.save_project(crate::app_state::SaveTier::Manual)
-            .expect("the next save");
+        app.save_project_as(second.clone()).expect("the good one");
         let kept = app
             .sample_library
             .iter()
             .find(|c| c.name.starts_with("Take 1"))
             .unwrap();
         assert!(
-            kept.path.starts_with(dir.join("samples")),
+            kept.path.starts_with(second.join("samples")),
             "{:?}",
             kept.path
         );
         assert_eq!(std::fs::read(&kept.path).unwrap(), bytes);
-        assert!(
-            !hidden.exists(),
-            "the hidden folder goes with the good save"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    });
-}
-
-#[test]
-fn a_failed_save_as_leaves_the_source_song_untouched() {
-    crate::settings::with_temp_config_home(|| {
-        let outside = test_tmp::TestDir::new("save_as_source_kept");
-        let Some((mut app, _, bad, _)) = app_whose_save_as_fails(&outside) else {
-            return;
-        };
-        let source = empty_dir("source_song");
-        app.save.samples = crate::project::SamplesChoice::Reference;
-        app.save_project_as(source.clone()).expect("the first save");
-        app.save.samples = crate::project::SamplesChoice::Collect;
-        let before = test_tmp::snapshot(&source);
-        assert!(app.save_project_as(empty_dir("source_copy")).is_err());
-        assert_eq!(test_tmp::snapshot(&source), before);
-        make_readable(&bad);
-        let _ = std::fs::remove_dir_all(&source);
+        let _ = std::fs::remove_dir_all(&first);
+        let _ = std::fs::remove_dir_all(&second);
     });
 }
 
@@ -1535,6 +1522,47 @@ fn a_save_as_copies_a_stranded_take_and_leaves_the_original() {
 }
 
 #[test]
+fn a_failed_save_as_still_keeps_the_as_opened_version_on_the_next_save() {
+    crate::settings::with_temp_config_home(|| {
+        use std::os::unix::fs::PermissionsExt;
+        let outside = test_tmp::TestDir::new("save_as_versioned");
+        let bad = outside.join("bad.wav");
+        crate::app_samples::sample_clip_instance_tests::write_test_wav(&bad, 44100, 8820);
+        let home = empty_dir("versioned_home");
+        let mut first = SlimphonicApp::new(egui::Context::default(), None, None);
+        first.save_project_as(home.clone()).expect("first save");
+        let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
+        opened.open_project(home.clone()).expect("open");
+        opened.save.samples = crate::project::SamplesChoice::Collect;
+        assert!(!opened.save.autosave.versioned_open);
+        let idx = opened.add_track(InstrumentKind::Recording);
+        opened.create_sample_instance(idx, &bad, 0.0);
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&bad).is_ok() {
+            return;
+        }
+        let other = empty_dir("versioned_other");
+        assert!(opened.save_project_as(other.clone()).is_err());
+        assert!(
+            !opened.save.autosave.versioned_open,
+            "the song's own as-opened version is still to be kept"
+        );
+        make_readable(&bad);
+        opened
+            .save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
+        let opened_versions = opened
+            .list_versions()
+            .iter()
+            .filter(|v| v.why == crate::app_versions::VersionWhy::Opened)
+            .count();
+        assert_eq!(opened_versions, 1);
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&other);
+    });
+}
+
+#[test]
 fn save_as_does_not_take_a_stranded_take_away_from_the_original_song() {
     crate::settings::with_temp_config_home(|| {
         let (first, second) = (empty_dir("stranded_orig"), empty_dir("stranded_copy_as"));
@@ -1555,168 +1583,41 @@ fn save_as_does_not_take_a_stranded_take_away_from_the_original_song() {
     });
 }
 
-/// A failed Save As of an unsaved song with a take that lives only in its hidden folder.
-/// Returns the app, the hidden folder, the take, the unreadable clip and the new folder.
-fn failed_save_as_with_a_take(
-    outside: &test_tmp::TestDir,
-    new_name: &str,
-) -> Option<(SlimphonicApp, PathBuf, PathBuf, PathBuf, PathBuf)> {
-    let (mut app, _, bad, _) = app_whose_save_as_fails(outside)?;
-    let hidden = app.save.home.dir().to_path_buf();
-    let hidden_samples = crate::project::samples_dir(&hidden);
-    std::fs::create_dir_all(&hidden_samples).unwrap();
-    let take = hidden_samples.join("Take 1-00000000.wav");
-    crate::app_samples::sample_clip_instance_tests::write_test_wav(&take, 44100, 3000);
-    let idx = app.tracks.len() - 1;
-    app.create_sample_instance(idx, &take, 4.0);
-    let dir = empty_dir(new_name);
-    assert!(app.save_project_as(dir.clone()).is_err());
-    make_readable(&bad);
-    Some((app, hidden, take, bad, dir))
-}
-
-fn every_clip_is_inside(app: &SlimphonicApp, dir: &Path) -> bool {
-    app.sample_library
-        .iter()
-        .all(|clip| clip.path.starts_with(dir.join("samples")) && clip.path.is_file())
-}
-
+/// A frozen render that exists but cannot be copied into the new folder's machine folder fails
+/// the Save As (the rollback runs, the hidden folder stays); a render that is gone only warns.
 #[test]
-fn an_autosave_after_a_failed_save_as_gathers_the_takes_and_retires_the_hidden_folder() {
+fn a_frozen_render_that_cannot_be_copied_fails_the_save_as() {
     crate::settings::with_temp_config_home(|| {
-        let outside = test_tmp::TestDir::new("save_as_autosave_gathers");
-        let Some((mut app, hidden, _, _, dir)) = failed_save_as_with_a_take(&outside, "as_gather")
-        else {
-            return;
-        };
-        assert!(app.save.left.len() == 1 && hidden.exists());
-        crate::edit_history::note_edit();
-        for secs in [100.0, 200.0] {
-            app.ui_time = secs;
-            let pair = app.change_pair();
-            app.autosave_tick(pair);
-        }
-        assert!(every_clip_is_inside(&app, &dir));
-        assert!(!hidden.exists(), "the hidden folder is retired");
-        assert!(app.save.left.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    });
-}
-
-#[test]
-fn no_autosave_writes_the_new_folder_while_playing_after_a_failed_save_as() {
-    crate::settings::with_temp_config_home(|| {
-        let outside = test_tmp::TestDir::new("save_as_autosave_playing");
-        let Some((mut app, hidden, take, _, dir)) = failed_save_as_with_a_take(&outside, "as_play")
-        else {
-            return;
-        };
-        let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
-        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
-        engine.set_playing(true);
-        app.audio = Some(engine);
-        let before = test_tmp::snapshot(&dir);
-        crate::edit_history::note_edit();
-        for secs in [100.0, 200.0] {
-            app.ui_time = secs;
-            let pair = app.change_pair();
-            app.autosave_tick(pair);
-        }
-        assert_eq!(test_tmp::snapshot(&dir), before, "nothing written into B");
-        assert!(!app.save.left.is_empty() && hidden.exists() && take.is_file());
-        let _ = std::fs::remove_dir_all(&dir);
-    });
-}
-
-#[test]
-fn new_or_open_after_a_failed_save_as_leaves_the_takes_reachable() {
-    crate::settings::with_temp_config_home(|| {
-        let outside = test_tmp::TestDir::new("save_as_new_after_fail");
-        let Some((mut app, hidden, take, _, dir)) = failed_save_as_with_a_take(&outside, "as_new")
-        else {
-            return;
-        };
-        std::fs::write(hidden.join("song.json"), "{}").unwrap();
-        app.reset_to_blank_project();
-        assert!(take.is_file(), "the take is untouched");
-        assert!(
-            crate::settings::load_recent_projects(None)
-                .iter()
-                .any(|found| found.path == hidden),
-            "listed for reopening"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    });
-}
-
-#[test]
-fn a_second_save_as_gathers_what_only_the_failed_folder_held() {
-    crate::settings::with_temp_config_home(|| {
-        let outside = test_tmp::TestDir::new("save_as_second");
-        let Some((mut app, hidden, _, _, failed)) = failed_save_as_with_a_take(&outside, "as_b")
-        else {
-            return;
-        };
-        // A take recorded after the failure lives in the new folder only.
-        let later = crate::project::samples_dir(&failed).join("Take 2-00000000.wav");
-        std::fs::create_dir_all(later.parent().unwrap()).unwrap();
-        crate::app_samples::sample_clip_instance_tests::write_test_wav(&later, 44100, 2000);
-        let idx = app.tracks.len() - 1;
-        app.create_sample_instance(idx, &later, 8.0);
-        let dir = empty_dir("as_c");
-        app.save_project_as(dir.clone()).expect("a clean save as");
-        assert!(every_clip_is_inside(&app, &dir));
-        assert!(failed.exists(), "a folder the user chose is never deleted");
-        assert!(!hidden.exists());
-        assert!(app.save.left.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&failed);
-    });
-}
-
-#[test]
-fn a_save_as_with_a_copy_warning_keeps_the_hidden_folder() {
-    crate::settings::with_temp_config_home(|| {
-        let outside = test_tmp::TestDir::new("save_as_warning");
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
-        let kit = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Kit");
-        let pad = outside.join("pad.wav");
-        crate::app_samples::sample_clip_instance_tests::write_test_wav(&pad, 44100, 2205);
-        if let InstrumentSlot::Plugin(handle) = &app.tracks[kit].slot {
-            *handle.sample_path.lock_ignore_poison() = Some(pad.clone());
+        let idx = app.add_track(InstrumentKind::Bus);
+        let hidden = write_into_hidden_folder(&mut app);
+        app.tracks[idx].frozen = Some(crate::Frozen::stub());
+        let render = app.tracks[idx].frozen.as_ref().unwrap().render;
+        let name = format!("{}-{render}.wav", app.tracks[idx].id);
+        std::fs::create_dir_all(&app.freeze.dir).unwrap();
+        std::fs::write(app.freeze.dir.join(&name), b"render").unwrap();
+        let dir = empty_dir("frozen_copy_fails");
+        // Unreadable, so the copy fails while the file exists (a root user can read it anyway).
+        let render_file = app.freeze.dir.join(&name);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&render_file, std::fs::Permissions::from_mode(0o000)).unwrap();
         }
-        app.save.samples = crate::project::SamplesChoice::Collect;
-        let hidden = app.save.home.dir().to_path_buf();
-        let hidden_pad = crate::project::samples_dir(&hidden).join("pad.wav");
-        std::fs::create_dir_all(hidden_pad.parent().unwrap()).unwrap();
-        std::fs::copy(&pad, &hidden_pad).unwrap();
-        if let InstrumentSlot::Plugin(handle) = &app.tracks[kit].slot {
-            *handle.sample_path.lock_ignore_poison() = Some(hidden_pad.clone());
+        if std::fs::File::open(&render_file).is_ok() {
+            app.discard_unsaved_home();
+            return;
         }
-        let dir = empty_dir("as_warn");
-        // The pad's file goes missing between the gather and the state write: a soft failure.
-        app.plugin_file_copies = Default::default();
-        let message = {
-            std::fs::remove_file(&pad).unwrap();
-            app.save.left.push(crate::app_state::LeftHome {
-                home: crate::app_state::ProjectHome::Unsaved(hidden.clone()),
-                project_id: app.save.project_id,
-            });
-            app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
-            std::fs::remove_file(&hidden_pad).unwrap();
-            app.save_project(crate::app_state::SaveTier::Manual)
-                .expect("saved")
-        };
-        let message = message.expect("with issues");
-        assert!(message.contains(&*hidden.to_string_lossy()), "{message}");
-        assert!(hidden.exists() && !app.save.left.is_empty());
-        if let InstrumentSlot::Plugin(handle) = &app.tracks[kit].slot {
-            *handle.sample_path.lock_ignore_poison() = None;
-        }
-        app.save_project(crate::app_state::SaveTier::Manual)
-            .expect("clean");
-        assert!(!hidden.exists() && app.save.left.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
+        let frozen_dir = app.freeze.dir.clone();
+        assert!(app.save_project_as(dir.clone()).is_err());
+        assert!(app.save.home.is_unsaved() && hidden.is_dir());
+        assert_eq!(app.freeze.dir, frozen_dir);
+        make_readable(&render_file);
+        assert_eq!(
+            std::fs::read(&render_file).unwrap(),
+            b"render",
+            "the render is still where it was"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+        app.discard_unsaved_home();
     });
 }
