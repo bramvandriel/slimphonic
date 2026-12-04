@@ -1483,13 +1483,16 @@ mechanism (see `plans/D.Automation.md` for the full design):
   Instrument) stays on the lane, drives nothing and is listed greyed, by its saved name, in
   the lane's targets popup (Remove takes it by its place in the lane) and flagged by the
   lost glyph; it drives again when its plugin does, and is never re-pointed. A deliberate
-  removal (an effect removed or moved away, a track deleted, a wet Bake) drops the controller
+  removal (an effect removed, a track deleted, a wet Bake) drops the controller
   links that aimed at it (`drop_links_aimed_at`) but keeps the lane targets: they read
   "removed" (its track or effect slot is gone: a track deleted in this session or tombstoned
   in the file, or a slot missing from a live chain) or "waiting" (anything else), the
   resolver's `Reference::AutomationTarget` through `RoutingView::target_whys`, and drive again
-  on undo or when the thing arrives. A Bake or a move leaves no notice; a copied effect has a
-  new slot id, so the targets stay on the old one. A plugin clearing a
+  on undo or when the thing arrives. A Bake leaves no notice. A MOVED effect's automation
+  follows it (`follow_moved_effect`, `AutomationTargetData::re_own`, in the move's one undo step):
+  a free lane's targets and the controller links always; a linked lane only when every one of its
+  targets aims at the effect and the destination track links its children (it then moves under
+  it with its clips); otherwise its targets stay and read "removed". A copy gets none. A plugin clearing a
   parameter's automation drops that target and its active links (`drop_cleared_targets`).
   Every control has a stable id (CLAP, VST3, LADSPA port, strip knobs). A linked track's targets
   picker also has a "Recently tweaked" section above the tree: the touch

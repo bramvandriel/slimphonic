@@ -269,14 +269,95 @@ impl SlimphonicApp {
                 Some(slots.remove(at))
             });
             drop(removed);
-            // The copy has a new slot id, so lane targets do not follow it: they stay on the
-            // original's slot and read "removed"; its controller links go. The move is the
-            // user's own doing, no notice.
-            let owner = from.slot_owner(slot_id);
-            self.drop_links_aimed_at(|o| o == owner);
+            self.follow_moved_effect(from.slot_owner(slot_id), to.slot_owner(copy.id), to);
         }
         self.stage_routes();
         true
+    }
+
+    /// The automation aimed at `old` follows the effect to its new slot `new` on chain `to`.
+    /// A free lane's targets and the controller links always follow; a linked lane follows,
+    /// moving under the destination track with its clips, only when all its targets aim at
+    /// the effect and the destination can hold a linked lane; else its targets stay and read
+    /// "removed". The user's own doing, no notice.
+    fn follow_moved_effect(
+        &mut self,
+        old: crate::parameters::ParameterOwner,
+        new: crate::parameters::ParameterOwner,
+        to: EffectChainId,
+    ) {
+        let dest_links = to.track_id().filter(|&id| {
+            self.tracks
+                .iter()
+                .any(|t| t.id == id && t.kind.links_children())
+        });
+        let aimed = |t: &crate::AutomationTarget| t.saved.target.owner() == old;
+        let lanes: Vec<u64> = self
+            .tracks
+            .iter()
+            .filter(|t| t.automation_targets.iter().any(aimed))
+            .map(|t| t.id)
+            .collect();
+        for lane_id in lanes {
+            let Some(idx) = self.tracks.iter().position(|t| t.id == lane_id) else {
+                continue;
+            };
+            let track = &mut self.tracks[idx];
+            let parent = track.linked_to;
+            let only = track.automation_targets.iter().all(aimed);
+            if parent.is_some() && !(only && dest_links.is_some()) {
+                continue;
+            }
+            for target in &mut track.automation_targets {
+                target.saved.target.re_own(old, new);
+            }
+            let (Some(parent), Some(dest)) = (parent, dest_links) else {
+                continue;
+            };
+            // A drop takes a free lane aiming at the destination's own parameters and links it.
+            self.tracks[idx].linked_to = None;
+            let slot = crate::track_hierarchy::DropSlot::Into(dest);
+            // The drop reads the lane's resolved targets.
+            self.rematch_targets();
+            match crate::track_hierarchy::plan_drop(&self.tracks, &[lane_id], slot) {
+                Ok(Some(edit)) => self.apply_hierarchy_edit(&edit),
+                _ => {
+                    let track = &mut self.tracks[idx];
+                    track.linked_to = Some(parent);
+                    for target in &mut track.automation_targets {
+                        target.saved.target.re_own(new, old);
+                    }
+                }
+            }
+        }
+        for link in &mut self.links {
+            link.saved.target.re_own(old, new);
+        }
+        self.rematch_targets();
+        // The list shows the parameter by its new track's and effect's name.
+        for lane in 0..self.tracks.len() {
+            for t in 0..self.tracks[lane].automation_targets.len() {
+                let target = &self.tracks[lane].automation_targets[t];
+                if let Some(saved) = target
+                    .id
+                    .filter(|_| target.saved.target.owner() == new)
+                    .and_then(|id| self.saved_target(id))
+                {
+                    self.tracks[lane].automation_targets[t].saved = saved;
+                }
+            }
+        }
+        for k in 0..self.links.len() {
+            let link = &self.links[k];
+            if let Some(saved) = link
+                .active
+                .then_some(link.target)
+                .filter(|_| link.saved.target.owner() == new)
+                .and_then(|id| self.saved_target(id))
+            {
+                self.links[k].saved = saved;
+            }
+        }
     }
 
     /// The track `original` takes its input of `kind` from, if the copy on
@@ -632,48 +713,205 @@ mod tests {
         );
     }
 
+    /// An Automation track's id, aimed at `ids`; linked under `parent` when given.
+    fn lane(r: &mut Rig, parent: Option<u64>, ids: Vec<ParameterId>) -> u64 {
+        let idx = r.app.add_automation_track();
+        let id = r.app.tracks[idx].id;
+        r.app.tracks[idx].parent_id = parent;
+        r.app.tracks[idx].linked_to = parent;
+        r.app.aim_lane(idx, ids);
+        let order = crate::track_hierarchy::preorder(&r.app.tracks);
+        r.app.reorder_tracks(&order);
+        id
+    }
+
+    fn on(track_id: u64, slot: &effects::EffectSlot, parameter: usize) -> ParameterId {
+        ParameterId::PluginParam(ParameterOwner::TrackEffect(track_id, slot.id), parameter)
+    }
+
+    fn lane_index(r: &Rig, id: u64) -> usize {
+        r.app.tracks.iter().position(|t| t.id == id).unwrap()
+    }
+
+    fn assert_sound(r: &Rig) {
+        assert_eq!(
+            crate::track_hierarchy::check_invariants(&r.app.tracks),
+            Ok(())
+        );
+    }
+
     #[test]
-    fn a_move_cuts_links_aimed_at_the_effect_keeps_its_targets_as_removed_and_a_copy_never_gets_them(
-    ) {
+    fn a_free_lanes_targets_follow_a_moved_effect_and_still_automate_it() {
         let (mut r, [a, b, _]) = rig();
-        let auto = r.app.add_track(InstrumentKind::Bus);
-        r.app.tracks[auto].kind = TrackKind::Automation;
+        let delay = r.slots(track(a))[0].clone();
+        let lane_id = lane(&mut r, None, vec![on(a, &delay, 1)]);
+        let at = lane_index(&r, b);
+        r.app.tracks[at].name = "Second".to_string();
+        let before = r.app.tracks[lane_index(&r, lane_id)].automation_targets[0]
+            .saved
+            .name
+            .clone();
+        assert!(r.app.move_effect_to(track(a), delay.id, track(b)));
+        let moved = r.slots(track(b)).pop().unwrap();
+        let lane = &r.app.tracks[lane_index(&r, lane_id)];
+        assert!(
+            lane.live_targets().eq([on(b, &moved, 1)]),
+            "same parameter, new slot"
+        );
+        assert_ne!(
+            lane.automation_targets[0].saved.name, before,
+            "the new track's name"
+        );
+        assert!(r.app.routing_view().target_whys().is_empty());
+        assert_sound(&r);
+    }
+
+    #[test]
+    fn a_linked_lane_that_targets_only_the_moved_effect_moves_under_the_new_track_with_its_clips() {
+        let (mut r, [a, b, _]) = rig();
+        let delay = r.slots(track(a))[0].clone();
+        let lane_id = lane(&mut r, Some(a), vec![on(a, &delay, 0), on(a, &delay, 1)]);
+        assert!(r.app.move_effect_to(track(a), delay.id, track(b)));
+        let moved = r.slots(track(b)).pop().unwrap();
+        let lane = &r.app.tracks[lane_index(&r, lane_id)];
+        assert_eq!((lane.parent_id, lane.linked_to), (Some(b), Some(b)));
+        assert!(lane.live_targets().eq([on(b, &moved, 0), on(b, &moved, 1)]));
+        assert_sound(&r);
+    }
+
+    #[test]
+    fn a_linked_lane_with_another_target_stays_and_its_moved_targets_read_removed() {
+        let (mut r, [a, b, _]) = rig();
         let delay = r.slots(track(a))[0].clone();
         let gate = r.slots(track(a))[1].clone();
-        let aimed = |slot: &effects::EffectSlot| {
-            ParameterId::PluginParam(ParameterOwner::TrackEffect(a, slot.id), 0)
-        };
-        r.app.aim_lane(auto, vec![aimed(&delay), aimed(&gate)]);
-        r.app.links = vec![
-            r.app.link_on("Pad:Pad MIDI 1", aimed(&delay), 1),
-            r.app.link_on("Pad:Pad MIDI 1", aimed(&gate), 1),
-        ];
-
-        assert!(r.app.copy_effect_to(track(a), delay.id, track(b)));
-        assert_eq!(r.app.tracks[auto].automation_targets.len(), 2);
-        assert_eq!(r.app.links.len(), 2);
-        let copy = r.slots(track(b)).pop().unwrap();
-        assert!(r.app.links.iter().all(|l| {
-            let ParameterId::PluginParam(o, _) = l.target;
-            o != ParameterOwner::TrackEffect(b, copy.id)
-        }));
-
+        let lane_id = lane(&mut r, Some(a), vec![on(a, &delay, 0), on(a, &gate, 0)]);
         assert!(r.app.move_effect_to(track(a), delay.id, track(b)));
-        assert!(r.app.tracks[auto].live_targets().eq([aimed(&gate)]));
-        assert_eq!(
-            r.app.tracks[auto].automation_targets.len(),
-            2,
-            "the moved effect's target stays on its old slot"
-        );
+        let lane = &r.app.tracks[lane_index(&r, lane_id)];
+        assert_eq!(lane.linked_to, Some(a));
+        assert_eq!(lane.automation_targets.len(), 2);
+        assert!(lane.live_targets().eq([on(a, &gate, 0)]));
         let whys = r.app.routing_view().target_whys();
         assert_eq!(whys.len(), 1);
         assert_eq!(whys[0].2, "removed");
-        assert_eq!(r.app.links.len(), 1);
-        assert_eq!(r.app.links[0].target, aimed(&gate));
-        assert_eq!(r.app.status.text(), None, "no popup, no warning");
-        r.app.undo();
-        assert_eq!(r.app.tracks[auto].automation_targets.len(), 2);
+        assert_sound(&r);
+    }
+
+    #[test]
+    fn a_linked_lane_does_not_follow_to_master_or_onto_a_group() {
+        let (mut r, [a, _, _]) = rig();
+        let delay = r.slots(track(a))[0].clone();
+        let gate = r.slots(track(a))[1].clone();
+        let group = r.app.add_track(InstrumentKind::Bus);
+        r.app.tracks[group].kind = TrackKind::Group;
+        let group_id = r.app.tracks[group].id;
+        let lane_id = lane(&mut r, Some(a), vec![on(a, &delay, 0)]);
+        let other_id = lane(&mut r, Some(a), vec![on(a, &gate, 0)]);
+        assert!(r
+            .app
+            .move_effect_to(track(a), delay.id, EffectChainId::Master));
+        assert!(r.app.move_effect_to(track(a), gate.id, track(group_id)));
+        for id in [lane_id, other_id] {
+            let lane = &r.app.tracks[lane_index(&r, id)];
+            assert_eq!(lane.linked_to, Some(a));
+            assert!(lane.live_targets().next().is_none(), "reads removed");
+        }
+        assert_sound(&r);
+    }
+
+    #[test]
+    fn a_free_lane_follows_to_master() {
+        let (mut r, [a, _, _]) = rig();
+        let delay = r.slots(track(a))[0].clone();
+        let lane_id = lane(&mut r, None, vec![on(a, &delay, 1)]);
+        assert!(r
+            .app
+            .move_effect_to(track(a), delay.id, EffectChainId::Master));
+        let moved = r.slots(EffectChainId::Master).pop().unwrap();
+        let lane = &r.app.tracks[lane_index(&r, lane_id)];
+        assert!(lane.live_targets().eq([ParameterId::PluginParam(
+            ParameterOwner::MasterEffect(moved.id),
+            1
+        )]));
+        assert_sound(&r);
+    }
+
+    #[test]
+    fn two_lanes_are_decided_each_on_its_own() {
+        let (mut r, [a, b, _]) = rig();
+        let delay = r.slots(track(a))[0].clone();
+        let gate = r.slots(track(a))[1].clone();
+        let free_id = lane(&mut r, None, vec![on(a, &delay, 0)]);
+        let linked_id = lane(&mut r, Some(a), vec![on(a, &delay, 1), on(a, &gate, 0)]);
+        assert!(r.app.move_effect_to(track(a), delay.id, track(b)));
+        let moved = r.slots(track(b)).pop().unwrap();
+        assert!(r.app.tracks[lane_index(&r, free_id)]
+            .live_targets()
+            .eq([on(b, &moved, 0)]));
+        let linked = &r.app.tracks[lane_index(&r, linked_id)];
+        assert_eq!(linked.linked_to, Some(a));
+        assert!(linked.live_targets().eq([on(a, &gate, 0)]));
+        assert_sound(&r);
+    }
+
+    #[test]
+    fn controller_links_follow_a_moved_effect() {
+        let (mut r, [a, b, _]) = rig();
+        let delay = r.slots(track(a))[0].clone();
+        let gate = r.slots(track(a))[1].clone();
+        r.app.links = vec![
+            r.app.link_on("Pad:Pad MIDI 1", on(a, &delay, 0), 1),
+            r.app.link_on("Pad:Pad MIDI 1", on(a, &gate, 0), 2),
+        ];
+        assert!(r.app.move_effect_to(track(a), delay.id, track(b)));
+        let moved = r.slots(track(b)).pop().unwrap();
         assert_eq!(r.app.links.len(), 2);
+        assert!(r.app.links[0].active);
+        assert_eq!(r.app.links[0].target, on(b, &moved, 0));
+        assert_eq!(r.app.links[1].target, on(a, &gate, 0));
+        assert_eq!(r.app.status.text(), None, "no popup, no warning");
+    }
+
+    #[test]
+    fn a_copy_gets_no_automation() {
+        let (mut r, [a, b, _]) = rig();
+        let delay = r.slots(track(a))[0].clone();
+        let lane_id = lane(&mut r, None, vec![on(a, &delay, 0)]);
+        let i = lane_index(&r, lane_id);
+        r.app.links = vec![r.app.link_on("Pad:Pad MIDI 1", on(a, &delay, 0), 1)];
+        assert!(r.app.copy_effect_to(track(a), delay.id, track(b)));
+        let copy = r.slots(track(b)).pop().unwrap();
+        assert!(r.app.tracks[i].live_targets().eq([on(a, &delay, 0)]));
+        assert_eq!(r.app.tracks[i].automation_targets.len(), 1);
+        assert_eq!(r.app.links.len(), 1);
+        assert_eq!(r.app.links[0].target, on(a, &delay, 0));
+        assert_ne!(r.app.links[0].target, on(b, &copy, 0));
+    }
+
+    #[test]
+    fn undo_of_the_move_restores_targets_links_and_the_lanes_place_in_one_step() {
+        let (mut r, [a, b, _]) = rig();
+        let delay = r.slots(track(a))[0].clone();
+        let lane_id = lane(&mut r, Some(a), vec![on(a, &delay, 0)]);
+        r.app.links = vec![r.app.link_on("Pad:Pad MIDI 1", on(a, &delay, 1), 1)];
+        r.app.undo.undo_stack.clear();
+        assert!(r.app.move_effect_to(track(a), delay.id, track(b)));
+        assert_eq!(r.app.undo.undo_stack.len(), 1);
+        let moved = r.slots(track(b)).pop().unwrap();
+        r.app.undo();
+        let lane = &r.app.tracks[lane_index(&r, lane_id)];
+        assert_eq!((lane.parent_id, lane.linked_to), (Some(a), Some(a)));
+        assert!(lane.live_targets().eq([on(a, &delay, 0)]));
+        assert_eq!(r.app.links[0].target, on(a, &delay, 1));
+        assert_sound(&r);
+        r.app.redo();
+        let lane = &r.app.tracks[lane_index(&r, lane_id)];
+        assert_eq!(lane.linked_to, Some(b));
+        assert_eq!(
+            r.app.links[0].saved.target.owner(),
+            ParameterOwner::TrackEffect(b, r.slots(track(b)).pop().unwrap().id)
+        );
+        let _ = moved;
+        assert_sound(&r);
     }
 
     #[test]
@@ -685,7 +923,7 @@ mod tests {
         r.app.status.error("Save failed");
         assert!(r.app.move_effect_to(track(a), delay.id, track(b)));
         assert_eq!(r.app.status.text(), Some("Save failed"));
-        assert!(r.app.links.is_empty());
+        assert_eq!(r.app.links.len(), 1, "the link follows the effect");
     }
 
     #[test]

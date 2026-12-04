@@ -162,6 +162,39 @@ impl crate::project::AutomationTargetData {
         }
     }
 
+    /// An effect moved to another chain got a new slot: a target aimed at the effect `from`
+    /// now aims at `to` (a track's or Master's slot); its plugin and parameter stay.
+    pub(crate) fn re_own(&mut self, from: ParameterOwner, to: ParameterOwner) {
+        use crate::project::AutomationTargetData as T;
+        if self.owner() != from {
+            return;
+        }
+        let (T::TrackEffect {
+            plugin, parameter, ..
+        }
+        | T::MasterEffect {
+            plugin, parameter, ..
+        }) = &*self
+        else {
+            return;
+        };
+        let (plugin, parameter) = (plugin.clone(), *parameter);
+        *self = match to {
+            ParameterOwner::TrackEffect(track_id, slot_id) => T::TrackEffect {
+                track_id,
+                slot_id,
+                plugin,
+                parameter,
+            },
+            ParameterOwner::MasterEffect(slot_id) => T::MasterEffect {
+                slot_id,
+                plugin,
+                parameter,
+            },
+            _ => return,
+        };
+    }
+
     /// The owner it names.
     pub(crate) fn owner(&self) -> ParameterOwner {
         use crate::project::AutomationTargetData as T;
