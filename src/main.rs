@@ -75,6 +75,7 @@ mod clip_mix;
 mod clip_placement;
 mod clip_time;
 mod clock_drift;
+mod collab;
 mod computer_keyboard;
 mod controls;
 mod crash_record;

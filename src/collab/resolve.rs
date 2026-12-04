@@ -1,0 +1,448 @@
+//! The routing resolver: from the song as it is in memory, which cables, sidechain picks,
+//! MIDI-source picks and group parents are in effect, and which are only waiting, removed,
+//! refused or cut to break a loop. It reads a view and returns a `Resolved`; it never changes
+//! the song, so a reference that is not in effect now stays stored and takes effect when its
+//! target arrives. A Group member's cable to its Group is derived here from the parent, never
+//! stored. A loop, in routes plus sidechain taps or in parents, is cut at the edge leaving the
+//! highest track id of the loop, whatever the track order.
+
+use crate::routing_graph::reaches;
+use crate::track_hierarchy::{holds_child, HierarchyNode};
+use crate::{RouteEdge, RouteTarget, TrackKind};
+
+/// One effect slot's picks as stored.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct SlotView {
+    /// A slot of the MIDI effects chain: it takes neither a sidechain nor a MIDI source.
+    pub(crate) midi_chain: bool,
+    pub(crate) sidechain: Option<u64>,
+    pub(crate) midi: Option<u64>,
+}
+
+/// One track's references as stored.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct TrackView {
+    pub(crate) id: u64,
+    pub(crate) kind: TrackKind,
+    /// What `Track::child_track_kind` says (the hierarchy rules need it).
+    pub(crate) takes_kind: Option<TrackKind>,
+    pub(crate) parent_id: Option<u64>,
+    pub(crate) routes: Vec<RouteEdge>,
+    pub(crate) slots: Vec<SlotView>,
+}
+
+impl HierarchyNode for TrackView {
+    fn node_id(&self) -> u64 {
+        self.id
+    }
+    fn node_kind(&self) -> TrackKind {
+        self.kind
+    }
+    fn parent_id(&self) -> Option<u64> {
+        self.parent_id
+    }
+    fn linked_to(&self) -> Option<u64> {
+        None
+    }
+    fn targets(&self) -> Vec<crate::parameters::ParameterId> {
+        Vec::new()
+    }
+    fn takes_kind(&self) -> Option<TrackKind> {
+        self.takes_kind
+    }
+}
+
+/// Everything `resolve` reads.
+#[derive(Clone, Copy)]
+pub(crate) struct Model<'a> {
+    pub(crate) tracks: &'a [TrackView],
+    pub(crate) master_slots: &'a [SlotView],
+    /// Ids of tracks known to be removed (tombstones).
+    pub(crate) removed: &'a [u64],
+    /// Names for labels, including those of tracks not in the song yet.
+    pub(crate) names: &'a [(u64, String)],
+}
+
+/// A reference in effect, none stored, or one stored and not in effect (see `Resolved::unresolved`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum Pick {
+    #[default]
+    None,
+    Is(u64),
+    Unresolved,
+}
+
+/// Why a stored reference is not in effect.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Why {
+    /// The id is not a track in the song and not removed: it may still arrive.
+    Waiting,
+    Removed,
+    /// Cut to break a loop.
+    Loop,
+    /// The kinds forbid it; the text is the user's reason.
+    NotAllowed(&'static str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Reference {
+    Route,
+    Parent,
+    Sidechain { slot: usize },
+    MidiSource { slot: usize },
+}
+
+/// One stored reference that is not in effect.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Unresolved {
+    /// The track holding the reference, or Master for a Master effect's pick.
+    pub(crate) owner: RouteTarget,
+    pub(crate) what: Reference,
+    /// The id it names.
+    pub(crate) target: u64,
+    pub(crate) why: Why,
+}
+
+#[derive(Clone, PartialEq, Debug, Default)]
+pub(crate) struct ResolvedSlot {
+    pub(crate) sidechain: Pick,
+    pub(crate) midi: Pick,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct ResolvedTrack {
+    pub(crate) id: u64,
+    pub(crate) parent: Pick,
+    /// The edges in effect in stored order, then the derived cable to the Group.
+    pub(crate) routes: Vec<RouteEdge>,
+    pub(crate) slots: Vec<ResolvedSlot>,
+}
+
+#[derive(Clone, PartialEq, Debug, Default)]
+pub(crate) struct Resolved {
+    /// In the input's track order.
+    pub(crate) tracks: Vec<ResolvedTrack>,
+    pub(crate) master_slots: Vec<ResolvedSlot>,
+    pub(crate) unresolved: Vec<Unresolved>,
+}
+
+impl Resolved {
+    pub(crate) fn track(&self, id: u64) -> Option<&ResolvedTrack> {
+        self.tracks.iter().find(|t| t.id == id)
+    }
+}
+
+/// The user's text for an unresolved reference.
+pub(crate) fn label(model: &Model, u: &Unresolved) -> String {
+    match u.why {
+        Why::Waiting => match model.names.iter().find(|(id, _)| *id == u.target) {
+            Some((_, name)) => format!("waiting for {name}"),
+            None => format!("waiting for track {}", u.target),
+        },
+        Why::Removed => "removed".to_string(),
+        Why::Loop => "would close a loop".to_string(),
+        Why::NotAllowed(text) => text.to_string(),
+    }
+}
+
+/// Decides every reference of `model`. Pure: same model, same answer, whatever its track order.
+pub(crate) fn resolve(model: &Model) -> Resolved {
+    let mut unresolved = Vec::new();
+    // Ids in order, so every choice below is the same whatever the track order.
+    let mut order: Vec<usize> = (0..model.tracks.len()).collect();
+    order.sort_by_key(|&i| model.tracks[i].id);
+    let exists = |id: u64| model.tracks.iter().any(|t| t.id == id);
+    let missing = |id: u64| {
+        if model.removed.contains(&id) {
+            Why::Removed
+        } else {
+            Why::Waiting
+        }
+    };
+
+    // Parents: missing, refusing, then loops.
+    let mut parents: Vec<Option<u64>> = vec![None; model.tracks.len()];
+    let mut parent_edges: Vec<Edge> = Vec::new();
+    for &i in &order {
+        let t = &model.tracks[i];
+        let Some(p) = t.parent_id else { continue };
+        let owner = RouteTarget::Track(t.id);
+        let refused = |why| Unresolved {
+            owner,
+            what: Reference::Parent,
+            target: p,
+            why,
+        };
+        match model.tracks.iter().find(|n| n.id == p) {
+            None => unresolved.push(refused(missing(p))),
+            Some(parent) if p != t.id && !holds_child(model.tracks, parent, t) => unresolved.push(
+                refused(Why::NotAllowed("its parent can't hold this kind of track")),
+            ),
+            Some(_) => {
+                parent_edges.push(Edge::new(t.id, p, Slot::Parent(i)));
+                parents[i] = Some(p);
+            }
+        }
+    }
+    for e in cut_cycles(&parent_edges) {
+        let Slot::Parent(i) = e.slot else { continue };
+        parents[i] = None;
+        unresolved.push(Unresolved {
+            owner: RouteTarget::Track(e.from),
+            what: Reference::Parent,
+            target: e.to,
+            why: Why::Loop,
+        });
+    }
+
+    // Routes: stored edges to tracks that exist, the derived member cables, sidechain taps.
+    let mut edges: Vec<Edge> = Vec::new();
+    let mut derived: Vec<Option<RouteEdge>> = vec![None; model.tracks.len()];
+    for &i in &order {
+        let t = &model.tracks[i];
+        for (k, e) in t.routes.iter().enumerate() {
+            match e.target {
+                RouteTarget::Track(to) if !exists(to) => unresolved.push(Unresolved {
+                    owner: RouteTarget::Track(t.id),
+                    what: Reference::Route,
+                    target: to,
+                    why: missing(to),
+                }),
+                RouteTarget::Track(to) => edges.push(Edge::new(t.id, to, Slot::Route(i, k))),
+                RouteTarget::Master => {}
+            }
+        }
+        // A member of a Group sends to it instead of Master, at the Master cable's gain.
+        let group = parents[i].filter(|p| {
+            model
+                .tracks
+                .iter()
+                .any(|g| g.id == *p && g.kind == TrackKind::Group)
+                && t.kind.makes_audio()
+        });
+        if let Some(g) = group {
+            let gain = t
+                .routes
+                .iter()
+                .find(|e| e.target == RouteTarget::Master)
+                .map_or(100.0, |e| e.gain);
+            derived[i] = Some(RouteEdge {
+                target: RouteTarget::Track(g),
+                gain,
+            });
+            if !t.routes.iter().any(|e| e.target == RouteTarget::Track(g)) {
+                edges.push(Edge::derived(t.id, g));
+            }
+        }
+        for (s, slot) in t.slots.iter().enumerate() {
+            if let Some(src) = slot
+                .sidechain
+                .filter(|&src| exists(src) && !slot.midi_chain)
+            {
+                edges.push(Edge::new(src, t.id, Slot::Tap(i, s)));
+            }
+        }
+    }
+    let mut cut_routes: Vec<(usize, usize)> = Vec::new();
+    let mut cut_taps: Vec<(usize, usize)> = Vec::new();
+    for e in cut_cycles(&edges) {
+        match e.slot {
+            Slot::Route(i, k) => {
+                cut_routes.push((i, k));
+                unresolved.push(Unresolved {
+                    owner: RouteTarget::Track(e.from),
+                    what: Reference::Route,
+                    target: e.to,
+                    why: Why::Loop,
+                });
+            }
+            Slot::Tap(i, s) => {
+                cut_taps.push((i, s));
+                unresolved.push(Unresolved {
+                    owner: RouteTarget::Track(e.to),
+                    what: Reference::Sidechain { slot: s },
+                    target: e.from,
+                    why: Why::Loop,
+                });
+            }
+            Slot::Parent(_) | Slot::Derived => {}
+        }
+    }
+
+    let mut tracks: Vec<ResolvedTrack> = Vec::new();
+    for (i, t) in model.tracks.iter().enumerate() {
+        let mut routes: Vec<RouteEdge> = Vec::new();
+        for (k, e) in t.routes.iter().enumerate() {
+            let in_effect = match e.target {
+                RouteTarget::Master => derived[i].is_none(),
+                RouteTarget::Track(to) => exists(to) && !cut_routes.contains(&(i, k)),
+            };
+            if in_effect {
+                routes.push(*e);
+            }
+        }
+        routes.extend(derived[i].filter(|d| !routes.iter().any(|e| e.target == d.target)));
+        tracks.push(ResolvedTrack {
+            id: t.id,
+            parent: match (t.parent_id, parents[i]) {
+                (None, _) => Pick::None,
+                (Some(_), Some(p)) => Pick::Is(p),
+                (Some(_), None) => Pick::Unresolved,
+            },
+            routes,
+            slots: Vec::new(),
+        });
+    }
+
+    // Slot picks. A MIDI pick needs its source to route to the owner now (`sync_midi_inputs`).
+    let routes_to = |source: u64, owner: RouteTarget| {
+        let Some(s) = tracks.iter().find(|t| t.id == source) else {
+            return false;
+        };
+        if owner == RouteTarget::Track(source) {
+            model
+                .tracks
+                .iter()
+                .any(|t| t.id == source && t.kind.plays_notes())
+        } else {
+            s.routes.iter().any(|e| e.target == owner)
+        }
+    };
+    let mut slot_picks = |owner: RouteTarget,
+                          slots: &[SlotView],
+                          taps_cut: &[(usize, usize)],
+                          i: usize| {
+        let mut out = Vec::new();
+        for (s, slot) in slots.iter().enumerate() {
+            let mut resolved = ResolvedSlot::default();
+            let mut check = |what, src: Option<u64>, allowed: Option<Why>| -> Pick {
+                let Some(src) = src else { return Pick::None };
+                let why = if let Some(why) = allowed {
+                    why
+                } else if !exists(src) {
+                    missing(src)
+                } else if what == (Reference::Sidechain { slot: s }) && taps_cut.contains(&(i, s)) {
+                    return Pick::Unresolved;
+                } else {
+                    return Pick::Is(src);
+                };
+                unresolved.push(Unresolved {
+                    owner,
+                    what,
+                    target: src,
+                    why,
+                });
+                Pick::Unresolved
+            };
+            let chain = slot.midi_chain.then_some(Why::NotAllowed(
+                "a MIDI effect takes no sidechain or MIDI source",
+            ));
+            resolved.sidechain = check(Reference::Sidechain { slot: s }, slot.sidechain, chain);
+            let midi_why = chain.or_else(|| {
+                let src = slot.midi?;
+                (exists(src) && !routes_to(src, owner))
+                    .then_some(Why::NotAllowed("its MIDI source no longer routes here"))
+            });
+            resolved.midi = check(Reference::MidiSource { slot: s }, slot.midi, midi_why);
+            out.push(resolved);
+        }
+        out
+    };
+    let track_slots: Vec<Vec<ResolvedSlot>> = model
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| slot_picks(RouteTarget::Track(t.id), &t.slots, &cut_taps, i))
+        .collect();
+    let master_slots = slot_picks(RouteTarget::Master, model.master_slots, &[], 0);
+    for (track, slots) in tracks.iter_mut().zip(track_slots) {
+        track.slots = slots;
+    }
+    Resolved {
+        tracks,
+        master_slots,
+        unresolved,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Slot {
+    Parent(usize),
+    Route(usize, usize),
+    Tap(usize, usize),
+    /// The member-to-Group cable: closes loops but is never the one cut (the parent is).
+    Derived,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Edge {
+    from: u64,
+    to: u64,
+    slot: Slot,
+}
+
+impl Edge {
+    fn new(from: u64, to: u64, slot: Slot) -> Edge {
+        Edge { from, to, slot }
+    }
+    fn derived(from: u64, to: u64) -> Edge {
+        Edge::new(from, to, Slot::Derived)
+    }
+    fn cuttable(&self) -> bool {
+        self.slot != Slot::Derived
+    }
+}
+
+/// The edges to cut so none of `edges` is on a loop: of each loop found, the cuttable edge
+/// leaving the highest track id, repeated until none is left. A loop of derived edges alone
+/// cannot be (a Group has no parent), so a cuttable edge is always there. `edges` must be
+/// built in track-id order for the answer not to depend on the track order.
+fn cut_cycles(edges: &[Edge]) -> Vec<Edge> {
+    let mut alive: Vec<Edge> = edges.to_vec();
+    let mut cut = Vec::new();
+    while let Some(cycle) = alive.iter().find_map(|e| loop_through(&alive, e)) {
+        let worst = cycle
+            .iter()
+            .filter(|e| e.cuttable())
+            .max_by_key(|e| e.from)
+            .copied()
+            .expect("a loop has a cuttable edge");
+        // One edge, not every edge equal to it: a parallel route and tap are cut one at a time.
+        let at = alive
+            .iter()
+            .position(|e| *e == worst)
+            .expect("it came from alive");
+        alive.remove(at);
+        cut.push(worst);
+    }
+    cut
+}
+
+/// The loop `edge` lies on, as its edges, if any: the edges of a path back from its end to its start.
+fn loop_through(alive: &[Edge], edge: &Edge) -> Option<Vec<Edge>> {
+    let pairs: Vec<(u64, u64)> = alive.iter().map(|e| (e.from, e.to)).collect();
+    if edge.from != edge.to && !reaches(&pairs, edge.to, edge.from) {
+        return None;
+    }
+    // Walk one path from the end back to the start, breadth first, keeping the edges.
+    let mut path: Vec<(u64, Vec<Edge>)> = vec![(edge.to, vec![*edge])];
+    let mut seen = vec![edge.to];
+    let mut at = 0;
+    while at < path.len() {
+        let (node, so_far) = path[at].clone();
+        at += 1;
+        if node == edge.from {
+            return Some(so_far);
+        }
+        for e in alive.iter().filter(|e| e.from == node) {
+            if seen.contains(&e.to) {
+                continue;
+            }
+            seen.push(e.to);
+            let mut next = so_far.clone();
+            next.push(*e);
+            path.push((e.to, next));
+        }
+    }
+    None
+}
