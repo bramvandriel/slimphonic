@@ -58,31 +58,9 @@ pub(super) fn height_button_tooltip(step: HeightStep, state: HeightState) -> &'s
 
 /// A header's fold triangle (plan 2.1, default 7; a Group's, or a track's
 /// with Linked Automation Tracks), in the free space left of its name (or
-/// of its input knobs): its centre's offset from the row's left edge, and
-/// half its size (it points right folded, down open).
+/// of its input knobs): its centre's offset from the row's left edge
+/// (painted by `widgets::paint_fold_triangle`).
 pub(super) const FOLD_TRIANGLE_X: f32 = 10.0;
-pub(super) const FOLD_TRIANGLE_HALF: f32 = 4.0;
-pub(super) const FOLD_GLYPH: egui::Color32 = egui::Color32::from_gray(165);
-pub(super) const FOLD_GLYPH_HOVER: egui::Color32 = egui::Color32::from_gray(225);
-
-/// The fold triangle's points around `centre`: pointing right when
-/// `folded`, down when open.
-pub(super) fn fold_triangle(centre: egui::Pos2, folded: bool) -> Vec<egui::Pos2> {
-    let h = FOLD_TRIANGLE_HALF;
-    if folded {
-        vec![
-            centre + egui::vec2(-h * 0.7, -h),
-            centre + egui::vec2(h * 0.9, 0.0),
-            centre + egui::vec2(-h * 0.7, h),
-        ]
-    } else {
-        vec![
-            centre + egui::vec2(-h, -h * 0.7),
-            centre + egui::vec2(h, -h * 0.7),
-            centre + egui::vec2(0.0, h * 0.9),
-        ]
-    }
-}
 
 /// What `instrument_picker_ui` handed back.
 pub(super) enum PickedInstrument {
@@ -497,7 +475,7 @@ pub(super) fn draw_row_header(
         // Its Linked Automation Tracks fold the same way. The triangle sits
         // at the Group's x, right of the one indentation bar such a track
         // has inside a Group.
-        let left = gutter.left() + FOLD_TRIANGLE_X - FOLD_TRIANGLE_HALF - 1.0;
+        let left = gutter.left() + FOLD_TRIANGLE_X - crate::ui::widgets::FOLD_TRIANGLE_HALF - 1.0;
         let strip = egui::Rect::from_x_y_ranges(left..=gutter.right(), gutter.y_range());
         draw_fold_control(ui, track, gutter.left(), strip, row);
     }
@@ -553,16 +531,7 @@ fn draw_fold_control(
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let colour = if response.hovered() {
-        FOLD_GLYPH_HOVER
-    } else {
-        FOLD_GLYPH
-    };
-    ui.painter().add(egui::Shape::convex_polygon(
-        fold_triangle(centre, track.folded),
-        colour,
-        egui::Stroke::NONE,
-    ));
+    crate::ui::widgets::paint_fold_triangle(ui, centre, track.folded, response.hovered());
 }
 
 /// Only a Group that holds tracks has a disclosure triangle.

@@ -91,3 +91,56 @@ fn a_viewport_command_requests_a_repaint() {
     });
     assert!(ctx.has_requested_repaint());
 }
+
+/// The viewport commands one frame of `fit_window_on_change` sent.
+fn fit_commands(
+    ctx: &egui::Context,
+    resize: PanelResize,
+    content: egui::Vec2,
+) -> Vec<egui::ViewportCommand> {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(600.0, 600.0),
+        )),
+        ..Default::default()
+    };
+    let out = crate::headless_frame::run_frame(ctx, input, |ui| {
+        fit_window_on_change(ui, "test_fit", 7, content, resize);
+    });
+    out.viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .clone()
+}
+
+#[test]
+fn an_effect_window_resizes_when_its_measured_height_changes_and_not_otherwise() {
+    let ctx = crate::fonts::context();
+    let first = fit_commands(&ctx, PanelResize::Fixed, egui::vec2(500.0, 300.0));
+    assert_eq!(
+        first,
+        vec![egui::ViewportCommand::InnerSize(wrapper_window_size(
+            egui::vec2(500.0, 300.0)
+        ))]
+    );
+    assert!(fit_commands(&ctx, PanelResize::Fixed, egui::vec2(500.0, 300.0)).is_empty());
+    assert_eq!(
+        fit_commands(&ctx, PanelResize::Fixed, egui::vec2(500.0, 200.0)).len(),
+        1
+    );
+}
+
+#[test]
+fn a_width_only_window_gets_new_height_limits_after_a_fold() {
+    let ctx = crate::fonts::context();
+    fit_commands(&ctx, PanelResize::Width, egui::vec2(500.0, 300.0));
+    let size = wrapper_window_size(egui::vec2(500.0, 120.0));
+    assert_eq!(
+        fit_commands(&ctx, PanelResize::Width, egui::vec2(500.0, 120.0)),
+        vec![
+            egui::ViewportCommand::MinInnerSize(egui::vec2(MIN_WRAPPER_WIDTH, size.y)),
+            egui::ViewportCommand::MaxInnerSize(egui::vec2(f32::INFINITY, size.y)),
+            egui::ViewportCommand::InnerSize(size),
+        ]
+    );
+}

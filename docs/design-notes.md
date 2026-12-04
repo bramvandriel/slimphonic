@@ -3521,3 +3521,11 @@ The one-editor policy gets one exception the user controls: a Pin toggle on ever
 window (`app_state::EditorPins`, runtime only). `editor_may_close` is the single predicate; Escape and
 other editors opening skip a pinned window, its [X] unpins first. Project new/open close pinned windows
 too; Export and Freeze (Bake with them, one path) park pins and reopen the windows when no run is left.
+
+## Foldable panes (W1, `plans/20261203.ReferenceTrack.md`, 2026-12-04)
+`widgets::titled_pane_with(ui, title, PaneOptions, contents)` is the one titled pane; `titled_pane`,
+`_in_state` and `_with_switch` wrap it. `PaneOptions::fold` (`Never` by default, `StartsOpen`, `StartsFolded`)
+adds a disclosure triangle and a clickable heading row; folded, the contents do not run and the pane
+returns `None`. State: egui memory per title under the caller's id scope, never saved. `fit_window_on_change`
+moved to `native_gui_service.rs` for effect windows and sends min and max height as well for a `Width`
+window. No panel uses the fold yet. The Pin toggle is now a `PillStyle::PANEL` pill like the bar's others.

@@ -58,6 +58,8 @@ mod name_field;
 mod name_field_tests;
 mod note_selector;
 mod panes;
+#[cfg(test)]
+mod panes_fold_tests;
 mod param_curve;
 mod piano_keys;
 mod pill_scrollbar;

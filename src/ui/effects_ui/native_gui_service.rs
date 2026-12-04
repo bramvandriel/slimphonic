@@ -278,6 +278,41 @@ impl PanelResize {
     }
 }
 
+/// Fits the wrapper window to `content` (the panel's size) the first time it is asked and
+/// whenever it changes, never every frame: each viewport command asks for a repaint. The last
+/// size sent is kept per window (`key`, `window`) in `ui.memory`. A `Width` window pins its
+/// height by minimum and maximum, so those follow the new height too, or the window would
+/// clamp the inner size back. `true` when it sent.
+pub(in crate::ui) fn fit_window_on_change(
+    ui: &egui::Ui,
+    key: &'static str,
+    window: usize,
+    content: egui::Vec2,
+    resize: PanelResize,
+) -> bool {
+    let sent_id = egui::Id::new((key, window));
+    if ui.memory(|m| m.data.get_temp::<egui::Vec2>(sent_id)) == Some(content) {
+        return false;
+    }
+    ui.memory_mut(|m| m.data.insert_temp(sent_id, content));
+    let size = wrapper_window_size(content);
+    if resize == PanelResize::Width {
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
+                MIN_WRAPPER_WIDTH,
+                size.y,
+            )));
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(egui::vec2(
+                f32::INFINITY,
+                size.y,
+            )));
+    }
+    ui.ctx()
+        .send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+    true
+}
+
 /// A bundled panel's window: its inner size and what the user may resize.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ui) struct PanelWindow {

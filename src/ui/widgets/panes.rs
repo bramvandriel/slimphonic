@@ -363,12 +363,18 @@ pub(crate) struct PaneHeading {
 /// ([`super::inactive_look`]); the strong text style ignores the scope's
 /// text override, so the heading copies it.
 pub(crate) fn pane_heading(ui: &mut egui::Ui, text: impl Into<String>) -> PaneHeading {
-    pane_heading_with_room(ui, text, 0.0)
+    pane_heading_with_room(ui, text, 0.0, 0.0)
 }
 
 /// [`pane_heading`] whose row is `room` wider than the title, kept free for
-/// a switch placed afterwards, so a content-sized pane is wide enough for it.
-fn pane_heading_with_room(ui: &mut egui::Ui, text: impl Into<String>, room: f32) -> PaneHeading {
+/// a switch placed afterwards, so a content-sized pane is wide enough for it, and whose title
+/// starts `lead` right of the row's left edge (the fold triangle's place).
+fn pane_heading_with_room(
+    ui: &mut egui::Ui,
+    text: impl Into<String>,
+    room: f32,
+    lead: f32,
+) -> PaneHeading {
     let state = super::WidgetState::current();
     let mut text = pane_heading_text(text);
     text = text.color(match state {
@@ -376,15 +382,24 @@ fn pane_heading_with_room(ui: &mut egui::Ui, text: impl Into<String>, room: f32)
         super::WidgetState::Inactive => ui.visuals().text_color(),
         super::WidgetState::Active => crate::theme::palette().selection_stroke,
     });
-    let resp = ui.label(text);
-    if room > 0.0 {
-        ui.set_min_width(resp.rect.width() + room);
+    let origin = ui.cursor().left();
+    let resp = if lead > 0.0 {
+        ui.horizontal(|ui| {
+            ui.add_space(lead);
+            ui.label(text)
+        })
+        .inner
+    } else {
+        ui.label(text)
+    };
+    if room > 0.0 || lead > 0.0 {
+        ui.set_min_width(resp.rect.width() + room + lead);
     }
     let rule = ui.painter().add(egui::Shape::Noop);
     ui.add_space(PANE_HEADING_GAP);
     PaneHeading {
         rule,
-        left: resp.rect.left(),
+        left: if lead > 0.0 { origin } else { resp.rect.left() },
         y: resp.rect.bottom() + PANE_HEADING_RULE_OFFSET,
         text: resp.rect,
         state,
@@ -413,6 +428,39 @@ impl PaneHeading {
     pub(crate) fn finish_in_pane(self, ui: &egui::Ui, pane: egui::Rect) {
         self.finish(ui, pane.max.x - PANE_RIGHT_MARGIN);
     }
+}
+
+/// Half the fold triangle's size; it points right folded, down open.
+pub(crate) const FOLD_TRIANGLE_HALF: f32 = 4.0;
+const FOLD_GLYPH: egui::Color32 = egui::Color32::from_gray(165);
+const FOLD_GLYPH_HOVER: egui::Color32 = egui::Color32::from_gray(225);
+
+/// Paints a disclosure triangle around `centre` (a Tracks header's, a foldable pane's).
+pub(crate) fn paint_fold_triangle(ui: &egui::Ui, centre: egui::Pos2, folded: bool, hovered: bool) {
+    let h = FOLD_TRIANGLE_HALF;
+    let points = if folded {
+        vec![
+            centre + egui::vec2(-h * 0.7, -h),
+            centre + egui::vec2(h * 0.9, 0.0),
+            centre + egui::vec2(-h * 0.7, h),
+        ]
+    } else {
+        vec![
+            centre + egui::vec2(-h, -h * 0.7),
+            centre + egui::vec2(h, -h * 0.7),
+            centre + egui::vec2(0.0, h * 0.9),
+        ]
+    };
+    let colour = if hovered {
+        FOLD_GLYPH_HOVER
+    } else {
+        FOLD_GLYPH
+    };
+    ui.painter().add(egui::Shape::convex_polygon(
+        points,
+        colour,
+        egui::Stroke::NONE,
+    ));
 }
 
 /// A [`styled_pane`] headed by `title`, whose accent rule spans exactly
@@ -451,16 +499,14 @@ pub(crate) fn titled_pane_in_state<R>(
     fixed_width: Option<f32>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Rect, R) {
-    let (rect, _, ret) = titled_pane_impl(
-        ui,
-        title,
-        state,
+    let options = PaneOptions {
         min_height,
         fixed_width,
-        None,
-        add_contents,
-    );
-    (rect, ret)
+        state,
+        ..Default::default()
+    };
+    let (rect, _, ret) = titled_pane_with(ui, title, options, add_contents);
+    (rect, ret.expect("a pane that never folds is always open"))
 }
 
 /// Gap between a heading's title and its power switch.
@@ -479,27 +525,74 @@ pub(crate) fn titled_pane_with_switch<R>(
     fixed_width: Option<f32>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Rect, egui::Response, R) {
-    let (rect, switch, ret) = titled_pane_impl(
-        ui,
-        title,
-        super::WidgetState::Active,
+    let options = PaneOptions {
         min_height,
         fixed_width,
-        Some(on),
-        add_contents,
-    );
-    (rect, switch.expect("a switch was asked for"), ret)
+        switch: Some(on),
+        ..Default::default()
+    };
+    let (rect, switch, ret) = titled_pane_with(ui, title, options, add_contents);
+    (
+        rect,
+        switch.expect("a switch was asked for"),
+        ret.expect("a pane that never folds is always open"),
+    )
 }
 
-fn titled_pane_impl<R>(
+/// Whether a pane can fold to its heading, and how it starts.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum PaneFold {
+    #[default]
+    Never,
+    StartsOpen,
+    // No panel starts folded yet; the first user comes with its panel.
+    #[allow(dead_code)]
+    StartsFolded,
+}
+
+/// What [`titled_pane_with`] can vary; the default is a plain [`titled_pane`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PaneOptions {
+    pub min_height: f32,
+    pub fixed_width: Option<f32>,
+    pub state: super::WidgetState,
+    /// `Some(on)`: a power switch ends the heading ([`titled_pane_with_switch`]).
+    pub switch: Option<bool>,
+    pub fold: PaneFold,
+}
+
+/// A foldable pane's heading: the triangle's lead room at the left.
+const PANE_FOLD_LEAD: f32 = 14.0;
+
+/// The one titled pane every wrapper goes through. A foldable pane
+/// ([`PaneOptions::fold`]) has a disclosure triangle at the left of its heading, and a click
+/// anywhere on the heading row folds it to the heading alone. Its fold state lives in egui
+/// memory under the caller's id scope (`ui.id()`, so push the plugin's id first), per title,
+/// for the run of the app. Returns the pane's rect, the switch's response and the contents'
+/// result, `None` while folded (the closure does not run: a caller skips the other panes of
+/// a folded row on `ret.is_none()`). Fold stacked panes, or whole rows, never one pane
+/// beside panes that stay open.
+pub(crate) fn titled_pane_with<R>(
     ui: &mut egui::Ui,
     title: &str,
-    state: super::WidgetState,
-    min_height: f32,
-    fixed_width: Option<f32>,
-    switch_on: Option<bool>,
+    options: PaneOptions,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> (egui::Rect, Option<egui::Response>, R) {
+) -> (egui::Rect, Option<egui::Response>, Option<R>) {
+    let PaneOptions {
+        min_height,
+        fixed_width,
+        state,
+        switch: switch_on,
+        fold,
+    } = options;
+    let foldable = fold != PaneFold::Never;
+    let fold_id = ui.make_persistent_id(("pane_fold", title));
+    // Read before drawing: no `ui.*` inside a memory closure.
+    let open = !foldable
+        || ui
+            .data(|d| d.get_temp::<bool>(fold_id))
+            .unwrap_or(fold == PaneFold::StartsOpen);
+    let lead = if foldable { PANE_FOLD_LEAD } else { 0.0 };
     // The switch is at most as tall as the heading text, so it never makes
     // the heading taller.
     let side =
@@ -509,28 +602,37 @@ fn titled_pane_impl<R>(
     } else {
         0.0
     };
-    let (rect, (heading, ret)) = styled_pane_in_state(ui, state, min_height, fixed_width, |ui| {
-        ui.vertical(|ui| {
-            super::widget_state_scope(ui, state, |ui| {
-                // So `ui.min_rect().width()` is the content width in a
-                // fixed-width pane too, for content that spans it.
-                if fixed_width.is_some() {
-                    ui.set_min_width(ui.available_width());
-                }
-                let heading = pane_heading_with_room(ui, title, room);
-                let ret = match switch_on {
-                    Some(on) => super::widget_state_scope(
-                        ui,
-                        super::WidgetState::active_if(on),
-                        add_contents,
-                    ),
-                    None => add_contents(ui),
-                };
-                (heading, ret)
+    let (rect, (heading, ret)) = styled_pane_in_state(
+        ui,
+        state,
+        if open { min_height } else { 0.0 },
+        fixed_width,
+        |ui| {
+            ui.vertical(|ui| {
+                super::widget_state_scope(ui, state, |ui| {
+                    // So `ui.min_rect().width()` is the content width in a
+                    // fixed-width pane too, for content that spans it.
+                    if fixed_width.is_some() {
+                        ui.set_min_width(ui.available_width());
+                    }
+                    let heading = pane_heading_with_room(ui, title, room, lead);
+                    let ret = if !open {
+                        None
+                    } else if let Some(on) = switch_on {
+                        Some(super::widget_state_scope(
+                            ui,
+                            super::WidgetState::active_if(on),
+                            add_contents,
+                        ))
+                    } else {
+                        Some(add_contents(ui))
+                    };
+                    (heading, ret)
+                })
             })
-        })
-        .inner
-    });
+            .inner
+        },
+    );
     let switch = switch_on.map(|on| {
         let center = egui::pos2(
             rect.max.x - PANE_RIGHT_MARGIN - side / 2.0,
@@ -543,6 +645,25 @@ fn titled_pane_impl<R>(
         child.spacing_mut().interact_size.y = side;
         super::power_toggle(&mut child, on)
     });
+    if foldable {
+        let row = egui::Rect::from_min_max(
+            egui::pos2(heading.left, heading.text.top()),
+            egui::pos2(
+                rect.max.x - PANE_RIGHT_MARGIN - if switch_on.is_some() { side } else { 0.0 },
+                heading.text.bottom(),
+            ),
+        );
+        let click = ui.interact(row, fold_id.with("click"), egui::Sense::click());
+        if click.clicked() {
+            ui.data_mut(|d| d.insert_temp(fold_id, !open));
+            ui.ctx().request_repaint();
+        }
+        let centre = egui::pos2(
+            heading.left + super::FOLD_TRIANGLE_HALF + 1.0,
+            heading.text.center().y,
+        );
+        super::paint_fold_triangle(ui, centre, !open, click.hovered());
+    }
     heading.finish_in_pane(ui, rect);
     (rect, switch, ret)
 }

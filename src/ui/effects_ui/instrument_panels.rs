@@ -177,27 +177,6 @@ pub(crate) struct GrooveboxPanelIo<'a> {
     pub(super) track_id: u64,
 }
 
-/// Fits the wrapper window to `content` (the panel's size) the first time it is asked and
-/// whenever it changes, never every frame: each viewport command asks for a repaint. The last
-/// size sent is kept per window (`key`, `handle`) in `ui.memory`. `true` when it sent.
-fn fit_window_on_change(
-    ui: &egui::Ui,
-    key: &'static str,
-    handle: &Arc<InstrumentHandle>,
-    content: egui::Vec2,
-) -> bool {
-    let sent_id = egui::Id::new((key, Arc::as_ptr(handle) as usize));
-    if ui.memory(|m| m.data.get_temp::<egui::Vec2>(sent_id)) == Some(content) {
-        return false;
-    }
-    ui.memory_mut(|m| m.data.insert_temp(sent_id, content));
-    ui.ctx()
-        .send_viewport_cmd(egui::ViewportCommand::InnerSize(wrapper_window_size(
-            content,
-        )));
-    true
-}
-
 /// Picks the dedicated panel for a bundled instrument by exact plugin
 /// id (never by name), else the generic panel -- unless `force_generic`
 /// (the Generic tab explicitly picked), which always shows the generic
@@ -277,7 +256,13 @@ pub(super) fn draw_instrument_panel(
             *drumkit_drag_resolved = out.drag_resolved;
             // Rows and Length change the panel's size: fit the window to it.
             let wanted = super::super::groovebox_ui::window_content_size(pattern, meter);
-            fit_window_on_change(ui, "groovebox_window_size", handle, wanted);
+            fit_window_on_change(
+                ui,
+                "groovebox_window_size",
+                Arc::as_ptr(handle) as usize,
+                wanted,
+                PanelResize::Fixed,
+            );
             *groovebox.out = Some(out);
         }
         Some(BundledInstrumentKind::Piano) => {

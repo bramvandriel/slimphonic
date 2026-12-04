@@ -372,8 +372,9 @@ pub(super) fn keyboard_pill(
 /// The Pin at the bar's right edge, on both window kinds: lit while the app may not close the
 /// window (`SlimphonicApp::editor_may_close`). The new state when clicked.
 pub(super) fn pin_toggle(ui: &mut egui::Ui, layer: BarLayer, pinned: bool) -> Option<bool> {
+    let width = super::super::widgets::pill_width_for(ui, &["Pin"]);
     let response = super::super::wrapper_overlay::hover_text(
-        super::super::widgets::pill_toggle(ui, "Pin", pinned),
+        super::super::widgets::button_pill(ui, "Pin", pinned, width),
         layer,
         "Keep this window open",
     );
