@@ -559,9 +559,24 @@ impl SaveWriter<'_> {
             return Ok(());
         }
         self.mark_saving()?;
-        let mut autosave = self.autosave.borrow_mut();
+        self.write_recorded(path, bytes)
+    }
+
+    /// `write_if_changed` for a file of this machine outside the song folder: it never causes
+    /// the `saving` marker.
+    fn write_outside_song(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        if self.autosave.borrow().written.unchanged(path, bytes) {
+            return Ok(());
+        }
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        self.write_recorded(path, bytes)
+    }
+
+    fn write_recorded(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         crate::platform::fs::write_atomic(path, bytes, self.durability)?;
-        autosave.written.record(path, bytes);
+        self.autosave.borrow_mut().written.record(path, bytes);
         Ok(())
     }
 

@@ -177,18 +177,225 @@ fn a_plugin_knob_move_rewrites_its_sound_piece_and_its_state_file() {
 }
 
 #[test]
-fn soloing_and_scrolling_rewrite_only_machine_json() {
+fn soloing_and_scrolling_write_nothing_into_the_song_folder() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("machine");
         let mut app = busy_song();
         app.save_project_as(rig.to_path_buf()).expect("save");
         let before = snapshot(rig.path());
+        let side = side_file(&app, rig.path());
+        let side_before = std::fs::read(&side).expect("the side file is written");
         app.tracks[0].solo = !app.tracks[0].solo;
         app.tracks[1].height.state = HeightState::Expanded;
         app.save_project(SaveTier::Manual).expect("save again");
         assert_eq!(
             changed_files(&before, &snapshot(rig.path())),
-            ["machine.json"]
+            [] as [&str; 0]
+        );
+        assert_ne!(
+            std::fs::read(&side).unwrap(),
+            side_before,
+            "the side file took it"
+        );
+    });
+}
+
+/// The side file of the song `app` has open in `dir`.
+fn side_file(app: &SlimphonicApp, dir: &Path) -> PathBuf {
+    pieces::machine_file(dir, app.save.project_id).expect("a state folder")
+}
+
+#[test]
+fn the_per_machine_data_survives_a_reopen() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("machine_reopen");
+        let mut app = busy_song();
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.tracks[1].solo = true;
+        app.song_loop.range = crate::loop_range::LoopRange::new(2.0, 6.0);
+        app.save_project(SaveTier::Manual).expect("save again");
+        let reopened = open(&rig);
+        assert!(reopened.tracks[1].solo);
+        assert_eq!(
+            reopened.song_loop.range,
+            crate::loop_range::LoopRange::new(2.0, 6.0)
+        );
+        assert_eq!(reopened.tracks[2].height.state, app.tracks[2].height.state);
+    });
+}
+
+#[test]
+fn a_folder_copied_by_hand_does_not_share_the_side_file() {
+    crate::settings::with_temp_config_home(|| {
+        let (rig, copy) = (TestDir::new("machine_orig"), TestDir::new("machine_copy"));
+        let mut app = busy_song();
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.tracks[0].solo = true;
+        app.save_project(SaveTier::Manual).expect("save again");
+        for file in pieces::song_files(rig.path(), &mut LoadWarnings::default()) {
+            let to = copy.join(&file);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(rig.join(&file), to).unwrap();
+        }
+        let id = app.save.project_id;
+        assert_eq!(
+            crate::project::read_song(copy.path()).unwrap().project_id,
+            id
+        );
+        assert_ne!(
+            pieces::machine_file(copy.path(), id),
+            pieces::machine_file(rig.path(), id)
+        );
+        let opened = open(&copy);
+        assert!(
+            opened.tracks.iter().all(|t| !t.solo),
+            "the copy starts at defaults"
+        );
+        assert!(open(&rig).tracks.iter().any(|t| t.solo));
+    });
+}
+
+#[test]
+fn save_as_carries_the_per_machine_data_to_the_new_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let (first, second) = (TestDir::new("machine_a"), TestDir::new("machine_b"));
+        let mut app = busy_song();
+        app.save_project_as(first.to_path_buf()).expect("save");
+        app.save_project_as(second.to_path_buf()).expect("save as");
+        assert_ne!(
+            side_file(&app, second.path()),
+            pieces::machine_file(first.path(), app.save.project_id).unwrap()
+        );
+        assert!(side_file(&app, second.path()).is_file());
+        assert!(
+            open(&second).tracks.iter().any(|t| t.solo),
+            "the solo came along"
+        );
+    });
+}
+
+#[test]
+fn a_damaged_side_file_gives_defaults_and_one_warning() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("machine_damaged");
+        let mut app = busy_song();
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        std::fs::write(side_file(&app, rig.path()), b"{ not json").unwrap();
+        let mut warnings = LoadWarnings::default();
+        let read = pieces::read_pieces(rig.path(), &mut warnings).expect("the song reads");
+        assert!(read.machine.tracks.is_empty());
+        assert_eq!(warnings.into_list().len(), 1);
+        // Missing is not damaged.
+        std::fs::remove_file(side_file(&app, rig.path())).unwrap();
+        let mut warnings = LoadWarnings::default();
+        pieces::read_pieces(rig.path(), &mut warnings).expect("the song reads");
+        assert!(warnings.into_list().is_empty());
+    });
+}
+
+#[test]
+fn a_machine_json_in_the_song_folder_is_ignored() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("machine_ignored");
+        let mut app = busy_song();
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        let stray = rig.join("machine.json");
+        std::fs::write(&stray, b"{ not json").unwrap();
+        let mut warnings = LoadWarnings::default();
+        let read = pieces::read_pieces(rig.path(), &mut warnings).expect("the song reads");
+        assert!(warnings.into_list().is_empty(), "never read");
+        assert!(!read.machine.tracks.is_empty());
+        assert!(
+            !pieces::song_files(rig.path(), &mut LoadWarnings::default())
+                .contains(&PathBuf::from("machine.json"))
+        );
+        app.save_project(SaveTier::Manual).expect("save again");
+        assert_eq!(
+            std::fs::read(&stray).unwrap(),
+            b"{ not json",
+            "never deleted"
+        );
+    });
+}
+
+#[test]
+fn a_version_holds_no_per_machine_data() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("machine_version");
+        let mut app = busy_song();
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        app.save_project(SaveTier::Manual).expect("manual");
+        let chosen = app
+            .list_versions()
+            .into_iter()
+            .find(|v| v.why == crate::app_versions::VersionWhy::Manual)
+            .expect("a manual version");
+        assert!(!chosen.path.join("machine.json").exists());
+        // The view and solo of now stay through a revert; a track that comes back starts at defaults.
+        app.tracks[1].solo = true;
+        app.save_project(SaveTier::Manual).expect("save solo");
+        app.revert_to(&chosen).expect("revert");
+        assert!(
+            app.tracks[1].solo,
+            "the side file is what this machine holds"
+        );
+    });
+}
+
+#[test]
+fn the_side_file_drops_entries_of_tracks_that_are_gone() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("machine_gone");
+        let (mut app, ids) = three_buses(&rig);
+        let ids_in = |app: &SlimphonicApp| -> Vec<u64> {
+            let bytes = std::fs::read(side_file(app, rig.path())).unwrap();
+            let envelope =
+                pieces::decode::<pieces::Machine>("side", &bytes, &mut LoadWarnings::default());
+            envelope
+                .unwrap()
+                .piece
+                .tracks
+                .iter()
+                .map(|t| t.id)
+                .collect()
+        };
+        assert!(ids_in(&app).contains(&ids[1]));
+        app.delete_tracks(&[ids[1]], false);
+        app.save_project(SaveTier::Manual).expect("save");
+        let left = ids_in(&app);
+        assert!(!left.contains(&ids[1]) && left.contains(&ids[0]));
+    });
+}
+
+#[test]
+fn a_failed_revert_does_not_leave_the_versions_extra_tracks_behind() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("revert_extra");
+        let (mut app, ids) = three_buses(&rig);
+        app.save_project(SaveTier::Manual).expect("manual");
+        let chosen = app
+            .list_versions()
+            .into_iter()
+            .find(|v| v.why == crate::app_versions::VersionWhy::Manual)
+            .expect("a version");
+        // The session drops the second and third tracks; the version still has them.
+        app.delete_tracks(&[ids[1], ids[2]], false);
+        app.save_project(SaveTier::Manual).expect("save without it");
+        // The copy writes the second track's folder, then fails on the third's.
+        let blocked = rig.join(format!("tracks/{}", ids[2]));
+        std::fs::remove_dir_all(&blocked).unwrap();
+        std::fs::write(&blocked, b"in the way").unwrap();
+        assert!(app.revert_to(&chosen).is_err());
+        assert!(
+            !pieces::is_tombstone(&std::fs::read(rig.join(pieces::sound_file(ids[1]))).unwrap()),
+            "copied in before the failure"
+        );
+        std::fs::remove_file(&blocked).unwrap();
+        app.save_project(SaveTier::Manual).expect("save after");
+        let reopened = open(&rig);
+        assert!(
+            reopened.tracks.iter().all(|t| t.id != ids[1]),
+            "the version's extra track is not back"
         );
     });
 }
@@ -274,7 +481,6 @@ fn save_as_gives_the_copy_its_own_project_id() {
         app.save_project_as(second.to_path_buf()).expect("save as");
         let copy = crate::project::read_song(second.path()).unwrap().project_id;
         assert_ne!(copy, id);
-        assert!(second.join("machine.json").is_file());
     });
 }
 
@@ -311,6 +517,8 @@ fn a_version_restores_the_pieces() {
         );
         assert_eq!(app.tracks.len(), tracks, "the track added since is gone");
         assert_eq!(app.tempo_bpm, 100.0);
+        // Per-machine data is not in a version: this machine's side file is not what it was.
+        std::fs::remove_file(side_file(&app, rig.path())).unwrap();
         assert_eq!(crate::project::read_json(rig.path()), kept);
     });
 }

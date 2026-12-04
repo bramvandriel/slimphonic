@@ -1568,8 +1568,8 @@ Letters are chronological. **Done** (`plans/done/`):
   `song.json`, `master/master.json`, `tracks/<id>/{sound,lane}.json`, `clips/<id>.json`
   (`project/pieces.rs`), Save writes only the pieces whose bytes changed, Load joins them
   (a track needs both halves; a deleted one is a `"deleted": true` tombstone; an old
-  `project.json` folder is refused untouched). INTERIM: the per-machine part is one file,
-  `machine.json`, in the song folder until the side file keyed by project id replaces it.
+  `project.json` folder is refused untouched). B4: the per-machine part is a side file under `settings::state_dir()/projects/<project id>/`,
+  keyed by the project id and a hash of the folder's path (`pieces::machine_file`), never in the song folder or its versions.
   Plugin-state, `.mid` and sample names were as before in that unit (B23b below changes them). The project id lives in `SaveState::project_id`. `revision` is no
   longer saved or kept. Review round: Save tombstones only pieces the session had (`AutosaveState::live`), a `saving` marker flags a torn save, Revert forgets the write cache first.
 - **20261009. Web plugin catalogue** — the Browser's Web tab: a curated

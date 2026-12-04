@@ -37,7 +37,24 @@ impl SaveWriter<'_> {
         // Absent when nothing was written, or left by a torn save this one repaired.
         let _ = std::fs::remove_file(dir.join(SAVING_MARKER));
         self.autosave.borrow_mut().live = now;
+        self.write_machine(dir, pieces);
         Ok(())
+    }
+
+    /// This machine's half of the song, into its side file outside the song folder: no marker,
+    /// and a failure is a warning, since the song itself is saved. Without a state folder
+    /// nothing is saved and the defaults come back.
+    fn write_machine(&self, dir: &Path, pieces: &Pieces) {
+        let Some(path) = pieces::machine_file(dir, pieces.song.project_id) else {
+            return;
+        };
+        let written = pieces::encode(&pieces.machine, Default::default()).and_then(|bytes| {
+            self.write_outside_song(&path, &bytes)
+                .map_err(|e| e.to_string())
+        });
+        if let Err(e) = written {
+            crate::plugin_files::warn(format!("{}: not saved ({e})", path.display()));
+        }
     }
 
     /// Removes the state files no live piece names, from the folders of the Master and of every

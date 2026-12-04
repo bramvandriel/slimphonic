@@ -365,7 +365,14 @@ impl SlimphonicApp {
         // save writes every piece. `live` stays, so a save after a failed copy still tombstones
         // what was deleted; the reopen below learns what the folder holds.
         self.save.autosave.written.clear();
-        copy_parts(&version.path, &dir, Durability::Synced, true)?;
+        if let Err(e) = copy_parts(&version.path, &dir, Durability::Synced, true) {
+            // The tracks of the version that were already copied in are on disk now: the next
+            // save tombstones the ones this session does not have.
+            if let Ok(song) = crate::project::read_song(&dir) {
+                self.save.autosave.live.extend(song.live);
+            }
+            return Err(e);
+        }
         prune(&dir);
         self.open_project(dir)?;
         self.status.info(format!("Reverted to {}", version.label()));

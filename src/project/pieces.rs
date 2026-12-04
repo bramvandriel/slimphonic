@@ -31,8 +31,6 @@ pub const FORMAT_VERSION: u32 = 1;
 /// The piece names inside a song folder.
 pub const SONG_FILE: &str = "song.json";
 pub const MASTER_FILE: &str = "master/master.json";
-/// The per-machine part, one file until the side file keyed by project id replaces it.
-pub const MACHINE_FILE: &str = "machine.json";
 /// What an older Slimphonic wrote: its presence without a `song.json` is a refused folder.
 pub const OLD_PROJECT_FILE: &str = "project.json";
 
@@ -234,6 +232,34 @@ impl Default for Machine {
             tracks: Vec::new(),
         }
     }
+}
+
+/// Where this machine keeps its half of the song in `dir`: a side file outside the song folder,
+/// keyed by the project id and by the folder's own path, so a folder copied by hand does not
+/// share another copy's file. The one place that builds the path; `None` without a state folder.
+pub fn machine_file(dir: &Path, project_id: u64) -> Option<PathBuf> {
+    let folder = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let key = sha256_hex(folder.as_os_str().as_encoded_bytes());
+    let root = crate::settings::state_dir()?;
+    Some(
+        root.join("projects")
+            .join(project_id.to_string())
+            .join(format!("{}.json", &key[..16])),
+    )
+}
+
+/// This machine's half of the song in `dir`: the defaults when there is no side file, and one
+/// warning with the defaults when it is damaged.
+fn read_machine(dir: &Path, project_id: u64, warnings: &mut LoadWarnings) -> Machine {
+    let Some(path) = machine_file(dir, project_id).filter(|path| path.is_file()) else {
+        return Machine::default();
+    };
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    read_piece(&path, warnings)
+        .and_then(|bytes| decode::<Machine>(&name, &bytes, warnings))
+        .map_or_else(Machine::default, |envelope| envelope.piece)
 }
 
 /// A whole song cut into pieces. A track exists when its Sound and its Lane both do.
@@ -1006,7 +1032,6 @@ fn is_id(name: &str) -> bool {
 pub enum PieceName {
     Song,
     Master,
-    Machine,
     Sound(u64),
     Lane(u64),
     Clip(u64),
@@ -1018,7 +1043,6 @@ impl PieceName {
         match self {
             PieceName::Song => SONG_FILE.to_string(),
             PieceName::Master => MASTER_FILE.to_string(),
-            PieceName::Machine => MACHINE_FILE.to_string(),
             PieceName::Sound(id) => sound_file(id),
             PieceName::Lane(id) => lane_file(id),
             PieceName::Clip(id) => clip_file(id),
@@ -1031,7 +1055,7 @@ impl PieceName {
 /// a link, or not what it should be, is skipped with one warning; the one walk of a song's
 /// folders, for load, Save's tombstones and `song_files`.
 pub fn piece_names(dir: &Path, warnings: &mut LoadWarnings) -> Vec<PieceName> {
-    let mut names = vec![PieceName::Song, PieceName::Master, PieceName::Machine];
+    let mut names = vec![PieceName::Song, PieceName::Master];
     for track in entries(&dir.join("tracks"), warnings) {
         if let Some(id) = track.parse().ok().filter(|_| is_id(&track)) {
             names.push(PieceName::Sound(id));
@@ -1166,7 +1190,7 @@ pub fn is_tombstone(bytes: &[u8]) -> bool {
 
 /// The pieces of the song in `dir`. Refused (`Err`) without a readable Song or Master, or in
 /// a folder an older Slimphonic made; any other damaged piece is skipped with one warning, and
-/// a missing or damaged `machine.json` gives this machine's defaults.
+/// a missing or damaged side file (`machine_file`) gives this machine's defaults.
 pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, String> {
     if !is_project_dir(dir) {
         return Err(if dir.join(OLD_PROJECT_FILE).is_file() {
@@ -1178,7 +1202,7 @@ pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, St
             )
         });
     }
-    let (mut song, mut master, mut machine) = (None, None, Machine::default());
+    let (mut song, mut master) = (None, None);
     let (mut sounds, mut lanes, mut clips) = (Vec::new(), Vec::new(), Vec::new());
     for name in piece_names(dir, warnings) {
         let file = name.file();
@@ -1188,10 +1212,6 @@ pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, St
         match name {
             PieceName::Song => song = decode_song(&bytes, warnings),
             PieceName::Master => master = decode::<Master>(&file, &bytes, warnings),
-            PieceName::Machine => {
-                machine = decode::<Machine>(&file, &bytes, warnings)
-                    .map_or_else(Machine::default, |e| e.piece);
-            }
             PieceName::Sound(id) => sounds.extend(decode_sound(id, &bytes, warnings)),
             PieceName::Lane(id) => lanes.extend(decode_lane(id, &bytes, warnings)),
             PieceName::Clip(id) => clips.extend(decode_clip(id, &bytes, warnings)),
@@ -1222,6 +1242,7 @@ pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, St
     };
     let song = song.ok_or_else(|| refused(SONG_FILE))?;
     let master = master.ok_or_else(|| refused(MASTER_FILE))?;
+    let machine = read_machine(dir, song.piece.project_id, warnings);
     Ok(Pieces {
         song: song.piece,
         master: master.piece,
@@ -1260,10 +1281,6 @@ pub fn encode_all(
     files.push((
         MASTER_FILE.to_string(),
         encode(&pieces.master, master_manifest(&pieces.master))?,
-    ));
-    files.push((
-        MACHINE_FILE.to_string(),
-        encode(&pieces.machine, BTreeMap::new())?,
     ));
     files.push((
         SONG_FILE.to_string(),
