@@ -249,10 +249,10 @@ fn adopt_id(saved: Option<u64>, taken: &mut std::collections::HashSet<u64>) -> u
 }
 
 /// Gives a loaded slot the sources it was saved with. A pick whose track is not in the song
-/// is kept (it may arrive); nothing listens to it until it resolves.
+/// is kept (it may arrive); nothing listens to it until it resolves (`load_effect_onto_chain`
+/// has already switched the plugin's follow-the-pick parameter off).
 fn adopt_picks(slot: &effects::EffectSlot, data: &project::EffectSlotData) {
     if let Some(source) = data.sidechain_source_track_id {
-        slot.follow_sidechain(false);
         slot.set_source(SlotInput::Sidechain, Some(source));
     }
     if let Some(source) = data.midi_source_track_id {

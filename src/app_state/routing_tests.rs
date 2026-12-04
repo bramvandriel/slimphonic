@@ -701,3 +701,26 @@ fn the_summary_counts_a_cut_cable_once() {
         }
     });
 }
+
+#[test]
+fn a_loaded_slot_with_no_pick_never_listens_to_a_silent_sidechain() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = test_tmp::TestDir::new("follow_no_pick");
+        let mut app = new_app();
+        app.add_track(InstrumentKind::Bus);
+        app.add_effect_to_chain(&app.tracks[0].track.clone().effects, &gate());
+        let slot = app.tracks[0].track.effects.snapshot()[0].clone();
+        assert_eq!(slot.chosen(SIDECHAIN), None);
+        slot.follow_sidechain(true);
+        app.save_project_as(dir.to_path_buf()).expect("save");
+
+        let reopened = open_in(&dir);
+        let again = reopened.tracks[0].track.effects.snapshot()[0].clone();
+        reopened.stage_routes();
+        assert_eq!(follows_sidechain(&again), 0.0);
+        assert_eq!(again.sidechain_source(), None);
+        for mut app in [app, reopened] {
+            app.graceful_shutdown_plugins();
+        }
+    });
+}
