@@ -12,10 +12,15 @@ use crate::{
 
 use super::tracks::track_color;
 
+mod reference_strip;
+use reference_strip::{draw_mixer_segment, draw_reference_ropes, MixerRows};
+#[cfg(test)]
+mod reference_strip_tests;
+
 /// Said when an Output Bus's cable is dropped on anything but an Input Bus's row.
 pub(crate) const OUTPUT_DROP_REFUSED: &str =
     "An Output Bus's OUT connects only to an Input Bus's IN";
-use crate::track_layout::HeightState;
+use crate::track_layout::{HeightState, Segment};
 
 /// Where the last frame drew each track's connector pair (`ConnectorPos`), for tests.
 #[cfg(test)]
@@ -160,6 +165,9 @@ struct ConnectorLook {
     /// What OUT shows: a ">" while free, filled in its cable's colour while that cable is drawn,
     /// a plain circle while connected but its cable is not shown.
     out: OutLook,
+    /// A Reference's strip: no IN (nothing can be cabled into it) and an OUT that no drag
+    /// pulls from (its one cable to Master is computed).
+    fixed_out_only: bool,
 }
 
 /// How OUT paints: a ">" while nothing leaves it, filled with its cable's colour while that
@@ -282,21 +290,26 @@ fn connector_pair_ui(
         rect.center()
     };
     let out_center = has_out.then(|| rect.center_bottom() - egui::vec2(0.0, radius));
-    let in_look = in_look(look.in_connected, look.visual);
+    let in_look = if look.fixed_out_only {
+        InLook::Plain
+    } else {
+        in_look(look.in_connected, look.visual)
+    };
     let needle = in_look == InLook::Needle;
     let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
 
     let (press, cur) = ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()));
     let on_in = |p: egui::Pos2| p.distance(in_center) <= radius + 1.0;
     let gain_drag = needle && press.is_some_and(on_in);
-    let mut pulling_cable = has_out && already_pulling;
+    let can_pull = has_out && !look.fixed_out_only;
+    let mut pulling_cable = can_pull && already_pulling;
     let value_before = *value;
     // Only a primary drag pulls a cable or turns the gain: a right drag is the eraser.
     if response.dragged_by(egui::PointerButton::Primary) {
         if gain_drag {
             *value = (*value - response.drag_delta().y * 0.6 * super::widgets::fine_scale(ui))
                 .clamp(0.0, crate::VOLUME_MAX);
-        } else if has_out && !pulling_cable {
+        } else if can_pull && !pulling_cable {
             if let (Some(press), Some(cur)) = (press, cur) {
                 pulling_cable = press.distance(cur) > CABLE_PULL_RADIUS;
             }
@@ -341,7 +354,9 @@ fn connector_pair_ui(
         painter.line_segment([points[0], points[1]], stroke(color));
         painter.line_segment([points[1], points[2]], stroke(color));
     };
-    painter.circle_stroke(in_center, r, rim(in_color));
+    if !look.fixed_out_only {
+        painter.circle_stroke(in_center, r, rim(in_color));
+    }
     let mut needle = None;
     match in_look {
         InLook::Needle => {
@@ -792,8 +807,9 @@ impl SlimphonicApp {
             eraser_stroke,
         };
         // Each strip's row and the part of the list on screen, for a carried effect.
-        let mut effect_rows: Vec<(u64, crate::TrackKind, egui::Rect)> = Vec::new();
+        let mut rows = MixerRows::default();
         let mut rows_viewport = egui::Rect::NOTHING;
+        let mut strip_rect = egui::Rect::NOTHING;
 
         let mixer_panel_response = egui::Panel::right("mixer")
             .resizable(false)
@@ -818,6 +834,37 @@ impl SlimphonicApp {
                         super::effects_ui::effects_pane_height(ctx) + MASTER_PANE_LINE_OFFSET,
                     )
                     .show_inside(ui, |ui| self.draw_master_row(ui, &mut frame));
+
+                // The Reference tracks' rows, pinned directly above Master and level with the
+                // Tracks pane's strip. Added after the Master pane, so it sits above it.
+                let strip_height = self.tracks_view.track_layout.reference_height();
+                if strip_height > 0.0 {
+                    egui::Panel::bottom("mixer_reference_strip")
+                        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)))
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .exact_size(strip_height)
+                        .show_inside(ui, |ui| {
+                            let area = ui.max_rect();
+                            ui.painter().hline(
+                                area.x_range(),
+                                area.top(),
+                                egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()),
+                            );
+                            strip_rect = area;
+                            draw_mixer_segment(
+                                ui,
+                                &mut self.tracks,
+                                &self.tracks_view.track_layout,
+                                Segment::Reference,
+                                (area.min, area.width()),
+                                config.standard_height,
+                                &mut self.dragging,
+                                &mut frame,
+                                &mut rows,
+                            );
+                        });
+                }
 
                 egui::CentralPanel::default()
                     .frame(inner_frame)
@@ -854,50 +901,20 @@ impl SlimphonicApp {
                                 let rows_origin = ui.cursor().min;
                                 let rows_width = ui.available_width();
                                 rows_viewport = ui.clip_rect();
-                                #[cfg(test)]
-                                let mut rows_probe: Vec<(
-                                    u64,
-                                    egui::Rect,
-                                )> = Vec::new();
-                                for (i, track) in self.tracks.iter_mut().enumerate() {
-                                    let Some(layout) =
-                                        self.tracks_view.track_layout.row(i).copied()
-                                    else {
-                                        continue;
-                                    };
-                                    if !layout.visible() {
-                                        continue;
-                                    }
-                                    let rect = layout.rect(rows_origin, rows_width);
-                                    effect_rows.push((track.id, track.kind, rect));
-                                    let already_selected =
-                                        frame.selected_source_id == Some(track.id);
-                                    let builder = egui::UiBuilder::new()
-                                        .id_salt(("mixer_row", track.id))
-                                        .max_rect(rect);
-                                    let _row_rect = ui
-                                        .scope_builder(builder, |ui| {
-                                            draw_mixer_row(
-                                                ui,
-                                                i,
-                                                track,
-                                                (rect, layout.state, config.standard_height),
-                                                already_selected,
-                                                &mut self.dragging,
-                                                &mut frame,
-                                            )
-                                        })
-                                        .inner;
-                                    #[cfg(test)]
-                                    rows_probe.push((track.id, _row_rect));
-                                }
+                                draw_mixer_segment(
+                                    ui,
+                                    &mut self.tracks,
+                                    &self.tracks_view.track_layout,
+                                    Segment::Main,
+                                    (rows_origin, rows_width),
+                                    config.standard_height,
+                                    &mut self.dragging,
+                                    &mut frame,
+                                    &mut rows,
+                                );
                                 let rows_end =
                                     rows_origin.y + self.tracks_view.track_layout.content_height();
                                 ui.add_space((rows_end - ui.cursor().min.y).max(0.0));
-                                #[cfg(test)]
-                                ui.ctx().data_mut(|d| {
-                                    d.insert_temp(egui::Id::new(ROWS_PROBE_ID), rows_probe)
-                                });
                             });
                     });
             });
@@ -906,7 +923,14 @@ impl SlimphonicApp {
         ctx.data_mut(|d| {
             d.insert_temp(egui::Id::new(MASTER_PANE_PROBE_ID), frame.master_pane_rect)
         });
-        self.carried_effect_over_mixer(ctx, &effect_rows, rows_viewport, frame.master_pane_rect);
+        #[cfg(test)]
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(ROWS_PROBE_ID), rows.probe.clone()));
+        self.carried_effect_over_mixer(
+            ctx,
+            &rows.effect_rows,
+            rows_viewport.union(strip_rect),
+            frame.master_pane_rect,
+        );
 
         // A click in the Mixer unloads the clip cursor (see `loaded_clip`).
         if mixer_panel_response.response.contains_pointer() && ctx.input(|i| i.pointer.any_click())
@@ -1212,6 +1236,7 @@ impl SlimphonicApp {
                         visual: master_visual,
                         in_connected: frame.routed_targets.contains(&RouteTarget::Master),
                         out: OutLook::Chevron,
+                        fixed_out_only: false,
                     },
                 );
                 let endpoint_rect = pair.rect;
@@ -1379,6 +1404,13 @@ impl SlimphonicApp {
                     .map(|&(output, _)| output),
             );
         }
+        // A reference's computed cable to Master is always drawn.
+        shown.extend(
+            self.tracks
+                .iter()
+                .filter(|t| t.reference_edge().is_some())
+                .map(|t| t.id),
+        );
         shown
     }
 
@@ -1424,13 +1456,9 @@ impl SlimphonicApp {
                 edges
             };
             // A take track's rope to its Bus shows while either is selected, and has no eraser.
-            let feed = track
-                .take_feed_edge()
-                .or(track.reference_edge())
-                .map(|e| e.target);
+            let feed = track.take_feed_edge().map(|e| e.target);
             if focus_id == Some(track.id) || (focus_id.is_some() && focus_id == track.linked_to) {
                 edges.extend(track.take_feed_edge());
-                edges.extend(track.reference_edge());
             }
             if let Some(from) = frame
                 .track_endpoint_positions
@@ -1567,6 +1595,7 @@ impl SlimphonicApp {
                 }
             }
         }
+        draw_reference_ropes(&rope_painter, &self.tracks, frame, right_limit);
         if !any_rope_drawn && self.rope_pluck_key.is_some() {
             // Nothing to pluck any more: reset the spring.
             self.rope_pluck_key = None;
@@ -1775,30 +1804,51 @@ fn draw_mixer_row(
         egui::Sense::click(),
     );
     row_frame(ui, strip_height, |ui| {
-        // A Reference has no output stage: no fader, no output pan.
-        if !track.kind.is_outside_mix() {
+        // A Reference has no output stage: its Gain and Pan are the input stage.
+        let reference = track.kind.is_outside_mix();
+        let [pan, gain] = if reference {
+            [
+                (
+                    parameters::track_input_pan(track),
+                    &track.track.input_pan_control,
+                    crate::app_undo::KnobTarget::InputPan(track.id),
+                ),
+                (
+                    parameters::track_input_gain(track),
+                    &track.track.input_gain_control,
+                    crate::app_undo::KnobTarget::InputGain(track.id),
+                ),
+            ]
+        } else {
+            [
+                (
+                    parameters::track_pan(track),
+                    &track.track.pan_control,
+                    crate::app_undo::KnobTarget::StripPan(track.id),
+                ),
+                (
+                    parameters::track_volume(track),
+                    &track.track.volume_control,
+                    crate::app_undo::KnobTarget::StripVolume(track.id),
+                ),
+            ]
+        };
+        for (salt, (param, control, target), vu, label) in [
+            ("mixer_pan", pan, (pan_vu_fill, pan_vu_clipping), "Pan"),
+            ("mixer_vol", gain, (vol_vu_fill, vol_vu_clipping), "Gain"),
+        ] {
             let knob = strip_param_knob(
                 ui,
-                egui::Id::new(("mixer_pan", i)),
-                &parameters::track_pan(track),
-                &track.track.pan_control,
+                egui::Id::new((salt, i)),
+                &param,
+                control,
                 KnobSize::L,
-                Some((pan_vu_fill, pan_vu_clipping)),
+                Some(vu),
             );
-            frame
-                .knob_steps
-                .extend(knob.step(crate::app_undo::KnobTarget::StripPan(track.id)));
-            let knob = strip_param_knob(
-                ui,
-                egui::Id::new(("mixer_vol", i)),
-                &parameters::track_volume(track),
-                &track.track.volume_control,
-                KnobSize::L,
-                Some((vol_vu_fill, vol_vu_clipping)),
-            );
-            frame
-                .knob_steps
-                .extend(knob.step(crate::app_undo::KnobTarget::StripVolume(track.id)));
+            frame.knob_steps.extend(knob.step(target));
+            if reference {
+                knob.response.on_hover_text(label);
+            }
         }
 
         let already_pulling = frame.dragging_source_id == Some(track.id);
@@ -1813,6 +1863,7 @@ fn draw_mixer_row(
                 visual,
                 in_connected: frame.routed_targets.contains(&RouteTarget::Track(track.id)),
                 out,
+                fixed_out_only: track.kind.is_outside_mix(),
             },
         );
         frame.needles.extend(pair.needle);
@@ -1850,6 +1901,7 @@ fn draw_mixer_row(
     // clicks. (It is registered before the strip's knobs too, below.)
     if let Some(DragPayload::RouteConnection { source_track_id }) = &*dragging {
         let dropped_here = frame.pointer_released
+            && track.kind.is_target()
             && *source_track_id != track.id
             && frame.pointer_pos.is_some_and(|p| row_rect.contains(p));
         if dropped_here && !frame.dragging_output_bus {
@@ -1868,6 +1920,7 @@ fn draw_mixer_row(
     // Right-click an empty connector on another track.
     if !already_selected
         && visual == EndpointVisual::Plain
+        && track.kind.is_target()
         && connector_route_menu(
             ui,
             frame,
@@ -1957,7 +2010,7 @@ const MASTER_CHART_HEIGHT: f32 = 40.0;
 /// its inner margin (8) plus half a `ui.separator()`'s spacing (3), so
 /// the inset separator line lands level with the effects pane's top
 /// line, which egui draws at that pane's very top edge.
-const MASTER_PANE_LINE_OFFSET: f32 = 8.0 + 3.0;
+pub(crate) const MASTER_PANE_LINE_OFFSET: f32 = 8.0 + 3.0;
 
 /// The Master loudness chart under the knob row, as wide as the two knobs and the connector
 /// together; a click on it cycles its mode (the widget's own). Returns whether it was clicked.

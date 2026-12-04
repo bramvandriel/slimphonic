@@ -705,7 +705,10 @@ fn empty_press(
     // A run a missed release left behind must not stamp later.
     ui.memory_mut(|m| m.data.remove::<crate::span_edit::PaintRun>(run_id));
     if row.tool != crate::ui::widgets::EditTool::Paint {
-        row.select_box.press(ui.ctx(), pos);
+        // The rubber band selects song rows; the strip's lanes start none.
+        if !track.kind.is_outside_mix() {
+            row.select_box.press(ui.ctx(), pos);
+        }
         return;
     }
     let Some(loaded) = stampable(track.lane_clip_kind(), can_place_new_clip(track, row), row)

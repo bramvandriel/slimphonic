@@ -25,6 +25,22 @@ impl LaneOwner {
         }
     }
 
+    /// Whether this is a Reference track's lane (`Some(true)`, the pinned strip) or another
+    /// track's (`Some(false)`); `None` for an owner that is no track.
+    pub(crate) fn in_reference_strip(&self, tracks: &[Track]) -> Option<bool> {
+        let track = tracks.get(self.track_idx()?)?;
+        Some(track.kind.is_outside_mix())
+    }
+
+    /// Whether a drag from `self` to `other` would cross between the reference strip and the
+    /// song's rows: a clip never does (a reference's clips move within the strip only).
+    pub(crate) fn crosses_strip(&self, other: &LaneOwner, tracks: &[Track]) -> bool {
+        matches!(
+            (self.in_reference_strip(tracks), other.in_reference_strip(tracks)),
+            (Some(a), Some(b)) if a != b
+        )
+    }
+
     /// The one rule for drags: a placed clip may move between owners of the same kind
     /// (track to track) but never between a track and a MIDI clip's lane, nor between two
     /// MIDI-clip lanes (their beats are clip-relative to different clips); the tempo row

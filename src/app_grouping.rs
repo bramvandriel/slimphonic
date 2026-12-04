@@ -249,6 +249,17 @@ impl SlimphonicApp {
     /// reason in the status bar unless every one is top level and not a
     /// Group. Returns the Group's id.
     pub(crate) fn group_tracks(&mut self, ids: &[u64]) -> Option<u64> {
+        // A reference stays in its strip: it is never a group's member.
+        let ids: Vec<u64> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.tracks
+                    .iter()
+                    .any(|t| t.id == *id && !t.kind.is_outside_mix())
+            })
+            .collect();
+        let ids = ids.as_slice();
         if ids.is_empty() {
             return None;
         }

@@ -197,6 +197,21 @@ conversation, not ad hoc descriptions like "the left panel":
   means, per `draw_track_name_button`), mute/solo (not on Automation),
   then the timeline lane. Deliberately not called "Sequencer." Mute and Solo only toggle: they
   never change which track is selected.
+  **The reference strip.** Reference tracks (`TrackKind::is_outside_mix`) are not drawn among the
+  song's rows, wherever they sit in `tracks`: `track_layout::compute` gives every row a `Segment`
+  (Main or Reference) by kind and a y within it, and `content_height` (the add row, the drop zones)
+  is the Main stack's. They are drawn by the same row functions (`segment_rows::draw_segment_rows`)
+  in a `Panel::bottom("tracks_reference_strip")` pinned at the pane's floor, below the scrollbar
+  footer and above the effects pane, sharing the timeline's horizontal scroll and zoom, the lanes'
+  left edge of last frame (`lanes_left`) and every overlay a row paints (playhead, loop range,
+  grid); its floor is padded by `mixer::MASTER_PANE_LINE_OFFSET` so the Mixer's strip lines up row
+  for row. No row limit: it grows by a row per reference, and only Collapsed and Standard exist for
+  such a row (a stored Expanded reads as Standard; `draw_height_buttons` is called with
+  `can_grow = false`). A reference skips, by its kind, the row drag (`start_track_drag` only
+  selects), Shift ranges (`click_track` ranges within one stack), the rubber band (`empty_press`
+  starts none; the band's rows are the Main stack's), grouping (`group_tracks`) and clips crossing
+  between the stacks (`LaneOwner::crosses_strip`, read by the row drop target and `move_placed_clip`);
+  clips move within the strip as on any Samples lane. Selecting one shows its effect chain.
   A **sample clip** on a Sample or Recording lane carries its handles
   (`ui/tracks/fade_handles.rs`; the data is on the instance, the fades the
   lane draws come from `clip_mix::resolve_clips`, the same call the engine plays):
@@ -426,6 +441,12 @@ conversation, not ad hoc descriptions like "the left panel":
   ropes (`MixerFrame::needles`); no connector has an arc. A selected track also draws its
   incoming ropes thinner (`INCOMING_ROPE_WIDTH_SCALE`, tip a quarter thinner again) landing on
   its IN, and its outgoing ropes with a 30 % thicker base (`RopeTaper`).
+  **The reference strip** (`ui/mixer/reference_strip.rs`): Reference tracks' rows are drawn by the same
+  `draw_mixer_row` in a `Panel::bottom("mixer_reference_strip")` directly above the Master pane
+  (added after it), row for row level with the Tracks pane's strip. A reference row has Pan and Gain
+  knobs (the input stage, hover "Pan" / "Gain"), an OUT jack and no IN (`ConnectorLook::fixed_out_only`:
+  nothing is cabled into it and no drag pulls from OUT); its computed cable to Master is always drawn
+  (`draw_reference_ropes`; no pluck handle, no eraser, no gain disc, dimmed like any gain-0 cable).
   A knob currently targeted by an Automation track has a ring around it
   (`plans/D.Automation.md` section 5).
 - **MIDI and audio effects** (`TopBottomPanel::bottom`, id `"bottom_panel"`,

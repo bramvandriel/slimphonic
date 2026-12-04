@@ -369,12 +369,13 @@ fn name_pill(
 fn name_drag(
     i: usize,
     track_id: u64,
+    kind: crate::TrackKind,
     response: egui::Response,
     row: &mut RowCtx<'_>,
 ) -> egui::Response {
     let response = response.interact(egui::Sense::drag());
     if response.drag_started_by(egui::PointerButton::Primary) {
-        start_track_drag(i, track_id, row);
+        start_track_drag(i, track_id, kind, row);
     }
     response
 }
@@ -793,7 +794,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 .map(|hover| (hover, track.is_frozen_stale())),
             None,
         );
-        let name_response = name_drag(i, track.id, name_response, row);
+        let name_response = name_drag(i, track.id, track.kind, name_response, row);
         // Same select-then-open shape as every other
         // track kind's name button, via the shared
         // `select_or_open` helper -- a double-click
@@ -909,7 +910,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 .map(|hover| (hover, track.is_frozen_stale())),
             None,
         );
-        let name_response = name_drag(i, track.id, name_response, row);
+        let name_response = name_drag(i, track.id, track.kind, name_response, row);
         let input_popup_id = egui::Id::new(("input_dialog_popup", track.id));
         // Same select-then-open shape as every other
         // track kind's name button, via the shared
@@ -1061,7 +1062,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 .map(|hover| (hover, track.is_frozen_stale())),
             instrument_trouble(track),
         );
-        let name_response = name_drag(i, track.id, name_response, row);
+        let name_response = name_drag(i, track.id, track.kind, name_response, row);
         // An empty Instrument track's name button picks a
         // plugin through a combo-box-style popup.
         let is_empty_instrument = track.kind == crate::TrackKind::Instrument

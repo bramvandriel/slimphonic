@@ -1,0 +1,418 @@
+//! The Reference tracks' pinned strip in the Tracks pane (plan `20261203.ReferenceTrack`, K2a):
+//! rows by kind wherever they sit in the track list, the same scroll and zoom as the list, the
+//! heights, and what skips a reference.
+
+use super::*;
+use crate::track_selection::ClickMods;
+
+/// A WAV removed again when the test ends, passing or not.
+struct Wav(std::path::PathBuf);
+
+impl Drop for Wav {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A song of `[Samples, Reference, Samples]` plus `extra` more references at the end, each
+/// Samples and Reference lane holding a clip at beat 1; laid out, nothing selected.
+fn song(extra: usize) -> (SlimphonicApp, egui::Context, Wav) {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let wav = Wav(temp_wav(&format!("reference_strip_{n}"), 44100, 44100));
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let kinds = [
+        InstrumentKind::Sample,
+        InstrumentKind::Reference,
+        InstrumentKind::Sample,
+    ]
+    .into_iter()
+    .chain(std::iter::repeat_n(InstrumentKind::Reference, extra));
+    for kind in kinds {
+        let idx = app.add_track(kind);
+        app.create_sample_instance(idx, &wav.0, 1.0);
+    }
+    app.selection = crate::Selection::None;
+    app.refresh_track_layout();
+    (app, crate::fonts::context(), wav)
+}
+
+fn ids(app: &SlimphonicApp) -> Vec<u64> {
+    app.tracks.iter().map(|t| t.id).collect()
+}
+
+/// Presses in the header gutter of `row`, drags 30 px up and lets go: whether the drag was
+/// ever a track reorder.
+fn gutter_drag_reorders(app: &mut SlimphonicApp, ctx: &egui::Context, row: egui::Rect) -> bool {
+    let press = egui::pos2(row.left() + 3.0, row.center().y);
+    let release = press - egui::vec2(0.0, 30.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame_at(
+        app,
+        ctx,
+        200.0,
+        vec![egui::Event::PointerMoved(press), button(press, true)],
+    );
+    let mut reordered = false;
+    for step in 1..=10 {
+        let pos = press + (release - press) * (step as f32 / 10.0);
+        frame_at(
+            app,
+            ctx,
+            200.0 + step as f64 * 0.05,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        reordered |= matches!(app.dragging, Some(DragPayload::TrackReorder { .. }));
+    }
+    frame_at(app, ctx, 201.0, vec![button(release, false)]);
+    app.dragging = None;
+    reordered
+}
+
+#[test]
+fn rows_and_the_strip_follow_each_tracks_kind_wherever_it_sits() {
+    let (mut app, ctx, _wav) = song(0);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    assert_eq!(
+        probe.rows.len(),
+        2,
+        "the two Samples rows scroll with the list"
+    );
+    assert_eq!(
+        probe.reference_rows.len(),
+        1,
+        "the reference sits in the strip"
+    );
+    let (strip, list) = (probe.reference_rows[0].0, probe.rows[1].0);
+    assert!(
+        strip.top() > list.bottom(),
+        "the strip is below the list's rows"
+    );
+    assert!(strip.bottom() <= 700.0, "inside the pane");
+}
+
+#[test]
+fn reference_rows_stay_put_while_tracks_scrolls() {
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    for _ in 0..30 {
+        app.add_track(InstrumentKind::Bus);
+    }
+    app.add_track(InstrumentKind::Reference);
+    app.selection = crate::Selection::None;
+    let ctx = crate::fonts::context();
+    let before = layout_at(&mut app, &ctx, 1200.0);
+    let over_the_list = egui::pos2(before.split_x + 100.0, before.ruler.bottom() + 40.0);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -300.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    };
+    frame(
+        &mut app,
+        &ctx,
+        vec![egui::Event::PointerMoved(over_the_list), wheel],
+    );
+    for _ in 0..3 {
+        frame(&mut app, &ctx, Vec::new());
+    }
+    let after = TracksLayoutProbe::last(&ctx);
+    assert!(app.tracks_view.tracks_scroll_y > 0.0, "the list scrolled");
+    assert!(after.ruler.top() < before.ruler.top(), "its rows moved up");
+    assert_eq!(
+        after.reference_rows, before.reference_rows,
+        "the strip did not"
+    );
+}
+
+#[test]
+fn the_strip_grows_with_every_reference() {
+    let mut tops = Vec::new();
+    for extra in 0..4 {
+        let (mut app, ctx, _wav) = song(extra);
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        assert_eq!(probe.reference_rows.len(), 1 + extra);
+        tops.push(probe.reference_rows[0].0.top());
+        // The rows stack in the strip, in track order, each as tall as the layout says.
+        for pair in probe.reference_rows.windows(2) {
+            assert!(pair[1].0.top() >= pair[0].0.bottom());
+        }
+    }
+    let step = 39.5;
+    for pair in tops.windows(2) {
+        assert_eq!(
+            pair[0] - pair[1],
+            step,
+            "each reference lifts the strip by a row"
+        );
+    }
+}
+
+#[test]
+fn the_add_row_and_drop_zones_sit_under_the_main_segment() {
+    let (mut with, ctx_with, _a) = song(2);
+    let mut without = SlimphonicApp::new(crate::fonts::context(), None, None);
+    for _ in 0..2 {
+        without.add_track(InstrumentKind::Sample);
+    }
+    let ctx = crate::fonts::context();
+    let (a, b) = (
+        layout_at(&mut with, &ctx_with, 1200.0),
+        layout_at(&mut without, &ctx, 1200.0),
+    );
+    assert_eq!(
+        a.add_slot, b.add_slot,
+        "the references take no room in the list"
+    );
+    assert_eq!(a.separator.top(), b.separator.top());
+}
+
+#[test]
+fn the_strip_shares_the_timelines_scroll_and_zoom() {
+    let (mut app, ctx, _wav) = song(0);
+    app.tracks_view.tracks_visible_bars = 2.0;
+    app.tracks_view.tracks_scroll_beats = 0.5;
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let view = view_of(&app);
+    let (main, strip) = (probe.rows[0].1, probe.reference_rows[0].1);
+    assert_eq!(main.x_range(), strip.x_range(), "one lane width");
+    assert_eq!(probe.split_x, strip.left());
+    for beat in [1.0, 2.5] {
+        assert_eq!(view.beat_to_x(main, beat), view.beat_to_x(strip, beat));
+    }
+    // The clip at beat 1 starts left of the lane's edge's neighbour in both: scrolled by 0.5.
+    assert!(view.beat_to_x(strip, 1.0) > strip.left());
+}
+
+#[test]
+fn a_reference_row_has_collapsed_and_normal_heights_only() {
+    let (mut app, ctx, _wav) = song(0);
+    let reference = app
+        .tracks
+        .iter()
+        .position(|t| t.kind.is_outside_mix())
+        .unwrap();
+    let (reference_id, song_id) = (app.tracks[reference].id, app.tracks[0].id);
+    app.tracks[reference].height.state = HeightState::Expanded;
+    app.tracks[0].height.state = HeightState::Expanded;
+    app.refresh_track_layout();
+    let standard = app.tracks_view.track_layout_config.standard_height;
+    let row = app.tracks_view.track_layout.row(reference).unwrap();
+    assert_eq!(row.height, standard, "a stored Expanded reads as normal");
+    assert!(app.tracks_view.track_layout.row(0).unwrap().height > standard);
+    // Both selected: the song row grows further, the reference shows only the minus.
+    app.click_track(0, ClickMods::Plain);
+    app.click_track(reference, ClickMods::Toggle);
+    layout_at(&mut app, &ctx, 1200.0);
+    let button = |id, step| -> Option<egui::Rect> {
+        ctx.data(|d| d.get_temp(egui::Id::new(("height_button_probe", id, step))))
+    };
+    assert!(button(reference_id, HeightStep::Smaller).is_some());
+    assert!(
+        button(reference_id, HeightStep::Larger).is_none(),
+        "no expanded height"
+    );
+    assert!(button(song_id, HeightStep::Smaller).is_some());
+    // The collapsed height is there for it, as for any row.
+    app.tracks[reference].height.state = HeightState::Collapsed;
+    app.refresh_track_layout();
+    let collapsed = app.tracks_view.track_layout.row(reference).unwrap();
+    assert_eq!(
+        collapsed.height,
+        app.tracks_view.track_layout_config.collapsed_height
+    );
+}
+
+#[test]
+fn row_drag_shift_range_rubber_band_and_grouping_skip_references() {
+    let (mut app, ctx, _wav) = song(0);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    // Row drag: a press and drag on a song row's header reorders; on the reference's it does not.
+    assert!(gutter_drag_reorders(&mut app, &ctx, probe.rows[1].0));
+    assert!(!gutter_drag_reorders(
+        &mut app,
+        &ctx,
+        probe.reference_rows[0].0
+    ));
+    // Rubber band: dragged from an empty song lane over the clips above it, it selects them;
+    // started on the strip's empty lane it starts nothing.
+    let view = view_of(&app);
+    let (list, strip) = (probe.rows[1].1, probe.reference_rows[0].1);
+    let at = |lane: egui::Rect, beat: f32| egui::pos2(view.beat_to_x(lane, beat), lane.center().y);
+    let top = probe.rows[0].1;
+    drag(&mut app, &ctx, at(list, 6.0), at(top, 0.2), 0.5);
+    assert!(
+        !app.clip_selection.is_empty(),
+        "the band from a song lane selects"
+    );
+    app.clip_selection.clear();
+    drag(&mut app, &ctx, at(strip, 6.0), at(top, 0.2), 0.5);
+    assert!(app.clip_selection.is_empty(), "the strip starts no band");
+    // Shift range: from the first song row to the second, across the reference between them.
+    app.tracks
+        .iter_mut()
+        .for_each(|t| t.height.state = HeightState::Standard);
+    let reference = app
+        .tracks
+        .iter()
+        .position(|t| t.kind.is_outside_mix())
+        .unwrap();
+    let songs: Vec<usize> = (0..app.tracks.len()).filter(|&i| i != reference).collect();
+    let (first, second) = (songs[0], songs[1]);
+    app.click_track(first, ClickMods::Plain);
+    app.click_track(second, ClickMods::Range);
+    let selected = app.selection.track_ids().to_vec();
+    assert!(
+        !selected.contains(&app.tracks[reference].id),
+        "the range runs through song rows"
+    );
+    assert_eq!(selected.len(), 2);
+    // A range from a song row to a reference is just the reference.
+    app.click_track(first, ClickMods::Plain);
+    app.click_track(reference, ClickMods::Range);
+    assert_eq!(app.selection.track_ids(), &[app.tracks[reference].id]);
+    // Grouping leaves the reference out of the group.
+    let all = ids(&app);
+    let group = app.group_tracks(&all).expect("the song rows group");
+    let at = |id: u64| app.tracks.iter().find(|t| t.id == id).unwrap();
+    assert_eq!(
+        at(all[reference]).parent_id,
+        None,
+        "the reference stays ungrouped"
+    );
+    assert_eq!(at(all[first]).parent_id, Some(group));
+    assert!(
+        app.group_tracks(&[all[reference]]).is_none(),
+        "a lone reference is no group"
+    );
+}
+
+#[test]
+fn a_clip_cannot_be_dragged_between_a_reference_and_a_song_track() {
+    let (mut app, ctx, _wav) = song(1);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let view = view_of(&app);
+    let list_lane = probe.rows[0].1;
+    let first_strip_lane = probe.reference_rows[0].1;
+    let second_strip_lane = probe.reference_rows[1].1;
+    let reference = app
+        .tracks
+        .iter()
+        .position(|t| t.kind.is_outside_mix())
+        .unwrap();
+    let beats = app.tracks[reference].sample_instances[0]
+        .length_beats(&app.sample_library, &app.played_map());
+    let on_clip =
+        |lane: egui::Rect| egui::pos2(view.beat_to_x(lane, 1.0 + beats / 2.0), lane.center().y);
+    let counts = |app: &SlimphonicApp| -> Vec<usize> {
+        app.tracks
+            .iter()
+            .map(|t| t.sample_instances.len())
+            .collect()
+    };
+    let before = counts(&app);
+    // Song row to the strip, and back: nothing moves.
+    drag(
+        &mut app,
+        &ctx,
+        on_clip(list_lane),
+        on_clip(first_strip_lane),
+        0.5,
+    );
+    assert_eq!(counts(&app), before);
+    drag(
+        &mut app,
+        &ctx,
+        on_clip(first_strip_lane),
+        on_clip(list_lane),
+        0.5,
+    );
+    assert_eq!(counts(&app), before);
+    // Within the strip a clip moves as on any Samples lane.
+    drag(
+        &mut app,
+        &ctx,
+        on_clip(first_strip_lane),
+        on_clip(second_strip_lane),
+        0.5,
+    );
+    let after = counts(&app);
+    let strip_total: usize = app
+        .tracks
+        .iter()
+        .zip(&after)
+        .filter(|(t, _)| t.kind.is_outside_mix())
+        .map(|(_, n)| n)
+        .sum();
+    assert_eq!(strip_total, 2, "both clips are still on the strip");
+    assert_ne!(after, before, "one moved to the other reference lane");
+}
+
+#[test]
+fn selecting_a_reference_shows_its_effect_chain() {
+    let (mut app, ctx, _wav) = song(0);
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let strip = probe.reference_rows[0].0;
+    let reference = app
+        .tracks
+        .iter()
+        .position(|t| t.kind.is_outside_mix())
+        .unwrap();
+    click(
+        &mut app,
+        &ctx,
+        egui::pos2(strip.left() + 3.0, strip.center().y),
+    );
+    assert_eq!(app.selection.track_ids(), &[app.tracks[reference].id]);
+    assert_eq!(
+        app.focus_track_idx(),
+        Some(reference),
+        "the chain pane follows the focus"
+    );
+}
+
+#[test]
+fn tracks_and_mixer_reference_rows_align() {
+    let (mut app, ctx, _wav) = song(2);
+    let (probe, mixer) = both_panes(&mut app, &ctx);
+    let strip: Vec<egui::Rect> = probe.reference_rows.iter().map(|(row, _)| *row).collect();
+    let pinned: Vec<egui::Rect> = app
+        .tracks
+        .iter()
+        .filter(|t| t.kind.is_outside_mix())
+        .map(|t| {
+            mixer
+                .iter()
+                .find(|(id, _)| *id == t.id)
+                .expect("a Mixer row")
+                .1
+        })
+        .collect();
+    assert_eq!(strip.len(), 3);
+    assert_eq!(pinned.len(), 3);
+    for (tracks, mixer) in strip.iter().zip(&pinned) {
+        assert_eq!(tracks.height(), mixer.height());
+        // In the app both strips end level with the effects pane's top line: the Tracks strip
+        // pads its floor by what Master's pane sticks out, the Mixer's sits on Master. This
+        // frame has no effects pane, and the harness's root panel leaves its margin under the
+        // Tracks pane but not under the side panel: that is the whole difference.
+        let root_margin = egui::Frame::central_panel(&ctx.global_style())
+            .inner_margin
+            .bottom;
+        assert_eq!(
+            tracks.top() - mixer.top(),
+            crate::ui::effects_ui::effects_pane_height(&ctx) - f32::from(root_margin),
+            "level with the Tracks pane's row"
+        );
+    }
+    // The Mixer's main rows are still the scrolling list's.
+    for t in app.tracks.iter().filter(|t| !t.kind.is_outside_mix()) {
+        let row = mixer.iter().find(|(id, _)| *id == t.id).unwrap().1;
+        assert!(row.top() < pinned[0].top());
+    }
+}

@@ -8,6 +8,11 @@
 //! Rows stack top to bottom in track order, each followed by the config's
 //! spacing; a Hidden row takes no space at all. With every track at
 //! Standard this is exactly the old fixed pitch, `i * (38 + 1.5)`.
+//!
+//! Every row belongs to a [`Segment`] by its kind and stacks from the top of that segment:
+//! the song's rows scroll, a Reference track's rows are pinned below them (Tracks) or above
+//! Master (Mixer). A reference may sit anywhere in the track list; where it is drawn follows
+//! its kind.
 
 use crate::settings::TrackLayoutConfig;
 use crate::track_hierarchy::{self, HierarchyNode};
@@ -49,8 +54,21 @@ impl Default for TrackHeight {
     }
 }
 
+/// Which stack a row belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Segment {
+    /// The song's tracks, in the scrolling list.
+    Main,
+    /// Reference tracks (`TrackKind::is_outside_mix`), in the pinned strip.
+    Reference,
+}
+
 /// What the layout needs to know about one track beyond its hierarchy.
 pub(crate) trait LayoutNode: HierarchyNode {
+    /// Whether this track is drawn in the pinned reference strip.
+    fn outside_mix(&self) -> bool {
+        self.node_kind().is_outside_mix()
+    }
     fn height(&self) -> TrackHeight;
     /// Whether this track is folded: its descendants (a Group's members, a
     /// track's Linked Automation Tracks) collapse.
@@ -75,6 +93,8 @@ impl LayoutNode for crate::Track {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct RowLayout {
     pub(crate) id: u64,
+    /// The stack the row sits in; `y` counts from the top of that stack.
+    pub(crate) segment: Segment,
     /// The state the row is drawn in (`effective_state`), which can
     /// differ from the track's own: folded away, or following its parent.
     pub(crate) state: HeightState,
@@ -114,6 +134,7 @@ impl RowLayout {
 pub(crate) struct TrackLayout {
     rows: Vec<RowLayout>,
     content_height: f32,
+    reference_height: f32,
 }
 
 impl TrackLayout {
@@ -127,10 +148,16 @@ impl TrackLayout {
         self.rows.get(index)
     }
 
-    /// The stack's height: every visible row plus the spacing after it,
-    /// so whatever follows the rows starts here.
+    /// The main stack's height: every visible row plus the spacing after it,
+    /// so whatever follows the rows (the add row, the drop zones) starts here.
     pub(crate) fn content_height(&self) -> f32 {
         self.content_height
+    }
+
+    /// The pinned reference strip's height, built like [`Self::content_height`]; 0 with no
+    /// reference, and then no strip is drawn.
+    pub(crate) fn reference_height(&self) -> f32 {
+        self.reference_height
     }
 
     /// Whether this layout was computed for exactly these tracks, in this
@@ -186,7 +213,11 @@ fn folded_away<T: LayoutNode>(nodes: &[T], id: u64) -> bool {
 /// Collapsed when a folded track holds it (unless Hidden). Every kind
 /// takes every state.
 pub(crate) fn effective_state<T: LayoutNode>(nodes: &[T], index: usize) -> HeightState {
-    let state = nodes[height_source(nodes, index)].height().state;
+    let mut state = nodes[height_source(nodes, index)].height().state;
+    // A reference row has the collapsed and the normal height only.
+    if state == HeightState::Expanded && nodes[index].outside_mix() {
+        state = HeightState::Standard;
+    }
     if state != HeightState::Hidden && folded_away(nodes, nodes[index].node_id()) {
         HeightState::Collapsed
     } else {
@@ -227,10 +258,20 @@ pub(crate) fn shows_clip_content(height: f32, config: &TrackLayoutConfig) -> boo
 
 /// The one layout pass: every track's row, stacked in track order.
 pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) -> TrackLayout {
-    let mut y = 0.0_f32;
+    let mut main_y = 0.0_f32;
+    let mut reference_y = 0.0_f32;
     let mut rows: Vec<RowLayout> = (0..nodes.len())
         .map(|index| {
             let node = &nodes[index];
+            let segment = if node.outside_mix() {
+                Segment::Reference
+            } else {
+                Segment::Main
+            };
+            let y = match segment {
+                Segment::Main => &mut main_y,
+                Segment::Reference => &mut reference_y,
+            };
             let state = effective_state(nodes, index);
             let multiple = nodes[height_source(nodes, index)]
                 .height()
@@ -238,20 +279,21 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
             let height = height_px(state, multiple, config);
             let click = if state == HeightState::Collapsed {
                 let band = height.max(config.collapsed_click_height);
-                let centre = y + height / 2.0;
+                let centre = *y + height / 2.0;
                 egui::Rangef::new(centre - band / 2.0, centre + band / 2.0)
             } else {
-                egui::Rangef::new(y, y + height)
+                egui::Rangef::new(*y, *y + height)
             };
             let row = RowLayout {
                 id: node.node_id(),
+                segment,
                 state,
-                y,
+                y: *y,
                 height,
                 click,
             };
             if state != HeightState::Hidden {
-                y += height + config.track_spacing;
+                *y += height + config.track_spacing;
             }
             row
         })
@@ -259,7 +301,8 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
     clip_collapsed_bands(&mut rows);
     TrackLayout {
         rows,
-        content_height: y,
+        content_height: main_y,
+        reference_height: reference_y,
     }
 }
 
@@ -269,7 +312,16 @@ pub(crate) fn compute<T: LayoutNode>(nodes: &[T], config: &TrackLayoutConfig) ->
 /// the space (and still contain their own line). Against a taller row the
 /// band deliberately wins its edge.
 fn clip_collapsed_bands(rows: &mut [RowLayout]) {
-    let visible: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].visible()).collect();
+    for segment in [Segment::Main, Segment::Reference] {
+        clip_collapsed_bands_in(rows, segment);
+    }
+}
+
+/// [`clip_collapsed_bands`] for one stack: rows of two stacks are never neighbours.
+fn clip_collapsed_bands_in(rows: &mut [RowLayout], segment: Segment) {
+    let visible: Vec<usize> = (0..rows.len())
+        .filter(|&i| rows[i].visible() && rows[i].segment == segment)
+        .collect();
     for (at, &i) in visible.iter().enumerate() {
         if rows[i].state != HeightState::Collapsed {
             continue;
@@ -1082,5 +1134,128 @@ pub(crate) mod tests {
         let mut empty = vec![row(1, TrackKind::Group, None)];
         empty[0].folded = true;
         assert!(differs_from_all_standard(&empty));
+    }
+
+    /// Song rows around two references: Instrument 1, Reference 2, Bus 3, Reference 4.
+    fn with_references() -> Vec<Row> {
+        vec![
+            row(1, TrackKind::Instrument, None),
+            row(2, TrackKind::Reference, None),
+            row(3, TrackKind::Bus, None),
+            row(4, TrackKind::Reference, None),
+        ]
+    }
+
+    #[test]
+    fn matches_and_row_work_for_a_reference_anywhere_in_tracks() {
+        let rows = with_references();
+        let layout = compute(&rows, &config());
+        assert!(layout.matches(&rows));
+        let mut reordered = rows.clone();
+        reordered.swap(1, 3);
+        assert!(
+            !layout.matches(&reordered),
+            "the order is part of the match"
+        );
+        for (index, expected) in [
+            Segment::Main,
+            Segment::Reference,
+            Segment::Main,
+            Segment::Reference,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = layout.row(index).expect("a row per track");
+            assert_eq!((row.id, row.segment), (rows[index].id, expected));
+        }
+        // Each stack counts from its own top, in track order.
+        let pitch = 38.0 + 1.5;
+        let ys: Vec<f32> = layout.rows().iter().map(|r| r.y).collect();
+        assert_eq!(ys, vec![0.0, 0.0, pitch, pitch]);
+    }
+
+    #[test]
+    fn a_song_without_a_reference_lays_out_exactly_as_before() {
+        let layout = compute(&six(), &config());
+        assert_eq!(layout.reference_height(), 0.0);
+        assert!(layout.rows().iter().all(|r| r.segment == Segment::Main));
+        for (i, row) in layout.rows().iter().enumerate() {
+            assert_eq!(row.y, i as f32 * (38.0 + 1.5));
+        }
+        // A reference changes nothing for the rows around it.
+        let mut with = six();
+        with.insert(2, row(40, TrackKind::Reference, None));
+        let with = compute(&with, &config());
+        let song: Vec<&RowLayout> = with.rows().iter().filter(|r| r.id != 40).collect();
+        for (a, b) in song.iter().zip(layout.rows()) {
+            assert_eq!(
+                (a.y, a.height, a.click, a.state),
+                (b.y, b.height, b.click, b.state)
+            );
+        }
+        assert_eq!(with.content_height(), layout.content_height());
+    }
+
+    #[test]
+    fn the_strip_grows_with_every_reference_and_content_height_is_the_main_stacks() {
+        let mut rows = vec![row(1, TrackKind::Instrument, None)];
+        for n in 0..5 {
+            let layout = compute(&rows, &config());
+            assert_eq!(layout.reference_height(), n as f32 * (38.0 + 1.5));
+            assert_eq!(
+                layout.content_height(),
+                38.0 + 1.5,
+                "the add row stays under the song"
+            );
+            rows.push(row(10 + n, TrackKind::Reference, None));
+        }
+    }
+
+    #[test]
+    fn a_reference_row_has_collapsed_and_normal_heights_only() {
+        let mut rows = with_references();
+        set(&mut rows, 2, Expanded);
+        set(&mut rows, 1, Expanded);
+        let layout = compute(&rows, &config());
+        assert_eq!(
+            layout.row(1).unwrap().state,
+            Standard,
+            "a stored Expanded reads as normal"
+        );
+        assert_eq!(layout.row(1).unwrap().height, 38.0);
+        assert_eq!(
+            layout.row(0).unwrap().state,
+            Expanded,
+            "a song row still grows"
+        );
+        set(&mut rows, 2, Collapsed);
+        let layout = compute(&rows, &config());
+        assert_eq!(layout.row(1).unwrap().height, config().collapsed_height);
+    }
+
+    #[test]
+    fn collapsed_click_bands_never_reach_across_the_two_stacks() {
+        let rows = vec![
+            Row {
+                height: TrackHeight {
+                    state: Collapsed,
+                    expanded_multiple: None,
+                },
+                ..row(1, TrackKind::Instrument, None)
+            },
+            Row {
+                height: TrackHeight {
+                    state: Collapsed,
+                    expanded_multiple: None,
+                },
+                ..row(2, TrackKind::Reference, None)
+            },
+        ];
+        let layout = compute(&rows, &config());
+        let (a, b) = (layout.row(0).unwrap(), layout.row(1).unwrap());
+        // Both start at their stack's top: neither band is cut at a midpoint to the other.
+        assert_eq!(a.click, b.click);
+        assert!(a.click.max - a.click.min >= config().collapsed_click_height - 0.01);
     }
 }

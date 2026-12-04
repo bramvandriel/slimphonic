@@ -29,7 +29,19 @@ pub(super) fn selection_click(ui: &egui::Ui, i: usize, row: &mut RowCtx<'_>) {
 /// alone. While dragging, an insertion line (or a Group header's
 /// highlight) shows where the tracks would land; they move on release
 /// (`SlimphonicApp::drop_tracks`), one undo step.
-pub(super) fn start_track_drag(i: usize, track_id: u64, row: &mut RowCtx<'_>) {
+pub(super) fn start_track_drag(
+    i: usize,
+    track_id: u64,
+    kind: crate::TrackKind,
+    row: &mut RowCtx<'_>,
+) {
+    // A reference sits in its own strip and is never reordered: the press only selects it.
+    if kind.is_outside_mix() {
+        if !row.selection.contains(track_id) {
+            row.actions.click_track_idx = Some((i, ClickMods::Plain));
+        }
+        return;
+    }
     *row.dragging = Some(DragPayload::TrackReorder { track_id });
     if !row.selection.contains(track_id) {
         row.actions.click_track_idx = Some((i, ClickMods::Plain));
@@ -97,6 +109,9 @@ pub(super) struct RowCtx<'a> {
     /// Whether the drag moves an existing placement (nearest-line snap)
     /// rather than placing a new one (left-biased).
     pub dragging_is_move: bool,
+    /// Where the dragged placement comes from: `Some(true)` the reference strip, `Some(false)`
+    /// a song row (`LaneOwner::in_reference_strip`). It lands on its own side only.
+    pub dragging_strip_side: Option<bool>,
     /// A drag of one placement of a selected set: the set, and the beats
     /// the pane worked out this frame that every member moves by.
     pub set_drag: Option<(&'a crate::app_clips::SetDragPlan, f32)>,
@@ -178,7 +193,7 @@ pub(super) fn draw_row_background(
     // also catches a drag that starts on a click-only widget above it,
     // which egui hands to the drag-sensing widget below.
     if bg_response.drag_started_by(egui::PointerButton::Primary) {
-        start_track_drag(i, track.id, row);
+        start_track_drag(i, track.id, track.kind, row);
     }
     if bg_response.hovered() && row.dragging.is_none() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
@@ -341,7 +356,7 @@ pub(super) fn draw_track_lane(
         }
         // A Bus's placeholder lane is header-side: a drag moves the track.
         if lane_response.drag_started_by(egui::PointerButton::Primary) {
-            start_track_drag(i, track.id, row);
+            start_track_drag(i, track.id, track.kind, row);
         }
         return lane_rect;
     }
@@ -868,6 +883,12 @@ pub(super) fn draw_row_drop_targets(
     };
     let target = row.dragging.as_ref().and_then(|payload| {
         if carried_effect == Some(true) {
+            return None;
+        }
+        if row
+            .dragging_strip_side
+            .is_some_and(|side| side != track_kind.is_outside_mix())
+        {
             return None;
         }
         // A set moves in time only, so any lane takes it.

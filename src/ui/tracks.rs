@@ -22,6 +22,7 @@ mod reorder;
 mod row;
 #[cfg(test)]
 mod ruler_tests;
+mod segment_rows;
 pub(crate) mod stretch_grips;
 mod tempo_row;
 mod track_menus;
@@ -119,6 +120,8 @@ pub(crate) struct TracksLayoutProbe {
     pub ruler: egui::Rect,
     /// `(row_rect, lane_rect)` per track.
     pub rows: Vec<(egui::Rect, egui::Rect)>,
+    /// The same for the pinned strip's rows.
+    pub reference_rows: Vec<(egui::Rect, egui::Rect)>,
     /// The tempo row's rect, while it shows.
     pub tempo_row: Option<egui::Rect>,
     pub add_slot: egui::Rect,
@@ -133,6 +136,7 @@ impl Default for TracksLayoutProbe {
             separator: egui::Rect::NOTHING,
             ruler: egui::Rect::NOTHING,
             rows: Vec::new(),
+            reference_rows: Vec::new(),
             tempo_row: None,
             add_slot: egui::Rect::NOTHING,
             footer: egui::Rect::NOTHING,
@@ -403,6 +407,10 @@ impl SlimphonicApp {
                 _ => 0.0,
             };
             let dragging_is_move = matches!(&self.dragging, Some(DragPayload::Instance { .. }));
+            let dragging_strip_side = match &self.dragging {
+                Some(DragPayload::Instance { source, .. }) => source.in_reference_strip(&self.tracks),
+                _ => None,
+            };
             // Every automatable parameter for an automation track's "connect"
             // picker, computed before the row loop borrows `self.tracks`.
             // `master_effects` is `None` only without an audio engine.
@@ -428,6 +436,138 @@ impl SlimphonicApp {
                 .iter()
                 .filter_map(|t| t.id.map(|id| (id, t.display_name.clone())))
                 .collect();
+
+            // The rows' context is built once, for the pinned strip and the scrolling rows alike.
+            // The lanes' left edge is last frame's (the ruler fixes it, further down).
+            let visuals = ui.visuals().clone();
+            let secondary_band = self.open_play_range_band();
+            let tempo_height = self.tempo_row_height();
+            let tempo_state = self.tempo_row_state();
+            let tempo_disabled = self.tempo_from_outside();
+            let select_box = crate::ui::SelectBox::new(ui.id().with("tracks_select_box"));
+            let lanes_left = self.tracks_view.lanes_left.unwrap_or(0.0);
+            let lane_axis =
+                egui::Rect::from_x_y_ranges(lanes_left..=ui.max_rect().right(), 0.0..=1.0);
+            let bound_input_picks = super::input_source_ui::bound_picks(&self.tracks);
+            // What each row draws as, from the selection and the
+            // hierarchy; drawing never reads the selection itself.
+            let row_visuals =
+                crate::track_selection::row_visuals(&self.tracks, &self.selection);
+            let midi_lanes = crate::track_hierarchy::midi_lane_ids(&self.tracks);
+            let mut row = RowCtx {
+                midi_lanes: &midi_lanes,
+                will_record_midi: &will_record_midi,
+                midi_takes: &self.takes.midi_takes,
+                view,
+                visuals: &visuals,
+                libs: &libs,
+                selection: &self.selection,
+                row_visuals: &row_visuals,
+                effective_snap,
+                loop_range: self.song_loop.active().map(|r| (r.start(), r.end())),
+                pattern_silenced: &pattern_silenced,
+                song_patterns: &song_patterns,
+                groovebox_play: self
+                    .groovebox_play
+                    .as_ref()
+                    .map(|p| (p.track_id, p.anchor)),
+                grid_division: self.grid_division,
+                meter,
+                total_bars,
+                beats_per_bar: beats_per_bar_val,
+                playhead_beats: self.playhead_beats,
+                playing: self.playing,
+                recording: self.recording,
+                ui_time: self.ui_time,
+                tempo_bpm: self.tempo_bpm,
+                pointer_pos,
+                pointer_released,
+                header_split_x: lanes_left,
+                dragging_clip_len,
+                dragging_grab_offset_beats,
+                dragging_is_move,
+                dragging_strip_side,
+                set_drag: set_drag_plan.as_ref().map(|plan| {
+                    let cursor_beat = pointer_pos
+                        .map(|p| view.x_to_beat(lane_axis, p.x))
+                        .unwrap_or(0.0);
+                    (plan, plan.delta(cursor_beat, snap_grid, effective_snap))
+                }),
+                mix_rate: self
+                    .audio
+                    .as_ref()
+                    .map_or(crate::clip_mix::FALLBACK_RATE, |a| a.sample_rate),
+                declick_clip_edges: self.declick_clip_edges,
+                provisional_clips: &self.clip_audio.provisional,
+                clip_renders: &self.clip_audio.cache,
+                automation_target_params: &automation_target_params,
+                target_whys: &target_whys,
+                last_touched_target: last_touched_target.as_ref(),
+                recent_touch_targets: &recent_touch_targets,
+                input_sources: &self.input_sources,
+                input_gains: &self.input_state.gains,
+                input_level: &mut self.input_state.level,
+                bound_input_picks: &bound_input_picks,
+                input_offers: &input_offers,
+                instrument_plugins: &instrument_plugins,
+                dragged_plugin_kind,
+                active_takes: &self.takes.active_takes,
+                dragging: &mut self.dragging,
+                loaded_clip: &mut self.loaded_clip,
+                selected_instance: &mut self.clip_selection,
+                track_rename: &mut self.renames.track_rename,
+                track_rename_group: &mut self.renames.track_rename_group,
+                group_menus: &group_menus,
+                fold_members: &fold_members,
+                eraser_stroke,
+                eraser_click,
+                eraser_first_frame,
+                row_height: config.standard_height,
+                layout_config: config,
+                select_box,
+                tool,
+                actions: &mut actions,
+            };
+
+            // The Reference tracks' strip, pinned at the pane's floor below the footer: the same
+            // rows, scroll and zoom as the list above it. Added first, so it sits lowest.
+            // Its floor is padded by what Master's pane sticks out above the effects pane, so
+            // the Mixer's strip (directly above Master) and this one are level row for row.
+            let strip_height = self.tracks_view.track_layout.reference_height();
+            let strip_panel_height = strip_height + super::mixer::MASTER_PANE_LINE_OFFSET;
+            let mut strip_rows = segment_rows::SegmentRows::default();
+            let mut strip_rect = egui::Rect::NOTHING;
+            if strip_height > 0.0 {
+                strip_rect = egui::Panel::bottom("tracks_reference_strip")
+                    .exact_size(strip_panel_height)
+                    .frame(egui::Frame::new())
+                    .show_separator_line(false)
+                    .show_inside(ui, |ui| {
+                        ui.painter().hline(
+                            ui.max_rect().x_range(),
+                            ui.max_rect().top(),
+                            egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()),
+                        );
+                        let area = ui.max_rect();
+                        strip_rows = segment_rows::draw_segment_rows(
+                            ui,
+                            &mut self.tracks,
+                            &self.tracks_view.track_layout,
+                            crate::track_layout::Segment::Reference,
+                            area.min,
+                            area.width(),
+                            &mut row,
+                        );
+                        segment_rows::collapsed_band_clicks(
+                            ui,
+                            &self.tracks,
+                            std::mem::take(&mut strip_rows.collapsed_bands),
+                            &mut row,
+                        );
+                    })
+                    .response
+                    .rect;
+            }
 
             // A draggable indicator of where the view sits in the song.
             // Reserved as a bottom panel before the scroll area so it's pinned
@@ -478,21 +618,15 @@ impl SlimphonicApp {
             // which reach past the scroll area's content.
             let mut add_row_rect: Option<egui::Rect> = None;
             let mut ruler_rect = egui::Rect::NOTHING;
-            let select_box = crate::ui::SelectBox::new(ui.id().with("tracks_select_box"));
             // Every drawn row, for the box to find the tracks it spans.
             let mut box_rows: Vec<(u64, egui::Rect)> = Vec::new();
             let mut box_tempo_row: Option<egui::Rect> = None;
             #[cfg(test)]
             let mut layout_probe = TracksLayoutProbe::default();
-            let secondary_band = self.open_play_range_band();
-            let tempo_height = self.tempo_row_height();
-            let tempo_state = self.tempo_row_state();
-            let tempo_disabled = self.tempo_from_outside();
             let scroll_output =
                 egui::ScrollArea::vertical()
                     .id_salt("tracks_scroll")
                     .show(ui, |ui| {
-                        let visuals = ui.visuals().clone();
                         // The rows' own spacing, identical to the Mixer's, so
                         // the ruler and the add row sit where they always have.
                         ui.spacing_mut().item_spacing.y = config.track_spacing;
@@ -506,7 +640,7 @@ impl SlimphonicApp {
                                 egui::vec2(ui.available_width(), RULER_HEIGHT),
                                 egui::Sense::hover(),
                             );
-                            actions.ruler = draw_ruler(
+                            row.actions.ruler = draw_ruler(
                                 ui,
                                 ruler_rect,
                                 RulerCtx {
@@ -542,6 +676,7 @@ impl SlimphonicApp {
                             layout_probe.tempo_row = tempo_rect;
                         }
                         let split_x = ruler.left();
+                        row.header_split_x = split_x;
                         header_split_x = Some(split_x);
                         self.tracks_view.lanes_left = Some(split_x);
                         #[cfg(test)]
@@ -549,152 +684,27 @@ impl SlimphonicApp {
                             layout_probe.ruler = ruler;
                         }
 
-                        let bound_input_picks = super::input_source_ui::bound_picks(&self.tracks);
-                        // What each row draws as, from the selection and the
-                        // hierarchy; drawing never reads the selection itself.
-                        let row_visuals =
-                            crate::track_selection::row_visuals(&self.tracks, &self.selection);
-                        let midi_lanes = crate::track_hierarchy::midi_lane_ids(&self.tracks);
-                        let mut row = RowCtx {
-                            midi_lanes: &midi_lanes,
-                            will_record_midi: &will_record_midi,
-                            midi_takes: &self.takes.midi_takes,
-                            view,
-                            visuals: &visuals,
-                            libs: &libs,
-                            selection: &self.selection,
-                            row_visuals: &row_visuals,
-                            effective_snap,
-                            loop_range: self.song_loop.active().map(|r| (r.start(), r.end())),
-                            pattern_silenced: &pattern_silenced,
-                            song_patterns: &song_patterns,
-                            groovebox_play: self
-                                .groovebox_play
-                                .as_ref()
-                                .map(|p| (p.track_id, p.anchor)),
-                            grid_division: self.grid_division,
-                            meter,
-                            total_bars,
-                            beats_per_bar: beats_per_bar_val,
-                            playhead_beats: self.playhead_beats,
-                            playing: self.playing,
-                            recording: self.recording,
-                            ui_time: self.ui_time,
-                            tempo_bpm: self.tempo_bpm,
-                            pointer_pos,
-                            pointer_released,
-                            header_split_x: split_x,
-                            dragging_clip_len,
-                            dragging_grab_offset_beats,
-                            dragging_is_move,
-                            set_drag: set_drag_plan.as_ref().map(|plan| {
-                                let cursor_beat = pointer_pos
-                                    .map(|p| view.x_to_beat(ruler, p.x))
-                                    .unwrap_or(0.0);
-                                (plan, plan.delta(cursor_beat, snap_grid, effective_snap))
-                            }),
-                            mix_rate: self
-                                .audio
-                                .as_ref()
-                                .map_or(crate::clip_mix::FALLBACK_RATE, |a| a.sample_rate),
-                            declick_clip_edges: self.declick_clip_edges,
-                            provisional_clips: &self.clip_audio.provisional,
-                            clip_renders: &self.clip_audio.cache,
-                            automation_target_params: &automation_target_params,
-                            target_whys: &target_whys,
-                            last_touched_target: last_touched_target.as_ref(),
-                            recent_touch_targets: &recent_touch_targets,
-                            input_sources: &self.input_sources,
-                            input_gains: &self.input_state.gains,
-                            input_level: &mut self.input_state.level,
-                            bound_input_picks: &bound_input_picks,
-                            input_offers: &input_offers,
-                            instrument_plugins: &instrument_plugins,
-                            dragged_plugin_kind,
-                            active_takes: &self.takes.active_takes,
-                            dragging: &mut self.dragging,
-                            loaded_clip: &mut self.loaded_clip,
-                            selected_instance: &mut self.clip_selection,
-                            track_rename: &mut self.renames.track_rename,
-                            track_rename_group: &mut self.renames.track_rename_group,
-                            group_menus: &group_menus,
-                            fold_members: &fold_members,
-                            eraser_stroke,
-                            eraser_click,
-                            eraser_first_frame,
-                            row_height: config.standard_height,
-                            layout_config: config,
-                            select_box,
-                            tool,
-                            actions: &mut actions,
-                        };
                         // Every row's place comes from the one layout pass the
                         // Mixer reads too (`track_layout`), stacked from just
-                        // below the ruler; only rows on screen are drawn.
+                        // below the ruler; only rows on screen are drawn. The
+                        // Reference tracks' rows are the pinned strip's.
                         let rows_origin = ui.cursor().min;
                         let rows_width = ui.available_width();
                         let on_screen = ui.clip_rect();
-                        // Every drawn-state row, on screen or not: the drop
-                        // indicator finds its slots among them.
-                        let mut row_rects: Vec<(u64, egui::Rect)> =
-                            Vec::with_capacity(self.tracks.len());
-                        // Collapsed rows' click bands, `(index, band)`.
-                        let mut collapsed_bands: Vec<(usize, egui::Rect)> = Vec::new();
-                        for (i, track) in self.tracks.iter_mut().enumerate() {
-                            let Some(layout) = self.tracks_view.track_layout.row(i).copied() else {
-                                continue;
-                            };
-                            if !layout.visible() {
-                                continue;
-                            }
-                            let rect = layout.rect(rows_origin, rows_width);
-                            row_rects.push((track.id, rect));
-                            // A row being renamed stays drawn, so its text
-                            // field keeps the focus while scrolled away.
-                            if !on_screen.intersects(rect) && !row.track_rename.is(&track.id) {
-                                continue;
-                            }
-                            row.row_height = rect.height();
-                            let builder = egui::UiBuilder::new()
-                                .id_salt(("track_row", track.id))
-                                .max_rect(rect);
-                            ui.scope_builder(builder, |ui| {
-                                let click = layout.click_rect(rows_origin, rows_width);
-                                if layout.state == HeightState::Collapsed {
-                                    // The ordinary row at 3 px: no header, and
-                                    // a lane that only paints. A click on it
-                                    // selects, a second one expands.
-                                    row::draw_row_background(ui, i, track, rect, rect, &mut row);
-                                    let _lane_rect =
-                                        row::draw_collapsed_lane(ui, track, rect, &mut row);
-                                    collapsed_bands.push((i, click));
-                                    #[cfg(test)]
-                                    layout_probe.rows.push((rect, _lane_rect));
-                                } else {
-                                    row::draw_row_background(ui, i, track, rect, click, &mut row);
-                                    let lane_rect =
-                                        row::draw_row_content(ui, i, track, rect, &mut row);
-                                    #[cfg(test)]
-                                    layout_probe.rows.push((rect, lane_rect));
-                                    row::draw_row_drop_targets(
-                                        ui, i, track.kind, track.id, rect, lane_rect, &mut row,
-                                    );
-                                    // Last, over the lane and its clips, so
-                                    // a hovered button wins its gestures.
-                                    if row.selection.contains(track.id) {
-                                        if let Some(step) = header::draw_height_buttons(
-                                            ui,
-                                            header::RowId::Track(track.id),
-                                            rect,
-                                            layout.state,
-                                            row.layout_config.standard_height,
-                                            true,
-                                        ) {
-                                            row.actions.height_step = Some((track.id, step));
-                                        }
-                                    }
-                                }
-                            });
+                        let drawn = segment_rows::draw_segment_rows(
+                            ui,
+                            &mut self.tracks,
+                            &self.tracks_view.track_layout,
+                            crate::track_layout::Segment::Main,
+                            rows_origin,
+                            rows_width,
+                            &mut row,
+                        );
+                        let row_rects = drawn.row_rects;
+                        #[cfg(test)]
+                        {
+                            layout_probe.rows = drawn.drawn;
+                            layout_probe.reference_rows = strip_rows.drawn;
                         }
                         box_tempo_row = tempo_rect;
                         if let Some(rect) = tempo_rect {
@@ -742,26 +752,12 @@ impl SlimphonicApp {
                         // however many of them were drawn.
                         let rows_end = rows_origin.y + self.tracks_view.track_layout.content_height();
                         ui.add_space((rows_end - ui.cursor().min.y).max(0.0));
-                        for (i, band) in collapsed_bands {
-                            if let Some(track) = self.tracks.get(i) {
-                                let selected = row.selection.contains(track.id);
-                                match row::collapsed_row_clicks(
-                                    ui,
-                                    header::RowId::Track(track.id),
-                                    track.name.as_str(),
-                                    band,
-                                    selected,
-                                ) {
-                                    Some(row::CollapsedClick::Expand) => {
-                                        row.actions.expand_collapsed = Some(track.id)
-                                    }
-                                    Some(row::CollapsedClick::Select(mods)) => {
-                                        row.actions.click_track_idx = Some((i, mods))
-                                    }
-                                    None => {}
-                                }
-                            }
-                        }
+                        segment_rows::collapsed_band_clicks(
+                            ui,
+                            &self.tracks,
+                            drawn.collapsed_bands,
+                            &mut row,
+                        );
                         // After the loop, which holds the tracks mutably;
                         // the gutter has nothing else in it to cover.
                         for (id, row_rect) in &row_rects {
@@ -780,11 +776,11 @@ impl SlimphonicApp {
                             ui,
                             &self.tracks,
                             &self.selection,
-                            self.dragging.as_ref(),
+                            row.dragging.as_ref(),
                             &row_rects,
                             (pointer_pos, pointer_released),
                             &config,
-                            &mut actions,
+                            row.actions,
                         );
 
                         // The "add track" slot sits right after the last track: no
@@ -819,24 +815,24 @@ impl SlimphonicApp {
                                 // empty track's name button's job.
                                 // not a pill: menu entry
                                 if ui.button("+ Instrument track").clicked() {
-                                    actions.new_track_slot =
+                                    row.actions.new_track_slot =
                                         Some(PickedInstrument::EmptyInstrument);
                                 }
                                 // not a pill: menu entry
                                 if ui.button("+ Samples track").clicked() {
-                                    actions.new_track_slot = Some(PickedInstrument::Sample);
+                                    row.actions.new_track_slot = Some(PickedInstrument::Sample);
                                 }
                                 // not a pill: menu entry
                                 if ui.button("+ Recording track").clicked() {
-                                    actions.new_track_slot = Some(PickedInstrument::Recording);
+                                    row.actions.new_track_slot = Some(PickedInstrument::Recording);
                                 }
                                 // not a pill: menu entry
                                 if ui.button("+ Automation track").clicked() {
-                                    actions.new_track_slot = Some(PickedInstrument::Automation);
+                                    row.actions.new_track_slot = Some(PickedInstrument::Automation);
                                 }
                                 // not a pill: menu entry
                                 if ui.button("+ Bus").clicked() {
-                                    actions.new_track_slot = Some(PickedInstrument::Bus);
+                                    row.actions.new_track_slot = Some(PickedInstrument::Bus);
                                 }
                                 if ui
                                     // not a pill: menu entry
@@ -846,7 +842,7 @@ impl SlimphonicApp {
                                     )
                                     .clicked()
                                 {
-                                    actions.new_track_slot = Some(PickedInstrument::Group);
+                                    row.actions.new_track_slot = Some(PickedInstrument::Group);
                                 }
                                 if ui
                                     // not a pill: menu entry
@@ -856,7 +852,7 @@ impl SlimphonicApp {
                                     )
                                     .clicked()
                                 {
-                                    actions.new_track_slot = Some(PickedInstrument::Reference);
+                                    row.actions.new_track_slot = Some(PickedInstrument::Reference);
                                 }
                             });
                         });
@@ -883,7 +879,7 @@ impl SlimphonicApp {
                                 snap: self.snap_enabled,
                                 grid: snap_grid,
                             },
-                            &mut actions,
+                            row.actions,
                         );
                         box_rows = row_rects;
                     });
@@ -963,6 +959,16 @@ impl SlimphonicApp {
                 );
                 ui.painter()
                     .rect_filled(separator, 0.0, theme::palette().tracks_separator);
+                if strip_rect.is_positive() {
+                    let strip_separator = tracks_separator_rect(
+                        split_x,
+                        strip_rect.y_range(),
+                        TRACKS_SEPARATOR_WIDTH,
+                        ctx.pixels_per_point(),
+                    );
+                    ui.painter()
+                        .rect_filled(strip_separator, 0.0, theme::palette().tracks_separator);
+                }
                 #[cfg(test)]
                 {
                     layout_probe.split_x = split_x;

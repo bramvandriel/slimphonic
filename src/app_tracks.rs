@@ -508,7 +508,13 @@ impl SlimphonicApp {
     pub(crate) fn click_track(&mut self, idx: usize, mods: crate::track_selection::ClickMods) {
         self.clip_selection.clear();
         if let Some(track) = self.tracks.get(idx) {
-            let order = self.track_order();
+            // A Shift range runs through one stack: the song's rows or the reference strip.
+            let order: Vec<u64> = self
+                .tracks
+                .iter()
+                .filter(|t| t.kind.is_outside_mix() == track.kind.is_outside_mix())
+                .map(|t| t.id)
+                .collect();
             self.selection = self.selection.click(track.id, mods, &order);
         }
     }
