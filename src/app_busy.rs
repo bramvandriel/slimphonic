@@ -45,7 +45,7 @@ impl SlimphonicApp {
             },
             BusyJob::SaveAs(dir, samples) => {
                 let before = std::mem::replace(&mut self.save.samples, samples);
-                let saved = self.save_project_as(dir);
+                let saved = self.save_project_as(dir.clone());
                 if saved.is_err() {
                     self.save.samples = before;
                 }
@@ -53,7 +53,9 @@ impl SlimphonicApp {
                 match saved {
                     Ok(_) if started => self.start_blank_project(),
                     Ok(issues) => self.post_save_result(issues),
-                    Err(e) => self.status.error(format!("Save failed: {e}")),
+                    Err(e) => self
+                        .status
+                        .error(format!("Save failed in {}: {e}", dir.display())),
                 }
             }
             BusyJob::Revert(version) => {

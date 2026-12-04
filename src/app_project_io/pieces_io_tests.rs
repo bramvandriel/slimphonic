@@ -675,24 +675,6 @@ fn a_deleted_tracks_state_file_is_freed_by_clean_up() {
 }
 
 #[test]
-fn a_failed_save_as_leaves_deletes_still_tombstoned_on_the_next_save() {
-    crate::settings::with_temp_config_home(|| {
-        let rig = TestDir::new("save_as_fails");
-        let (mut app, ids) = three_buses(&rig);
-        app.delete_tracks(&[ids[1]], false);
-        // A folder that cannot be made: its parent is a file.
-        let file = rig.join("a-file");
-        std::fs::write(&file, b"x").unwrap();
-        assert!(app.save_project_as(file.join("inside")).is_err());
-
-        app.save_project(SaveTier::Manual).expect("save back");
-
-        let sound = rig.join(pieces::sound_file(ids[1]));
-        assert!(pieces::is_tombstone(&std::fs::read(&sound).unwrap()));
-    });
-}
-
-#[test]
 fn a_revert_that_fails_half_way_leaves_no_stale_write_cache() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("revert_fails");

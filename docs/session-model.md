@@ -2091,7 +2091,7 @@ never-saved project has a hidden folder, `settings::unsaved_root()/<yyyymmdd-hhm
 write into it (finished takes and bakes in `samples/`, the autosave), so a
 blank app leaves nothing. `ProjectHome::saved()` is the user's folder (Export, Samples tab,
 Open/Save As start), `dir()` either. Save As moves everything in except the versions made in the hidden folder (they go with it: the
-new song's Revert list starts empty) and deletes the hidden folder; Quit, New's and Open's Close on a never-saved project delete it
+new song's Revert list starts empty) and deletes the hidden folder once a save into the new folder has succeeded; Quit, New's and Open's Close on a never-saved project delete it
 (`discard_unsaved_home`). A crash or a kill leaves it: Open Recent lists every such
 folder holding a `project.json` as "Unsaved <date time>" after the saved ones (never
 remembered as a saved recent), and `SlimphonicApp::new` prunes those older than 30 days. The
@@ -2124,7 +2124,11 @@ as a `plugin_files::Gather`, whose `takes(path)` is the one predicate for the mo
 
 `all || path is under an owned folder`: `all` is the Collect choice; the owned folders are the
 one a Save As leaves (its `samples/`, takes and bakes go with it) and the download
-staging `project-downloads/`. Keep references applies only to the user's own files elsewhere.
+staging `project-downloads/`. A Save As that fails half way is not rolled back: the new folder is the
+home (new id and name, bookkeeping of what is on disk cleared, so the next save writes it all), the
+Status bar says "Save failed in <folder>: why", and the next save, automatic or Ctrl+S, finishes it.
+`SaveState::left` keeps the old home meanwhile (still an owned folder; a hidden one with its takes
+goes only after that save succeeds); the old saved folder is never touched. Keep references applies only to the user's own files elsewhere.
 
 | Tier | Choice | Gathers media | Frozen files | Recent list |
 |---|---|---|---|---|
