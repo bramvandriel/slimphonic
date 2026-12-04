@@ -2079,7 +2079,8 @@ fn mix_callback(
     // so the whole block (the workers included, which the join below waits for) sees one map.
     let installed = shared.tempo_map.refresh();
     let Some(map_guard) = shared.tempo_map.current() else {
-        // Cannot happen (only this thread locks it); the block is silent and counted.
+        // Cannot happen (only this thread locks it); the block is silent (a preview too) and
+        // counted.
         DropoutCounters::add(&dropouts.tempo_map_missed, 1);
         report_load(frame_count);
         return;

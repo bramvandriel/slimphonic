@@ -234,7 +234,8 @@ impl PreviewPlayer {
                 }
             }
         }
-        self.applied_gain.set(ramp.target());
+        // Where the ramp got to: a stream that ran dry mid-block continues from there.
+        self.applied_gain.set(ramp.value());
         if finished {
             self.finish(*generation);
         }
@@ -296,6 +297,31 @@ mod preview_player_tests {
         let (generation, _) = **player.source.current().unwrap();
         player.finish(generation);
         assert_eq!(render(&player)[0], 0.0, "its own finish stops it");
+    }
+
+    #[test]
+    fn a_stream_that_runs_dry_mid_block_leaves_no_gain_step() {
+        let player = player();
+        let stream = Arc::new(PreviewStream::new(4096));
+        player.play_stream(stream.clone());
+        stream.push(&[0.5; 128]);
+        render(&player);
+        player.set_gain_db(-24.0);
+        // 40 frames, then the ring is empty: the ramp stopped 40 steps into 64.
+        stream.push(&[0.5; 80]);
+        let mut out = vec![0.0f32; 64 * 2];
+        player.process_into(&mut out, 2);
+        let reached = out[2 * 39];
+        stream.push(&[0.5; 128]);
+        let mut next = vec![0.0f32; 64 * 2];
+        player.process_into(&mut next, 2);
+        let low = 0.5 * decibel::db_to_gain(-24.0);
+        let step = (0.5 - low) / 64.0;
+        assert!(
+            (next[0] - reached).abs() <= step * 1.01,
+            "{reached} then {}",
+            next[0]
+        );
     }
 
     #[test]

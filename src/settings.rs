@@ -2199,10 +2199,33 @@ mod tests {
                 "other settings don't clobber it"
             );
         });
-        assert!(
-            !include_str!("project.rs").contains("preview_gain"),
-            "the song never holds it"
-        );
+        // A song saved with a non-default gain holds no trace of it, and opening it leaves
+        // this machine's setting alone.
+        with_temp_config_home(|| {
+            let dir = test_tmp::TestDir::new("slim_preview_gain_song");
+            save_preview_gain_db(-13.5).unwrap();
+            let mut app = crate::SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+            assert_eq!(app.preview_decoder.gain_db, -13.5);
+            app.save_project_as(dir.join("song")).unwrap();
+            let mut files = vec![dir.join("song")];
+            while let Some(path) = files.pop() {
+                if path.is_dir() {
+                    files.extend(
+                        std::fs::read_dir(&path)
+                            .unwrap()
+                            .flatten()
+                            .map(|e| e.path()),
+                    );
+                } else if let Ok(text) = std::fs::read_to_string(&path) {
+                    assert!(!text.contains("preview_gain"), "{}", path.display());
+                }
+            }
+            save_preview_gain_db(-9.0).unwrap();
+            let mut fresh = crate::SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+            fresh.open_project(dir.join("song")).unwrap();
+            assert_eq!(fresh.preview_decoder.gain_db, -9.0);
+            assert_eq!(load_preview_gain_db(), -9.0);
+        });
     }
 
     #[test]
