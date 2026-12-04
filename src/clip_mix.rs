@@ -558,7 +558,9 @@ pub(crate) fn resolve_track(
 
 /// `resolve_track` with the source lengths from `source_secs(sample, ratio)`: normally
 /// `SampleLibraryClip::source_secs`, `None` for a file that cannot be read, whose clips
-/// then play and cover nothing. Trim and placement stay in the stretched timeline.
+/// then play and cover nothing. Trim and placement stay in the stretched timeline. A
+/// placement whose sample is not in the library (a waiting stub) is left out: it neither plays
+/// nor covers; `input_index` still counts `instances`.
 pub(crate) fn resolve_track_with(
     instances: &[crate::SampleClipInstance],
     library: &[crate::SampleLibraryClip],
@@ -567,9 +569,14 @@ pub(crate) fn resolve_track_with(
     declick: bool,
     source_secs: impl Fn(&crate::SampleLibraryClip, f64) -> Option<f64>,
 ) -> Vec<ResolvedClip> {
-    let inputs: Vec<ClipInput> = instances
+    let there = |inst: &crate::SampleClipInstance| library.iter().any(|c| c.id == inst.sample_id);
+    let kept: Vec<usize> = (0..instances.len())
+        .filter(|&k| there(&instances[k]))
+        .collect();
+    let inputs: Vec<ClipInput> = kept
         .iter()
-        .map(|inst| {
+        .map(|&k| {
+            let inst = &instances[k];
             let lib = library.iter().find(|c| c.id == inst.sample_id);
             // A `ToTempo` clip stretches by the tempo at its start, and its lengths are beats
             // at that tempo (`TempoMap::drawn_len_beats`).
@@ -590,7 +597,11 @@ pub(crate) fn resolve_track_with(
             }
         })
         .collect();
-    resolve_clips(&inputs, &MixSettings { map, rate, declick })
+    let mut resolved = resolve_clips(&inputs, &MixSettings { map, rate, declick });
+    for clip in &mut resolved {
+        clip.input_index = kept[clip.input_index];
+    }
+    resolved
 }
 
 #[cfg(test)]

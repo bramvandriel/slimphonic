@@ -65,7 +65,7 @@ fn a_state_path_that_leaves_the_project_is_refused_with_one_line() {
 #[test]
 fn a_midi_file_that_leaves_the_project_is_refused_with_one_line() {
     for (name, bad) in [("mid_up", "../x.mid"), ("mid_abs", "/etc/x.mid")] {
-        // Without its placement, which would add its own "no longer exists" line.
+        // Without its placement, which would add its own "wait for their clip" line.
         let (_dir, app) = opened_with(name, |j| {
             j["midi_library"][0]["midi_file"] = json!(bad);
             j["tracks"][0]["midi_instances"] = json!([]);
@@ -87,8 +87,18 @@ fn a_sample_path_with_dotdot_is_refused_in_the_library_and_on_an_instrument() {
             "gain_db": 0.0
         }]);
     });
-    assert_one_refusal(&status(&app), "../../x.wav");
-    assert!(app.sample_library.is_empty() && app.tracks[0].sample_instances.is_empty());
+    // The refusal, then the one summary line for the placement that now waits.
+    let text = status(&app);
+    assert!(
+        text.contains(REFUSED) && text.contains("../../x.wav"),
+        "{text}"
+    );
+    assert_eq!(text.matches("; ").count(), 1, "{text}");
+    assert!(
+        text.contains("1 clip placement(s) wait for their clip."),
+        "{text}"
+    );
+    assert!(app.sample_library.is_empty() && app.tracks[0].sample_instances.len() == 1);
     let (_dir, app) = opened_with("inst_up", |j| {
         j["tracks"][0]["instrument"]["sample_path"] = json!("../x.wav")
     });

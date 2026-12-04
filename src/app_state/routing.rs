@@ -8,10 +8,11 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::collab::resolve::{
-    label, resolve, Model, Reference, Resolved, ResolvedSlot, SlotView, TrackView, Unresolved,
+    label, resolve, ClipId, Model, Reference, Resolved, ResolvedSlot, SlotView, TrackView,
+    Unresolved,
 };
 use crate::effects::{EffectSlot, SlotInput};
-use crate::{RouteEdge, RouteTarget, SlimphonicApp};
+use crate::{ClipKind, RouteEdge, RouteTarget, SlimphonicApp};
 
 // How many times a view resolved on this thread (tests count them).
 #[cfg(test)]
@@ -37,6 +38,10 @@ pub(crate) struct RoutingView {
     names: Vec<(u64, String)>,
     /// Tracks the song's pieces say were deleted.
     removed: Vec<u64>,
+    /// The library's clips, the clips the song's pieces say were deleted, and every placement.
+    clips: Vec<ClipId>,
+    removed_clips: Vec<ClipId>,
+    placements: Vec<(RouteTarget, ClipId)>,
 }
 
 fn slot_view(slot: &EffectSlot, midi_chain: bool) -> SlotView {
@@ -52,9 +57,10 @@ impl RoutingView {
         &self.resolved
     }
 
-    /// The tracks the opened song marks as deleted; empty for a new song.
-    pub(crate) fn set_removed(&mut self, removed: Vec<u64>) {
+    /// The tracks and clips the opened song marks as deleted; empty for a new song.
+    pub(crate) fn set_removed(&mut self, removed: Vec<u64>, removed_clips: Vec<ClipId>) {
         self.removed = removed;
+        self.removed_clips = removed_clips;
     }
 
     /// The cables of track `id` that are in effect, in stored order; none for an unknown id.
@@ -72,6 +78,20 @@ impl RoutingView {
             .iter()
             .filter(move |u| u.owner == owner)
             .map(|u| (u, label(&self.model(), u)))
+    }
+
+    /// Every clip placements wait for, with the user's reason: what a stub is labelled with.
+    pub(crate) fn waiting_clips(&self) -> Vec<(ClipKind, u64, String)> {
+        let mut out: Vec<(ClipKind, u64, String)> = Vec::new();
+        for u in &self.resolved.unresolved {
+            let Reference::ClipPlacement(kind) = u.what else {
+                continue;
+            };
+            if !out.iter().any(|(k, id, _)| (*k, *id) == (kind, u.target)) {
+                out.push((kind, u.target, label(&self.model(), u)));
+            }
+        }
+        out
     }
 
     /// `owner`'s cut cables as (target id, reason), only those to `to` when given.
@@ -123,6 +143,7 @@ impl RoutingView {
     pub(crate) fn fresh(app: &SlimphonicApp) -> Resolved {
         let mut view = RoutingView {
             removed: app.routing.borrow().removed.clone(),
+            removed_clips: app.routing.borrow().removed_clips.clone(),
             ..Default::default()
         };
         view.gather(app);
@@ -138,6 +159,9 @@ impl RoutingView {
             fixed: &self.fixed,
             // Grouping still stores the member's cable to its Group; B6a2-6 turns this on.
             derive_member_cables: false,
+            clips: &self.clips,
+            removed_clips: &self.removed_clips,
+            placements: &self.placements,
         }
     }
 
@@ -185,6 +209,30 @@ impl RoutingView {
                     .extend(slots.iter().map(|s| slot_view(s, false)));
             });
         }
+        self.clips.clear();
+        self.clips
+            .extend(app.midi_library.iter().map(|c| (ClipKind::Midi, c.id)));
+        self.clips
+            .extend(app.sample_library.iter().map(|c| (ClipKind::Sample, c.id)));
+        self.clips.extend(
+            app.automation_library
+                .iter()
+                .map(|c| (ClipKind::Automation, c.id)),
+        );
+        self.placements.clear();
+        for t in tracks {
+            let owner = RouteTarget::Track(t.id);
+            let midi = t.midi_instances.iter().map(|i| (ClipKind::Midi, i.midi_id));
+            let sample = (t.sample_instances.iter()).map(|i| (ClipKind::Sample, i.sample_id));
+            let automation =
+                (t.automation_instances.iter()).map(|i| (ClipKind::Automation, i.clip_id));
+            self.placements
+                .extend(midi.chain(sample).chain(automation).map(|c| (owner, c)));
+        }
+        // The tempo row has no track: Master stands in for its owner.
+        let row = (app.tempo_row.instances.iter())
+            .map(|i| (RouteTarget::Master, (ClipKind::Automation, i.clip_id)));
+        self.placements.extend(row);
         // The edges the song computes: a take feeding its Input Bus and a hardware rope. Sorted
         // so the loop cut does not depend on the track order.
         self.fixed.clear();
@@ -218,6 +266,7 @@ impl RoutingView {
         self.fixed.hash(&mut h);
         self.names.hash(&mut h);
         self.removed.hash(&mut h);
+        (&self.clips, &self.removed_clips, &self.placements).hash(&mut h);
         h.finish()
     }
 }

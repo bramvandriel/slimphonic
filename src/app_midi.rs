@@ -742,6 +742,9 @@ impl SlimphonicApp {
     /// `from` is the placement (track id, instance id) the editor was
     /// opened from; the editor's ruler maps through it.
     pub(crate) fn open_midi_clip_piano_roll(&mut self, id: u64, from: Option<(u64, u64)>) {
+        if !self.clip_is_there(crate::ClipRef::Midi(id)) {
+            return;
+        }
         self.open_editor(EditorWindow::PianoRoll(id));
         if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == id) {
             c.editor_instance = from;

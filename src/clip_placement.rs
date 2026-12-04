@@ -34,6 +34,10 @@ pub(crate) enum PlacementLength {
     Pinned(f32),
 }
 
+/// What a placement that follows a clip that is not there spans: one 4/4 bar, so its stub
+/// can be seen, picked and moved (a MIDI placement uses the song's bar instead).
+pub(crate) const MISSING_CLIP_BEATS: f32 = 4.0;
+
 impl Placement {
     /// Feeds every field into `hasher`: a key over the placement for per-frame change checks.
     pub(crate) fn hash_into(&self, hasher: &mut impl std::hash::Hasher) {

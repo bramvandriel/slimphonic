@@ -1002,7 +1002,9 @@ impl SlimphonicApp {
         self.plugin_file_copies.clear();
         self.clear_frozen_state();
         self.clip_audio.clear();
-        self.routing.borrow_mut().set_removed(Vec::new());
+        self.routing
+            .borrow_mut()
+            .set_removed(Vec::new(), Vec::new());
     }
 
     /// Empties the Master effect chain: editors closed, the slots dropped
@@ -1098,6 +1100,7 @@ impl SlimphonicApp {
             project_id,
             live,
             removed,
+            removed_clips,
             warnings: read_warnings,
         } = song;
         // One instance for the whole load, flushed once at the end into
@@ -1110,7 +1113,9 @@ impl SlimphonicApp {
         let mut taken_ids = std::collections::HashSet::new();
 
         self.clear_previous_project();
-        self.routing.borrow_mut().set_removed(removed);
+        self.routing
+            .borrow_mut()
+            .set_removed(removed, removed_clips);
         let tracked = self.save.parked_samples.len();
         let old_dir = self.save.home.saved().map(std::path::Path::to_path_buf);
         let purged = self.purge_parked_samples();
@@ -1307,9 +1312,8 @@ impl SlimphonicApp {
             self.midi_library.push(clip);
         }
 
-        let mut refused_samples = Vec::new();
         for sld in project_file.sample_library {
-            // A refused entry is dropped with its placements, which stay silent.
+            // A refused entry is dropped; its placements stay and wait (`collab::resolve`).
             let Some(abs_path) = crate::load_safety::project_file_path(
                 &dir,
                 &sld.path,
@@ -1317,7 +1321,6 @@ impl SlimphonicApp {
                 &format!("sample {:?}", sld.name),
                 &mut warnings,
             ) else {
-                refused_samples.push(sld.id);
                 continue;
             };
             let color_override = color_from_data(sld.color, &sld.name, &mut warnings);
@@ -1732,19 +1735,11 @@ impl SlimphonicApp {
                 pending_input_reconnects.push(idx);
             }
 
-            // Each library (midi_library/sample_library/automation_library)
-            // finished loading above, before this track loop starts, so a
-            // by-id reference to one can be checked inline here; references
-            // to tracks wait below until every track exists.
+            // Each library finished loading above, before this track loop starts. A placement
+            // of a clip that is not there stays: it is drawn as a stub (`collab::resolve`).
+            // References to tracks wait below until every track exists.
             let events_before = audit.events;
             for mid in td.midi_instances {
-                if !self.midi_library.iter().any(|c| c.id == mid.midi_id) {
-                    warnings.push(format!(
-                        "track {}: a MIDI clip placement pointing at a clip that no longer exists was dropped",
-                        idx + 1
-                    ));
-                    continue;
-                }
                 let what = format!(
                     "track {}, MIDI clip {:?}",
                     idx + 1,
@@ -1768,16 +1763,6 @@ impl SlimphonicApp {
             let mut invalid_clip_fields = 0;
             let mut invalid_stretches = 0;
             for sd in td.sample_instances {
-                if refused_samples.contains(&sd.sample_id) {
-                    continue;
-                }
-                if !self.sample_library.iter().any(|c| c.id == sd.sample_id) {
-                    warnings.push(format!(
-                        "track {}: a sample clip placement pointing at a sample that no longer exists was dropped",
-                        idx + 1
-                    ));
-                    continue;
-                }
                 let what = format!(
                     "track {}, sample {:?}",
                     idx + 1,
@@ -1823,13 +1808,6 @@ impl SlimphonicApp {
                 ));
             }
             for ad in td.automation_instances {
-                if !self.automation_library.iter().any(|c| c.id == ad.clip_id) {
-                    warnings.push(format!(
-                        "track {}: an automation clip placement pointing at a clip that no longer exists was dropped",
-                        idx + 1
-                    ));
-                    continue;
-                }
                 let what = format!(
                     "track {}, automation clip {:?}",
                     idx + 1,
@@ -2061,11 +2039,13 @@ impl SlimphonicApp {
             .resolved()
             .unresolved
             .iter()
-            // A MIDI pick behind a cut cable is that cable again: counted once.
+            // A MIDI pick behind a cut cable is that cable again: counted once. Placements
+            // are counted below, once the tempo row is in.
             .filter(|u| {
                 !matches!(
                     (u.what, u.why),
-                    (Reference::Parent, _) | (Reference::MidiSource { .. }, Why::NotAllowed(_))
+                    (Reference::Parent | Reference::ClipPlacement(_), _)
+                        | (Reference::MidiSource { .. }, Why::NotAllowed(_))
                 )
             })
             .count();
@@ -2093,6 +2073,12 @@ impl SlimphonicApp {
         );
         self.drop_misplaced_automation(&mut warnings);
         self.drop_overlong_placements(&mut warnings, &mut audit);
+        let stubs = (self.routing_view().resolved().unresolved.iter())
+            .filter(|u| matches!(u.what, Reference::ClipPlacement(_)))
+            .count();
+        if stubs > 0 {
+            warnings.push(format!("{stubs} clip placement(s) wait for their clip."));
+        }
         self.pin_generated_instance_trims();
         self.refresh_frozen_audio();
         self.recompute_daw_mutes();
@@ -2126,8 +2112,8 @@ impl SlimphonicApp {
         Ok(())
     }
 
-    /// The tempo row's placements and height. A placement of a missing clip, or of a knob
-    /// clip, is dropped with a line: the row holds tempo and adjustment clips only.
+    /// The tempo row's placements and height. A placement of a knob clip is dropped with a
+    /// line: the row holds tempo and adjustment clips only.
     fn load_tempo_row(
         &mut self,
         data: Option<project::TempoRowData>,
@@ -2139,14 +2125,9 @@ impl SlimphonicApp {
         self.tempo_row.height = height_from_data(data.height);
         self.tempo_row.shown = data.shown;
         for ad in data.instances {
-            let Some(clip) = self.automation_library.iter().find(|c| c.id == ad.clip_id) else {
-                warnings.push(
-                    "tempo row: a placement pointing at a clip that no longer exists was dropped"
-                        .to_string(),
-                );
-                continue;
-            };
-            if !clip.fits(&LaneOwner::TempoRow) {
+            // A placement of a clip that is not there stays and waits for it.
+            let clip = self.automation_library.iter().find(|c| c.id == ad.clip_id);
+            if let Some(clip) = clip.filter(|c| !c.fits(&LaneOwner::TempoRow)) {
                 warnings.push(format!(
                     "tempo row: a knob clip ({:?}) cannot sit on the tempo row; its placement \
                      was dropped",
@@ -2154,7 +2135,7 @@ impl SlimphonicApp {
                 ));
                 continue;
             }
-            let what = format!("tempo row, clip {:?}", clip.name);
+            let what = format!("tempo row, clip {:?}", clip.map_or("", |c| c.name.as_str()));
             let Some(placement) = placement_from_data(ad.placement, warnings, audit, &what) else {
                 continue;
             };

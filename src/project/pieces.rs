@@ -1275,6 +1275,19 @@ pub fn removed_tracks(pieces: &Pieces) -> Vec<u64> {
     ids
 }
 
+/// The clips whose Clip piece is a tombstone: a placement naming one is "removed", not "waiting".
+pub fn removed_clips(pieces: &Pieces) -> Vec<(crate::ClipKind, u64)> {
+    let kind = |clip: &Clip| match clip.body {
+        ClipBody::Midi(_) => crate::ClipKind::Midi,
+        ClipBody::Sample(_) => crate::ClipKind::Sample,
+        ClipBody::Automation(_) => crate::ClipKind::Automation,
+    };
+    (pieces.clips.iter().chain(&pieces.song.tempo_clips))
+        .filter(|c| c.deleted)
+        .map(|c| (kind(c), c.id()))
+        .collect()
+}
+
 /// The Sound, Lane and Clip pieces that make up the song as it stands: a track counts when
 /// both its halves are there and neither is a tombstone. A save tombstones the ones that
 /// leave this set, so a piece that never joined (damaged, still arriving) is never touched.

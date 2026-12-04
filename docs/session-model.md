@@ -1817,7 +1817,14 @@ a broken hierarchy is reported and repaired. A cable, sidechain pick or MIDI-sou
 names a track the song does not have is kept as stored, saved back untouched and shown by the
 Mixer as not in effect ("waiting for ..." or "removed" for a tombstoned track, `SongRead::removed`
 into `RoutingView`); a loop is cut only in the resolver, at the edge leaving the highest id; one
-load line counts them. A waiting sidechain pick starts with the slot's hidden "Sidechain" parameter off, so a save before the track arrives writes 0 there (the pick itself is unchanged; the parameter returns to 1 when the track does). A plugin,
+load line counts them. A clip placement (MIDI, sample, automation, the tempo row's) whose clip is
+not in the library (its Clip piece damaged or not arrived, or a tombstone) is kept the same way
+(`Reference::ClipPlacement`, with `Model::clips` / `removed_clips` from `SongRead::removed_clips`):
+the lane draws it as a greyed stub, "waiting for clip" or "removed", at its stored length or one
+bar (`effective_length`); it can be selected, moved and deleted, plays nothing (`resolve_track_with`
+and the note path skip it), and open, rename and cut answer "This clip is not there yet"
+(`clip_is_there`). Its own load line: "N clip placement(s) wait for their clip." Deleting a library
+clip still removes its placements. A waiting sidechain pick starts with the slot's hidden "Sidechain" parameter off, so a save before the track arrives writes 0 there (the pick itself is unchanged; the parameter returns to 1 when the track does). A plugin,
 effect or instrument, is one `PluginData` (its `PluginSourceData`,
 tagged by `format`, the display name, the parameter values and a
 `state_path`): its `SavedPluginState` goes in `plugins/` as

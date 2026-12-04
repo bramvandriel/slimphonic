@@ -347,7 +347,8 @@ placed_clip!(SampleClipInstance);
 placed_clip!(AutomationClipInstance);
 
 impl MidiClipInstance {
-    /// The pinned length, or the clip's current length minus the trim.
+    /// The pinned length, or the clip's current length minus the trim; one bar when the clip
+    /// is not there (a waiting stub).
     fn effective_length(
         &self,
         midi_library: &[crate::midi_clip::MidiClip],
@@ -356,8 +357,7 @@ impl MidiClipInstance {
         let natural = midi_library
             .iter()
             .find(|c| c.id == self.midi_id)
-            .map(|c| c.length_beats(beats_per_bar))
-            .unwrap_or(0.0);
+            .map_or(beats_per_bar, |c| c.length_beats(beats_per_bar));
         self.placement.effective_length(natural)
     }
 }
@@ -447,7 +447,7 @@ impl SampleClipInstance {
                 let ratio = self.stretch.ratio(c.tempo_bpm, local_bpm);
                 c.natural_length_beats(ratio, local_bpm)
             })
-            .unwrap_or(0.0);
+            .unwrap_or(clip_placement::MISSING_CLIP_BEATS);
         let local = self.placement.effective_length(natural);
         map.drawn_len_beats(f64::from(self.placement.start_beat), f64::from(local)) as f32
     }
@@ -470,8 +470,7 @@ impl AutomationClipInstance {
         let natural = automation_library
             .iter()
             .find(|c| c.id == self.clip_id)
-            .map(|c| c.length_beats)
-            .unwrap_or(0.0);
+            .map_or(clip_placement::MISSING_CLIP_BEATS, |c| c.length_beats);
         self.placement.effective_length(natural)
     }
 

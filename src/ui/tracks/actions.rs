@@ -718,7 +718,9 @@ impl SlimphonicApp {
         if let Some(clip_id) = open_automation_editor_for {
             // Only one auto-focused editor at a time; other editors are left
             // as they were.
-            self.open_editor(crate::editor_window::EditorWindow::Automation(clip_id));
+            if self.clip_is_there(ClipRef::Automation(clip_id)) {
+                self.open_editor(crate::editor_window::EditorWindow::Automation(clip_id));
+            }
         }
         self.tracks_view.selected_clip_rect = selected_clip_rect;
         if let Some((clip_ref, name, anchor)) = start_rename_clip {
@@ -866,9 +868,10 @@ impl SlimphonicApp {
                 }
                 // The menu never offers Open on a sample clip.
                 ClipRef::Sample(_) => {}
-                ClipRef::Automation(id) => {
+                ClipRef::Automation(id) if self.clip_is_there(menu.clip) => {
                     self.open_editor(crate::editor_window::EditorWindow::Automation(id));
                 }
+                ClipRef::Automation(_) => {}
             },
             Some(ClipMenuPick::Rename) => {
                 let name = self.clip_libraries().name(menu.clip).unwrap_or_default();

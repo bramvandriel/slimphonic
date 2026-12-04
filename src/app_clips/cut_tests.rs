@@ -119,6 +119,7 @@ fn halves_keep_the_audio(map: TempoMap) {
         automation: &[],
         beats_per_bar: 4.0,
         map: map.clone(),
+        waiting: &[],
     };
     for stretch in [ClipStretch::Off, ClipStretch::Ratio(1.5)] {
         let mut whole = crate::SampleClipInstance {

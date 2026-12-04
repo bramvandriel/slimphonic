@@ -314,12 +314,14 @@ impl SlimphonicApp {
             let eraser_stroke = self.eraser_stroke.filter(|_| !cutting);
             let eraser_click = self.eraser_stroke_is_click();
             let eraser_first_frame = self.eraser_stroke_is_first();
+            let waiting = self.routing_view().waiting_clips();
             let libs = ClipLibraries {
                 midi: &self.midi_library,
                 sample: &self.sample_library,
                 automation: &self.automation_library,
                 beats_per_bar: beats_per_bar_val,
                 map: self.played_map(),
+                waiting: &waiting,
             };
 
             // A drag of one placement of a selected set, for the rows' shadows.
@@ -701,6 +703,7 @@ impl SlimphonicApp {
                                 layout: &config,
                                 instances: &self.tempo_row.instances,
                                 library: row.libs.automation,
+                                waiting: row.libs.waiting,
                                 map: &row.libs.map,
                                 start_bpm: row.tempo_bpm,
                                 meter,
@@ -1024,6 +1027,9 @@ impl SlimphonicApp {
         name: String,
         anchor: Option<egui::Rect>,
     ) {
+        if !self.clip_is_there(clip) {
+            return;
+        }
         self.renames.clip_rename.start_selecting_all(clip, name);
         self.renames.clip_rename_anchor = anchor;
     }

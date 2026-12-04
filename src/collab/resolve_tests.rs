@@ -43,6 +43,7 @@ fn run(tracks: &[TrackView], removed: &[u64]) -> Resolved {
         names: &names,
         fixed: &[],
         derive_member_cables: true,
+        ..Default::default()
     })
 }
 
@@ -90,6 +91,7 @@ fn a_route_to_a_removed_track_is_labelled_removed() {
         names: &names,
         fixed: &[],
         derive_member_cables: true,
+        ..Default::default()
     };
     assert_eq!(label(&model, &r.unresolved[0]), "removed");
 }
@@ -109,6 +111,7 @@ fn a_three_track_loop_is_cut_at_the_edge_leaving_the_highest_id() {
         names: &names,
         fixed: &[],
         derive_member_cables: true,
+        ..Default::default()
     };
     assert_eq!(label(&model, &r.unresolved[0]), "would close a loop");
 }
@@ -307,6 +310,7 @@ fn a_loop_of_only_fixed_edges_is_left_alone() {
         names: &[],
         fixed: &fixed,
         derive_member_cables: true,
+        ..Default::default()
     });
     assert!(r.unresolved.is_empty());
 }
@@ -324,6 +328,7 @@ fn a_rope_edge_counts_in_the_loop_cut() {
         names: &[],
         fixed: &fixed,
         derive_member_cables: true,
+        ..Default::default()
     });
     assert_eq!(cut_owners(&r), [2]);
     assert!(r.track(2).unwrap().routes.is_empty());
@@ -368,6 +373,7 @@ fn the_labels_name_the_track() {
         names: &names,
         fixed: &[],
         derive_member_cables: true,
+        ..Default::default()
     };
     let r = resolve(&model);
     assert_eq!(label(&model, &r.unresolved[0]), "waiting for Strings");

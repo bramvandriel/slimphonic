@@ -80,7 +80,7 @@ fn domain_and_mode_round_trip_through_the_project_file() {
 }
 
 #[test]
-fn an_old_clip_without_a_mode_is_reported_once_and_dropped_with_its_instances_and_the_project_opens(
+fn an_old_clip_without_a_mode_is_reported_once_and_dropped_its_instances_wait_and_the_project_opens(
 ) {
     crate::settings::with_temp_config_home(|| {
         let dir = dir("old_clip");
@@ -105,11 +105,11 @@ fn an_old_clip_without_a_mode_is_reported_once_and_dropped_with_its_instances_an
             .automation_library
             .iter()
             .all(|c| c.id != knob && c.id != tempo));
-        assert!(reopened.tempo_row.instances.is_empty());
-        assert!(reopened
-            .tracks
-            .iter()
-            .all(|t| t.automation_instances.is_empty()));
+        assert_eq!(reopened.tempo_row.instances.len(), 1);
+        let stubs: usize = (reopened.tracks.iter())
+            .map(|t| t.automation_instances.len())
+            .sum();
+        assert_eq!(stubs, 1);
         let message = reopened.status.text().unwrap().to_string();
         assert_eq!(
             message.matches("no clip mode").count(),

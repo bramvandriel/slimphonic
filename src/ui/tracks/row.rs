@@ -567,6 +567,7 @@ fn draw_lane_contents(
         row.provisional_clips,
         row.clip_renders,
         row.mix_rate,
+        row.libs.waiting,
     );
     // A Groovebox with no MIDI plays its pattern through the song: drawn as a faint clip,
     // loop points at each pass; not in the model, so nothing to click.

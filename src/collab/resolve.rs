@@ -8,7 +8,7 @@
 
 use crate::routing_graph::reaches;
 use crate::track_hierarchy::{holds_child, HierarchyNode};
-use crate::{RouteEdge, RouteTarget, TrackKind};
+use crate::{ClipKind, RouteEdge, RouteTarget, TrackKind};
 
 /// One effect slot's picks as stored.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -52,8 +52,11 @@ impl HierarchyNode for TrackView {
     }
 }
 
+/// A clip as the library names it: its kind and id (ids are only unique within a kind).
+pub(crate) type ClipId = (ClipKind, u64);
+
 /// Everything `resolve` reads.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Model<'a> {
     pub(crate) tracks: &'a [TrackView],
     pub(crate) master_slots: &'a [SlotView],
@@ -67,6 +70,12 @@ pub(crate) struct Model<'a> {
     /// Whether a Group member that stores a Master cable sends to its Group instead. Off until
     /// grouping stops storing the member's cable itself (B6a2-6): until then what is stored plays.
     pub(crate) derive_member_cables: bool,
+    /// The clips in the libraries.
+    pub(crate) clips: &'a [ClipId],
+    /// Clips known to be removed (tombstones).
+    pub(crate) removed_clips: &'a [ClipId],
+    /// Every clip placement: the lane it sits on (Master for the tempo row) and its clip.
+    pub(crate) placements: &'a [(RouteTarget, ClipId)],
 }
 
 /// A reference in effect, none stored, or one stored and not in effect (see `Resolved::unresolved`).
@@ -104,8 +113,14 @@ pub(crate) enum Why {
 pub(crate) enum Reference {
     Route,
     Parent,
-    Sidechain { slot: usize },
-    MidiSource { slot: usize },
+    Sidechain {
+        slot: usize,
+    },
+    MidiSource {
+        slot: usize,
+    },
+    /// A clip placement whose clip is not in the library: drawn as a stub, never played.
+    ClipPlacement(ClipKind),
 }
 
 /// One stored reference that is not in effect.
@@ -152,6 +167,9 @@ impl Resolved {
 /// The user's text for an unresolved reference.
 pub(crate) fn label(model: &Model, u: &Unresolved) -> String {
     match u.why {
+        Why::Waiting if matches!(u.what, Reference::ClipPlacement(_)) => {
+            "waiting for clip".to_string()
+        }
         Why::Waiting => match model.names.iter().find(|(id, _)| *id == u.target) {
             Some((_, name)) => format!("waiting for {name}"),
             None => format!("waiting for track {}", u.target),
@@ -176,6 +194,21 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
             Why::Waiting
         }
     };
+
+    for &(owner, clip) in model.placements {
+        if !model.clips.contains(&clip) {
+            unresolved.push(Unresolved {
+                owner,
+                what: Reference::ClipPlacement(clip.0),
+                target: clip.1,
+                why: if model.removed_clips.contains(&clip) {
+                    Why::Removed
+                } else {
+                    Why::Waiting
+                },
+            });
+        }
+    }
 
     // Parents: missing, refusing, then loops.
     let mut parents: Vec<Option<u64>> = vec![None; model.tracks.len()];

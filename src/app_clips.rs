@@ -528,7 +528,13 @@ pub(crate) struct ClipLibraries<'a> {
     pub beats_per_bar: f32,
     /// The song's tempo map: sample clips are drawn and hit-tested through it.
     pub map: crate::tempo_map::TempoMap,
+    /// The clips placements wait for, with the resolver's reasons, for the stubs the lanes
+    /// draw; empty wherever nothing is drawn.
+    pub waiting: &'a [(ClipKind, u64, String)],
 }
+
+/// The Status bar's answer to an operation that needs a clip a placement waits for.
+const NOT_THERE_YET: &str = "This clip is not there yet.";
 
 impl ClipLibraries<'_> {
     /// `clip`'s own colour and whether the user picked it; `None` for a
@@ -634,6 +640,7 @@ impl SlimphonicApp {
             automation: &self.automation_library,
             beats_per_bar: self.bar_beats(),
             map: self.played_map(),
+            waiting: &[],
         }
     }
 
@@ -1458,6 +1465,17 @@ impl SlimphonicApp {
         }
     }
 
+    /// Whether `clip` is in its library. A placement of one that is not (a waiting stub) takes
+    /// part in no operation that needs the clip itself (open, rename, cut): those ask here and
+    /// get "This clip is not there yet" on the Status bar.
+    pub(crate) fn clip_is_there(&mut self, clip: ClipRef) -> bool {
+        let there = self.clip_libraries().name(clip).is_some();
+        if !there {
+            self.status.warn(NOT_THERE_YET.to_string());
+        }
+        there
+    }
+
     /// Cuts each target clip at its beats (`span_edit::cut_parts`, each cut by
     /// `ClipInstanceCopy::split_at`); the first part stays the clip's place in its lane, the
     /// others are added after it. With `drop_shorter` a clip cut once loses its shorter part
@@ -1470,8 +1488,18 @@ impl SlimphonicApp {
         drop_shorter: bool,
     ) -> bool {
         let libs = self.clip_libraries();
+        // A stub (its clip is not there) is never cut: `clip_is_there`.
+        let there = |sel: &SelectedClipInstance| {
+            let track = sel
+                .track_id()
+                .and_then(|id| self.tracks.iter().find(|t| t.id == id));
+            let clip = track.and_then(|t| t.placed_clip(sel.kind, sel.instance_id));
+            clip.is_none_or(|c| libs.name(c).is_some())
+        };
+        let skipped = targets.iter().any(|(sel, _)| !there(sel));
         let plan: Vec<_> = targets
             .iter()
+            .filter(|(sel, _)| there(sel))
             .filter_map(|(sel, beats)| {
                 let idx = self.lane_owner_of(sel)?.track_idx()?;
                 let copy = self.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id)?;
@@ -1486,6 +1514,9 @@ impl SlimphonicApp {
             })
             .collect();
         drop(libs);
+        if skipped {
+            self.status.warn(NOT_THERE_YET.to_string());
+        }
         if plan.is_empty() || plan.iter().any(|(idx, ..)| self.refuse_if_frozen(*idx)) {
             return false;
         }

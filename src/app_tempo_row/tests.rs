@@ -418,7 +418,7 @@ fn a_bad_file_loads_with_warnings_and_the_offending_instances_dropped() {
 }
 
 #[test]
-fn a_tempo_clip_of_an_unknown_mode_is_dropped_with_its_placements() {
+fn a_tempo_clip_of_an_unknown_mode_is_dropped_and_its_placement_waits() {
     crate::settings::with_temp_config_home(|| {
         let dir = scratch_dir("kind");
         let mut app = new_app();
@@ -431,7 +431,7 @@ fn a_tempo_clip_of_an_unknown_mode_is_dropped_with_its_placements() {
         let mut reopened = new_app();
         reopened.open_project(dir.0.clone()).expect("open");
         assert!(reopened.automation_library.is_empty());
-        assert!(reopened.tempo_row.instances.is_empty());
+        assert_eq!(reopened.tempo_row.instances.len(), 1, "the placement waits");
         assert!(reopened.status.text().unwrap().contains("no clip mode"));
     });
 }
@@ -700,14 +700,14 @@ fn a_generated_tempo_clip_round_trips_through_the_project_file() {
         assert_eq!(reopened.tempo_row.instances.len(), 1);
         assert_eq!(reopened.played_map(), map);
 
-        // A tempo generator in any other mode is still refused, with its placements.
+        // A tempo generator in any other mode is still refused; its placement waits.
         crate::project::edit_json(&dir.0, |json| {
             json["automation_library"][0]["mode"] = serde_json::json!("absolute");
         });
         let mut refused = new_app();
         refused.open_project(dir.0.clone()).expect("open");
         assert!(refused.automation_library.is_empty());
-        assert!(refused.tempo_row.instances.is_empty());
+        assert_eq!(refused.tempo_row.instances.len(), 1);
         assert!(refused
             .status
             .text()

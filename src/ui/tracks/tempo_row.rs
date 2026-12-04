@@ -26,6 +26,8 @@ pub(crate) struct TempoRowView<'a> {
     pub layout: &'a crate::settings::TrackLayoutConfig,
     pub instances: &'a [AutomationClipInstance],
     pub library: &'a [automation::AutomationLibraryClip],
+    /// The clips placements wait for (`ClipLibraries::waiting`).
+    pub waiting: &'a [(crate::ClipKind, u64, String)],
     /// The tempo the song plays, drawn as one line.
     pub map: &'a TempoMap,
     pub start_bpm: f32,
@@ -170,6 +172,7 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
                 .collect(),
         )
     };
+    draw_waiting_automation(&lane_painter, v.view, lane, &shown, v.library, v.waiting);
     draw_automation_instances(
         &lane_painter,
         v.view,

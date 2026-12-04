@@ -156,6 +156,63 @@ pub(super) fn draw_midi_instance(
     }
 }
 
+/// A placement whose clip is not there: a greyed box at the placement's own length, labelled
+/// with the resolver's reason for `clip` (`waiting`), never the clip's content.
+pub(super) fn draw_waiting_stub(
+    painter: &egui::Painter,
+    view: TimelineView,
+    rect: egui::Rect,
+    span: (f32, f32),
+    clip: (crate::ClipKind, u64),
+    waiting: &[(crate::ClipKind, u64, String)],
+) {
+    let x0 = view.beat_to_x(rect, span.0);
+    let x1 = view.beat_to_x(rect, span.0 + span.1);
+    if x1 <= rect.left() || x0 >= rect.right() {
+        return;
+    }
+    let clip_rect = clip_box(rect, x0, x1);
+    let grey = theme::palette().clip_text;
+    painter.rect_filled(clip_rect, 2.0, grey.gamma_multiply(0.12));
+    painter.rect_stroke(
+        clip_rect,
+        2.0,
+        egui::Stroke::new(theme::BORDER_WIDTH, grey.gamma_multiply(0.4)),
+        egui::StrokeKind::Inside,
+    );
+    if label_fits(clip_rect) {
+        let label = (waiting.iter())
+            .find(|(k, id, _)| (*k, *id) == clip)
+            .map_or("waiting for clip", |(.., text)| text.as_str());
+        painter.text(
+            clip_rect.left_top() + egui::vec2(3.0, LABEL_TOP),
+            egui::Align2::LEFT_TOP,
+            label,
+            crate::fonts::small_font(),
+            grey.gamma_multiply(0.7),
+        );
+    }
+}
+
+/// `draw_waiting_stub` for each placement of an automation clip that is not in `library`.
+pub(super) fn draw_waiting_automation(
+    painter: &egui::Painter,
+    view: TimelineView,
+    rect: egui::Rect,
+    instances: &[AutomationClipInstance],
+    library: &[automation::AutomationLibraryClip],
+    waiting: &[(crate::ClipKind, u64, String)],
+) {
+    for inst in instances
+        .iter()
+        .filter(|i| !library.iter().any(|c| c.id == i.clip_id))
+    {
+        let span = (inst.start_beat, inst.effective_length(library));
+        let clip = (crate::ClipKind::Automation, inst.clip_id);
+        draw_waiting_stub(painter, view, rect, span, clip, waiting);
+    }
+}
+
 /// How far below the clip box's top its name and the performed mark are drawn.
 const LABEL_TOP: f32 = 1.0;
 
@@ -246,6 +303,8 @@ pub(super) fn draw_lane(
     // from its frames.
     clip_renders: &crate::decoded_audio::DecodedAudioCache<crate::app_clip_audio::ClipAudioKey>,
     mix_rate: u32,
+    // The clips placements wait for, with the resolver's reasons: those placements are stubs.
+    waiting: &[(crate::ClipKind, u64, String)],
 ) {
     let painter = painter.with_clip_rect(rect);
     let bar_beats = meter.bar_beats();
@@ -273,6 +332,15 @@ pub(super) fn draw_lane(
     }
 
     for inst in midi_instances {
+        if !midi_library.iter().any(|c| c.id == inst.midi_id) {
+            let span = (
+                inst.start_beat,
+                inst.effective_length(midi_library, bar_beats),
+            );
+            let clip = (crate::ClipKind::Midi, inst.midi_id);
+            draw_waiting_stub(&painter, view, rect, span, clip, waiting);
+            continue;
+        }
         draw_midi_instance(
             &painter,
             view,
@@ -301,6 +369,12 @@ pub(super) fn draw_lane(
             continue;
         }
         let lib_clip = sample_library.iter().find(|c| c.id == inst.sample_id);
+        if lib_clip.is_none() {
+            let span = (inst.start_beat, inst.length_beats(sample_library, map));
+            let clip = (crate::ClipKind::Sample, inst.sample_id);
+            draw_waiting_stub(&painter, view, rect, span, clip, waiting);
+            continue;
+        }
         let name = lib_clip.map(|c| c.name.as_str()).unwrap_or("?");
         let border = lib_clip
             .map(|c| c.color())
@@ -444,6 +518,14 @@ pub(super) fn draw_lane(
         }
     }
 
+    draw_waiting_automation(
+        &painter,
+        view,
+        rect,
+        automation_instances,
+        automation_library,
+        waiting,
+    );
     draw_automation_instances(
         &painter,
         view,
