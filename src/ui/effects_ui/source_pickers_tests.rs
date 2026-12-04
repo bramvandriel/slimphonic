@@ -38,7 +38,7 @@ fn only_tracks_routed_in_are_offered_at_any_gain() {
     let pad = app.add_track_with_name("Pad".into());
     route(&mut app, kick, bass, 0.0);
     route(&mut app, pad, bass, 100.0);
-    let picks = sidechain_picks(&app.tracks);
+    let picks = sidechain_picks(&app);
     let bass_id = app.tracks[bass].id;
     assert_eq!(
         ids(&picks, bass_id),
@@ -297,7 +297,7 @@ fn picking_a_source_in_the_editor_bar_sets_it_and_master_lists_tracks_routed_to_
     let slot = handle.effects.snapshot()[0].clone();
     assert!(slot.has_sidechain_port());
     slot.show_editor.store(true, Ordering::Relaxed);
-    let picks = sidechain_picks(&app.tracks);
+    let picks = sidechain_picks(&app);
     let bass_id = app.tracks[bass].id;
     let kick_id = app.tracks[kick].id;
     let hats_id = app.tracks[hats].id;
@@ -380,7 +380,7 @@ fn master_slots_list_the_tracks_routed_to_master() {
         });
     }
     route(&mut app, hats, pad, 100.0);
-    let picks = sidechain_picks(&app.tracks);
+    let picks = sidechain_picks(&app);
     let listed: Vec<u64> =
         slot_source_options(&picks, RouteTarget::Master, SlotInput::Sidechain, None)
             .iter()
@@ -444,4 +444,32 @@ fn an_existing_tap_on_an_output_bus_stays_listed() {
         rows,
         vec![SidechainRow::None, SidechainRow::Routed(&picks[1])]
     );
+}
+
+/// The picker's reason comes from the routing view, found by the slot's place in its chain.
+#[test]
+fn a_sidechain_pick_whose_track_has_not_arrived_reaches_the_picker_as_waiting() {
+    let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
+    let info = crate::clap_host::plugins_in_file(&path)
+        .expect("the bundled plugin scans")
+        .remove(0);
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let bass = app.add_track_with_name("Bass".into());
+    let handle = app.tracks[bass].track.clone();
+    app.add_effect_to_chain(
+        &handle.effects,
+        &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+    );
+    let slot = handle.effects.snapshot()[0].clone();
+    assert_eq!(
+        sidechain_picks(&app).reason(slot.id, SlotInput::Sidechain),
+        None
+    );
+    slot.set_sidechain_source(Some(987_654_321));
+    let picks = sidechain_picks(&app);
+    assert_eq!(
+        picks.reason(slot.id, SlotInput::Sidechain),
+        Some("waiting for track 987654321")
+    );
+    assert_eq!(picks.reason(slot.id, SlotInput::Midi), None);
 }

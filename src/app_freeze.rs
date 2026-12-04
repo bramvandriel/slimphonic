@@ -1316,6 +1316,8 @@ impl SlimphonicApp {
         track_id: u64,
         tap: TapPoint,
     ) -> FreezeDigest {
+        // Brought up to date once here; the walk below only reads it.
+        drop(self.routing_view());
         self.digest_walk(map, track_id, tap, &mut Vec::new())
     }
 
@@ -1362,9 +1364,10 @@ impl SlimphonicApp {
         // after it and after the chain, whose slots hear sidechain and MIDI.
         let mut sources: Vec<(u64, UpstreamKind)> = Vec::new();
         if wet {
+            let view = self.routing.borrow();
             for source in &self.tracks {
-                if source
-                    .route_targets
+                if view
+                    .routes_of(source.id)
                     .iter()
                     .any(|e| e.target == RouteTarget::Track(id))
                 {
@@ -1405,14 +1408,11 @@ impl SlimphonicApp {
 
     /// The gain of `source`'s cable into track `target`, as bits.
     fn route_gain_bits(&self, source: u64, target: u64) -> u32 {
-        self.tracks
+        self.routing
+            .borrow()
+            .routes_of(source)
             .iter()
-            .find(|t| t.id == source)
-            .and_then(|t| {
-                t.route_targets
-                    .iter()
-                    .find(|e| e.target == RouteTarget::Track(target))
-            })
+            .find(|e| e.target == RouteTarget::Track(target))
             .map_or(0, |e| e.gain.to_bits())
     }
 
@@ -2895,6 +2895,93 @@ mod tests {
             }
             assert!(goes_stale(&mut r.app, r.id), "edit {edit}");
         }
+    }
+
+    /// The tracks whose stored cables reach `id`, the way the digest read them before the view.
+    fn stored_feeders(app: &SlimphonicApp, id: u64) -> Vec<u64> {
+        let mut feeders: Vec<u64> = app
+            .tracks
+            .iter()
+            .filter(|t| {
+                t.route_targets
+                    .iter()
+                    .any(|e| e.target == RouteTarget::Track(id))
+            })
+            .map(|t| t.id)
+            .collect();
+        feeders.sort_unstable();
+        feeders
+    }
+
+    fn routed_in(app: &SlimphonicApp, id: u64) -> Vec<u64> {
+        let mut seen: Vec<u64> = app
+            .freeze_digest(id, TapPoint::Wet)
+            .upstream
+            .iter()
+            .filter(|(_, kind, _)| *kind == UpstreamKind::Routed)
+            .map(|(source, ..)| *source)
+            .collect();
+        seen.sort_unstable();
+        seen
+    }
+
+    #[test]
+    fn freeze_digests_are_unchanged_in_a_healthy_song() {
+        let mut r = rig();
+        let a = add_second_track(&mut r);
+        let b = add_second_track(&mut r);
+        assert!(r.app.connect_route(a, RouteTarget::Track(r.id), 80.0));
+        assert!(r.app.connect_route(b, RouteTarget::Track(r.id), 60.0));
+        assert!(r.app.connect_route(a, RouteTarget::Track(b), 50.0));
+        let ids: Vec<u64> = r.app.tracks.iter().map(|t| t.id).collect();
+        for &id in &ids {
+            assert_eq!(
+                routed_in(&r.app, id),
+                stored_feeders(&r.app, id),
+                "into {id}"
+            );
+            for &source in &ids {
+                let stored = r.app.tracks.iter().find(|t| t.id == source).and_then(|t| {
+                    t.route_targets
+                        .iter()
+                        .find(|e| e.target == RouteTarget::Track(id))
+                });
+                assert_eq!(
+                    r.app.route_gain_bits(source, id),
+                    stored.map_or(0, |e| e.gain.to_bits()),
+                    "{source} into {id}"
+                );
+            }
+        }
+        assert_eq!(routed_in(&r.app, r.id), vec![a.min(b), a.max(b)]);
+    }
+
+    #[test]
+    fn a_freeze_digest_ignores_a_cable_that_is_not_in_effect() {
+        let mut r = rig();
+        let a = add_second_track(&mut r);
+        let b = add_second_track(&mut r);
+        // A ring r -> a -> b -> r: the cable leaving the highest id (b's) is cut.
+        let cable = |to| {
+            vec![crate::RouteEdge {
+                target: RouteTarget::Track(to),
+                gain: 100.0,
+            }]
+        };
+        let (first, last) = (r.idx, r.app.tracks.len() - 1);
+        r.app.tracks[first].route_targets = cable(a);
+        r.app.tracks[last - 1].route_targets = cable(b);
+        r.app.tracks[last].route_targets = cable(r.id);
+        assert_eq!(stored_feeders(&r.app, r.id), vec![b], "stored");
+        assert!(
+            routed_in(&r.app, r.id).is_empty(),
+            "not in effect, not in the digest"
+        );
+        assert_eq!(
+            routed_in(&r.app, a),
+            vec![r.id],
+            "the cables in effect still are"
+        );
     }
 
     #[test]

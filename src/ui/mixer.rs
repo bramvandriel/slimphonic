@@ -195,12 +195,16 @@ fn in_look(in_connected: bool, visual: EndpointVisual) -> InLook {
 /// `draw_ropes` paints that cable in; the strip fills OUT with it only while that cable is drawn
 /// (`shown_out_cables`).
 /// An Output Bus carries only its hardware rope.
-fn out_cable_colour(track: &crate::Track, hardware_ropes: &[(u64, u64)]) -> Option<egui::Color32> {
+fn out_cable_colour(
+    track: &crate::Track,
+    routed: bool,
+    hardware_ropes: &[(u64, u64)],
+) -> Option<egui::Color32> {
     if track.sends_to_hardware() {
         let connected = hardware_ropes.iter().any(|&(out, _)| out == track.id);
         return connected.then_some(HARDWARE_ROPE_GREY);
     }
-    let connected = !track.route_targets.is_empty() || track.take_feed_edge().is_some();
+    let connected = routed || track.take_feed_edge().is_some();
     connected.then(|| track_color(track))
 }
 
@@ -580,6 +584,56 @@ fn draw_rope(
     rope_belly(pts)
 }
 
+/// A stored cable that is not in effect: a short rope in the warning colour from the source's
+/// OUT, one per cable, with the reason on hover. Painting only: nothing here is a control.
+fn draw_stubs(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    from: egui::Pos2,
+    stubs: &[(u64, String)],
+    right_limit: f32,
+) {
+    let warn = ctx.global_style().visuals.warn_fg_color;
+    for (n, (target, why)) in stubs.iter().enumerate() {
+        let to = from + egui::vec2(STUB_LENGTH, STUB_STEP * (n as f32 + 1.0));
+        let belly = draw_rope(
+            painter,
+            from,
+            to,
+            warn,
+            0.0,
+            1.0,
+            RopeTaper::STANDARD,
+            right_limit,
+        );
+        #[cfg(test)]
+        ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<Vec<(u64, String)>>(egui::Id::new(STUB_PROBE_ID))
+                .push((*target, why.clone()))
+        });
+        let size = egui::vec2(STUB_STEP, STUB_STEP);
+        egui::Area::new(egui::Id::new((
+            "rope_stub",
+            from.x as i32,
+            from.y as i32,
+            *target,
+        )))
+        .fixed_pos(belly - size / 2.0)
+        .order(crate::ui::widgets::CABLE_ORDER)
+        .show(ctx, |ui| {
+            let (_, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+            resp.on_hover_text(format!("{} {why}", crate::ui::icons::WARNING));
+        });
+    }
+}
+
+/// The reach and the spacing of a stub (`draw_stubs`).
+const STUB_LENGTH: f32 = 28.0;
+const STUB_STEP: f32 = 12.0;
+/// Tests only: the (target id, reason) of every stub painted since the last clear.
+#[cfg(test)]
+const STUB_PROBE_ID: &str = "mixer_stub_probe";
+
 /// One frame of the Mixer: what the rows, Master and the ropes read
 /// (computed before the panel borrows `self.tracks`) and what they decide,
 /// applied after the panel.
@@ -597,8 +651,12 @@ struct MixerFrame {
     /// ropes are drawn.
     selected_source_id: Option<u64>,
     selected_edges: Vec<RouteEdge>,
+    /// The focus track's stored cables that are not in effect, as (target id, reason).
+    selected_stubs: Vec<(u64, String)>,
     /// Every target some track routes to, for IN's connected look.
     routed_targets: std::collections::HashSet<RouteTarget>,
+    /// The tracks with a cable in effect leaving them, for OUT's connected look.
+    routed_sources: std::collections::HashSet<u64>,
     /// A connection to add; the `f32` is its gain (`0.0` for a sidechain).
     new_connection: Option<(u64, RouteTarget, f32)>,
     /// The cables the eraser stroke crossed this frame (`app_eraser.rs`).
@@ -667,15 +725,27 @@ impl SlimphonicApp {
             .focus_track_idx()
             .and_then(|idx| self.tracks.get(idx))
             .map(|c| c.id);
-        let selected_edges: Vec<RouteEdge> = self
-            .focus_track_idx()
-            .and_then(|idx| self.tracks.get(idx))
-            .map(|c| c.route_targets.clone())
+        // The cables in effect (`routing_view`), not the stored ones: the ropes, the connected
+        // looks and the cables the focus track has that are stored but not in effect.
+        let view = self.routing_view();
+        let selected_edges: Vec<RouteEdge> = selected_source_id
+            .map(|id| view.routes_of(id).to_vec())
             .unwrap_or_default();
-        let routed_targets: std::collections::HashSet<RouteTarget> = self
+        let selected_stubs = selected_source_id
+            .map(|id| view.unresolved_routes(id))
+            .unwrap_or_default();
+        let routed_targets: std::collections::HashSet<RouteTarget> = view
+            .resolved()
             .tracks
             .iter()
-            .flat_map(|t| t.route_targets.iter().map(|e| e.target))
+            .flat_map(|t| t.routes.iter().map(|e| e.target))
+            .collect();
+        let routed_sources: std::collections::HashSet<u64> = view
+            .resolved()
+            .tracks
+            .iter()
+            .filter(|t| !t.routes.is_empty())
+            .map(|t| t.id)
             .collect();
         // Applied after the panel: add/remove/edit a connection or select a
         // track. The `f32` is the new edge's gain: `100.0` for a normal
@@ -687,7 +757,8 @@ impl SlimphonicApp {
             .and_then(|id| self.tracks.iter().find(|t| t.id == id))
             .is_some_and(|t| t.sends_to_hardware());
         let hardware_ropes = self.hardware_rope_edges();
-        let shown_out_cables = self.shown_out_cables(&hardware_ropes);
+        let shown_out_cables = self.shown_out_cables(&view, &hardware_ropes);
+        drop(view);
         let selected_is_output_bus = self
             .focus_track_idx()
             .and_then(|idx| self.tracks.get(idx))
@@ -711,7 +782,9 @@ impl SlimphonicApp {
             dragging_source_id,
             selected_source_id,
             selected_edges,
+            selected_stubs,
             routed_targets,
+            routed_sources,
             new_connection,
             removed_connections,
             needles: Vec::new(),
@@ -1239,6 +1312,7 @@ impl SlimphonicApp {
     /// one from any other source while it fades.
     fn rope_sources(
         &self,
+        view: &crate::app_state::RoutingView,
         focus_id: Option<u64>,
         now: f64,
     ) -> Vec<(u64, Option<RouteTarget>, f32, RopeTaper)> {
@@ -1249,7 +1323,7 @@ impl SlimphonicApp {
         if let Some(focus) = focus_id {
             let into_focus = RouteTarget::Track(focus);
             for t in self.tracks.iter().filter(|t| t.id != focus) {
-                if t.route_targets.iter().any(|e| e.target == into_focus)
+                if view.routes_of(t.id).iter().any(|e| e.target == into_focus)
                     || t.take_feed_edge().is_some_and(|e| e.target == into_focus)
                 {
                     sources.push((t.id, Some(into_focus), 1.0, RopeTaper::INCOMING));
@@ -1276,10 +1350,14 @@ impl SlimphonicApp {
     /// The tracks whose OUT has a cable drawn this frame: `rope_sources` and the focus Bus's
     /// hardware ropes. An OUT is filled with its cable's colour exactly when its cable shows,
     /// so a connection the focus track does not take part in leaves the connector plain.
-    fn shown_out_cables(&self, hardware_ropes: &[(u64, u64)]) -> std::collections::HashSet<u64> {
+    fn shown_out_cables(
+        &self,
+        view: &crate::app_state::RoutingView,
+        hardware_ropes: &[(u64, u64)],
+    ) -> std::collections::HashSet<u64> {
         let focus_id = self.focus_track_id();
         let mut shown: std::collections::HashSet<u64> = self
-            .rope_sources(focus_id, self.ui_time)
+            .rope_sources(view, focus_id, self.ui_time)
             .into_iter()
             .map(|(source, ..)| source)
             .collect();
@@ -1314,9 +1392,17 @@ impl SlimphonicApp {
             }
         }
         let focus_id = self.focus_track_id();
-        let sources = self.rope_sources(focus_id, now);
+        let (sources, mut cables): (Vec<_>, Vec<Vec<RouteEdge>>) = {
+            let view = self.routing_view();
+            let sources = self.rope_sources(&view, focus_id, now);
+            let cables = sources
+                .iter()
+                .map(|&(id, ..)| view.routes_of(id).to_vec())
+                .collect();
+            (sources, cables)
+        };
         let mut any_rope_drawn = false;
-        for (source_id, only, fade, taper) in sources {
+        for (k, (source_id, only, fade, taper)) in sources.into_iter().enumerate() {
             let Some(track) = self.tracks.iter().find(|t| t.id == source_id) else {
                 continue;
             };
@@ -1325,7 +1411,7 @@ impl SlimphonicApp {
             let mut edges = if track.sends_to_hardware() {
                 Vec::new()
             } else {
-                track.route_targets.clone()
+                std::mem::take(&mut cables[k])
             };
             // A take track's rope to its Bus shows while either is selected, and has no eraser.
             let feed = track.take_feed_edge().map(|e| e.target);
@@ -1435,6 +1521,9 @@ impl SlimphonicApp {
                                 self.rope_pluck_key = None;
                             }
                         });
+                }
+                if only.is_none() && frame.selected_source_id == Some(source_id) {
+                    draw_stubs(ctx, &rope_painter, from, &frame.selected_stubs, right_limit);
                 }
             }
         }
@@ -1554,7 +1643,11 @@ fn draw_mixer_row(
         return rect;
     }
     let strip_height = standard_height.min(rect.height());
-    let out = match out_cable_colour(track, &frame.hardware_ropes) {
+    let out = match out_cable_colour(
+        track,
+        frame.routed_sources.contains(&track.id),
+        &frame.hardware_ropes,
+    ) {
         None => OutLook::Chevron,
         Some(cable) if frame.shown_out_cables.contains(&track.id) => OutLook::Filled(cable),
         Some(_) => OutLook::Plain,
@@ -2899,6 +2992,119 @@ mod knob_gesture_tests {
         );
     }
 
+    /// What the ropes drew for `focus` before the view: its own cables, then the tracks whose
+    /// stored cables reach it.
+    fn stored_rope_sources(app: &SlimphonicApp, focus: u64) -> Vec<(u64, Option<RouteTarget>)> {
+        let into = RouteTarget::Track(focus);
+        let mut sources = vec![(focus, None)];
+        for t in app.tracks.iter().filter(|t| t.id != focus) {
+            if t.route_targets.iter().any(|e| e.target == into) {
+                sources.push((t.id, Some(into)));
+            }
+        }
+        sources
+    }
+
+    #[test]
+    fn the_mixer_draws_the_resolved_cables() {
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0), (0, 2, 80.0), (2, 1, 100.0)]);
+        for focus in 0..3 {
+            app.select_track(focus);
+            let id = app.tracks[focus].id;
+            let drawn: Vec<_> = {
+                let view = app.routing_view();
+                app.rope_sources(&view, Some(id), 0.0)
+                    .into_iter()
+                    .map(|(source, only, ..)| (source, only))
+                    .collect()
+            };
+            assert_eq!(drawn, stored_rope_sources(&app, id), "focus {focus}");
+            let expected: usize = app
+                .tracks
+                .iter()
+                .map(|t| {
+                    let into = t.id != id
+                        && t.route_targets
+                            .iter()
+                            .any(|e| e.target == RouteTarget::Track(id));
+                    let own = if t.id == id { t.route_targets.len() } else { 0 };
+                    own + usize::from(into)
+                })
+                .sum();
+            run(&mut app, &ctx, 2.0 + focus as f64, Vec::new());
+            let plugs = shapes_of(&mut app, &ctx)
+                .iter()
+                .filter(|s| matches!(s, egui::Shape::Circle(c) if c.fill == egui::Color32::WHITE && c.radius <= KNOB_SIZE * 0.12))
+                .count();
+            assert_eq!(plugs, expected, "focus {focus}");
+        }
+        for t in &app.tracks {
+            assert_eq!(app.routing_view().routes_of(t.id), &t.route_targets[..]);
+        }
+    }
+
+    /// Three Bus tracks cabled in a ring: the cable leaving the highest id is cut. That track.
+    fn looped_rig() -> (egui::Context, SlimphonicApp, usize) {
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0), (1, 2, 60.0), (2, 0, 70.0)]);
+        let cut = (0..3).max_by_key(|&i| app.tracks[i].id).expect("tracks");
+        app.select_track(cut);
+        for k in 0..3 {
+            run(&mut app, &ctx, 3.0 + k as f64 * 0.01, Vec::new());
+        }
+        (ctx, app, cut)
+    }
+
+    fn stubs_drawn(ctx: &egui::Context) -> Vec<(u64, String)> {
+        ctx.data(|d| d.get_temp(egui::Id::new(STUB_PROBE_ID)))
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_cable_cut_as_a_loop_is_drawn_as_a_stub_with_its_reason() {
+        let (ctx, mut app, cut) = looped_rig();
+        assert_eq!(
+            app.tracks[cut].route_targets.len(),
+            1,
+            "the cable stays stored"
+        );
+        assert!(app.routing_view().routes_of(app.tracks[cut].id).is_empty());
+        let target = match app.tracks[cut].route_targets[0].target {
+            RouteTarget::Track(id) => id,
+            RouteTarget::Master => unreachable!("a ring of Buses"),
+        };
+        ctx.data_mut(|d| d.remove::<Vec<(u64, String)>>(egui::Id::new(STUB_PROBE_ID)));
+        run(&mut app, &ctx, 4.0, Vec::new());
+        assert_eq!(
+            stubs_drawn(&ctx),
+            vec![(target, "would close a loop".to_string())]
+        );
+        // A track whose cables are all in effect draws none.
+        let other = (cut + 1) % 3;
+        app.select_track(other);
+        run(&mut app, &ctx, 4.1, Vec::new());
+        ctx.data_mut(|d| d.remove::<Vec<(u64, String)>>(egui::Id::new(STUB_PROBE_ID)));
+        run(&mut app, &ctx, 4.2, Vec::new());
+        assert!(stubs_drawn(&ctx).is_empty());
+    }
+
+    #[test]
+    fn dragging_a_cables_gain_writes_the_stored_edge() {
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0)]);
+        let (a, b) = (app.tracks[0].id, app.tracks[1].id);
+        let from = endpoint_of(&ctx, b).input;
+        let to = row_of(&ctx, app.tracks[2].id).center();
+        drag_between(&mut app, &ctx, from, to);
+        let stored = app.tracks[0].route_targets.clone();
+        assert_eq!(stored.len(), 1);
+        assert!(stored[0].gain < 50.0, "the stored edge took the drag");
+        assert_eq!(stored[0].target, RouteTarget::Track(b));
+        assert_eq!(
+            app.routing_view().routes_of(a),
+            &stored[..],
+            "and the view follows"
+        );
+    }
+
     /// Every shape painted in one frame, groups flattened.
     fn shapes_of(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Shape> {
         fn flatten(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
@@ -3093,8 +3299,17 @@ mod knob_gesture_tests {
     #[test]
     fn an_out_is_filled_only_while_its_cable_is_drawn() {
         // Track 0 is the focus and ropes into 1; 2 ropes into the focus (an incoming cable,
-        // drawn); 1 ropes into 2, a connection the focus takes no part in (not drawn).
-        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0), (2, 0, 100.0), (1, 2, 100.0)]);
+        // drawn); 1 ropes into 3, a connection the focus takes no part in (not drawn).
+        let (ctx, mut app) = routed_rig(&[(0, 1, 50.0), (2, 0, 100.0)]);
+        app.add_track(InstrumentKind::Bus);
+        app.tracks[3].route_targets.clear();
+        app.connect_route(
+            app.tracks[1].id,
+            RouteTarget::Track(app.tracks[3].id),
+            100.0,
+        );
+        app.select_track(0);
+        run(&mut app, &ctx, 0.9, Vec::new());
         let shapes = shapes_of(&mut app, &ctx);
         for i in [0, 2] {
             let out = endpoint_of(&ctx, app.tracks[i].id).output.expect("OUT");

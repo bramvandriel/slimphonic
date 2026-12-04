@@ -60,8 +60,6 @@ pub(crate) struct Model<'a> {
     /// Ids of tracks known to be removed (tombstones).
     pub(crate) removed: &'a [u64],
     /// Names for labels, including those of tracks not in the song yet.
-    // Read by `label`, which the Mixer and the pickers call from step B6a2-3 on.
-    #[allow(dead_code)]
     pub(crate) names: &'a [(u64, String)],
     /// Edges `(from, to)` that close loops with the others but are never cut or reported:
     /// take feeds and hardware ropes, which the song computes rather than stores.
@@ -135,15 +133,13 @@ pub(crate) struct Resolved {
 }
 
 impl Resolved {
-    /// A track's entry; the readers of B6a2-3 use it (the publisher walks the tracks in order).
-    #[allow(dead_code)]
+    /// A track's entry.
     pub(crate) fn track(&self, id: u64) -> Option<&ResolvedTrack> {
         self.tracks.iter().find(|t| t.id == id)
     }
 }
 
-/// The user's text for an unresolved reference (called by the readers of B6a2-3).
-#[allow(dead_code)]
+/// The user's text for an unresolved reference.
 pub(crate) fn label(model: &Model, u: &Unresolved) -> String {
     match u.why {
         Why::Waiting => match model.names.iter().find(|(id, _)| *id == u.target) {

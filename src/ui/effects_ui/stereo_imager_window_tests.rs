@@ -49,7 +49,7 @@ fn the_effect_window_shows_the_imagers_panel_and_not_the_generic_one() {
                     None,
                     Some(crate::RouteTarget::Master),
                     effect_owner_accent(None, &ctx.global_style().visuals),
-                    &[],
+                    &SourcePicks::default(),
                     &mut placements,
                     &PluginFacts::default(),
                     None,

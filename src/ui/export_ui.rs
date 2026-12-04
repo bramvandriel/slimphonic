@@ -986,7 +986,10 @@ fn section_header(ui: &mut egui::Ui, title: &str, first: bool) {
 /// other track) is in the file; a Group counts by its own route targets, as any track does,
 /// so a Group of such tracks that reaches Master itself is in the file. Automation and Midi
 /// tracks make no audio and are not counted.
-pub(crate) fn tracks_feeding_hardware_only(tracks: &[crate::Track]) -> usize {
+pub(crate) fn tracks_feeding_hardware_only(
+    tracks: &[crate::Track],
+    view: &crate::app_state::RoutingView,
+) -> usize {
     let is_output_bus = |target: &crate::RouteTarget| match target {
         crate::RouteTarget::Track(id) => {
             tracks.iter().any(|t| t.id == *id && t.sends_to_hardware())
@@ -995,8 +998,12 @@ pub(crate) fn tracks_feeding_hardware_only(tracks: &[crate::Track]) -> usize {
     };
     tracks
         .iter()
-        .filter(|t| t.kind.makes_audio() && !t.route_targets.is_empty())
-        .filter(|t| t.route_targets.iter().all(|e| is_output_bus(&e.target)))
+        .filter(|t| t.kind.makes_audio() && view.has_routes(t.id))
+        .filter(|t| {
+            view.routes_of(t.id)
+                .iter()
+                .all(|e| is_output_bus(&e.target))
+        })
         .count()
 }
 
@@ -1026,7 +1033,7 @@ impl SlimphonicApp {
             blocked: self.export_blocked_reason(),
             stems: self.stem_picks(),
             live_hardware: !self.live_input_buses().is_empty(),
-            hardware_only: tracks_feeding_hardware_only(&self.tracks),
+            hardware_only: tracks_feeding_hardware_only(&self.tracks, &self.routing_view()),
         }
     }
 
@@ -1034,14 +1041,15 @@ impl SlimphonicApp {
     /// the default check: routed straight to Master and not muted, so the
     /// stems sum to the master minus its chain.
     fn stem_picks(&self) -> Vec<StemPick> {
+        let view = self.routing_view();
         self.tracks
             .iter()
             .enumerate()
             .filter(|(_, t)| t.kind != crate::TrackKind::Automation)
             .map(|(i, t)| {
                 let muted = t.effective_muted();
-                let to_master = t
-                    .route_targets
+                let to_master = view
+                    .routes_of(t.id)
                     .iter()
                     .any(|e| e.target == crate::RouteTarget::Master);
                 StemPick {
@@ -2708,6 +2716,64 @@ mod tests {
         }
         app.tracks[0].name = "Bass".to_string();
         app
+    }
+
+    #[test]
+    fn export_stem_picks_follow_the_resolved_routes() {
+        let app = mixed_tracks_app();
+        let stored: Vec<bool> = app
+            .tracks
+            .iter()
+            .filter(|t| t.kind != crate::TrackKind::Automation)
+            .map(|t| {
+                t.route_targets
+                    .iter()
+                    .any(|e| e.target == crate::RouteTarget::Master)
+            })
+            .collect();
+        let picks = app.stem_picks();
+        let resolved: Vec<bool> = picks.iter().map(|p| p.routed_to_master).collect();
+        assert_eq!(
+            resolved, stored,
+            "a healthy song: what is stored is in effect"
+        );
+        let view = app.routing_view();
+        for pick in picks {
+            let in_effect = view
+                .routes_of(pick.track_id)
+                .iter()
+                .any(|e| e.target == crate::RouteTarget::Master);
+            assert_eq!(pick.routed_to_master, in_effect);
+        }
+    }
+
+    #[test]
+    fn tracks_feeding_only_hardware_come_from_the_resolved_routes() {
+        use crate::app_bus_hardware::HardwareKind;
+        use crate::ui::bus_window::BusAction;
+        let mut app = short_song_app();
+        let out = app.add_track(crate::InstrumentKind::Bus);
+        let out_id = app.tracks[out].id;
+        app.apply_bus_action(out_id, BusAction::SetKind(Some(HardwareKind::Output)));
+        // `b` is made before `a`, so `a` has the higher id and its cable to `b` is the one a
+        // loop between them cuts: only its cable to the Output Bus is in effect.
+        let b = app.add_track(crate::InstrumentKind::Bus);
+        let a = app.add_track(crate::InstrumentKind::Bus);
+        let (a_id, b_id) = (app.tracks[a].id, app.tracks[b].id);
+        let edge = |target| crate::RouteEdge {
+            target,
+            gain: 100.0,
+        };
+        for t in &mut app.tracks {
+            t.route_targets = to_master();
+        }
+        app.tracks[a].route_targets = vec![
+            edge(crate::RouteTarget::Track(out_id)),
+            edge(crate::RouteTarget::Track(b_id)),
+        ];
+        app.tracks[b].route_targets = vec![edge(crate::RouteTarget::Track(a_id))];
+        assert!(app.routing_view().routes_of(a_id).len() == 1);
+        assert_eq!(app.export_context().hardware_only, 1, "only `a`");
     }
 
     #[test]

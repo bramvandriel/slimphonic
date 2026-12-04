@@ -92,7 +92,7 @@ impl Rig {
                     // A MIDI-chain slot: no owner, so no source pickers and no sleep row.
                     None,
                     effect_owner_accent(None, &ctx.global_style().visuals),
-                    &[],
+                    &SourcePicks::default(),
                     placements,
                     &PluginFacts::default(),
                     None,

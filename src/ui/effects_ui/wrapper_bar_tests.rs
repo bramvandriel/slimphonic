@@ -839,7 +839,7 @@ mod gui_scale {
 
     /// A slot on track 1 ("Bass") with Kick routed into it and Hats routed
     /// to Master, so Kick alone is listed.
-    fn sidechain_setup() -> (Arc<effects::EffectSlot>, Vec<SidechainPick>) {
+    fn sidechain_setup() -> (Arc<effects::EffectSlot>, SourcePicks) {
         let slot = probe_effect_slot("Fx", probe_controls_from([("Mix", 0.0, 100.0, 50.0)]));
         let pick = |id, name: &str, color, routes_to| SidechainPick {
             id,
@@ -854,6 +854,10 @@ mod gui_scale {
             pick(2, "Kick", Some(KICK_COLOR), vec![RouteTarget::Track(1)]),
             pick(3, "Hats", None, vec![RouteTarget::Master]),
         ];
+        let picks = SourcePicks {
+            tracks: picks,
+            ..Default::default()
+        };
         (slot, picks)
     }
 
@@ -862,7 +866,7 @@ mod gui_scale {
     fn sidechain_frame(
         ctx: &egui::Context,
         slot: &Arc<effects::EffectSlot>,
-        picks: &[SidechainPick],
+        picks: &SourcePicks,
         layer: BarLayer,
         events: Vec<egui::Event>,
     ) -> (egui::Id, egui::Rect, egui::FullOutput) {
@@ -873,7 +877,7 @@ mod gui_scale {
     fn source_frame(
         ctx: &egui::Context,
         slot: &Arc<effects::EffectSlot>,
-        picks: &[SidechainPick],
+        picks: &SourcePicks,
         layer: BarLayer,
         events: Vec<egui::Event>,
         kind: SlotInput,
@@ -914,7 +918,7 @@ mod gui_scale {
     fn open_sidechain(
         ctx: &egui::Context,
         slot: &Arc<effects::EffectSlot>,
-        picks: &[SidechainPick],
+        picks: &SourcePicks,
         layer: BarLayer,
     ) -> (egui::Id, egui::FullOutput) {
         let (_, combo, _) = sidechain_frame(ctx, slot, picks, layer, vec![]);
@@ -931,7 +935,7 @@ mod gui_scale {
     #[test]
     fn the_midi_in_list_offers_instrument_tracks_and_sets_the_midi_source() {
         let (slot, mut picks) = sidechain_setup();
-        picks.push(SidechainPick {
+        picks.tracks.push(SidechainPick {
             id: 4,
             name: "Pad".to_string(),
             color: None,
@@ -939,7 +943,7 @@ mod gui_scale {
             carries_audio: true,
             routes_to: vec![RouteTarget::Master],
         });
-        picks.push(SidechainPick {
+        picks.tracks.push(SidechainPick {
             id: 5,
             name: "Loops".to_string(),
             color: None,
@@ -1090,6 +1094,25 @@ mod gui_scale {
         assert!(popup_shown(&ctx, popup_id));
         assert!(!overlay_shown(&ctx, popup_id));
         assert_eq!(text_color(&out, "Kick"), Some(KICK_COLOR));
+    }
+
+    /// A pick the routing view does not put in effect reads as its reason, in the warning colour.
+    #[test]
+    fn the_source_picker_shows_an_unresolved_pick_with_its_reason() {
+        let (slot, mut picks) = sidechain_setup();
+        slot.set_sidechain_source(Some(99));
+        picks.unresolved.push((
+            slot.id,
+            SlotInput::Sidechain,
+            "waiting for Ghost".to_string(),
+        ));
+        let ctx = crate::fonts::context();
+        let (_, _, out) = sidechain_frame(&ctx, &slot, &picks, BarLayer::Plain, vec![]);
+        assert_eq!(
+            text_color(&out, "waiting for Ghost"),
+            Some(ctx.global_style().visuals.warn_fg_color)
+        );
+        assert!(text_rect(&out, "None").is_none());
     }
 
     /// A click on Kick in the overlay sets the source and closes the list; a

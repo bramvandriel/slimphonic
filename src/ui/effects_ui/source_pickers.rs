@@ -21,11 +21,13 @@ pub(super) fn draw_slot_source_picker(
     ui: &mut egui::Ui,
     slot: &Arc<effects::EffectSlot>,
     owner: crate::RouteTarget,
-    picks: &[SidechainPick],
+    source_picks: &SourcePicks,
     layer: BarLayer,
     kind: SlotInput,
     steps: &mut Vec<EffectStep>,
 ) -> Option<u64> {
+    let picks = &source_picks.tracks;
+    let unresolved = source_picks.reason(slot.id, kind);
     let current = slot.input(kind).get();
     let options = slot_source_options(picks, owner, kind, current);
     let mut selection = sidechain_selection(picks, &options, current);
@@ -46,6 +48,8 @@ pub(super) fn draw_slot_source_picker(
     let not_routed_text =
         |t: &SidechainPick| egui::RichText::new(format!("{} (not routed)", t.name)).color(warn);
     let (selected_text, selected_color) = match selection {
+        // Stored, but not in effect: the reason stands where the name would.
+        _ if unresolved.is_some() => (unresolved.unwrap_or_default().to_string(), Some(warn)),
         SidechainSelection::None if own.is_some() && current == own => {
             (THIS_TRACK.to_string(), None)
         }
@@ -132,6 +136,11 @@ pub(super) fn draw_slot_source_picker(
         }
     }
     let hover = match (kind, selection) {
+        _ if unresolved.is_some() => format!(
+            "{} This pick is stored but not in effect: {}.",
+            icons::WARNING,
+            unresolved.unwrap_or_default()
+        ),
         (SlotInput::Midi, _) => "\"This track\" sends this effect the notes its own track plays, \
               live keys and clips, after the track's MIDI effects. Instrument tracks routed \
               into this one send theirs, in step with its audio. A track under \"New MIDI \
@@ -316,9 +325,55 @@ pub(crate) struct SidechainPick {
     pub routes_to: Vec<crate::RouteTarget>,
 }
 
-/// Every track as the sidechain dropdowns see it, in track order.
-pub(crate) fn sidechain_picks(tracks: &[crate::Track]) -> Vec<SidechainPick> {
-    tracks
+/// What the source dropdowns read: every track, and the picks stored but not in effect.
+#[derive(Default)]
+pub(crate) struct SourcePicks {
+    pub(crate) tracks: Vec<SidechainPick>,
+    /// (slot id, which input, why) of every pick the routing view does not put in effect.
+    pub(super) unresolved: Vec<(u64, SlotInput, String)>,
+}
+
+impl SourcePicks {
+    pub(super) fn reason(&self, slot_id: u64, kind: SlotInput) -> Option<&str> {
+        self.unresolved
+            .iter()
+            .find(|(id, k, _)| *id == slot_id && *k == kind)
+            .map(|(_, _, why)| why.as_str())
+    }
+}
+
+impl std::ops::Deref for SourcePicks {
+    type Target = [SidechainPick];
+    fn deref(&self) -> &[SidechainPick] {
+        &self.tracks
+    }
+}
+
+/// Every track as the sidechain dropdowns see it, in track order, with the cables in effect
+/// (`routing_view`) as what each one routes to.
+pub(crate) fn sidechain_picks(app: &crate::SlimphonicApp) -> SourcePicks {
+    let view = app.routing_view();
+    let mut unresolved = Vec::new();
+    let mut note = |owner, slots: Vec<Arc<effects::EffectSlot>>| {
+        for (slot, midi, why) in view.unresolved_picks(owner) {
+            let kind = if midi {
+                SlotInput::Midi
+            } else {
+                SlotInput::Sidechain
+            };
+            if let Some(s) = slots.get(slot) {
+                unresolved.push((s.id, kind, why));
+            }
+        }
+    };
+    for t in &app.tracks {
+        note(crate::RouteTarget::Track(t.id), t.track.effects.snapshot());
+    }
+    if let Some(audio) = &app.audio {
+        note(crate::RouteTarget::Master, audio.master_effects.snapshot());
+    }
+    let tracks = app
+        .tracks
         .iter()
         .map(|t| SidechainPick {
             id: t.id,
@@ -326,9 +381,14 @@ pub(crate) fn sidechain_picks(tracks: &[crate::Track]) -> Vec<SidechainPick> {
             color: t.display_color(),
             kind: t.kind,
             carries_audio: t.carries_audio_for_routing(),
-            routes_to: t.route_targets.iter().map(|edge| edge.target).collect(),
+            routes_to: view
+                .routes_of(t.id)
+                .iter()
+                .map(|edge| edge.target)
+                .collect(),
         })
-        .collect()
+        .collect();
+    SourcePicks { tracks, unresolved }
 }
 
 /// What the sidechain dropdown shows as selected.

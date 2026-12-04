@@ -1071,6 +1071,8 @@ impl SlimphonicApp {
             .into_iter()
             .filter(|p| effect_role_of(self.web_catalog.prefs.kind_of(p)).is_some())
             .collect();
+        // Current before the panel's closure borrows the fields it edits.
+        self.refresh_routing();
         let row_plugins = |add_hover| RowPlugins {
             installed: &installed,
             prefs: &self.web_catalog.prefs,
@@ -1144,12 +1146,15 @@ impl SlimphonicApp {
                     ui.painter().rect_filled(header_rect, 0.0, bg);
                 }
                 ui.add_space(4.0);
+                // The cables in effect, as the engine plays them.
+                let routing = self.routing.borrow();
                 if shown_master {
                     let inputs: Vec<String> = self
                         .tracks
                         .iter()
                         .filter_map(|c| {
-                            c.route_targets
+                            routing
+                                .routes_of(c.id)
                                 .iter()
                                 .find(|e| e.target == RouteTarget::Master)
                                 .map(|e| format!("{} ({:.0}%)", c.name, e.gain))
@@ -1191,7 +1196,8 @@ impl SlimphonicApp {
                                     .iter()
                                     .filter(|c| c.id != track.id)
                                     .filter_map(|c| {
-                                        c.route_targets
+                                        routing
+                                            .routes_of(c.id)
                                             .iter()
                                             .find(|e| e.target == RouteTarget::Track(track.id))
                                             .map(|e| format!("{} ({:.0}%)", c.name, e.gain))
@@ -1202,8 +1208,8 @@ impl SlimphonicApp {
                             } else {
                                 inputs.join(", ")
                             };
-                            let outputs: Vec<String> = track
-                                .route_targets
+                            let outputs: Vec<String> = routing
+                                .routes_of(track.id)
                                 .iter()
                                 .map(|edge| {
                                     let name = match edge.target {
@@ -1261,6 +1267,7 @@ impl SlimphonicApp {
                         }
                     }
                 }
+                drop(routing);
                 // No separator under the title: the tinted header band
                 // already sets it apart from the slots.
                 ui.add_space(HEADER_TO_SLOTS_GAP);

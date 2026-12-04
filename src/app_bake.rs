@@ -1042,6 +1042,34 @@ mod tests {
     }
 
     #[test]
+    fn bake_keeps_a_stored_cable_that_is_not_in_effect_and_follows_the_ones_in_effect() {
+        let (mut r, first_id) = rig_with_a_route_into_the_baked_track();
+        // r -> first and first -> r form a loop: the cable leaving the higher id (first's, made
+        // later) is cut, so it is stored but not in effect.
+        r.app.tracks[1].route_targets = vec![crate::RouteEdge {
+            target: RouteTarget::Track(first_id),
+            gain: 0.4,
+        }];
+        assert!(r.app.routing_view().routes_of(first_id).is_empty());
+        r.bake(TapPoint::Dry);
+        let new_id = r.track().id;
+        assert_ne!(new_id, r.id);
+        assert_eq!(r.track().route_targets.len(), 1, "the baked track's cable");
+        let first = r.app.tracks.iter().find(|t| t.id == first_id).unwrap();
+        assert_eq!(
+            first.route_targets[0].target,
+            RouteTarget::Track(new_id),
+            "the cable that was cut still points at the new track"
+        );
+        let view = r.app.routing_view();
+        assert_eq!(
+            view.routes_of(first_id).len() + view.routes_of(new_id).len(),
+            1,
+            "the ring is still cut once"
+        );
+    }
+
+    #[test]
     fn a_name_coloured_instrument_track_bakes_into_a_sample_track_of_the_same_colour() {
         let mut r = rig("Lead tint");
         let shown = r

@@ -61,7 +61,7 @@ pub(super) fn draw_effect_editor_window(
     owner: Option<crate::RouteTarget>,
     // The owner's accent (`effect_owner_accent`): the bar and the panel.
     accent: egui::Color32,
-    track_picker: &[SidechainPick],
+    track_picker: &SourcePicks,
     window_placements: &mut WindowPlacements,
     facts: &PluginFacts,
     // The user's scale for this plugin's native GUI (`native_gui_scale`).
@@ -502,7 +502,7 @@ impl SlimphonicApp {
             main_window_focused,
         };
         // The sidechain dropdowns' source list, built once.
-        let track_picker = sidechain_picks(&self.tracks);
+        let track_picker = sidechain_picks(self);
         let grid = self.snap_grid();
         let played_bpm = self.played_bpm();
         let song_notes = self.key.1.steps(self.key.0).pitch_class_mask();
