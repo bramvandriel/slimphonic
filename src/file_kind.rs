@@ -40,19 +40,19 @@ impl FileKind {
             .unwrap_or(FileKind::Other)
     }
 
-    /// `of`, and a folder that holds a `song.json` is a project as well: for what the file
-    /// manager drops, where a project is a folder. Looks only at whether that one file exists.
+    /// `of`, and a folder that holds a `song.json` or a `*.slimphonic` file is a project as well:
+    /// for what the file manager drops. Looks only at whether that one file exists.
     pub(crate) fn of_dropped(path: &Path) -> FileKind {
-        if path.is_dir() && crate::project::pieces::looks_like_a_song(path) {
+        if crate::project::pieces::is_openable(path) {
             return FileKind::Project;
         }
         Self::of(path)
     }
 
-    /// The project folder a `Project` path means: the folder itself, or the one holding its
-    /// `song.json`.
+    /// What opening a `Project` path means: the folder itself or a package file itself, else
+    /// the folder holding its `song.json`.
     pub(crate) fn project_folder(path: &Path) -> Option<&Path> {
-        if path.is_dir() {
+        if path.is_dir() || crate::project::pieces::is_package_file(path) {
             Some(path)
         } else {
             path.parent()

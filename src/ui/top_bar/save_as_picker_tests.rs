@@ -263,3 +263,57 @@ fn choosing_package_queues_a_package_save() {
         assert!(rig.app.folder_picker.is_none());
     });
 }
+
+#[test]
+fn the_open_dialog_lists_packages_and_opens_one() {
+    with_temp_config_home(|| {
+        let place = TestDir::new("slimphonic_open_picker");
+        let package = place.join("Night Drive.slimphonic");
+        let mut maker = SlimphonicApp::new(egui::Context::default(), None, None);
+        maker.add_track(crate::InstrumentKind::Sample);
+        maker.save_project_as_package(package.clone()).unwrap();
+        std::fs::write(place.join("notes.txt"), b"x").unwrap();
+
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.file_open();
+        app.folder_picker.as_mut().unwrap().current_dir = place.to_path_buf();
+        let mut rig = Rig {
+            app,
+            ctx,
+            place: TestDir::new("slimphonic_open_picker_rig"),
+        };
+        rig.frame(Vec::new());
+        let drawn = rig.frame(Vec::new());
+        let shown: Vec<&str> = drawn.iter().map(|(t, _)| t.as_str()).collect();
+        assert!(shown.contains(&"Night Drive  (package)"), "{shown:?}");
+        assert!(
+            shown
+                .iter()
+                .any(|t| t.contains("(working copy of Night Drive")),
+            "the working folder is listed as what it is: {shown:?}"
+        );
+        assert!(!shown.iter().any(|t| t.contains("notes.txt")), "{shown:?}");
+
+        maker.release_working_folder();
+        rig.click("Night Drive  (package)");
+        assert_eq!(rig.picker().selected, Some(package.clone()));
+        rig.click("Open \"Night Drive\"");
+        assert_eq!(rig.app.save.home.package(), Some(package.as_path()));
+        assert!(rig.app.folder_picker.is_none());
+        assert_eq!(rig.app.tracks.len(), 1);
+    });
+}
+
+#[test]
+fn the_save_as_dialog_does_not_list_a_package_file() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("Song");
+        let mut maker = SlimphonicApp::new(egui::Context::default(), None, None);
+        let package = rig.place.join("Other.slimphonic");
+        maker.save_project_as_package(package).unwrap();
+        maker.release_working_folder();
+        let drawn = rig.frame(Vec::new());
+        assert!(!drawn.iter().any(|(t, _)| t.contains("Other")), "{drawn:?}");
+    });
+}

@@ -380,3 +380,22 @@ fn a_plain_folder_keeps_the_refusal_line() {
 fn file_name(path: &std::path::Path) -> String {
     path.file_name().unwrap().to_string_lossy().into_owned()
 }
+
+#[test]
+fn a_dropped_package_file_opens() {
+    crate::settings::with_temp_config_home(|| {
+        let place = test_tmp::TestDir::new("os_drop_package");
+        let package = place.join("Dropped.slimphonic");
+        let mut maker = app();
+        maker.add_track(InstrumentKind::Sample);
+        maker.save_project_as_package(package.clone()).unwrap();
+        maker.release_working_folder();
+        drop(maker);
+
+        let mut app = app();
+        drop_files(&mut app, &[&package]);
+        assert_eq!(app.save.home.package(), Some(package.as_path()));
+        assert_eq!(app.tracks.len(), 1);
+        app.remove_session_marker();
+    });
+}

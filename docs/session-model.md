@@ -124,7 +124,8 @@ Paths are relative to `src/`.
 | `app_project_io/write_volume_bench.rs` | Test-only: `bench_project_writes` (ignored): bytes, files and save time per edit and per modelled hour on a 50-track song, today's folder against the planned per-piece format, plus the piece-hash and folder-poll timings. |
 | `app_project_io/failed_load_tests.rs` | Test-only: a load that fails after the clear leaves a blank unsaved project; a Model write never reuses another plugin's state file. |
 | `app_project_io/save_as_tests.rs` | Test-only: Save As and project-file writing. |
-| `app_project_io/package_tests.rs` | Test-only: Save As to a package and the Saves after it: the file, the working folder, the serial, the baseline, each failure, the four transitions, the refusals. |
+| `app_project_io/package_open.rs` | Open and close of a package: `open_target` / `OpenPlan`, the leftover rules, the unpack into `.partial`, the working folder's delete rule (`working_to_leave`). |
+| `app_project_io/package_tests.rs` | Test-only: Save As to a package and the Saves after it, and opening and closing one: the file, the working folder, the serial, the baseline, each failure, the transitions, the refusals, the leftovers, the delete rule, crafted entries. |
 | `app_project_io/samples_choice_tests.rs` | Test-only: Collect into project or Keep references, through the busy jobs. |
 | `app_project_io/clap_state_project_tests.rs` | Test-only: a CLAP plugin's full state through a project, with real binaries. |
 | `app_project_io/track_id_tests.rs` | Test-only: track ids through save, load and undo. |
@@ -2144,9 +2145,33 @@ a folder, another package file or a working folder (any day) of that name. The p
 and side file of a working folder are keyed by its package (`pieces::package_of_working`, the name
 rule in `machine_folder_in`). The session marker names the package (`package`).
 
-**Not built yet** (the package plan's P4b and P5): opening a package (the picker and Open Recent
-do not recognise the file), the leftover cases, deleting a working folder at quit, New or Open
-(it stays), presence, read-only package folders.
+**Opening a package** (`app_project_io/package_open.rs`). Every way in (the picker, Open Recent,
+a drop, `--safe-mode <path>`, crash recovery) goes through `open_path`, which asks
+`open_target(path) -> OpenPlan` first, before any state changes: `Folder`, `Unsaved`, `Package`
+(a regular `*.slimphonic` file that `project_package::list` reads and that names `song.json`; a
+working folder of an existing package lands here too, so the user never edits one as a folder
+project) or `Refused(reason)`. Opening a package: a working folder of that package beside it
+(any day) that another window of this app has open refuses the open ("already open"); one whose
+`package.json` serial differs from the package's refuses it too (the package was replaced; the
+"which one do you keep" question is not built); nothing is touched by either. Then stale
+`<package>.<unique>.tmp` files and `.partial` folders of that package are deleted. A leftover with
+the package's serial is continued: opened as the Package home, the song marked changed
+(`mark_package_behind`) with one Status line. With no leftover the package is unpacked
+into `<working>.partial/` (free space against the sum of the entries' sizes first,
+`platform::fs::free_bytes`; entries left out go to `LoadWarnings`, one line per kind) and renamed
+only when complete, then opened as the folder with the Package home (`open_project_in`), its name
+and Recent entry the package's. A failed open of a fresh unpack removes it again.
+
+**Closing a package.** The working folder is deleted by `working_to_leave` / `remove_working_folder`
+(`release_working_folder` at quit) only when the package holds what is in memory
+(`kept_baseline` equals the song) or the user answered "Don't save" (`SaveState::dont_save`, set
+by the leave question's middle button for a Package home); callers: the exit (`on_exit`), New
+(`start_blank_project`), Open (`open_path_keeping_safe_mode`, after the new song opened) and a Save
+As to another home. A crash, a kill or a failed pack never reaches them. Frozen audio and takes
+live in the machine folder keyed by the package, so deleting the working folder loses neither.
+
+**Not built yet** (the package plan's P5 and presence): the "which one do you keep" question,
+presence across machines, read-only package folders.
 
 ### The save tiers
 

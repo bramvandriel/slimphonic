@@ -346,14 +346,17 @@ fn save_as_from_a_package_to_another_package_leaves_the_first() {
         let first = place.package("First");
         app.save_project_as_package(first.clone()).expect("first");
         let first_working = working_of(&app);
-        let (old_package, old_working) = (std::fs::read(&first).unwrap(), snapshot(&first_working));
+        let old_package = std::fs::read(&first).unwrap();
         let second = place.package("Second");
         app.save_project_as_package(second.clone()).expect("second");
         assert_eq!(app.save.home.package(), Some(second.as_path()));
         assert_ne!(working_of(&app), first_working);
         assert_eq!(serial_in(&second), 1);
         assert_eq!(std::fs::read(&first).unwrap(), old_package);
-        assert_eq!(snapshot(&first_working), old_working);
+        assert!(
+            !first_working.exists(),
+            "the first package was up to date: its working folder went"
+        );
         assert_eq!(app.project_name, "Second");
     });
 }
@@ -447,5 +450,555 @@ fn the_machine_folder_is_keyed_by_the_package() {
             pieces::machine_folder(&place.0.join("Other.slimphonic"), id),
             Some(by_package)
         );
+    });
+}
+
+// ---- Opening a package, and closing one -------------------------------------------------
+
+use super::package_open::{open_target, OpenPlan};
+
+/// A package of `unsaved_song`, saved by an app that then closes cleanly (its working folder
+/// goes): what a user's package file looks like at rest.
+fn package_at_rest(place: &Place, name: &str) -> (PathBuf, SlimphonicApp) {
+    let mut app = unsaved_song();
+    let package = place.package(name);
+    app.save_project_as_package(package.clone()).expect("save");
+    let working = working_of(&app);
+    app.release_working_folder();
+    assert!(!working.exists());
+    (package, app)
+}
+
+fn fresh_app() -> SlimphonicApp {
+    SlimphonicApp::new(egui::Context::default(), None, None)
+}
+
+/// A session that did not close: the app gone, nothing deleted, the marker as a crash leaves it.
+fn crash(app: SlimphonicApp) {
+    drop(app);
+}
+
+fn names_beside(place: &Place) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(place.0.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_package_opens_into_a_working_folder_and_is_the_same_song() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("opens");
+        let (package, first) = package_at_rest(&place, "Night Drive");
+        let (tracks, clips, id) = (
+            first.tracks.len(),
+            first.midi_library.len(),
+            first.save.project_id,
+        );
+        let take = std::fs::read(&first.sample_library[0].path).unwrap_or_default();
+        drop(first);
+
+        let mut app = fresh_app();
+        app.open_path(package.clone()).expect("open");
+        let working = pieces::working_folder_of(&package, pieces::today());
+        assert_eq!(
+            app.save.home,
+            ProjectHome::Package {
+                package: package.clone(),
+                working: working.clone()
+            }
+        );
+        assert_eq!((app.tracks.len(), app.midi_library.len()), (tracks, clips));
+        assert_eq!(app.save.project_id, id);
+        assert_eq!(app.project_name, "Night Drive");
+        assert_eq!(app.sample_library.len(), 1);
+        assert!(app.sample_library[0].path.starts_with(&working));
+        if !take.is_empty() {
+            assert_eq!(std::fs::read(&app.sample_library[0].path).unwrap(), take);
+        }
+        let recent = crate::settings::load_recent_projects(None);
+        assert_eq!(recent[0].path, std::fs::canonicalize(&package).unwrap());
+        assert!(!app.differs_from_saved(), "the package holds what is open");
+        assert_eq!(
+            app.status.text(),
+            Some("Project ready."),
+            "no issue on a plain open"
+        );
+    });
+}
+
+#[test]
+fn opening_a_package_twice_in_a_row_is_a_reload_and_not_a_continued_session() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("reload");
+        let (package, _) = package_at_rest(&place, "Song");
+        let mut app = fresh_app();
+        app.open_path(package.clone()).unwrap();
+        let working = working_of(&app);
+        app.open_path(package).unwrap();
+        assert_eq!(working_of(&app), working, "the working folder was kept");
+        assert!(!app.differs_from_saved());
+    });
+}
+
+#[test]
+fn closing_after_a_save_removes_the_working_folder_and_keeps_the_package() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("close_saved");
+        let mut app = unsaved_song();
+        let package = place.package("Song");
+        app.save_project_as_package(package.clone()).expect("save");
+        edit(&mut app);
+        app.save_project(SaveTier::Manual).expect("save again");
+        let working = working_of(&app);
+        let bytes = std::fs::read(&package).unwrap();
+        app.release_working_folder();
+        assert!(!working.exists());
+        assert_eq!(std::fs::read(&package).unwrap(), bytes);
+        assert_eq!(names_beside(&place), ["Song.slimphonic"]);
+    });
+}
+
+#[test]
+fn closing_through_new_and_through_open_removes_the_working_folder_of_a_saved_package() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("close_new_open");
+        let (package, _) = package_at_rest(&place, "Song");
+        // (An edit counter shared by every app of the process: make the other song first.)
+        let (other, _) = package_at_rest(&place, "Other");
+        let mut app = fresh_app();
+        app.open_path(package.clone()).unwrap();
+        let working = working_of(&app);
+        app.start_blank_project();
+        assert!(!working.exists(), "New left the package up to date");
+
+        app.open_path(package.clone()).unwrap();
+        let working = working_of(&app);
+        app.open_path(other).unwrap();
+        assert!(!working.exists(), "Open of another song too");
+        assert!(package.is_file());
+    });
+}
+
+#[test]
+fn dont_save_removes_the_working_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("dont_save");
+        let mut app = unsaved_song();
+        let package = place.package("Song");
+        app.save_project_as_package(package.clone()).expect("save");
+        let bytes = std::fs::read(&package).unwrap();
+        let working = working_of(&app);
+        edit(&mut app);
+        app.save_project(SaveTier::Full).expect("an autosave");
+        app.release_working_folder();
+        assert!(working.exists(), "an unsaved change keeps the folder");
+
+        let ctx = egui::Context::default();
+        app.answer_quit_question(&ctx, 1);
+        app.release_working_folder(); // what the exit does
+        assert!(!working.exists());
+        assert_eq!(
+            std::fs::read(&package).unwrap(),
+            bytes,
+            "the package is as saved"
+        );
+        assert!(!app.save.dont_save);
+    });
+}
+
+#[test]
+fn dont_save_before_new_or_open_removes_the_working_folder_once_it_has_happened() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("dont_save_new");
+        let (package, _) = package_at_rest(&place, "Song");
+        let mut app = fresh_app();
+        app.open_path(package.clone()).unwrap();
+        edit(&mut app);
+        let working = working_of(&app);
+        app.answer_new_project_question(1);
+        assert!(!working.exists());
+        assert!(app.save.home.is_unsaved());
+
+        app.open_path(package.clone()).unwrap();
+        let working = working_of(&app);
+        edit(&mut app);
+        // A refused open must not delete anything: the flag is spent, the folder stays.
+        app.save.dont_save = true;
+        let blocked = place.0.join("not a song.txt");
+        std::fs::write(&blocked, b"x").unwrap();
+        app.open_project_reporting(blocked);
+        assert!(working.exists());
+        assert!(!app.save.dont_save);
+    });
+}
+
+#[test]
+fn an_unsaved_change_and_a_crash_leave_the_working_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("crash");
+        let (package, _) = package_at_rest(&place, "Song");
+        let mut app = fresh_app();
+        app.open_path(package.clone()).unwrap();
+        let working = working_of(&app);
+        edit(&mut app);
+        app.release_working_folder();
+        assert!(working.exists(), "changed: the exit keeps the folder");
+        crash(app);
+        assert!(working.exists(), "no close path ran");
+        assert!(package.is_file());
+    });
+}
+
+#[test]
+fn a_failed_pack_never_lets_the_folder_go() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("failed_pack_close");
+        let mut app = unsaved_song();
+        app.save_project_as_package(place.package("Song")).unwrap();
+        let working = working_of(&app);
+        edit(&mut app);
+        std::fs::set_permissions(place.0.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let refused = app.save_project(SaveTier::Manual);
+        std::fs::set_permissions(place.0.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        if refused.is_ok() {
+            return; // running as root
+        }
+        app.release_working_folder();
+        assert!(working.exists());
+    });
+}
+
+#[test]
+fn a_leftover_with_the_same_serial_is_continued_and_marked_changed() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("continue");
+        let (package, _) = package_at_rest(&place, "Song");
+        let mut app = fresh_app();
+        app.open_path(package.clone()).unwrap();
+        let tracks = app.tracks.len();
+        edit(&mut app);
+        app.save_project(SaveTier::Full).expect("an autosave");
+        let working = working_of(&app);
+        crash(app);
+
+        let mut again = fresh_app();
+        again.open_path(package.clone()).expect("continue");
+        assert_eq!(again.save.home.package(), Some(package.as_path()));
+        assert_eq!(working_of(&again), working);
+        assert_eq!(again.tracks.len(), tracks + 1, "what the session autosaved");
+        assert!(again.differs_from_saved(), "the package is behind");
+        assert!(again.has_unsaved_work());
+        assert!(again
+            .status
+            .text()
+            .unwrap()
+            .starts_with("Continued where the last session stopped"));
+        again.save.last_dirty_check = f64::NEG_INFINITY;
+        assert!(
+            again.differs_from_saved(),
+            "the first frame does not reset it"
+        );
+        again.save_project(SaveTier::Manual).expect("save");
+        assert_eq!(serial_in(&package), 2);
+        assert!(!again.differs_from_saved());
+    });
+}
+
+#[test]
+fn a_leftover_of_a_replaced_package_is_refused_and_nothing_is_touched() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("replaced");
+        let (package, _) = package_at_rest(&place, "Song");
+        let mut app = fresh_app();
+        app.open_path(package.clone()).unwrap();
+        crash(app);
+        // The package is replaced meanwhile: another copy of the song, saved once more.
+        let other = TestDir::new("slim_package_replacement");
+        project_package::unpack(&package, &other.join("x")).unwrap();
+        std::fs::write(other.join("x/package.json"), br#"{"save_serial":99}"#).unwrap();
+        let files: Vec<PathBuf> = project_package::list(&package)
+            .unwrap()
+            .into_iter()
+            .map(|e| PathBuf::from(e.name))
+            .collect();
+        project_package::write(&package, &other.join("x"), &files).unwrap();
+        let before = snapshot(place.0.path());
+
+        let mut app = fresh_app();
+        let refused = app.open_path(package.clone()).unwrap_err();
+        assert!(refused.contains("was changed since"), "{refused}");
+        assert!(refused.contains("Song.slimphonic"), "{refused}");
+        assert!(refused.contains(".slimphonic-open"), "{refused}");
+        assert_eq!(snapshot(place.0.path()), before, "nothing was touched");
+        assert!(app.save.home.is_unsaved(), "the blank session stays");
+    });
+}
+
+#[test]
+fn opening_a_working_folder_opens_its_package() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("working_to_package");
+        let (package, _) = package_at_rest(&place, "Song");
+        let mut app = fresh_app();
+        app.open_path(package.clone()).unwrap();
+        let working = working_of(&app);
+        crash(app);
+        assert_eq!(open_target(&working), OpenPlan::Package(package.clone()));
+
+        let mut again = fresh_app();
+        again.open_path(working.clone()).unwrap();
+        assert_eq!(again.save.home, ProjectHome::Package { package, working });
+    });
+}
+
+#[test]
+fn a_working_folder_whose_package_is_gone_opens_as_a_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("orphan_working");
+        let (package, _) = package_at_rest(&place, "Song");
+        let mut app = fresh_app();
+        app.open_path(package.clone()).unwrap();
+        let working = working_of(&app);
+        crash(app);
+        std::fs::remove_file(&package).unwrap();
+        assert_eq!(open_target(&working), OpenPlan::Folder(working));
+    });
+}
+
+#[test]
+fn a_partial_unpack_is_cleaned_at_the_next_open() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("partial");
+        let (package, _) = package_at_rest(&place, "Song");
+        let ours = place.0.join("Song_20250101.slimphonic-open.partial");
+        let todays = pieces::working_folder_of(&package, pieces::today());
+        let todays_partial = place.0.join(format!(
+            "{}.partial",
+            todays.file_name().unwrap().to_string_lossy()
+        ));
+        let others = place.0.join("Other_20250101.slimphonic-open.partial");
+        for dir in [&ours, &todays_partial, &others] {
+            std::fs::create_dir_all(dir.join("samples")).unwrap();
+            std::fs::write(dir.join("song.json"), b"half").unwrap();
+        }
+        let mut app = fresh_app();
+        app.open_path(package).expect("open");
+        assert!(!ours.exists() && !todays_partial.exists());
+        assert!(
+            others.exists(),
+            "another song's partial is not ours to delete"
+        );
+        assert!(is_project_dir(&working_of(&app)));
+    });
+}
+
+#[test]
+fn stale_temp_files_beside_the_package_are_removed() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("temp");
+        let (package, _) = package_at_rest(&place, "Song");
+        let stale = place.0.join("Song.slimphonic.4242-1700000000.tmp");
+        let foreign = place.0.join("Other.slimphonic.4242-1.tmp");
+        std::fs::write(&stale, b"half a zip").unwrap();
+        std::fs::write(&foreign, b"not ours").unwrap();
+        let mut app = fresh_app();
+        app.open_path(package).expect("open");
+        assert!(!stale.exists());
+        assert!(foreign.exists());
+    });
+}
+
+/// `package` rewritten with two entries whose names are patched after zipping into `..` and an
+/// absolute path (the same length, so the checksums and offsets stay).
+fn with_unsafe_entries(package: &Path, scratch: &TestDir) {
+    let root = scratch.join("tree");
+    project_package::unpack(package, &root).unwrap();
+    std::fs::create_dir_all(root.join("xx")).unwrap();
+    std::fs::write(root.join("xx/evil.txt"), b"evil").unwrap();
+    std::fs::write(root.join("abcdefghijk"), b"evil").unwrap();
+    let mut files: Vec<PathBuf> = project_package::list(package)
+        .unwrap()
+        .into_iter()
+        .filter(|e| !e.name.ends_with('/'))
+        .map(|e| PathBuf::from(e.name))
+        .collect();
+    files.extend([PathBuf::from("xx/evil.txt"), PathBuf::from("abcdefghijk")]);
+    let made = scratch.join("made.slimphonic");
+    project_package::write(&made, &root, &files).unwrap();
+    let mut bytes = std::fs::read(&made).unwrap();
+    for (from, to) in [
+        (&b"xx/evil.txt"[..], &b"../evil.txt"[..]),
+        (b"abcdefghijk", b"/abcdefghij"),
+    ] {
+        let mut at = 0;
+        while let Some(i) = bytes[at..].windows(from.len()).position(|w| w == from) {
+            bytes[at + i..at + i + from.len()].copy_from_slice(to);
+            at += i + from.len();
+        }
+    }
+    std::fs::write(package, bytes).unwrap();
+}
+
+#[test]
+fn an_unsafe_entry_is_skipped_with_a_warning_and_the_song_still_opens() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("unsafe");
+        let (package, first) = package_at_rest(&place, "Song");
+        let scratch = TestDir::new("slim_package_unsafe");
+        with_unsafe_entries(&package, &scratch);
+        let mut app = fresh_app();
+        app.open_path(package).expect("the song opens");
+        assert_eq!(app.tracks.len(), first.tracks.len());
+        let status = app.status.text().unwrap().to_string();
+        assert!(status.contains("unsafe name"), "{status}");
+        assert_eq!(
+            status.matches("unsafe name").count(),
+            1,
+            "one line for the kind: {status}"
+        );
+        assert!(!place.0.join("evil.txt").exists());
+        assert!(!working_of(&app).join("evil.txt").exists());
+        assert!(!working_of(&app).join("abcdefghij").exists());
+    });
+}
+
+#[test]
+fn a_file_that_is_not_a_package_is_refused_without_a_trace() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("not_a_package");
+        let fake = place.package("x");
+        std::fs::write(&fake, b"just some text").unwrap();
+        let plain = place.0.join("notes.txt");
+        std::fs::write(&plain, b"text").unwrap();
+        let mut app = fresh_app();
+        for path in [&fake, &plain] {
+            let OpenPlan::Refused(reason) = open_target(path) else {
+                panic!("{} is refused", path.display());
+            };
+            assert!(app.open_path(path.clone()).unwrap_err().contains(&reason));
+        }
+        assert_eq!(names_beside(&place), ["notes.txt", "x.slimphonic"]);
+        assert!(app.save.home.is_unsaved());
+    });
+}
+
+#[test]
+fn a_zip_without_a_song_is_refused_without_a_trace() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("no_song");
+        let root = TestDir::new("slim_package_no_song");
+        std::fs::write(root.join("readme.txt"), b"hello").unwrap();
+        let package = place.package("Empty");
+        project_package::write(&package, root.path(), &[PathBuf::from("readme.txt")]).unwrap();
+        let mut app = fresh_app();
+        assert!(app
+            .open_path(package)
+            .unwrap_err()
+            .contains("without a song"));
+        assert_eq!(names_beside(&place), ["Empty.slimphonic"]);
+    });
+}
+
+#[test]
+fn frozen_audio_and_takes_survive_close_and_reopen_of_a_package() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("machine");
+        let mut app = unsaved_song();
+        let package = place.package("Song");
+        app.save_project_as_package(package.clone()).unwrap();
+        let machine = pieces::machine_folder(&package, app.save.project_id).unwrap();
+        for file in ["frozen/f.wav", "takes/t.wav"] {
+            std::fs::create_dir_all(machine.join(file).parent().unwrap()).unwrap();
+            std::fs::write(machine.join(file), b"audio").unwrap();
+        }
+        let working = working_of(&app);
+        app.release_working_folder();
+        assert!(!working.exists());
+        for file in ["frozen/f.wav", "takes/t.wav"] {
+            assert!(machine.join(file).is_file(), "{file} outlives the close");
+        }
+        let mut again = fresh_app();
+        again.open_path(package.clone()).unwrap();
+        assert_eq!(
+            pieces::machine_folder(again.save.home.dir(), again.save.project_id),
+            Some(machine.clone())
+        );
+        assert!(machine.join("takes/t.wav").is_file());
+    });
+}
+
+#[test]
+fn open_recent_opens_a_package() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("recent_open");
+        let (package, _) = package_at_rest(&place, "Night Drive");
+        let entry = crate::settings::load_recent_projects(None).remove(0);
+        assert!(pieces::is_openable(&entry.path), "the menu lists it");
+        let mut app = fresh_app();
+        app.request_open_project(entry.path);
+        app.run_busy_jobs(&egui::Context::default());
+        assert_eq!(app.save.home.package(), Some(package.as_path()));
+        assert_eq!(app.project_name, "Night Drive");
+    });
+}
+
+#[test]
+fn a_package_with_unsaved_work_in_the_open_song_asks_before_it_opens() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("asks");
+        let (package, _) = package_at_rest(&place, "Song");
+        let mut app = fresh_app();
+        app.add_track(InstrumentKind::Bus);
+        app.request_open_project(package.clone());
+        assert_eq!(app.dialogs.open_question, Some(package));
+        assert!(
+            app.save.home.is_unsaved(),
+            "nothing is opened until answered"
+        );
+    });
+}
+
+#[test]
+fn a_failed_save_as_package_leaves_the_session_marker_as_it_was() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("marker_rollback");
+        let mut app = unsaved_song();
+        // The song has a take the marker lists, and the marker is on disk.
+        app.save_project(SaveTier::Full).expect("an autosave");
+        app.save.marker.takes.push(crate::app_state::TrackedTake {
+            entry: crate::app_state::TakeEntry {
+                path: PathBuf::from("/nonexistent/take.wav"),
+                final_path: None,
+                instance_id: Some(7),
+                track_id: 1,
+                start_beat: 0.0,
+                sample_rate: 44100,
+                trim_frames: 0,
+            },
+            // In the model, not yet on disk: a successful save would drop it from the marker.
+            placed: true,
+        });
+        app.sync_session_marker();
+        let sessions = crate::settings::sessions_dir().unwrap();
+        let read = || {
+            crate::app_state::session_marker::read_all(&sessions)
+                .into_iter()
+                .find(|(_, _, m)| m.pid == std::process::id())
+                .map(|(_, _, m)| (m.project_dir, m.package, m.takes))
+        };
+        let before = read().expect("a marker");
+        assert_eq!(before.2.len(), 1);
+
+        // The first step succeeds, the pack fails (a name the disk cannot hold twice).
+        let package = place.package(&"s".repeat(220));
+        let Err(_) = app.save_project_as_package(package) else {
+            return; // a disk with longer names
+        };
+        assert_eq!(app.save.marker.takes.len(), 1, "the take is still tracked");
+        assert_eq!(read().expect("a marker"), before);
     });
 }

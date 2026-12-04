@@ -1,0 +1,317 @@
+//! Opening and leaving a `.slimphonic` package. `open_target` decides what a path is before any
+//! state changes; a package is unpacked into a working folder beside it (into `.partial` first)
+//! and then opened as that folder with the Package home. The working folder is deleted when the
+//! song is left with the package up to date (or after "Don't save") and kept after a crash, a
+//! kill or a failed pack, so the next open continues in it.
+
+use std::path::{Path, PathBuf};
+
+use crate::load_safety::LoadWarnings;
+use crate::platform::fs::free_bytes;
+use crate::project::pieces::{self, SONG_FILE, WORKING_SUFFIX};
+use crate::SlimphonicApp;
+
+use super::package::{read_serial, PackageInfo, PACKAGE_INFO_FILE};
+
+/// What an unpack in progress is called until it is complete.
+const PARTIAL_SUFFIX: &str = ".partial";
+
+/// `package.json` is a few bytes; a bigger one is not ours.
+const PACKAGE_INFO_MAX: u64 = 4096;
+
+pub(crate) const CONTINUED_LINE: &str =
+    "Continued where the last session stopped; the package is saved again with the next Save.";
+
+/// What opening a path means, decided before anything changes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum OpenPlan {
+    /// A song folder: opened as it is, and the home is the folder.
+    Folder(PathBuf),
+    /// A song folder under the hidden root of never-saved songs.
+    Unsaved(PathBuf),
+    /// A `.slimphonic` package file that `project_package` reads and that names a `song.json`
+    /// (a working folder of an existing package lands here too).
+    Package(PathBuf),
+    /// Not something to open, with the reason; nothing has been touched.
+    Refused(String),
+}
+
+/// The one decision of how a path opens, for the picker, Open Recent, a drop, the command line
+/// and crash recovery alike. Reads at most the package's central directory.
+pub(crate) fn open_target(path: &Path) -> OpenPlan {
+    let shown = pieces::shown_folder_name(path);
+    if path.is_file() {
+        if !pieces::is_package_file(path) {
+            return OpenPlan::Refused(format!(
+                "\"{shown}\" is neither a project folder nor a .slimphonic package."
+            ));
+        }
+        return match project_package::list(path) {
+            Ok(entries) if entries.iter().any(|e| e.name == SONG_FILE) => {
+                OpenPlan::Package(path.to_path_buf())
+            }
+            Ok(_) => OpenPlan::Refused(format!("\"{shown}\" is a package without a song in it.")),
+            Err(e) => OpenPlan::Refused(format!("\"{shown}\" is not a readable package: {e}.")),
+        };
+    }
+    // The user opens a package, never its working folder as a folder project.
+    if let Some(package) = pieces::package_of_working(path).filter(|p| p.is_file()) {
+        return open_target(&package);
+    }
+    if crate::app_state::ProjectHome::is_hidden_dir(path) {
+        OpenPlan::Unsaved(path.to_path_buf())
+    } else {
+        OpenPlan::Folder(path.to_path_buf())
+    }
+}
+
+/// The folder a package sits in (`.` for a bare file name).
+fn beside(package: &Path) -> &Path {
+    package
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// What is beside `package` from an earlier session: its working folders (any day) and the
+/// `.partial` of an unpack that did not finish.
+fn leftovers_of(package: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut workings, mut partials) = (Vec::new(), Vec::new());
+    let ours = package.file_name();
+    let belongs =
+        |dir: &Path| pieces::package_of_working(dir).is_some_and(|p| p.file_name() == ours);
+    for entry in std::fs::read_dir(beside(package))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(unfinished) = name.strip_suffix(PARTIAL_SUFFIX) {
+            if belongs(&path.with_file_name(unfinished)) {
+                partials.push(path);
+            }
+        } else if name.ends_with(WORKING_SUFFIX) && path.is_dir() && belongs(&path) {
+            workings.push(path);
+        }
+    }
+    workings.sort();
+    (workings, partials)
+}
+
+/// A Save's temporary file (`<package>.<unique>.tmp`) that a crash left beside the package.
+fn remove_stale_temp_files(package: &Path) {
+    let Some(name) = package
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+    else {
+        return;
+    };
+    let prefix = format!("{name}.");
+    for entry in std::fs::read_dir(beside(package))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        if file.starts_with(&prefix) && file.ends_with(".tmp") && entry.path().is_file() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The serial the package file holds; 0 when it has no `package.json` (a package made by
+/// another tool).
+fn package_serial(package: &Path) -> Result<u64, String> {
+    let bytes = project_package::read_entry(package, PACKAGE_INFO_FILE, PACKAGE_INFO_MAX)
+        .map_err(|e| e.to_string())?;
+    Ok(bytes
+        .and_then(|b| serde_json::from_slice::<PackageInfo>(&b).ok())
+        .map_or(0, |info| info.save_serial))
+}
+
+/// One `LoadWarnings` line for each kind of entry `unpack` left out.
+fn skip_warnings(report: &project_package::Report, warnings: &mut LoadWarnings) {
+    use project_package::Skip;
+    let mut kinds: Vec<(&'static str, usize, &str)> = Vec::new();
+    for (name, why) in &report.skipped {
+        let kind = match why {
+            Skip::UnsafeName => "with an unsafe name",
+            Skip::Symlink => "that are links",
+            Skip::Encrypted => "that are encrypted",
+            Skip::DuplicateIgnoringCase => "whose name repeats another's apart from case",
+            Skip::UnsupportedMethod => "in a compression Slimphonic does not read",
+            Skip::MacosxMetadata => "of macOS metadata",
+            Skip::Corrupt(_) => "that are damaged",
+        };
+        match kinds.iter_mut().find(|(k, _, _)| *k == kind) {
+            Some((_, count, _)) => *count += 1,
+            None => kinds.push((kind, 1, name)),
+        }
+    }
+    for (kind, count, first) in kinds {
+        warnings.push(format!(
+            "{count} package entr{} {kind} left out (first: {first:?})",
+            if count == 1 { "y" } else { "ies" }
+        ));
+    }
+}
+
+/// Unpacks `package` into a new working folder beside it: the free space is checked against
+/// the entries' sizes, the files go into `<working>.partial`, and only a complete unpack is
+/// renamed to the working folder. A failure leaves nothing.
+fn unpack_beside(package: &Path, warnings: &mut LoadWarnings) -> Result<PathBuf, String> {
+    let shown = pieces::shown_folder_name(package);
+    let entries = project_package::list(package).map_err(|e| e.to_string())?;
+    let needed = entries
+        .iter()
+        .fold(0u64, |sum, e| sum.saturating_add(e.size));
+    let free = free_bytes(beside(package));
+    if free < needed {
+        return Err(format!(
+            "There is not enough free space beside \"{shown}\" to open it: it needs {} MB and {} MB are free.",
+            needed.div_ceil(1_000_000),
+            free / 1_000_000
+        ));
+    }
+    let working = pieces::working_folder_of(package, pieces::today());
+    let mut partial_name = working.file_name().unwrap_or_default().to_os_string();
+    partial_name.push(PARTIAL_SUFFIX);
+    let partial = working.with_file_name(partial_name);
+    let unpacked = project_package::unpack(package, &partial)
+        .map_err(|e| e.to_string())
+        .and_then(|report| {
+            std::fs::rename(&partial, &working).map_err(|e| e.to_string())?;
+            Ok(report)
+        });
+    match unpacked {
+        Ok(report) => {
+            skip_warnings(&report, warnings);
+            Ok(working)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&partial);
+            Err(format!("\"{shown}\" could not be unpacked: {e}"))
+        }
+    }
+}
+
+/// What `apply_project` needs of a package open: the package the working folder belongs to and
+/// the unpack's own warnings.
+pub(super) struct PackageOpen {
+    pub(super) package: PathBuf,
+    pub(super) warnings: LoadWarnings,
+}
+
+impl SlimphonicApp {
+    /// Opens whatever `path` is (`open_target`), replacing the open song.
+    pub(crate) fn open_path(&mut self, path: PathBuf) -> Result<(), String> {
+        if let Some(reason) = self.recording_blocks_reason() {
+            return Err(reason.to_string());
+        }
+        self.leave_safe_mode();
+        self.open_path_keeping_safe_mode(path)
+    }
+
+    /// `open_path` without ending safe mode: the command line's own open. The song being left
+    /// loses its working folder (`working_to_leave`) once the new one is open.
+    pub(crate) fn open_path_keeping_safe_mode(&mut self, path: PathBuf) -> Result<(), String> {
+        let leaving = self.working_to_leave();
+        let opened = match open_target(&path) {
+            OpenPlan::Folder(dir) | OpenPlan::Unsaved(dir) => {
+                self.open_project_keeping_safe_mode(dir)
+            }
+            OpenPlan::Package(package) => self.open_package(package),
+            OpenPlan::Refused(reason) => Err(reason),
+        };
+        if opened.is_ok() {
+            self.remove_working_folder(leaving);
+        }
+        opened
+    }
+
+    /// The package's open: leftovers decided first, then unpacked if there is none, then the
+    /// ordinary folder open with the Package home.
+    fn open_package(&mut self, package: PathBuf) -> Result<(), String> {
+        let shown = pieces::shown_folder_name(&package);
+        let (workings, partials) = leftovers_of(&package);
+        let leftover = workings.last().cloned();
+        if let Some(working) = &leftover {
+            if self.open_in_another_window(working) {
+                return Err(format!(
+                    "\"{shown}\" is already open in another Slimphonic window."
+                ));
+            }
+            if read_serial(working) != package_serial(&package)? {
+                let folder = working.file_name().unwrap_or_default().to_string_lossy();
+                let file = package.file_name().unwrap_or_default().to_string_lossy();
+                return Err(format!(
+                    "\"{file}\" was changed since the working copy \"{folder}\" was made; \
+                     move or delete the folder \"{folder}\" to open the package."
+                ));
+            }
+        }
+        remove_stale_temp_files(&package);
+        for partial in partials {
+            let _ = std::fs::remove_dir_all(partial);
+        }
+        let mut warnings = LoadWarnings::default();
+        // Opening the song that is open already is a reload, not a continued session.
+        let continued = leftover
+            .as_deref()
+            .is_some_and(|w| self.save.home.dir() != w);
+        let fresh = leftover.is_none();
+        let working = match leftover {
+            Some(working) => working,
+            None => unpack_beside(&package, &mut warnings)?,
+        };
+        let package_open = PackageOpen { package, warnings };
+        match self.open_project_in(working.clone(), Some(package_open)) {
+            Ok(()) => {
+                if continued {
+                    self.save.mark_package_behind();
+                    self.status
+                        .amend(|shown| match shown.strip_prefix("Project ready.") {
+                            Some(rest) => format!("{CONTINUED_LINE}{rest}"),
+                            None => format!("{shown} {CONTINUED_LINE}"),
+                        });
+                }
+                Ok(())
+            }
+            Err(e) => {
+                if fresh {
+                    let _ = std::fs::remove_dir_all(&working);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// The working folder of the open package if leaving it now may delete it: the package holds
+    /// what is in memory (the last pack succeeded and nothing changed since), or the user
+    /// answered "Don't save". A crash, a kill or a failed pack never reaches this, so the folder
+    /// stays for the next open to continue in. Takes the "Don't save" answer.
+    pub(crate) fn working_to_leave(&mut self) -> Option<PathBuf> {
+        let dont_save = std::mem::take(&mut self.save.dont_save);
+        let crate::app_state::ProjectHome::Package { working, .. } = &self.save.home else {
+            return None;
+        };
+        (dont_save || !self.differs_from_saved()).then(|| working.clone())
+    }
+
+    /// Deletes a working folder `working_to_leave` named, unless the open song is in it again.
+    /// Takes and frozen audio live in the machine folder keyed by the package, not here, and
+    /// stay.
+    pub(crate) fn remove_working_folder(&self, working: Option<PathBuf>) {
+        if let Some(working) = working.filter(|w| self.save.home.dir() != w) {
+            let _ = std::fs::remove_dir_all(working);
+        }
+    }
+
+    /// Leaving the song for good (quit): its working folder goes if the rule says so.
+    pub(crate) fn release_working_folder(&mut self) {
+        if let Some(working) = self.working_to_leave() {
+            let _ = std::fs::remove_dir_all(working);
+        }
+    }
+}

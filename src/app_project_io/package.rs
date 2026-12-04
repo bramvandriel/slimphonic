@@ -1,7 +1,7 @@
 //! Save as package: the song's working folder packed into one `song.slimphonic` zip. A package
 //! save is the ordinary save of the working folder (`save_project_from`, with Save As's rollback)
-//! followed by one pack step, so there is no second save path. Opening a package, and deleting a
-//! working folder at close, are not built yet: a working folder stays until then.
+//! followed by one pack step, so there is no second save path. Opening a package and deleting its
+//! working folder at close are `package_open.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -16,12 +16,12 @@ use crate::SlimphonicApp;
 pub(crate) const PACKAGE_INFO_FILE: &str = "package.json";
 
 #[derive(Serialize, Deserialize)]
-struct PackageInfo {
-    save_serial: u64,
+pub(super) struct PackageInfo {
+    pub(super) save_serial: u64,
 }
 
 /// The serial the working folder last packed; 0 when it never did.
-fn read_serial(working: &Path) -> u64 {
+pub(super) fn read_serial(working: &Path) -> u64 {
     std::fs::read(working.join(PACKAGE_INFO_FILE))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<PackageInfo>(&bytes).ok())

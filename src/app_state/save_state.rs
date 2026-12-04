@@ -17,8 +17,8 @@ pub(crate) enum ProjectHome {
     Unsaved(PathBuf),
     Saved(PathBuf),
     /// A package file and the working folder the app writes in: autosaves go to the working
-    /// folder, every user Save packs it into the package. The working folder is not deleted
-    /// at quit, New or Open yet.
+    /// folder, every user Save packs it into the package. The working folder is deleted when the
+    /// song is left with the package up to date, or after "Don't save" (`package_open.rs`).
     Package {
         package: PathBuf,
         working: PathBuf,
@@ -56,13 +56,16 @@ impl ProjectHome {
     /// The home of a folder being opened: one under the hidden root stays hidden, so Save As
     /// still moves it and Open Recent does not list it twice.
     pub(crate) fn for_opened(dir: PathBuf) -> Self {
-        let hidden =
-            crate::settings::unsaved_root().is_some_and(|root| dir.parent() == Some(&root));
-        if hidden {
+        if Self::is_hidden_dir(&dir) {
             ProjectHome::Unsaved(dir)
         } else {
             ProjectHome::Saved(dir)
         }
+    }
+
+    /// Whether `dir` is a folder under the hidden root of never-saved songs.
+    pub(crate) fn is_hidden_dir(dir: &Path) -> bool {
+        crate::settings::unsaved_root().is_some_and(|root| dir.parent() == Some(&root))
     }
 
     /// The folder the project's files go in: the user's, the hidden one or a package's
@@ -127,6 +130,9 @@ pub(crate) struct SaveState {
     /// What is on disk and when the next automatic write is due (`differs_from_saved` reads
     /// its `last_full`).
     pub(crate) autosave: super::AutosaveState,
+    /// The user answered "Don't save" to the question that leaves the song: the next leave
+    /// (quit, New, Open) deletes a package's working folder though the package is behind it.
+    pub(crate) dont_save: bool,
     /// The change pair the package file last held (a Package home's baseline): set only by a
     /// successful pack, an open or New, never by an autosave of the working folder.
     last_packed: Option<super::ChangePair>,
@@ -157,6 +163,7 @@ impl SaveState {
             sent_window_title: String::new(),
             parked_samples: Vec::new(),
             autosave: super::AutosaveState::default(),
+            dont_save: false,
             last_packed: None,
             marker: super::SessionMarkerState::default(),
             safe_mode: false,
@@ -180,6 +187,12 @@ impl SaveState {
     /// The package was written with the song as `pair`.
     pub(crate) fn mark_packed(&mut self, pair: super::ChangePair) {
         self.last_packed = Some(pair);
+    }
+
+    /// The package does not hold the song as it is now (a working folder continued after a
+    /// session that did not close): a pair no edit revision reaches, so the song reads changed.
+    pub(crate) fn mark_package_behind(&mut self) {
+        self.last_packed = Some((u64::MAX, 0));
     }
 
     /// New or Open: nothing is kept yet, the next pass sets the baseline.

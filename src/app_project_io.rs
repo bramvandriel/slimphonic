@@ -38,6 +38,7 @@ mod failed_load_tests;
 #[cfg(test)]
 pub(crate) mod missing_plugin_tests;
 mod package;
+mod package_open;
 #[cfg(test)]
 mod path_tests;
 mod pieces_io;
@@ -824,6 +825,13 @@ impl SlimphonicApp {
             project::pieces::shown_folder_name(package.as_deref().unwrap_or(&dir)),
         );
         let previous_written = self.save.autosave.written_pairs();
+        let previous_takes = self.save.marker.takes.clone();
+        // A package left for another home keeps its working folder unless it is up to date.
+        let old_working = if is_current {
+            None
+        } else {
+            self.working_to_leave()
+        };
         // A copy in another folder is another song, with its own id.
         let previous_id = self.save.project_id;
         let rollback = self.save_as_rollback();
@@ -863,6 +871,7 @@ impl SlimphonicApp {
                 project::pieces::forget_machine(&old, previous_id);
                 let _ = std::fs::remove_dir_all(old);
             }
+            (Ok(_), None) => self.remove_working_folder(old_working),
             (Err(_), _) => {
                 if let Some(existed) = fresh_folder {
                     remove_partial_folder(&attempt_dir, existed);
@@ -878,8 +887,10 @@ impl SlimphonicApp {
                 self.save.home = previous;
                 self.save.project_id = previous_id;
                 self.project_name = previous_name;
+                // The marker on disk names the folder this attempt removed.
+                self.save.marker.takes = previous_takes;
+                self.sync_session_marker();
             }
-            _ => {}
         }
         result
     }
@@ -1064,6 +1075,16 @@ impl SlimphonicApp {
 
     /// `open_project` without ending safe mode: the command line's own open.
     pub(crate) fn open_project_keeping_safe_mode(&mut self, dir: PathBuf) -> Result<(), String> {
+        self.open_project_in(dir, None)
+    }
+
+    /// The folder open: `package` makes the home the package's, with the unpack's warnings
+    /// joining the load's own.
+    fn open_project_in(
+        &mut self,
+        dir: PathBuf,
+        package: Option<package_open::PackageOpen>,
+    ) -> Result<(), String> {
         if self.open_in_another_window(&dir) {
             return Err("it is open in another Slimphonic window".to_string());
         }
@@ -1074,8 +1095,10 @@ impl SlimphonicApp {
         // tied to the old folder.
         let read = read_project_dir(&files, &dir);
         let opened = read.and_then(|song| {
-            crate::load_safety::load_guarded(|| files.run(|| self.apply_project(dir, song)))
-                .inspect_err(|_| self.reset_to_blank_project())
+            crate::load_safety::load_guarded(|| {
+                files.run(|| self.apply_project(dir, song, package))
+            })
+            .inspect_err(|_| self.reset_to_blank_project())
         });
         if opened.is_ok() {
             self.save.marker.takes.clear();
@@ -1085,7 +1108,12 @@ impl SlimphonicApp {
     }
 
     /// The apply phase of an open: clears the session and builds `project_file` into it.
-    fn apply_project(&mut self, dir: PathBuf, song: project::SongRead) -> Result<(), String> {
+    fn apply_project(
+        &mut self,
+        dir: PathBuf,
+        song: project::SongRead,
+        package: Option<package_open::PackageOpen>,
+    ) -> Result<(), String> {
         let project::SongRead {
             file: project_file,
             project_id,
@@ -1100,6 +1128,11 @@ impl SlimphonicApp {
         // problems in one project don't overwrite each other down to
         // just the last one (see load_safety.rs's own doc comment).
         let mut warnings = read_warnings;
+        let package = package.map(|open| {
+            let shown = project::pieces::shown_folder_name(&open.package);
+            warnings.extend_from(open.warnings, &shown);
+            open.package
+        });
         let mut audit = PlacementAudit::default();
         let mut taken_ids = std::collections::HashSet::new();
 
@@ -1121,7 +1154,10 @@ impl SlimphonicApp {
         #[cfg(test)]
         failed_load_tests::panic_if_armed();
 
-        self.project_name = project_file.project_name;
+        self.project_name = match &package {
+            Some(package) => project::pieces::shown_folder_name(package),
+            None => project_file.project_name,
+        };
         self.save.project_id = project_id;
         // Before the tracks load: a frozen track reads its file from this machine's folder.
         self.point_frozen_dir_at(&dir);
@@ -2054,9 +2090,15 @@ impl SlimphonicApp {
         self.pin_generated_instance_trims();
         self.refresh_frozen_audio();
         self.recompute_daw_mutes();
-        let home = crate::app_state::ProjectHome::for_opened(dir);
+        let home = match package {
+            Some(package) => crate::app_state::ProjectHome::Package {
+                package,
+                working: dir,
+            },
+            None => crate::app_state::ProjectHome::for_opened(dir),
+        };
         if !home.is_unsaved() {
-            let _ = crate::settings::remember_recent_project(home.dir());
+            let _ = crate::settings::remember_recent_project(home.known_path());
         }
         self.save.home = home;
         self.settle_freezes();

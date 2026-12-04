@@ -131,6 +131,7 @@ pub(crate) struct SessionMarkerState {
     pub(crate) written_takes: Vec<TakeEntry>,
 }
 
+#[derive(Clone)]
 pub(crate) struct TrackedTake {
     pub(crate) entry: TakeEntry,
     pub(crate) placed: bool,

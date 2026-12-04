@@ -660,7 +660,9 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn start_blank_project(&mut self) {
+        let leaving = self.working_to_leave();
         self.reset_to_blank_project();
+        self.remove_working_folder(leaving);
         self.status.info("New project.");
     }
 
@@ -816,7 +818,7 @@ impl SlimphonicApp {
                         ui.close();
                         // Stat fresh: the file could have been renamed or
                         // deleted since the menu opened.
-                        if crate::project::pieces::looks_like_a_song(&entry.path) {
+                        if crate::project::pieces::is_openable(&entry.path) {
                             // open_project sets its own status on
                             // success (a plain "ready" or any load
                             // warnings) -- only its Err case needs
@@ -1853,7 +1855,7 @@ impl SlimphonicApp {
             .clone()
             .unwrap_or_else(|| picker.current_dir.clone());
         let target_name = crate::project::pieces::shown_folder_name(&target);
-        let target_is_project = crate::project::pieces::looks_like_a_song(&target);
+        let target_is_project = crate::project::pieces::is_openable(&target);
         let song_name = picker.song_name.trim().to_string();
         let save_dir = picker
             .current_dir
@@ -1875,7 +1877,7 @@ impl SlimphonicApp {
                 "Open".to_string(),
                 false,
                 Some(
-                    "Click a folder marked (project) to select it, double-click to open it."
+                    "Click a folder marked (project) or a package to select it, double-click to open it."
                         .to_string(),
                 ),
             ),
@@ -1944,14 +1946,22 @@ impl SlimphonicApp {
                 // own escape hatch: a folder that already has a
                 // `song.json` gets marked "(project)", something the
                 // shared widget itself has no business knowing about.
-                let is_project = crate::project::pieces::looks_like_a_song;
+                use crate::project::pieces::{
+                    is_package_file, looks_like_a_song, package_of_working,
+                };
                 match draw_folder_browser(
                     ui,
                     &picker.current_dir,
                     "folder_picker_browser",
                     &mut picker.new_folder_name,
                     |d, name| {
-                        if is_project(d) {
+                        if is_package_file(d) {
+                            let shown = crate::project::pieces::shown_project_name(&name);
+                            format!("{shown}  (package)")
+                        } else if let Some(package) = package_of_working(d) {
+                            let shown = crate::project::pieces::shown_folder_name(&package);
+                            format!("{name}  (working copy of {shown}; opens the package)")
+                        } else if looks_like_a_song(d) {
                             let shown = crate::project::pieces::shown_project_name(&name);
                             format!("{shown}  (project)")
                         } else {
@@ -1959,8 +1969,16 @@ impl SlimphonicApp {
                         }
                     },
                     // A project folder is picked as a whole, like a file: by Open to open it,
-                    // and in Save As only so that it is no place to browse into.
-                    |d| mode != PickerMode::ExportFolder && is_project(d),
+                    // and in Save As only so that it is no place to browse into. A package
+                    // file is listed in Open only.
+                    |d| {
+                        mode != PickerMode::ExportFolder
+                            && if d.is_dir() {
+                                looks_like_a_song(d)
+                            } else {
+                                mode == PickerMode::Open && is_package_file(d)
+                            }
+                    },
                     picker.selected.as_deref(),
                     &confirm_label,
                     confirm_enabled,
@@ -2643,7 +2661,7 @@ impl SlimphonicApp {
         self.answer_quit_question(ctx, answer);
     }
 
-    fn answer_quit_question(&mut self, ctx: &egui::Context, answer: usize) {
+    pub(crate) fn answer_quit_question(&mut self, ctx: &egui::Context, answer: usize) {
         // An export's temporary take tracks must not reach the saved project.
         if answer == 0 && !self.abandon_export() {
             self.status
@@ -2666,6 +2684,10 @@ impl SlimphonicApp {
                 self.status
                     .warn("Choose where to save the project, then quit again.");
             }
+            (false, 1) if self.save.home.package().is_some() => {
+                self.save.dont_save = true;
+                self.quit_now(ctx);
+            }
             _ => {}
         }
     }
@@ -2682,6 +2704,14 @@ impl SlimphonicApp {
                     button
                 ),
                 vec![button, "Save As", "Cancel"],
+            )
+        } else if self.save.home.package().is_some() {
+            (
+                format!(
+                    "The package has changes that are not saved. {button} saves it first; \
+                     Don't save drops the changes."
+                ),
+                vec![button, "Don't save", "Cancel"],
             )
         } else {
             (
@@ -2705,9 +2735,10 @@ impl SlimphonicApp {
         let name = crate::project::pieces::shown_folder_name(&dir);
         if self.open_in_another_window(&dir) {
             self.refuse_open_elsewhere(&dir);
+            self.save.dont_save = false;
             return;
         }
-        if let Err(e) = self.open_project(dir) {
+        if let Err(e) = self.open_path(dir) {
             self.report_open_failure(&name, e);
         }
     }
@@ -2732,6 +2763,9 @@ impl SlimphonicApp {
     }
 
     fn answer_open_question(&mut self, answer: usize, dir: PathBuf) {
+        if answer == 1 && self.save.home.package().is_some() {
+            return self.answer_open_dont_save(dir);
+        }
         if answer != 0 {
             return;
         }
@@ -2741,6 +2775,13 @@ impl SlimphonicApp {
         } else {
             self.queue_busy_job(BusyJob::Save(AfterSave::Open(dir)));
         }
+    }
+
+    /// "Don't save" at the Open question of a package: the open that follows deletes the
+    /// working folder though the package is behind it.
+    fn answer_open_dont_save(&mut self, dir: PathBuf) {
+        self.save.dont_save = true;
+        self.queue_busy_job(BusyJob::OpenProject(dir));
     }
 
     /// File > New with unsaved work asks first (`leave_question`): Close (a saved project is
@@ -2760,7 +2801,7 @@ impl SlimphonicApp {
         self.answer_new_project_question(answer);
     }
 
-    fn answer_new_project_question(&mut self, answer: usize) {
+    pub(crate) fn answer_new_project_question(&mut self, answer: usize) {
         match (self.save.home.is_unsaved(), answer) {
             (false, 0) => self.queue_busy_job(BusyJob::Save(AfterSave::NewProject)),
             (true, 0) => {
@@ -2772,6 +2813,10 @@ impl SlimphonicApp {
                 self.file_save_as();
                 self.status
                     .warn("Choose where to save the project; the new project starts after.");
+            }
+            (false, 1) if self.save.home.package().is_some() => {
+                self.save.dont_save = true;
+                self.start_blank_project();
             }
             _ => {}
         }

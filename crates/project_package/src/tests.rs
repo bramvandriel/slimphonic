@@ -267,6 +267,28 @@ fn patch(bytes: &mut [u8], name: &str, local_at: usize, central_at: usize, value
 }
 
 #[test]
+fn one_entry_is_read_without_unpacking_and_a_missing_one_is_none() {
+    let dir = TestDir::new("slim_pkg_read_entry");
+    let root = dir.path();
+    let files = vec![
+        put(root, "package.json", b"{\"save_serial\":3}"),
+        put(root, "big.bin", &[7u8; 5000]),
+    ];
+    let package = root.join("p.slimphonic");
+    write(&package, root, &files).unwrap();
+    assert_eq!(
+        read_entry(&package, "package.json", 100).unwrap(),
+        Some(b"{\"save_serial\":3}".to_vec())
+    );
+    assert_eq!(read_entry(&package, "absent.json", 100).unwrap(), None);
+    assert!(
+        read_entry(&package, "big.bin", 100).is_err(),
+        "over the limit"
+    );
+    assert!(read_entry(&root.join("nope.slimphonic"), "x", 1).is_err());
+}
+
+#[test]
 fn an_unsafe_entry_name_is_skipped() {
     for name in [
         "../escape.txt",

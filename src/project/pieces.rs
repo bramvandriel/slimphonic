@@ -176,6 +176,20 @@ pub fn looks_like_a_song(dir: &Path) -> bool {
     is_project_dir(dir) || dir.join(OLD_PROJECT_FILE).is_file()
 }
 
+/// A regular file named `*.slimphonic`: only how the Open picker, the Recent list and a drop
+/// recognise a package. Whether it is one is `project_package::list`'s answer (`open_target`).
+pub fn is_package_file(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().to_lowercase().ends_with(PROJECT_SUFFIX))
+}
+
+/// What the Open picker, the Recent list and a drop accept: a song folder or a package file.
+pub fn is_openable(path: &Path) -> bool {
+    looks_like_a_song(path) || is_package_file(path)
+}
+
 pub fn sound_file(track_id: u64) -> String {
     format!("tracks/{track_id}/sound.json")
 }
@@ -364,7 +378,9 @@ impl Default for Machine {
 
 /// The folder this machine keeps for the song in `dir`, outside the song folder: its frozen
 /// audio (`frozen/`) and the take that is still recording (`takes/`). Keyed by the project id
-/// and by the folder's own path (the package's, for a package's working folder), so a folder copied by hand does not share another copy's.
+/// and by the folder's own path, so a folder copied by hand does not share another copy's. A
+/// package's working folder is keyed by its package's path (`package_of_working`): a hand copy of
+/// a working folder beside the same package shares that package's machine folder.
 /// The one place that builds the key; `None` without a state folder.
 pub fn machine_folder(dir: &Path, project_id: u64) -> Option<PathBuf> {
     crate::settings::state_dir().map(|root| machine_folder_in(&root, dir, project_id))

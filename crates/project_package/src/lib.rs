@@ -140,6 +140,27 @@ pub fn list(package: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// The bytes of the one entry named exactly `name`, or `None` when the package has none by that
+/// name. An entry larger than `max` is an error: the caller wants a small file, not a bomb.
+pub fn read_entry(package: &Path, name: &str, max: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut archive = open(package)?;
+    let mut file = match archive.by_name(name) {
+        Ok(f) => f,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(e) => return Err(zip_error(name, e)),
+    };
+    if file.size() > max {
+        return Err(invalid(format!("{name}: larger than {max} bytes")));
+    }
+    let mut bytes = Vec::new();
+    // The limit holds even when the stated size lies.
+    (&mut file).take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(invalid(format!("{name}: larger than {max} bytes")));
+    }
+    Ok(Some(bytes))
+}
+
 /// The name gate: the zip crate's own, then ours, stricter: `/`-separated plain segments only
 /// (no empty, `.` or `..`, no backslash, NUL or drive letter). Returns the folder-relative path.
 fn safe_path(name: &str, enclosed: Option<PathBuf>) -> Option<PathBuf> {

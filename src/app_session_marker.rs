@@ -345,7 +345,7 @@ impl SlimphonicApp {
         }
         let at = crate::project::pieces::last_saved(&dir).and_then(clock_label);
         self.save.marker.reopening_from = Some(path.clone());
-        if let Err(e) = self.open_project(dir) {
+        if let Err(e) = self.open_path(dir) {
             self.save.marker.reopening_from = None;
             let _ = std::fs::remove_file(&path);
             self.status.error(format!("Couldn't reopen {label}: {e}"));
@@ -411,7 +411,7 @@ impl SlimphonicApp {
         self.save.safe_mode = true;
         self.save.safe_mode_kept = 0;
         let label = project_label(&dir);
-        match self.open_project_keeping_safe_mode(dir) {
+        match self.open_path_keeping_safe_mode(dir) {
             Ok(()) => {
                 self.status.warn(format!(
                     "Safe mode: {} plugins kept but not loaded; File > Open loads them again",

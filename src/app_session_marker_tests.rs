@@ -752,3 +752,62 @@ fn a_second_crash_during_recovery_still_recovers_the_take_once() {
         );
     });
 }
+
+/// A package in `rig` saved by an app that has since gone, its working folder left as a crash
+/// leaves it; returns the package and the working folder.
+fn crashed_package(rig: &Rig) -> (PathBuf, PathBuf) {
+    let mut app = new_app();
+    app.add_track(crate::InstrumentKind::Sample);
+    let package = rig.0.join("Song.slimphonic");
+    app.save_project_as_package(package.clone())
+        .expect("first save");
+    let working = app.save.home.dir().to_path_buf();
+    app.remove_session_marker();
+    (package, working)
+}
+
+#[test]
+fn crash_recovery_lands_in_the_package_home() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("recover_package");
+        let (package, working) = crashed_package(&rig);
+        let mut old = dead(&working, Stage::Open);
+        old.package = Some(package.clone());
+        old.write(&sessions()).unwrap();
+
+        let app = new_app();
+        assert_eq!(
+            app.save.home,
+            crate::app_state::ProjectHome::Package {
+                package: package.clone(),
+                working
+            },
+            "never Saved(working)"
+        );
+        let status = app.status.text().unwrap().to_string();
+        assert!(status.starts_with("Recovered Song"), "{status}");
+        assert!(app.differs_from_saved(), "the package is behind a recovery");
+        assert_eq!(app.tracks.len(), 1);
+    });
+}
+
+#[test]
+fn a_package_open_in_another_window_is_refused() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("refuse_package");
+        let (package, working) = crashed_package(&rig);
+        live(&working).write(&sessions()).unwrap();
+        let before = test_tmp::snapshot(rig.0.path());
+
+        let mut app = new_app();
+        let refused = app.open_path(package.clone()).unwrap_err();
+        assert!(refused.contains("already open"), "{refused}");
+        assert_eq!(test_tmp::snapshot(rig.0.path()), before, "nothing unpacked");
+        // The same through the user's click.
+        app.request_open_project(package);
+        app.run_busy_jobs(&egui::Context::default());
+        let status = app.status.text().unwrap().to_string();
+        assert!(status.contains("already open"), "{status}");
+        assert!(app.save.home.is_unsaved(), "the blank session stays");
+    });
+}

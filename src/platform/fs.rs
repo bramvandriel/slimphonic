@@ -181,6 +181,9 @@ pub(crate) fn write_atomic_with<T>(
                 .sync_all()?;
         }
         std::fs::rename(&tmp, path)?;
+        if durability == Durability::Synced {
+            sync_parent(path);
+        }
         Ok(value)
     })();
     if done.is_err() {
@@ -188,6 +191,21 @@ pub(crate) fn write_atomic_with<T>(
     }
     done
 }
+
+/// Syncs the folder holding `path`, so a rename into it survives a power cut. Best effort: the
+/// rename has happened, and a folder that cannot be opened for syncing is no failure of the write.
+#[cfg(unix)]
+fn sync_parent(path: &Path) {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Ok(dir) = std::fs::File::open(parent.unwrap_or(Path::new("."))) {
+        let _ = dir.sync_all();
+    }
+}
+
+/// A rename is journaled by the file systems Windows runs on.
+// WINDOWS: `MOVEFILE_WRITE_THROUGH` on the `MoveFileEx` call would be the equivalent.
+#[cfg(not(unix))]
+fn sync_parent(_path: &Path) {}
 
 /// A whole buffer through `write_atomic_with`.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8], durability: Durability) -> io::Result<()> {

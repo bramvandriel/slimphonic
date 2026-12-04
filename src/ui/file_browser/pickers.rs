@@ -298,7 +298,8 @@ pub(crate) enum FolderPick {
 /// `pickable` marks folders that are chosen as a whole rather than
 /// browsed into (a project, for Open): like a file in a file dialog, a
 /// click highlights one (`Select`, shown via `selected`) and a
-/// double-click confirms it. The confirm button acts on `selected` if
+/// double-click confirms it; a plain file is listed only if `pickable` takes it (a package, for
+/// Open). The confirm button acts on `selected` if
 /// set, else on `dir`, and is enabled per `confirm_enabled`. Callers
 /// that only pick plain folders pass `|_| false`, `None`, `true`.
 /// `dismiss_label` names the button beside it that answers `Cancel`
@@ -337,7 +338,7 @@ pub(crate) fn draw_folder_browser(
                 let mut dirs: Vec<PathBuf> = read_dir
                     .flatten()
                     .map(|e| e.path())
-                    .filter(|p| p.is_dir())
+                    .filter(|p| p.is_dir() || pickable(p))
                     .collect();
                 crate::natural_order::sort_paths(&mut dirs);
                 for d in dirs {

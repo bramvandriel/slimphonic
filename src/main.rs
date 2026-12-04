@@ -2496,6 +2496,7 @@ impl eframe::App for SlimphonicApp {
             audio.stop_at(self.transport_start.start_beat);
         }
         self.abandon_export();
+        self.release_working_folder();
         self.takes.finish_takes_for_exit();
         self.purge_parked_samples();
         self.housekeep_data_dir_on_exit();
