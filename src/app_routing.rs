@@ -195,7 +195,7 @@ impl SlimphonicApp {
                     .effects
                     .snapshot()
                     .iter()
-                    .filter_map(|slot| slot.sidechain_source())
+                    .filter_map(|slot| slot.chosen(crate::effects::SlotInput::Sidechain))
                     .map(|source| (source, t.id))
                     .collect::<Vec<_>>()
             })
@@ -925,25 +925,17 @@ mod tests {
                     track.effects.snapshot()[0].clone(),
                 ]
             };
-            let links = || {
-                slots().map(|slot| {
-                    let cleared = slot
-                        .sidechain
-                        .cleared
-                        .load(std::sync::atomic::Ordering::Relaxed);
-                    (slot.sidechain_source(), cleared)
-                })
-            };
+            let links = || slots().map(|slot| slot.chosen(crate::effects::SlotInput::Sidechain));
             for slot in slots() {
                 slot.set_sidechain_source(Some(source_id));
             }
 
             app.remove_track(source);
-            assert_eq!(links(), [(None, true); 2]);
+            assert_eq!(links(), [None; 2]);
             app.undo();
-            assert_eq!(links(), [(Some(source_id), false); 2]);
+            assert_eq!(links(), [Some(source_id); 2]);
             app.redo();
-            assert_eq!(links(), [(None, true); 2]);
+            assert_eq!(links(), [None; 2]);
             app.graceful_shutdown_plugins();
         });
     }
@@ -1119,7 +1111,7 @@ mod tests {
     }
 
     /// The MIDI source is the sidechain's twin through a track deletion:
-    /// cleared and flagged, linked again by undo, cleared again by redo.
+    /// cleared, linked again by undo, cleared again by redo.
     #[test]
     fn deleting_a_midi_source_clears_it_and_undo_relinks_it() {
         crate::settings::with_temp_config_home(|| {
@@ -1148,22 +1140,17 @@ mod tests {
                     track.effects.snapshot()[0].clone(),
                 ]
             };
-            let links = || {
-                slots().map(|slot| {
-                    let cleared = slot.midi.cleared.load(std::sync::atomic::Ordering::Relaxed);
-                    (slot.midi_source(), cleared)
-                })
-            };
+            let links = || slots().map(|slot| slot.chosen(crate::effects::SlotInput::Midi));
             for slot in slots() {
                 slot.set_midi_source(Some(source_id));
             }
 
             app.remove_track(source);
-            assert_eq!(links(), [(None, true); 2]);
+            assert_eq!(links(), [None; 2]);
             app.undo();
-            assert_eq!(links(), [(Some(source_id), false); 2]);
+            assert_eq!(links(), [Some(source_id); 2]);
             app.redo();
-            assert_eq!(links(), [(None, true); 2]);
+            assert_eq!(links(), [None; 2]);
             app.graceful_shutdown_plugins();
         });
     }
@@ -1210,10 +1197,10 @@ mod tests {
 
         rig.app.remove_track(idx(&rig.app, rig.b));
         assert_eq!(flag(), (None, 0.0));
-        assert!(handle.effects.snapshot()[0]
-            .sidechain
-            .cleared
-            .load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(
+            handle.effects.snapshot()[0].chosen(crate::effects::SlotInput::Sidechain),
+            None
+        );
         rig.app.graceful_shutdown_plugins();
     }
 

@@ -252,3 +252,153 @@ fn undo_brings_the_view_back() {
         assert_eq!(staged(&app), stored_reference(&app));
     });
 }
+
+const SIDECHAIN: crate::effects::SlotInput = crate::effects::SlotInput::Sidechain;
+const MIDI: crate::effects::SlotInput = crate::effects::SlotInput::Midi;
+
+/// Buses A, B, C with A -> B -> C stored and a gate on A whose sidechain pick is C: the tap
+/// C -> A would close the loop, so the resolver cuts it.
+fn a_sidechain_that_closes_a_loop() -> (SlimphonicApp, [u64; 3], Arc<crate::effects::EffectSlot>) {
+    let mut app = new_app();
+    for _ in 0..3 {
+        app.add_track(InstrumentKind::Bus);
+    }
+    let ids = [id(&app, 0), id(&app, 1), id(&app, 2)];
+    assert!(app.connect_route(ids[0], RouteTarget::Track(ids[1]), 100.0));
+    assert!(app.connect_route(ids[1], RouteTarget::Track(ids[2]), 100.0));
+    app.add_effect_to_chain(&app.tracks[0].track.clone().effects, &gate());
+    let slot = app.tracks[0].track.effects.snapshot()[0].clone();
+    slot.set_source(SIDECHAIN, Some(ids[2]));
+    (app, ids, slot)
+}
+
+#[test]
+fn a_pick_is_chosen_first_and_in_effect_after_the_publish() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, _) = healthy_song();
+        let b = id(&app, 1);
+        let slot = app.tracks[1].track.effects.snapshot()[0].clone();
+        slot.set_source(SIDECHAIN, None);
+        app.stage_routes();
+        assert_eq!(slot.sidechain_source(), None);
+        let c = id(&app, 2);
+        slot.set_source(SIDECHAIN, Some(c));
+        assert_eq!(slot.chosen(SIDECHAIN), Some(c));
+        assert_eq!(slot.sidechain_source(), None, "not yet published");
+        app.stage_routes();
+        assert_eq!(slot.sidechain_source(), Some(c));
+        assert_ne!(b, c);
+        app.graceful_shutdown_plugins();
+    });
+}
+
+#[test]
+fn the_in_effect_source_is_set_only_when_it_changes() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = new_app();
+        app.add_track(InstrumentKind::Bus);
+        app.tracks[0].kind = crate::TrackKind::Instrument;
+        let own = id(&app, 0);
+        app.add_effect_to_chain(&app.tracks[0].track.clone().effects, &gate());
+        let slot = app.tracks[0].track.effects.snapshot()[0].clone();
+        let epoch = || slot.midi_epoch.load(std::sync::atomic::Ordering::Relaxed);
+        let before = epoch();
+        slot.set_source(MIDI, Some(own));
+        for _ in 0..10 {
+            app.stage_routes();
+        }
+        assert_eq!(slot.midi_source(), Some(own));
+        assert_eq!(epoch(), before + 1, "one set for ten publishes");
+        slot.set_source(MIDI, None);
+        app.stage_routes();
+        assert_eq!(epoch(), before + 2);
+        app.graceful_shutdown_plugins();
+    });
+}
+
+#[test]
+fn a_stored_sidechain_that_would_close_a_loop_is_chosen_but_not_in_effect() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, [a, b, c], slot) = a_sidechain_that_closes_a_loop();
+        app.stage_routes();
+        assert_eq!(slot.chosen(SIDECHAIN), Some(c));
+        assert_eq!(slot.sidechain_source(), None, "the audio thread hears none");
+        let picks = crate::ui::effects_ui::sidechain_picks(&app);
+        let reason = picks
+            .unresolved
+            .iter()
+            .find(|(slot_id, kind, _)| *slot_id == slot.id && *kind == SIDECHAIN)
+            .map(|(_, _, why)| why.as_str());
+        assert_eq!(reason, Some("would close a loop"));
+        // Removing the other cable of the loop puts the pick in effect, with no new pick.
+        assert!(app.remove_route(a, RouteTarget::Track(b)));
+        app.stage_routes();
+        assert_eq!(slot.sidechain_source(), Some(c));
+        app.graceful_shutdown_plugins();
+    });
+}
+
+#[test]
+fn saving_writes_the_chosen_pick_not_the_one_in_effect() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, [_, _, c], slot) = a_sidechain_that_closes_a_loop();
+        app.stage_routes();
+        assert_eq!(slot.sidechain_source(), None);
+        let dir =
+            std::env::temp_dir().join(format!("slimphonic_chosen_pick_{}", std::process::id()));
+        // Removes the folder even when an assert fails.
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                std::fs::remove_dir_all(&self.0).ok();
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        std::fs::remove_dir_all(&dir).ok();
+        app.save_project_as(dir.clone()).expect("save as");
+
+        let mut reopened = new_app();
+        reopened.open_project(dir.clone()).expect("open");
+        let again = reopened.tracks[0].track.effects.snapshot()[0].clone();
+        assert_eq!(again.chosen(SIDECHAIN), Some(c));
+        app.graceful_shutdown_plugins();
+        reopened.graceful_shutdown_plugins();
+    });
+}
+
+#[test]
+fn a_midi_pick_is_still_cleared_when_its_cable_goes() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = new_app();
+        for _ in 0..2 {
+            app.add_track(InstrumentKind::Bus);
+        }
+        let (a, b) = (id(&app, 0), id(&app, 1));
+        app.tracks[0].kind = crate::TrackKind::Instrument;
+        assert!(app.connect_route(a, RouteTarget::Track(b), 100.0));
+        app.add_effect_to_chain(&app.tracks[1].track.clone().effects, &gate());
+        let slot = app.tracks[1].track.effects.snapshot()[0].clone();
+        slot.set_source(MIDI, Some(a));
+        app.stage_routes();
+        assert_eq!(slot.midi_source(), Some(a));
+        assert!(app.remove_route(a, RouteTarget::Track(b)));
+        app.stage_routes();
+        assert_eq!(slot.chosen(MIDI), None);
+        assert_eq!(slot.midi_source(), None);
+        app.graceful_shutdown_plugins();
+    });
+}
+
+#[test]
+fn deleting_the_source_track_still_clears_the_pick_with_its_warning() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, [_, _, c], slot) = a_sidechain_that_closes_a_loop();
+        app.stage_routes();
+        let index = app.tracks.iter().position(|t| t.id == c).unwrap();
+        app.remove_track(index);
+        assert_eq!(slot.chosen(SIDECHAIN), None);
+        let message = app.status.text().unwrap_or_default().to_string();
+        assert!(message.contains("Sidechain source for"), "{message}");
+        app.graceful_shutdown_plugins();
+    });
+}

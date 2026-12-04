@@ -288,10 +288,7 @@ impl SlimphonicApp {
         from: EffectChainId,
         target: RouteTarget,
     ) -> Option<u64> {
-        let source = match kind {
-            SlotInput::Sidechain => original.sidechain_source(),
-            SlotInput::Midi => original.midi_source(),
-        }?;
+        let source = original.chosen(kind)?;
         if !offers(kind, self.kind_of(source)?) {
             return None;
         }
@@ -461,7 +458,7 @@ mod tests {
         assert!(!r.app.routes_between(c, RouteTarget::Track(b)));
         assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
         let copy = r.slots(track(b)).pop().unwrap();
-        assert_eq!(copy.sidechain_source(), Some(c));
+        assert_eq!(copy.chosen(SlotInput::Sidechain), Some(c));
         let edge = r.app.tracks[2]
             .route_targets
             .iter()
@@ -478,17 +475,42 @@ mod tests {
     }
 
     #[test]
+    fn moving_an_effect_to_another_track_carries_its_chosen_pick() {
+        let (mut r, [a, b, c]) = rig();
+        let gate = r.slots(track(a))[1].clone();
+        gate.set_sidechain_source(Some(c));
+        assert!(r.app.move_effect_to(track(a), gate.id, track(b)));
+        let moved = r.slots(track(b)).pop().unwrap();
+        assert_eq!(moved.chosen(SlotInput::Sidechain), Some(c));
+        assert_eq!(moved.sidechain_source(), None, "published with the routes");
+        r.app.stage_routes();
+        assert_eq!(moved.sidechain_source(), Some(c));
+    }
+
+    #[test]
     fn a_sidechain_from_the_target_itself_or_downstream_is_dropped() {
         let (mut r, [a, b, c]) = rig();
         let gate = r.slots(track(a))[1].clone();
         gate.set_sidechain_source(Some(b));
         assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
-        assert_eq!(r.slots(track(b)).pop().unwrap().sidechain_source(), None);
+        assert_eq!(
+            r.slots(track(b))
+                .pop()
+                .unwrap()
+                .chosen(SlotInput::Sidechain),
+            None
+        );
         // c is fed by b, so c as a source for b would loop.
         assert!(r.app.connect_route(b, RouteTarget::Track(c), 1.0));
         gate.set_sidechain_source(Some(c));
         assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
-        assert_eq!(r.slots(track(b)).pop().unwrap().sidechain_source(), None);
+        assert_eq!(
+            r.slots(track(b))
+                .pop()
+                .unwrap()
+                .chosen(SlotInput::Sidechain),
+            None
+        );
         assert!(!r.app.routes_between(c, RouteTarget::Track(b)));
     }
 
@@ -499,18 +521,24 @@ mod tests {
         gate.set_midi_source(Some(c));
         assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
         let copy = r.slots(track(b)).pop().unwrap();
-        assert_eq!(copy.midi_source(), Some(c));
+        assert_eq!(copy.chosen(SlotInput::Midi), Some(c));
         assert!(r.app.routes_between(c, RouteTarget::Track(b)));
         // A Bus is not an offered MIDI source.
         let bus = r.app.add_track(InstrumentKind::Bus);
         let bus_id = r.app.tracks[bus].id;
         gate.set_midi_source(Some(bus_id));
         assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
-        assert_eq!(r.slots(track(b)).pop().unwrap().midi_source(), None);
+        assert_eq!(
+            r.slots(track(b)).pop().unwrap().chosen(SlotInput::Midi),
+            None
+        );
         // The target itself is its own track ("This track"): no rope.
         gate.set_midi_source(Some(b));
         assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
-        assert_eq!(r.slots(track(b)).pop().unwrap().midi_source(), Some(b));
+        assert_eq!(
+            r.slots(track(b)).pop().unwrap().chosen(SlotInput::Midi),
+            Some(b)
+        );
         assert!(!r.app.routes_between(b, RouteTarget::Track(b)));
     }
 
@@ -521,21 +549,41 @@ mod tests {
         gate.set_midi_source(Some(a));
         assert!(r.app.copy_effect_to(track(a), gate.id, track(b)));
         let copy = r.slots(track(b)).pop().unwrap();
-        assert_eq!(copy.midi_source(), Some(b), "the new track's own notes");
+        assert_eq!(
+            copy.chosen(SlotInput::Midi),
+            Some(b),
+            "the new track's own notes"
+        );
         assert!(!r.app.routes_between(a, RouteTarget::Track(b)), "no rope");
-        assert_eq!(gate.midi_source(), Some(a), "the original keeps its own");
+        assert_eq!(
+            gate.chosen(SlotInput::Midi),
+            Some(a),
+            "the original keeps its own"
+        );
         // A track that plays no notes, and Master, cannot keep it.
         let bus = r.app.add_track(InstrumentKind::Bus);
         let bus_id = r.app.tracks[bus].id;
         assert!(r.app.copy_effect_to(track(a), gate.id, track(bus_id)));
-        assert_eq!(r.slots(track(bus_id)).pop().unwrap().midi_source(), None);
+        assert_eq!(
+            r.slots(track(bus_id))
+                .pop()
+                .unwrap()
+                .chosen(SlotInput::Midi),
+            None
+        );
         assert!(r
             .app
             .copy_effect_to(track(a), gate.id, EffectChainId::Master));
         let master = r.app.effect_chain(EffectChainId::Master).unwrap();
-        assert_eq!(master.snapshot().pop().unwrap().midi_source(), None);
+        assert_eq!(
+            master.snapshot().pop().unwrap().chosen(SlotInput::Midi),
+            None
+        );
         assert!(r.app.move_effect_to(track(a), gate.id, track(b)));
-        assert_eq!(r.slots(track(b)).pop().unwrap().midi_source(), Some(b));
+        assert_eq!(
+            r.slots(track(b)).pop().unwrap().chosen(SlotInput::Midi),
+            Some(b)
+        );
     }
 
     #[test]

@@ -1410,8 +1410,8 @@ impl SlimphonicApp {
             source: old.source.clone(),
             display_name: old.display_name.clone(),
             bypassed: old.is_bypassed(),
-            sidechain_source: old.sidechain_source(),
-            midi_source: old.midi_source(),
+            sidechain_source: old.chosen(effects::SlotInput::Sidechain),
+            midi_source: old.chosen(effects::SlotInput::Midi),
             params: saved.params,
             state: saved.state,
             missing: None,
@@ -1561,8 +1561,8 @@ impl SlimphonicApp {
         // After the state, which may hold the plugin's own bypass param:
         // both were saved together, so they agree.
         slot.set_bypassed(restored.bypassed);
-        slot.set_sidechain_source(restored.sidechain_source);
-        slot.set_midi_source(restored.midi_source);
+        slot.set_source(effects::SlotInput::Sidechain, restored.sidechain_source);
+        slot.set_source(effects::SlotInput::Midi, restored.midi_source);
         Ok(slot)
     }
 
@@ -1605,8 +1605,8 @@ impl SlimphonicApp {
     ) {
         effects::EffectSlot::reuse_id(slot, restored.id);
         slot.set_bypassed(restored.bypassed);
-        slot.set_sidechain_source(restored.sidechain_source);
-        slot.set_midi_source(restored.midi_source);
+        slot.set_source(effects::SlotInput::Sidechain, restored.sidechain_source);
+        slot.set_source(effects::SlotInput::Midi, restored.midi_source);
     }
 
     /// A pass-through slot standing in for `plugin`.
@@ -1725,8 +1725,7 @@ impl SlimphonicApp {
         // No source until the project load links one: saved params or a
         // state could say otherwise, leaving a plugin that follows the
         // choice (the Compressor) detecting a silent sidechain.
-        slot.set_sidechain_source(None);
-        slot.set_midi_source(None);
+        slot.follow_sidechain(false);
         if had_state {
             self.remember_loaded_state_path(StateOwner::Effect(slot.id), &source, plugin);
         }
@@ -2010,17 +2009,18 @@ impl SlimphonicApp {
                 .route_targets
                 .retain(|e| e.target != RouteTarget::Track(track.id));
         }
-        self.stage_routes();
-        if let Some(audio) = &self.audio {
-            audio.remove_track(&track.track);
-        }
         // Sidechain taps on the deleted track are cleared the same way, but
-        // flagged: there's no cable to notice this by.
+        // announced: there's no cable to notice this by. Before the publish below, which
+        // takes the clearing to the audio thread with the routes.
         let cleared_sidechain_names = self.disconnect_slot_sources_from(track.id, None);
         for name in cleared_sidechain_names {
             self.status.warn(format!(
                 "Sidechain source for '{name}' was disconnected (its track was deleted)."
             ));
+        }
+        self.stage_routes();
+        if let Some(audio) = &self.audio {
+            audio.remove_track(&track.track);
         }
         // Targets and links aimed at this track's parameters go with it; placements stay.
         self.drop_targets_aimed_at(|o| o.track_id() == Some(removed_id));
@@ -2076,12 +2076,12 @@ impl SlimphonicApp {
         }
     }
 
-    /// Clears (and flags) every effect slot's sidechain tap and MIDI source
+    /// Clears every effect slot's chosen sidechain tap and MIDI source
     /// on `track_id`, Master's chain included, for a track about to go
     /// away; returns the sidechain slots' names (the Status bar tells the
-    /// sidechain; a MIDI pick goes with its rope). Undo links a flagged
-    /// slot again (`restore_chain`). With a `replacement` the sidechain taps
-    /// follow it instead (a bake's new track), unflagged and unnamed.
+    /// sidechain; a MIDI pick goes with its rope). Undo picks them again
+    /// (`restore_chain`). With a `replacement` the sidechain taps
+    /// follow it instead (a bake's new track), unnamed.
     pub(crate) fn disconnect_slot_sources_from(
         &self,
         track_id: u64,
@@ -2097,18 +2097,12 @@ impl SlimphonicApp {
         let mut cleared_sidechain_names: Vec<String> = Vec::new();
         for slots in chains {
             for slot in &slots {
-                if slot.sidechain.get() == Some(track_id) && replacement.is_some() {
-                    slot.set_sidechain_source(replacement);
-                } else if slot.sidechain.get() == Some(track_id) {
-                    // Through the setter: the plugin follows the choice
-                    // (the hidden param); then the badge.
-                    slot.set_sidechain_source(None);
-                    slot.sidechain
-                        .cleared
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                if slot.sidechain.chosen() == Some(track_id) && replacement.is_some() {
+                    slot.set_source(effects::SlotInput::Sidechain, replacement);
+                } else if slot.sidechain.clear_chosen_if(track_id) {
                     cleared_sidechain_names.push(slot.display_name.clone());
                 }
-                slot.midi.disconnect_from(track_id);
+                slot.midi.clear_chosen_if(track_id);
             }
         }
         cleared_sidechain_names
@@ -2526,6 +2520,7 @@ impl SlimphonicApp {
             *view.resolved() == crate::app_state::RoutingView::fresh(self),
             "the cached routing view is stale"
         );
+        view.publish_picks(self);
         // Each Group's first instruments (`midi_destination`) play its MIDI chain's output,
         // whether or not the chain runs now.
         let note_groups: Vec<(u64, &Arc<audio::TrackHandle>)> = self
@@ -2599,11 +2594,11 @@ impl SlimphonicApp {
         let mut listeners: Vec<(u64, u32)> = Vec::new();
         let mut visit = |owner: RouteTarget, slots: &[Arc<effects::EffectSlot>]| {
             for slot in slots {
-                let Some(source) = slot.midi_source() else {
+                let Some(source) = slot.chosen(effects::SlotInput::Midi) else {
                     continue;
                 };
                 if !routes_to(source, owner) {
-                    slot.midi.disconnect_from(source);
+                    slot.midi.clear_chosen_if(source);
                 } else if let Some(entry) = listeners.iter_mut().find(|(id, _)| *id == source) {
                     entry.1 += 1;
                 } else {

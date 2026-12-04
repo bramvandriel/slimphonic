@@ -61,6 +61,8 @@ pub(super) use native_gui_service::{
     draw_native_gui_or_fallback, plugin_wrapper_builder, PluginGuiAccess,
 };
 pub(crate) use source_pickers::offers;
+#[cfg(test)]
+pub(crate) use source_pickers::sidechain_picks;
 pub(crate) use wrapper_bar::wrapper_first_tab;
 pub(super) use wrapper_bar::{wrapper_bar_panel, wrapper_bar_strip, CENTRAL_PANEL_MARGIN};
 

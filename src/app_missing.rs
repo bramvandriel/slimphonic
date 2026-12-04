@@ -293,8 +293,8 @@ impl SlimphonicApp {
             source: source.clone(),
             display_name: missing.display_name.clone(),
             bypassed: old.is_bypassed(),
-            sidechain_source: old.sidechain_source(),
-            midi_source: old.midi_source(),
+            sidechain_source: old.chosen(crate::effects::SlotInput::Sidechain),
+            midi_source: old.chosen(crate::effects::SlotInput::Midi),
             params: missing.saved.params.clone(),
             state: missing.saved.state.clone(),
             missing: None,
@@ -470,8 +470,12 @@ impl SlimphonicApp {
                         .instantiate_effect_slot(&source, &name, None, chain_id.role())
                         .map(|(new, _)| {
                             new.set_bypassed(old.is_bypassed());
-                            new.set_sidechain_source(old.sidechain_source());
-                            new.set_midi_source(old.midi_source());
+                            for kind in [
+                                crate::effects::SlotInput::Sidechain,
+                                crate::effects::SlotInput::Midi,
+                            ] {
+                                new.set_source(kind, old.chosen(kind));
+                            }
                             self.swap_effect_slot(chain_id, &old, new);
                         }),
                 }

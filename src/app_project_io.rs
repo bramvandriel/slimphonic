@@ -1975,10 +1975,10 @@ impl SlimphonicApp {
 
         for (slot, source) in pending_sidechain_sources {
             match track_ids.get(&source) {
-                Some(id) => slot.set_sidechain_source(Some(*id)),
+                Some(id) => slot.set_source(effects::SlotInput::Sidechain, Some(*id)),
                 None => {
                     // So a plugin following the choice agrees it has none.
-                    slot.set_sidechain_source(None);
+                    slot.follow_sidechain(false);
                     warnings.push(
                         "an effect's sidechain source track no longer exists; sidechain link dropped"
                             .to_string(),
@@ -1989,7 +1989,7 @@ impl SlimphonicApp {
 
         for (slot, source) in pending_midi_sources {
             match track_ids.get(&source) {
-                Some(id) => slot.set_midi_source(Some(*id)),
+                Some(id) => slot.set_source(effects::SlotInput::Midi, Some(*id)),
                 None => warnings.push(format!(
                     "effect {}: MIDI source track {source} not found, cleared",
                     slot.display_name
@@ -2814,34 +2814,37 @@ impl SlimphonicApp {
         // Plugin states wait for the callback to deliver pending param
         // changes while it runs (`TrackHandle::save_instrument_state`).
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
-        let effect_chain_data = |chain: &effects::EffectChain,
-                                 folder: &str|
-         -> Vec<project::EffectSlotData> {
-            chain
-                .snapshot()
-                .iter()
-                .map(|slot| project::EffectSlotData {
-                    id: Some(slot.id),
-                    plugin: match &slot.missing {
-                        Some(missing) => {
-                            missing_to_data(w, folder, missing, StateOwner::Effect(slot.id))
-                        }
-                        None => plugin_to_data(
-                            w,
-                            folder,
-                            &slot.source,
-                            &slot.display_name,
-                            &slot.controls,
-                            StateOwner::Effect(slot.id),
-                            || slot.save_state(heartbeat),
-                        ),
-                    },
-                    bypassed: slot.is_bypassed(),
-                    sidechain_source_track_id: slot.sidechain_source().filter(|&id| has_track(id)),
-                    midi_source_track_id: slot.midi_source().filter(|&id| has_track(id)),
-                })
-                .collect()
-        };
+        let effect_chain_data =
+            |chain: &effects::EffectChain, folder: &str| -> Vec<project::EffectSlotData> {
+                chain
+                    .snapshot()
+                    .iter()
+                    .map(|slot| project::EffectSlotData {
+                        id: Some(slot.id),
+                        plugin: match &slot.missing {
+                            Some(missing) => {
+                                missing_to_data(w, folder, missing, StateOwner::Effect(slot.id))
+                            }
+                            None => plugin_to_data(
+                                w,
+                                folder,
+                                &slot.source,
+                                &slot.display_name,
+                                &slot.controls,
+                                StateOwner::Effect(slot.id),
+                                || slot.save_state(heartbeat),
+                            ),
+                        },
+                        bypassed: slot.is_bypassed(),
+                        sidechain_source_track_id: slot
+                            .chosen(effects::SlotInput::Sidechain)
+                            .filter(|&id| has_track(id)),
+                        midi_source_track_id: slot
+                            .chosen(effects::SlotInput::Midi)
+                            .filter(|&id| has_track(id)),
+                    })
+                    .collect()
+            };
         let master_effects_data = self
             .audio
             .as_ref()

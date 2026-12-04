@@ -332,8 +332,8 @@ impl EffectSnap {
             source: slot.source.clone(),
             display_name: slot.display_name.clone(),
             bypassed: slot.is_bypassed(),
-            sidechain_source: slot.sidechain_source(),
-            midi_source: slot.midi_source(),
+            sidechain_source: slot.chosen(crate::effects::SlotInput::Sidechain),
+            midi_source: slot.chosen(crate::effects::SlotInput::Midi),
             missing: slot.missing.clone(),
             removed: None,
         }
@@ -924,12 +924,8 @@ impl SlimphonicApp {
                     if slot.is_bypassed() != entry.bypassed {
                         slot.set_bypassed(entry.bypassed);
                     }
-                    if slot.sidechain_source() != entry.sidechain_source {
-                        slot.set_sidechain_source(entry.sidechain_source);
-                    }
-                    if slot.midi_source() != entry.midi_source {
-                        slot.set_midi_source(entry.midi_source);
-                    }
+                    slot.set_source(crate::effects::SlotInput::Sidechain, entry.sidechain_source);
+                    slot.set_source(crate::effects::SlotInput::Midi, entry.midi_source);
                     slots.push(slot.clone());
                 }
                 None => slots.push(self.restore_effect_slot(entry.into_restored(), chain.role())),

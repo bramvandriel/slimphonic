@@ -1,7 +1,6 @@
 //! Where an effect dropped on the MIDI and audio effects pane lands: the pure
 //! landing rule, and a drop through the real pane.
 
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -144,7 +143,7 @@ fn a_dropped_effect_lands_where_the_line_shows() {
         app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
         app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_reverb", "reverb.clap"));
         let reverb = chain.effects.snapshot()[1].clone();
-        reverb.sidechain.id.store(77, Ordering::Relaxed);
+        reverb.set_sidechain_source(Some(77));
         let auto = app.add_automation_track();
         let target = ParameterId::PluginParam(
             ParameterOwner::TrackEffect(app.tracks[idx].id, reverb.id),
@@ -179,7 +178,7 @@ fn a_dropped_effect_lands_where_the_line_shows() {
         assert_eq!(names(&app, idx), ["Gate", "Delay", "Reverb"]);
         let moved = chain.effects.snapshot()[2].clone();
         assert_eq!(moved.id, reverb.id, "the Reverb is the same slot");
-        assert_eq!(moved.sidechain.id.load(Ordering::Relaxed), 77);
+        assert_eq!(moved.chosen(crate::effects::SlotInput::Sidechain), Some(77));
         assert_eq!(app.tracks[auto].automation_targets, vec![target]);
 
         // 30 % across the Gate: before it.
@@ -902,11 +901,11 @@ fn undo_of_a_sidechain_pick_restores_it() {
         Some(5),
     ));
     app.undo();
-    assert_eq!(slot.sidechain_source(), Some(5));
+    assert_eq!(slot.chosen(crate::effects::SlotInput::Sidechain), Some(5));
     app.undo();
-    assert_eq!(slot.sidechain_source(), None);
+    assert_eq!(slot.chosen(crate::effects::SlotInput::Sidechain), None);
     app.redo();
-    assert_eq!(slot.sidechain_source(), Some(5));
+    assert_eq!(slot.chosen(crate::effects::SlotInput::Sidechain), Some(5));
 }
 
 // ---- The pane's height in the whole window ----

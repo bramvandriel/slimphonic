@@ -6,55 +6,67 @@ use crate::lock::{AudioMutex, LockIgnorePoison, WouldBlock};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// `SlotSource::id` sentinel for "none". An atomic (read every block by
+/// `SlotSource` sentinel for "none". An atomic (read every block by
 /// the audio thread); real ids start at 0.
 pub const NO_SOURCE: u64 = u64::MAX;
 
-/// One of a slot's inputs taken from another track: which track, and
-/// whether a track deletion cleared it (the dropdown's warning badge, and
-/// what undo relinks). The slot has one per kind of input
+/// One of a slot's inputs taken from another track: the one the user CHOSE
+/// and the one IN EFFECT, which differ when the pick cannot be honoured (it
+/// would close a loop). The slot has one per kind of input
 /// (`EffectSlot::sidechain`, `EffectSlot::midi`); the helpers here are the
 /// part they share, the per-kind extras live on `EffectSlot`.
 pub struct SlotSource {
-    /// The source track's id, or `NO_SOURCE`. Read every block.
-    pub id: AtomicU64,
-    /// Set when the source was cleared because its track was deleted.
-    pub cleared: AtomicBool,
+    /// What the user picked: GUI-thread state, saved and undone, never read by the audio
+    /// thread. An atomic only because the slot is shared through an `Arc` and written
+    /// through `&self`.
+    chosen: AtomicU64,
+    /// The source track's id in effect, or `NO_SOURCE`. Read every block; written only by
+    /// `EffectSlot::publish_sources`.
+    id: AtomicU64,
 }
 
 impl SlotSource {
     pub fn new() -> Self {
         SlotSource {
+            chosen: AtomicU64::new(NO_SOURCE),
             id: AtomicU64::new(NO_SOURCE),
-            cleared: AtomicBool::new(false),
         }
     }
 
+    /// The source in effect (what the audio thread hears).
     pub fn get(&self) -> Option<u64> {
         let id = self.id.load(Ordering::Relaxed);
         (id != NO_SOURCE).then_some(id)
     }
 
-    /// Sets (or clears) the source and forgets any deletion badge.
-    pub fn set(&self, id: Option<u64>) {
-        self.id.store(id.unwrap_or(NO_SOURCE), Ordering::Relaxed);
-        self.cleared.store(false, Ordering::Relaxed);
+    /// The source the user chose, in effect or not.
+    pub fn chosen(&self) -> Option<u64> {
+        let id = self.chosen.load(Ordering::Relaxed);
+        (id != NO_SOURCE).then_some(id)
     }
 
-    /// For a track about to be deleted: clears this source if it is that
-    /// track and flags the deletion. Whether it did.
-    pub fn disconnect_from(&self, track_id: u64) -> bool {
-        if self.get() != Some(track_id) {
+    fn choose(&self, id: Option<u64>) {
+        self.chosen
+            .store(id.unwrap_or(NO_SOURCE), Ordering::Relaxed);
+    }
+
+    fn set_in_effect(&self, id: Option<u64>) {
+        self.id.store(id.unwrap_or(NO_SOURCE), Ordering::Relaxed);
+    }
+
+    /// For a track about to be deleted, or a pick a rule withdraws: clears the choice if it
+    /// is that track. Whether it did.
+    pub fn clear_chosen_if(&self, track_id: u64) -> bool {
+        if self.chosen() != Some(track_id) {
             return false;
         }
-        self.set(None);
-        self.cleared.store(true, Ordering::Relaxed);
+        self.choose(None);
         true
     }
 
-    /// The raw id, for the dirty fingerprint.
+    /// The raw choice, for the dirty fingerprint.
     pub fn fingerprint(&self) -> u64 {
-        self.id.load(Ordering::Relaxed)
+        self.chosen.load(Ordering::Relaxed)
     }
 }
 
@@ -1332,6 +1344,7 @@ impl EffectSlot {
         self.own_bypass().is_none() && self.bypassed.load(Ordering::Relaxed)
     }
 
+    /// The sidechain source in effect.
     pub fn sidechain_source(&self) -> Option<u64> {
         self.sidechain.get()
     }
@@ -1344,12 +1357,15 @@ impl EffectSlot {
         }
     }
 
-    /// Sets (or clears) the source of `kind` through its own setter.
+    /// Records the user's pick for `kind`. It reaches the audio thread only through the
+    /// next `publish_sources`, when the resolved routing accepts it.
     pub fn set_source(&self, kind: SlotInput, id: Option<u64>) {
-        match kind {
-            SlotInput::Sidechain => self.set_sidechain_source(id),
-            SlotInput::Midi => self.set_midi_source(id),
-        }
+        self.input(kind).choose(id);
+    }
+
+    /// The source the user chose for `kind`.
+    pub fn chosen(&self, kind: SlotInput) -> Option<u64> {
+        self.input(kind).chosen()
     }
 
     /// Whether the plugin has a port the input of `kind` feeds.
@@ -1360,13 +1376,26 @@ impl EffectSlot {
         }
     }
 
+    /// Tests: the notes source in effect (the audio thread reads `midi` itself).
+    #[cfg(test)]
     pub fn midi_source(&self) -> Option<u64> {
         self.midi.get()
     }
 
-    /// Sets (or clears) the track whose notes this slot receives.
-    pub fn set_midi_source(&self, id: Option<u64>) {
-        self.midi.set(id);
+    /// The one writer of the sources in effect: makes them `sidechain` and `midi`, the
+    /// resolved routing's answer. A source that is already in effect is left alone, because
+    /// setting one restarts the sidechain delay and the MIDI input.
+    pub fn publish_sources(&self, sidechain: Option<u64>, midi: Option<u64>) {
+        if self.sidechain.get() != sidechain {
+            self.apply_sidechain_source(sidechain);
+        }
+        if self.midi.get() != midi {
+            self.apply_midi_source(midi);
+        }
+    }
+
+    fn apply_midi_source(&self, id: Option<u64>) {
+        self.midi.set_in_effect(id);
         self.midi_epoch.fetch_add(1, Ordering::Relaxed);
         if id.is_some() {
             let mut input = self.note_input.lock_ignore_poison();
@@ -1376,22 +1405,39 @@ impl EffectSlot {
         }
     }
 
-    /// Sets (or clears) the track feeding this slot's sidechain, and
-    /// makes a plugin that follows the choice agree
-    /// ([`SIDECHAIN_FOLLOWS_SOURCE_PARAM`]).
-    pub fn set_sidechain_source(&self, id: Option<u64>) {
+    fn apply_sidechain_source(&self, id: Option<u64>) {
         if id.is_some() {
             let fresh = crate::audio::stereo_delay::StereoDelay::new();
             *self.sidechain_delay.lock_ignore_poison() = Some(fresh);
         }
-        self.sidechain.set(id);
+        self.sidechain.set_in_effect(id);
+        self.follow_sidechain(id.is_some());
+    }
+
+    /// Makes a plugin that follows the sidechain choice agree
+    /// ([`SIDECHAIN_FOLLOWS_SOURCE_PARAM`]).
+    pub fn follow_sidechain(&self, on: bool) {
         if let Some(control) = self
             .controls
             .iter()
             .find(|c| c.has_name(SIDECHAIN_FOLLOWS_SOURCE_PARAM) && c.flags().hidden())
         {
-            control.value.set(if id.is_some() { 1.0 } else { 0.0 });
+            control.value.set(if on { 1.0 } else { 0.0 });
         }
+    }
+
+    /// Tests: a pick that is chosen and already in effect, as the audio thread tests need.
+    #[cfg(test)]
+    pub fn set_midi_source(&self, id: Option<u64>) {
+        self.midi.choose(id);
+        self.apply_midi_source(id);
+    }
+
+    /// Tests: see `set_midi_source`.
+    #[cfg(test)]
+    pub fn set_sidechain_source(&self, id: Option<u64>) {
+        self.sidechain.choose(id);
+        self.apply_sidechain_source(id);
     }
 
     /// Tests only: runs `f` on the CLAP effect, holding its lock.

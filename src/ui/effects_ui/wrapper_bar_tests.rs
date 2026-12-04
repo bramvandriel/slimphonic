@@ -987,8 +987,8 @@ mod gui_scale {
                 SlotInput::Midi,
             );
         }
-        assert_eq!(slot.midi_source(), Some(2));
-        assert_eq!(slot.sidechain_source(), None);
+        assert_eq!(slot.chosen(crate::effects::SlotInput::Midi), Some(2));
+        assert_eq!(slot.chosen(crate::effects::SlotInput::Sidechain), None);
         source_frame(&ctx, &slot, &picks, DOCKED, vec![], SlotInput::Midi);
         assert!(!egui::Popup::is_id_open(&ctx, popup_id));
 
@@ -1045,7 +1045,7 @@ mod gui_scale {
                 SlotInput::Midi,
             );
         }
-        assert_eq!(slot.midi_source(), Some(1));
+        assert_eq!(slot.chosen(crate::effects::SlotInput::Midi), Some(1));
         let (_, _, closed) = source_frame(&ctx, &slot, &picks, DOCKED, vec![], SlotInput::Midi);
         assert!(
             text_rect(&closed, "This track").is_some(),
@@ -1130,7 +1130,7 @@ mod gui_scale {
         for pressed in [true, false] {
             sidechain_frame(&ctx, &slot, &picks, DOCKED, press(kick, pressed));
         }
-        assert_eq!(slot.sidechain_source(), Some(2));
+        assert_eq!(slot.chosen(crate::effects::SlotInput::Sidechain), Some(2));
         sidechain_frame(&ctx, &slot, &picks, DOCKED, vec![]);
         assert!(!egui::Popup::is_id_open(&ctx, popup_id));
         assert!(!overlay_shown(&ctx, popup_id));
@@ -1144,7 +1144,7 @@ mod gui_scale {
         for pressed in [true, false] {
             sidechain_frame(&ctx, &slot, &picks, DOCKED, press(row, pressed));
         }
-        assert_eq!(slot.sidechain_source(), Some(3));
+        assert_eq!(slot.chosen(crate::effects::SlotInput::Sidechain), Some(3));
         assert!(egui::Popup::is_id_open(&ctx, popup_id));
     }
 

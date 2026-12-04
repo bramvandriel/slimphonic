@@ -216,7 +216,10 @@ fn a_new_sidechain_input_adds_a_silent_route_and_the_source_in_one_undo_step() {
     let target = RouteTarget::Track(bass_id);
 
     app.add_slot_route(crate::effects::SlotInput::Sidechain, &slot, target, kick_id);
-    assert_eq!(slot.sidechain_source(), Some(kick_id));
+    assert_eq!(
+        slot.chosen(crate::effects::SlotInput::Sidechain),
+        Some(kick_id)
+    );
     let edge = app.tracks[kick]
         .route_targets
         .iter()
@@ -234,7 +237,10 @@ fn a_new_sidechain_input_adds_a_silent_route_and_the_source_in_one_undo_step() {
         .iter()
         .all(|e| e.target != target));
     app.redo();
-    assert_eq!(slot.sidechain_source(), Some(kick_id));
+    assert_eq!(
+        slot.chosen(crate::effects::SlotInput::Sidechain),
+        Some(kick_id)
+    );
     assert!(app.tracks[kick]
         .route_targets
         .iter()
@@ -248,7 +254,11 @@ fn a_new_sidechain_input_adds_a_silent_route_and_the_source_in_one_undo_step() {
     app.tracks[kick].route_targets.clear();
     slot.set_sidechain_source(None);
     app.add_slot_route(crate::effects::SlotInput::Sidechain, &slot, target, kick_id);
-    assert_eq!(slot.sidechain_source(), None, "a loop is refused");
+    assert_eq!(
+        slot.chosen(crate::effects::SlotInput::Sidechain),
+        None,
+        "a loop is refused"
+    );
 }
 
 fn click_frames(ctx: &egui::Context, pos: egui::Pos2, mut frame: impl FnMut(&egui::Context)) {
@@ -358,7 +368,10 @@ fn picking_a_source_in_the_editor_bar_sets_it_and_master_lists_tracks_routed_to_
     );
     let kick_entry = listed[1].1;
     click_frames(&ctx, kick_entry.center(), |ctx| draw(ctx, bass_t));
-    assert_eq!(slot.sidechain_source(), Some(kick_id));
+    assert_eq!(
+        slot.chosen(crate::effects::SlotInput::Sidechain),
+        Some(kick_id)
+    );
 }
 
 /// Master's own slots get the dropdown, listing exactly the tracks

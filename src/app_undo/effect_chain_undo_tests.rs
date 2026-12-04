@@ -458,3 +458,28 @@ fn an_undone_instrument_change_whose_plugin_vanished_comes_back_as_a_missing_slo
         ));
     });
 }
+
+#[test]
+fn undo_restores_the_chosen_pick() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, idx) = app_with_bus();
+        let source = app.add_track(InstrumentKind::Bus);
+        let source_id = app.tracks[source].id;
+        let track = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(&track.effects, &gate());
+        let slot = track.effects.snapshot()[0].clone();
+        slot.set_source(crate::effects::SlotInput::Sidechain, Some(source_id));
+        app.stage_routes();
+        app.remove_effect(EffectChainId::Track(app.tracks[idx].id), slot.id);
+        assert!(track.effects.snapshot().is_empty());
+        app.undo();
+        let back = track.effects.snapshot()[0].clone();
+        assert_eq!(
+            back.chosen(crate::effects::SlotInput::Sidechain),
+            Some(source_id)
+        );
+        app.stage_routes();
+        assert_eq!(back.sidechain_source(), Some(source_id));
+        app.graceful_shutdown_plugins();
+    });
+}

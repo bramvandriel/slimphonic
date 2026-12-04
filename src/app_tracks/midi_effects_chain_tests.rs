@@ -538,14 +538,17 @@ fn a_midi_chain_slot_refuses_a_sidechain_and_a_midi_source() {
             RouteTarget::Track(track_id),
             source_id,
         );
-        assert_eq!(audio_gate.sidechain_source(), Some(source_id));
+        assert_eq!(
+            audio_gate.chosen(crate::effects::SlotInput::Sidechain),
+            Some(source_id)
+        );
         assert!(app.copy_effect_to(
             EffectChainId::Track(track_id),
             audio_gate.id,
             EffectChainId::TrackMidi(track_id),
         ));
         let copy = track.midi_effects.snapshot()[1].clone();
-        assert_eq!(copy.sidechain_source(), None);
-        assert_eq!(copy.midi_source(), None);
+        assert_eq!(copy.chosen(crate::effects::SlotInput::Sidechain), None);
+        assert_eq!(copy.chosen(crate::effects::SlotInput::Midi), None);
     });
 }

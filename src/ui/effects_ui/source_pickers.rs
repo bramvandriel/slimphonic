@@ -31,7 +31,7 @@ pub(super) fn draw_slot_source_picker(
     let unresolved = (source_picks.unresolved.iter())
         .find(|(id, k, _)| *id == slot.id && *k == kind)
         .map(|(_, _, why)| why.as_str());
-    let current = slot.input(kind).get();
+    let current = slot.chosen(kind);
     let options = slot_source_options(picks, owner, kind, current);
     let mut selection = sidechain_selection(picks, &options, current);
     if let (SlotInput::Midi, SidechainSelection::NotRouted(_)) = (kind, &selection) {
@@ -169,20 +169,7 @@ pub(super) fn draw_slot_source_picker(
     #[cfg(test)]
     ui.ctx()
         .data_mut(|d| d.insert_temp(egui::Id::new(SIDECHAIN_COMBO_PROBE_ID), combo.rect));
-    let combo_response = super::super::wrapper_overlay::hover_text(combo, layer, hover);
-    // The source was cleared because its track was deleted; the badge
-    // stays until the dropdown is next opened.
-    if slot.sidechain.cleared.load(Ordering::Relaxed) {
-        if combo_response.clicked() {
-            slot.sidechain.cleared.store(false, Ordering::Relaxed);
-        } else {
-            super::super::wrapper_overlay::hover_text(
-                ui.colored_label(warn, icons::WARNING),
-                layer,
-                "The sidechain source track was deleted.",
-            );
-        }
-    }
+    super::super::wrapper_overlay::hover_text(combo, layer, hover);
     new_source
 }
 
@@ -339,7 +326,7 @@ pub(crate) struct SidechainPick {
 pub(crate) struct SourcePicks {
     pub(crate) tracks: Vec<SidechainPick>,
     /// (slot id, which input, why) of every pick the routing view does not put in effect.
-    pub(super) unresolved: Vec<(u64, SlotInput, String)>,
+    pub(crate) unresolved: Vec<(u64, SlotInput, String)>,
 }
 
 /// Every track as the sidechain dropdowns see it, in track order, with the cables in effect

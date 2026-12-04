@@ -5,11 +5,12 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use crate::collab::resolve::{
-    label, resolve, Model, Reference, Resolved, SlotView, TrackView, Unresolved,
+    label, resolve, Model, Pick, Reference, Resolved, ResolvedSlot, SlotView, TrackView, Unresolved,
 };
-use crate::effects::EffectSlot;
+use crate::effects::{EffectSlot, SlotInput};
 use crate::{RouteEdge, RouteTarget, SlimphonicApp};
 
 // How many times a view resolved on this thread (tests count them).
@@ -39,8 +40,15 @@ pub(crate) struct RoutingView {
 fn slot_view(slot: &EffectSlot, midi_chain: bool) -> SlotView {
     SlotView {
         midi_chain,
-        sidechain: slot.sidechain_source(),
-        midi: slot.midi_source(),
+        sidechain: slot.chosen(SlotInput::Sidechain),
+        midi: slot.chosen(SlotInput::Midi),
+    }
+}
+
+fn in_effect(pick: Pick) -> Option<u64> {
+    match pick {
+        Pick::Is(id) => Some(id),
+        Pick::None | Pick::Unresolved => None,
     }
 }
 
@@ -72,6 +80,27 @@ impl RoutingView {
             .filter(|(u, _)| u.what == Reference::Route && to.is_none_or(|t| t == u.target))
             .map(|(u, why)| (u.target, why))
             .collect()
+    }
+
+    /// Makes every slot's sources in effect the resolved picks: the only way a source reaches
+    /// the audio thread. Runs every frame; a slot already in agreement is left alone.
+    pub(crate) fn publish_picks(&self, app: &SlimphonicApp) {
+        let publish = |slots: &[Arc<EffectSlot>],
+                       resolved: &mut dyn Iterator<Item = &ResolvedSlot>| {
+            for (slot, r) in slots.iter().zip(resolved) {
+                slot.publish_sources(in_effect(r.sidechain), in_effect(r.midi));
+            }
+        };
+        // A track's resolved slots are its audio chain's, then its MIDI chain's.
+        for (t, r) in app.tracks.iter().zip(&self.resolved.tracks) {
+            let mut picks = r.slots.iter();
+            t.track.effects.with_slots(|s| publish(s, &mut picks));
+            t.track.midi_effects.with_slots(|s| publish(s, &mut picks));
+        }
+        if let Some(audio) = &app.audio {
+            let mut picks = self.resolved.master_slots.iter();
+            audio.master_effects.with_slots(|s| publish(s, &mut picks));
+        }
     }
 
     /// Re-resolves when the song's references differ from the last refresh. An unchanged
