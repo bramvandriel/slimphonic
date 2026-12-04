@@ -342,3 +342,75 @@ fn the_close_button_closes_a_dialog_window() {
     }
     assert_eq!(closes, [false, true]);
 }
+
+/// One frame of a dialog holding a text field (focused on request); whether it asked to close.
+fn field_dialog_frame(screen: &Screen, events: Vec<egui::Event>, focus: bool) -> bool {
+    let mut close = false;
+    screen.frame(events, &mut |ui| {
+        let id = egui::ViewportId::from_hash_of("dialog_shell_test");
+        let builder = egui::ViewportBuilder::default().with_title("T");
+        let mut text = String::new();
+        close = dialog_viewport(ui.ctx(), id, builder, |ui| {
+            let field = ui.add(egui::TextEdit::singleline(&mut text).id(egui::Id::new("field")));
+            if focus {
+                field.request_focus();
+            }
+        })
+        .close;
+    });
+    close
+}
+
+/// A dialog whose field has the keyboard, settled.
+fn dialog_with_a_focused_field() -> Screen {
+    let screen = Screen::new();
+    crate::headless_frame::draw_viewports_in_the_frame(&screen.ctx);
+    field_dialog_frame(&screen, Vec::new(), true);
+    field_dialog_frame(&screen, Vec::new(), false);
+    assert!(
+        screen.ctx.egui_wants_keyboard_input(),
+        "the field has the keyboard"
+    );
+    screen
+}
+
+#[test]
+fn escape_in_a_focused_text_field_only_leaves_the_field() {
+    let screen = dialog_with_a_focused_field();
+    assert!(!field_dialog_frame(
+        &screen,
+        vec![key(egui::Key::Escape)],
+        false
+    ));
+    assert!(
+        !screen.ctx.egui_wants_keyboard_input(),
+        "the field gave up the keyboard"
+    );
+}
+
+#[test]
+fn a_second_escape_closes_the_dialog() {
+    let screen = dialog_with_a_focused_field();
+    assert!(!field_dialog_frame(
+        &screen,
+        vec![key(egui::Key::Escape)],
+        false
+    ));
+    assert!(field_dialog_frame(
+        &screen,
+        vec![key(egui::Key::Escape)],
+        false
+    ));
+}
+
+#[test]
+fn escape_without_a_focused_field_closes_at_once() {
+    let screen = Screen::new();
+    crate::headless_frame::draw_viewports_in_the_frame(&screen.ctx);
+    field_dialog_frame(&screen, Vec::new(), false);
+    assert!(field_dialog_frame(
+        &screen,
+        vec![key(egui::Key::Escape)],
+        false
+    ));
+}

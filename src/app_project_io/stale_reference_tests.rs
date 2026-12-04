@@ -246,6 +246,39 @@ fn opening_a_song_with_unresolved_references_gives_one_summary_warning() {
     });
 }
 
+#[test]
+fn an_unresolved_automation_target_is_not_counted_as_a_cable() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = test_tmp::TestDir::new("target_not_cable");
+        let (mut app, ids) = three_buses(&rig);
+        let lane = app.add_automation_for(ids[0], false).expect("lane");
+        let lane = app.tracks.iter().position(|t| t.id == lane).unwrap();
+        app.tracks[lane]
+            .automation_targets
+            .push(crate::AutomationTarget {
+                saved: project::SavedTarget {
+                    target: project::AutomationTargetData::TrackEffect {
+                        track_id: 998,
+                        slot_id: 7,
+                        plugin: "clap:some.delay".to_string(),
+                        parameter: 2,
+                    },
+                    name: "Ghost - Delay - Time".to_string(),
+                },
+                id: None,
+            });
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
+        let opened = open(&rig);
+        assert!(opened
+            .tracks
+            .iter()
+            .any(|t| t.automation_targets.len() == 1));
+        let message = opened.status.text().unwrap_or_default().to_string();
+        assert!(!message.contains("cable(s)"), "{message}");
+    });
+}
+
 /// A saved song with a MIDI clip (one note), a sample clip and an automation clip, each placed
 /// once at beat 0 on its own lane. Removes its wav on drop.
 struct Placed {

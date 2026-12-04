@@ -702,8 +702,19 @@ pub(crate) fn dialog_viewport<R>(
     let close = ctx.show_viewport_immediate(id, builder, |ui, _class| {
         let ctx = ui.ctx().clone();
         super::note_misdrop(&ctx);
+        // egui takes the keyboard from a text field at the frame's start when Escape is down, so
+        // by the time the content has run the field is already gone: what the last frame ended
+        // with says whether this Escape was the field's.
+        let typing_key = egui::Id::new(("dialog_was_typing", id));
+        let was_typing = ctx
+            .data(|d| d.get_temp::<bool>(typing_key))
+            .unwrap_or(false);
         value = content.take().map(|content| content(ui));
-        ctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape))
+        let typing = ctx.egui_wants_keyboard_input();
+        ctx.data_mut(|d| d.insert_temp(typing_key, typing));
+        ctx.input(|i| {
+            i.viewport().close_requested() || (i.key_pressed(egui::Key::Escape) && !was_typing)
+        })
     });
     DialogOutcome {
         value: value.expect("an immediate viewport draws once"),

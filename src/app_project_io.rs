@@ -1992,8 +1992,12 @@ impl SlimphonicApp {
             .filter(|u| {
                 !matches!(
                     (u.what, u.why),
-                    (Reference::Parent | Reference::ClipPlacement(_), _)
-                        | (Reference::MidiSource { .. }, Why::NotAllowed(_))
+                    (
+                        Reference::Parent
+                            | Reference::ClipPlacement(_)
+                            | Reference::AutomationTarget { .. },
+                        _,
+                    ) | (Reference::MidiSource { .. }, Why::NotAllowed(_))
                 )
             })
             .count();

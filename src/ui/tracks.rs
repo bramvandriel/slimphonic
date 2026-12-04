@@ -314,7 +314,10 @@ impl SlimphonicApp {
             let eraser_stroke = self.eraser_stroke.filter(|_| !cutting);
             let eraser_click = self.eraser_stroke_is_click();
             let eraser_first_frame = self.eraser_stroke_is_first();
-            let waiting = self.routing_view().waiting_clips();
+            let (waiting, target_whys) = {
+                let routing = self.routing_view();
+                (routing.waiting_clips(), routing.target_whys())
+            };
             let libs = ClipLibraries {
                 midi: &self.midi_library,
                 sample: &self.sample_library,
@@ -407,7 +410,6 @@ impl SlimphonicApp {
             let instrument_plugins = header::instrument_plugins(prefs, &self.available_plugins);
             let dragged_plugin_kind =
                 drop_zones::dragged_plugin_kind(prefs, self.dragging.as_ref());
-            let target_whys = self.routing_view().target_whys();
             let automation_target_params: Vec<parameters::Parameter> = parameters::list_parameters(
                 &self.tracks,
                 self.audio.as_ref().map(|a| a.master_effects.as_ref()),

@@ -436,7 +436,7 @@ impl SlimphonicApp {
         };
         for track in &self.tracks {
             if track.kind == TrackKind::Automation
-                && track.automation_targets.len() > 1
+                && track.live_targets().count() > 1
                 && track.drives(target)
             {
                 warnings.push(format!(
@@ -1210,6 +1210,22 @@ mod automation_record_tests {
             said.contains("also drives other targets, left as is"),
             "{said}"
         );
+    }
+
+    #[test]
+    fn learn_does_not_count_removed_targets_as_other_targets() {
+        let mut r = rig();
+        let parent = r.app.tracks[r.track].id;
+        let shared = r.app.add_automation_for(parent, false).unwrap();
+        let idx = r.app.tracks.iter().position(|t| t.id == shared).unwrap();
+        let pan = ParameterId::PluginParam(ParameterOwner::TrackStrip(parent), strip::PAN);
+        r.app.add_automation_target(idx, r.target);
+        r.app.add_automation_target(idx, pan);
+        r.app.tracks[idx].automation_targets[1].id = None;
+        move_at_beat(&mut r.app, 64, 1);
+        stop(&mut r.app);
+        let said = r.app.status.text().unwrap_or_default().to_string();
+        assert!(!said.contains("also drives other targets"), "{said}");
     }
 
     #[test]
