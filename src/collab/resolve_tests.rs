@@ -390,3 +390,103 @@ fn two_overlapping_loops_and_a_tap_are_cut_the_same_in_any_track_order() {
         assert_eq!(r.unresolved, expected.unresolved);
     }
 }
+
+/// An Input Bus `id` roped from `from`; `routes` are its stored cables.
+fn roped(id: u64, from: u64, routes: &[u64]) -> TrackView {
+    let mut t = routed(id, routes);
+    t.input_bus = true;
+    t.returns_from = Some(from);
+    t
+}
+
+fn output_bus(id: u64, routes: &[u64]) -> TrackView {
+    let mut t = routed(id, routes);
+    t.output_bus = true;
+    t
+}
+
+/// The ropes of `tracks` the resolver left in effect, as `(from, to)`.
+fn ropes_in_effect(tracks: &[TrackView], r: &Resolved) -> Vec<(u64, u64)> {
+    tracks
+        .iter()
+        .filter_map(|t| {
+            let from = t.returns_from?;
+            let out = r
+                .unresolved
+                .iter()
+                .any(|u| u.what == Reference::HardwareRope && u.owner == RouteTarget::Track(t.id));
+            (!out).then_some((from, t.id))
+        })
+        .collect()
+}
+
+/// Whether the edges contain no loop (repeatedly dropping a node nothing leads into).
+fn acyclic(mut edges: Vec<(u64, u64)>) -> bool {
+    while !edges.is_empty() {
+        let Some(&(root, _)) = edges
+            .iter()
+            .find(|(from, _)| edges.iter().all(|(_, to)| to != from))
+        else {
+            return false;
+        };
+        edges.retain(|(from, _)| *from != root);
+    }
+    true
+}
+
+#[test]
+fn a_cable_that_closes_a_loop_with_a_rope_is_cut_and_the_rope_stays() {
+    // Output Bus 2 returns into Input Bus 3 by a rope, and 3 has a cable back to 2.
+    let tracks = [output_bus(2, &[]), roped(3, 2, &[2])];
+    let r = run(&tracks, &[]);
+    assert_eq!(cut_owners(&r), [3]);
+    assert_eq!(why(&r, Reference::Route), [(2, Why::Loop)]);
+    assert!(why(&r, Reference::HardwareRope).is_empty());
+    assert!(r.track(3).unwrap().routes.is_empty());
+}
+
+#[test]
+fn a_loop_of_ropes_alone_cuts_one_rope() {
+    // Two tracks that are each other's rope source cannot be made in the app (a Bus is an
+    // Input or an Output Bus), but a hand-edited file can; the rope leaving the higher id goes.
+    let mut a = roped(2, 3, &[]);
+    a.output_bus = true;
+    let mut b = roped(3, 2, &[]);
+    b.output_bus = true;
+    let r = run(&[a, b], &[]);
+    assert_eq!(why(&r, Reference::HardwareRope), [(3, Why::Loop)]);
+}
+
+#[test]
+fn cables_and_ropes_in_effect_never_contain_a_loop() {
+    let fixtures: Vec<Vec<TrackView>> = vec![
+        vec![output_bus(2, &[]), roped(3, 2, &[2])],
+        vec![output_bus(2, &[4]), roped(3, 2, &[]), routed(4, &[3])],
+        vec![output_bus(5, &[]), roped(3, 5, &[4]), routed(4, &[5])],
+        {
+            let mut a = roped(2, 3, &[]);
+            a.output_bus = true;
+            let mut b = roped(3, 2, &[]);
+            b.output_bus = true;
+            vec![a, b]
+        },
+        vec![routed(1, &[2]), routed(2, &[3]), routed(3, &[1])],
+    ];
+    for tracks in &fixtures {
+        let r = run(tracks, &[]);
+        let mut edges = ropes_in_effect(tracks, &r);
+        for t in tracks {
+            edges.extend(
+                r.track(t.id)
+                    .unwrap()
+                    .routes
+                    .iter()
+                    .filter_map(|e| match e.target {
+                        RouteTarget::Track(to) => Some((t.id, to)),
+                        RouteTarget::Master => None,
+                    }),
+            );
+        }
+        assert!(acyclic(edges.clone()), "{edges:?}");
+    }
+}

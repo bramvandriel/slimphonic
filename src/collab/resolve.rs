@@ -143,7 +143,7 @@ pub(crate) enum Reference {
         index: usize,
     },
     /// An Input Bus's hardware rope whose Output Bus is missing, no longer one, already
-    /// returns to a lower Input Bus or would close a loop.
+    /// returns to a lower Input Bus or closes a loop of ropes and take feeds alone.
     HardwareRope,
     /// A Recording track's input taken from a track that is missing or no longer routes here.
     RecordingInput,
@@ -264,7 +264,7 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
     }
 
     // Hardware ropes and inputs from a track: stored on the holder, in effect while their
-    // source is there and fits. A rope that fits joins the loop check below as an edge; of two
+    // source is there and fits. A rope that fits joins the loop checks below as an edge (an uncut one against cables); of two
     // ropes from one Output Bus the lower holder id keeps it (`order` runs by id).
     let mut rope_edges: Vec<Edge> = Vec::new();
     for &i in &order {
@@ -375,7 +375,11 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
     );
     let mut cut_routes: Vec<(usize, usize)> = Vec::new();
     let mut cut_taps: Vec<(usize, usize)> = Vec::new();
-    let cuts = cut_cycles(&edges);
+    // A rope is a physical patch: it only records what is wired outside the computer, so the
+    // cable that closes a loop with it is the one cut. Pass 1 sees the ropes as uncut edges.
+    let mut with_ropes = edges.clone();
+    with_ropes.extend((rope_edges.iter()).map(|e| Edge::new(e.from, e.to, Slot::Fixed)));
+    let cuts: Vec<Edge> = cut_cycles(&with_ropes);
     for e in &cuts {
         match e.slot {
             Slot::Route(i, k) => {
@@ -399,12 +403,12 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
             Slot::Parent(_) | Slot::Fixed | Slot::Rope => {}
         }
     }
-    // A rope yields to the cables and taps in effect: it is the one that closes the loop.
-    let mut with_ropes: Vec<Edge> = (edges.iter().filter(|e| !cuts.contains(e)))
+    // Pass 2: a loop left now is made of ropes and take feeds only; a rope of it is cut.
+    let mut left: Vec<Edge> = (edges.iter().filter(|e| !cuts.contains(e)))
         .map(|e| Edge::new(e.from, e.to, Slot::Fixed))
         .collect();
-    with_ropes.extend(rope_edges);
-    for e in cut_cycles(&with_ropes) {
+    left.extend(rope_edges);
+    for e in cut_cycles(&left) {
         unresolved.push(Unresolved {
             owner: RouteTarget::Track(e.to),
             what: Reference::HardwareRope,

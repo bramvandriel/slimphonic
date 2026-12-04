@@ -211,7 +211,7 @@ fn reopened(dir: &TempDir) -> SlimphonicApp {
 }
 
 #[test]
-fn a_rope_that_closes_a_loop_through_the_hardware_loads_kept_and_out_of_effect() {
+fn a_cable_that_closes_a_loop_with_a_loaded_rope_is_cut_and_the_rope_stays_in_effect() {
     crate::settings::with_temp_config_home(|| {
         let dir = TempDir::new("rope_loop");
         let mut app = roped_pair();
@@ -234,7 +234,13 @@ fn a_rope_that_closes_a_loop_through_the_hardware_loads_kept_and_out_of_effect()
             reloaded.tracks[1].latency_base_frames, 480,
             "the latency stays"
         );
-        assert!(reloaded.hardware_rope_edges().is_empty(), "not in effect");
+        // A rope is a physical patch: the cable that closes the loop is the one cut.
+        assert_eq!(reloaded.hardware_rope_edges(), [(out_id, input)]);
+        assert!(
+            (reloaded.routing_view().routes_of(input).iter())
+                .all(|e| e.target != crate::RouteTarget::Track(out_id)),
+            "the cable is cut"
+        );
         let why: Vec<String> = reloaded
             .routing_view()
             .unresolved_for(crate::RouteTarget::Track(input))

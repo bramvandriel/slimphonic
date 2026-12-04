@@ -623,7 +623,21 @@ fn a_hardware_rope_works_again_when_its_bus_arrives() {
     );
 }
 
-/// What the Mixer says about `id`'s rope when it is not in effect.
+/// The cables in effect (what the engine plays, not what is stored) and the ropes in effect.
+fn engine_edges(app: &SlimphonicApp) -> Vec<(u64, u64)> {
+    let mut edges = app.hardware_rope_edges();
+    let view = app.routing_view();
+    for t in &app.tracks {
+        for e in view.routes_of(t.id) {
+            if let RouteTarget::Track(to) = e.target {
+                edges.push((t.id, to));
+            }
+        }
+    }
+    edges
+}
+
+/// What the Mixer says about `id`'s rope or cable when it is not in effect.
 fn rope_reasons(app: &SlimphonicApp, id: u64) -> Vec<String> {
     app.routing_view()
         .unresolved_for(crate::RouteTarget::Track(id))
@@ -645,27 +659,36 @@ fn rope_returning_into_a_loop() -> (SlimphonicApp, u64, u64) {
 }
 
 #[test]
-fn a_rope_that_would_close_a_loop_stays_out_of_effect_when_its_bus_becomes_an_output_again() {
+fn a_cable_that_closes_a_loop_with_a_returning_rope_is_cut_and_the_rope_stays() {
     let (app, out, input) = rope_returning_into_a_loop();
     assert_eq!(bus(&app, input).returns_from, Some(out), "stored");
-    assert!(app.hardware_rope_edges().is_empty());
-    assert!(app.returns_picture().is_empty());
-    assert!(!app.connection_edges().contains(&(out, input)));
-    assert_eq!(bus(&app, input).track.return_latency(), 0);
-    assert_eq!(rope_reasons(&app, input), ["would close a loop"]);
-    assert!(
-        app.routes_between(input, RouteTarget::Track(out)),
-        "the cable stays"
+    assert_eq!(
+        app.hardware_rope_edges(),
+        [(out, input)],
+        "the rope is published"
     );
+    assert_eq!(app.returns_picture().len(), 1);
+    assert!(app.connection_edges().contains(&(out, input)));
+    assert!(
+        !engine_edges(&app).contains(&(input, out)),
+        "the cable is not in effect"
+    );
+    assert!(app.routes_between(input, RouteTarget::Track(out)), "stored");
+    assert_eq!(rope_reasons(&app, input), ["would close a loop"]);
 }
 
 #[test]
-fn a_rope_that_was_out_of_effect_for_a_loop_comes_into_effect_when_the_loop_is_removed() {
+fn a_cut_cable_comes_back_when_the_returning_rope_goes_plain_again() {
     let (mut app, out, input) = rope_returning_into_a_loop();
-    assert!(app.remove_route(input, RouteTarget::Track(out)));
+    app.apply_bus_action(out, BusAction::SetKind(None));
     app.sync_hardware_buses();
-    assert_eq!(app.hardware_rope_edges(), [(out, input)]);
-    assert!(rope_reasons(&app, input).is_empty());
+    assert!(app.hardware_rope_edges().is_empty());
+    assert!(engine_edges(&app).contains(&(input, out)));
+    // The rope is out (its bus is plain) but nothing is cut for a loop.
+    assert_eq!(
+        rope_reasons(&app, input),
+        ["it no longer returns from an Output Bus"]
+    );
 }
 
 /// Two Input Buses roped from one Output Bus: `(app, out, first, second)`, `first` the lower id.
@@ -701,26 +724,31 @@ fn a_second_rope_from_one_output_bus_stays_out_of_effect() {
 
 #[test]
 fn undo_and_redo_across_a_kind_change_never_publish_a_loop() {
-    let (mut app, out, input) = rope_returning_into_a_loop();
-    let looped = |app: &SlimphonicApp| {
-        app.hardware_rope_edges().contains(&(out, input))
-            && app.routes_between(input, RouteTarget::Track(out))
+    let (mut app, _, _) = rope_returning_into_a_loop();
+    // Cables and ropes in effect together, as the engine sees them.
+    let acyclic = |app: &SlimphonicApp| {
+        let mut edges = engine_edges(app);
+        while !edges.is_empty() {
+            let Some(&(root, _)) = edges
+                .iter()
+                .find(|(from, _)| edges.iter().all(|(_, to)| to != from))
+            else {
+                return false;
+            };
+            edges.retain(|(from, _)| *from != root);
+        }
+        true
     };
-    assert!(!looped(&app));
+    assert!(acyclic(&app));
     for _ in 0..3 {
         app.undo();
         app.sync_hardware_buses();
-        assert!(!looped(&app));
+        assert!(acyclic(&app));
     }
     for _ in 0..3 {
         app.redo();
         app.sync_hardware_buses();
-        assert!(!looped(&app));
-        assert!(app
-            .returns_picture()
-            .iter()
-            .all(|&(_, from, _, _)| from != out
-                || !app.routes_between(input, RouteTarget::Track(out))));
+        assert!(acyclic(&app));
     }
 }
 

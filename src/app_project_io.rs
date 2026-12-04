@@ -2567,12 +2567,9 @@ impl SlimphonicApp {
                     Durability::Synced,
                 )
                 .map(|stored| stored.path);
-                // A move that fails fails the save: nothing else names the take's file.
-                clip.path = if own {
-                    stored.map_err(|e| e.to_string())?
-                } else {
-                    collected(gather, &clip.path, &clip.name, stored)?
-                };
+                // Always a hard error, even for another song's take: the machine folder is
+                // not the user's and can be deleted after this save, so a warning would lose it.
+                clip.path = stored.map_err(|e| e.to_string())?;
                 continue;
             }
             // A sound downloaded for the project is filed under the name the user gave it

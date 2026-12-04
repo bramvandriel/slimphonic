@@ -1676,7 +1676,7 @@ impl SlimphonicApp {
     /// Every hardware rope in effect as `(Output Bus, Input Bus)`: part of `connection_edges`,
     /// so a loop back into the Output Bus is refused (D14). The resolver decides
     /// (`Reference::HardwareRope`): a stored rope whose Output Bus is missing, no longer one,
-    /// already returns to a lower Input Bus or would close a loop stays stored but is not there
+    /// already returns to a lower Input Bus or closes a loop of ropes and take feeds alone stays stored but is not there
     /// for the engine, the hardware or the loop check (the Mixer shows why).
     pub(crate) fn hardware_rope_edges(&self) -> Vec<(u64, u64)> {
         let view = self.routing_view();
@@ -1834,7 +1834,11 @@ impl SlimphonicApp {
     /// What the engine needs of each Input Bus's rope, to see when to publish again: the Bus,
     /// where it returns from, the latency it adds and whether its take track plays takes.
     fn returns_picture(&self) -> Vec<(u64, u64, u32, bool)> {
-        let ropes = self.hardware_rope_edges();
+        self.returns_picture_of(&self.hardware_rope_edges())
+    }
+
+    /// `returns_picture` for ropes the caller already read (each read gathers the whole song).
+    fn returns_picture_of(&self, ropes: &[(u64, u64)]) -> Vec<(u64, u64, u32, bool)> {
         self.tracks
             .iter()
             .filter_map(|t| {
@@ -1852,9 +1856,10 @@ impl SlimphonicApp {
     /// Gives every Input Bus its return latency: the applied latency while it plays live, none
     /// while its take track plays takes (the Bus no longer waits for the hardware's return).
     fn publish_returns(&mut self) {
-        let ropes = self.hardware_rope_edges();
+        let edges = self.hardware_rope_edges();
+        let picture = self.returns_picture_of(&edges);
         for track in &self.tracks {
-            let roped = ropes.iter().any(|&(_, to)| to == track.id);
+            let roped = edges.iter().any(|&(_, to)| to == track.id);
             let frames = if roped && !self.plays_takes(track.id) {
                 track.applied_latency_frames()
             } else {
@@ -1864,9 +1869,9 @@ impl SlimphonicApp {
         }
         // The Output Bus is aligned to the Input Bus it returns to, not to Master (a latency-only
         // edge the engine reads with the next graph).
-        let ropes: Vec<(u64, u64)> = self
-            .returns_picture()
-            .into_iter()
+        let ropes: Vec<(u64, u64)> = picture
+            .iter()
+            .copied()
             .filter(|&(_, _, _, plays_takes)| !plays_takes)
             .map(|(input, from, _, _)| (from, input))
             .collect();
@@ -1877,7 +1882,7 @@ impl SlimphonicApp {
         if let Some(audio) = self.audio.as_ref() {
             audio.commit_routes();
         }
-        self.hardware_buses.returns = self.returns_picture();
+        self.hardware_buses.returns = picture;
     }
 
     /// The Input Buses with live external audio: an Audio signal, a port and an input binding.
@@ -1915,7 +1920,7 @@ impl SlimphonicApp {
         let now = self.hardware_picture();
         if appeared_or_gone
             || now != self.hardware_buses.published
-            || self.returns_picture() != self.hardware_buses.returns
+            || self.returns_picture_of(&self.hardware_rope_edges()) != self.hardware_buses.returns
         {
             self.publish_hardware();
         }

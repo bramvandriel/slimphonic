@@ -1745,8 +1745,7 @@ fn an_ordinary_save_with_collect_samples_warns_and_saves_when_an_instrument_samp
 }
 
 #[test]
-fn an_ordinary_save_with_collect_samples_warns_and_saves_when_another_songs_take_cannot_be_copied()
-{
+fn a_machine_take_that_cannot_be_copied_fails_the_save_and_stays_where_it_was() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, dir) = collecting_song();
         // A take in another song's machine folder: copied in, never moved.
@@ -1761,7 +1760,38 @@ fn an_ordinary_save_with_collect_samples_warns_and_saves_when_another_songs_take
         if !make_unreadable(&take) {
             return;
         }
-        assert_saved_with_a_warning(&mut app, &dir, &take);
+        let saved = app.save_project(crate::app_state::SaveTier::Manual);
+        make_readable(&take);
+        assert!(saved.is_err(), "{saved:?}");
+        assert_eq!(app.sample_library[0].path, take, "the clip keeps its path");
+        assert!(take.is_file());
         let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+#[test]
+fn a_save_as_whose_stranded_take_cannot_be_copied_fails_and_keeps_the_machine_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(InstrumentKind::Recording);
+        let hidden = write_into_hidden_folder(&mut app);
+        app.save.samples = crate::project::SamplesChoice::Collect;
+        let take = stranded_take(&mut app, idx, &hidden);
+        if !make_unreadable(&take) {
+            app.discard_unsaved_home();
+            return;
+        }
+        let dir = empty_dir("stranded_copy_fails");
+        let saved = app.save_project_as(dir.clone());
+        make_readable(&take);
+        assert!(saved.is_err(), "{saved:?}");
+        assert!(app.save.home.is_unsaved() && hidden.is_dir());
+        assert!(take.is_file(), "the take is still where it was");
+        assert_eq!(
+            app.sample_library[0].path, take,
+            "the clip still points at it"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+        app.discard_unsaved_home();
     });
 }
