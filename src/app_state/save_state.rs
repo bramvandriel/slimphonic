@@ -107,9 +107,9 @@ pub(crate) struct SaveState {
     /// The open song's id (`song.json`): kept by Save, read on open, new for a new song and
     /// for a Save As into another folder.
     pub(crate) project_id: u64,
-    /// Set by a Save As into another folder, cleared by the next save that succeeds: a Save As
-    /// that fails half way keeps the new folder as home and the next save finishes it.
-    pub(crate) left: Option<LeftHome>,
+    /// The folders Save As left, until a Manual save without issues retires them: a Save As that
+    /// fails half way keeps the new folder as home, and files may live only in any of these.
+    pub(crate) left: Vec<LeftHome>,
 }
 
 impl SaveState {
@@ -129,7 +129,7 @@ impl SaveState {
             samples: crate::settings::load_samples_choice(),
             left_outside: 0,
             project_id: super::id_counters::new_project_id(),
-            left: None,
+            left: Vec::new(),
         }
     }
 }

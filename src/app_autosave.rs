@@ -13,7 +13,13 @@ impl SlimphonicApp {
         let playing = self.audio.as_ref().is_some_and(|a| a.is_playing());
         let blocked = self.autosave_blocked();
         if let Some(tier) = self.save.autosave.due(now, pair, playing, blocked) {
-            self.autosave_write(tier);
+            // A failed Save As left media in other folders: only a Manual save gathers them, so
+            // nothing is written into the new folder until the transport stops and one can run.
+            match (self.save.left.is_empty(), tier) {
+                (true, _) => self.autosave_write(tier),
+                (false, SaveTier::Full) => self.autosave_write(SaveTier::Manual),
+                (false, _) => {}
+            }
         }
     }
 

@@ -2127,9 +2127,12 @@ as a `plugin_files::Gather`, whose `takes(path)` is the one predicate for the mo
 one a Save As leaves (its `samples/`, takes and bakes go with it) and the download
 staging `project-downloads/`. A Save As that fails half way is not rolled back: the new folder is the
 home (new id and name, bookkeeping of what is on disk cleared, so the next save writes it all), the
-Status bar says "Save failed in <folder>: why", and the next save, automatic or Ctrl+S, finishes it.
-`SaveState::left` keeps the old home meanwhile (still an owned folder; a hidden one with its takes
-goes only after that save succeeds); the old saved folder is never touched. Keep references applies only to the user's own files elsewhere.
+Status bar says "Save failed in <folder>: why", and the next save finishes it.
+`SaveState::left` lists every folder left behind (the first home and each failed target; all owned
+folders). While it is not empty the next due autosave with the transport stopped runs as Manual (it
+gathers; no tier writes the new folder before that), and none runs while playing. A Manual save
+without issues retires them: hidden ones are deleted, a folder the user chose never is. A save with
+issues keeps them and names them in its message (a soft copy failure must not lose the file). Keep references applies only to the user's own files elsewhere.
 
 | Tier | Choice | Gathers media | Frozen files | Recent list |
 |---|---|---|---|---|
