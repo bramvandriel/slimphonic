@@ -57,11 +57,6 @@ impl RoutingView {
         self.removed = removed;
     }
 
-    #[cfg(test)]
-    pub(crate) fn removed(&self) -> &[u64] {
-        &self.removed
-    }
-
     /// The cables of track `id` that are in effect, in stored order; none for an unknown id.
     pub(crate) fn routes_of(&self, id: u64) -> &[RouteEdge] {
         self.resolved.track(id).map_or(&[], |t| &t.routes)

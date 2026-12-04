@@ -241,8 +241,9 @@ impl SlimphonicApp {
             let Some(source) = source else {
                 continue;
             };
-            if target == RouteTarget::Track(source) {
-                // "This track": the notes of the track the copy sits on, no rope.
+            if self.kind_of(source).is_none() || target == RouteTarget::Track(source) {
+                // A waiting pick has no cable to make. "This track": the notes of the track
+                // the copy sits on, no rope.
                 copy.set_source(kind, Some(source));
                 continue;
             }
@@ -290,7 +291,11 @@ impl SlimphonicApp {
         target: RouteTarget,
     ) -> Option<u64> {
         let source = original.chosen(kind)?;
-        if !offers(kind, self.kind_of(source)?) {
+        // A pick whose track is not in the song is carried: it resolves when the track arrives.
+        let Some(source_kind) = self.kind_of(source) else {
+            return Some(source);
+        };
+        if !offers(kind, source_kind) {
             return None;
         }
         if kind == SlotInput::Midi {
@@ -487,6 +492,21 @@ mod tests {
             moved.sidechain_source(),
             Some(c),
             "in effect in the same step"
+        );
+    }
+
+    #[test]
+    fn moving_an_effect_carries_a_waiting_pick() {
+        let (mut r, [a, b, _]) = rig();
+        let gate = r.slots(track(a))[1].clone();
+        gate.set_source(SlotInput::Sidechain, Some(987_654));
+        assert!(r.app.move_effect_to(track(a), gate.id, track(b)));
+        let moved = r.slots(track(b)).pop().unwrap();
+        assert_eq!(moved.chosen(SlotInput::Sidechain), Some(987_654));
+        assert_eq!(
+            moved.sidechain_source(),
+            None,
+            "not in effect until it arrives"
         );
     }
 

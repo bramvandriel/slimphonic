@@ -1817,7 +1817,7 @@ a broken hierarchy is reported and repaired. A cable, sidechain pick or MIDI-sou
 names a track the song does not have is kept as stored, saved back untouched and shown by the
 Mixer as not in effect ("waiting for ..." or "removed" for a tombstoned track, `SongRead::removed`
 into `RoutingView`); a loop is cut only in the resolver, at the edge leaving the highest id; one
-load line counts them. A plugin,
+load line counts them. A waiting sidechain pick starts with the slot's hidden "Sidechain" parameter off, so a save before the track arrives writes 0 there (the pick itself is unchanged; the parameter returns to 1 when the track does). A plugin,
 effect or instrument, is one `PluginData` (its `PluginSourceData`,
 tagged by `format`, the display name, the parameter values and a
 `state_path`): its `SavedPluginState` goes in `plugins/` as

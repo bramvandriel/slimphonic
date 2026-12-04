@@ -504,6 +504,35 @@ fn a_sidechain_pick_of_a_missing_track_survives_open_and_save_and_returns() {
 }
 
 #[test]
+fn a_waiting_sidechain_pick_survives_open_and_save() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = test_tmp::TestDir::new("sidechain_saved");
+        let (app, ids) = song_with_gate_picking_the_first(&dir);
+        damage_lane(&dir, ids[0]);
+        let sound = dir.join(crate::project::pieces::sound_file(ids[1]));
+        // The pick as the piece stores it: the key and the id after it.
+        let pick = |text: &str| {
+            let at = text
+                .find("sidechain_source_track_id")
+                .expect("the key is written");
+            text[at..].chars().take(60).collect::<String>()
+        };
+        let before = pick(&std::fs::read_to_string(&sound).unwrap());
+        assert!(before.contains(&ids[0].to_string()), "{before}");
+
+        let mut waiting = open_in(&dir);
+        waiting
+            .save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
+        // Only the pick is compared: load turns the hidden "follows the pick" parameter off.
+        assert_eq!(pick(&std::fs::read_to_string(&sound).unwrap()), before);
+        for mut app in [app, waiting] {
+            app.graceful_shutdown_plugins();
+        }
+    });
+}
+
+#[test]
 fn a_midi_pick_of_a_missing_track_is_not_cleared_by_the_cable_rule() {
     crate::settings::with_temp_config_home(|| {
         let dir = test_tmp::TestDir::new("midi_missing");
@@ -569,18 +598,105 @@ fn the_removed_set_is_reset_by_new_and_by_opening_another_song() {
             .unwrap();
         }
 
+        // A cable to the tombstoned track reads "removed"; to any other missing id, "waiting".
+        let reads = |app: &SlimphonicApp, to: u64| {
+            let owner = app.tracks[0].id;
+            app.routing_view()
+                .unresolved_for(RouteTarget::Track(owner))
+                .find(|(u, _)| u.target == to)
+                .map(|(_, why)| why)
+        };
+        let cable = |app: &mut SlimphonicApp, to: u64| {
+            app.tracks[0].route_targets.push(crate::RouteEdge {
+                target: RouteTarget::Track(to),
+                gain: 50.0,
+            });
+        };
         let mut opened = open_in(&dir);
-        assert_eq!(opened.routing.borrow().removed(), [ids[0]]);
+        cable(&mut opened, ids[0]);
+        assert_eq!(reads(&opened, ids[0]).as_deref(), Some("removed"));
         opened
             .open_project(other.to_path_buf())
             .expect("open another");
-        assert!(opened.routing.borrow().removed().is_empty());
+        cable(&mut opened, ids[0]);
+        assert_eq!(
+            reads(&opened, ids[0]),
+            Some(format!("waiting for track {}", ids[0]))
+        );
 
         let mut again = open_in(&dir);
-        assert_eq!(again.routing.borrow().removed(), [ids[0]]);
         again.reset_to_blank_project();
-        assert!(again.routing.borrow().removed().is_empty());
+        again.add_track(InstrumentKind::Bus);
+        cable(&mut again, ids[0]);
+        assert_eq!(
+            reads(&again, ids[0]),
+            Some(format!("waiting for track {}", ids[0]))
+        );
         for mut app in [app, second, opened, again] {
+            app.graceful_shutdown_plugins();
+        }
+    });
+}
+
+/// A bus carrying a MIDI pick of a note track `a` through the cable a -> b, and a -> b -> c -> a
+/// closing a loop so that the cable c -> a is the one cut (the highest id leaves).
+fn a_pick_behind_a_cable_the_view_cuts(
+) -> (SlimphonicApp, Arc<crate::effects::EffectSlot>, [u64; 3]) {
+    let mut app = new_app();
+    for _ in 0..3 {
+        app.add_track(InstrumentKind::Bus);
+    }
+    let mut ids = [id(&app, 0), id(&app, 1), id(&app, 2)];
+    ids.sort_unstable();
+    let [x, y, z] = ids;
+    // The cable the cut takes is the one leaving the highest id: z -> x. The pick sits on x's
+    // gate and names z, whose only cable to x is that one.
+    for t in &mut app.tracks {
+        t.route_targets.clear();
+    }
+    let at = |app: &SlimphonicApp, i: u64| app.tracks.iter().position(|t| t.id == i).unwrap();
+    for (from, to) in [(x, y), (y, z), (z, x)] {
+        let i = at(&app, from);
+        app.tracks[i].route_targets.push(crate::RouteEdge {
+            target: RouteTarget::Track(to),
+            gain: 100.0,
+        });
+    }
+    let xi = at(&app, x);
+    let zi = at(&app, z);
+    app.tracks[zi].kind = crate::TrackKind::Instrument;
+    app.add_effect_to_chain(&app.tracks[xi].track.clone().effects, &gate());
+    let slot = app.tracks[xi].track.effects.snapshot()[0].clone();
+    slot.set_source(MIDI, Some(z));
+    (app, slot, ids)
+}
+
+#[test]
+fn a_midi_pick_behind_a_cut_cable_is_not_a_note_listener() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, slot, [_, _, z]) = a_pick_behind_a_cable_the_view_cuts();
+        app.stage_routes();
+        let zi = app.tracks.iter().position(|t| t.id == z).unwrap();
+        assert_eq!(slot.chosen(MIDI), Some(z), "the pick is not cleared");
+        assert_eq!(slot.midi_source(), None);
+        assert_eq!(app.tracks[zi].track.note_listeners(), 0);
+        app.graceful_shutdown_plugins();
+    });
+}
+
+#[test]
+fn the_summary_counts_a_cut_cable_once() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, _, _) = a_pick_behind_a_cable_the_view_cuts();
+        let dir = test_tmp::TestDir::new("summary_once");
+        app.save_project_as(dir.to_path_buf()).expect("save");
+        let reopened = open_in(&dir);
+        let message = reopened.status.text().unwrap_or_default().to_string();
+        assert!(
+            message.contains("1 cable(s) or source pick(s)"),
+            "{message}"
+        );
+        for mut app in [app, reopened] {
             app.graceful_shutdown_plugins();
         }
     });

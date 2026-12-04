@@ -2582,6 +2582,8 @@ impl SlimphonicApp {
     /// track how many slots listen to it. A track that plays notes is the source of
     /// its own effects without a rope ("This track"). Runs with every route commit.
     pub(crate) fn sync_midi_inputs(&self) {
+        // `stage_routes` has just refreshed the view and published the picks in effect.
+        let view = self.routing.borrow();
         let routes_to = |source: u64, owner: RouteTarget| {
             self.tracks
                 .iter()
@@ -2607,6 +2609,9 @@ impl SlimphonicApp {
                 }
                 if !routes_to(source, owner) {
                     slot.midi.clear_chosen_if(source);
+                } else if slot.midi.get() != Some(source) {
+                    // Behind a cable the view cut: stored, but no notes flow.
+                    continue;
                 } else if let Some(entry) = listeners.iter_mut().find(|(id, _)| *id == source) {
                     entry.1 += 1;
                 } else {
@@ -2628,7 +2633,7 @@ impl SlimphonicApp {
         // A MIDI Output Bus forwards the notes of every track roped into it.
         for bus in self.tracks.iter().filter(|t| t.forwards_notes()) {
             for source in self.tracks.iter().filter(|t| {
-                t.route_targets
+                view.routes_of(t.id)
                     .iter()
                     .any(|e| e.target == RouteTarget::Track(bus.id))
             }) {

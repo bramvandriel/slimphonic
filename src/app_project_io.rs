@@ -248,6 +248,18 @@ fn adopt_id(saved: Option<u64>, taken: &mut std::collections::HashSet<u64>) -> u
     saved.filter(|id| taken.insert(*id)).unwrap_or_else(new_id)
 }
 
+/// Gives a loaded slot the sources it was saved with. A pick whose track is not in the song
+/// is kept (it may arrive); nothing listens to it until it resolves.
+fn adopt_picks(slot: &effects::EffectSlot, data: &project::EffectSlotData) {
+    if let Some(source) = data.sidechain_source_track_id {
+        slot.follow_sidechain(false);
+        slot.set_source(SlotInput::Sidechain, Some(source));
+    }
+    if let Some(source) = data.midi_source_track_id {
+        slot.set_source(SlotInput::Midi, Some(source));
+    }
+}
+
 /// Refuses a project file holding an id above `MAX_SAVED_ID` (in any key named `id` or
 /// ending in `_id`): Slimphonic never writes one, and remapping ids through every reference
 /// would be a second loader. Nothing of the open project is touched.
@@ -1455,12 +1467,6 @@ impl SlimphonicApp {
         // wins over them, and may hold a heard sample for a control an adjustment lane
         // covers, which is known only once the targets resolve (`restore_adjusted_bases`).
         let mut saved_bases: Vec<SavedBases> = Vec::new();
-        // Same for a route's destination track.
-        let mut pending_route_targets: Vec<(usize, Vec<project::RouteEdgeData>)> = Vec::new();
-        // Same for an effect slot's sidechain source, resolved onto the
-        // slot itself.
-        let mut pending_sidechain_sources: Vec<(Arc<effects::EffectSlot>, u64)> = Vec::new();
-        let mut pending_midi_sources: Vec<(Arc<effects::EffectSlot>, u64)> = Vec::new();
         // A bound track's `Simple::new` reconnect must never happen on
         // this (GUI) thread -- queued here, kicked off in one pass once
         // every track exists (`app_inputs::reconnect_track_input`).
@@ -1821,7 +1827,27 @@ impl SlimphonicApp {
                 .into_iter()
                 .map(|saved| crate::AutomationTarget { saved, id: None })
                 .collect();
-            pending_route_targets.push((idx, td.route_targets));
+            // An id that names no track in the file stays as stored: the resolver shows the
+            // cable as not in effect and a save writes it back (`collab::resolve`).
+            self.tracks[idx].route_targets = td
+                .route_targets
+                .into_iter()
+                .map(|edge| RouteEdge {
+                    target: match edge.target {
+                        project::RouteTargetData::Master => RouteTarget::Master,
+                        project::RouteTargetData::Track { track_id } => {
+                            RouteTarget::Track(track_id)
+                        }
+                    },
+                    gain: level_from_data(
+                        edge.gain,
+                        DEFAULT_VOLUME,
+                        VOLUME_MAX,
+                        (idx + 1, "route gain"),
+                        &mut warnings,
+                    ),
+                })
+                .collect();
 
             if let Some(handle) = self.tracks.get(idx).map(|t| t.track.clone()) {
                 for chain in handle.effect_chains() {
@@ -1854,43 +1880,12 @@ impl SlimphonicApp {
                             }
                             continue;
                         }
-                        if let Some(source) = effect_data.midi_source_track_id {
-                            pending_midi_sources.push((slot.clone(), source));
-                        }
-                        if let Some(source) = effect_data.sidechain_source_track_id {
-                            pending_sidechain_sources.push((slot, source));
-                        }
+                        adopt_picks(&slot, effect_data);
                     }
                 }
             }
             if let Some(data) = &td.frozen {
                 self.load_frozen(idx, td.id, data, &mut warnings);
-            }
-        }
-
-        // An id that names no track in the file stays as stored: the resolver shows the cable
-        // as not in effect and a save writes it back (`collab::resolve`).
-        for (owner_idx, route_data) in pending_route_targets {
-            let routes: Vec<RouteEdge> = route_data
-                .into_iter()
-                .map(|edge| RouteEdge {
-                    target: match edge.target {
-                        project::RouteTargetData::Master => RouteTarget::Master,
-                        project::RouteTargetData::Track { track_id } => RouteTarget::Track(
-                            track_ids.get(&track_id).copied().unwrap_or(track_id),
-                        ),
-                    },
-                    gain: level_from_data(
-                        edge.gain,
-                        DEFAULT_VOLUME,
-                        VOLUME_MAX,
-                        (owner_idx + 1, "route gain"),
-                        &mut warnings,
-                    ),
-                })
-                .collect();
-            if let Some(track) = self.tracks.get_mut(owner_idx) {
-                track.route_targets = routes;
             }
         }
 
@@ -1907,12 +1902,7 @@ impl SlimphonicApp {
                     &mut warnings,
                 ) {
                     saved_bases.push((slot.controls.clone(), effect_data.plugin.params.clone()));
-                    if let Some(source) = effect_data.midi_source_track_id {
-                        pending_midi_sources.push((slot.clone(), source));
-                    }
-                    if let Some(source) = effect_data.sidechain_source_track_id {
-                        pending_sidechain_sources.push((slot, source));
-                    }
+                    adopt_picks(&slot, effect_data);
                 }
             }
         }
@@ -1944,22 +1934,6 @@ impl SlimphonicApp {
         self.mark_lane_coverage(&lanes);
         for (controls, params) in &saved_bases {
             crate::app_tracks::restore_adjusted_bases(controls, params);
-        }
-
-        // The pick is kept even when its track is missing; nothing listens until it resolves.
-        for (slot, source) in pending_sidechain_sources {
-            slot.follow_sidechain(false);
-            slot.set_source(
-                SlotInput::Sidechain,
-                Some(track_ids.get(&source).copied().unwrap_or(source)),
-            );
-        }
-
-        for (slot, source) in pending_midi_sources {
-            slot.set_source(
-                SlotInput::Midi,
-                Some(track_ids.get(&source).copied().unwrap_or(source)),
-            );
         }
 
         self.warn_about_missing_ports(&mut warnings);
@@ -2049,13 +2023,20 @@ impl SlimphonicApp {
         }
         self.debug_check_hierarchy();
         self.stage_routes();
+        use crate::collab::resolve::{Reference, Why};
         // Unresolved cables and picks stay stored; one line says so (the Mixer says why).
         let waiting = self
             .routing_view()
             .resolved()
             .unresolved
             .iter()
-            .filter(|u| u.what != crate::collab::resolve::Reference::Parent)
+            // A MIDI pick behind a cut cable is that cable again: counted once.
+            .filter(|u| {
+                !matches!(
+                    (u.what, u.why),
+                    (Reference::Parent, _) | (Reference::MidiSource { .. }, Why::NotAllowed(_))
+                )
+            })
             .count();
         if waiting > 0 {
             warnings.push(format!(
