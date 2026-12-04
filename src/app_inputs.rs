@@ -2628,8 +2628,11 @@ pub(crate) mod take_tests {
                 .unwrap();
             let brought = &app.sample_library[0].path;
             assert_eq!(brought.parent(), Some(song.join("samples").as_path()));
-            assert!(brought.is_file(), "brought in as a copy");
-            assert!(stuck.is_file(), "the machine folder keeps its copy");
+            assert!(brought.is_file(), "brought in");
+            assert!(
+                !stuck.exists(),
+                "the song's own take moves, nothing stays in takes/"
+            );
             app.remove_session_marker();
         });
     }

@@ -70,6 +70,8 @@ struct SaveAsRollback {
     instruments: Vec<(u64, Option<PathBuf>)>,
     file_copies: crate::plugin_files::FileCopies,
     freeze_dir: PathBuf,
+    /// `version_before_write` ran against the attempt's folder, not the song's.
+    versioned_open: bool,
 }
 
 /// Takes away what a failed Save As wrote into a folder it found empty (`existed`) or missing,
@@ -867,6 +869,7 @@ impl SlimphonicApp {
             instruments: instruments.collect(),
             file_copies: self.plugin_file_copies.clone(),
             freeze_dir: self.freeze.dir.clone(),
+            versioned_open: self.save.autosave.versioned_open,
         }
     }
 
@@ -890,6 +893,7 @@ impl SlimphonicApp {
         }
         self.plugin_file_copies = rollback.file_copies;
         self.freeze.dir = rollback.freeze_dir;
+        self.save.autosave.versioned_open = rollback.versioned_open;
     }
 
     /// Deletes an unsaved project's hidden folder: the user chose not to keep it.
@@ -2616,13 +2620,19 @@ impl SlimphonicApp {
             // A finished take whose move into `samples/` failed still sits in the machine
             // folder: the song takes it in now.
             if project::pieces::is_machine_take(&clip.path) && clip.path.is_file() {
+                // The song's own take moves in (nothing else names it, and a copy would leave
+                // it in `takes/` for good); another song's stays for that song.
+                let own = project::pieces::is_takes_file_of(&clip.path, dir, self.save.project_id);
                 let stem = clip.path.file_stem().unwrap_or_default().to_string_lossy();
                 clip.path = project::store_sample(
                     &project::samples_dir(dir),
                     &stem,
                     &clip.path,
-                    // A copy: the machine folder may be another song's, which still names it.
-                    project::Place::Copy,
+                    if own {
+                        project::Place::Move
+                    } else {
+                        project::Place::Copy
+                    },
                     Durability::Synced,
                 )
                 .map_err(|e| e.to_string())?

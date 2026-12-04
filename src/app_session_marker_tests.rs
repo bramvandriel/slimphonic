@@ -515,22 +515,56 @@ fn recovery_deletes_the_file_of_an_empty_take() {
 
 #[test]
 fn a_marker_naming_a_file_outside_the_takes_folder_is_refused_and_the_file_stays() {
-    crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("take_outside");
-        let victim = rig.0.join("victim.wav");
-        write_wav(&victim, 44100);
-        let (track_id, _) = crashed_with_entry(
-            &rig,
-            |_, _, _| {},
-            |track_id, _, _| take_entry(track_id, victim.clone(), None),
-        );
-        let app = new_app();
-        let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
-        assert!(track.sample_instances.is_empty());
-        assert!(victim.is_file(), "neither moved nor deleted");
-        let status = app.status.text().unwrap().to_string();
-        assert!(status.contains("left alone"), "{status}");
-    });
+    use std::os::unix::fs::symlink;
+    // Each case names where the entry's path points, from the machine `takes/` folder.
+    type Make = fn(&Rig, &Path) -> PathBuf;
+    let cases: [(&str, Make); 4] = [
+        ("elsewhere", |rig, _| rig.0.join("victim.wav")),
+        ("dotdot", |rig, takes| {
+            let sneaky = takes.join("..").join("victim.wav");
+            std::fs::copy(rig.0.join("victim.wav"), takes.join("../victim.wav")).unwrap();
+            sneaky
+        }),
+        ("symlink", |rig, takes| {
+            let link = takes.join("Take 1.wav");
+            symlink(rig.0.join("victim.wav"), &link).unwrap();
+            link
+        }),
+        ("subfolder", |rig, takes| {
+            let sub = takes.join("sub");
+            std::fs::create_dir_all(&sub).unwrap();
+            let file = sub.join("Take 1.wav");
+            std::fs::copy(rig.0.join("victim.wav"), &file).unwrap();
+            file
+        }),
+    ];
+    for (name, make) in cases {
+        crate::settings::with_temp_config_home(|| {
+            let rig = Rig::new(&format!("take_outside_{name}"));
+            let victim = rig.0.join("victim.wav");
+            write_wav(&victim, 44100);
+            let named = std::cell::RefCell::new(PathBuf::new());
+            let (track_id, _) = crashed_with_entry(
+                &rig,
+                |_, _, _| {},
+                |track_id, machine, _| {
+                    *named.borrow_mut() = make(&rig, machine);
+                    take_entry(track_id, named.borrow().clone(), None)
+                },
+            );
+            let app = new_app();
+            let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
+            assert!(track.sample_instances.is_empty(), "{name}");
+            assert!(victim.is_file(), "{name}: neither moved nor deleted");
+            assert!(named.borrow().exists(), "{name}: the named file stays");
+            let status = app.status.text().unwrap().to_string();
+            assert!(status.contains("left alone"), "{name}: {status}");
+            assert!(
+                app.save.marker.takes.is_empty(),
+                "{name}: a refused path is dropped"
+            );
+        });
+    }
 }
 
 #[test]
@@ -609,5 +643,80 @@ fn a_recovered_take_whose_move_fails_is_placed_from_the_machine_folder() {
         assert!(crate::project::pieces::is_machine_take(path) && path.is_file());
         let status = app.status.text().unwrap().to_string();
         assert!(status.contains("recovered take"), "{status}");
+    });
+}
+
+#[test]
+fn a_take_left_alone_by_recovery_is_still_in_the_marker_afterwards() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("take_left_tracked");
+        let wav = std::cell::RefCell::new(PathBuf::new());
+        crashed_with_entry(
+            &rig,
+            |_, _, _| {},
+            |track_id, machine, _| {
+                let path = machine.join("Take 1.wav");
+                write_wav(&path, 0);
+                let mut bytes = std::fs::read(&path).unwrap();
+                bytes.resize(bytes.len() + 4096, 0);
+                std::fs::write(&path, bytes).unwrap();
+                *wav.borrow_mut() = path.clone();
+                take_entry(track_id, path, None)
+            },
+        );
+        let app = new_app();
+        let listed: Vec<_> = app
+            .save
+            .marker
+            .takes
+            .iter()
+            .filter(|t| t.entry.path == *wav.borrow())
+            .collect();
+        assert_eq!(listed.len(), 1, "tracked once");
+        assert!(!listed[0].placed, "kept until a save or a later recovery");
+        assert!(wav.borrow().is_file());
+    });
+}
+
+#[test]
+fn a_second_crash_during_recovery_still_recovers_the_take_once() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("take_second_crash");
+        let bytes = std::cell::RefCell::new(Vec::new());
+        let (track_id, project) = crashed_with_entry(
+            &rig,
+            |_, _, _| {},
+            |track_id, machine, _| {
+                let wav = machine.join("Take 1.wav");
+                write_wav(&wav, 44100);
+                *bytes.borrow_mut() = std::fs::read(&wav).unwrap();
+                take_entry(track_id, wav, None)
+            },
+        );
+        let first = new_app();
+        // The recovery named the final path before it moved the file.
+        let entry = first.save.marker.takes[0].entry.clone();
+        assert!(entry.final_path.as_ref().is_some_and(|f| f.is_file()));
+        assert!(!entry.path.exists());
+        drop(first);
+        // The crash came before the first frame saved anything: the marker as the first
+        // recovery left it, the file already in samples/.
+        let _ = std::fs::remove_dir_all(sessions());
+        let mut crashed = dead(&project, Stage::Open);
+        crashed.takes.push(entry);
+        crashed.write(&sessions()).unwrap();
+        let app = new_app();
+        let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
+        assert_eq!(track.sample_instances.len(), 1, "exactly one clip");
+        let clip = app
+            .sample_library
+            .iter()
+            .find(|c| c.id == track.sample_instances[0].sample_id)
+            .unwrap();
+        assert_eq!(std::fs::read(&clip.path).unwrap(), *bytes.borrow());
+        assert_eq!(
+            std::fs::read_dir(project.join("samples")).unwrap().count(),
+            1
+        );
     });
 }

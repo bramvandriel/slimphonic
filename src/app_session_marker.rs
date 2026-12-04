@@ -261,6 +261,11 @@ impl SlimphonicApp {
                     std::fs::metadata(&file).is_ok_and(|m| m.len() > wav_writer::WAV_HEADER_LEN);
                 if has_audio {
                     left.push(format!("{} (its header says no audio)", file.display()));
+                    // Tracked on, so the marker keeps it until a later recovery handles it.
+                    self.save.marker.takes.push(TrackedTake {
+                        entry,
+                        placed: false,
+                    });
                 } else {
                     let _ = std::fs::remove_file(&entry.path);
                 }
@@ -280,7 +285,12 @@ impl SlimphonicApp {
             } else if held {
                 continue;
             } else {
-                // Still in this machine's folder: it goes into the song like a finished take.
+                // Still in this machine's folder: it goes into the song like a finished take,
+                // tracked first so the marker names its final path before the move.
+                self.save.marker.takes.push(TrackedTake {
+                    entry: entry.clone(),
+                    placed: false,
+                });
                 self.bring_take_into_song(&file)
             };
             if held {
@@ -315,10 +325,15 @@ impl SlimphonicApp {
                 frames,
             );
             // In the model now, not yet on disk: listed until the next write.
-            self.save.marker.takes.push(TrackedTake {
+            let tracked = TrackedTake {
                 entry,
                 placed: true,
-            });
+            };
+            let known = |t: &TrackedTake| t.entry.path == tracked.entry.path;
+            match self.save.marker.takes.iter_mut().find(|t| known(t)) {
+                Some(slot) => *slot = tracked,
+                None => self.save.marker.takes.push(tracked),
+            }
             placed.push(name);
         }
         (placed, left)

@@ -296,6 +296,16 @@ pub fn is_machine_take(path: &Path) -> bool {
             .any(|projects| path.starts_with(projects))
 }
 
+/// Whether `path` sits directly in the `takes/` of the machine folder of the song in `dir`.
+pub fn is_takes_file_of(path: &Path, dir: &Path, project_id: u64) -> bool {
+    path.parent()
+        == Some(
+            machine_folder_or_temp(dir, project_id)
+                .join("takes")
+                .as_path(),
+        )
+}
+
 /// Deletes this machine's folder and side file of the song in `dir` (a project that is gone).
 pub fn forget_machine(dir: &Path, project_id: u64) {
     if let Some(file) = machine_file(dir, project_id) {

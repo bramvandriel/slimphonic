@@ -1390,7 +1390,30 @@ fn a_failed_save_as_leaves_every_clip_and_instrument_path_as_it_was() {
             app.freeze.dir.clone(),
         );
         let dir = empty_dir("paths_kept");
+        app.plugin_file_copies
+            .insert(outside.join("a.bin"), outside.join("b.bin"));
+        let copies = app.plugin_file_copies.clone();
+        let machine_files = || {
+            let projects = crate::settings::state_dir().unwrap().join("projects");
+            let mut found: Vec<PathBuf> = test_tmp::snapshot(&projects).into_keys().collect();
+            found.extend(
+                std::fs::read_dir(&projects)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path()),
+            );
+            found.sort();
+            found
+        };
+        let machine_before = machine_files();
         assert!(app.save_project_as(dir.clone()).is_err());
+        assert_eq!(app.plugin_file_copies, copies);
+        assert_eq!(
+            machine_files(),
+            machine_before,
+            "the attempt's machine folder and side file are gone"
+        );
         let clips: Vec<&PathBuf> = app.sample_library.iter().map(|c| &c.path).collect();
         assert_eq!(clips, vec![&good, &bad]);
         assert_eq!(kit_sample(&app), Some(pad));
@@ -1416,9 +1439,13 @@ fn a_failed_save_as_from_an_unsaved_song_then_a_good_one_keeps_its_takes() {
         let bytes = std::fs::read(&take).unwrap();
         let idx = app.tracks.len() - 1;
         app.create_sample_instance(idx, &take, 4.0);
+        // The take goes first in the library, so the attempt has copied it when `bad` fails.
+        app.sample_library.rotate_right(1);
+        assert_eq!(app.sample_library[0].path, take);
 
         let (first, second) = (empty_dir("takes_first"), empty_dir("takes_second"));
         assert!(app.save_project_as(first.clone()).is_err());
+        assert_eq!(app.sample_library[0].path, take, "the clip names it again");
         assert!(
             take.is_file(),
             "the failed attempt left the hidden folder alone"
@@ -1454,18 +1481,80 @@ fn stranded_take(app: &mut SlimphonicApp, idx: usize, home: &Path) -> PathBuf {
 }
 
 #[test]
-fn bringing_a_stranded_take_in_leaves_the_machine_copy() {
+fn a_plain_save_moves_its_own_stranded_take_in() {
     crate::settings::with_temp_config_home(|| {
-        let dir = empty_dir("stranded_copy");
+        let dir = empty_dir("stranded_move");
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_track(InstrumentKind::Recording);
         app.save_project_as(dir.clone()).expect("save");
         let take = stranded_take(&mut app, idx, &dir);
+        let bytes = std::fs::read(&take).unwrap();
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save again");
-        assert!(app.sample_library[0].path.starts_with(dir.join("samples")));
-        assert!(take.is_file(), "the machine folder keeps its copy");
+        let kept = &app.sample_library[0].path;
+        assert!(kept.starts_with(dir.join("samples")));
+        assert_eq!(std::fs::read(kept).unwrap(), bytes);
+        assert!(!take.exists(), "nothing is left in takes/");
         let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+#[test]
+fn a_save_as_copies_a_stranded_take_and_leaves_the_original() {
+    crate::settings::with_temp_config_home(|| {
+        let (first, second) = (empty_dir("stranded_as_a"), empty_dir("stranded_as_b"));
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(InstrumentKind::Recording);
+        app.save_project_as(first.clone()).expect("save");
+        let take = stranded_take(&mut app, idx, &first);
+        app.save_project_as(second.clone()).expect("save as");
+        assert!(app.sample_library[0]
+            .path
+            .starts_with(second.join("samples")));
+        assert!(take.is_file(), "the original song keeps its copy");
+        let _ = std::fs::remove_dir_all(&first);
+        let _ = std::fs::remove_dir_all(&second);
+    });
+}
+
+#[test]
+fn a_failed_save_as_still_keeps_the_as_opened_version_on_the_next_save() {
+    crate::settings::with_temp_config_home(|| {
+        use std::os::unix::fs::PermissionsExt;
+        let outside = test_tmp::TestDir::new("save_as_versioned");
+        let bad = outside.join("bad.wav");
+        crate::app_samples::sample_clip_instance_tests::write_test_wav(&bad, 44100, 8820);
+        let home = empty_dir("versioned_home");
+        let mut first = SlimphonicApp::new(egui::Context::default(), None, None);
+        first.save_project_as(home.clone()).expect("first save");
+        let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
+        opened.open_project(home.clone()).expect("open");
+        opened.save.samples = crate::project::SamplesChoice::Collect;
+        assert!(!opened.save.autosave.versioned_open);
+        let idx = opened.add_track(InstrumentKind::Recording);
+        opened.create_sample_instance(idx, &bad, 0.0);
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&bad).is_ok() {
+            return;
+        }
+        let other = empty_dir("versioned_other");
+        assert!(opened.save_project_as(other.clone()).is_err());
+        assert!(
+            !opened.save.autosave.versioned_open,
+            "the song's own as-opened version is still to be kept"
+        );
+        make_readable(&bad);
+        opened
+            .save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
+        let opened_versions = opened
+            .list_versions()
+            .iter()
+            .filter(|v| v.why == crate::app_versions::VersionWhy::Opened)
+            .count();
+        assert_eq!(opened_versions, 1);
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&other);
     });
 }
 
