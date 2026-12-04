@@ -29,6 +29,28 @@ impl TestDir {
     }
 }
 
+/// Every file under `dir` (relative path) with its bytes and modified time: two snapshots that
+/// are equal prove nothing was written, changed or removed in between.
+pub fn snapshot(
+    dir: &Path,
+) -> std::collections::BTreeMap<PathBuf, (Vec<u8>, std::time::SystemTime)> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                let relative = path.strip_prefix(dir).unwrap_or(&path).to_path_buf();
+                found.insert(relative, (bytes, modified));
+            }
+        }
+    }
+    found
+}
+
 /// Lets `&dir` stand where a `&Path` is wanted.
 impl std::ops::Deref for TestDir {
     type Target = Path;
@@ -55,6 +77,20 @@ mod tests {
         assert!(path.join("a.txt").exists());
         drop(dir);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_snapshot_sees_a_changed_file_and_a_new_one() {
+        let dir = TestDir::new("test_tmp_snapshot");
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("a.txt"), b"x").unwrap();
+        let before = snapshot(dir.path());
+        assert_eq!(before.len(), 1);
+        assert_eq!(snapshot(dir.path()), before);
+        std::fs::write(dir.join("sub").join("a.txt"), b"y").unwrap();
+        assert_ne!(snapshot(dir.path()), before);
+        std::fs::write(dir.join("b.txt"), b"x").unwrap();
+        assert_eq!(snapshot(dir.path()).len(), 2);
     }
 
     #[test]

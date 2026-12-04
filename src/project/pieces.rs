@@ -234,18 +234,45 @@ impl Default for Machine {
     }
 }
 
-/// Where this machine keeps its half of the song in `dir`: a side file outside the song folder,
-/// keyed by the project id and by the folder's own path, so a folder copied by hand does not
-/// share another copy's file. The one place that builds the path; `None` without a state folder.
-pub fn machine_file(dir: &Path, project_id: u64) -> Option<PathBuf> {
+/// The folder this machine keeps for the song in `dir`, outside the song folder: its frozen
+/// audio (`frozen/`) and the take that is still recording (`takes/`). Keyed by the project id
+/// and by the folder's own path, so a folder copied by hand does not share another copy's.
+/// The one place that builds the key; `None` without a state folder.
+pub fn machine_folder(dir: &Path, project_id: u64) -> Option<PathBuf> {
+    crate::settings::state_dir().map(|root| machine_folder_in(&root, dir, project_id))
+}
+
+/// `machine_folder`, or one under the OS temp folder when there is no state folder: freezing
+/// and recording work, and nothing is recovered after a crash.
+pub fn machine_folder_or_temp(dir: &Path, project_id: u64) -> PathBuf {
+    machine_folder(dir, project_id).unwrap_or_else(|| {
+        machine_folder_in(
+            &std::env::temp_dir().join("slimphonic-state"),
+            dir,
+            project_id,
+        )
+    })
+}
+
+fn machine_folder_in(root: &Path, dir: &Path, project_id: u64) -> PathBuf {
     let folder = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let key = sha256_hex(folder.as_os_str().as_encoded_bytes());
-    let root = crate::settings::state_dir()?;
-    Some(
-        root.join("projects")
-            .join(project_id.to_string())
-            .join(format!("{}.json", &key[..16])),
-    )
+    root.join("projects")
+        .join(project_id.to_string())
+        .join(&key[..16])
+}
+
+/// Deletes this machine's folder and side file of the song in `dir` (a project that is gone).
+pub fn forget_machine(dir: &Path, project_id: u64) {
+    if let Some(file) = machine_file(dir, project_id) {
+        let _ = std::fs::remove_file(file);
+    }
+    let _ = std::fs::remove_dir_all(machine_folder_or_temp(dir, project_id));
+}
+
+/// This machine's half of the song's pieces: a side file beside its machine folder.
+pub fn machine_file(dir: &Path, project_id: u64) -> Option<PathBuf> {
+    machine_folder(dir, project_id).map(|folder| folder.with_extension("json"))
 }
 
 /// This machine's half of the song in `dir`: the defaults when there is no side file, and one

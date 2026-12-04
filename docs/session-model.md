@@ -80,7 +80,7 @@ Paths are relative to `src/`.
 | `app_grouping/tests.rs` | Test-only: Group Track grouping, ungrouping, dissolving, drops, delete dialog, mute/solo, shortcuts. |
 | `app_inputs.rs` | A Recording track's external input: connect/disconnect, async open, and each take's life (armed, timed, written, placed). |
 | `app_follow.rs` | Follow playhead (`FollowMode`, `follow_playhead_view` once per frame in `update()`) and the count-in rows (`CountIn`); saved in the project (`follow`, `count_in`), set from the Play button's right-click menu (`draw_play_menu`). |
-| `app_freeze.rs` | Freeze (`Track::frozen`, files `frozen/<track id>-<render>.wav`): menu actions, the modal render and its edit generation (`change_key` at start vs end), the buffer cache keyed `(track id, render)` that undo and redo read, `refresh_frozen_audio` once a frame, load-time validation (an unusable freeze loads the track unfrozen with a `LoadWarnings` line). |
+| `app_freeze.rs` | Freeze (`Track::frozen`, files `<machine folder>/frozen/<track id>-<render>.wav`): menu actions, the modal render and its edit generation (`change_key` at start vs end), the buffer cache keyed `(track id, render)` that undo and redo read, `refresh_frozen_audio` once a frame, load-time validation (an unusable freeze loads the track unfrozen with a `LoadWarnings` line). |
 | `app_keys.rs` | The main window's DAW-wide keys, fixed in every control scheme (`FIXED_KEYS`, also the F1 list): project, transport, selection, clip, view and undo keys; `split_selected_clips_at_playhead` and `quantize_selected_clips_start` live in `app_clips.rs`. |
 | `app_inputs/alignment_tests.rs` | Test-only: frame-stamped takes on per-device captures, whole app on the fake backend and scripted capture devices. |
 | `app_inputs/alignment_tests/jack_live.rs` | Test-only, ignored (`SLIMPHONIC_JACK_LIVE=1`): the whole app on a silent JACK engine records the built-in microphone on two tracks (sample-identical) and a software loopback (lands on the grid). |
@@ -329,7 +329,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   Keep onsets is always on for clips.
 - **Freeze and Bake** (`app_freeze.rs`, `app_bake.rs`). Freeze renders a
   track's dry or wet signal (`audio::track_render`) to
-  `<project>/frozen/<track id>-<render>.wav` and the track plays that file
+  `<machine folder>/frozen/<track id>-<render>.wav` (this machine's folder of the song, never the song folder: `pieces::machine_folder`) and the track plays that file
   (`audio/frozen.rs`): "Freeze" keeps the effect chain running, "Freeze with
   effects" makes the buffer the wet tap. The render is modal with Cancel and
   works on every selected track at once, one undo step; undo and redo read the
@@ -1744,7 +1744,7 @@ wrote):
 - `tracks/<id>/lane.json`: name, colour, parent, order key, the clips placed, automation lanes.
 - `clips/<id>.json`: one library clip (MIDI, sample or automation entry); a MIDI clip's notes are the real `.mid` beside it, `clips/<id>.mid` (`pieces::clip_notes_file`), rewritten in place when the clip changes and named in the clip's manifest with its SHA-256.
 - `tracks/<id>/<sha256 hex>.clapstate|vst3state` and `master/<sha256 hex>.…`: a plugin's saved state, named by the SHA-256 of its bytes and written once (`pieces::write_content_named`: a file of that name is left alone, so two people's files cannot collide and a half-arrived one is never taken for the old). The Sound's (or Master's) manifest lists the ones it names (`pieces::sound_manifest`, filled by `encode_all` from the pieces' own `state_path`s). A Model autosave writes none: the pieces keep naming the files of the last Full or Manual save, and a Full or Manual save removes the state files of the Master's and the live tracks' folders that no live piece names (`project::remove_unused_state_files`). A state file named but absent is one warning per plugin, and the plugin loads from its saved parameters.
-- Not in the folder: this machine's half (solo, loop, count-in, grid, view heights, device choices, freezes) is a side file, `settings::state_dir()/projects/<project id>/<16 hex digits of the SHA-256 of the folder's canonical path>.json` (`pieces::machine_file`, the one function that builds it; same envelope as a piece, per-track entries by track id). Save writes it through `write_outside_song`: never inside the `saving` marker, never causing it, so soloing or scrolling changes nothing in the song folder. Missing or damaged gives the defaults (one warning only when damaged); a `machine.json` in a song folder is ignored. Save As writes it for the new id and folder; versions hold none; an unsaved song's hidden folder is keyed the same way. Without a state folder nothing is saved.
+- Not in the folder: this machine's half (solo, loop, count-in, grid, view heights, device choices, freezes) is a side file, `settings::state_dir()/projects/<project id>/<16 hex digits of the SHA-256 of the folder's canonical path>.json` (`pieces::machine_file`, beside `pieces::machine_folder`, the one function that builds the key; the folder holds `frozen/` and `takes/`: frozen audio and a take that is still recording, never synced; a `frozen/` or a take file in a song folder is ignored; without a state folder both go under the OS temp folder and nothing is recovered after a crash; Save As copies the frozen files to the new key's folder, and the unsaved song's own folder goes with its hidden folder; same envelope as a piece, per-track entries by track id). Save writes it through `write_outside_song`: never inside the `saving` marker, never causing it, so soloing or scrolling changes nothing in the song folder. Missing or damaged gives the defaults (one warning only when damaged); a `machine.json` in a song folder is ignored. Save As writes it for the new id and folder; versions hold none; an unsaved song's hidden folder is keyed the same way. Without a state folder nothing is saved.
 
 A track exists when both its `sound.json` and `lane.json` do. Deleting a track or clip writes
 `"deleted": true` into its piece files (a tombstone; `join` skips them), because an absent file
@@ -2073,7 +2073,7 @@ like the project's own, and a file whose bytes are unchanged is not rewritten
 `SaveState::home` is a `ProjectHome`: `Saved(folder)` (the user's) or `Unsaved(folder)`. A
 never-saved project has a hidden folder, `settings::unsaved_root()/<yyyymmdd-hhmmss>-<pid>`
 (`dirs::state_dir`, `slimphonic/unsaved`): chosen at start and by New, created by the first
-write into it (takes and bakes in `samples/`, frozen files in `frozen/`, the autosave), so a
+write into it (finished takes and bakes in `samples/`, the autosave), so a
 blank app leaves nothing. `ProjectHome::saved()` is the user's folder (Export, Samples tab,
 Open/Save As start), `dir()` either. Save As moves everything in (versions included) and
 deletes the hidden folder; Quit, New's and Open's Close on a never-saved project delete it
@@ -2108,7 +2108,7 @@ as a `plugin_files::Gather`, whose `takes(path)` is the one predicate for the mo
 (`gather_media`) and for the files plugin states name (`ProjectFiles`):
 
 `all || path is under an owned folder`: `all` is the Collect choice; the owned folders are the
-one a Save As leaves (its `samples/`, `frozen/`, takes and bakes go with it) and the download
+one a Save As leaves (its `samples/`, takes and bakes go with it) and the download
 staging `project-downloads/`. Keep references applies only to the user's own files elsewhere.
 
 | Tier | Choice | Gathers media | Frozen files | Recent list |

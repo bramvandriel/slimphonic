@@ -203,9 +203,11 @@ impl SlimphonicApp {
     fn recover_takes(&mut self, entries: Vec<TakeEntry>) -> Vec<String> {
         let mut placed = Vec::new();
         for mut entry in entries {
-            // A crash between a take's rename and the marker's write leaves its old name.
+            let samples = crate::project::samples_dir(self.save.home.dir());
+            // A crash between a take's move into `samples/` and the marker's write leaves its
+            // old name.
             if !entry.path.is_file() {
-                if let Some(named) = renamed_take(&entry.path) {
+                if let Some(named) = renamed_take(&samples, &entry.path) {
                     entry.path = named;
                 }
             }
@@ -218,6 +220,22 @@ impl SlimphonicApp {
                 .unwrap_or(0);
             if frames == 0 {
                 continue;
+            }
+            // Still in this machine's folder: it goes into the song like a finished take.
+            if !entry.path.starts_with(&samples) {
+                let moved = entry.path.file_stem().map(|stem| {
+                    crate::project::store_sample(
+                        &samples,
+                        &stem.to_string_lossy(),
+                        &entry.path,
+                        crate::project::Place::Move,
+                        crate::platform::fs::Durability::Unsynced,
+                    )
+                });
+                match moved {
+                    Some(Ok(done)) => entry.path = done.path,
+                    _ => continue,
+                }
             }
             let Ok(sample_id) = self.find_or_create_sample_clip(&entry.path) else {
                 continue;
@@ -404,10 +422,10 @@ impl SlimphonicApp {
     }
 }
 
-/// The file a take of `path` was renamed to (`<stem>-<hash8>.<ext>` beside it), if one is there.
-pub(crate) fn renamed_take(path: &Path) -> Option<PathBuf> {
-    let (folder, stem) = (path.parent()?, path.file_stem()?.to_str()?);
-    std::fs::read_dir(folder)
+/// The file a take of `path` was moved to (`<stem>-<hash8>.<ext>` in `samples`), if one is there.
+pub(crate) fn renamed_take(samples: &Path, path: &Path) -> Option<PathBuf> {
+    let stem = path.file_stem()?.to_str()?;
+    std::fs::read_dir(samples)
         .ok()?
         .flatten()
         .map(|e| e.path())

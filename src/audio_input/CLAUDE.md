@@ -27,7 +27,7 @@ robustness".
 | `take_drift.rs` | `FitMark`, `DriftReading`, `reading`: drift correction of a take's frames on the no-JACK fallback, and `TrimTrack` / `with_trim`, the phase lock's trim (Ableton Link, Follow MIDI clock) folded into the same resampling pass. |
 | `take_drift/tests.rs` | Test-only: take drift correction. |
 | `take_timing.rs` | `TransportStamps`, `StartAnchor`, `StopAnchor`, `resolve_start`: frame-stamped take start and stop on the device clock. |
-| `take_writer.rs` | `TakeWriter`, `TakeSink`: writes a Recording track's input to a WAV in `samples/`; take naming and numbering. |
+| `take_writer.rs` | `TakeWriter`, `TakeSink`: writes a Recording track's input to a WAV in this machine's `takes/` folder (`pieces::machine_folder`), which `complete_take` moves into the song's `samples/` under its content name; take naming and numbering. |
 | `take_writer/compare.rs` | Test-only, ignored: by-hand check that two takes recorded together are aligned. |
 
 

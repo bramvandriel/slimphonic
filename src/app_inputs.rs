@@ -1280,7 +1280,12 @@ impl SlimphonicApp {
         let track_id = track.id;
         let track_name = track.name.clone();
 
-        let dir = crate::project::samples_dir(self.save.home.dir());
+        // A growing take file stays out of the song folder until it is finished.
+        let dir = crate::project::pieces::machine_folder_or_temp(
+            self.save.home.dir(),
+            self.save.project_id,
+        )
+        .join("takes");
         let _ = std::fs::create_dir_all(&dir);
         let take_number = take_writer::next_take_number(
             self.sample_library.iter().map(|c| c.name.as_str()),
@@ -1658,9 +1663,9 @@ impl SlimphonicApp {
             self.mark_take_placed(&path);
             return;
         }
-        // The finished file takes its content name (the writer's own name was temporary); the
-        // marker names it before the take counts as placed, or a crash would look for a file
-        // that is gone.
+        // The finished file moves into `samples/` under its content name (the writer's own name
+        // was temporary); the marker names it before the take counts as placed, or a crash
+        // would look for a file that is gone.
         let named = match self.name_finished_take(&path) {
             Ok(named) => named,
             // A file the writer never made has its own error report.
@@ -1725,13 +1730,14 @@ impl SlimphonicApp {
         }
     }
 
-    /// Renames a finished take to its content name inside the folder it was written in.
+    /// Moves a finished take from this machine's folder into the song's `samples/` under its
+    /// content name (a rename, or a copy and delete across file systems).
     fn name_finished_take(&self, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
-        let (Some(samples), Some(stem)) = (path.parent(), path.file_stem()) else {
+        let Some(stem) = path.file_stem() else {
             return Ok(path.to_path_buf());
         };
         crate::project::store_sample(
-            samples,
+            &crate::project::samples_dir(self.save.home.dir()),
             &stem.to_string_lossy(),
             path,
             crate::project::Place::Move,
@@ -2490,10 +2496,13 @@ pub(crate) mod take_tests {
             // What a crash now leaves for the next start: the marker names a file that exists.
             assert_eq!(marker_take_paths(), vec![named.clone()]);
             assert!(named.is_file());
-            // A marker still holding the temporary name (a crash between rename and write) is
-            // followed to the renamed file.
+            // A marker still holding the temporary name (a crash between the move and the
+            // write) is followed to the file in `samples/`.
             assert_eq!(
-                crate::app_session_marker::renamed_take(&temporary),
+                crate::app_session_marker::renamed_take(
+                    &crate::project::samples_dir(app.save.home.dir()),
+                    &temporary
+                ),
                 Some(named.clone())
             );
             let _ = std::fs::remove_file(&named);
@@ -2529,7 +2538,7 @@ pub(crate) mod take_tests {
     }
 
     #[test]
-    fn an_unsaved_projects_take_lands_under_the_unsaved_root() {
+    fn an_unsaved_projects_take_records_in_its_machine_folder() {
         crate::settings::with_temp_config_home(|| {
             let (mut app, idx) = app_with_armed_track("unsaved-root");
             let capture = FakeCapture::with_rate(48_000);
@@ -2547,7 +2556,10 @@ pub(crate) mod take_tests {
             app.takes.finish_takes_for_exit();
             let home = app.save.home.dir().to_path_buf();
             assert!(home.starts_with(crate::settings::unsaved_root().unwrap()));
-            assert_eq!(path.parent(), Some(home.join("samples").as_path()));
+            let takes = crate::project::pieces::machine_folder(&home, app.save.project_id)
+                .unwrap()
+                .join("takes");
+            assert_eq!(path.parent(), Some(takes.as_path()));
             assert!(path.is_file());
             app.discard_unsaved_home();
         });
@@ -2992,8 +3004,56 @@ pub(crate) mod take_tests {
 
     /// The writer's own name is temporary: the placed clip's file is named by what it holds.
     #[test]
-    fn a_finished_take_is_renamed_to_its_content_name() {
-        let (mut app, idx) = app_with_armed_track("content_name");
+    fn a_finished_take_lands_in_samples_under_its_content_name() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, idx) = app_with_armed_track("content_name");
+            let capture = FakeCapture::new();
+            app.tracks[idx].track.set_input(Some(capture.clone()));
+            app.playing = true;
+            app.update_recording();
+            capture.take.push(&[0.25; 960]);
+            let writer = app
+                .takes
+                .active_takes
+                .values()
+                .next()
+                .unwrap()
+                .writer
+                .clone();
+            let temporary = writer.path().to_path_buf();
+            assert!(wait_for(|| writer.frames_written() == 960));
+            app.playing = false;
+            update_until_no_take(&mut app);
+            app.takes.finish_takes_for_exit();
+
+            let path = app.sample_library[0].path.clone();
+            let stem = temporary
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            assert_ne!(path, temporary);
+            assert!(!temporary.exists(), "the temporary name is gone");
+            assert_eq!(
+                path.parent(),
+                Some(crate::project::samples_dir(app.save.home.dir()).as_path())
+            );
+            let hash8 = &crate::project::pieces::sha256_hex(&std::fs::read(&path).unwrap())[..8];
+            assert_eq!(
+                path.file_name().unwrap().to_string_lossy(),
+                format!("{}-{hash8}.wav", crate::names::file_stem(&stem))
+            );
+            assert_eq!(app.sample_library[0].name, crate::names::file_stem(&stem));
+            let _ = std::fs::remove_file(&path);
+
+            app.remove_session_marker();
+            app.discard_unsaved_home();
+        });
+    }
+
+    /// Records 960 frames of a take on a fresh Recording track of `app` and stops it, leaving it
+    /// to `update_until_no_take`; returns the take's file while it is still being written.
+    fn record_a_short_take(app: &mut SlimphonicApp, idx: usize) -> std::path::PathBuf {
         let capture = FakeCapture::new();
         app.tracks[idx].track.set_input(Some(capture.clone()));
         app.playing = true;
@@ -3007,28 +3067,56 @@ pub(crate) mod take_tests {
             .unwrap()
             .writer
             .clone();
-        let temporary = writer.path().to_path_buf();
         assert!(wait_for(|| writer.frames_written() == 960));
-        app.playing = false;
-        update_until_no_take(&mut app);
-        app.takes.finish_takes_for_exit();
+        writer.path().to_path_buf()
+    }
 
-        let path = app.sample_library[0].path.clone();
-        let stem = temporary
-            .file_stem()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        assert_ne!(path, temporary);
-        assert!(!temporary.exists(), "the temporary name is gone");
-        assert_eq!(path.parent(), temporary.parent());
-        let hash8 = &crate::project::pieces::sha256_hex(&std::fs::read(&path).unwrap())[..8];
-        assert_eq!(
-            path.file_name().unwrap().to_string_lossy(),
-            format!("{}-{hash8}.wav", crate::names::file_stem(&stem))
-        );
-        assert_eq!(app.sample_library[0].name, crate::names::file_stem(&stem));
-        let _ = std::fs::remove_file(&path);
+    #[test]
+    fn a_take_that_is_recording_writes_nothing_into_the_song_folder() {
+        crate::settings::with_temp_config_home(|| {
+            let song = test_tmp::TestDir::new("take-nothing-shared");
+            let (mut app, idx) = app_with_armed_track("nothing_shared");
+            app.save_project_as(song.to_path_buf()).unwrap();
+            let before = test_tmp::snapshot(&song);
+            let temporary = record_a_short_take(&mut app, idx);
+            assert!(temporary.is_file());
+            assert!(!temporary.starts_with(&*song), "{}", temporary.display());
+            assert!(temporary.starts_with(
+                crate::project::pieces::machine_folder(&song, app.save.project_id).unwrap()
+            ));
+            assert_eq!(
+                test_tmp::snapshot(&song),
+                before,
+                "bytes and modified times"
+            );
+            app.playing = false;
+            update_until_no_take(&mut app);
+            app.takes.finish_takes_for_exit();
+            assert!(!temporary.exists(), "moved out when finished");
+            assert!(app.sample_library[0].path.starts_with(song.join("samples")));
+            app.remove_session_marker();
+        });
+    }
+
+    #[test]
+    fn a_take_recorded_before_the_first_save_survives_save_as() {
+        crate::settings::with_temp_config_home(|| {
+            let song = test_tmp::TestDir::new("take-before-save-as");
+            let (mut app, idx) = app_with_armed_track("before_save_as");
+            record_a_short_take(&mut app, idx);
+            app.playing = false;
+            update_until_no_take(&mut app);
+            app.takes.finish_takes_for_exit();
+            let hidden = app.sample_library[0].path.clone();
+            let bytes = std::fs::read(&hidden).unwrap();
+            app.save_project_as(song.to_path_buf()).unwrap();
+            let kept = app.sample_library[0].path.clone();
+            assert_eq!(kept.parent(), Some(song.join("samples").as_path()));
+            assert_eq!(std::fs::read(&kept).unwrap(), bytes);
+            assert_eq!(kept.file_name(), hidden.file_name(), "the content name");
+            assert_eq!(app.tracks[idx].sample_instances.len(), 1);
+            app.remove_session_marker();
+        });
     }
 
     /// Lists once with a panic, then normally.

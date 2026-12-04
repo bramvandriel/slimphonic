@@ -789,6 +789,7 @@ impl SlimphonicApp {
                 self.undo.undo_stack.clear();
                 self.undo.redo_stack.clear();
                 self.move_versions(&old);
+                project::pieces::forget_machine(&old, previous_id);
                 let _ = std::fs::remove_dir_all(old);
             }
             (Err(_), _) => {
@@ -807,6 +808,7 @@ impl SlimphonicApp {
     /// Deletes an unsaved project's hidden folder: the user chose not to keep it.
     pub(crate) fn discard_unsaved_home(&self) {
         if let crate::app_state::ProjectHome::Unsaved(dir) = &self.save.home {
+            project::pieces::forget_machine(dir, self.save.project_id);
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -891,7 +893,10 @@ impl SlimphonicApp {
         self.project_name = "Untitled Project".to_string();
         self.save.home = crate::app_state::ProjectHome::new_unsaved();
         self.save.project_id = crate::app_state::new_project_id();
-        self.freeze.set_scratch(self.save.home.dir().join("frozen"));
+        self.freeze.set_scratch(crate::app_freeze::frozen_dir_of(
+            self.save.home.dir(),
+            self.save.project_id,
+        ));
         self.save.autosave.last_full = None;
         self.save.dirty = false;
         self.save.marker.takes.clear();
@@ -984,6 +989,8 @@ impl SlimphonicApp {
 
         self.project_name = project_file.project_name;
         self.save.project_id = project_id;
+        // Before the tracks load: a frozen track reads its file from this machine's folder.
+        self.point_frozen_dir_at(&dir);
         self.save.autosave.live = live;
         self.tempo_bpm = song_tempo_from_data(project_file.tempo_bpm, &mut warnings);
         self.offer_project_tempo_to_link();
@@ -1762,7 +1769,7 @@ impl SlimphonicApp {
                 }
             }
             if let Some(data) = &td.frozen {
-                self.load_frozen(idx, td.id, data, &dir, &mut warnings);
+                self.load_frozen(idx, td.id, data, &mut warnings);
             }
         }
 
@@ -2006,7 +2013,6 @@ impl SlimphonicApp {
         self.drop_misplaced_automation(&mut warnings);
         self.drop_overlong_placements(&mut warnings, &mut audit);
         self.pin_generated_instance_trims();
-        self.point_frozen_dir_at(&dir);
         self.refresh_frozen_audio();
         self.recompute_daw_mutes();
         let home = crate::app_state::ProjectHome::for_opened(dir);

@@ -410,15 +410,20 @@ fn read_render_header(path: &Path) -> Result<(u16, u32, u64), String> {
     ))
 }
 
+/// Where the song in `dir` keeps its frozen files on this machine, never in the song folder.
+pub(crate) fn frozen_dir_of(dir: &Path, project_id: u64) -> PathBuf {
+    project::pieces::machine_folder_or_temp(dir, project_id).join("frozen")
+}
+
 impl SlimphonicApp {
     /// Where this project's frozen files live.
     fn frozen_dir(&self) -> PathBuf {
         self.freeze.dir.clone()
     }
 
-    /// Frozen files now live in `project_dir`'s `frozen` folder (an open).
+    /// Frozen files now live in this machine's folder of the song in `project_dir` (an open).
     pub(crate) fn point_frozen_dir_at(&mut self, project_dir: &Path) {
-        self.freeze.dir = project_dir.join("frozen");
+        self.freeze.dir = frozen_dir_of(project_dir, self.save.project_id);
     }
 
     pub(crate) fn frozen_path(&self, track_id: u64, render: u32) -> PathBuf {
@@ -979,13 +984,14 @@ impl SlimphonicApp {
         let _ = std::fs::remove_dir_all(&self.freeze.scratch);
     }
 
-    /// A save into `save_dir`, before `project.json`: brings every file a
-    /// track or an undo step names into `<save_dir>/frozen` (moved out of the
-    /// scratch folder, copied out of another project's), deletes the render
-    /// files there nothing names, and points the freezes at the project. A
-    /// file that is gone is a save warning, never a failure.
+    /// A save into `save_dir`: brings every file a track or an undo step names into this
+    /// machine's `frozen` folder of that song (moved out of the unsaved project's, copied out
+    /// of another song's), deletes the render files there nothing names, and points the
+    /// freezes at it. A file that is gone is a save warning, never a failure.
     pub(crate) fn save_frozen_files(&mut self, save_dir: &Path) {
-        let target = save_dir.join("frozen");
+        // Exists before the key is made, so the key is the one a later open computes.
+        let _ = std::fs::create_dir_all(save_dir);
+        let target = frozen_dir_of(save_dir, self.save.project_id);
         let named = self.named_renders(None);
         if !named.is_empty() {
             if let Err(e) = std::fs::create_dir_all(&target) {
@@ -1064,10 +1070,9 @@ impl SlimphonicApp {
         idx: usize,
         file_track_id: u64,
         data: &project::FrozenData,
-        project_dir: &Path,
         warnings: &mut LoadWarnings,
     ) {
-        if let Err(why) = self.try_load_frozen(idx, file_track_id, data, project_dir) {
+        if let Err(why) = self.try_load_frozen(idx, file_track_id, data) {
             warnings.push(format!(
                 "track \"{}\": frozen audio not used ({why}); loaded unfrozen",
                 self.tracks[idx].name
@@ -1080,7 +1085,6 @@ impl SlimphonicApp {
         idx: usize,
         file_track_id: u64,
         data: &project::FrozenData,
-        project_dir: &Path,
     ) -> Result<(), String> {
         let (id, kind) = (self.tracks[idx].id, self.tracks[idx].kind);
         if id != file_track_id {
@@ -1090,9 +1094,7 @@ impl SlimphonicApp {
             return Err("this kind of track cannot be frozen".to_string());
         }
         let frozen = frozen_from_data(data)?;
-        let path = project_dir
-            .join("frozen")
-            .join(file_name(id, frozen.render));
+        let path = self.frozen_path(id, frozen.render);
         let (channels, rate, real_frames) =
             read_render_header(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         if channels != 2 {
@@ -2175,14 +2177,15 @@ mod tests {
     }
 
     /// A project saved with a frozen track, in a folder the freeze wrote to.
-    fn saved_frozen(name: &str) -> (PathBuf, u64) {
+    fn saved_frozen(name: &str) -> (PathBuf, u64, PathBuf) {
         let dir = temp_dir(name);
         let mut r = rig();
         r.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         r.freeze(TapPoint::Wet);
         assert!(r.app.tracks[r.idx].is_frozen());
         r.app.save_project_as(dir.clone()).unwrap();
-        (dir, r.id)
+        let frozen = r.app.frozen_dir();
+        (dir, r.id, frozen)
     }
 
     fn reopen(dir: &Path) -> (SlimphonicApp, FakeDriver) {
@@ -2205,24 +2208,87 @@ mod tests {
     }
 
     #[test]
-    fn save_and_reload_keep_the_freeze() {
-        let (dir, id) = saved_frozen("keeps");
+    fn a_frozen_track_is_still_frozen_after_a_reopen() {
+        let (dir, id, _) = saved_frozen("keeps");
         let (app, driver) = reopen(&dir);
         let track = app.tracks.iter().find(|t| t.frozen.is_some());
         let track = track.unwrap_or_else(|| panic!("{:?}", app.status.text()));
         assert_eq!(track.frozen.as_ref().unwrap().tap, TapPoint::Wet);
         assert_loaded_but_for_the_test_effect(&app);
         assert_eq!(app.freeze.decodes, 1);
-        assert!(dir.join("frozen").join(file_name(id, 1)).is_file());
+        assert!(app.frozen_path(id, 1).is_file());
+        assert!(
+            !dir.join("frozen").exists(),
+            "nothing frozen in the song folder"
+        );
+        drop(driver);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn freezing_a_track_writes_nothing_into_the_song_folder() {
+        let dir = test_tmp::TestDir::new("freeze-nothing-shared");
+        let mut r = rig();
+        r.app.save_project_as(dir.to_path_buf()).unwrap();
+        let before = test_tmp::snapshot(&dir);
+        assert!(!before.is_empty());
+        r.freeze(TapPoint::Wet);
+        assert!(r.app.tracks[r.idx].is_frozen());
+        assert!(r.app.frozen_path(r.id, 1).is_file());
+        assert!(!r.app.frozen_dir().starts_with(&*dir));
+        assert_eq!(test_tmp::snapshot(&dir), before, "bytes and modified times");
+    }
+
+    #[test]
+    fn two_folders_of_one_song_keep_separate_frozen_audio() {
+        let (first, id, first_frozen) = saved_frozen("two-folders-a");
+        let second = test_tmp::TestDir::new("freeze-two-folders-b");
+        for file in project::pieces::song_files(&first, &mut LoadWarnings::default()) {
+            let to = second.join(&file);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(first.join(&file), to).unwrap();
+        }
+        let (app, driver) = reopen(&second);
+        assert!(app.tracks.iter().all(|t| !t.is_frozen()), "not frozen here");
+        assert_ne!(app.frozen_dir(), first_frozen);
+        assert!(
+            first_frozen.join(file_name(id, 1)).is_file(),
+            "the first keeps its own"
+        );
+        drop(driver);
+        let (app, driver) = reopen(&first);
+        assert!(app.tracks.iter().any(|t| t.is_frozen()));
+        assert_eq!(app.frozen_dir(), first_frozen);
+        drop(driver);
+        let _ = std::fs::remove_dir_all(&first);
+    }
+
+    #[test]
+    fn a_frozen_folder_in_the_song_folder_is_ignored() {
+        let (dir, id, frozen) = saved_frozen("stray-folder");
+        let stray = dir.join("frozen");
+        std::fs::create_dir_all(&stray).unwrap();
+        std::fs::copy(frozen.join(file_name(id, 1)), stray.join(file_name(id, 1))).unwrap();
+        std::fs::remove_file(frozen.join(file_name(id, 1))).unwrap();
+        let (mut app, driver) = reopen(&dir);
+        assert!(app.tracks.iter().all(|t| !t.is_frozen()));
+        let status = app.status.text().unwrap().to_string();
+        assert!(status.contains("frozen audio not used"), "{status}");
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .unwrap();
+        assert!(
+            stray.join(file_name(id, 1)).is_file(),
+            "neither read nor deleted"
+        );
         drop(driver);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Reopens `dir` after `damage` and expects the freeze dropped with one
     /// warning that names the track.
-    fn assert_loads_unfrozen(name: &str, damage: impl FnOnce(&Path, u64)) {
-        let (dir, id) = saved_frozen(name);
-        damage(&dir, id);
+    fn assert_loads_unfrozen(name: &str, damage: impl FnOnce(&Path, &Path, u64)) {
+        let (dir, id, frozen) = saved_frozen(name);
+        damage(&dir, &frozen, id);
         let (app, driver) = reopen(&dir);
         assert!(app.tracks.iter().all(|t| !t.is_frozen()), "{name}");
         let status = app.status.text().unwrap().to_string();
@@ -2242,15 +2308,15 @@ mod tests {
 
     #[test]
     fn a_missing_frozen_file_loads_the_track_unfrozen_with_a_warning() {
-        assert_loads_unfrozen("missing", |dir, id| {
-            std::fs::remove_file(dir.join("frozen").join(file_name(id, 1))).unwrap();
+        assert_loads_unfrozen("missing", |_, frozen, id| {
+            std::fs::remove_file(frozen.join(file_name(id, 1))).unwrap();
         });
     }
 
     #[test]
     fn a_short_frozen_file_loads_the_track_unfrozen_with_a_warning() {
-        assert_loads_unfrozen("short", |dir, id| {
-            let path = dir.join("frozen").join(file_name(id, 1));
+        assert_loads_unfrozen("short", |_, frozen, id| {
+            let path = frozen.join(file_name(id, 1));
             let bytes = std::fs::read(&path).unwrap();
             std::fs::write(&path, &bytes[..wav_writer::WAV_HEADER_LEN as usize + 800]).unwrap();
         });
@@ -2258,8 +2324,8 @@ mod tests {
 
     #[test]
     fn a_frozen_file_with_another_channel_count_loads_the_track_unfrozen() {
-        assert_loads_unfrozen("channels", |dir, id| {
-            let path = dir.join("frozen").join(file_name(id, 1));
+        assert_loads_unfrozen("channels", |_, frozen, id| {
+            let path = frozen.join(file_name(id, 1));
             let mut file = wav_writer::WavFile::create(&path, 1, 48_000).unwrap();
             let mut bytes = Vec::new();
             file.append_samples(&vec![0.1; 96_000], &mut bytes).unwrap();
@@ -2269,21 +2335,21 @@ mod tests {
 
     #[test]
     fn a_huge_frame_count_loads_the_track_unfrozen() {
-        assert_loads_unfrozen("huge", |dir, _| {
+        assert_loads_unfrozen("huge", |dir, _, _| {
             edit_project(dir, |f| f["frames"] = serde_json::json!(4_000_000_000u64));
         });
     }
 
     #[test]
     fn a_negative_start_beat_loads_the_track_unfrozen() {
-        assert_loads_unfrozen("negative", |dir, _| {
+        assert_loads_unfrozen("negative", |dir, _, _| {
             edit_project(dir, |f| f["start_beat"] = serde_json::json!(-2.0));
         });
     }
 
     #[test]
     fn a_hand_edited_tap_loads_the_track_unfrozen() {
-        assert_loads_unfrozen("tap", |dir, _| {
+        assert_loads_unfrozen("tap", |dir, _, _| {
             edit_project(dir, |f| f["tap"] = serde_json::json!("sideways"));
         });
     }
@@ -2394,8 +2460,8 @@ mod tests {
         r.app.tracks[idx].id
     }
 
-    fn frozen_names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(dir.join("frozen"))
+    fn frozen_names(frozen: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(frozen)
             .into_iter()
             .flatten()
             .flatten()
@@ -2406,7 +2472,7 @@ mod tests {
     }
 
     #[test]
-    fn saving_an_unsaved_project_moves_its_frozen_files_in() {
+    fn saving_an_unsaved_project_moves_its_frozen_files_to_its_machine_folder() {
         let dir = temp_dir("moves-in");
         let mut r = rig();
         r.freeze(TapPoint::Wet);
@@ -2415,8 +2481,12 @@ mod tests {
         assert!(scratch_file.is_file());
         r.app.save_project_as(dir.clone()).unwrap();
         assert!(!scratch_file.exists(), "moved out of the scratch folder");
-        assert!(dir.join("frozen").join(file_name(r.id, 1)).is_file());
-        assert_eq!(r.app.frozen_dir(), dir.join("frozen"));
+        assert_eq!(
+            r.app.frozen_dir(),
+            frozen_dir_of(&dir, r.app.save.project_id)
+        );
+        assert!(r.app.frozen_path(r.id, 1).is_file());
+        assert!(!dir.join("frozen").exists());
         let (app, driver) = reopen(&dir);
         assert!(app.tracks.iter().any(|t| t.is_frozen()));
         assert_loaded_but_for_the_test_effect(&app);
@@ -2425,15 +2495,18 @@ mod tests {
     }
 
     #[test]
-    fn save_as_copies_the_frozen_files_and_leaves_the_old_project_whole() {
-        let (old, id) = saved_frozen("save-as-old");
+    fn save_as_carries_the_frozen_audio_to_the_new_machine_folder() {
+        let (old, id, old_frozen) = saved_frozen("save-as-old");
         let new = temp_dir("save-as-new");
         let (mut app, driver) = reopen(&old);
         assert!(app.tracks.iter().any(|t| t.is_frozen()));
         app.save_project_as(new.clone()).unwrap();
         drop(driver);
-        assert!(old.join("frozen").join(file_name(id, 1)).is_file());
-        assert!(new.join("frozen").join(file_name(id, 1)).is_file());
+        let new_frozen = app.frozen_dir();
+        assert_ne!(new_frozen, old_frozen, "a new song id and a new key");
+        assert!(old_frozen.join(file_name(id, 1)).is_file());
+        assert!(new_frozen.join(file_name(id, 1)).is_file());
+        assert!(!old.join("frozen").exists() && !new.join("frozen").exists());
         for dir in [&old, &new] {
             let (app, driver) = reopen(dir);
             assert!(app.tracks.iter().any(|t| t.is_frozen()), "{dir:?}");
@@ -2451,21 +2524,19 @@ mod tests {
         r.freeze(TapPoint::Dry);
         r.app.unfreeze_tracks(&[r.id]);
         r.app.save_project_as(dir.clone()).unwrap();
+        let frozen = r.app.frozen_dir();
         let render = file_name(r.id, 1);
-        assert!(dir.join("frozen").join(&render).is_file(), "undo names it");
-        std::fs::write(dir.join("frozen").join("notes.txt"), b"keep").unwrap();
-        std::fs::create_dir(dir.join("frozen").join("99-1.wav.d")).unwrap();
+        assert!(frozen.join(&render).is_file(), "undo names it");
+        std::fs::write(frozen.join("notes.txt"), b"keep").unwrap();
+        std::fs::create_dir(frozen.join("99-1.wav.d")).unwrap();
         r.app.undo.undo_stack.clear();
         r.app.undo.redo_stack.clear();
         r.app
             .save_project(crate::app_state::SaveTier::Manual)
             .unwrap();
-        assert!(
-            !dir.join("frozen").join(&render).exists(),
-            "nothing names it"
-        );
-        assert!(dir.join("frozen").join("notes.txt").is_file());
-        assert!(dir.join("frozen").join("99-1.wav.d").is_dir());
+        assert!(!frozen.join(&render).exists(), "nothing names it");
+        assert!(frozen.join("notes.txt").is_file());
+        assert!(frozen.join("99-1.wav.d").is_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2482,7 +2553,7 @@ mod tests {
             "{saved}"
         );
         assert!(dir.join("song.json").is_file());
-        assert!(frozen_names(&dir).is_empty());
+        assert!(frozen_names(&r.app.frozen_dir()).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2491,7 +2562,10 @@ mod tests {
         let dir = temp_dir("file-new");
         let mut r = rig();
         r.app.save_project_as(dir.clone()).unwrap();
-        assert_eq!(r.app.frozen_dir(), dir.join("frozen"));
+        assert_eq!(
+            r.app.frozen_dir(),
+            frozen_dir_of(&dir, r.app.save.project_id)
+        );
         r.app.reset_to_blank_project();
         assert_eq!(r.app.frozen_dir(), r.app.freeze.scratch);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2898,7 +2972,7 @@ mod tests {
 
     #[test]
     fn a_save_file_without_the_stale_flag_loads_the_track_unfrozen() {
-        assert_loads_unfrozen("no-stale-flag", |dir, _| {
+        assert_loads_unfrozen("no-stale-flag", |dir, _, _| {
             edit_project(dir, |f| {
                 f.as_object_mut().unwrap().remove("stale");
             });

@@ -36,8 +36,8 @@ enum Mode {
 
 /// Which files a save copies into the project. Under "Collect into project" every outside
 /// file; otherwise only the ones that are not the user's to keep elsewhere: those under a
-/// folder the app owns or cleans up (the previous project home, whose `samples/` and
-/// `frozen/` go with it on Save As, and the staging folder of online downloads).
+/// folder the app owns or cleans up (the previous project home, whose `samples/`
+/// goes with it on Save As, and the staging folder of online downloads).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Gather {
     pub(crate) all: bool,

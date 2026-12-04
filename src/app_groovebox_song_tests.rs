@@ -131,7 +131,7 @@ fn export_and_freeze_render_the_song_pattern() {
     let folder = Folder(
         std::env::temp_dir().join(format!("slimphonic-song-pattern-{}", std::process::id())),
     );
-    app.point_frozen_dir_at(&folder.0);
+    app.freeze.set_scratch(folder.0.join("frozen"));
     // The render reads the notes the frame published; the song is not "empty".
     app.publish_midi_notes(4.0);
     assert_eq!(published(&app, idx), vec![0.0]);

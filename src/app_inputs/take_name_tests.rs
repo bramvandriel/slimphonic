@@ -13,7 +13,9 @@ fn take_path_for_track_named(name: &str) -> (Option<std::path::PathBuf>, std::pa
         .set_input(Some(FakeCapture::with_rate(48_000)));
     let id = app.tracks[idx].id;
     app.start_take(idx, StartAnchor::Now);
-    let samples = crate::project::samples_dir(app.save.home.dir());
+    let samples =
+        crate::project::pieces::machine_folder_or_temp(app.save.home.dir(), app.save.project_id)
+            .join("takes");
     let path = app.takes.active_takes.get(&id).map(|take| {
         take.writer.stop_and_join();
         take.writer.path().to_path_buf()
@@ -26,7 +28,7 @@ fn take_path_for_track_named(name: &str) -> (Option<std::path::PathBuf>, std::pa
 }
 
 #[test]
-fn a_take_on_a_track_named_with_a_slash_records_into_samples_with_an_underscore() {
+fn a_take_on_a_track_named_with_a_slash_records_into_its_takes_folder_with_an_underscore() {
     crate::settings::with_temp_config_home(|| {
         let (path, samples) = take_path_for_track_named("AC/DC");
         let path = path.expect("the take starts");
@@ -37,7 +39,7 @@ fn a_take_on_a_track_named_with_a_slash_records_into_samples_with_an_underscore(
 }
 
 #[test]
-fn a_take_on_a_track_named_like_a_parent_folder_stays_in_samples() {
+fn a_take_on_a_track_named_like_a_parent_folder_stays_in_its_takes_folder() {
     crate::settings::with_temp_config_home(|| {
         let (path, samples) = take_path_for_track_named("../../x");
         let path = path.expect("the take starts");

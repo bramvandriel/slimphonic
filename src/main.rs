@@ -1666,7 +1666,7 @@ impl SlimphonicApp {
         let pruned_notice =
             (pruned > 0).then(|| format!("Removed {pruned} unsaved projects older than 30 days"));
         let save = app_state::SaveState::new();
-        let frozen_scratch = save.home.dir().join("frozen");
+        let frozen_scratch = app_freeze::frozen_dir_of(save.home.dir(), save.project_id);
         let start_up_message = [
             adopted_notice,
             pruned_notice,

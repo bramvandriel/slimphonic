@@ -320,3 +320,43 @@ fn recovery_skips_a_take_the_model_already_holds() {
         assert_eq!(track.sample_instances[0].start_beat, 3.0);
     });
 }
+
+#[test]
+fn a_take_interrupted_by_a_crash_is_recovered_from_the_machine_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("take_machine");
+        let mut app = new_app();
+        let idx = app.add_track(crate::InstrumentKind::Recording);
+        let track_id = app.tracks[idx].id;
+        let project = rig.0.join("project");
+        app.save_project_as(project.clone()).expect("save");
+        let takes = crate::project::pieces::machine_folder(&project, app.save.project_id)
+            .expect("a state folder")
+            .join("takes");
+        std::fs::create_dir_all(&takes).unwrap();
+        let wav = takes.join("Take 1.wav");
+        crate::app_samples::sample_clip_instance_tests::write_test_wav(&wav, 44100, 44100);
+        app.remove_session_marker();
+        let mut crashed = dead(&project, Stage::Open);
+        crashed.takes.push(crate::app_state::TakeEntry {
+            path: wav.clone(),
+            track_id,
+            start_beat: 4.0,
+            sample_rate: 44100,
+            trim_frames: 0,
+        });
+        crashed.write(&sessions()).unwrap();
+
+        let app = new_app();
+        let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
+        assert_eq!(track.sample_instances.len(), 1);
+        let placed = &app.sample_library[0].path;
+        assert_eq!(placed.parent(), Some(project.join("samples").as_path()));
+        assert!(placed.is_file() && !wav.exists(), "moved, not copied");
+        let name = placed.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            name.starts_with("Take 1-") && name.ends_with(".wav"),
+            "{name}"
+        );
+    });
+}

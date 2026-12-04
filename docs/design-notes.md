@@ -1570,6 +1570,7 @@ Letters are chronological. **Done** (`plans/done/`):
   (a track needs both halves; a deleted one is a `"deleted": true` tombstone; an old
   `project.json` folder is refused untouched). B4: the per-machine part is a side file under `settings::state_dir()/projects/<project id>/`,
   keyed by the project id and a hash of the folder's path (`pieces::machine_file`), never in the song folder or its versions.
+  B5: the same key names a machine folder (`pieces::machine_folder`, side file beside it) holding `frozen/` and `takes/`: frozen audio and the take still recording live there; `complete_take` (and crash recovery) moves a finished take into `samples/` under its content name through `store_sample`. A `frozen/` in a song folder is ignored. Open: machine folders of songs that no longer exist are not pruned.
   Plugin-state, `.mid` and sample names were as before in that unit (B23b below changes them). The project id lives in `SaveState::project_id`. `revision` is no
   longer saved or kept. Review round: Save tombstones only pieces the session had (`AutosaveState::live`), a `saving` marker flags a torn save, Revert forgets the write cache first.
 - **20261009. Web plugin catalogue** — the Browser's Web tab: a curated
@@ -3485,8 +3486,8 @@ Samples (same unit, second commit): `samples/<stem>-<hash8>.<ext>` through `proj
 file), hashing on the GUI thread; the old age/length shortcut and the numbered `kick (2)` names are
 gone. A bake or slice export of bytes already in `samples/` reuses that file and never deletes it on
 failure. Two takes or two bakes of identical audio are one file. Left as they were: a take still
-recording keeps its temporary name in `samples/` (the per-machine move is later), a crashed
-session's recovered take keeps the name it was recorded under, and the Drum Kit's pad name shows
+recording keeps its temporary name (B5: in this machine's folder, not `samples/`), a crashed
+session's recovered take is moved into `samples/` under its content name (B5), and the Drum Kit's pad name shows
 the file stem including the suffix (the plugin reads the path).
 
 Review fixes (same day): one "may this file go?" check (`sample_file_may_go`) for Delete and an
