@@ -223,7 +223,7 @@ pub(crate) struct FreezeState {
     scratch: PathBuf,
     /// Where the open project's frozen files are now: `scratch`, or
     /// `<project dir>/frozen`.
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     /// The `change_key` the stale pass last ran for.
     stale_checked: Option<u64>,
 }
@@ -284,15 +284,6 @@ fn parse_file_name(name: &str) -> Option<(u64, u32)> {
 fn same_file(a: &Path, b: &Path) -> bool {
     a == b
         || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
-}
-
-/// `rename`, falling back to copy then delete across file systems.
-fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(());
-    }
-    copy_atomic(from, to, Durability::Unsynced)?;
-    std::fs::remove_file(from)
 }
 
 /// Cached frozen audio past this many bytes earns a Status bar warning.
@@ -984,15 +975,28 @@ impl SlimphonicApp {
         let _ = std::fs::remove_dir_all(&self.freeze.scratch);
     }
 
-    /// A save into `save_dir`: brings every file a track or an undo step names into this
-    /// machine's `frozen` folder of that song (moved out of the unsaved project's, copied out
-    /// of another song's), deletes the render files there nothing names, and points the
-    /// freezes at it. A file that is gone is a save warning, never a failure.
-    pub(crate) fn save_frozen_files(&mut self, save_dir: &Path) {
+    /// A save into `save_dir`: copies every file a track, an undo step or a track that did not
+    /// load names into this machine's `frozen` folder of that song, deletes the render files
+    /// there nothing names, and points the freezes at it. Always a copy: the folder it comes
+    /// from goes only when the whole Save As has succeeded. A file that is gone is a save
+    /// warning, never a failure. `removed` is the tracks the session removed.
+    pub(crate) fn save_frozen_files(&mut self, save_dir: &Path, removed: &HashSet<u64>) {
         // Exists before the key is made, so the key is the one a later open computes.
         let _ = std::fs::create_dir_all(save_dir);
         let target = frozen_dir_of(save_dir, self.save.project_id);
-        let named = self.named_renders(None);
+        let mut named = self.named_renders(None);
+        let session = self.tracks.iter().map(|t| t.id).collect();
+        let unloaded = project::pieces::unloaded_machine_tracks(
+            save_dir,
+            self.save.project_id,
+            &session,
+            removed,
+        );
+        named.extend(
+            unloaded
+                .iter()
+                .filter_map(|t| t.frozen.as_ref().map(|f| (t.id, f.render))),
+        );
         if !named.is_empty() {
             if let Err(e) = std::fs::create_dir_all(&target) {
                 crate::plugin_files::warn(format!(
@@ -1001,7 +1005,6 @@ impl SlimphonicApp {
                 ));
             }
         }
-        let from_scratch = self.freeze.dir == self.freeze.scratch;
         let mut sorted: Vec<(u64, u32)> = named.iter().copied().collect();
         sorted.sort_unstable();
         for (id, render) in sorted {
@@ -1024,12 +1027,7 @@ impl SlimphonicApp {
                 }
                 continue;
             }
-            let moved = if from_scratch {
-                move_file(&source, &dest)
-            } else {
-                copy_atomic(&source, &dest, Durability::Unsynced).map(|_| ())
-            };
-            if let Err(e) = moved {
+            if let Err(e) = copy_atomic(&source, &dest, Durability::Unsynced) {
                 crate::plugin_files::warn(format!(
                     "frozen audio {name} could not be saved ({e}); it will load unfrozen"
                 ));
@@ -1046,8 +1044,6 @@ impl SlimphonicApp {
             }
         }
         self.freeze.dir = target;
-        // Empty once its files moved out; a render's temp folder keeps it.
-        let _ = std::fs::remove_dir(&self.freeze.scratch);
     }
 
     /// The Status bar line when the cached audio the tracks play (frozen files and
@@ -2261,6 +2257,37 @@ mod tests {
         assert_eq!(app.frozen_dir(), first_frozen);
         drop(driver);
         let _ = std::fs::remove_dir_all(&first);
+    }
+
+    #[test]
+    fn a_failed_save_as_leaves_the_frozen_audio_where_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let outside = test_tmp::TestDir::new("freeze-save-as-fails");
+        let bad = outside.join("bad.wav");
+        crate::app_samples::sample_clip_instance_tests::write_test_wav(&bad, 44100, 4410);
+        let dir = test_tmp::TestDir::new("freeze-save-as-fails-dir");
+        let mut r = rig();
+        r.freeze(TapPoint::Wet);
+        let (before, file) = (r.app.frozen_dir(), r.app.frozen_path(r.id, 1));
+        let recording = r.app.add_track(crate::InstrumentKind::Recording);
+        r.app.create_sample_instance(recording, &bad, 0.0);
+        r.app.save.samples = crate::project::SamplesChoice::Collect;
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&bad).is_ok() {
+            return; // running as root: nothing stops a read
+        }
+        assert!(r.app.save_project_as(dir.to_path_buf()).is_err());
+        assert_eq!(r.app.frozen_dir(), before);
+        assert!(file.is_file(), "the render is where it was");
+        assert!(r.app.tracks[r.idx].is_frozen());
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o644)).unwrap();
+        r.app.save_project_as(dir.to_path_buf()).unwrap();
+        let (app, driver) = reopen(&dir);
+        assert!(
+            app.tracks.iter().any(|t| t.is_frozen()),
+            "frozen after the reopen"
+        );
+        drop(driver);
     }
 
     #[test]

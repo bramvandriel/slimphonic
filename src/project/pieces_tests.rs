@@ -618,3 +618,18 @@ fn a_content_named_file_is_written_once_and_named_by_its_hash() {
     let other = write_content_named(&folder, b"other", "clapstate", sync).unwrap();
     assert_ne!(other, name);
 }
+
+#[test]
+fn the_machine_key_is_the_same_before_and_after_the_folder_exists() {
+    crate::settings::with_temp_config_home(|| {
+        let real = test_tmp::TestDir::new("machine_key_real");
+        let links = test_tmp::TestDir::new("machine_key_links");
+        let link = links.join("link");
+        std::os::unix::fs::symlink(real.path(), &link).unwrap();
+        let song = link.join("song");
+        let before = machine_folder(&song, 7).unwrap();
+        std::fs::create_dir_all(&song).unwrap();
+        assert_eq!(machine_folder(&song, 7).unwrap(), before);
+        assert_eq!(machine_folder(&real.join("song"), 7).unwrap(), before);
+    });
+}

@@ -217,16 +217,36 @@ impl SlimphonicApp {
     }
 
     /// Places the takes a crashed session left that the reopened project does not hold, and
-    /// returns their names for the Status line.
-    fn recover_takes(&mut self, entries: Vec<TakeEntry>) -> Vec<String> {
-        let mut placed = Vec::new();
+    /// returns their names and what was left alone, for the Status line. The marker is
+    /// untrusted: only a file directly in this song's machine `takes/` folder and a final path
+    /// directly in its `samples/` are touched, and never through a symlink.
+    fn recover_takes(&mut self, entries: Vec<TakeEntry>) -> (Vec<String>, Vec<String>) {
+        let (mut placed, mut left) = (Vec::new(), Vec::new());
+        let samples = crate::project::samples_dir(self.save.home.dir());
+        let takes = crate::project::pieces::machine_folder_or_temp(
+            self.save.home.dir(),
+            self.save.project_id,
+        )
+        .join("takes");
+        let plain_child = |folder: &Path, path: &Path| {
+            path.parent() == Some(folder)
+                && path
+                    .symlink_metadata()
+                    .map_or(true, |m| !m.file_type().is_symlink())
+        };
         for mut entry in entries {
-            let samples = crate::project::samples_dir(self.save.home.dir());
+            if !plain_child(&takes, &entry.path)
+                || entry
+                    .final_path
+                    .as_ref()
+                    .is_some_and(|f| !plain_child(&samples, f))
+            {
+                left.push(entry.path.display().to_string());
+                continue;
+            }
             // Exactly two places: the final path (the move happened) or the machine folder.
             let at_final = entry.final_path.clone().filter(|p| p.is_file());
-            let Some(file) = at_final
-                .clone()
-                .or_else(|| Some(entry.path.clone()).filter(|p| p.is_file()))
+            let Some(file) = at_final.or_else(|| Some(entry.path.clone()).filter(|p| p.is_file()))
             else {
                 continue;
             };
@@ -235,7 +255,15 @@ impl SlimphonicApp {
                 .and_then(|d| d.frame_count())
                 .unwrap_or(0);
             if frames == 0 {
-                let _ = std::fs::remove_file(&entry.path);
+                // A take that crashed in its first seconds has a header saying 0 frames and
+                // audio behind it: nothing here can read that, so the file stays.
+                let has_audio =
+                    std::fs::metadata(&file).is_ok_and(|m| m.len() > wav_writer::WAV_HEADER_LEN);
+                if has_audio {
+                    left.push(format!("{} (its header says no audio)", file.display()));
+                } else {
+                    let _ = std::fs::remove_file(&entry.path);
+                }
                 continue;
             }
             // The take's own placement is in the project already (the same file may carry
@@ -247,31 +275,18 @@ impl SlimphonicApp {
             });
             let file = if file.starts_with(&samples) {
                 // An interrupted move may have left its source behind.
-                if entry.path != file {
-                    let _ = std::fs::remove_file(&entry.path);
-                }
+                let _ = std::fs::remove_file(&entry.path);
                 file
             } else if held {
                 continue;
             } else {
                 // Still in this machine's folder: it goes into the song like a finished take.
-                let stem = entry.path.file_stem().unwrap_or_default().to_string_lossy();
-                let moved = crate::project::store_sample(
-                    &samples,
-                    &stem,
-                    &file,
-                    crate::project::Place::Move,
-                    crate::platform::fs::Durability::Unsynced,
-                );
-                match moved {
-                    Ok(done) => done.path,
-                    Err(_) => continue,
-                }
+                self.bring_take_into_song(&file)
             };
             if held {
                 continue;
             }
-            entry.final_path = Some(file.clone());
+            entry.final_path = file.starts_with(&samples).then(|| file.clone());
             let Ok(sample_id) = self.find_or_create_sample_clip(&file) else {
                 continue;
             };
@@ -306,7 +321,7 @@ impl SlimphonicApp {
             });
             placed.push(name);
         }
-        placed
+        (placed, left)
     }
 
     /// A clean exit, or a New project with nothing on disk yet.
@@ -376,12 +391,15 @@ impl SlimphonicApp {
             return;
         }
         let from = at.as_ref().map_or(String::new(), |t| format!(" from {t}"));
-        let takes = self.recover_takes(std::mem::take(&mut marker.takes));
-        let takes = match takes.len() {
+        let (takes, left) = self.recover_takes(std::mem::take(&mut marker.takes));
+        let mut takes = match takes.len() {
             0 => String::new(),
             1 => format!("; recovered take {}", takes[0]),
             n => format!("; {n} takes placed ({})", takes.join(", ")),
         };
+        if !left.is_empty() {
+            takes.push_str(&format!("; left alone: {}", left.join(", ")));
+        }
         self.status.warn(format!(
             "Recovered {label}{from}; the last few seconds may be missing{takes}"
         ));

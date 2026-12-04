@@ -598,7 +598,7 @@ fn a_track_that_did_not_load_keeps_its_per_machine_entry() {
         app.delete_tracks(&[ids[1]], false);
         app.save_project(SaveTier::Manual).expect("save");
         let entries = |dir: &Path| -> Vec<u64> {
-            pieces::unloaded_machine_tracks(dir, id, &[], &Default::default())
+            pieces::unloaded_machine_tracks(dir, id, &Default::default(), &Default::default())
                 .iter()
                 .map(|t| t.id)
                 .collect()
@@ -610,6 +610,79 @@ fn a_track_that_did_not_load_keeps_its_per_machine_entry() {
         let repaired = open(&rig);
         let track = repaired.tracks.iter().find(|t| t.id == ids[0]).unwrap();
         assert!(track.solo, "solo came back with the track");
+    });
+}
+
+/// The side file's track entries as JSON, for a test to edit or read.
+fn side_tracks(dir: &Path, id: u64) -> (PathBuf, serde_json::Value) {
+    let path = pieces::machine_file(dir, id).expect("a state folder");
+    let json = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    (path, json)
+}
+
+#[test]
+fn an_unloaded_tracks_frozen_audio_survives_a_save() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("unloaded_frozen");
+        let (app, ids) = three_buses(&rig);
+        let id = app.save.project_id;
+        // This machine froze the first track: its entry names render 3 and the file is there.
+        let (path, mut json) = side_tracks(rig.path(), id);
+        let entry = json["piece"]["tracks"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|t| t["id"] == ids[0])
+            .unwrap();
+        entry["frozen"] = serde_json::json!({
+            "render": 3, "tap": "dry", "start_beat": 0.0, "frames": 1, "sample_rate": 48000,
+            "meter_denominator": 4, "song_end_beats": 4.0, "song_end_secs": 2.0, "stale": false
+        });
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        let frozen = crate::app_freeze::frozen_dir_of(rig.path(), id);
+        std::fs::create_dir_all(&frozen).unwrap();
+        let render = frozen.join(format!("{}-3.wav", ids[0]));
+        std::fs::write(&render, b"render").unwrap();
+        let lane = rig.join(pieces::lane_file(ids[0]));
+        let healthy = std::fs::read_to_string(&lane).unwrap();
+        std::fs::write(&lane, &healthy[..healthy.len() / 2]).unwrap();
+
+        let mut app = open(&rig);
+        assert_eq!(app.tracks.len(), 2, "the damaged track did not load");
+        app.save_project(SaveTier::Manual).expect("save");
+        assert!(render.is_file(), "its render is not swept");
+    });
+}
+
+#[test]
+fn a_side_file_entry_of_a_tombstoned_track_goes() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("entry_tombstoned");
+        let (mut app, ids) = three_buses(&rig);
+        for track in app.tracks.iter_mut() {
+            track.solo = true;
+        }
+        app.save_project(SaveTier::Manual).expect("save");
+        let id = app.save.project_id;
+        // Another machine deleted the second track: its Sound piece is a tombstone here.
+        let sound = rig.join(pieces::sound_file(ids[1]));
+        let tomb = pieces::tombstone(&std::fs::read(&sound).unwrap()).unwrap();
+        std::fs::write(&sound, tomb).unwrap();
+
+        let mut app = open(&rig);
+        app.save_project(SaveTier::Manual).expect("save");
+        let (_, json) = side_tracks(rig.path(), id);
+        let listed: Vec<u64> = json["piece"]["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_u64().unwrap())
+            .collect();
+        assert!(!listed.contains(&ids[1]), "{listed:?}");
+        assert!(
+            listed.contains(&ids[0]) && listed.contains(&ids[2]),
+            "{listed:?}"
+        );
     });
 }
 

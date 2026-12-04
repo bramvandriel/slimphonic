@@ -254,8 +254,27 @@ pub fn machine_folder_or_temp(dir: &Path, project_id: u64) -> PathBuf {
     })
 }
 
+/// `dir` with symlinks resolved as far as it exists: the nearest existing ancestor canonicalized,
+/// the rest appended, so the path is the same before and after the folder is made.
+fn canonical_or_planned(dir: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut ancestor = dir;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(ancestor) {
+            return rest.iter().rev().fold(real, |path, part| path.join(part));
+        }
+        match (ancestor.file_name(), ancestor.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                ancestor = parent;
+            }
+            _ => return dir.to_path_buf(),
+        }
+    }
+}
+
 fn machine_folder_in(root: &Path, dir: &Path, project_id: u64) -> PathBuf {
-    let folder = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let folder = canonical_or_planned(dir);
     let key = sha256_hex(folder.as_os_str().as_encoded_bytes());
     root.join("projects")
         .join(project_id.to_string())
@@ -291,17 +310,20 @@ pub fn machine_file(dir: &Path, project_id: u64) -> Option<PathBuf> {
 }
 
 /// The side file's entries for tracks the session does not hold and did not remove: kept at the
-/// next save, so a track whose piece did not load keeps its solo, height and freeze.
+/// next save, so a track whose piece did not load keeps its solo, height and freeze. An entry
+/// whose Sound piece on disk is a tombstone is gone for good and is not kept.
 pub fn unloaded_machine_tracks(
     dir: &Path,
     project_id: u64,
-    session: &[TrackMachine],
+    session: &std::collections::HashSet<u64>,
     removed: &std::collections::HashSet<u64>,
 ) -> Vec<TrackMachine> {
+    let deleted =
+        |id: u64| std::fs::read(dir.join(sound_file(id))).is_ok_and(|bytes| is_tombstone(&bytes));
     read_machine(dir, project_id, &mut LoadWarnings::default())
         .tracks
         .into_iter()
-        .filter(|t| !removed.contains(&t.id) && session.iter().all(|s| s.id != t.id))
+        .filter(|t| !removed.contains(&t.id) && !session.contains(&t.id) && !deleted(t.id))
         .collect()
 }
 

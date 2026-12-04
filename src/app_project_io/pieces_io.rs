@@ -36,20 +36,30 @@ impl SaveWriter<'_> {
         }
         // Absent when nothing was written, or left by a torn save this one repaired.
         let _ = std::fs::remove_file(dir.join(SAVING_MARKER));
-        let removed: HashSet<u64> = self
-            .autosave
-            .borrow()
-            .live
+        let session: HashSet<u64> = now
             .iter()
-            .filter(|name| !now.contains(name))
             .filter_map(|name| match name {
                 PieceName::Sound(id) => Some(*id),
                 _ => None,
             })
             .collect();
+        let removed = self.removed_tracks(&session);
         self.autosave.borrow_mut().live = now;
         self.write_machine(dir, pieces, &removed);
         Ok(())
+    }
+
+    /// The tracks the session had on disk and no longer holds (`session` is every track it has).
+    pub(super) fn removed_tracks(&self, session: &HashSet<u64>) -> HashSet<u64> {
+        self.autosave
+            .borrow()
+            .live
+            .iter()
+            .filter_map(|name| match name {
+                PieceName::Sound(id) if !session.contains(id) => Some(*id),
+                _ => None,
+            })
+            .collect()
     }
 
     /// This machine's half of the song, into its side file outside the song folder: no marker,
@@ -60,12 +70,8 @@ impl SaveWriter<'_> {
         let Some(path) = pieces::machine_file(dir, pieces.song.project_id) else {
             return;
         };
-        let kept = pieces::unloaded_machine_tracks(
-            dir,
-            pieces.song.project_id,
-            &pieces.machine.tracks,
-            removed,
-        );
+        let session = pieces.machine.tracks.iter().map(|t| t.id).collect();
+        let kept = pieces::unloaded_machine_tracks(dir, pieces.song.project_id, &session, removed);
         let written = pieces::encode_machine(&pieces.machine, &kept).and_then(|bytes| {
             self.write_outside_song(&path, &bytes)
                 .map_err(|e| e.to_string())

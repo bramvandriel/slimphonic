@@ -63,6 +63,15 @@ fn durability_of(tier: SaveTier) -> Durability {
     }
 }
 
+/// The session's file knowledge a Save As rewrites on its way (`gather_media`, the plugin file
+/// copies, `save_frozen_files`), put back as one when the save fails.
+struct SaveAsRollback {
+    library: Vec<(u64, PathBuf)>,
+    instruments: Vec<(u64, Option<PathBuf>)>,
+    file_copies: crate::plugin_files::FileCopies,
+    freeze_dir: PathBuf,
+}
+
 /// Takes away what a failed Save As wrote into a folder it found empty (`existed`) or missing,
 /// so the same folder can be chosen again.
 fn remove_partial_folder(dir: &Path, existed: bool) {
@@ -789,6 +798,7 @@ impl SlimphonicApp {
         );
         // A copy in another folder is another song, with its own id.
         let previous_id = self.save.project_id;
+        let rollback = self.save_as_rollback();
         // What the old folder's files taught the autosave waits here: a failed save puts it
         // back, so the next save still tombstones what was deleted meanwhile.
         let old_files = (!is_current).then(|| self.save.autosave.take_files());
@@ -822,6 +832,10 @@ impl SlimphonicApp {
                 if let Some(existed) = fresh_folder {
                     remove_partial_folder(&attempt_dir, existed);
                 }
+                if !is_current {
+                    project::pieces::forget_machine(&attempt_dir, self.save.project_id);
+                }
+                self.restore_after_failed_save_as(rollback);
                 if let Some(files) = old_files {
                     self.save.autosave.restore_files(files);
                 }
@@ -832,6 +846,50 @@ impl SlimphonicApp {
             _ => {}
         }
         result
+    }
+
+    /// What a Save As changes in the session before it can fail.
+    fn save_as_rollback(&self) -> SaveAsRollback {
+        let instruments = self.tracks.iter().map(|track| {
+            let path = match &track.slot {
+                InstrumentSlot::Plugin(handle) => handle.sample_path.lock_ignore_poison().clone(),
+                InstrumentSlot::Missing { sample_path, .. } => sample_path.clone(),
+                InstrumentSlot::Empty => None,
+            };
+            (track.id, path)
+        });
+        SaveAsRollback {
+            library: self
+                .sample_library
+                .iter()
+                .map(|clip| (clip.id, clip.path.clone()))
+                .collect(),
+            instruments: instruments.collect(),
+            file_copies: self.plugin_file_copies.clone(),
+            freeze_dir: self.freeze.dir.clone(),
+        }
+    }
+
+    /// Puts back everything `save_as_rollback` noted, so a failed Save As leaves the session
+    /// naming the files it named before.
+    fn restore_after_failed_save_as(&mut self, rollback: SaveAsRollback) {
+        for (id, path) in rollback.library {
+            if let Some(clip) = self.sample_library.iter_mut().find(|c| c.id == id) {
+                clip.path = path;
+            }
+        }
+        for (id, path) in rollback.instruments {
+            let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) else {
+                continue;
+            };
+            match &mut track.slot {
+                InstrumentSlot::Plugin(handle) => *handle.sample_path.lock_ignore_poison() = path,
+                InstrumentSlot::Missing { sample_path, .. } => *sample_path = path,
+                InstrumentSlot::Empty => {}
+            }
+        }
+        self.plugin_file_copies = rollback.file_copies;
+        self.freeze.dir = rollback.freeze_dir;
     }
 
     /// Deletes an unsaved project's hidden folder: the user chose not to keep it.
@@ -2563,7 +2621,8 @@ impl SlimphonicApp {
                     &project::samples_dir(dir),
                     &stem,
                     &clip.path,
-                    project::Place::Move,
+                    // A copy: the machine folder may be another song's, which still names it.
+                    project::Place::Copy,
                     Durability::Synced,
                 )
                 .map_err(|e| e.to_string())?
@@ -2606,7 +2665,8 @@ impl SlimphonicApp {
         let is_users_save = w.tier == SaveTier::Manual;
         if is_users_save {
             self.gather_media(&dir, &w.gather)?;
-            self.save_frozen_files(&dir);
+            let session = self.tracks.iter().map(|t| t.id).collect();
+            self.save_frozen_files(&dir, &w.removed_tracks(&session));
         }
 
         std::fs::create_dir_all(dir.join("clips")).map_err(|e| e.to_string())?;

@@ -1670,14 +1670,7 @@ impl SlimphonicApp {
         // was temporary): hashed where it is, the final path written into the marker, then the
         // move. A crash between any two steps finds the take in the machine folder or at its
         // final path.
-        let named = match self.name_finished_take(&path) {
-            Ok(named) => named,
-            Err(e) => {
-                self.status
-                    .warn(format!("Recording kept as {}: {e}", path.display()));
-                path.clone()
-            }
-        };
+        let named = self.bring_take_into_song(&path);
         // Whatever follows, the model (or the user's library) holds the take from here on.
         self.mark_take_placed(&path);
         let take_file = path;
@@ -1734,6 +1727,17 @@ impl SlimphonicApp {
         }
     }
 
+    /// The take's file in the song's `samples/`, or the machine-folder file with a warning when
+    /// the move fails (the clip then points there; the next save brings it in). Shared by a
+    /// finishing take and the recovery of a crashed one.
+    pub(crate) fn bring_take_into_song(&mut self, path: &std::path::Path) -> std::path::PathBuf {
+        self.name_finished_take(path).unwrap_or_else(|e| {
+            self.status
+                .warn(format!("Recording kept as {}: {e}", path.display()));
+            path.to_path_buf()
+        })
+    }
+
     /// Moves a finished take from this machine's folder into the song's `samples/` under its
     /// content name (a rename, or a copy and delete across file systems). The marker names the
     /// final path before the file moves.
@@ -1750,7 +1754,9 @@ impl SlimphonicApp {
             &stem,
             path,
             crate::project::Place::Move,
-            crate::platform::fs::Durability::Unsynced,
+            // Synced: across two disks the move is a copy, and a power cut must not leave an
+            // empty take where the source was.
+            crate::platform::fs::Durability::Synced,
         )
         .map(|done| done.path)
     }
@@ -2622,7 +2628,8 @@ pub(crate) mod take_tests {
                 .unwrap();
             let brought = &app.sample_library[0].path;
             assert_eq!(brought.parent(), Some(song.join("samples").as_path()));
-            assert!(brought.is_file() && !stuck.exists());
+            assert!(brought.is_file(), "brought in as a copy");
+            assert!(stuck.is_file(), "the machine folder keeps its copy");
             app.remove_session_marker();
         });
     }
