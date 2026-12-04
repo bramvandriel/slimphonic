@@ -568,7 +568,8 @@ const PANE_FOLD_LEAD: f32 = 14.0;
 /// ([`PaneOptions::fold`]) has a disclosure triangle at the left of its heading, and a click
 /// anywhere on the heading row folds it to the heading alone. Its fold state lives in egui
 /// memory under the caller's id scope (`ui.id()`, so push the plugin's id first), per title,
-/// for the run of the app. Returns the pane's rect, the switch's response and the contents'
+/// for the run of the app. A panel draws a foldable pane under a fixed `ui.push_id("<name>", ..)`
+/// with its plugin instance: an automatic id shifts when the layout above changes. Returns the pane's rect, the switch's response and the contents'
 /// result, `None` while folded (the closure does not run: a caller skips the other panes of
 /// a folded row on `ret.is_none()`). Fold stacked panes, or whole rows, never one pane
 /// beside panes that stay open.

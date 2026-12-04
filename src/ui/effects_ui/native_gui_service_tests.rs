@@ -139,8 +139,20 @@ fn a_width_only_window_gets_new_height_limits_after_a_fold() {
         fit_commands(&ctx, PanelResize::Width, egui::vec2(500.0, 120.0)),
         vec![
             egui::ViewportCommand::MinInnerSize(egui::vec2(MIN_WRAPPER_WIDTH, size.y)),
-            egui::ViewportCommand::MaxInnerSize(egui::vec2(f32::INFINITY, size.y)),
+            egui::ViewportCommand::MaxInnerSize(egui::vec2(MAX_WRAPPER_WIDTH, size.y)),
             egui::ViewportCommand::InnerSize(size),
         ]
     );
+}
+
+#[test]
+fn growing_sends_the_maximum_first_and_shrinking_the_minimum_first() {
+    let ctx = crate::fonts::context();
+    fit_commands(&ctx, PanelResize::Width, egui::vec2(500.0, 120.0));
+    let grown = fit_commands(&ctx, PanelResize::Width, egui::vec2(500.0, 300.0));
+    assert!(matches!(grown[0], egui::ViewportCommand::MaxInnerSize(_)));
+    assert!(matches!(grown[1], egui::ViewportCommand::MinInnerSize(_)));
+    let shrunk = fit_commands(&ctx, PanelResize::Width, egui::vec2(500.0, 120.0));
+    assert!(matches!(shrunk[0], egui::ViewportCommand::MinInnerSize(_)));
+    assert!(matches!(shrunk[1], egui::ViewportCommand::MaxInnerSize(_)));
 }

@@ -278,6 +278,10 @@ impl PanelResize {
     }
 }
 
+/// The widest a `Width` window may grow: finite, because egui-winit reads a maximum with a
+/// non-finite axis as no maximum at all, which would unpin the height too.
+pub(super) const MAX_WRAPPER_WIDTH: f32 = 16384.0;
+
 /// Fits the wrapper window to `content` (the panel's size) the first time it is asked and
 /// whenever it changes, never every frame: each viewport command asks for a repaint. The last
 /// size sent is kept per window (`key`, `window`) in `ui.memory`. A `Width` window pins its
@@ -291,22 +295,20 @@ pub(in crate::ui) fn fit_window_on_change(
     resize: PanelResize,
 ) -> bool {
     let sent_id = egui::Id::new((key, window));
-    if ui.memory(|m| m.data.get_temp::<egui::Vec2>(sent_id)) == Some(content) {
+    let previous = ui.memory(|m| m.data.get_temp::<egui::Vec2>(sent_id));
+    if previous == Some(content) {
         return false;
     }
     ui.memory_mut(|m| m.data.insert_temp(sent_id, content));
     let size = wrapper_window_size(content);
     if resize == PanelResize::Width {
-        ui.ctx()
-            .send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
-                MIN_WRAPPER_WIDTH,
-                size.y,
-            )));
-        ui.ctx()
-            .send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(egui::vec2(
-                f32::INFINITY,
-                size.y,
-            )));
+        let min = egui::ViewportCommand::MinInnerSize(egui::vec2(MIN_WRAPPER_WIDTH, size.y));
+        let max = egui::ViewportCommand::MaxInnerSize(egui::vec2(MAX_WRAPPER_WIDTH, size.y));
+        // The minimum never passes the maximum, not even between two commands.
+        let growing = previous.is_none_or(|p| wrapper_window_size(p).y < size.y);
+        let (first, second) = if growing { (max, min) } else { (min, max) };
+        ui.ctx().send_viewport_cmd(first);
+        ui.ctx().send_viewport_cmd(second);
     }
     ui.ctx()
         .send_viewport_cmd(egui::ViewportCommand::InnerSize(size));

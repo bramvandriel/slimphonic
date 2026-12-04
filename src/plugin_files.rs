@@ -55,7 +55,13 @@ impl Gather {
 
     /// Whether a save copies `path` in.
     pub(crate) fn takes(&self, path: &Path) -> bool {
-        self.all || self.owned.iter().any(|dir| path.starts_with(dir))
+        self.all || self.owns(path)
+    }
+
+    /// Whether `path` lies in a folder this save removes on success: a copy that fails for it
+    /// must fail the save, because nothing else would hold the file.
+    pub(crate) fn owns(&self, path: &Path) -> bool {
+        self.owned.iter().any(|dir| path.starts_with(dir))
     }
 }
 
@@ -77,7 +83,7 @@ pub(crate) struct ProjectFiles {
     /// What this scope copied into the project and what it only checked, for the slow-save line.
     copied: Cell<CopyCounts>,
     warnings: RefCell<LoadWarnings>,
-    /// The first problem that must fail the save: an existing file that could not be copied.
+    /// The first problem that must fail the save: a file in an owned folder that could not be copied.
     failure: RefCell<Option<String>>,
 }
 
@@ -266,13 +272,16 @@ impl ProjectFiles {
                     done.path
                 }
                 Err(e) => {
-                    // The file exists: a save that went on could delete its only copy.
-                    self.failure.borrow_mut().get_or_insert_with(|| {
-                        format!(
-                            "{}: could not be copied into the project ({e})",
-                            path.display()
-                        )
-                    });
+                    let what = format!(
+                        "{}: could not be copied into the project ({e})",
+                        path.display()
+                    );
+                    if self.gather.owns(path) {
+                        // A save that went on would delete the file's only copy.
+                        self.failure.borrow_mut().get_or_insert(what);
+                    } else {
+                        self.warnings.borrow_mut().push(what);
+                    }
                     return None;
                 }
             }
@@ -354,13 +363,31 @@ mod tests {
         std::fs::write(&kick, b"kick").unwrap();
         // A file where the samples folder goes: nothing can be copied in.
         std::fs::write(project.join("samples"), b"in the way").unwrap();
-        let save = ProjectFiles::saving(&project, FileCopies::new(), Gather::everything());
+        let gather = Gather {
+            all: true,
+            owned: vec![outside.clone()],
+        };
+        let save = ProjectFiles::saving(&project, FileCopies::new(), gather);
         let mapped = save.run(|| abstract_path(&kick.to_string_lossy()));
         assert_eq!(mapped, None);
         let failure = save.take_failure().expect("the save fails");
         assert!(failure.contains("kick.wav"), "{failure}");
         assert!(kick.is_file());
         assert!(save.take_warnings().into_status_message("x").is_none());
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn a_plugin_sample_outside_the_owned_folders_that_cannot_be_copied_is_only_a_warning() {
+        let (outside, project) = (temp_dir("warn_out"), temp_dir("warn_proj"));
+        let kick = outside.join("kick.wav");
+        std::fs::write(&kick, b"kick").unwrap();
+        std::fs::write(project.join("samples"), b"in the way").unwrap();
+        let save = ProjectFiles::saving(&project, FileCopies::new(), Gather::everything());
+        assert_eq!(save.run(|| abstract_path(&kick.to_string_lossy())), None);
+        assert_eq!(save.take_failure(), None);
+        assert!(save.take_warnings().into_status_message("x").is_some());
         let _ = std::fs::remove_dir_all(&outside);
         let _ = std::fs::remove_dir_all(&project);
     }

@@ -2382,9 +2382,11 @@ impl SlimphonicApp {
         let gather = if tier == SaveTier::Manual {
             crate::plugin_files::Gather {
                 all: self.save.samples == project::SamplesChoice::Collect,
+                // The frozen renders live in the left song's machine folder, which goes with it.
                 owned: previous
                     .map(Path::to_path_buf)
                     .into_iter()
+                    .chain(previous.map(|_| self.freeze.dir.clone()))
                     .chain([self.online().project_staging.clone()])
                     .collect(),
             }
@@ -2596,7 +2598,7 @@ impl SlimphonicApp {
         let is_users_save = w.tier == SaveTier::Manual;
         if is_users_save {
             self.gather_media(&dir, &w.gather)?;
-            self.save_frozen_files(&dir)?;
+            self.save_frozen_files(&dir, &w.gather)?;
         }
 
         std::fs::create_dir_all(dir.join("clips")).map_err(|e| e.to_string())?;
