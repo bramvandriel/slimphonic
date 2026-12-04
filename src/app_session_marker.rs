@@ -24,7 +24,7 @@ fn project_label(dir: &Path) -> String {
         || dir.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     );
-    if crate::settings::unsaved_root().is_some_and(|root| dir.parent() == Some(&root)) {
+    if crate::settings::is_unsaved_dir(dir) {
         crate::settings::unsaved_label(&name)
     } else {
         name

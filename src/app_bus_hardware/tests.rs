@@ -535,14 +535,92 @@ fn an_unmuted_take_track_adds_no_latency_and_silences_the_output_bus() {
 }
 
 #[test]
-fn deleting_the_output_bus_cuts_the_rope_and_keeps_the_latency() {
+fn an_output_bus_made_plain_takes_its_rope_out_of_effect_and_keeps_the_latency() {
     let (mut app, out, input, _) = rope_rig();
     assert_eq!(app.connect_hardware_rope(out, input), Ok(()));
     let idx = app.tracks.iter().position(|t| t.id == input).unwrap();
     app.tracks[idx].latency_base_frames = 480;
     app.apply_bus_action(out, BusAction::SetKind(None));
-    assert_eq!(bus(&app, input).returns_from, None);
+    app.sync_hardware_buses();
+    assert_eq!(bus(&app, input).returns_from, Some(out), "stored, waiting");
+    assert!(app.hardware_rope_edges().is_empty());
+    assert!(app.returns_picture().is_empty());
     assert_eq!(bus(&app, input).latency_base_frames, 480);
+}
+
+/// A second hardware pair beside `rope_rig`'s, both roped: the ids `(out, input)` of each.
+fn two_roped_pairs() -> (SlimphonicApp, [(u64, u64); 2]) {
+    let (mut app, out, input, _) = rope_rig();
+    let second_out = app.add_track(InstrumentKind::Bus);
+    let second_out = app.tracks[second_out].id;
+    let second_in = app.add_track(InstrumentKind::Bus);
+    let second_in = app.tracks[second_in].id;
+    app.apply_bus_action(second_out, BusAction::SetKind(Some(HardwareKind::Output)));
+    app.apply_bus_action(second_in, BusAction::SetKind(Some(HardwareKind::Input)));
+    for (from, to, frames) in [(out, input, 480), (second_out, second_in, 96)] {
+        assert_eq!(app.connect_hardware_rope(from, to), Ok(()));
+        app.tracks
+            .iter_mut()
+            .find(|t| t.id == to)
+            .unwrap()
+            .latency_base_frames = frames;
+    }
+    app.publish_hardware();
+    (app, [(out, input), (second_out, second_in)])
+}
+
+#[test]
+fn a_healthy_song_publishes_the_same_returns_as_before() {
+    let (app, [(out, input), (second_out, second_in)]) = two_roped_pairs();
+    let mut picture = app.returns_picture();
+    picture.sort_unstable();
+    let mut expected = vec![(input, out, 480, false), (second_in, second_out, 96, false)];
+    expected.sort_unstable();
+    assert_eq!(picture, expected);
+    assert_eq!(app.hardware_buses.returns, app.returns_picture());
+    assert_eq!(bus(&app, input).track.return_latency(), 480);
+    assert_eq!(bus(&app, second_in).track.return_latency(), 96);
+    let mut edges = app.hardware_rope_edges();
+    edges.sort_unstable();
+    assert_eq!(edges, [(out, input), (second_out, second_in)]);
+}
+
+#[test]
+fn an_unresolved_hardware_rope_is_not_published_to_the_engine() {
+    let (mut app, [(out, input), (second_out, second_in)]) = two_roped_pairs();
+    app.apply_bus_action(out, BusAction::SetKind(None));
+    app.sync_hardware_buses();
+    assert_eq!(bus(&app, input).returns_from, Some(out), "still stored");
+    assert_eq!(bus(&app, input).track.return_latency(), 0);
+    assert_eq!(
+        app.hardware_buses.returns,
+        [(second_in, second_out, 96, false)]
+    );
+    assert_eq!(app.hardware_rope_edges(), [(second_out, second_in)]);
+    let reason: Vec<String> = app
+        .routing_view()
+        .unresolved_for(crate::RouteTarget::Track(input))
+        .map(|(_, why)| why)
+        .collect();
+    assert_eq!(reason.len(), 1, "{reason:?}");
+}
+
+#[test]
+fn a_hardware_rope_works_again_when_its_bus_arrives() {
+    let (mut app, [(out, input), _]) = two_roped_pairs();
+    app.apply_bus_action(out, BusAction::SetKind(None));
+    app.sync_hardware_buses();
+    assert_eq!(bus(&app, input).track.return_latency(), 0);
+    app.apply_bus_action(out, BusAction::SetKind(Some(HardwareKind::Output)));
+    app.sync_hardware_buses();
+    assert_eq!(bus(&app, input).track.return_latency(), 480);
+    assert!(app.hardware_rope_edges().contains(&(out, input)));
+    assert_eq!(
+        app.routing_view()
+            .unresolved_for(crate::RouteTarget::Track(input))
+            .count(),
+        0
+    );
 }
 
 /// An Output Bus whose port feeds an Input Bus's device again, delayed by `delay` frames

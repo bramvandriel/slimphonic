@@ -11,6 +11,10 @@ fn track(id: u64, kind: TrackKind) -> TrackView {
         parent_id: None,
         routes: Vec::new(),
         slots: Vec::new(),
+        returns_from: None,
+        input_bus: false,
+        output_bus: false,
+        input_from: None,
     }
 }
 

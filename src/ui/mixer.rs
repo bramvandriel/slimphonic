@@ -1607,6 +1607,34 @@ impl SlimphonicApp {
             }
         }
 
+        // A stored rope into the selected Input Bus that is not in effect is a stub like a cut
+        // cable, labelled with its reason; the eraser cuts it.
+        let dead_rope = focus_id.and_then(|focus| {
+            let view = self.routing_view();
+            let (u, why) = view
+                .unresolved_for(RouteTarget::Track(focus))
+                .find(|(u, _)| u.what == crate::collab::resolve::Reference::HardwareRope)?;
+            Some((focus, u.target, why))
+        });
+        if let Some((input, from, why)) = dead_rope {
+            let reach = egui::vec2(STUB_LENGTH, STUB_STEP);
+            if let Some(end) = frame.track_endpoint_positions.get(&input).map(|p| p.input) {
+                let ends = (end - reach, end);
+                let eraser = frame.eraser_stroke;
+                if draw_stub(
+                    ctx,
+                    &rope_painter,
+                    ends,
+                    &why,
+                    (from, input),
+                    eraser,
+                    right_limit,
+                ) {
+                    frame.removed_hardware_ropes.push(input);
+                }
+            }
+        }
+
         // The live cable, its end eased toward the cursor by a chase
         // spring; display only, never touching the drop itself.
         if let Some(source_id) = frame.dragging_source_id {

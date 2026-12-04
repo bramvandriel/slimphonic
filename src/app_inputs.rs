@@ -34,6 +34,8 @@ use crate::{
 pub(crate) struct TrackInputOffers {
     /// Tracks with a rope into it: `(id, name)`.
     pub(crate) roped: Vec<(u64, String)>,
+    /// Why the track's stored input from another track is not in effect, when it is not.
+    pub(crate) unresolved: Option<String>,
 }
 
 /// How long a take's stop waits for the transport stop to show in the
@@ -529,7 +531,12 @@ impl SlimphonicApp {
             .filter(|t| self.routes_between(t.id, RouteTarget::Track(this.id)))
             .map(|t| (t.id, t.name.clone()))
             .collect();
-        TrackInputOffers { roped }
+        let unresolved = (self
+            .routing_view()
+            .unresolved_for(RouteTarget::Track(this.id)))
+        .find(|(u, _)| u.what == crate::collab::resolve::Reference::RecordingInput)
+        .map(|(_, why)| why);
+        TrackInputOffers { roped, unresolved }
     }
 
     /// A rope just drawn into a Recording track that has no input yet becomes its input (Stereo):
@@ -553,30 +560,26 @@ impl SlimphonicApp {
         self.bind_track_source(track_idx, source_id, InputChannels::Stereo(0, 1));
     }
 
-    /// The rope is the route: clears the input of every Recording track whose source track no
-    /// longer routes into it (the rope erased, the track deleted), finishing a take in progress.
-    /// No undo step of its own: the edit that erased the rope took the snapshot, which holds
-    /// the input too. Once a frame, before the takes are served.
+    /// The rope is the route: a Recording track's input from another track is connected while
+    /// that track routes into it, and let go (a take in progress finished) while it does not
+    /// (the rope erased, the track deleted). The pick stays stored and connects again by itself
+    /// when the rope or the track is back (`RoutingView` says why it is not in effect). Once a
+    /// frame, before the takes are served.
     pub(crate) fn sync_track_inputs(&mut self) {
-        let stale: Vec<u64> = self
-            .tracks
-            .iter()
-            .filter(|t| {
-                t.audio_input
-                    .as_ref()
-                    .and_then(AudioInputBinding::source_track_id)
-                    .is_some_and(|source| !self.routes_between(source, RouteTarget::Track(t.id)))
-            })
-            .map(|t| t.id)
-            .collect();
-        for track_id in stale {
-            self.release_track_input(track_id);
-            let name = self.track_name_of(track_id);
-            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == track_id) {
-                track.audio_input = None;
+        for idx in 0..self.tracks.len() {
+            let track = &self.tracks[idx];
+            let Some(source) =
+                (track.audio_input.as_ref()).and_then(AudioInputBinding::source_track_id)
+            else {
+                continue;
+            };
+            let in_effect = self.routes_between(source, RouteTarget::Track(track.id));
+            let connected = track.track.input_capture().is_some();
+            if in_effect && !connected {
+                self.reconnect_track_input(idx);
+            } else if !in_effect && connected {
+                self.release_track_input(track.id);
             }
-            self.status
-                .warn(format!("{name}: input cleared, its rope is gone"));
         }
     }
 
@@ -614,7 +617,11 @@ impl SlimphonicApp {
         };
         let track_id = track.id;
         if let InputOrigin::Track { source_track_id } = binding.origin {
-            // Nothing to open: the feed is the engine's own, made at once.
+            // Nothing to open: the feed is the engine's own, made at once. A source that does
+            // not route here has no feed (`sync_track_inputs` connects it when it does).
+            if !self.routes_between(source_track_id, RouteTarget::Track(track_id)) {
+                return;
+            }
             let feed = TrackFeed::new(source_track_id, binding.channels, self.input_rate());
             track.track.set_input(Some(Arc::new(feed)));
             return;

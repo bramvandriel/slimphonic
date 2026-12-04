@@ -29,6 +29,12 @@ pub(crate) struct TrackView {
     pub(crate) parent_id: Option<u64>,
     pub(crate) routes: Vec<RouteEdge>,
     pub(crate) slots: Vec<SlotView>,
+    /// An Input Bus: the Output Bus its hardware rope returns from, as stored.
+    pub(crate) returns_from: Option<u64>,
+    pub(crate) input_bus: bool,
+    pub(crate) output_bus: bool,
+    /// A Recording track: the track its input is taken from, as stored.
+    pub(crate) input_from: Option<u64>,
 }
 
 impl HierarchyNode for TrackView {
@@ -136,6 +142,10 @@ pub(crate) enum Reference {
     AutomationTarget {
         index: usize,
     },
+    /// An Input Bus's hardware rope whose Output Bus is missing or no longer one.
+    HardwareRope,
+    /// A Recording track's input taken from a track that is missing or no longer routes here.
+    RecordingInput,
 }
 
 /// One stored reference that is not in effect.
@@ -250,6 +260,42 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
             target: t.track.or(t.slot).unwrap_or_default(),
             why,
         });
+    }
+
+    // Hardware ropes and inputs from a track: stored on the holder, in effect while their
+    // source is there and fits.
+    for &i in &order {
+        let t = &model.tracks[i];
+        let owner = RouteTarget::Track(t.id);
+        let source = |id: u64| model.tracks.iter().find(|n| n.id == id);
+        let rope = t.returns_from.filter(|_| t.input_bus).and_then(|from| {
+            let why = match source(from) {
+                None => missing(from),
+                Some(n) if !n.output_bus => {
+                    Why::NotAllowed("it no longer returns from an Output Bus")
+                }
+                Some(_) => return None,
+            };
+            Some((Reference::HardwareRope, from, why))
+        });
+        let input = t.input_from.and_then(|from| {
+            let why = match source(from) {
+                None => missing(from),
+                Some(n) if !n.routes.iter().any(|e| e.target == owner) => {
+                    Why::NotAllowed("the rope its input comes from is gone")
+                }
+                Some(_) => return None,
+            };
+            Some((Reference::RecordingInput, from, why))
+        });
+        for (what, target, why) in rope.into_iter().chain(input) {
+            unresolved.push(Unresolved {
+                owner,
+                what,
+                target,
+                why,
+            });
+        }
     }
 
     // Parents: missing, refusing, then loops.

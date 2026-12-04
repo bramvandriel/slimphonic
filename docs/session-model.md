@@ -1404,10 +1404,11 @@ song, so the take's stop is that much later and its clip is placed with `trim_st
 delay (`ActiveTake::trim_frames`, read from the feed at start): the first audible frame sits on
 the punch beat. A routing change that moves the delay mid-take is one Status-bar line; the take
 is kept. **The rope is the route** (as for MIDI picks): `sync_track_inputs`, once a frame in
-`update_recording`, clears the input whose source no longer routes into the track (rope erased,
-source deleted), finishing its take; the erasing edit's undo snapshot holds the binding, so undo
-brings rope and input back together. A missing source (or rope) on load is a `LoadWarnings` line
-and the input is cleared. The dialog ("From tracks" in `ui/audio_input_ui.rs`) lists the roped
+`update_recording`, lets go of the input whose source no longer routes into the track (rope erased,
+source deleted), finishing its take, and connects it again when the rope or the track is back. The
+pick stays stored, never cleared: the resolver's `Reference::RecordingInput` says why it is not in
+effect ("removed", "waiting for ...", "the rope its input comes from is gone"), the dialog's title
+shows that (`TrackInputOffers::unresolved`) and a load counts it in the one "not in effect" line. The dialog ("From tracks" in `ui/audio_input_ui.rs`) lists the roped
 tracks with Mono/Stereo picks (`track_input_offers`); a track is connected by pulling a rope in
 the Mixer, the one way. (The dialog's Level row reads `InputCapture::take_peak_hold` and the capture meter's `level_lufs`/`level_dba`; the capture ignores the
 first 300 ms of a new capture there, one atomic read and store per block. The dialog's
@@ -1848,8 +1849,7 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   `Signal` Audio | MIDI, a `PortPick`); `None` is a plain Bus. One Bus has one kind (D2). Audio
   Output and Audio/MIDI Input pick ports from `PortLists` (the backend's `outputs()` and input
   sources, the cached MIDI port lists); `set_hardware` is the one writer and removes or restores the Output Bus's Master
-  `RouteEdge` (an Output Bus stages none); a changed kind then cuts the hardware rope
-  (`drop_stale_hardware_ropes`) and settles the take or send track (`settle_child`, below). `apply_bus_action` takes every `BusAction` of the Bus
+  `RouteEdge` (an Output Bus stages none); a changed kind takes the hardware rope out of effect (it stays stored and waits, `rope_in_effect`; the resolver's `Reference::HardwareRope` says why and the Mixer draws it as a warning stub like a cut cable; engine, hardware and the loop check see only ropes in effect) and settles the take or send track (`settle_child`, below). `apply_bus_action` takes every `BusAction` of the Bus
   window (`SetKind`, `SetSignal`, `SetPort`, `SetArm`, `SetLatencyBase`, `SetLatencyTrim`,
   `MeasureLatency`, `Close`); a change of the Bus's hardware is one undo step (the hardware is in
   `TrackSnap`), a re-pick of the same value none;

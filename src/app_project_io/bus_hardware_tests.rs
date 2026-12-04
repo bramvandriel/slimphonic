@@ -162,27 +162,32 @@ fn the_pair_and_its_latency_round_trip() {
 }
 
 #[test]
-fn a_rope_to_a_missing_bus_loads_with_a_warning() {
+fn a_hardware_rope_to_a_missing_bus_survives_open_and_save_untouched() {
     crate::settings::with_temp_config_home(|| {
         let dir = TempDir::new("missing_rope");
         let mut app = roped_pair();
-        app.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
-        app.save_project(crate::app_state::SaveTier::Manual)
-            .expect("save");
-        let mut file = project::read(&dir.0).expect("read back");
-        file.tracks[1].returns_from = Some(9999);
-        project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).expect("write back");
-
+        hand_edited(&mut app, &dir, |file| {
+            file.tracks[1].returns_from = Some(9999);
+        });
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
         reloaded.open_project(dir.0.clone()).expect("opens anyway");
-        assert_eq!(reloaded.tracks[1].returns_from, None);
-        assert_eq!(
-            reloaded.tracks[1].latency_base_frames, 480,
-            "the latency stays"
-        );
+        let input = reloaded.tracks[1].id;
+        assert_eq!(reloaded.tracks[1].returns_from, Some(9999), "kept");
+        assert_eq!(reloaded.tracks[1].latency_base_frames, 480);
+        assert!(reloaded.hardware_rope_edges().is_empty(), "not in effect");
+        let why: Vec<String> = reloaded
+            .routing_view()
+            .unresolved_for(crate::RouteTarget::Track(input))
+            .map(|(_, why)| why)
+            .collect();
+        assert_eq!(why, ["waiting for track 9999"]);
         let msg = reloaded.status.text().unwrap_or_default().to_string();
-        assert_eq!(msg.matches("Return").count(), 1, "{msg}");
-        assert!(msg.contains("rope dropped"), "{msg}");
+        assert!(!msg.contains("rope dropped"), "{msg}");
+        reloaded
+            .save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
+        let file = project::read(&dir.0).expect("read back");
+        assert_eq!(file.tracks[1].returns_from, Some(9999));
     });
 }
 

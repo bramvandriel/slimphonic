@@ -201,6 +201,10 @@ impl RoutingView {
                     parent_id: None,
                     routes: Vec::new(),
                     slots: Vec::new(),
+                    returns_from: None,
+                    input_bus: false,
+                    output_bus: false,
+                    input_from: None,
                 });
                 self.names.push((t.id, String::new()));
             }
@@ -209,6 +213,10 @@ impl RoutingView {
             view.kind = t.kind;
             view.takes_kind = t.child_track_kind();
             view.parent_id = t.parent_id;
+            view.returns_from = t.returns_from;
+            view.input_bus = t.is_input_bus();
+            view.output_bus = t.sends_to_hardware();
+            view.input_from = t.audio_input.as_ref().and_then(|b| b.source_track_id());
             view.routes.clear();
             view.routes.extend_from_slice(&t.route_targets);
             view.slots.clear();
@@ -284,6 +292,9 @@ impl RoutingView {
                 t.kind as u8,
                 t.takes_kind.map(|k| k as u8),
                 t.parent_id,
+                t.returns_from,
+                (t.input_bus, t.output_bus),
+                t.input_from,
             )
                 .hash(&mut h);
             t.routes.len().hash(&mut h);

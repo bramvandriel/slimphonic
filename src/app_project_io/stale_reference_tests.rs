@@ -279,6 +279,105 @@ fn an_unresolved_automation_target_is_not_counted_as_a_cable() {
     });
 }
 
+/// A saved song: a Bus whose rope feeds a Recording track as its input. The app and the ids
+/// `(source, recording)`.
+fn recorded_input(rig: &test_tmp::TestDir) -> (SlimphonicApp, [u64; 2]) {
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let source = app.add_track(InstrumentKind::Bus);
+    let rec = app.add_track(InstrumentKind::Recording);
+    let ids = [app.tracks[source].id, app.tracks[rec].id];
+    assert!(app.connect_route(ids[0], RouteTarget::Track(ids[1]), 100.0));
+    app.connect_track_source(rec, ids[0], crate::audio_input::InputChannels::Mono(0));
+    app.save_project_as(rig.to_path_buf()).expect("save");
+    (app, ids)
+}
+
+fn input_of(app: &SlimphonicApp, id: u64) -> (Option<u64>, bool) {
+    let track = app.tracks.iter().find(|t| t.id == id).unwrap();
+    let source = track.audio_input.as_ref().and_then(|b| b.source_track_id());
+    (source, track.track.input_capture().is_some())
+}
+
+#[test]
+fn a_recording_input_from_a_missing_track_survives_open_and_save_untouched() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = test_tmp::TestDir::new("input_missing_kept");
+        let (_, ids) = recorded_input(&rig);
+        crate::project::edit_json(&rig, |json| {
+            for track in json["tracks"].as_array_mut().unwrap() {
+                if track["audio_input"]["kind"] == "Track" {
+                    track["audio_input"]["source_track_id"] = 9999.into();
+                }
+            }
+        });
+        let mut opened = open(&rig);
+        assert_eq!(
+            input_of(&opened, ids[1]),
+            (Some(9999), false),
+            "kept, silent"
+        );
+        assert_eq!(reasons(&opened, ids[1]), ["waiting for track 9999"]);
+        let before = sound_bytes(&rig, ids[1]);
+        opened
+            .save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
+        assert_eq!(sound_bytes(&rig, ids[1]), before);
+        assert_eq!(input_of(&open(&rig), ids[1]).0, Some(9999));
+    });
+}
+
+#[test]
+fn a_recording_input_connects_again_when_its_source_arrives() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = test_tmp::TestDir::new("input_arrives");
+        let (_, ids) = recorded_input(&rig);
+        let healthy = damage_lane(&rig, ids[0]);
+        let mut waiting = open(&rig);
+        assert_eq!(input_of(&waiting, ids[1]), (Some(ids[0]), false));
+        assert_eq!(reasons(&waiting, ids[1]).len(), 1);
+
+        std::fs::write(rig.join(project::pieces::lane_file(ids[0])), healthy).unwrap();
+        let mut back = open(&rig);
+        back.sync_track_inputs();
+        assert_eq!(
+            input_of(&back, ids[1]),
+            (Some(ids[0]), true),
+            "no edit needed"
+        );
+        assert!(reasons(&back, ids[1]).is_empty());
+        waiting.sync_track_inputs();
+        assert!(!input_of(&waiting, ids[1]).1, "still waiting");
+    });
+}
+
+#[test]
+fn the_load_summary_counts_them() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = test_tmp::TestDir::new("summary_input_rope");
+        let (mut app, _) = recorded_input(&rig);
+        let hardware = app.add_track(InstrumentKind::Bus);
+        app.tracks[hardware].set_hardware(Some(crate::app_bus_hardware::BusHardware::new(
+            crate::app_bus_hardware::HardwareKind::Input,
+        )));
+        app.tracks[hardware].returns_from = Some(998);
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
+        crate::project::edit_json(&rig, |json| {
+            for track in json["tracks"].as_array_mut().unwrap() {
+                if track["audio_input"]["kind"] == "Track" {
+                    track["audio_input"]["source_track_id"] = 9999.into();
+                }
+            }
+        });
+        let message = open(&rig).status.text().unwrap_or_default().to_string();
+        assert!(
+            message
+                .contains("2 cable(s) or source pick(s) are not in effect; the Mixer shows why."),
+            "{message}"
+        );
+    });
+}
+
 /// A saved song with a MIDI clip (one note), a sample clip and an automation clip, each placed
 /// once at beat 0 on its own lane. Removes its wav on drop.
 struct Placed {

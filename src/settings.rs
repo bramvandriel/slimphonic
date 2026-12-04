@@ -758,6 +758,11 @@ pub(crate) fn unsaved_root() -> Option<PathBuf> {
     state_dir().map(|dir| dir.join("unsaved"))
 }
 
+/// Whether `dir` is a never-saved project's hidden folder.
+pub(crate) fn is_unsaved_dir(dir: &Path) -> bool {
+    unsaved_root().is_some_and(|root| dir.parent() == Some(&root))
+}
+
 /// An unsaved project's folder name: the UTC start time and the process id (with a counter after the first
 /// folder of a process), so two sessions never share one.
 pub(crate) fn unsaved_folder_name(unix_secs: u64, session: &str) -> String {

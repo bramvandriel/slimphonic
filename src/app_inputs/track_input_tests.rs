@@ -210,79 +210,91 @@ fn a_routed_take_lands_on_the_beat_its_audio_belongs_to() {
     );
 }
 
+/// Why the Recording track `rec`'s input is not in effect, as the Mixer and the picker say it.
+fn why_not_in_effect(rig: &Rig, rec: usize) -> Vec<String> {
+    rig.app
+        .routing_view()
+        .unresolved_for(RouteTarget::Track(rig.app.tracks[rec].id))
+        .map(|(_, why)| why)
+        .collect()
+}
+
 #[test]
-fn erasing_the_rope_clears_the_input_and_undo_restores_both() {
+fn nothing_is_connected_for_an_unresolved_recording_input() {
     let mut rig = Rig::new("erase");
     let source = rig.source("Source", 0);
     let rec = rig.recording();
     rig.bind(rec, source, InputChannels::Mono(0));
     let target = RouteTarget::Track(rig.app.tracks[rec].id);
+    assert!(rig.app.tracks[rec].track.input_capture().is_some());
+    assert!(why_not_in_effect(&rig, rec).is_empty());
+
+    rig.app.push_app_undo();
+    assert!(rig.app.remove_route(source, target));
+    rig.app.update_recording();
     assert_eq!(
         rig.app.tracks[rec]
             .audio_input
             .as_ref()
             .and_then(|b| b.source_track_id()),
-        Some(source)
-    );
-    assert!(rig.app.tracks[rec].track.input_capture().is_some());
-
-    rig.app.push_app_undo();
-    assert!(rig.app.remove_route(source, target));
-    rig.app.update_recording();
-    assert!(
-        rig.app.tracks[rec].audio_input.is_none(),
-        "the rope was the route"
+        Some(source),
+        "the pick stays stored"
     );
     assert!(rig.app.tracks[rec].track.input_capture().is_none());
+    assert_eq!(why_not_in_effect(&rig, rec).len(), 1);
+    assert_eq!(
+        rig.app.track_input_offers(rec).unresolved,
+        Some("the rope its input comes from is gone".to_string())
+    );
 
     rig.app.undo();
     rig.app.update_recording();
     assert!(rig.app.routes_between(source, target), "the rope is back");
-    let track = &rig.app.tracks[rec];
-    assert_eq!(
-        track.audio_input.as_ref().and_then(|b| b.source_track_id()),
-        Some(source),
-        "and the input with it"
-    );
-    assert!(track.track.input_capture().is_some());
+    assert!(rig.app.tracks[rec].track.input_capture().is_some());
+    assert!(why_not_in_effect(&rig, rec).is_empty());
 }
 
 #[test]
-fn deleting_the_source_track_clears_the_input() {
+fn a_recording_input_of_a_deleted_track_reads_removed_and_returns_with_undo() {
     let mut rig = Rig::new("delete source");
     let source = rig.source("Source", 0);
     let rec = rig.recording();
     rig.bind(rec, source, InputChannels::Stereo(0, 1));
     let source_idx = rig.index_of(source);
+    rig.app.push_app_undo();
     rig.app.remove_track(source_idx);
-    for _ in 0..4 {
-        rig.app.update_recording();
-        if rig.app.tracks.iter().all(|t| t.id != source) {
-            break;
-        }
-    }
+    rig.app.update_recording();
     let rec = rig
         .app
         .tracks
         .iter()
         .position(|t| t.kind == crate::TrackKind::Recording)
         .unwrap();
-    assert!(rig.app.tracks[rec].audio_input.is_none());
-    assert!(rig.app.tracks[rec].track.input_capture().is_none());
-    rig.app.update_recording();
-    assert!(
-        rig.app
-            .status
-            .text()
-            .unwrap_or_default()
-            .contains("input cleared"),
-        "{:?}",
-        rig.app.status.text()
+    assert_eq!(
+        rig.app.tracks[rec]
+            .audio_input
+            .as_ref()
+            .and_then(|b| b.source_track_id()),
+        Some(source),
+        "the pick stays stored"
     );
+    assert!(rig.app.tracks[rec].track.input_capture().is_none());
+    assert_eq!(why_not_in_effect(&rig, rec), ["removed"]);
+
+    rig.app.undo();
+    rig.app.update_recording();
+    let rec = rig
+        .app
+        .tracks
+        .iter()
+        .position(|t| t.kind == crate::TrackKind::Recording)
+        .unwrap();
+    assert!(rig.app.tracks[rec].track.input_capture().is_some());
+    assert!(why_not_in_effect(&rig, rec).is_empty());
 }
 
 #[test]
-fn a_track_input_round_trips_through_the_project_file_and_a_missing_source_is_a_load_warning() {
+fn a_track_input_round_trips_through_the_project_file() {
     let mut rig = Rig::new("project");
     let source = rig.source("Source", 0);
     let rec = rig.recording();
@@ -321,27 +333,6 @@ fn a_track_input_round_trips_through_the_project_file_and_a_missing_source_is_a_
     assert_eq!(binding.channels, InputChannels::Mono(0));
     assert!(loaded_rec.track.input_capture().is_some(), "and its feed");
     drop(app);
-
-    // A hand-edited file whose source track does not exist.
-    crate::project::edit_json(&dir.0, |json| {
-        for track in json["tracks"].as_array_mut().unwrap() {
-            if track["audio_input"]["kind"] == "Track" {
-                track["audio_input"]["source_track_id"] = 9999.into();
-            }
-        }
-    });
-    let (app, _driver) = reopen(&dir.0);
-    let loaded_rec = app
-        .tracks
-        .iter()
-        .find(|t| t.kind == crate::TrackKind::Recording)
-        .unwrap();
-    assert!(loaded_rec.audio_input.is_none(), "cleared");
-    let message = app.status.text().unwrap_or_default();
-    assert!(
-        message.starts_with("Project loaded with issues:") && message.contains("9999"),
-        "{message}"
-    );
 }
 
 #[test]

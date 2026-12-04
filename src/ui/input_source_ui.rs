@@ -629,7 +629,11 @@ pub(crate) fn binding_title(
             .roped
             .iter()
             .find(|(id, _)| id == source_track_id)
-            .map(|(_, name)| name.clone()),
+            .map(|(_, name)| name.clone())
+            .or_else(|| {
+                let why = offers.unresolved.as_ref()?;
+                Some(format!("{} ({why})", binding.display_name))
+            }),
         InputOrigin::Device { source_id, .. } => device_pick_title(sources, source_id, binding),
         InputOrigin::Parent => None,
     };
@@ -1343,6 +1347,7 @@ mod tests {
         let ctx = crate::fonts::context();
         let offers = TrackInputOffers {
             roped: vec![(7, "Piano".to_string())],
+            ..Default::default()
         };
         let shapes = tree_shapes(&ctx, &[source(InputSourceKind::Interface)], &offers);
         for shown in [
@@ -1364,6 +1369,7 @@ mod tests {
         let ctx = crate::fonts::context();
         let offers = TrackInputOffers {
             roped: vec![(7, "Piano".to_string())],
+            ..Default::default()
         };
         let (_, rect, shapes) = run_section(&ctx, Vec::new(), &offers);
         assert!(shapes.contains("Piano") && !shapes.contains("Mono"));
@@ -1957,6 +1963,7 @@ mod tests {
     fn a_roped_tracks_folder_opens_when_it_is_the_selection() {
         let offers = TrackInputOffers {
             roped: vec![(7, "Piano".to_string())],
+            ..Default::default()
         };
         let current = AudioInputBinding {
             origin: InputOrigin::Track { source_track_id: 7 },
@@ -1993,6 +2000,7 @@ mod tests {
         let sources = m4_and_builtin();
         let offers = TrackInputOffers {
             roped: vec![(7, "Piano".to_string())],
+            ..Default::default()
         };
         assert_eq!(binding_title(None, &sources, &offers), "(none selected)");
         let builtin = binding_to("builtin", InputChannels::Mono(0));

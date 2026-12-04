@@ -967,8 +967,9 @@ enum InputOrigin {
         source_name: Option<String>,
     },
     /// What one rope from another track delivers into this track
-    /// (`audio_input::track_feed`). The rope is the route: erasing it or
-    /// deleting the track clears the binding (`sync_track_inputs`).
+    /// (`audio_input::track_feed`). The rope is the route: erasing it or deleting the
+    /// track disconnects the input, which stays stored and reconnects when the rope is back
+    /// (`sync_track_inputs`).
     Track { source_track_id: u64 },
     /// The sound-card pick of the parent Input Bus: a take track records the port its Bus
     /// listens to (a second tap on the same device), resolved when it connects.

@@ -1895,38 +1895,15 @@ impl SlimphonicApp {
 
         self.warn_about_missing_ports(&mut warnings);
 
-        // A Recording track's input from a rope: its source must exist and still route here.
+        // A Recording track's input from a rope names this session's id for its source; one
+        // whose source is missing or no longer routes here stays stored and waits.
         for &idx in &pending_input_reconnects {
-            let Some(saved) = self.tracks[idx]
-                .audio_input
-                .as_ref()
-                .and_then(|b| b.source_track_id())
-            else {
-                continue;
-            };
-            let this = self.tracks[idx].id;
-            let source = track_ids.get(&saved).copied();
-            let name = self.tracks[idx].name.clone();
-            match source {
-                Some(source) if self.routes_between(source, RouteTarget::Track(this)) => {
-                    if let Some(binding) = self.tracks[idx].audio_input.as_mut() {
-                        binding.origin = InputOrigin::Track {
-                            source_track_id: source,
-                        };
-                    }
-                }
-                Some(_) => {
-                    warnings.push(format!(
-                        "track {name}: the rope its input came from is gone; input cleared"
-                    ));
-                    self.tracks[idx].audio_input = None;
-                }
-                None => {
-                    warnings.push(format!(
-                        "track {name}: its input's source track {saved} not found; input cleared"
-                    ));
-                    self.tracks[idx].audio_input = None;
-                }
+            let binding = self.tracks[idx].audio_input.as_mut();
+            if let Some(InputOrigin::Track { source_track_id }) = binding.map(|b| &mut b.origin) {
+                *source_track_id = track_ids
+                    .get(source_track_id)
+                    .copied()
+                    .unwrap_or(*source_track_id);
             }
         }
 
@@ -2386,11 +2363,16 @@ impl SlimphonicApp {
         let gather = if tier == SaveTier::Manual {
             crate::plugin_files::Gather {
                 all: self.save.samples == project::SamplesChoice::Collect,
-                // The frozen renders live in the left song's machine folder, which goes with it.
+                // The frozen renders live in the machine folder of a never-saved song, which
+                // goes with its hidden folder; a saved song's survive the Save As.
                 owned: previous
                     .map(Path::to_path_buf)
                     .into_iter()
-                    .chain(previous.map(|_| self.freeze.dir.clone()))
+                    .chain(
+                        previous
+                            .filter(|dir| crate::settings::is_unsaved_dir(dir))
+                            .map(|_| self.freeze.dir.clone()),
+                    )
                     .chain([self.online().project_staging.clone()])
                     .collect(),
             }

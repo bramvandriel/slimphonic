@@ -1381,6 +1381,40 @@ fn a_failed_save_as_can_be_retried_into_the_same_folder() {
     });
 }
 
+/// The render's source folder survives a Save As from a saved song, so a copy that fails is
+/// only a warning there (only a never-saved song's hidden folder is deleted with the move).
+#[test]
+fn a_save_as_from_a_saved_song_only_warns_when_a_frozen_render_cannot_be_copied() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(InstrumentKind::Bus);
+        let first = empty_dir("frozen_saved_first");
+        app.save_project_as(first.clone()).expect("first save");
+        app.tracks[idx].frozen = Some(crate::Frozen::stub());
+        let render = app.tracks[idx].frozen.as_ref().unwrap().render;
+        let name = format!("{}-{render}.wav", app.tracks[idx].id);
+        std::fs::create_dir_all(&app.freeze.dir).unwrap();
+        let render_file = app.freeze.dir.join(&name);
+        std::fs::write(&render_file, b"render").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&render_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        // A root user can read it anyway: nothing to fail.
+        if std::fs::File::open(&render_file).is_ok() {
+            let _ = std::fs::remove_dir_all(&first);
+            return;
+        }
+        let second = empty_dir("frozen_saved_second");
+        let saved = app.save_project_as(second.clone());
+        make_readable(&render_file);
+        assert!(saved.is_ok(), "{saved:?}");
+        assert!(render_file.is_file(), "the first song keeps its render");
+        let _ = std::fs::remove_dir_all(&first);
+        let _ = std::fs::remove_dir_all(&second);
+    });
+}
+
 #[test]
 fn a_failed_save_as_leaves_every_clip_and_instrument_path_as_it_was() {
     crate::settings::with_temp_config_home(|| {
