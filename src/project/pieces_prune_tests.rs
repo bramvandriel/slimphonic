@@ -163,3 +163,44 @@ fn a_missing_projects_folder_is_no_error() {
     let root = TestDir::new("prune_machine_none");
     assert_eq!(prune_old_machine_folders(&root, SystemTime::now()), 0);
 }
+
+#[test]
+fn opening_a_song_keeps_its_machine_folder_from_being_pruned() {
+    crate::settings::with_temp_config_home(|| {
+        use super::pieces::{
+            encode, machine_file, machine_folder, read_pieces, split, MASTER_FILE, SONG_FILE,
+        };
+        let song = TestDir::new("prune_open_song");
+        let file: super::ProjectFile = serde_json::from_value(serde_json::json!({
+            "daw_version": super::DAW_VERSION, "revision": 0, "project_name": "Old", "tracks": [],
+            "tempo_bpm": 120.0, "time_sig_num": 4, "time_sig_den": 4, "grid_division": 16,
+            "snap_enabled": true, "declick_clip_edges": true, "swing": 50.0,
+            "master_volume": 100.0, "master_pan": 50.0, "midi_library": [], "sample_library": [], "automation_library": [], "master_effects": [], "master_effects_off": false,
+            "samples_choice": "reference",
+        }))
+        .unwrap();
+        let pieces = split(file, 7).unwrap();
+        let write = |name: &str, bytes: Vec<u8>| {
+            let path = song.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        };
+        write(SONG_FILE, encode(&pieces.song, Default::default()).unwrap());
+        write(
+            MASTER_FILE,
+            encode(&pieces.master, Default::default()).unwrap(),
+        );
+        let now = SystemTime::now();
+        let folder = machine_folder(song.path(), 7).unwrap();
+        fs::create_dir_all(folder.join("frozen")).unwrap();
+        let side = machine_file(song.path(), 7).unwrap();
+        fs::write(&side, b"{}").unwrap();
+        for path in [folder.join("frozen"), folder.clone(), side.clone()] {
+            age(&path, days_ago(now, 40));
+        }
+        read_pieces(song.path(), &mut Default::default()).unwrap();
+        let root = crate::settings::state_dir().unwrap();
+        assert_eq!(prune_old_machine_folders(&root, now), 0);
+        assert!(folder.is_dir() && side.is_file());
+    });
+}

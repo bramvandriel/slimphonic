@@ -1795,3 +1795,67 @@ fn a_save_as_whose_stranded_take_cannot_be_copied_fails_and_keeps_the_machine_fo
         app.discard_unsaved_home();
     });
 }
+
+/// A take left in the machine `takes/` folder of the never-saved song at `home` by a move that
+/// failed, which a Drum Kit track plays as its pad sample (no clip names it).
+fn stranded_kit_take(app: &mut SlimphonicApp, home: &Path) -> PathBuf {
+    let takes = crate::project::pieces::machine_folder(home, app.save.project_id)
+        .unwrap()
+        .join("takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    let take = takes.join("Take 1.wav");
+    write_wav(&take);
+    let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+    let kit = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Kit");
+    if let InstrumentSlot::Plugin(handle) = &app.tracks[kit].slot {
+        *handle.sample_path.lock_ignore_poison() = Some(take.clone());
+    }
+    take
+}
+
+#[test]
+fn a_stranded_take_used_as_an_instrument_sample_is_copied_on_a_save_as_from_an_unsaved_song() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let hidden = write_into_hidden_folder(&mut app);
+        app.save.samples = crate::project::SamplesChoice::Reference;
+        let take = stranded_kit_take(&mut app, &hidden);
+        let machine = crate::project::pieces::machine_folder(&hidden, app.save.project_id).unwrap();
+        let bytes = std::fs::read(&take).unwrap();
+        let dir = empty_dir("stranded_kit_copied");
+        app.save_project_as(dir.clone()).expect("save as");
+        let copy = kit_sample(&app).expect("the kit still has its sample");
+        assert!(copy.starts_with(dir.join("samples")), "{copy:?}");
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        assert!(!machine.exists(), "the old machine folder is gone");
+        std::fs::remove_dir_all(&dir).ok();
+    });
+}
+
+#[test]
+fn a_stranded_take_used_as_an_instrument_sample_and_a_failed_copy_fails_the_save_as_and_keeps_the_machine_folder(
+) {
+    for choice in [
+        crate::project::SamplesChoice::Collect,
+        crate::project::SamplesChoice::Reference,
+    ] {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let hidden = write_into_hidden_folder(&mut app);
+            app.save.samples = choice;
+            let take = stranded_kit_take(&mut app, &hidden);
+            if !make_unreadable(&take) {
+                app.discard_unsaved_home();
+                return;
+            }
+            let dir = empty_dir("stranded_kit_fails");
+            let saved = app.save_project_as(dir.clone());
+            make_readable(&take);
+            assert!(saved.is_err(), "{saved:?}");
+            assert!(app.save.home.is_unsaved() && hidden.is_dir());
+            assert!(take.is_file(), "the take is still where it was");
+            std::fs::remove_dir_all(&dir).ok();
+            app.discard_unsaved_home();
+        });
+    }
+}

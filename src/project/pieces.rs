@@ -305,13 +305,10 @@ pub fn is_takes_file_of(path: &Path, dir: &Path, project_id: u64) -> bool {
 
 /// Deletes this machine's folder and side file of the song in `dir` (a project that is gone).
 pub fn forget_machine(dir: &Path, project_id: u64) {
-    if let Some(file) = machine_file(dir, project_id) {
-        let _ = std::fs::remove_file(file);
-    }
-    let _ = std::fs::remove_dir_all(machine_folder_or_temp(dir, project_id));
+    remove_machine_folder(&machine_folder_or_temp(dir, project_id));
 }
 
-/// `forget_machine` for a machine folder found by walking `projects/`: its side file and itself.
+/// A machine folder and its side file.
 fn remove_machine_folder(folder: &Path) {
     let _ = std::fs::remove_file(folder.with_extension("json"));
     let _ = std::fs::remove_dir_all(folder);
@@ -415,6 +412,10 @@ fn read_machine(dir: &Path, project_id: u64, warnings: &mut LoadWarnings) -> Mac
     let Some(path) = machine_file(dir, project_id).filter(|path| path.is_file()) else {
         return Machine::default();
     };
+    // Opening a song is using it: the prune counts the side file's time.
+    if let Ok(file) = std::fs::File::options().write(true).open(&path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
     let name = path
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());

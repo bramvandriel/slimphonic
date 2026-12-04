@@ -830,7 +830,10 @@ impl SlimphonicApp {
             &mut self.save.home,
             crate::app_state::ProjectHome::Saved(dir),
         );
-        let result = self.save_project_from(SaveTier::Manual, leaving.as_deref());
+        let result = self.save_project_from(
+            SaveTier::Manual,
+            leaving.as_deref().map(|dir| (dir, previous_id)),
+        );
         if result.is_ok() {
             self.leave_safe_mode();
         }
@@ -2366,12 +2369,12 @@ impl SlimphonicApp {
         self.save_project_from(tier, None)
     }
 
-    /// `save_project`; `previous` is the folder a Save As leaves, whose own files (takes,
-    /// bakes, the copies it made) come along whatever the sample choice.
+    /// `save_project`; `previous` is the folder a Save As leaves and its project id, whose own
+    /// files (takes, bakes, the copies it made) come along whatever the sample choice.
     fn save_project_from(
         &mut self,
         tier: SaveTier,
-        previous: Option<&Path>,
+        previous: Option<(&Path, u64)>,
     ) -> Result<Option<String>, String> {
         let dir = match (tier, self.save.home.saved()) {
             (SaveTier::Manual, None) => return Err("No project folder selected yet.".to_string()),
@@ -2385,15 +2388,15 @@ impl SlimphonicApp {
         let gather = if tier == SaveTier::Manual {
             crate::plugin_files::Gather {
                 all: self.save.samples == project::SamplesChoice::Collect,
-                // The frozen renders live in the machine folder of a never-saved song, which
-                // goes with its hidden folder; a saved song's survive the Save As.
+                // The machine folder of a never-saved song (frozen renders, takes) is deleted
+                // with its hidden folder; a saved song's survives the Save As.
                 owned: previous
-                    .map(Path::to_path_buf)
+                    .map(|(dir, _)| dir.to_path_buf())
                     .into_iter()
                     .chain(
                         previous
-                            .filter(|dir| crate::settings::is_unsaved_dir(dir))
-                            .map(|_| self.freeze.dir.clone()),
+                            .filter(|(dir, _)| crate::settings::is_unsaved_dir(dir))
+                            .map(|(dir, id)| project::pieces::machine_folder_or_temp(dir, id)),
                     )
                     .chain([self.online().project_staging.clone()])
                     .collect(),
