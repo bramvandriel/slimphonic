@@ -2252,14 +2252,14 @@ impl eframe::App for SlimphonicApp {
         // Unsaved-changes indicator + window title, re-fingerprinted a few
         // times a second (it hashes every plugin's state).
         // A blank session starts clean: its first pass is the baseline edits are measured from.
-        if self.save.autosave.last_full.is_none() {
+        if self.save.kept_baseline().is_none() {
             self.mark_saved();
         }
         self.perf.frame_trace.lap();
         if self.ui_time - self.save.last_dirty_check >= DIRTY_CHECK_INTERVAL_SECS {
             self.save.last_dirty_check = self.ui_time;
             let pair = self.change_pair();
-            self.save.dirty = self.save.autosave.last_full != Some(pair);
+            self.save.dirty = self.save.kept_baseline() != Some(pair);
             self.check_frozen_stale(self.change_key_with(pair.1));
             self.autosave_tick(pair);
         }

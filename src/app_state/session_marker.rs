@@ -35,7 +35,11 @@ pub(crate) struct TakeEntry {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SessionMarker {
+    /// The folder the session works in: a package's working folder.
     pub(crate) project_dir: PathBuf,
+    /// The package file `project_dir` is the working folder of, for the Status lines and, once
+    /// a package can be opened, for a recovery to land on it.
+    pub(crate) package: Option<PathBuf>,
     pub(crate) pid: u32,
     pub(crate) process_start: u64,
     pub(crate) boot_id: String,
@@ -48,6 +52,7 @@ impl SessionMarker {
     pub(crate) fn own(project_dir: PathBuf, stage: Stage) -> Self {
         Self {
             project_dir,
+            package: None,
             pid: std::process::id(),
             process_start: platform::process::own_start_time(),
             boot_id: platform::os::boot_id(),

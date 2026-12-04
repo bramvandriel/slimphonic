@@ -39,7 +39,7 @@ pub(crate) type StatePaths = HashMap<StateOwner, (crate::plugin_source::PluginSo
 #[derive(Default)]
 pub(crate) struct AutosaveState {
     /// The pair at the last Manual or Full write, New or Open: the title asterisk's basis.
-    pub(crate) last_full: Option<ChangePair>,
+    pub(super) last_full: Option<ChangePair>,
     /// The pair at the last write of any tier: the basis while the transport plays.
     pub(crate) last_model: Option<ChangePair>,
     /// The pair `note_change` saw last.
@@ -84,6 +84,26 @@ impl AutosaveState {
         self.last_seen = Some(pair);
         self.last_change_at = now;
         self.last_write_at = now;
+    }
+
+    /// Both pairs a Manual or Full write set, for a Save As that fails after its write (the pack).
+    pub(crate) fn written_pairs(&self) -> (Option<ChangePair>, Option<ChangePair>) {
+        (self.last_full, self.last_model)
+    }
+
+    pub(crate) fn restore_written_pairs(
+        &mut self,
+        pairs: (Option<ChangePair>, Option<ChangePair>),
+    ) {
+        (self.last_full, self.last_model) = pairs;
+    }
+
+    /// Whether a write holds a state newer than edit revision `revision`.
+    pub(crate) fn written_past(&self, revision: u64) -> bool {
+        [self.last_full, self.last_model]
+            .into_iter()
+            .flatten()
+            .any(|(written, _)| written > revision)
     }
 
     /// A Model write: plugin state on disk is older than the model.

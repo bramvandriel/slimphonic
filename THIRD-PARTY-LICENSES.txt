@@ -456,6 +456,8 @@ Used by:
   utf_types 1.0.0 (https://github.com/hsivonen/utf_types)
   x11rb-protocol 0.13.2 (https://github.com/psychon/x11rb)
   x11rb 0.13.2 (https://github.com/psychon/x11rb)
+  zeroize 1.9.2 (https://github.com/RustCrypto/utils)
+  zeroize_derive 1.5.0 (https://github.com/RustCrypto/utils)
 
 
                                  Apache License
@@ -3649,6 +3651,7 @@ Used by:
   concurrent-queue 2.5.0 (https://github.com/smol-rs/concurrent-queue)
   crossbeam-utils 0.8.23 (https://github.com/crossbeam-rs/crossbeam)
   displaydoc 0.2.7 (https://github.com/yaahc/displaydoc)
+  equivalent 1.0.3 (https://github.com/indexmap-rs/equivalent)
   errno 0.3.14 (https://github.com/lambda-fairy/rust-errno)
   fastrand 2.5.0 (https://github.com/smol-rs/fastrand)
   find-msvc-tools 0.1.15 (https://github.com/rust-lang/cc-rs)
@@ -3656,8 +3659,10 @@ Used by:
   form_urlencoded 1.2.2 (https://github.com/servo/rust-url)
   gethostname 1.1.0 (https://codeberg.org/swsnr/gethostname.rs.git)
   hashbrown 0.16.1 (https://github.com/rust-lang/hashbrown)
+  hashbrown 0.17.1 (https://github.com/rust-lang/hashbrown)
   idna 1.1.0 (https://github.com/servo/rust-url/)
   idna_adapter 1.2.2 (https://github.com/hsivonen/idna_adapter)
+  indexmap 2.14.2 (https://github.com/indexmap-rs/indexmap)
   lazy_static 1.5.1 (https://github.com/rust-lang-nursery/lazy-static.rs)
   libpulse-binding 2.30.1 (https://github.com/jnqnfe/pulse-binding-rust)
   libpulse-simple-binding 2.29.0 (https://github.com/jnqnfe/pulse-binding-rust)
@@ -5517,6 +5522,7 @@ Used by:
   arboard 3.7.0 (https://github.com/1Password/arboard)
   async-trait 0.1.92 (https://github.com/dtolnay/async-trait)
   color 0.3.3 (https://github.com/linebender/color)
+  constant_time_eq 0.6.2 (https://codeberg.org/cesarb/constant_time_eq)
   dasp_sample 0.11.0 (https://github.com/rustaudio/sample.git)
   dirs-sys 0.5.0 (https://github.com/dirs-dev/dirs-sys-rs)
   dirs 7.0.0 (https://codeberg.org/dirs/dirs-rs)
@@ -5559,6 +5565,7 @@ Used by:
   thiserror-impl 2.0.21 (https://github.com/dtolnay/thiserror)
   thiserror 1.0.69 (https://github.com/dtolnay/thiserror)
   thiserror 2.0.21 (https://github.com/dtolnay/thiserror)
+  typed-path 0.13.0 (https://github.com/chipsenkbeil/typed-path)
   unicode-ident 1.0.27 (https://github.com/dtolnay/unicode-ident)
   vello_common 0.0.6 (https://github.com/linebender/vello)
   vello_cpu 0.0.6 (https://github.com/linebender/vello)
@@ -6722,6 +6729,7 @@ MIT License (MIT)
 
 Used by:
   tracing-core 0.1.36 (https://github.com/tokio-rs/tracing)
+  zip 9.9.0 (https://github.com/zip-rs/zip2)
 
 The MIT License (MIT)
 
@@ -7434,6 +7442,33 @@ SPDX-License-Identifier: Unicode-3.0
 
 Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+
+
+================================================================================
+zlib License (Zlib)
+
+Used by:
+  zlib-rs 0.6.8 (https://github.com/trifectatechfoundation/zlib-rs)
+
+(C) 2024 Trifecta Tech Foundation 
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
 
 
 ================================================================================

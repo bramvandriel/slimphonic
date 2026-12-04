@@ -1,0 +1,84 @@
+//! Save as package: the song's working folder packed into one `song.slimphonic` zip. A package
+//! save is the ordinary save of the working folder (`save_project_from`, with Save As's rollback)
+//! followed by one pack step, so there is no second save path. Opening a package, and deleting a
+//! working folder at close, are not built yet: a working folder stays until then.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::load_safety::LoadWarnings;
+use crate::platform::fs::{write_atomic, write_atomic_with, Durability};
+use crate::project::pieces;
+use crate::SlimphonicApp;
+
+/// The one file the package holds that is not the song's: how many times it has been saved.
+pub(crate) const PACKAGE_INFO_FILE: &str = "package.json";
+
+#[derive(Serialize, Deserialize)]
+struct PackageInfo {
+    save_serial: u64,
+}
+
+/// The serial the working folder last packed; 0 when it never did.
+fn read_serial(working: &Path) -> u64 {
+    std::fs::read(working.join(PACKAGE_INFO_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<PackageInfo>(&bytes).ok())
+        .map_or(0, |info| info.save_serial)
+}
+
+impl SlimphonicApp {
+    /// Save As into the package `package`: the song's working folder is the one this song
+    /// already has for it, else a new one beside it, dated today.
+    pub(crate) fn save_project_as_package(
+        &mut self,
+        package: PathBuf,
+    ) -> Result<Option<String>, String> {
+        let working = match &self.save.home {
+            crate::app_state::ProjectHome::Package {
+                package: open,
+                working,
+            } if *open == package => working.clone(),
+            _ => pieces::working_folder_of(&package, pieces::today()),
+        };
+        self.save_project_as_into(working, Some(package))
+    }
+
+    /// The pack step of a user's save of a package home (nothing for the other homes): the
+    /// serial goes up by one, the song's files and `package.json` are zipped beside the
+    /// package and renamed over it, and only then is the package the baseline. A failure
+    /// leaves the old package, if any, and the song "changed".
+    pub(super) fn pack_working_folder(
+        &mut self,
+        warnings: &mut LoadWarnings,
+    ) -> Result<(), String> {
+        let crate::app_state::ProjectHome::Package { package, working } = self.save.home.clone()
+        else {
+            return Ok(());
+        };
+        let failed = |what: &str, e: std::io::Error| {
+            format!(
+                "The package \"{}\" could not be written ({what}: {e}); the changes are saved in {}",
+                package.display(),
+                working.display()
+            )
+        };
+        let info = serde_json::to_vec(&PackageInfo {
+            save_serial: read_serial(&working) + 1,
+        })
+        .map_err(|e| e.to_string())?;
+        write_atomic(&working.join(PACKAGE_INFO_FILE), &info, Durability::Synced)
+            .map_err(|e| failed("package.json", e))?;
+        let mut files = pieces::song_files(&working, warnings);
+        files.insert(0, PathBuf::from(PACKAGE_INFO_FILE));
+        write_atomic_with(&package, Durability::Synced, |tmp| {
+            project_package::write(tmp, &working, &files)
+        })
+        .map_err(|e| failed("zip", e))?;
+        let pair = self.change_pair();
+        self.save.mark_packed(pair);
+        let _ = crate::settings::remember_recent_project(self.save.home.known_path());
+        Ok(())
+    }
+}

@@ -63,6 +63,7 @@ impl SlimphonicApp {
             return;
         }
         let mut marker = SessionMarker::own(home.clone(), Stage::Open);
+        marker.package = self.save.home.package().map(Path::to_path_buf);
         marker.takes = takes.clone();
         match marker.write(&sessions) {
             Ok(()) => {
@@ -329,7 +330,7 @@ impl SlimphonicApp {
             let _ = std::fs::remove_file(older);
         }
         let dir = marker.project_dir.clone();
-        let label = project_label(&dir);
+        let label = project_label(marker.package.as_deref().unwrap_or(&dir));
         if marker.stage == Stage::Reopening {
             let _ = std::fs::remove_file(&path);
             self.status.warn(format!(

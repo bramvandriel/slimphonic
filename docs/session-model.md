@@ -111,6 +111,7 @@ Paths are relative to `src/`.
 | `app_plugin_host.rs` | Per-frame host services for hosted plugins: main-thread callbacks, run-loop fds, the `clap.log` drain, track hints. |
 | `app_project_io.rs` | Project new/open/save and the sample-folder housekeeping that runs while saving. |
 | `app_project_io/bus_hardware_tests.rs` | Test-only: a Bus's hardware through the project file: the round trip, a vanished port, hardware on a non-Bus. |
+| `app_project_io/package.rs` | Save as package: the pack step after a user's save of a Package home (serial, `song_files` plus `package.json`, temp and rename), and Save As into a `<name>.slimphonic` file. |
 | `app_project_io/pieces_io.rs` | Save's half of the piece format: every piece through `SaveWriter::write_if_changed` (an unchanged piece is not rewritten), tombstones for the tracks and clips that are gone. |
 | `app_project_io/pieces_io_tests.rs` | Test-only: a song as pieces: saved and reopened equal, a change rewrites only its own piece, tombstones, half-arrived tracks, an old `project.json` refused, Save As's new id, versions. |
 | `app_project_io/bypass_tests.rs` | Test-only: an effect slot's bypass through a project file, including Master's chain. |
@@ -123,6 +124,7 @@ Paths are relative to `src/`.
 | `app_project_io/write_volume_bench.rs` | Test-only: `bench_project_writes` (ignored): bytes, files and save time per edit and per modelled hour on a 50-track song, today's folder against the planned per-piece format, plus the piece-hash and folder-poll timings. |
 | `app_project_io/failed_load_tests.rs` | Test-only: a load that fails after the clear leaves a blank unsaved project; a Model write never reuses another plugin's state file. |
 | `app_project_io/save_as_tests.rs` | Test-only: Save As and project-file writing. |
+| `app_project_io/package_tests.rs` | Test-only: Save As to a package and the Saves after it: the file, the working folder, the serial, the baseline, each failure, the four transitions, the refusals. |
 | `app_project_io/samples_choice_tests.rs` | Test-only: Collect into project or Keep references, through the busy jobs. |
 | `app_project_io/clap_state_project_tests.rs` | Test-only: a CLAP plugin's full state through a project, with real binaries. |
 | `app_project_io/track_id_tests.rs` | Test-only: track ids through save, load and undo. |
@@ -2104,18 +2106,47 @@ like the project's own, and a file whose bytes are unchanged is not rewritten
 
 ### The project home
 
-`SaveState::home` is a `ProjectHome`: `Saved(folder)` (the user's) or `Unsaved(folder)`. A
-never-saved project has a hidden folder, `settings::unsaved_root()/<yyyymmdd-hhmmss>-<pid>`
+`SaveState::home` is a `ProjectHome`, one of three:
+
+| Home | `dir()` (where files go) | `known_path()` (the song as the user knows it) | `kept_baseline()` |
+|---|---|---|---|
+| `Unsaved(folder)` | the hidden folder | the same | `last_full` |
+| `Saved(folder)` | the user's folder | the same | `last_full` |
+| `Package { package, working }` | `working`, `<name>_<YYYYMMDD>.slimphonic-open/` beside the package | the package file | `last_packed` |
+
+A never-saved project has a hidden folder, `settings::unsaved_root()/<yyyymmdd-hhmmss>-<pid>`
 (`dirs::state_dir`, `slimphonic/unsaved`): chosen at start and by New, created by the first
 write into it (finished takes and bakes in `samples/`, the autosave), so a
-blank app leaves nothing. `ProjectHome::saved()` is the user's folder (Export, Samples tab,
-Open/Save As start), `dir()` either. Save As moves everything in except the versions made in the hidden folder (they go with it: the
+blank app leaves nothing. `ProjectHome::saved()` is the user's folder (a package's working
+folder counts; Export, Samples tab, Open/Save As start), `dir()` any. Save As moves everything in except the versions made in the hidden folder (they go with it: the
 new song's Revert list starts empty) and deletes the hidden folder; Quit, New's and Open's Close on a never-saved project delete it
 (`discard_unsaved_home`). A crash or a kill leaves it: Open Recent lists every such
 folder holding a `project.json` as "Unsaved <date time>" after the saved ones (never
 remembered as a saved recent), and `SlimphonicApp::new` prunes those older than 30 days. The
-title and the `*` work for an unsaved project as for a saved one; the `*` means the last Full or
-Manual write does not hold the current state.
+title and the `*` work for an unsaved project as for a saved one.
+
+**The baseline rule.** `SaveState::kept_baseline()` is the one thing the title's `*`
+(`SaveState::dirty`, `differs_from_saved`) and the quit / New / Open questions read: the last
+written pair for a folder, the last packed pair (`last_packed`, set only by a successful pack,
+an open or New) for a package. The Full autosave writes a package's working folder and never
+packs, so the `*` stays until the next user Save. `AutosaveState::last_full` is private to
+`app_state`: nothing else reads a baseline field.
+
+**Save As to a package** (`( Folder ) ( Package )` row of the picker, `BusyJob::SaveAs(.., SaveFormat)`):
+the folder Save As of the working folder (`save_project_as_into`, with its rollback), then one pack
+step (`app_project_io/package.rs`, inside `save_project_from` for every Manual save of a Package
+home): `package.json` `{ "save_serial": n }` (previous + 1) is written into the working folder,
+`song_files` plus it are zipped (`crates/project_package`) into `<package>.<unique>.tmp` and
+renamed over the package (`write_atomic_with`). A failed pack leaves the old package, the working
+folder saved and the song changed; in a Save As the rollback restores the previous home, id,
+name and baseline and removes the new working folder. Refusals (`pieces::save_as_package_refusal`):
+a folder, another package file or a working folder (any day) of that name. The per-machine folder
+and side file of a working folder are keyed by its package (`pieces::package_of_working`, the name
+rule in `machine_folder_in`). The session marker names the package (`package`).
+
+**Not built yet** (the package plan's P4b and P5): opening a package (the picker and Open Recent
+do not recognise the file), the leftover cases, deleting a working folder at quit, New or Open
+(it stays), presence, read-only package folders.
 
 ### The save tiers
 

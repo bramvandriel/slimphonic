@@ -37,6 +37,7 @@ mod bypass_tests;
 mod failed_load_tests;
 #[cfg(test)]
 pub(crate) mod missing_plugin_tests;
+mod package;
 #[cfg(test)]
 mod path_tests;
 mod pieces_io;
@@ -786,6 +787,17 @@ impl SlimphonicApp {
     /// of that name (`pieces::save_as_refusal`), so a Save As can never overwrite or mix with
     /// another project. `Ok` as for `save_project`.
     pub(crate) fn save_project_as(&mut self, dir: PathBuf) -> Result<Option<String>, String> {
+        self.save_project_as_into(dir, None)
+    }
+
+    /// `save_project_as`; with `package` the song is written into the working folder `dir` and
+    /// packed into that file (`package.rs`), and the home becomes the package's. A failure at
+    /// either step leaves the home, the id, the name and the baseline as they were.
+    pub(super) fn save_project_as_into(
+        &mut self,
+        dir: PathBuf,
+        package: Option<PathBuf>,
+    ) -> Result<Option<String>, String> {
         if let Some(reason) = self.recording_blocks_reason() {
             return Err(reason.to_string());
         }
@@ -800,13 +812,18 @@ impl SlimphonicApp {
             .flatten();
         let attempt_dir = dir.clone();
         let leaving = (!is_current).then(|| self.save.home.dir().to_path_buf());
-        if let Some(reason) = project::pieces::save_as_refusal(&dir, is_current) {
+        let refusal = match &package {
+            Some(package) => project::pieces::save_as_package_refusal(package, &dir, is_current),
+            None => project::pieces::save_as_refusal(&dir, is_current),
+        };
+        if let Some(reason) = refusal {
             return Err(reason);
         }
         let previous_name = std::mem::replace(
             &mut self.project_name,
-            project::pieces::shown_folder_name(&dir),
+            project::pieces::shown_folder_name(package.as_deref().unwrap_or(&dir)),
         );
+        let previous_written = self.save.autosave.written_pairs();
         // A copy in another folder is another song, with its own id.
         let previous_id = self.save.project_id;
         let rollback = self.save_as_rollback();
@@ -818,13 +835,18 @@ impl SlimphonicApp {
         }
         let hidden = match &self.save.home {
             crate::app_state::ProjectHome::Unsaved(old) => Some(old.clone()),
-            crate::app_state::ProjectHome::Saved(_) => None,
+            crate::app_state::ProjectHome::Saved(_)
+            | crate::app_state::ProjectHome::Package { .. } => None,
         };
         // A failed save leaves the home it had: the hidden folder still holds the files.
-        let previous = std::mem::replace(
-            &mut self.save.home,
-            crate::app_state::ProjectHome::Saved(dir),
-        );
+        let home = match package {
+            Some(package) => crate::app_state::ProjectHome::Package {
+                package,
+                working: dir,
+            },
+            None => crate::app_state::ProjectHome::Saved(dir),
+        };
+        let previous = std::mem::replace(&mut self.save.home, home);
         let result = self.save_project_from(
             SaveTier::Manual,
             leaving.as_deref().map(|dir| (dir, previous_id)),
@@ -849,6 +871,7 @@ impl SlimphonicApp {
                     project::pieces::forget_machine(&attempt_dir, self.save.project_id);
                 }
                 self.restore_after_failed_save_as(rollback);
+                self.save.autosave.restore_written_pairs(previous_written);
                 if let Some(files) = old_files {
                     self.save.autosave.restore_files(files);
                 }
@@ -1003,7 +1026,7 @@ impl SlimphonicApp {
             self.save.home.dir(),
             self.save.project_id,
         ));
-        self.save.autosave.last_full = None;
+        self.save.clear_baseline();
         self.save.dirty = false;
         self.save.marker.takes.clear();
         self.sync_session_marker();
@@ -2420,6 +2443,10 @@ impl SlimphonicApp {
         if tier == SaveTier::Manual {
             self.forget_recovered_suffix();
         }
+        let mut warnings = files.take_warnings();
+        if tier == SaveTier::Manual {
+            self.pack_working_folder(&mut warnings)?;
+        }
         let took = started.elapsed();
         if took > crate::app_state::SLOW_SAVE {
             crate::app_state::frame_trace_log(&crate::app_state::slow_save_line(
@@ -2428,9 +2455,7 @@ impl SlimphonicApp {
                 files.copied(),
             ));
         }
-        Ok(files
-            .take_warnings()
-            .into_status_message("Project saved, with issues"))
+        Ok(warnings.into_status_message("Project saved, with issues"))
     }
 
     /// `save_project` into `dir`, inside its `ProjectFiles` scope. Every file goes through
@@ -2465,7 +2490,7 @@ impl SlimphonicApp {
                 self.save.autosave.mark_model(self.ui_time, pair);
             } else {
                 self.save.autosave.state_paths = fresh;
-                self.mark_saved();
+                self.mark_written();
             }
         }
         result
@@ -2957,7 +2982,8 @@ impl SlimphonicApp {
             let (in_use, folders) = project::pieces::state_in_use(&pieces);
             crate::app_versions::remove_unused_state(&dir, &in_use, Some(&folders));
         }
-        if is_users_save {
+        // A package is remembered once it is packed (`pack_working_folder`).
+        if is_users_save && self.save.home.package().is_none() {
             let _ = crate::settings::remember_recent_project(&dir);
         }
         Ok(())
@@ -3368,6 +3394,8 @@ fn loop_range_from_data(
 #[cfg(test)]
 mod stale_reference_tests;
 
+#[cfg(test)]
+mod package_tests;
 #[cfg(test)]
 mod save_as_tests;
 

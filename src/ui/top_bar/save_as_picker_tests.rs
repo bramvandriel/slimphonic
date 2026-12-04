@@ -231,3 +231,35 @@ fn enter_in_the_name_field_saves() {
         assert!(rig.saved_as("Typed.slimphonic"));
     });
 }
+
+#[test]
+fn the_save_as_dialog_offers_folder_and_package_with_folder_preselected() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("Song");
+        let drawn = rig.frame(Vec::new());
+        let at = |label: &str| drawn.iter().find(|(t, _)| t == label).map(|(_, r)| *r);
+        let (row, folder, package) = (at("Save as:"), at("Folder"), at("Package"));
+        let (row, folder, package) = (row.unwrap(), folder.unwrap(), package.unwrap());
+        assert!(
+            folder.min.x > row.max.x && package.min.x > folder.max.x,
+            "one row, in order"
+        );
+        assert_eq!(rig.picker().format, crate::app_state::SaveFormat::Folder);
+        let samples = at("Samples:").unwrap();
+        assert!(row.min.y < samples.min.y, "above the Samples row");
+    });
+}
+
+#[test]
+fn choosing_package_queues_a_package_save() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("Song");
+        rig.click("Package");
+        assert_eq!(rig.picker().format, crate::app_state::SaveFormat::Package);
+        rig.click("Save \"Song\"");
+        let package = rig.place.join("Song.slimphonic");
+        assert!(package.is_file(), "one file, not a folder");
+        assert_eq!(rig.app.save.home.package(), Some(package.as_path()));
+        assert!(rig.app.folder_picker.is_none());
+    });
+}

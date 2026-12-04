@@ -4,7 +4,7 @@
 //! showed the busy cursor. Code that is not a user's click (the command line, the crash
 //! reopen, the tests) calls the operations directly.
 
-use crate::app_state::{AfterSave, BusyJob, SaveTier};
+use crate::app_state::{AfterSave, BusyJob, SaveFormat, SaveTier};
 use crate::plugin_source::PluginSource;
 use crate::SlimphonicApp;
 use eframe::egui;
@@ -43,9 +43,12 @@ impl SlimphonicApp {
                 },
                 Err(e) => self.status.error(format!("Save failed: {e}")),
             },
-            BusyJob::SaveAs(dir, samples) => {
+            BusyJob::SaveAs(path, samples, format) => {
                 let before = std::mem::replace(&mut self.save.samples, samples);
-                let saved = self.save_project_as(dir);
+                let saved = match format {
+                    SaveFormat::Folder => self.save_project_as(path),
+                    SaveFormat::Package => self.save_project_as_package(path),
+                };
                 if saved.is_err() {
                     self.save.samples = before;
                 }

@@ -47,7 +47,11 @@ fn run_jobs(app: &mut SlimphonicApp) {
 }
 
 fn save_as_job(app: &mut SlimphonicApp, dir: &Path) {
-    app.queue_busy_job(BusyJob::SaveAs(dir.to_path_buf(), app.save.samples));
+    app.queue_busy_job(BusyJob::SaveAs(
+        dir.to_path_buf(),
+        app.save.samples,
+        Default::default(),
+    ));
     run_jobs(app);
 }
 
@@ -328,7 +332,11 @@ fn a_failed_save_as_leaves_the_choice_alone() {
         let mut app = app_with_outside_sample(&rig);
         std::fs::create_dir_all(rig.project()).unwrap();
         std::fs::write(rig.project().join("in_the_way.txt"), b"x").unwrap();
-        app.queue_busy_job(BusyJob::SaveAs(rig.project(), SamplesChoice::Collect));
+        app.queue_busy_job(BusyJob::SaveAs(
+            rig.project(),
+            SamplesChoice::Collect,
+            Default::default(),
+        ));
         run_jobs(&mut app);
         assert!(app.status.text().unwrap().starts_with("Save failed"));
         assert_eq!(app.save.samples, SamplesChoice::Reference);

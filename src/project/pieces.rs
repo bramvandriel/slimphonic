@@ -99,6 +99,77 @@ pub fn save_as_refusal(dir: &Path, is_current: bool) -> Option<String> {
     })
 }
 
+/// The suffix of a package's working folder (`song_20261204.slimphonic-open/`), which sits beside
+/// the package file.
+pub const WORKING_SUFFIX: &str = ".slimphonic-open";
+
+/// The digits of a working folder's date, `YYYYMMDD`.
+const WORKING_DATE_LEN: usize = 8;
+
+/// The working folder of `package` for the day `date` (local clock): beside the package, named
+/// by the package's shown name.
+pub fn working_folder_of(package: &Path, date: (i32, u32, u32)) -> PathBuf {
+    let name = format!(
+        "{}_{:04}{:02}{:02}{WORKING_SUFFIX}",
+        shown_folder_name(package),
+        date.0,
+        date.1,
+        date.2
+    );
+    package.with_file_name(name)
+}
+
+/// Today's date on the local clock.
+pub fn today() -> (i32, u32, u32) {
+    crate::platform::stdout::local_time(std::time::SystemTime::now())
+        .map_or((1970, 1, 1), |t| (t.year, t.month, t.day))
+}
+
+/// The package a working folder (`<name>_<8 digits>.slimphonic-open`) belongs to, by its name.
+pub fn package_of_working(dir: &Path) -> Option<PathBuf> {
+    let name = dir.file_name()?.to_str()?;
+    let stem = name.strip_suffix(WORKING_SUFFIX)?;
+    let at = stem.len().checked_sub(WORKING_DATE_LEN + 1)?;
+    let (name, date) = stem.split_at_checked(at)?;
+    let date = date.strip_prefix('_')?;
+    (!name.is_empty() && date.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| dir.with_file_name(format!("{name}{PROJECT_SUFFIX}")))
+}
+
+/// Why Save As may not make the package `package` with working folder `working`, decided before
+/// anything is written: a folder of the package's name, another package file, or a working
+/// folder for that song (of any day) is there. The open song's own package is no refusal.
+pub fn save_as_package_refusal(package: &Path, working: &Path, is_current: bool) -> Option<String> {
+    if is_current {
+        return None;
+    }
+    let name = package
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    if package.is_dir() {
+        return Some(format!(
+            "A folder named \"{name}\" is already there — choose another name."
+        ));
+    }
+    if package.exists() {
+        return Some(format!(
+            "A package named \"{name}\" is already there — choose another name."
+        ));
+    }
+    let taken = working.exists()
+        || std::fs::read_dir(package.parent().unwrap_or(Path::new(".")))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| package_of_working(&entry.path()).is_some_and(|p| p == package));
+    taken.then(|| {
+        format!(
+            "A working folder for \"{}\" is already there — choose another name.",
+            shown_project_name(&name)
+        )
+    })
+}
+
 /// A song, or a folder an older Slimphonic made (which opening answers with its one message):
 /// what the Open picker and the Recent list accept.
 pub fn looks_like_a_song(dir: &Path) -> bool {
@@ -293,7 +364,7 @@ impl Default for Machine {
 
 /// The folder this machine keeps for the song in `dir`, outside the song folder: its frozen
 /// audio (`frozen/`) and the take that is still recording (`takes/`). Keyed by the project id
-/// and by the folder's own path, so a folder copied by hand does not share another copy's.
+/// and by the folder's own path (the package's, for a package's working folder), so a folder copied by hand does not share another copy's.
 /// The one place that builds the key; `None` without a state folder.
 pub fn machine_folder(dir: &Path, project_id: u64) -> Option<PathBuf> {
     crate::settings::state_dir().map(|root| machine_folder_in(&root, dir, project_id))
@@ -331,7 +402,9 @@ fn canonical_or_planned(dir: &Path) -> PathBuf {
 }
 
 fn machine_folder_in(root: &Path, dir: &Path, project_id: u64) -> PathBuf {
-    let folder = canonical_or_planned(dir);
+    // A package's working folder is keyed by its package: its own name carries the day.
+    let folder =
+        canonical_or_planned(&package_of_working(dir).unwrap_or_else(|| dir.to_path_buf()));
     let key = sha256_hex(folder.as_os_str().as_encoded_bytes());
     root.join("projects")
         .join(project_id.to_string())
@@ -422,7 +495,7 @@ pub(crate) fn prune_old_machine_folders(root: &Path, now: std::time::SystemTime)
 /// Whether `takes/` under `folder` has any entry, or cannot be told (kept either way).
 fn holds_takes(folder: &Path) -> bool {
     match std::fs::read_dir(folder.join("takes")) {
-        Ok(mut entries) => entries.next().is_none_or(|_| true),
+        Ok(mut entries) => entries.next().is_some(),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }

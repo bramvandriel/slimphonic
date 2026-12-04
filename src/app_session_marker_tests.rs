@@ -46,6 +46,7 @@ fn saved_project(rig: &Rig) {
 fn marker(dir: &Path, pid: u32, start: u64, boot: &str, stage: Stage) -> SessionMarker {
     SessionMarker {
         project_dir: dir.to_path_buf(),
+        package: None,
         pid,
         process_start: start,
         boot_id: boot.to_string(),

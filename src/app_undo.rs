@@ -808,12 +808,7 @@ impl SlimphonicApp {
     /// since holds the retracted state: the retraction is then an edit of its own, as
     /// winding back would let a later edit reach the written number.
     fn retract_revision(&mut self, revision: u64) {
-        let autosave = &self.save.autosave;
-        let written_since = [autosave.last_full, autosave.last_model]
-            .into_iter()
-            .flatten()
-            .any(|(written, _)| written > revision);
-        if written_since {
+        if self.save.autosave.written_past(revision) {
             crate::edit_history::note_edit();
         } else {
             crate::edit_history::wind_back(revision);
@@ -1615,6 +1610,14 @@ impl SlimphonicApp {
     /// fresh New/Open).
     pub(crate) fn mark_saved(&mut self) {
         let pair = self.change_pair();
+        self.mark_written();
+        self.save.mark_packed(pair);
+    }
+
+    /// A Manual or Full write of the working folder: the autosave's own baseline moves, a
+    /// package's does not (only a pack moves that).
+    pub(crate) fn mark_written(&mut self) {
+        let pair = self.change_pair();
         self.save.autosave.mark_full(self.ui_time, pair);
         self.save.last_dirty_check = f64::NEG_INFINITY;
     }
@@ -1671,7 +1674,7 @@ impl SlimphonicApp {
     /// Whether the session differs from its last save: an undo step made, undone or redone
     /// since (`edit_history::edit_revision`), or a plugin's own state changed.
     pub(crate) fn differs_from_saved(&self) -> bool {
-        self.save.autosave.last_full != Some(self.change_pair())
+        self.save.kept_baseline() != Some(self.change_pair())
     }
 
     /// What the session looks like to the saves: the edit revision and the plugins' hash.

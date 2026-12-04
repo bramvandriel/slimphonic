@@ -693,3 +693,33 @@ fn save_as_refuses_a_file_and_a_filled_folder_but_not_an_empty_one() {
         .contains("not empty"));
     assert_eq!(save_as_refusal(&folder, true), None, "the project's own");
 }
+
+#[test]
+fn a_working_folder_is_named_by_its_package_and_maps_back_to_it() {
+    let package = std::path::Path::new("/x/Night Drive.slimphonic");
+    let working = working_folder_of(package, (2026, 12, 4));
+    assert_eq!(
+        working,
+        std::path::Path::new("/x/Night Drive_20261204.slimphonic-open")
+    );
+    assert_eq!(package_of_working(&working).as_deref(), Some(package));
+    // `song_v2_…` is not `song`'s, and a name without eight digits is no working folder.
+    let other = std::path::Path::new("/x/song_v2_20261204.slimphonic-open");
+    assert_eq!(
+        package_of_working(other),
+        Some(std::path::PathBuf::from("/x/song_v2.slimphonic"))
+    );
+    for name in [
+        "song.slimphonic-open",
+        "song_2026120.slimphonic-open",
+        "_20261204.slimphonic-open",
+        "song_2026120a.slimphonic-open",
+        "song_20261204",
+    ] {
+        assert_eq!(
+            package_of_working(std::path::Path::new(name)),
+            None,
+            "{name}"
+        );
+    }
+}

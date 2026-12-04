@@ -91,6 +91,18 @@ fn one_with_a_take_is_kept_however_old() {
 }
 
 #[test]
+fn an_old_folder_with_an_empty_takes_folder_is_removed() {
+    let root = TestDir::new("prune_machine_empty_takes");
+    let now = SystemTime::now();
+    let folder = machine(&root, "7", KEY, days_ago(now, 90));
+    fs::create_dir(folder.join("takes")).unwrap();
+    age(&folder.join("takes"), days_ago(now, 90));
+    age(&folder, days_ago(now, 90));
+    assert_eq!(prune_old_machine_folders(&root, now), 1);
+    assert!(!folder.exists());
+}
+
+#[test]
 fn a_recent_file_deep_inside_keeps_it() {
     let root = TestDir::new("prune_machine_deep");
     let now = SystemTime::now();

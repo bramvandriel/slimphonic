@@ -80,6 +80,8 @@ pub(crate) struct FolderPicker {
     selected: Option<PathBuf>,
     /// Save As only: the Samples row's choice, starting as the project's own.
     samples: crate::project::SamplesChoice,
+    /// Save As only: a folder or one package file; a folder until the user chooses.
+    format: crate::app_state::SaveFormat,
     /// Save As only: the song's name, which the app turns into `<name>.slimphonic` inside
     /// `current_dir`. Not the browser's "New folder" field, which makes an ordinary folder.
     song_name: String,
@@ -105,6 +107,7 @@ impl FolderPicker {
             new_folder_name: String::new(),
             selected: None,
             samples,
+            format: Default::default(),
             song_name: song_name.to_string(),
         }
     }
@@ -124,6 +127,7 @@ impl FolderPicker {
             new_folder_name: String::new(),
             selected: None,
             samples: Default::default(),
+            format: Default::default(),
             song_name: String::new(),
         }
     }
@@ -798,7 +802,7 @@ impl SlimphonicApp {
 
             ui.separator();
 
-            let recent = crate::settings::load_recent_projects(Some(self.save.home.dir()));
+            let recent = crate::settings::load_recent_projects(Some(self.save.home.known_path()));
             if recent.is_empty() {
                 ui.weak("No recent projects");
             } else {
@@ -1854,7 +1858,15 @@ impl SlimphonicApp {
         let save_dir = picker
             .current_dir
             .join(crate::project::pieces::project_folder_name(&song_name));
-        let is_current = self.save.home.saved() == Some(save_dir.as_path());
+        let format = picker.format;
+        let is_current = match format {
+            crate::app_state::SaveFormat::Folder => {
+                self.save.home.saved() == Some(save_dir.as_path())
+            }
+            crate::app_state::SaveFormat::Package => {
+                self.save.home.package() == Some(save_dir.as_path())
+            }
+        };
         let (confirm_label, confirm_enabled, hint) = match mode {
             PickerMode::Open if target_is_project => {
                 (format!("Open \"{target_name}\""), true, None)
@@ -1878,7 +1890,20 @@ impl SlimphonicApp {
                         Some("This folder is a project — choose a place outside it.".to_string()),
                     )
                 } else {
-                    let refusal = crate::project::pieces::save_as_refusal(&save_dir, is_current);
+                    let refusal = match format {
+                        crate::app_state::SaveFormat::Folder => {
+                            crate::project::pieces::save_as_refusal(&save_dir, is_current)
+                        }
+                        crate::app_state::SaveFormat::Package => {
+                            let working = crate::project::pieces::working_folder_of(
+                                &save_dir,
+                                crate::project::pieces::today(),
+                            );
+                            crate::project::pieces::save_as_package_refusal(
+                                &save_dir, &working, is_current,
+                            )
+                        }
+                    };
                     (label, refusal.is_none(), refusal)
                 }
             }
@@ -1906,6 +1931,7 @@ impl SlimphonicApp {
                     if draw_song_name_row(ui, &mut picker.song_name) && confirm_enabled {
                         action = Some(PickerAction::Confirm(picker.current_dir.clone()));
                     }
+                    draw_format_row(ui, &mut picker.format);
                     draw_samples_row(ui, &mut picker.samples);
                     ui.separator();
                 }
@@ -1974,6 +2000,7 @@ impl SlimphonicApp {
         }
 
         let samples_picked = picker.samples;
+        let format_picked = picker.format;
         match action {
             Some(PickerAction::Confirm(dir)) => {
                 self.folder_picker = None;
@@ -1990,7 +2017,11 @@ impl SlimphonicApp {
                         }
                     }
                     PickerMode::SaveAs => {
-                        self.queue_busy_job(BusyJob::SaveAs(save_dir, samples_picked));
+                        self.queue_busy_job(BusyJob::SaveAs(
+                            save_dir,
+                            samples_picked,
+                            format_picked,
+                        ));
                     }
                 }
             }
@@ -2013,6 +2044,33 @@ fn draw_song_name_row(ui: &mut egui::Ui, name: &mut String) -> bool {
         field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     })
     .inner
+}
+
+/// Save As's "Save as" row: a folder or one package file, the lit pill is the choice.
+fn draw_format_row(ui: &mut egui::Ui, format: &mut crate::app_state::SaveFormat) {
+    use crate::app_state::SaveFormat;
+    ui.horizontal(|ui| {
+        ui.label("Save as:");
+        for (option, label, hover) in [
+            (
+                SaveFormat::Folder,
+                "Folder",
+                "A folder of files, saved in place",
+            ),
+            (
+                SaveFormat::Package,
+                "Package",
+                "One file any zip tool opens; the app works in a folder beside it",
+            ),
+        ] {
+            if crate::ui::widgets::pill_toggle(ui, label, *format == option)
+                .on_hover_text(hover)
+                .clicked()
+            {
+                *format = option;
+            }
+        }
+    });
 }
 
 /// Save As's "Samples" row: the two choices as pills, the lit one is the choice.

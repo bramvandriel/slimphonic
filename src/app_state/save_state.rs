@@ -1,6 +1,11 @@
 //! What the project has saved and whether it differs: the open folder, the saved
 //! revision, the dirty flag and the quit/new-after-save questions. Written by
 //! `app_project_io.rs`, the edit paths that mark it dirty and `update`'s dirty check.
+//!
+//! Three homes: `Unsaved` (a hidden working folder), `Saved` (the user's folder) and `Package`
+//! (the user's `.slimphonic` file, worked on in a folder beside it). `home.dir()` is always the
+//! folder the files go in; `known_path()` is the path the user knows. The one saved baseline the
+//! title's asterisk and the quit / New / Open questions read is `SaveState::kept_baseline`.
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +16,21 @@ use std::path::{Path, PathBuf};
 pub(crate) enum ProjectHome {
     Unsaved(PathBuf),
     Saved(PathBuf),
+    /// A package file and the working folder the app writes in: autosaves go to the working
+    /// folder, every user Save packs it into the package. The working folder is not deleted
+    /// at quit, New or Open yet.
+    Package {
+        package: PathBuf,
+        working: PathBuf,
+    },
+}
+
+/// How a Save As writes the song.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum SaveFormat {
+    #[default]
+    Folder,
+    Package,
 }
 
 impl ProjectHome {
@@ -45,18 +65,40 @@ impl ProjectHome {
         }
     }
 
-    /// The folder the project's files go in: the user's, or the hidden one.
+    /// The folder the project's files go in: the user's, the hidden one or a package's
+    /// working folder.
     pub(crate) fn dir(&self) -> &Path {
         match self {
             ProjectHome::Unsaved(dir) | ProjectHome::Saved(dir) => dir,
+            ProjectHome::Package { working, .. } => working,
         }
     }
 
-    /// The user's folder; `None` for the hidden one, which is not theirs to browse or export to.
+    /// The path the user knows the song by: the package file for a package, the folder
+    /// otherwise (the hidden one for an unsaved song). The title's name, the recent list, the
+    /// session marker's label and the per-machine folder's key all use this, never `dir()`.
+    pub(crate) fn known_path(&self) -> &Path {
+        match self {
+            ProjectHome::Package { package, .. } => package,
+            other => other.dir(),
+        }
+    }
+
+    /// The folder the user has saved to (a package's working folder counts); `None` for the
+    /// hidden one, which is not theirs to browse or export to.
     pub(crate) fn saved(&self) -> Option<&Path> {
         match self {
             ProjectHome::Unsaved(_) => None,
             ProjectHome::Saved(dir) => Some(dir),
+            ProjectHome::Package { working, .. } => Some(working),
+        }
+    }
+
+    /// The package file, for a package home.
+    pub(crate) fn package(&self) -> Option<&Path> {
+        match self {
+            ProjectHome::Package { package, .. } => Some(package),
+            _ => None,
         }
     }
 
@@ -85,6 +127,9 @@ pub(crate) struct SaveState {
     /// What is on disk and when the next automatic write is due (`differs_from_saved` reads
     /// its `last_full`).
     pub(crate) autosave: super::AutosaveState,
+    /// The change pair the package file last held (a Package home's baseline): set only by a
+    /// successful pack, an open or New, never by an autosave of the working folder.
+    last_packed: Option<super::ChangePair>,
     /// The session marker file and the reopen-after-a-crash bookkeeping.
     pub(crate) marker: super::SessionMarkerState,
     /// The project was opened with `--safe-mode`: its plugins load as kept-but-missing slots
@@ -112,6 +157,7 @@ impl SaveState {
             sent_window_title: String::new(),
             parked_samples: Vec::new(),
             autosave: super::AutosaveState::default(),
+            last_packed: None,
             marker: super::SessionMarkerState::default(),
             safe_mode: false,
             safe_mode_kept: 0,
@@ -119,6 +165,27 @@ impl SaveState {
             left_outside: 0,
             project_id: super::id_counters::new_project_id(),
         }
+    }
+
+    /// What the song looked like when it was last kept where the user keeps it: the last
+    /// written pair for a folder, the last packed one for a package. The one baseline the
+    /// title's asterisk and the quit / New / Open questions read.
+    pub(crate) fn kept_baseline(&self) -> Option<super::ChangePair> {
+        match self.home {
+            ProjectHome::Package { .. } => self.last_packed,
+            _ => self.autosave.last_full,
+        }
+    }
+
+    /// The package was written with the song as `pair`.
+    pub(crate) fn mark_packed(&mut self, pair: super::ChangePair) {
+        self.last_packed = Some(pair);
+    }
+
+    /// New or Open: nothing is kept yet, the next pass sets the baseline.
+    pub(crate) fn clear_baseline(&mut self) {
+        self.autosave.last_full = None;
+        self.last_packed = None;
     }
 }
 
@@ -134,5 +201,18 @@ mod tests {
         let saved = ProjectHome::Saved(PathBuf::from("/tmp/x"));
         assert!(!saved.is_unsaved() && saved.saved() == Some(Path::new("/tmp/x")));
         assert_eq!(saved.dir(), Path::new("/tmp/x"));
+    }
+
+    #[test]
+    fn a_package_home_works_in_its_folder_and_is_known_by_its_package() {
+        let home = ProjectHome::Package {
+            package: PathBuf::from("/tmp/s.slimphonic"),
+            working: PathBuf::from("/tmp/s_20261204.slimphonic-open"),
+        };
+        assert_eq!(home.dir(), Path::new("/tmp/s_20261204.slimphonic-open"));
+        assert_eq!(home.saved(), Some(home.dir()));
+        assert_eq!(home.known_path(), Path::new("/tmp/s.slimphonic"));
+        assert_eq!(home.package(), Some(Path::new("/tmp/s.slimphonic")));
+        assert!(!home.is_unsaved());
     }
 }
