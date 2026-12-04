@@ -357,8 +357,8 @@ impl MidiClipInstance {
         let natural = midi_library
             .iter()
             .find(|c| c.id == self.midi_id)
-            .map_or(beats_per_bar, |c| c.length_beats(beats_per_bar));
-        self.placement.effective_length(natural)
+            .map(|c| c.length_beats(beats_per_bar));
+        self.placement.effective_length_of(natural, beats_per_bar)
     }
 }
 
@@ -446,9 +446,10 @@ impl SampleClipInstance {
             .map(|c| {
                 let ratio = self.stretch.ratio(c.tempo_bpm, local_bpm);
                 c.natural_length_beats(ratio, local_bpm)
-            })
-            .unwrap_or(clip_placement::MISSING_CLIP_BEATS);
-        let local = self.placement.effective_length(natural);
+            });
+        let local = self
+            .placement
+            .effective_length_of(natural, clip_placement::MISSING_CLIP_BEATS);
         map.drawn_len_beats(f64::from(self.placement.start_beat), f64::from(local)) as f32
     }
 }
@@ -470,8 +471,9 @@ impl AutomationClipInstance {
         let natural = automation_library
             .iter()
             .find(|c| c.id == self.clip_id)
-            .map_or(clip_placement::MISSING_CLIP_BEATS, |c| c.length_beats);
-        self.placement.effective_length(natural)
+            .map(|c| c.length_beats);
+        self.placement
+            .effective_length_of(natural, clip_placement::MISSING_CLIP_BEATS)
     }
 
     /// Whether the clip placed here is an LFO-macher's.

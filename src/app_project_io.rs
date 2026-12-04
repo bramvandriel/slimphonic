@@ -478,9 +478,8 @@ pub(crate) fn read_project_dir(
 /// One loaded plugin's record, its saved state (if any) written to
 /// `<project>/<folder>/<hash>.<extension>`. A failed write leaves
 /// `state_path` empty, like a plugin that keeps none: the plugin then
-/// reloads from its parameter values. The Model tier asks a plugin for its state only when no
-/// file of the last Full or Manual write is named for it; otherwise the record names that file.
-#[allow(clippy::too_many_arguments)]
+/// reloads from its parameter values. The Model tier asks no plugin for its state: the
+/// record names the file the last Full or Manual write made.
 fn plugin_to_data(
     w: &SaveWriter,
     folder: &str,
@@ -488,45 +487,23 @@ fn plugin_to_data(
     display_name: &str,
     controls: &[effects::EffectControl],
     owner: StateOwner,
-    epoch: u64,
     state: impl FnOnce() -> Option<SavedPluginState>,
 ) -> project::PluginData {
     let params = controls
         .iter()
         .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
         .collect();
-    // Read before the state is, so a change landing meanwhile reads as stale next time.
-    let (kept, declined) = {
-        let mut autosave = w.autosave.borrow_mut();
-        let known = autosave.state_epochs.insert(owner, epoch);
-        if w.tier != SaveTier::Model {
-            (None, false)
-        } else if known.is_some_and(|known| known != epoch) {
-            // The host knows the state changed: the old file is not it.
-            autosave.forget_state_path(owner);
-            (None, false)
-        } else {
-            let kept = autosave
-                .state_paths
-                .get(&owner)
-                .filter(|(kept, _)| kept == source)
-                .map(|(_, path)| path.clone());
-            (kept, autosave.declined_state.get(&owner) == Some(source))
-        }
+    let state_path = if w.tier == SaveTier::Model {
+        // Only for the plugin the file was made for: a swapped instrument keeps the owner id.
+        w.autosave
+            .borrow()
+            .state_paths
+            .get(&owner)
+            .filter(|(kept, _)| kept == source)
+            .map(|(_, path)| path.clone())
+    } else {
+        state().and_then(|state| write_state_file(w, folder, &state))
     };
-    // A slot with no file yet (added while playing, or brought back by Undo after a Full save
-    // dropped it) is asked once, so a crash before the next Full save still finds its state.
-    let state_path = kept.or_else(|| {
-        if declined {
-            return None;
-        }
-        let path = state().and_then(|state| write_state_file(w, folder, &state));
-        if path.is_none() && w.tier == SaveTier::Model {
-            let mut autosave = w.autosave.borrow_mut();
-            autosave.declined_state.insert(owner, source.clone());
-        }
-        path
-    });
     w.remember_state_path(owner, source, state_path.as_ref());
     plugin_data(source, display_name, params, state_path)
 }
@@ -1385,8 +1362,8 @@ impl SlimphonicApp {
                 .and_then(automation::ClipMode::from_project_str);
             let (Some(domain), Some(mode)) = (domain, mode) else {
                 warnings.push(format!(
-                    "automation clip {:?}: no clip mode (saved by an older version), dropped \
-                     with its placements",
+                    "automation clip {:?}: no clip mode (saved by an older version), \
+                     the clip was dropped; its placements wait",
                     ald.name
                 ));
                 continue;
@@ -1397,7 +1374,7 @@ impl SlimphonicApp {
                     && mode == automation::ClipMode::Multiply);
             if !generator_fits && ald.generator.is_some() {
                 warnings.push(format!(
-                    "{} {} clip {:?} carried an LFO-macher; the clip and its placements were dropped",
+                    "{} {} clip {:?} carried an LFO-macher; the clip was dropped; its placements wait",
                     mode.project_str(),
                     domain.project_str(),
                     ald.name
@@ -2409,7 +2386,7 @@ impl SlimphonicApp {
     /// Manual copies referenced samples into `samples/` first, moves frozen files and notes
     /// the recent entry, and needs a project folder the user chose; Full and Model write into
     /// whatever folder the project lives in. Every tier regenerates the `.mid` files, and a
-    /// plugin's state files are fetched by Manual and Full (Model asks only a slot with no file), and only Manual copies the files they name in (`plugin_files`). `Ok(Some)`:
+    /// plugin's state files are fetched by Manual and Full (Model asks no plugin), and only Manual copies the files they name in (`plugin_files`). `Ok(Some)`:
     /// saved, with what could not be copied (a missing file keeps its path).
     pub(crate) fn save_project(&mut self, tier: SaveTier) -> Result<Option<String>, String> {
         self.save_project_from(tier, None)
@@ -2504,12 +2481,9 @@ impl SlimphonicApp {
             autosave.failed = None;
             let pair = self.change_pair();
             if tier == SaveTier::Model {
-                // Files written for slots that had none join the map the next Model save reads.
-                self.save.autosave.state_paths.extend(fresh);
                 self.save.autosave.mark_model(self.ui_time, pair);
             } else {
                 self.save.autosave.state_paths = fresh;
-                self.save.autosave.declined_state.clear();
                 self.mark_saved();
             }
         }
@@ -2799,7 +2773,6 @@ impl SlimphonicApp {
                                 &slot.display_name,
                                 &slot.controls,
                                 StateOwner::Effect(slot.id),
-                                slot.readouts.state_dirty_epoch(),
                                 || slot.save_state(heartbeat),
                             ),
                         },
@@ -2867,7 +2840,6 @@ impl SlimphonicApp {
                         &handle.display_name,
                         &handle.controls,
                         StateOwner::Instrument(track.id),
-                        track.track.instrument_state_dirty_epoch(),
                         || track.track.save_instrument_state(heartbeat),
                     ),
                     sample_path: handle

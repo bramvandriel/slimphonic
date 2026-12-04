@@ -67,6 +67,12 @@ impl Placement {
         }
     }
 
+    /// `effective_length` of a clip that may be missing: a stand-in spans `missing` beats after
+    /// the trim, so a trimmed waiting stub never shrinks to nothing.
+    pub(crate) fn effective_length_of(&self, natural_length: Option<f32>, missing: f32) -> f32 {
+        self.effective_length(natural_length.unwrap_or(self.trim_start + missing))
+    }
+
     pub(crate) fn end_beat(&self, natural_length: f32) -> f32 {
         self.start_beat + self.effective_length(natural_length)
     }

@@ -119,7 +119,7 @@ Paths are relative to `src/`.
 | `app_project_io/project_map_tests.rs` | Test-only: a save while following a clock writes the project's own tempo. |
 | `app_project_io/clip_file_independence_tests.rs` | Test-only: a clip's project `.mid` depends on the clip alone (no song tempo, meter or placement; a generator's is empty). |
 | `app_project_io/atomic_write_tests.rs` | Test-only: a save never destroys the project it replaces: atomic writes, sweeps that spare foreign files, Save As into a non-empty folder, unchanged files not rewritten. |
-| `app_project_io/autosave_tests.rs` | Test-only: the Full and Model tiers through a real folder: a plugin asked only for a slot with no state file, no media copied, state and parameter values on reload, the revision, a failure shown once. |
+| `app_project_io/autosave_tests.rs` | Test-only: the Full and Model tiers through a real folder: no plugin asked, no media copied, state and parameter values on reload, the revision, a failure shown once. |
 | `app_project_io/save_cost_bench.rs` | Test-only: `bench_save_project_cost` (ignored): what a save costs on 8 synths, 100 clips and a 50 MB sample. |
 | `app_project_io/write_volume_bench.rs` | Test-only: `bench_project_writes` (ignored): bytes, files and save time per edit and per modelled hour on a 50-track song, today's folder against the planned per-piece format, plus the piece-hash and folder-poll timings. |
 | `app_project_io/failed_load_tests.rs` | Test-only: a load that fails after the clear leaves a blank unsaved project; a Model write never reuses another plugin's state file. |
@@ -1749,7 +1749,7 @@ wrote):
 - `tracks/<id>/sound.json`: a track's kind, instrument, effects, MIDI effects, mixer values, mute, sends.
 - `tracks/<id>/lane.json`: name, colour, parent, order key, the clips placed, automation lanes.
 - `clips/<id>.json`: one library clip (MIDI, sample or automation entry); a MIDI clip's notes are the real `.mid` beside it, `clips/<id>.mid` (`pieces::clip_notes_file`), rewritten in place when the clip changes and named in the clip's manifest with its SHA-256.
-- `tracks/<id>/<sha256 hex>.clapstate|vst3state` and `master/<sha256 hex>.…`: a plugin's saved state, named by the SHA-256 of its bytes and written once (`pieces::write_content_named`: a file of that name is left alone, so two people's files cannot collide and a half-arrived one is never taken for the old). The Sound's (or Master's) manifest lists the ones it names (`pieces::sound_manifest`, filled by `encode_all` from the pieces' own `state_path`s). A Model autosave writes one only for a slot with none or a changed state: the pieces keep naming the files of the last Full or Manual save, and a Full or Manual save removes the state files of the Master's and the live tracks' folders that no live piece names (`project::remove_unused_state_files`). A state file named but absent is one warning per plugin, and the plugin loads from its saved parameters.
+- `tracks/<id>/<sha256 hex>.clapstate|vst3state` and `master/<sha256 hex>.…`: a plugin's saved state, named by the SHA-256 of its bytes and written once (`pieces::write_content_named`: a file of that name is left alone, so two people's files cannot collide and a half-arrived one is never taken for the old). The Sound's (or Master's) manifest lists the ones it names (`pieces::sound_manifest`, filled by `encode_all` from the pieces' own `state_path`s). A Model autosave writes none: the pieces keep naming the files of the last Full or Manual save, and a Full or Manual save removes the state files of the Master's and the live tracks' folders that no live piece names (`project::remove_unused_state_files`). A state file named but absent is one warning per plugin, and the plugin loads from its saved parameters.
 - Not in the folder: this machine's half (solo, loop, count-in, grid, view heights, device choices, freezes) is a side file, `settings::state_dir()/projects/<project id>/<16 hex digits of the SHA-256 of the folder's canonical path>.json` (`pieces::machine_file`, beside `pieces::machine_folder`, the one function that builds the key; the folder holds `frozen/` and `takes/`: frozen audio and a take that is still recording, never synced; a `frozen/` or a take file in a song folder is ignored; without a state folder both go under the OS temp folder and nothing is recovered after a crash; Save As copies the frozen files to the new key's folder, and the unsaved song's own folder goes with its hidden folder; same envelope as a piece, per-track entries by track id). Save writes it through `write_outside_song`: never inside the `saving` marker, never causing it, so soloing or scrolling changes nothing in the song folder. Missing or damaged gives the defaults (one warning only when damaged); a `machine.json` in a song folder is ignored. Save As writes it for the new id and folder; versions hold none; an unsaved song's hidden folder is keyed the same way. Without a state folder nothing is saved.
 
 A track exists when both its `sound.json` and `lane.json` do. Deleting a track or clip writes
@@ -2115,10 +2115,8 @@ Manual write does not hold the current state.
   One rule for all media: only the user's own Save under Collect gathers it. A plugin state's
   sample file (a Drum Kit pad) outside the project keeps its own absolute path in a Full write
   (an earlier Manual copy of it is still named), and the next Collect Manual save copies it in.
-- **Model** (autosave, transport playing): the model and the `.mid` files, no fsync. A plugin is
-  asked for its state only when no file is named for its slot (added, or restored by Undo) or the
-  host knows the state changed (its dirty epoch moved, an Undo or a re-load dropped the entry:
-  `AutosaveState::forget_state_path`); one that gives none is not asked again until a Full write.
+- **Model** (autosave, transport playing): the model and the `.mid` files only. No plugin is
+  asked for its state (the last Full write's state files stay), no fsync.
 
 The sample choice (`SamplesChoice`, `SaveState::samples`, `project.json`'s required
 `samples_choice`; a new project starts from `settings.json`'s `samples_choice`, default
@@ -2262,9 +2260,8 @@ supervisor passes the argument to its child like any other.
 
 ### What a crash loses
 
-An edit made inside a plugin's own GUI since the last stop (a Model write asks a plugin only when
-no state file is named for its slot, a plugin added or restored by Undo: once, then the file is
-named; state changes during playback wait for the next Full write), and the undo history (snapshots
+An edit made inside a plugin's own GUI since the last stop (a Model write asks no plugin, so
+state changes during playback wait for the next Full write), and the undo history (snapshots
 live in memory only). Everything else is at most one quiet time (5 s) or one cap (60 s) old.
 
 ## The routing resolver (`collab/resolve.rs`)

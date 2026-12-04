@@ -438,6 +438,28 @@ fn a_stub_has_its_stored_length_or_one_bar() {
 }
 
 #[test]
+fn a_trimmed_stub_still_spans_one_bar() {
+    crate::settings::with_temp_config_home(|| {
+        let (placed, _) = placed("stub_trimmed");
+        damage_clips(&placed);
+
+        let mut stubs = open(&placed.rig);
+        let bar = stubs.bar_beats();
+        stubs.tracks[0].midi_instances[0].placement.trim_start = 6.0;
+        stubs.tracks[1].sample_instances[0].placement.trim_start = 6.0;
+        assert_eq!(
+            stubs.tracks[0].midi_instances[0].effective_length(&stubs.midi_library, bar),
+            bar
+        );
+        assert_eq!(
+            stubs.tracks[1].sample_instances[0]
+                .length_beats(&stubs.sample_library, &stubs.played_map()),
+            crate::clip_placement::MISSING_CLIP_BEATS
+        );
+    });
+}
+
+#[test]
 fn a_stub_can_be_moved_and_deleted_with_undo() {
     crate::settings::with_temp_config_home(|| {
         let (placed, _) = placed("stub_edit");

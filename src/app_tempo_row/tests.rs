@@ -285,6 +285,17 @@ fn undo_and_redo_bring_the_row_back_and_leave_the_clock_tempo_alone() {
 }
 
 #[test]
+fn undo_does_not_bring_back_a_tempo_row_placement_of_a_forgotten_clip() {
+    let mut app = new_app();
+    let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
+    on_row(&mut app, ramp, 0.0);
+    app.push_app_undo();
+    app.forget_discarded_clip(crate::ClipRef::Automation(ramp));
+    app.undo();
+    assert!(app.tempo_row.instances.is_empty());
+}
+
+#[test]
 fn a_tempo_row_round_trips_through_the_project_file() {
     crate::settings::with_temp_config_home(|| {
         let dir = scratch_dir("round_trip");
