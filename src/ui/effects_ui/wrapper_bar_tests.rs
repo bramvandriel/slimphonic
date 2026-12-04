@@ -1100,19 +1100,23 @@ mod gui_scale {
     #[test]
     fn the_source_picker_shows_an_unresolved_pick_with_its_reason() {
         let (slot, mut picks) = sidechain_setup();
+        let ctx = crate::fonts::context();
+        let warn = Some(ctx.global_style().visuals.warn_fg_color);
+        // A track that is not in the song: the reason alone.
         slot.set_sidechain_source(Some(99));
         picks.unresolved.push((
             slot.id,
             SlotInput::Sidechain,
             "waiting for Ghost".to_string(),
         ));
-        let ctx = crate::fonts::context();
         let (_, _, out) = sidechain_frame(&ctx, &slot, &picks, BarLayer::Plain, vec![]);
-        assert_eq!(
-            text_color(&out, "waiting for Ghost"),
-            Some(ctx.global_style().visuals.warn_fg_color)
-        );
+        assert_eq!(text_color(&out, "waiting for Ghost"), warn);
         assert!(text_rect(&out, "None").is_none());
+        // A known track: its name, then the reason.
+        slot.set_sidechain_source(Some(2));
+        picks.unresolved[0].2 = "would close a loop".to_string();
+        let (_, _, out) = sidechain_frame(&ctx, &slot, &picks, BarLayer::Plain, vec![]);
+        assert_eq!(text_color(&out, "Kick (would close a loop)"), warn);
     }
 
     /// A click on Kick in the overlay sets the source and closes the list; a

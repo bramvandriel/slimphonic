@@ -41,12 +41,12 @@ fn only_tracks_routed_in_are_offered_at_any_gain() {
     let picks = sidechain_picks(&app);
     let bass_id = app.tracks[bass].id;
     assert_eq!(
-        ids(&picks, bass_id),
+        ids(&picks.tracks, bass_id),
         vec![app.tracks[kick].id, app.tracks[pad].id]
     );
-    assert!(!ids(&picks, bass_id).contains(&app.tracks[hats].id));
+    assert!(!ids(&picks.tracks, bass_id).contains(&app.tracks[hats].id));
     // Nothing is routed into Kick, so its dropdown has only None.
-    assert!(ids(&picks, app.tracks[kick].id).is_empty());
+    assert!(ids(&picks.tracks, app.tracks[kick].id).is_empty());
 }
 
 /// A track the owner also feeds (a routing cycle) would loop the
@@ -381,11 +381,15 @@ fn master_slots_list_the_tracks_routed_to_master() {
     }
     route(&mut app, hats, pad, 100.0);
     let picks = sidechain_picks(&app);
-    let listed: Vec<u64> =
-        slot_source_options(&picks, RouteTarget::Master, SlotInput::Sidechain, None)
-            .iter()
-            .map(|t| t.id)
-            .collect();
+    let listed: Vec<u64> = slot_source_options(
+        &picks.tracks,
+        RouteTarget::Master,
+        SlotInput::Sidechain,
+        None,
+    )
+    .iter()
+    .map(|t| t.id)
+    .collect();
     assert_eq!(listed, vec![app.tracks[kick].id, app.tracks[pad].id]);
 }
 
@@ -461,15 +465,17 @@ fn a_sidechain_pick_whose_track_has_not_arrived_reaches_the_picker_as_waiting() 
         &crate::AnyPluginInfo::from_arc(Arc::new(info)),
     );
     let slot = handle.effects.snapshot()[0].clone();
-    assert_eq!(
-        sidechain_picks(&app).reason(slot.id, SlotInput::Sidechain),
-        None
-    );
+    let reason = |p: &SourcePicks, kind| {
+        (p.unresolved.iter())
+            .find(|(id, k, _)| *id == slot.id && *k == kind)
+            .map(|(_, _, why)| why.clone())
+    };
+    assert_eq!(reason(&sidechain_picks(&app), SlotInput::Sidechain), None);
     slot.set_sidechain_source(Some(987_654_321));
     let picks = sidechain_picks(&app);
     assert_eq!(
-        picks.reason(slot.id, SlotInput::Sidechain),
-        Some("waiting for track 987654321")
+        reason(&picks, SlotInput::Sidechain),
+        Some("waiting for track 987654321".to_string())
     );
-    assert_eq!(picks.reason(slot.id, SlotInput::Midi), None);
+    assert_eq!(reason(&picks, SlotInput::Midi), None);
 }

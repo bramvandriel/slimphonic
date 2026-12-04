@@ -998,7 +998,7 @@ pub(crate) fn tracks_feeding_hardware_only(
     };
     tracks
         .iter()
-        .filter(|t| t.kind.makes_audio() && view.has_routes(t.id))
+        .filter(|t| t.kind.makes_audio() && !view.routes_of(t.id).is_empty())
         .filter(|t| {
             view.routes_of(t.id)
                 .iter()
@@ -2720,7 +2720,7 @@ mod tests {
 
     #[test]
     fn export_stem_picks_follow_the_resolved_routes() {
-        let app = mixed_tracks_app();
+        let mut app = mixed_tracks_app();
         let stored: Vec<bool> = app
             .tracks
             .iter()
@@ -2731,20 +2731,40 @@ mod tests {
                     .any(|e| e.target == crate::RouteTarget::Master)
             })
             .collect();
-        let picks = app.stem_picks();
-        let resolved: Vec<bool> = picks.iter().map(|p| p.routed_to_master).collect();
+        let picked = |app: &SlimphonicApp| -> Vec<bool> {
+            app.stem_picks()
+                .iter()
+                .map(|p| p.routed_to_master)
+                .collect()
+        };
         assert_eq!(
-            resolved, stored,
+            picked(&app),
+            stored,
             "a healthy song: what is stored is in effect"
         );
-        let view = app.routing_view();
-        for pick in picks {
-            let in_effect = view
-                .routes_of(pick.track_id)
-                .iter()
-                .any(|e| e.target == crate::RouteTarget::Master);
-            assert_eq!(pick.routed_to_master, in_effect);
-        }
+        // Two Buses cabled to each other and nowhere else: the cable leaving the higher id is
+        // cut, so that pick is not routed to Master, as the stored edge alone would also say.
+        let (low, high) = (
+            app.add_track(crate::InstrumentKind::Bus),
+            app.add_track(crate::InstrumentKind::Bus),
+        );
+        let edge = |to: usize| crate::RouteEdge {
+            target: crate::RouteTarget::Track(app.tracks[to].id),
+            gain: 100.0,
+        };
+        let (to_high, to_low) = (edge(high), edge(low));
+        app.tracks[low].route_targets = vec![to_high];
+        app.tracks[high].route_targets = vec![to_low];
+        let picks = app.stem_picks();
+        let high_pick = picks
+            .iter()
+            .find(|p| p.track_id == app.tracks[high].id)
+            .unwrap();
+        assert!(!high_pick.routed_to_master && !high_pick.checked);
+        assert!(
+            app.routing_view().routes_of(app.tracks[high].id).is_empty(),
+            "its cable is cut"
+        );
     }
 
     #[test]

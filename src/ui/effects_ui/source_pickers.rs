@@ -1,6 +1,7 @@
 //! The wrapper bar's source pickers: a slot's sidechain or MIDI-in source, and the MIDI input claim picker.
 
 use super::*;
+use crate::collab::resolve::Reference;
 
 /// The wrapper bar's "Sidechain: [source]" or "MIDI in: [source]" dropdown
 /// (`kind`): which track feeds this slot's sidechain, or sends it notes.
@@ -27,7 +28,9 @@ pub(super) fn draw_slot_source_picker(
     steps: &mut Vec<EffectStep>,
 ) -> Option<u64> {
     let picks = &source_picks.tracks;
-    let unresolved = source_picks.reason(slot.id, kind);
+    let unresolved = (source_picks.unresolved.iter())
+        .find(|(id, k, _)| *id == slot.id && *k == kind)
+        .map(|(_, _, why)| why.as_str());
     let current = slot.input(kind).get();
     let options = slot_source_options(picks, owner, kind, current);
     let mut selection = sidechain_selection(picks, &options, current);
@@ -48,8 +51,14 @@ pub(super) fn draw_slot_source_picker(
     let not_routed_text =
         |t: &SidechainPick| egui::RichText::new(format!("{} (not routed)", t.name)).color(warn);
     let (selected_text, selected_color) = match selection {
-        // Stored, but not in effect: the reason stands where the name would.
-        _ if unresolved.is_some() => (unresolved.unwrap_or_default().to_string(), Some(warn)),
+        _ if unresolved.is_some() => {
+            let why = unresolved.unwrap_or_default();
+            let name = current.and_then(|id| picks.iter().find(|t| t.id == id));
+            (
+                name.map_or(why.to_string(), |t| format!("{} ({why})", t.name)),
+                Some(warn),
+            )
+        }
         SidechainSelection::None if own.is_some() && current == own => {
             (THIS_TRACK.to_string(), None)
         }
@@ -333,33 +342,17 @@ pub(crate) struct SourcePicks {
     pub(super) unresolved: Vec<(u64, SlotInput, String)>,
 }
 
-impl SourcePicks {
-    pub(super) fn reason(&self, slot_id: u64, kind: SlotInput) -> Option<&str> {
-        self.unresolved
-            .iter()
-            .find(|(id, k, _)| *id == slot_id && *k == kind)
-            .map(|(_, _, why)| why.as_str())
-    }
-}
-
-impl std::ops::Deref for SourcePicks {
-    type Target = [SidechainPick];
-    fn deref(&self) -> &[SidechainPick] {
-        &self.tracks
-    }
-}
-
 /// Every track as the sidechain dropdowns see it, in track order, with the cables in effect
 /// (`routing_view`) as what each one routes to.
 pub(crate) fn sidechain_picks(app: &crate::SlimphonicApp) -> SourcePicks {
     let view = app.routing_view();
     let mut unresolved = Vec::new();
     let mut note = |owner, slots: Vec<Arc<effects::EffectSlot>>| {
-        for (slot, midi, why) in view.unresolved_picks(owner) {
-            let kind = if midi {
-                SlotInput::Midi
-            } else {
-                SlotInput::Sidechain
+        for (u, why) in view.unresolved_for(owner) {
+            let (slot, kind) = match u.what {
+                Reference::Sidechain { slot } => (slot, SlotInput::Sidechain),
+                Reference::MidiSource { slot } => (slot, SlotInput::Midi),
+                _ => continue,
             };
             if let Some(s) = slots.get(slot) {
                 unresolved.push((s.id, kind, why));

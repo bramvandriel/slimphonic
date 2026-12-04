@@ -54,45 +54,24 @@ impl RoutingView {
         self.resolved.track(id).map_or(&[], |t| &t.routes)
     }
 
-    /// Whether anything leaves track `id` (a cable in effect).
-    pub(crate) fn has_routes(&self, id: u64) -> bool {
-        !self.routes_of(id).is_empty()
-    }
-
-    /// The cables stored on track `id` that are not in effect, as (target, why).
-    pub(crate) fn unresolved_routes(&self, id: u64) -> Vec<(u64, String)> {
-        self.unresolved_of(RouteTarget::Track(id), |what| what == Reference::Route)
-            .map(|(u, text)| (u.target, text))
-            .collect()
-    }
-
-    /// The slot picks of `owner` (`slot` indexes its audio chain, then its MIDI chain) that are
-    /// not in effect, as (slot, is the MIDI pick, why).
-    pub(crate) fn unresolved_picks(&self, owner: RouteTarget) -> Vec<(usize, bool, String)> {
-        self.unresolved_of(owner, |what| {
-            matches!(
-                what,
-                Reference::Sidechain { .. } | Reference::MidiSource { .. }
-            )
-        })
-        .filter_map(|(u, text)| match u.what {
-            Reference::Sidechain { slot } => Some((slot, false, text)),
-            Reference::MidiSource { slot } => Some((slot, true, text)),
-            _ => None,
-        })
-        .collect()
-    }
-
-    fn unresolved_of<'a>(
-        &'a self,
+    /// The references stored on `owner` that are not in effect, each with the user's reason.
+    pub(crate) fn unresolved_for(
+        &self,
         owner: RouteTarget,
-        wanted: impl Fn(Reference) -> bool + 'a,
-    ) -> impl Iterator<Item = (&'a Unresolved, String)> + 'a {
+    ) -> impl Iterator<Item = (&Unresolved, String)> + '_ {
         self.resolved
             .unresolved
             .iter()
-            .filter(move |u| u.owner == owner && wanted(u.what))
+            .filter(move |u| u.owner == owner)
             .map(|u| (u, label(&self.model(), u)))
+    }
+
+    /// `owner`'s cut cables as (target id, reason), only those to `to` when given.
+    pub(crate) fn cut_cables(&self, owner: u64, to: Option<u64>) -> Vec<(u64, String)> {
+        self.unresolved_for(RouteTarget::Track(owner))
+            .filter(|(u, _)| u.what == Reference::Route && to.is_none_or(|t| t == u.target))
+            .map(|(u, why)| (u.target, why))
+            .collect()
     }
 
     /// Re-resolves when the song's references differ from the last refresh. An unchanged
@@ -211,18 +190,15 @@ impl RoutingView {
 }
 
 impl SlimphonicApp {
-    /// The routing view, brought up to date first: the GUI draws after edits in the same frame,
-    /// so a reader never sees a view older than the model. Re-resolving happens only when the
-    /// song's references changed (the refresh keys on a hash), so the first reader after an edit
-    /// pays for it and the rest of the frame finds the view current. Never call it while a
+    /// The routing view, brought up to date first so a reader never sees one older than the
+    /// model (the refresh resolves only when its hash key changed). Never call it while a
     /// `routing` borrow is held: the refresh needs it mutably.
     pub(crate) fn routing_view(&self) -> std::cell::Ref<'_, RoutingView> {
         self.refresh_routing();
         self.routing.borrow()
     }
 
-    /// Only the refresh, for a reader that borrows `self.routing` itself (a closure that holds
-    /// other fields mutably cannot call `routing_view`, which borrows the whole app).
+    /// Only the refresh, for a reader that then borrows `self.routing` alone.
     pub(crate) fn refresh_routing(&self) {
         self.routing.borrow_mut().refresh(self);
     }

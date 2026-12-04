@@ -214,6 +214,14 @@ impl SlimphonicApp {
         if source.route_targets.iter().any(|e| e.target == target)
             || source.take_feed_edge().is_some_and(|e| e.target == target)
         {
+            // A stored cable that is not in effect says why.
+            if let RouteTarget::Track(to) = target {
+                let cut = self.routing_view().cut_cables(source_id, Some(to)).pop();
+                if let Some((_, why)) = cut {
+                    self.status
+                        .warn(format!("That cable is stored but not in effect: {why}."));
+                }
+            }
             return false;
         }
         if let RouteTarget::Track(to) = target {
