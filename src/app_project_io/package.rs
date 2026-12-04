@@ -68,14 +68,28 @@ impl SlimphonicApp {
             save_serial: read_serial(&working) + 1,
         })
         .map_err(|e| e.to_string())?;
-        write_atomic(&working.join(PACKAGE_INFO_FILE), &info, Durability::Synced)
+        // The working folder carries the new serial only while the zip is made: a pack that
+        // fails puts the old `package.json` back, or the next open would take the folder for
+        // another package's and refuse the only copy of the unsaved work.
+        let info_file = working.join(PACKAGE_INFO_FILE);
+        let previous = std::fs::read(&info_file).ok();
+        write_atomic(&info_file, &info, Durability::Synced)
             .map_err(|e| failed("package.json", e))?;
-        let mut files = pieces::song_files(&working, warnings);
-        files.insert(0, PathBuf::from(PACKAGE_INFO_FILE));
-        write_atomic_with(&package, Durability::Synced, |tmp| {
-            project_package::write(tmp, &working, &files)
-        })
-        .map_err(|e| failed("zip", e))?;
+        let packed = {
+            let mut files = pieces::song_files(&working, warnings);
+            files.insert(0, PathBuf::from(PACKAGE_INFO_FILE));
+            write_atomic_with(&package, Durability::Synced, |tmp| {
+                project_package::write(tmp, &working, &files)
+            })
+            .map_err(|e| failed("zip", e))
+        };
+        if let Err(e) = packed {
+            let _ = match previous {
+                Some(bytes) => write_atomic(&info_file, &bytes, Durability::Synced),
+                None => std::fs::remove_file(&info_file),
+            };
+            return Err(e);
+        }
         let pair = self.change_pair();
         self.save.mark_packed(pair);
         let _ = crate::settings::remember_recent_project(self.save.home.known_path());

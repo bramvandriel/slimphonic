@@ -486,7 +486,7 @@ impl SlimphonicApp {
         if let Ok(in_use) = state_files_named_in(&dir) {
             remove_unused_state(&dir, &in_use, None);
         }
-        self.open_project(dir)?;
+        self.reopen_keeping_home(dir)?;
         match missing.first() {
             Some(first) => self.status.warn(format!(
                 "Reverted to {}, but {} state file(s) it names are missing, {} first: \

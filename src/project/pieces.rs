@@ -1320,7 +1320,7 @@ fn entries(dir: &Path, warnings: &mut LoadWarnings) -> Vec<String> {
 
 /// The most bytes `song_files` reads of one piece file. A piece is small JSON (a few hundred
 /// KB at most); the cap only stops a huge or endless file from filling memory.
-const MAX_PIECE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_PIECE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A piece file's bytes, or `None` with one warning when it is over [`MAX_PIECE_BYTES`].
 pub fn read_piece(path: &Path, warnings: &mut LoadWarnings) -> Option<Vec<u8>> {
@@ -1405,8 +1405,12 @@ pub fn piece_names(dir: &Path, warnings: &mut LoadWarnings) -> Vec<PieceName> {
     names
 }
 
-/// When the song in `dir` was last written: the newest modified time of its piece files.
+/// When the song in `dir` was last written: the newest modified time of its piece files, or
+/// the package file's own time when `dir` is a package.
 pub fn last_saved(dir: &Path) -> Option<std::time::SystemTime> {
+    if dir.is_file() {
+        return std::fs::metadata(dir).ok()?.modified().ok();
+    }
     piece_names(dir, &mut LoadWarnings::default())
         .into_iter()
         .filter_map(|name| {

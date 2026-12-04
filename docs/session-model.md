@@ -2136,8 +2136,9 @@ packs, so the `*` stays until the next user Save. `AutosaveState::last_full` is 
 **Save As to a package** (`( Folder ) ( Package )` row of the picker, `BusyJob::SaveAs(.., SaveFormat)`):
 the folder Save As of the working folder (`save_project_as_into`, with its rollback), then one pack
 step (`app_project_io/package.rs`, inside `save_project_from` for every Manual save of a Package
-home): `package.json` `{ "save_serial": n }` (previous + 1) is written into the working folder,
-`song_files` plus it are zipped (`crates/project_package`) into `<package>.<unique>.tmp` and
+home): `package.json` `{ "save_serial": n }` (previous + 1) is written into the working folder
+(and put back as it was when the pack fails, so the folder's serial never runs ahead of the
+package's), `song_files` plus it are zipped (`crates/project_package`) into `<package>.<unique>.tmp` and
 renamed over the package (`write_atomic_with`). A failed pack leaves the old package, the working
 folder saved and the song changed; in a Save As the rollback restores the previous home, id,
 name and baseline and removes the new working folder. Refusals (`pieces::save_as_package_refusal`):
@@ -2152,9 +2153,11 @@ a drop, `--safe-mode <path>`, crash recovery) goes through `open_path`, which as
 working folder of an existing package lands here too, so the user never edits one as a folder
 project) or `Refused(reason)`. Opening a package: a working folder of that package beside it
 (any day) that another window of this app has open refuses the open ("already open"); one whose
-`package.json` serial differs from the package's refuses it too (the package was replaced; the
+`song.json` project id is not the package's, or whose `package.json` serial differs from the package's refuses it too (the package was replaced; the
 "which one do you keep" question is not built); nothing is touched by either. Then stale
-`<package>.<unique>.tmp` files and `.partial` folders of that package are deleted. A leftover with
+`<package>.<unique>.tmp` files and `.partial` folders of that package are deleted. A leftover that is the
+open song's own working folder and that the leave decision drops (unchanged, or "Don't save") is
+deleted and the package unpacked afresh, never reloaded as saved. A leftover with
 the package's serial is continued: opened as the Package home, the song marked changed
 (`mark_package_behind`) with one Status line. With no leftover the package is unpacked
 into `<working>.partial/` (free space against the sum of the entries' sizes first,
@@ -2165,7 +2168,8 @@ and Recent entry the package's. A failed open of a fresh unpack removes it again
 **Closing a package.** The working folder is deleted by `working_to_leave` / `remove_working_folder`
 (`release_working_folder` at quit) only when the package holds what is in memory
 (`kept_baseline` equals the song) or the user answered "Don't save" (`SaveState::dont_save`, set
-by the leave question's middle button for a Package home); callers: the exit (`on_exit`), New
+by the leave question's middle button for a Package home); the answer is taken once at the start of an open, refused or not; Revert reopens through
+`reopen_keeping_home` (Package home kept, package marked behind); callers: the exit (`on_exit`), New
 (`start_blank_project`), Open (`open_path_keeping_safe_mode`, after the new song opened) and a Save
 As to another home. A crash, a kill or a failed pack never reaches them. Frozen audio and takes
 live in the machine folder keyed by the package, so deleting the working folder loses neither.

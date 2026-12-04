@@ -539,8 +539,13 @@ fn opening_a_package_twice_in_a_row_is_a_reload_and_not_a_continued_session() {
         app.open_path(package.clone()).unwrap();
         let working = working_of(&app);
         app.open_path(package).unwrap();
-        assert_eq!(working_of(&app), working, "the working folder was kept");
+        assert_eq!(
+            working_of(&app),
+            working,
+            "the same working folder, unpacked afresh"
+        );
         assert!(!app.differs_from_saved());
+        assert!(!app.status.text().unwrap().contains("Continued"));
     });
 }
 
@@ -1000,5 +1005,205 @@ fn a_failed_save_as_package_leaves_the_session_marker_as_it_was() {
         };
         assert_eq!(app.save.marker.takes.len(), 1, "the take is still tracked");
         assert_eq!(read().expect("a marker"), before);
+    });
+}
+
+/// A Save whose pack fails because the folder beside the package is read-only; `None` when the
+/// mode bits do not bind (running as root).
+fn failed_save(app: &mut SlimphonicApp, place: &Place) -> Option<String> {
+    std::fs::set_permissions(place.0.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = app.save_project(SaveTier::Manual);
+    std::fs::set_permissions(place.0.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    refused.err()
+}
+
+#[test]
+fn a_failed_pack_leaves_the_working_folders_serial_equal_to_the_packages() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("failed_serial");
+        let mut app = unsaved_song();
+        let package = place.package("Song");
+        app.save_project_as_package(package.clone()).unwrap();
+        let working = working_of(&app);
+        edit(&mut app);
+        if failed_save(&mut app, &place).is_none() {
+            return;
+        }
+        assert_eq!(super::package::read_serial(&working), serial_in(&package));
+        app.save_project(SaveTier::Manual).unwrap();
+        assert_eq!(super::package::read_serial(&working), serial_in(&package));
+        assert_eq!(serial_in(&package), 2);
+    });
+}
+
+#[test]
+fn after_a_failed_save_and_a_crash_the_package_opens_and_continues_in_the_working_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("failed_crash");
+        let mut app = unsaved_song();
+        let package = place.package("Song");
+        app.save_project_as_package(package.clone()).unwrap();
+        let tracks = app.tracks.len();
+        edit(&mut app);
+        if failed_save(&mut app, &place).is_none() {
+            return;
+        }
+        let working = working_of(&app);
+        crash(app);
+
+        let mut again = fresh_app();
+        again.open_path(package.clone()).expect("continues");
+        assert_eq!(working_of(&again), working);
+        assert_eq!(again.tracks.len(), tracks + 1, "the unsaved edit is there");
+        assert!(again.differs_from_saved());
+        assert!(again
+            .status
+            .text()
+            .unwrap()
+            .starts_with("Continued where the last session stopped"));
+    });
+}
+
+#[test]
+fn dont_save_then_opening_the_same_package_loads_the_package_as_saved() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("dont_save_same");
+        let (package, _) = package_at_rest(&place, "Song");
+        let mut app = fresh_app();
+        app.open_path(package.clone()).unwrap();
+        let tracks = app.tracks.len();
+        let working = working_of(&app);
+        edit(&mut app);
+        app.save_project(SaveTier::Full).expect("an autosave");
+        std::fs::write(working.join("stray.txt"), b"x").unwrap();
+
+        app.save.dont_save = true;
+        app.open_path(package.clone()).unwrap();
+        assert_eq!(app.tracks.len(), tracks, "the dropped edit is not there");
+        assert!(!app.differs_from_saved());
+        assert!(!app.has_unsaved_work());
+        assert!(working_of(&app).is_dir());
+        assert!(
+            !working_of(&app).join("stray.txt").exists(),
+            "unpacked afresh"
+        );
+        assert!(!app.status.text().unwrap().contains("Continued"));
+    });
+}
+
+#[test]
+fn reopening_an_unchanged_package_gives_the_same_song_unchanged() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("reopen_unchanged");
+        let (package, _) = package_at_rest(&place, "Song");
+        let mut app = fresh_app();
+        app.open_path(package.clone()).unwrap();
+        let tracks = app.tracks.len();
+        let id = app.save.project_id;
+        app.open_path(package.clone()).unwrap();
+        assert_eq!(app.tracks.len(), tracks);
+        assert_eq!(app.save.project_id, id);
+        assert!(!app.differs_from_saved());
+        assert_eq!(app.save.home.package(), Some(package.as_path()));
+    });
+}
+
+#[test]
+fn a_dont_save_whose_open_is_refused_does_not_remove_a_folder_later() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("dont_save_refused");
+        let (package, _) = package_at_rest(&place, "Song");
+        let mut app = fresh_app();
+        app.open_path(package.clone()).unwrap();
+        edit(&mut app);
+        let working = working_of(&app);
+        app.save.dont_save = true;
+        app.recording = true;
+        assert!(app.open_path(package.clone()).is_err());
+        app.recording = false;
+        assert!(!app.save.dont_save, "the refused open spent the answer");
+        app.release_working_folder();
+        assert!(
+            working.exists(),
+            "a later close keeps the changed song's folder"
+        );
+    });
+}
+
+#[test]
+fn a_folder_that_only_has_the_name_of_a_working_copy_is_not_continued() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("other_song");
+        let (package, _) = package_at_rest(&place, "Song");
+        let (other, _) = package_at_rest(&place, "Other");
+        let name = pieces::working_folder_of(&package, pieces::today());
+        project_package::unpack(&other, &name).unwrap();
+        let before = snapshot(place.0.path());
+
+        let mut app = fresh_app();
+        let refused = app.open_path(package.clone()).unwrap_err();
+        assert!(refused.contains("not a working copy"), "{refused}");
+        assert_eq!(snapshot(place.0.path()), before, "nothing was touched");
+        assert!(app.save.home.is_unsaved());
+    });
+}
+
+#[test]
+fn revert_in_a_package_keeps_the_package_home_and_marks_it_changed() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("revert");
+        let mut app = unsaved_song();
+        let package = place.package("Song");
+        app.save_project_as_package(package.clone()).unwrap();
+        app.tempo_bpm = 90.0;
+        app.save_project(SaveTier::Manual).unwrap();
+        app.tempo_bpm = 100.0;
+        app.save_project(SaveTier::Manual).unwrap();
+        let chosen = app
+            .list_versions()
+            .into_iter()
+            .find(|v| v.why == crate::app_versions::VersionWhy::Manual)
+            .expect("a manual version");
+        app.revert_to(&chosen).unwrap();
+        assert_eq!(app.save.home.package(), Some(package.as_path()));
+        assert!(app.differs_from_saved(), "the package does not hold it yet");
+        app.save_project(SaveTier::Manual).unwrap();
+        assert!(!app.differs_from_saved());
+        assert!(serial_in(&package) >= 3, "the Save packed");
+        let recent = crate::settings::load_recent_projects(None);
+        assert_eq!(recent[0].path, std::fs::canonicalize(&package).unwrap());
+    });
+}
+
+#[test]
+fn a_recently_saved_package_sorts_among_the_recent_songs() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("recent_sort");
+        let mut app = unsaved_song();
+        let package = place.package("Song");
+        app.save_project_as_package(package.clone()).unwrap();
+        let recent = crate::settings::load_recent_projects(None);
+        assert!(
+            recent[0].last_saved.is_some(),
+            "the package has its own time"
+        );
+        let other = TestDir::new("slim_package_recent_folder");
+        let mut folder = unsaved_song();
+        folder.save_project_as(other.join("Folder")).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&package)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let recent = crate::settings::load_recent_projects(None);
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[1].path, std::fs::canonicalize(&package).unwrap());
+        assert!(
+            recent[1].last_saved.is_some(),
+            "listed by its time, not last as unknown"
+        );
+        assert!(recent[0].last_saved > recent[1].last_saved);
     });
 }

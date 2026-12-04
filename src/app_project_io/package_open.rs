@@ -130,6 +130,21 @@ fn package_serial(package: &Path) -> Result<u64, String> {
         .map_or(0, |info| info.save_serial))
 }
 
+/// Whether the song in `working` is the package's: both `song.json` hold the same project id.
+fn same_song(working: &Path, package: &Path) -> Result<bool, String> {
+    let id_of = |bytes: Option<Vec<u8>>| {
+        bytes
+            .and_then(|b| pieces::decode_song(&b, &mut LoadWarnings::default()))
+            .map(|envelope| envelope.piece.project_id)
+    };
+    let theirs = project_package::read_entry(package, SONG_FILE, pieces::MAX_PIECE_BYTES)
+        .map_err(|e| e.to_string())?;
+    let ours = std::fs::read(working.join(SONG_FILE)).ok();
+    Ok(matches!((id_of(ours), id_of(theirs)), (Some(a), Some(b)) if a == b))
+}
+
+/// Reopens the open song's own folder keeping its home: a package home stays the package's
+/// (and the package is behind the reopened state), any other home is the folder's.
 /// One `LoadWarnings` line for each kind of entry `unpack` left out.
 fn skip_warnings(report: &project_package::Report, warnings: &mut LoadWarnings) {
     use project_package::Skip;
@@ -204,24 +219,31 @@ pub(super) struct PackageOpen {
 }
 
 impl SlimphonicApp {
-    /// Opens whatever `path` is (`open_target`), replacing the open song.
+    /// Opens whatever `path` is (`open_target`), replacing the open song. The "Don't save"
+    /// answer is taken first, so a refusal never leaves it set for a later open.
     pub(crate) fn open_path(&mut self, path: PathBuf) -> Result<(), String> {
+        let dont_save = std::mem::take(&mut self.save.dont_save);
         if let Some(reason) = self.recording_blocks_reason() {
             return Err(reason.to_string());
         }
         self.leave_safe_mode();
-        self.open_path_keeping_safe_mode(path)
+        self.open_path_leaving(path, dont_save)
     }
 
     /// `open_path` without ending safe mode: the command line's own open. The song being left
     /// loses its working folder (`working_to_leave`) once the new one is open.
     pub(crate) fn open_path_keeping_safe_mode(&mut self, path: PathBuf) -> Result<(), String> {
-        let leaving = self.working_to_leave();
+        let dont_save = std::mem::take(&mut self.save.dont_save);
+        self.open_path_leaving(path, dont_save)
+    }
+
+    fn open_path_leaving(&mut self, path: PathBuf, dont_save: bool) -> Result<(), String> {
+        let leaving = self.working_to_leave_with(dont_save);
         let opened = match open_target(&path) {
             OpenPlan::Folder(dir) | OpenPlan::Unsaved(dir) => {
                 self.open_project_keeping_safe_mode(dir)
             }
-            OpenPlan::Package(package) => self.open_package(package),
+            OpenPlan::Package(package) => self.open_package(package, leaving.as_deref()),
             OpenPlan::Refused(reason) => Err(reason),
         };
         if opened.is_ok() {
@@ -232,14 +254,29 @@ impl SlimphonicApp {
 
     /// The package's open: leftovers decided first, then unpacked if there is none, then the
     /// ordinary folder open with the Package home.
-    fn open_package(&mut self, package: PathBuf) -> Result<(), String> {
+    /// A leftover that is the open song's own working folder and that leaving drops (`leaving`)
+    /// is deleted and unpacked afresh, so the dropped edits never come back as "saved"; one
+    /// that is kept is continued like any other.
+    fn open_package(&mut self, package: PathBuf, leaving: Option<&Path>) -> Result<(), String> {
         let shown = pieces::shown_folder_name(&package);
         let (workings, partials) = leftovers_of(&package);
-        let leftover = workings.last().cloned();
+        let mut leftover = workings.last().cloned();
+        // `leaving` only ever names the open song's own folder.
+        if let Some(working) = leftover.take_if(|w| leaving == Some(w.as_path())) {
+            let _ = std::fs::remove_dir_all(working);
+        }
         if let Some(working) = &leftover {
             if self.open_in_another_window(working) {
                 return Err(format!(
                     "\"{shown}\" is already open in another Slimphonic window."
+                ));
+            }
+            if !same_song(working, &package)? {
+                let folder = working.file_name().unwrap_or_default().to_string_lossy();
+                let file = package.file_name().unwrap_or_default().to_string_lossy();
+                return Err(format!(
+                    "\"{folder}\" is not a working copy of \"{file}\"; \
+                     move or delete the folder to open the package."
                 ));
             }
             if read_serial(working) != package_serial(&package)? {
@@ -256,10 +293,7 @@ impl SlimphonicApp {
             let _ = std::fs::remove_dir_all(partial);
         }
         let mut warnings = LoadWarnings::default();
-        // Opening the song that is open already is a reload, not a continued session.
-        let continued = leftover
-            .as_deref()
-            .is_some_and(|w| self.save.home.dir() != w);
+        let continued = leftover.is_some();
         let fresh = leftover.is_none();
         let working = match leftover {
             Some(working) => working,
@@ -293,10 +327,33 @@ impl SlimphonicApp {
     /// stays for the next open to continue in. Takes the "Don't save" answer.
     pub(crate) fn working_to_leave(&mut self) -> Option<PathBuf> {
         let dont_save = std::mem::take(&mut self.save.dont_save);
+        self.working_to_leave_with(dont_save)
+    }
+
+    fn working_to_leave_with(&self, dont_save: bool) -> Option<PathBuf> {
         let crate::app_state::ProjectHome::Package { working, .. } = &self.save.home else {
             return None;
         };
         (dont_save || !self.differs_from_saved()).then(|| working.clone())
+    }
+
+    /// Reopens `dir`, the folder of the open song, after the folder changed under it (Revert):
+    /// a package home stays the package's and the package is now behind.
+    pub(crate) fn reopen_keeping_home(&mut self, dir: PathBuf) -> Result<(), String> {
+        let Some(package) = self.save.home.package().map(Path::to_path_buf) else {
+            return self.open_project(dir);
+        };
+        if let Some(reason) = self.recording_blocks_reason() {
+            return Err(reason.to_string());
+        }
+        self.leave_safe_mode();
+        let open = PackageOpen {
+            package,
+            warnings: LoadWarnings::default(),
+        };
+        self.open_project_in(dir, Some(open))?;
+        self.save.mark_package_behind();
+        Ok(())
     }
 
     /// Deletes a working folder `working_to_leave` named, unless the open song is in it again.
