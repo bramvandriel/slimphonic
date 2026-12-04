@@ -327,3 +327,12 @@ fn a_file_takes_its_slices_number_in_the_sampler() {
         ]
     );
 }
+
+#[test]
+fn two_exports_at_once_use_different_temporary_files() {
+    let samples = Path::new("samples");
+    let (a, b) = (temporary_slice_file(samples), temporary_slice_file(samples));
+    assert_ne!(a, b);
+    assert_eq!(a.parent(), Some(samples));
+    assert!(a.file_name().unwrap().to_string_lossy().starts_with('.'));
+}

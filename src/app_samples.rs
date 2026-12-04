@@ -214,7 +214,9 @@ impl SlimphonicApp {
     pub(crate) fn discard_take_sample_clip(&mut self, sample_id: u64) {
         let path = self.remove_sample_clip_everywhere(sample_id);
         self.forget_discarded_clip(crate::ClipRef::Sample(sample_id));
-        if let Some(path) = path {
+        // The file stays when anything else still names it (the same bytes are one file).
+        let dir = self.save.home.dir().to_path_buf();
+        if let Some(path) = path.filter(|p| self.sample_file_may_go(&dir, p)) {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -230,14 +232,8 @@ impl SlimphonicApp {
         let Some(dir) = self.save.home.saved().map(std::path::Path::to_path_buf) else {
             return;
         };
-        let in_project = match (
-            path.canonicalize(),
-            crate::project::samples_dir(&dir).canonicalize(),
-        ) {
-            (Ok(file), Ok(samples)) => file.starts_with(samples),
-            _ => false,
-        };
-        if in_project {
+        // Parked only when nothing else names it: the filter also keeps a file outside `samples/`.
+        if self.sample_file_may_go(&dir, &path) {
             let parked = crate::project::park_samples(&dir, &[path]);
             self.save.parked_samples.extend(parked);
         }

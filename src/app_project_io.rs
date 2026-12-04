@@ -507,9 +507,15 @@ fn plugin_data(
 /// Writes a plugin's saved state into `<project>/<folder>/` under its content name and returns
 /// its path relative to `dir`, for `PluginData::state_path`. `None` on a write failure.
 fn write_state_file(w: &SaveWriter, folder: &str, state: &SavedPluginState) -> Option<String> {
+    let bytes = state.encode();
+    let name = project::pieces::content_name(&bytes, state.file_extension());
+    // A state file already there is the same bytes; only a new one makes a save torn if it stops.
+    if !w.dir.join(folder).join(&name).is_file() {
+        w.mark_saving().ok()?;
+    }
     let name = project::pieces::write_content_named(
         &w.dir.join(folder),
-        &state.encode(),
+        &bytes,
         state.file_extension(),
         w.durability,
     )
@@ -531,14 +537,29 @@ struct SaveWriter<'a> {
     /// The state files this write names, becoming `state_paths` when a Full or Manual write
     /// succeeds.
     fresh_paths: std::cell::RefCell<crate::app_state::StatePaths>,
+    /// The `saving` marker stands in the folder (`mark_saving`).
+    marked: std::cell::Cell<bool>,
 }
 
 impl SaveWriter<'_> {
-    fn write_if_changed(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-        let mut autosave = self.autosave.borrow_mut();
-        if autosave.written.unchanged(path, bytes) {
+    /// Puts the `saving` marker down before the first file of this save that changes (a note
+    /// file, a state file or a piece); `write_pieces` takes it off after the Song.
+    fn mark_saving(&self) -> std::io::Result<()> {
+        if self.marked.get() {
             return Ok(());
         }
+        let marker = self.dir.join(project::pieces::SAVING_MARKER);
+        crate::platform::fs::write_atomic(&marker, b"saving", self.durability)?;
+        self.marked.set(true);
+        Ok(())
+    }
+
+    fn write_if_changed(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        if self.autosave.borrow().written.unchanged(path, bytes) {
+            return Ok(());
+        }
+        self.mark_saving()?;
+        let mut autosave = self.autosave.borrow_mut();
         crate::platform::fs::write_atomic(path, bytes, self.durability)?;
         autosave.written.record(path, bytes);
         Ok(())
@@ -727,8 +748,10 @@ impl SlimphonicApp {
         );
         // A copy in another folder is another song, with its own id.
         let previous_id = self.save.project_id;
+        // What the old folder's files taught the autosave waits here: a failed save puts it
+        // back, so the next save still tombstones what was deleted meanwhile.
+        let old_files = (!is_current).then(|| self.save.autosave.take_files());
         if !is_current {
-            self.save.autosave.forget_files();
             self.save.project_id = crate::app_state::new_project_id();
         }
         let hidden = match &self.save.home {
@@ -754,6 +777,9 @@ impl SlimphonicApp {
                 let _ = std::fs::remove_dir_all(old);
             }
             (Err(_), _) => {
+                if let Some(files) = old_files {
+                    self.save.autosave.restore_files(files);
+                }
                 self.save.home = previous;
                 self.save.project_id = previous_id;
                 self.project_name = previous_name;
@@ -2384,6 +2410,7 @@ impl SlimphonicApp {
             tier,
             gather,
             fresh_paths: Default::default(),
+            marked: Default::default(),
         };
         let result = self.write_project_with(dir, &writer);
         let SaveWriter { fresh_paths, .. } = writer;
@@ -2920,6 +2947,23 @@ impl SlimphonicApp {
         keep
     }
 
+    /// The files of `dir/samples/` nothing names: no track, library clip or plugin state, and no
+    /// kept version. `Err` (with the Status line) when a version cannot be read, since what it
+    /// names is unknown. The one filter behind Clean Up and behind a clip's delete or discard.
+    fn unused_sample_files(&self, dir: &Path) -> Result<Vec<PathBuf>, String> {
+        let unused = project::unused_samples(dir, &self.files_in_use(dir));
+        crate::app_versions::without_files_versions_name(dir, unused)
+            .map_err(|version| format!("Clean Up skipped: version {version} could not be read"))
+    }
+
+    /// Whether `path`, a file of `dir/samples/`, may go now: it is among the files nothing
+    /// names (`unused_sample_files`). A file that cannot be told is kept.
+    pub(crate) fn sample_file_may_go(&self, dir: &Path, path: &Path) -> bool {
+        let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok() == b.canonicalize().ok();
+        self.unused_sample_files(dir)
+            .is_ok_and(|unused| unused.iter().any(|file| same(file, path)))
+    }
+
     /// Moves every file under `samples/` no track, library clip or plugin state
     /// references, and no kept version names, into `samples/.cleaned/`, as one undo step.
     /// Returns the count; a version that cannot be read skips the whole run (`Err`, the
@@ -2928,10 +2972,7 @@ impl SlimphonicApp {
         let Some(dir) = self.save.home.saved().map(std::path::Path::to_path_buf) else {
             return Ok(0);
         };
-        let keep = self.files_in_use(&dir);
-        let unused = project::unused_samples(&dir, &keep);
-        let unused = crate::app_versions::without_files_versions_name(&dir, unused)
-            .map_err(|version| format!("Clean Up skipped: version {version} could not be read"))?;
+        let unused = self.unused_sample_files(&dir)?;
         if unused.is_empty() {
             return Ok(0);
         }

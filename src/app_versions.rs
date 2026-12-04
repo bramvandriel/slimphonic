@@ -161,7 +161,26 @@ pub(crate) fn without_files_named_in(
             .map(|f| folder.join(f))
             .filter(|f| f != &song),
     );
+    // The files a deleted track's or clip's piece still lists are as deleted as the piece.
+    let mut deleted = std::collections::HashSet::new();
+    for file in &files {
+        let Ok(bytes) = std::fs::read(file) else {
+            continue;
+        };
+        if !pieces::is_tombstone(&bytes) {
+            continue;
+        }
+        let manifest = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("manifest").and_then(|m| m.as_object().cloned()));
+        for name in manifest.iter().flat_map(|m| m.keys()) {
+            deleted.insert(file.with_file_name(name));
+        }
+    }
     for (i, file) in files.iter().enumerate() {
+        if deleted.contains(file) {
+            continue;
+        }
         let bytes = std::fs::read(file).map_err(|_| ())?;
         // A half-written Song must not pass as "names nothing".
         if i == 0 && serde_json::from_slice::<serde_json::Value>(&bytes).is_err() {
@@ -267,6 +286,14 @@ impl SlimphonicApp {
             return Err(e);
         }
         self.save.autosave.version_written();
+        let missing = pieces::missing_companions(&dir);
+        if let Some(first) = missing.first() {
+            self.status.warn(format!(
+                "The version was kept, but {} file(s) the song names are missing, {} first",
+                missing.len(),
+                first.display()
+            ));
+        }
         Ok(target)
     }
 
@@ -335,8 +362,9 @@ impl SlimphonicApp {
         let stamp = free_stamp(&dir.join(VERSIONS_DIR), VersionWhy::Manual)?;
         self.write_version_unpruned(VersionWhy::Manual, &stamp)?;
         // Whatever way the copy ends, the folder is no longer what the last write left: the next
-        // save writes every piece, and the reopen below learns what the folder holds.
-        self.save.autosave.forget_disk();
+        // save writes every piece. `live` stays, so a save after a failed copy still tombstones
+        // what was deleted; the reopen below learns what the folder holds.
+        self.save.autosave.written.clear();
         copy_parts(&version.path, &dir, Durability::Synced, true)?;
         prune(&dir);
         self.open_project(dir)?;

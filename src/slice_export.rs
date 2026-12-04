@@ -55,6 +55,14 @@ pub(crate) fn slice_file_stem(sample_stem: &str, number: usize, highest: usize) 
     format!("{sample_stem} slice {number:0width$}")
 }
 
+/// A hidden file in `samples` for one slice to be written to before it is named by its content;
+/// no two calls, in this process or another, give the same one.
+fn temporary_slice_file(samples: &Path) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    samples.join(format!(".slice-{}-{n}.wav", std::process::id()))
+}
+
 /// Decodes `export.source`, writes one WAV per slice of at least one frame and returns them,
 /// or an error that names the file. On an error no file of this export is left behind.
 pub(crate) fn export_slices(export: &SliceExport) -> Result<SliceFiles, String> {
@@ -97,7 +105,7 @@ fn export_slices_with(
         }
         let stem = slice_file_stem(&sample_stem, span.number, highest);
         // Written beside its place first: its name comes from what it holds.
-        let part = export.samples.join(".slice.wav");
+        let part = temporary_slice_file(&export.samples);
         let stored = write_atomic_with(&part, Durability::Synced, |tmp| {
             write(tmp, asset.channels, asset.sample_rate, &frames)
         })

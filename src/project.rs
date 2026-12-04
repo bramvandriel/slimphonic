@@ -1332,26 +1332,31 @@ pub struct CopyOutcome {
     pub read: u64,
 }
 
-/// A sample's file name: `<stem>-<hash8>.<ext>`, the stem made safe to write on every OS
+/// A sample's file name: `<stem>-<hash8>.<ext>` (`digits` of the hash, 8 unless that name is taken), the stem made safe to write on every OS
 /// (`names::file_stem`), `hash8` the first 8 hex digits of the SHA-256 of the file's bytes. The
 /// one place a sample entering the project is named.
-pub fn sample_file_name(stem: &str, hash: &str, ext: &str) -> String {
+fn sample_file_name_with(stem: &str, hash: &str, ext: &str, digits: usize) -> String {
     let stem = crate::names::file_stem(stem);
     // A copy of a copy keeps its name: its own hash is not added twice.
     let plain = stem
-        .strip_suffix(&format!("-{}", &hash[..8]))
+        .strip_suffix(&format!("-{}", &hash[..digits]))
         .unwrap_or(&stem);
-    format!("{plain}-{}.{ext}", &hash[..8])
+    format!("{plain}-{}.{ext}", &hash[..digits])
 }
 
 /// Where `store_sample` puts `file` under `stem` in `samples`, for a test to expect.
 #[cfg(test)]
 pub fn sample_path_for(samples: &Path, stem: &str, file: &Path) -> PathBuf {
     let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("wav");
-    samples.join(sample_file_name(stem, &hash_file(file).unwrap(), ext))
+    samples.join(sample_file_name_with(
+        stem,
+        &hash_file(file).unwrap(),
+        ext,
+        8,
+    ))
 }
 
-/// `stem` without the `-<hash8>` that `sample_file_name` added, for showing a name.
+/// `stem` without the `-<hash8>` that `sample_file_name_with` added, for showing a name.
 pub fn sample_stem_without_hash(stem: &str) -> &str {
     match stem.rsplit_once('-') {
         Some((head, hash))
@@ -1384,7 +1389,7 @@ fn hash_file(path: &Path) -> io::Result<String> {
     }
 }
 
-/// Puts `source` into `samples` under its content name (`sample_file_name`, `stem` for the
+/// Puts `source` into `samples` under its content name (`sample_file_name_with`, `stem` for the
 /// readable part). The same bytes arriving twice give one file, whatever stem the first had:
 /// an existing file whose name ends in this hash and whose bytes hash the same is reused;
 /// another file of the stem's name with other bytes gets another name. A file of the name is
@@ -1399,46 +1404,56 @@ pub fn store_sample(
     let hash = hash_file(source)?;
     let len = std::fs::metadata(source)?.len();
     let ext = source.extension().and_then(|e| e.to_str()).unwrap_or("wav");
-    let name = sample_file_name(stem, &hash, ext);
-    let suffix = format!("-{}.{ext}", &hash[..8]);
+    std::fs::create_dir_all(samples)?;
     let mut outcome = CopyOutcome {
-        path: samples.join(&name),
+        path: PathBuf::new(),
         written: 0,
         checked: false,
         read: len,
     };
-    std::fs::create_dir_all(samples)?;
-    let same_hash = |entry: &std::fs::DirEntry| {
-        let file = entry.file_name().to_string_lossy().into_owned();
-        file.ends_with(&suffix)
-            && entry.path().is_file()
-            && std::fs::metadata(entry.path()).is_ok_and(|m| m.len() == len)
-            && hash_file(&entry.path()).is_ok_and(|h| h == hash)
-    };
-    let existing = std::fs::read_dir(samples)?
-        .flatten()
-        .find(|entry| same_hash(entry))
-        .map(|entry| entry.path());
-    match existing {
-        Some(path) => {
+    // A name taken by other bytes (a hash collision, or a file someone put there) is never
+    // overwritten: the name lengthens until it is free or holds these very bytes.
+    for digits in [8, 16, 32, 64] {
+        let name = sample_file_name_with(stem, &hash, ext, digits);
+        let suffix = format!("-{}.{ext}", &hash[..digits]);
+        let same_hash = |entry: &std::fs::DirEntry| {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            file.ends_with(&suffix)
+                && entry.path().is_file()
+                && std::fs::metadata(entry.path()).is_ok_and(|m| m.len() == len)
+                && hash_file(&entry.path()).is_ok_and(|h| h == hash)
+        };
+        let existing = std::fs::read_dir(samples)?
+            .flatten()
+            .find(|entry| same_hash(entry))
+            .map(|entry| entry.path());
+        if let Some(path) = existing {
             outcome.path = path;
             outcome.checked = true;
             outcome.read += len;
             if place == Place::Move && source != outcome.path {
                 let _ = std::fs::remove_file(source);
             }
+            return Ok(outcome);
         }
-        None if place == Place::Move && std::fs::rename(source, &outcome.path).is_ok() => {
+        outcome.path = samples.join(&name);
+        if outcome.path.symlink_metadata().is_ok() {
+            continue;
+        }
+        if place == Place::Move && std::fs::rename(source, &outcome.path).is_ok() {
             outcome.written = len;
-        }
-        None => {
+        } else {
             outcome.written = crate::platform::fs::copy_atomic(source, &outcome.path, durability)?;
             if place == Place::Move {
                 let _ = std::fs::remove_file(source);
             }
         }
+        return Ok(outcome);
     }
-    Ok(outcome)
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no free content name for the sample",
+    ))
 }
 
 /// `store_sample` for a file the project keeps a copy of, named after the file itself; a file
@@ -2669,6 +2684,26 @@ mod tests {
     }
 
     #[test]
+    fn a_file_already_at_the_name_with_other_bytes_is_never_overwritten() {
+        let dir = temp_dir("copy_taken");
+        let outside = temp_dir("copy_taken_src");
+        std::fs::write(outside.join("Kick.wav"), b"AAAA").unwrap();
+        // Someone's other bytes sit at the very name this file would get.
+        let taken = sample_path_for(&dir.join("samples"), "Kick", &outside.join("Kick.wav"));
+        std::fs::create_dir_all(dir.join("samples")).unwrap();
+        std::fs::write(&taken, b"other bytes").unwrap();
+
+        let stored = copy(&dir, &outside.join("Kick.wav"));
+
+        assert_ne!(stored, taken);
+        assert_eq!(std::fs::read(&taken).unwrap(), b"other bytes");
+        assert_eq!(std::fs::read(&stored).unwrap(), b"AAAA");
+        assert_eq!(copy(&dir, &outside.join("Kick.wav")), stored, "found again");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&outside).ok();
+    }
+
+    #[test]
     fn two_samples_with_one_name_and_other_bytes_get_two_files() {
         let dir = temp_dir("copy_names");
         let outside = temp_dir("copy_names_src");
@@ -2707,7 +2742,7 @@ mod tests {
         assert_eq!(sample_stem_without_hash("kick-0123abc"), "kick-0123abc");
         assert_eq!(sample_stem_without_hash("-0123abcd"), "-0123abcd");
         assert_eq!(
-            sample_file_name("a/b: c", &"0".repeat(64), "wav"),
+            sample_file_name_with("a/b: c", &"0".repeat(64), "wav", 8),
             "a_b_ c-00000000.wav"
         );
     }

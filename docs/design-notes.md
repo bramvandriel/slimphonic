@@ -3488,3 +3488,11 @@ failure. Two takes or two bakes of identical audio are one file. Left as they we
 recording keeps its temporary name in `samples/` (the per-machine move is later), a crashed
 session's recovered take keeps the name it was recorded under, and the Drum Kit's pad name shows
 the file stem including the suffix (the plugin reads the path).
+
+Review fixes (same day): one "may this file go?" check (`sample_file_may_go`) for Delete and an
+export pass's discard; a finished take is renamed before the marker lists it as placed (recovery
+also follows a take renamed just before a crash); slice exports write through unique temporary
+names; a failed Save As gives back what the autosave knew (`take_files`/`restore_files`), a failed
+Revert keeps `live`; the `saving` marker covers `.mid` and state files; a `.mid` that differs from
+its manifest hash is warned at open; a version reports a missing companion; Clean Up ignores the
+state files of tombstoned pieces.

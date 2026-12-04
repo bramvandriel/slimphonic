@@ -132,6 +132,24 @@ impl SlimphonicApp {
         self.sync_session_marker();
     }
 
+    /// A finished take's file took its content name: the marker lists it under that name (and
+    /// is written at once), so a crash right after still finds it.
+    pub(crate) fn retarget_take_in_marker(&mut self, from: &Path, to: &Path) {
+        if from == to {
+            return;
+        }
+        for take in self
+            .save
+            .marker
+            .takes
+            .iter_mut()
+            .filter(|t| t.entry.path == from)
+        {
+            take.entry.path = to.to_path_buf();
+        }
+        self.sync_session_marker();
+    }
+
     /// The take's clip is in the model; the next write of the project drops its entry.
     pub(crate) fn mark_take_placed(&mut self, path: &Path) {
         for take in &mut self.save.marker.takes {
@@ -184,7 +202,13 @@ impl SlimphonicApp {
     /// returns their names for the Status line.
     fn recover_takes(&mut self, entries: Vec<TakeEntry>) -> Vec<String> {
         let mut placed = Vec::new();
-        for entry in entries {
+        for mut entry in entries {
+            // A crash between a take's rename and the marker's write leaves its old name.
+            if !entry.path.is_file() {
+                if let Some(named) = renamed_take(&entry.path) {
+                    entry.path = named;
+                }
+            }
             if !entry.path.is_file() || self.existing_sample_clip_id(&entry.path).is_some() {
                 continue;
             }
@@ -378,4 +402,19 @@ impl SlimphonicApp {
             self.save.marker.title_suffix = None;
         }
     }
+}
+
+/// The file a take of `path` was renamed to (`<stem>-<hash8>.<ext>` beside it), if one is there.
+pub(crate) fn renamed_take(path: &Path) -> Option<PathBuf> {
+    let (folder, stem) = (path.parent()?, path.file_stem()?.to_str()?);
+    std::fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|file| {
+            file.extension() == path.extension()
+                && file.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
+                    crate::project::sample_stem_without_hash(s) == stem && s != stem
+                })
+        })
 }

@@ -723,6 +723,11 @@ pub fn is_state_file_name(name: &str) -> bool {
         && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// The name `write_content_named` gives `bytes`.
+pub fn content_name(bytes: &[u8], extension: &str) -> String {
+    format!("{}.{extension}", sha256_hex(bytes))
+}
+
 /// Writes `bytes` into `folder` as `<sha256 hex>.<extension>` and returns that name. A file of
 /// the name is the same bytes, so it is left alone: a content-named file is written once, and
 /// a half-arrived one can never be mistaken for another.
@@ -732,7 +737,7 @@ pub fn write_content_named(
     extension: &str,
     durability: crate::platform::fs::Durability,
 ) -> std::io::Result<String> {
-    let name = format!("{}.{extension}", sha256_hex(bytes));
+    let name = content_name(bytes, extension);
     let path = folder.join(&name);
     if !path.is_file() {
         std::fs::create_dir_all(folder)?;
@@ -1098,6 +1103,32 @@ pub fn song_files(dir: &Path, warnings: &mut LoadWarnings) -> Vec<PathBuf> {
     files
 }
 
+/// The files the manifests of the live pieces in `dir` name that are not there (relative to
+/// `dir`): a state or note file that went missing, which a version or a copy would lack.
+pub fn missing_companions(dir: &Path) -> Vec<PathBuf> {
+    let mut warnings = LoadWarnings::default();
+    let mut missing = Vec::new();
+    for name in piece_names(dir, &mut warnings) {
+        let piece = name.file();
+        let Some(bytes) = read_piece(&dir.join(&piece), &mut warnings) else {
+            continue;
+        };
+        if is_tombstone(&bytes) {
+            continue;
+        }
+        if let Some(envelope) = decode::<IgnoredAny>(&piece, &bytes, &mut warnings) {
+            for file in envelope.manifest.keys() {
+                let companion = Path::new(&piece).with_file_name(file);
+                if std::fs::symlink_metadata(dir.join(&companion)).is_err() {
+                    missing.push(companion);
+                }
+            }
+        }
+    }
+    missing.sort();
+    missing
+}
+
 /// The Sound, Lane and Clip pieces that make up the song as it stands: a track counts when
 /// both its halves are there and neither is a tombstone. A save tombstones the ones that
 /// leave this set, so a piece that never joined (damaged, still arriving) is never touched.
@@ -1164,6 +1195,19 @@ pub fn read_pieces(dir: &Path, warnings: &mut LoadWarnings) -> Result<Pieces, St
             PieceName::Sound(id) => sounds.extend(decode_sound(id, &bytes, warnings)),
             PieceName::Lane(id) => lanes.extend(decode_lane(id, &bytes, warnings)),
             PieceName::Clip(id) => clips.extend(decode_clip(id, &bytes, warnings)),
+        }
+    }
+    for clip in clips.iter().filter(|c| !c.piece.deleted) {
+        let file = clip_file(clip.piece.id());
+        for (name, hash) in &clip.manifest {
+            let companion = Path::new(&file).with_file_name(name);
+            let found = std::fs::read(dir.join(&companion)).map(|bytes| sha256_hex(&bytes));
+            if found.is_ok_and(|found| found != *hash) {
+                warnings.push(format!(
+                    "{}: differs from what {file} recorded, the save that wrote it was interrupted",
+                    companion.display()
+                ));
+            }
         }
     }
     if dir.join(SAVING_MARKER).exists() {

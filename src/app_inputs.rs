@@ -1638,8 +1638,6 @@ impl SlimphonicApp {
         let Some(take) = self.takes.active_takes.remove(&track_id) else {
             return;
         };
-        // Whatever follows, the model (or the user's library) holds the take from here on.
-        self.mark_take_placed(take.writer.path());
         let error = take.writer.error();
         self.takes.syncing_takes.push(SyncingTake {
             writer: take.writer.clone(),
@@ -1657,19 +1655,26 @@ impl SlimphonicApp {
         }
         if frames == 0 {
             let _ = std::fs::remove_file(&path);
+            self.mark_take_placed(&path);
             return;
         }
-        // The finished file takes its content name (the writer's own name was temporary).
-        let path = match self.name_finished_take(&path) {
+        // The finished file takes its content name (the writer's own name was temporary); the
+        // marker names it before the take counts as placed, or a crash would look for a file
+        // that is gone.
+        let named = match self.name_finished_take(&path) {
             Ok(named) => named,
             // A file the writer never made has its own error report.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => path,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.clone(),
             Err(e) => {
                 self.status
                     .warn(format!("Recording kept as {}: {e}", path.display()));
-                path
+                path.clone()
             }
         };
+        self.retarget_take_in_marker(&path, &named);
+        // Whatever follows, the model (or the user's library) holds the take from here on.
+        self.mark_take_placed(&named);
+        let path = named;
         self.push_app_undo();
         // The writer already folded this file's overview live, block by
         // block, as it wrote -- register it with that overview directly
@@ -2452,6 +2457,46 @@ pub(crate) mod take_tests {
             assert_eq!(marker_take_paths().len(), 1, "still listed until a write");
             app.save_project(crate::app_state::SaveTier::Model).unwrap();
             assert!(marker_take_paths().is_empty());
+            app.remove_session_marker();
+            app.discard_unsaved_home();
+        });
+    }
+
+    #[test]
+    fn a_crash_right_after_a_take_finishes_recovers_it_under_its_content_name() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, idx) = app_with_armed_track("marker_renamed");
+            let capture = FakeCapture::new();
+            app.tracks[idx].track.set_input(Some(capture.clone()));
+            app.playing = true;
+            app.update_recording();
+            capture.take.push(&[0.25; 960]);
+            let writer = app
+                .takes
+                .active_takes
+                .values()
+                .next()
+                .unwrap()
+                .writer
+                .clone();
+            let temporary = writer.path().to_path_buf();
+            assert!(wait_for(|| writer.frames_written() == 960));
+            app.playing = false;
+            update_until_no_take(&mut app);
+            app.takes.finish_takes_for_exit();
+
+            let named = app.sample_library[0].path.clone();
+            assert_ne!(named, temporary);
+            // What a crash now leaves for the next start: the marker names a file that exists.
+            assert_eq!(marker_take_paths(), vec![named.clone()]);
+            assert!(named.is_file());
+            // A marker still holding the temporary name (a crash between rename and write) is
+            // followed to the renamed file.
+            assert_eq!(
+                crate::app_session_marker::renamed_take(&temporary),
+                Some(named.clone())
+            );
+            let _ = std::fs::remove_file(&named);
             app.remove_session_marker();
             app.discard_unsaved_home();
         });

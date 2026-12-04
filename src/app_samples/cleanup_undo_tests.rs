@@ -42,6 +42,11 @@ fn rig(name: &str) -> Rig {
     }
 }
 
+/// The saves of the rig left versions that name its file; a kept version keeps what it names.
+fn forget_versions(rig: &Rig) {
+    std::fs::remove_dir_all(rig.dir.join("versions")).ok();
+}
+
 fn stray(rig: &Rig) -> PathBuf {
     rig.dir.join("samples").join("stray.wav")
 }
@@ -181,6 +186,7 @@ fn the_purge_function_refuses_a_path_outside_the_cleaned_folder() {
 fn delete_removes_the_clip_its_placements_and_parks_its_file() {
     crate::settings::with_temp_config_home(|| {
         let mut r = rig("delete");
+        forget_versions(&r);
         let id = r.app.sample_library[0].id;
 
         r.app.delete_sample_clip(id);
@@ -191,6 +197,90 @@ fn delete_removes_the_clip_its_placements_and_parks_its_file() {
         let name = r.kept.file_name().unwrap();
         assert!(r.dir.join("samples").join(".cleaned").join(name).exists());
         assert_eq!(r.app.undo.undo_stack.len(), 1, "one undo step");
+    });
+}
+
+/// A second library entry on the first one's file (the same bytes are one file by content).
+fn second_clip_on_the_same_file(r: &mut Rig) -> u64 {
+    let mut twin = SampleLibraryClip {
+        id: new_id(),
+        name: "twin".to_string(),
+        path: r.kept.clone(),
+        natural_length_secs: r.app.sample_library[0].natural_length_secs,
+        tempo_bpm: None,
+        overview: None,
+        color_override: None,
+        original_frames: None,
+    };
+    twin.id = new_id();
+    let id = twin.id;
+    r.app.sample_library.push(twin);
+    id
+}
+
+#[test]
+fn deleting_one_of_two_clips_on_one_file_keeps_the_file() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("delete_shared");
+        forget_versions(&r);
+        let first = r.app.sample_library[0].id;
+        let twin = second_clip_on_the_same_file(&mut r);
+
+        r.app.delete_sample_clip(first);
+        assert!(r.kept.exists(), "the other clip still plays it");
+        assert!(r.app.save.parked_samples.is_empty());
+
+        r.app.delete_sample_clip(twin);
+        assert!(!r.kept.exists(), "nothing names it now");
+        assert_eq!(r.app.save.parked_samples.len(), 1);
+    });
+}
+
+#[test]
+fn deleting_a_clip_whose_file_a_drum_kit_pad_uses_keeps_the_file() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("delete_pad");
+        forget_versions(&r);
+        let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
+        let idx = r
+            .app
+            .add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
+        let pad = r.kept.display().to_string();
+        let loaded = r.app.tracks[idx]
+            .track
+            .with_clap_main_thread(|main| main.load_drum_pad(0, &pad));
+        assert_eq!(loaded, Some(true));
+        let id = r.app.sample_library[0].id;
+
+        r.app.delete_sample_clip(id);
+
+        assert!(r.app.sample_library.is_empty());
+        assert!(r.kept.exists(), "the pad still plays it");
+        assert!(r.app.save.parked_samples.is_empty());
+    });
+}
+
+#[test]
+fn a_discarded_take_that_landed_on_an_existing_file_leaves_it() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("discard_shared");
+        let take = second_clip_on_the_same_file(&mut r);
+
+        r.app.discard_take_sample_clip(take);
+
+        assert_eq!(r.app.sample_library.len(), 1);
+        assert!(r.kept.exists(), "the first clip still names the file");
+    });
+}
+
+#[test]
+fn deleting_a_clip_whose_file_a_kept_version_names_keeps_the_file() {
+    crate::settings::with_temp_config_home(|| {
+        let mut r = rig("delete_versioned");
+        let id = r.app.sample_library[0].id;
+        r.app.delete_sample_clip(id);
+        assert!(r.kept.exists(), "a version of the project still names it");
+        assert!(r.app.save.parked_samples.is_empty());
     });
 }
 

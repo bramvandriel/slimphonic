@@ -206,6 +206,32 @@ fn revert_keeps_sample_paths_intact() {
 }
 
 #[test]
+fn a_version_reports_a_missing_companion_file() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("missing_companion");
+        let mut app = opened_project(&rig);
+        app.add_midi_clip_at(0, 0.0);
+        app.save_project(SaveTier::Full).unwrap();
+        let mid = std::fs::read_dir(rig.join("clips"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x == "mid"))
+            .expect("the clip's notes");
+        std::fs::remove_file(&mid).unwrap();
+
+        app.write_version(VersionWhy::Manual).expect("a version");
+
+        let status = app.status.text().unwrap_or_default().to_string();
+        assert!(status.contains("missing"), "{status}");
+        assert!(
+            status.contains(mid.file_name().unwrap().to_str().unwrap()),
+            "{status}"
+        );
+    });
+}
+
+#[test]
 fn revert_removes_a_mid_the_version_lacks() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("mid");

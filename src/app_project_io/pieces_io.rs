@@ -16,7 +16,8 @@ use crate::project::{
 
 impl SaveWriter<'_> {
     /// Writes `pieces` into `dir`: tombstones first, the Song last (as `encode_all` orders).
-    /// The marker goes down before the first write and comes off after the Song. `notes` is
+    /// The marker goes down before the first write of the save (`mark_saving`) and comes off
+    /// after the Song. `notes` is
     /// the SHA-256 of each MIDI clip's `.mid`, which that clip's manifest names.
     pub(super) fn write_pieces(
         &self,
@@ -30,18 +31,11 @@ impl SaveWriter<'_> {
         for (name, bytes) in pieces::encode_all(pieces, notes)? {
             writes.push((dir.join(name), bytes));
         }
-        let marker = dir.join(SAVING_MARKER);
-        let mut marked = false;
         for (path, bytes) in writes {
-            if !marked && !self.is_written(&path, &bytes) {
-                crate::platform::fs::write_atomic(&marker, b"saving", self.durability)
-                    .map_err(|e| e.to_string())?;
-                marked = true;
-            }
             self.write_piece(&path, &bytes)?;
         }
         // Absent when nothing was written, or left by a torn save this one repaired.
-        let _ = std::fs::remove_file(&marker);
+        let _ = std::fs::remove_file(dir.join(SAVING_MARKER));
         self.autosave.borrow_mut().live = now;
         Ok(())
     }
@@ -56,10 +50,6 @@ impl SaveWriter<'_> {
                 project::remove_unused_state_files(&self.dir.join(folder), named)
             })
             .sum()
-    }
-
-    fn is_written(&self, path: &Path, bytes: &[u8]) -> bool {
-        self.autosave.borrow().written.unchanged(path, bytes)
     }
 
     fn write_piece(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -122,6 +112,7 @@ pub(crate) fn write_song_for_tests(
         tier: crate::app_state::SaveTier::Manual,
         gather: Default::default(),
         fresh_paths: Default::default(),
+        marked: Default::default(),
     };
     writer.write_pieces(dir, pieces, &HashMap::new())
 }

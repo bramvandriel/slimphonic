@@ -440,21 +440,42 @@ fn a_deleted_tracks_state_file_is_freed_by_clean_up() {
     for file in [&live, &gone] {
         std::fs::write(file, b"RIFF").unwrap();
     }
-    let piece = |name: &str, deleted: bool| {
-        let deleted = if deleted { ", \"deleted\": true" } else { "" };
-        format!(
-            "{{\"manifest\": {{}}, \"piece\": {{\"id\": 1{deleted}, \"path\": \"samples/{name}\"}}}}"
-        )
-    };
     std::fs::write(rig.join("song.json"), "{}").unwrap();
+    // Each track's piece lists a content-named state file that names its sample, as a save
+    // writes them; the second track is deleted (a tombstone keeps its manifest).
     for (id, name, deleted) in [(1, "live.wav", false), (2, "gone.wav", true)] {
         let dir = rig.join(format!("tracks/{id}"));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("sound.json"), piece(name, deleted)).unwrap();
+        let state = format!("{}.clapstate", pieces::sha256_hex(name.as_bytes()));
+        std::fs::write(dir.join(&state), format!("sample=samples/{name}")).unwrap();
+        let deleted = if deleted { ", \"deleted\": true" } else { "" };
+        let sound = format!(
+            "{{\"manifest\": {{\"{state}\": \"{}\"}}, \"piece\": {{\"id\": {id}{deleted}}}}}",
+            pieces::sha256_hex(name.as_bytes())
+        );
+        std::fs::write(dir.join("sound.json"), sound).unwrap();
     }
     let left = crate::app_versions::without_files_named_in(rig.path(), vec![live, gone.clone()])
         .expect("reads");
     assert_eq!(left, [gone], "only the deleted track's file is free");
+}
+
+#[test]
+fn a_failed_save_as_leaves_deletes_still_tombstoned_on_the_next_save() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("save_as_fails");
+        let (mut app, ids) = three_buses(&rig);
+        app.delete_tracks(&[ids[1]], false);
+        // A folder that cannot be made: its parent is a file.
+        let file = rig.join("a-file");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(app.save_project_as(file.join("inside")).is_err());
+
+        app.save_project(SaveTier::Manual).expect("save back");
+
+        let sound = rig.join(pieces::sound_file(ids[1]));
+        assert!(pieces::is_tombstone(&std::fs::read(&sound).unwrap()));
+    });
 }
 
 #[test]
@@ -474,13 +495,78 @@ fn a_revert_that_fails_half_way_leaves_no_stale_write_cache() {
         std::fs::write(&blocked, b"in the way").unwrap();
         assert!(app.revert_to(&chosen).is_err());
         std::fs::remove_file(&blocked).unwrap();
+        app.delete_tracks(&[ids[2]], false);
         app.save_project(SaveTier::Manual).expect("save after");
-        for id in &ids {
+        for id in &ids[..2] {
             assert!(
                 rig.join(pieces::sound_file(*id)).is_file(),
                 "{id} was rewritten"
             );
         }
+        let sound = rig.join(pieces::sound_file(ids[2]));
+        assert!(
+            pieces::is_tombstone(&std::fs::read(&sound).unwrap()),
+            "a delete after the failed revert is still tombstoned"
+        );
+    });
+}
+
+#[test]
+fn a_crash_between_the_notes_and_the_clip_piece_is_reported() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("notes_torn");
+        let mut app = new_app();
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let clip = app.create_midi_clip(Some(synth));
+        app.create_midi_instance(synth, clip, 0.0);
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        // The new notes landed; the clip piece naming their hash did not.
+        let notes = rig.join(pieces::clip_notes_file(clip));
+        let mut bytes = std::fs::read(&notes).unwrap();
+        bytes.push(0);
+        std::fs::write(&notes, bytes).unwrap();
+
+        let mut reopened = new_app();
+        reopened.open_project(rig.to_path_buf()).expect("opens");
+
+        let status = reopened.status.text().unwrap_or_default().to_string();
+        assert!(status.contains("interrupted"), "{status}");
+        assert!(status.contains(&format!("{clip}.mid")), "{status}");
+    });
+}
+
+#[test]
+fn the_marker_covers_the_note_files() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("marker_notes");
+        let mut app = new_app();
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let clip = app.create_midi_clip(Some(synth));
+        app.create_midi_instance(synth, clip, 0.0);
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        // The next save changes only the notes file, and fails right after writing it: the
+        // piece naming its hash cannot be written because a folder stands in its place.
+        app.midi_library[0]
+            .notes_mut()
+            .push(crate::midi_clip::MidiNote {
+                id: 1,
+                note: 60,
+                start_beat: 0.0,
+                length_beats: 1.0,
+                velocity: 90,
+                release_velocity: 64,
+                expressions: Vec::new(),
+            });
+        let piece = rig.join(pieces::clip_file(clip));
+        std::fs::remove_file(&piece).unwrap();
+        std::fs::create_dir(&piece).unwrap();
+
+        assert!(app.save_project(SaveTier::Manual).is_err());
+
+        assert!(
+            rig.join(pieces::SAVING_MARKER).exists(),
+            "the save was torn"
+        );
     });
 }
 
