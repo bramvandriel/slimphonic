@@ -913,33 +913,59 @@ fn state_manifest<'a>(
         .collect()
 }
 
-/// Every state file of the song in `dir`, relative to it and sorted, found on disk in the
-/// Master's and the tracks' folders.
-pub fn state_files_in(dir: &Path) -> Vec<PathBuf> {
+/// The state files in the Master's and the tracks' folders of `dir`, relative to it and sorted.
+/// Only real folders (the Master's, `tracks/<id>`) and regular files count: a link is skipped
+/// with a warning, so a sweep never reaches outside the song through one.
+pub fn swept_state_files(dir: &Path, warnings: &mut LoadWarnings) -> Vec<PathBuf> {
     let mut folders = vec![PathBuf::from(MASTER_FOLDER)];
     folders.extend(
-        std::fs::read_dir(dir.join("tracks"))
+        entries(&dir.join("tracks"), warnings)
             .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| Path::new("tracks").join(e.file_name())),
+            .filter(|name| is_id(name))
+            .map(|name| Path::new("tracks").join(name)),
     );
-    let mut files: Vec<PathBuf> = folders
-        .iter()
-        .flat_map(|folder| {
-            std::fs::read_dir(dir.join(folder))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| folder.join(e.file_name()))
-        })
-        .filter(|f| {
-            f.to_str()
-                .is_some_and(|f| f.rsplit('/').next().is_some_and(is_state_file_name))
-        })
-        .collect();
+    let mut files = Vec::new();
+    for folder in folders {
+        for name in entries(&dir.join(&folder), warnings) {
+            if is_state_file_name(&name) && is_real(&dir.join(&folder).join(&name), false, warnings)
+            {
+                files.push(folder.join(name));
+            }
+        }
+    }
     files.sort();
     files
+}
+
+/// `swept_state_files` for the tests that look at what a save left.
+#[cfg(test)]
+pub fn state_files_in(dir: &Path) -> Vec<PathBuf> {
+    swept_state_files(dir, &mut LoadWarnings::default())
+}
+
+/// The state files (relative to the song) the live Sound and Master pieces name, and the
+/// folders of every Sound the session knows, a deleted one included: the folders a sweep may
+/// clear. A track the session did not load keeps its folder.
+pub fn state_in_use(
+    pieces: &Pieces,
+) -> (
+    std::collections::HashSet<PathBuf>,
+    std::collections::HashSet<String>,
+) {
+    let live = pieces.sounds.iter().filter(|s| !s.deleted);
+    let named = std::iter::once((MASTER_FOLDER.to_string(), master_manifest(&pieces.master)))
+        .chain(live.map(|s| (sound_folder(s.id), sound_manifest(s))));
+    let in_use = named
+        .flat_map(|(folder, names)| {
+            names
+                .into_keys()
+                .map(move |name| Path::new(&folder).join(name))
+        })
+        .collect();
+    let folders = std::iter::once(MASTER_FOLDER.to_string())
+        .chain(pieces.sounds.iter().map(|s| sound_folder(s.id)))
+        .collect();
+    (in_use, folders)
 }
 
 /// A piece from the bytes of the file `name` (relative to the song folder). Refused with one

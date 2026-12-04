@@ -1328,7 +1328,7 @@ fn an_unreadable_version_keeps_every_state_file() {
         assert!(!junk("a").exists(), "an unnamed state file goes");
 
         let version = app.list_versions().remove(0);
-        std::fs::write(version.path.join("song.json"), b"{").unwrap();
+        std::fs::write(version.path.join(pieces::sound_file(synth)), b"{").unwrap();
         std::fs::write(junk("b"), b"x").unwrap();
         app.save_project(SaveTier::Full).expect("full save");
         assert!(junk("b").exists(), "an unreadable version may name it");
@@ -1426,32 +1426,147 @@ fn a_thousand_edits_leave_a_bounded_file_count() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("thousand_edits");
         let mut app = saved_synth(&rig);
-        let pieces_alone = piece_file_count(rig.path());
         let slots = state_files(rig.path()).len();
         for k in 0..1000 {
             manual_save_with_control(&mut app, 0, (k % 211) as f32 / 211.0);
         }
-        // Versions hold at most 7 opened or manual and 3 timed, each a copy of the pieces; the
-        // song's own state plus one per slot per kept version. The clock is not stepped: the
-        // bound does not depend on which versions the stamps keep.
-        let kept = 10;
-        let bound = pieces_alone * (1 + kept) + slots * (1 + kept);
-        let total = walk_count(rig.path());
-        assert!(total <= bound, "{total} files, bound {bound}");
+        // The song's own state file per slot, and one more per slot for each kept version
+        // (7 opened or manual, 3 timed). The clock is not stepped: the bound does not depend on
+        // which versions the stamps keep. Without the sweep the count would be in the hundreds.
+        let bound = slots * (1 + 10);
+        let states = state_files(rig.path()).len();
+        assert!(states <= bound, "{states} state files, bound {bound}");
+        assert!(piece_file_count(rig.path()) < 40);
     });
 }
 
-/// Every file under `dir`, versions included.
-fn walk_count(dir: &Path) -> usize {
-    std::fs::read_dir(dir)
-        .unwrap()
-        .flatten()
-        .map(|e| {
-            if e.path().is_dir() {
-                walk_count(&e.path())
-            } else {
-                1
-            }
-        })
-        .sum()
+#[test]
+fn a_track_deleted_while_playing_and_undone_keeps_its_state_through_a_prune() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("deleted_undone");
+        let mut app = saved_lone_synth(&rig);
+        let synth = app
+            .tracks
+            .iter()
+            .find(|t| matches!(t.slot, crate::InstrumentSlot::Plugin(_)))
+            .unwrap()
+            .id;
+        let files = state_files(rig.path());
+        // While playing the autosave is the Model tier: it tombstones, and names the old files.
+        app.delete_tracks(&[synth], false);
+        app.save_project(SaveTier::Model).expect("model save");
+        // Every version that named the file is pruned.
+        std::fs::remove_dir_all(rig.join("versions")).unwrap();
+        app.undo();
+        app.save_project(SaveTier::Model).expect("model save");
+        assert!(files.iter().all(|f| rig.join(f).is_file()), "{files:?}");
+        let mut reopened = new_app();
+        reopened.open_project(rig.to_path_buf()).expect("reopens");
+        assert_eq!(sound_manifest_on_disk(rig.path(), synth).len(), files.len());
+        app.save_project(SaveTier::Full).expect("full save");
+        assert!(files.iter().all(|f| rig.join(f).is_file()), "{files:?}");
+    });
+}
+
+#[test]
+fn a_linked_track_folder_is_never_swept() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("linked_folder");
+        let outside = TestDir::new("linked_folder_outside");
+        let mut app = saved_lone_synth(&rig);
+        let name = format!("{}.clapstate", pieces::sha256_hex(b"outside"));
+        std::fs::write(outside.join(&name), b"x").unwrap();
+        std::os::unix::fs::symlink(outside.path(), rig.join("tracks/7")).unwrap();
+        std::fs::remove_dir_all(rig.join("versions")).unwrap();
+        app.save_project(SaveTier::Full).expect("full save");
+        assert!(outside.join(&name).is_file());
+    });
+}
+
+#[test]
+fn a_track_whose_sound_piece_is_a_link_keeps_its_state_files() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("linked_piece");
+        let outside = TestDir::new("linked_piece_outside");
+        let app = saved_lone_synth(&rig);
+        let synth = app
+            .tracks
+            .iter()
+            .find(|t| matches!(t.slot, crate::InstrumentSlot::Plugin(_)))
+            .unwrap()
+            .id;
+        let files = state_files(rig.path());
+        std::fs::remove_dir_all(rig.join("versions")).unwrap();
+        let piece = rig.join(pieces::sound_file(synth));
+        std::fs::copy(&piece, outside.join("sound.json")).unwrap();
+        std::fs::remove_file(&piece).unwrap();
+        std::os::unix::fs::symlink(outside.join("sound.json"), &piece).unwrap();
+        let removed =
+            crate::app_versions::remove_unused_state(rig.path(), &Default::default(), None);
+        assert_eq!(removed, 0);
+        assert!(files.iter().all(|f| rig.join(f).is_file()), "{files:?}");
+    });
+}
+
+#[test]
+fn a_save_that_changes_no_plugin_state_reads_no_version() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("no_version_read");
+        let mut app = saved_synth(&rig);
+        app.save_project(SaveTier::Manual).expect("manual save");
+        let reads = || crate::app_versions::PIECE_READS.with(|r| r.get());
+        let before = reads();
+        app.tempo_bpm = 111.0;
+        app.save_project(SaveTier::Full).expect("full save");
+        assert_eq!(
+            reads(),
+            before,
+            "nothing unnamed: no piece of any version was read"
+        );
+        set_first_control(&app, 0, 0.9);
+        app.save_project(SaveTier::Full).expect("full save");
+        assert!(
+            reads() > before,
+            "an old state file is checked against the versions"
+        );
+    });
+}
+
+#[test]
+fn save_as_keeps_the_old_folder_when_a_version_cannot_be_read() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("save_as_unreadable");
+        let mut app = new_app();
+        app.add_track(InstrumentKind::TriadicSynth);
+        app.save_project(SaveTier::Full).unwrap();
+        let hidden = app.save.home.dir().to_path_buf();
+        let version = app
+            .write_version_unpruned(crate::app_versions::VersionWhy::Timed, "20260101-100000")
+            .unwrap();
+        std::fs::write(version.join(pieces::sound_file(0)), b"{").unwrap();
+        app.save_project_as(rig.join("saved")).expect("saved");
+        assert!(hidden.join("versions").is_dir(), "the old folder stays");
+        let status = app.status.text().unwrap_or_default().to_string();
+        assert!(status.contains(&hidden.display().to_string()), "{status}");
+    });
+}
+
+#[test]
+fn save_as_keeps_the_old_folder_when_a_state_copy_fails() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("save_as_copy_fails");
+        let mut app = new_app();
+        app.add_track(InstrumentKind::TriadicSynth);
+        app.save_project(SaveTier::Full).unwrap();
+        let hidden = app.save.home.dir().to_path_buf();
+        let kept = state_files(&hidden);
+        app.write_version_unpruned(crate::app_versions::VersionWhy::Timed, "20260101-100000")
+            .unwrap();
+        // The new folder has a directory where the state file should land.
+        let home = rig.join("saved");
+        std::fs::create_dir_all(home.join(&kept[0])).unwrap();
+        app.save.home = crate::app_state::ProjectHome::Saved(home);
+        assert!(app.move_versions(&hidden).is_err());
+        assert!(hidden.join(&kept[0]).is_file());
+    });
 }

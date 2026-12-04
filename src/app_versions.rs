@@ -8,7 +8,7 @@
 use crate::app_state::SaveTier;
 use crate::load_safety::LoadWarnings;
 use crate::platform::fs::{copy_atomic, write_atomic, Durability};
-use crate::project::pieces::{self, is_project_dir, SONG_FILE};
+use crate::project::pieces::{self, is_project_dir, PieceName, SONG_FILE};
 use crate::SlimphonicApp;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -107,13 +107,9 @@ fn prune(dir: &Path) {
         .into_iter()
         .filter_map(|v| v.path.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect();
-    let dropped = names_to_prune(&names);
-    for name in &dropped {
+    // The state files only a dropped version named go with the next Full or Manual save.
+    for name in names_to_prune(&names) {
         let _ = std::fs::remove_dir_all(root.join(name));
-    }
-    // What only a dropped version named may go now.
-    if !dropped.is_empty() {
-        remove_unused_state(dir);
     }
 }
 
@@ -235,17 +231,24 @@ fn is_state_file(file: &Path) -> bool {
         .is_some_and(pieces::is_state_file_name)
 }
 
-/// The state files the live pieces of the project-shaped `folder` (the song, a version, an
-/// unsaved project) name, relative to the song folder; a deleted track's or clip's piece names
-/// none. `Err` when a piece cannot be read, so the caller keeps everything.
+/// The state files the live Sound and Master pieces of the project-shaped `folder` (the song, a
+/// version, an unsaved project) name, relative to the song folder; a deleted track's piece names
+/// none. `Err` when a piece cannot be read or a link was met, so the caller keeps everything.
 fn state_files_named_in(folder: &Path) -> Result<HashSet<PathBuf>, ()> {
+    #[cfg(test)]
+    PIECE_READS.with(|reads| reads.set(reads.get() + 1));
+    let mut warnings = LoadWarnings::default();
     let mut named = HashSet::new();
-    for file in piece_files(folder) {
-        let bytes = std::fs::read(folder.join(&file)).map_err(|_| ())?;
-        if file.extension().is_none_or(|e| e != "json") || pieces::is_tombstone(&bytes) {
+    for name in pieces::piece_names(folder, &mut warnings) {
+        if !matches!(name, PieceName::Sound(_) | PieceName::Master) {
             continue;
         }
+        let file = PathBuf::from(name.file());
+        let bytes = pieces::read_piece(&folder.join(&file), &mut warnings).ok_or(())?;
         let json = serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|_| ())?;
+        if json.pointer("/piece/deleted").and_then(|d| d.as_bool()) == Some(true) {
+            continue;
+        }
         let keys = json.get("manifest").and_then(|m| m.as_object());
         named.extend(
             keys.into_iter()
@@ -254,33 +257,70 @@ fn state_files_named_in(folder: &Path) -> Result<HashSet<PathBuf>, ()> {
                 .map(|name| file.with_file_name(name)),
         );
     }
-    Ok(named)
-}
-
-/// The state files any version under `<dir>/versions` names, relative to the song folder.
-fn state_files_versions_name(dir: &Path) -> Result<HashSet<PathBuf>, ()> {
-    let mut named = HashSet::new();
-    for version in list_dir(&dir.join(VERSIONS_DIR)) {
-        named.extend(state_files_named_in(&version.path)?);
+    if warnings.into_list().is_empty() {
+        Ok(named)
+    } else {
+        Err(())
     }
-    Ok(named)
 }
 
-/// Deletes the state files in Master's and the tracks' folders that neither the song's pieces
-/// nor any version names: a replaced plugin's or a changed state's old file, a deleted track's.
-/// An unreadable piece or version keeps them all. A state file is content-named and written
-/// again when a save needs it, so only a version's plugin state is at risk, and a version names
-/// its files. Returns the count.
-pub(crate) fn remove_unused_state(dir: &Path) -> usize {
-    let (Ok(mut kept), Ok(by_versions)) =
-        (state_files_named_in(dir), state_files_versions_name(dir))
-    else {
-        return 0;
-    };
-    kept.extend(by_versions);
-    pieces::state_files_in(dir)
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read a folder's pieces for the state files they name.
+    pub(crate) static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the Sound piece in the track folder `folder` is a tombstone.
+fn is_tombstoned(folder: &Path) -> bool {
+    pieces::read_piece(&folder.join("sound.json"), &mut LoadWarnings::default())
+        .is_some_and(|bytes| pieces::is_tombstone(&bytes))
+}
+
+/// Deletes the state files in the Master's and the tracks' folders (`folders`, and any whose
+/// Sound piece is a tombstone; `None` is every real one) that are not in `in_use` and that no
+/// version names: a replaced plugin's or a
+/// changed state's old file, a deleted track's. Only a Full or Manual save, where every live
+/// slot's file was just written, and a Revert may call it: the Model tier names files it did
+/// not write. An unreadable piece or version, or a link met, keeps them all; nothing is read
+/// when no state file is left unnamed, and the versions are read one at a time until each
+/// candidate is named. A state file is content-named and written again when a save needs it,
+/// so only a version's plugin state is at risk, and a version names its files. Returns the count.
+pub(crate) fn remove_unused_state(
+    dir: &Path,
+    in_use: &HashSet<PathBuf>,
+    folders: Option<&HashSet<String>>,
+) -> usize {
+    let mut warnings = LoadWarnings::default();
+    let mut candidates: Vec<PathBuf> = pieces::swept_state_files(dir, &mut warnings)
         .into_iter()
-        .filter(|file| !kept.contains(file) && std::fs::remove_file(dir.join(file)).is_ok())
+        .filter(|file| !in_use.contains(file))
+        .filter(|file| {
+            folders.is_none_or(|folders| {
+                let folder = file.parent().and_then(|p| p.to_str()).unwrap_or_default();
+                folders.contains(folder) || is_tombstoned(&dir.join(folder))
+            })
+        })
+        .collect();
+    if candidates.is_empty() {
+        return 0;
+    }
+    // A link in the song's folders: what the pieces beyond it name is unknown.
+    pieces::piece_names(dir, &mut warnings);
+    if !warnings.into_list().is_empty() {
+        return 0;
+    }
+    for version in list_dir(&dir.join(VERSIONS_DIR)) {
+        let Ok(named) = state_files_named_in(&version.path) else {
+            return 0;
+        };
+        candidates.retain(|file| !named.contains(file));
+        if candidates.is_empty() {
+            return 0;
+        }
+    }
+    candidates
+        .into_iter()
+        .filter(|file| std::fs::remove_file(dir.join(file)).is_ok())
         .count()
 }
 
@@ -403,26 +443,28 @@ impl SlimphonicApp {
     }
 
     /// Moves the versions of a hidden folder into the folder Save As made its home, with the
-    /// state files only they name (the save copied the song's own).
-    pub(crate) fn move_versions(&self, from: &Path) {
+    /// state files only they name (the save copied the song's own). `Err` names what could not
+    /// come along; nothing is moved then, and the caller keeps `from`.
+    pub(crate) fn move_versions(&self, from: &Path) -> Result<(), String> {
         let source = from.join(VERSIONS_DIR);
         let home = self.save.home.dir();
         let target = home.join(VERSIONS_DIR);
-        if std::fs::create_dir_all(&target).is_err() {
-            return;
-        }
-        for file in state_files_versions_name(from).unwrap_or_default() {
-            let to = home.join(&file);
-            let copied = std::fs::create_dir_all(to.parent().unwrap_or(home))
-                .and_then(|()| copy_atomic(&from.join(&file), &to, Durability::Unsynced));
-            if !to.exists() && copied.is_err() {
-                eprintln!("[versions] {} was not brought along", file.display());
+        std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        for version in list_dir(&source) {
+            let named = state_files_named_in(&version.path)
+                .map_err(|()| format!("version {} could not be read", version.label()))?;
+            for file in named.iter().filter(|f| from.join(f).is_file()) {
+                let to = home.join(file);
+                std::fs::create_dir_all(to.parent().unwrap_or(home))
+                    .and_then(|()| copy_atomic(&from.join(file), &to, Durability::Unsynced))
+                    .map_err(|e| format!("{}: {e}", file.display()))?;
             }
         }
         for entry in std::fs::read_dir(&source).into_iter().flatten().flatten() {
             let _ = std::fs::rename(entry.path(), target.join(entry.file_name()));
         }
         prune(self.save.home.dir());
+        Ok(())
     }
 
     /// File > Revert to...: refuses a version that cannot be read, else keeps the current state as
@@ -466,7 +508,9 @@ impl SlimphonicApp {
         }
         prune(&dir);
         // The pieces now name the version's state files, which the saves since kept.
-        remove_unused_state(&dir);
+        if let Ok(in_use) = state_files_named_in(&dir) {
+            remove_unused_state(&dir, &in_use, None);
+        }
         self.open_project(dir)?;
         match missing.first() {
             Some(first) => self.status.warn(format!(

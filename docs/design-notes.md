@@ -3501,7 +3501,7 @@ state files of tombstoned pieces.
 - **20261204. Collaboration B7a: a version names its state files** (`plans/20261204.B7.Facts.md`).
   A version copies the pieces and `.mid` files only (`app_versions::piece_files`); the content-named
   state files stay in the song folder and `remove_unused_state` deletes one only when neither the
-  song's pieces nor any version names it (also after a prune and a Revert; an unreadable version
+  song's pieces nor any version names it (after a Manual or Full save and a Revert; an unreadable version
   keeps all). Revert copies no state file; Save As brings along the ones only versions name.
   Not built (stage C): writer ids in state names, the seven-day sample rule, kept versions, 60-day
   pruning.

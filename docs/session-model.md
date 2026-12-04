@@ -2194,9 +2194,8 @@ crashed take is readable up to the last flush.
 `app_versions.rs`: the folder keeps `versions/<yyyymmdd-hhmmss>-opened|manual|timed/`, each a
 copy of the pieces and the `.mid` note files (`piece_files`), never media and never a state file: a version
 names the write-once, content-named state files through its pieces' manifests and they stay in the
-song folder while any version names them (`remove_unused_state`, run after every Manual and Full
-save, after a prune that dropped a version and after a Revert; an unreadable piece or version keeps
-every state file; a deleted track's state files go by the same rule). `save_project` writes the
+song folder while any version names them (`remove_unused_state`, run only after a Manual or Full save, whose in-memory manifests are what is in use, and at the end of a Revert, never after a prune or a Model write; it reads nothing when no state file is unnamed, then the versions one at a time; an unreadable piece or version or a link keeps
+every state file; a deleted track's state files go by the same rule). Save As moves an unsaved song's versions with the state files they name, and keeps the hidden folder (Status warning) when one cannot come along. `save_project` writes the
 `-opened` one before the session's first write of any tier (`AutosaveState::versioned_open`,
 cleared by New and Open; nothing is written while the folder has no `project.json`), a `-manual`
 one after each Manual save, and a `-timed` one after a Full or Model write once 15 minutes of

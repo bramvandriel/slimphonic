@@ -839,9 +839,17 @@ impl SlimphonicApp {
                 // Undo steps name files in the folder that goes now.
                 self.undo.undo_stack.clear();
                 self.undo.redo_stack.clear();
-                self.move_versions(&old);
-                project::pieces::forget_machine(&old, previous_id);
-                let _ = std::fs::remove_dir_all(old);
+                // The hidden folder still holds what a version needs when it cannot come along.
+                match self.move_versions(&old) {
+                    Ok(()) => {
+                        project::pieces::forget_machine(&old, previous_id);
+                        let _ = std::fs::remove_dir_all(old);
+                    }
+                    Err(e) => self.status.warn(format!(
+                        "Saved, but the old versions stay in {}: {e}",
+                        old.display()
+                    )),
+                }
             }
             (Err(_), _) => {
                 if let Some(existed) = fresh_folder {
@@ -2983,7 +2991,8 @@ impl SlimphonicApp {
         // Only after the Song names the new files; the Model tier names files it did not
         // write, so it cannot tell which are unused.
         if w.tier != SaveTier::Model {
-            crate::app_versions::remove_unused_state(&dir);
+            let (in_use, folders) = project::pieces::state_in_use(&pieces);
+            crate::app_versions::remove_unused_state(&dir, &in_use, Some(&folders));
         }
         if is_users_save {
             let _ = crate::settings::remember_recent_project(&dir);
