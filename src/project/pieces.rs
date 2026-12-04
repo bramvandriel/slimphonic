@@ -39,6 +39,66 @@ pub fn is_project_dir(dir: &Path) -> bool {
     dir.join(SONG_FILE).is_file()
 }
 
+/// The extension of a project folder (`song.slimphonic/`). A naming rule of Save As and of how
+/// names are shown, never a load check: `is_project_dir` accepts a folder with any name.
+pub const PROJECT_SUFFIX: &str = ".slimphonic";
+
+/// `name` without the project extension, as many times as the user typed it; a name that is
+/// nothing but the extension stays as it is.
+fn without_extension(name: &str) -> &str {
+    let mut rest = name.trim();
+    while let Some(at) = rest.len().checked_sub(PROJECT_SUFFIX.len()) {
+        if at == 0 || !rest.is_char_boundary(at) || !rest[at..].eq_ignore_ascii_case(PROJECT_SUFFIX)
+        {
+            break;
+        }
+        rest = rest[..at].trim_end();
+    }
+    rest
+}
+
+/// The folder name Save As gives a song called `name`: a safe file name plus the project
+/// extension, never doubled when the user typed it.
+pub fn project_folder_name(name: &str) -> String {
+    format!(
+        "{}{PROJECT_SUFFIX}",
+        crate::names::file_stem(without_extension(name))
+    )
+}
+
+/// The name a project folder's own name stands for: without the extension.
+pub fn shown_project_name(folder_name: &str) -> &str {
+    without_extension(folder_name)
+}
+
+/// `shown_project_name` of a folder's path (the whole path when it has no name).
+pub fn shown_folder_name(dir: &Path) -> String {
+    dir.file_name().map_or_else(
+        || dir.display().to_string(),
+        |n| shown_project_name(&n.to_string_lossy()).to_string(),
+    )
+}
+
+/// Why Save As may not write the project into `dir`, decided before anything is written: a
+/// file of that name is there, or a folder that is not empty (unless it is this project's own).
+pub fn save_as_refusal(dir: &Path, is_current: bool) -> Option<String> {
+    let name = dir.file_name().map_or_else(
+        || dir.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    if dir.exists() && !dir.is_dir() {
+        return Some(format!(
+            "A file named \"{name}\" is already there — choose another name."
+        ));
+    }
+    let filled = std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some());
+    (!is_current && filled).then(|| {
+        format!(
+            "A folder named \"{name}\" is already there and is not empty — choose another name."
+        )
+    })
+}
+
 /// A song, or a folder an older Slimphonic made (which opening answers with its one message):
 /// what the Open picker and the Recent list accept.
 pub fn looks_like_a_song(dir: &Path) -> bool {

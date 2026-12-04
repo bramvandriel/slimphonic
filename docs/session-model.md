@@ -1771,6 +1771,13 @@ is tombstoned when it leaves; a piece that never joined (damaged, half arrived) 
 touched. Every file is written atomically and the Song piece last, so a torn save still opens; a clip's `.mid` whose hash differs from its piece's manifest gives one warning at the next open (no interrupted-save marker). A version that finds a file a live piece's manifest names missing keeps itself and says so in the Status bar. Clean Up and the version scans skip tombstoned pieces. A folder holding only an old `project.json` is
 refused ("made by an older Slimphonic: this version cannot read it") and left untouched (the Open picker and Recent list accept such a folder, `pieces::looks_like_a_song`, so the message shows). The
 project id (`SaveState::project_id`) is kept by Save and new for a Save As into another folder.
+A project folder is named `<song>.slimphonic`: the naming rule lives beside `is_project_dir`
+(`pieces::project_folder_name` adds the suffix to a safe file name, never twice; `shown_project_name` /
+`shown_folder_name` take it off, and every place that shows a folder's name goes through them: the Recent
+list, `project_label`, the Open and Save As rows, Status lines, the name Save As gives the song).
+The suffix is never a load check: any folder `is_project_dir` accepts opens, with or without it.
+`pieces::save_as_refusal` decides before anything is written (a file of the name, or a folder that is
+not empty unless it is the project's own); Save As onto an existing project's name is therefore refused.
 Besides the pieces: `samples/` (WAVs the project uses, copied in on save if not already
 there, the files a plugin's state names included: `plugin_files.rs`) +
 the plugin states and `.mid` files above (a `.mid` carries a tempo and a time-signature meta event). A file a

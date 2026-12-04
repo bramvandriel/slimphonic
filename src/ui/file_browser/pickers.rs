@@ -289,12 +289,11 @@ pub(crate) enum FolderPick {
 /// shown, the in-progress new-folder name, whether the picker is even
 /// open) and decides what a `Confirmed` pick means.
 ///
-/// `entry_suffix` is the one deliberate escape hatch, for a caller-
-/// specific annotation next to a subfolder's own name — the New/Open
-/// picker's own "(project)" marker on a folder that already has a
-/// `project.json`, which this shared widget has no business knowing
-/// about by itself (that's a project-browser concept, not a generic
-/// folder-browsing one). Callers with nothing to add just pass `|_| None`.
+/// `entry_label` is the one deliberate escape hatch: it turns a subfolder's own name into the
+/// row's text — the New/Open picker's "(project)" marker on a song folder and the song's name
+/// without its extension, which this shared widget has no business knowing about (that's a
+/// project-browser concept, not a generic folder-browsing one). Callers with nothing to
+/// change pass `|_, name| name`.
 ///
 /// `pickable` marks folders that are chosen as a whole rather than
 /// browsed into (a project, for Open): like a file in a file dialog, a
@@ -310,7 +309,7 @@ pub(crate) fn draw_folder_browser(
     dir: &Path,
     scroll_id: impl std::hash::Hash,
     new_folder_name: &mut String,
-    entry_suffix: impl Fn(&Path) -> Option<String>,
+    entry_label: impl Fn(&Path, String) -> String,
     pickable: impl Fn(&Path) -> bool,
     selected: Option<&Path>,
     confirm_label: &str,
@@ -347,10 +346,7 @@ pub(crate) fn draw_folder_browser(
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    let label = match entry_suffix(&d) {
-                        Some(suffix) => format!("{name}  {suffix}"),
-                        None => name,
-                    };
+                    let label = entry_label(&d, name);
                     let folder_row = |ui: &mut egui::Ui, is_selected: bool| {
                         selectable_row(ui, is_selected, true, |ui| {
                             icon_label(ui, icons::PaintedIcon::Folder, &label, egui::Sense::click())

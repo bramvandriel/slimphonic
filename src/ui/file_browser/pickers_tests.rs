@@ -32,7 +32,7 @@ fn a_pickable_folder_selects_on_click_and_confirms_on_double_click() {
                     &root,
                     "pick_test",
                     &mut name,
-                    |_| None,
+                    |_, name| name,
                     |d| d.join("song.json").is_file(),
                     None,
                     "Open",

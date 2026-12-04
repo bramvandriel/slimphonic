@@ -782,8 +782,9 @@ impl SlimphonicApp {
 
     /// Saves everything currently open into `dir` and makes it this
     /// project's folder -- nothing is cleared (unlike `reset_to_blank_project`).
-    /// Refuses a folder that has anything in it (unless it is this project's own), so a
-    /// Save As can never overwrite or mix with another project. `Ok` as for `save_project`.
+    /// Refuses a folder that has anything in it (unless it is this project's own) and a file
+    /// of that name (`pieces::save_as_refusal`), so a Save As can never overwrite or mix with
+    /// another project. `Ok` as for `save_project`.
     pub(crate) fn save_project_as(&mut self, dir: PathBuf) -> Result<Option<String>, String> {
         if let Some(reason) = self.recording_blocks_reason() {
             return Err(reason.to_string());
@@ -799,18 +800,12 @@ impl SlimphonicApp {
             .flatten();
         let attempt_dir = dir.clone();
         let leaving = (!is_current).then(|| self.save.home.dir().to_path_buf());
-        if !is_current && std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some())
-        {
-            return Err(format!(
-                "{} is not empty — choose an empty folder.",
-                dir.display()
-            ));
+        if let Some(reason) = project::pieces::save_as_refusal(&dir, is_current) {
+            return Err(reason);
         }
         let previous_name = std::mem::replace(
             &mut self.project_name,
-            dir.file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "Untitled Project".to_string()),
+            project::pieces::shown_folder_name(&dir),
         );
         // A copy in another folder is another song, with its own id.
         let previous_id = self.save.project_id;

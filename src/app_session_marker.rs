@@ -20,10 +20,7 @@ pub(crate) fn remove_own_marker() {
 
 /// The name a Status line gives a project folder: a hidden one is "Unsaved <date time>".
 fn project_label(dir: &Path) -> String {
-    let name = dir.file_name().map_or_else(
-        || dir.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    );
+    let name = crate::project::pieces::shown_folder_name(dir);
     if crate::settings::is_unsaved_dir(dir) {
         crate::settings::unsaved_label(&name)
     } else {

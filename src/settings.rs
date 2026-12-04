@@ -1585,10 +1585,7 @@ fn recent_with_orphans() -> Vec<RecentProject> {
         .into_iter()
         .map(|p| {
             let path = PathBuf::from(p);
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| path.display().to_string());
+            let name = crate::project::pieces::shown_folder_name(&path);
             let last_saved = crate::project::pieces::last_saved(&path);
             RecentProject {
                 path,

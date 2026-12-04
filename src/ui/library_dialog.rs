@@ -105,7 +105,7 @@ impl LibraryDialog {
             &self.browsing,
             ("library_dialog_folder_browser", noun),
             &mut self.new_folder_name,
-            |_| None,
+            |_, name| name,
             |_| false,
             None,
             "Use This Folder",

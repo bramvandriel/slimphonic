@@ -80,6 +80,9 @@ pub(crate) struct FolderPicker {
     selected: Option<PathBuf>,
     /// Save As only: the Samples row's choice, starting as the project's own.
     samples: crate::project::SamplesChoice,
+    /// Save As only: the song's name, which the app turns into `<name>.slimphonic` inside
+    /// `current_dir`. Not the browser's "New folder" field, which makes an ordinary folder.
+    song_name: String,
 }
 
 impl FolderPicker {
@@ -89,6 +92,7 @@ impl FolderPicker {
         mode: PickerMode,
         project_dir: Option<&std::path::Path>,
         samples: crate::project::SamplesChoice,
+        song_name: &str,
     ) -> Self {
         let current_dir = project_dir
             .and_then(|d| d.parent())
@@ -101,6 +105,7 @@ impl FolderPicker {
             new_folder_name: String::new(),
             selected: None,
             samples,
+            song_name: song_name.to_string(),
         }
     }
 }
@@ -119,6 +124,7 @@ impl FolderPicker {
             new_folder_name: String::new(),
             selected: None,
             samples: Default::default(),
+            song_name: String::new(),
         }
     }
 }
@@ -659,6 +665,7 @@ impl SlimphonicApp {
             PickerMode::Open,
             self.save.home.saved(),
             self.save.samples,
+            "",
         ));
     }
 
@@ -691,6 +698,7 @@ impl SlimphonicApp {
             PickerMode::SaveAs,
             self.save.home.saved(),
             self.save.samples,
+            &self.project_name,
         ));
     }
 
@@ -1830,21 +1838,23 @@ impl SlimphonicApp {
         let mode = picker.mode;
         let title = match mode {
             PickerMode::Open => "Open Project",
-            PickerMode::SaveAs => "Save Project As — Choose an Empty Folder",
+            PickerMode::SaveAs => "Save Project As",
             PickerMode::ExportFolder => "Export — Choose a Folder",
         };
-        // Open acts on the highlighted project, else on the folder being
-        // shown (if that's a project itself); New/Save As on the shown
-        // folder, which must not already hold a project.
+        // Open acts on the highlighted project, else on the folder being shown (if that's a
+        // project itself); Save As on the song's name inside the shown folder; Export on the
+        // shown folder.
         let target = picker
             .selected
             .clone()
             .unwrap_or_else(|| picker.current_dir.clone());
-        let target_name = target
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
+        let target_name = crate::project::pieces::shown_folder_name(&target);
         let target_is_project = crate::project::pieces::looks_like_a_song(&target);
+        let song_name = picker.song_name.trim().to_string();
+        let save_dir = picker
+            .current_dir
+            .join(crate::project::pieces::project_folder_name(&song_name));
+        let is_current = self.save.home.saved() == Some(save_dir.as_path());
         let (confirm_label, confirm_enabled, hint) = match mode {
             PickerMode::Open if target_is_project => {
                 (format!("Open \"{target_name}\""), true, None)
@@ -1852,14 +1862,26 @@ impl SlimphonicApp {
             PickerMode::Open => (
                 "Open".to_string(),
                 false,
-                Some("Click a folder marked (project) to select it, double-click to open it."),
+                Some(
+                    "Click a folder marked (project) to select it, double-click to open it."
+                        .to_string(),
+                ),
             ),
-            PickerMode::SaveAs if target_is_project => (
-                "Use This Folder".to_string(),
-                false,
-                Some("This folder already holds a project — pick or create an empty one."),
-            ),
-            PickerMode::SaveAs => (format!("Save Into \"{target_name}\""), true, None),
+            PickerMode::SaveAs => {
+                let label = format!("Save \"{song_name}\"");
+                if song_name.is_empty() {
+                    (label, false, Some("Give the song a name.".to_string()))
+                } else if crate::project::pieces::looks_like_a_song(&picker.current_dir) {
+                    (
+                        label,
+                        false,
+                        Some("This folder is a project — choose a place outside it.".to_string()),
+                    )
+                } else {
+                    let refusal = crate::project::pieces::save_as_refusal(&save_dir, is_current);
+                    (label, refusal.is_none(), refusal)
+                }
+            }
             PickerMode::ExportFolder => (format!("Export Into \"{target_name}\""), true, None),
         };
         let viewport_id = egui::ViewportId::from_hash_of("folder_picker");
@@ -1880,6 +1902,10 @@ impl SlimphonicApp {
         let outcome = dialog_viewport(ctx, viewport_id, builder, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
                 if mode == PickerMode::SaveAs {
+                    // Enter in the name field saves, as the button does.
+                    if draw_song_name_row(ui, &mut picker.song_name) && confirm_enabled {
+                        action = Some(PickerAction::Confirm(picker.current_dir.clone()));
+                    }
                     draw_samples_row(ui, &mut picker.samples);
                     ui.separator();
                 }
@@ -1898,10 +1924,17 @@ impl SlimphonicApp {
                     &picker.current_dir,
                     "folder_picker_browser",
                     &mut picker.new_folder_name,
-                    |d| is_project(d).then(|| "(project)".to_string()),
-                    // Only Open picks a project folder as a whole, like a
-                    // file; New/Save As browse into any folder.
-                    |d| mode == PickerMode::Open && is_project(d),
+                    |d, name| {
+                        if is_project(d) {
+                            let shown = crate::project::pieces::shown_project_name(&name);
+                            format!("{shown}  (project)")
+                        } else {
+                            name
+                        }
+                    },
+                    // A project folder is picked as a whole, like a file: by Open to open it,
+                    // and in Save As only so that it is no place to browse into.
+                    |d| mode != PickerMode::ExportFolder && is_project(d),
                     picker.selected.as_deref(),
                     &confirm_label,
                     confirm_enabled,
@@ -1912,12 +1945,27 @@ impl SlimphonicApp {
                         picker.current_dir = d;
                         picker.selected = None;
                     }
-                    FolderPick::Select(d) => picker.selected = Some(d),
-                    FolderPick::Confirmed(d) => action = Some(PickerAction::Confirm(d)),
+                    FolderPick::Select(d) if mode == PickerMode::Open => picker.selected = Some(d),
+                    FolderPick::Select(_) => {}
+                    // The button confirms the shown folder; a double-click on a project row is
+                    // no place to save into.
+                    FolderPick::Confirmed(d) if mode != PickerMode::SaveAs => {
+                        action = Some(PickerAction::Confirm(d));
+                    }
+                    FolderPick::Confirmed(d) if d == picker.current_dir => {
+                        action = Some(PickerAction::Confirm(d));
+                    }
+                    FolderPick::Confirmed(_) => {}
                     FolderPick::Cancel => action = Some(PickerAction::Cancel),
                 }
-                if let Some(hint) = hint {
-                    ui.weak(hint);
+                match (hint, mode) {
+                    (Some(hint), PickerMode::SaveAs) => {
+                        ui.colored_label(theme::palette().status_error, hint);
+                    }
+                    (Some(hint), _) => {
+                        ui.weak(hint);
+                    }
+                    (None, _) => {}
                 }
             });
         });
@@ -1942,7 +1990,7 @@ impl SlimphonicApp {
                         }
                     }
                     PickerMode::SaveAs => {
-                        self.queue_busy_job(BusyJob::SaveAs(dir, samples_picked));
+                        self.queue_busy_job(BusyJob::SaveAs(save_dir, samples_picked));
                     }
                 }
             }
@@ -1953,6 +2001,18 @@ impl SlimphonicApp {
             None => {}
         }
     }
+}
+
+/// Save As's name row: the song's name, with the extension the folder will carry after it.
+/// True when Enter was pressed in the field.
+fn draw_song_name_row(ui: &mut egui::Ui, name: &mut String) -> bool {
+    ui.horizontal(|ui| {
+        ui.label("Song name:");
+        let field = crate::ui::widgets::flat_field(ui, |ui| ui.text_edit_singleline(name));
+        ui.weak(crate::project::pieces::PROJECT_SUFFIX);
+        field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+    })
+    .inner
 }
 
 /// Save As's "Samples" row: the two choices as pills, the lit one is the choice.
@@ -2150,6 +2210,9 @@ fn tempo_field_width(ui: &egui::Ui) -> f32 {
     // egui rounds a widget's padding to whole points (`Margin` is an i8).
     text + 2.0 * ui.spacing().button_padding.x.round()
 }
+
+#[cfg(test)]
+mod save_as_picker_tests;
 
 #[cfg(test)]
 mod sync_menu_tests {
@@ -2540,6 +2603,7 @@ impl SlimphonicApp {
                     PickerMode::SaveAs,
                     None,
                     self.save.samples,
+                    &self.project_name,
                 ));
                 self.status
                     .warn("Choose where to save the project, then quit again.");
@@ -2580,10 +2644,7 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn open_project_reporting(&mut self, dir: PathBuf) {
-        let name = dir.file_name().map_or_else(
-            || dir.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
+        let name = crate::project::pieces::shown_folder_name(&dir);
         if self.open_in_another_window(&dir) {
             self.refuse_open_elsewhere(&dir);
             return;

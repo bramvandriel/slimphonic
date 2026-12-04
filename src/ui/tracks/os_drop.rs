@@ -78,10 +78,7 @@ impl SlimphonicApp {
             self.status.warn("That project has no folder to open.");
             return;
         };
-        let name = dir.file_name().map_or_else(
-            || dir.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
+        let name = crate::project::pieces::shown_folder_name(dir);
         if let Some(reason) = self.open_blocked_reason() {
             self.status.warn(format!("Not opening {name}: {reason}."));
             return;

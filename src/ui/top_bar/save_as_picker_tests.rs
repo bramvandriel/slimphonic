@@ -1,0 +1,233 @@
+//! Test-only: Save As as a file-like dialog: a song name and a place, the app makes
+//! `<name>.slimphonic` there. Driven through the real picker window and `save_project_as`.
+
+use super::*;
+use crate::project::pieces::is_project_dir;
+use crate::settings::with_temp_config_home;
+use test_tmp::TestDir;
+
+type Texts = Vec<(String, egui::Rect)>;
+
+/// A Save As picker browsing a scratch place, removed on drop.
+struct Rig {
+    app: SlimphonicApp,
+    ctx: egui::Context,
+    place: TestDir,
+}
+
+impl Rig {
+    fn new(song_name: &str) -> Self {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let place = TestDir::new("slimphonic_save_as_picker");
+        app.project_name = song_name.to_string();
+        app.file_save_as();
+        app.folder_picker.as_mut().unwrap().current_dir = place.to_path_buf();
+        let mut rig = Self { app, ctx, place };
+        // An embedded window draws nothing on its first (sizing) frame.
+        rig.frame(Vec::new());
+        rig
+    }
+
+    fn picker(&mut self) -> &mut FolderPicker {
+        self.app.folder_picker.as_mut().expect("the picker is open")
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> Texts {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 1000.0),
+            )),
+            time: Some(self.ctx.input(|i| i.time) + 0.05),
+            events,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        let output = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            app.computer_keys.note_text_field(ctx);
+            app.draw_folder_picker_window(ctx);
+            app.run_busy_jobs(ctx);
+        });
+        let mut texts = Vec::new();
+        fn walk(shape: &egui::Shape, out: &mut Texts) {
+            match shape {
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .for_each(|c| walk(&c.shape, &mut texts));
+        texts
+    }
+
+    fn center_of(&mut self, label: &str) -> egui::Pos2 {
+        let drawn = self.frame(Vec::new());
+        drawn
+            .iter()
+            .find(|(text, _)| text.starts_with(label))
+            .unwrap_or_else(|| panic!("{label} is drawn: {drawn:?}"))
+            .1
+            .center()
+    }
+
+    fn click_at(&mut self, pos: egui::Pos2) {
+        self.frame(vec![egui::Event::PointerMoved(pos)]);
+        self.frame(vec![button(pos, true)]);
+        self.frame(vec![button(pos, false)]);
+        // The busy job a click queued runs at the start of the frame after it.
+        self.frame(Vec::new());
+        self.frame(Vec::new());
+    }
+
+    fn click(&mut self, label: &str) {
+        let at = self.center_of(label);
+        self.click_at(at);
+    }
+
+    fn saved_as(&self, folder: &str) -> bool {
+        self.app.save.home.saved() == Some(self.place.join(folder).as_path())
+    }
+}
+
+fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn enter() -> Vec<egui::Event> {
+    vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: Some(egui::Key::Enter),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]
+}
+
+#[test]
+fn save_as_makes_a_slimphonic_folder_from_a_name_and_a_place() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("Night Drive");
+        // The dialog offers the name and a Save button that names it; the folder is not there.
+        assert!(!rig.place.join("Night Drive.slimphonic").exists());
+        rig.click("Save \"Night Drive\"");
+        assert!(rig.saved_as("Night Drive.slimphonic"));
+        assert!(is_project_dir(&rig.place.join("Night Drive.slimphonic")));
+        assert_eq!(rig.app.project_name, "Night Drive");
+        assert!(rig.app.folder_picker.is_none(), "the dialog closed");
+    });
+}
+
+#[test]
+fn a_typed_suffix_is_not_doubled() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("x");
+        rig.picker().song_name = "Night Drive.slimphonic".to_string();
+        rig.click("Save \"Night Drive.slimphonic\"");
+        assert!(rig.saved_as("Night Drive.slimphonic"));
+        assert!(!rig.place.join("Night Drive.slimphonic.slimphonic").exists());
+        assert_eq!(rig.app.project_name, "Night Drive");
+    });
+}
+
+#[test]
+fn an_unsafe_name_is_made_safe() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("x");
+        rig.picker().song_name = "AC/DC: live?".to_string();
+        rig.click("Save \"AC/DC: live?\"");
+        assert!(rig.saved_as("AC_DC_ live_.slimphonic"));
+    });
+}
+
+#[test]
+fn save_as_refuses_when_a_file_of_that_name_exists() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("Song");
+        let file = rig.place.join("Song.slimphonic");
+        std::fs::write(&file, b"not a folder").unwrap();
+        // The dialog says so and the button does nothing.
+        let drawn = rig.frame(Vec::new());
+        assert!(
+            drawn.iter().any(|(t, _)| t.contains("A file named")),
+            "{drawn:?}"
+        );
+        rig.click("Save \"Song\"");
+        assert!(rig.app.save.home.is_unsaved());
+        assert!(rig.app.folder_picker.is_some(), "the dialog stays open");
+        assert_eq!(std::fs::read(&file).unwrap(), b"not a folder");
+        // The same refusal holds under the dialog.
+        let refused = rig.app.save_project_as(file.clone()).unwrap_err();
+        assert!(refused.contains("A file named"), "{refused}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"not a folder");
+    });
+}
+
+#[test]
+fn save_as_refuses_a_non_empty_folder_of_that_name_and_uses_an_empty_one() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("Song");
+        let folder = rig.place.join("Song.slimphonic");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("photo.jpg"), b"x").unwrap();
+        let drawn = rig.frame(Vec::new());
+        assert!(drawn.iter().any(|(t, _)| t.contains("is not empty")));
+        rig.click("Save \"Song\"");
+        assert!(rig.app.save.home.is_unsaved());
+        assert!(!is_project_dir(&folder));
+        assert!(folder.join("photo.jpg").is_file(), "nothing was touched");
+
+        std::fs::remove_file(folder.join("photo.jpg")).unwrap();
+        rig.click("Save \"Song\"");
+        assert!(rig.saved_as("Song.slimphonic"));
+        assert!(is_project_dir(&folder));
+    });
+}
+
+#[test]
+fn a_project_row_is_not_a_place_to_save_into() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("Other");
+        let mut first = SlimphonicApp::new(rig.ctx.clone(), None, None);
+        let existing = rig.place.join("First.slimphonic");
+        first.save_project_as(existing.clone()).expect("save");
+        // The row shows the name without the extension, with the project mark.
+        let at = rig.center_of("First  (project)");
+        rig.click_at(at);
+        rig.click_at(at);
+        let place = rig.place.to_path_buf();
+        assert_eq!(rig.picker().current_dir, place);
+        assert!(rig.picker().selected.is_none());
+        assert!(
+            rig.app.folder_picker.is_some(),
+            "a double-click saved nothing"
+        );
+        assert!(rig.app.save.home.is_unsaved());
+    });
+}
+
+#[test]
+fn enter_in_the_name_field_saves() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("Typed");
+        let label = rig.center_of("Song name:");
+        rig.click_at(egui::pos2(label.x + 100.0, label.y));
+        assert!(rig.app.computer_keys.text_field_at_frame_start.is_some());
+        rig.frame(enter());
+        rig.frame(Vec::new());
+        rig.frame(Vec::new());
+        assert!(rig.saved_as("Typed.slimphonic"));
+    });
+}

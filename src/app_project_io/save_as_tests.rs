@@ -1859,3 +1859,51 @@ fn a_stranded_take_used_as_an_instrument_sample_and_a_failed_copy_fails_the_save
         });
     }
 }
+
+#[test]
+fn the_project_name_and_the_title_show_no_suffix() {
+    crate::settings::with_temp_config_home(|| {
+        let place = test_tmp::TestDir::new("slimphonic_shown_name");
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let dir = place.join(project::pieces::project_folder_name("Night Drive"));
+        app.save_project_as(dir.clone()).expect("save as");
+        assert_eq!(app.project_name, "Night Drive");
+        assert_eq!(project::pieces::shown_folder_name(&dir), "Night Drive");
+        // The title is built from the project name, so it carries no suffix.
+        assert!(!app.project_name.contains("slimphonic"));
+    });
+}
+
+#[test]
+fn the_recent_list_shows_no_suffix() {
+    crate::settings::with_temp_config_home(|| {
+        let place = test_tmp::TestDir::new("slimphonic_recent_name");
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.save_project_as(place.join("Night Drive.slimphonic"))
+            .expect("save as");
+        let recent = crate::settings::load_recent_projects(None);
+        let entry = recent
+            .iter()
+            .find(|r| r.path.ends_with("Night Drive.slimphonic"))
+            .expect("the saved project is listed");
+        assert_eq!(entry.name, "Night Drive");
+    });
+}
+
+#[test]
+fn a_project_folder_without_the_suffix_still_opens_and_keeps_its_name() {
+    crate::settings::with_temp_config_home(|| {
+        let place = test_tmp::TestDir::new("slimphonic_plain_folder");
+        let plain = place.join("old song");
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.project_name = "Old Song".to_string();
+        app.save_project_as(plain.clone()).expect("save as");
+        // Saving by a plain folder is still possible below the dialog; it names the song
+        // after the folder, as it always did.
+        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        reopened.open_project(plain.clone()).expect("open");
+        assert!(is_project_dir(&plain));
+        assert_eq!(reopened.project_name, "old song");
+        assert_eq!(reopened.save.home.saved(), Some(plain.as_path()));
+    });
+}

@@ -1542,7 +1542,7 @@ fn export_dialog_body(
         &dir,
         "drumkit_export_scroll",
         &mut new_folder,
-        |_| None,
+        |_, name| name,
         |_| false,
         None,
         "Export",

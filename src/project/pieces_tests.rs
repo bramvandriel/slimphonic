@@ -633,3 +633,63 @@ fn the_machine_key_is_the_same_before_and_after_the_folder_exists() {
         assert_eq!(machine_folder(&real.join("song"), 7).unwrap(), before);
     });
 }
+
+#[test]
+fn a_project_folder_name_gets_the_suffix_once() {
+    assert_eq!(project_folder_name("Night Drive"), "Night Drive.slimphonic");
+    assert_eq!(
+        project_folder_name("Night Drive.slimphonic"),
+        "Night Drive.slimphonic"
+    );
+    assert_eq!(
+        project_folder_name("song.slimphonic.slimphonic"),
+        "song.slimphonic"
+    );
+    assert_eq!(project_folder_name("Song.SLIMPHONIC"), "Song.slimphonic");
+}
+
+#[test]
+fn a_project_folder_name_is_safe_whatever_the_name() {
+    assert_eq!(project_folder_name("AC/DC"), "AC_DC.slimphonic");
+    assert_eq!(
+        project_folder_name("Ärger über Öl"),
+        "Ärger über Öl.slimphonic"
+    );
+    assert_eq!(project_folder_name("song."), "song.slimphonic");
+    assert_eq!(project_folder_name("song  "), "song.slimphonic");
+    assert_eq!(project_folder_name(""), "Untitled.slimphonic");
+    assert_eq!(project_folder_name("../x"), "_x.slimphonic");
+}
+
+#[test]
+fn a_shown_project_name_has_no_suffix() {
+    assert_eq!(shown_project_name("song.slimphonic"), "song");
+    assert_eq!(shown_project_name("song.slimphonic.slimphonic"), "song");
+    assert_eq!(shown_project_name("song"), "song");
+    assert_eq!(shown_project_name("Ärger.slimphonic"), "Ärger");
+    // Nothing but the extension is a name of its own.
+    assert_eq!(shown_project_name(".slimphonic"), ".slimphonic");
+    assert_eq!(
+        shown_folder_name(std::path::Path::new("/x/song.slimphonic")),
+        "song"
+    );
+}
+
+#[test]
+fn save_as_refuses_a_file_and_a_filled_folder_but_not_an_empty_one() {
+    let dir = TestDir::new("save_as_refusal");
+    let file = dir.join("a.slimphonic");
+    std::fs::write(&file, b"x").unwrap();
+    assert!(save_as_refusal(&file, false)
+        .unwrap()
+        .contains("A file named"));
+    let folder = dir.join("b.slimphonic");
+    assert_eq!(save_as_refusal(&folder, false), None, "not there yet");
+    std::fs::create_dir(&folder).unwrap();
+    assert_eq!(save_as_refusal(&folder, false), None, "empty");
+    std::fs::write(folder.join("x"), b"x").unwrap();
+    assert!(save_as_refusal(&folder, false)
+        .unwrap()
+        .contains("not empty"));
+    assert_eq!(save_as_refusal(&folder, true), None, "the project's own");
+}
