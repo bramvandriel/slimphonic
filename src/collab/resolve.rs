@@ -60,7 +60,12 @@ pub(crate) struct Model<'a> {
     /// Ids of tracks known to be removed (tombstones).
     pub(crate) removed: &'a [u64],
     /// Names for labels, including those of tracks not in the song yet.
+    // Read by `label`, which the Mixer and the pickers call from step B6a2-3 on.
+    #[allow(dead_code)]
     pub(crate) names: &'a [(u64, String)],
+    /// Edges `(from, to)` that close loops with the others but are never cut or reported:
+    /// take feeds and hardware ropes, which the song computes rather than stores.
+    pub(crate) fixed: &'a [(u64, u64)],
 }
 
 /// A reference in effect, none stored, or one stored and not in effect (see `Resolved::unresolved`).
@@ -127,12 +132,15 @@ pub(crate) struct Resolved {
 }
 
 impl Resolved {
+    /// A track's entry; the readers of B6a2-3 use it (the publisher walks the tracks in order).
+    #[allow(dead_code)]
     pub(crate) fn track(&self, id: u64) -> Option<&ResolvedTrack> {
         self.tracks.iter().find(|t| t.id == id)
     }
 }
 
-/// The user's text for an unresolved reference.
+/// The user's text for an unresolved reference (called by the readers of B6a2-3).
+#[allow(dead_code)]
 pub(crate) fn label(model: &Model, u: &Unresolved) -> String {
     match u.why {
         Why::Waiting => match model.names.iter().find(|(id, _)| *id == u.target) {
@@ -212,7 +220,8 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
                 RouteTarget::Master => {}
             }
         }
-        // A member of a Group sends to it instead of Master, at the Master cable's gain.
+        // A member of a Group that sends to Master sends to its Group instead, at the Master
+        // cable's gain; a member with no Master cable stays unplugged.
         let group = parents[i].filter(|p| {
             model
                 .tracks
@@ -220,15 +229,11 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
                 .any(|g| g.id == *p && g.kind == TrackKind::Group)
                 && t.kind.makes_audio()
         });
-        if let Some(g) = group {
-            let gain = t
-                .routes
-                .iter()
-                .find(|e| e.target == RouteTarget::Master)
-                .map_or(100.0, |e| e.gain);
+        let master_cable = t.routes.iter().find(|e| e.target == RouteTarget::Master);
+        if let (Some(g), Some(master_cable)) = (group, master_cable) {
             derived[i] = Some(RouteEdge {
                 target: RouteTarget::Track(g),
-                gain,
+                gain: master_cable.gain,
             });
             if !t.routes.iter().any(|e| e.target == RouteTarget::Track(g)) {
                 edges.push(Edge::derived(t.id, g));
@@ -243,6 +248,12 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
             }
         }
     }
+    edges.extend(
+        model
+            .fixed
+            .iter()
+            .map(|&(from, to)| Edge::new(from, to, Slot::Fixed)),
+    );
     let mut cut_routes: Vec<(usize, usize)> = Vec::new();
     let mut cut_taps: Vec<(usize, usize)> = Vec::new();
     for e in cut_cycles(&edges) {
@@ -265,7 +276,7 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
                     why: Why::Loop,
                 });
             }
-            Slot::Parent(_) | Slot::Derived => {}
+            Slot::Parent(_) | Slot::Derived | Slot::Fixed => {}
         }
     }
 
@@ -372,6 +383,8 @@ enum Slot {
     Tap(usize, usize),
     /// The member-to-Group cable: closes loops but is never the one cut (the parent is).
     Derived,
+    /// A computed edge (`Model::fixed`): closes loops, is never cut.
+    Fixed,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -389,24 +402,28 @@ impl Edge {
         Edge::new(from, to, Slot::Derived)
     }
     fn cuttable(&self) -> bool {
-        self.slot != Slot::Derived
+        !matches!(self.slot, Slot::Derived | Slot::Fixed)
     }
 }
 
-/// The edges to cut so none of `edges` is on a loop: of each loop found, the cuttable edge
-/// leaving the highest track id, repeated until none is left. A loop of derived edges alone
-/// cannot be (a Group has no parent), so a cuttable edge is always there. `edges` must be
-/// built in track-id order for the answer not to depend on the track order.
+/// The edges to cut so none of `edges` is on a loop: of each loop through a cuttable edge, the
+/// cuttable edge leaving the highest track id, repeated until none is left. A loop of derived
+/// and fixed edges alone is left alone. `edges` must be built in track-id order for the answer
+/// not to depend on the track order.
 fn cut_cycles(edges: &[Edge]) -> Vec<Edge> {
     let mut alive: Vec<Edge> = edges.to_vec();
     let mut cut = Vec::new();
-    while let Some(cycle) = alive.iter().find_map(|e| loop_through(&alive, e)) {
+    while let Some((start, cycle)) = alive
+        .iter()
+        .filter(|e| e.cuttable())
+        .find_map(|e| loop_through(&alive, e).map(|c| (*e, c)))
+    {
         let worst = cycle
             .iter()
             .filter(|e| e.cuttable())
             .max_by_key(|e| e.from)
             .copied()
-            .expect("a loop has a cuttable edge");
+            .unwrap_or(start);
         // One edge, not every edge equal to it: a parallel route and tap are cut one at a time.
         let at = alive
             .iter()

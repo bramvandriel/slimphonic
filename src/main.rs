@@ -1577,6 +1577,9 @@ struct SlimphonicApp {
     renames: app_state::Renames,
     /// The hardware Buses' running ports and slots (`app_bus_hardware.rs`).
     hardware_buses: app_state::HardwareBuses,
+    /// The resolved routing the engine is fed from; refreshed inside `stage_routes`, which
+    /// only has `&self` (`app_state/routing.rs`).
+    routing: std::cell::RefCell<app_state::RoutingView>,
     tracks_view: app_state::TracksView,
     /// The tempo row: its clips, height and the compiled map (`app_tempo_row.rs`).
     tempo_row: app_state::TempoRowState,
@@ -1784,6 +1787,7 @@ impl SlimphonicApp {
             bake: app_bake::BakeState::default(),
             renames: app_state::Renames::new(&ctx),
             hardware_buses: app_state::HardwareBuses::new(),
+            routing: Default::default(),
             tracks_view: app_state::TracksView::new(track_layout_config),
             tempo_row: app_state::TempoRowState::new(),
             window_placements: Default::default(),

@@ -1158,6 +1158,15 @@ impl TrackHandle {
         self.staged_routes.lock_ignore_poison().to_master
     }
 
+    /// Tests: the staged connections as `(track id, gain)` in order, the Master edge and its gain.
+    #[cfg(test)]
+    pub(crate) fn staged_edges(&self) -> (Vec<(u64, f32)>, bool, f32) {
+        let staged = self.staged_routes.lock_ignore_poison();
+        let to = staged.to_tracks.iter();
+        let to = to.filter_map(|(t, g)| Some((t.upgrade()?.id, *g)));
+        (to.collect(), staged.to_master, staged.master_gain)
+    }
+
     /// Stages the Input Bus this Output Bus returns to through the hardware; it reaches the
     /// audio thread with the next `commit_routes`.
     pub fn set_returns_to(&self, input_bus: Option<u64>) {

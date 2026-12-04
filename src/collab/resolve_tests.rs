@@ -41,6 +41,7 @@ fn run(tracks: &[TrackView], removed: &[u64]) -> Resolved {
         master_slots: &[],
         removed,
         names: &names,
+        fixed: &[],
     })
 }
 
@@ -86,6 +87,7 @@ fn a_route_to_a_removed_track_is_labelled_removed() {
         master_slots: &[],
         removed: &[9],
         names: &names,
+        fixed: &[],
     };
     assert_eq!(label(&model, &r.unresolved[0]), "removed");
 }
@@ -103,6 +105,7 @@ fn a_three_track_loop_is_cut_at_the_edge_leaving_the_highest_id() {
         master_slots: &[],
         removed: &[],
         names: &names,
+        fixed: &[],
     };
     assert_eq!(label(&model, &r.unresolved[0]), "would close a loop");
 }
@@ -263,15 +266,62 @@ fn a_parent_of_the_wrong_kind_is_not_allowed() {
 fn a_members_cable_follows_its_parent() {
     let group = |id| track(id, TrackKind::Group);
     let mut member = track(3, TrackKind::Instrument);
+    member.routes = vec![RouteEdge {
+        gain: 60.0,
+        ..master()
+    }];
     member.parent_id = Some(1);
+    let at_60 = |id| RouteEdge {
+        target: RouteTarget::Track(id),
+        gain: 60.0,
+    };
     let r = run(&[group(1), group(2), member.clone()], &[]);
-    assert_eq!(r.track(3).unwrap().routes, [to(1)]);
+    assert_eq!(r.track(3).unwrap().routes, [at_60(1)]);
     member.parent_id = Some(2);
     let r = run(&[group(1), group(2), member.clone()], &[]);
-    assert_eq!(r.track(3).unwrap().routes, [to(2)]);
+    assert_eq!(r.track(3).unwrap().routes, [at_60(2)]);
     member.parent_id = None;
-    let r = run(&[group(1), group(2), member], &[]);
+    let r = run(&[group(1), group(2), member.clone()], &[]);
+    assert_eq!(r.track(3).unwrap().routes, member.routes);
+}
+
+#[test]
+fn a_member_without_an_output_cable_gets_none() {
+    let mut member = track(3, TrackKind::Instrument);
+    member.parent_id = Some(1);
+    let r = run(&[track(1, TrackKind::Group), member], &[]);
     assert!(r.track(3).unwrap().routes.is_empty());
+}
+
+#[test]
+fn a_loop_of_only_fixed_edges_is_left_alone() {
+    let tracks = [routed(1, &[]), routed(2, &[])];
+    let fixed = [(1, 2), (2, 1)];
+    let r = resolve(&Model {
+        tracks: &tracks,
+        master_slots: &[],
+        removed: &[],
+        names: &[],
+        fixed: &fixed,
+    });
+    assert!(r.unresolved.is_empty());
+}
+
+#[test]
+fn a_rope_edge_counts_in_the_loop_cut() {
+    // 2 -> 3 is stored, 3 -> 2 is a fixed rope: the stored route is the one cut, though a
+    // fixed edge leaves the higher id.
+    let tracks = [routed(2, &[3]), routed(3, &[])];
+    let fixed = [(3, 2)];
+    let r = resolve(&Model {
+        tracks: &tracks,
+        master_slots: &[],
+        removed: &[],
+        names: &[],
+        fixed: &fixed,
+    });
+    assert_eq!(cut_owners(&r), [2]);
+    assert!(r.track(2).unwrap().routes.is_empty());
 }
 
 #[test]
@@ -287,6 +337,7 @@ fn everything_resolves_in_a_healthy_song() {
     let group = track(1, TrackKind::Group);
     let mut member = track(2, TrackKind::Instrument);
     member.parent_id = Some(1);
+    member.routes.push(master());
     let mut free = routed(3, &[1]);
     free.routes.push(master());
     free.slots = vec![SlotView {
@@ -310,6 +361,7 @@ fn the_labels_name_the_track() {
         master_slots: &[],
         removed: &[],
         names: &names,
+        fixed: &[],
     };
     let r = resolve(&model);
     assert_eq!(label(&model, &r.unresolved[0]), "waiting for Strings");

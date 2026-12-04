@@ -20,6 +20,9 @@ mod performed_notes;
 mod piano_roll_windows;
 mod play_helpers;
 mod renames;
+mod routing;
+#[cfg(test)]
+mod routing_tests;
 mod save_state;
 pub(crate) mod session_marker;
 mod status_line;
@@ -56,6 +59,9 @@ pub(crate) use performed_notes::{PLACEMENT_PERFORMS, PLAYED_VIEW_BUILDS};
 pub(crate) use piano_roll_windows::PianoRollWindows;
 pub(crate) use play_helpers::PlayHelpers;
 pub(crate) use renames::Renames;
+#[cfg(test)]
+pub(crate) use routing::resolves;
+pub(crate) use routing::RoutingView;
 pub(crate) use save_state::{ProjectHome, SaveState};
 pub(crate) use session_marker::{
     SessionMarker, SessionMarkerState, Stage, TakeEntry, TrackedTake, TERMINATE_REQUESTED,

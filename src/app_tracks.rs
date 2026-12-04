@@ -2515,9 +2515,15 @@ impl SlimphonicApp {
         }
     }
 
-    /// Copies every track's `route_targets` onto its handle's staged
-    /// routes, without publishing them.
+    /// Copies every track's resolved routes (`RoutingView`, refreshed here) onto its
+    /// handle's staged routes, without publishing them.
     pub(crate) fn stage_routes(&self) {
+        self.routing.borrow_mut().refresh(self);
+        let view = self.routing.borrow();
+        debug_assert!(
+            *view.resolved() == crate::app_state::RoutingView::fresh(self),
+            "the cached routing view is stale"
+        );
         // Each Group's first instruments (`midi_destination`) play its MIDI chain's output,
         // whether or not the chain runs now.
         let note_groups: Vec<(u64, &Arc<audio::TrackHandle>)> = self
@@ -2531,16 +2537,18 @@ impl SlimphonicApp {
                     .map(move |id| (id, &g.track))
             })
             .collect();
-        for track in &self.tracks {
+        // The view has one entry per track, in track order.
+        for (track, resolved) in self.tracks.iter().zip(&view.resolved().tracks) {
+            debug_assert_eq!(track.id, resolved.id);
             // An Output Bus sends to its hardware ports and nowhere else (`hardware_bus.rs`).
             let sends_to_hardware = track.sends_to_hardware();
-            let master_edge = track
-                .route_targets
+            let master_edge = resolved
+                .routes
                 .iter()
                 .find(|e| e.target == RouteTarget::Master)
                 .filter(|_| !sends_to_hardware);
-            let to_tracks: Vec<(Arc<audio::TrackHandle>, f32)> = track
-                .route_targets
+            let to_tracks: Vec<(Arc<audio::TrackHandle>, f32)> = resolved
+                .routes
                 .iter()
                 .copied()
                 .chain(track.take_feed_edge())
