@@ -81,6 +81,7 @@ mod clock_drift;
 mod collab;
 mod computer_keyboard;
 mod controls;
+mod correlation;
 mod crash_record;
 mod data_housekeeping;
 #[cfg(test)]
@@ -177,6 +178,7 @@ mod song_swing;
 #[cfg(test)]
 mod source_audit;
 mod span_edit;
+mod spectrum;
 mod swing;
 mod take_drift;
 mod take_timing;

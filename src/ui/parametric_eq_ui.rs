@@ -24,7 +24,7 @@ use super::widgets::{
     knob_control_ui_in_range, labeled_knob_control_sized, pill_width_padded, widget_state_scope,
     KnobFormat, KnobSize, WidgetState,
 };
-use super::widgets::{BandAnalysis, SPECTRUM_LOW_FFT_SIZE};
+use crate::spectrum::{BandAnalysis, SPECTRUM_LOW_FFT_SIZE};
 
 pub(crate) const BAND_COUNT: usize = 7;
 pub(crate) const SLOT_TYPE: usize = 0;
@@ -1759,7 +1759,7 @@ mod band_tests {
     /// newest samples (at the start of the buffer), not the empty tail.
     #[test]
     fn the_spectrum_reads_the_newest_samples_before_the_buffer_fills() {
-        use crate::ui::widgets::SPECTRUM_FFT_SIZE;
+        use crate::spectrum::SPECTRUM_FFT_SIZE;
         let sr = 48_000.0;
         let n = SPECTRUM_FFT_SIZE + 100;
         let mut samples = vec![0.0f32; SPECTRUM_LOW_FFT_SIZE];

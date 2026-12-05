@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 
 use super::Panes;
+pub(super) use crate::correlation::Correlation;
+use crate::correlation::SILENCE_ENERGY;
 use crate::effects::SpectrumTap;
 use crate::lock::LockIgnorePoison;
-pub(super) use crate::ui::widgets::Correlation;
 use crate::ui::widgets::{
     callout, callout_size, correlation_bar, paint_phosphor_xy, request_strip_repaint, CalloutKind,
-    PhosphorRing, SILENCE_ENERGY,
+    PhosphorRing,
 };
 
 /// Frames read per GUI frame at most (about 43 ms at 48 kHz): bounded work, the scope's window.

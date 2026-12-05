@@ -165,3 +165,6 @@ impl BandAnalysis {
         10.0 * self.power_at(freq_hz).max(1e-12).log10()
     }
 }
+
+#[cfg(test)]
+mod tests;

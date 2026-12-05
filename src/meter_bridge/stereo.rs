@@ -3,8 +3,8 @@
 //! correlation (the shared 0.3 s `Correlation`). Both read the mid and side signals through
 //! one `crossover` 3-band split each, so the three bands add back to the signal.
 
+use crate::correlation::Correlation;
 use crate::effects::PairSlice;
-use crate::ui::widgets::Correlation;
 use crossover::Lr4Split3;
 use std::collections::VecDeque;
 

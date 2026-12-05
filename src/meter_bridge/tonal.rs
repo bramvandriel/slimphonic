@@ -3,7 +3,7 @@
 //! per hop of one short FFT on a mono mix of the side; a hop's powers are kept for 3 s and
 //! averaged when read. Powers are as measured: no level matching, no tilt (the panel adds that).
 
-use crate::ui::widgets::{BandAnalysis, SPECTRUM_FFT_SIZE, SPECTRUM_LOW_FFT_SIZE};
+use crate::spectrum::{BandAnalysis, SPECTRUM_FFT_SIZE, SPECTRUM_LOW_FFT_SIZE};
 use std::collections::VecDeque;
 
 /// Third-octave bands (ten per decade) and twelfth-octave bands (forty per decade), centred on
