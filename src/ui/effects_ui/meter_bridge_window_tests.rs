@@ -22,6 +22,29 @@ struct Frame {
     texts: Vec<(String, egui::Pos2)>,
     /// The widest filled rectangle: the pane or the canvas.
     widest: f32,
+    /// Every filled rectangle.
+    rects: Vec<egui::Rect>,
+}
+
+impl Frame {
+    /// The pane whose heading reads `title`: the smallest filled rectangle around it.
+    fn pane_of(&self, title: &str) -> egui::Rect {
+        let at = self.at(title) + egui::vec2(2.0, 2.0);
+        *self
+            .rects
+            .iter()
+            .filter(|r| r.contains(at))
+            .min_by(|a, b| a.area().total_cmp(&b.area()))
+            .unwrap()
+    }
+
+    fn at(&self, title: &str) -> egui::Pos2 {
+        self.texts
+            .iter()
+            .find(|t| t.0 == title.to_uppercase())
+            .unwrap_or_else(|| panic!("{title} in {:?}", self.texts))
+            .1
+    }
 }
 
 impl Rig {
@@ -70,12 +93,13 @@ impl Rig {
                 fit_window_on_change(ui, "meter_bridge_test", 1, wanted, PanelResize::Width);
             });
         });
-        let (mut texts, mut widest) = (Vec::new(), 0.0f32);
+        let (mut texts, mut widest, mut rects) = (Vec::new(), 0.0f32, Vec::new());
         for s in &out.shapes {
             walk(&s.shape, &mut |shape| match shape {
                 egui::Shape::Text(t) => texts.push((t.galley.text().to_uppercase(), t.pos)),
                 egui::Shape::Rect(r) if r.fill != egui::Color32::TRANSPARENT => {
                     widest = widest.max(r.rect.width());
+                    rects.push(r.rect);
                 }
                 _ => {}
             });
@@ -87,6 +111,7 @@ impl Rig {
                 .clone(),
             texts,
             widest,
+            rects,
         }
     }
 
@@ -181,47 +206,149 @@ fn the_four_window_sizes() {
     let rig = Rig::new();
     let open = rig.frame(PANEL_WIDTH, vec![]).wanted;
     assert_eq!(open, measure_panel_size());
-    let row1_folded = rig.click_heading(PANEL_WIDTH, "Tonal balance").wanted;
+    let tonal_folded = rig.click_heading(PANEL_WIDTH, "Tonal balance").wanted;
     rig.click_heading(PANEL_WIDTH, "Tonal balance");
-    let row2_folded = rig.click_heading(PANEL_WIDTH, "Stereo").wanted;
+    let lower_folded = rig.click_heading(PANEL_WIDTH, "Stereo").wanted;
     rig.click_heading(PANEL_WIDTH, "Stereo · Loudness");
-    let channels_open = rig.click_heading(PANEL_WIDTH, "Channels").wanted;
+    let channels_folded = rig.click_heading(PANEL_WIDTH, "Channels").wanted;
     for (what, content) in [
-        ("channels open", channels_open),
-        ("open", open),
-        ("row 1 folded", row1_folded),
-        ("row 2 folded", row2_folded),
+        ("all open", open),
+        ("tonal folded", tonal_folded),
+        ("stereo and loudness folded", lower_folded),
+        ("channels folded", channels_folded),
     ] {
         let window = wrapper_window_size(content);
         println!("meter bridge {what}: content {content:?}, window {window:?}");
     }
-    let window = wrapper_window_size(open);
-    assert_eq!(window.x, PANEL_WIDTH + 2.0 * CENTRAL_PANEL_MARGIN);
-    assert!(
-        window.y <= 510.0,
-        "Channels folded: about 656 x 504 (611 with it open): {window:?}"
+    assert_eq!(
+        wrapper_window_size(open).x,
+        PANEL_WIDTH + 2.0 * CENTRAL_PANEL_MARGIN
     );
-    assert!(row1_folded.y < open.y && row2_folded.y < open.y && open.y < channels_open.y);
+    assert!(tonal_folded.y < open.y && lower_folded.y < open.y && channels_folded.y < open.y);
 }
 
 #[test]
-fn the_row_starts_folded_and_the_window_grows_by_its_height_when_opened() {
+fn the_channels_row_starts_open_and_the_window_shrinks_by_its_height_when_folded() {
     let rig = Rig::new();
-    let folded = rig.frame(PANEL_WIDTH, vec![]);
-    assert_eq!(folded.wanted, measure_panel_size());
-    assert!(folded.texts.iter().any(|t| t.0 == "CHANNELS"));
-    assert!(!folded.texts.iter().any(|t| t.0 == "LEAD"));
-    let open = rig.click_heading(PANEL_WIDTH, "Channels");
+    let open = rig.frame(PANEL_WIDTH, vec![]);
+    assert_eq!(open.wanted, measure_panel_size());
     assert!(open.texts.iter().any(|t| t.0 == "LEAD"));
-    let grew = open.wanted.y - folded.wanted.y;
-    assert!((88.0..140.0).contains(&grew), "{grew}");
+    let folded = rig.click_heading(PANEL_WIDTH, "Channels");
+    assert!(!folded.texts.iter().any(|t| t.0 == "LEAD"));
+    let shrank = open.wanted.y - folded.wanted.y;
+    assert!((88.0..140.0).contains(&shrank), "{shrank}");
 }
 
 #[test]
 fn a_folded_row_builds_no_list() {
     let rig = Rig::new();
     rig.frame(PANEL_WIDTH, vec![]);
-    assert_eq!(rig.built.get(), 0);
-    rig.click_heading(PANEL_WIDTH, "Channels");
     assert!(rig.built.get() > 0);
+    rig.click_heading(PANEL_WIDTH, "Channels");
+    rig.built.set(0);
+    rig.frame(PANEL_WIDTH, vec![]);
+    assert_eq!(rig.built.get(), 0);
+}
+
+#[test]
+fn the_rows_run_channels_tonal_balance_stereo_and_loudness_and_the_third_folds_as_one() {
+    let rig = Rig::new();
+    let open = rig.frame(PANEL_WIDTH, vec![]);
+    let y = |f: &Frame, title: &str| f.at(title).y;
+    assert!(y(&open, "Channels") < y(&open, "Tonal balance"));
+    assert!(y(&open, "Tonal balance") < y(&open, "Stereo"));
+    assert_eq!(y(&open, "Stereo"), y(&open, "Loudness"));
+    let tonal_width = open.pane_of("Tonal balance").width();
+    // Either heading folds the row to one heading as wide as the Tonal pane, and that opens it.
+    for heading in ["Loudness", "Stereo"] {
+        let folded = rig.click_heading(PANEL_WIDTH, heading);
+        assert!(!folded.texts.iter().any(|t| t.0 == "LOUDNESS"), "{heading}");
+        let width = folded.pane_of("Stereo · Loudness").width();
+        assert!((width - tonal_width).abs() < 0.5, "{heading}: {width}");
+        let reopened = rig.click_heading(PANEL_WIDTH, "Stereo · Loudness");
+        assert!(
+            reopened.texts.iter().any(|t| t.0 == "LOUDNESS"),
+            "{heading}"
+        );
+        assert!(reopened.pane_of("Loudness").width() < tonal_width - 100.0);
+    }
+}
+
+#[test]
+fn a_reopened_window_is_fitted_to_the_rows_as_they_are_folded() {
+    let rig = Rig::new();
+    let mut placements = WindowPlacements::default();
+    // One frame of the real effect window: the sizes it sent and where each text starts.
+    let mut frame = |show: bool, events: Vec<egui::Event>| {
+        rig.slot.show_editor.store(show, Ordering::Relaxed);
+        let input = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 1200.0),
+            )),
+            ..Default::default()
+        };
+        let out = crate::headless_frame::run_frame(&rig.ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            let _ = draw_effect_editor_window(
+                ctx,
+                &rig.slot,
+                RATE,
+                120.0,
+                0,
+                crate::span_edit::SnapGrid::new(4, crate::time_signature::TimeSignature::COMMON),
+                None,
+                Some(crate::RouteTarget::Master),
+                effect_owner_accent(None, &ctx.global_style().visuals),
+                &SourcePicks::default(),
+                &mut placements,
+                &PluginFacts::default(),
+                None,
+                EffectWindowKeys::default(),
+                false,
+            );
+        });
+        let sent: Vec<egui::Vec2> = out
+            .viewport_output
+            .values()
+            .flat_map(|v| v.commands.iter())
+            .filter_map(|c| match c {
+                egui::ViewportCommand::InnerSize(size) => Some(*size),
+                _ => None,
+            })
+            .collect();
+        let mut channels = None;
+        for s in &out.shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    if t.galley.text().eq_ignore_ascii_case("channels") {
+                        channels = Some(t.pos);
+                    }
+                }
+            });
+        }
+        (sent, channels)
+    };
+    let (first, _) = frame(true, vec![]);
+    assert_eq!(first.len(), 1, "the first frame fits the window: {first:?}");
+    let (_, channels) = frame(true, vec![]);
+    let at = channels.expect("the Channels heading") + egui::vec2(8.0, 4.0);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(true, vec![egui::Event::PointerMoved(at)]);
+    frame(true, vec![button(true), button(false)]);
+    let (folded, _) = frame(true, vec![]);
+    assert_eq!(folded.len(), 1, "folding sends the new size: {folded:?}");
+    assert!(folded[0].y < first[0].y);
+    assert!(frame(false, vec![]).0.is_empty());
+    assert_eq!(
+        frame(true, vec![]).0,
+        folded,
+        "the reopened window is refitted"
+    );
 }

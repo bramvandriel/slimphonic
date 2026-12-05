@@ -50,6 +50,8 @@ struct Frame {
     /// y of every hold line.
     holds: Vec<f32>,
     texts: Vec<(String, f32)>,
+    /// Whether the row asked for another frame.
+    repaints: bool,
 }
 
 impl Rig {
@@ -74,6 +76,9 @@ impl Rig {
             colours: Vec::new(),
             holds: Vec::new(),
             texts: Vec::new(),
+            repaints: out.viewport_output[&egui::ViewportId::ROOT]
+                .repaint_delay
+                .is_zero(),
         };
         for s in &out.shapes {
             crate::ui::panel_probe::walk(&s.shape, &mut |shape| match shape {
@@ -143,6 +148,24 @@ fn a_muted_track_falls_to_the_floor_at_20_db_per_second() {
     );
     let floor = rig.frame(&[feed(1, [SILENT, SILENT])], 3.0, 640.0);
     assert!(floor.bars.is_empty(), "{:?}", floor.bars);
+}
+
+#[test]
+fn the_row_asks_for_frames_only_while_a_bar_or_a_hold_line_moves() {
+    let rig = Rig::new();
+    let silent = [feed(1, [SILENT, SILENT])];
+    assert!(
+        !rig.frame(&silent, 0.0, 640.0).repaints,
+        "silence from the start"
+    );
+    assert!(rig.frame(&[feed(1, [-6.0, -6.0])], 0.1, 640.0).repaints);
+    assert!(rig.frame(&silent, 0.6, 640.0).repaints, "falling");
+    // egui reports a request in the pass after it, so one frame at the floor settles first.
+    rig.frame(&silent, 3.0, 640.0);
+    assert!(
+        !rig.frame(&silent, 3.1, 640.0).repaints,
+        "fallen, hold expired"
+    );
 }
 
 #[test]

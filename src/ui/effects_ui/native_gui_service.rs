@@ -316,6 +316,12 @@ pub(in crate::ui) fn fit_window_on_change(
     true
 }
 
+/// Forgets the size [`fit_window_on_change`] last sent for a window that closed: its next open
+/// starts at the panel's default size, so the first frame must send the content's.
+pub(in crate::ui) fn forget_fitted_size(ctx: &egui::Context, key: &'static str, window: usize) {
+    ctx.memory_mut(|m| m.data.remove::<egui::Vec2>(egui::Id::new((key, window))));
+}
+
 /// A bundled panel's window: its inner size and what the user may resize.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ui) struct PanelWindow {

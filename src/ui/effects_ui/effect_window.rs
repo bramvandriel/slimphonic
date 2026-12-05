@@ -41,6 +41,9 @@ pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> 
     }
 }
 
+/// The Meter Bridge window's key for `fit_window_on_change`.
+pub(super) const METER_BRIDGE_FIT_KEY: &str = "meter_bridge_window_size";
+
 /// One effect slot's editor window: a control per parameter, writing the
 /// same atomics the processor reads. Closing clears `show_editor`.
 /// Returns whether Space was pressed in this window (its own OS window,
@@ -71,6 +74,9 @@ pub(super) fn draw_effect_editor_window(
     pinned: bool,
 ) -> EffectWindowOutcome {
     if !slot.show_editor.load(Ordering::Relaxed) {
+        if slot.bridge.is_some() {
+            forget_fitted_size(ctx, METER_BRIDGE_FIT_KEY, slot.id as usize);
+        }
         return EffectWindowOutcome::default();
     }
     // A missing plugin has no controls for a bundled panel to read.
@@ -371,7 +377,7 @@ pub(super) fn draw_effect_editor_window(
                                     );
                                     fit_window_on_change(
                                         ui,
-                                        "meter_bridge_window_size",
+                                        METER_BRIDGE_FIT_KEY,
                                         slot.id as usize,
                                         wanted,
                                         PanelResize::Width,

@@ -1,8 +1,8 @@
 //! Slim Meter Bridge's panel: a read-only view of the slot's readings that returns actions
-//! (`links_ui.rs`' shape), in three rows that fold by their headings (`PaneFold`). Row 1 is
-//! Tonal balance (`tonal_pane.rs`); row 2 is the Stereo (`stereo_pane.rs`) and Loudness
-//! (`loudness_pane.rs`) panes side by side, folding as one; row 3 is Channels
-//! (`channels_pane.rs`), starting folded. The window resizes in width only from `PANEL_WIDTH`; the panes and the
+//! (`links_ui.rs`' shape), in three rows that fold by their headings (`PaneFold`), all open at
+//! first. Row 1 is Channels (`channels_pane.rs`); row 2 is Tonal balance (`tonal_pane.rs`);
+//! row 3 is the Stereo (`stereo_pane.rs`) and Loudness (`loudness_pane.rs`) panes side by side,
+//! folding as one by either heading and, folded, one heading as wide as the row. The window resizes in width only from `PANEL_WIDTH`; the panes and the
 //! canvas stretch with it, and the height follows the open rows (`fit_window_on_change`).
 
 mod channels_pane;
@@ -15,14 +15,16 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::panel_probe::{probe_frame, PerScale, SafetyMargin};
-use super::widgets::{titled_pane_with, PaneFold, PaneOptions};
+use super::widgets::{pane_is_open, titled_pane_with, PaneFold, PaneOptions};
 use crate::effects;
 use crate::meter_bridge::{Curves, LoudnessReadings, Resolution, StereoReadings};
 pub(crate) use channels_pane::{channel_feeds, ChannelFeed};
 
 /// The design width: the window's narrowest.
 pub(crate) const PANEL_WIDTH: f32 = 640.0;
-/// Row 2's panes, both the same height: the Loudness pane's rows, the diff lines and the bars.
+/// The third row's panes, both the same height: the Loudness pane's rows, the diff lines and the bars.
+/// The third row's name: its heading while folded and the key of the fold its two panes share.
+const LOWER_ROW: &str = "Stereo · Loudness";
 const LOWER_PANE_HEIGHT: f32 = 154.0;
 
 /// Which curves the Tonal balance pane draws.
@@ -100,8 +102,9 @@ pub(crate) fn apply_meter_bridge_action(slot: &effects::EffectSlot, action: Mete
     }
 }
 
-/// All rows, as wide as `ui` offers. Row 2 folds as one by its first pane's heading. `channels`
-/// builds row 3's list and runs only while that row is open.
+/// All rows, as wide as `ui` offers, top to bottom: Channels, Tonal balance, then the Stereo
+/// and Loudness panes, which fold as one by either heading. `channels` builds the first row's
+/// list and runs only while that row is open.
 pub(crate) fn draw_meter_bridge(
     ui: &mut egui::Ui,
     view: &MeterBridgeView,
@@ -114,6 +117,12 @@ pub(crate) fn draw_meter_bridge(
         fold,
         ..Default::default()
     };
+    titled_pane_with(
+        ui,
+        "Channels",
+        row(PaneFold::StartsOpen, 0.0, width),
+        |ui| channels_pane::draw(ui, &channels()),
+    );
     let (_, _, tonal) = titled_pane_with(
         ui,
         "Tonal balance",
@@ -122,28 +131,27 @@ pub(crate) fn draw_meter_bridge(
     );
     let mut lower = None;
     ui.horizontal(|ui| {
+        // Folded, the one heading keeps the row's full width.
+        let open = pane_is_open(ui, LOWER_ROW, PaneFold::StartsOpen);
         let half = (width - ui.spacing().item_spacing.x) / 2.0;
-        let first = PaneOptions {
-            folded_title: Some("Stereo · Loudness"),
-            ..row(PaneFold::StartsOpen, LOWER_PANE_HEIGHT, half)
+        let shared = |fixed_width| PaneOptions {
+            folded_title: Some(LOWER_ROW),
+            fold_key: Some(LOWER_ROW),
+            ..row(PaneFold::StartsOpen, LOWER_PANE_HEIGHT, fixed_width)
         };
-        let (_, _, open) = titled_pane_with(ui, "Stereo", first, |ui| stereo_pane::draw(ui, view));
-        if open.is_some() {
-            let (_, _, loudness) = titled_pane_with(
-                ui,
-                "Loudness",
-                row(PaneFold::Never, LOWER_PANE_HEIGHT, half),
-                |ui| loudness_pane::draw(ui, view),
-            );
+        titled_pane_with(
+            ui,
+            "Stereo",
+            shared(if open { half } else { width }),
+            |ui| stereo_pane::draw(ui, view),
+        );
+        if open {
+            let (_, _, loudness) = titled_pane_with(ui, "Loudness", shared(half), |ui| {
+                loudness_pane::draw(ui, view)
+            });
             lower = loudness.flatten();
         }
     });
-    titled_pane_with(
-        ui,
-        "Channels",
-        row(PaneFold::StartsFolded, 0.0, width),
-        |ui| channels_pane::draw(ui, &channels()),
-    );
     tonal.flatten().or(lower)
 }
 
@@ -180,6 +188,16 @@ pub(crate) fn draw_panel(
     egui::vec2(PANEL_WIDTH, drawn.response.rect.height().with_margin())
 }
 
+/// One channel's feed, for the default size: the Channels row is never without its owner's own.
+fn sample_feed() -> ChannelFeed {
+    ChannelFeed {
+        id: u64::MAX,
+        name: "Master".into(),
+        colour: egui::Color32::WHITE,
+        peaks: [f32::NEG_INFINITY; 2],
+    }
+}
+
 /// The open window's content size, for its default.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: PerScale<egui::Vec2> = PerScale::new();
@@ -195,7 +213,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
         probe_frame(|ui| {
             let height = ui
                 .allocate_ui(egui::vec2(PANEL_WIDTH, 0.0), |ui| {
-                    draw_meter_bridge(ui, &view, &Vec::new)
+                    draw_meter_bridge(ui, &view, &|| vec![sample_feed()])
                 })
                 .response
                 .rect

@@ -110,6 +110,7 @@ pub(super) fn draw(ui: &mut egui::Ui, feeds: &[ChannelFeed]) {
     let id = ui.id().with("channel_falls");
     let mut falls = ui.data(|d| d.get_temp::<Falls>(id)).unwrap_or_default();
     let now = ui.input(|i| i.time);
+    let mut moving = false;
     let dt = falls.last.map_or(0.0, |t| (now - t).max(0.0)) as f32;
     falls.last = Some(now);
     falls.sides.retain(|k, _| feeds.iter().any(|f| f.id == *k));
@@ -124,6 +125,7 @@ pub(super) fn draw(ui: &mut egui::Ui, feeds: &[ChannelFeed]) {
                         ui.horizontal(|ui| {
                             for (side, peak) in sides.iter_mut().zip(feed.peaks) {
                                 *side = side.advance(peak, now, dt);
+                                moving |= side.level > RANGE_DBFS.0 || side.held > RANGE_DBFS.0;
                                 let hold = (side.held > RANGE_DBFS.0).then_some(side.held);
                                 let size = egui::vec2(BAR_WIDTH, BAR_HEIGHT);
                                 level_bar(
@@ -144,5 +146,8 @@ pub(super) fn draw(ui: &mut egui::Ui, feeds: &[ChannelFeed]) {
             });
         });
     ui.data_mut(|d| d.insert_temp(id, falls));
-    ui.ctx().request_repaint();
+    // Only a bar or a hold line still moving needs the next frame.
+    if moving {
+        ui.ctx().request_repaint();
+    }
 }

@@ -1,16 +1,19 @@
-//! The Loudness and dynamics pane: two columns of numbers (song, reference), the line that says
-//! how much louder or quieter the reference is, a Reset pill, and beside them two vertical
-//! bars (-36 to 0 LUFS) moving with the short-term value, the integrated value as a tick.
+//! The Loudness and dynamics pane, four columns spread over the pane's inner width with even
+//! gaps: the labels, the song's numbers, the reference's numbers, and the "Short-term" meters
+//! (two vertical bars, -36 to 0 LUFS, moving with the short-term value, the integrated value
+//! as a tick) with the Reset pill under them. The line that says how much louder or quieter
+//! the reference is sits under the numbers.
 
 use eframe::egui;
 
 use super::{MeterBridgeAction, MeterBridgeView};
 use crate::meter_bridge::{LoudnessReadings, SideReadings};
-use crate::ui::widgets::{button_pill, level_bar, BarColour};
+use crate::ui::widgets::{button_pill, level_bar, text_width_in_font, BarColour};
 
 const ROW_HEIGHT: f32 = 13.0;
-const LABEL_WIDTH: f32 = 78.0;
-const VALUE_WIDTH: f32 = 62.0;
+/// The widest a value is written, for the value columns' width.
+const WIDEST_VALUE: &str = "-100.0 LUFS";
+const METERS_HEADING: &str = "Short-term";
 const BAR_WIDTH: f32 = 16.0;
 const BAR_HEIGHT: f32 = 88.0;
 const BAR_RANGE_LUFS: (f32, f32) = (-36.0, 0.0);
@@ -60,12 +63,50 @@ pub(super) fn difference_lines(loudness: &LoudnessReadings) -> Vec<String> {
     .collect()
 }
 
+/// The columns' measured widths, and the gap that spreads them over `width`.
+struct Columns {
+    label: f32,
+    value: f32,
+    meters: f32,
+    gap: f32,
+}
+
+impl Columns {
+    fn new(ui: &egui::Ui, width: f32) -> Self {
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let text = |t: &str| text_width_in_font(ui, t, &font);
+        let label = ROWS.iter().map(|r| text(r.0)).fold(0.0, f32::max);
+        let value = [WIDEST_VALUE, "Song", "Reference"]
+            .into_iter()
+            .map(text)
+            .fold(0.0, f32::max);
+        let bars = 2.0 * BAR_WIDTH + ui.spacing().item_spacing.x;
+        let meters = [PILL_WIDTH, bars, text(METERS_HEADING)]
+            .into_iter()
+            .fold(0.0, f32::max);
+        let gap = ((width - label - 2.0 * value - meters) / 3.0).max(ui.spacing().item_spacing.x);
+        Columns {
+            label,
+            value,
+            meters,
+            gap,
+        }
+    }
+
+    /// The right edge of value column `c` (0 song, 1 reference), from the pane's left.
+    fn value_right(&self, c: usize) -> f32 {
+        self.label + (c + 1) as f32 * (self.gap + self.value)
+    }
+}
+
 pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) -> Option<MeterBridgeAction> {
     let mut action = None;
+    let columns = Columns::new(ui, ui.available_width());
+    let numbers_width = ui.available_width() - columns.meters - ui.spacing().item_spacing.x;
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
-            ui.set_width(LABEL_WIDTH + 2.0 * VALUE_WIDTH);
-            draw_numbers(ui, view);
+            ui.set_width(numbers_width);
+            draw_numbers(ui, view, &columns, numbers_width);
             for line in difference_lines(&view.loudness) {
                 ui.add(egui::Label::new(egui::RichText::new(line).small()).truncate());
             }
@@ -74,7 +115,9 @@ pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) -> Option<MeterBri
             }
         });
         ui.vertical(|ui| {
-            draw_bars(ui, view);
+            ui.set_width(columns.meters);
+            draw_meters_heading(ui, columns.meters);
+            draw_bars(ui, view, columns.meters);
             if button_pill(ui, "Reset", false, PILL_WIDTH).clicked() {
                 action = Some(MeterBridgeAction::Reset);
             }
@@ -83,9 +126,10 @@ pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) -> Option<MeterBri
     action
 }
 
-fn draw_numbers(ui: &mut egui::Ui, view: &MeterBridgeView) {
+/// The numbers' header line and rows, painted at the columns' offsets.
+fn draw_numbers(ui: &mut egui::Ui, view: &MeterBridgeView, columns: &Columns, width: f32) {
     let reference = view.reference.as_ref();
-    let columns = [
+    let sides = [
         (view.song_colour, "Song".to_string(), &view.loudness.song),
         (
             reference.map_or(ui.visuals().weak_text_color(), |r| r.colour),
@@ -94,17 +138,14 @@ fn draw_numbers(ui: &mut egui::Ui, view: &MeterBridgeView) {
         ),
     ];
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(
-            LABEL_WIDTH + 2.0 * VALUE_WIDTH,
-            ROW_HEIGHT * (ROWS.len() + 1) as f32,
-        ),
+        egui::vec2(width, ROW_HEIGHT * (ROWS.len() + 1) as f32),
         egui::Sense::hover(),
     );
     let painter = ui.painter_at(rect);
     let font = egui::TextStyle::Small.resolve(ui.style());
     let weak = ui.visuals().weak_text_color();
-    for (c, (colour, title, side)) in columns.iter().enumerate() {
-        let right = rect.left() + LABEL_WIDTH + (c + 1) as f32 * VALUE_WIDTH;
+    for (c, (colour, title, side)) in sides.iter().enumerate() {
+        let right = rect.left() + columns.value_right(c);
         painter.text(
             egui::pos2(right, rect.top() + ROW_HEIGHT / 2.0),
             egui::Align2::RIGHT_CENTER,
@@ -137,8 +178,23 @@ fn draw_numbers(ui: &mut egui::Ui, view: &MeterBridgeView) {
     }
 }
 
-fn draw_bars(ui: &mut egui::Ui, view: &MeterBridgeView) {
+/// "Short-term", centred over the bars on the numbers' header line.
+fn draw_meters_heading(ui: &mut egui::Ui, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), egui::Sense::hover());
+    ui.painter_at(rect).text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        METERS_HEADING,
+        egui::TextStyle::Small.resolve(ui.style()),
+        ui.visuals().weak_text_color(),
+    );
+}
+
+/// The two bars, centred in the meters column.
+fn draw_bars(ui: &mut egui::Ui, view: &MeterBridgeView, width: f32) {
     ui.horizontal(|ui| {
+        let bars_width = 2.0 * BAR_WIDTH + ui.spacing().item_spacing.x;
+        ui.add_space((width - bars_width) / 2.0);
         let bars = [
             (view.song_colour, &view.loudness.song, true),
             (

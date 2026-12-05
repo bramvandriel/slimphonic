@@ -539,13 +539,12 @@ pub(crate) fn titled_pane_with_switch<R>(
     )
 }
 
-/// Whether a pane can fold to its heading, and how it starts.
+/// Whether a pane can fold to its heading (it starts open).
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum PaneFold {
     #[default]
     Never,
     StartsOpen,
-    StartsFolded,
 }
 
 /// What [`titled_pane_with`] can vary; the default is a plain [`titled_pane`].
@@ -560,6 +559,20 @@ pub(crate) struct PaneOptions {
     /// The heading while folded, when it should name more than the pane (a row of panes folds
     /// by its first pane's heading); the fold state stays keyed by the title.
     pub folded_title: Option<&'static str>,
+    /// Keys the fold state instead of the title, so panes of one row share it and fold
+    /// together by either heading.
+    pub fold_key: Option<&'static str>,
+}
+
+/// Whether the pane keyed `key` (its title, or [`PaneOptions::fold_key`]) is open, as
+/// [`titled_pane_with`] reads it; a row that sizes its panes by the fold asks it first.
+pub(crate) fn pane_is_open(ui: &egui::Ui, key: &str, fold: PaneFold) -> bool {
+    // The id first: no `ui.*` inside a memory closure.
+    let id = ui.make_persistent_id(("pane_fold", key));
+    fold == PaneFold::Never
+        || ui
+            .data(|d| d.get_temp::<bool>(id))
+            .unwrap_or(fold == PaneFold::StartsOpen)
 }
 
 /// A foldable pane's heading: the triangle's lead room at the left.
@@ -568,8 +581,8 @@ const PANE_FOLD_LEAD: f32 = 14.0;
 /// The one titled pane every wrapper goes through. A foldable pane
 /// ([`PaneOptions::fold`]) has a disclosure triangle at the left of its heading, and a click
 /// anywhere on the heading row folds it to the heading alone. Its fold state lives in egui
-/// memory under the caller's id scope (`ui.id()`, so push the plugin's id first), per title,
-/// for the run of the app. A panel draws a foldable pane under a fixed `ui.push_id("<name>", ..)`
+/// memory under the caller's id scope (`ui.id()`, so push the plugin's id first), per title
+/// (or [`PaneOptions::fold_key`]), for the run of the app. A panel draws a foldable pane under a fixed `ui.push_id("<name>", ..)`
 /// with its plugin instance: an automatic id shifts when the layout above changes. Returns the pane's rect, the switch's response and the contents'
 /// result, `None` while folded (the closure does not run: a caller skips the other panes of
 /// a folded row on `ret.is_none()`). Fold stacked panes, or whole rows, never one pane
@@ -587,14 +600,12 @@ pub(crate) fn titled_pane_with<R>(
         switch: switch_on,
         fold,
         folded_title,
+        fold_key,
     } = options;
     let foldable = fold != PaneFold::Never;
-    let fold_id = ui.make_persistent_id(("pane_fold", title));
-    // Read before drawing: no `ui.*` inside a memory closure.
-    let open = !foldable
-        || ui
-            .data(|d| d.get_temp::<bool>(fold_id))
-            .unwrap_or(fold == PaneFold::StartsOpen);
+    let fold_key = fold_key.unwrap_or(title);
+    let fold_id = ui.make_persistent_id(("pane_fold", fold_key));
+    let open = pane_is_open(ui, fold_key, fold);
     let lead = if foldable { PANE_FOLD_LEAD } else { 0.0 };
     // The switch is at most as tall as the heading text, so it never makes
     // the heading taller.
@@ -661,7 +672,11 @@ pub(crate) fn titled_pane_with<R>(
                 heading.text.bottom(),
             ),
         );
-        let click = ui.interact(row, fold_id.with("click"), egui::Sense::click());
+        let click = ui.interact(
+            row,
+            ui.make_persistent_id(("pane_fold_click", title)),
+            egui::Sense::click(),
+        );
         if click.clicked() {
             ui.data_mut(|d| d.insert_temp(fold_id, !open));
             ui.ctx().request_repaint();

@@ -118,17 +118,10 @@ fn a_click_on_the_heading_folds_and_unfolds() {
 fn a_folded_pane_is_its_heading_only() {
     let rig = Rig::new();
     let open = rig.frame(1, PaneFold::StartsOpen, Some(200.0), vec![]);
-    let folded = rig.frame(2, PaneFold::StartsFolded, Some(200.0), vec![]);
+    let folded = rig.click_heading(1, PaneFold::StartsOpen, open.rect);
     assert!(!folded.ran && !folded.open, "the contents did not run");
     assert_eq!(folded.rect.width(), open.rect.width());
     assert!(folded.rect.height() < open.rect.height() - 60.0 + 1.0);
-}
-
-#[test]
-fn starts_open_and_starts_folded_are_honoured() {
-    let rig = Rig::new();
-    assert!(rig.frame(1, PaneFold::StartsOpen, None, vec![]).open);
-    assert!(!rig.frame(2, PaneFold::StartsFolded, None, vec![]).open);
 }
 
 #[test]
