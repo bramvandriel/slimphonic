@@ -1,8 +1,7 @@
 //! A song as pieces: the project file cut along who may edit what (the Collaboration plan,
-//! section 4). `split` turns a `ProjectFile` into a Song, a Master, a Sound and a Lane per
-//! track and a Clip per library clip, plus the per-machine rest; `join` puts them back.
-//! Every field of `ProjectFile` and `TrackData` has exactly one home: both functions destructure
-//! the structs without `..`, so a new field does not compile until it is placed.
+//! section 4). Save builds a Song, a Master, a Sound and a Lane per
+//! track and a Clip per library clip, plus the per-machine rest; `join` puts them back into a
+//! `ProjectFile`, destructuring it without `..`, so a new field does not compile until it is placed.
 //!
 //! A piece file is an `Envelope`: the piece and its manifest, the checksum of each companion
 //! file (a plugin state) it names, by name relative to the piece's own folder. A piece's hash is
@@ -322,7 +321,7 @@ pub struct Lane {
     pub color: Option<String>,
     pub parent_id: Option<u64>,
     pub linked_to: Option<u64>,
-    /// Tracks sort by this key as a string, ties broken by id; `split` writes
+    /// Tracks sort by this key as a string, ties broken by id; `order_key` writes
     /// zero-padded numbers, and a key between two neighbours is the caller's to make.
     pub order: String,
     pub midi_instances: Vec<MidiInstanceData>,
@@ -665,7 +664,8 @@ pub struct Pieces {
     pub machine: Machine,
 }
 
-fn order_key(index: usize) -> String {
+/// A library clip's or a track's key from its position: zero-padded, with room between.
+pub fn order_key(index: usize) -> String {
     format!("{:010}", (index as u64 + 1) * 1024)
 }
 
@@ -676,207 +676,25 @@ fn standard_height() -> TrackHeightData {
     }
 }
 
-/// Cuts `file` into pieces; `project_id` goes into the Song. Fails when two tracks or two
-/// library clips share an id, because the id names the piece's file.
-pub fn split(file: ProjectFile, project_id: u64) -> Result<Pieces, String> {
-    let ProjectFile {
-        daw_version: _,
-        project_name,
-        tempo_bpm,
-        time_sig_num,
-        time_sig_den,
-        grid_division,
-        snap_enabled,
-        declick_clip_edges,
-        swing,
-        key,
-        count_in,
-        follow,
-        loop_range,
-        master_volume,
-        master_pan,
-        midi_library,
-        sample_library,
-        automation_library,
-        tempo_row,
-        master_effects,
-        master_effects_off,
-        tracks,
-        links,
-        samples_choice,
-    } = file;
-
-    let placed = |index: usize, body: ClipBody| Clip {
-        deleted: false,
-        order: order_key(index),
-        body,
-    };
-    let mut clips: Vec<Clip> = midi_library
-        .into_iter()
-        .enumerate()
-        .map(|(i, c)| placed(i, ClipBody::Midi(c)))
+/// Fails when two tracks or two library clips (the Song's tempo clips included) share an id,
+/// because the id names the piece's file.
+pub fn check_unique_ids(pieces: &Pieces) -> Result<(), String> {
+    let mut clips: Vec<u64> = pieces
+        .clips
+        .iter()
+        .chain(&pieces.song.tempo_clips)
+        .map(Clip::id)
         .collect();
-    clips.extend(
-        sample_library
-            .into_iter()
-            .enumerate()
-            .map(|(i, c)| placed(i, ClipBody::Sample(c))),
-    );
-    let (tempo_clips, knob_clips): (Vec<_>, Vec<_>) = automation_library
-        .into_iter()
-        .enumerate()
-        .map(|(i, c)| placed(i, ClipBody::Automation(c)))
-        .partition(
-            |c| matches!(&c.body, ClipBody::Automation(a) if a.domain.as_deref() == Some("tempo")),
-        );
-    clips.extend(knob_clips);
-    let mut seen: Vec<u64> = clips.iter().chain(&tempo_clips).map(Clip::id).collect();
-    seen.sort_unstable();
-    if let Some(pair) = seen.windows(2).find(|p| p[0] == p[1]) {
+    clips.sort_unstable();
+    if let Some(pair) = clips.windows(2).find(|p| p[0] == p[1]) {
         return Err(format!("two library clips share the id {}", pair[0]));
     }
-
-    let (tempo_instances, tempo_view) = match tempo_row {
-        Some(TempoRowData {
-            shown,
-            height,
-            instances,
-        }) => (instances, Some(TempoRowView { shown, height })),
-        None => (Vec::new(), None),
-    };
-
-    let mut sounds = Vec::new();
-    let mut lanes = Vec::new();
-    let mut machines = Vec::new();
-    for (index, track) in tracks.into_iter().enumerate() {
-        let TrackData {
-            id,
-            parent_id,
-            linked_to,
-            midi_claims,
-            height,
-            folded,
-            height_before_fold,
-            name,
-            color,
-            input_volume,
-            input_pan,
-            output_volume,
-            pan,
-            muted,
-            solo,
-            kind,
-            midi_instances,
-            sample_instances,
-            automation_targets,
-            automation_instances,
-            instrument,
-            effects,
-            effects_off,
-            midi_effects,
-            midi_effects_off,
-            route_targets,
-            audio_input,
-            mut hardware,
-            returns_from,
-            latency_base_frames,
-            latency_trim,
-            latency_measured_for,
-            groovebox,
-            frozen,
-        } = track;
-        if machines.iter().any(|m: &TrackMachine| m.id == id) {
-            return Err(format!("two tracks share the id {id}"));
-        }
-        let hardware_port = hardware.as_mut().and_then(|h| h.port.take());
-        let (audio_input, audio_input_bound) = match audio_input {
-            bound @ AudioInputData::Bound { .. } => (AudioInputData::None, Some(bound)),
-            other => (other, None),
-        };
-        sounds.push(Sound {
-            id,
-            deleted: false,
-            kind,
-            instrument,
-            effects,
-            effects_off,
-            midi_effects,
-            midi_effects_off,
-            input_volume,
-            input_pan,
-            output_volume,
-            pan,
-            muted,
-            route_targets,
-            audio_input,
-            hardware,
-            returns_from,
-            groovebox,
-        });
-        lanes.push(Lane {
-            id,
-            deleted: false,
-            name,
-            color,
-            parent_id,
-            linked_to,
-            order: order_key(index),
-            midi_instances,
-            sample_instances,
-            automation_targets,
-            automation_instances,
-        });
-        machines.push(TrackMachine {
-            id,
-            midi_claims,
-            height,
-            folded,
-            height_before_fold,
-            solo,
-            latency_base_frames,
-            latency_trim,
-            latency_measured_for,
-            frozen,
-            hardware_port,
-            audio_input_bound,
-        });
+    let mut tracks: Vec<u64> = pieces.sounds.iter().map(|s| s.id).collect();
+    tracks.sort_unstable();
+    if let Some(pair) = tracks.windows(2).find(|p| p[0] == p[1]) {
+        return Err(format!("two tracks share the id {}", pair[0]));
     }
-
-    Ok(Pieces {
-        song: Song {
-            format_version: FORMAT_VERSION,
-            project_id,
-            project_name,
-            tempo_bpm,
-            time_sig_num,
-            time_sig_den,
-            swing,
-            key,
-            declick_clip_edges,
-            samples_choice,
-            tempo_instances,
-            tempo_clips,
-        },
-        master: Master {
-            master_effects,
-            master_effects_off,
-            master_volume,
-            master_pan,
-        },
-        sounds,
-        lanes,
-        clips,
-        machine: Machine {
-            grid_division,
-            snap_enabled,
-            count_in,
-            follow,
-            loop_range,
-            links,
-            tempo_row: tempo_view,
-            tracks: machines,
-        },
-    })
+    Ok(())
 }
 
 /// Puts the pieces back together. A tombstoned piece is skipped. Tracks come out in Lane order (key, then id); a Sound or a
@@ -1426,7 +1244,7 @@ pub fn read_piece(path: &Path, warnings: &mut LoadWarnings) -> Option<Vec<u8>> {
     }
 }
 
-/// A decimal id as `split` names folders and files (no sign, no leading zeros).
+/// A decimal id as Save names folders and files (no sign, no leading zeros).
 fn is_id(name: &str) -> bool {
     name.parse::<u64>().is_ok_and(|id| id.to_string() == name)
 }

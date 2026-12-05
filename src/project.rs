@@ -2302,11 +2302,10 @@ mod tests {
         dir
     }
 
-    /// Writes `file` as Save would, through `pieces::split`, keeping the song's id.
+    /// Writes `file` as Save would, as pieces, keeping the song's id.
     fn write_file(dir: &Path, file: &ProjectFile) {
         let id = read_song(dir).map_or(1, |song| song.project_id);
-        let file = serde_json::from_value(serde_json::to_value(file).unwrap()).unwrap();
-        let pieces = pieces::split(file, id).unwrap();
+        let pieces = pieces_tests::pieces_of(file, id);
         let durability = crate::platform::fs::Durability::Unsynced;
         crate::app_project_io::write_song_for_tests(dir, &pieces, durability).unwrap();
     }

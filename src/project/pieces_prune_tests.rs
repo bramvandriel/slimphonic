@@ -239,7 +239,7 @@ fn a_missing_projects_folder_is_no_error() {
 fn opening_a_song_keeps_its_machine_folder_from_being_pruned() {
     crate::settings::with_temp_config_home(|| {
         use super::pieces::{
-            encode, machine_file, machine_folder, read_pieces, split, MASTER_FILE, SONG_FILE,
+            encode, machine_file, machine_folder, read_pieces, MASTER_FILE, SONG_FILE,
         };
         let song = TestDir::new("prune_open_song");
         let file: super::ProjectFile = serde_json::from_value(serde_json::json!({
@@ -250,7 +250,7 @@ fn opening_a_song_keeps_its_machine_folder_from_being_pruned() {
             "samples_choice": "reference",
         }))
         .unwrap();
-        let pieces = split(file, 7).unwrap();
+        let pieces = super::pieces_tests::pieces_of(&file, 7);
         let write = |name: &str, bytes: Vec<u8>| {
             let path = song.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
