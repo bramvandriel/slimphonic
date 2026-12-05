@@ -1054,8 +1054,8 @@ impl InstrumentData {
     }
 }
 
-/// A song read from its folder: the pieces `apply_project` builds the session from, the song's
-/// id and the problems the read met (a piece skipped), to be reported with the load's own.
+/// A song read from its folder: the pieces `apply_project` builds the session
+/// from and the problems the read met (a piece skipped), to be reported with the load's own.
 pub struct SongRead {
     /// Without its tempo parts, which are in `tempo_row` and the automation library.
     pub song: pieces::Song,
@@ -1067,7 +1067,6 @@ pub struct SongRead {
     pub sample_library: Vec<SampleLibraryData>,
     pub automation_library: Vec<AutomationLibraryData>,
     pub tempo_row: Option<TempoRowData>,
-    pub project_id: u64,
     /// The pieces that joined into the song: what a later save may tombstone.
     pub live: std::collections::HashSet<pieces::PieceName>,
     /// Tracks deleted by a tombstone, which the song's references to them are told apart by.
@@ -1081,7 +1080,6 @@ pub struct SongRead {
 pub fn read_song(dir: &Path) -> Result<SongRead, String> {
     let mut warnings = LoadWarnings::default();
     let pieces = pieces::read_pieces(dir, &mut warnings)?;
-    let project_id = pieces.song.project_id;
     let live = pieces::live_pieces(&pieces);
     let removed = pieces::removed_tracks(&pieces);
     let removed_clips = pieces::removed_clips(&pieces);
@@ -1111,7 +1109,6 @@ pub fn read_song(dir: &Path) -> Result<SongRead, String> {
         sample_library,
         automation_library,
         tempo_row,
-        project_id,
         live,
         removed,
         removed_clips,

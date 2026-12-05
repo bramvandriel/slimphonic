@@ -244,7 +244,10 @@ fn a_folder_copied_by_hand_does_not_share_the_side_file() {
         }
         let id = app.save.project_id;
         assert_eq!(
-            crate::project::read_song(copy.path()).unwrap().project_id,
+            crate::project::read_song(copy.path())
+                .unwrap()
+                .song
+                .project_id,
             id
         );
         assert_ne!(
@@ -479,16 +482,25 @@ fn save_as_gives_the_copy_its_own_project_id() {
         let mut app = busy_song();
         app.save_project_as(first.to_path_buf(), None)
             .expect("save");
-        let id = crate::project::read_song(first.path()).unwrap().project_id;
+        let id = crate::project::read_song(first.path())
+            .unwrap()
+            .song
+            .project_id;
         app.save_project(SaveTier::Manual).expect("save again");
         assert_eq!(
-            crate::project::read_song(first.path()).unwrap().project_id,
+            crate::project::read_song(first.path())
+                .unwrap()
+                .song
+                .project_id,
             id,
             "a save keeps the id"
         );
         app.save_project_as(second.to_path_buf(), None)
             .expect("save as");
-        let copy = crate::project::read_song(second.path()).unwrap().project_id;
+        let copy = crate::project::read_song(second.path())
+            .unwrap()
+            .song
+            .project_id;
         assert_ne!(copy, id);
     });
 }

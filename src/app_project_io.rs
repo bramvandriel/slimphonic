@@ -1235,7 +1235,6 @@ impl SlimphonicApp {
             sample_library,
             automation_library,
             tempo_row,
-            project_id,
             live,
             removed,
             removed_clips,
@@ -1243,7 +1242,7 @@ impl SlimphonicApp {
         } = song;
         let Song {
             format_version: _,
-            project_id: _,
+            project_id,
             project_name,
             tempo_bpm,
             time_sig_num,

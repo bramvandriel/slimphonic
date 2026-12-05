@@ -1,5 +1,6 @@
-//! The piece split: every field has one home, the join is exact, bytes and hashes are stable,
-//! and bad input is refused with one warning.
+//! The pieces of a song: bytes and hashes are stable, tracks and libraries are read back from
+//! their pieces in order, a song is read from disk with every part in its home, and bad input
+//! is refused with one warning.
 
 use std::collections::BTreeMap;
 
@@ -107,6 +108,10 @@ fn automation_clip(id: u64, domain: &str, mode: &str) -> Value {
            "length_beats": 4.0, "generator": null})
 }
 
+fn json(x: &impl serde::Serialize) -> Value {
+    serde_json::to_value(x).expect("a piece serialises")
+}
+
 fn piece<T: serde::de::DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).expect("the fixture matches the schema")
 }
@@ -133,7 +138,8 @@ pub(super) fn rich() -> Pieces {
         .enumerate()
         .map(|(i, kind)| {
             let mut track = track(10 + i as u64, kind);
-            track["order"] = json!(order_key(i));
+            // Against the ids, so a read that sorted by id alone would show.
+            track["order"] = json!(order_key(kinds.len() - i));
             track
         })
         .collect();
@@ -324,15 +330,16 @@ fn track_ids(pieces: Pieces) -> Vec<u64> {
 fn a_track_needs_both_halves() {
     let mut no_lane = rich();
     no_lane.lanes.retain(|l| l.id != 12);
-    assert_eq!(track_ids(no_lane), vec![10, 11, 13, 14, 15]);
+    assert_eq!(track_ids(no_lane), vec![15, 14, 13, 11, 10]);
 
     let mut no_sound = rich();
     no_sound.sounds.retain(|s| s.id != 12);
-    assert_eq!(track_ids(no_sound), vec![10, 11, 13, 14, 15]);
+    assert_eq!(track_ids(no_sound), vec![15, 14, 13, 11, 10]);
 }
 
 #[test]
 fn tracks_come_back_in_lane_order_with_ties_broken_by_id() {
+    assert_eq!(track_ids(rich()), vec![15, 14, 13, 12, 11, 10]);
     let mut pieces = rich();
     for lane in &mut pieces.lanes {
         lane.order = "same".to_string();
@@ -353,7 +360,7 @@ fn a_tombstoned_track_or_clip_is_skipped() {
     );
     let (midi, ..) = libraries(tempo, clips, &mut LoadWarnings::default());
     assert_eq!(midi.iter().map(|c| c.id).collect::<Vec<_>>(), vec![100]);
-    assert_eq!(track_ids(pieces), vec![10, 13, 14, 15]);
+    assert_eq!(track_ids(pieces), vec![15, 14, 13, 10]);
 }
 
 #[test]
@@ -361,10 +368,20 @@ fn a_track_the_machine_has_no_record_of_gets_the_defaults() {
     let mut pieces = rich();
     pieces.machine.tracks.retain(|m| m.id != 10);
     let mut warnings = LoadWarnings::default();
-    let track = read_tracks(pieces, &mut warnings).remove(0);
+    let track = read_tracks(pieces, &mut warnings).pop().unwrap();
     assert!(warnings.into_list().is_empty());
     assert_eq!(track.machine.id, 10);
     assert!(!track.machine.folded && !track.machine.solo && track.machine.frozen.is_none());
+    assert_eq!(
+        track.machine.height,
+        crate::project::TrackHeightData {
+            state: crate::project::HeightStateData::Standard,
+            expanded_multiple: None
+        }
+    );
+    assert_eq!(track.machine.latency_base_frames, 0);
+    assert_eq!(track.machine.latency_trim, 0.0);
+    assert_eq!(track.machine.latency_measured_for, None);
     assert!(matches!(
         track.sound.audio_input,
         crate::project::AudioInputData::None
@@ -486,7 +503,7 @@ fn a_shared_input_choice_beats_this_machines_bound_device() {
     }));
     let kind_of = |pieces: Pieces| {
         let mut warnings = LoadWarnings::default();
-        let track = read_tracks(pieces, &mut warnings).remove(0);
+        let track = read_tracks(pieces, &mut warnings).pop().unwrap();
         serde_json::to_value(&track.sound.audio_input).unwrap()["kind"].clone()
     };
     assert_eq!(kind_of(pieces), "Parent");
@@ -497,7 +514,7 @@ fn a_shared_input_choice_beats_this_machines_bound_device() {
 #[test]
 fn a_machines_hardware_port_goes_back_into_the_hardware_data() {
     let mut warnings = LoadWarnings::default();
-    let track = read_tracks(rich(), &mut warnings).remove(1);
+    let track = read_tracks(rich(), &mut warnings).remove(4);
     let port = track.sound.hardware.unwrap().port;
     assert_eq!(port, rich().machine.tracks[1].hardware_port);
     assert!(port.is_some());
@@ -510,6 +527,10 @@ fn the_tempo_row_comes_from_the_machines_view_and_the_songs_placements() {
     let row = tempo_row(song.machine.tempo_row, song.song.tempo_instances).unwrap();
     assert!(row.shown);
     assert_eq!(row.instances.len(), 2);
+    assert!(matches!(
+        row.height.state,
+        crate::project::HeightStateData::Collapsed
+    ));
     // No view: hidden at the standard height; no view and no placements: no row.
     let row = tempo_row(None, rich().song.tempo_instances).unwrap();
     assert!(!row.shown);
@@ -528,26 +549,46 @@ fn a_song_read_from_disk_holds_the_merged_tracks_and_the_tempo_parts_in_their_ho
         crate::app_project_io::write_song_for_tests(dir.path(), &rich(), durability).unwrap();
         let read = crate::project::read_song(dir.path()).unwrap();
         assert_eq!(read.tracks.len(), 6);
-        let rich = rich();
+        let mut rich = rich();
+        // Read tracks come in lane order, which `rich` reverses against the ids.
         let lanes: Vec<&Lane> = read.tracks.iter().map(|t| &t.lane).collect();
         assert_eq!(
-            serde_json::to_value(lanes).unwrap(),
-            serde_json::to_value(&rich.lanes).unwrap()
+            json(&lanes),
+            json(&rich.lanes.iter().rev().collect::<Vec<_>>())
         );
-        assert_eq!(
-            serde_json::to_value(&read.master).unwrap(),
-            serde_json::to_value(&rich.master).unwrap()
+        // The merge puts this machine's bound input and hardware port back into each sound.
+        let merged: Vec<Value> = read
+            .tracks
+            .iter()
+            .map(|t| {
+                let mut sound = json(rich.sounds.iter().find(|s| s.id == t.sound.id).unwrap());
+                sound["audio_input"] = json(&t.sound.audio_input);
+                sound["hardware"] = json(&t.sound.hardware);
+                sound
+            })
+            .collect();
+        let read_sounds: Vec<Value> = read.tracks.iter().map(|t| json(&t.sound)).collect();
+        assert_eq!(read_sounds, merged);
+        assert_eq!(json(&read.master), json(&rich.master));
+        // The tempo parts are in their own homes, not in the song and the machine.
+        rich.song.tempo_clips.clear();
+        rich.song.tempo_instances.clear();
+        rich.machine.tracks.clear();
+        rich.machine.tempo_row = None;
+        assert_eq!(json(&read.song), json(&rich.song));
+        assert_eq!(json(&read.machine), json(&rich.machine));
+        let (midi, sample, automation) = (
+            read.midi_library.iter().map(|c| c.id).collect(),
+            read.sample_library.iter().map(|c| c.id).collect(),
+            read.automation_library.iter().map(|c| c.id).collect(),
         );
+        assert_eq!((midi, sample, automation), rich_library_ids());
         let sound = &read.tracks[0].sound;
         assert!(matches!(
             sound.audio_input,
             crate::project::AudioInputData::Bound { .. }
         ));
         assert!(read.tempo_row.is_some_and(|row| row.instances.len() == 2));
-        assert_eq!(read.automation_library.len(), 3);
-        let (song, machine) = (&read.song, &read.machine);
-        assert!(song.tempo_clips.is_empty() && song.tempo_instances.is_empty());
-        assert!(machine.tracks.is_empty() && machine.tempo_row.is_none());
     });
 }
 

@@ -541,25 +541,17 @@ fn pieces(root: &Value, dir: &Path) -> BTreeMap<String, Vec<u8>> {
 /// Today's project tree (what the pieces hold together) with every state path left as it is.
 fn project_value(dir: &Path) -> Value {
     let read = project::read_song(dir).unwrap();
-    let object = |parts: [Value; 2]| -> serde_json::Map<String, Value> {
+    let merged = |parts: &[Value]| -> serde_json::Map<String, Value> {
         parts
-            .into_iter()
+            .iter()
             .flat_map(|part| part.as_object().unwrap().clone())
             .collect()
     };
-    let tracks: Vec<Value> = read
-        .tracks
-        .iter()
-        .map(|t| Value::Object(object([json!(t.sound), json!(t.lane)])))
-        .collect();
-    let mut root = object([json!(read.song), json!(read.master)]);
-    root.insert("tracks".to_string(), Value::Array(tracks));
-    root.insert("midi_library".to_string(), json!(read.midi_library));
-    root.insert("sample_library".to_string(), json!(read.sample_library));
-    root.insert(
-        "automation_library".to_string(),
-        json!(read.automation_library),
-    );
+    let track = |t: &project::pieces::TrackPieces| merged(&[json!(t.sound), json!(t.lane)]);
+    let tracks: Vec<_> = read.tracks.iter().map(track).collect();
+    let libraries = json!({"tracks": tracks, "midi_library": read.midi_library,
+        "sample_library": read.sample_library, "automation_library": read.automation_library});
+    let mut root = merged(&[json!(read.song), json!(read.master), libraries]);
     if let Some(row) = &read.tempo_row {
         root.insert("tempo_row".to_string(), json!(row));
     }

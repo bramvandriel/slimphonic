@@ -35,6 +35,108 @@ fn save_as_keeps_the_open_project_and_reloads_it_intact() {
     });
 }
 
+/// What a save wrote: every piece file and the machine file, by path. A field a save wrote from
+/// one place and the open read back into another would show as a byte that differs here.
+fn saved_bytes(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    project::piece_files(dir)
+        .into_iter()
+        .map(|file| {
+            let bytes = std::fs::read(&file).expect("a piece reads");
+            (file, bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn a_saved_song_reopened_and_saved_again_writes_the_same_bytes() {
+    use crate::app_follow::FollowMode;
+    use crate::audio_input::InputChannels;
+    use crate::{AudioInputBinding, InputOrigin};
+    crate::settings::with_temp_config_home(|| {
+        let mut app = SlimphonicApp::for_test();
+        let wav =
+            crate::app_samples::sample_clip_instance_tests::temp_wav("round_trip", 44100, 44100);
+        // Before the Groovebox, which takes its length from the meter.
+        app.time_sig_num = 7;
+        app.time_sig_den = 8;
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let clip = app.create_midi_clip(Some(synth));
+        app.create_midi_instance(synth, clip, 0.0);
+        app.tracks[synth].muted = true;
+        let sample = app.add_track(InstrumentKind::Sample);
+        app.create_sample_instance(sample, &wav, 1.0);
+        app.tracks[sample].sample_instances[0].fade_in = crate::clip_mix::ClipFade {
+            manual_secs: Some(0.25),
+            tension: Some(-0.5),
+        };
+        let recording = app.add_track(InstrumentKind::Recording);
+        app.tracks[recording].audio_input = Some(AudioInputBinding {
+            origin: InputOrigin::Device {
+                source_id: "fake".to_string(),
+                source_channels: 2,
+                source_name: Some("Fake".to_string()),
+            },
+            channels: InputChannels::Stereo(0, 1),
+            display_name: "Fake 1+2".to_string(),
+            arm: crate::ArmState::Off,
+        });
+        let beat = app.add_track_with_clap_plugin(
+            &crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap"),
+            crate::BUNDLED_GROOVEBOX_ID,
+            "Beat",
+        );
+        let beat_id = app.tracks[beat].id;
+        let mut pattern = app.tracks[beat].groovebox.clone().expect("a Groovebox");
+        pattern.slots[0].rows[0].steps[0] = 120;
+        pattern.slots[0].rows[1].steps[4] = 90;
+        app.apply_groovebox_edit(beat_id, pattern, crate::edit_history::GestureEdge::Instant);
+        let automation = app.add_automation_track();
+        let knob = app.create_automation_clip(4.0);
+        app.create_automation_instance(automation, knob, 0.0);
+        app.add_tempo_clip_at(8.0);
+        let bus = app.add_track(InstrumentKind::Bus);
+        let bus_id = app.tracks[bus].id;
+        let group = app.group_tracks(&[bus_id]).expect("a group");
+        let group = app.tracks.iter().position(|t| t.id == group).unwrap();
+        app.tracks[group].folded = true;
+        app.swing = crate::swing::Swing::STRAIGHT.with_amount(62.0).unwrap();
+        app.count_in = crate::app_follow::CountIn {
+            on_record: false,
+            on_play: true,
+            bars: 2,
+        };
+        app.tracks_view.follow = FollowMode::Smooth;
+        app.grid_division = 32;
+        app.snap_enabled = false;
+        app.master_volume = 61.0;
+        app.master_pan = 33.0;
+
+        let dir = empty_dir("round_trip_bytes");
+        app.save_project_as(dir.to_path_buf(), None)
+            .expect("save as");
+        let before = saved_bytes(dir.path());
+
+        let (mut reopened, message) = reopened(&dir);
+        assert!(!message.contains("issues"), "a clean load: {message:?}");
+        reopened.save_project(SaveTier::Manual).expect("save");
+        let after = saved_bytes(dir.path());
+        std::fs::remove_file(wav).ok();
+
+        assert!(before.len() > 10, "{:?}", before.keys());
+        assert_eq!(
+            before.keys().collect::<Vec<_>>(),
+            after.keys().collect::<Vec<_>>()
+        );
+        for (file, bytes) in &before {
+            assert!(
+                bytes == &after[file],
+                "{} differs after a reopen",
+                file.display()
+            );
+        }
+    });
+}
+
 /// "Change color" picks on a track, a sample clip and an automation
 /// clip come back after a reload, as do picks on the normally neutral
 /// Bus, Automation and Samples tracks; an unpicked track stays
