@@ -8,71 +8,23 @@ audio_ports out 1
   id=0 name="Output" flags=1 channels=2 type="stereo" in_place=4294967295
 tail 196704
 params 18
-  #0 id=0 name="Sync" module="Time" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "Free" / "Synced" / "Synced"
-     text_to_value(text(default)) = 1.0
-  #1 id=1 name="Time L" module="Time" min=1.0 max=2000.0 default=350.0 flags=0x20 value=350.0
-     text min/default/max: "1 ms" / "350 ms" / "2000 ms"
-     text_to_value(text(default)) = 350.0
-  #2 id=2 name="Time R" module="Time" min=1.0 max=2000.0 default=350.0 flags=0x20 value=350.0
-     text min/default/max: "1 ms" / "350 ms" / "2000 ms"
-     text_to_value(text(default)) = 350.0
-  #3 id=3 name="Div L" module="Time" min=0.0 max=12.0 default=8.0 flags=0x21 value=8.0
-     text min/default/max: "1/1" / "1/8" / "1/16T"
-     text_to_value(text(default)) = 8.0
-  #4 id=4 name="Div R" module="Time" min=0.0 max=12.0 default=8.0 flags=0x21 value=8.0
-     text min/default/max: "1/1" / "1/8" / "1/16T"
-     text_to_value(text(default)) = 8.0
-  #5 id=5 name="Feedback L" module="Feedback" min=0.0 max=100.0 default=35.0 flags=0x20 value=35.0
-     text min/default/max: "0%" / "35%" / "100%"
-     text_to_value(text(default)) = 35.0
-  #6 id=6 name="Feedback R" module="Feedback" min=0.0 max=100.0 default=35.0 flags=0x20 value=35.0
-     text min/default/max: "0%" / "35%" / "100%"
-     text_to_value(text(default)) = 35.0
-  #7 id=7 name="Ping-Pong" module="Feedback" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = 0.0
-  #8 id=8 name="Low Cut" module="Filter" min=20.0 max=2000.0 default=20.0 flags=0x20 value=20.0
-     text min/default/max: "20 Hz" / "20 Hz" / "2000 Hz"
-     text_to_value(text(default)) = 20.0
-  #9 id=9 name="High Cut" module="Filter" min=500.0 max=20000.0 default=20000.0 flags=0x20 value=20000.0
-     text min/default/max: "500 Hz" / "20000 Hz" / "20000 Hz"
-     text_to_value(text(default)) = 20000.0
-  #10 id=10 name="Drive" module="Character" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0%" / "0%" / "100%"
-     text_to_value(text(default)) = 0.0
-  #11 id=11 name="Mod Rate" module="Character" min=0.02 max=8.0 default=0.4 flags=0x20 value=0.4000000059604645
-     text min/default/max: "0.02 Hz" / "0.40 Hz" / "8.00 Hz"
-     text_to_value(text(default)) = 0.4
-  #12 id=12 name="Mod Depth" module="Character" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0%" / "0%" / "100%"
-     text_to_value(text(default)) = 0.0
-  #13 id=13 name="Diffusion" module="Character" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0%" / "0%" / "100%"
-     text_to_value(text(default)) = 0.0
-  #14 id=14 name="Mix" module="Output" min=0.0 max=100.0 default=30.0 flags=0x20 value=30.0
-     text min/default/max: "0%" / "30%" / "100%"
-     text_to_value(text(default)) = 30.0
-  #15 id=15 name="Duck Amount" module="Ducking" min=0.0 max=40.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 dB" / "0.0 dB" / "40.0 dB"
-     text_to_value(text(default)) = 0.0
-  #16 id=16 name="Duck Attack" module="Ducking" min=0.5 max=200.0 default=5.0 flags=0x20 value=5.0
-     text min/default/max: "0.5 ms" / "5.0 ms" / "200.0 ms"
-     text_to_value(text(default)) = 5.0
-  #17 id=17 name="Duck Release" module="Ducking" min=20.0 max=3000.0 default=300.0 flags=0x20 value=300.0
-     text min/default/max: "20 ms" / "300 ms" / "3000 ms"
-     text_to_value(text(default)) = 300.0
-state_default 156 bytes
-    4c4450530100000012000000000000000000f03f0000000000e0754000000000
-    00e0754000000000000020400000000000002040000000000080414000000000
-    0080414000000000000000000000000000003440000000000088d34000000000
-    00000000000000a09999d93f0000000000000000000000000000000000000000
-    00003e40000000000000000000000000000014400000000000c07240
-state_after_first_min_last_max 156 bytes
-    4c445053010000001200000000000000000000000000000000e0754000000000
-    00e0754000000000000020400000000000002040000000000080414000000000
-    0080414000000000000000000000000000003440000000000088d34000000000
-    00000000000000a09999d93f0000000000000000000000000000000000000000
-    00003e4000000000000000000000000000001440000000000070a740
+  #0 id=0 name="Sync" module="Time" min=0.0 max=1.0 flags=0x21
+  #1 id=1 name="Time L" module="Time" min=1.0 max=2000.0 flags=0x20
+  #2 id=2 name="Time R" module="Time" min=1.0 max=2000.0 flags=0x20
+  #3 id=3 name="Div L" module="Time" min=0.0 max=12.0 flags=0x21
+  #4 id=4 name="Div R" module="Time" min=0.0 max=12.0 flags=0x21
+  #5 id=5 name="Feedback L" module="Feedback" min=0.0 max=100.0 flags=0x20
+  #6 id=6 name="Feedback R" module="Feedback" min=0.0 max=100.0 flags=0x20
+  #7 id=7 name="Ping-Pong" module="Feedback" min=0.0 max=1.0 flags=0x21
+  #8 id=8 name="Low Cut" module="Filter" min=20.0 max=2000.0 flags=0x20
+  #9 id=9 name="High Cut" module="Filter" min=500.0 max=20000.0 flags=0x20
+  #10 id=10 name="Drive" module="Character" min=0.0 max=100.0 flags=0x20
+  #11 id=11 name="Mod Rate" module="Character" min=0.02 max=8.0 flags=0x20
+  #12 id=12 name="Mod Depth" module="Character" min=0.0 max=100.0 flags=0x20
+  #13 id=13 name="Diffusion" module="Character" min=0.0 max=100.0 flags=0x20
+  #14 id=14 name="Mix" module="Output" min=0.0 max=100.0 flags=0x20
+  #15 id=15 name="Duck Amount" module="Ducking" min=0.0 max=40.0 flags=0x20
+  #16 id=16 name="Duck Attack" module="Ducking" min=0.5 max=200.0 flags=0x20
+  #17 id=17 name="Duck Release" module="Ducking" min=20.0 max=3000.0 flags=0x20
 process(silence) 3
 process(silence) after reset 3

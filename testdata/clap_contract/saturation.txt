@@ -8,205 +8,61 @@ audio_ports out 1
   id=0 name="Output" flags=1 channels=2 type="stereo" in_place=4294967295
 latency 7
 params 56
-  #0 id=0 name="Character" module="Character" min=0.0 max=6.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "Tube" / "Tape" / "Custom"
-     text_to_value(text(default)) = 1.0
-  #1 id=1 name="Drive" module="Character" min=0.0 max=24.0 default=6.0 flags=0x20 value=6.0
-     text min/default/max: "+0.0 dB" / "+6.0 dB" / "+24.0 dB"
-     text_to_value(text(default)) = 6.0
-  #2 id=2 name="Tone" module="Output" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-100" / "+0" / "+100"
-     text_to_value(text(default)) = 0.0
-  #3 id=3 name="Mix" module="Output" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 100.0
-  #4 id=4 name="Output" module="Output" min=-24.0 max=24.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-24.0 dB" / "+0.0 dB" / "+24.0 dB"
-     text_to_value(text(default)) = 0.0
-  #5 id=5 name="Auto-Gain" module="Output" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = 0.0
-  #6 id=6 name="Punish" module="Character" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = 0.0
-  #7 id=7 name="Curve Points" module="Custom Curve" min=2.0 max=16.0 default=3.0 flags=0x21 value=3.0
-     text min/default/max: "2" / "3" / "16"
-     text_to_value(text(default)) = 3.0
-  #8 id=8 name="Curve Point 1 In" module="Custom Curve" min=-1.0 max=1.0 default=-1.0 flags=0x20 value=-1.0
-     text min/default/max: "-1.00" / "-1.00" / "1.00"
-     text_to_value(text(default)) = -1.0
-  #9 id=9 name="Curve Point 1 Out" module="Custom Curve" min=-1.0 max=1.0 default=-1.0 flags=0x20 value=-1.0
-     text min/default/max: "-1.00" / "-1.00" / "1.00"
-     text_to_value(text(default)) = -1.0
-  #10 id=10 name="Curve Point 1 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.3499999940395355 flags=0x20 value=0.3499999940395355
-     text min/default/max: "-1.00" / "0.35" / "1.00"
-     text_to_value(text(default)) = 0.35
-  #11 id=11 name="Curve Point 2 In" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #12 id=12 name="Curve Point 2 Out" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #13 id=13 name="Curve Point 2 Tension" module="Custom Curve" min=-1.0 max=1.0 default=-0.3499999940395355 flags=0x20 value=-0.3499999940395355
-     text min/default/max: "-1.00" / "-0.35" / "1.00"
-     text_to_value(text(default)) = -0.35
-  #14 id=14 name="Curve Point 3 In" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #15 id=15 name="Curve Point 3 Out" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #16 id=16 name="Curve Point 3 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #17 id=17 name="Curve Point 4 In" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #18 id=18 name="Curve Point 4 Out" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #19 id=19 name="Curve Point 4 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #20 id=20 name="Curve Point 5 In" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #21 id=21 name="Curve Point 5 Out" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #22 id=22 name="Curve Point 5 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #23 id=23 name="Curve Point 6 In" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #24 id=24 name="Curve Point 6 Out" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #25 id=25 name="Curve Point 6 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #26 id=26 name="Curve Point 7 In" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #27 id=27 name="Curve Point 7 Out" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #28 id=28 name="Curve Point 7 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #29 id=29 name="Curve Point 8 In" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #30 id=30 name="Curve Point 8 Out" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #31 id=31 name="Curve Point 8 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #32 id=32 name="Curve Point 9 In" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #33 id=33 name="Curve Point 9 Out" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #34 id=34 name="Curve Point 9 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #35 id=35 name="Curve Point 10 In" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #36 id=36 name="Curve Point 10 Out" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #37 id=37 name="Curve Point 10 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #38 id=38 name="Curve Point 11 In" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #39 id=39 name="Curve Point 11 Out" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #40 id=40 name="Curve Point 11 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #41 id=41 name="Curve Point 12 In" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #42 id=42 name="Curve Point 12 Out" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #43 id=43 name="Curve Point 12 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #44 id=44 name="Curve Point 13 In" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #45 id=45 name="Curve Point 13 Out" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #46 id=46 name="Curve Point 13 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #47 id=47 name="Curve Point 14 In" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #48 id=48 name="Curve Point 14 Out" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #49 id=49 name="Curve Point 14 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #50 id=50 name="Curve Point 15 In" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #51 id=51 name="Curve Point 15 Out" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #52 id=52 name="Curve Point 15 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-  #53 id=53 name="Curve Point 16 In" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #54 id=54 name="Curve Point 16 Out" module="Custom Curve" min=-1.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "-1.00" / "1.00" / "1.00"
-     text_to_value(text(default)) = 1.0
-  #55 id=55 name="Curve Point 16 Tension" module="Custom Curve" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "0.00" / "1.00"
-     text_to_value(text(default)) = 0.0
-state_default 460 bytes
-    555441530300000038000000000000000000f03f000000000000184000000000
-    0000000000000000000059400000000000000000000000000000000000000000
-    000000000000000000000840000000000000f0bf000000000000f0bf00000060
-    6666d63f00000000000000000000000000000000000000606666d6bf00000000
-    0000f03f000000000000f03f0000000000000000000000000000f03f00000000
-    0000f03f0000000000000000000000000000f03f000000000000f03f00000000
-    00000000000000000000f03f000000000000f03f000000000000000000000000
-    0000f03f000000000000f03f0000000000000000000000000000f03f00000000
-    0000f03f0000000000000000000000000000f03f000000000000f03f00000000
-    00000000000000000000f03f000000000000f03f000000000000000000000000
-    0000f03f000000000000f03f0000000000000000000000000000f03f00000000
-    0000f03f0000000000000000000000000000f03f000000000000f03f00000000
-    00000000000000000000f03f000000000000f03f000000000000000000000000
-    0000f03f000000000000f03f0000000000000000000000000000f03f00000000
-    0000f03f0000000000000000
-state_after_first_min_last_max 460 bytes
-    5554415303000000380000000000000000000000000000000000184000000000
-    0000000000000000000059400000000000000000000000000000000000000000
-    000000000000000000000840000000000000f0bf000000000000f0bf00000060
-    6666d63f00000000000000000000000000000000000000606666d6bf00000000
-    0000f03f000000000000f03f0000000000000000000000000000f03f00000000
-    0000f03f0000000000000000000000000000f03f000000000000f03f00000000
-    00000000000000000000f03f000000000000f03f000000000000000000000000
-    0000f03f000000000000f03f0000000000000000000000000000f03f00000000
-    0000f03f0000000000000000000000000000f03f000000000000f03f00000000
-    00000000000000000000f03f000000000000f03f000000000000000000000000
-    0000f03f000000000000f03f0000000000000000000000000000f03f00000000
-    0000f03f0000000000000000000000000000f03f000000000000f03f00000000
-    00000000000000000000f03f000000000000f03f000000000000000000000000
-    0000f03f000000000000f03f0000000000000000000000000000f03f00000000
-    0000f03f000000000000f03f
+  #0 id=0 name="Character" module="Character" min=0.0 max=6.0 flags=0x21
+  #1 id=1 name="Drive" module="Character" min=0.0 max=24.0 flags=0x20
+  #2 id=2 name="Tone" module="Output" min=-100.0 max=100.0 flags=0x20
+  #3 id=3 name="Mix" module="Output" min=0.0 max=100.0 flags=0x20
+  #4 id=4 name="Output" module="Output" min=-24.0 max=24.0 flags=0x20
+  #5 id=5 name="Auto-Gain" module="Output" min=0.0 max=1.0 flags=0x21
+  #6 id=6 name="Punish" module="Character" min=0.0 max=1.0 flags=0x21
+  #7 id=7 name="Curve Points" module="Custom Curve" min=2.0 max=16.0 flags=0x21
+  #8 id=8 name="Curve Point 1 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #9 id=9 name="Curve Point 1 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #10 id=10 name="Curve Point 1 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #11 id=11 name="Curve Point 2 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #12 id=12 name="Curve Point 2 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #13 id=13 name="Curve Point 2 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #14 id=14 name="Curve Point 3 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #15 id=15 name="Curve Point 3 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #16 id=16 name="Curve Point 3 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #17 id=17 name="Curve Point 4 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #18 id=18 name="Curve Point 4 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #19 id=19 name="Curve Point 4 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #20 id=20 name="Curve Point 5 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #21 id=21 name="Curve Point 5 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #22 id=22 name="Curve Point 5 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #23 id=23 name="Curve Point 6 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #24 id=24 name="Curve Point 6 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #25 id=25 name="Curve Point 6 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #26 id=26 name="Curve Point 7 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #27 id=27 name="Curve Point 7 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #28 id=28 name="Curve Point 7 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #29 id=29 name="Curve Point 8 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #30 id=30 name="Curve Point 8 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #31 id=31 name="Curve Point 8 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #32 id=32 name="Curve Point 9 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #33 id=33 name="Curve Point 9 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #34 id=34 name="Curve Point 9 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #35 id=35 name="Curve Point 10 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #36 id=36 name="Curve Point 10 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #37 id=37 name="Curve Point 10 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #38 id=38 name="Curve Point 11 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #39 id=39 name="Curve Point 11 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #40 id=40 name="Curve Point 11 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #41 id=41 name="Curve Point 12 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #42 id=42 name="Curve Point 12 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #43 id=43 name="Curve Point 12 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #44 id=44 name="Curve Point 13 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #45 id=45 name="Curve Point 13 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #46 id=46 name="Curve Point 13 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #47 id=47 name="Curve Point 14 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #48 id=48 name="Curve Point 14 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #49 id=49 name="Curve Point 14 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #50 id=50 name="Curve Point 15 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #51 id=51 name="Curve Point 15 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #52 id=52 name="Curve Point 15 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #53 id=53 name="Curve Point 16 In" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #54 id=54 name="Curve Point 16 Out" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
+  #55 id=55 name="Curve Point 16 Tension" module="Custom Curve" min=-1.0 max=1.0 flags=0x20
 process(silence) 2
 process(silence) after reset 2

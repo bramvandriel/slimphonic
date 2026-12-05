@@ -10,828 +10,216 @@ note_ports in 1
 note_ports out 0
 latency 72
 params 211
-  #0 id=0 name="Pad 1 Volume" module="Pad 1" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #1 id=1 name="Pad 1 Pan" module="Pad 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #2 id=2 name="Pad 1 Tune" module="Pad 1" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #3 id=3 name="Pad 1 Choke Group" module="Pad 1" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #4 id=4 name="Pad 2 Volume" module="Pad 2" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #5 id=5 name="Pad 2 Pan" module="Pad 2" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #6 id=6 name="Pad 2 Tune" module="Pad 2" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #7 id=7 name="Pad 2 Choke Group" module="Pad 2" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #8 id=8 name="Pad 3 Volume" module="Pad 3" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #9 id=9 name="Pad 3 Pan" module="Pad 3" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #10 id=10 name="Pad 3 Tune" module="Pad 3" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #11 id=11 name="Pad 3 Choke Group" module="Pad 3" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #12 id=12 name="Pad 4 Volume" module="Pad 4" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #13 id=13 name="Pad 4 Pan" module="Pad 4" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #14 id=14 name="Pad 4 Tune" module="Pad 4" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #15 id=15 name="Pad 4 Choke Group" module="Pad 4" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #16 id=16 name="Pad 5 Volume" module="Pad 5" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #17 id=17 name="Pad 5 Pan" module="Pad 5" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #18 id=18 name="Pad 5 Tune" module="Pad 5" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #19 id=19 name="Pad 5 Choke Group" module="Pad 5" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #20 id=20 name="Pad 6 Volume" module="Pad 6" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #21 id=21 name="Pad 6 Pan" module="Pad 6" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #22 id=22 name="Pad 6 Tune" module="Pad 6" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #23 id=23 name="Pad 6 Choke Group" module="Pad 6" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #24 id=24 name="Pad 7 Volume" module="Pad 7" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #25 id=25 name="Pad 7 Pan" module="Pad 7" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #26 id=26 name="Pad 7 Tune" module="Pad 7" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #27 id=27 name="Pad 7 Choke Group" module="Pad 7" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #28 id=28 name="Pad 8 Volume" module="Pad 8" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #29 id=29 name="Pad 8 Pan" module="Pad 8" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #30 id=30 name="Pad 8 Tune" module="Pad 8" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #31 id=31 name="Pad 8 Choke Group" module="Pad 8" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #32 id=32 name="Pad 9 Volume" module="Pad 9" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #33 id=33 name="Pad 9 Pan" module="Pad 9" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #34 id=34 name="Pad 9 Tune" module="Pad 9" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #35 id=35 name="Pad 9 Choke Group" module="Pad 9" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #36 id=36 name="Pad 10 Volume" module="Pad 10" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #37 id=37 name="Pad 10 Pan" module="Pad 10" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #38 id=38 name="Pad 10 Tune" module="Pad 10" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #39 id=39 name="Pad 10 Choke Group" module="Pad 10" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #40 id=40 name="Pad 11 Volume" module="Pad 11" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #41 id=41 name="Pad 11 Pan" module="Pad 11" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #42 id=42 name="Pad 11 Tune" module="Pad 11" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #43 id=43 name="Pad 11 Choke Group" module="Pad 11" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #44 id=44 name="Pad 12 Volume" module="Pad 12" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #45 id=45 name="Pad 12 Pan" module="Pad 12" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #46 id=46 name="Pad 12 Tune" module="Pad 12" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #47 id=47 name="Pad 12 Choke Group" module="Pad 12" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #48 id=48 name="Pad 13 Volume" module="Pad 13" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #49 id=49 name="Pad 13 Pan" module="Pad 13" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #50 id=50 name="Pad 13 Tune" module="Pad 13" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #51 id=51 name="Pad 13 Choke Group" module="Pad 13" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #52 id=52 name="Pad 14 Volume" module="Pad 14" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #53 id=53 name="Pad 14 Pan" module="Pad 14" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #54 id=54 name="Pad 14 Tune" module="Pad 14" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #55 id=55 name="Pad 14 Choke Group" module="Pad 14" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #56 id=56 name="Pad 15 Volume" module="Pad 15" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #57 id=57 name="Pad 15 Pan" module="Pad 15" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #58 id=58 name="Pad 15 Tune" module="Pad 15" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #59 id=59 name="Pad 15 Choke Group" module="Pad 15" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #60 id=60 name="Pad 16 Volume" module="Pad 16" min=-30.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-30.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #61 id=61 name="Pad 16 Pan" module="Pad 16" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #62 id=62 name="Pad 16 Tune" module="Pad 16" min=-24.0 max=24.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-24 st" / "+0 st" / "+24 st"
-     text_to_value(text(default)) = 0.0
-  #63 id=63 name="Pad 16 Choke Group" module="Pad 16" min=0.0 max=16.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "None" / "None" / "Group 16"
-     text_to_value(text(default)) = 0.0
-  #64 id=64 name="Glue" module="" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0%" / "0%" / "100%"
-     text_to_value(text(default)) = 0.0
-  #65 id=65 name="Warmth" module="" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0%" / "0%" / "100%"
-     text_to_value(text(default)) = 0.0
-  #66 id=66 name="Pad 1 Mode" module="Pad 1" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #67 id=67 name="Pad 2 Mode" module="Pad 2" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #68 id=68 name="Pad 3 Mode" module="Pad 3" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #69 id=69 name="Pad 4 Mode" module="Pad 4" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #70 id=70 name="Pad 5 Mode" module="Pad 5" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #71 id=71 name="Pad 6 Mode" module="Pad 6" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #72 id=72 name="Pad 7 Mode" module="Pad 7" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #73 id=73 name="Pad 8 Mode" module="Pad 8" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #74 id=74 name="Pad 9 Mode" module="Pad 9" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #75 id=75 name="Pad 10 Mode" module="Pad 10" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #76 id=76 name="Pad 11 Mode" module="Pad 11" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #77 id=77 name="Pad 12 Mode" module="Pad 12" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #78 id=78 name="Pad 13 Mode" module="Pad 13" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #79 id=79 name="Pad 14 Mode" module="Pad 14" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #80 id=80 name="Pad 15 Mode" module="Pad 15" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #81 id=81 name="Pad 16 Mode" module="Pad 16" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Run" / "Run" / "Envelope"
-     text_to_value(text(default)) = 0.0
-  #82 id=82 name="Pad 1 Attack" module="Pad 1" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #83 id=83 name="Pad 1 Attack Tension" module="Pad 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #84 id=84 name="Pad 1 Hold" module="Pad 1" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #85 id=85 name="Pad 1 Decay" module="Pad 1" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #86 id=86 name="Pad 1 Decay Tension" module="Pad 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #87 id=87 name="Pad 1 Sustain" module="Pad 1" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #88 id=88 name="Pad 1 Release" module="Pad 1" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #89 id=89 name="Pad 1 Release Tension" module="Pad 1" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #90 id=90 name="Pad 2 Attack" module="Pad 2" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #91 id=91 name="Pad 2 Attack Tension" module="Pad 2" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #92 id=92 name="Pad 2 Hold" module="Pad 2" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #93 id=93 name="Pad 2 Decay" module="Pad 2" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #94 id=94 name="Pad 2 Decay Tension" module="Pad 2" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #95 id=95 name="Pad 2 Sustain" module="Pad 2" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #96 id=96 name="Pad 2 Release" module="Pad 2" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #97 id=97 name="Pad 2 Release Tension" module="Pad 2" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #98 id=98 name="Pad 3 Attack" module="Pad 3" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #99 id=99 name="Pad 3 Attack Tension" module="Pad 3" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #100 id=100 name="Pad 3 Hold" module="Pad 3" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #101 id=101 name="Pad 3 Decay" module="Pad 3" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #102 id=102 name="Pad 3 Decay Tension" module="Pad 3" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #103 id=103 name="Pad 3 Sustain" module="Pad 3" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #104 id=104 name="Pad 3 Release" module="Pad 3" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #105 id=105 name="Pad 3 Release Tension" module="Pad 3" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #106 id=106 name="Pad 4 Attack" module="Pad 4" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #107 id=107 name="Pad 4 Attack Tension" module="Pad 4" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #108 id=108 name="Pad 4 Hold" module="Pad 4" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #109 id=109 name="Pad 4 Decay" module="Pad 4" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #110 id=110 name="Pad 4 Decay Tension" module="Pad 4" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #111 id=111 name="Pad 4 Sustain" module="Pad 4" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #112 id=112 name="Pad 4 Release" module="Pad 4" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #113 id=113 name="Pad 4 Release Tension" module="Pad 4" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #114 id=114 name="Pad 5 Attack" module="Pad 5" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #115 id=115 name="Pad 5 Attack Tension" module="Pad 5" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #116 id=116 name="Pad 5 Hold" module="Pad 5" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #117 id=117 name="Pad 5 Decay" module="Pad 5" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #118 id=118 name="Pad 5 Decay Tension" module="Pad 5" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #119 id=119 name="Pad 5 Sustain" module="Pad 5" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #120 id=120 name="Pad 5 Release" module="Pad 5" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #121 id=121 name="Pad 5 Release Tension" module="Pad 5" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #122 id=122 name="Pad 6 Attack" module="Pad 6" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #123 id=123 name="Pad 6 Attack Tension" module="Pad 6" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #124 id=124 name="Pad 6 Hold" module="Pad 6" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #125 id=125 name="Pad 6 Decay" module="Pad 6" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #126 id=126 name="Pad 6 Decay Tension" module="Pad 6" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #127 id=127 name="Pad 6 Sustain" module="Pad 6" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #128 id=128 name="Pad 6 Release" module="Pad 6" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #129 id=129 name="Pad 6 Release Tension" module="Pad 6" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #130 id=130 name="Pad 7 Attack" module="Pad 7" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #131 id=131 name="Pad 7 Attack Tension" module="Pad 7" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #132 id=132 name="Pad 7 Hold" module="Pad 7" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #133 id=133 name="Pad 7 Decay" module="Pad 7" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #134 id=134 name="Pad 7 Decay Tension" module="Pad 7" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #135 id=135 name="Pad 7 Sustain" module="Pad 7" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #136 id=136 name="Pad 7 Release" module="Pad 7" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #137 id=137 name="Pad 7 Release Tension" module="Pad 7" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #138 id=138 name="Pad 8 Attack" module="Pad 8" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #139 id=139 name="Pad 8 Attack Tension" module="Pad 8" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #140 id=140 name="Pad 8 Hold" module="Pad 8" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #141 id=141 name="Pad 8 Decay" module="Pad 8" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #142 id=142 name="Pad 8 Decay Tension" module="Pad 8" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #143 id=143 name="Pad 8 Sustain" module="Pad 8" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #144 id=144 name="Pad 8 Release" module="Pad 8" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #145 id=145 name="Pad 8 Release Tension" module="Pad 8" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #146 id=146 name="Pad 9 Attack" module="Pad 9" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #147 id=147 name="Pad 9 Attack Tension" module="Pad 9" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #148 id=148 name="Pad 9 Hold" module="Pad 9" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #149 id=149 name="Pad 9 Decay" module="Pad 9" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #150 id=150 name="Pad 9 Decay Tension" module="Pad 9" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #151 id=151 name="Pad 9 Sustain" module="Pad 9" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #152 id=152 name="Pad 9 Release" module="Pad 9" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #153 id=153 name="Pad 9 Release Tension" module="Pad 9" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #154 id=154 name="Pad 10 Attack" module="Pad 10" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #155 id=155 name="Pad 10 Attack Tension" module="Pad 10" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #156 id=156 name="Pad 10 Hold" module="Pad 10" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #157 id=157 name="Pad 10 Decay" module="Pad 10" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #158 id=158 name="Pad 10 Decay Tension" module="Pad 10" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #159 id=159 name="Pad 10 Sustain" module="Pad 10" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #160 id=160 name="Pad 10 Release" module="Pad 10" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #161 id=161 name="Pad 10 Release Tension" module="Pad 10" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #162 id=162 name="Pad 11 Attack" module="Pad 11" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #163 id=163 name="Pad 11 Attack Tension" module="Pad 11" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #164 id=164 name="Pad 11 Hold" module="Pad 11" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #165 id=165 name="Pad 11 Decay" module="Pad 11" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #166 id=166 name="Pad 11 Decay Tension" module="Pad 11" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #167 id=167 name="Pad 11 Sustain" module="Pad 11" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #168 id=168 name="Pad 11 Release" module="Pad 11" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #169 id=169 name="Pad 11 Release Tension" module="Pad 11" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #170 id=170 name="Pad 12 Attack" module="Pad 12" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #171 id=171 name="Pad 12 Attack Tension" module="Pad 12" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #172 id=172 name="Pad 12 Hold" module="Pad 12" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #173 id=173 name="Pad 12 Decay" module="Pad 12" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #174 id=174 name="Pad 12 Decay Tension" module="Pad 12" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #175 id=175 name="Pad 12 Sustain" module="Pad 12" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #176 id=176 name="Pad 12 Release" module="Pad 12" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #177 id=177 name="Pad 12 Release Tension" module="Pad 12" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #178 id=178 name="Pad 13 Attack" module="Pad 13" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #179 id=179 name="Pad 13 Attack Tension" module="Pad 13" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #180 id=180 name="Pad 13 Hold" module="Pad 13" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #181 id=181 name="Pad 13 Decay" module="Pad 13" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #182 id=182 name="Pad 13 Decay Tension" module="Pad 13" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #183 id=183 name="Pad 13 Sustain" module="Pad 13" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #184 id=184 name="Pad 13 Release" module="Pad 13" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #185 id=185 name="Pad 13 Release Tension" module="Pad 13" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #186 id=186 name="Pad 14 Attack" module="Pad 14" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #187 id=187 name="Pad 14 Attack Tension" module="Pad 14" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #188 id=188 name="Pad 14 Hold" module="Pad 14" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #189 id=189 name="Pad 14 Decay" module="Pad 14" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #190 id=190 name="Pad 14 Decay Tension" module="Pad 14" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #191 id=191 name="Pad 14 Sustain" module="Pad 14" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #192 id=192 name="Pad 14 Release" module="Pad 14" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #193 id=193 name="Pad 14 Release Tension" module="Pad 14" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #194 id=194 name="Pad 15 Attack" module="Pad 15" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #195 id=195 name="Pad 15 Attack Tension" module="Pad 15" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #196 id=196 name="Pad 15 Hold" module="Pad 15" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #197 id=197 name="Pad 15 Decay" module="Pad 15" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #198 id=198 name="Pad 15 Decay Tension" module="Pad 15" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #199 id=199 name="Pad 15 Sustain" module="Pad 15" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #200 id=200 name="Pad 15 Release" module="Pad 15" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #201 id=201 name="Pad 15 Release Tension" module="Pad 15" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #202 id=202 name="Pad 16 Attack" module="Pad 16" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #203 id=203 name="Pad 16 Attack Tension" module="Pad 16" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #204 id=204 name="Pad 16 Hold" module="Pad 16" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #205 id=205 name="Pad 16 Decay" module="Pad 16" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #206 id=206 name="Pad 16 Decay Tension" module="Pad 16" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #207 id=207 name="Pad 16 Sustain" module="Pad 16" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #208 id=208 name="Pad 16 Release" module="Pad 16" min=0.0 max=32000.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 ms" / "3.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 3.0
-  #209 id=209 name="Pad 16 Release Tension" module="Pad 16" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #210 id=210 name="Transients" module="" min=0.0 max=100.0 default=50.0 flags=0x20 value=50.0
-     text min/default/max: "0%" / "50%" / "100%"
-     text_to_value(text(default)) = 50.0
-state_default 2980 bytes
-    53544b4408000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000004940
-    8000000024000000000000000025000000000000000026000000000000000027
-    00000000000000002800000000000000002900000000000000002a0000000000
-    0000002b00000000000000002c00000000000000002d00000000000000002e00
-    000000000000002f000000000000000030000000000000000031000000000000
-    0000320000000000000000330000000000000000ff0000000000000000ff0000
-    000000000000ff0000000000000000ff0000000000000000ff00000000000000
-    00ff0000000000000000ff0000000000000000ff0000000000000000ff000000
-    0000000000ff0000000000000000ff0000000000000000ff0000000000000000
-    ff0000000000000000ff0000000000000000ff0000000000000000ff00000000
-    00000000ff0000000000000000ff0000000000000000ff0000000000000000ff
-    0000000000000000ff0000000000000000ff0000000000000000ff0000000000
-    000000ff0000000000000000ff0000000000000000ff0000000000000000ff00
-    00000000000000ff0000000000000000ff0000000000000000ff000000000000
-    0000ff0000000000000000ff0000000000000000ff0000000000000000ff0000
-    000000000000ff0000000000000000ff0000000000000000ff00000000000000
-    00ff0000000000000000ff0000000000000000ff0000000000000000ff000000
-    0000000000ff0000000000000000ff0000000000000000ff0000000000000000
-    ff0000000000000000ff0000000000000000ff0000000000000000ff00000000
-    00000000ff0000000000000000ff0000000000000000ff0000000000000000ff
-    0000000000000000ff0000000000000000ff0000000000000000ff0000000000
-    000000ff0000000000000000ff0000000000000000ff0000000000000000ff00
-    00000000000000ff0000000000000000ff0000000000000000ff000000000000
-    0000ff0000000000000000ff0000000000000000ff0000000000000000ff0000
-    000000000000ff0000000000000000ff0000000000000000ff00000000000000
-    00ff0000000000000000ff0000000000000000ff0000000000000000ff000000
-    0000000000ff0000000000000000ff0000000000000000ff0000000000000000
-    ff0000000000000000ff0000000000000000ff0000000000000000ff00000000
-    00000000ff0000000000000000ff0000000000000000ff0000000000000000ff
-    0000000000000000ff0000000000000000ff0000000000000000ff0000000000
-    000000ff0000000000000000ff0000000000000000ff0000000000000000ff00
-    00000000000000ff0000000000000000ff0000000000000000ff000000000000
-    0000ff0000000000000000ff0000000000000000ff0000000000000000ff0000
-    000000000000ff0000000000000000ff0000000000000000ff00000000000000
-    00ff0000000000000000ff0000000000000000ff0000000000000000ff000000
-    0000000000ff0000000000000000ff0000000000000000ff0000000000000000
-    ff0000000000000000ff0000000000000000ff0000000000000000ff00000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    00000000
-state_after_first_min_last_max 2980 bytes
-    53544b44080000000000000000003ec000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f000000000000084000000000000000000000000000005940
-    8000000024000000000000000025000000000000000026000000000000000027
-    00000000000000002800000000000000002900000000000000002a0000000000
-    0000002b00000000000000002c00000000000000002d00000000000000002e00
-    000000000000002f000000000000000030000000000000000031000000000000
-    0000320000000000000000330000000000000000ff0000000000000000ff0000
-    000000000000ff0000000000000000ff0000000000000000ff00000000000000
-    00ff0000000000000000ff0000000000000000ff0000000000000000ff000000
-    0000000000ff0000000000000000ff0000000000000000ff0000000000000000
-    ff0000000000000000ff0000000000000000ff0000000000000000ff00000000
-    00000000ff0000000000000000ff0000000000000000ff0000000000000000ff
-    0000000000000000ff0000000000000000ff0000000000000000ff0000000000
-    000000ff0000000000000000ff0000000000000000ff0000000000000000ff00
-    00000000000000ff0000000000000000ff0000000000000000ff000000000000
-    0000ff0000000000000000ff0000000000000000ff0000000000000000ff0000
-    000000000000ff0000000000000000ff0000000000000000ff00000000000000
-    00ff0000000000000000ff0000000000000000ff0000000000000000ff000000
-    0000000000ff0000000000000000ff0000000000000000ff0000000000000000
-    ff0000000000000000ff0000000000000000ff0000000000000000ff00000000
-    00000000ff0000000000000000ff0000000000000000ff0000000000000000ff
-    0000000000000000ff0000000000000000ff0000000000000000ff0000000000
-    000000ff0000000000000000ff0000000000000000ff0000000000000000ff00
-    00000000000000ff0000000000000000ff0000000000000000ff000000000000
-    0000ff0000000000000000ff0000000000000000ff0000000000000000ff0000
-    000000000000ff0000000000000000ff0000000000000000ff00000000000000
-    00ff0000000000000000ff0000000000000000ff0000000000000000ff000000
-    0000000000ff0000000000000000ff0000000000000000ff0000000000000000
-    ff0000000000000000ff0000000000000000ff0000000000000000ff00000000
-    00000000ff0000000000000000ff0000000000000000ff0000000000000000ff
-    0000000000000000ff0000000000000000ff0000000000000000ff0000000000
-    000000ff0000000000000000ff0000000000000000ff0000000000000000ff00
-    00000000000000ff0000000000000000ff0000000000000000ff000000000000
-    0000ff0000000000000000ff0000000000000000ff0000000000000000ff0000
-    000000000000ff0000000000000000ff0000000000000000ff00000000000000
-    00ff0000000000000000ff0000000000000000ff0000000000000000ff000000
-    0000000000ff0000000000000000ff0000000000000000ff0000000000000000
-    ff0000000000000000ff0000000000000000ff0000000000000000ff00000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    00000000
+  #0 id=0 name="Pad 1 Volume" module="Pad 1" min=-30.0 max=6.0 flags=0x20
+  #1 id=1 name="Pad 1 Pan" module="Pad 1" min=-1.0 max=1.0 flags=0x20
+  #2 id=2 name="Pad 1 Tune" module="Pad 1" min=-24.0 max=24.0 flags=0x21
+  #3 id=3 name="Pad 1 Choke Group" module="Pad 1" min=0.0 max=16.0 flags=0x1
+  #4 id=4 name="Pad 2 Volume" module="Pad 2" min=-30.0 max=6.0 flags=0x20
+  #5 id=5 name="Pad 2 Pan" module="Pad 2" min=-1.0 max=1.0 flags=0x20
+  #6 id=6 name="Pad 2 Tune" module="Pad 2" min=-24.0 max=24.0 flags=0x21
+  #7 id=7 name="Pad 2 Choke Group" module="Pad 2" min=0.0 max=16.0 flags=0x1
+  #8 id=8 name="Pad 3 Volume" module="Pad 3" min=-30.0 max=6.0 flags=0x20
+  #9 id=9 name="Pad 3 Pan" module="Pad 3" min=-1.0 max=1.0 flags=0x20
+  #10 id=10 name="Pad 3 Tune" module="Pad 3" min=-24.0 max=24.0 flags=0x21
+  #11 id=11 name="Pad 3 Choke Group" module="Pad 3" min=0.0 max=16.0 flags=0x1
+  #12 id=12 name="Pad 4 Volume" module="Pad 4" min=-30.0 max=6.0 flags=0x20
+  #13 id=13 name="Pad 4 Pan" module="Pad 4" min=-1.0 max=1.0 flags=0x20
+  #14 id=14 name="Pad 4 Tune" module="Pad 4" min=-24.0 max=24.0 flags=0x21
+  #15 id=15 name="Pad 4 Choke Group" module="Pad 4" min=0.0 max=16.0 flags=0x1
+  #16 id=16 name="Pad 5 Volume" module="Pad 5" min=-30.0 max=6.0 flags=0x20
+  #17 id=17 name="Pad 5 Pan" module="Pad 5" min=-1.0 max=1.0 flags=0x20
+  #18 id=18 name="Pad 5 Tune" module="Pad 5" min=-24.0 max=24.0 flags=0x21
+  #19 id=19 name="Pad 5 Choke Group" module="Pad 5" min=0.0 max=16.0 flags=0x1
+  #20 id=20 name="Pad 6 Volume" module="Pad 6" min=-30.0 max=6.0 flags=0x20
+  #21 id=21 name="Pad 6 Pan" module="Pad 6" min=-1.0 max=1.0 flags=0x20
+  #22 id=22 name="Pad 6 Tune" module="Pad 6" min=-24.0 max=24.0 flags=0x21
+  #23 id=23 name="Pad 6 Choke Group" module="Pad 6" min=0.0 max=16.0 flags=0x1
+  #24 id=24 name="Pad 7 Volume" module="Pad 7" min=-30.0 max=6.0 flags=0x20
+  #25 id=25 name="Pad 7 Pan" module="Pad 7" min=-1.0 max=1.0 flags=0x20
+  #26 id=26 name="Pad 7 Tune" module="Pad 7" min=-24.0 max=24.0 flags=0x21
+  #27 id=27 name="Pad 7 Choke Group" module="Pad 7" min=0.0 max=16.0 flags=0x1
+  #28 id=28 name="Pad 8 Volume" module="Pad 8" min=-30.0 max=6.0 flags=0x20
+  #29 id=29 name="Pad 8 Pan" module="Pad 8" min=-1.0 max=1.0 flags=0x20
+  #30 id=30 name="Pad 8 Tune" module="Pad 8" min=-24.0 max=24.0 flags=0x21
+  #31 id=31 name="Pad 8 Choke Group" module="Pad 8" min=0.0 max=16.0 flags=0x1
+  #32 id=32 name="Pad 9 Volume" module="Pad 9" min=-30.0 max=6.0 flags=0x20
+  #33 id=33 name="Pad 9 Pan" module="Pad 9" min=-1.0 max=1.0 flags=0x20
+  #34 id=34 name="Pad 9 Tune" module="Pad 9" min=-24.0 max=24.0 flags=0x21
+  #35 id=35 name="Pad 9 Choke Group" module="Pad 9" min=0.0 max=16.0 flags=0x1
+  #36 id=36 name="Pad 10 Volume" module="Pad 10" min=-30.0 max=6.0 flags=0x20
+  #37 id=37 name="Pad 10 Pan" module="Pad 10" min=-1.0 max=1.0 flags=0x20
+  #38 id=38 name="Pad 10 Tune" module="Pad 10" min=-24.0 max=24.0 flags=0x21
+  #39 id=39 name="Pad 10 Choke Group" module="Pad 10" min=0.0 max=16.0 flags=0x1
+  #40 id=40 name="Pad 11 Volume" module="Pad 11" min=-30.0 max=6.0 flags=0x20
+  #41 id=41 name="Pad 11 Pan" module="Pad 11" min=-1.0 max=1.0 flags=0x20
+  #42 id=42 name="Pad 11 Tune" module="Pad 11" min=-24.0 max=24.0 flags=0x21
+  #43 id=43 name="Pad 11 Choke Group" module="Pad 11" min=0.0 max=16.0 flags=0x1
+  #44 id=44 name="Pad 12 Volume" module="Pad 12" min=-30.0 max=6.0 flags=0x20
+  #45 id=45 name="Pad 12 Pan" module="Pad 12" min=-1.0 max=1.0 flags=0x20
+  #46 id=46 name="Pad 12 Tune" module="Pad 12" min=-24.0 max=24.0 flags=0x21
+  #47 id=47 name="Pad 12 Choke Group" module="Pad 12" min=0.0 max=16.0 flags=0x1
+  #48 id=48 name="Pad 13 Volume" module="Pad 13" min=-30.0 max=6.0 flags=0x20
+  #49 id=49 name="Pad 13 Pan" module="Pad 13" min=-1.0 max=1.0 flags=0x20
+  #50 id=50 name="Pad 13 Tune" module="Pad 13" min=-24.0 max=24.0 flags=0x21
+  #51 id=51 name="Pad 13 Choke Group" module="Pad 13" min=0.0 max=16.0 flags=0x1
+  #52 id=52 name="Pad 14 Volume" module="Pad 14" min=-30.0 max=6.0 flags=0x20
+  #53 id=53 name="Pad 14 Pan" module="Pad 14" min=-1.0 max=1.0 flags=0x20
+  #54 id=54 name="Pad 14 Tune" module="Pad 14" min=-24.0 max=24.0 flags=0x21
+  #55 id=55 name="Pad 14 Choke Group" module="Pad 14" min=0.0 max=16.0 flags=0x1
+  #56 id=56 name="Pad 15 Volume" module="Pad 15" min=-30.0 max=6.0 flags=0x20
+  #57 id=57 name="Pad 15 Pan" module="Pad 15" min=-1.0 max=1.0 flags=0x20
+  #58 id=58 name="Pad 15 Tune" module="Pad 15" min=-24.0 max=24.0 flags=0x21
+  #59 id=59 name="Pad 15 Choke Group" module="Pad 15" min=0.0 max=16.0 flags=0x1
+  #60 id=60 name="Pad 16 Volume" module="Pad 16" min=-30.0 max=6.0 flags=0x20
+  #61 id=61 name="Pad 16 Pan" module="Pad 16" min=-1.0 max=1.0 flags=0x20
+  #62 id=62 name="Pad 16 Tune" module="Pad 16" min=-24.0 max=24.0 flags=0x21
+  #63 id=63 name="Pad 16 Choke Group" module="Pad 16" min=0.0 max=16.0 flags=0x1
+  #64 id=64 name="Glue" module="" min=0.0 max=100.0 flags=0x20
+  #65 id=65 name="Warmth" module="" min=0.0 max=100.0 flags=0x20
+  #66 id=66 name="Pad 1 Mode" module="Pad 1" min=0.0 max=2.0 flags=0x21
+  #67 id=67 name="Pad 2 Mode" module="Pad 2" min=0.0 max=2.0 flags=0x21
+  #68 id=68 name="Pad 3 Mode" module="Pad 3" min=0.0 max=2.0 flags=0x21
+  #69 id=69 name="Pad 4 Mode" module="Pad 4" min=0.0 max=2.0 flags=0x21
+  #70 id=70 name="Pad 5 Mode" module="Pad 5" min=0.0 max=2.0 flags=0x21
+  #71 id=71 name="Pad 6 Mode" module="Pad 6" min=0.0 max=2.0 flags=0x21
+  #72 id=72 name="Pad 7 Mode" module="Pad 7" min=0.0 max=2.0 flags=0x21
+  #73 id=73 name="Pad 8 Mode" module="Pad 8" min=0.0 max=2.0 flags=0x21
+  #74 id=74 name="Pad 9 Mode" module="Pad 9" min=0.0 max=2.0 flags=0x21
+  #75 id=75 name="Pad 10 Mode" module="Pad 10" min=0.0 max=2.0 flags=0x21
+  #76 id=76 name="Pad 11 Mode" module="Pad 11" min=0.0 max=2.0 flags=0x21
+  #77 id=77 name="Pad 12 Mode" module="Pad 12" min=0.0 max=2.0 flags=0x21
+  #78 id=78 name="Pad 13 Mode" module="Pad 13" min=0.0 max=2.0 flags=0x21
+  #79 id=79 name="Pad 14 Mode" module="Pad 14" min=0.0 max=2.0 flags=0x21
+  #80 id=80 name="Pad 15 Mode" module="Pad 15" min=0.0 max=2.0 flags=0x21
+  #81 id=81 name="Pad 16 Mode" module="Pad 16" min=0.0 max=2.0 flags=0x21
+  #82 id=82 name="Pad 1 Attack" module="Pad 1" min=0.0 max=32000.0 flags=0x20
+  #83 id=83 name="Pad 1 Attack Tension" module="Pad 1" min=-1.0 max=1.0 flags=0x20
+  #84 id=84 name="Pad 1 Hold" module="Pad 1" min=0.0 max=4000.0 flags=0x20
+  #85 id=85 name="Pad 1 Decay" module="Pad 1" min=0.0 max=32000.0 flags=0x20
+  #86 id=86 name="Pad 1 Decay Tension" module="Pad 1" min=-1.0 max=1.0 flags=0x20
+  #87 id=87 name="Pad 1 Sustain" module="Pad 1" min=0.0 max=1.0 flags=0x20
+  #88 id=88 name="Pad 1 Release" module="Pad 1" min=0.0 max=32000.0 flags=0x20
+  #89 id=89 name="Pad 1 Release Tension" module="Pad 1" min=-1.0 max=1.0 flags=0x20
+  #90 id=90 name="Pad 2 Attack" module="Pad 2" min=0.0 max=32000.0 flags=0x20
+  #91 id=91 name="Pad 2 Attack Tension" module="Pad 2" min=-1.0 max=1.0 flags=0x20
+  #92 id=92 name="Pad 2 Hold" module="Pad 2" min=0.0 max=4000.0 flags=0x20
+  #93 id=93 name="Pad 2 Decay" module="Pad 2" min=0.0 max=32000.0 flags=0x20
+  #94 id=94 name="Pad 2 Decay Tension" module="Pad 2" min=-1.0 max=1.0 flags=0x20
+  #95 id=95 name="Pad 2 Sustain" module="Pad 2" min=0.0 max=1.0 flags=0x20
+  #96 id=96 name="Pad 2 Release" module="Pad 2" min=0.0 max=32000.0 flags=0x20
+  #97 id=97 name="Pad 2 Release Tension" module="Pad 2" min=-1.0 max=1.0 flags=0x20
+  #98 id=98 name="Pad 3 Attack" module="Pad 3" min=0.0 max=32000.0 flags=0x20
+  #99 id=99 name="Pad 3 Attack Tension" module="Pad 3" min=-1.0 max=1.0 flags=0x20
+  #100 id=100 name="Pad 3 Hold" module="Pad 3" min=0.0 max=4000.0 flags=0x20
+  #101 id=101 name="Pad 3 Decay" module="Pad 3" min=0.0 max=32000.0 flags=0x20
+  #102 id=102 name="Pad 3 Decay Tension" module="Pad 3" min=-1.0 max=1.0 flags=0x20
+  #103 id=103 name="Pad 3 Sustain" module="Pad 3" min=0.0 max=1.0 flags=0x20
+  #104 id=104 name="Pad 3 Release" module="Pad 3" min=0.0 max=32000.0 flags=0x20
+  #105 id=105 name="Pad 3 Release Tension" module="Pad 3" min=-1.0 max=1.0 flags=0x20
+  #106 id=106 name="Pad 4 Attack" module="Pad 4" min=0.0 max=32000.0 flags=0x20
+  #107 id=107 name="Pad 4 Attack Tension" module="Pad 4" min=-1.0 max=1.0 flags=0x20
+  #108 id=108 name="Pad 4 Hold" module="Pad 4" min=0.0 max=4000.0 flags=0x20
+  #109 id=109 name="Pad 4 Decay" module="Pad 4" min=0.0 max=32000.0 flags=0x20
+  #110 id=110 name="Pad 4 Decay Tension" module="Pad 4" min=-1.0 max=1.0 flags=0x20
+  #111 id=111 name="Pad 4 Sustain" module="Pad 4" min=0.0 max=1.0 flags=0x20
+  #112 id=112 name="Pad 4 Release" module="Pad 4" min=0.0 max=32000.0 flags=0x20
+  #113 id=113 name="Pad 4 Release Tension" module="Pad 4" min=-1.0 max=1.0 flags=0x20
+  #114 id=114 name="Pad 5 Attack" module="Pad 5" min=0.0 max=32000.0 flags=0x20
+  #115 id=115 name="Pad 5 Attack Tension" module="Pad 5" min=-1.0 max=1.0 flags=0x20
+  #116 id=116 name="Pad 5 Hold" module="Pad 5" min=0.0 max=4000.0 flags=0x20
+  #117 id=117 name="Pad 5 Decay" module="Pad 5" min=0.0 max=32000.0 flags=0x20
+  #118 id=118 name="Pad 5 Decay Tension" module="Pad 5" min=-1.0 max=1.0 flags=0x20
+  #119 id=119 name="Pad 5 Sustain" module="Pad 5" min=0.0 max=1.0 flags=0x20
+  #120 id=120 name="Pad 5 Release" module="Pad 5" min=0.0 max=32000.0 flags=0x20
+  #121 id=121 name="Pad 5 Release Tension" module="Pad 5" min=-1.0 max=1.0 flags=0x20
+  #122 id=122 name="Pad 6 Attack" module="Pad 6" min=0.0 max=32000.0 flags=0x20
+  #123 id=123 name="Pad 6 Attack Tension" module="Pad 6" min=-1.0 max=1.0 flags=0x20
+  #124 id=124 name="Pad 6 Hold" module="Pad 6" min=0.0 max=4000.0 flags=0x20
+  #125 id=125 name="Pad 6 Decay" module="Pad 6" min=0.0 max=32000.0 flags=0x20
+  #126 id=126 name="Pad 6 Decay Tension" module="Pad 6" min=-1.0 max=1.0 flags=0x20
+  #127 id=127 name="Pad 6 Sustain" module="Pad 6" min=0.0 max=1.0 flags=0x20
+  #128 id=128 name="Pad 6 Release" module="Pad 6" min=0.0 max=32000.0 flags=0x20
+  #129 id=129 name="Pad 6 Release Tension" module="Pad 6" min=-1.0 max=1.0 flags=0x20
+  #130 id=130 name="Pad 7 Attack" module="Pad 7" min=0.0 max=32000.0 flags=0x20
+  #131 id=131 name="Pad 7 Attack Tension" module="Pad 7" min=-1.0 max=1.0 flags=0x20
+  #132 id=132 name="Pad 7 Hold" module="Pad 7" min=0.0 max=4000.0 flags=0x20
+  #133 id=133 name="Pad 7 Decay" module="Pad 7" min=0.0 max=32000.0 flags=0x20
+  #134 id=134 name="Pad 7 Decay Tension" module="Pad 7" min=-1.0 max=1.0 flags=0x20
+  #135 id=135 name="Pad 7 Sustain" module="Pad 7" min=0.0 max=1.0 flags=0x20
+  #136 id=136 name="Pad 7 Release" module="Pad 7" min=0.0 max=32000.0 flags=0x20
+  #137 id=137 name="Pad 7 Release Tension" module="Pad 7" min=-1.0 max=1.0 flags=0x20
+  #138 id=138 name="Pad 8 Attack" module="Pad 8" min=0.0 max=32000.0 flags=0x20
+  #139 id=139 name="Pad 8 Attack Tension" module="Pad 8" min=-1.0 max=1.0 flags=0x20
+  #140 id=140 name="Pad 8 Hold" module="Pad 8" min=0.0 max=4000.0 flags=0x20
+  #141 id=141 name="Pad 8 Decay" module="Pad 8" min=0.0 max=32000.0 flags=0x20
+  #142 id=142 name="Pad 8 Decay Tension" module="Pad 8" min=-1.0 max=1.0 flags=0x20
+  #143 id=143 name="Pad 8 Sustain" module="Pad 8" min=0.0 max=1.0 flags=0x20
+  #144 id=144 name="Pad 8 Release" module="Pad 8" min=0.0 max=32000.0 flags=0x20
+  #145 id=145 name="Pad 8 Release Tension" module="Pad 8" min=-1.0 max=1.0 flags=0x20
+  #146 id=146 name="Pad 9 Attack" module="Pad 9" min=0.0 max=32000.0 flags=0x20
+  #147 id=147 name="Pad 9 Attack Tension" module="Pad 9" min=-1.0 max=1.0 flags=0x20
+  #148 id=148 name="Pad 9 Hold" module="Pad 9" min=0.0 max=4000.0 flags=0x20
+  #149 id=149 name="Pad 9 Decay" module="Pad 9" min=0.0 max=32000.0 flags=0x20
+  #150 id=150 name="Pad 9 Decay Tension" module="Pad 9" min=-1.0 max=1.0 flags=0x20
+  #151 id=151 name="Pad 9 Sustain" module="Pad 9" min=0.0 max=1.0 flags=0x20
+  #152 id=152 name="Pad 9 Release" module="Pad 9" min=0.0 max=32000.0 flags=0x20
+  #153 id=153 name="Pad 9 Release Tension" module="Pad 9" min=-1.0 max=1.0 flags=0x20
+  #154 id=154 name="Pad 10 Attack" module="Pad 10" min=0.0 max=32000.0 flags=0x20
+  #155 id=155 name="Pad 10 Attack Tension" module="Pad 10" min=-1.0 max=1.0 flags=0x20
+  #156 id=156 name="Pad 10 Hold" module="Pad 10" min=0.0 max=4000.0 flags=0x20
+  #157 id=157 name="Pad 10 Decay" module="Pad 10" min=0.0 max=32000.0 flags=0x20
+  #158 id=158 name="Pad 10 Decay Tension" module="Pad 10" min=-1.0 max=1.0 flags=0x20
+  #159 id=159 name="Pad 10 Sustain" module="Pad 10" min=0.0 max=1.0 flags=0x20
+  #160 id=160 name="Pad 10 Release" module="Pad 10" min=0.0 max=32000.0 flags=0x20
+  #161 id=161 name="Pad 10 Release Tension" module="Pad 10" min=-1.0 max=1.0 flags=0x20
+  #162 id=162 name="Pad 11 Attack" module="Pad 11" min=0.0 max=32000.0 flags=0x20
+  #163 id=163 name="Pad 11 Attack Tension" module="Pad 11" min=-1.0 max=1.0 flags=0x20
+  #164 id=164 name="Pad 11 Hold" module="Pad 11" min=0.0 max=4000.0 flags=0x20
+  #165 id=165 name="Pad 11 Decay" module="Pad 11" min=0.0 max=32000.0 flags=0x20
+  #166 id=166 name="Pad 11 Decay Tension" module="Pad 11" min=-1.0 max=1.0 flags=0x20
+  #167 id=167 name="Pad 11 Sustain" module="Pad 11" min=0.0 max=1.0 flags=0x20
+  #168 id=168 name="Pad 11 Release" module="Pad 11" min=0.0 max=32000.0 flags=0x20
+  #169 id=169 name="Pad 11 Release Tension" module="Pad 11" min=-1.0 max=1.0 flags=0x20
+  #170 id=170 name="Pad 12 Attack" module="Pad 12" min=0.0 max=32000.0 flags=0x20
+  #171 id=171 name="Pad 12 Attack Tension" module="Pad 12" min=-1.0 max=1.0 flags=0x20
+  #172 id=172 name="Pad 12 Hold" module="Pad 12" min=0.0 max=4000.0 flags=0x20
+  #173 id=173 name="Pad 12 Decay" module="Pad 12" min=0.0 max=32000.0 flags=0x20
+  #174 id=174 name="Pad 12 Decay Tension" module="Pad 12" min=-1.0 max=1.0 flags=0x20
+  #175 id=175 name="Pad 12 Sustain" module="Pad 12" min=0.0 max=1.0 flags=0x20
+  #176 id=176 name="Pad 12 Release" module="Pad 12" min=0.0 max=32000.0 flags=0x20
+  #177 id=177 name="Pad 12 Release Tension" module="Pad 12" min=-1.0 max=1.0 flags=0x20
+  #178 id=178 name="Pad 13 Attack" module="Pad 13" min=0.0 max=32000.0 flags=0x20
+  #179 id=179 name="Pad 13 Attack Tension" module="Pad 13" min=-1.0 max=1.0 flags=0x20
+  #180 id=180 name="Pad 13 Hold" module="Pad 13" min=0.0 max=4000.0 flags=0x20
+  #181 id=181 name="Pad 13 Decay" module="Pad 13" min=0.0 max=32000.0 flags=0x20
+  #182 id=182 name="Pad 13 Decay Tension" module="Pad 13" min=-1.0 max=1.0 flags=0x20
+  #183 id=183 name="Pad 13 Sustain" module="Pad 13" min=0.0 max=1.0 flags=0x20
+  #184 id=184 name="Pad 13 Release" module="Pad 13" min=0.0 max=32000.0 flags=0x20
+  #185 id=185 name="Pad 13 Release Tension" module="Pad 13" min=-1.0 max=1.0 flags=0x20
+  #186 id=186 name="Pad 14 Attack" module="Pad 14" min=0.0 max=32000.0 flags=0x20
+  #187 id=187 name="Pad 14 Attack Tension" module="Pad 14" min=-1.0 max=1.0 flags=0x20
+  #188 id=188 name="Pad 14 Hold" module="Pad 14" min=0.0 max=4000.0 flags=0x20
+  #189 id=189 name="Pad 14 Decay" module="Pad 14" min=0.0 max=32000.0 flags=0x20
+  #190 id=190 name="Pad 14 Decay Tension" module="Pad 14" min=-1.0 max=1.0 flags=0x20
+  #191 id=191 name="Pad 14 Sustain" module="Pad 14" min=0.0 max=1.0 flags=0x20
+  #192 id=192 name="Pad 14 Release" module="Pad 14" min=0.0 max=32000.0 flags=0x20
+  #193 id=193 name="Pad 14 Release Tension" module="Pad 14" min=-1.0 max=1.0 flags=0x20
+  #194 id=194 name="Pad 15 Attack" module="Pad 15" min=0.0 max=32000.0 flags=0x20
+  #195 id=195 name="Pad 15 Attack Tension" module="Pad 15" min=-1.0 max=1.0 flags=0x20
+  #196 id=196 name="Pad 15 Hold" module="Pad 15" min=0.0 max=4000.0 flags=0x20
+  #197 id=197 name="Pad 15 Decay" module="Pad 15" min=0.0 max=32000.0 flags=0x20
+  #198 id=198 name="Pad 15 Decay Tension" module="Pad 15" min=-1.0 max=1.0 flags=0x20
+  #199 id=199 name="Pad 15 Sustain" module="Pad 15" min=0.0 max=1.0 flags=0x20
+  #200 id=200 name="Pad 15 Release" module="Pad 15" min=0.0 max=32000.0 flags=0x20
+  #201 id=201 name="Pad 15 Release Tension" module="Pad 15" min=-1.0 max=1.0 flags=0x20
+  #202 id=202 name="Pad 16 Attack" module="Pad 16" min=0.0 max=32000.0 flags=0x20
+  #203 id=203 name="Pad 16 Attack Tension" module="Pad 16" min=-1.0 max=1.0 flags=0x20
+  #204 id=204 name="Pad 16 Hold" module="Pad 16" min=0.0 max=4000.0 flags=0x20
+  #205 id=205 name="Pad 16 Decay" module="Pad 16" min=0.0 max=32000.0 flags=0x20
+  #206 id=206 name="Pad 16 Decay Tension" module="Pad 16" min=-1.0 max=1.0 flags=0x20
+  #207 id=207 name="Pad 16 Sustain" module="Pad 16" min=0.0 max=1.0 flags=0x20
+  #208 id=208 name="Pad 16 Release" module="Pad 16" min=0.0 max=32000.0 flags=0x20
+  #209 id=209 name="Pad 16 Release Tension" module="Pad 16" min=-1.0 max=1.0 flags=0x20
+  #210 id=210 name="Transients" module="" min=0.0 max=100.0 flags=0x20
 process(silence) 2
 process(silence) after reset 2

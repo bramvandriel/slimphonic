@@ -1,14 +1,15 @@
-//! The outward contract of every bundled CLAP plugin, recorded as text
-//! and compared against `testdata/clap_contract/<plugin>.txt`: descriptor,
-//! ports, every parameter's info and value/text conversions, latency,
-//! tail, which extensions answer, and `clap.state` bytes at defaults and
-//! after changing parameters. Projects store plugin parameters by name
-//! and automation targets by index, so this is what a refactor of a
-//! plugin's CLAP plumbing must not change.
+//! What a host depends on in every bundled CLAP plugin, recorded as text and compared
+//! against `testdata/clap_contract/<plugin>.txt`: descriptor, ports, each parameter's id,
+//! name, module, range and flags, latency, tail, which extensions answer, and the
+//! status of a silent block. Defaults, display texts and state bytes are not pinned, so a
+//! retuned default or preset leaves the goldens alone. Projects store plugin parameters by
+//! name and automation targets by index, so this is what a refactor of a plugin's CLAP
+//! plumbing must not change. A state saved after changing parameters must reload into a
+//! fresh instance with every parameter restored (asserted, not recorded).
 //!
-//! Loading goes through the host's own `load_and_activate`, and every
-//! plugin and extension callback is called at least once, so a
-//! mis-wired function pointer (which compiles fine) fails here.
+//! Loading goes through the host's own `load_and_activate`, and the descriptor, port,
+//! params, state, latency and tail callbacks are called at least once, so a mis-wired
+//! function pointer (which compiles fine) fails here.
 //!
 //! Regenerate after a deliberate change:
 //! `SLIMPHONIC_UPDATE_GOLDEN=1 cargo test clap_contract`.
@@ -164,27 +165,6 @@ unsafe fn param_values(plugin_ptr: *const ClapPlugin) -> Vec<(u32, f64)> {
         .collect()
 }
 
-unsafe fn value_text(
-    params: &ClapPluginParams,
-    plugin_ptr: *const ClapPlugin,
-    id: u32,
-    v: f64,
-) -> String {
-    let mut buf = [0 as c_char; 256];
-    if (params.value_to_text)(plugin_ptr, id, v, buf.as_mut_ptr(), buf.len() as u32) {
-        format!("{:?}", c_char_array_to_string(&buf))
-    } else {
-        "<refused>".to_string()
-    }
-}
-
-fn hex_lines(out: &mut String, bytes: &[u8]) {
-    for chunk in bytes.chunks(32) {
-        let line: String = chunk.iter().map(|b| format!("{b:02x}")).collect();
-        let _ = writeln!(out, "    {line}");
-    }
-}
-
 /// Runs one silent block through `process`, on an audio-role thread; see
 /// `process_silent_block`.
 fn process_silence(core: &ClapPluginCore) -> i32 {
@@ -289,42 +269,17 @@ fn contract(info: &ClapPluginInfo) -> String {
                 let mut info: ClapParamInfo = std::mem::zeroed();
                 assert!((params.get_info)(p, i, &mut info), "get_info({i})");
                 let mut value = f64::NAN;
-                let has_value = (params.get_value)(p, info.id, &mut value);
+                assert!((params.get_value)(p, info.id, &mut value), "get_value({i})");
                 let _ = writeln!(
                     out,
-                    "  #{i} id={} name={:?} module={:?} min={:?} max={:?} default={:?} flags={:#x} value={}",
+                    "  #{i} id={} name={:?} module={:?} min={:?} max={:?} flags={:#x}",
                     info.id,
                     c_char_array_to_string(&info.name),
                     c_char_array_to_string(&info.module),
                     info.min_value,
                     info.max_value,
-                    info.default_value,
                     info.flags,
-                    if has_value { format!("{value:?}") } else { "<refused>".into() },
                 );
-                let texts: Vec<String> = [info.min_value, info.default_value, info.max_value]
-                    .iter()
-                    .map(|&v| value_text(params, p, info.id, v))
-                    .collect();
-                let _ = writeln!(out, "     text min/default/max: {}", texts.join(" / "));
-                let mut buf = [0 as c_char; 256];
-                let parsed = if (params.value_to_text)(
-                    p,
-                    info.id,
-                    info.default_value,
-                    buf.as_mut_ptr(),
-                    256,
-                ) {
-                    let mut back = f64::NAN;
-                    if (params.text_to_value)(p, info.id, buf.as_ptr(), &mut back) {
-                        format!("{back:?}")
-                    } else {
-                        "<refused>".into()
-                    }
-                } else {
-                    "<no text>".into()
-                };
-                let _ = writeln!(out, "     text_to_value(text(default)) = {parsed}");
                 if i == 0 {
                     first_last.push((info.id, info.min_value));
                 }
@@ -334,17 +289,11 @@ fn contract(info: &ClapPluginInfo) -> String {
             }
         }
 
-        if let Some(bytes) = core.save_state() {
-            let _ = writeln!(out, "state_default {} bytes", bytes.len());
-            hex_lines(&mut out, &bytes);
-        }
         let core_ref = &core;
         let values = &first_last;
         crate::audio_role::run_as_audio_role(move || flush_params(core_ref.plugin_ptr, values));
         let changed_values = param_values(p);
         if let Some(bytes) = core.save_state() {
-            let _ = writeln!(out, "state_after_first_min_last_max {} bytes", bytes.len());
-            hex_lines(&mut out, &bytes);
             // The saved state must round-trip into a fresh instance.
             let fresh = load(info);
             assert!(

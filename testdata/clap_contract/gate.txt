@@ -9,48 +9,16 @@ audio_ports out 1
   id=0 name="Output" flags=1 channels=2 type="stereo" in_place=4294967295
 latency 240
 params 11
-  #0 id=0 name="Threshold" module="" min=-80.0 max=0.0 default=-40.0 flags=0x20 value=-40.0
-     text min/default/max: "-80.0 dB" / "-40.0 dB" / "0.0 dB"
-     text_to_value(text(default)) = -40.0
-  #1 id=1 name="Range" module="" min=0.0 max=80.0 default=80.0 flags=0x20 value=80.0
-     text min/default/max: "0.0 dB" / "80.0 dB" / "80.0 dB"
-     text_to_value(text(default)) = 80.0
-  #2 id=2 name="Attack" module="" min=0.1 max=100.0 default=2.0 flags=0x20 value=2.0
-     text min/default/max: "0.1 ms" / "2.0 ms" / "100.0 ms"
-     text_to_value(text(default)) = 2.0
-  #3 id=3 name="Hold" module="" min=0.0 max=2000.0 default=20.0 flags=0x20 value=20.0
-     text min/default/max: "0.0 ms" / "20.0 ms" / "2000.0 ms"
-     text_to_value(text(default)) = 20.0
-  #4 id=4 name="Release" module="" min=1.0 max=2000.0 default=150.0 flags=0x20 value=150.0
-     text min/default/max: "1.0 ms" / "150.0 ms" / "2000.0 ms"
-     text_to_value(text(default)) = 150.0
-  #5 id=5 name="Ratio" module="" min=1.0 max=20.0 default=4.0 flags=0x20 value=4.0
-     text min/default/max: "1:1.0" / "1:4.0" / "1:20.0"
-     text_to_value(text(default)) = 4.0
-  #6 id=6 name="Knee" module="" min=0.0 max=24.0 default=3.0 flags=0x20 value=3.0
-     text min/default/max: "0.0 dB" / "3.0 dB" / "24.0 dB"
-     text_to_value(text(default)) = 3.0
-  #7 id=7 name="Sidechain HP" module="" min=20.0 max=2000.0 default=20.0 flags=0x20 value=20.0
-     text min/default/max: "20 Hz" / "20 Hz" / "2000 Hz"
-     text_to_value(text(default)) = 20.0
-  #8 id=8 name="Sidechain LP" module="" min=200.0 max=20000.0 default=20000.0 flags=0x20 value=20000.0
-     text min/default/max: "200 Hz" / "20000 Hz" / "20000 Hz"
-     text_to_value(text(default)) = 20000.0
-  #9 id=9 name="Sidechain" module="" min=0.0 max=1.0 default=0.0 flags=0x5 value=0.0
-     text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = 0.0
-  #10 id=10 name="Mix" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
-     text min/default/max: "0 %" / "100 %" / "100 %"
-     text_to_value(text(default)) = 100.0
-state_default 100 bytes
-    45544147030000000b00000000000000000044c0000000000000544000000000
-    0000004000000000000034400000000000c06240000000000000104000000000
-    000008400000000000003440000000000088d340000000000000000000000000
-    00005940
-state_after_first_min_last_max 100 bytes
-    45544147030000000b00000000000000000054c0000000000000544000000000
-    0000004000000000000034400000000000c06240000000000000104000000000
-    000008400000000000003440000000000088d340000000000000000000000000
-    00005940
+  #0 id=0 name="Threshold" module="" min=-80.0 max=0.0 flags=0x20
+  #1 id=1 name="Range" module="" min=0.0 max=80.0 flags=0x20
+  #2 id=2 name="Attack" module="" min=0.1 max=100.0 flags=0x20
+  #3 id=3 name="Hold" module="" min=0.0 max=2000.0 flags=0x20
+  #4 id=4 name="Release" module="" min=1.0 max=2000.0 flags=0x20
+  #5 id=5 name="Ratio" module="" min=1.0 max=20.0 flags=0x20
+  #6 id=6 name="Knee" module="" min=0.0 max=24.0 flags=0x20
+  #7 id=7 name="Sidechain HP" module="" min=20.0 max=2000.0 flags=0x20
+  #8 id=8 name="Sidechain LP" module="" min=200.0 max=20000.0 flags=0x20
+  #9 id=9 name="Sidechain" module="" min=0.0 max=1.0 flags=0x5
+  #10 id=10 name="Mix" module="" min=0.0 max=100.0 flags=0x20
 process(silence) 1
 process(silence) after reset 1

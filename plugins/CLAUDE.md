@@ -149,7 +149,7 @@ Known limits, for a maintainer not to rediscover:
   4 Width, 5 Level, 6 Tune, 7 Polyphony, 8 Pedal, 9 Sound, 10 Tremolo, 11 Chorus, 12 Drive,
   13 Tremolo rate. New ones append. Sound is 0 Grand, 1 Upright, 2 Electric (a project that
   saved Electric as 1 reads as Upright: pre-1.0, no migration). `STATE_VERSION` is 3; a blob of
-  the older layout is refused. `testdata/clap_contract/piano.txt` pins the table.
+  the older layout is refused. `testdata/clap_contract/piano.txt` pins the ids, names and ranges.
 - **The sets are in git** (2026-11-22, with Bram's go: about 34 MB, grand 14, upright 18,
   electric 1.7): `plugins/slimphonic_piano/sounds/{grand,upright,electric}`, each with `manifest.json`,
   the audio, `README`, `LICENSE` and (grand, upright) `CREDITS.txt`, written by

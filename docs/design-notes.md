@@ -3564,5 +3564,5 @@ per control or plugin for one rule, and tests that something removed stays remov
 (Bram): delete the listening writers, the piano / Triadic / tempo research tables, the settled
 one-off benchmarks, the app-side re-tests of plugin DSP and the duplicate Chorus and sleep tests;
 shrink the audit self-tests to one table; narrow the plugin contract golden files to what a host
-depends on; keep `native_gui_live_tests.rs` and, until Collaboration ships, `write_volume_bench.rs`.
+depends on (done: ids, ports, parameter ids, names, ranges and flags; no defaults, display texts or state bytes); keep `native_gui_live_tests.rs` and, until Collaboration ships, `write_volume_bench.rs`.
 The six rules that came out of it are in `.claude/agents/implementer.md` ("Tests").

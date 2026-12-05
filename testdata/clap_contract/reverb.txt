@@ -8,62 +8,20 @@ audio_ports out 1
   id=0 name="Output" flags=1 channels=2 type="stereo" in_place=4294967295
 tail 307403
 params 15
-  #0 id=0 name="Predelay" module="Space" min=0.0 max=200.0 default=20.0 flags=0x20 value=20.0
-     text min/default/max: "0 ms" / "20 ms" / "200 ms"
-     text_to_value(text(default)) = 20.0
-  #1 id=1 name="Size" module="Space" min=0.30000001192092896 max=3.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "30%" / "100%" / "300%"
-     text_to_value(text(default)) = 1.0
-  #2 id=2 name="Decay" module="Space" min=0.2 max=30.0 default=2.5 flags=0x20 value=2.5
-     text min/default/max: "0.2 s" / "2.5 s" / "30.0 s"
-     text_to_value(text(default)) = 2.5
-  #3 id=3 name="Distance" module="Space" min=0.0 max=100.0 default=20.0 flags=0x20 value=20.0
-     text min/default/max: "0%" / "20%" / "100%"
-     text_to_value(text(default)) = 20.0
-  #4 id=4 name="Diffusion" module="Diffusion" min=0.0 max=100.0 default=65.0 flags=0x20 value=65.0
-     text min/default/max: "0%" / "65%" / "100%"
-     text_to_value(text(default)) = 65.0
-  #5 id=5 name="Width" module="Diffusion" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 100.0
-  #6 id=6 name="Mod Rate" module="Modulation" min=0.02 max=2.0 default=0.18 flags=0x20 value=0.18000000715255737
-     text min/default/max: "0.02 Hz" / "0.18 Hz" / "2.00 Hz"
-     text_to_value(text(default)) = 0.18
-  #7 id=7 name="Mod Depth" module="Modulation" min=0.0 max=100.0 default=15.0 flags=0x20 value=15.0
-     text min/default/max: "0%" / "15%" / "100%"
-     text_to_value(text(default)) = 15.0
-  #8 id=8 name="HF Damping" module="Damping" min=0.0 max=100.0 default=40.0 flags=0x20 value=40.0
-     text min/default/max: "0%" / "40%" / "100%"
-     text_to_value(text(default)) = 40.0
-  #9 id=9 name="LF Damping" module="Damping" min=0.0 max=100.0 default=15.0 flags=0x20 value=15.0
-     text min/default/max: "0%" / "15%" / "100%"
-     text_to_value(text(default)) = 15.0
-  #10 id=10 name="Shimmer" module="Output" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0%" / "0%" / "100%"
-     text_to_value(text(default)) = 0.0
-  #11 id=11 name="Mix" module="Output" min=0.0 max=100.0 default=30.0 flags=0x20 value=30.0
-     text min/default/max: "0%" / "30%" / "100%"
-     text_to_value(text(default)) = 30.0
-  #12 id=12 name="Duck Amount" module="Ducking" min=0.0 max=40.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 dB" / "0.0 dB" / "40.0 dB"
-     text_to_value(text(default)) = 0.0
-  #13 id=13 name="Duck Attack" module="Ducking" min=0.5 max=200.0 default=5.0 flags=0x20 value=5.0
-     text min/default/max: "0.5 ms" / "5.0 ms" / "200.0 ms"
-     text_to_value(text(default)) = 5.0
-  #14 id=14 name="Duck Release" module="Ducking" min=20.0 max=3000.0 default=150.0 flags=0x20 value=150.0
-     text min/default/max: "20 ms" / "150 ms" / "3000 ms"
-     text_to_value(text(default)) = 150.0
-state_default 132 bytes
-    56525053010000000f0000000000000000003440000000000000f03f00000000
-    0000044000000000000034400000000000405040000000000000594000000080
-    3d0ac73f0000000000002e4000000000000044400000000000002e4000000000
-    000000000000000000003e400000000000000000000000000000144000000000
-    00c06240
-state_after_first_min_last_max 132 bytes
-    56525053010000000f0000000000000000000000000000000000f03f00000000
-    0000044000000000000034400000000000405040000000000000594000000080
-    3d0ac73f0000000000002e4000000000000044400000000000002e4000000000
-    000000000000000000003e400000000000000000000000000000144000000000
-    0070a740
+  #0 id=0 name="Predelay" module="Space" min=0.0 max=200.0 flags=0x20
+  #1 id=1 name="Size" module="Space" min=0.30000001192092896 max=3.0 flags=0x20
+  #2 id=2 name="Decay" module="Space" min=0.2 max=30.0 flags=0x20
+  #3 id=3 name="Distance" module="Space" min=0.0 max=100.0 flags=0x20
+  #4 id=4 name="Diffusion" module="Diffusion" min=0.0 max=100.0 flags=0x20
+  #5 id=5 name="Width" module="Diffusion" min=0.0 max=100.0 flags=0x20
+  #6 id=6 name="Mod Rate" module="Modulation" min=0.02 max=2.0 flags=0x20
+  #7 id=7 name="Mod Depth" module="Modulation" min=0.0 max=100.0 flags=0x20
+  #8 id=8 name="HF Damping" module="Damping" min=0.0 max=100.0 flags=0x20
+  #9 id=9 name="LF Damping" module="Damping" min=0.0 max=100.0 flags=0x20
+  #10 id=10 name="Shimmer" module="Output" min=0.0 max=100.0 flags=0x20
+  #11 id=11 name="Mix" module="Output" min=0.0 max=100.0 flags=0x20
+  #12 id=12 name="Duck Amount" module="Ducking" min=0.0 max=40.0 flags=0x20
+  #13 id=13 name="Duck Attack" module="Ducking" min=0.5 max=200.0 flags=0x20
+  #14 id=14 name="Duck Release" module="Ducking" min=20.0 max=3000.0 flags=0x20
 process(silence) 3
 process(silence) after reset 3

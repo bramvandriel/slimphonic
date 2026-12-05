@@ -10,137 +10,41 @@ note_ports in 1
 note_ports out 0
 latency 0
 params 36
-  #0 id=0 name="Root Key" module="" min=0.0 max=127.0 default=60.0 flags=0x21 value=60.0
-     text min/default/max: "0" / "60" / "127"
-     text_to_value(text(default)) = 60.0
-  #1 id=1 name="Keyboard Tracking" module="" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "Off" / "On" / "On"
-     text_to_value(text(default)) = 1.0
-  #2 id=2 name="Coarse Tune" module="" min=-48.0 max=48.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "-48 st" / "+0 st" / "+48 st"
-     text_to_value(text(default)) = 0.0
-  #3 id=3 name="Fine Tune" module="" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-100 ct" / "+0 ct" / "+100 ct"
-     text_to_value(text(default)) = 0.0
-  #4 id=4 name="Interpolation" module="" min=0.0 max=2.0 default=2.0 flags=0x21 value=2.0
-     text min/default/max: "None" / "Sinc" / "Sinc"
-     text_to_value(text(default)) = 2.0
-  #5 id=5 name="Polyphony" module="" min=1.0 max=128.0 default=64.0 flags=0x21 value=64.0
-     text min/default/max: "1" / "64" / "128"
-     text_to_value(text(default)) = 64.0
-  #6 id=6 name="Attack" module="" min=0.0 max=32000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #7 id=7 name="Attack Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #8 id=8 name="Hold" module="" min=0.0 max=4000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "4000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #9 id=9 name="Decay" module="" min=0.0 max=32000.0 default=2.0 flags=0x20 value=2.0
-     text min/default/max: "0.0 ms" / "2.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 2.0
-  #10 id=10 name="Decay Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #11 id=11 name="Sustain" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0%" / "100%" / "100%"
-     text_to_value(text(default)) = 1.0
-  #12 id=12 name="Release" module="" min=0.0 max=32000.0 default=10.0 flags=0x20 value=10.0
-     text min/default/max: "0.0 ms" / "10.0 ms" / "32000.0 ms"
-     text_to_value(text(default)) = 10.0
-  #13 id=13 name="Release Tension" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-1.00" / "+0.00" / "+1.00"
-     text_to_value(text(default)) = 0.0
-  #14 id=14 name="Loop Mode" module="" min=0.0 max=3.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Off" / "Off" / "Until Release"
-     text_to_value(text(default)) = 0.0
-  #15 id=15 name="Loop Start" module="" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0%" / "0.0%" / "100.0%"
-     text_to_value(text(default)) = 0.0
-  #16 id=16 name="Loop End" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0.0%" / "100.0%" / "100.0%"
-     text_to_value(text(default)) = 1.0
-  #17 id=17 name="Loop Crossfade" module="" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0%" / "0.0%" / "100.0%"
-     text_to_value(text(default)) = 0.0
-  #18 id=18 name="Reverse" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = 0.0
-  #19 id=19 name="Swap Stereo" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = 0.0
-  #20 id=20 name="Remove DC Offset" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = 0.0
-  #21 id=21 name="Normalize" module="" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Off" / "Off" / "RMS"
-     text_to_value(text(default)) = 0.0
-  #22 id=22 name="Output Gain" module="" min=-12.0 max=6.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "-12.0 dB" / "+0.0 dB" / "+6.0 dB"
-     text_to_value(text(default)) = 0.0
-  #23 id=23 name="Play Start" module="" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0%" / "0.0%" / "100.0%"
-     text_to_value(text(default)) = 0.0
-  #24 id=24 name="Envelope" module="" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "Off" / "On" / "On"
-     text_to_value(text(default)) = 1.0
-  #25 id=25 name="Play End" module="" min=0.0 max=1.0 default=1.0 flags=0x20 value=1.0
-     text min/default/max: "0.0%" / "100.0%" / "100.0%"
-     text_to_value(text(default)) = 1.0
-  #26 id=26 name="Stretch" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = 0.0
-  #27 id=27 name="Sample Tempo" module="" min=40.0 max=300.0 default=120.0 flags=0x20 value=120.0
-     text min/default/max: "40.0 BPM" / "120.0 BPM" / "300.0 BPM"
-     text_to_value(text(default)) = 120.0
-  #28 id=28 name="Keep Onsets" module="" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "Off" / "On" / "On"
-     text_to_value(text(default)) = 1.0
-  #29 id=29 name="Keys Keep Tempo" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = 0.0
-  #30 id=30 name="Envelope Curve" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Lin" / "Lin" / "Exp"
-     text_to_value(text(default)) = 0.0
-  #31 id=31 name="Start Delay" module="" min=0.0 max=1000.0 default=0.0 flags=0x20 value=0.0
-     text min/default/max: "0.0 ms" / "0.0 ms" / "1000.0 ms"
-     text_to_value(text(default)) = 0.0
-  #32 id=32 name="Slice Trigger" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "One-shot" / "One-shot" / "Gate"
-     text_to_value(text(default)) = 0.0
-  #33 id=33 name="Slice Voices" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Poly" / "Poly" / "Mono"
-     text_to_value(text(default)) = 0.0
-  #34 id=34 name="Play Through" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Off" / "Off" / "On"
-     text_to_value(text(default)) = 0.0
-  #35 id=35 name="Mode" module="" min=0.0 max=1.0 default=0.0 flags=0x1 value=0.0
-     text min/default/max: "Playback" / "Playback" / "Slicer"
-     text_to_value(text(default)) = 0.0
-state_default 325 bytes
-    4c504d53060000000000000000004e40000000000000f03f0000000000000000
-    0000000000000000000000000000004000000000000050400000000000000000
-    0000000000000000000000000000000000000000000000400000000000000000
-    000000000000f03f000000000000244000000000000000000000000000000000
-    0000000000000000000000000000f03f00000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000f03f000000000000f03f0000000000000000
-    0000000000005e40000000000000f03f00000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    00000000000000000000000015000000534c54010210040000003f00004842ff
-    0000000000
-state_after_first_min_last_max 325 bytes
-    4c504d53060000000000000000000000000000000000f03f0000000000000000
-    0000000000000000000000000000004000000000000050400000000000000000
-    0000000000000000000000000000000000000000000000400000000000000000
-    000000000000f03f000000000000244000000000000000000000000000000000
-    0000000000000000000000000000f03f00000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    0000000000000000000000000000f03f000000000000f03f0000000000000000
-    0000000000005e40000000000000f03f00000000000000000000000000000000
-    0000000000000000000000000000000000000000000000000000000000000000
-    000000000000f03f0000000015000000534c54010210040000003f00004842ff
-    0000000000
+  #0 id=0 name="Root Key" module="" min=0.0 max=127.0 flags=0x21
+  #1 id=1 name="Keyboard Tracking" module="" min=0.0 max=1.0 flags=0x21
+  #2 id=2 name="Coarse Tune" module="" min=-48.0 max=48.0 flags=0x21
+  #3 id=3 name="Fine Tune" module="" min=-100.0 max=100.0 flags=0x20
+  #4 id=4 name="Interpolation" module="" min=0.0 max=2.0 flags=0x21
+  #5 id=5 name="Polyphony" module="" min=1.0 max=128.0 flags=0x21
+  #6 id=6 name="Attack" module="" min=0.0 max=32000.0 flags=0x20
+  #7 id=7 name="Attack Tension" module="" min=-1.0 max=1.0 flags=0x20
+  #8 id=8 name="Hold" module="" min=0.0 max=4000.0 flags=0x20
+  #9 id=9 name="Decay" module="" min=0.0 max=32000.0 flags=0x20
+  #10 id=10 name="Decay Tension" module="" min=-1.0 max=1.0 flags=0x20
+  #11 id=11 name="Sustain" module="" min=0.0 max=1.0 flags=0x20
+  #12 id=12 name="Release" module="" min=0.0 max=32000.0 flags=0x20
+  #13 id=13 name="Release Tension" module="" min=-1.0 max=1.0 flags=0x20
+  #14 id=14 name="Loop Mode" module="" min=0.0 max=3.0 flags=0x21
+  #15 id=15 name="Loop Start" module="" min=0.0 max=1.0 flags=0x20
+  #16 id=16 name="Loop End" module="" min=0.0 max=1.0 flags=0x20
+  #17 id=17 name="Loop Crossfade" module="" min=0.0 max=1.0 flags=0x20
+  #18 id=18 name="Reverse" module="" min=0.0 max=1.0 flags=0x21
+  #19 id=19 name="Swap Stereo" module="" min=0.0 max=1.0 flags=0x21
+  #20 id=20 name="Remove DC Offset" module="" min=0.0 max=1.0 flags=0x21
+  #21 id=21 name="Normalize" module="" min=0.0 max=2.0 flags=0x21
+  #22 id=22 name="Output Gain" module="" min=-12.0 max=6.0 flags=0x20
+  #23 id=23 name="Play Start" module="" min=0.0 max=1.0 flags=0x20
+  #24 id=24 name="Envelope" module="" min=0.0 max=1.0 flags=0x21
+  #25 id=25 name="Play End" module="" min=0.0 max=1.0 flags=0x20
+  #26 id=26 name="Stretch" module="" min=0.0 max=1.0 flags=0x21
+  #27 id=27 name="Sample Tempo" module="" min=40.0 max=300.0 flags=0x20
+  #28 id=28 name="Keep Onsets" module="" min=0.0 max=1.0 flags=0x21
+  #29 id=29 name="Keys Keep Tempo" module="" min=0.0 max=1.0 flags=0x21
+  #30 id=30 name="Envelope Curve" module="" min=0.0 max=1.0 flags=0x21
+  #31 id=31 name="Start Delay" module="" min=0.0 max=1000.0 flags=0x20
+  #32 id=32 name="Slice Trigger" module="" min=0.0 max=1.0 flags=0x21
+  #33 id=33 name="Slice Voices" module="" min=0.0 max=1.0 flags=0x21
+  #34 id=34 name="Play Through" module="" min=0.0 max=1.0 flags=0x21
+  #35 id=35 name="Mode" module="" min=0.0 max=1.0 flags=0x1
 process(silence) 4
 process(silence) after reset 4
