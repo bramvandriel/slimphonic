@@ -1304,6 +1304,11 @@ fn a_failed_save_or_pack_deletes_no_take() {
             !take.exists() && !unreadable.exists(),
             "the retry moves both in"
         );
+        let samples = app.save.home.dir().join("samples");
+        assert!(app
+            .sample_library
+            .iter()
+            .all(|c| c.path.is_file() && c.path.starts_with(&samples)));
     });
 }
 

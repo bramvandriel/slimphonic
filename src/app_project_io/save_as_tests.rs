@@ -1351,7 +1351,7 @@ fn make_readable(path: &Path) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
 }
 
-fn kit_sample(app: &SlimphonicApp) -> Option<PathBuf> {
+fn instrument_sample(app: &SlimphonicApp) -> Option<PathBuf> {
     app.tracks.iter().find_map(|t| match &t.slot {
         InstrumentSlot::Plugin(handle) => handle.sample_path.lock_ignore_poison().clone(),
         _ => None,
@@ -1387,7 +1387,9 @@ fn a_failed_save_as_can_be_retried_into_the_same_folder() {
                 "the right bytes"
             );
         }
-        assert!(kit_sample(&app).unwrap().starts_with(dir.join("samples")));
+        assert!(instrument_sample(&app)
+            .unwrap()
+            .starts_with(dir.join("samples")));
         let _ = std::fs::remove_dir_all(&dir);
     });
 }
@@ -1466,7 +1468,7 @@ fn a_failed_save_as_leaves_every_clip_and_instrument_path_as_it_was() {
         );
         let clips: Vec<&PathBuf> = app.sample_library.iter().map(|c| &c.path).collect();
         assert_eq!(clips, vec![&good, &bad]);
-        assert_eq!(kit_sample(&app), Some(pad));
+        assert_eq!(instrument_sample(&app), Some(pad));
         assert_eq!((app.save.home.dir(), app.save.project_id), (&*home, id));
         assert_eq!(app.freeze.dir, frozen);
         make_readable(&bad);
@@ -1532,20 +1534,20 @@ fn machine_take(app: &mut SlimphonicApp, idx: usize, home: &Path) -> PathBuf {
     take
 }
 
-/// A song's stranded take, named by a clip on a new Recording track or, for `by_kit`, as a Drum
-/// Kit pad's sample.
-fn take_named_by(app: &mut SlimphonicApp, home: &Path, by_kit: bool) -> PathBuf {
-    if by_kit {
-        return stranded_kit_take(app, home);
+/// A song's stranded take, named by a clip on a new Recording track or, for `by_instrument`, as the
+/// instrument's `sample_path`.
+fn take_named_by(app: &mut SlimphonicApp, home: &Path, by_instrument: bool) -> PathBuf {
+    if by_instrument {
+        return stranded_instrument_take(app, home);
     }
     let idx = app.add_track(InstrumentKind::Recording);
     machine_take(app, idx, home)
 }
 
-/// The file the clip or the kit names now.
-fn named_take(app: &SlimphonicApp, by_kit: bool) -> PathBuf {
-    let named = if by_kit {
-        kit_sample(app)
+/// The file the clip or the instrument names now.
+fn named_take(app: &SlimphonicApp, by_instrument: bool) -> PathBuf {
+    let named = if by_instrument {
+        instrument_sample(app)
     } else {
         app.sample_library.first().map(|c| c.path.clone())
     };
@@ -1554,23 +1556,23 @@ fn named_take(app: &SlimphonicApp, by_kit: bool) -> PathBuf {
 
 #[test]
 fn a_save_as_copies_a_stranded_take_and_leaves_the_original() {
-    for by_kit in [false, true] {
+    for by_instrument in [false, true] {
         crate::settings::with_temp_config_home(|| {
             let (first, second) = (empty_dir("stranded_as_a"), empty_dir("stranded_as_b"));
             let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
             app.save_project_as(first.clone(), None).expect("save");
             app.save.samples = crate::project::SamplesChoice::Reference;
-            let take = take_named_by(&mut app, &first, by_kit);
+            let take = take_named_by(&mut app, &first, by_instrument);
             let bytes = std::fs::read(&take).unwrap();
             // An autosave names the stranded file as it is; the original song still does.
             app.save_project(crate::app_state::SaveTier::Full)
                 .expect("autosave");
             app.save_project_as(second.clone(), None).expect("save as");
-            let copy = named_take(&app, by_kit);
+            let copy = named_take(&app, by_instrument);
             assert!(copy.starts_with(second.join("samples")), "{copy:?}");
             assert_eq!(std::fs::read(&copy).unwrap(), bytes);
             assert!(take.is_file(), "the original song keeps its take");
-            if !by_kit {
+            if !by_instrument {
                 let mut original = SlimphonicApp::new(egui::Context::default(), None, None);
                 original.open_project(first.clone()).expect("open");
                 assert_eq!(original.sample_library[0].path, take);
@@ -1585,17 +1587,17 @@ fn a_save_as_copies_a_stranded_take_and_leaves_the_original() {
 /// whose next Save deletes it.
 #[test]
 fn undo_after_a_save_as_from_a_saved_song_names_no_take_of_the_old_song() {
-    for by_kit in [false, true] {
+    for by_instrument in [false, true] {
         crate::settings::with_temp_config_home(|| {
             let (first, second) = (empty_dir("undo_as_a"), empty_dir("undo_as_b"));
             let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
             app.save_project_as(first.clone(), None).expect("save");
-            let take = take_named_by(&mut app, &first, by_kit);
+            let take = take_named_by(&mut app, &first, by_instrument);
             app.push_app_undo();
             app.add_track(InstrumentKind::Bus);
             app.save_project_as(second.clone(), None).expect("save as");
             app.undo();
-            let named = named_take(&app, by_kit);
+            let named = named_take(&app, by_instrument);
             assert!(named.starts_with(second.join("samples")), "{named:?}");
             assert!(named.is_file() && take.is_file());
             let _ = std::fs::remove_dir_all(&first);
@@ -1758,7 +1760,7 @@ fn an_ordinary_save_with_collect_samples_warns_and_saves_when_an_instrument_samp
         let saved = app.save_project(crate::app_state::SaveTier::Manual);
         assert!(matches!(&saved, Ok(Some(_))), "{saved:?}");
         assert_eq!(
-            kit_sample(&app),
+            instrument_sample(&app),
             Some(pad.clone()),
             "the sample keeps its path"
         );
@@ -1794,18 +1796,17 @@ fn a_save_as_whose_stranded_take_cannot_be_copied_fails_and_keeps_the_machine_fo
     });
 }
 
-/// A take in the machine `takes/` folder of the song at `home`, which a Drum Kit track plays
-/// as its pad sample (no clip names it).
-fn stranded_kit_take(app: &mut SlimphonicApp, home: &Path) -> PathBuf {
+/// A take in the machine `takes/` folder of the song at `home`, which a Sampler track plays
+/// (no clip names it).
+fn stranded_instrument_take(app: &mut SlimphonicApp, home: &Path) -> PathBuf {
     let takes = crate::project::pieces::machine_folder(home, app.save.project_id)
         .unwrap()
         .join("takes");
     std::fs::create_dir_all(&takes).unwrap();
     let take = takes.join("Take 1.wav");
     write_wav(&take);
-    let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
-    let kit = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Kit");
-    if let InstrumentSlot::Plugin(handle) = &app.tracks[kit].slot {
+    let sampler = app.add_track(InstrumentKind::Sampler);
+    if let InstrumentSlot::Plugin(handle) = &app.tracks[sampler].slot {
         *handle.sample_path.lock_ignore_poison() = Some(take.clone());
     }
     take
@@ -1822,7 +1823,7 @@ fn a_stranded_take_used_as_an_instrument_sample_and_a_failed_copy_fails_the_save
             let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
             let hidden = write_into_hidden_folder(&mut app);
             app.save.samples = choice;
-            let take = stranded_kit_take(&mut app, &hidden);
+            let take = stranded_instrument_take(&mut app, &hidden);
             if !make_unreadable(&take) {
                 app.discard_unsaved_home();
                 return;
@@ -1890,12 +1891,12 @@ fn a_project_folder_without_the_suffix_still_opens_and_keeps_its_name() {
 #[test]
 fn save_as_from_an_unsaved_song_copies_the_takes_the_song_uses_and_leaves_the_rest_for_the_cleanup()
 {
-    for by_kit in [false, true] {
+    for by_instrument in [false, true] {
         crate::settings::with_temp_config_home(|| {
             let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
             let hidden = write_into_hidden_folder(&mut app);
             app.save.samples = crate::project::SamplesChoice::Reference;
-            let used = take_named_by(&mut app, &hidden, by_kit);
+            let used = take_named_by(&mut app, &hidden, by_instrument);
             let unused = used.with_file_name("Unused take.wav");
             crate::app_samples::sample_clip_instance_tests::write_test_wav(&unused, 44100, 8820);
             let used_bytes = std::fs::read(&used).unwrap();
@@ -1923,11 +1924,11 @@ fn a_take_an_instrument_names_is_copied_in_by_save_and_its_temp_file_deleted() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         app.save_project_as(dir.clone(), None).expect("first save");
         app.save.samples = crate::project::SamplesChoice::Reference;
-        let take = stranded_kit_take(&mut app, &dir);
+        let take = stranded_instrument_take(&mut app, &dir);
         let bytes = std::fs::read(&take).unwrap();
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let copy = kit_sample(&app).expect("the kit still has its sample");
+        let copy = instrument_sample(&app).expect("the kit still has its sample");
         assert!(copy.starts_with(dir.join("samples")), "{copy:?}");
         assert_eq!(std::fs::read(&copy).unwrap(), bytes);
         assert!(!take.exists(), "the temp file is cleaned up");

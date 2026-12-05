@@ -2243,8 +2243,7 @@ The marker lists the running takes (`TakeEntry`: file path, track id, start beat
 skipped frames), added by `start_take` the moment the writer exists and refreshed once the take's
 start is resolved. `complete_take` places the clip on the file where it was written (the machine
 `takes/`, nothing moves at finish); the first write of any tier after that drops every entry whose
-take no longer runs, so the model and the marker never both describe the clip. An entry is a
-running take: its file path, no final path, no placement id.
+take no longer runs, so the model and the marker never both describe the clip. An entry is a running take and its file path.
 Recovery (`adopt_loose_takes`) places each entry whose file exists and which no sample clip of the loaded project
 references, through `place_take_clip` (the one placement path `complete_take` uses), on its
 track if it still takes sample clips, else on a new Recording track named after the file; the

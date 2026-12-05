@@ -2633,7 +2633,7 @@ impl SlimphonicApp {
         let mut warnings = files.take_warnings();
         if tier == SaveTier::Manual {
             self.pack_working_folder(&mut warnings)?;
-            self.retire_copied_takes(&dir, &files.copies());
+            self.retire_copied_takes(&dir);
         }
         let took = started.elapsed();
         if took > crate::app_state::SLOW_SAVE {
@@ -2792,8 +2792,9 @@ impl SlimphonicApp {
     /// originals of this song's machine takes the save copied into `samples/`, and points the
     /// undo and redo snapshots at every copy, so an Undo still plays. A Save As leaves the
     /// originals to the song it left. The one place a save deletes a take file.
-    fn retire_copied_takes(&mut self, dir: &Path, copies: &crate::plugin_files::FileCopies) {
-        let moved: Vec<_> = copies
+    fn retire_copied_takes(&mut self, dir: &Path) {
+        let moved: Vec<_> = self
+            .plugin_file_copies
             .iter()
             .filter(|(_, to)| to.starts_with(dir))
             .map(|(from, to)| (from.clone(), to.clone()))
