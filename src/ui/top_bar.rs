@@ -3094,7 +3094,7 @@ mod quit_tests {
     fn saved_app_with_a_change(dir: &std::path::Path) -> SlimphonicApp {
         let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
         app.add_empty_instrument_track();
         assert!(app.has_unsaved_work());
         app
@@ -3186,7 +3186,7 @@ mod quit_tests {
             let mut other = SlimphonicApp::for_test();
             other.add_empty_instrument_track();
             other.add_empty_instrument_track();
-            other.save_project_as(dir.0.clone(), None).expect("save");
+            other.save_project_as(dir.0.clone()).expect("save");
             let mut app = SlimphonicApp::for_test();
             app.add_empty_instrument_track();
             let home = app.save.home.dir().to_path_buf();
@@ -3497,7 +3497,7 @@ mod cpu_popup_tests {
                 .join(format!("slimphonic_declick_switch_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            app.save_project_as(dir.clone(), None).expect("save");
+            app.save_project_as(dir.clone()).expect("save");
             let mut reopened = SlimphonicApp::for_test();
             assert!(reopened.declick_clip_edges);
             reopened.open_project(dir.clone()).expect("open");

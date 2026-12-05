@@ -67,9 +67,7 @@ fn renaming_a_drum_kit_pad_reads_unsaved_and_a_save_and_reopen_keeps_the_name() 
         let mut rig = Rig::new("rename");
         let track = rig.track();
         assert!(drumkit_ui::load_pad(&track, 0, &rig.wav()));
-        rig.app
-            .save_project_as(rig.project.clone(), None)
-            .expect("save");
+        rig.app.save_project_as(rig.project.clone()).expect("save");
         assert!(!rig.app.differs_from_saved());
 
         let mark = rig.app.undo_mark();
@@ -83,9 +81,7 @@ fn renaming_a_drum_kit_pad_reads_unsaved_and_a_save_and_reopen_keeps_the_name() 
             "a pad rename makes no undo step, as a pad load or clear makes none"
         );
 
-        rig.app
-            .save_project_as(rig.project.clone(), None)
-            .expect("save");
+        rig.app.save_project_as(rig.project.clone()).expect("save");
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(rig.project.clone()).expect("open");
         let idx = reopened

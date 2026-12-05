@@ -265,7 +265,7 @@ impl SavedProject {
         let mut saver = app();
         let idx = saver.add_empty_instrument_track();
         saver.tracks[idx].name = "Marker".to_string();
-        saver.save_project_as(dir.clone(), None).expect("saves");
+        saver.save_project_as(dir.clone()).expect("saves");
         saver.remove_session_marker();
         Self(dir)
     }

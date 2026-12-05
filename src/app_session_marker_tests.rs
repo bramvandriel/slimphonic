@@ -34,7 +34,7 @@ fn sessions() -> PathBuf {
 /// A saved project in `rig`, left by an app that has since gone (its marker removed).
 fn saved_project(rig: &Rig) {
     let mut app = SlimphonicApp::for_test();
-    app.save_project_as(rig.0.to_path_buf(), None)
+    app.save_project_as(rig.0.to_path_buf())
         .expect("first save");
     app.remove_session_marker();
 }
@@ -282,7 +282,7 @@ fn recovery_skips_a_take_a_clip_of_the_project_already_names() {
         let idx = app.add_track(crate::InstrumentKind::Recording);
         let track_id = app.tracks[idx].id;
         let project = rig.0.join("project");
-        app.save_project_as(project.clone(), None).expect("save");
+        app.save_project_as(project.clone()).expect("save");
         let takes = crate::project::pieces::machine_folder(&project, app.save.project_id)
             .expect("a state folder")
             .join("takes");
@@ -316,7 +316,7 @@ fn crashed_with_entry(
     let idx = app.add_track(crate::InstrumentKind::Recording);
     let track_id = app.tracks[idx].id;
     let project = rig.0.join("project");
-    app.save_project_as(project.clone(), None).expect("save");
+    app.save_project_as(project.clone()).expect("save");
     prepare(&mut app, idx, &project);
     app.save_project(SaveTier::Manual).expect("second save");
     let machine = crate::project::pieces::machine_folder(&project, app.save.project_id)
@@ -758,8 +758,7 @@ fn a_normal_open_adopts_nothing_from_the_takes_folder() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("adopt_nothing");
         let mut app = SlimphonicApp::for_test();
-        app.save_project_as(rig.0.to_path_buf(), None)
-            .expect("save");
+        app.save_project_as(rig.0.to_path_buf()).expect("save");
         let takes = crate::project::pieces::machine_folder(rig.0.path(), app.save.project_id)
             .expect("a state folder")
             .join("takes");

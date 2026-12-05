@@ -2191,7 +2191,7 @@ mod tests {
             save_preview_gain_db(-13.5).unwrap();
             let mut app = crate::SlimphonicApp::for_test();
             assert_eq!(app.preview_decoder.gain_db, -13.5);
-            app.save_project_as(dir.join("song"), None).unwrap();
+            app.save_project_as(dir.join("song")).unwrap();
             let mut files = vec![dir.join("song")];
             while let Some(path) = files.pop() {
                 if path.is_dir() {

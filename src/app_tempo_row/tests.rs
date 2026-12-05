@@ -294,7 +294,7 @@ fn a_tempo_row_round_trips_through_the_project_file() {
             expanded_multiple: None,
         };
         let map = app.played_map();
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
 
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
@@ -337,7 +337,7 @@ fn a_project_without_a_row_saves_none_and_a_hidden_empty_row_is_not_saved() {
         let dir = scratch_dir("absent");
         let mut app = SlimphonicApp::for_test();
         app.tempo_row.shown = false;
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
         assert!(saved_machine(dir.path()).tempo_row.is_none());
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
@@ -357,7 +357,7 @@ fn a_bad_file_loads_with_warnings_and_the_offending_instances_dropped() {
         let adj = adjustment(&mut app, 0.5, 4.0);
         on_row(&mut app, ramp, 0.0);
         on_row(&mut app, adj, 8.0);
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
 
         let mut placement = serde_json::Value::Null;
         edit_song(dir.path(), |json| {
@@ -419,7 +419,7 @@ fn a_tempo_clip_of_an_unknown_mode_is_dropped_and_its_placement_waits() {
         let mut app = SlimphonicApp::for_test();
         let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
         on_row(&mut app, ramp, 0.0);
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
         edit_song(dir.path(), |json| {
             json["tempo_clips"][0]["body"]["mode"] = serde_json::json!("swing");
         });
@@ -471,7 +471,7 @@ fn an_empty_shown_row_is_saved_and_reopens_shown() {
         let dir = scratch_dir("empty_shown");
         let mut app = SlimphonicApp::for_test();
         app.tempo_row.shown = true;
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
         assert!(saved_machine(dir.path()).tempo_row.is_some());
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
@@ -672,7 +672,7 @@ fn a_generated_tempo_clip_round_trips_through_the_project_file() {
         let id = lfo_on_row(&mut app, 8.0);
         set_rate(&mut app, id, LfoRate::Hz(1.5));
         let map = app.played_map();
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
 
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");

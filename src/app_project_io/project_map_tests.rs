@@ -12,7 +12,7 @@ fn a_save_while_following_writes_the_projects_own_tempo() {
         app.tempo_row.external_bpm = Some(100.0);
         app.tempo_row.follow_trim = 0.003;
         let rig = TestDir::new("following");
-        app.save_project_as(rig.to_path_buf(), None)
+        app.save_project_as(rig.to_path_buf())
             .expect("following save");
         let saved = crate::project::pieces::read_pieces(&rig, &mut Default::default()).unwrap();
         assert_eq!(saved.song.tempo_bpm, 120.0);

@@ -13,7 +13,7 @@ fn empty_dir(name: &str) -> PathBuf {
 }
 
 fn save_and_reopen(app: &mut SlimphonicApp, dir: &Path) -> SlimphonicApp {
-    app.save_project_as(dir.to_path_buf(), None).expect("save");
+    app.save_project_as(dir.to_path_buf()).expect("save");
     let mut reopened = SlimphonicApp::for_test();
     reopened.open_project(dir.to_path_buf()).expect("open");
     reopened

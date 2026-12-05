@@ -104,7 +104,7 @@ fn a_midi_chain_slot_and_its_plugin_state_survive_save_and_reopen() {
         control(&slot, "Threshold").value.set(-20.0);
         track.midi_effects.set_enabled(false);
         let bytes = state_bytes(&slot);
-        app.save_project_as(first.path().to_path_buf(), None)
+        app.save_project_as(first.path().to_path_buf())
             .expect("save");
 
         let mut reopened = SlimphonicApp::for_test();
@@ -191,7 +191,7 @@ fn an_unknown_plugin_on_the_midi_chain_loads_as_a_kept_placeholder_and_saves_the
         let (mut app, track_id) = app_with_bus();
         let track = handle(&app, track_id);
         app.add_effect_to_chain(&track.midi_effects, &probe());
-        app.save_project_as(first.path().to_path_buf(), None)
+        app.save_project_as(first.path().to_path_buf())
             .expect("save");
         let before = state_files(first.path());
         assert_eq!(before.len(), 1, "the probe keeps a state");
@@ -208,7 +208,7 @@ fn an_unknown_plugin_on_the_midi_chain_loads_as_a_kept_placeholder_and_saves_the
         assert!(slots[0].missing.is_some(), "kept as a placeholder");
 
         reopened
-            .save_project_as(second.path().to_path_buf(), None)
+            .save_project_as(second.path().to_path_buf())
             .expect("save again");
         assert_eq!(state_files(second.path()), before, "the state bytes");
         assert_eq!(
@@ -256,8 +256,7 @@ fn a_midi_chain_slots_parameter_is_polled_automatable_and_its_target_survives_sa
             redetect_after_ns: None,
             active: true,
         });
-        app.save_project_as(dir.path().to_path_buf(), None)
-            .expect("save");
+        app.save_project_as(dir.path().to_path_buf()).expect("save");
         // A MIDI-chain slot is named by its id like an audio slot: ids are unique per track.
         let saved = track_json(dir.path(), 1, crate::project::pieces::lane_file);
         let saved_target = &saved["automation_targets"][0]["target"];

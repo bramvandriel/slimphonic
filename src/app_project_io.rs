@@ -855,13 +855,10 @@ impl SlimphonicApp {
     /// project's folder -- nothing is cleared (unlike `reset_to_blank_project`).
     /// Refuses a folder that has anything in it (unless it is this project's own) and a file
     /// of that name (`pieces::save_as_refusal`), so a Save As can never overwrite or mix with
-    /// another project. `name` and `Ok` as for `save_project_as_into` and `save_project`.
-    pub(crate) fn save_project_as(
-        &mut self,
-        dir: PathBuf,
-        name: Option<&str>,
-    ) -> Result<Option<String>, String> {
-        self.save_project_as_into(dir, None, name)
+    /// another project. The song is called after the folder; `Ok` as for `save_project`.
+    #[cfg(test)]
+    pub(crate) fn save_project_as(&mut self, dir: PathBuf) -> Result<Option<String>, String> {
+        self.save_project_as_into(dir, None, None)
     }
 
     /// `save_project_as`; with `package` the song is written into the working folder `dir` and
@@ -869,7 +866,7 @@ impl SlimphonicApp {
     /// either step leaves the home, the id, the name and the baseline as they were. The song
     /// is called `name` as typed (trimmed, without the extension), else after the folder; only
     /// the folder's own name is made safe, so reopening shows the folder's name.
-    pub(super) fn save_project_as_into(
+    pub(crate) fn save_project_as_into(
         &mut self,
         dir: PathBuf,
         package: Option<PathBuf>,

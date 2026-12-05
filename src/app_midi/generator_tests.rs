@@ -580,7 +580,7 @@ mod save_and_load {
         });
         app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
         let dir = empty_dir(name);
-        app.save_project_as(dir.clone(), None).expect("save as");
+        app.save_project_as(dir.clone()).expect("save as");
         (dir, app)
     }
 
@@ -645,7 +645,7 @@ mod save_and_load {
             app.time_sig_num = 3;
             app.rerender_generators();
             let dir = empty_dir("time_sig");
-            app.save_project_as(dir.clone(), None).expect("save as");
+            app.save_project_as(dir.clone()).expect("save as");
             let mut reopened = SlimphonicApp::for_test();
             reopened.open_project(dir.clone()).expect("open");
             assert_eq!(reopened.time_sig_num, 3);

@@ -318,7 +318,7 @@ fn a_track_input_round_trips_through_the_project_file() {
         "slimphonic-track-input-{}",
         rig.tag.replace(' ', "-")
     ));
-    rig.app.save_project_as(dir.to_path_buf(), None).unwrap();
+    rig.app.save_project_as(dir.to_path_buf()).unwrap();
 
     let reopen = |dir: &std::path::Path| {
         let (backend, driver) = FakeBackend::new((RATE, RATE));

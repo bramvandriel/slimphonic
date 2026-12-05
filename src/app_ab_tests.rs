@@ -123,7 +123,7 @@ fn with_one_reference_the_key_needs_no_selection() {
 fn opening_a_project_returns_to_the_song() {
     let dir = TestDir::new("ab_open");
     let (mut app, _driver, ids) = song(1);
-    app.save_project_as(dir.to_path_buf(), None).expect("saves");
+    app.save_project_as(dir.to_path_buf()).expect("saves");
     app.set_ab(Some(ids[0]));
     assert_eq!(heard(&app), Some(ids[0]));
     app.open_project(dir.to_path_buf()).expect("reopens");
@@ -217,7 +217,7 @@ fn ab_is_never_saved_and_never_an_undo_step() {
         (app.undo.undo_stack.len(), app.undo.redo_stack.len()),
         (undo, redo)
     );
-    app.save_project_as(dir.to_path_buf(), None).expect("saves");
+    app.save_project_as(dir.to_path_buf()).expect("saves");
     let (mut again, _driver) = app_with_engine();
     again.open_project(dir.to_path_buf()).expect("reopens");
     assert_eq!((again.tracks_view.ab.listened, heard(&again)), (None, None));

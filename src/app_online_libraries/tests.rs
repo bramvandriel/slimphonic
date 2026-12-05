@@ -318,7 +318,7 @@ fn saved_under_its_project_name() {
     let id = app.find_or_create_sample_clip(&staged).unwrap();
     app.set_sample_clip_name(id, "Big kick").unwrap();
     let project = dir.join("project");
-    app.save_project_as(project.clone(), None).unwrap();
+    app.save_project_as(project.clone()).unwrap();
     let clip = app.sample_library.iter().find(|c| c.id == id).unwrap();
     assert_eq!(
         clip.path,

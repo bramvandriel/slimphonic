@@ -48,7 +48,7 @@ fn bench_save_project_cost() {
             println!("[save cost] {label}: {:?}", start.elapsed());
         };
         timed("first save as (with the sample copy)", &mut || {
-            app.save_project_as(dir.clone(), None).expect("save as");
+            app.save_project_as(dir.clone()).expect("save as");
         });
         timed("second save (nothing changed)", &mut || {
             app.save_project(crate::app_state::SaveTier::Manual)

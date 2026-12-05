@@ -200,7 +200,7 @@ fn a_cut_lfo_right_half_keeps_trim_zero_and_renders_from_content_0() {
     let dir = std::env::temp_dir().join(format!("slimphonic_cut_lfo_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    app.save_project_as(dir.clone(), None).expect("save");
+    app.save_project_as(dir.clone()).expect("save");
     let mut reopened = SlimphonicApp::for_test();
     reopened.open_project(dir.clone()).expect("open");
     std::fs::remove_dir_all(&dir).ok();

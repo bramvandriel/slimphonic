@@ -1132,7 +1132,7 @@ mod tests {
         r.bake(TapPoint::Dry);
         let baked_id = r.track().id;
         let saved = r.dir.join("saved");
-        r.app.save_project_as(saved.clone(), None).unwrap();
+        r.app.save_project_as(saved.clone()).unwrap();
         r.app.open_project(saved).unwrap();
         let track = &r.app.tracks[r.idx];
         assert_eq!(track.id, baked_id);

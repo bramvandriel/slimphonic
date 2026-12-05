@@ -74,7 +74,7 @@ impl Rig {
             redetect_after_ns: None,
             active: true,
         });
-        app.save_project_as(saved.clone(), None).expect("save");
+        app.save_project_as(saved.clone()).expect("save");
         let mut libs = Vec::new();
         fn walk(v: &mut serde_json::Value, gone: &Path, libs: &mut Vec<(PathBuf, PathBuf)>) {
             match v {

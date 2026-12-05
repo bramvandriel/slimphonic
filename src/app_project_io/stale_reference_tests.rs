@@ -81,7 +81,7 @@ fn three_buses(rig: &test_tmp::TestDir) -> (SlimphonicApp, [u64; 3]) {
         app.add_track(InstrumentKind::Bus);
     }
     let ids = [app.tracks[0].id, app.tracks[1].id, app.tracks[2].id];
-    app.save_project_as(rig.to_path_buf(), None).expect("save");
+    app.save_project_as(rig.to_path_buf()).expect("save");
     (app, ids)
 }
 
@@ -288,7 +288,7 @@ fn recorded_input(rig: &test_tmp::TestDir) -> (SlimphonicApp, [u64; 2]) {
     let ids = [app.tracks[source].id, app.tracks[rec].id];
     assert!(app.connect_route(ids[0], RouteTarget::Track(ids[1]), 100.0));
     app.connect_track_source(rec, ids[0], crate::audio_input::InputChannels::Mono(0));
-    app.save_project_as(rig.to_path_buf(), None).expect("save");
+    app.save_project_as(rig.to_path_buf()).expect("save");
     (app, ids)
 }
 
@@ -421,7 +421,7 @@ fn placed(name: &str) -> (Placed, SlimphonicApp) {
     app.add_automation_clip_at(auto, 0.0);
     let lanes = [synth, sample, auto].map(|i| app.tracks[i].id);
     let clips = [midi, app.sample_library[0].id, app.automation_library[0].id];
-    app.save_project_as(rig.to_path_buf(), None).expect("save");
+    app.save_project_as(rig.to_path_buf()).expect("save");
     (
         Placed {
             rig,
@@ -683,7 +683,7 @@ fn a_tempo_row_placement_of_a_missing_clip_is_kept() {
             .unwrap();
         (entry.domain, entry.mode) = (domain, mode);
         assert!(app.place_automation_instance(&crate::lane_owner::LaneOwner::TempoRow, clip, 0.0));
-        app.save_project_as(rig.to_path_buf(), None).expect("save");
+        app.save_project_as(rig.to_path_buf()).expect("save");
         let song = rig.path().join(project::pieces::SONG_FILE);
         project::edit_piece(&song, |json: &mut serde_json::Value| {
             json["tempo_clips"] = serde_json::json!([])
@@ -819,7 +819,7 @@ fn save_as_carries_a_clip_the_load_left_alone() {
         let mut app = open(&placed.rig);
         let other = test_tmp::TestDir::new("save_as_carries_into");
         let new = other.join("Copy");
-        app.save_project_as(new.clone(), None).expect("save as");
+        app.save_project_as(new.clone()).expect("save as");
         let carried = new.join(project::pieces::clip_file(placed.clips[1]));
         assert_eq!(std::fs::read(carried).unwrap(), left);
     });
@@ -866,7 +866,7 @@ fn child_whose_group_is_missing(rig: &test_tmp::TestDir) -> ([u64; 3], String) {
     let group = app.group_tracks(&[child]).expect("grouped");
     let other = app.add_group_track();
     let other = app.tracks[other].id;
-    app.save_project_as(rig.to_path_buf(), None).expect("save");
+    app.save_project_as(rig.to_path_buf()).expect("save");
     let healthy = damage_lane(rig, group);
     ([child, group, other], healthy)
 }

@@ -217,9 +217,7 @@ fn a_kit_with_pads_past_16_round_trips_through_save_and_reopen() {
         set_pad_key(&track, 40, None);
         let project = rig.dir.join("project");
         std::fs::create_dir_all(&project).unwrap();
-        rig.app
-            .save_project_as(project.clone(), None)
-            .expect("save");
+        rig.app.save_project_as(project.clone()).expect("save");
 
         let mut reopened = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
         reopened.open_project(project).expect("open");

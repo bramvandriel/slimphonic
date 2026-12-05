@@ -56,9 +56,7 @@ fn saved_project(dir: &TestDir, name: &str) {
     let mut saver = SlimphonicApp::for_test();
     let idx = saver.add_empty_instrument_track();
     saver.tracks[idx].name = name.to_string();
-    saver
-        .save_project_as(dir.to_path_buf(), None)
-        .expect("saves");
+    saver.save_project_as(dir.to_path_buf()).expect("saves");
     saver.remove_session_marker();
 }
 

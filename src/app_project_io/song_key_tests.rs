@@ -8,7 +8,7 @@ fn reopened(name: &str, edit: impl FnOnce(&mut serde_json::Value)) -> Slimphonic
     let dir = TestDir::new(&format!("slimphonic_song_key_{name}"));
     let mut app = SlimphonicApp::for_test();
     app.key = (9, KeyboardScale::Dorian);
-    app.save_project_as(dir.to_path_buf(), None).expect("save");
+    app.save_project_as(dir.to_path_buf()).expect("save");
     let song = dir.path().join(crate::project::pieces::SONG_FILE);
     crate::project::edit_piece(&song, edit);
     let mut opened = SlimphonicApp::for_test();

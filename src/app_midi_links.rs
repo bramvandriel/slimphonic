@@ -912,7 +912,7 @@ mod tests {
             ));
             app.add_link(link(&app, pan_of(&app, idx), CC + 1, LinkMode::Absolute));
             let dir = empty_dir("roundtrip");
-            app.save_project_as(dir.clone(), None).expect("save");
+            app.save_project_as(dir.clone()).expect("save");
 
             let mut reopened = app_with_ports(&[PAD_PORT]);
             reopened.open_project(dir.clone()).expect("open");
@@ -949,7 +949,7 @@ mod tests {
             let target = volume_of(&app, idx);
             app.add_link(link(&app, target, CC, LinkMode::Absolute));
             let dir = empty_dir("absent");
-            app.save_project_as(dir.clone(), None).expect("save");
+            app.save_project_as(dir.clone()).expect("save");
 
             let mut reopened = app_with_ports(&[]);
             reopened.open_project(dir.clone()).expect("open");

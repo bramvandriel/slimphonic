@@ -151,7 +151,7 @@ fn loading_a_project_keeps_the_saved_notes() {
             .unwrap()
             .value
             .set(own as f32);
-        app.save_project_as(dir.to_path_buf(), None).expect("saves");
+        app.save_project_as(dir.to_path_buf()).expect("saves");
         app.key = (2, KeyboardScale::NaturalMinor);
         app.open_project(dir.to_path_buf()).expect("reopens");
         let reopened = app.tracks[0].track.effects.snapshot()[0].clone();

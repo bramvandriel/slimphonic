@@ -14,7 +14,7 @@ fn saved(name: &str, kind: InstrumentKind) -> TestDir {
     if kind == InstrumentKind::Sampler {
         app.add_midi_clip_at(idx, 0.0);
     }
-    app.save_project_as(dir.to_path_buf(), None).expect("save");
+    app.save_project_as(dir.to_path_buf()).expect("save");
     dir
 }
 

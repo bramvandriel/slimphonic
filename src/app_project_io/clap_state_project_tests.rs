@@ -7,7 +7,7 @@ fn empty_dir(name: &str) -> TestDir {
 }
 
 fn save_and_reopen(app: &mut SlimphonicApp, dir: &Path) -> SlimphonicApp {
-    app.save_project_as(dir.to_path_buf(), None).expect("save");
+    app.save_project_as(dir.to_path_buf()).expect("save");
     let mut reopened = SlimphonicApp::for_test();
     reopened.open_project(dir.to_path_buf()).expect("open");
     reopened
@@ -234,7 +234,7 @@ fn a_missing_drum_kit_pad_sample_is_reported_on_save_and_open() {
         let dir = empty_dir("drumkit_missing");
         std::fs::remove_file(&gone).unwrap();
         let issues = app
-            .save_project_as(dir.to_path_buf(), None)
+            .save_project_as(dir.to_path_buf())
             .expect("a missing pad file must not fail the save");
         let issues = issues.unwrap_or_default();
         assert!(
@@ -327,7 +327,7 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
         assert_eq!(loaded, Some(true));
 
         let dir = empty_dir("drumkit_copied_in");
-        let issues = app.save_project_as(dir.to_path_buf(), None).expect("save");
+        let issues = app.save_project_as(dir.to_path_buf()).expect("save");
         assert_eq!(issues, None);
         let stem = outside.file_stem().unwrap().to_string_lossy().into_owned();
         let copy = crate::project::sample_path_for(&dir.join("samples"), &stem, &outside);
@@ -427,7 +427,7 @@ fn a_sampler_state_the_plugin_refuses_keeps_its_params_and_sample() {
         };
         let root = crate::effects::find_control(&h.controls, "Root Key").unwrap();
         crate::parameters::apply_user_edit(root, 50.0);
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
 
         // Every saved Sampler state (the project's and its versions') goes back one version.
         let mut rewritten = 0;
@@ -469,7 +469,7 @@ fn a_drum_kit_state_of_an_older_version_is_refused_and_keeps_its_params() {
         };
         let warmth = crate::effects::find_control(&h.controls, "Warmth").unwrap();
         crate::parameters::apply_user_edit(warmth, 70.0);
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
 
         // Every saved Drum Kit state (the project's and its versions') goes back to version 7.
         let mut rewritten = 0;

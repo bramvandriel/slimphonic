@@ -211,7 +211,7 @@ fn a_reopened_project_keeps_its_manual_points_and_its_own_method() {
             .prefs
             .remember_slicing(SliceMethod::Beats, SliceKnobs::DEFAULT, 0.0);
         rig.app
-            .save_project_as(rig.project.to_path_buf(), None)
+            .save_project_as(rig.project.to_path_buf())
             .expect("save");
         let mut reopened = SlimphonicApp::for_test();
         reopened

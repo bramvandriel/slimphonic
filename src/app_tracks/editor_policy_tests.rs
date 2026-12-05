@@ -524,7 +524,7 @@ fn a_new_project_closes_a_pinned_window() {
 fn opening_a_project_closes_a_pinned_window() {
     let (mut app, ctx) = app_with_layout();
     let dir = test_tmp::TestDir::new("slim_pin_open");
-    app.save_project_as(dir.join("song"), None).unwrap();
+    app.save_project_as(dir.join("song")).unwrap();
     let a = app.add_track(InstrumentKind::TriadicSynth);
     let window = EditorWindow::Instrument(app.tracks[a].id);
     pin(&mut app, window);
@@ -637,7 +637,7 @@ fn a_pin_is_not_saved() {
     let a = app.add_track(InstrumentKind::TriadicSynth);
     let window = EditorWindow::Instrument(app.tracks[a].id);
     pin(&mut app, window);
-    app.save_project_as(dir.join("song"), None).unwrap();
+    app.save_project_as(dir.join("song")).unwrap();
     let text = std::fs::read_to_string(dir.join("song/song.json")).unwrap();
     assert!(!text.to_lowercase().contains("pin"), "nothing in the file");
     app.open_project(dir.join("song")).unwrap();

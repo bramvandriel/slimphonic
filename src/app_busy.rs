@@ -46,7 +46,7 @@ impl SlimphonicApp {
             BusyJob::SaveAs(path, name, samples, format) => {
                 let before = std::mem::replace(&mut self.save.samples, samples);
                 let saved = match format {
-                    SaveFormat::Folder => self.save_project_as(path, Some(&name)),
+                    SaveFormat::Folder => self.save_project_as_into(path, None, Some(&name)),
                     SaveFormat::Package => self.save_project_as_package(path, Some(&name)),
                 };
                 if saved.is_err() {

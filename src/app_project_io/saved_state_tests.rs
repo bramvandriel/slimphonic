@@ -29,7 +29,7 @@ fn state_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn reopen(app: &mut SlimphonicApp, dir: &TestDir, delete_states: bool) -> SlimphonicApp {
-    app.save_project_as(dir.to_path_buf(), None).expect("save");
+    app.save_project_as(dir.to_path_buf()).expect("save");
     if delete_states {
         for file in state_files(dir.path()) {
             std::fs::remove_file(file).unwrap();

@@ -720,7 +720,7 @@ fn the_sort_button_sorts_once_and_the_order_saves() {
         assert_eq!(midi_names(&app).last(), Some(&"Aaa"));
 
         app.midi_library.pop();
-        app.save_project_as(rig.0.clone(), None).expect("saves");
+        app.save_project_as(rig.0.clone()).expect("saves");
         let mut reopened = SlimphonicApp::new(crate::fonts::context(), None, None);
         reopened.open_project(rig.0.clone()).expect("reopens");
         assert_eq!(

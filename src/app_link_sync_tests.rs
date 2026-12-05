@@ -133,7 +133,7 @@ fn project_at_100() -> TestDir {
     let dir = TestDir::new("slim_link_load");
     let mut app = SlimphonicApp::for_test();
     app.tempo_bpm = 100.0;
-    app.save_project_as(dir.to_path_buf(), None).expect("saves");
+    app.save_project_as(dir.to_path_buf()).expect("saves");
     dir
 }
 

@@ -49,7 +49,7 @@ fn domain_and_mode_round_trip_through_the_project_file() {
     crate::settings::with_temp_config_home(|| {
         let dir = dir("round_trip");
         let (mut app, knob, tempo) = app_with_both();
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
         let saved = crate::project::pieces::read_pieces(dir.path(), &mut Default::default());
         let saved = saved.unwrap();
         let clips = saved.clips.iter().chain(&saved.song.tempo_clips);
@@ -82,7 +82,7 @@ fn an_old_clip_without_a_mode_is_reported_once_and_dropped_its_instances_wait_an
     crate::settings::with_temp_config_home(|| {
         let dir = dir("old_clip");
         let (mut app, knob, tempo) = app_with_both();
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
         // The old shape: a `kind` string and neither `domain` nor `mode`.
         edited_clips(&dir, |clip| {
             let object = clip.as_object_mut().unwrap();
@@ -119,7 +119,7 @@ fn an_unknown_mode_string_is_reported_and_dropped() {
     crate::settings::with_temp_config_home(|| {
         let dir = dir("unknown_mode");
         let (mut app, knob, tempo) = app_with_both();
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
         edited_clips(&dir, |clip| {
             if clip["id"] == knob {
                 clip["mode"] = "subtract".into();

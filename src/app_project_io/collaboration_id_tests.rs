@@ -47,7 +47,7 @@ fn state_files(dir: &Path) -> Vec<String> {
 }
 
 fn save(app: &mut SlimphonicApp, dir: &TestDir) {
-    app.save_project_as(dir.to_path_buf(), None).expect("save");
+    app.save_project_as(dir.to_path_buf()).expect("save");
 }
 
 fn open_in(app: &mut SlimphonicApp, dir: &TestDir) {

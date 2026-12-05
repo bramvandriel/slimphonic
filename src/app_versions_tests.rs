@@ -12,8 +12,7 @@ use test_tmp::TestDir;
 fn opened_project(rig: &TestDir) -> SlimphonicApp {
     let mut app = SlimphonicApp::for_test();
     app.add_track(InstrumentKind::TriadicSynth);
-    app.save_project_as(rig.to_path_buf(), None)
-        .expect("first save");
+    app.save_project_as(rig.to_path_buf()).expect("first save");
     std::fs::remove_dir_all(rig.join("versions")).unwrap();
     app.open_project(rig.to_path_buf()).expect("reopens");
     app
@@ -185,8 +184,7 @@ fn revert_keeps_sample_paths_intact() {
         let track = app.add_track(InstrumentKind::Sample);
         let wav = crate::app_samples::sample_clip_instance_tests::temp_wav("revert", 44100, 4410);
         app.create_sample_instance(track, &wav, 0.0);
-        app.save_project_as(rig.to_path_buf(), None)
-            .expect("first save");
+        app.save_project_as(rig.to_path_buf()).expect("first save");
         // The project's own copy must carry the clip from here on.
         let _ = std::fs::remove_file(&wav);
         app.save_project(SaveTier::Manual).unwrap();
@@ -276,7 +274,7 @@ fn an_unsaved_projects_versions_go_with_its_hidden_folder_on_save_as() {
         app.write_version_unpruned(VersionWhy::Timed, "20260101-100000")
             .unwrap();
         let hidden = app.save.home.dir().to_path_buf();
-        app.save_project_as(rig.join("saved"), None).unwrap();
+        app.save_project_as(rig.join("saved")).unwrap();
         let names = version_names(&rig.join("saved"));
         assert!(
             !names.contains(&"20260101-100000-timed".to_string()),

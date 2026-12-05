@@ -2487,7 +2487,7 @@ pub(crate) mod take_tests {
             let song = test_tmp::TestDir::new("take-crash-after-finish");
             let (mut app, idx) = app_with_armed_track("marker_renamed");
             let track_id = app.tracks[idx].id;
-            app.save_project_as(song.to_path_buf(), None).unwrap();
+            app.save_project_as(song.to_path_buf()).unwrap();
             let temporary = record_a_short_take(&mut app, idx);
             app.playing = false;
             update_until_no_take(&mut app);
@@ -3065,7 +3065,7 @@ pub(crate) mod take_tests {
         crate::settings::with_temp_config_home(|| {
             let song = test_tmp::TestDir::new("take-stays");
             let (mut app, idx) = app_with_armed_track("stays");
-            app.save_project_as(song.to_path_buf(), None).unwrap();
+            app.save_project_as(song.to_path_buf()).unwrap();
             let temporary = record_a_short_take(&mut app, idx);
             app.playing = false;
             update_until_no_take(&mut app);
@@ -3114,7 +3114,7 @@ pub(crate) mod take_tests {
         crate::settings::with_temp_config_home(|| {
             let song = test_tmp::TestDir::new("take-nothing-shared");
             let (mut app, idx) = app_with_armed_track("nothing_shared");
-            app.save_project_as(song.to_path_buf(), None).unwrap();
+            app.save_project_as(song.to_path_buf()).unwrap();
             let before = test_tmp::snapshot(&song);
             let temporary = record_a_short_take(&mut app, idx);
             assert!(temporary.is_file());
@@ -3149,7 +3149,7 @@ pub(crate) mod take_tests {
             app.takes.finish_takes_for_exit();
             let hidden = app.sample_library[0].path.clone();
             let bytes = std::fs::read(&hidden).unwrap();
-            app.save_project_as(song.to_path_buf(), None).unwrap();
+            app.save_project_as(song.to_path_buf()).unwrap();
             let kept = app.sample_library[0].path.clone();
             assert_eq!(kept.parent(), Some(song.join("samples").as_path()));
             assert_eq!(std::fs::read(&kept).unwrap(), bytes);
@@ -3172,7 +3172,7 @@ pub(crate) mod take_tests {
         crate::settings::with_temp_config_home(|| {
             let song = test_tmp::TestDir::new("take-save-brings");
             let (mut app, idx) = app_with_armed_track("save_brings");
-            app.save_project_as(song.to_path_buf(), None).unwrap();
+            app.save_project_as(song.to_path_buf()).unwrap();
             let temporary = finished_take(&mut app, idx);
             let bytes = std::fs::read(&temporary).unwrap();
 
@@ -3192,7 +3192,7 @@ pub(crate) mod take_tests {
         crate::settings::with_temp_config_home(|| {
             let song = test_tmp::TestDir::new("take-save-undo");
             let (mut app, idx) = app_with_armed_track("save_undo");
-            app.save_project_as(song.to_path_buf(), None).unwrap();
+            app.save_project_as(song.to_path_buf()).unwrap();
             let temporary = finished_take(&mut app, idx);
             app.push_app_undo();
             app.add_track(crate::InstrumentKind::Bus);

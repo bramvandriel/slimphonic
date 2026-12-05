@@ -153,7 +153,7 @@ fn following_is_no_undo_step_and_saves_nothing_but_the_flag() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, _driver, ids) = song(2);
         let rig = TestDir::new("bridge-follow-saves");
-        app.save_project_as(rig.to_path_buf(), None).expect("saves");
+        app.save_project_as(rig.to_path_buf()).expect("saves");
         let bridge = bridges(&app).remove(0);
         let saved = |app: &mut SlimphonicApp| {
             app.save_project(crate::app_state::SaveTier::Manual)
@@ -215,7 +215,7 @@ fn the_follow_flag_round_trips() {
         let bridge = bridges(&app).remove(0);
         bridge.set_follows_reference(Some(false));
         bridge.set_source(crate::effects::SlotInput::Sidechain, Some(ids[0]));
-        app.save_project_as(rig.to_path_buf(), None).expect("saves");
+        app.save_project_as(rig.to_path_buf()).expect("saves");
         app.open_project(rig.to_path_buf()).expect("reopens");
         let bridge = bridges(&app).remove(0);
         assert_eq!(bridge.follows_reference(), Some(false), "fixed");
@@ -243,7 +243,7 @@ fn after_reopening_a_following_bridge_shows_the_song_alone() {
         select_reference(&mut app, ids[0]);
         frame(&mut app);
         assert_eq!(bridges(&app)[0].sidechain_source(), Some(ids[0]));
-        app.save_project_as(rig.to_path_buf(), None).expect("saves");
+        app.save_project_as(rig.to_path_buf()).expect("saves");
         app.open_project(rig.to_path_buf()).expect("reopens");
         frame(&mut app);
         let bridge = bridges(&app).remove(0);
@@ -298,7 +298,7 @@ fn reopened_with(
         app.add_effect_to_chain(&master, &crate::AnyPluginInfo::from_arc(Arc::new(info)));
     }
     let rig = TestDir::new("bridge-load-edit");
-    app.save_project_as(rig.to_path_buf(), None).expect("saves");
+    app.save_project_as(rig.to_path_buf()).expect("saves");
     crate::project::edit_piece(&rig.path().join(crate::project::pieces::MASTER_FILE), edit);
     app.open_project(rig.to_path_buf()).expect("reopens");
     let text = app.status.text().unwrap_or_default().to_string();

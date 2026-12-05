@@ -211,7 +211,7 @@ fn gui_paths_complete_and_do_their_work_while_every_render_lock_is_held() {
 
             let mut saved = Err(String::new());
             s("save_project", &mut || {
-                saved = app.save_project_as(project_dir.to_path_buf(), None);
+                saved = app.save_project_as(project_dir.to_path_buf());
             });
             assert_eq!(saved, Ok(None));
 

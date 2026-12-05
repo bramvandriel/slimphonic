@@ -56,8 +56,7 @@ fn a_clips_file_bytes_ignore_the_song_tempo_the_meter_and_where_the_clip_sits() 
         let mut app = app_with_clip(0.0);
         app.tempo_bpm = 120.0;
         let before = TestDir::new("before");
-        app.save_project_as(before.to_path_buf(), None)
-            .expect("save");
+        app.save_project_as(before.to_path_buf()).expect("save");
 
         app.tempo_bpm = 93.0;
         app.time_sig_num = 7;
@@ -65,8 +64,7 @@ fn a_clips_file_bytes_ignore_the_song_tempo_the_meter_and_where_the_clip_sits() 
         let track = app.tracks.len() - 1;
         app.tracks[track].midi_instances[0].start_beat = 13.0;
         let after = TestDir::new("after");
-        app.save_project_as(after.to_path_buf(), None)
-            .expect("save");
+        app.save_project_as(after.to_path_buf()).expect("save");
 
         assert_eq!(mid_files(before.path()), mid_files(after.path()));
     });
@@ -81,8 +79,8 @@ fn two_songs_at_different_tempi_write_the_same_bytes_for_the_same_clip() {
         fast.time_sig_num = 3;
         fast.time_sig_den = 4;
         let (a, b) = (TestDir::new("slow"), TestDir::new("fast"));
-        slow.save_project_as(a.to_path_buf(), None).expect("save");
-        fast.save_project_as(b.to_path_buf(), None).expect("save");
+        slow.save_project_as(a.to_path_buf()).expect("save");
+        fast.save_project_as(b.to_path_buf()).expect("save");
         let (a, b) = (mid_files(a.path()), mid_files(b.path()));
         assert_eq!(a.len(), 1);
         assert_eq!(a, b);
@@ -95,7 +93,7 @@ fn a_clips_file_is_a_standard_midi_file_without_tempo_or_meter_events() {
         let mut app = app_with_clip(0.0);
         app.tempo_bpm = 150.0;
         let rig = TestDir::new("valid");
-        app.save_project_as(rig.to_path_buf(), None).expect("save");
+        app.save_project_as(rig.to_path_buf()).expect("save");
         let (name, bytes) = mid_files(rig.path()).remove(0);
         assert_eq!(&bytes[..4], b"MThd");
         assert_eq!(&bytes[14..18], b"MTrk");
@@ -116,7 +114,7 @@ fn a_clips_notes_survive_save_and_reopen_at_an_odd_tempo_and_meter() {
         app.time_sig_num = 5;
         app.time_sig_den = 8;
         let rig = TestDir::new("round_trip");
-        app.save_project_as(rig.to_path_buf(), None).expect("save");
+        app.save_project_as(rig.to_path_buf()).expect("save");
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(rig.to_path_buf()).expect("open");
         let clip = &reopened.midi_library[0];
@@ -145,13 +143,12 @@ fn a_generator_clips_file_is_the_same_whatever_the_meter() {
         let mut app = SlimphonicApp::for_test();
         let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
         let four = TestDir::new("gen4");
-        app.save_project_as(four.to_path_buf(), None).expect("save");
+        app.save_project_as(four.to_path_buf()).expect("save");
         app.time_sig_num = 7;
         app.time_sig_den = 8;
         app.rerender_generators();
         let seven = TestDir::new("gen7");
-        app.save_project_as(seven.to_path_buf(), None)
-            .expect("save");
+        app.save_project_as(seven.to_path_buf()).expect("save");
         let notes_of = |app: &SlimphonicApp| -> Vec<(u8, f32, f32)> {
             let clip = app.midi_library.iter().find(|c| c.id == id).unwrap();
             clip.notes

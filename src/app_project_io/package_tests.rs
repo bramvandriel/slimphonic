@@ -214,8 +214,7 @@ fn a_folder_project_is_marked_saved_by_the_full_autosave_as_before() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("folder_full");
         let mut app = unsaved_song();
-        app.save_project_as(place.package("Song"), None)
-            .expect("save");
+        app.save_project_as(place.package("Song")).expect("save");
         edit(&mut app);
         assert!(app.differs_from_saved());
         app.save_project(SaveTier::Full).expect("autosave");
@@ -308,7 +307,7 @@ fn save_as_from_a_folder_to_a_package_leaves_the_folder_untouched() {
         let place = Place::new("folder_to_package");
         let mut app = unsaved_song();
         let folder = place.0.join("Folder.slimphonic");
-        app.save_project_as(folder.clone(), None).expect("folder");
+        app.save_project_as(folder.clone()).expect("folder");
         let before = snapshot(&folder);
         app.save_project_as_package(place.package("Pack"), None)
             .expect("package");
@@ -333,7 +332,7 @@ fn save_as_from_a_package_to_a_folder_leaves_the_package_and_its_working_folder(
         let (old_package, old_working) = (std::fs::read(&package).unwrap(), snapshot(&working));
         edit(&mut app);
         let folder = place.0.join("Folder.slimphonic");
-        app.save_project_as(folder.clone(), None).expect("folder");
+        app.save_project_as(folder.clone()).expect("folder");
         assert_eq!(app.save.home, ProjectHome::Saved(folder));
         assert_eq!(std::fs::read(&package).unwrap(), old_package);
         assert_eq!(snapshot(&working), old_working);
@@ -1496,7 +1495,7 @@ fn a_recently_saved_package_sorts_among_the_recent_songs() {
         );
         let other = TestDir::new("slim_package_recent_folder");
         let mut folder = unsaved_song();
-        folder.save_project_as(other.join("Folder"), None).unwrap();
+        folder.save_project_as(other.join("Folder")).unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         std::fs::File::options()
             .write(true)

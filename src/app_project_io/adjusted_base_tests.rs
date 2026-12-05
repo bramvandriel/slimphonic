@@ -74,7 +74,7 @@ fn a_project_opened_with_an_adjusting_lane_keeps_the_saved_base() {
             .unwrap()
             .mode = ClipMode::Add;
         app.create_automation_instance(auto, clip, 0.0);
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
 
         set_saved_params(dir.path(), "Threshold", -5.0);
 

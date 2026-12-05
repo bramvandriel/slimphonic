@@ -384,8 +384,7 @@ fn saving_writes_the_chosen_pick_not_the_one_in_effect() {
         app.stage_routes();
         assert_eq!(slot.sidechain_source(), None);
         let dir = test_tmp::TestDir::new("chosen_pick");
-        app.save_project_as(dir.join("song"), None)
-            .expect("save as");
+        app.save_project_as(dir.join("song")).expect("save as");
 
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.join("song")).expect("open");
@@ -421,7 +420,7 @@ fn a_midi_pick_stays_when_its_cable_goes_and_returns_with_it() {
         drop(view);
 
         // Saved and reopened while the cable is gone, the pick is still there.
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
         let mut reopened = open_in(&dir);
         let again = reopened.tracks[1].track.effects.snapshot()[0].clone();
         reopened.stage_routes();
@@ -473,7 +472,7 @@ fn song_with_gate_picking_the_first(dir: &test_tmp::TestDir) -> (SlimphonicApp, 
     let slot = app.tracks[1].track.effects.snapshot()[0].clone();
     slot.set_source(SIDECHAIN, Some(ids[0]));
     slot.set_source(MIDI, Some(ids[0]));
-    app.save_project_as(dir.to_path_buf(), None).expect("save");
+    app.save_project_as(dir.to_path_buf()).expect("save");
     (app, ids)
 }
 
@@ -578,7 +577,7 @@ fn a_healthy_song_opens_with_no_routing_warning_and_the_same_published_graph() {
         let (mut app, _) = healthy_song();
         let before = staged(&app);
         let dir = test_tmp::TestDir::new("healthy_open");
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
         let reopened = open_in(&dir);
         assert_eq!(staged(&reopened), before);
         let message = reopened.status.text().unwrap_or_default().to_string();
@@ -598,9 +597,7 @@ fn the_removed_set_is_reset_by_new_and_by_opening_another_song() {
         let (app, ids) = song_with_gate_picking_the_first(&dir);
         let mut second = SlimphonicApp::for_test();
         second.add_track(InstrumentKind::Bus);
-        second
-            .save_project_as(other.to_path_buf(), None)
-            .expect("save");
+        second.save_project_as(other.to_path_buf()).expect("save");
         for file in [
             crate::project::pieces::sound_file(ids[0]),
             crate::project::pieces::lane_file(ids[0]),
@@ -704,7 +701,7 @@ fn the_summary_counts_a_cut_cable_once() {
     crate::settings::with_temp_config_home(|| {
         let (mut app, _, _) = a_pick_behind_a_cable_the_view_cuts();
         let dir = test_tmp::TestDir::new("summary_once");
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
         let reopened = open_in(&dir);
         let message = reopened.status.text().unwrap_or_default().to_string();
         assert!(
@@ -727,7 +724,7 @@ fn a_loaded_slot_with_no_pick_never_listens_to_a_silent_sidechain() {
         let slot = app.tracks[0].track.effects.snapshot()[0].clone();
         assert_eq!(slot.chosen(SIDECHAIN), None);
         slot.follow_sidechain(true);
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
 
         let reopened = open_in(&dir);
         let again = reopened.tracks[0].track.effects.snapshot()[0].clone();
@@ -775,7 +772,7 @@ fn a_reference_round_trips_through_save_and_reopen() {
         let reference = app.add_track(InstrumentKind::Reference);
         app.tracks[reference].track.set_input_gain(80.0);
         let reference_id = id(&app, reference);
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
 
         let json = std::fs::read_to_string(dir.join("project.json")).unwrap_or_default();
         let back = open_in(&dir);
@@ -803,7 +800,7 @@ fn stored_cables_on_a_reference_are_dropped_on_load_with_one_warning() {
         let mut app = SlimphonicApp::for_test();
         let reference = app.add_track(InstrumentKind::Reference);
         app.tracks[reference].route_targets.push(master_at(100.0));
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
         let back = open_in(&dir);
         assert!(back.tracks[reference].route_targets.is_empty());
         let text = back.status.text().unwrap_or_default();
@@ -829,7 +826,7 @@ fn a_stored_mute_or_solo_on_a_reference_is_cleared_on_load_with_one_warning() {
         app.tracks[reference].solo = true;
         // Cables too: the one warning names both.
         app.tracks[reference].route_targets.push(master_at(100.0));
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        app.save_project_as(dir.to_path_buf()).expect("save");
         let back = open_in(&dir);
         assert!(!back.tracks[reference].muted && !back.tracks[reference].solo);
         let text = back.status.text().unwrap_or_default();

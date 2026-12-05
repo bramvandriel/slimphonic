@@ -15,7 +15,7 @@ fn opened_with(name: &str, edit: impl FnOnce(&Path)) -> (TestDir, SlimphonicApp)
     let mut app = SlimphonicApp::for_test();
     let idx = app.add_track(InstrumentKind::Sampler);
     app.add_midi_clip_at(idx, 0.0);
-    app.save_project_as(dir.to_path_buf(), None).expect("save");
+    app.save_project_as(dir.to_path_buf()).expect("save");
     edit(dir.path());
     let mut reopened = SlimphonicApp::for_test();
     reopened.open_project(dir.to_path_buf()).expect("opens");

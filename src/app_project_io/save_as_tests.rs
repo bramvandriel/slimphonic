@@ -22,8 +22,7 @@ fn save_as_keeps_the_open_project_and_reloads_it_intact() {
         let track_count = app.tracks.len();
 
         let dir = empty_dir("keeps");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
         assert_eq!(app.tracks.len(), track_count, "nothing may be cleared");
         assert_eq!(app.midi_library.len(), 1);
         assert_eq!(app.save.home.saved(), Some(dir.path()));
@@ -235,8 +234,7 @@ fn a_saved_song_reopened_and_saved_again_writes_the_same_bytes() {
         rich_session(&mut app, &wav);
 
         let dir = empty_dir("round_trip_bytes");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
         let before = saved_bytes(dir.path());
 
         let (mut reopened, message) = reopened(&dir);
@@ -267,7 +265,7 @@ fn a_saved_song_reopened_and_saved_again_writes_the_same_bytes() {
         // A copy holds the same values; the name is the folder's and the id the song's own.
         let copy = empty_dir("round_trip_copy");
         reopened
-            .save_project_as(copy.to_path_buf(), None)
+            .save_project_as(copy.to_path_buf())
             .expect("save as again");
         let values = |dir: &Path| {
             let mut all = project::saved_values(dir);
@@ -315,8 +313,7 @@ fn colour_picks_survive_save_and_reload() {
         }
 
         let dir = empty_dir("colour_picks");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert_eq!(reopened.tracks[synth].color_override, Some(a));
@@ -353,8 +350,7 @@ fn a_chain_switched_off_stays_off_across_save_and_reload() {
             .set_enabled(false);
 
         let dir = empty_dir("chain_off");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
         let mut reopened = on_fake();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert!(!reopened.tracks[off].track.effects.is_enabled());
@@ -388,8 +384,7 @@ fn a_master_effects_sidechain_source_survives_save_and_reload() {
         );
 
         let dir = empty_dir("master_sidechain");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
         let mut reopened = on_fake();
         reopened.open_project(dir.to_path_buf()).expect("open");
         let back = reopened.audio.as_ref().unwrap().master_effects.snapshot();
@@ -418,8 +413,7 @@ fn a_master_effects_midi_source_survives_save_and_reload() {
         master.snapshot()[0].set_live(crate::effects::SlotInput::Midi, Some(app.tracks[source].id));
 
         let dir = empty_dir("master_midi_source");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
         let mut reopened = on_fake();
         reopened.open_project(dir.to_path_buf()).expect("open");
         let back = reopened.audio.as_ref().unwrap().master_effects.snapshot();
@@ -460,8 +454,7 @@ fn an_effects_own_track_midi_pick_survives_save_and_reload() {
             .set_live(crate::effects::SlotInput::Midi, Some(app.tracks[track].id));
 
         let dir = empty_dir("own_track_midi_source");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
         let mut reopened = on_fake();
         reopened.open_project(dir.to_path_buf()).expect("open");
         let back = reopened.tracks[0].track.effects.snapshot();
@@ -498,13 +491,13 @@ fn opening_a_project_clears_the_master_effect_chain_first() {
         let mut empty = on_fake();
         let empty_dir_path = empty_dir("master_chain_empty");
         empty
-            .save_project_as(empty_dir_path.to_path_buf(), None)
+            .save_project_as(empty_dir_path.to_path_buf())
             .expect("save empty");
         let mut with_one = on_fake();
         add_master_effect(&mut with_one);
         let one_dir = empty_dir("master_chain_one");
         with_one
-            .save_project_as(one_dir.to_path_buf(), None)
+            .save_project_as(one_dir.to_path_buf())
             .expect("save one");
 
         let mut app = on_fake();
@@ -545,8 +538,7 @@ fn a_compressor_without_a_source_opens_with_its_sidechain_param_off() {
         );
 
         let dir = empty_dir("compressor_sidechain_param");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
         // As an older Compressor's project reads: its state refused
         // (here: gone), its params saying Sidechain on.
         let mut edited = 0;
@@ -595,8 +587,7 @@ fn the_loop_range_survives_save_and_reload() {
         let mut app = SlimphonicApp::for_test();
         app.song_loop.range = crate::loop_range::LoopRange::new(4.0, 10.5);
         let dir = empty_dir("loop_range");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
 
         let mut reopened = SlimphonicApp::for_test();
         reopened.click_ruler_at(7.0);
@@ -622,8 +613,7 @@ fn a_corrupt_loop_range_is_dropped_with_a_warning() {
         for (start, end) in [(8.0, 4.0), (-2.0, 4.0), (4.0, 4.0)] {
             let mut app = SlimphonicApp::for_test();
             let dir = empty_dir("corrupt_loop_range");
-            app.save_project_as(dir.to_path_buf(), None)
-                .expect("save as");
+            app.save_project_as(dir.to_path_buf()).expect("save as");
             project::edit_machine(&dir, |machine: &mut pieces::Machine| {
                 machine.loop_range = Some(project::LoopRangeData { start, end });
             });
@@ -649,8 +639,7 @@ fn a_midi_clips_loop_markers_survive_save_and_reload() {
         app.create_midi_instance(synth, clip, 0.0);
 
         let dir = empty_dir("loop_point");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert_eq!(reopened.midi_library[0].loop_markers(), (4.0, 12.0));
@@ -694,8 +683,7 @@ fn note_expressions_and_release_velocity_survive_save_and_reload_by_note() {
         app.create_midi_instance(synth, clip, 0.0);
 
         let dir = empty_dir("note_expressions");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
         let entries = &saved_midi_clip(&dir).note_expressions;
         assert_eq!(
             entries.len(),
@@ -737,8 +725,7 @@ fn a_bad_note_expression_entry_is_reported_once_and_skipped() {
         let clip = clip_with_expression_notes(&mut app, synth);
         app.create_midi_instance(synth, clip, 0.0);
         let dir = empty_dir("note_expressions_bad");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
         let point = |value| project::ExpressionPointData {
             offset_beats: 0.0,
             value,
@@ -802,8 +789,7 @@ fn a_midi_clips_editor_range_and_playhead_are_not_saved() {
         app.midi_library[0].editor_playhead = 2.0;
 
         let dir = empty_dir("editor_range");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         let c = &reopened.midi_library[0];
@@ -819,21 +805,20 @@ fn save_as_refuses_a_folder_holding_another_project_but_resaves_its_own() {
         let other = empty_dir("other");
         let mut first = SlimphonicApp::for_test();
         first
-            .save_project_as(other.to_path_buf(), None)
+            .save_project_as(other.to_path_buf())
             .expect("first save");
 
         let mut app = SlimphonicApp::for_test();
         app.add_track(InstrumentKind::Bus);
-        assert!(app.save_project_as(other.to_path_buf(), None).is_err());
+        assert!(app.save_project_as(other.to_path_buf()).is_err());
         assert!(
             app.save.home.is_unsaved(),
             "a refused Save As changes nothing"
         );
 
         let own = empty_dir("own");
-        app.save_project_as(own.to_path_buf(), None)
-            .expect("save as");
-        app.save_project_as(own.to_path_buf(), None)
+        app.save_project_as(own.to_path_buf()).expect("save as");
+        app.save_project_as(own.to_path_buf())
             .expect("re-saving its own folder");
     });
 }
@@ -865,8 +850,7 @@ fn save_as_moves_the_unsaved_folder_and_leaves_none_behind() {
         app.create_sample_instance(samples, &take, 0.0);
 
         let dir = empty_dir("hidden_moves");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
         assert!(!hidden.exists(), "the hidden folder is deleted");
         let moved = &app.sample_library[0].path;
         assert!(moved.is_file() && moved.starts_with(dir.join("samples")));
@@ -885,7 +869,7 @@ fn a_failed_save_as_keeps_the_hidden_folder() {
         let hidden = write_into_hidden_folder(&mut app);
         let dir = empty_dir("hidden_fails");
         std::fs::write(dir.join("occupied"), "x").unwrap();
-        assert!(app.save_project_as(dir.to_path_buf(), None).is_err());
+        assert!(app.save_project_as(dir.to_path_buf()).is_err());
         assert!(app.save.home.is_unsaved() && hidden.is_dir());
         app.discard_unsaved_home();
     });
@@ -915,8 +899,7 @@ fn discard_deletes_the_unsaved_folder() {
         assert!(!hidden.exists());
 
         let own = empty_dir("discard_saved");
-        app.save_project_as(own.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(own.to_path_buf()).expect("save as");
         app.discard_unsaved_home();
         assert!(is_project_dir(&own), "a saved project is never discarded");
     });
@@ -1010,8 +993,7 @@ fn saved_with_performance(
     app.create_midi_instance(synth, clip, 0.0);
     edit(app.midi_library.iter_mut().find(|c| c.id == clip).unwrap());
     let dir = empty_dir(name);
-    app.save_project_as(dir.to_path_buf(), None)
-        .expect("save as");
+    app.save_project_as(dir.to_path_buf()).expect("save as");
     (app, dir)
 }
 
@@ -1087,8 +1069,7 @@ fn a_performance_block_on_a_generator_clip_warns_and_is_dropped() {
         let kind = crate::midi_generator::GeneratorKind::Schrittmacher;
         let id = app.create_generator_clip(kind, app.generator_init());
         let dir = empty_dir("performance_generator");
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(dir.to_path_buf()).expect("save as");
         assert!(saved_midi_clip(dir.path()).performance.is_none());
         let performance = crate::midi_performance::Performance::new(id);
         edit_midi_clip(dir.path(), |clip| {
@@ -1535,14 +1516,13 @@ fn a_failed_save_as_can_be_retried_into_the_same_folder() {
             return;
         };
         let dir = empty_dir("retry");
-        assert!(app.save_project_as(dir.to_path_buf(), None).is_err());
+        assert!(app.save_project_as(dir.to_path_buf()).is_err());
         assert!(
             std::fs::read_dir(dir.path()).unwrap().next().is_none(),
             "what the attempt wrote is gone"
         );
         make_readable(&bad);
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("the retry");
+        app.save_project_as(dir.to_path_buf()).expect("the retry");
         assert!(is_project_dir(&dir));
         for (clip, source) in app.sample_library.iter().zip([&good, &bad]) {
             assert!(
@@ -1570,7 +1550,7 @@ fn a_save_as_from_a_saved_song_only_warns_when_a_frozen_render_cannot_be_copied(
         let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(InstrumentKind::Bus);
         let first = empty_dir("frozen_saved_first");
-        app.save_project_as(first.to_path_buf(), None)
+        app.save_project_as(first.to_path_buf())
             .expect("first save");
         app.tracks[idx].frozen = Some(crate::Frozen::stub());
         let render = app.tracks[idx].frozen.as_ref().unwrap().render;
@@ -1587,7 +1567,7 @@ fn a_save_as_from_a_saved_song_only_warns_when_a_frozen_render_cannot_be_copied(
             return;
         }
         let second = empty_dir("frozen_saved_second");
-        let saved = app.save_project_as(second.to_path_buf(), None);
+        let saved = app.save_project_as(second.to_path_buf());
         make_readable(&render_file);
         assert!(saved.is_ok(), "{saved:?}");
         assert!(render_file.is_file(), "the first song keeps its render");
@@ -1624,7 +1604,7 @@ fn a_failed_save_as_leaves_every_clip_and_instrument_path_as_it_was() {
             found
         };
         let machine_before = machine_files();
-        assert!(app.save_project_as(dir.to_path_buf(), None).is_err());
+        assert!(app.save_project_as(dir.to_path_buf()).is_err());
         assert_eq!(app.plugin_file_copies, copies);
         assert_eq!(
             machine_files(),
@@ -1660,14 +1640,14 @@ fn a_failed_save_as_from_an_unsaved_song_then_a_good_one_keeps_its_takes() {
         assert_eq!(app.sample_library[0].path, take);
 
         let (first, second) = (empty_dir("takes_first"), empty_dir("takes_second"));
-        assert!(app.save_project_as(first.to_path_buf(), None).is_err());
+        assert!(app.save_project_as(first.to_path_buf()).is_err());
         assert_eq!(app.sample_library[0].path, take, "the clip names it again");
         assert!(
             take.is_file(),
             "the failed attempt left the hidden folder alone"
         );
         make_readable(&bad);
-        app.save_project_as(second.to_path_buf(), None)
+        app.save_project_as(second.to_path_buf())
             .expect("the good one");
         let kept = app
             .sample_library
@@ -1722,16 +1702,14 @@ fn a_save_as_copies_a_stranded_take_and_leaves_the_original() {
         crate::settings::with_temp_config_home(|| {
             let (first, second) = (empty_dir("stranded_as_a"), empty_dir("stranded_as_b"));
             let mut app = SlimphonicApp::for_test();
-            app.save_project_as(first.to_path_buf(), None)
-                .expect("save");
+            app.save_project_as(first.to_path_buf()).expect("save");
             app.save.samples = crate::project::SamplesChoice::Reference;
             let take = take_named_by(&mut app, &first, by_instrument);
             let bytes = std::fs::read(&take).unwrap();
             // An autosave names the stranded file as it is; the original song still does.
             app.save_project(crate::app_state::SaveTier::Full)
                 .expect("autosave");
-            app.save_project_as(second.to_path_buf(), None)
-                .expect("save as");
+            app.save_project_as(second.to_path_buf()).expect("save as");
             let copy = named_take(&app, by_instrument);
             assert!(copy.starts_with(second.join("samples")), "{copy:?}");
             assert_eq!(std::fs::read(&copy).unwrap(), bytes);
@@ -1750,16 +1728,14 @@ fn a_save_as_empties_undo_and_redo() {
     crate::settings::with_temp_config_home(|| {
         let (first, second) = (empty_dir("undo_as_a"), empty_dir("undo_as_b"));
         let mut app = SlimphonicApp::for_test();
-        app.save_project_as(first.to_path_buf(), None)
-            .expect("save");
+        app.save_project_as(first.to_path_buf()).expect("save");
         app.push_app_undo();
         app.add_track(InstrumentKind::Bus);
         app.push_app_undo();
         app.add_track(InstrumentKind::Bus);
         app.undo();
         assert!(!app.undo.undo_stack.is_empty() && !app.undo.redo_stack.is_empty());
-        app.save_project_as(second.to_path_buf(), None)
-            .expect("save as");
+        app.save_project_as(second.to_path_buf()).expect("save as");
         assert!(app.undo.undo_stack.is_empty() && app.undo.redo_stack.is_empty());
     });
 }
@@ -1771,7 +1747,7 @@ fn a_failed_save_as_still_keeps_the_as_opened_version_on_the_next_save() {
         let home = empty_dir("versioned_home");
         let mut first = SlimphonicApp::for_test();
         first
-            .save_project_as(home.to_path_buf(), None)
+            .save_project_as(home.to_path_buf())
             .expect("first save");
         let mut opened = SlimphonicApp::for_test();
         opened.open_project(home.to_path_buf()).expect("open");
@@ -1787,7 +1763,7 @@ fn a_failed_save_as_still_keeps_the_as_opened_version_on_the_next_save() {
             return;
         }
         let other = empty_dir("versioned_other");
-        assert!(opened.save_project_as(other.to_path_buf(), None).is_err());
+        assert!(opened.save_project_as(other.to_path_buf()).is_err());
         assert!(
             !opened.save.autosave.versioned_open,
             "the song's own as-opened version is still to be kept"
@@ -1830,7 +1806,7 @@ fn a_frozen_render_that_cannot_be_copied_fails_the_save_as() {
             return;
         }
         let frozen_dir = app.freeze.dir.to_path_buf();
-        assert!(app.save_project_as(dir.to_path_buf(), None).is_err());
+        assert!(app.save_project_as(dir.to_path_buf()).is_err());
         assert!(app.save.home.is_unsaved() && hidden.is_dir());
         assert_eq!(app.freeze.dir, frozen_dir);
         make_readable(&render_file);
@@ -1847,8 +1823,7 @@ fn a_frozen_render_that_cannot_be_copied_fails_the_save_as() {
 fn collecting_song() -> (SlimphonicApp, TestDir) {
     let dir = empty_dir("collect_warns");
     let mut app = SlimphonicApp::for_test();
-    app.save_project_as(dir.to_path_buf(), None)
-        .expect("first save");
+    app.save_project_as(dir.to_path_buf()).expect("first save");
     app.save.samples = crate::project::SamplesChoice::Collect;
     (app, dir)
 }
@@ -1936,7 +1911,7 @@ fn a_save_as_whose_stranded_take_cannot_be_copied_fails_and_keeps_the_machine_fo
             return;
         }
         let dir = empty_dir("stranded_copy_fails");
-        let saved = app.save_project_as(dir.to_path_buf(), None);
+        let saved = app.save_project_as(dir.to_path_buf());
         make_readable(&take);
         assert!(saved.is_err(), "{saved:?}");
         assert!(app.save.home.is_unsaved() && hidden.is_dir());
@@ -1982,7 +1957,7 @@ fn a_stranded_take_used_as_an_instrument_sample_and_a_failed_copy_fails_the_save
                 return;
             }
             let dir = empty_dir("stranded_kit_fails");
-            let saved = app.save_project_as(dir.to_path_buf(), None);
+            let saved = app.save_project_as(dir.to_path_buf());
             make_readable(&take);
             assert!(saved.is_err(), "{saved:?}");
             assert!(app.save.home.is_unsaved() && hidden.is_dir());
@@ -1997,7 +1972,7 @@ fn the_recent_list_shows_no_suffix() {
     crate::settings::with_temp_config_home(|| {
         let place = TestDir::new("slimphonic_recent_name");
         let mut app = SlimphonicApp::for_test();
-        app.save_project_as(place.join("Night Drive.slimphonic"), None)
+        app.save_project_as(place.join("Night Drive.slimphonic"))
             .expect("save as");
         let recent = crate::settings::load_recent_projects(None);
         let entry = recent
@@ -2015,7 +1990,7 @@ fn a_project_folder_without_the_suffix_still_opens_and_keeps_its_name() {
         let plain = place.join("old song");
         let mut app = SlimphonicApp::for_test();
         app.project_name = "Old Song".to_string();
-        app.save_project_as(plain.clone(), None).expect("save as");
+        app.save_project_as(plain.clone()).expect("save as");
         // Saving by a plain folder is still possible below the dialog; it names the song
         // after the folder, as it always did.
         let mut reopened = SlimphonicApp::for_test();
@@ -2041,8 +2016,7 @@ fn save_as_from_an_unsaved_song_copies_the_takes_the_song_uses_and_leaves_the_re
             let unused_bytes = std::fs::read(&unused).unwrap();
             let dest = TestDir::new("save_as_copies_used_takes");
             let dir = dest.join("Song");
-            app.save_project_as(dir.to_path_buf(), None)
-                .expect("save as");
+            app.save_project_as(dir.to_path_buf()).expect("save as");
             let kept: Vec<Vec<u8>> = std::fs::read_dir(dir.join("samples"))
                 .unwrap()
                 .flatten()
@@ -2060,8 +2034,7 @@ fn a_take_an_instrument_names_is_copied_in_by_save_and_its_temp_file_deleted() {
     crate::settings::with_temp_config_home(|| {
         let dir = empty_dir("kit_take_save");
         let mut app = SlimphonicApp::for_test();
-        app.save_project_as(dir.to_path_buf(), None)
-            .expect("first save");
+        app.save_project_as(dir.to_path_buf()).expect("first save");
         app.save.samples = crate::project::SamplesChoice::Reference;
         let take = stranded_instrument_take(&mut app, &dir);
         let bytes = std::fs::read(&take).unwrap();

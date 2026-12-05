@@ -207,7 +207,7 @@ fn save_as_refuses_when_a_file_of_that_name_exists() {
         assert!(rig.app.folder_picker.is_some(), "the dialog stays open");
         assert_eq!(std::fs::read(&file).unwrap(), b"not a folder");
         // The same refusal holds under the dialog.
-        let refused = rig.app.save_project_as(file.clone(), None).unwrap_err();
+        let refused = rig.app.save_project_as(file.clone()).unwrap_err();
         assert!(refused.contains("A file named"), "{refused}");
         assert_eq!(std::fs::read(&file).unwrap(), b"not a folder");
     });
@@ -240,7 +240,7 @@ fn a_project_row_is_not_a_place_to_save_into() {
         let mut rig = Rig::new("Other");
         let mut first = SlimphonicApp::new(rig.ctx.clone(), None, None);
         let existing = rig.place.join("First.slimphonic");
-        first.save_project_as(existing.clone(), None).expect("save");
+        first.save_project_as(existing.clone()).expect("save");
         // The row shows the name without the extension, with the project mark.
         let at = rig.center_of("First  (project)");
         rig.click_at(at);
