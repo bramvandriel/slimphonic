@@ -1,6 +1,7 @@
 //! The watchdog's rebuild after a backend reports its output device gone, on the fake backend.
 
 use eframe::egui;
+use test_tmp::TestDir;
 
 use crate::audio_backend::fake::{FakeBackend, FakeDriver};
 use crate::audio_backend::OUTPUT_DEVICE_LOST;
@@ -18,15 +19,6 @@ fn frame_at(app: &mut SlimphonicApp, at: f64) {
     app.ui_time = at;
     app.status.tick(at);
     app.check_audio_watchdog();
-}
-
-/// Removes the render's folder however the test ends.
-struct Scratch(std::path::PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 #[test]
@@ -100,10 +92,7 @@ fn an_ordinary_stream_error_counts_and_rebuilds_nothing() {
 
 #[test]
 fn a_lost_device_is_rebuilt_only_once_a_running_render_is_over() {
-    let scratch = Scratch(std::env::temp_dir().join(format!(
-        "slimphonic-device-lost-render-{}",
-        std::process::id()
-    )));
+    let scratch = TestDir::new("slimphonic-device-lost-render");
     let (mut app, driver) = app();
     driver.reset_requested(OUTPUT_DEVICE_LOST);
     let audio = app.audio.as_mut().unwrap();
@@ -112,7 +101,7 @@ fn a_lost_device_is_rebuilt_only_once_a_running_render_is_over() {
             start_beats: 0.0,
             end_beats: 100_000.0,
             tail: crate::audio::TailMode::Cut,
-            temp_dir: crate::audio::render_temp_dir(&scratch.0),
+            temp_dir: crate::audio::render_temp_dir(&scratch),
             master: true,
             stems: Vec::new(),
             stems_through_master: false,

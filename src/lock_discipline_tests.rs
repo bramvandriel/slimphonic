@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use test_tmp::TestDir;
 
 fn bundled(dir: &str, file: &str) -> Arc<clap_host::ClapPluginInfo> {
     let path = crate::plugin_library::bundled_clap(dir, file);
@@ -27,16 +28,6 @@ fn bundled(dir: &str, file: &str) -> Arc<clap_host::ClapPluginInfo> {
             .next()
             .unwrap_or_else(|| panic!("{file} loads")),
     )
-}
-
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "slimphonic_lock_discipline_{name}_{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 /// A TriadicSynth track with a Parametric EQ, a Drum Kit
@@ -155,7 +146,7 @@ fn gui_paths_complete_and_do_their_work_while_every_render_lock_is_held() {
                 .collect(),
             frames: 4800,
         });
-        let project_dir = temp_dir("project");
+        let project_dir = TestDir::new("slimphonic_lock_discipline_project");
 
         let (release_tx, release_rx) = mpsc::channel();
         let blocked = Mutex::new(Vec::new());
@@ -220,7 +211,7 @@ fn gui_paths_complete_and_do_their_work_while_every_render_lock_is_held() {
 
             let mut saved = Err(String::new());
             s("save_project", &mut || {
-                saved = app.save_project_as(project_dir.clone(), None);
+                saved = app.save_project_as(project_dir.to_path_buf(), None);
             });
             assert_eq!(saved, Ok(None));
 
@@ -257,7 +248,6 @@ fn gui_paths_complete_and_do_their_work_while_every_render_lock_is_held() {
                 "track {id}'s state was saved: {states:?}"
             );
         }
-        std::fs::remove_dir_all(&project_dir).ok();
     });
 }
 

@@ -10,7 +10,8 @@ use sha2::{Digest, Sha256};
 
 use super::images::*;
 use super::tools::{Tool, ToolCtx};
-use super::tools_tests::{FakeTools, TempDir};
+use super::tools_tests::FakeTools;
+use test_tmp::TestDir;
 
 const URL: &str = "https://open-audio-stack.github.io/x.jpg";
 
@@ -62,13 +63,13 @@ fn jpeg_claiming(w: u16, h: u16) -> Vec<u8> {
 }
 
 struct Rig {
-    tmp: TempDir,
+    tmp: TestDir,
     cache: PathBuf,
 }
 
 impl Rig {
     fn new() -> Self {
-        let tmp = TempDir::new();
+        let tmp = TestDir::new("slim-tools");
         let cache = tmp.path().join("cache");
         Rig { tmp, cache }
     }

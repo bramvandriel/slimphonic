@@ -6,6 +6,7 @@
 //! src/lib.rs`'s top-of-file comment.
 
 use super::*;
+use test_tmp::TestDir;
 
 const PROBE_ID: &str = "com.slimphonic.test-probe";
 const RECORD_BLOCK: u16 = 0xF001;
@@ -1133,14 +1134,6 @@ impl ProbeRig {
     }
 }
 
-/// Removes the folder a test rendered into, whatever the test's end.
-struct RemoveOnDrop(std::path::PathBuf);
-impl Drop for RemoveOnDrop {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// The stream the render closed is reopened only after every plugin is back in real time: a
 /// live callback on the first block would meet a plugin still waiting for builds offline.
 fn assert_real_time_when_the_stream_opened(seen: &CallsAtOpen) {
@@ -1156,13 +1149,10 @@ fn assert_real_time_when_the_stream_opened(seen: &CallsAtOpen) {
 
 #[test]
 fn the_plugins_are_back_in_real_time_before_the_stream_reopens_for_a_finished_export() {
-    let out = RemoveOnDrop(std::env::temp_dir().join(format!(
-        "slimphonic-probe-export-order-{}",
-        std::process::id()
-    )));
+    let out = TestDir::new("slimphonic-probe-export-order");
     let mut rig = probe_rig();
     let seen = rig.watch_stream_opens();
-    rig.start_export_render(&out.0);
+    rig.start_export_render(&out);
     let started = std::time::Instant::now();
     while matches!(
         rig.app.export_dialog.as_ref().map(|d| &d.stage),
@@ -1177,13 +1167,10 @@ fn the_plugins_are_back_in_real_time_before_the_stream_reopens_for_a_finished_ex
 
 #[test]
 fn the_plugins_are_back_in_real_time_before_the_stream_reopens_for_a_cancelled_export() {
-    let out = RemoveOnDrop(std::env::temp_dir().join(format!(
-        "slimphonic-probe-export-cancel-{}",
-        std::process::id()
-    )));
+    let out = TestDir::new("slimphonic-probe-export-cancel");
     let mut rig = probe_rig();
     let seen = rig.watch_stream_opens();
-    rig.start_export_render(&out.0);
+    rig.start_export_render(&out);
     assert!(rig.app.abandon_export());
     assert_real_time_when_the_stream_opened(&seen);
 }

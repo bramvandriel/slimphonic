@@ -19,6 +19,7 @@
 use std::sync::Arc;
 
 use eframe::egui;
+use test_tmp::TestDir;
 
 use super::take_tests::update_until_no_take;
 use super::*;
@@ -1815,15 +1816,13 @@ fn a_take_tracks_input_follows_its_bus_on_change_load_and_undo() {
         rig.app.redo();
         follows(&rig, 2);
 
-        let dir =
-            std::env::temp_dir().join(format!("slimphonic-take-follows-{}", std::process::id()));
-        let _gone = OutDir(dir.clone());
-        rig.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
+        let dir = TestDir::new("slimphonic-take-follows");
+        rig.app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
         rig.app
             .save_project(crate::app_state::SaveTier::Manual)
             .expect("saves");
         rig.set_bus_channel(bus, 0);
-        rig.app.open_project(dir).expect("opens");
+        rig.app.open_project(dir.to_path_buf()).expect("opens");
         // Ids are renumbered by a load: find the take track by its role.
         let take = rig
             .app
@@ -1846,9 +1845,8 @@ fn a_take_track_loaded_with_other_channels_rebinds_to_its_bus() {
         let _files = TakeFiles(rig.tag.clone());
         let bus = rig.add_input_bus("m4", 1);
         rig.arm_bus(bus);
-        let dir = std::env::temp_dir().join(format!("slimphonic-take-edit-{}", std::process::id()));
-        let _gone = OutDir(dir.clone());
-        rig.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
+        let dir = TestDir::new("slimphonic-take-edit");
+        rig.app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
         rig.app
             .save_project(crate::app_state::SaveTier::Manual)
             .expect("saves");
@@ -1862,7 +1860,7 @@ fn a_take_track_loaded_with_other_channels_rebinds_to_its_bus() {
         }
         assert_eq!(edited, 1, "the take's Parent binding was found in {value}");
         crate::project::write_json(&dir, &value);
-        rig.app.open_project(dir).expect("opens");
+        rig.app.open_project(dir.to_path_buf()).expect("opens");
         let take = rig.app.tracks.iter().find(|t| t.is_take_track()).unwrap();
         let bus = rig
             .app
@@ -1905,9 +1903,8 @@ fn a_recording_take_track_saves_and_snapshots_the_users_mute() {
         // A checkpoint taken mid-take holds the user's value: undoing to it does not bring
         // back a forced Mute.
         rig.app.push_app_undo();
-        let dir = std::env::temp_dir().join(format!("slimphonic-take-mute-{}", std::process::id()));
-        let _gone = OutDir(dir.clone());
-        rig.app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
+        let dir = TestDir::new("slimphonic-take-mute");
+        rig.app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
         rig.app
             .save_project(crate::app_state::SaveTier::Manual)
             .expect("saves mid-take");
@@ -2165,28 +2162,13 @@ fn sine_m4() -> Device {
     }
 }
 
-fn export_out(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("slimphonic-eh-u8-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
-/// Removes an export folder when the test ends, however it ends.
-struct OutDir(std::path::PathBuf);
-
-impl Drop for OutDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn the_real_time_pass_leaves_the_project_unchanged() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new("export pass", vec![sine_m4()]);
         let _files = TakeFiles(rig.tag.clone());
-        let out = OutDir(export_out("unchanged"));
-        let (bus, take) = rig.export_setup(&out.0);
+        let out = TestDir::new("slimphonic-eh-u8-unchanged");
+        let (bus, take) = rig.export_setup(&out);
         // The user's own Mute on the take track must come back.
         rig.track(take).muted = false;
         rig.app.push_mutes_to_engine();
@@ -2209,7 +2191,7 @@ fn the_real_time_pass_leaves_the_project_unchanged() {
         dlg.choices.lit = [true, false, false, false];
         dlg.choices.tail = crate::audio::TailMode::Cut;
         dlg.choices.high_quality = false;
-        dlg.choices.folder = Some(out.0.clone());
+        dlg.choices.folder = Some(out.to_path_buf());
         dlg.choices.name = "bare".to_string();
         let (tracks, undo) = (rig.app.tracks.len(), rig.app.undo.undo_stack.len());
         let _ = rig.run_export();
@@ -2233,8 +2215,8 @@ fn the_real_time_pass_leaves_no_step_in_a_full_history() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new("export full history", vec![sine_m4()]);
         let _files = TakeFiles(rig.tag.clone());
-        let out = OutDir(export_out("full_history"));
-        rig.export_setup(&out.0);
+        let out = TestDir::new("slimphonic-eh-u8-full_history");
+        rig.export_setup(&out);
         let bare = rig.add_input_bus("m4", 0);
         rig.app.export_dialog = None;
         rig.app.open_export_dialog();
@@ -2242,7 +2224,7 @@ fn the_real_time_pass_leaves_no_step_in_a_full_history() {
         dlg.choices.lit = [true, false, false, false];
         dlg.choices.tail = crate::audio::TailMode::Cut;
         dlg.choices.high_quality = false;
-        dlg.choices.folder = Some(out.0.clone());
+        dlg.choices.folder = Some(out.to_path_buf());
         dlg.choices.name = "full".to_string();
         for _ in 0..50 {
             rig.app.push_app_undo();
@@ -2264,8 +2246,8 @@ fn the_export_pass_still_forces_silence() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new("export silence", vec![sine_m4()]);
         let _files = TakeFiles(rig.tag.clone());
-        let out = OutDir(export_out("silence"));
-        let (_, take) = rig.export_setup(&out.0);
+        let out = TestDir::new("slimphonic-eh-u8-silence");
+        let (_, take) = rig.export_setup(&out);
         rig.track(take).muted = false;
         let mut silent_while_recording = false;
         let _ = rig.run_export_with(|rig| {
@@ -2286,8 +2268,8 @@ fn the_offline_pass_plays_the_new_takes() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new("export plays", vec![sine_m4()]);
         let _files = TakeFiles(rig.tag.clone());
-        let out = OutDir(export_out("plays"));
-        rig.export_setup(&out.0);
+        let out = TestDir::new("slimphonic-eh-u8-plays");
+        rig.export_setup(&out);
         let samples = rig.run_export();
         let peak = samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.2, "the hardware's sine is in the file: {peak}");
@@ -2315,8 +2297,8 @@ fn unticked_renders_today_with_the_warning() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::new("export unticked", vec![sine_m4()]);
         let _files = TakeFiles(rig.tag.clone());
-        let out = OutDir(export_out("unticked"));
-        let (_, take) = rig.export_setup(&out.0);
+        let out = TestDir::new("slimphonic-eh-u8-unticked");
+        let (_, take) = rig.export_setup(&out);
         assert!(rig.app.export_context().live_hardware);
         rig.app
             .export_dialog

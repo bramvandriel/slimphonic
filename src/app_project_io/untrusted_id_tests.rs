@@ -1,44 +1,32 @@
 //! A project file with ids no Slimphonic writes is refused, and a MIDI claim on a track
 //! that cannot play MIDI is dropped with a line.
 
-use std::path::PathBuf;
-
 use eframe::egui;
 use serde_json::{json, Value};
+use test_tmp::TestDir;
 
 use crate::{InstrumentKind, SlimphonicApp};
 
-/// A scratch project folder that removes itself, also when an assert fails.
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn saved(name: &str, kind: InstrumentKind) -> Dir {
-    let dir = std::env::temp_dir().join(format!("slimphonic_ids_{name}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn saved(name: &str, kind: InstrumentKind) -> TestDir {
+    let dir = TestDir::new(&format!("slimphonic_ids_{name}"));
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = app.add_track(kind);
     if kind == InstrumentKind::Sampler {
         app.add_midi_clip_at(idx, 0.0);
     }
-    app.save_project_as(dir.clone(), None).expect("save");
-    Dir(dir)
+    app.save_project_as(dir.to_path_buf(), None).expect("save");
+    dir
 }
 
-fn edit_json(dir: &Dir, edit: impl FnOnce(&mut Value)) {
-    crate::project::edit_json(&dir.0, edit);
+fn edit_json(dir: &TestDir, edit: impl FnOnce(&mut Value)) {
+    crate::project::edit_json(dir.path(), edit);
 }
 
-fn refused(dir: &Dir) -> String {
+fn refused(dir: &TestDir) -> String {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let before = app.add_track(InstrumentKind::Sampler);
     let err = app
-        .open_project(dir.0.clone())
+        .open_project(dir.to_path_buf())
         .expect_err("an oversized id is refused");
     assert_eq!(
         app.tracks.len(),
@@ -67,7 +55,7 @@ fn an_id_at_2_53_still_opens() {
     let dir = saved("edge", InstrumentKind::Sampler);
     edit_json(&dir, |j| j["midi_library"][0]["id"] = json!(1u64 << 53));
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-    app.open_project(dir.0.clone()).expect("opens");
+    app.open_project(dir.to_path_buf()).expect("opens");
 }
 
 #[test]
@@ -77,7 +65,7 @@ fn a_claim_on_a_samples_track_is_dropped_with_a_line() {
         j["tracks"][0]["midi_claims"] = json!([{ "device": "Keys" }])
     });
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-    app.open_project(dir.0.clone()).expect("opens");
+    app.open_project(dir.to_path_buf()).expect("opens");
     assert!(app.tracks.iter().all(|t| t.midi_claims.is_empty()));
     let status = app.status.text().unwrap_or_default().to_string();
     assert!(status.contains("MIDI device claim was dropped"), "{status}");
@@ -90,6 +78,6 @@ fn a_claim_on_an_instrument_track_loads() {
         j["tracks"][0]["midi_claims"] = json!([{ "device": "Keys" }])
     });
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-    app.open_project(dir.0.clone()).expect("opens");
+    app.open_project(dir.to_path_buf()).expect("opens");
     assert_eq!(app.tracks[0].midi_claims.len(), 1);
 }

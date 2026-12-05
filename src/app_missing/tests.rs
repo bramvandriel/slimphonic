@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui;
+use test_tmp::TestDir;
 
 use super::{MissingAction, MissingTarget};
 use crate::clap_host::test_probe_tests::probe_info;
@@ -18,25 +19,6 @@ use crate::plugin_format::PluginFormat;
 #[cfg(target_os = "linux")]
 use crate::plugin_source::PluginSource;
 use crate::{AnyPluginInfo, EffectChainId, InstrumentKind, InstrumentSlot, SlimphonicApp};
-
-/// A scratch folder that removes itself, also when an assert fails.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("slimphonic_mp2_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Scratch(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn probe() -> AnyPluginInfo {
     AnyPluginInfo::from_arc(Arc::new(probe_info()))
@@ -51,7 +33,7 @@ struct Rig {
     app: SlimphonicApp,
     /// Each library's real path and the empty path the project now points at.
     libs: Vec<(PathBuf, PathBuf)>,
-    scratch: Scratch,
+    scratch: TestDir,
     synth: u64,
     bus: u64,
     first_effect: u64,
@@ -59,9 +41,9 @@ struct Rig {
 
 impl Rig {
     fn new(name: &str) -> Rig {
-        let scratch = Scratch::new(name);
-        let saved = scratch.0.join("project");
-        let gone = scratch.0.join("gone");
+        let scratch = TestDir::new(&format!("slimphonic_mp2_{name}"));
+        let saved = scratch.join("project");
+        let gone = scratch.join("gone");
         std::fs::create_dir_all(&gone).unwrap();
         let mut app = new_app();
         let synth = app.add_track(InstrumentKind::Sampler);
@@ -286,7 +268,7 @@ fn a_lane_and_a_link_on_a_missing_plugin_drive_again_when_locate_finds_it() {
             .find(|(r, _)| r.ends_with("test_probe.clap"))
             .unwrap()
             .clone();
-        let moved = rig.scratch.0.join("elsewhere").join("test_probe.clap");
+        let moved = rig.scratch.join("elsewhere").join("test_probe.clap");
         std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
         std::fs::copy(real, &moved).unwrap();
         rig.app
@@ -340,7 +322,7 @@ fn locate_rebinds_the_path_and_keeps_the_state() {
             .find(|(r, _)| r.ends_with("test_probe.clap"))
             .unwrap()
             .clone();
-        let moved = rig.scratch.0.join("elsewhere").join("test_probe.clap");
+        let moved = rig.scratch.join("elsewhere").join("test_probe.clap");
         std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
         std::fs::copy(real, &moved).unwrap();
         let steps = rig.app.undo.undo_stack.len();
@@ -369,9 +351,9 @@ fn locate_refuses_a_file_without_that_plugin_id() {
             .find(|(r, _)| r.ends_with("test_probe.clap"))
             .unwrap()
             .clone();
-        let other = rig.scratch.0.join("other.clap");
+        let other = rig.scratch.join("other.clap");
         std::fs::copy(probe_lib, &other).unwrap();
-        let text = rig.scratch.0.join("text.clap");
+        let text = rig.scratch.join("text.clap");
         std::fs::write(&text, b"not a plugin").unwrap();
         for file in [&other, &text] {
             assert!(rig.app.locate_missing(target, file).is_err());

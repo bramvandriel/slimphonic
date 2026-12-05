@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use test_tmp::TestDir;
 
 const DELAY: usize = 256;
 
@@ -232,17 +233,13 @@ fn a_stall_longer_than_the_delay_counts_its_late_frames_then_plays_exactly_again
 /// A copy of a bundled plugin (`crate_dir`'s `file`) outside the bundled folders, where the
 /// user's pref can send it out of process as any third-party plugin; the folder goes with it.
 struct ThirdPartyCopy {
-    dir: PathBuf,
+    dir: TestDir,
     plugin: AnyPluginInfo,
 }
 
 impl ThirdPartyCopy {
     fn new(name: &str, crate_dir: &str, file: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "slimphonic-sandbox-failure-{name}-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new(&format!("slimphonic-sandbox-failure-{name}"));
         let copy = dir.join(file);
         let bundled = crate::plugin_library::bundled_clap(crate_dir, file);
         std::fs::copy(bundled, &copy).unwrap();
@@ -253,12 +250,6 @@ impl ThirdPartyCopy {
             dir,
             plugin: AnyPluginInfo::from_arc(Arc::new(info)),
         }
-    }
-}
-
-impl Drop for ThirdPartyCopy {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

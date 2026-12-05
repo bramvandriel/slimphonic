@@ -14,7 +14,7 @@ fn touch(path: &Path) {
 /// Ildaeil's binaries beside its Carla tools get the bundle directory; nothing else does.
 #[test]
 fn only_ildaeil_in_its_bundle_gets_the_bundle_directory() {
-    let tmp = crate::web_catalog::tools_tests::TempDir::new();
+    let tmp = test_tmp::TestDir::new("slim-tools");
     let ildaeil = tmp.path().join("Ildaeil.clap");
     touch(&ildaeil.join("carla-bridge-native"));
     for name in ["Ildaeil-FX.clap", "Ildaeil-Synth.clap", "Ildaeil-MIDI.clap"] {
@@ -62,7 +62,7 @@ fn only_ildaeil_in_its_bundle_gets_the_bundle_directory() {
 /// Runs `f` with this process's stdout (fd 1) going to a file, and returns what was written
 /// to it: Carla reports through C `stdout`, which the test harness does not capture.
 fn capture_stdout(f: impl FnOnce()) -> String {
-    let tmp = crate::web_catalog::tools_tests::TempDir::new();
+    let tmp = test_tmp::TestDir::new("slim-tools");
     let file_path = tmp.path().join("stdout.txt");
     let file = std::fs::File::create(&file_path).unwrap();
     unsafe {

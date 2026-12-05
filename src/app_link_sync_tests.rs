@@ -6,9 +6,9 @@ use crate::midi::DeviceId;
 use crate::midi_sync::{MidiSync, MidiSyncSettings, SyncChoice, SyncMode};
 use crate::{settings, SlimphonicApp};
 use eframe::egui;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
+use test_tmp::TestDir;
 
 mod lock;
 
@@ -128,22 +128,12 @@ fn starting_up_with_link_saved_on_keeps_the_session_s_tempo() {
     });
 }
 
-/// A folder removed when the test ends, however it ends.
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).ok();
-    }
-}
-
 /// A project saved at 100 BPM.
-fn project_at_100() -> Dir {
-    let dir = Dir(std::env::temp_dir().join(format!("slim_link_load_{}", std::process::id())));
-    std::fs::remove_dir_all(&dir.0).ok();
+fn project_at_100() -> TestDir {
+    let dir = TestDir::new("slim_link_load");
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     app.tempo_bpm = 100.0;
-    app.save_project_as(dir.0.clone(), None).expect("saves");
+    app.save_project_as(dir.to_path_buf(), None).expect("saves");
     dir
 }
 
@@ -155,7 +145,7 @@ fn loading_a_project_with_peers_keeps_the_session_s_tempo_and_alone_posts_its_ow
         r.app.set_link_enabled(true, &r.ctx);
         r.fake.peer_joins(130.0);
         r.step();
-        r.app.open_project(dir.0.clone()).expect("opens");
+        r.app.open_project(dir.to_path_buf()).expect("opens");
         r.step();
         assert_eq!(
             r.app.tempo_bpm, 100.0,
@@ -167,7 +157,7 @@ fn loading_a_project_with_peers_keeps_the_session_s_tempo_and_alone_posts_its_ow
         let mut alone = rig(130.0);
         alone.app.set_link_enabled(true, &alone.ctx);
         alone.step();
-        alone.app.open_project(dir.0.clone()).expect("opens");
+        alone.app.open_project(dir.to_path_buf()).expect("opens");
         alone.step();
         assert_eq!(alone.session_tempo(), 100.0);
         assert_eq!(alone.app.tempo_row.external_bpm, None);
@@ -266,8 +256,7 @@ fn an_export_holds_back_the_peer_s_tempo_and_every_request() {
         r.app.set_link_enabled(true, &r.ctx);
         r.fake.peer_joins(120.0);
         r.step();
-        let scratch =
-            Dir(std::env::temp_dir().join(format!("slim_link_export_{}", std::process::id())));
+        let scratch = TestDir::new("slim_link_export");
         let progress = r
             .app
             .audio
@@ -277,7 +266,7 @@ fn an_export_holds_back_the_peer_s_tempo_and_every_request() {
                 start_beats: 0.0,
                 end_beats: 100_000.0,
                 tail: crate::audio::TailMode::Cut,
-                temp_dir: crate::audio::render_temp_dir(&scratch.0),
+                temp_dir: crate::audio::render_temp_dir(&scratch),
                 master: true,
                 stems: Vec::new(),
                 stems_through_master: false,

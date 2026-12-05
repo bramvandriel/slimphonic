@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
@@ -16,41 +16,18 @@ use std::time::{Duration, Instant};
 
 use super::tools::*;
 use crate::platform::os::Os;
-
-static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
-
-/// A private scratch directory, removed on drop.
-pub(crate) struct TempDir(PathBuf);
-
-impl TempDir {
-    pub(crate) fn new() -> Self {
-        let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("slim-tools-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        TempDir(dir)
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use test_tmp::TestDir;
 
 /// A directory of executable shell scripts named like the real tools. `run()` is pointed at it
 /// through `Invocation::with_path`, so the real tools are never reached.
 pub(crate) struct FakeTools {
-    dir: TempDir,
+    dir: TestDir,
 }
 
 impl FakeTools {
     pub(crate) fn new() -> Self {
         FakeTools {
-            dir: TempDir::new(),
+            dir: TestDir::new("slim-tools"),
         }
     }
 
@@ -708,7 +685,7 @@ fn the_child_gets_a_clean_environment_and_no_stdin() {
 #[cfg(target_os = "linux")]
 fn cwd_is_honoured() {
     let fake = FakeTools::new().script(Tool::Ar, "pwd");
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let mut inv = fake.inv(Invocation::new(Tool::Ar, ["x"]));
     inv.cwd = Some(work.path().to_path_buf());
     let out = run(inv).unwrap();
@@ -796,7 +773,7 @@ pub(crate) fn tar_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
 
 #[test]
 fn real_tar_lists_and_extracts_only_the_named_member() {
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let archive = work.path().join("a.tar");
     std::fs::write(
         &archive,
@@ -826,7 +803,7 @@ fn real_tar_lists_and_extracts_only_the_named_member() {
 
 #[test]
 fn real_tar_failure_is_reported() {
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let archive = work.path().join("bad.tar");
     std::fs::write(&archive, vec![7u8; 2048]).unwrap();
     assert!(matches!(
@@ -864,7 +841,7 @@ pub(crate) fn ar_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
 // Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
 #[cfg(target_os = "linux")]
 fn real_ar_lists_and_extracts_one_member() {
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let deb = work.path().join("a.deb");
     std::fs::write(
         &deb,
@@ -946,7 +923,7 @@ pub(crate) fn zip_bytes(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
 // Linux only: the fakes are shell scripts and the real tools are the Linux ones (the catalogue is Linux only, docs/windows-port.md, decision 5).
 #[cfg(target_os = "linux")]
 fn real_unzip_lists_and_extracts_only_the_named_member() {
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let archive = work.path().join("a.zip");
     let zip = zip_bytes(&[
         ("pkg/x.clap", b"CLAP", 0o100755),
@@ -981,7 +958,7 @@ const SEVENZ_ARCHIVE: &str = "377abcaf271c00049946c0fc03000000000000004a00000000
 #[test]
 #[ignore = "needs the 7z tool"]
 fn real_sevenz_lists_and_extracts() {
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let archive = work.path().join("a.7z");
     let bytes: Vec<u8> = (0..SEVENZ_ARCHIVE.len())
         .step_by(2)

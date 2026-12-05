@@ -10,16 +10,16 @@ use super::{placement_from_data, PlacementAudit};
 use crate::app_samples::sample_clip_instance_tests::temp_wav;
 use crate::load_safety::LoadWarnings;
 use crate::{midi_clip, project, InstrumentKind, SlimphonicApp};
+use test_tmp::TestDir;
 
 /// A scratch project folder and wav that remove themselves, also when an assert fails.
 struct Rig {
-    dir: PathBuf,
+    dir: TestDir,
     wav: PathBuf,
 }
 
 impl Drop for Rig {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
         let _ = std::fs::remove_file(&self.wav);
     }
 }
@@ -31,12 +31,7 @@ fn new_app() -> SlimphonicApp {
 /// A saved project with one clip of each kind placed at beat 0: a MIDI clip carrying a
 /// clip-bound lane, a sample clip and an automation clip.
 fn saved(name: &str) -> Rig {
-    let dir = std::env::temp_dir().join(format!(
-        "slimphonic_placement_{name}_{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new(&format!("slimphonic_placement_{name}"));
     let wav = temp_wav(&format!("placement_{name}"), 44100, 44100);
     let rig = Rig { dir, wav };
     let mut app = new_app();
@@ -47,12 +42,13 @@ fn saved(name: &str) -> Rig {
     app.create_sample_instance(sample, &rig.wav, 0.0);
     let auto = app.add_automation_track();
     app.add_automation_clip_at(auto, 0.0);
-    app.save_project_as(rig.dir.clone(), None).expect("save");
+    app.save_project_as(rig.dir.to_path_buf(), None)
+        .expect("save");
     rig
 }
 
 fn edit_json(rig: &Rig, edit: impl FnOnce(&mut Value)) {
-    crate::project::edit_json(&rig.dir, edit);
+    crate::project::edit_json(rig.dir.path(), edit);
 }
 
 /// The placement of the one clip of `list` (`midi_instances`, `sample_instances`,
@@ -90,7 +86,7 @@ const LISTS: [&str; 4] = [
 
 fn open(rig: &Rig) -> SlimphonicApp {
     let mut app = new_app();
-    app.open_project(rig.dir.clone()).expect("open");
+    app.open_project(rig.dir.to_path_buf()).expect("open");
     app
 }
 

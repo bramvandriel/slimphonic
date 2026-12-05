@@ -8,33 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui;
+use test_tmp::TestDir;
 
 use crate::clap_host::test_probe_tests::probe_info;
 use crate::parameters::{ParameterId, ParameterOwner};
 use crate::{AnyPluginInfo, InstrumentKind, InstrumentSlot, SlimphonicApp};
-
-/// A scratch folder that removes itself, also when an assert fails.
-pub(crate) struct Scratch(PathBuf);
-
-impl Scratch {
-    pub(crate) fn new(name: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("slimphonic_missing_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Scratch(dir)
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn probe() -> AnyPluginInfo {
     AnyPluginInfo::from_arc(Arc::new(probe_info()))
@@ -142,7 +120,7 @@ fn save_unknown_and_resave(first: &Path, second: &Path, path: Option<&str>) -> S
 #[test]
 fn a_project_with_an_unknown_clap_id_loads_with_the_slot_kept_and_saves_the_same_state_back() {
     crate::settings::with_temp_config_home(|| {
-        let (first, second) = (Scratch::new("kept_a"), Scratch::new("kept_b"));
+        let (first, second) = (TestDir::new("kept_a"), TestDir::new("kept_b"));
         let (mut original, _, _) = project_with_plugins();
         original
             .save_project_as(first.path().to_path_buf(), None)
@@ -212,7 +190,7 @@ fn a_project_with_an_unknown_clap_id_loads_with_the_slot_kept_and_saves_the_same
 #[test]
 fn a_plugin_whose_file_is_gone_is_reported_as_not_found() {
     crate::settings::with_temp_config_home(|| {
-        let (first, second) = (Scratch::new("gone_a"), Scratch::new("gone_b"));
+        let (first, second) = (TestDir::new("gone_a"), TestDir::new("gone_b"));
         let reopened = save_unknown_and_resave(
             first.path(),
             second.path(),
@@ -236,7 +214,7 @@ fn a_plugin_whose_file_is_gone_is_reported_as_not_found() {
 #[test]
 fn the_sample_path_of_a_missing_instrument_round_trips() {
     crate::settings::with_temp_config_home(|| {
-        let (first, second) = (Scratch::new("sample_a"), Scratch::new("sample_b"));
+        let (first, second) = (TestDir::new("sample_a"), TestDir::new("sample_b"));
         let mut app = new_app();
         app.save.samples = crate::project::SamplesChoice::Collect;
         let idx = app.add_track(InstrumentKind::Sampler);
@@ -273,7 +251,7 @@ fn the_sample_path_of_a_missing_instrument_round_trips() {
 #[test]
 fn a_missing_instrument_is_silent() {
     crate::settings::with_temp_config_home(|| {
-        let (first, second) = (Scratch::new("silent_a"), Scratch::new("silent_b"));
+        let (first, second) = (TestDir::new("silent_a"), TestDir::new("silent_b"));
         let reopened = save_unknown_and_resave(first.path(), second.path(), None);
         let idx = reopened
             .tracks
@@ -294,9 +272,9 @@ fn a_missing_instrument_is_silent() {
 fn targets_an_undo_restores_onto_a_missing_plugin_are_still_saved() {
     crate::settings::with_temp_config_home(|| {
         let (first, second, third) = (
-            Scratch::new("undo_a"),
-            Scratch::new("undo_b"),
-            Scratch::new("undo_c"),
+            TestDir::new("undo_a"),
+            TestDir::new("undo_b"),
+            TestDir::new("undo_c"),
         );
         let mut app = save_unknown_and_resave(first.path(), second.path(), None);
         let auto = app
@@ -321,7 +299,7 @@ fn targets_an_undo_restores_onto_a_missing_plugin_are_still_saved() {
 #[test]
 fn automation_and_links_on_a_missing_plugin_survive_load_and_write_nothing() {
     crate::settings::with_temp_config_home(|| {
-        let (first, second) = (Scratch::new("auto_a"), Scratch::new("auto_b"));
+        let (first, second) = (TestDir::new("auto_a"), TestDir::new("auto_b"));
         let reopened = save_unknown_and_resave(first.path(), second.path(), None);
         let auto = reopened
             .tracks
@@ -354,7 +332,7 @@ fn automation_and_links_on_a_missing_plugin_survive_load_and_write_nothing() {
 #[test]
 fn one_load_warning_per_missing_plugin() {
     crate::settings::with_temp_config_home(|| {
-        let (first, second) = (Scratch::new("warn_a"), Scratch::new("warn_b"));
+        let (first, second) = (TestDir::new("warn_a"), TestDir::new("warn_b"));
         let reopened = save_unknown_and_resave(first.path(), second.path(), None);
         // The status line of the load was replaced by the save's; load again.
         let mut again = new_app();
@@ -371,7 +349,7 @@ fn one_load_warning_per_missing_plugin() {
 #[test]
 fn a_project_with_the_removed_recorder_opens_with_a_missing_plugin_warning() {
     crate::settings::with_temp_config_home(|| {
-        let dir = Scratch::new("recorder");
+        let dir = TestDir::new("recorder");
         let (mut app, _, _) = project_with_plugins();
         app.save_project_as(dir.path().to_path_buf(), None)
             .expect("save");

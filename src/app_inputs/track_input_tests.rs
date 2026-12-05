@@ -4,6 +4,7 @@
 //! take must put it back on its beat.
 
 use eframe::egui;
+use test_tmp::TestDir;
 
 use super::*;
 use crate::audio_backend::fake::{FakeBackend, FakeDriver};
@@ -52,14 +53,6 @@ impl crate::effects::Effect for Delay {
     }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
-    }
-}
-
-/// Removes the project folder a test saved into.
-struct TempDir(std::path::PathBuf);
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -321,13 +314,11 @@ fn a_track_input_round_trips_through_the_project_file() {
     let source = rig.source("Source", 0);
     let rec = rig.recording();
     rig.bind(rec, source, InputChannels::Mono(0));
-    let dir = TempDir(std::env::temp_dir().join(format!(
+    let dir = TestDir::new(&format!(
         "slimphonic-track-input-{}",
         rig.tag.replace(' ', "-")
-    )));
-    let _ = std::fs::remove_dir_all(&dir.0);
-    std::fs::create_dir_all(&dir.0).unwrap();
-    rig.app.save_project_as(dir.0.clone(), None).unwrap();
+    ));
+    rig.app.save_project_as(dir.to_path_buf(), None).unwrap();
 
     let reopen = |dir: &std::path::Path| {
         let (backend, driver) = FakeBackend::new((RATE, RATE));
@@ -336,7 +327,7 @@ fn a_track_input_round_trips_through_the_project_file() {
         app.open_project(dir.to_path_buf()).unwrap();
         (app, driver)
     };
-    let (app, _driver) = reopen(&dir.0);
+    let (app, _driver) = reopen(&dir);
     let loaded_rec = app
         .tracks
         .iter()

@@ -2,6 +2,7 @@
 //! reason, and only on a change; on the fake backend with a recording fake lock.
 
 use eframe::egui;
+use test_tmp::TestDir;
 
 use super::keep_awake_reason;
 use crate::audio_backend::fake::FakeBackend;
@@ -93,22 +94,10 @@ fn nothing_running_needs_no_hold() {
     assert_eq!(keep_awake_reason(true, false, true), Some("Exporting"));
 }
 
-/// Removes the render's folder however the test ends.
-struct Scratch(std::path::PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn a_running_export_holds_the_system_awake_until_it_ends() {
     use crate::ui::export_ui::{ExportDialog, RenderRun, Stage};
-    let scratch = Scratch(std::env::temp_dir().join(format!(
-        "slimphonic-keep-awake-export-{}",
-        std::process::id()
-    )));
+    let scratch = TestDir::new("slimphonic-keep-awake-export");
     let lock = FakeLock::default();
     let mut app = app_with(&lock);
     let progress = app
@@ -119,7 +108,7 @@ fn a_running_export_holds_the_system_awake_until_it_ends() {
             start_beats: 0.0,
             end_beats: 100_000.0,
             tail: crate::audio::TailMode::Cut,
-            temp_dir: crate::audio::render_temp_dir(&scratch.0),
+            temp_dir: crate::audio::render_temp_dir(&scratch),
             master: true,
             stems: Vec::new(),
             stems_through_master: false,
@@ -136,7 +125,7 @@ fn a_running_export_holds_the_system_awake_until_it_ends() {
             dither: crate::export_pipeline::DitherMode::Off,
             normalise: crate::export_pipeline::Normalise::Off,
             tags: Default::default(),
-            out_dir: scratch.0.clone(),
+            out_dir: scratch.to_path_buf(),
             name: "x".to_string(),
             master: true,
             stems: Vec::new(),

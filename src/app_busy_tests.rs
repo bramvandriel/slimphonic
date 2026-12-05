@@ -4,25 +4,7 @@
 use crate::app_state::{AfterSave, BusyJob, SaveTier};
 use crate::{InstrumentKind, SlimphonicApp};
 use eframe::egui;
-use std::path::PathBuf;
-
-/// A temp folder removed when the test ends.
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new(tag: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("slimphonic_busy_{tag}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        Self(dir)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use test_tmp::TestDir;
 
 /// One whole app frame (`eframe::App::ui`) on `ctx` for viewport `viewport`; `then` runs inside
 /// it after the app's own pass, as a click's handler does.
@@ -70,11 +52,13 @@ fn app_on(ctx: &egui::Context) -> SlimphonicApp {
 }
 
 /// A saved project holding one track named `name`.
-fn saved_project(dir: &Dir, name: &str) {
+fn saved_project(dir: &TestDir, name: &str) {
     let mut saver = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = saver.add_empty_instrument_track();
     saver.tracks[idx].name = name.to_string();
-    saver.save_project_as(dir.0.clone(), None).expect("saves");
+    saver
+        .save_project_as(dir.to_path_buf(), None)
+        .expect("saves");
     saver.remove_session_marker();
 }
 
@@ -85,12 +69,12 @@ fn track_names(app: &SlimphonicApp) -> Vec<String> {
 #[test]
 fn an_open_waits_one_frame_behind_the_busy_cursor() {
     crate::settings::with_temp_config_home(|| {
-        let project = Dir::new("open");
+        let project = TestDir::new("open");
         saved_project(&project, "Marker");
         let ctx = crate::fonts::context();
         let mut app = app_on(&ctx);
         let queued = frame(&mut app, &ctx, |app| {
-            app.request_open_project(project.0.clone())
+            app.request_open_project(project.to_path_buf())
         });
         assert_eq!(cursor(&queued), egui::CursorIcon::Wait);
         assert!(
@@ -109,22 +93,22 @@ fn an_open_waits_one_frame_behind_the_busy_cursor() {
 #[test]
 fn a_manual_save_waits_one_frame_behind_the_busy_cursor() {
     crate::settings::with_temp_config_home(|| {
-        let project = Dir::new("save");
+        let project = TestDir::new("save");
         saved_project(&project, "Marker");
         let ctx = crate::fonts::context();
         let mut app = app_on(&ctx);
-        app.open_project(project.0.clone()).expect("opens");
-        let before = crate::project::read_text(&project.0);
+        app.open_project(project.to_path_buf()).expect("opens");
+        let before = crate::project::read_text(project.path());
         app.add_empty_instrument_track();
         let queued = frame(&mut app, &ctx, |app| app.file_save());
         assert_eq!(cursor(&queued), egui::CursorIcon::Wait);
         assert_eq!(
-            crate::project::read_text(&project.0),
+            crate::project::read_text(project.path()),
             before,
             "nothing is written in the frame that queued the save"
         );
         let ran = frame(&mut app, &ctx, |_| {});
-        assert_ne!(crate::project::read_text(&project.0), before);
+        assert_ne!(crate::project::read_text(project.path()), before);
         assert_eq!(cursor(&ran), egui::CursorIcon::Default);
         assert!(!app
             .status
@@ -137,11 +121,11 @@ fn a_manual_save_waits_one_frame_behind_the_busy_cursor() {
 #[test]
 fn a_revert_waits_one_frame_behind_the_busy_cursor() {
     crate::settings::with_temp_config_home(|| {
-        let project = Dir::new("revert");
+        let project = TestDir::new("revert");
         saved_project(&project, "Marker");
         let ctx = crate::fonts::context();
         let mut app = app_on(&ctx);
-        app.open_project(project.0.clone()).expect("opens");
+        app.open_project(project.to_path_buf()).expect("opens");
         app.add_empty_instrument_track();
         app.save_project(SaveTier::Manual).expect("saves");
         let version = app.list_versions().pop().expect("a version exists");
@@ -231,15 +215,15 @@ fn a_second_window_shows_the_busy_cursor_while_a_job_waits() {
 #[test]
 fn two_queued_jobs_run_in_order() {
     crate::settings::with_temp_config_home(|| {
-        let first = Dir::new("first");
-        let second = Dir::new("second");
+        let first = TestDir::new("first");
+        let second = TestDir::new("second");
         saved_project(&first, "First");
         saved_project(&second, "Second");
         let ctx = crate::fonts::context();
         let mut app = app_on(&ctx);
         frame(&mut app, &ctx, |app| {
-            app.queue_busy_job(BusyJob::OpenProject(first.0.clone()));
-            app.queue_busy_job(BusyJob::OpenProject(second.0.clone()));
+            app.queue_busy_job(BusyJob::OpenProject(first.to_path_buf()));
+            app.queue_busy_job(BusyJob::OpenProject(second.to_path_buf()));
         });
         frame(&mut app, &ctx, |_| {});
         assert_eq!(track_names(&app), ["Second"]);
@@ -250,11 +234,11 @@ fn two_queued_jobs_run_in_order() {
 #[test]
 fn save_then_quit_saves_and_closes_the_window_in_the_frame_after() {
     crate::settings::with_temp_config_home(|| {
-        let project = Dir::new("quit");
+        let project = TestDir::new("quit");
         saved_project(&project, "Marker");
         let ctx = crate::fonts::context();
         let mut app = app_on(&ctx);
-        app.open_project(project.0.clone()).expect("opens");
+        app.open_project(project.to_path_buf()).expect("opens");
         app.add_empty_instrument_track();
         frame(&mut app, &ctx, |app| {
             app.queue_busy_job(BusyJob::Save(AfterSave::Quit))
@@ -265,7 +249,7 @@ fn save_then_quit_saves_and_closes_the_window_in_the_frame_after() {
         assert!(ran.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .contains(&egui::ViewportCommand::Close));
-        let saved = crate::project::read(&project.0).expect("reads");
+        let saved = crate::project::read(project.path()).expect("reads");
         assert_eq!(saved.tracks.len(), 2, "the save came first");
     });
 }
@@ -273,20 +257,20 @@ fn save_then_quit_saves_and_closes_the_window_in_the_frame_after() {
 #[test]
 fn save_then_open_saves_this_project_and_opens_the_other() {
     crate::settings::with_temp_config_home(|| {
-        let current = Dir::new("current");
-        let other = Dir::new("other");
+        let current = TestDir::new("current");
+        let other = TestDir::new("other");
         saved_project(&current, "Current");
         saved_project(&other, "Other");
         let ctx = crate::fonts::context();
         let mut app = app_on(&ctx);
-        app.open_project(current.0.clone()).expect("opens");
+        app.open_project(current.to_path_buf()).expect("opens");
         app.add_empty_instrument_track();
         frame(&mut app, &ctx, |app| {
-            app.queue_busy_job(BusyJob::Save(AfterSave::Open(other.0.clone())))
+            app.queue_busy_job(BusyJob::Save(AfterSave::Open(other.to_path_buf())))
         });
         frame(&mut app, &ctx, |_| {});
         assert_eq!(track_names(&app), ["Other"]);
-        let saved = crate::project::read(&current.0).expect("reads");
+        let saved = crate::project::read(current.path()).expect("reads");
         assert_eq!(saved.tracks.len(), 2, "the open project was saved first");
         app.remove_session_marker();
     });

@@ -7,6 +7,7 @@ use crate::edit_history::GestureEdge;
 use crate::ui::sampler_ui::{SliceAction, SliceEdit};
 use crate::SlimphonicApp;
 use sample_asset::{BeatGrid, SliceKnobs, SliceMethod, SliceTable};
+use test_tmp::TestDir;
 
 /// The second slice's key: White keys only puts it on D after the base C.
 const SECOND: u8 = 62;
@@ -18,7 +19,7 @@ struct Rig {
     idx: usize,
     first: std::path::PathBuf,
     second: std::path::PathBuf,
-    project: std::path::PathBuf,
+    project: TestDir,
 }
 
 impl Rig {
@@ -32,10 +33,7 @@ impl Rig {
         let (first, second) = (file("first"), file("second"));
         wav_writer::write_wav_f32(&first, 1, 48_000, &[0.5; 96_000]).unwrap();
         wav_writer::write_wav_f32(&second, 1, 48_000, &[0.25; 48_000]).unwrap();
-        let project = std::env::temp_dir().join(format!(
-            "slimphonic_test_slicer_settings_{tag}_project_{}",
-            std::process::id()
-        ));
+        let project = TestDir::new(&format!("slimphonic_test_slicer_settings_{tag}_project"));
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_track(crate::InstrumentKind::Sampler);
         app.load_wav_as_sampler(idx, &first);
@@ -126,7 +124,6 @@ impl Drop for Rig {
     fn drop(&mut self) {
         std::fs::remove_file(&self.first).ok();
         std::fs::remove_file(&self.second).ok();
-        std::fs::remove_dir_all(&self.project).ok();
     }
 }
 
@@ -213,12 +210,13 @@ fn a_reopened_project_keeps_its_manual_points_and_its_own_method() {
             .web_catalog
             .prefs
             .remember_slicing(SliceMethod::Beats, SliceKnobs::DEFAULT, 0.0);
-        std::fs::create_dir_all(&rig.project).unwrap();
         rig.app
-            .save_project_as(rig.project.clone(), None)
+            .save_project_as(rig.project.to_path_buf(), None)
             .expect("save");
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
-        reopened.open_project(rig.project.clone()).expect("open");
+        reopened
+            .open_project(rig.project.to_path_buf())
+            .expect("open");
         let table = reopened.tracks[rig.idx]
             .track
             .sampler_slice_table()

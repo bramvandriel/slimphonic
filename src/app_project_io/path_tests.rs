@@ -1,35 +1,22 @@
 //! A path read from `project.json` never names a file outside the project folder: `..` is
 //! refused everywhere, an absolute path only where a save writes one (a sample).
 
-use std::path::PathBuf;
-
 use eframe::egui;
 use serde_json::{json, Value};
+use test_tmp::TestDir;
 
 use crate::{InstrumentKind, SlimphonicApp};
 
-/// A scratch project folder that removes itself, also when an assert fails.
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// A saved project (a Sampler track with a MIDI clip) whose JSON `edit` changed, opened.
-fn opened_with(name: &str, edit: impl FnOnce(&mut Value)) -> (Dir, SlimphonicApp) {
-    let dir = std::env::temp_dir().join(format!("slimphonic_paths_{name}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let dir = Dir(dir);
+fn opened_with(name: &str, edit: impl FnOnce(&mut Value)) -> (TestDir, SlimphonicApp) {
+    let dir = TestDir::new(&format!("slimphonic_paths_{name}"));
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let idx = app.add_track(InstrumentKind::Sampler);
     app.add_midi_clip_at(idx, 0.0);
-    app.save_project_as(dir.0.clone(), None).expect("save");
-    crate::project::edit_json(&dir.0, edit);
+    app.save_project_as(dir.to_path_buf(), None).expect("save");
+    crate::project::edit_json(dir.path(), edit);
     let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
-    reopened.open_project(dir.0.clone()).expect("opens");
+    reopened.open_project(dir.to_path_buf()).expect("opens");
     assert_eq!(reopened.tracks.len(), 1, "the rest of the project opens");
     (dir, reopened)
 }
@@ -130,14 +117,14 @@ fn a_refused_path_is_not_written_back_and_the_next_open_is_clean() {
     });
     for tier in [SaveTier::Model, SaveTier::Manual] {
         app.save_project(tier).expect("save");
-        let text = crate::project::read_text(&dir.0);
+        let text = crate::project::read_text(dir.path());
         // The refused library clip's own piece is left as it was (it is not the session's).
         assert!(text.contains("x.wav"), "{tier:?} kept the refused clip");
         for bad in ["y.wav", "z.clapstate", "\"path\": \"\""] {
             assert!(!text.contains(bad), "{tier:?} wrote {bad}");
         }
         let mut again = SlimphonicApp::new(egui::Context::default(), None, None);
-        again.open_project(dir.0.clone()).expect("reopens");
+        again.open_project(dir.to_path_buf()).expect("reopens");
         // Only the kept clip is refused again: the track's own paths were dropped.
         let shown = status(&again);
         assert_eq!(shown.matches(REFUSED).count(), 1, "{shown}");

@@ -1,16 +1,10 @@
 use super::*;
 use std::f64::consts::PI;
+use test_tmp::TestDir;
 
 const RATE: u32 = 48_000;
 /// Odd on purpose, so length rounding and padding show.
 const FRAMES: usize = 48_001;
-
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("export_pipeline_{name}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 fn db(x: f64) -> f64 {
     20.0 * x.max(1e-12).log10()
@@ -140,7 +134,7 @@ fn lag_against_sine(samples: &[f32], rate: u32) -> i64 {
 
 #[test]
 fn every_format_at_every_rate_decodes_back_at_the_exact_length_and_level() {
-    let dir = temp_dir("roundtrip");
+    let dir = TestDir::new("export_pipeline_roundtrip");
     let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, FRAMES));
     for rate in [44_100u32, 48_000, 96_000] {
         for format in ALL_FORMATS {
@@ -185,12 +179,11 @@ fn every_format_at_every_rate_decodes_back_at_the_exact_length_and_level() {
             );
         }
     }
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn sixteen_bit_output_is_dithered_with_no_truncation_harmonics() {
-    let dir = temp_dir("dither");
+    let dir = TestDir::new("export_pipeline_dither");
     // About one 16-bit LSB peak: a plain truncation turns it into a
     // staircase with odd harmonics.
     let source = source_of(&dir, &sine(-90.0, 1000.0, RATE, 48_000));
@@ -234,12 +227,11 @@ fn sixteen_bit_output_is_dithered_with_no_truncation_harmonics() {
     );
     // TPDF of +-1 LSB: error power 1/4 LSB^2 (plus the rounding).
     assert!((0.4..0.7).contains(&tpdf_error), "{tpdf_error}");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn float_output_is_the_gained_source_bit_for_bit_and_never_dithered() {
-    let dir = temp_dir("float");
+    let dir = TestDir::new("export_pipeline_float");
     let samples = sine(-9.0, 440.0, RATE, 10_000);
     let source = source_of(&dir, &samples);
     let mut req = request(&dir, &[ExportFormat::Wav32f], RATE);
@@ -259,12 +251,11 @@ fn float_output_is_the_gained_source_bit_for_bit_and_never_dithered() {
         );
         assert_eq!(format.integer_bits().is_some(), integer, "{format:?}");
     }
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn the_fast_path_copies_the_master_samples_bit_for_bit() {
-    let dir = temp_dir("fast");
+    let dir = TestDir::new("export_pipeline_fast");
     let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, 5000));
     let req = request(&dir, &[ExportFormat::Wav32f], RATE);
     let result = run_export(&req, &source.clone().into());
@@ -275,12 +266,11 @@ fn the_fast_path_copies_the_master_samples_bit_for_bit() {
     );
     assert_eq!(out.samples, master.samples);
     assert!(!part_path(&result.files[0].path).exists());
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn loudness_normalising_reaches_the_target() {
-    let dir = temp_dir("lufs");
+    let dir = TestDir::new("export_pipeline_lufs");
     let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, 96_000));
     for rate in [48_000u32, 44_100] {
         let mut req = request(&dir, &[ExportFormat::Wav32f], rate);
@@ -294,12 +284,11 @@ fn loudness_normalising_reaches_the_target() {
         println!("loudness at {rate}: {lufs:.3} LUFS, {true_peak:.2} dBTP");
         assert!((lufs + 14.0).abs() < 0.1, "{lufs}");
     }
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn loudness_normalising_stops_at_the_true_peak_ceiling_and_says_so() {
-    let dir = temp_dir("lufs_ceiling");
+    let dir = TestDir::new("export_pipeline_lufs_ceiling");
     // A quiet tone with sparse full-scale-ish clicks: loud peaks, low loudness.
     let mut samples = sine(-30.0, 1000.0, RATE, 96_000);
     for n in (0..96_000).step_by(24_000) {
@@ -322,12 +311,11 @@ fn loudness_normalising_stops_at_the_true_peak_ceiling_and_says_so() {
     println!("{note}; measured {lufs:.2} LUFS, {true_peak:.3} dBTP");
     assert!((true_peak + 1.0).abs() < 0.05, "{true_peak}");
     assert!(lufs < -14.0 - 0.5, "{lufs}");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn peak_normalising_puts_the_true_peak_on_the_ceiling() {
-    let dir = temp_dir("peak");
+    let dir = TestDir::new("export_pipeline_peak");
     let source = source_of(&dir, &sine(-20.0, 3150.0, RATE, 20_000));
     for ceiling in [-1.0, -3.0] {
         let mut req = request(&dir, &[ExportFormat::Wav32f], RATE);
@@ -339,7 +327,6 @@ fn peak_normalising_puts_the_true_peak_on_the_ceiling() {
         println!("peak to {ceiling}: {true_peak:.3} dBTP");
         assert!((true_peak - ceiling).abs() < 0.05, "{true_peak}");
     }
-    std::fs::remove_dir_all(dir).ok();
 }
 
 fn read_tags(path: &Path) -> Vec<String> {
@@ -375,7 +362,7 @@ fn read_tags(path: &Path) -> Vec<String> {
 
 #[test]
 fn tags_are_written_to_every_container() {
-    let dir = temp_dir("tags");
+    let dir = TestDir::new("export_pipeline_tags");
     let source = source_of(&dir, &sine(-12.0, 1000.0, RATE, 24_000));
     for format in [
         ExportFormat::Wav32f,
@@ -404,12 +391,11 @@ fn tags_are_written_to_every_container() {
             "{format:?}: {tags:?}"
         );
     }
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn wav32f_tags_survive_the_written_path_and_untagged_still_decodes() {
-    let dir = temp_dir("tags32");
+    let dir = TestDir::new("export_pipeline_tags32");
     let source = source_of(&dir, &sine(-12.0, 1000.0, RATE, 24_000));
     let mut normalised = request(&dir, &[ExportFormat::Wav32f], RATE);
     normalised.normalise = Normalise::Peak { ceiling_dbtp: -1.0 };
@@ -429,7 +415,6 @@ fn wav32f_tags_survive_the_written_path_and_untagged_still_decodes() {
     bare.tags = ExportTags::default();
     let result = run_export(&bare, &source.clone().into());
     audio_decode::decode_audio_file(&result.files[0].path).unwrap();
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -438,7 +423,7 @@ fn cancelling_mid_encode_leaves_no_part_and_no_final_file() {
     if !can_encode(ExportFormat::Mp3Cbr320, RATE) {
         return;
     }
-    let dir = temp_dir("cancel");
+    let dir = TestDir::new("export_pipeline_cancel");
     let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, 48_000 * 30));
     let req = request(&dir, &formats, RATE);
     let mut job = ExportJob::start(req.clone(), source.into());
@@ -454,13 +439,12 @@ fn cancelling_mid_encode_leaves_no_part_and_no_final_file() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert!(left.is_empty(), "{left:?}");
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn a_write_error_removes_the_partials_and_reports_why() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = temp_dir("readonly");
+    let dir = TestDir::new("export_pipeline_readonly");
     let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, 5000));
     let req = request(&dir, &[ExportFormat::Wav16, ExportFormat::Flac16], RATE);
     std::fs::create_dir_all(&req.out_dir).unwrap();
@@ -468,7 +452,6 @@ fn a_write_error_removes_the_partials_and_reports_why() {
     if std::fs::File::create(req.out_dir.join("probe")).is_ok() {
         eprintln!("skipped: this user can write to a read-only folder");
         std::fs::set_permissions(&req.out_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::remove_dir_all(dir).ok();
         return;
     }
     let result = run_export(&req, &source.clone().into());
@@ -480,12 +463,11 @@ fn a_write_error_removes_the_partials_and_reports_why() {
     }
     std::fs::set_permissions(&req.out_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(std::fs::read_dir(&req.out_dir).unwrap().count(), 0);
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn without_libsndfile_only_the_wav_formats_are_written() {
-    let dir = temp_dir("nolib");
+    let dir = TestDir::new("export_pipeline_nolib");
     let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, 5000));
     let missing = Sndfile::load_named("libsndfile-not-there.so.9");
     for format in ALL_FORMATS {
@@ -517,7 +499,6 @@ fn without_libsndfile_only_the_wav_formats_are_written() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     assert_eq!(names, vec!["song.wav".to_string()]);
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
@@ -525,7 +506,7 @@ fn a_hot_lossy_file_warns_and_a_normalised_one_does_not() {
     if !can_encode(ExportFormat::Mp3V2, RATE) {
         return;
     }
-    let dir = temp_dir("warn");
+    let dir = TestDir::new("export_pipeline_warn");
     let source = source_of(&dir, &sine(-0.5, 1000.0, RATE, 24_000));
     let mut req = request(&dir, &[ExportFormat::Mp3V2, ExportFormat::Flac16], RATE);
     let hot = run_export(&req, &source.clone().into());
@@ -533,12 +514,11 @@ fn a_hot_lossy_file_warns_and_a_normalised_one_does_not() {
     assert!(hot.warnings[0].contains("MP3 V2"), "{:?}", hot.warnings);
     req.normalise = Normalise::Peak { ceiling_dbtp: -1.0 };
     assert!(run_export(&req, &source.clone().into()).warnings.is_empty());
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn the_existing_files_check_lists_only_targets_that_exist() {
-    let dir = temp_dir("existing");
+    let dir = TestDir::new("export_pipeline_existing");
     let req = request(
         &dir,
         &[
@@ -557,7 +537,6 @@ fn the_existing_files_check_lists_only_targets_that_exist() {
     assert_eq!(req.target_paths().len(), 2);
     std::fs::write(req.out_dir.join("song.wav"), b"x").unwrap();
     assert_eq!(existing_files(&req).len(), 2);
-    std::fs::remove_dir_all(dir).ok();
 }
 
 fn stem_label(number: usize, name: &str) -> StemLabel {
@@ -569,7 +548,7 @@ fn stem_label(number: usize, name: &str) -> StemLabel {
 
 #[test]
 fn a_stem_file_is_named_after_the_project_its_track_number_and_its_track() {
-    let dir = temp_dir("stem-names");
+    let dir = TestDir::new("export_pipeline_stem-names");
     let mut req = request(&dir, &[ExportFormat::Wav24, ExportFormat::Flac24], RATE);
     req.name = "My Song".into();
     let bass = stem_label(3, "Bass");
@@ -604,12 +583,11 @@ fn a_stem_file_is_named_after_the_project_its_track_number_and_its_track() {
     );
     req.master = false;
     assert_eq!(req.target_paths().len(), 4);
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn the_existing_files_check_lists_stem_files_too() {
-    let dir = temp_dir("stem-existing");
+    let dir = TestDir::new("export_pipeline_stem-existing");
     let mut req = request(&dir, &[ExportFormat::Wav24], RATE);
     req.stems = vec![stem_label(1, "Drums"), stem_label(2, "Bass")];
     std::fs::create_dir_all(&req.out_dir).unwrap();
@@ -621,12 +599,11 @@ fn the_existing_files_check_lists_stem_files_too() {
     );
     std::fs::write(req.out_dir.join("song.wav"), b"x").unwrap();
     assert_eq!(existing_files(&req).len(), 2);
-    std::fs::remove_dir_all(dir).ok();
 }
 
 #[test]
 fn stems_are_never_normalised_but_the_master_is() {
-    let dir = temp_dir("stem-normalise");
+    let dir = TestDir::new("export_pipeline_stem-normalise");
     let quiet = sine(-30.0, 1000.0, RATE, 24_000);
     let master = source_of(&dir, &quiet);
     let stem_path = dir.join("stem.wav");
@@ -662,7 +639,6 @@ fn stems_are_never_normalised_but_the_master_is() {
         assert!(master_out.iter().fold(0f32, |p, s| p.max(s.abs())) > 0.1);
         assert_eq!(stem_out, quiet, "the stem keeps its level");
     }
-    std::fs::remove_dir_all(dir).ok();
 }
 
 // ---- The measurement and the Check (a request with no formats).
@@ -684,49 +660,33 @@ fn run(request: &ExportRequest, dir: &Path, samples: &[f32]) -> ExportResult {
     run_export(request, &source_of(dir, samples).into())
 }
 
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn a_check_writes_no_file() {
-    let dir = Dir(temp_dir("check_writes_nothing"));
+    let dir = TestDir::new("export_pipeline_check_writes_nothing");
     let result = run(
-        &request(&dir.0, &[], RATE),
-        &dir.0,
+        &request(&dir, &[], RATE),
+        &dir,
         &sine(-12.0, 1000.0, RATE, 48_000),
     );
     assert!(result.measured.is_some() && result.files.is_empty() && result.error.is_none());
-    assert!(!dir.0.join("out").exists(), "not even the folder");
+    assert!(!dir.join("out").exists(), "not even the folder");
 }
 
 #[test]
 fn a_check_reports_the_same_values_as_a_normal_export() {
-    let dir = Dir(temp_dir("check_equals_export"));
+    let dir = TestDir::new("export_pipeline_check_equals_export");
     let samples = passage_with_a_click();
-    let checked = run(&request(&dir.0, &[], RATE), &dir.0, &samples);
-    let exported = run(
-        &request(&dir.0, &[ExportFormat::Wav24], RATE),
-        &dir.0,
-        &samples,
-    );
+    let checked = run(&request(&dir, &[], RATE), &dir, &samples);
+    let exported = run(&request(&dir, &[ExportFormat::Wav24], RATE), &dir, &samples);
     assert!(exported.all_written());
     assert_eq!(checked.measured, exported.measured);
 }
 
 #[test]
 fn every_master_export_is_measured() {
-    let dir = Dir(temp_dir("every_master_measured"));
+    let dir = TestDir::new("export_pipeline_every_master_measured");
     let samples = sine(-12.0, 1000.0, RATE, 48_000);
-    let result = run(
-        &request(&dir.0, &[ExportFormat::Wav16], RATE),
-        &dir.0,
-        &samples,
-    );
+    let result = run(&request(&dir, &[ExportFormat::Wav16], RATE), &dir, &samples);
     assert!(result.all_written());
     let m = result
         .measured
@@ -737,29 +697,29 @@ fn every_master_export_is_measured() {
 
 #[test]
 fn normalise_on_and_off_report_the_same_mix() {
-    let dir = Dir(temp_dir("normalise_same_mix"));
+    let dir = TestDir::new("export_pipeline_normalise_same_mix");
     let samples = passage_with_a_click();
     let off = run(
-        &request(&dir.0, &[ExportFormat::Wav32f], RATE),
-        &dir.0,
+        &request(&dir, &[ExportFormat::Wav32f], RATE),
+        &dir,
         &samples,
     );
-    let mut on = request(&dir.0, &[ExportFormat::Wav32f], RATE);
+    let mut on = request(&dir, &[ExportFormat::Wav32f], RATE);
     on.normalise = Normalise::Loudness {
         target_lufs: -26.0,
         ceiling_dbtp: -1.0,
     };
-    let on = run(&on, &dir.0, &samples);
+    let on = run(&on, &dir, &samples);
     assert!(on.gain_db.abs() > 1.0, "a real gain: {}", on.gain_db);
     assert_eq!(on.measured, off.measured);
 }
 
 #[test]
 fn the_written_files_numbers_follow_the_gain() {
-    let dir = Dir(temp_dir("written_numbers"));
-    let mut req = request(&dir.0, &[ExportFormat::Wav32f], RATE);
+    let dir = TestDir::new("export_pipeline_written_numbers");
+    let mut req = request(&dir, &[ExportFormat::Wav32f], RATE);
     req.normalise = Normalise::Peak { ceiling_dbtp: -1.0 };
-    let result = run(&req, &dir.0, &passage_with_a_click());
+    let result = run(&req, &dir, &passage_with_a_click());
     let (m, n) = (result.measured.unwrap(), result.normalised.unwrap());
     assert!((n.true_peak_dbtp + 1.0).abs() < 0.01, "{n:?}");
     assert!((n.lufs - (m.lufs + result.gain_db)).abs() < 1e-9);
@@ -770,9 +730,9 @@ fn the_written_files_numbers_follow_the_gain() {
 
 #[test]
 fn max_short_term_and_range_match_the_loudness_crate() {
-    let dir = Dir(temp_dir("short_term_and_range"));
+    let dir = TestDir::new("export_pipeline_short_term_and_range");
     let samples = passage_with_a_click();
-    let m = run(&request(&dir.0, &[], RATE), &dir.0, &samples)
+    let m = run(&request(&dir, &[], RATE), &dir, &samples)
         .measured
         .unwrap();
     let mut meter = LoudnessMeter::new(RATE, 2);
@@ -791,8 +751,8 @@ fn max_short_term_and_range_match_the_loudness_crate() {
 
 #[test]
 fn a_silent_master_has_no_positions() {
-    let dir = Dir(temp_dir("silent_positions"));
-    let m = run(&request(&dir.0, &[], RATE), &dir.0, &vec![0.0; 2 * 48_000])
+    let dir = TestDir::new("export_pipeline_silent_positions");
+    let m = run(&request(&dir, &[], RATE), &dir, &vec![0.0; 2 * 48_000])
         .measured
         .unwrap();
     assert_eq!((m.true_peak_frame, m.loudest_window_frame), (None, None));
@@ -800,14 +760,14 @@ fn a_silent_master_has_no_positions() {
 
 #[test]
 fn the_progress_total_counts_the_measurement_read() {
-    let dir = Dir(temp_dir("progress_total"));
+    let dir = TestDir::new("export_pipeline_progress_total");
     let samples = sine(-12.0, 1000.0, RATE, 48_000);
     let frames = (samples.len() / 2) as u64;
     for (formats, reads) in [(&[][..], 1), (&[ExportFormat::Wav24][..], 2)] {
         let control = Control::new();
-        let inputs = source_of(&dir.0, &samples).into();
+        let inputs = source_of(&dir, &samples).into();
         run_with(
-            &request(&dir.0, formats, RATE),
+            &request(&dir, formats, RATE),
             &inputs,
             &control,
             sndfile::library(),
@@ -819,35 +779,35 @@ fn the_progress_total_counts_the_measurement_read() {
 
 #[test]
 fn cancel_during_the_measurement_leaves_nothing_behind() {
-    let dir = Dir(temp_dir("cancel_measure"));
+    let dir = TestDir::new("export_pipeline_cancel_measure");
     let samples = sine(-12.0, 1000.0, RATE, 48_000);
     for formats in [&[][..], &[ExportFormat::Wav16][..]] {
         let control = Control::new();
         control.cancel.store(true, Ordering::Relaxed);
-        let inputs = source_of(&dir.0, &samples).into();
+        let inputs = source_of(&dir, &samples).into();
         let result = run_with(
-            &request(&dir.0, formats, RATE),
+            &request(&dir, formats, RATE),
             &inputs,
             &control,
             sndfile::library(),
         );
         assert!(result.cancelled && result.measured.is_none() && result.files.is_empty());
-        let left = std::fs::read_dir(dir.0.join("out")).map_or(0, |d| d.count());
+        let left = std::fs::read_dir(dir.join("out")).map_or(0, |d| d.count());
         assert_eq!(left, 0, "nothing in the output folder");
     }
 }
 
 #[test]
 fn overs_travel_from_the_render_to_the_result() {
-    let dir = Dir(temp_dir("overs_travel"));
-    let mut inputs: ExportInputs = source_of(&dir.0, &sine(-12.0, 1000.0, RATE, 48_000)).into();
+    let dir = TestDir::new("export_pipeline_overs_travel");
+    let mut inputs: ExportInputs = source_of(&dir, &sine(-12.0, 1000.0, RATE, 48_000)).into();
     inputs.overs = Overs {
         frames: 3,
         first_frame: Some(10),
         worst_frame: Some(11),
         worst_peak: 1.5,
     };
-    let result = run_export(&request(&dir.0, &[], RATE), &inputs);
+    let result = run_export(&request(&dir, &[], RATE), &inputs);
     assert_eq!(result.overs, inputs.overs);
     assert!(result.measured_after_clipping());
 }
@@ -856,9 +816,9 @@ fn overs_travel_from_the_render_to_the_result() {
 #[test]
 #[ignore = "timing: cargo test --release five_minute_measurement -- --ignored --nocapture"]
 fn five_minute_measurement_time() {
-    let dir = Dir(temp_dir("five_minutes"));
+    let dir = TestDir::new("export_pipeline_five_minutes");
     let samples = sine(-14.0, 220.0, RATE, 300 * RATE as usize);
-    let source = source_of(&dir.0, &samples);
+    let source = source_of(&dir, &samples);
     let control = Control::new();
     let started = std::time::Instant::now();
     let m = measure(&source, &control).ok().unwrap();

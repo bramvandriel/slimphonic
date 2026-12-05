@@ -11,6 +11,7 @@ use super::*;
 use crate::app_state::Severity;
 use crate::clap_host::fake_plugin::{FakeDiscovery, FakeState, FAKE_PRESET, OTHER_PRESET};
 use std::path::{Path, PathBuf};
+use test_tmp::TestDir;
 
 /// The fake plugin with a state; with `clap.preset-load` when `loads_files`, taking `.fxp`, and
 /// a preset-discovery factory declaring `fxp` (`fake_without_factory` has none).
@@ -571,29 +572,17 @@ fn a_file_chosen_in_load_preset_file_loads_through_the_drop_path_with_one_undo_s
 }
 
 /// A folder of the test's own, removed when it ends.
-struct TempDir(PathBuf);
+struct TempDir(TestDir);
 
 impl TempDir {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "slimphonic_file_drop_{name}_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        Self(TestDir::new(&format!("slimphonic_file_drop_{name}")))
     }
 
     fn file(&self, name: &str, content: &[u8]) -> PathBuf {
         let path = self.0.join(name);
         std::fs::write(&path, content).unwrap();
         path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

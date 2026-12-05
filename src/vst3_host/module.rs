@@ -146,7 +146,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn module_entry_runs_once_per_module() {
-        let tmp = crate::web_catalog::tools_tests::TempDir::new();
+        let tmp = test_tmp::TestDir::new("slim-tools");
         let so = tmp.path().join("fake.so");
         std::fs::write(&so, b"").unwrap();
         let modules = crate::plugin_library::PerLibrary::<Vst3Module>::new();

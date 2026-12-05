@@ -9,13 +9,14 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::app_project_io::missing_plugin_tests::{json, point_plugins_at, state_files, Scratch};
+use crate::app_project_io::missing_plugin_tests::{json, point_plugins_at, state_files};
 use crate::audio::TapPoint;
 use crate::clap_host::test_probe_tests::probe_info;
 use crate::effects::{EffectChain, EffectRole, EffectSlot, SlotInput};
 use crate::parameters::{ParameterId, ParameterOwner};
 use crate::plugin_source::PluginSource;
 use crate::{AnyPluginInfo, EffectChainId, InstrumentKind, RouteTarget, SlimphonicApp};
+use test_tmp::TestDir;
 
 fn bundled(dir: &str, file: &str) -> AnyPluginInfo {
     let path = crate::plugin_library::bundled_clap(dir, file);
@@ -99,7 +100,7 @@ fn fake_slot(state: Arc<crate::clap_host::fake_plugin::FakeState>) -> Arc<Effect
 fn a_midi_chain_slot_and_its_plugin_state_survive_save_and_reopen_and_a_file_without_the_field_loads_an_empty_chain(
 ) {
     crate::settings::with_temp_config_home(|| {
-        let (first, second) = (Scratch::new("midi_chain_a"), Scratch::new("midi_chain_b"));
+        let (first, second) = (TestDir::new("midi_chain_a"), TestDir::new("midi_chain_b"));
         let (mut app, track_id) = app_with_bus();
         let track = handle(&app, track_id);
         app.add_effect_to_chain(&track.midi_effects, &gate());
@@ -201,8 +202,8 @@ fn adding_removing_and_reordering_a_midi_chain_slot_each_undo_and_redo_with_the_
 fn an_unknown_plugin_on_the_midi_chain_loads_as_a_kept_placeholder_and_saves_the_same_state_back() {
     crate::settings::with_temp_config_home(|| {
         let (first, second) = (
-            Scratch::new("midi_missing_a"),
-            Scratch::new("midi_missing_b"),
+            TestDir::new("midi_missing_a"),
+            TestDir::new("midi_missing_b"),
         );
         let (mut app, track_id) = app_with_bus();
         let track = handle(&app, track_id);
@@ -240,7 +241,7 @@ fn an_unknown_plugin_on_the_midi_chain_loads_as_a_kept_placeholder_and_saves_the
 #[test]
 fn a_midi_chain_slots_parameter_is_polled_automatable_and_its_target_survives_save_and_reopen() {
     crate::settings::with_temp_config_home(|| {
-        let dir = Scratch::new("midi_target");
+        let dir = TestDir::new("midi_target");
         let (mut app, track_id) = app_with_bus();
         let track = handle(&app, track_id);
         app.add_effect_to_chain(&track.effects, &delay());

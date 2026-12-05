@@ -1,24 +1,10 @@
 use super::*;
 use crate::automation::{ClipDomain, ClipMode};
 use eframe::egui;
+use test_tmp::TestDir;
 
-/// Removes the project folder, even when an assert fails.
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).ok();
-    }
-}
-
-fn dir(name: &str) -> Dir {
-    let path = std::env::temp_dir().join(format!(
-        "slimphonic_clip_mode_{name}_{}",
-        std::process::id()
-    ));
-    std::fs::remove_dir_all(&path).ok();
-    std::fs::create_dir_all(&path).unwrap();
-    Dir(path)
+fn dir(name: &str) -> TestDir {
+    TestDir::new(&format!("slimphonic_clip_mode_{name}"))
 }
 
 fn new_app() -> SlimphonicApp {
@@ -44,8 +30,8 @@ fn app_with_both() -> (SlimphonicApp, u64, u64) {
     (app, knob, tempo)
 }
 
-fn edited_json(dir: &Dir, edit: impl FnOnce(&mut serde_json::Value)) {
-    crate::project::edit_json(&dir.0, |json| {
+fn edited_json(dir: &TestDir, edit: impl FnOnce(&mut serde_json::Value)) {
+    crate::project::edit_json(dir.path(), |json| {
         edit(json);
     });
 }
@@ -55,12 +41,12 @@ fn domain_and_mode_round_trip_through_the_project_file() {
     crate::settings::with_temp_config_home(|| {
         let dir = dir("round_trip");
         let (mut app, knob, tempo) = app_with_both();
-        app.save_project_as(dir.0.clone(), None).expect("save");
-        let json: serde_json::Value = crate::project::read_json(&dir.0);
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        let json: serde_json::Value = crate::project::read_json(dir.path());
         let lib = json["automation_library"].as_array().unwrap();
         assert!(lib.iter().all(|c| c.get("kind").is_none()));
         let mut reopened = new_app();
-        reopened.open_project(dir.0.clone()).expect("open");
+        reopened.open_project(dir.to_path_buf()).expect("open");
         let shape = |app: &SlimphonicApp, id| {
             app.automation_library
                 .iter()
@@ -85,7 +71,7 @@ fn an_old_clip_without_a_mode_is_reported_once_and_dropped_its_instances_wait_an
     crate::settings::with_temp_config_home(|| {
         let dir = dir("old_clip");
         let (mut app, knob, tempo) = app_with_both();
-        app.save_project_as(dir.0.clone(), None).expect("save");
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
         // The old shape: a `kind` string and neither `domain` nor `mode`.
         edited_json(&dir, |json| {
             for clip in json["automation_library"].as_array_mut().unwrap() {
@@ -99,7 +85,7 @@ fn an_old_clip_without_a_mode_is_reported_once_and_dropped_its_instances_wait_an
         });
         let mut reopened = new_app();
         reopened
-            .open_project(dir.0.clone())
+            .open_project(dir.to_path_buf())
             .expect("the project opens");
         assert!(reopened
             .automation_library
@@ -124,7 +110,7 @@ fn an_unknown_mode_string_is_reported_and_dropped() {
     crate::settings::with_temp_config_home(|| {
         let dir = dir("unknown_mode");
         let (mut app, knob, tempo) = app_with_both();
-        app.save_project_as(dir.0.clone(), None).expect("save");
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
         edited_json(&dir, |json| {
             for clip in json["automation_library"].as_array_mut().unwrap() {
                 if clip["id"] == knob {
@@ -133,7 +119,7 @@ fn an_unknown_mode_string_is_reported_and_dropped() {
             }
         });
         let mut reopened = new_app();
-        reopened.open_project(dir.0.clone()).expect("open");
+        reopened.open_project(dir.to_path_buf()).expect("open");
         assert!(reopened.automation_library.iter().all(|c| c.id != knob));
         assert!(reopened.automation_library.iter().any(|c| c.id == tempo));
         let message = reopened.status.text().unwrap().to_string();

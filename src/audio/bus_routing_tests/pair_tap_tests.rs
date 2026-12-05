@@ -2,9 +2,10 @@
 //! the aligned second input of a Master slot, sample for sample, never fed by an offline render.
 
 use super::reference_tests::{reference_of, same_bits};
-use super::render_tests::{add_track, fake_engine, job, render, song, TempDir};
+use super::render_tests::{add_track, fake_engine, job, render, song};
 use super::*;
 use crate::effects::{Effect, EffectSlot, PairSlice, SpectrumTap, TapLayout};
+use test_tmp::TestDir;
 
 const SONG: u64 = 1;
 const REFERENCE: u64 = 2;
@@ -131,7 +132,7 @@ fn nothing_is_fed_to_the_pair_tap_during_an_export() {
     add_track(&engine, song(), 0.999, false);
     let (slot, tap) = bridge_slot(None);
     engine.master_effects.edit(|chain| chain.push(slot));
-    let dir = TempDir::new("pair-tap-export");
+    let dir = TestDir::new("pair-tap-export");
     render(&mut engine, job(0.5, 3.0, TailMode::Cut, &dir));
     assert_eq!(tap.frames_pushed(), 0, "the export fed the tap");
     let mut slice = PairSlice::default();

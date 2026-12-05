@@ -3,7 +3,8 @@
 //! loses it instead of re-pointing it.
 
 use super::*;
-use crate::app_project_io::missing_plugin_tests::{json, Scratch};
+use crate::app_project_io::missing_plugin_tests::json;
+use test_tmp::TestDir;
 
 use crate::midi_links::ControllerLink;
 use crate::parameters::{ParameterId, ParameterOwner};
@@ -88,7 +89,7 @@ impl Rig {
         driven(&self.app, self.auto)
     }
 
-    fn save(&mut self, scratch: &Scratch) {
+    fn save(&mut self, scratch: &TestDir) {
         self.app
             .save_project_as(scratch.path().to_path_buf(), None)
             .expect("save");
@@ -128,7 +129,7 @@ fn lane_of(app: &SlimphonicApp) -> usize {
         .unwrap()
 }
 
-fn reopen(scratch: &Scratch) -> SlimphonicApp {
+fn reopen(scratch: &TestDir) -> SlimphonicApp {
     let mut app = new_app();
     app.open_project(scratch.path().to_path_buf())
         .expect("open");
@@ -136,7 +137,7 @@ fn reopen(scratch: &Scratch) -> SlimphonicApp {
 }
 
 /// Edits the saved song in place.
-fn edit_json(scratch: &Scratch, edit: impl FnOnce(&mut serde_json::Value)) {
+fn edit_json(scratch: &TestDir, edit: impl FnOnce(&mut serde_json::Value)) {
     crate::project::edit_json(scratch.path(), edit);
 }
 
@@ -172,7 +173,7 @@ fn reordering_effects_keeps_a_lane_on_its_parameter_also_after_save_and_reopen()
             control.max()
         );
 
-        let scratch = Scratch::new("a3_reorder");
+        let scratch = TestDir::new("a3_reorder");
         r.save(&scratch);
         let reopened = reopen(&scratch);
         let auto = lane_of(&reopened);
@@ -233,7 +234,7 @@ fn a_saved_instrument_target_whose_plugin_changed_waits_and_never_drives_the_new
             ParameterOwner::Instrument(id),
             0,
         )]);
-        let scratch = Scratch::new("a3_instrument");
+        let scratch = TestDir::new("a3_instrument");
         r.save(&scratch);
         let (sampler, synth) = (r.sampler, r.synth);
         // The file now says the Sampler's track holds the Triadic Synth.
@@ -248,7 +249,7 @@ fn a_saved_instrument_target_whose_plugin_changed_waits_and_never_drives_the_new
         let auto = lane_of(&app);
         assert_eq!(waiting(&app, auto), 1, "kept, driving nothing");
         // And it is written back as it was, still naming the Sampler.
-        let again = Scratch::new("a3_instrument_again");
+        let again = TestDir::new("a3_instrument_again");
         app.save_project_as(again.path().to_path_buf(), None)
             .unwrap();
         let (first, second) = (json(scratch.path()), json(again.path()));
@@ -321,7 +322,7 @@ fn a_waiting_target_survives_edits_of_the_others_can_be_removed_and_a_save_and_a
         for _ in 0..3 {
             r.app.redo();
         }
-        let scratch = Scratch::new("a3_waiting");
+        let scratch = TestDir::new("a3_waiting");
         r.save(&scratch);
         let reopened = reopen(&scratch);
         assert_eq!(waiting(&reopened, lane_of(&reopened)), 1);
@@ -409,7 +410,7 @@ fn a_saved_target_whose_parameter_id_is_gone_waits_and_the_rest_stay() {
         let mut r = rig();
         let keep = r.gate_stable_id(3);
         r.aim_lane_at(vec![r.gate_target(GATE_CONTROL), r.gate_target(3)]);
-        let scratch = Scratch::new("a3_gone");
+        let scratch = TestDir::new("a3_gone");
         r.save(&scratch);
         let auto = r.auto;
         edit_json(&scratch, |j| {
@@ -437,7 +438,7 @@ fn strip_controls_are_saved_by_name_and_survive_a_track_reorder() {
         r.app.reorder_tracks(&order);
         assert_eq!(r.app.tracks[lane_of(&r.app)].automation_targets.len(), 2);
 
-        let scratch = Scratch::new("a3_strip");
+        let scratch = TestDir::new("a3_strip");
         r.save(&scratch);
         let saved = json(scratch.path());
         let mut names: Vec<String> = saved["tracks"]
@@ -477,7 +478,7 @@ fn a_controller_link_follows_its_parameter_and_waits_when_its_plugin_is_replaced
         assert_eq!(control.stable_id, Some(want));
 
         // The file now says the Gate's slot holds the Delay (same slot id, other plugin).
-        let scratch = Scratch::new("a3_link");
+        let scratch = TestDir::new("a3_link");
         r.save(&scratch);
         let bus = r.bus;
         edit_json(&scratch, |j| {
@@ -513,7 +514,7 @@ fn a_link_lost_in_the_session_is_kept_inactive_and_saved_like_one_lost_at_load()
         r.app.undo();
         assert!(r.app.links[0].active, "undo revives it");
         r.app.redo();
-        let scratch = Scratch::new("a3_link_session");
+        let scratch = TestDir::new("a3_link_session");
         r.save(&scratch);
         assert_eq!(json(scratch.path())["links"].as_array().unwrap().len(), 1);
         let app = reopen(&scratch);
@@ -654,7 +655,7 @@ fn the_file_has_no_position_based_fields_and_an_older_form_fails_to_load() {
         let mut r = rig();
         r.aim_lane_at(vec![r.gate_target(GATE_CONTROL)]);
         r.app.add_link(link(&r.app, r.gate_target(GATE_CONTROL)));
-        let scratch = Scratch::new("a3_shape");
+        let scratch = TestDir::new("a3_shape");
         r.save(&scratch);
         let saved = json(scratch.path());
         let text = saved.to_string();
@@ -790,14 +791,14 @@ fn a_target_of_a_track_that_never_arrived_reads_waiting() {
 fn an_unresolved_target_survives_open_and_save_untouched() {
     crate::settings::with_temp_config_home(|| {
         let (mut r, _, _) = rig_with_the_bus_deleted();
-        let (first, second) = (Scratch::new("b6b3_first"), Scratch::new("b6b3_second"));
+        let (first, second) = (TestDir::new("b6b3_first"), TestDir::new("b6b3_second"));
         r.save(&first);
         let mut app = reopen(&first);
         let auto = lane_of(&app);
         assert_eq!(waiting(&app, auto), 1, "kept on open");
         app.save_project_as(second.path().to_path_buf(), None)
             .unwrap();
-        let lane = |dir: &Scratch| json(dir.path())["tracks"][auto]["automation_targets"].clone();
+        let lane = |dir: &TestDir| json(dir.path())["tracks"][auto]["automation_targets"].clone();
         assert_eq!(lane(&first), lane(&second));
         assert_eq!(lane(&first).as_array().map(Vec::len), Some(1));
     });

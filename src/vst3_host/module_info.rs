@@ -312,7 +312,7 @@ mod tests {
     /// none at all `None`.
     #[test]
     fn a_bundles_moduleinfo_is_read_from_disk() {
-        let tmp = crate::web_catalog::tools_tests::TempDir::new();
+        let tmp = test_tmp::TestDir::new("slim-tools");
         let bundle = tmp.path().join("X.vst3");
         let so = bundle.join("Contents/x86_64-linux/X.so");
         assert!(plugins_in_bundle(&bundle, &so).unwrap().is_none());

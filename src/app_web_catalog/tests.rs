@@ -10,8 +10,8 @@ use crate::web_catalog::install::{InstallError, Record};
 use crate::web_catalog::install_tests::{names_in, Rig};
 use crate::web_catalog::probe::Quarantine;
 use crate::web_catalog::tools::Tool;
-use crate::web_catalog::tools_tests::TempDir;
 use crate::web_catalog::worker::{Reply, Request, WebCatalogWorker, STOPPED_UNEXPECTEDLY};
+use test_tmp::TestDir;
 
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -165,7 +165,7 @@ fn the_uninstall_message_names_what_was_kept() {
 #[test]
 fn cancelling_a_download_places_nothing() {
     settings::with_temp_config_home(|| {
-        let pid_dir = TempDir::new();
+        let pid_dir = TestDir::new("slim-tools");
         let pid_file = pid_dir.path().join("curl.pid");
         let rig = hanging_rig(pid_file.clone());
         let mut app = app_for(rig.catalog(|_| {}), rig.env());
@@ -255,7 +255,7 @@ fn the_catalogue_worker_that_died_is_restarted_on_the_next_request() {
 
 #[test]
 fn dropping_the_worker_mid_download_kills_curl_quickly() {
-    let pid_dir = TempDir::new();
+    let pid_dir = TestDir::new("slim-tools");
     let pid_file = pid_dir.path().join("curl.pid");
     let rig = hanging_rig(pid_file.clone());
     let catalog = rig.catalog(|_| {});
@@ -488,7 +488,7 @@ fn a_quarantined_file_that_probes_clean_is_released_and_rescanned() {
 #[test]
 fn a_file_that_still_crashes_stays_quarantined_with_its_reason() {
     settings::with_temp_config_home(|| {
-        let dir = TempDir::new();
+        let dir = TestDir::new("slim-tools");
         let junk = dir.path().join("Junk.clap");
         std::fs::write(&junk, b"not a library").unwrap();
         let mut app = app_with_a_quarantined(&junk);
@@ -1034,7 +1034,7 @@ fn a_smoke_run_arms_no_quarantine() {
 /// The app's scan with a quarantine leaves no marker once it is done.
 #[test]
 fn a_finished_scan_leaves_no_marker() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let q = Quarantine::new(dir.path().join("quarantine"));
     let delay = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
     let web = WebCatalog::with_parts(
@@ -1058,8 +1058,8 @@ mod catalogue_refresh {
     use crate::web_catalog::refresh_tests::{bytes, fake, served, source, Serve};
 
     /// An app on the embedded catalogue whose refresh reads from `fakes`, after one check.
-    fn checked(manifest: Serve, signature: Serve) -> (SlimphonicApp, TempDir) {
-        let dir = TempDir::new();
+    fn checked(manifest: Serve, signature: Serve) -> (SlimphonicApp, TestDir) {
+        let dir = TestDir::new("slim-tools");
         let fakes = fake(manifest, signature);
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         app.status.clear();
@@ -1120,8 +1120,8 @@ mod catalogue_refresh {
 /// A fake install folder with `Fake.clap` directly in it, a `~/.u-he` stand-in beside it, and a
 /// catalogue knowing "fake".
 struct AdoptRig {
-    dir: TempDir,
-    data: TempDir,
+    dir: TestDir,
+    data: TestDir,
     catalog: Validated<Catalog>,
     id: String,
 }
@@ -1132,7 +1132,7 @@ impl AdoptRig {
     }
 
     fn with_catalog(edit: impl FnOnce(&mut serde_json::Value)) -> Self {
-        let dir = TempDir::new();
+        let dir = TestDir::new("slim-tools");
         std::fs::write(dir.path().join("Fake.clap"), b"x").unwrap();
         let catalog = Rig::with_plugin().catalog(edit);
         let id = catalog
@@ -1146,7 +1146,7 @@ impl AdoptRig {
             .clone();
         AdoptRig {
             dir,
-            data: TempDir::new(),
+            data: TestDir::new("slim-tools"),
             catalog,
             id,
         }
@@ -1217,7 +1217,7 @@ fn a_plugin_directly_in_the_install_folder_gets_a_record_with_its_scanned_versio
 #[test]
 fn a_plugin_in_another_folder_or_a_subfolder_is_not_adopted() {
     let rig = AdoptRig::new();
-    let other = TempDir::new();
+    let other = TestDir::new("slim-tools");
     std::fs::write(other.path().join("Fake.clap"), b"x").unwrap();
     assert!(rig
         .adopt(other.path().join("Fake.clap"), &[], None)
@@ -1253,7 +1253,7 @@ fn a_library_in_a_plain_subfolder_is_not_adopted() {
 #[test]
 fn a_bundle_linked_in_from_elsewhere_is_not_adopted() {
     let rig = AdoptRig::new();
-    let elsewhere = TempDir::new();
+    let elsewhere = TestDir::new("slim-tools");
     let real = elsewhere.path().join("Real.clap").join("Contents");
     std::fs::create_dir_all(&real).unwrap();
     std::fs::write(real.join("Fake.clap"), b"x").unwrap();
@@ -1294,7 +1294,7 @@ fn a_link_only_entry_is_never_adopted() {
     let catalog = crate::web_catalog::manifest::Catalog::embedded(&mut Default::default());
     let vital = catalog.entry("vital").unwrap();
     let id = vital.formats.clap.as_ref().unwrap().plugin_ids[0].clone();
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     std::fs::write(dir.path().join("Vital.clap"), b"x").unwrap();
     let scanned: HashMap<String, PathBuf> = [(id, dir.path().join("Vital.clap"))].into();
     let targets = InstallFolders {

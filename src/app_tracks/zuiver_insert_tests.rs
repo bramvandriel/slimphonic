@@ -4,26 +4,8 @@
 use crate::computer_keyboard::KeyboardScale;
 use crate::effects::{find_control, EffectSlot};
 use crate::{AnyPluginInfo, EffectChainId, InstrumentKind, SlimphonicApp};
-use std::path::PathBuf;
 use std::sync::Arc;
-
-/// A temp project folder, removed on drop.
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new(name: &str) -> Dir {
-        let dir = std::env::temp_dir().join(format!("slim_zuiver_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Dir(dir)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use test_tmp::TestDir;
 
 fn zuiver() -> AnyPluginInfo {
     let path = crate::plugin_library::bundled_clap("slimphonic_zuiver", "zuiver.clap");
@@ -161,7 +143,7 @@ fn pasting_or_duplicating_zuiver_keeps_its_own_notes() {
 #[test]
 fn loading_a_project_keeps_the_saved_notes() {
     crate::settings::with_temp_config_home(|| {
-        let dir = Dir::new("project");
+        let dir = TestDir::new("project");
         let (mut app, idx) = app_in((0, KeyboardScale::Major));
         let slot = insert(&mut app, idx);
         let own = mask(&[1, 3, 6, 8, 10]);
@@ -169,9 +151,9 @@ fn loading_a_project_keeps_the_saved_notes() {
             .unwrap()
             .value
             .set(own as f32);
-        app.save_project_as(dir.0.clone(), None).expect("saves");
+        app.save_project_as(dir.to_path_buf(), None).expect("saves");
         app.key = (2, KeyboardScale::NaturalMinor);
-        app.open_project(dir.0.clone()).expect("reopens");
+        app.open_project(dir.to_path_buf()).expect("reopens");
         let reopened = app.tracks[0].track.effects.snapshot()[0].clone();
         assert_eq!(notes(&reopened), own);
     });

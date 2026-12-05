@@ -4,6 +4,7 @@
 
 use super::{in_temp_settings, rig, Rig};
 use crate::midi_sync::phase_lock::wrap_phase;
+use test_tmp::TestDir;
 
 mod launch;
 mod start_stop;
@@ -303,14 +304,7 @@ fn an_export_releases_the_lock_and_posts_no_align() {
         sim.run_secs(1.0);
         let seq = sim.r.app.link.align_seq;
         sim.r.app.tempo_row.follow_trim = 1e-3;
-        let scratch = std::env::temp_dir().join(format!("slim_link_lock_{}", std::process::id()));
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                std::fs::remove_dir_all(&self.0).ok();
-            }
-        }
-        let _cleanup = Cleanup(scratch.clone());
+        let scratch = TestDir::new("slim_link_lock");
         let progress = sim
             .r
             .app

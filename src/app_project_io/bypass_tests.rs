@@ -3,8 +3,9 @@
 //! value also travels inside the plugin's saved state), Master's chain, and
 //! a just-opened project with bypassed slots reading as saved.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
+use test_tmp::TestDir;
 
 use eframe::egui;
 
@@ -12,11 +13,8 @@ use crate::audio_backend::fake::FakeBackend;
 use crate::clap_host::test_probe_tests::probe_info;
 use crate::{AnyPluginInfo, InstrumentKind, SlimphonicApp};
 
-fn empty_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("slimphonic_bypass_{name}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn empty_dir(name: &str) -> TestDir {
+    TestDir::new(&format!("slimphonic_bypass_{name}"))
 }
 
 fn bundled(dir: &str, file: &str) -> AnyPluginInfo {
@@ -91,7 +89,6 @@ fn a_dry_bypassed_slot_saves_and_loads() {
         );
         assert_eq!(bypass_states(&reopened, 0), [(true, true), (false, false)]);
         assert!(!reopened.has_unsaved_work(), "an opened project is saved");
-        let _ = std::fs::remove_dir_all(&dir);
     });
 }
 
@@ -124,7 +121,6 @@ fn an_own_bypass_param_slot_saves_and_loads() {
         assert_eq!(plugin_side_bypass(&slots[0]), 1.0, "the state agrees");
         assert_eq!(plugin_side_bypass(&slots[1]), 0.0);
         assert!(!reopened.has_unsaved_work(), "an opened project is saved");
-        let _ = std::fs::remove_dir_all(&dir);
     });
 }
 
@@ -139,7 +135,7 @@ fn the_saved_flag_is_applied_after_the_plugin_state() {
         let chain = app.tracks[idx].track.clone();
         app.add_effect_to_chain(&chain.effects, &probe());
         let dir = empty_dir("flag_after_state");
-        app.save_project_as(dir.clone(), None).expect("save");
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
         // The state says off; flip only the flag in the file.
         let text = crate::project::read_text(&dir);
         assert_eq!(text.matches("\"bypassed\": false").count(), 1, "{text}");
@@ -150,13 +146,12 @@ fn the_saved_flag_is_applied_after_the_plugin_state() {
         );
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
-        reopened.open_project(dir.clone()).expect("open");
+        reopened.open_project(dir.to_path_buf()).expect("open");
         let slot = reopened.tracks[0].track.effects.snapshot()[0].clone();
         assert!(slot.is_bypassed() && !slot.passes_dry());
         // Delivered to the plugin the way a save does it.
         assert!(slot.save_state(None).is_some());
         assert_eq!(plugin_side_bypass(&slot), 1.0, "the plugin got the flag");
-        let _ = std::fs::remove_dir_all(&dir);
     });
 }
 
@@ -183,7 +178,6 @@ fn master_chain_bypass_saves_and_loads() {
             .collect();
         assert_eq!(states, [(true, true), (true, false), (false, false)]);
         assert!(!reopened.has_unsaved_work(), "an opened project is saved");
-        let _ = std::fs::remove_dir_all(&dir);
     });
 }
 

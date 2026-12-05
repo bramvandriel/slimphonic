@@ -6,25 +6,7 @@ use crate::app_bus_hardware::{BusHardware, HardwareKind, PortPick, Signal};
 use crate::midi::DeviceId;
 use crate::InstrumentKind;
 use eframe::egui;
-
-/// Removes its directory when the test ends, whether it passed or not.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("slimphonic_bus_hw_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use test_tmp::TestDir;
 
 fn app_with_hardware_bus(hardware: BusHardware) -> SlimphonicApp {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -34,12 +16,12 @@ fn app_with_hardware_bus(hardware: BusHardware) -> SlimphonicApp {
     app
 }
 
-fn saved_and_reloaded(app: &mut SlimphonicApp, dir: &TempDir) -> SlimphonicApp {
-    app.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
+fn saved_and_reloaded(app: &mut SlimphonicApp, dir: &TestDir) -> SlimphonicApp {
+    app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
     app.save_project(crate::app_state::SaveTier::Manual)
         .expect("save");
     let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
-    reloaded.open_project(dir.0.clone()).expect("opens");
+    reloaded.open_project(dir.to_path_buf()).expect("opens");
     reloaded
 }
 
@@ -53,7 +35,7 @@ fn a_midi_track_round_trips_by_its_own_kind_tag() {
 #[test]
 fn kind_and_port_round_trip_through_the_project_file() {
     crate::settings::with_temp_config_home(|| {
-        let dir = TempDir::new("round_trip");
+        let dir = TestDir::new("round_trip");
         let midi = BusHardware {
             kind: HardwareKind::Output,
             signal: Signal::Midi,
@@ -88,7 +70,7 @@ fn kind_and_port_round_trip_through_the_project_file() {
 #[test]
 fn a_missing_port_loads_with_a_warning() {
     crate::settings::with_temp_config_home(|| {
-        let dir = TempDir::new("missing");
+        let dir = TestDir::new("missing");
         let gone = PortPick::Audio {
             device: "Unplugged Card".into(),
             ports: vec!["out_1".into()],
@@ -114,17 +96,20 @@ fn a_missing_port_loads_with_a_warning() {
 #[test]
 fn hardware_on_a_non_bus_is_dropped_with_a_warning() {
     crate::settings::with_temp_config_home(|| {
-        let dir = TempDir::new("non_bus");
+        let dir = TestDir::new("non_bus");
         let mut app = app_with_hardware_bus(BusHardware::new(HardwareKind::Output));
-        app.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
+        app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let mut file = project::read(&dir.0).expect("read back");
+        let mut file = project::read(dir.path()).expect("read back");
         file.tracks[0].kind = "recording".to_string();
-        project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).expect("write back");
+        project::write(dir.path(), &file, crate::platform::fs::Durability::Synced)
+            .expect("write back");
 
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
-        reloaded.open_project(dir.0.clone()).expect("opens anyway");
+        reloaded
+            .open_project(dir.to_path_buf())
+            .expect("opens anyway");
         assert!(reloaded.tracks[0].hardware().is_none());
         let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("not a Bus"), "{msg}");
@@ -148,7 +133,7 @@ fn roped_pair() -> SlimphonicApp {
 #[test]
 fn the_pair_and_its_latency_round_trip() {
     crate::settings::with_temp_config_home(|| {
-        let dir = TempDir::new("pair");
+        let dir = TestDir::new("pair");
         let mut app = roped_pair();
         let reloaded = saved_and_reloaded(&mut app, &dir);
         let (out, input) = (&reloaded.tracks[0], &reloaded.tracks[1]);
@@ -164,13 +149,15 @@ fn the_pair_and_its_latency_round_trip() {
 #[test]
 fn a_hardware_rope_to_a_missing_bus_survives_open_and_save_untouched() {
     crate::settings::with_temp_config_home(|| {
-        let dir = TempDir::new("missing_rope");
+        let dir = TestDir::new("missing_rope");
         let mut app = roped_pair();
         hand_edited(&mut app, &dir, |file| {
             file.tracks[1].returns_from = Some(9999);
         });
         let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
-        reloaded.open_project(dir.0.clone()).expect("opens anyway");
+        reloaded
+            .open_project(dir.to_path_buf())
+            .expect("opens anyway");
         let input = reloaded.tracks[1].id;
         assert_eq!(reloaded.tracks[1].returns_from, Some(9999), "kept");
         assert_eq!(reloaded.tracks[1].latency_base_frames, 480);
@@ -186,34 +173,36 @@ fn a_hardware_rope_to_a_missing_bus_survives_open_and_save_untouched() {
         reloaded
             .save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let file = project::read(&dir.0).expect("read back");
+        let file = project::read(dir.path()).expect("read back");
         assert_eq!(file.tracks[1].returns_from, Some(9999));
     });
 }
 
 fn hand_edited(
     app: &mut SlimphonicApp,
-    dir: &TempDir,
+    dir: &TestDir,
     edit: impl FnOnce(&mut project::ProjectFile),
 ) {
-    app.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
+    app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
     app.save_project(crate::app_state::SaveTier::Manual)
         .expect("save");
-    let mut file = project::read(&dir.0).expect("read back");
+    let mut file = project::read(dir.path()).expect("read back");
     edit(&mut file);
-    project::write(&dir.0, &file, crate::platform::fs::Durability::Synced).expect("write back");
+    project::write(dir.path(), &file, crate::platform::fs::Durability::Synced).expect("write back");
 }
 
-fn reopened(dir: &TempDir) -> SlimphonicApp {
+fn reopened(dir: &TestDir) -> SlimphonicApp {
     let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
-    reloaded.open_project(dir.0.clone()).expect("opens anyway");
+    reloaded
+        .open_project(dir.to_path_buf())
+        .expect("opens anyway");
     reloaded
 }
 
 #[test]
 fn a_cable_that_closes_a_loop_with_a_loaded_rope_is_cut_and_the_rope_stays_in_effect() {
     crate::settings::with_temp_config_home(|| {
-        let dir = TempDir::new("rope_loop");
+        let dir = TestDir::new("rope_loop");
         let mut app = roped_pair();
         let out_id = app.tracks[0].id;
         hand_edited(&mut app, &dir, |file| {
@@ -253,7 +242,7 @@ fn a_cable_that_closes_a_loop_with_a_loaded_rope_is_cut_and_the_rope_stays_in_ef
 #[test]
 fn ropes_into_a_loaded_input_bus_are_dropped_with_a_line() {
     crate::settings::with_temp_config_home(|| {
-        let dir = TempDir::new("foreign_rope");
+        let dir = TestDir::new("foreign_rope");
         let mut app = roped_pair();
         let track = app.add_track(InstrumentKind::Sample);
         let (track_id, in_id) = (app.tracks[track].id, app.tracks[1].id);
@@ -286,7 +275,7 @@ fn ropes_into_a_loaded_input_bus_are_dropped_with_a_line() {
 #[test]
 fn an_output_bus_with_effects_loads_without_them_and_says_so() {
     crate::settings::with_temp_config_home(|| {
-        let dir = TempDir::new("output_effects");
+        let dir = TestDir::new("output_effects");
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let bus = app.add_track(InstrumentKind::Bus);
         app.tracks[bus].name = "Monitors".to_string();
@@ -312,7 +301,7 @@ fn an_output_bus_with_effects_loads_without_them_and_says_so() {
 #[test]
 fn a_send_track_survives_save_and_reload() {
     crate::settings::with_temp_config_home(|| {
-        let dir = TempDir::new("send_track");
+        let dir = TestDir::new("send_track");
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let bus = app.add_track(InstrumentKind::Bus);
         let bus = app.tracks[bus].id;
@@ -354,7 +343,7 @@ fn a_send_track_survives_save_and_reload() {
 #[test]
 fn a_linked_track_under_a_plain_bus_is_unlinked_on_load_with_a_line() {
     crate::settings::with_temp_config_home(|| {
-        let dir = TempDir::new("plain_bus_child");
+        let dir = TestDir::new("plain_bus_child");
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let bus = app.add_track(InstrumentKind::Bus);
         let bus = app.tracks[bus].id;
@@ -380,7 +369,7 @@ fn a_linked_track_under_a_plain_bus_is_unlinked_on_load_with_a_line() {
 #[test]
 fn a_stale_child_is_unlinked_on_load_with_a_line_and_lanes_are_left_alone() {
     crate::settings::with_temp_config_home(|| {
-        let dir = TempDir::new("stale_child");
+        let dir = TestDir::new("stale_child");
         let mut app = app_with_hardware_bus(BusHardware::new(HardwareKind::Output));
         let bus = app.tracks[0].id;
         let child = app.add_empty_instrument_track();
@@ -430,7 +419,7 @@ fn open_midi_port(app: &mut SlimphonicApp, bus: u64) {
 
 /// A saved song with an Audio Output Bus and a MIDI Output Bus, both published to the engine:
 /// `(app, audio bus id, MIDI bus id)`.
-fn app_with_both_output_buses(dir: &TempDir) -> (SlimphonicApp, u64, u64) {
+fn app_with_both_output_buses(dir: &TestDir) -> (SlimphonicApp, u64, u64) {
     use crate::ui::bus_window::BusAction;
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     let mut output_bus = |signal, port| {
@@ -457,7 +446,7 @@ fn app_with_both_output_buses(dir: &TempDir) -> (SlimphonicApp, u64, u64) {
     );
     open_midi_port(&mut app, midi);
     app.publish_hardware();
-    app.save.home = crate::app_state::ProjectHome::Saved(dir.0.clone());
+    app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
     app.save_project(crate::app_state::SaveTier::Manual)
         .expect("save");
     (app, audio, midi)
@@ -485,9 +474,9 @@ fn assert_buses_reach_the_engine(app: &SlimphonicApp, audio: u64, midi: u64, whe
 #[test]
 fn reopening_the_same_song_publishes_its_hardware_buses_to_the_new_tracks() {
     crate::settings::with_temp_config_home(|| {
-        let dir = TempDir::new("reopen_publish");
+        let dir = TestDir::new("reopen_publish");
         let (mut app, audio, midi) = app_with_both_output_buses(&dir);
-        app.open_project(dir.0.clone()).expect("opens");
+        app.open_project(dir.to_path_buf()).expect("opens");
         open_midi_port(&mut app, midi);
         app.sync_hardware_buses();
         assert_buses_reach_the_engine(&app, audio, midi, "after reopening");
@@ -497,7 +486,7 @@ fn reopening_the_same_song_publishes_its_hardware_buses_to_the_new_tracks() {
 #[test]
 fn reverting_publishes_the_hardware_buses_to_the_new_tracks() {
     crate::settings::with_temp_config_home(|| {
-        let dir = TempDir::new("revert_publish");
+        let dir = TestDir::new("revert_publish");
         let (mut app, audio, midi) = app_with_both_output_buses(&dir);
         let version = app.list_versions().remove(0);
         app.revert_to(&version).expect("reverts");

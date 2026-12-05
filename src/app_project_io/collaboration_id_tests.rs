@@ -5,27 +5,7 @@
 use super::*;
 use crate::{AnyPluginInfo, InstrumentKind};
 use eframe::egui;
-
-/// A project folder removed when the test ends, passing or not.
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "slimphonic_collab_ids_{name}_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use test_tmp::TestDir;
 
 fn new_app() -> SlimphonicApp {
     SlimphonicApp::new(egui::Context::default(), None, None)
@@ -71,18 +51,18 @@ fn state_files(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-fn save(app: &mut SlimphonicApp, dir: &Dir) {
-    app.save_project_as(dir.0.clone(), None).expect("save");
+fn save(app: &mut SlimphonicApp, dir: &TestDir) {
+    app.save_project_as(dir.to_path_buf(), None).expect("save");
 }
 
-fn open_in(app: &mut SlimphonicApp, dir: &Dir) {
-    app.open_project(dir.0.clone()).expect("open");
+fn open_in(app: &mut SlimphonicApp, dir: &TestDir) {
+    app.open_project(dir.to_path_buf()).expect("open");
 }
 
 #[test]
 fn two_sessions_opening_one_project_make_ids_that_differ_from_each_other_and_the_loaded_ones() {
     crate::settings::with_temp_config_home(|| {
-        let dir = Dir::new("two_sessions");
+        let dir = TestDir::new("two_sessions");
         let mut first = project_with_one_of_each();
         save(&mut first, &dir);
         let loaded = all_ids(&first);
@@ -117,24 +97,24 @@ fn two_sessions_opening_one_project_make_ids_that_differ_from_each_other_and_the
 #[test]
 fn reopening_a_project_in_a_running_session_keeps_every_id_and_state_file_name() {
     crate::settings::with_temp_config_home(|| {
-        let dir = Dir::new("reopen");
+        let dir = TestDir::new("reopen");
         let mut app = project_with_one_of_each();
         save(&mut app, &dir);
         let ids = all_ids(&app);
-        let files = state_files(&dir.0);
+        let files = state_files(dir.path());
         assert!(!files.is_empty(), "{files:?}");
 
         open_in(&mut app, &dir);
         assert_eq!(all_ids(&app), ids);
         save(&mut app, &dir);
-        assert_eq!(state_files(&dir.0), files);
+        assert_eq!(state_files(dir.path()), files);
     });
 }
 
 #[test]
 fn placement_and_effect_slot_ids_survive_a_save_and_reopen() {
     crate::settings::with_temp_config_home(|| {
-        let dir = Dir::new("save_reopen");
+        let dir = TestDir::new("save_reopen");
         let mut app = project_with_one_of_each();
         save(&mut app, &dir);
         let mut other = new_app();
@@ -144,7 +124,7 @@ fn placement_and_effect_slot_ids_survive_a_save_and_reopen() {
 }
 
 /// `project.json` as an older Slimphonic wrote it: no `id` on placements or effect slots.
-fn strip_placement_and_slot_ids(dir: &Dir) {
+fn strip_placement_and_slot_ids(dir: &TestDir) {
     fn strip(v: &mut serde_json::Value) {
         match v {
             serde_json::Value::Object(map) => {
@@ -163,7 +143,7 @@ fn strip_placement_and_slot_ids(dir: &Dir) {
             _ => {}
         }
     }
-    crate::project::edit_json(&dir.0, |value| {
+    crate::project::edit_json(dir.path(), |value| {
         strip(value);
     });
 }
@@ -171,12 +151,12 @@ fn strip_placement_and_slot_ids(dir: &Dir) {
 #[test]
 fn a_project_saved_before_placement_and_slot_ids_loads_clean_and_gets_them_at_the_next_save() {
     crate::settings::with_temp_config_home(|| {
-        let dir = Dir::new("old_file");
+        let dir = TestDir::new("old_file");
         let mut app = project_with_one_of_each();
         save(&mut app, &dir);
-        let before_states = state_files(&dir.0);
+        let before_states = state_files(dir.path());
         strip_placement_and_slot_ids(&dir);
-        let before = project::read(&dir.0).expect("read");
+        let before = project::read(dir.path()).expect("read");
         assert!(before.tracks[0].effects[0].id.is_none());
         assert!(before.tracks[0].midi_instances[0].id.is_none());
 
@@ -192,14 +172,14 @@ fn a_project_saved_before_placement_and_slot_ids_loads_clean_and_gets_them_at_th
         );
 
         save(&mut old, &dir);
-        let file = project::read(&dir.0).expect("read back");
+        let file = project::read(dir.path()).expect("read back");
         assert_eq!(file.tracks[0].effects[0].id, Some(slot.id));
         assert_eq!(
             file.tracks[0].midi_instances[0].id,
             Some(old.tracks[0].midi_instances[0].id)
         );
         assert_eq!(
-            state_files(&dir.0),
+            state_files(dir.path()),
             before_states,
             "the same files, none left over"
         );
@@ -209,12 +189,12 @@ fn a_project_saved_before_placement_and_slot_ids_loads_clean_and_gets_them_at_th
 #[test]
 fn a_track_folder_holding_another_tracks_id_loads_with_one_warning_and_no_second_track() {
     crate::settings::with_temp_config_home(|| {
-        let dir = Dir::new("duplicate");
+        let dir = TestDir::new("duplicate");
         let mut app = new_app();
         app.add_track(InstrumentKind::Bus);
         app.add_track(InstrumentKind::Bus);
         save(&mut app, &dir);
-        crate::project::copy_one_track_folder_over_another(&dir.0);
+        crate::project::copy_one_track_folder_over_another(dir.path());
 
         let mut reopened = new_app();
         open_in(&mut reopened, &dir);
@@ -290,14 +270,14 @@ fn a_new_track_midi_clip_and_automation_clip_get_small_human_numbers_not_their_i
 #[test]
 fn new_open_and_revert_refuse_while_a_take_records_so_it_is_never_placed_on_the_next_song() {
     crate::settings::with_temp_config_home(|| {
-        let dir = Dir::new("recording_blocks");
+        let dir = TestDir::new("recording_blocks");
         let mut app = project_with_one_of_each();
         save(&mut app, &dir);
         let ids = all_ids(&app);
         app.recording = true;
 
         assert_eq!(
-            app.open_project(dir.0.clone()),
+            app.open_project(dir.to_path_buf()),
             Err("Stop recording first.".to_string())
         );
         let version = app.list_versions().remove(0);

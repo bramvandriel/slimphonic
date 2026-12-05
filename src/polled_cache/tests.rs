@@ -1,23 +1,5 @@
 use super::*;
-
-/// A scratch folder removed on drop, even when an assert fails.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("slimphonic_polled_{name}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use test_tmp::TestDir;
 
 fn read_text(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
@@ -25,8 +7,8 @@ fn read_text(path: &Path) -> String {
 
 #[test]
 fn the_polled_cache_stats_only_what_was_used() {
-    let dir = Scratch::new("used");
-    let (used, idle) = (dir.0.join("used.txt"), dir.0.join("idle.txt"));
+    let dir = TestDir::new("used");
+    let (used, idle) = (dir.join("used.txt"), dir.join("idle.txt"));
     std::fs::write(&used, "a").unwrap();
     std::fs::write(&idle, "a").unwrap();
     let mut cache = PolledCache::default();
@@ -50,8 +32,8 @@ fn the_polled_cache_stats_only_what_was_used() {
 
 #[test]
 fn a_cached_value_is_read_once_until_invalidated_or_its_file_changes() {
-    let dir = Scratch::new("once");
-    let file = dir.0.join("f.txt");
+    let dir = TestDir::new("once");
+    let file = dir.join("f.txt");
     std::fs::write(&file, "one").unwrap();
     let mut cache = PolledCache::default();
     let mut reads = 0;
@@ -62,7 +44,7 @@ fn a_cached_value_is_read_once_until_invalidated_or_its_file_changes() {
         });
     }
     assert_eq!(reads, 1);
-    cache.invalidate(&dir.0);
+    cache.invalidate(dir.path());
     cache.get_or_load(&file, || {
         reads += 1;
         read_text(&file)
@@ -72,11 +54,11 @@ fn a_cached_value_is_read_once_until_invalidated_or_its_file_changes() {
 
 #[test]
 fn a_value_built_from_several_files_is_read_again_when_any_changes() {
-    let dir = Scratch::new("several");
-    let (a, b) = (dir.0.join("a.txt"), dir.0.join("b.txt"));
+    let dir = TestDir::new("several");
+    let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
     std::fs::write(&a, "1").unwrap();
     std::fs::write(&b, "1").unwrap();
-    let key = dir.0.join("both");
+    let key = dir.join("both");
     let watch = || vec![a.clone(), b.clone()];
     let mut cache = PolledCache::default();
     cache.get_or_load_watching(&key, watch, || 1);

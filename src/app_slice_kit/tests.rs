@@ -6,6 +6,7 @@ use super::*;
 use crate::edit_history::GestureEdge;
 use crate::InstrumentSlot;
 use sample_asset::{SliceKnobs, SliceMethod, SliceTable};
+use test_tmp::TestDir;
 
 const RATE: u32 = 48_000;
 /// Two seconds: forty Divisions are 2400 frames, 50 ms, each.
@@ -18,22 +19,17 @@ const TONE_HZ: f32 = 1000.0;
 struct Rig {
     app: SlimphonicApp,
     sampler: u64,
-    home: PathBuf,
+    home: TestDir,
     wav: PathBuf,
 }
 
 impl Rig {
     fn new(tag: &str, samples: &[f32], count: u8) -> Self {
-        let home = std::env::temp_dir().join(format!(
-            "slimphonic_test_slice_kit_{tag}_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
+        let home = TestDir::new(&format!("slimphonic_test_slice_kit_{tag}"));
         let wav = home.join("Loop.wav");
         wav_writer::write_wav_f32(&wav, 1, RATE, samples).unwrap();
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        app.save.home = crate::app_state::ProjectHome::Saved(home.clone());
+        app.save.home = crate::app_state::ProjectHome::Saved(home.to_path_buf());
         let idx = app.add_track(crate::InstrumentKind::Sampler);
         app.load_wav_as_sampler(idx, &wav);
         let sampler = app.tracks[idx].id;
@@ -206,12 +202,6 @@ impl Rig {
             .collect();
         names.sort();
         names
-    }
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.home);
     }
 }
 

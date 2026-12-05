@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::MetadataExt;
 use std::time::Instant;
+use test_tmp::TestDir;
 
 /// A piece file's header (writer, lock generation, save serial, manifest line): an assumption.
 const HEADER_BYTES: usize = 150;
@@ -67,15 +68,6 @@ const LANE_KEYS: &[&str] = &[
     "automation_instances",
     "automation_targets",
 ];
-
-/// The temp root, gone when the test ends or panics.
-struct Root(PathBuf);
-
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn median_worst(v: &mut [f64]) -> (f64, f64) {
     v.sort_by(|a, b| a.total_cmp(b));
@@ -1054,18 +1046,15 @@ fn describe_song(song: &Song, label: &str) {
 #[ignore]
 fn bench_project_writes() {
     crate::settings::with_temp_config_home(|| {
-        let root =
-            Root(std::env::temp_dir().join(format!("slim_write_volume_{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&root.0);
-        std::fs::create_dir_all(&root.0).unwrap();
+        let root = TestDir::new("slim_write_volume");
 
-        let mut sketch = build_song(&root.0, "sketch", true);
+        let mut sketch = build_song(&root, "sketch", true);
         describe_song(&sketch, "sketch");
         today_per_edit(&mut sketch, "sketch", &[SaveTier::Full]);
         planned_per_edit(&mut sketch, "sketch");
         drop(sketch);
 
-        let mut song = build_song(&root.0, "big", false);
+        let mut song = build_song(&root, "big", false);
         describe_song(&song, "song");
         plugin_sizes(&song);
         today_per_edit(
@@ -1076,9 +1065,9 @@ fn bench_project_writes() {
         planned_per_edit(&mut song, "song");
         hash_bounds(&song);
         drop(song);
-        poll_bounds(&root.0);
+        poll_bounds(&root);
 
-        run_hour(&root.0, "hour_full", false);
-        run_hour(&root.0, "hour_model", true);
+        run_hour(&root, "hour_full", false);
+        run_hour(&root, "hour_model", true);
     });
 }

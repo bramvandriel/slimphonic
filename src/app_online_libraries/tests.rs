@@ -2,7 +2,6 @@
 //! scripted lines), and the editor-window rule with the online window in it.
 
 use std::io::Write;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::{
@@ -11,13 +10,7 @@ use super::{
 };
 use crate::editor_window::EditorWindow;
 use crate::online_libraries::protocol::{to_line, Command, Event};
-
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("online_app_{name}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
+use test_tmp::TestDir;
 
 /// A fake child: the app's side linked to pipes the test writes events into.
 struct Fake {
@@ -25,11 +18,11 @@ struct Fake {
     events: std::io::PipeWriter,
     commands: std::io::PipeReader,
     _stderr: std::io::PipeWriter,
-    dir: PathBuf,
+    dir: TestDir,
 }
 
 fn fake(name: &str) -> Fake {
-    let dir = temp_dir(name);
+    let dir = TestDir::new(&format!("online_app_{name}"));
     let mut online = OnlineLibraries::with_folders(dir.join("data"), dir.join("Online"));
     let (stdout_r, stdout_w) = std::io::pipe().unwrap();
     let (stdin_r, stdin_w) = std::io::pipe().unwrap();
@@ -64,12 +57,6 @@ impl Fake {
         }
         notices.extend(self.online.poll());
         notices
-    }
-}
-
-impl Drop for Fake {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -320,7 +307,7 @@ fn a_sound_downloaded_for_the_project_is_saved_under_its_project_name() {
 }
 
 fn saved_under_its_project_name() {
-    let dir = temp_dir("for_project");
+    let dir = TestDir::new("online_app_for_project");
     let staging = dir.join("staging");
     std::fs::create_dir_all(&staging).unwrap();
     let staged = staging.join("Splice_KICK_123 [one shot].wav");
@@ -342,7 +329,6 @@ fn saved_under_its_project_name() {
         staged.is_file(),
         "the staged file stays for undo steps from before the save"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -382,9 +368,9 @@ fn a_project_download_becomes_a_project_sample_notice() {
 
 #[test]
 fn a_second_app_cannot_take_the_same_data_folder() {
-    let dir = temp_dir("lock");
-    let mut first = OnlineLibraries::with_folders(dir.clone(), dir.join("Online"));
-    let mut second = OnlineLibraries::with_folders(dir.clone(), dir.join("Online"));
+    let dir = TestDir::new("online_app_lock");
+    let mut first = OnlineLibraries::with_folders(dir.to_path_buf(), dir.join("Online"));
+    let mut second = OnlineLibraries::with_folders(dir.to_path_buf(), dir.join("Online"));
     first.take_lock().unwrap();
     assert_eq!(
         second.take_lock().unwrap_err(),
@@ -398,7 +384,6 @@ fn a_second_app_cannot_take_the_same_data_folder() {
         assert!(Instant::now() < deadline, "the lock was never released");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn write_zip(path: &std::path::Path, files: &[(&str, &[u8])]) {
@@ -410,7 +395,7 @@ fn write_zip(path: &std::path::Path, files: &[(&str, &[u8])]) {
 // Linux only: online libraries and their unzip exist on Linux only (docs/windows-port.md, decision 4).
 #[cfg(target_os = "linux")]
 fn a_pack_unpacks_into_its_folder_and_the_archive_goes() {
-    let dir = temp_dir("unpack");
+    let dir = TestDir::new("online_app_unpack");
     let (folder, incoming) = (dir.join("Splice"), dir.join(".incoming"));
     std::fs::create_dir_all(&incoming).unwrap();
     let zip = dir.join("Drums [Vol 1].zip");
@@ -451,14 +436,13 @@ fn a_pack_unpacks_into_its_folder_and_the_archive_goes() {
         "the old pack's files went with it"
     );
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 // Linux only: online libraries and their unzip exist on Linux only (docs/windows-port.md, decision 4).
 #[cfg(target_os = "linux")]
 fn an_unsafe_pack_is_refused_and_kept() {
-    let dir = temp_dir("unsafe_pack");
+    let dir = TestDir::new("online_app_unsafe_pack");
     let (folder, incoming) = (dir.join("Splice"), dir.join(".incoming"));
     std::fs::create_dir_all(&incoming).unwrap();
     let zip = dir.join("evil.zip");
@@ -468,7 +452,6 @@ fn an_unsafe_pack_is_refused_and_kept() {
     assert!(zip.exists(), "a refused archive stays");
     assert!(!dir.join("escape.wav").exists());
     assert_eq!(std::fs::read_dir(&incoming).unwrap().count(), 0);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -509,7 +492,7 @@ fn the_long_lived_childs_environment_is_a_desktops_not_ours() {
 fn hiding_adding_and_removing_libraries_from_the_settings_tab() {
     use crate::ui::online_libraries_ui::{apply_settings_edit, SettingsEdit};
     crate::settings::with_temp_config_home(|| {
-        let dir = temp_dir("settings_tab");
+        let dir = TestDir::new("online_app_settings_tab");
         let mut online = OnlineLibraries::with_folders(dir.join("data"), dir.join("Online"));
         let n = online.recipes.len();
         apply_settings_edit(
@@ -546,14 +529,13 @@ fn hiding_adding_and_removing_libraries_from_the_settings_tab() {
         );
         assert!(online.recipes.iter().all(|r| r.name != "Mine"));
         assert_eq!(online.pages.len(), online.recipes.len());
-        let _ = std::fs::remove_dir_all(&dir);
     });
 }
 
 #[test]
 fn the_last_library_on_cannot_be_switched_off() {
     use crate::ui::online_libraries_ui::{edited_settings, SettingsEdit};
-    let dir = temp_dir("last_on");
+    let dir = TestDir::new("online_app_last_on");
     let mut online = OnlineLibraries::with_folders(dir.join("data"), dir.join("Online"));
     let mut settings = online.settings.clone();
     settings.hidden = online
@@ -575,7 +557,6 @@ fn the_last_library_on_cannot_be_switched_off() {
     )
     .unwrap_err();
     assert!(why.contains("always stays on"), "{why}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The window's status line follows a download: started at 0 %, its progress, gone once it
@@ -751,7 +732,7 @@ fn downloads_go_to_the_library_by_default() {
 fn the_non_linux_child_answers_check_libs_with_not_available() {
     // The stub `run` is compiled off Linux only; its answer travels as the check-libs
     // report's detail, which greys the rows and refuses the window like a missing WebKitGTK.
-    let dir = temp_dir("not_available");
+    let dir = TestDir::new("online_app_not_available");
     let mut online = OnlineLibraries::with_folders(dir.join("data"), dir.join("Online"));
     let report = crate::online_libraries::child::LibsReport {
         ok: false,
@@ -764,5 +745,4 @@ fn the_non_linux_child_answers_check_libs_with_not_available() {
         refused.contains("not available on this system yet"),
         "{refused}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }

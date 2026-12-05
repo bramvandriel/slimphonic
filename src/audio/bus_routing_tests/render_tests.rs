@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::audio_backend::fake::{FakeBackend, FakeDriver};
+use test_tmp::TestDir;
 
 const RATE: u32 = 48_000;
 /// One beat at 120 BPM, 48 kHz.
@@ -293,29 +294,12 @@ pub(super) fn song() -> Vec<PlacedMidiNote> {
     vec![note(60, 0.0, 1.0), note(64, 1.5, 2.0), note(67, 2.25, 0.5)]
 }
 
-pub(super) struct TempDir(std::path::PathBuf);
-
-impl TempDir {
-    pub(super) fn new(name: &str) -> Self {
-        Self(std::env::temp_dir().join(format!(
-            "slimphonic-render-test-{name}-{}",
-            std::process::id()
-        )))
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-pub(super) fn job(start_beats: f64, end_beats: f64, tail: TailMode, dir: &TempDir) -> RenderJob {
+pub(super) fn job(start_beats: f64, end_beats: f64, tail: TailMode, dir: &TestDir) -> RenderJob {
     RenderJob {
         start_beats,
         end_beats,
         tail,
-        temp_dir: dir.0.clone(),
+        temp_dir: dir.to_path_buf(),
         master: true,
         stems: Vec::new(),
         stems_through_master: false,
@@ -365,7 +349,7 @@ fn a_render_is_bit_identical_to_playing_the_range_from_a_stop() {
     };
     let (mut engine, driver) = fake_engine();
     let (_, log) = add_track(&engine, song(), 0.999, false);
-    let dir = TempDir::new("identical");
+    let dir = TestDir::new("identical");
     let (rendered, audio, end) = render(&mut engine, job(0.5, 3.0, TailMode::Cut, &dir));
     assert_eq!(audio.frames, range_frames as u64);
     assert_eq!(audio.latency_frames, CLIP_LATENCY);
@@ -397,7 +381,7 @@ fn a_render_is_bit_identical_to_playing_the_range_from_a_stop() {
     assert!(!engine.is_playing());
     assert_eq!(engine.playhead_beats(), 0.0);
     audio.remove_files();
-    assert!(!dir.0.exists(), "the temporary folder goes with its file");
+    assert!(!dir.exists(), "the temporary folder goes with its file");
 }
 
 /// Writes a NaN into every block it processes.
@@ -417,7 +401,7 @@ fn an_offline_render_with_a_bad_plugin_reports_it_and_writes_a_finite_file() {
     let (mut engine, _driver) = fake_engine();
     let (track, _log) = add_track(&engine, song(), 0.9995, false);
     add_effect(&track.effects, Box::new(NanEffect), 0);
-    let dir = TempDir::new("bad-plugin");
+    let dir = TestDir::new("bad-plugin");
     let (samples, audio, end) = render(&mut engine, job(0.5, 3.0, TailMode::Cut, &dir));
     assert!(!samples.is_empty());
     assert!(samples.iter().all(|s| s.is_finite()), "the file is finite");
@@ -439,7 +423,7 @@ fn two_renders_of_the_same_range_are_bit_identical() {
     let (track, _log) = add_track(&engine, song(), 0.9995, false);
     add_delay(&track.effects, 300);
     add_delay(&engine.master_effects, 64);
-    let dir = TempDir::new("twice");
+    let dir = TestDir::new("twice");
     let (first, audio, _) = render(&mut engine, job(0.5, 3.0, TailMode::RingOut, &dir));
     // Playback in between leaves every plugin and delay line in some state.
     engine.set_playing(true);
@@ -462,7 +446,7 @@ fn a_render_plays_on_past_the_song_end_and_the_loop_range() {
     let (_, log) = add_track(&engine, vec![note(60, 0.0, 0.25)], 0.0, false);
     engine.set_song_end_beats(2.0);
     engine.set_loop_range(0.5, 1.5);
-    let dir = TempDir::new("nowrap");
+    let dir = TestDir::new("nowrap");
     let (_, audio, _) = render(&mut engine, job(0.0, 4.0, TailMode::Cut, &dir));
     assert_eq!(audio.frames, 4 * BEAT);
     let log = log.lock_ignore_poison();
@@ -487,7 +471,7 @@ fn a_render_plays_on_past_the_song_end_and_the_loop_range() {
 fn a_note_held_across_the_range_end_ends_on_the_end_frame() {
     let (mut engine, _driver) = fake_engine();
     let (_, log) = add_track(&engine, song(), 0.0, false);
-    let dir = TempDir::new("noteoff");
+    let dir = TestDir::new("noteoff");
     let (samples, audio, _) = render(&mut engine, job(0.5, 3.0, TailMode::RingOut, &dir));
     let end = 3 * BEAT;
     let log = log.lock_ignore_poison();
@@ -520,7 +504,7 @@ fn an_export_tail_plays_no_frozen_audio_past_the_range_end() {
         frames,
     });
     track.set_frozen(Some(FrozenAudio::new(buffer, 0, TapPoint::Wet)));
-    let dir = TempDir::new("frozen-tail");
+    let dir = TestDir::new("frozen-tail");
     // The end falls inside a block.
     let end_beats = 1.0 + 100.0 / BEAT as f64;
     let (samples, audio, _) = render(&mut engine, job(0.0, end_beats, TailMode::RingOut, &dir));
@@ -535,7 +519,7 @@ fn plugin_latency_is_trimmed_off_the_start() {
     let (track, _) = add_track(&engine, vec![note(60, 0.0, 0.5)], 0.0, true);
     add_delay(&track.effects, 300);
     add_delay(&engine.master_effects, 100);
-    let dir = TempDir::new("latency");
+    let dir = TestDir::new("latency");
     let (samples, audio, _) = render(&mut engine, job(0.0, 1.0, TailMode::Cut, &dir));
     assert_eq!(audio.latency_frames, 400 + CLIP_LATENCY);
     assert!(
@@ -553,7 +537,7 @@ fn a_render_with_a_bypassed_latent_slot_is_bit_identical_to_the_slot_active() {
         let (track, _) = add_track(&engine, vec![note(60, 0.0, 0.5)], 0.0, true);
         add_delay(&track.effects, 300);
         track.effects.snapshot()[0].set_bypassed(bypassed);
-        let dir = TempDir::new(if bypassed { "bypassed" } else { "active" });
+        let dir = TestDir::new(if bypassed { "bypassed" } else { "active" });
         let (samples, audio, _) = render(&mut engine, job(0.0, 1.0, TailMode::Cut, &dir));
         let latency = audio.latency_frames;
         audio.remove_files();
@@ -568,7 +552,7 @@ fn a_clipping_impulse_lands_on_frame_0_of_the_master_file() {
     let (track, _) = add_track(&engine, vec![note(60, 0.0, 0.5)], 0.0, true);
     // Loud enough that the master clip's 8x cascade runs, not its bypass.
     track.set_output_gain(400.0);
-    let dir = TempDir::new("clip-latency");
+    let dir = TestDir::new("clip-latency");
     let (samples, audio, _) = render(&mut engine, job(0.0, 1.0, TailMode::Cut, &dir));
     assert_eq!(audio.latency_frames, CLIP_LATENCY);
     let peak = samples
@@ -590,7 +574,7 @@ fn a_ring_out_ends_after_the_last_frame_above_minus_96_dbfs() {
     let (mut engine, _driver) = fake_engine();
     let decay = 0.999f32;
     add_track(&engine, vec![note(60, 0.0, 1.0)], decay, false);
-    let dir = TempDir::new("tail");
+    let dir = TestDir::new("tail");
     let (samples, audio, _) = render(&mut engine, job(0.0, 1.0, TailMode::RingOut, &dir));
     let threshold = 10f32.powf(TAIL_QUIET_DBFS / 20.0);
     // The level starts at 0.5 at most and falls by `decay` per frame.
@@ -605,7 +589,7 @@ fn a_ring_out_ends_after_the_last_frame_above_minus_96_dbfs() {
 fn a_tail_that_never_falls_quiet_stops_at_the_cap() {
     let (mut engine, _driver) = fake_engine();
     add_track(&engine, vec![note(60, 0.0, 1.0)], 1.0, false);
-    let dir = TempDir::new("cap");
+    let dir = TestDir::new("cap");
     let (_, audio, _) = render(&mut engine, job(0.0, 1.0, TailMode::RingOut, &dir));
     assert_eq!(audio.range_frames, BEAT);
     assert_eq!(audio.tail_frames(), (TAIL_CAP_SECONDS * RATE as f64) as u64);
@@ -618,7 +602,7 @@ fn a_cancelled_render_removes_its_file_and_brings_the_stream_back() {
     add_track(&engine, song(), 1.0, false);
     engine.seek(2.0);
     driver.pump(BLOCK);
-    let dir = TempDir::new("cancel");
+    let dir = TestDir::new("cancel");
     // Twenty minutes: still running when the cancel lands.
     let progress = engine
         .begin_render(job(0.0, 2400.0, TailMode::RingOut, &dir))
@@ -630,7 +614,7 @@ fn a_cancelled_render_removes_its_file_and_brings_the_stream_back() {
     let end = engine.wait_render().unwrap();
     assert_eq!(end.result.unwrap_err(), RenderError::Cancelled);
     assert_eq!(progress.phase(), RenderPhase::Cancelled);
-    assert!(!dir.0.exists(), "the file and its folder are gone");
+    assert!(!dir.exists(), "the file and its folder are gone");
     assert!(!engine.is_rendering());
     assert!(driver.pump(BLOCK), "the device stream is back");
     assert_eq!(engine.playhead_beats(), 2.0);
@@ -640,19 +624,19 @@ fn a_cancelled_render_removes_its_file_and_brings_the_stream_back() {
 fn recording_blocks_a_render() {
     let (mut engine, driver) = fake_engine();
     engine.set_take_flags(true, false);
-    let dir = TempDir::new("recording");
+    let dir = TestDir::new("recording");
     assert!(engine
         .begin_render(job(0.0, 1.0, TailMode::Cut, &dir))
         .is_err());
     assert!(!engine.is_rendering());
-    assert!(!dir.0.exists());
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
     assert!(driver.pump(BLOCK), "the device stream kept running");
 }
 
 #[test]
 fn an_empty_range_is_refused() {
     let (mut engine, driver) = fake_engine();
-    let dir = TempDir::new("empty");
+    let dir = TestDir::new("empty");
     for (start, end) in [(1.0, 1.0), (2.0, 1.0), (f64::NAN, 1.0), (-1.0, 1.0)] {
         assert!(engine
             .begin_render(job(start, end, TailMode::Cut, &dir))
@@ -723,7 +707,7 @@ fn stems_sum_to_the_master_when_nothing_sits_between_them() {
         let (a, _) = add_track(&engine, song(), 0.9995, false);
         let (b, _) = add_track(&engine, vec![note(67, 0.25, 1.5)], 0.999, false);
         b.set_output_gain(50.0);
-        let dir = TempDir::new("sum");
+        let dir = TestDir::new("sum");
         let mut j = job(0.0, 3.0, tail, &dir);
         j.stems = vec![stem_of(&a, 1, "A"), stem_of(&b, 2, "B")];
         let (master, stems, audio) = render_all(&mut engine, j);
@@ -739,7 +723,7 @@ fn stems_sum_to_the_master_when_nothing_sits_between_them() {
             (2, "B")
         );
         audio.remove_files();
-        assert!(!dir.0.exists(), "every temporary file goes");
+        assert!(!dir.exists(), "every temporary file goes");
     }
 }
 
@@ -750,7 +734,7 @@ fn a_plugin_s_latency_keeps_the_stems_aligned_with_each_other_and_the_master() {
     add_delay(&slow.effects, 300);
     let (fast, _) = add_track(&engine, vec![note(64, 0.0, 0.5)], 0.0, true);
     add_delay(&engine.master_effects, 100);
-    let dir = TempDir::new("stem-latency");
+    let dir = TestDir::new("stem-latency");
     let mut j = job(0.0, 1.0, TailMode::Cut, &dir);
     j.stems = vec![stem_of(&slow, 1, "Slow"), stem_of(&fast, 2, "Fast")];
     let (master, stems, audio) = render_all(&mut engine, j);
@@ -779,7 +763,7 @@ fn a_stem_that_rings_longer_than_the_master_keeps_the_render_going() {
     let (quiet_route, _) = add_track(&engine, vec![note(64, 0.0, 1.0)], 0.999, false);
     quiet_route.set_routes_to_master(false);
     engine.commit_routes();
-    let dir = TempDir::new("stem-tail");
+    let dir = TestDir::new("stem-tail");
     let mut j = job(0.0, 1.0, TailMode::RingOut, &dir);
     j.stems = vec![stem_of(&quiet_route, 2, "Ringing")];
     let (master, stems, audio) = render_all(&mut engine, j);
@@ -797,7 +781,7 @@ fn a_stem_that_rings_longer_than_the_master_keeps_the_render_going() {
 fn stems_alone_write_no_master() {
     let (mut engine, _driver) = fake_engine();
     let (a, _) = add_track(&engine, song(), 0.0, false);
-    let dir = TempDir::new("stems-only");
+    let dir = TestDir::new("stems-only");
     let mut j = job(0.0, 1.0, TailMode::Cut, &dir);
     j.master = false;
     j.stems = vec![stem_of(&a, 1, "A")];
@@ -805,7 +789,7 @@ fn stems_alone_write_no_master() {
     assert!(master.is_none() && audio.master.is_none());
     assert_eq!(stems[0].len() as u64, BEAT * 2);
     audio.remove_files();
-    assert!(!dir.0.exists());
+    assert!(!dir.exists());
     let mut none = job(0.0, 1.0, TailMode::Cut, &dir);
     none.master = false;
     assert!(engine.begin_render(none).is_err());
@@ -848,13 +832,13 @@ fn master_pan_ramps_smoothly_between_blocks() {
 fn through_master_rig(
     through: bool,
     master_chain: impl FnOnce(&AudioEngine),
-) -> (Vec<f32>, Vec<Vec<f32>>, RenderedAudio, TempDir) {
+) -> (Vec<f32>, Vec<Vec<f32>>, RenderedAudio, TestDir) {
     let (mut engine, _driver) = fake_engine();
     let (slow, _) = add_track(&engine, vec![note(60, 0.0, 0.5)], 0.0, true);
     add_delay(&slow.effects, 300);
     let (fast, _) = add_track(&engine, vec![note(64, 0.25, 0.5)], 0.0, true);
     master_chain(&engine);
-    let dir = TempDir::new(if through { "through" } else { "tapped" });
+    let dir = TestDir::new(if through { "through" } else { "tapped" });
     let mut j = job(0.0, 1.0, TailMode::Cut, &dir);
     j.stems = vec![stem_of(&slow, 1, "Slow"), stem_of(&fast, 2, "Fast")];
     j.stems_through_master = through;
@@ -893,7 +877,7 @@ fn through_master_stems_equal_a_render_with_every_other_track_silent() {
     let (a, _) = add_track(&engine, vec![note(60, 0.0, 1.5)], 0.99, false);
     let (b, _) = add_track(&engine, vec![note(64, 0.5, 1.5)], 0.99, false);
     add_effect(&engine.master_effects, Box::new(ClipEffect(0.1)), 0);
-    let dir = TempDir::new("nonlinear");
+    let dir = TestDir::new("nonlinear");
     let mut j = job(0.0, 2.0, TailMode::Cut, &dir);
     j.master = false;
     j.stems = vec![stem_of(&a, 1, "A"), stem_of(&b, 2, "B")];
@@ -909,7 +893,7 @@ fn through_master_stems_equal_a_render_with_every_other_track_silent() {
         b.set_midi_notes(Vec::new());
         keep.set_midi_notes(kept.clone());
         let _ = other;
-        let alone = TempDir::new("alone");
+        let alone = TestDir::new("alone");
         let (master, _, audio) = render_all(&mut engine, job(0.0, 2.0, TailMode::Cut, &alone));
         assert_eq!(master.unwrap(), stems[i], "stem {i}");
         audio.remove_files();
@@ -927,7 +911,7 @@ fn a_sidechain_from_a_track_that_is_no_stem_still_reaches_the_stem_s_effect() {
     slot.set_live(crate::effects::SlotInput::Sidechain, Some(b.id()));
     a.effects.edit(|slots| slots.push(slot));
     let render_a = |engine: &mut AudioEngine, name: &str| {
-        let dir = TempDir::new(name);
+        let dir = TestDir::new(name);
         let mut j = job(0.0, 2.0, TailMode::Cut, &dir);
         j.master = false;
         j.stems = vec![stem_of(&a, 1, "A")];
@@ -951,7 +935,7 @@ fn through_master_passes_are_counted_and_the_master_pass_comes_first() {
     let (mut engine, _driver) = fake_engine();
     let (a, _) = add_track(&engine, song(), 0.9, false);
     let (b, _) = add_track(&engine, song(), 0.9, false);
-    let dir = TempDir::new("passes");
+    let dir = TestDir::new("passes");
     let mut j = job(0.0, 1.0, TailMode::Cut, &dir);
     j.stems = vec![stem_of(&a, 1, "A"), stem_of(&b, 2, "B")];
     j.stems_through_master = true;
@@ -980,7 +964,7 @@ fn cancelling_during_the_third_pass_removes_every_file() {
     let tracks: Vec<_> = (0..3)
         .map(|i| add_track(&engine, vec![note(60 + i, 0.0, 1.0)], 0.99, false).0)
         .collect();
-    let dir = TempDir::new("cancel-pass");
+    let dir = TestDir::new("cancel-pass");
     // Seconds a pass: still running when the cancel lands.
     let mut j = job(0.0, 40.0, TailMode::RingOut, &dir);
     j.stems = tracks
@@ -1001,7 +985,7 @@ fn cancelling_during_the_third_pass_removes_every_file() {
     progress.cancel();
     let end = engine.wait_render().unwrap();
     assert_eq!(end.result.unwrap_err(), RenderError::Cancelled);
-    assert!(!dir.0.exists(), "every file and the folder are gone");
+    assert!(!dir.exists(), "every file and the folder are gone");
     assert!(driver.pump(BLOCK), "the device stream is back");
 }
 
@@ -1188,11 +1172,11 @@ pub(super) fn render_taps(
     engine: &mut AudioEngine,
     tracks: &[(&TrackHandle, TapPoint)],
     end_beats: f64,
-    dir: &TempDir,
+    dir: &TestDir,
 ) -> (Vec<Vec<f32>>, RenderedAudio) {
     let ids = tracks.iter().map(|(t, p)| (t.id(), *p)).collect();
     engine
-        .begin_track_render(ids, end_beats, dir.0.clone(), None)
+        .begin_track_render(ids, end_beats, dir.to_path_buf(), None)
         .expect("the render starts");
     let end = engine.wait_render().expect("a render ran");
     assert_eq!(end.lost_blocks(), 0);
@@ -1223,7 +1207,7 @@ fn dry_and_wet_taps_put_the_impulse_on_its_song_frame_without_the_fader() {
     add_delay(&track.effects, 200);
     add_effect(&track.effects, Box::new(GainEffect(0.5)), 0);
     let (in_l, in_r) = input_stage_gains(50.0, 25.0);
-    let dir = TempDir::new("taps");
+    let dir = TestDir::new("taps");
     let (files, audio) = render_taps(
         &mut engine,
         &[(&track, TapPoint::Dry), (&track, TapPoint::Wet)],
@@ -1240,7 +1224,7 @@ fn dry_and_wet_taps_put_the_impulse_on_its_song_frame_without_the_fader() {
     assert!((dry[0].1 - 0.5 * in_l).abs() < 1e-6 && (dry[0].2 - 0.5 * in_r).abs() < 1e-6);
     assert!((wet[0].1 - 0.25 * in_l).abs() < 1e-6 && (wet[0].2 - 0.25 * in_r).abs() < 1e-6);
     audio.remove_files();
-    assert!(!dir.0.exists());
+    assert!(!dir.exists());
 }
 
 #[test]
@@ -1252,7 +1236,7 @@ fn a_wet_tap_waiting_for_a_slower_sidechain_source_is_still_aligned() {
     let slot = effect_slot(Box::new(GainEffect(0.5)), 0);
     slot.set_live(crate::effects::SlotInput::Sidechain, Some(source.id()));
     track.effects.edit(|slots| slots.push(slot));
-    let dir = TempDir::new("taps-wait");
+    let dir = TestDir::new("taps-wait");
     let (files, audio) = render_taps(
         &mut engine,
         &[(&track, TapPoint::Dry), (&track, TapPoint::Wet)],
@@ -1276,7 +1260,7 @@ fn a_wet_render_contains_audio_routed_in_and_the_dry_one_does_not() {
     feeder.set_routes_to_master(false);
     feeder.set_route_targets(vec![(track.clone(), 100.0)]);
     engine.commit_routes();
-    let dir = TempDir::new("taps-routed");
+    let dir = TestDir::new("taps-routed");
     let (files, audio) = render_taps(
         &mut engine,
         &[(&track, TapPoint::Dry), (&track, TapPoint::Wet)],
@@ -1299,19 +1283,19 @@ fn a_wet_render_contains_audio_routed_in_and_the_dry_one_does_not() {
 fn cancelling_a_track_render_leaves_no_file_and_the_stream_comes_back() {
     let (mut engine, driver) = fake_engine();
     let track = late_impulse_track(&engine, 1.0, 0);
-    let dir = TempDir::new("taps-cancel");
+    let dir = TestDir::new("taps-cancel");
     let progress = engine
         .begin_track_render(
             vec![(track.id(), TapPoint::Wet)],
             100.0,
-            dir.0.clone(),
+            dir.to_path_buf(),
             None,
         )
         .expect("the render starts");
     progress.cancel();
     let end = engine.wait_render().expect("a render ran");
     assert_eq!(end.result.err(), Some(RenderError::Cancelled));
-    assert!(!dir.0.exists(), "the temporary folder goes with its file");
+    assert!(!dir.exists(), "the temporary folder goes with its file");
     assert!(driver.has_stream() && !engine.is_rendering());
 }
 
@@ -1319,15 +1303,15 @@ fn cancelling_a_track_render_leaves_no_file_and_the_stream_comes_back() {
 fn a_track_render_refuses_post_fader_taps_and_no_tracks() {
     let (mut engine, _driver) = fake_engine();
     let track = late_impulse_track(&engine, 1.0, 0);
-    let dir = TempDir::new("taps-refused");
+    let dir = TestDir::new("taps-refused");
     assert!(engine
-        .begin_track_render(vec![], 2.0, dir.0.clone(), None)
+        .begin_track_render(vec![], 2.0, dir.to_path_buf(), None)
         .is_err());
     assert!(engine
         .begin_track_render(
             vec![(track.id(), TapPoint::PostFader)],
             2.0,
-            dir.0.clone(),
+            dir.to_path_buf(),
             None
         )
         .is_err());
@@ -1388,17 +1372,17 @@ fn write_stem(path: &std::path::Path, frames: usize, sounds: &[(usize, f32)]) {
 }
 
 fn crop(
-    dir: &TempDir,
+    dir: &TestDir,
     frames: usize,
     sounds: &[(usize, f32)],
     denominator: u32,
 ) -> Result<Option<TrackRenderOutput>, String> {
-    std::fs::create_dir_all(&dir.0).unwrap();
-    let stem = dir.0.join("stem.wav");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let stem = dir.path().join("stem.wav");
     write_stem(&stem, frames, sounds);
     crop_track_render(
         &stem,
-        &dir.0.join("out.wav"),
+        &dir.path().join("out.wav"),
         &TempoMap::flat(120.0),
         denominator,
         0.0,
@@ -1409,12 +1393,12 @@ fn crop(
 fn a_crop_snaps_to_the_beat_lines_of_a_ramp_map() {
     let map = super::tempo_map_tests::ramp_map();
     let at = |beat: f64| super::tempo_map_tests::frame_of(&map, beat) as usize;
-    let dir = TempDir::new("crop-ramp");
-    std::fs::create_dir_all(&dir.0).unwrap();
-    let stem = dir.0.join("stem.wav");
+    let dir = TestDir::new("crop-ramp");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let stem = dir.path().join("stem.wav");
     let first = at(5.0) + 100;
     write_stem(&stem, first + 50, &[(first, 0.5), (first + 49, 0.25)]);
-    let out = crop_track_render(&stem, &dir.0.join("out.wav"), &map, 4, 0.0)
+    let out = crop_track_render(&stem, &dir.path().join("out.wav"), &map, 4, 0.0)
         .unwrap()
         .expect("something to keep");
     assert_eq!(out.start_beat, 5.0);
@@ -1428,7 +1412,7 @@ fn a_crop_snaps_to_the_beat_lines_of_a_ramp_map() {
 
 #[test]
 fn two_bars_of_leading_silence_move_the_start_two_bars() {
-    let dir = TempDir::new("crop-bars");
+    let dir = TestDir::new("crop-bars");
     let at = 8 * BEAT as usize + 100;
     let out = crop(&dir, at + 50, &[(at, 0.5), (at + 49, 0.25)], 4)
         .unwrap()
@@ -1441,12 +1425,12 @@ fn two_bars_of_leading_silence_move_the_start_two_bars() {
     assert_eq!(samples.len() as u64, out.frames * 2);
     assert_eq!(samples[200], 0.5);
     assert_eq!(samples[(149) * 2], 0.25);
-    assert!(!dir.0.join("out.wav.tmp").exists());
+    assert!(!dir.path().join("out.wav.tmp").exists());
 }
 
 #[test]
 fn the_crop_lands_on_beats_in_four_four_and_six_eight() {
-    let quiet = TempDir::new("crop-meters");
+    let quiet = TestDir::new("crop-meters");
     let sounds = [(18_000usize, 0.5f32), (50_000, 0.5)];
     // /4: a beat is 24000 frames at 120 BPM: 18000 floors to beat 0, 50001
     // rounds up to beat 3.
@@ -1462,7 +1446,7 @@ fn the_crop_lands_on_beats_in_four_four_and_six_eight() {
 
 #[test]
 fn silence_shorter_than_a_beat_survives_at_the_edges() {
-    let dir = TempDir::new("crop-edges");
+    let dir = TestDir::new("crop-edges");
     let out = crop(&dir, 60_000, &[(10_000, 0.5), (30_000, 0.25)], 4)
         .unwrap()
         .unwrap();
@@ -1476,26 +1460,26 @@ fn silence_shorter_than_a_beat_survives_at_the_edges() {
 
 #[test]
 fn a_track_that_never_rises_above_minus_96_dbfs_gives_nothing_to_render() {
-    let dir = TempDir::new("crop-silent");
+    let dir = TestDir::new("crop-silent");
     // -100 dBFS is 1e-5.
     let out = crop(&dir, 10_000, &[(5_000, 1.0e-5)], 4).unwrap();
     assert_eq!(out, None);
-    assert!(!dir.0.join("out.wav").exists() && !dir.0.join("out.wav.tmp").exists());
+    assert!(!dir.path().join("out.wav").exists() && !dir.path().join("out.wav.tmp").exists());
     let out = crop(&dir, 10_000, &[], 4).unwrap();
     assert_eq!(out, None);
 }
 
 #[test]
 fn a_failing_crop_writer_leaves_no_file() {
-    let dir = TempDir::new("crop-fail");
+    let dir = TestDir::new("crop-fail");
     super::super::track_render::FAIL_AFTER_FRAMES.with(|f| f.set(Some(1)));
     let result = crop(&dir, 40_000, &[(100, 0.5), (39_000, 0.5)], 4);
     super::super::track_render::FAIL_AFTER_FRAMES.with(|f| f.set(None));
     assert!(result.unwrap_err().contains("injected"));
-    assert!(!dir.0.join("out.wav").exists() && !dir.0.join("out.wav.tmp").exists());
+    assert!(!dir.path().join("out.wav").exists() && !dir.path().join("out.wav.tmp").exists());
     // A destination that can't be created fails the same way.
-    let stem = dir.0.join("stem.wav");
-    let missing = dir.0.join("no-such-folder").join("out.wav");
+    let stem = dir.path().join("stem.wav");
+    let missing = dir.path().join("no-such-folder").join("out.wav");
     assert!(crop_track_render(&stem, &missing, &TempoMap::flat(120.0), 4, 0.0).is_err());
 }
 
@@ -1528,7 +1512,7 @@ fn frozen_song(
 }
 
 /// The song's master over four beats.
-fn song_master(engine: &mut AudioEngine, dir: &TempDir) -> Vec<f32> {
+fn song_master(engine: &mut AudioEngine, dir: &TestDir) -> Vec<f32> {
     let (master, audio, end) = render(engine, job(0.0, 4.0, TailMode::Cut, dir));
     assert_eq!(end.lost_blocks(), 0);
     audio.remove_files();
@@ -1538,7 +1522,7 @@ fn song_master(engine: &mut AudioEngine, dir: &TempDir) -> Vec<f32> {
 fn frozen_equals_unfrozen(name: &str, tap: TapPoint, instrument_latency: usize, with_feeder: bool) {
     let (mut engine, _driver) = fake_engine();
     let track = frozen_song(&engine, instrument_latency, with_feeder);
-    let dir = TempDir::new(name);
+    let dir = TestDir::new(name);
     let unfrozen = song_master(&mut engine, &dir);
     assert!(unfrozen.iter().any(|&s| s != 0.0));
 
@@ -1590,7 +1574,7 @@ fn an_export_s_range_and_stop_frame_follow_a_ramp_map() {
     let (mut engine, _driver) = fake_engine();
     let map = publish_ramp(&engine);
     let (_, log) = add_track(&engine, vec![note(64, 8.0, 4.0)], 0.0, false);
-    let dir = TempDir::new("ramp-range");
+    let dir = TestDir::new("ramp-range");
     let (samples, audio, _) = render(&mut engine, job(2.0, 10.0, TailMode::RingOut, &dir));
     let at = |beat: f64| super::tempo_map_tests::frame_of(&map, beat) as u64;
     assert_eq!(
@@ -1637,7 +1621,7 @@ fn the_same_after_an_export() {
     engine.add_track(900).set_instrument(Some(Box::new(
         super::engine_backend_tests::ActivationCounter(seen.clone()),
     )));
-    let dir = TempDir::new("rate-after-export");
+    let dir = TestDir::new("rate-after-export");
     engine
         .begin_render(job(0.0, 1.0, TailMode::Cut, &dir))
         .unwrap();

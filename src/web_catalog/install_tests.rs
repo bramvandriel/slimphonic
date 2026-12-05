@@ -18,9 +18,10 @@ use super::download::{self, Download};
 use super::install::*;
 use super::manifest::{self, Catalog, Validated, GITHUB_ASSET_HOSTS, VENDOR_ASSET_HOSTS};
 use super::tools::{self, Invocation, Tool, ToolCtx};
-use super::tools_tests::{FakeTools, TempDir};
+use super::tools_tests::FakeTools;
 use crate::platform::fs::passwd_home;
 use crate::plugin_format::PluginFormat;
+use test_tmp::TestDir;
 
 const URL: &str = "https://github.com/a/b/releases/download/1/fake.tar.gz";
 
@@ -82,7 +83,7 @@ fn set_install(e: &mut Value, key: &str, value: Value) {
 
 /// A scratch machine: a fixture tarball, a fake curl serving it, a target and a cache dir.
 pub(crate) struct Rig {
-    pub(crate) _tmp: TempDir,
+    pub(crate) _tmp: TestDir,
     pub(crate) fakes: FakeTools,
     pub(crate) target: PathBuf,
     pub(crate) cache: PathBuf,
@@ -106,7 +107,7 @@ impl Rig {
         layout: impl FnOnce(&Path),
         curl_body: impl FnOnce(&Path) -> String,
     ) -> Self {
-        let tmp = TempDir::new();
+        let tmp = TestDir::new("slim-tools");
         let staging = tmp.path().join("staging");
         std::fs::create_dir_all(staging.join("pre")).unwrap();
         layout(&staging.join("pre"));
@@ -445,7 +446,7 @@ fn a_checksum_mismatch_deletes_the_file_and_names_the_cause() {
 /// `sha_of` uses the same crate as the code under test, so only a literal catches a change.
 #[test]
 fn sha256_of_abc_is_the_known_vector() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let file = dir.path().join("abc");
     std::fs::write(&file, b"abc").unwrap();
     assert_eq!(
@@ -456,7 +457,7 @@ fn sha256_of_abc_is_the_known_vector() {
 
 #[test]
 fn verify_sha256_accepts_the_right_hash_and_keeps_the_file() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let file = dir.path().join("a");
     std::fs::write(&file, b"hello").unwrap();
     let expected = sha_of(&file);
@@ -495,7 +496,7 @@ fn cancelling_mid_download_ends_cancelled_and_places_nothing() {
 
 #[test]
 fn a_download_past_the_size_limit_is_killed_and_removed() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let fakes = FakeTools::new().script(
         Tool::Curl,
         "while [ $# -gt 0 ]; do [ \"$1\" = \"-o\" ] && out=\"$2\"; shift; done\n\
@@ -529,7 +530,7 @@ fn a_download_past_the_size_limit_is_killed_and_removed() {
 
 #[test]
 fn a_resume_the_server_cannot_continue_deletes_the_partial_so_the_next_try_starts_over() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let fakes = FakeTools::new().script(Tool::Curl, "exit 33");
     let ctx = ToolCtx {
         path: Some(fakes.path_env()),
@@ -550,7 +551,7 @@ fn a_resume_the_server_cannot_continue_deletes_the_partial_so_the_next_try_start
 
 #[test]
 fn progress_reports_the_growing_file() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let fakes = FakeTools::new().script(
         Tool::Curl,
         "while [ $# -gt 0 ]; do [ \"$1\" = \"-o\" ] && out=\"$2\"; shift; done\n\
@@ -581,7 +582,7 @@ fn progress_reports_the_growing_file() {
 
 #[test]
 fn a_redirect_to_another_host_is_refused() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let fakes = FakeTools::new().script(
         Tool::Curl,
         "while [ $# -gt 0 ]; do [ \"$1\" = \"-o\" ] && out=\"$2\"; shift; done\n\
@@ -606,7 +607,7 @@ fn a_redirect_to_another_host_is_refused() {
 /// Whether a download whose fake curl reports it ended on `https://<end>/x` is accepted for
 /// an install kind with `hosts`.
 fn ends_on(end: &str, hosts: &[&str]) -> bool {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let fakes = FakeTools::new().script(
         Tool::Curl,
         &format!(
@@ -951,8 +952,8 @@ fn uninstall_removes_the_library_and_its_data_folder_once_it_is_empty() {
 
 #[test]
 fn uninstall_refuses_a_data_folder_outside_the_data_root() {
-    let root = TempDir::new();
-    let elsewhere = TempDir::new();
+    let root = TestDir::new("slim-tools");
+    let elsewhere = TestDir::new("slim-tools");
     std::fs::create_dir_all(elsewhere.path().join("Z")).unwrap();
     for dir in [
         elsewhere.path().join("Z"),
@@ -1347,7 +1348,7 @@ fn the_start_up_sweep_removes_orphans_only() {
     )
     .unwrap();
     // A link to an orphan-looking folder elsewhere is never followed.
-    let elsewhere = TempDir::new();
+    let elsewhere = TestDir::new("slim-tools");
     let target = elsewhere.path().join("T");
     std::fs::create_dir_all(&target).unwrap();
     std::fs::write(
@@ -1465,7 +1466,7 @@ fn uninstall_never_follows_a_link_in_the_data_folder() {
     let record = rig.run(&rig.plan(&uhe_catalog(&rig), &[])).unwrap();
     let z = rig.data.join("Z");
     // The same bytes elsewhere, reached through a linked folder and a linked file.
-    let elsewhere = TempDir::new();
+    let elsewhere = TestDir::new("slim-tools");
     let presets = elsewhere.path().join("Presets/Z");
     std::fs::create_dir_all(&presets).unwrap();
     std::fs::copy(z.join("Presets/Z/Init.h2p"), presets.join("Init.h2p")).unwrap();
@@ -1491,7 +1492,7 @@ fn uninstall_never_follows_a_link_in_the_data_folder() {
 fn uninstall_leaves_a_linked_data_folder_alone() {
     let rig = uhe_rig();
     let record = rig.run(&rig.plan(&uhe_catalog(&rig), &[])).unwrap();
-    let elsewhere = TempDir::new();
+    let elsewhere = TestDir::new("slim-tools");
     let moved = elsewhere.path().join("Z");
     std::fs::rename(rig.data.join("Z"), &moved).unwrap();
     std::os::unix::fs::symlink(&moved, rig.data.join("Z")).unwrap();
@@ -1568,7 +1569,7 @@ fn dirs_for(dir: &Path) -> Vec<(PluginFormat, Option<PathBuf>)> {
 
 #[test]
 fn uninstall_removes_exactly_the_recorded_files() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     std::fs::write(dir.path().join("A.clap"), b"a").unwrap();
     std::fs::write(dir.path().join("libA.so"), b"l").unwrap();
     std::fs::write(dir.path().join("Other.clap"), b"o").unwrap();
@@ -1583,7 +1584,7 @@ fn uninstall_removes_exactly_the_recorded_files() {
 
 #[test]
 fn uninstall_refuses_while_a_recorded_file_is_in_use() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     std::fs::write(dir.path().join("A.clap"), b"a").unwrap();
     std::fs::write(dir.path().join("libA.so"), b"l").unwrap();
     let record = record_in(dir.path(), &["libA.so", "A.clap"]);
@@ -1599,7 +1600,7 @@ fn uninstall_refuses_while_a_recorded_file_is_in_use() {
 
 #[test]
 fn uninstall_reports_that_a_loaded_library_unloads_at_restart() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     std::fs::write(dir.path().join("A.clap"), b"a").unwrap();
     let record = record_in(dir.path(), &["A.clap"]);
     let outcome = uninstall_in(&record, &[], |_, _| true, &dirs_for(dir.path()), &[]).unwrap();
@@ -1608,8 +1609,8 @@ fn uninstall_reports_that_a_loaded_library_unloads_at_restart() {
 
 #[test]
 fn uninstall_never_touches_a_path_outside_the_install_folder() {
-    let dir = TempDir::new();
-    let other = TempDir::new();
+    let dir = TestDir::new("slim-tools");
+    let other = TestDir::new("slim-tools");
     std::fs::write(other.path().join("precious"), b"p").unwrap();
     let record = record_in(other.path(), &["precious"]);
     let why = uninstall_in(&record, &[], |_, _| false, &dirs_for(dir.path()), &[]).unwrap_err();
@@ -1629,7 +1630,7 @@ fn leftover_names_are_recognised_strictly() {
 
 #[test]
 fn sweep_removes_our_dead_leftovers_and_nothing_else() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let dead = "Fake.clap.4000000000.tmp";
     std::fs::write(dir.path().join(dead), b"x").unwrap();
     std::fs::create_dir_all(dir.path().join("B.vst3.4000000000.tmp/inner")).unwrap();
@@ -1646,7 +1647,7 @@ fn sweep_removes_our_dead_leftovers_and_nothing_else() {
 
 #[test]
 fn sweep_in_a_data_root_takes_dead_staging_folders_not_files() {
-    let root = TempDir::new();
+    let root = TestDir::new("slim-tools");
     std::fs::create_dir_all(root.path().join("Presets.4000000000.tmp/inner")).unwrap();
     std::fs::write(root.path().join("notes.4000000000.tmp"), b"x").unwrap();
     sweep_leftovers(&[], &[root.path().to_path_buf()]);
@@ -1655,7 +1656,7 @@ fn sweep_in_a_data_root_takes_dead_staging_folders_not_files() {
 
 #[test]
 fn the_archive_cache_evicts_oldest_first_and_never_the_current_one() {
-    let cache = TempDir::new();
+    let cache = TestDir::new("slim-tools");
     let make = |id: &str, name: &str, len: usize, age_secs: u64| {
         let dir = cache.path().join(id);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1713,7 +1714,7 @@ fn asset_names_are_filesystem_safe() {
 fn live_dragonfly_reverb_installs_from_the_embedded_catalogue() {
     let mut warnings = crate::load_safety::LoadWarnings::default();
     let catalog = Catalog::embedded(&mut warnings);
-    let tmp = TempDir::new();
+    let tmp = TestDir::new("slim-tools");
     let mut env = PlanEnv::real().unwrap();
     env.set_target_dir(PluginFormat::Clap, Ok(tmp.path().join("clap")));
     env.cache_dir = tmp.path().join("cache");
@@ -1742,7 +1743,7 @@ fn live_dragonfly_reverb_installs_from_the_embedded_catalogue() {
 fn live_firefly_synth_2_installs_and_plays_from_the_embedded_catalogue() {
     let mut warnings = crate::load_safety::LoadWarnings::default();
     let catalog = Catalog::embedded(&mut warnings);
-    let tmp = TempDir::new();
+    let tmp = TestDir::new("slim-tools");
     let mut env = PlanEnv::real().unwrap();
     env.set_target_dir(PluginFormat::Clap, Ok(tmp.path().join("clap")));
     env.cache_dir = tmp.path().join("cache");
@@ -1797,7 +1798,7 @@ fn live_tear_installs_from_the_embedded_catalogue_as_a_midi_effect() {
     crate::settings::with_temp_config_home(|| {
         let mut warnings = crate::load_safety::LoadWarnings::default();
         let catalog = Catalog::embedded(&mut warnings);
-        let tmp = TempDir::new();
+        let tmp = TestDir::new("slim-tools");
         let mut env = PlanEnv::real().unwrap();
         for format in PluginFormat::catalogue_formats() {
             env.set_target_dir(format, Ok(tmp.path().join(format!("{format:?}"))));
@@ -1848,7 +1849,7 @@ fn live_librearp_installs_from_gitlab_as_a_midi_effect() {
     crate::settings::with_temp_config_home(|| {
         let mut warnings = crate::load_safety::LoadWarnings::default();
         let catalog = Catalog::embedded(&mut warnings);
-        let tmp = TempDir::new();
+        let tmp = TestDir::new("slim-tools");
         let mut env = PlanEnv::real().unwrap();
         for format in PluginFormat::catalogue_formats() {
             env.set_target_dir(format, Ok(tmp.path().join(format!("{format:?}"))));
@@ -1912,7 +1913,7 @@ fn bundle_layout(pre: &Path) {
 
 #[test]
 fn a_bundle_directory_hit_is_extracted_by_its_directory_name_alone() {
-    let log_dir = TempDir::new();
+    let log_dir = TestDir::new("slim-tools");
     let log = log_dir.path().join("log");
     let rig = rig_with_logging_tar(bundle_layout, &log);
     let catalog = rig.catalog(|_| {});
@@ -1977,7 +1978,7 @@ fn live_dpf_plugins_installs_from_the_embedded_catalogue() {
     assert!(cached.is_file(), "{} is missing", cached.display());
     let mut warnings = crate::load_safety::LoadWarnings::default();
     let catalog = Catalog::embedded(&mut warnings);
-    let tmp = TempDir::new();
+    let tmp = TestDir::new("slim-tools");
     let mut env = PlanEnv::real().unwrap();
     env.set_target_dir(PluginFormat::Clap, Ok(tmp.path().join("clap")));
     env.cache_dir = tmp.path().join("cache");
@@ -2110,7 +2111,7 @@ fn live_every_catalogue_archive_lists_safely() {
 
 #[test]
 fn a_failed_marker_write_leaves_no_temp_file() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     // A folder at the marker's name makes the final rename fail.
     std::fs::create_dir(dir.path().join(DATA_MARKER)).unwrap();
     let marker = DataMarker::Kept {

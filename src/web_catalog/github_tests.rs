@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use super::github::*;
 use super::tools::{Tool, ToolCtx};
-use super::tools_tests::{FakeTools, TempDir};
+use super::tools_tests::FakeTools;
+use test_tmp::TestDir;
 
 const REPO_JSON: &str = r#"{"id": 1, "stargazers_count": 1234, "pushed_at": "2026-10-01T10:00:00Z",
     "forks": 3}"#;
@@ -48,7 +49,7 @@ fn ctx(fakes: &FakeTools) -> ToolCtx {
 }
 
 fn run(fakes: &FakeTools) -> Result<super::manifest::Snapshot, String> {
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     fetch_snapshot(
         &ctx(fakes),
         work.path(),
@@ -117,7 +118,7 @@ fn garbage_in_a_200_is_reported_not_trusted() {
 #[test]
 fn a_hostile_repository_name_never_reaches_curl() {
     let fakes = fake((200, REPO_JSON, ""), (200, RELEASE_JSON, ""));
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     for bad in ["", "a/b", "a b", "a?x=1", "../x"] {
         let result = fetch_snapshot(&ctx(&fakes), work.path(), "o", bad, "2026-10-09");
         assert!(result.is_err(), "{bad}");
@@ -126,7 +127,7 @@ fn a_hostile_repository_name_never_reaches_curl() {
 
 #[test]
 fn the_request_is_unauthenticated_and_bounded() {
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let inv = super::tools::curl_api_get(&super::tools::CurlApiGet {
         url: "https://api.github.com/repos/a/b",
         body: &work.path().join("b"),

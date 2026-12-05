@@ -633,7 +633,7 @@ mod bundle_tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn a_library_is_opened_once() {
-        let tmp = crate::web_catalog::tools_tests::TempDir::new();
+        let tmp = test_tmp::TestDir::new("slim-tools");
         let file = tmp.path().join("m.so");
         std::fs::write(&file, b"").unwrap();
         let link = tmp.path().join("link.so");
@@ -697,7 +697,7 @@ mod bundle_tests {
     /// ignored.
     #[test]
     fn a_bundles_binary_is_found_in_either_layout() {
-        let tmp = crate::web_catalog::tools_tests::TempDir::new();
+        let tmp = test_tmp::TestDir::new("slim-tools");
         let flat = tmp.path().join("Cardinal.clap");
         touch(&flat.join("CardinalFX.clap"));
         touch(&flat.join("Cardinal.clap"));
@@ -730,7 +730,7 @@ mod bundle_tests {
     /// other systems.
     #[test]
     fn a_single_file_vst3_is_its_own_binary_on_windows_only() {
-        let tmp = crate::web_catalog::tools_tests::TempDir::new();
+        let tmp = test_tmp::TestDir::new("slim-tools");
         let file = tmp.path().join("Vital.vst3");
         touch(&file);
         assert_eq!(
@@ -756,7 +756,7 @@ mod bundle_tests {
         let mac = bundle_binary(Os::MacOs);
         assert_eq!((mac.subdir, mac.extension), ("Contents/MacOS", None));
 
-        let tmp = crate::web_catalog::tools_tests::TempDir::new();
+        let tmp = test_tmp::TestDir::new("slim-tools");
         let bundle = tmp.path().join("X.vst3");
         let mach_o = bundle.join("Contents/MacOS/X");
         touch(&mach_o);

@@ -1666,7 +1666,7 @@ mod from_web {
         let source = std::env::var_os("SLIMPHONIC_TEAR_CLAP")
             .expect("set SLIMPHONIC_TEAR_CLAP to the path of TeAr.clap");
         with_temp_config_home(|| {
-            let root = crate::web_catalog::tools_tests::TempDir::new();
+            let root = test_tmp::TestDir::new("slim-tools");
             let file = root.path().join("TeAr.clap");
             std::fs::copy(&source, &file).unwrap();
             let found = crate::clap_host::scan_dirs(
@@ -1767,7 +1767,7 @@ mod from_web {
                 .expect("set SLIMPHONIC_LIBREARP_VST3 to the path of LibreArp.vst3"),
         );
         with_temp_config_home(|| {
-            let root = crate::web_catalog::tools_tests::TempDir::new();
+            let root = test_tmp::TestDir::new("slim-tools");
             let bundle = root.path().join("LibreArp.vst3");
             copy_tree(&source, &bundle);
             let found = crate::vst3_host::scan_dirs(
@@ -2009,7 +2009,7 @@ mod from_web {
         with_temp_config_home(|| {
             let ctx = crate::fonts::context();
             let mut app = catalog_app(Vec::new(), Vec::new());
-            let dir = crate::web_catalog::tools_tests::TempDir::new();
+            let dir = test_tmp::TestDir::new("slim-tools");
             let fakes = fake(Serve::Status(404), Serve::Status(404));
             app.web_catalog
                 .set_refresh_source(source(dir.path(), &fakes));

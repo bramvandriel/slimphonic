@@ -9,7 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use super::refresh::*;
 use super::tools::{Tool, ToolCtx};
-use super::tools_tests::{FakeTools, TempDir};
+use super::tools_tests::FakeTools;
+use test_tmp::TestDir;
 
 const APP: &str = "0.7.0";
 /// Older than every fixture but `older.json`.
@@ -117,7 +118,7 @@ fn the_production_source_reads_from_the_public_catalogue_repo() {
 
 #[test]
 fn a_newer_signed_catalogue_is_accepted_and_cached() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let outcome = run(
         dir.path(),
         served("newer.json"),
@@ -154,8 +155,8 @@ fn a_legacy_signature_over_the_same_bytes_is_accepted_too() {
 
 #[test]
 fn tampered_bytes_are_refused_and_nothing_is_cached() {
-    let dir = TempDir::new();
-    let scratch = TempDir::new();
+    let dir = TestDir::new("slim-tools");
+    let scratch = TestDir::new("slim-tools");
     let mut tampered = bytes("newer.json");
     tampered.extend_from_slice(b" ");
     let path = scratch.path().join("linux.json");
@@ -171,7 +172,7 @@ fn tampered_bytes_are_refused_and_nothing_is_cached() {
 
 #[test]
 fn a_signature_by_another_key_is_refused() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let why = refused(run(
         dir.path(),
         served("newer.json"),
@@ -183,14 +184,14 @@ fn a_signature_by_another_key_is_refused() {
 
 #[test]
 fn a_garbled_signature_file_is_refused() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let why = refused(run(dir.path(), served("newer.json"), served("newer.json")));
     assert!(why.contains("malformed"), "{why}");
 }
 
 #[test]
 fn a_missing_signature_is_the_quiet_unsigned_outcome() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let outcome = run(dir.path(), served("newer.json"), Serve::Status(404));
     assert_eq!(outcome, Outcome::Unsigned);
     assert!(nothing_cached(dir.path()));
@@ -198,7 +199,7 @@ fn a_missing_signature_is_the_quiet_unsigned_outcome() {
 
 #[test]
 fn an_older_catalogue_is_refused() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let why = refused(run(
         dir.path(),
         served("older.json"),
@@ -223,7 +224,7 @@ fn the_catalogue_in_use_published_again_is_up_to_date() {
 
 #[test]
 fn a_catalogue_for_a_newer_app_is_refused() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let why = refused(run(
         dir.path(),
         served("future_app.json"),
@@ -252,7 +253,7 @@ fn a_signed_manifest_of_an_unsupported_schema_is_refused() {
 
 #[test]
 fn a_server_error_is_unreachable_and_leaves_no_stamp() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let outcome = run(dir.path(), served("newer.json"), Serve::Status(503));
     assert!(matches!(outcome, Outcome::Unreachable(_)), "{outcome:?}");
     assert!(!dir.path().join("last-check").exists());
@@ -260,8 +261,8 @@ fn a_server_error_is_unreachable_and_leaves_no_stamp() {
 
 #[test]
 fn an_oversized_manifest_is_never_taken() {
-    let dir = TempDir::new();
-    let scratch = TempDir::new();
+    let dir = TestDir::new("slim-tools");
+    let scratch = TestDir::new("slim-tools");
     let path = scratch.path().join("linux.json");
     std::fs::write(&path, vec![b' '; MAX_MANIFEST_BYTES as usize + 1]).unwrap();
     let outcome = run(dir.path(), Serve::File(path), served("newer.json.minisig"));
@@ -284,7 +285,7 @@ fn write_cache(dir: &Path, manifest: &[u8], signature: &[u8]) {
 
 #[test]
 fn a_verified_cache_newer_than_the_embedded_catalogue_is_loaded() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     write_cache(
         dir.path(),
         &bytes("newer.json"),
@@ -296,7 +297,7 @@ fn a_verified_cache_newer_than_the_embedded_catalogue_is_loaded() {
 
 #[test]
 fn a_tampered_cache_is_refused_on_load() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let mut tampered = bytes("newer.json");
     tampered[0] = b' ';
     write_cache(dir.path(), &tampered, &bytes("newer.json.minisig"));
@@ -306,14 +307,14 @@ fn a_tampered_cache_is_refused_on_load() {
 
 #[test]
 fn a_cache_without_its_signature_is_refused_on_load() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     std::fs::write(dir.path().join("linux.json"), bytes("newer.json")).unwrap();
     assert!(load_cached(&cache_source(dir.path()), IN_USE, APP).is_err());
 }
 
 #[test]
 fn a_cache_no_newer_than_the_embedded_catalogue_is_quietly_ignored() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     write_cache(
         dir.path(),
         &bytes("newer.json"),
@@ -329,7 +330,7 @@ fn a_cache_no_newer_than_the_embedded_catalogue_is_quietly_ignored() {
 
 #[test]
 fn no_cache_loads_nothing() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     assert!(load_cached(&cache_source(dir.path()), IN_USE, APP)
         .unwrap()
         .is_none());

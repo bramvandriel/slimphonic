@@ -2,6 +2,7 @@ use crate::audio_backend::fake::FakeBackend;
 use crate::clip_placement::PlacementLength;
 use crate::edit_history::GestureEdge;
 use crate::SlimphonicApp;
+use test_tmp::TestDir;
 
 fn app_with_groovebox() -> (SlimphonicApp, usize, u64) {
     let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
@@ -110,15 +111,6 @@ fn a_groovebox_only_song_plays_one_pattern_pass_and_exports_it() {
     assert_eq!(published(&app, idx), vec![0.0]);
 }
 
-/// Deletes the frozen folder however the test ends.
-struct Folder(std::path::PathBuf);
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn export_and_freeze_render_the_song_pattern() {
     let (backend, _driver) = FakeBackend::new((48_000, 48_000));
@@ -128,10 +120,8 @@ fn export_and_freeze_render_the_song_pattern() {
     let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
     let id = app.tracks[idx].id;
     light(&mut app, idx, 0, 0);
-    let folder = Folder(
-        std::env::temp_dir().join(format!("slimphonic-song-pattern-{}", std::process::id())),
-    );
-    app.freeze.set_scratch(folder.0.join("frozen"));
+    let folder = TestDir::new("slimphonic-song-pattern");
+    app.freeze.set_scratch(folder.join("frozen"));
     // The render reads the notes the frame published; the song is not "empty".
     app.publish_midi_notes(4.0);
     assert_eq!(published(&app, idx), vec![0.0]);

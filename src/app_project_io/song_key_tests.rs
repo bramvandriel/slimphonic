@@ -1,33 +1,21 @@
 use super::*;
 use crate::computer_keyboard::{KeyboardScale, DEFAULT_KEY};
 use eframe::egui;
-
-/// Removes the project folder, even when an assert fails.
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).ok();
-    }
-}
+use test_tmp::TestDir;
 
 /// A project saved in A Dorian, its `project.json` passed through `edit`, then opened by a
 /// fresh app in C major (so a key that loads is the file's, not the default): the opened app.
 fn reopened(name: &str, edit: impl FnOnce(&mut serde_json::Value)) -> SlimphonicApp {
-    let dir = Dir(
-        std::env::temp_dir().join(format!("slimphonic_song_key_{name}_{}", std::process::id()))
-    );
-    std::fs::remove_dir_all(&dir.0).ok();
-    std::fs::create_dir_all(&dir.0).unwrap();
+    let dir = TestDir::new(&format!("slimphonic_song_key_{name}"));
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
     app.key = (9, KeyboardScale::Dorian);
-    app.save_project_as(dir.0.clone(), None).expect("save");
-    crate::project::edit_json(&dir.0, |json| {
+    app.save_project_as(dir.to_path_buf(), None).expect("save");
+    crate::project::edit_json(dir.path(), |json| {
         edit(json);
     });
     let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
     opened.key = (0, KeyboardScale::Major);
-    opened.open_project(dir.0.clone()).expect("open");
+    opened.open_project(dir.to_path_buf()).expect("open");
     opened
 }
 

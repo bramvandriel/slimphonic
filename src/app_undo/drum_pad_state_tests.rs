@@ -12,6 +12,7 @@ use crate::audio::TrackHandle;
 use crate::clap_host::ClapMainThread;
 use crate::ui::drumkit_ui;
 use crate::SlimphonicApp;
+use test_tmp::TestDir;
 
 /// A Drum Kit track, a temporary WAV and a project folder; both go with the rig.
 struct Rig {
@@ -19,6 +20,7 @@ struct Rig {
     idx: usize,
     wav: PathBuf,
     project: PathBuf,
+    _base: TestDir,
 }
 
 impl Rig {
@@ -29,12 +31,7 @@ impl Rig {
             crate::BUNDLED_DRUMKIT_ID,
             "Kit",
         );
-        let base = std::env::temp_dir().join(format!(
-            "slimphonic_test_pad_state_{tag}_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
+        let base = TestDir::new(&format!("slimphonic_test_pad_state_{tag}"));
         let wav = base.join("tone.wav");
         let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
         wav_writer::write_wav_f32(&wav, 1, 48_000, &tone).unwrap();
@@ -43,6 +40,7 @@ impl Rig {
             idx,
             wav,
             project: base.join("project"),
+            _base: base,
         }
     }
 
@@ -52,14 +50,6 @@ impl Rig {
 
     fn wav(&self) -> String {
         self.wav.display().to_string()
-    }
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        if let Some(base) = self.wav.parent() {
-            let _ = std::fs::remove_dir_all(base);
-        }
     }
 }
 

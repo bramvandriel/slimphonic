@@ -2,6 +2,7 @@
 //! simulated clocks of `lock.rs`.
 
 use super::{in_temp_settings, wrap_phase, Sim, RATE};
+use test_tmp::TestDir;
 
 /// Link on, a peer in the session at 120 BPM, the session's beat well into a bar.
 fn peer_sim(num: u32, den: u32) -> Sim {
@@ -209,14 +210,7 @@ fn a_seek_with_peers_while_playing_keeps_the_place_in_the_bar_and_posts_no_align
 fn an_export_running_posts_no_launch() {
     in_temp_settings(|| {
         let mut sim = peer_sim(4, 4);
-        let scratch = std::env::temp_dir().join(format!("slim_link_launch_{}", std::process::id()));
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                std::fs::remove_dir_all(&self.0).ok();
-            }
-        }
-        let _cleanup = Cleanup(scratch.clone());
+        let scratch = TestDir::new("slim_link_launch");
         let progress = sim
             .r
             .app

@@ -4,6 +4,7 @@
 use super::launch::{first_frame_error_frames, press_play_at, wait_for_first_frame};
 use super::{in_temp_settings, Sim};
 use crate::settings;
+use test_tmp::TestDir;
 
 /// Link on with the option as given, one peer in the session (or none), settled.
 fn sync_sim(sync: bool, peer: bool) -> Sim {
@@ -153,9 +154,7 @@ fn a_peer_s_start_while_our_own_launch_waits_starts_the_song_once() {
 fn an_export_neither_announces_nor_follows_a_peer() {
     in_temp_settings(|| {
         let mut sim = sync_sim(true, true);
-        let scratch = super::super::Dir(
-            std::env::temp_dir().join(format!("slim_link_start_stop_{}", std::process::id())),
-        );
+        let scratch = TestDir::new("slim_link_start_stop");
         let progress = sim
             .r
             .app
@@ -166,7 +165,7 @@ fn an_export_neither_announces_nor_follows_a_peer() {
                 start_beats: 0.0,
                 end_beats: 100_000.0,
                 tail: crate::audio::TailMode::Cut,
-                temp_dir: crate::audio::render_temp_dir(&scratch.0),
+                temp_dir: crate::audio::render_temp_dir(&scratch),
                 master: true,
                 stems: Vec::new(),
                 stems_through_master: false,

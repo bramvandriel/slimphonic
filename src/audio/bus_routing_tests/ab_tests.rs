@@ -3,10 +3,11 @@
 
 use super::clip_player_tests::{constant, input, schedule_at};
 use super::reference_tests::{clip_track, reference_of, same_bits, BEAT};
-use super::render_tests::{fake_engine, job, note, render, render_taps, song, TempDir};
+use super::render_tests::{fake_engine, job, note, render, render_taps, song};
 use super::sync_latency_tests::latency_slot;
 use super::*;
 use crate::audio::ab_stage::AbStage;
+use test_tmp::TestDir;
 
 const SONG: u64 = 1;
 const REFERENCE: u64 = 2;
@@ -153,7 +154,7 @@ fn export_stems_freeze_and_bake_are_bit_identical_with_three_references_playing_
     engine.commit_routes();
     let mut run = |ab: Option<u64>, name: &str| {
         engine.set_ab_source(ab);
-        let dir = TempDir::new(name);
+        let dir = TestDir::new(name);
         let master = render(&mut engine, job(0.5, 3.0, TailMode::Cut, &dir)).0;
         let (stems, _) = render_taps(
             &mut engine,
@@ -553,7 +554,7 @@ fn an_export_with_references_and_ab_on_equals_the_export_of_the_song_without_any
             engine.set_ab_source(Some(listened[0].id()));
         }
         engine.commit_routes();
-        let dir = TempDir::new("ab-export-without-references");
+        let dir = TestDir::new("ab-export-without-references");
         render(&mut engine, job(0.5, 3.0, TailMode::Cut, &dir)).0
     };
     let without = export(false);

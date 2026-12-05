@@ -3,29 +3,14 @@ use crate::automation::tempo::{percent_of_bpm, percent_of_factor};
 use crate::automation::{AutomationPoint, ClipDomain, ClipMode, ADJUSTMENT_CLIP, TEMPO_CLIP};
 use crate::DragPayload;
 use eframe::egui;
-use std::path::PathBuf;
+use test_tmp::TestDir;
 
 fn new_app() -> SlimphonicApp {
     SlimphonicApp::new(egui::Context::default(), None, None)
 }
 
-/// Removes the project folder, even when an assert fails.
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).ok();
-    }
-}
-
-fn scratch_dir(name: &str) -> Dir {
-    let dir = std::env::temp_dir().join(format!(
-        "slimphonic_tempo_row_{name}_{}",
-        std::process::id()
-    ));
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::create_dir_all(&dir).unwrap();
-    Dir(dir)
+fn scratch_dir(name: &str) -> TestDir {
+    TestDir::new(&format!("slimphonic_tempo_row_{name}"))
 }
 
 /// A library clip of `kind` with a straight line through `(beat, percent)` pairs.
@@ -313,10 +298,10 @@ fn a_tempo_row_round_trips_through_the_project_file() {
             expanded_multiple: None,
         };
         let map = app.played_map();
-        app.save_project_as(dir.0.clone(), None).expect("save");
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
 
         let mut reopened = new_app();
-        reopened.open_project(dir.0.clone()).expect("open");
+        reopened.open_project(dir.to_path_buf()).expect("open");
         assert_eq!(
             reopened.status.text(),
             Some("Project ready."),
@@ -356,11 +341,11 @@ fn a_project_without_a_row_saves_none_and_a_hidden_empty_row_is_not_saved() {
         let dir = scratch_dir("absent");
         let mut app = new_app();
         app.tempo_row.shown = false;
-        app.save_project_as(dir.0.clone(), None).expect("save");
-        let json: serde_json::Value = crate::project::read_json(&dir.0);
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        let json: serde_json::Value = crate::project::read_json(dir.path());
         assert!(json.get("tempo_row").is_none());
         let mut reopened = new_app();
-        reopened.open_project(dir.0.clone()).expect("open");
+        reopened.open_project(dir.to_path_buf()).expect("open");
         assert!(reopened.tempo_row.instances.is_empty());
     });
 }
@@ -377,9 +362,9 @@ fn a_bad_file_loads_with_warnings_and_the_offending_instances_dropped() {
         let adj = adjustment(&mut app, 0.5, 4.0);
         on_row(&mut app, ramp, 0.0);
         on_row(&mut app, adj, 8.0);
-        app.save_project_as(dir.0.clone(), None).expect("save");
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
 
-        crate::project::edit_json(&dir.0, |json| {
+        crate::project::edit_json(dir.path(), |json| {
             let placement = json["tempo_row"]["instances"][0]["placement"].clone();
             // A tempo clip on a track lane, a knob clip on the row, a point far off its axis.
             json["tracks"][0]["automation_instances"]
@@ -397,7 +382,7 @@ fn a_bad_file_loads_with_warnings_and_the_offending_instances_dropped() {
         });
 
         let mut reopened = new_app();
-        reopened.open_project(dir.0.clone()).expect("open");
+        reopened.open_project(dir.to_path_buf()).expect("open");
         let message = reopened.status.text().expect("warnings").to_string();
         assert!(
             message.contains("tempo or adjustment clip placement"),
@@ -435,12 +420,12 @@ fn a_tempo_clip_of_an_unknown_mode_is_dropped_and_its_placement_waits() {
         let mut app = new_app();
         let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
         on_row(&mut app, ramp, 0.0);
-        app.save_project_as(dir.0.clone(), None).expect("save");
-        crate::project::edit_json(&dir.0, |json| {
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        crate::project::edit_json(dir.path(), |json| {
             json["automation_library"][0]["mode"] = serde_json::json!("swing");
         });
         let mut reopened = new_app();
-        reopened.open_project(dir.0.clone()).expect("open");
+        reopened.open_project(dir.to_path_buf()).expect("open");
         assert!(reopened.automation_library.is_empty());
         assert_eq!(reopened.tempo_row.instances.len(), 1, "the placement waits");
         assert!(reopened.status.text().unwrap().contains("no clip mode"));
@@ -471,9 +456,9 @@ fn a_row_past_the_segment_limit_says_so_once_in_the_status_bar() {
     assert!(app.status.text().is_none(), "said once");
 }
 
-fn saved_json_of(app: &mut SlimphonicApp, dir: &Dir) -> serde_json::Value {
-    app.save_project_as(dir.0.clone(), None).expect("save");
-    crate::project::read_json(&dir.0)
+fn saved_json_of(app: &mut SlimphonicApp, dir: &TestDir) -> serde_json::Value {
+    app.save_project_as(dir.to_path_buf(), None).expect("save");
+    crate::project::read_json(dir.path())
 }
 
 #[test]
@@ -484,7 +469,7 @@ fn an_empty_shown_row_is_saved_and_reopens_shown() {
         app.tempo_row.shown = true;
         assert!(saved_json_of(&mut app, &dir).get("tempo_row").is_some());
         let mut reopened = new_app();
-        reopened.open_project(dir.0.clone()).expect("open");
+        reopened.open_project(dir.to_path_buf()).expect("open");
         assert!(reopened.tempo_row.shown);
     });
 }
@@ -499,9 +484,9 @@ fn a_project_file_without_shown_opens_with_the_row_hidden() {
         app.tempo_row.shown = true;
         let mut json = saved_json_of(&mut app, &dir);
         json["tempo_row"].as_object_mut().unwrap().remove("shown");
-        crate::project::write_json(&dir.0, &json);
+        crate::project::write_json(dir.path(), &json);
         let mut reopened = new_app();
-        reopened.open_project(dir.0.clone()).expect("open");
+        reopened.open_project(dir.to_path_buf()).expect("open");
         assert!(!reopened.tempo_row.shown);
         assert_eq!(reopened.tempo_row.instances.len(), 1);
     });
@@ -700,10 +685,10 @@ fn a_generated_tempo_clip_round_trips_through_the_project_file() {
         let id = lfo_on_row(&mut app, 8.0);
         set_rate(&mut app, id, LfoRate::Hz(1.5));
         let map = app.played_map();
-        app.save_project_as(dir.0.clone(), None).expect("save");
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
 
         let mut reopened = new_app();
-        reopened.open_project(dir.0.clone()).expect("open");
+        reopened.open_project(dir.to_path_buf()).expect("open");
         assert_eq!(reopened.status.text(), Some("Project ready."));
         let clip = library_of(&reopened, id);
         assert_eq!((clip.domain, clip.mode), ADJUSTMENT_CLIP);
@@ -712,11 +697,11 @@ fn a_generated_tempo_clip_round_trips_through_the_project_file() {
         assert_eq!(reopened.played_map(), map);
 
         // A tempo generator in any other mode is still refused; its placement waits.
-        crate::project::edit_json(&dir.0, |json| {
+        crate::project::edit_json(dir.path(), |json| {
             json["automation_library"][0]["mode"] = serde_json::json!("absolute");
         });
         let mut refused = new_app();
-        refused.open_project(dir.0.clone()).expect("open");
+        refused.open_project(dir.to_path_buf()).expect("open");
         assert!(refused.automation_library.is_empty());
         assert_eq!(refused.tempo_row.instances.len(), 1);
         assert!(refused

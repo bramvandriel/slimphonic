@@ -9,31 +9,20 @@ use super::fake_plugin::{
 use super::preset_discovery::{declared_file_types, presets_for, MAX_FILE_TYPES, MAX_STRING_BYTES};
 use super::*;
 use std::path::{Path, PathBuf};
+use test_tmp::TestDir;
 
 /// A folder of the test's own, removed when it ends.
-struct TempDir(PathBuf);
+struct TempDir(TestDir);
 
 impl TempDir {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "slimphonic_preset_discovery_{name}_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        Self(TestDir::new(&format!("slimphonic_preset_discovery_{name}")))
     }
 
     fn file(&self, name: &str, content: &[u8]) -> PathBuf {
         let path = self.0.join(name);
         std::fs::write(&path, content).unwrap();
         path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

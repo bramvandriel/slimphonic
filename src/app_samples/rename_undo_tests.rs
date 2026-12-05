@@ -1,14 +1,15 @@
 //! Renaming a sample file or folder as an undo step: undo moves it back on disk and restores
 //! the links, redo moves it forward, and a move that cannot be made drops the history.
 
-use super::sample_clip_instance_tests::{temp_project_dir, temp_wav};
+use super::sample_clip_instance_tests::temp_wav;
 use super::*;
 use std::path::PathBuf;
+use test_tmp::TestDir;
 
 /// The temp project folder and source wav go when the rig drops, even after a failed assert.
 struct Rig {
     app: SlimphonicApp,
-    dir: PathBuf,
+    _dir: TestDir,
     wav: PathBuf,
     /// The clip's file inside the project's `samples/`.
     file: PathBuf,
@@ -17,7 +18,6 @@ struct Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         std::fs::remove_file(&self.wav).ok();
-        std::fs::remove_dir_all(&self.dir).ok();
     }
 }
 
@@ -28,15 +28,15 @@ fn rig(name: &str) -> Rig {
     let idx = app.add_track(InstrumentKind::Sample);
     let wav = temp_wav(&format!("rename_undo_{name}"), 44100, 4410);
     app.create_sample_instance(idx, &wav, 0.0);
-    let dir = temp_project_dir(&format!("rename_undo_{name}"));
-    app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
+    let dir = TestDir::new(&format!("slimphonic_rename_undo_{name}"));
+    app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
     app.save_project(crate::app_state::SaveTier::Manual)
         .expect("save should succeed");
     let file = app.sample_library[0].path.clone();
     app.undo.undo_stack.clear();
     Rig {
         app,
-        dir,
+        _dir: dir,
         wav,
         file,
     }

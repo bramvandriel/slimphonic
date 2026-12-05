@@ -1,14 +1,15 @@
 //! Clean Up Unused WAVs as one undo step: files parked in `samples/.cleaned/`, put back by
 //! undo, parked again by redo, deleted when the project closes.
 
-use super::sample_clip_instance_tests::{temp_project_dir, temp_wav};
+use super::sample_clip_instance_tests::temp_wav;
 use super::*;
 use std::path::PathBuf;
+use test_tmp::TestDir;
 
 /// The temp project folder and source wav go when the rig drops, even after a failed assert.
 struct Rig {
     app: SlimphonicApp,
-    dir: PathBuf,
+    dir: TestDir,
     wav: PathBuf,
     kept: PathBuf,
 }
@@ -16,7 +17,6 @@ struct Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         std::fs::remove_file(&self.wav).ok();
-        std::fs::remove_dir_all(&self.dir).ok();
     }
 }
 
@@ -27,8 +27,8 @@ fn rig(name: &str) -> Rig {
     let idx = app.add_track(InstrumentKind::Sample);
     let wav = temp_wav(&format!("cleanup_undo_{name}"), 44100, 4410);
     app.create_sample_instance(idx, &wav, 0.0);
-    let dir = temp_project_dir(&format!("cleanup_undo_{name}"));
-    app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
+    let dir = TestDir::new(&format!("slimphonic_cleanup_undo_{name}"));
+    app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
     app.save_project(crate::app_state::SaveTier::Manual)
         .expect("save should succeed");
     let kept = app.sample_library[0].path.clone();
@@ -138,7 +138,7 @@ fn opening_a_project_deletes_a_cleaned_folder_a_crash_left() {
         std::fs::write(cleaned.join("old.wav"), b"old").unwrap();
 
         r.app
-            .open_project(r.dir.clone())
+            .open_project(r.dir.to_path_buf())
             .expect("open should succeed");
 
         assert!(!cleaned.exists());

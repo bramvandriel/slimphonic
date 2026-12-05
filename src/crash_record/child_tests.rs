@@ -2,7 +2,7 @@
 //! (the shape of `web_catalog/probe_tests.rs`), which installs the recorder and the exit hook,
 //! as the GUI run does, and then dies or exits.
 
-use super::tests::{record_bytes, Scratch};
+use super::tests::record_bytes;
 use super::*;
 use crate::platform::signals::{
     install_crash_recorder, install_exit_recorder, EXIT_BEHIND_OUR_BACK,
@@ -10,6 +10,7 @@ use crate::platform::signals::{
 use crate::web_catalog::tools::{run_raw, Invocation};
 use std::process::ExitStatus;
 use std::time::Duration;
+use test_tmp::TestDir;
 
 const MODE: &str = "SLIMPHONIC_CRASH_CHILD";
 const FILE: &str = "SLIMPHONIC_CRASH_FILE";
@@ -85,9 +86,9 @@ fn crash_child_entry() {
 }
 
 /// How a child in `mode` ended and the record it left; `marker` is handed to its exit hook.
-fn run_child(mode: &str, marker: Option<&Path>) -> (ExitStatus, Option<Vec<u8>>, Scratch) {
-    let dir = Scratch::new(&format!("exit_{mode}"));
-    let file = dir.0.join("child.crash");
+fn run_child(mode: &str, marker: Option<&Path>) -> (ExitStatus, Option<Vec<u8>>, TestDir) {
+    let dir = TestDir::new(&format!("exit_{mode}"));
+    let file = dir.join("child.crash");
     let mut invocation = child_invocation(mode, &file);
     if let Some(marker) = marker {
         invocation = invocation.env(MARKER, marker.as_os_str());
@@ -113,17 +114,17 @@ fn child_invocation(mode: &str, file: &Path) -> Invocation {
 }
 
 /// Runs the child in `mode`; returns the signal that ended it and the record it left.
-fn crash_in(mode: &str) -> (Option<i32>, Option<Vec<u8>>, Scratch) {
+fn crash_in(mode: &str) -> (Option<i32>, Option<Vec<u8>>, TestDir) {
     crash_with(mode, None)
 }
 
 /// `crash_in`, the "plugin" mode faulting in `library` when given.
-fn crash_with(mode: &str, library: Option<&Path>) -> (Option<i32>, Option<Vec<u8>>, Scratch) {
-    let dir = Scratch::new(&format!(
+fn crash_with(mode: &str, library: Option<&Path>) -> (Option<i32>, Option<Vec<u8>>, TestDir) {
+    let dir = TestDir::new(&format!(
         "{mode}{}",
         if library.is_some() { "_lib" } else { "" }
     ));
-    let file = dir.0.join("child.crash");
+    let file = dir.join("child.crash");
     let mut invocation = child_invocation(mode, &file);
     if let Some(library) = library {
         invocation = invocation.env(LIBRARY, library.as_os_str());
@@ -199,8 +200,8 @@ fn a_fault_inside_a_loaded_bundled_plugin_is_attributed_to_it() {
 /// reading of that record turns the copy's key on.
 #[test]
 fn a_real_crash_in_a_third_party_plugin_turns_its_crash_protection_on_at_the_next_start() {
-    let library_dir = Scratch::new("third_party_gate");
-    let copy = library_dir.0.join("gate_copy.clap");
+    let library_dir = TestDir::new("third_party_gate");
+    let copy = library_dir.join("gate_copy.clap");
     std::fs::copy(
         crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap"),
         &copy,
@@ -219,7 +220,7 @@ fn a_real_crash_in_a_third_party_plugin_turns_its_crash_protection_on_at_the_nex
     let key = known[0].key.clone().expect("a CLAP key");
     crate::settings::with_temp_config_home(|| {
         let mut prefs = super::tests::prefs();
-        let lines = report_directory(&records.0, &known, &own(), &mut prefs);
+        let lines = report_directory(records.path(), &known, &own(), &mut prefs);
         println!("{lines:?}");
         assert!(prefs.sandboxed(&key));
         assert!(
@@ -239,8 +240,8 @@ fn a_process_killed_with_sigkill_leaves_no_record() {
 #[test]
 fn the_handler_path_allocates_and_frees_nothing() {
     let _path = RECORD_PATH.lock().unwrap();
-    let dir = Scratch::new("alloc");
-    let file = dir.0.join("alloc.crash");
+    let dir = TestDir::new("alloc");
+    let file = dir.join("alloc.crash");
     crate::platform::signals::store_test_record_path(&file);
     // The first call may touch lazily initialised thread state; the measured one is the second.
     crate::platform::signals::recorder::write_test_record();
@@ -307,8 +308,8 @@ fn a_child_that_calls_exit_from_a_second_thread_while_the_main_thread_holds_a_lo
 
 #[test]
 fn a_child_in_the_closing_state_leaves_a_record_removes_its_marker_and_ends_with_code_0() {
-    let markers = Scratch::new("closing_marker");
-    let marker = markers.0.join("4242.json");
+    let markers = TestDir::new("closing_marker");
+    let marker = markers.join("4242.json");
     std::fs::write(&marker, "{}").unwrap();
     let (status, record, _dir) = run_child("closing", Some(&marker));
     assert_eq!(status.code(), Some(0));
@@ -319,8 +320,8 @@ fn a_child_in_the_closing_state_leaves_a_record_removes_its_marker_and_ends_with
 
 #[test]
 fn a_child_that_ends_normally_leaves_no_record() {
-    let markers = Scratch::new("ended_marker");
-    let marker = markers.0.join("4243.json");
+    let markers = TestDir::new("ended_marker");
+    let marker = markers.join("4243.json");
     std::fs::write(&marker, "{}").unwrap();
     let (status, record, _dir) = run_child("ended", Some(&marker));
     assert_eq!(status.code(), Some(0));
@@ -345,8 +346,8 @@ fn a_child_that_crashes_with_a_signal_still_leaves_a_crash_record_not_an_exit_re
 #[test]
 fn the_exit_hook_allocates_and_frees_nothing() {
     let _path = RECORD_PATH.lock().unwrap();
-    let dir = Scratch::new("exit_alloc");
-    let file = dir.0.join("exit_alloc.crash");
+    let dir = TestDir::new("exit_alloc");
+    let file = dir.join("exit_alloc.crash");
     crate::platform::signals::store_test_record_path(&file);
     crate::platform::signals::recorder::write_test_exit_record(3);
     let before = (
@@ -374,8 +375,12 @@ fn the_exit_hook_allocates_and_frees_nothing() {
 /// other kinds' entries must call the same function.
 #[test]
 fn a_child_crashed_on_purpose_leaves_no_core_dump() {
-    let dir = Scratch::new("dumpable");
-    let out = run_raw(child_invocation("dumpable", &dir.0.join("child.crash"))).unwrap();
+    let dir = TestDir::new("dumpable");
+    let out = run_raw(child_invocation(
+        "dumpable",
+        &dir.path().join("child.crash"),
+    ))
+    .unwrap();
     assert_eq!(out.status.code(), Some(0), "the child is not dumpable");
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for (file, entry) in [

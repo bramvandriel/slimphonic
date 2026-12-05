@@ -2,15 +2,7 @@ use super::*;
 use crate::automation::ClipMode;
 use crate::AnyPluginInfo;
 use eframe::egui;
-
-/// Removes the project folder, even when an assert fails.
-struct Dir(PathBuf);
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).ok();
-    }
-}
+use test_tmp::TestDir;
 
 /// Sets every saved parameter named `name` in `json` to `value`.
 fn set_saved_param(json: &mut serde_json::Value, name: &str, value: f64) {
@@ -46,11 +38,7 @@ fn threshold(app: &SlimphonicApp) -> f32 {
 #[test]
 fn a_project_opened_with_an_adjusting_lane_keeps_the_saved_base() {
     crate::settings::with_temp_config_home(|| {
-        let dir =
-            Dir(std::env::temp_dir()
-                .join(format!("slimphonic_adjusted_base_{}", std::process::id())));
-        std::fs::remove_dir_all(&dir.0).ok();
-        std::fs::create_dir_all(&dir.0).unwrap();
+        let dir = TestDir::new("slimphonic_adjusted_base");
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_empty_instrument_track();
         let gate = crate::clap_host::plugins_in_file(&crate::plugin_library::bundled_clap(
@@ -82,24 +70,24 @@ fn a_project_opened_with_an_adjusting_lane_keeps_the_saved_base() {
             .unwrap()
             .mode = ClipMode::Add;
         app.create_automation_instance(auto, clip, 0.0);
-        app.save_project_as(dir.0.clone(), None).expect("save");
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
 
-        crate::project::edit_json(&dir.0, |json| {
+        crate::project::edit_json(dir.path(), |json| {
             set_saved_param(json, "Threshold", -5.0);
         });
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
-        reopened.open_project(dir.0.clone()).expect("open");
+        reopened.open_project(dir.to_path_buf()).expect("open");
         assert!((threshold(&reopened) - -5.0).abs() < 1e-3, "the base");
 
         // The same project with the lane's clip made Absolute: the saved value wins there too.
-        crate::project::edit_json(&dir.0, |json| {
+        crate::project::edit_json(dir.path(), |json| {
             set_saved_param(json, "Threshold", -5.0);
             let library = json["automation_library"].as_array_mut().unwrap();
             library[0]["mode"] = "absolute".into();
         });
         let mut absolute = SlimphonicApp::new(egui::Context::default(), None, None);
-        absolute.open_project(dir.0.clone()).expect("open");
+        absolute.open_project(dir.to_path_buf()).expect("open");
         assert!(
             (threshold(&absolute) - -5.0).abs() < 1e-3,
             "the saved value"

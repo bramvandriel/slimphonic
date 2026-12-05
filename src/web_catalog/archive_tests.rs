@@ -9,7 +9,8 @@ use std::sync::Arc;
 use super::archive::*;
 use super::manifest::Archive;
 use super::tools::{Member, MemberKind, Tool, ToolCtx};
-use super::tools_tests::{zip_bytes, FakeTools, TempDir};
+use super::tools_tests::{zip_bytes, FakeTools};
+use test_tmp::TestDir;
 
 fn file(path: &str, size: u64) -> Member {
     Member {
@@ -282,7 +283,7 @@ fn safe(path: &str) -> SafeMember {
 
 #[test]
 fn a_clean_extraction_verifies() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     std::fs::create_dir_all(dir.path().join("pre")).unwrap();
     std::fs::write(dir.path().join("pre/F.clap"), b"x").unwrap();
     verify_extracted(dir.path(), &[safe("./pre/F.clap")]).unwrap();
@@ -290,7 +291,7 @@ fn a_clean_extraction_verifies() {
 
 #[test]
 fn a_missing_file_fails_verification() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     let why = verify_extracted(dir.path(), &[safe("pre/F.clap")]).unwrap_err();
     assert!(why.contains("was not extracted"), "{why}");
 }
@@ -298,7 +299,7 @@ fn a_missing_file_fails_verification() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_symlink_in_place_of_a_file_fails_verification() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     std::fs::create_dir_all(dir.path().join("pre")).unwrap();
     std::os::unix::fs::symlink("/etc/hostname", dir.path().join("pre/F.clap")).unwrap();
     assert!(verify_extracted(dir.path(), &[safe("pre/F.clap")]).is_err());
@@ -307,8 +308,8 @@ fn a_symlink_in_place_of_a_file_fails_verification() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_symlinked_directory_on_the_way_fails_verification() {
-    let dir = TempDir::new();
-    let outside = TempDir::new();
+    let dir = TestDir::new("slim-tools");
+    let outside = TestDir::new("slim-tools");
     std::fs::write(outside.path().join("F.clap"), b"x").unwrap();
     std::os::unix::fs::symlink(outside.path(), dir.path().join("pre")).unwrap();
     assert!(verify_extracted(dir.path(), &[safe("pre/F.clap")]).is_err());
@@ -317,7 +318,7 @@ fn a_symlinked_directory_on_the_way_fails_verification() {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_unexpected_file_or_link_fails_verification() {
-    let dir = TempDir::new();
+    let dir = TestDir::new("slim-tools");
     std::fs::write(dir.path().join("F.clap"), b"x").unwrap();
     std::fs::write(dir.path().join("stray"), b"x").unwrap();
     let why = verify_extracted(dir.path(), &[safe("F.clap")]).unwrap_err();
@@ -343,7 +344,7 @@ esac"#,
         path: Some(fakes.path_env()),
         cancel: Arc::new(AtomicBool::new(false)),
     };
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let archive = ArchiveRef {
         path: Path::new("/nonexistent/a.tar.gz"),
         kind: Archive::TarGz,
@@ -361,7 +362,7 @@ esac"#,
 #[test]
 fn a_none_archive_cannot_be_read() {
     let ctx = ToolCtx::new(Arc::new(AtomicBool::new(false)));
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let archive = ArchiveRef {
         path: Path::new("x"),
         kind: Archive::None,
@@ -431,7 +432,7 @@ fn logging_unzip(log: &Path) -> FakeTools {
 
 #[test]
 fn a_zip_bundle_is_extracted_with_the_real_unzip_as_dir_slash_star() {
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let zip = work.path().join("a.zip");
     std::fs::write(
         &zip,
@@ -469,7 +470,7 @@ fn a_zip_bundle_is_extracted_with_the_real_unzip_as_dir_slash_star() {
 
 #[test]
 fn a_symlink_inside_a_zip_bundle_still_refuses_the_archive() {
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let zip = work.path().join("a.zip");
     std::fs::write(
         &zip,
@@ -497,7 +498,7 @@ const ACCENTED: &str = "pkg/Café.clap";
 
 /// Lists, filters, extracts and verifies `archive` with the real tools; the accented member
 /// must land under its UTF-8 name.
-fn assert_accented_member_installs(work: &TempDir, archive: &Path, kind: Archive) {
+fn assert_accented_member_installs(work: &TestDir, archive: &Path, kind: Archive) {
     let ctx = ToolCtx {
         path: None,
         cancel: Arc::new(AtomicBool::new(false)),
@@ -526,7 +527,7 @@ fn a_tarball_with_an_accented_member_lists_and_extracts() {
     if super::tools::which(Tool::Tar).is_none() {
         return;
     }
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let tar = work.path().join("a.tar");
     std::fs::write(&tar, tar_with_accent()).unwrap();
     assert_accented_member_installs(&work, &tar, Archive::TarGz);
@@ -537,7 +538,7 @@ fn a_zip_with_an_accented_member_lists_and_extracts() {
     if super::tools::which(Tool::Unzip).is_none() {
         return;
     }
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let zip = work.path().join("a.zip");
     std::fs::write(&zip, zip_bytes(&[(ACCENTED, b"CLAP", 0o100644)])).unwrap();
     assert_accented_member_installs(&work, &zip, Archive::Zip);
@@ -548,7 +549,7 @@ fn a_deb_with_an_accented_member_lists_and_extracts() {
     if super::tools::which(Tool::Ar).is_none() || super::tools::which(Tool::Tar).is_none() {
         return;
     }
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let deb = work.path().join("a.deb");
     let data = tar_with_accent();
     let bytes = super::tools_tests::ar_bytes(&[("debian-binary", b"2.0\n"), ("data.tar", &data)]);
@@ -561,7 +562,7 @@ fn a_seven_zip_with_an_accented_member_lists_and_extracts() {
     if super::tools::which(Tool::SevenZ).is_none() {
         return;
     }
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let src = work.path().join("src");
     std::fs::create_dir_all(src.join("pkg")).unwrap();
     std::fs::write(src.join(ACCENTED), b"CLAP").unwrap();
@@ -580,7 +581,7 @@ fn a_backslash_member_is_still_refused() {
     if super::tools::which(Tool::Tar).is_none() {
         return;
     }
-    let work = TempDir::new();
+    let work = TestDir::new("slim-tools");
     let tar = work.path().join("a.tar");
     std::fs::write(
         &tar,

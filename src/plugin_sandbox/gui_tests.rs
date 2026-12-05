@@ -22,6 +22,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+use test_tmp::TestDir;
 
 /// The library path a child hosts the fake with a window for, instead of loading it.
 const FAKE_GUI_PATH: &str = "/nowhere/sandboxed-fake-gui.clap";
@@ -404,29 +405,17 @@ fn a_sandboxed_plugin_marking_dirty_during_a_host_state_load_leaves_the_project_
 }
 
 /// A folder of the test's own, removed when it ends.
-struct TempDir(std::path::PathBuf);
+struct TempDir(TestDir);
 
 impl TempDir {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "slimphonic_sandbox_drop_{name}_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        Self(TestDir::new(&format!("slimphonic_sandbox_drop_{name}")))
     }
 
     fn file(&self, name: &str, content: &[u8]) -> std::path::PathBuf {
         let path = self.0.join(name);
         std::fs::write(&path, content).unwrap();
         path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

@@ -1,15 +1,10 @@
 use super::*;
 use crate::app_samples::sample_clip_instance_tests::temp_wav;
 use eframe::egui;
+use test_tmp::TestDir;
 
-fn empty_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "slimphonic_clap_state_{name}_{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn empty_dir(name: &str) -> TestDir {
+    TestDir::new(&format!("slimphonic_clap_state_{name}"))
 }
 
 fn save_and_reopen(app: &mut SlimphonicApp, dir: &Path) -> SlimphonicApp {
@@ -124,7 +119,6 @@ fn vital_is_audible_and_keeps_its_settings_after_save_and_reload() {
             note_energy(&reopened, ridx) > 0.01,
             "a reopened Vital must be audible"
         );
-        std::fs::remove_dir_all(&dir).ok();
     });
 }
 
@@ -144,7 +138,6 @@ fn opening_a_project_opens_no_instrument_editor() {
         let reopened = save_and_reopen(&mut app, &dir);
         assert_eq!(reopened.tracks.len(), 2);
         assert!(reopened.tracks.iter().all(|t| !t.view.show_editor));
-        std::fs::remove_dir_all(&dir).ok();
     });
 }
 
@@ -170,7 +163,6 @@ fn invalid_samples_in_a_sampler_sample_are_reported_on_open() {
             msg.contains("track 1") && msg.contains("1 invalid samples were replaced by silence"),
             "got: {msg:?}"
         );
-        std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_file(&wav).ok();
     });
 }
@@ -218,7 +210,6 @@ fn a_reopened_project_keeps_the_users_root_over_the_files_smpl_root() {
         let dir = empty_dir("smpl_root");
         let reopened = save_and_reopen(&mut app, &dir);
         assert_eq!(root(&reopened), 28.0);
-        std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_file(&wav).ok();
     });
 }
@@ -244,7 +235,7 @@ fn a_missing_drum_kit_pad_sample_is_reported_on_save_and_open() {
         let dir = empty_dir("drumkit_missing");
         std::fs::remove_file(&gone).unwrap();
         let issues = app
-            .save_project_as(dir.clone(), None)
+            .save_project_as(dir.to_path_buf(), None)
             .expect("a missing pad file must not fail the save");
         let issues = issues.unwrap_or_default();
         assert!(
@@ -253,7 +244,7 @@ fn a_missing_drum_kit_pad_sample_is_reported_on_save_and_open() {
         );
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
         reopened
-            .open_project(dir.clone())
+            .open_project(dir.to_path_buf())
             .expect("a missing pad file must not fail the load");
 
         let names = reopened.tracks[0].track.note_names_cached();
@@ -280,7 +271,6 @@ fn a_missing_drum_kit_pad_sample_is_reported_on_save_and_open() {
             msg.contains(&gone.display().to_string()),
             "the missing path must survive a save: {msg:?}"
         );
-        std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_file(&kept).ok();
     });
 }
@@ -338,7 +328,7 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
         assert_eq!(loaded, Some(true));
 
         let dir = empty_dir("drumkit_copied_in");
-        let issues = app.save_project_as(dir.clone(), None).expect("save");
+        let issues = app.save_project_as(dir.to_path_buf(), None).expect("save");
         assert_eq!(issues, None);
         let stem = outside.file_stem().unwrap().to_string_lossy().into_owned();
         let copy = crate::project::sample_path_for(&dir.join("samples"), &stem, &outside);
@@ -376,9 +366,9 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
 
         let moved = empty_dir("drumkit_moved");
         copy_dir(&dir, &moved);
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(dir.path()).unwrap();
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
-        reopened.open_project(moved.clone()).expect("open");
+        reopened.open_project(moved.to_path_buf()).expect("open");
         let msg = reopened.status.text().unwrap_or_default();
         assert!(!msg.contains("not found"), "{msg:?}");
         let names = reopened.tracks[0].track.note_names_cached();
@@ -399,7 +389,6 @@ fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() 
                 .expect("save again"),
             None
         );
-        std::fs::remove_dir_all(&moved).ok();
     });
 }
 
@@ -430,7 +419,7 @@ fn a_sampler_state_the_plugin_refuses_keeps_its_params_and_sample() {
             std::process::id()
         ));
         let dir = empty_dir("refused_sampler_state");
-        let _cleanup = RemoveOnDrop(vec![wav.clone(), dir.clone()]);
+        let _cleanup = RemoveOnDrop(vec![wav.clone(), dir.to_path_buf()]);
         // Silence: the default tone would be heard if the sample did not come back.
         wav_writer::write_wav_f32(&wav, 2, 48_000, &[0.0; 9600]).unwrap();
         app.load_wav_as_sampler(idx, &wav);
@@ -439,7 +428,7 @@ fn a_sampler_state_the_plugin_refuses_keeps_its_params_and_sample() {
         };
         let root = crate::effects::find_control(&h.controls, "Root Key").unwrap();
         crate::parameters::apply_user_edit(root, 50.0);
-        app.save_project_as(dir.clone(), None).expect("save");
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
 
         // Every saved Sampler state (the project's and its versions') goes back one version.
         let mut rewritten = 0;
@@ -454,7 +443,7 @@ fn a_sampler_state_the_plugin_refuses_keeps_its_params_and_sample() {
         assert!(rewritten > 0, "a Sampler state was saved");
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
-        reopened.open_project(dir.clone()).expect("open");
+        reopened.open_project(dir.to_path_buf()).expect("open");
         let msg = reopened.status.text().unwrap_or_default();
         assert_eq!(
             msg.matches("refused its saved state").count(),
@@ -475,13 +464,13 @@ fn a_drum_kit_state_of_an_older_version_is_refused_and_keeps_its_params() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
         let dir = empty_dir("refused_drumkit_state");
-        let _cleanup = RemoveOnDrop(vec![dir.clone()]);
+        let _cleanup = RemoveOnDrop(vec![dir.to_path_buf()]);
         let crate::InstrumentSlot::Plugin(h) = &app.tracks[idx].slot else {
             panic!("no plugin");
         };
         let warmth = crate::effects::find_control(&h.controls, "Warmth").unwrap();
         crate::parameters::apply_user_edit(warmth, 70.0);
-        app.save_project_as(dir.clone(), None).expect("save");
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
 
         // Every saved Drum Kit state (the project's and its versions') goes back to version 7.
         let mut rewritten = 0;
@@ -496,7 +485,7 @@ fn a_drum_kit_state_of_an_older_version_is_refused_and_keeps_its_params() {
         assert!(rewritten > 0, "a Drum Kit state was saved");
 
         let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
-        reopened.open_project(dir.clone()).expect("open");
+        reopened.open_project(dir.to_path_buf()).expect("open");
         let msg = reopened.status.text().unwrap_or_default();
         assert_eq!(
             msg.matches("refused its saved state").count(),

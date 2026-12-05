@@ -8,6 +8,7 @@ use super::*;
 use crate::plugin_gui::{FileLoad, NativeGui};
 use crate::plugin_source::SavedPluginState;
 use std::path::PathBuf;
+use test_tmp::TestDir;
 
 pub(super) const CLASS_HEX: &str = "00112233445566778899AABBCCDDEEFF";
 
@@ -204,29 +205,17 @@ fn a_class_id_that_is_not_hex_is_refused() {
 }
 
 /// A folder of the test's own, removed when it ends.
-struct TempDir(PathBuf);
+struct TempDir(TestDir);
 
 impl TempDir {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "slimphonic_vstpreset_{name}_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        Self(TestDir::new(&format!("slimphonic_vstpreset_{name}")))
     }
 
     fn file(&self, name: &str, content: &[u8]) -> PathBuf {
         let path = self.0.join(name);
         std::fs::write(&path, content).unwrap();
         path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

@@ -3,27 +3,10 @@
 use super::*;
 use crate::platform::signals::{RECORD_MAGIC, RECORD_VERSION};
 use crate::plugin_format::PluginFormat;
+use test_tmp::TestDir;
 
 pub(super) const OWN: &str = "/home/u/slimphonic/target/release/slimphonic";
 const SEGV: i32 = 11;
-
-/// A scratch folder removed on drop, also when an assert fails.
-pub(super) struct Scratch(pub(super) PathBuf);
-
-impl Scratch {
-    pub(super) fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("slim_crash_{tag}_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Scratch(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 const MAPS: &str = "\
 55a000000000-55a000100000 r-xp 00000000 08:01 1   /home/u/slimphonic/target/release/slimphonic
@@ -204,15 +187,15 @@ fn a_record_claiming_more_than_it_holds_is_refused() {
 
 #[test]
 fn bad_files_give_a_warning_and_are_deleted_and_good_ones_are_reported_once() {
-    let dir = Scratch::new("reader");
+    let dir = TestDir::new("reader");
     let good = record_bytes(0x55a000000040, &[], MAPS);
-    std::fs::write(dir.0.join("1.crash"), &good).unwrap();
-    std::fs::write(dir.0.join("2.crash"), &good[..HEADER_BYTES - 5]).unwrap();
-    std::fs::write(dir.0.join("3.crash"), b"").unwrap();
-    std::fs::write(dir.0.join("4.crash"), vec![0xff; 4096]).unwrap();
-    std::fs::write(dir.0.join("notes.txt"), "keep").unwrap();
+    std::fs::write(dir.join("1.crash"), &good).unwrap();
+    std::fs::write(dir.join("2.crash"), &good[..HEADER_BYTES - 5]).unwrap();
+    std::fs::write(dir.join("3.crash"), b"").unwrap();
+    std::fs::write(dir.join("4.crash"), vec![0xff; 4096]).unwrap();
+    std::fs::write(dir.join("notes.txt"), "keep").unwrap();
     let mut prefs = prefs();
-    let lines = report_directory(&dir.0, &known(), Path::new(OWN), &mut prefs);
+    let lines = report_directory(dir.path(), &known(), Path::new(OWN), &mut prefs);
     assert_eq!(lines.len(), 4);
     assert!(lines[0].contains("in Slimphonic's own code"), "{lines:?}");
     assert!(
@@ -221,13 +204,13 @@ fn bad_files_give_a_warning_and_are_deleted_and_good_ones_are_reported_once() {
             .all(|l| l == "A crash record could not be read"),
         "{lines:?}"
     );
-    let left: Vec<_> = std::fs::read_dir(&dir.0)
+    let left: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .flatten()
         .map(|e| e.file_name())
         .collect();
     assert_eq!(left, ["notes.txt"]);
-    assert!(report_directory(&dir.0, &known(), Path::new(OWN), &mut prefs).is_empty());
+    assert!(report_directory(dir.path(), &known(), Path::new(OWN), &mut prefs).is_empty());
 }
 
 pub(super) fn prefs() -> PluginPrefs {
@@ -257,11 +240,11 @@ fn report_exit(tag: &str, stack: &[u64]) -> (String, Vec<String>) {
 
 fn report_bytes(tag: &str, bytes: Vec<u8>) -> (String, Vec<String>) {
     crate::settings::with_temp_config_home(|| {
-        let dir = Scratch::new(tag);
-        std::fs::write(dir.0.join("1.crash"), bytes).unwrap();
+        let dir = TestDir::new(tag);
+        std::fs::write(dir.join("1.crash"), bytes).unwrap();
         let mut prefs = prefs();
         let known = known();
-        let mut lines = report_directory(&dir.0, &known, Path::new(OWN), &mut prefs);
+        let mut lines = report_directory(dir.path(), &known, Path::new(OWN), &mut prefs);
         assert_eq!(lines.len(), 1);
         let on: Vec<String> = known
             .iter()
@@ -458,14 +441,14 @@ fn after_a_reported_crash_the_next_load_of_that_plugin_is_sandboxed() {
             "7f0000100000-7f0000200000 r-xp 00000000 08:01 2   {}\n",
             source.path().display()
         );
-        let dir = Scratch::new("auto_on_rig");
+        let dir = TestDir::new("auto_on_rig");
         std::fs::write(
-            dir.0.join("1.crash"),
+            dir.join("1.crash"),
             record_bytes(0x7f0000100040, &[], &maps),
         )
         .unwrap();
         let lines = report_directory(
-            &dir.0,
+            dir.path(),
             &known,
             Path::new(OWN),
             &mut rig.app.web_catalog.prefs,

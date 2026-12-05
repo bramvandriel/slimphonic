@@ -12,10 +12,10 @@ use crate::audio_backend::fake::{FakeBackend, FakeDriver};
 use crate::effects::{EffectRole, EffectSlot};
 use crate::instrument::{Instrument, TransportInfo};
 use crate::plugin_source::PluginSource;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use test_tmp::TestDir;
 
 const BLOCK: usize = 256;
 /// The renders' range: 4 beats at 120 BPM.
@@ -278,24 +278,6 @@ fn every_worker_count_from_zero_to_three_renders_sandboxed_slots_as_the_serial_m
     assert!(pool.probe_wakes() > 0, "workers really were woken");
 }
 
-/// A temporary folder for a render, removed with everything in it when dropped.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        Self(std::env::temp_dir().join(format!(
-            "slimphonic-sandbox-render-{name}-{}",
-            std::process::id()
-        )))
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn wav_samples(path: &std::path::Path) -> Vec<f32> {
     let bytes = std::fs::read(path).expect("the render's file");
     bytes[wav_writer::WAV_HEADER_LEN as usize..]
@@ -306,12 +288,12 @@ fn wav_samples(path: &std::path::Path) -> Vec<f32> {
         .collect()
 }
 
-fn export_job(dir: &TempDir, end_beats: f64) -> RenderJob {
+fn export_job(dir: &TestDir, end_beats: f64) -> RenderJob {
     RenderJob {
         start_beats: 0.0,
         end_beats,
         tail: TailMode::Cut,
-        temp_dir: dir.0.clone(),
+        temp_dir: dir.to_path_buf(),
         master: true,
         stems: Vec::new(),
         stems_through_master: false,
@@ -346,7 +328,7 @@ fn render_through(
 #[test]
 fn an_export_through_a_sandboxed_effect_is_bit_identical_to_one_in_process() {
     let master = |hosting, name| {
-        let dir = TempDir::new(name);
+        let dir = TestDir::new(name);
         let audio = render_through(hosting, |engine, _| {
             engine
                 .begin_render(export_job(&dir, RANGE_BEATS))
@@ -373,7 +355,7 @@ fn an_export_through_a_sandboxed_instrument_is_bit_identical_to_one_in_process()
     let master = |hosting, name| {
         let (mut engine, _driver) = fake_engine();
         synth_track(&engine, 1, hosting);
-        let dir = TempDir::new(name);
+        let dir = TestDir::new(name);
         engine
             .begin_render(export_job(&dir, RANGE_BEATS))
             .expect("the render starts");
@@ -398,13 +380,13 @@ fn an_export_through_a_sandboxed_instrument_is_bit_identical_to_one_in_process()
 #[test]
 fn a_freeze_through_a_sandboxed_effect_is_bit_identical_to_one_in_process() {
     let wet = |hosting, name| {
-        let dir = TempDir::new(name);
+        let dir = TestDir::new(name);
         let audio = render_through(hosting, |engine, track| {
             engine
                 .begin_track_render(
                     vec![(track.id(), TapPoint::Wet)],
                     RANGE_BEATS,
-                    dir.0.clone(),
+                    dir.to_path_buf(),
                     None,
                 )
                 .expect("the render starts");
@@ -430,7 +412,7 @@ fn a_child_that_stops_answering_fails_the_render_by_name_within_about_two_second
     let slot = saturation_slot(&engine, Hosting::Sandboxed);
     signal_track(&engine, 1, 80.0, Some(slot.clone()));
     slot.with_native_gui_mut(|gui| gui.as_sandboxed_mut().expect("sandboxed").host().kill());
-    let dir = TempDir::new("stall");
+    let dir = TestDir::new("stall");
     let started = Instant::now();
     // Long enough that only the stall can end it this soon.
     engine
@@ -462,7 +444,7 @@ fn a_crash_during_an_export_fails_it_by_name_at_the_next_check_not_after_a_two_s
     signal_track(&engine, 1, 80.0, Some(slot.clone()));
     let crash = slot.controls.iter().find(|c| c.has_name("Crash")).unwrap();
     crash.value.set(1.0);
-    let dir = TempDir::new("crash");
+    let dir = TestDir::new("crash");
     let started = Instant::now();
     engine
         .begin_render(export_job(&dir, 600.0))
