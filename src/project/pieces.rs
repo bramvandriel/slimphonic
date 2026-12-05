@@ -533,6 +533,7 @@ pub(crate) fn prune_old_machine_folders(
                 keys.insert(key.to_string());
             }
         }
+        let removed_before = removed;
         for key in keys {
             let folder = id_path.join(&key);
             let song = std::fs::read_to_string(folder.join(SONG_RECORD)).map(PathBuf::from);
@@ -549,8 +550,11 @@ pub(crate) fn prune_old_machine_folders(
                 removed += 1;
             }
         }
-        // Fails while another machine folder is in it, which is the point.
-        let _ = std::fs::remove_dir(&id_path);
+        // Only after emptying it ourselves: another instance may have just created this folder
+        // and not filled it yet. Fails while another machine folder is in it, which is the point.
+        if removed > removed_before {
+            let _ = std::fs::remove_dir(&id_path);
+        }
     }
     removed
 }

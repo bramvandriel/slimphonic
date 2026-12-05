@@ -180,14 +180,20 @@ fn a_side_file_without_a_folder_is_pruned_and_a_folder_without_a_side_file_too()
 }
 
 #[test]
-fn an_empty_project_id_folder_is_removed_and_one_with_another_machine_folder_stays() {
+fn an_emptied_project_id_folder_is_removed_and_one_with_another_machine_folder_or_nothing_stale_stays(
+) {
     let root = TestDir::new("prune_machine_ids");
     let now = SystemTime::now();
     let old = days_ago(now, 40);
     machine(&root, "7", KEY, old);
     machine(&root, "8", KEY, old);
     let kept = machine(&root, "8", OTHER_KEY, days_ago(now, 1));
+    fs::create_dir_all(root.join("projects").join("9")).unwrap();
     assert_eq!(prune_old_machine_folders(&root, now, &[]), 2);
+    assert!(
+        root.join("projects").join("9").is_dir(),
+        "another instance may be filling it"
+    );
     assert!(!root.join("projects").join("7").exists());
     assert!(kept.is_dir());
 }
