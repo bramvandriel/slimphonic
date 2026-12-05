@@ -1520,7 +1520,7 @@ pub enum TapLayout {
     Stereo,
     /// main L, main R, second L, second R: the slot's main input and the aligned second input
     /// it was handed (the Meter Bridge's "Compare with"). A pass-through's post is its main
-    /// input, so `post` reads the main lanes again. Not fed while rendering offline.
+    /// input, so `post` reads the main lanes again. Fed only while the transport plays (`is_fed`).
     StereoPair,
 }
 
@@ -1719,8 +1719,9 @@ const SPECTRUM_TRANSFER_PAIRS: usize = 8192;
 
 /// Pre/post audio history for one slot's analyzer or meter (the
 /// Parametric EQ, Limiter and dynamics panels) in a `TapLayout`: mono, mono
-/// plus the sidechain signal the slot was handed (the Wummsgeber), or stereo. The audio thread calls `capture_pre` and `capture_sidechain`
-/// before the slot processes a block and `push_post` after, handing the
+/// plus the sidechain signal the slot was handed (the Wummsgeber), or stereo. The audio
+/// thread calls `capture_pre` (not for a `StereoPair`, whose post is its pre) and
+/// `capture_sidechain` before the slot processes a block and `push_post` after, handing the
 /// block's frames over through a wait-free `SpscRing`; the GUI drains
 /// that into its own `history`, so neither side ever waits on or blocks
 /// the other.
@@ -1862,7 +1863,7 @@ impl SpectrumTap {
 
     /// Audio thread, after the slot processed `buffer` in place: adds the
     /// post downmix to the captured frames and hands the block over (as
-    /// much of it as fits; see `SPECTRUM_TRANSFER_PAIRS`).
+    /// much of it as fits; see `TapLayout::transfer_frames`).
     pub fn push_post(&self, buffer: &[f32], channels: usize) {
         let Some(frames) = self.capture_lanes(self.layout.post(), buffer, channels) else {
             return;

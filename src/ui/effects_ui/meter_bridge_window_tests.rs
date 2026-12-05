@@ -246,6 +246,7 @@ fn the_rows_run_channels_tonal_balance_stereo_and_loudness_and_the_third_folds_a
     for heading in ["Loudness", "Stereo"] {
         let folded = rig.click_heading(PANEL_WIDTH, heading);
         assert!(!folded.texts.iter().any(|t| t.0 == "LOUDNESS"), "{heading}");
+        assert!(folded.wanted.y < open.wanted.y - 50.0, "{heading}");
         let width = folded.pane_of("Stereo · Loudness").width();
         assert!((width - tonal_width).abs() < 0.5, "{heading}: {width}");
         let reopened = rig.click_heading(PANEL_WIDTH, "Stereo · Loudness");
