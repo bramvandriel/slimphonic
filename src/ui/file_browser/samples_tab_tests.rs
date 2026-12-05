@@ -211,3 +211,25 @@ fn the_preview_gain_resets_to_minus_six() {
         assert_eq!(crate::settings::load_preview_gain_db(), -6.0);
     });
 }
+
+#[test]
+fn the_preview_gain_knob_sits_right_of_manage_libraries_in_the_bottom_row_with_its_label_between() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Samples;
+        let drawn = drawn_texts(&mut app, &ctx);
+        let pill = *find(&drawn, SAMPLE_LIBRARIES_BUTTON);
+        let label = *find(&drawn, "Gain");
+        let knob: egui::Rect = ctx
+            .data_mut(|d| d.get_temp(samples_tab::preview_gain_knob_id()))
+            .expect("the knob is drawn");
+        assert!(pill.right() < label.left() && label.right() <= knob.left());
+        for r in [label, knob] {
+            assert!(
+                (r.center().y - pill.center().y).abs() < 4.0,
+                "one row: {r:?} {pill:?}"
+            );
+        }
+    });
+}

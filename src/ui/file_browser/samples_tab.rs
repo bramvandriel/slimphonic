@@ -6,6 +6,11 @@ use crate::ui::widgets::MenuUntilClosedExt;
 /// Tallest the Samples tab's Project list grows before it scrolls.
 const PROJECT_SAMPLES_MAX_HEIGHT: f32 = 140.0;
 
+/// Where the Preview gain knob leaves its rect, for the tests.
+pub(super) fn preview_gain_knob_id() -> egui::Id {
+    egui::Id::new("preview_gain_knob_rect")
+}
+
 /// Where the clean-up pill leaves its rect, for the tests.
 pub(super) fn clean_up_pill_id() -> egui::Id {
     egui::Id::new("clean_up_pill_rect")
@@ -35,6 +40,12 @@ impl SlimphonicApp {
                     if crate::ui::widgets::pill_button(ui, SAMPLE_LIBRARIES_BUTTON).clicked() {
                         self.open_sample_libraries_adding();
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // So the knob's focus outline isn't clipped.
+                        ui.add_space(1.0);
+                        self.draw_preview_gain_knob(ui);
+                        ui.label("Gain");
+                    });
                 });
                 ui.add_space(4.0);
             });
@@ -224,7 +235,6 @@ impl SlimphonicApp {
     pub(super) fn draw_project_samples(&mut self, ui: &mut egui::Ui) {
         // The broom cleans the project's WAVs only, so it sits on this heading.
         let sort = heading_with_sort(ui, "Project", |ui| {
-            self.draw_preview_gain_knob(ui);
             if !self.save.home.is_unsaved() {
                 self.draw_clean_up_pill(ui);
             }
@@ -256,7 +266,8 @@ impl SlimphonicApp {
         ui.add_space(4.0);
     }
 
-    /// The Preview gain knob at the right end of the "Project" heading's line: how loud the
+    /// The Preview gain knob at the right end of the Samples tab's bottom row, beside the
+    /// "Manage libraries" pill, labelled "Gain" by the caller: how loud the
     /// Browser's audition plays, straight to the output (this machine's setting, no undo step).
     /// Double-click resets to -6 dB.
     fn draw_preview_gain_knob(&mut self, ui: &mut egui::Ui) {
@@ -286,6 +297,8 @@ impl SlimphonicApp {
         if response.drag_stopped() {
             self.save_preview_gain();
         }
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(preview_gain_knob_id(), response.rect));
         response.on_hover_text("Preview gain");
     }
 

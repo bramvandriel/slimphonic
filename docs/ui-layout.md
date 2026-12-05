@@ -98,7 +98,7 @@ conversation, not ad hoc descriptions like "the left panel":
   Rename and Delete: Delete is one undo step that removes the clip and its placements and parks
   its WAV in `samples/.cleaned/` as the broom does, a file outside the project's `samples/`
   being left alone; a small `Preview gain` knob (-24..0 dB, default -6, double-click resets; `settings.json`'s
-  `preview_gain_db`, never the song) sits left of `Sort`, so a Browser audition goes straight to the
+  `preview_gain_db`, never the song) sits right-aligned in the tab's bottom row beside `Manage libraries`, labelled `Gain` at its left, so a Browser audition goes straight to the
   output, past the Master effects; an icon-only broom pill
   right-aligned on its heading cleans up unused WAVs when the project has a folder; a `Sort` pill sits at its far right, and the Clips tab's
   `Project MIDI` heading carries one too),
