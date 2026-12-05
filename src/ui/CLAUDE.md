@@ -150,6 +150,10 @@ Paths are relative to `src/`.
 | `ui/widgets/tabs.rs` | The notebook tab strip: tabs open at the bottom on one baseline. |
 | `ui/widgets/waveform.rs` | The waveform view (peaks, markers, regions, tempo grid) used by the Sampler, plus the envelope overlay; `WaveView`'s ticks, regions and drawn-only slice lines share the markers' one line painter. |
 | `ui/widgets/widget_state.rs` | `WidgetState` (active, inactive): the inactive look every standard widget shares with a bypassed effect slot (`inactive_look`, `widget_state_scope`). |
+| `ui/widgets/spectrum.rs` | The spectrum analysis the Parametric EQ draws (and the Meter Bridge will): `BandAnalysis::new(samples, n, sample_rate)` runs a short and a long FFT, `power_at` / `level_db_at(freq)` read the band around any frequency with the two cross-faded; silence reads -120 dB. No columns, tilt or drawing: the caller owns those. |
+| `ui/widgets/spectrum_tests.rs` | Test-only: a tone's peak, the silence floor, too few samples. |
+| `ui/widgets/correlation.rs` | `Correlation`: left against right over about 300 ms from blocks of samples (value -1..1, `active`); the Stereo Imager draws it. |
+| `ui/widgets/correlation_tests.rs` | Test-only: mono, antiphase and silence. |
 | `ui/widgets/xy_scope.rs` | A small oscilloscope screen: XY phosphor trace from a ring (`PhosphorRing`) and a line trace. |
 
 ### Submodules and tests

@@ -29,6 +29,9 @@ mod callout;
 #[cfg(test)]
 mod callout_tests;
 mod control_widgets;
+mod correlation;
+#[cfg(test)]
+mod correlation_tests;
 mod cut_line;
 #[cfg(test)]
 mod cut_line_tests;
@@ -67,6 +70,9 @@ mod popups;
 mod rate_control;
 mod select_box;
 mod shortcuts;
+mod spectrum;
+#[cfg(test)]
+mod spectrum_tests;
 mod step_audition;
 mod step_row;
 mod tabs;
@@ -77,6 +83,7 @@ mod xy_scope;
 pub(crate) use buttons::*;
 pub(crate) use callout::*;
 pub(crate) use control_widgets::*;
+pub(crate) use correlation::*;
 pub(crate) use cut_line::CutLine;
 pub(crate) use drag_field::{fine_scale, DragField};
 pub(crate) use dynamics::*;
@@ -98,6 +105,7 @@ pub(crate) use popups::*;
 pub(crate) use rate_control::*;
 pub(crate) use select_box::*;
 pub(crate) use shortcuts::*;
+pub(crate) use spectrum::*;
 pub(crate) use step_audition::*;
 pub(crate) use step_row::*;
 pub(crate) use tabs::*;

@@ -9,18 +9,16 @@ use eframe::egui;
 use super::Panes;
 use crate::effects::SpectrumTap;
 use crate::lock::LockIgnorePoison;
+pub(super) use crate::ui::widgets::Correlation;
 use crate::ui::widgets::{
     callout, callout_size, paint_phosphor_xy, request_strip_repaint, CalloutKind, PhosphorRing,
+    SILENCE_ENERGY,
 };
 
 /// Frames read per GUI frame at most (about 43 ms at 48 kHz): bounded work, the scope's window.
 const READ_CAP: usize = 2048;
 /// Points the vectorscope keeps.
 const SCOPE_POINTS: usize = 1024;
-/// The correlation's window, as the time constant of its running sums.
-const CORRELATION_SECONDS: f64 = 0.3;
-/// Mean square under which a signal counts as silent (-80 dBFS).
-const SILENCE_ENERGY: f64 = 1e-8;
 /// Side energy at most this fraction of the mid energy is mono (-60 dB).
 const MONO_SIDE_RATIO: f64 = 1e-6;
 /// How long the input stays mono before the panel mentions it, in seconds of audio.
@@ -41,38 +39,6 @@ const DIMMED: f32 = 0.4;
 fn mean_square(samples: &[f32]) -> f64 {
     // An empty slice gives NaN, which no threshold below accepts.
     samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / samples.len() as f64
-}
-
-/// Left against right over about 300 ms: exponentially decaying sums.
-#[derive(Default)]
-pub(super) struct Correlation {
-    ll: f64,
-    rr: f64,
-    lr: f64,
-    /// -1..1; rests at the last value while either side is silent.
-    pub(super) value: f32,
-    pub(super) active: bool,
-}
-
-impl Correlation {
-    /// Adds `left` and `right` after `elapsed` frames of audio since the last call.
-    pub(super) fn push(&mut self, left: &[f32], right: &[f32], elapsed: u64, sample_rate: u32) {
-        let tau = CORRELATION_SECONDS * f64::from(sample_rate);
-        let decay = (-(elapsed as f64) / tau).exp();
-        for sum in [&mut self.ll, &mut self.rr, &mut self.lr] {
-            *sum *= decay;
-        }
-        for (&l, &r) in left.iter().zip(right) {
-            let (l, r) = (f64::from(l), f64::from(r));
-            self.ll += l * l;
-            self.rr += r * r;
-            self.lr += l * r;
-        }
-        self.active = self.ll / tau > SILENCE_ENERGY && self.rr / tau > SILENCE_ENERGY;
-        if self.active {
-            self.value = (self.lr / (self.ll * self.rr).sqrt()).clamp(-1.0, 1.0) as f32;
-        }
-    }
 }
 
 /// Whether the INPUT has had no side signal for a second: the side 60 dB under the mid.

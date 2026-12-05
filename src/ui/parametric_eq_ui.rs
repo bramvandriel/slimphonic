@@ -24,6 +24,7 @@ use super::widgets::{
     knob_control_ui_in_range, labeled_knob_control_sized, pill_width_padded, widget_state_scope,
     KnobFormat, KnobSize, WidgetState,
 };
+use super::widgets::{BandAnalysis, SPECTRUM_LOW_FFT_SIZE};
 
 pub(crate) const BAND_COUNT: usize = 7;
 pub(crate) const SLOT_TYPE: usize = 0;
@@ -102,36 +103,11 @@ const ZONE_FAUX_BOLD_OFFSET: f32 = 0.6;
 const TOKEN_SIZE: f32 = 16.0;
 const SELECTED_TOKEN_SIZE: f32 = 20.0;
 
-/// The analyzer runs two FFTs per frame over the same ring of recent
-/// samples, the way multi-resolution analyzers do: a short one, fine
-/// enough above the crossover and quick to react, and a long one for the
-/// bass, where the short FFT's bins are too coarse for a 1/24-octave
-/// column. Both feed `DISPLAY_COLUMNS` log-spaced columns as band powers
-/// (`BandPowers`), which is what every display mode draws.
-///
-/// The two are cross-faded in power over `CROSSOVER_LOW_HZ`..
-/// `CROSSOVER_HIGH_HZ` rather than switched at one frequency: the long
-/// window moves four times slower and averages four times as many
-/// independent values per band, so a hard switch (it used to sit at
-/// 250 Hz) drew a visible seam in movement and, through the instant-
-/// attack ballistics, in height. The fade starts where the short FFT can
-/// resolve a column on its own (`MIN_BAND_BINS` bins).
-const SPECTRUM_FFT_SIZE: usize = 8192;
-const SPECTRUM_LOW_FFT_SIZE: usize = 32_768;
-const CROSSOVER_LOW_HZ: f32 = 300.0;
-const CROSSOVER_HIGH_HZ: f32 = 800.0;
-const _: () = assert!(SPECTRUM_LOW_FFT_SIZE <= crate::effects::SPECTRUM_RING_CAPACITY);
+/// The analyzer reads `BandAnalysis` (`widgets/spectrum.rs`: a short and a long FFT, cross-faded)
+/// at `DISPLAY_COLUMNS` log-spaced frequencies, which is what every display mode draws.
 /// Log-spaced display columns across the graph, the analyzer's own
 /// resolution: one every ~1.5 px at the panel width.
 const DISPLAY_COLUMNS: usize = 512;
-/// Each column shows the power in this band around its frequency (a
-/// Pro-Q-style 1/24-octave smoothing).
-const DISPLAY_SMOOTHING_OCTAVES: f32 = 1.0 / 24.0;
-/// The narrowest band a column integrates, in bins, where 1/24 octave
-/// is narrower than the FFT can resolve: wide enough to take in a tone's
-/// whole Hann main lobe wherever it falls between bins, so a tone reads
-/// its true level there too, not one bin's scalloped share of it.
-const MIN_BAND_BINS: f32 = 3.0;
 /// The Histogram's bars sit on semitones tuned to this A4. The DAW has no
 /// tuning setting yet; this is the one place to plug it in.
 const A4_HZ: f32 = 440.0;
@@ -460,98 +436,6 @@ fn display_mode_id(slot_id: u64) -> egui::Id {
     egui::Id::new(("parametric_eq_display_mode", slot_id))
 }
 
-/// A window and twiddles for one FFT length, computed once.
-struct FftPlan {
-    window: Vec<f32>,
-    twiddles: Vec<(f32, f32)>,
-    enbw_bins: f32,
-}
-
-impl FftPlan {
-    fn new(n: usize) -> Self {
-        let window = fft::hann_window(n);
-        Self {
-            enbw_bins: fft::equivalent_noise_bandwidth_bins(&window),
-            twiddles: fft::precompute_twiddles(n),
-            window,
-        }
-    }
-
-    fn band_powers(&self, samples: &[f32], sample_rate: f32) -> BandPowers {
-        let power = fft::power_spectrum_with_twiddles(samples, &self.window, &self.twiddles);
-        let mut cumulative = Vec::with_capacity(power.len() + 1);
-        let mut sum = 0.0f64;
-        cumulative.push(0.0);
-        for &p in &power {
-            sum += p as f64;
-            cumulative.push(sum);
-        }
-        BandPowers {
-            cumulative,
-            bin_hz: sample_rate / samples.len() as f32,
-            enbw_bins: self.enbw_bins,
-        }
-    }
-}
-
-/// One FFT's power spectrum, ready to read the power in any band in
-/// O(1). A band's power is its bins' summed power over the window's
-/// ENBW: the same number for a tone (whose power spreads over ENBW bins)
-/// and for noise (whose per-bin power grows with bin width), so both FFT
-/// sizes agree on any material and pink noise reads flat.
-struct BandPowers {
-    /// Running sum of bin powers, `f64` so a quiet treble band isn't lost
-    /// subtracting two large sums that include a loud bass.
-    cumulative: Vec<f64>,
-    bin_hz: f32,
-    enbw_bins: f32,
-}
-
-impl BandPowers {
-    /// The summed power up to `bin` (fractional; bin `k` spans
-    /// `k - 0.5..k + 0.5`), linear within a bin so a band edge sliding
-    /// across one changes the total smoothly.
-    fn cumulative_at(&self, bin: f32) -> f64 {
-        let bins = self.cumulative.len() - 1;
-        let u = (bin + 0.5).clamp(0.0, bins as f32);
-        let k = (u.floor() as usize).min(bins - 1);
-        let below = self.cumulative[k];
-        below + (self.cumulative[k + 1] - below) * (u - k as f32) as f64
-    }
-
-    /// The power in the `DISPLAY_SMOOTHING_OCTAVES` band around
-    /// `freq_hz`, widened evenly to `MIN_BAND_BINS` where it's narrower.
-    fn around(&self, freq_hz: f32) -> f32 {
-        let half = 2f32.powf(DISPLAY_SMOOTHING_OCTAVES / 2.0);
-        let mut lo = freq_hz / half / self.bin_hz;
-        let mut hi = freq_hz * half / self.bin_hz;
-        let pad = (MIN_BAND_BINS - (hi - lo)) / 2.0;
-        if pad > 0.0 {
-            lo -= pad;
-            hi += pad;
-        }
-        ((self.cumulative_at(hi) - self.cumulative_at(lo)) / self.enbw_bins as f64) as f32
-    }
-}
-
-/// How much of a column at `freq_hz` comes from the short FFT: none
-/// below the crossover, all above, a smoothstep in log frequency between.
-fn short_fft_weight(freq_hz: f32) -> f32 {
-    let t = ((freq_hz / CROSSOVER_LOW_HZ).log2() / (CROSSOVER_HIGH_HZ / CROSSOVER_LOW_HZ).log2())
-        .clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn fft_plan() -> &'static FftPlan {
-    static PLAN: std::sync::OnceLock<FftPlan> = std::sync::OnceLock::new();
-    PLAN.get_or_init(|| FftPlan::new(SPECTRUM_FFT_SIZE))
-}
-
-fn low_fft_plan() -> &'static FftPlan {
-    static PLAN: std::sync::OnceLock<FftPlan> = std::sync::OnceLock::new();
-    PLAN.get_or_init(|| FftPlan::new(SPECTRUM_LOW_FFT_SIZE))
-}
-
 /// Display column `i`'s frequency, log-spaced over the graph's range.
 fn column_freq(i: usize) -> f32 {
     let t = (i as f32 + 0.5) / DISPLAY_COLUMNS as f32;
@@ -578,38 +462,15 @@ fn column_value_at(columns: &[f32], freq_hz: f32) -> f32 {
     columns[lo] * (1.0 - frac) + columns[hi] * frac
 }
 
-/// One frame's display spectrum from the first `n` of `samples` (a
-/// `SPECTRUM_LOW_FFT_SIZE` buffer `SpectrumTap::copy_latest` fills
-/// oldest-first from the start): both FFTs' band powers, cross-faded,
-/// then tilted (`analyzer_display_db`). `None` until a short FFT's worth
-/// has arrived; the long FFT joins in once the buffer is full, the short
-/// one covering the bass until then.
+/// One frame's display spectrum from the first `n` of `samples`: `BandAnalysis` at each column,
+/// tilted (`analyzer_display_db`). `None` until a short FFT's worth has arrived.
 fn compute_display_spectrum(samples: &[f32], n: usize, sample_rate: f32) -> Option<Vec<f32>> {
-    if n < SPECTRUM_FFT_SIZE {
-        return None;
-    }
-    // The newest `SPECTRUM_FFT_SIZE` samples end at `n`, not at the
-    // buffer's end, until the tap has filled it.
-    let short = fft_plan().band_powers(&samples[n - SPECTRUM_FFT_SIZE..n], sample_rate);
-    let long =
-        (n >= SPECTRUM_LOW_FFT_SIZE).then(|| low_fft_plan().band_powers(samples, sample_rate));
+    let analysis = BandAnalysis::new(samples, n, sample_rate)?;
     Some(
         (0..DISPLAY_COLUMNS)
             .map(|i| {
                 let f = column_freq(i);
-                let w = if long.is_some() {
-                    short_fft_weight(f)
-                } else {
-                    1.0
-                };
-                let mut power = 0.0;
-                if w > 0.0 {
-                    power += w * short.around(f);
-                }
-                if let Some(long) = long.as_ref().filter(|_| w < 1.0) {
-                    power += (1.0 - w) * long.around(f);
-                }
-                analyzer_display_db(10.0 * power.max(1e-12).log10(), f)
+                analyzer_display_db(analysis.level_db_at(f), f)
             })
             .collect(),
     )
@@ -1892,6 +1753,7 @@ mod band_tests {
     /// newest samples (at the start of the buffer), not the empty tail.
     #[test]
     fn the_spectrum_reads_the_newest_samples_before_the_buffer_fills() {
+        use crate::ui::widgets::SPECTRUM_FFT_SIZE;
         let sr = 48_000.0;
         let n = SPECTRUM_FFT_SIZE + 100;
         let mut samples = vec![0.0f32; SPECTRUM_LOW_FFT_SIZE];
