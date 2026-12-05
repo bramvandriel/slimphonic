@@ -430,7 +430,6 @@ impl SlimphonicApp {
                     self.draw_tempo_field(ui);
 
                     let time_sig_label = format!("{}/{}", self.time_sig_num, self.time_sig_den);
-                    let meter_before = self.time_sig();
                     crate::ui::widgets::dropdown(
                         ui,
                         "time_sig_combo",
@@ -442,21 +441,13 @@ impl SlimphonicApp {
                                 if ui
                                     .selectable_label(is_selected, format!("{num}/{den}"))
                                     .clicked()
+                                    && !is_selected
                                 {
-                                    if !is_selected {
-                                        let before = self.song_settings();
-                                        self.push_song_step(GestureEdge::Instant, before);
-                                    }
-                                    self.time_sig_num = num;
-                                    self.time_sig_den = den;
+                                    self.set_time_signature(num, den);
                                 }
                             }
                         },
                     );
-                    // A generator bakes the bar length into its notes.
-                    if self.time_sig() != meter_before {
-                        self.rerender_generators();
-                    }
                     self.draw_swing_knob(ui);
 
                     ui.separator();

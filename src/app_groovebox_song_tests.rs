@@ -156,3 +156,46 @@ fn the_window_play_and_the_song_pattern_never_both_sound() {
         "the song pattern again"
     );
 }
+
+#[test]
+fn a_meter_change_moves_every_groovebox_length_onto_the_new_meters_list_in_one_undo_step() {
+    use crate::midi_generator::groovebox::nearest_length;
+    use crate::time_signature::TimeSignature;
+    // (old meter, old Length, new meter, Length after)
+    let table = [
+        ((4, 4), 16, (7, 8), 14),
+        ((4, 4), 32, (7, 8), 28),
+        (
+            (7, 8),
+            14,
+            (4, 4),
+            nearest_length(TimeSignature::COMMON, 14),
+        ),
+        (
+            (4, 4),
+            16,
+            (3, 4),
+            nearest_length(TimeSignature::new(3, 4), 16),
+        ),
+        ((4, 4), 16, (2, 4), 16),
+    ];
+    for (old, length, new, expected) in table {
+        let (mut app, idx, id) = app_with_groovebox();
+        app.set_time_signature(old.0, old.1);
+        let mut g = app.tracks[idx].groovebox.clone().unwrap();
+        g.length = length;
+        app.apply_groovebox_edit(id, g, GestureEdge::Instant);
+        app.set_time_signature(new.0, new.1);
+        assert_eq!(
+            app.tracks[idx].groovebox.as_ref().unwrap().length,
+            expected,
+            "{old:?} -> {new:?}"
+        );
+        app.undo();
+        assert_eq!((app.time_sig_num, app.time_sig_den), old);
+        assert_eq!(app.tracks[idx].groovebox.as_ref().unwrap().length, length);
+        app.redo();
+        assert_eq!((app.time_sig_num, app.time_sig_den), new);
+        assert_eq!(app.tracks[idx].groovebox.as_ref().unwrap().length, expected);
+    }
+}
