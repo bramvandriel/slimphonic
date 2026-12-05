@@ -252,16 +252,40 @@ fn adopt_id(saved: Option<u64>, taken: &mut std::collections::HashSet<u64>) -> u
 
 /// Gives a loaded slot the sources it was saved with. A pick whose track is not in the song
 /// is kept (it may arrive); nothing listens to it until it resolves (`load_effect_onto_chain`
-/// has already switched the plugin's follow-the-pick parameter off).
-fn adopt_picks(slot: &effects::EffectSlot, data: &project::EffectSlotData) {
-    if let Some(source) = data.sidechain_source_track_id {
+/// has already switched the plugin's follow-the-pick parameter off). A Bridge saved as
+/// following has no pick of its own: a saved one is cleared. Returns whether a follow flag
+/// sat on a slot that is no Bridge (dropped; the caller counts it).
+fn adopt_picks(
+    slot: &effects::EffectSlot,
+    data: &project::EffectSlotData,
+    warnings: &mut LoadWarnings,
+) -> bool {
+    let follows = data.follows_reference == Some(true);
+    if follows && slot.bridge.is_some() && data.sidechain_source_track_id.is_some() {
+        warnings.push(format!(
+            "{}: follows the reference and also names a sidechain track; the pick is cleared",
+            data.plugin.display_name
+        ));
+    } else if let Some(source) = data.sidechain_source_track_id {
         slot.set_source(SlotInput::Sidechain, Some(source));
     }
     if let Some(source) = data.midi_source_track_id {
         slot.set_source(SlotInput::Midi, Some(source));
     }
-    if let (Some(bridge), Some(follows)) = (&slot.bridge, data.follows_reference) {
-        bridge.set_follows(follows);
+    match (&slot.bridge, data.follows_reference) {
+        (Some(bridge), Some(follows)) => bridge.set_follows(follows),
+        (None, Some(_)) => return true,
+        _ => {}
+    }
+    false
+}
+
+/// One warning for the effects that carried a follow flag without being a Bridge.
+fn warn_stray_follows(count: usize, warnings: &mut LoadWarnings) {
+    if count > 0 {
+        warnings.push(format!(
+            "{count} effect(s) carry a Meter Bridge follow flag without being one; the flag is dropped"
+        ));
     }
 }
 
@@ -1143,6 +1167,7 @@ impl SlimphonicApp {
         // problems in one project don't overwrite each other down to
         // just the last one (see load_safety.rs's own doc comment).
         let mut warnings = read_warnings;
+        let mut stray_follows = 0;
         let package = package.map(|open| {
             let shown = project::pieces::shown_folder_name(&open.package);
             warnings.extend_from(open.warnings, &shown);
@@ -1954,7 +1979,8 @@ impl SlimphonicApp {
                             }
                             continue;
                         }
-                        adopt_picks(&slot, effect_data);
+                        stray_follows +=
+                            usize::from(adopt_picks(&slot, effect_data, &mut warnings));
                     }
                 }
             }
@@ -1976,10 +2002,12 @@ impl SlimphonicApp {
                     &mut warnings,
                 ) {
                     saved_bases.push((slot.controls.clone(), effect_data.plugin.params.clone()));
-                    adopt_picks(&slot, effect_data);
+                    stray_follows += usize::from(adopt_picks(&slot, effect_data, &mut warnings));
                 }
             }
         }
+
+        warn_stray_follows(stray_follows, &mut warnings);
 
         for data in project_file.links {
             let Some(mode) = crate::midi_links::LinkMode::from_id(&data.mode) else {

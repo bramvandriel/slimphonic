@@ -150,12 +150,7 @@ pub(super) fn draw_slot_source_picker(
             step(steps);
             slot.set_source(kind, own)
         }
-        Some(SidechainRow::New(t)) => {
-            if let Some(bridge) = bridge {
-                bridge.set_follows(false);
-            }
-            new_source = Some(t.id)
-        }
+        Some(SidechainRow::New(t)) => new_source = Some(t.id),
         _ => {}
     }
     if let Some(bridge) = bridge.filter(|_| !following && combo.secondary_clicked()) {
@@ -401,10 +396,12 @@ pub(crate) fn sidechain_picks(app: &crate::SlimphonicApp) -> SourcePicks {
             color: t.display_color(),
             kind: t.kind,
             carries_audio: t.carries_audio_for_routing(),
+            // A Reference stores no cable; its computed edge to Master counts as one.
             routes_to: view
                 .routes_of(t.id)
                 .iter()
                 .map(|edge| edge.target)
+                .chain(t.reference_edge().map(|edge| edge.target))
                 .collect(),
         })
         .collect();
@@ -532,7 +529,7 @@ fn offers_audio_anew(kind: SlotInput, pick: &SidechainPick) -> bool {
 /// The tracks that could become a new sidechain input of `owner`: every one
 /// that makes audio and is not routed in already, `owner` itself or
 /// downstream of it (a route from there would loop).
-fn slot_source_new(
+pub(super) fn slot_source_new(
     picks: &[SidechainPick],
     owner: crate::RouteTarget,
     kind: SlotInput,
@@ -544,6 +541,8 @@ fn slot_source_new(
         .filter(|t| !downstream.contains(&crate::RouteTarget::Track(t.id)))
         .filter(|t| offers(kind, t.kind))
         .filter(|t| offers_audio_anew(kind, t))
+        // A Reference keys only Master's slots; nothing else can route it.
+        .filter(|t| !t.kind.is_outside_mix() || owner == crate::RouteTarget::Master)
         .collect()
 }
 

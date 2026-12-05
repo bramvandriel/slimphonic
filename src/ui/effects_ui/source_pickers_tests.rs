@@ -494,31 +494,28 @@ fn a_sidechain_pick_whose_track_has_not_arrived_reaches_the_picker_as_waiting() 
     assert_eq!(reason(&picks, SlotInput::Midi), None);
 }
 
-/// A Slim Meter Bridge slot (the bundled id is what makes it one) and a Reference to pick.
-fn bridge_rig() -> (Arc<effects::EffectSlot>, SourcePicks) {
-    let source = crate::plugin_source::PluginSource::clap(
-        std::path::Path::new(""),
-        crate::BUNDLED_METER_BRIDGE_ID,
-    );
-    let slot = effects::EffectSlot::new(
-        "Slim Meter Bridge".to_string(),
-        source,
-        Vec::new(),
-        Box::new(effects::NoopEffect),
-        None,
-    );
-    let picks = SourcePicks {
-        tracks: vec![SidechainPick {
-            id: 7,
-            name: "Reference".to_string(),
-            color: None,
-            kind: TrackKind::Reference,
-            carries_audio: true,
-            routes_to: vec![RouteTarget::Master],
-        }],
-        ..Default::default()
-    };
-    (slot, picks)
+/// A real song with one Reference track and Master's Bridge on it, and what the picker reads.
+struct BridgeRig {
+    app: SlimphonicApp,
+    _driver: crate::audio_backend::fake::FakeDriver,
+    slot: Arc<effects::EffectSlot>,
+    picks: SourcePicks,
+    reference: u64,
+}
+
+fn bridge_rig() -> BridgeRig {
+    let (mut app, driver) = crate::app_ab_tests::app_with_engine();
+    let idx = app.add_reference_track();
+    let reference = app.tracks[idx].id;
+    let slot = crate::app_meter_bridge_tests::bridges(&app).remove(0);
+    let picks = sidechain_picks(&app);
+    BridgeRig {
+        app,
+        _driver: driver,
+        slot,
+        picks,
+        reference,
+    }
 }
 
 fn bridge_frame(
@@ -575,9 +572,14 @@ fn click_at(
 #[test]
 fn a_picked_reference_stays_and_a_right_click_returns_to_follow() {
     use crate::app_undo::EffectStep;
-    let (slot, picks) = bridge_rig();
+    let BridgeRig {
+        slot,
+        picks,
+        reference,
+        ..
+    } = bridge_rig();
     let bridge = slot.bridge.as_ref().expect("a Bridge");
-    bridge.set_followed(Some(7));
+    bridge.set_followed(Some(reference));
     let ctx = crate::fonts::context();
     let mut steps = Vec::new();
     let combo = bridge_frame(&ctx, &slot, &picks, vec![], &mut steps);
@@ -600,7 +602,7 @@ fn a_picked_reference_stays_and_a_right_click_returns_to_follow() {
         .expect("the open list");
     let row = entries
         .iter()
-        .find(|(id, _)| *id == Some(7))
+        .find(|(id, _)| *id == Some(reference))
         .expect("the reference")
         .1;
     click_at(
@@ -612,12 +614,12 @@ fn a_picked_reference_stays_and_a_right_click_returns_to_follow() {
         &mut steps,
     );
     assert!(!bridge.follows(), "a pick fixes it");
-    assert_eq!(slot.chosen(SlotInput::Sidechain), Some(7));
+    assert_eq!(slot.chosen(SlotInput::Sidechain), Some(reference));
     assert_eq!(steps, vec![EffectStep::BridgePick(slot.id, None, true)]);
 
     // The followed track moves on; a fixed Bridge does not.
     bridge.set_followed(Some(9));
-    assert_eq!(slot.sidechain_pick(), Some(7));
+    assert_eq!(slot.sidechain_pick(), Some(reference));
 
     steps.clear();
     let ctx = crate::fonts::context();
@@ -633,22 +635,161 @@ fn a_picked_reference_stays_and_a_right_click_returns_to_follow() {
     assert!(bridge.follows(), "a right-click follows again");
     assert_eq!(slot.chosen(SlotInput::Sidechain), None);
     assert_eq!(slot.sidechain_pick(), Some(9));
-    assert_eq!(steps, vec![EffectStep::BridgePick(slot.id, Some(7), false)]);
+    assert_eq!(
+        steps,
+        vec![EffectStep::BridgePick(slot.id, Some(reference), false)]
+    );
 }
 
 #[test]
 fn undoing_a_pick_on_a_bridge_brings_back_follow() {
-    let (slot, _) = bridge_rig();
-    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
-    let idx = app.add_track_with_name("Track".into());
-    let handle = app.tracks[idx].track.clone();
-    handle.effects.edit(|slots| slots.push(slot.clone()));
+    let BridgeRig {
+        mut app,
+        slot,
+        reference,
+        ..
+    } = bridge_rig();
     // A pick that fixes it, already made: the step holds the flag and source it had.
     slot.bridge.as_ref().unwrap().set_follows(false);
-    slot.set_source(SlotInput::Sidechain, Some(7));
+    slot.set_source(SlotInput::Sidechain, Some(reference));
     app.push_effect_step(crate::app_undo::EffectStep::BridgePick(slot.id, None, true));
     app.undo();
-    let back = handle.effects.snapshot()[0].clone();
+    let back = crate::app_meter_bridge_tests::bridges(&app).remove(0);
     assert_eq!(back.follows_reference(), Some(true));
     assert_eq!(back.chosen(SlotInput::Sidechain), None);
+}
+
+/// Opens `slot`'s picker on Master and clicks the row of `id`, returning the steps and the
+/// "new input" the picker handed back.
+fn click_row(
+    ctx: &egui::Context,
+    slot: &Arc<effects::EffectSlot>,
+    picks: &SourcePicks,
+    id: u64,
+    steps: &mut Vec<crate::app_undo::EffectStep>,
+) {
+    let combo = bridge_frame(ctx, slot, picks, vec![], steps);
+    click_at(
+        ctx,
+        slot,
+        picks,
+        combo.center(),
+        egui::PointerButton::Primary,
+        steps,
+    );
+    bridge_frame(ctx, slot, picks, vec![], steps);
+    let entries = ctx
+        .data(|d| {
+            d.get_temp::<Vec<(Option<u64>, egui::Rect)>>(egui::Id::new(SIDECHAIN_ENTRY_PROBE_ID))
+        })
+        .expect("the open list");
+    let row = entries
+        .iter()
+        .find(|(i, _)| *i == Some(id))
+        .expect("the row")
+        .1;
+    click_at(
+        ctx,
+        slot,
+        picks,
+        row.center(),
+        egui::PointerButton::Primary,
+        steps,
+    );
+}
+
+#[test]
+fn picking_a_reference_on_masters_bridge_is_one_undo_step_and_marks_the_song_changed() {
+    let BridgeRig {
+        mut app,
+        slot,
+        picks,
+        reference,
+        ..
+    } = bridge_rig();
+    let ctx = crate::fonts::context();
+    let (mut steps, revision) = (Vec::new(), crate::edit_history::edit_revision());
+    click_row(&ctx, &slot, &picks, reference, &mut steps);
+    for step in steps {
+        app.push_effect_step(step);
+    }
+    let bridge = slot.bridge.as_ref().unwrap();
+    assert!(!bridge.follows());
+    assert_eq!(slot.chosen(SlotInput::Sidechain), Some(reference));
+    assert_ne!(
+        crate::edit_history::edit_revision(),
+        revision,
+        "marked changed"
+    );
+    let depth = app.undo.undo_stack.len();
+    app.undo();
+    assert_eq!(app.undo.undo_stack.len(), depth - 1, "one step");
+    let back = crate::app_meter_bridge_tests::bridges(&app).remove(0);
+    assert_eq!(back.follows_reference(), Some(true));
+    assert_eq!(back.chosen(SlotInput::Sidechain), None);
+    app.redo();
+    let again = crate::app_meter_bridge_tests::bridges(&app).remove(0);
+    assert_eq!(again.follows_reference(), Some(false));
+    assert_eq!(again.chosen(SlotInput::Sidechain), Some(reference));
+}
+
+#[test]
+fn a_fixed_reference_pick_reads_as_routed_not_as_not_routed() {
+    let BridgeRig {
+        slot,
+        picks,
+        reference,
+        ..
+    } = bridge_rig();
+    slot.set_source(SlotInput::Sidechain, Some(reference));
+    let options = slot_source_options(
+        &picks.tracks,
+        RouteTarget::Master,
+        SlotInput::Sidechain,
+        Some(reference),
+    );
+    assert!(matches!(
+        sidechain_selection(&picks.tracks, &options, Some(reference)),
+        SidechainSelection::Routed(_)
+    ));
+}
+
+#[test]
+fn a_reference_is_not_offered_to_a_track_slots_picker() {
+    let BridgeRig {
+        mut app, reference, ..
+    } = bridge_rig();
+    let idx = app.add_track_with_name("Bass".into());
+    let owner = RouteTarget::Track(app.tracks[idx].id);
+    let picks = sidechain_picks(&app);
+    let offered = |o| {
+        let mut ids: Vec<u64> = slot_source_new(&picks.tracks, o, SlotInput::Sidechain)
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        ids.extend(
+            slot_source_options(&picks.tracks, o, SlotInput::Sidechain, None)
+                .iter()
+                .map(|t| t.id),
+        );
+        ids.contains(&reference)
+    };
+    assert!(!offered(owner));
+    assert!(offered(RouteTarget::Master));
+}
+
+#[test]
+fn a_refused_new_pick_leaves_follow_as_it_was() {
+    let BridgeRig {
+        mut app, reference, ..
+    } = bridge_rig();
+    let idx = app.add_track_with_name("Bass".into());
+    let owner = RouteTarget::Track(app.tracks[idx].id);
+    let slot = crate::app_meter_bridge_tests::bridges(&app).remove(0);
+    let depth = app.undo.undo_stack.len();
+    // Forced past the picker: no route can reach a track from a Reference.
+    app.add_slot_route(SlotInput::Sidechain, &slot, owner, reference);
+    assert_eq!(slot.follows_reference(), Some(true));
+    assert_eq!(slot.chosen(SlotInput::Sidechain), None);
+    assert_eq!(app.undo.undo_stack.len(), depth);
 }

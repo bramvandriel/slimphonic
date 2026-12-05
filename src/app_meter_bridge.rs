@@ -4,6 +4,8 @@
 //! the engine as an ordinary sidechain pick (`EffectSlot::sidechain_pick`), is no undo step and
 //! never marks the song changed.
 
+use std::sync::Arc;
+
 use crate::effects::{BundledEffectKind, MAX_CHAIN_LEN};
 use crate::{plugin_library, plugin_source::PluginSource, InstrumentKind, SlimphonicApp};
 
@@ -48,16 +50,25 @@ impl SlimphonicApp {
     /// window open or not.
     pub(crate) fn settle_meter_bridges(&mut self) {
         let last = self.tracks_view.ab.last();
-        for slot in self.all_effect_slots() {
-            let Some(bridge) = &slot.bridge else {
-                continue;
-            };
-            if bridge.follows() {
-                bridge.set_followed(last);
+        let settle = |slots: &[Arc<crate::effects::EffectSlot>]| {
+            for slot in slots {
+                let Some(bridge) = &slot.bridge else {
+                    continue;
+                };
+                if bridge.follows() {
+                    bridge.set_followed(last);
+                }
+                if let Some(tap) = &slot.spectrum_tap {
+                    bridge.drain(tap);
+                }
             }
-            if let Some(tap) = &slot.spectrum_tap {
-                bridge.drain(tap);
-            }
+        };
+        for t in &self.tracks {
+            t.track.effects.with_slots(settle);
+            t.track.midi_effects.with_slots(settle);
+        }
+        if let Some(audio) = &self.audio {
+            audio.master_effects.with_slots(settle);
         }
     }
 }

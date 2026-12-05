@@ -317,7 +317,12 @@ impl SlimphonicApp {
             return;
         }
         slot.set_source(kind, Some(source_id));
-        if added {
+        // A Bridge's pick fixes it, in the same step as the route.
+        let unfollowed = slot.bridge.as_ref().is_some_and(|b| b.follows());
+        if let Some(bridge) = &slot.bridge {
+            bridge.set_follows(false);
+        }
+        if added || unfollowed {
             self.push_app_undo_snapshot(checkpoint);
             self.show_new_rope(source_id, owner);
         }

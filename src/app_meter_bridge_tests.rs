@@ -255,3 +255,78 @@ fn after_reopening_a_following_bridge_shows_the_song_alone() {
         assert_eq!(bridge.sidechain_source(), Some(ids[0]));
     });
 }
+
+#[test]
+fn settling_the_bridges_allocates_nothing_without_a_bridge() {
+    let (mut app, _driver) = app_with_engine();
+    let idx = app.add_track_with_name("Bass".into());
+    app.tracks[idx]
+        .track
+        .effects
+        .edit(|s| s.push(filler_slot()));
+    app.audio
+        .as_ref()
+        .unwrap()
+        .master_effects
+        .edit(|s| s.push(filler_slot()));
+    app.settle_meter_bridges();
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    app.settle_meter_bridges();
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(before, after);
+}
+
+/// Saves a song with a Bridge on Master (and a Gate after it when `with_gate`), lets `edit`
+/// change the saved text, reopens it; the app and the status line's text.
+fn reopened_with(
+    with_gate: bool,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> (SlimphonicApp, String) {
+    let (mut app, _driver, _) = song(1);
+    if with_gate {
+        let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
+        let info = crate::clap_host::plugins_in_file(&path)
+            .expect("the bundled plugin scans")
+            .remove(0);
+        let master = app.audio.as_ref().unwrap().master_effects.clone();
+        app.add_effect_to_chain(&master, &crate::AnyPluginInfo::from_arc(Arc::new(info)));
+    }
+    let rig = TestDir::new("bridge-load-edit");
+    app.save_project_as(rig.to_path_buf(), None).expect("saves");
+    crate::project::edit_json(&rig, edit);
+    app.open_project(rig.to_path_buf()).expect("reopens");
+    let text = app.status.text().unwrap_or_default().to_string();
+    (app, text)
+}
+
+#[test]
+fn a_follow_flag_with_a_saved_pick_loads_as_follow_with_one_warning() {
+    crate::settings::with_temp_config_home(|| {
+        let (app, text) = reopened_with(false, |json| {
+            let slot = &mut json["master_effects"][0];
+            slot["follows_reference"] = true.into();
+            slot["sidechain_source_track_id"] = 5.into();
+        });
+        let bridge = bridges(&app).remove(0);
+        assert_eq!(bridge.follows_reference(), Some(true));
+        assert_eq!(bridge.chosen(crate::effects::SlotInput::Sidechain), None);
+        assert_eq!(text.matches("follows the reference").count(), 1, "{text}");
+    });
+}
+
+#[test]
+fn a_follow_flag_on_another_effect_is_dropped_with_a_warning() {
+    crate::settings::with_temp_config_home(|| {
+        let (app, text) = reopened_with(true, |json| {
+            json["master_effects"][1]["follows_reference"] = true.into();
+        });
+        assert_eq!(master_slots(&app)[1].follows_reference(), None);
+        assert_eq!(text.matches("without being one").count(), 1, "{text}");
+    });
+}
