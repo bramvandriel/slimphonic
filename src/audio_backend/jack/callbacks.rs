@@ -288,8 +288,10 @@ impl CycleTiming {
 
 /// Renders one block into the two port buffers (`left.len()` frames), `extra` being the
 /// zeroed extra output buffers. A quantum past `MAX_BLOCK_FRAMES` is refused with silence, the
-/// first time with a stream error that names it, and the frame clock still advances so the
-/// watchdog sees a live callback instead of rebuilding into the same quantum; a panic in the engine's block becomes silence and a rebuild request. No allocation.
+/// first time (once per stream) with a stream error that names it, and the frame clock still
+/// advances so the watchdog sees a live callback instead of rebuilding into the same quantum; an
+/// oversized cycle during a running take leaves that take one cycle long. A panic in the
+/// engine's block becomes silence and a rebuild request. No allocation.
 pub fn render_cycle(
     audio: &mut AudioSide,
     shared: &Shared,

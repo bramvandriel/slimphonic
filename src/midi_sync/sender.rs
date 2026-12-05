@@ -141,6 +141,11 @@ impl SenderThread {
         })
     }
 
+    /// Whether the thread ended without being stopped: it panicked, and nothing is sent any more.
+    pub(crate) fn has_stopped(&self) -> bool {
+        !self.stop.load(Ordering::Relaxed) && self.thread.as_ref().is_some_and(|t| t.is_finished())
+    }
+
     /// Releases the notes the receiver holds; the thread does it within a millisecond.
     pub(crate) fn release_held(&self) {
         self.release.store(true, Ordering::Relaxed);
@@ -178,6 +183,10 @@ pub(crate) struct ClockSender {
 }
 
 impl ClockSender {
+    pub(crate) fn has_stopped(&self) -> bool {
+        self._thread.has_stopped()
+    }
+
     /// Connects to the output port of device `id` and starts the thread.
     pub(crate) fn start(id: &DeviceId, queue: Arc<ClockOutQueue>) -> Result<Self, String> {
         let connection = connect_output(id, "clock out")?;
@@ -243,6 +252,25 @@ mod tests {
         // Late: everything overdue goes out, in order, nothing skipped.
         assert_eq!(schedule.send_due(50_000_000, &mut sink), None);
         assert_eq!(sink.0[2..], [vec![0xF8], vec![0xF2, 130 & 0x7F, 1]]);
+    }
+
+    #[test]
+    fn a_sender_thread_that_panicked_says_it_has_stopped() {
+        struct PanickingSink;
+        impl MidiSink for PanickingSink {
+            fn send(&mut self, _: &[u8]) {
+                panic!("the port is gone");
+            }
+        }
+        let queue = Arc::new(ClockOutQueue::new());
+        let thread = SenderThread::spawn("midi-test-out", PanickingSink, queue.clone()).unwrap();
+        assert!(!thread.has_stopped(), "running");
+        queue.push(0, Start);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !thread.has_stopped() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(thread.has_stopped());
     }
 
     #[test]

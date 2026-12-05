@@ -195,8 +195,11 @@ pub(super) type QueuedOff = (u8, u8, u32, bool);
 ///
 /// With either list at its reserved capacity the onset is refused, `false`, for the caller to
 /// count: nothing is booked for it, so no note-on goes out without its note-off and a still
-/// sounding earlier note keeps its own deadline. Offs are queued only with an onset, so there is
-/// never an off to drop on its own.
+/// sounding earlier note keeps its own deadline. A clip note refused here may still be chased in
+/// a later block, a block late, and is then counted again.
+///
+/// Offs are queued only with an onset and both lists have the same reserve, so `note_offs` never
+/// fills before `note_ons` does: the onset list's capacity is the only check.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn queue_onset(
     track: &TrackHandle,
@@ -211,9 +214,7 @@ pub(super) fn queue_onset(
     let pitch = onset.pitch;
     let prior_due = track.scheduled_note_off_sample(pitch);
     let needs_off = prior_due < i64::MAX;
-    if note_ons.len() == note_ons.capacity()
-        || (needs_off && note_offs.len() == note_offs.capacity())
-    {
+    if note_ons.len() == note_ons.capacity() {
         return false;
     }
     if needs_off {

@@ -805,6 +805,23 @@ fn a_sample_clip_whose_path_is_refused_survives_the_next_save_on_disk() {
 }
 
 #[test]
+fn save_as_carries_a_clip_the_load_left_alone() {
+    crate::settings::with_temp_config_home(|| {
+        let (placed, _) = placed("save_as_carries");
+        change_clip(&placed, placed.clips[1], |c| {
+            c["path"] = "../outside.wav".into()
+        });
+        let left = std::fs::read(clip_piece(&placed, placed.clips[1])).unwrap();
+        let mut app = open(&placed.rig);
+        let other = test_tmp::TestDir::new("save_as_carries_into");
+        let new = other.join("Copy");
+        app.save_project_as(new.clone(), None).expect("save as");
+        let carried = new.join(project::pieces::clip_file(placed.clips[1]));
+        assert_eq!(std::fs::read(carried).unwrap(), left);
+    });
+}
+
+#[test]
 fn a_sample_clip_whose_path_is_refused_and_plays_again_once_the_path_is_right() {
     crate::settings::with_temp_config_home(|| {
         let (placed, _) = placed("sample_refused_back");

@@ -346,6 +346,8 @@ impl Vst3Gui {
             || core.restart_cycle(false, || {}),
         ) else {
             core.set_process_mode(before);
+            // The handshake found no audio thread to answer: ask again next frame.
+            self.return_restart_flags(RESTART_LATENCY_CHANGED);
             return none;
         };
         let during = self.take_restart_flags() & !CYCLE_RESTART_BITS;

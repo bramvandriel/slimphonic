@@ -193,6 +193,7 @@ Paths are relative to `src/`.
 | `ui/file_browser/clips_tab_tests.rs` | Test-only: the Clips tab: context menus, generator templates, clip colours. |
 | `ui/file_browser/open_folder_tests.rs` | Test-only: the Browser's "Open Folder" entry through real frames: the rows that offer it, the folder handed to the file manager, a folder that is gone. |
 | `ui/top_bar/save_as_picker_tests.rs` | Test-only: Save As through the real picker window: a name and a place make `<name>.slimphonic`, refusals, a project row is no place, Enter in the name field. |
+| `ui/top_bar/view_setting_tests.rs` | Test-only: snap, grid, count-in and follow mode each mark the song changed. |
 | `ui/file_browser/pickers_tests.rs` | Test-only: the folder browser's pick and confirm. |
 | `ui/file_browser/sample_search_tests.rs` | Test-only: the Samples search through real frames: the memo, debounce, folder sweep, Rescan and "Indexing…". |
 | `ui/file_browser/samples_tab_tests.rs` | Test-only: the Samples tab's Project section and its place above the filter box. |

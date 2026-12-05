@@ -154,7 +154,7 @@ fn lift_out_of_closed_parents<T: HierarchyNode>(
         match find(nodes, parent) {
             Some(p) if !takes_dropped_children(p.node_kind(), links) => {
                 slot = DropSlot::At {
-                    parent: p.parent_id(),
+                    parent: parent_in(nodes, p).map(|g| g.node_id()),
                     before: after_subtree(nodes, parent, &[]),
                 };
             }

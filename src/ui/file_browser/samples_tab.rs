@@ -261,10 +261,12 @@ impl SlimphonicApp {
     /// Double-click resets to -6 dB.
     fn draw_preview_gain_knob(&mut self, ui: &mut egui::Ui) {
         use crate::audio::{PREVIEW_GAIN_DEFAULT_DB, PREVIEW_GAIN_MAX_DB, PREVIEW_GAIN_MIN_DB};
+        let id = egui::Id::new("preview_gain_knob");
+        let unsaved = id.with("unsaved");
         let mut db = self.preview_decoder.gain_db;
         let response = crate::ui::widgets::knob_ui(
             ui,
-            egui::Id::new("preview_gain_knob"),
+            id,
             &mut db,
             PREVIEW_GAIN_MIN_DB,
             PREVIEW_GAIN_MAX_DB,
@@ -276,14 +278,18 @@ impl SlimphonicApp {
         );
         if response.double_clicked() {
             self.reset_preview_gain();
+            ui.data_mut(|d| d.remove_temp::<bool>(unsaved));
         } else if response.changed() {
             self.preview_decoder.gain_db = db;
-            // Saved when the gesture ends, not on every frame of a drag.
-            if !response.dragged() {
-                self.save_preview_gain();
-            }
+            // Starts the wheel run's settle clock that `knob_gesture_over` reads.
+            crate::ui::widgets::knob_gesture_edge(ui, id, &response);
+            ui.data_mut(|d| d.insert_temp(unsaved, true));
         }
-        if response.drag_stopped() {
+        // Saved once the drag or the run of wheel notches is over, not on every notch.
+        if ui.data(|d| d.get_temp::<bool>(unsaved)).is_some()
+            && crate::ui::widgets::knob_gesture_over(ui, id, &response)
+        {
+            ui.data_mut(|d| d.remove_temp::<bool>(unsaved));
             self.save_preview_gain();
         }
         response.on_hover_text("Preview gain");

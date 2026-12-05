@@ -231,12 +231,15 @@ impl SlimphonicApp {
             }
             if !shift && pressed(egui::Key::Num1) {
                 self.grid_division = grid_finer(self.grid_division);
+                crate::edit_history::note_view_change();
             }
             if !shift && pressed(egui::Key::Num2) {
                 self.grid_division = grid_coarser(self.grid_division);
+                crate::edit_history::note_view_change();
             }
             if !shift && pressed(egui::Key::Num3) {
                 self.grid_division = grid_triplets_toggled(self.grid_division);
+                crate::edit_history::note_view_change();
             }
             if !shift && pressed(egui::Key::T) {
                 self.add_empty_instrument_track();

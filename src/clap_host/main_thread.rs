@@ -1291,15 +1291,20 @@ pub(super) unsafe extern "C" fn slice_istream_read(
     buffer: *mut c_void,
     size: u64,
 ) -> i64 {
-    let reader = &mut *((*stream).ctx as *mut SliceIStream);
-    let remaining = reader.data.len() - reader.pos;
-    let n = (size as usize).min(remaining);
-    if n == 0 {
-        return 0;
-    }
-    std::ptr::copy_nonoverlapping(reader.data.as_ptr().add(reader.pos), buffer as *mut u8, n);
-    reader.pos += n;
-    n as i64
+    clap_abi::ffi_guard(-1, || {
+        if stream.is_null() || (*stream).ctx.is_null() || (buffer.is_null() && size > 0) {
+            return -1;
+        }
+        let reader = &mut *((*stream).ctx as *mut SliceIStream);
+        let remaining = reader.data.len() - reader.pos;
+        let n = (size as usize).min(remaining);
+        if n == 0 {
+            return 0;
+        }
+        std::ptr::copy_nonoverlapping(reader.data.as_ptr().add(reader.pos), buffer as *mut u8, n);
+        reader.pos += n;
+        n as i64
+    })
 }
 
 /// What a plugin's "fill `buf`, return how many it holds" call gives: asked with `start` items,

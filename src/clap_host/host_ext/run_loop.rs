@@ -27,7 +27,7 @@ unsafe extern "C" fn host_register_timer(
         state.next_timer_id = state.next_timer_id.wrapping_add(1).max(1);
         *timer_id_out = id;
         if crate::embedded_gui::debug_enabled() {
-            let name = ClapHostData::of(host).guard.name.as_str();
+            let name = ClapHostData::try_of(host).map_or("", |d| d.guard.name.as_str());
             stderr_line(format_args!(
                 "[gui] {name}: registered timer {id} every {period_ms} ms"
             ));
@@ -64,7 +64,9 @@ pub(super) static HOST_TIMER_SUPPORT: ClapHostTimerSupport = ClapHostTimerSuppor
 
 /// Logs a refused fd registration (main thread: may print).
 unsafe fn log_fd_refusal(host: *const ClapHost, call: &str, fd: i32, why: Refused) {
-    let data = ClapHostData::of(host);
+    let Some(data) = ClapHostData::try_of(host) else {
+        return;
+    };
     stderr_line(format_args!(
         "[clap] {}: posix-fd-support {call}(fd {fd}) refused: {why:?}",
         data.guard.name.as_str()
@@ -79,7 +81,7 @@ unsafe extern "C" fn host_register_fd(host: *const ClapHost, fd: i32, flags: u32
         match state.run_loop.add_fd((), fd, flags) {
             Ok(()) => {
                 if crate::embedded_gui::debug_enabled() {
-                    let name = ClapHostData::of(host).guard.name.as_str();
+                    let name = ClapHostData::try_of(host).map_or("", |d| d.guard.name.as_str());
                     stderr_line(format_args!(
                         "[gui] {name}: registered fd {fd} (flags {flags:#x})"
                     ));

@@ -284,14 +284,18 @@ impl Host {
         }
         let reply = self.exchange(request, timeout);
         // A socket read past its timeout reports `WouldBlock` on Linux.
-        if reply.as_ref().is_err_and(|e| {
-            matches!(
-                e.kind(),
-                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-            )
-        }) {
-            self.unresponsive = true;
-            self.pinged_at = Instant::now();
+        match reply.as_ref().err().map(|e| e.kind()) {
+            Some(std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {
+                self.unresponsive = true;
+                self.pinged_at = Instant::now();
+            }
+            // A broken link or an undecodable reply: the child can no longer be talked to.
+            // `check` reports the crash once the kill lands.
+            Some(_) => {
+                self.kill();
+                self.wire.mark_dead();
+            }
+            None => {}
         }
         // The child may have held its jobs for the request (a render switch, a save): the hang
         // check starts over after it.

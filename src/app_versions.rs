@@ -477,7 +477,8 @@ impl SlimphonicApp {
             // The tracks of the version that were already copied in are on disk now: the next
             // save tombstones the ones this session does not have.
             if let Ok(song) = crate::project::read_song(&dir) {
-                self.save.autosave.live.extend(song.live);
+                let live = self.only_loaded_clips(song.live);
+                self.save.autosave.live.extend(live);
             }
             return Err(e);
         }

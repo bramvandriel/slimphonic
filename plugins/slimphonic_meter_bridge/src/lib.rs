@@ -50,7 +50,7 @@ unsafe extern "C" fn reset(_: *const ClapPlugin) {}
 unsafe extern "C" fn process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         let proc = &*process;
-        if proc.audio_outputs_count == 0 {
+        if proc.audio_outputs_count == 0 || (*proc.audio_outputs).data32.is_null() {
             return CLAP_PROCESS_CONTINUE;
         }
         let output = &*proc.audio_outputs;
@@ -118,8 +118,9 @@ unsafe extern "C" fn audio_ports_get(
         };
         info.channel_count = 2;
         info.port_type = c"stereo".as_ptr();
-        // Output over input in place is allowed: `process` copies only what differs.
-        info.in_place_pair = u32::MAX;
+        // Output over input in place is allowed (main ports pair at id 0): `process` copies only
+        // what differs.
+        info.in_place_pair = if index == 0 { 0 } else { u32::MAX };
         true
     })
 }

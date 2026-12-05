@@ -485,6 +485,33 @@ fn a_state_stream_write_refuses_null_and_oversized_input() {
     assert_eq!(sink.0, [1, 2]);
 }
 
+#[test]
+fn a_state_read_with_a_null_buffer_answers_minus_one() {
+    let mut reader = SliceIStream {
+        data: &[1, 2, 3],
+        pos: 0,
+    };
+    let stream = ClapIStream {
+        ctx: &mut reader as *mut SliceIStream as *mut c_void,
+        read: slice_istream_read,
+    };
+    let mut out = [0u8; 2];
+    unsafe {
+        assert_eq!(slice_istream_read(&stream, std::ptr::null_mut(), 2), -1);
+        assert_eq!(
+            slice_istream_read(std::ptr::null(), out.as_mut_ptr().cast(), 2),
+            -1
+        );
+        let no_ctx = ClapIStream {
+            ctx: std::ptr::null_mut(),
+            read: slice_istream_read,
+        };
+        assert_eq!(slice_istream_read(&no_ctx, out.as_mut_ptr().cast(), 2), -1);
+        assert_eq!(slice_istream_read(&stream, out.as_mut_ptr().cast(), 2), 2);
+    }
+    assert_eq!(out, [1, 2]);
+}
+
 /// Every `CLAP_EXT_*` the host passes to a plugin's `get_extension` is listed in
 /// `QUERIED_EXTENSIONS`, so the goldens record whether a bundled plugin answers it (a plugin
 /// that loses `clap.render` fails here). Host-side offers (`host_ext*`) are not queries.

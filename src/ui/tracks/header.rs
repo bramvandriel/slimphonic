@@ -144,7 +144,8 @@ pub(super) fn track_color_menu(track: &Track) -> ColorMenu {
     ColorMenu {
         current: track_color(track),
         overridden: track.color_override.is_some(),
-        reset_label: if track.parent_id.is_some() || track.linked_to.is_some() {
+        // The inherited colour exists only while the parent (or link) is in the song.
+        reset_label: if track.inherited_color.is_some() {
             RESET_TO_PARENT_COLOR
         } else if track.has_own_color() {
             RESET_TO_NAME_COLOR
@@ -1191,7 +1192,7 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                                           // and painted top-anchored. An Automation track reserves
                                           // the space and draws nothing (not an early return: it
                                           // still has a lane).
-    if track.kind == crate::TrackKind::Reference {
+    if track.kind.is_outside_mix() {
         // A/B takes the place of Mute and Solo: one button, the row's height.
         if daw_toggle_button(
             ui,

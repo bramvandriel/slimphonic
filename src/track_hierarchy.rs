@@ -280,7 +280,8 @@ pub(crate) fn movable_block<T: HierarchyNode>(nodes: &[T], ids: &[u64]) -> Vec<u
 }
 
 /// Checks invariants 1-3 of the plan's section 1.2 (routing cycles,
-/// invariant 4, are `routing_graph`'s).
+/// invariant 4, are `routing_graph`'s). A parent the song lacks is no violation (a linked track's is): the track
+/// shows at the top level (`parent_in`).
 pub(crate) fn check_invariants<T: HierarchyNode>(nodes: &[T]) -> Result<(), Violation> {
     for node in nodes {
         let id = node.node_id();
@@ -361,8 +362,9 @@ pub(crate) fn preorder<T: HierarchyNode>(nodes: &[T]) -> Vec<u64> {
 }
 
 /// Makes a hierarchy valid with the smallest changes, for a hand-edited
-/// or otherwise foreign project: a missing, refusing or cyclic parent is
-/// dropped (the track goes to the top level), links follow the parent,
+/// or otherwise foreign project: a refusing or cyclic parent is dropped
+/// (the track goes to the top level; a parent the song lacks stays stored,
+/// see `parent_in`), links follow the parent,
 /// a linked track's foreign targets are dropped, and children are moved
 /// directly below their parent. Returns a description of each repair,
 /// naming tracks through `name`. Leaves a valid list untouched.
@@ -545,6 +547,27 @@ pub(crate) mod tests {
         let look =
             |table: &[(u64, u8)], n: &Node| table.iter().find(|(i, _)| *i == n.id).map(|(_, c)| *c);
         resolved_color(nodes, id, &|n| look(picks, n), &|n| look(names, n))
+    }
+
+    #[test]
+    fn a_drop_lifted_out_of_a_closed_parent_lands_at_the_top_when_its_parent_is_missing() {
+        // 1 Bus (its parent 42 is not in the song) > 2 linked; 3 Instrument dragged over the
+        // top of 2: out of the Bus, to where the Bus shows, the top level.
+        let nodes = [
+            Node {
+                parent: Some(42),
+                ..top(1, TrackKind::Bus)
+            },
+            linked(2, 1),
+            top(3, TrackKind::Instrument),
+        ];
+        assert_eq!(
+            drop_slot_at(&nodes, &[3], 2, 0.25),
+            DropSlot::At {
+                parent: None,
+                before: Some(3)
+            }
+        );
     }
 
     #[test]

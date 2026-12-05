@@ -1845,7 +1845,7 @@ first (then it gets a fresh one and references follow through a map);
 a broken hierarchy is reported and repaired, except a parent that is not in the song: that
 `parent_id` stays on the track and is saved back untouched, the track shows at the top level
 (`track_hierarchy::parent_in`, the one predicate every reader asks) until the Group arrives, and
-dragging it into another group replaces the stored id. The resolver reports it as a waiting
+any drag of it replaces the stored id (it is the user's edit). The resolver reports it as a waiting
 `Reference::Parent`. A cable, sidechain pick or MIDI-source pick that
 names a track the song does not have is kept as stored, saved back untouched and shown by the
 Mixer as not in effect ("waiting for ..." or "removed" for a tombstoned track, `SongRead::removed`

@@ -345,6 +345,15 @@ impl MidiSync {
                 self.disconnect(audio);
                 return self.report_once(format!("MIDI clock port {label} disappeared."));
             }
+            // The next pass connects again; the message shows once while it keeps failing.
+            if self
+                .sender
+                .as_ref()
+                .is_some_and(sender::ClockSender::has_stopped)
+            {
+                self.disconnect(audio);
+                return self.report_once("MIDI clock output stopped.".to_string());
+            }
             return None;
         }
         if !present {

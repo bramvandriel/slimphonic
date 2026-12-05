@@ -462,15 +462,20 @@ impl SlimphonicApp {
                     ui.separator();
 
                     ui.label("Grid");
+                    let grid_before = self.grid_division;
                     super::grid_division_combo(
                         ui,
                         "grid_division_combo",
                         Some(42.0),
                         &mut self.grid_division,
                     );
+                    if self.grid_division != grid_before {
+                        crate::edit_history::note_view_change();
+                    }
                     let snap = crate::ui::widgets::pill_toggle(ui, "Snap", self.snap_enabled);
                     if snap.clicked() {
                         self.snap_enabled = !self.snap_enabled;
+                        crate::edit_history::note_view_change();
                     }
                     snap.on_hover_text(format!(
                         "Snap new clips to the grid ({})",
@@ -716,6 +721,9 @@ impl SlimphonicApp {
         if button.clicked() {
             egui::Popup::toggle_id(ui.ctx(), id);
         }
+        if !egui::Popup::is_id_open(ui.ctx(), id) {
+            ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("file_menu_has_versions")));
+        }
         crate::ui::widgets::popup_below(
             id,
             &button,
@@ -789,7 +797,16 @@ impl SlimphonicApp {
                 ui.close();
             }
 
-            let has_versions = !self.list_versions().is_empty();
+            // Read when the menu opens, not on every frame it stays open.
+            let has_versions_id = egui::Id::new("file_menu_has_versions");
+            let has_versions = match ui.data(|d| d.get_temp::<bool>(has_versions_id)) {
+                Some(known) => known,
+                None => {
+                    let found = !self.list_versions().is_empty();
+                    ui.data_mut(|d| d.insert_temp(has_versions_id, found));
+                    found
+                }
+            };
             // not a pill: menu entry
             let revert = ui.add_enabled(has_versions, egui::Button::new("Revert to…"));
             let revert = if has_versions {
@@ -964,7 +981,8 @@ impl SlimphonicApp {
     /// port, its submenu picks one).
     /// The Play button's right-click menu: how the Tracks pane follows the
     /// playhead, the project's count-in and the clip-edge declick. Plain state
-    /// saved with the project; without an undo step it does not mark the project unsaved.
+    /// saved with the project; no undo step, but it marks the project changed
+    /// (`edit_history::note_view_change`).
     fn draw_play_menu(&mut self, ui: &mut egui::Ui) {
         use crate::app_follow::FollowMode;
         for (mode, label) in [
@@ -976,6 +994,7 @@ impl SlimphonicApp {
             if ui.radio(self.tracks_view.follow == mode, label).clicked() {
                 self.tracks_view.follow = mode;
                 self.tracks_view.follow_animation = None;
+                crate::edit_history::note_view_change();
                 ui.close();
             }
         }
@@ -995,6 +1014,7 @@ impl SlimphonicApp {
             }
         }
         if closes {
+            crate::edit_history::note_view_change();
             ui.close();
         }
         ui.separator();
@@ -1931,15 +1951,7 @@ impl SlimphonicApp {
                     draw_samples_row(ui, &mut picker.samples);
                     ui.separator();
                 }
-                // The shared folder-browser widget (`file_browser.rs`,
-                // originally the Samples browser's own "Manage sample
-                // libraries" -> "+ Add Library…" flow) -- this was the
-                // third, independently hand-rolled copy of the identical
-                // up-directory/subfolder-list/create-folder/confirm shell
-                // until merged into one. `entry_suffix` is this dialog's
-                // own escape hatch: a folder that already has a
-                // `song.json` gets marked "(project)", something the
-                // shared widget itself has no business knowing about.
+                // Row labels name a song, a package and a working copy: the shared browser knows none.
                 use crate::project::pieces::{
                     is_package_file, looks_like_a_song, package_of_working,
                 };
@@ -2289,6 +2301,9 @@ fn tempo_field_width(ui: &egui::Ui) -> f32 {
 
 #[cfg(test)]
 mod save_as_picker_tests;
+
+#[cfg(test)]
+mod view_setting_tests;
 
 #[cfg(test)]
 mod sync_menu_tests {

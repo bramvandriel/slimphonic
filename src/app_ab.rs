@@ -2,7 +2,7 @@
 //! the one writer of that choice. Runtime only: never saved, never an undo step. The engine
 //! crossfades and ignores the value while rendering (`AudioEngine::set_ab_source`).
 
-use crate::{SlimphonicApp, TrackKind};
+use crate::SlimphonicApp;
 use eframe::egui;
 
 /// The listened Reference and the one the key goes to; `Default` is the song, nothing chosen.
@@ -33,7 +33,7 @@ impl SlimphonicApp {
     fn is_reference(&self, id: u64) -> bool {
         self.tracks
             .iter()
-            .any(|t| t.id == id && t.kind == TrackKind::Reference)
+            .any(|t| t.id == id && t.kind.is_outside_mix())
     }
 
     /// The one writer: the song (`None`) or a Reference (anything else leaves the song), also
@@ -58,10 +58,7 @@ impl SlimphonicApp {
     /// The key: the song when a Reference plays, else the last selected Reference, which
     /// is the only one when the song has just one.
     fn toggle_ab_from_key(&mut self) {
-        let mut references = self
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Reference);
+        let mut references = self.tracks.iter().filter(|t| t.kind.is_outside_mix());
         let only = references
             .next()
             .map(|t| t.id)

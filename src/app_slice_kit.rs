@@ -210,12 +210,14 @@ impl SlimphonicApp {
 /// Where a track goes to sit right under track `id` and everything nested in it, beside it in
 /// its parent.
 fn slot_under(tracks: &[Track], id: u64) -> DropSlot {
-    let parent = tracks.iter().find(|t| t.id == id).and_then(|t| t.parent_id);
+    // A parent the song lacks leaves the track at the top level.
+    let parent_of = |t: &Track| crate::track_hierarchy::parent_in(tracks, t).map(|p| p.id);
+    let parent = tracks.iter().find(|t| t.id == id).and_then(parent_of);
     let nested = crate::track_hierarchy::subtree(tracks, id);
     let next = (tracks.iter())
         .skip_while(|t| t.id != id)
         .find(|t| !nested.contains(&t.id));
-    match (next.filter(|t| t.parent_id == parent), parent) {
+    match (next.filter(|t| parent_of(t) == parent), parent) {
         (Some(next), _) => DropSlot::At {
             parent,
             before: Some(next.id),

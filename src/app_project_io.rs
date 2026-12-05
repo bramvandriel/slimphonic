@@ -818,6 +818,31 @@ fn keep_unplaced_audio(old: &Path, old_id: u64, new: &Path) -> Result<(), String
     Ok(())
 }
 
+/// Copies the clips of the song folder `old` that the session does not hold (the load left them
+/// alone), with the files their manifests name, into `new`: a Save As that deletes `old` would
+/// lose them.
+fn carry_left_alone_clips(
+    old: &Path,
+    new: &Path,
+    in_session: &std::collections::HashSet<u64>,
+) -> Result<(), String> {
+    let mut warnings = LoadWarnings::default();
+    for file in project::pieces::song_files(old, &mut warnings) {
+        let id = file
+            .file_stem()
+            .and_then(|s| s.to_str()?.parse::<u64>().ok());
+        if !file.starts_with("clips") || id.is_none_or(|id| in_session.contains(&id)) {
+            continue;
+        }
+        let to = new.join(&file);
+        let copied = to.parent().map_or(Ok(()), std::fs::create_dir_all);
+        copied
+            .and_then(|()| std::fs::copy(old.join(&file), &to).map(drop))
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    Ok(())
+}
+
 /// A loaded plugin's controls beside its saved parameter values.
 type SavedBases = (Vec<effects::EffectControl>, Vec<(String, f32)>);
 
@@ -921,6 +946,10 @@ impl SlimphonicApp {
             Some(old) => keep_unplaced_audio(old, previous_id, self.save.home.dir()),
             None => Ok(()),
         };
+        let kept = kept.and_then(|()| match &leaving {
+            Some(old) => carry_left_alone_clips(old, self.save.home.dir(), &self.loaded_clip_ids()),
+            None => Ok(()),
+        });
         let result = kept.and_then(|()| {
             self.save_project_from(
                 SaveTier::Manual,
@@ -961,6 +990,27 @@ impl SlimphonicApp {
             }
         }
         result
+    }
+
+    /// The ids of the clips in the three libraries.
+    fn loaded_clip_ids(&self) -> std::collections::HashSet<u64> {
+        (self.midi_library.iter().map(|c| c.id))
+            .chain(self.sample_library.iter().map(|c| c.id))
+            .chain(self.automation_library.iter().map(|c| c.id))
+            .collect()
+    }
+
+    /// `live` without the Clip pieces the libraries do not hold: a save neither rewrites nor
+    /// tombstones such a clip, whose file the load left alone.
+    pub(crate) fn only_loaded_clips(
+        &self,
+        mut live: std::collections::HashSet<project::pieces::PieceName>,
+    ) -> std::collections::HashSet<project::pieces::PieceName> {
+        let loaded = self.loaded_clip_ids();
+        live.retain(
+            |name| !matches!(name, project::pieces::PieceName::Clip(id) if !loaded.contains(id)),
+        );
+        live
     }
 
     /// What a Save As changes in the session before it can fail.
@@ -1027,7 +1077,7 @@ impl SlimphonicApp {
         // Editors first: a plugin editor is hidden before its plugin drops. Pinned ones go
         // too: the project they belong to is gone.
         self.close_all_editors();
-        self.set_ab(None);
+        self.reset_ab();
         // A measurement's ping sits on a Bus about to go.
         self.end_latency_measurement("Latency measurement stopped");
         self.forget_port_lists();
@@ -1123,7 +1173,6 @@ impl SlimphonicApp {
         self.count_in = Default::default();
         self.tracks_view.follow = Default::default();
         self.tracks_view.follow_animation = None;
-        self.reset_ab();
         self.song_loop = crate::loop_range::SongLoop::default();
         self.reset_transport_for_project();
         self.master_volume = DEFAULT_VOLUME;
@@ -1284,7 +1333,6 @@ impl SlimphonicApp {
         };
         self.tracks_view.follow = crate::app_follow::FollowMode::from_key(&project_file.follow);
         self.tracks_view.follow_animation = None;
-        self.reset_ab();
         self.song_loop = crate::loop_range::SongLoop {
             range: loop_range_from_data(project_file.loop_range, &mut warnings),
             ..Default::default()
@@ -1598,13 +1646,8 @@ impl SlimphonicApp {
         }
         // A clip the load refused (a missing `.mid`, a refused path, an unknown domain) is not
         // the session's: its file stays as it is, and a save neither rewrites nor tombstones it.
-        let loaded: std::collections::HashSet<u64> = (self.midi_library.iter().map(|c| c.id))
-            .chain(self.sample_library.iter().map(|c| c.id))
-            .chain(self.automation_library.iter().map(|c| c.id))
-            .collect();
-        (self.save.autosave.live).retain(
-            |name| !matches!(name, project::pieces::PieceName::Clip(id) if !loaded.contains(id)),
-        );
+        let live = std::mem::take(&mut self.save.autosave.live);
+        self.save.autosave.live = self.only_loaded_clips(live);
 
         // Every cross-reference names a track by its saved id, which the track keeps. Another
         // track in the file that claimed it first leaves this one a new id; `track_ids` maps

@@ -533,3 +533,11 @@ fn slices_past_the_kits_128_pads_are_left_out_and_counted() {
         );
     });
 }
+
+#[test]
+fn a_track_whose_parent_is_not_in_the_song_sends_its_kit_to_the_top_level() {
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let idx = app.add_track(crate::InstrumentKind::Sampler);
+    app.tracks[idx].parent_id = Some(987_654);
+    assert_eq!(slot_under(&app.tracks, app.tracks[idx].id), DropSlot::END);
+}
