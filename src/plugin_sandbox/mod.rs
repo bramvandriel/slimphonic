@@ -289,12 +289,16 @@ impl Host {
                 self.unresponsive = true;
                 self.pinged_at = Instant::now();
             }
+            // A message that never reached the socket says nothing about the child.
+            Some(std::io::ErrorKind::InvalidInput) => {}
             // A broken link or an undecodable reply: the child can no longer be talked to.
-            // `check` reports the crash once the kill lands.
-            Some(_) => {
+            // Only a child still ours is killed (a reaped one's pid may be reused); `check`
+            // reports the crash once the kill lands.
+            Some(_) if self.exited().is_none() => {
                 self.kill();
                 self.wire.mark_dead();
             }
+            Some(_) => {}
             None => {}
         }
         // The child may have held its jobs for the request (a render switch, a save): the hang

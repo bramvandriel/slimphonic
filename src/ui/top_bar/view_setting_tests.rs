@@ -109,4 +109,21 @@ fn changing_snap_grid_count_in_or_follow_marks_the_song_changed() {
         "the key reached the grid"
     );
     assert!(rig.changed(), "grid");
+
+    // Alt+S, as the Tracks pane reads it.
+    let mut rig = Rig::new();
+    let alt = egui::Modifiers::ALT;
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::S,
+        physical_key: Some(egui::Key::S),
+        pressed,
+        repeat: false,
+        modifiers: alt,
+    };
+    let snap_before = rig.app.snap_enabled;
+    rig.frame(vec![key(true), key(false)], alt, |app, ui| {
+        crate::ui::timeline::apply_snap_shortcut(ui.ctx(), &mut app.snap_enabled)
+    });
+    assert_ne!(rig.app.snap_enabled, snap_before, "the key reached Snap");
+    assert!(rig.changed(), "Alt+S");
 }

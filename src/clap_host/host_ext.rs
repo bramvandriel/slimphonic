@@ -186,12 +186,8 @@ impl ClapHostData {
 
     /// `[thread-safe]` callbacks may use only this shared part of the host
     /// data, never `gui`.
-    /// `None` for a null host or one with no host data (a plugin's bug, or a test host).
-    unsafe fn try_of<'a>(host: *const ClapHost) -> Option<&'a ClapHostData> {
-        if host.is_null() || (*host).host_data.is_null() {
-            return None;
-        }
-        Some(&*((*host).host_data as *const ClapHostData))
+    unsafe fn of<'a>(host: *const ClapHost) -> &'a ClapHostData {
+        &*((*host).host_data as *const ClapHostData)
     }
 }
 
@@ -227,7 +223,10 @@ pub(super) unsafe fn main_thread_data<'a>(
     host: *const ClapHost,
     what: &'static str,
 ) -> Option<&'a ClapHostData> {
-    let data = ClapHostData::try_of(host)?;
+    if host.is_null() || (*host).host_data.is_null() {
+        return None;
+    }
+    let data = ClapHostData::of(host);
     if !data.guard.gate().check(what) {
         return None;
     }
@@ -256,10 +255,8 @@ unsafe extern "C" fn host_gui_request_resize(
     width: u32,
     height: u32,
 ) -> bool {
-    let Some(data) = ClapHostData::try_of(host) else {
-        return false;
-    };
-    data.pending_resize
+    ClapHostData::of(host)
+        .pending_resize
         .store(pack_size(width, height), Ordering::Release);
     true
 }
@@ -286,9 +283,9 @@ unsafe extern "C" fn host_gui_closed(host: *const ClapHost, was_destroyed: bool)
         GUI_CLOSED
     };
     // A destroy reported first is not undone by a later plain close.
-    if let Some(data) = ClapHostData::try_of(host) {
-        data.gui_closed.fetch_max(closed, Ordering::AcqRel);
-    }
+    ClapHostData::of(host)
+        .gui_closed
+        .fetch_max(closed, Ordering::AcqRel);
 }
 pub(super) static HOST_GUI: ClapHostGui = ClapHostGui {
     resize_hints_changed: host_gui_resize_hints_changed,
@@ -394,7 +391,8 @@ static HOST_STATE_PATHS: ClapHostStatePaths = ClapHostStatePaths {
 unsafe extern "C" fn host_is_main_thread(host: *const ClapHost) -> bool {
     #[cfg(test)]
     crate::lock::test_counters::note_plugin_code();
-    ClapHostData::try_of(host).is_some_and(|data| std::thread::current().id() == data.guard.main)
+    let data = &*((*host).host_data as *const ClapHostData);
+    std::thread::current().id() == data.guard.main
 }
 unsafe extern "C" fn host_is_audio_thread(_host: *const ClapHost) -> bool {
     #[cfg(test)]
@@ -418,9 +416,7 @@ static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck {
 // in the main-thread state).
 
 unsafe extern "C" fn host_params_rescan(host: *const ClapHost, flags: u32) {
-    let Some(data) = ClapHostData::try_of(host) else {
-        return;
-    };
+    let data = ClapHostData::of(host);
     data.guard.gate().check("clap_host_params.rescan");
     data.readouts.host_calls.note(HostCall::Rescan);
     data.readouts
@@ -436,15 +432,12 @@ unsafe extern "C" fn host_params_clear(host: *const ClapHost, param_id: u32, fla
         return;
     };
     state.cleared_params.push(param_id);
-    if let Some(data) = ClapHostData::try_of(host) {
-        data.readouts
-            .request_param_rescan(crate::plugin_readouts::RESCAN_CLEAR_PENDING);
-    }
+    ClapHostData::of(host)
+        .readouts
+        .request_param_rescan(crate::plugin_readouts::RESCAN_CLEAR_PENDING);
 }
 unsafe extern "C" fn host_params_request_flush(host: *const ClapHost) {
-    let Some(data) = ClapHostData::try_of(host) else {
-        return;
-    };
+    let data = ClapHostData::of(host);
     data.readouts.host_calls.note(HostCall::Flush);
     data.flush_forced.store(true, Ordering::Release);
 }
@@ -464,10 +457,9 @@ static HOST_PARAMS: ClapHostParams = ClapHostParams {
 
 unsafe extern "C" fn host_latency_changed(host: *const ClapHost) {
     clap_abi::ffi_guard((), || {
-        if let Some(data) = ClapHostData::try_of(host) {
-            data.readouts
-                .request_attention(crate::plugin_readouts::ATTENTION_LATENCY);
-        }
+        let data = &*((*host).host_data as *const ClapHostData);
+        data.readouts
+            .request_attention(crate::plugin_readouts::ATTENTION_LATENCY);
     })
 }
 static HOST_LATENCY: ClapHostLatency = ClapHostLatency {
@@ -631,9 +623,10 @@ pub(super) fn clap_track_info(track: &crate::plugin_gui::OwnedTrackInfo) -> Clap
 // printed or allocated here.
 
 unsafe extern "C" fn host_log(host: *const ClapHost, severity: i32, msg: *const c_char) {
-    let Some(data) = ClapHostData::try_of(host).filter(|_| !msg.is_null()) else {
+    if host.is_null() || msg.is_null() {
         return;
-    };
+    }
+    let data = ClapHostData::of(host);
     let bytes = crate::plugin_log::bounded_c_bytes(msg);
     data.guard.log.push(severity, &data.guard.name, bytes);
 }
@@ -698,9 +691,10 @@ pub(super) const SUPPORTED_AUDIO_PORTS_RESCAN: u32 = CLAP_AUDIO_PORTS_RESCAN_NAM
 /// A rescan that needs the plugin inactive: a restart request, like
 /// `request_restart`.
 unsafe fn request_restart_for_rescan(host: *const ClapHost, what: &'static str) {
-    let Some(data) = ClapHostData::try_of(host) else {
+    if host.is_null() || (*host).host_data.is_null() {
         return;
-    };
+    }
+    let data = ClapHostData::of(host);
     data.guard.gate().check(what);
     data.readouts
         .request_attention(crate::plugin_readouts::ATTENTION_RESTART);
@@ -779,10 +773,7 @@ pub(crate) fn global_thread_pool_context_generation() -> u64 {
 /// busy, so the plugin's tasks run inline on this thread: allowed by CLAP,
 /// only slower.
 unsafe extern "C" fn host_thread_pool_request_exec(host: *const ClapHost, num_tasks: u32) -> bool {
-    let Some(data) = ClapHostData::try_of(host) else {
-        return false;
-    };
-    let state = &data.thread_check;
+    let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
     let Some(exec) = state.thread_pool_exec else {
         return false;
     };
@@ -997,9 +988,7 @@ pub(super) unsafe extern "C" fn clap_host_noop(_host: *const ClapHost) {}
 /// (`ClapHostData::process_requested`).
 pub(super) unsafe extern "C" fn host_request_process(host: *const ClapHost) {
     clap_abi::ffi_guard((), || {
-        let Some(data) = ClapHostData::try_of(host) else {
-            return;
-        };
+        let data = &*((*host).host_data as *const ClapHostData);
         data.readouts.host_calls.note(HostCall::Process);
         data.process_requested.store(true, Ordering::Release);
     })
@@ -1010,9 +999,7 @@ pub(super) unsafe extern "C" fn host_request_process(host: *const ClapHost) {
 /// GUI's next frame services it (see `PLUGIN_SERVICE_INTERVAL`).
 pub(super) unsafe extern "C" fn host_request_callback(host: *const ClapHost) {
     clap_abi::ffi_guard((), || {
-        let Some(data) = ClapHostData::try_of(host) else {
-            return;
-        };
+        let data = &*((*host).host_data as *const ClapHostData);
         data.readouts.host_calls.note(HostCall::Callback);
         data.readouts
             .request_attention(crate::plugin_readouts::ATTENTION_CALLBACK);
@@ -1041,9 +1028,7 @@ pub(super) unsafe fn run_requested_main_thread_callback(
 /// `latency_changed` does, so a restart the host declines (a storm) still
 /// picks up a new latency.
 pub(super) unsafe extern "C" fn host_request_restart(host: *const ClapHost) {
-    let Some(data) = ClapHostData::try_of(host) else {
-        return;
-    };
+    let data = &*((*host).host_data as *const ClapHostData);
     data.readouts.host_calls.note(HostCall::Restart);
     data.readouts.request_attention(
         crate::plugin_readouts::ATTENTION_RESTART | crate::plugin_readouts::ATTENTION_LATENCY,

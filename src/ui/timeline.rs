@@ -675,6 +675,7 @@ pub(crate) fn grid_snap_controls(
     let snap = super::widgets::pill_toggle(ui, "Snap", *snap_enabled);
     if snap.clicked() {
         *snap_enabled = !*snap_enabled;
+        crate::edit_history::note_view_change();
     }
     snap.on_hover_text(format!(
         "Snap edits to the grid (same toggle as the main timeline's own Snap button, {SNAP_SHORTCUT_LABEL}) — Alt bypasses it for the duration of a single drag either way"
@@ -710,6 +711,7 @@ pub(crate) fn snap_shortcut_pressed(events: &[egui::Event]) -> bool {
 pub(crate) fn apply_snap_shortcut(ctx: &egui::Context, snap_enabled: &mut bool) {
     if !ctx.egui_wants_keyboard_input() && ctx.input(|i| snap_shortcut_pressed(&i.events)) {
         *snap_enabled = !*snap_enabled;
+        crate::edit_history::note_view_change();
     }
 }
 

@@ -474,8 +474,9 @@ impl SlimphonicApp {
         // what was deleted; the reopen below learns what the folder holds.
         self.save.autosave.written.clear();
         if let Err(e) = copy_parts(&version.path, &dir, Durability::Synced, true) {
-            // The tracks of the version that were already copied in are on disk now: the next
-            // save tombstones the ones this session does not have.
+            // The tracks of the version that were already copied in are on disk now; the ones
+            // this session has loaded are tombstoned by the next save if it lacks them. Clips
+            // the load left alone stay out.
             if let Ok(song) = crate::project::read_song(&dir) {
                 let live = self.only_loaded_clips(song.live);
                 self.save.autosave.live.extend(live);

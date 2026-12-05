@@ -243,6 +243,54 @@ fn kill_ends_a_child_with_sigkill() {
     );
 }
 
+/// A child whose link broke is killed and reported crashed: its main thread sleeps, so it cannot
+/// have left by itself when the request fails on the replaced socket.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_child_that_closed_its_socket_is_killed_and_reported_crashed() {
+    let mut host = Host::start().unwrap();
+    assert!(host
+        .tell(&super::link::Request::SleepMainThread(4_000))
+        .unwrap());
+    let (ours, _other_end_dropped) = crate::platform::channel::Channel::pair().unwrap();
+    host.child.channel = ours;
+    drop(_other_end_dropped);
+    let reply = host.request(&super::link::Request::Ping, Duration::from_secs(1));
+    assert!(reply.is_err());
+    assert!(host.wire.is_dead());
+    let until = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = host.exited() {
+            break status;
+        }
+        assert!(Instant::now() < until, "the child was never killed");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(
+        crate::platform::process::exit_signal(&status),
+        Some(libc::SIGKILL)
+    );
+}
+
+/// No rig can send a gigabyte, so the two ways a message fails before the socket are checked at
+/// the link: both are `InvalidInput` (which `Host::request` does not kill the child for) and
+/// nothing is written.
+#[test]
+fn a_message_too_long_to_send_fails_the_request_and_leaves_the_child_alive() {
+    struct Unserialisable;
+    impl serde::Serialize for Unserialisable {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("not serialisable"))
+        }
+    }
+    let too_long = super::link::frame_len((1 << 30) + 1).unwrap_err();
+    assert_eq!(too_long.kind(), std::io::ErrorKind::InvalidInput);
+    let mut sink = Vec::new();
+    let failed = super::link::send(&mut sink, &Unserialisable).unwrap_err();
+    assert_eq!(failed.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(sink.is_empty());
+}
+
 /// Run alone: `cargo test --release bench_sandbox -- --ignored --nocapture --test-threads=1`.
 #[test]
 #[ignore = "benchmark: run alone, in release"]

@@ -263,14 +263,26 @@ impl TrackInfo {
 }
 
 /// Writes one message.
+/// A message that cannot be framed fails as `InvalidInput` before any byte reaches the socket,
+/// so the caller can tell it from a broken link.
 pub(crate) fn send(channel: &mut impl Write, message: &impl Serialize) -> std::io::Result<()> {
-    let body = serde_json::to_vec(message).map_err(std::io::Error::other)?;
-    let len = u32::try_from(body.len())
-        .ok()
-        .filter(|&len| len as usize <= MAX_MESSAGE_BYTES)
-        .ok_or_else(|| invalid("a message too long to send"))?;
+    let body = serde_json::to_vec(message)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let len = frame_len(body.len())?;
     channel.write_all(&len.to_le_bytes())?;
     channel.write_all(&body)
+}
+
+pub(super) fn frame_len(body: usize) -> std::io::Result<u32> {
+    u32::try_from(body)
+        .ok()
+        .filter(|&len| len as usize <= MAX_MESSAGE_BYTES)
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a message too long to send",
+            )
+        })
 }
 
 /// Reads one message. The body is read as it arrives, so a wild length allocates no more than

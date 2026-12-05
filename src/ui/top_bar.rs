@@ -721,9 +721,6 @@ impl SlimphonicApp {
         if button.clicked() {
             egui::Popup::toggle_id(ui.ctx(), id);
         }
-        if !egui::Popup::is_id_open(ui.ctx(), id) {
-            ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("file_menu_has_versions")));
-        }
         crate::ui::widgets::popup_below(
             id,
             &button,
@@ -797,16 +794,7 @@ impl SlimphonicApp {
                 ui.close();
             }
 
-            // Read when the menu opens, not on every frame it stays open.
-            let has_versions_id = egui::Id::new("file_menu_has_versions");
-            let has_versions = match ui.data(|d| d.get_temp::<bool>(has_versions_id)) {
-                Some(known) => known,
-                None => {
-                    let found = !self.list_versions().is_empty();
-                    ui.data_mut(|d| d.insert_temp(has_versions_id, found));
-                    found
-                }
-            };
+            let has_versions = !self.list_versions().is_empty();
             // not a pill: menu entry
             let revert = ui.add_enabled(has_versions, egui::Button::new("Revert to…"));
             let revert = if has_versions {

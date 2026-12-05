@@ -46,9 +46,10 @@ thread_local! {
 /// into the lock-free log queue at debug severity (stderr only), from a
 /// stack buffer.
 pub(super) unsafe fn note_unoffered(host: *const ClapHost, id: &[u8]) {
-    let Some(data) = ClapHostData::try_of(host) else {
+    if host.is_null() || (*host).host_data.is_null() {
         return;
-    };
+    }
+    let data = ClapHostData::of(host);
     if !data.unoffered.first_ask(id) {
         return;
     }
