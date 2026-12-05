@@ -1,4 +1,5 @@
 use crate::meter::{LoudnessMeter, LUFS_OFFSET};
+use crate::{lufs, SubBlocks};
 use std::f64::consts::PI;
 
 pub(crate) const RATE: u32 = 48_000;
@@ -187,4 +188,103 @@ fn the_meter_true_peak_of_four_fixed_signals_is_pinned_for_the_8x24_detector() {
     for (g, w) in got.iter().zip(want) {
         assert!((g - w).abs() < 0.01, "{got:?}");
     }
+}
+
+/// The list form of the gated readings, straight from the standards' text: every block kept.
+fn list_form(signal: &[f32]) -> (f64, Option<f64>) {
+    let mut sub_blocks = SubBlocks::new(2, RATE);
+    let subs: Vec<f64> = signal
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter_map(|frame| sub_blocks.push_frame(frame))
+        .collect();
+    let gated = |blocks: Vec<f64>, relative_lu: f64| -> Vec<f64> {
+        let levels: Vec<f64> = blocks.into_iter().filter(|&z| lufs(z) > -70.0).collect();
+        let mean = levels.iter().sum::<f64>() / levels.len().max(1) as f64;
+        levels
+            .into_iter()
+            .filter(|&z| lufs(z) > lufs(mean) + relative_lu)
+            .collect()
+    };
+    let mean_of = |zs: &[f64]| lufs(zs.iter().sum::<f64>() / zs.len() as f64);
+    let blocks = gated(
+        subs.windows(4)
+            .map(|w| w.iter().sum::<f64>() / 4.0)
+            .collect(),
+        -10.0,
+    );
+    let windows = gated(
+        subs.windows(30)
+            .map(|w| w.iter().sum::<f64>() / 30.0)
+            .collect(),
+        -20.0,
+    );
+    let mut levels: Vec<f64> = windows.into_iter().map(lufs).collect();
+    levels.sort_by(f64::total_cmp);
+    let at = |p: f64| levels[(p * (levels.len() - 1) as f64).round() as usize];
+    (
+        mean_of(&blocks),
+        (!levels.is_empty()).then(|| at(0.95) - at(0.10)),
+    )
+}
+
+#[test]
+fn integrated_and_range_match_the_list_form_within_a_tenth_of_an_lu() {
+    let signals: [&[(f64, f64)]; 5] = [
+        &[(20.0, -23.0)],
+        &[
+            (5.0, -24.0),
+            (5.0, -23.63),
+            (5.0, -23.26),
+            (5.0, -22.89),
+            (5.0, -22.52),
+        ],
+        &[(12.0, -45.0), (12.0, -14.0)],
+        &[(6.0, -90.0), (12.0, -23.0)],
+        &[
+            (8.0, -45.0),
+            (8.0, -30.0),
+            (8.0, -20.0),
+            (8.0, -12.0),
+            (8.0, -26.0),
+        ],
+    ];
+    for segments in signals {
+        let signal = sequence(segments);
+        let mut meter = LoudnessMeter::new(RATE, 2);
+        meter.push_interleaved(&signal);
+        let (integrated, range) = list_form(&signal);
+        let drift = (meter.integrated_lufs() - integrated).abs();
+        println!("{segments:?}: integrated off by {drift:.4} LU");
+        assert!(drift <= 0.1, "{segments:?}: {drift}");
+        let (got, want) = (meter.loudness_range().unwrap(), range.unwrap());
+        println!("{segments:?}: range off by {:.4} LU", (got - want).abs());
+        assert!(
+            (got - want).abs() <= 0.1,
+            "{segments:?}: {got} against {want}"
+        );
+    }
+}
+
+#[test]
+fn the_meter_holds_the_same_memory_after_an_hour_as_after_a_minute() {
+    // A low rate keeps an hour quick: the history is per 100 ms, whatever the rate.
+    let rate = 1000;
+    let tones: Vec<Vec<f32>> = (0..17)
+        .map(|k| {
+            let gain = 0.01 + 0.05 * k as f32;
+            (0..rate).map(|n| gain * (n as f32 * 0.3).sin()).collect()
+        })
+        .collect();
+    let feed = |meter: &mut LoudnessMeter, seconds: usize, from: usize| {
+        for second in from..from + seconds {
+            meter.push_interleaved(&tones[second % 17]);
+        }
+    };
+    let mut meter = LoudnessMeter::new(rate, 1);
+    feed(&mut meter, 60, 0);
+    let after_a_minute = meter.heap_bytes();
+    feed(&mut meter, 3540, 60);
+    assert_eq!(meter.heap_bytes(), after_a_minute);
 }

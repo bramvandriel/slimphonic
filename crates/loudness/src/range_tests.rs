@@ -1,7 +1,5 @@
 use crate::meter_tests::{sequence, RATE};
-use crate::{
-    loudest_window, loudness_range, lufs, max_short_term, short_term, KWeighting, LoudnessMeter,
-};
+use crate::{lufs, short_term, KWeighting, LoudnessMeter};
 
 fn meter_of(segments: &[(f64, f64)]) -> LoudnessMeter {
     let mut meter = LoudnessMeter::new(RATE, 2);
@@ -49,7 +47,6 @@ fn short_term_needs_three_seconds() {
         f64::NEG_INFINITY
     );
     assert_eq!(short_term(&[1.0; 29]), f64::NEG_INFINITY);
-    assert_eq!(max_short_term(&[1.0; 29]), f64::NEG_INFINITY);
 }
 
 #[test]
@@ -74,12 +71,6 @@ fn short_term_equals_the_meter_method() {
         .collect();
     assert_eq!(subs.len(), 90);
     assert!((short_term(&subs) - meter.short_term_lufs()).abs() < 1e-9);
-    assert!((max_short_term(&subs) - meter.max_short_term_lufs()).abs() < 1e-9);
-    let (a, b) = (
-        loudness_range(&subs).unwrap(),
-        meter.loudness_range().unwrap(),
-    );
-    assert!((a - b).abs() < 1e-9);
 }
 
 /// The two-level signal of EBU Tech 3342: 20 s at -20 LUFS then 20 s at
@@ -131,12 +122,11 @@ fn a_constant_level_has_no_range() {
 
 #[test]
 fn loudness_range_needs_its_minimum_duration() {
-    // One 3 s window is the least: 29 values have none.
-    assert_eq!(loudness_range(&[1e-3; 29]), None);
-    assert_eq!(loudness_range(&[1e-3; 30]), Some(0.0));
-    // Everything under the absolute gate leaves nothing.
-    assert_eq!(loudness_range(&[1e-9; 100]), None);
+    // One 3 s window is the least.
     assert_eq!(meter_of(&[(2.5, -23.0)]).loudness_range(), None);
+    assert_eq!(meter_of(&[(3.0, -23.0)]).loudness_range(), Some(0.0));
+    // Everything under the absolute gate leaves nothing.
+    assert_eq!(meter_of(&[(10.0, -80.0)]).loudness_range(), None);
 }
 
 #[test]
@@ -148,7 +138,6 @@ fn the_loudest_window_starts_where_the_loud_passage_does() {
         start.abs_diff(4 * u64::from(RATE)) <= u64::from(RATE) / 10,
         "{start}"
     );
-    assert_eq!(loudest_window(&[1.0; 29]), None);
     assert_eq!(meter_of(&[(2.5, -23.0)]).loudest_window_frame(), None);
 }
 

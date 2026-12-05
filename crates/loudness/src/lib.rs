@@ -5,9 +5,10 @@
 //! [`KWeighting`] is the filter alone, for a caller that wants its own
 //! window (the app's momentary meter); [`SubBlocks`] is the 100 ms
 //! K-weighted accumulator both meters share; [`TruePeak`] is the interpolator
-//! alone; [`lufs`], [`short_term`], [`max_short_term`] and
-//! [`loudness_range`] are pure functions over mean squares.
+//! alone; [`lufs`] and [`short_term`] are pure functions over mean squares. The meter keeps
+//! fixed-size histograms, not a list of blocks: it never grows.
 
+mod histogram;
 mod iir;
 mod meter;
 mod range;
@@ -17,7 +18,7 @@ mod true_peak;
 pub use biquad::KWeighting;
 pub use iir::IirFilter;
 pub use meter::{lufs, LoudnessMeter};
-pub use range::{loudest_window, loudness_range, max_short_term, short_term};
+pub use range::short_term;
 pub use sub_blocks::SubBlocks;
 pub use true_peak::TruePeak;
 

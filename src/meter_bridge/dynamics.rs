@@ -4,12 +4,12 @@
 //! newest 3 s. It counts every frame the drain brings, whether or not the panel is open; a
 //! frame that never arrived is simply not counted.
 //!
-//! The integrated value and the range walk the whole history, so they are recomputed once per
-//! counted second and every fifth second: a reading is at most that stale.
+//! The integrated value and the range read the meter's fixed-size histograms, so they are
+//! recomputed once per counted second and every fifth second: a reading is at most that stale.
 
 use crate::effects::PairSlice;
 use crossover::Lr4Crossover;
-use loudness::{LoudnessMeter, TruePeak};
+use loudness::LoudnessMeter;
 use std::collections::VecDeque;
 
 const LOW_BAND_HZ: f32 = 120.0;
@@ -55,7 +55,6 @@ pub struct LoudnessReadings {
 
 struct Side {
     meter: LoudnessMeter,
-    peaks: [TruePeak; 2],
     low: Lr4Crossover,
     buckets: VecDeque<Bucket>,
     current: Bucket,
@@ -80,7 +79,6 @@ impl Side {
     fn new(rate: u32) -> Self {
         Self {
             meter: LoudnessMeter::new(rate, 2),
-            peaks: [TruePeak::new(), TruePeak::new()],
             low: Lr4Crossover::new(LOW_BAND_HZ, rate as f32),
             buckets: VecDeque::with_capacity(WINDOW_BUCKETS + 1),
             current: Bucket::default(),
@@ -104,10 +102,7 @@ impl Side {
                 .extend(l.iter().zip(r).flat_map(|(&l, &r)| [l, r]));
             self.meter.push_interleaved(&self.interleaved);
             let current = &mut self.current;
-            current.true_peak = current
-                .true_peak
-                .max(self.peaks[0].process(l))
-                .max(self.peaks[1].process(r));
+            current.true_peak = current.true_peak.max(self.meter.take_recent_true_peak());
             for (&l, &r) in l.iter().zip(r) {
                 let low = self.low.split(0.5 * (l + r)).0;
                 current.low_peak = current.low_peak.max(low.abs());

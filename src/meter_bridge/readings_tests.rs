@@ -164,6 +164,19 @@ fn psr_is_the_3_s_true_peak_minus_short_term() {
 }
 
 #[test]
+fn the_window_true_peak_is_what_a_standalone_detector_reads_per_channel() {
+    let (left, right) = (sine(1000.0, 0.5, 3.0), sine(700.0, 0.3, 3.0));
+    let mut readings = Readings::default();
+    song_only(&mut readings, &left, &right);
+    let expected_peak = loudness::TruePeak::new()
+        .process(&left)
+        .max(loudness::TruePeak::new().process(&right));
+    let short_term = offline(&left, &right).short_term_lufs() as f32;
+    let psr = readings.dynamics.readings().song.psr.unwrap();
+    assert_eq!(psr, 20.0 * expected_peak.log10() - short_term);
+}
+
+#[test]
 #[allow(non_snake_case)]
 fn a_sine_below_120_hz_has_a_low_end_crest_of_3_dB() {
     let mut readings = Readings::default();
