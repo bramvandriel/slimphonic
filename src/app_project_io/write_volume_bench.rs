@@ -3,7 +3,7 @@
 //! files, so its bytes are small) next to a model of the plan's section 4 pieces
 //! (`plans/20261129.Collaboration.v9.md`).
 //! `cargo test --release bench_project_writes -- --ignored --nocapture --test-threads=1`.
-//! The model is today's `ProjectFile`, cut into pieces by the plan's field table, each piece
+//! The model is today's project tree (`project_value`), cut into pieces by the plan's field table, each piece
 //! serialised with `serde_json`.
 
 use super::*;
@@ -540,7 +540,30 @@ fn pieces(root: &Value, dir: &Path) -> BTreeMap<String, Vec<u8>> {
 
 /// Today's project tree (what the pieces hold together) with every state path left as it is.
 fn project_value(dir: &Path) -> Value {
-    serde_json::to_value(project::read_song(dir).unwrap().file).unwrap()
+    let read = project::read_song(dir).unwrap();
+    let object = |parts: [Value; 2]| -> serde_json::Map<String, Value> {
+        parts
+            .into_iter()
+            .flat_map(|part| part.as_object().unwrap().clone())
+            .collect()
+    };
+    let tracks: Vec<Value> = read
+        .tracks
+        .iter()
+        .map(|t| Value::Object(object([json!(t.sound), json!(t.lane)])))
+        .collect();
+    let mut root = object([json!(read.song), json!(read.master)]);
+    root.insert("tracks".to_string(), Value::Array(tracks));
+    root.insert("midi_library".to_string(), json!(read.midi_library));
+    root.insert("sample_library".to_string(), json!(read.sample_library));
+    root.insert(
+        "automation_library".to_string(),
+        json!(read.automation_library),
+    );
+    if let Some(row) = &read.tempo_row {
+        root.insert("tempo_row".to_string(), json!(row));
+    }
+    Value::Object(root)
 }
 
 #[derive(Clone, Copy)]

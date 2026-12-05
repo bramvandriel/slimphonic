@@ -993,7 +993,7 @@ impl TrackKind {
 /// A Recording track's bound external input, 1:1 (`plans/
 /// 20260919.AudioInput.md`). Only a Recording track has one -- a plain
 /// Samples track never does. `arm` is deliberately not persisted (see
-/// `project::TrackData::audio_input`) -- a project never opens armed.
+/// `pieces::Sound::audio_input`) -- a project never opens armed.
 #[derive(Clone)]
 struct AudioInputBinding {
     origin: InputOrigin,

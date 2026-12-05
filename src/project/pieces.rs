@@ -1,7 +1,7 @@
 //! A song as pieces: the project file cut along who may edit what (the Collaboration plan,
 //! section 4). Save builds a Song, a Master, a Sound and a Lane per
-//! track and a Clip per library clip, plus the per-machine rest; `join` puts them back into a
-//! `ProjectFile`, destructuring it without `..`, so a new field does not compile until it is placed.
+//! track and a Clip per library clip, plus the per-machine rest. The load applies them as they are:
+//! `tracks`, `libraries` and `tempo_row` do what reading adds to copying (pairing, order, merges).
 //!
 //! A piece file is an `Envelope`: the piece and its manifest, the checksum of each companion
 //! file (a plugin state) it names, by name relative to the piece's own folder. A piece's hash is
@@ -19,8 +19,8 @@ use super::{
     AudioInputData, AutomationInstanceData, AutomationLibraryData, BusHardwareData,
     ControllerLinkData, CountInData, EffectSlotData, FrozenData, GrooveboxData, HeightStateData,
     InstrumentData, KeyData, LoopRangeData, MidiClaimData, MidiInstanceData, MidiLibraryData,
-    PortPickData, ProjectFile, RouteEdgeData, SampleInstanceData, SampleLibraryData, SamplesChoice,
-    SavedTarget, TempoRowData, TrackData, TrackHeightData, DAW_VERSION,
+    PortPickData, RouteEdgeData, SampleInstanceData, SampleLibraryData, SamplesChoice, SavedTarget,
+    TempoRowData, TrackHeightData,
 };
 use crate::load_safety::{plain_project_path, LoadWarnings};
 
@@ -285,28 +285,40 @@ pub struct Master {
 /// What makes a track sound: its kind (fixed at creation), instrument, chains, strip and cables.
 #[derive(Serialize, Deserialize)]
 pub struct Sound {
+    /// The track's id, unique in the project: every cross-reference (routes, automation
+    /// targets, sidechain sources, the hierarchy) names a track by it, never by position.
     pub id: u64,
     /// A tombstone: the track was deleted. The file stays, an absent one cannot be told
     /// from one that has not arrived (plan section 4).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
+    /// The kind's project string (`TrackKind::from_project_str`): `"instrument"`, `"bus"` ...
     pub kind: String,
     pub instrument: InstrumentData,
+    /// This track's own audio effects chain, in processing order.
     pub effects: Vec<EffectSlotData>,
+    /// The whole chain switched off.
     pub effects_off: bool,
+    /// Its MIDI effects chain, in processing order.
     pub midi_effects: Vec<EffectSlotData>,
+    /// The MIDI effects chain switched off.
     pub midi_effects_off: bool,
+    /// Input gain (0..`VOLUME_MAX`) and Input pan (0..100, 50 = center).
     pub input_volume: f32,
     pub input_pan: f32,
     pub output_volume: f32,
     pub pan: f32,
     pub muted: bool,
+    /// Every destination this track's output goes to.
     pub route_targets: Vec<RouteEdgeData>,
     /// Never `Bound`: a device binding is per machine (`TrackMachine::audio_input_bound`).
     pub audio_input: AudioInputData,
-    /// Without its port, which is per machine.
+    /// A Bus standing for hardware (`Track::hardware`); only ever on a `"bus"`. Saved without
+    /// its port, which is per machine.
     pub hardware: Option<BusHardwareData>,
+    /// An Input Bus: the id of the Output Bus roped into it (`Track::returns_from`).
     pub returns_from: Option<u64>,
+    /// The Groovebox's pattern, on a track playing the Groovebox only.
     pub groovebox: Option<GrooveboxData>,
 }
 
@@ -318,15 +330,23 @@ pub struct Lane {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
     pub name: String,
+    /// The user's "Change color" pick as `#rrggbb`; `null` means the colour comes from the name.
     pub color: Option<String>,
+    /// The track holding this one (`Track::parent_id`); `null` at the top level.
     pub parent_id: Option<u64>,
+    /// `Some(parent)` for a Linked Automation Track (`Track::linked_to`).
     pub linked_to: Option<u64>,
     /// Tracks sort by this key as a string, ties broken by id; `order_key` writes
     /// zero-padded numbers, and a key between two neighbours is the caller's to make.
     pub order: String,
+    /// Placements of library MIDI clips on this lane.
     pub midi_instances: Vec<MidiInstanceData>,
+    /// Samples placed on this lane: only ever non-empty for a track that plays sample clips.
     pub sample_instances: Vec<SampleInstanceData>,
+    /// The parameters this lane drives, resolving or waiting: only ever non-empty for an
+    /// `"automation"` track.
     pub automation_targets: Vec<SavedTarget>,
+    /// Only non-empty for an `"automation"` track.
     pub automation_instances: Vec<AutomationInstanceData>,
 }
 
@@ -385,16 +405,25 @@ pub struct TempoRowView {
 #[derive(Serialize, Deserialize)]
 pub struct TrackMachine {
     pub id: u64,
+    /// The MIDI device halves this track claims (`Track::midi_claims`).
     pub midi_claims: Vec<MidiClaimData>,
+    /// How tall the track is drawn (`Track::height`).
     pub height: TrackHeightData,
+    /// Groups only: folded (`Track::folded`).
     pub folded: bool,
+    /// A folded Group's member: the height it returns to on unfold.
     pub height_before_fold: Option<TrackHeightData>,
+    /// User-set Solo; the resulting `daw_muted` is recomputed after load.
     pub solo: bool,
+    /// The pair's latency in frames, its trim (-1..=1) and the Output Bus it was measured for.
     pub latency_base_frames: u32,
     pub latency_trim: f32,
     pub latency_measured_for: Option<u64>,
+    /// Present while the track plays a rendered file (`Track::frozen`).
     pub frozen: Option<FrozenData>,
+    /// The Bus's port (`Sound::hardware` is saved without it).
     pub hardware_port: Option<PortPickData>,
+    /// The device a Recording track is bound to (`Sound::audio_input` is never `Bound`).
     pub audio_input_bound: Option<AudioInputData>,
 }
 
@@ -665,7 +694,7 @@ pub struct Pieces {
 }
 
 /// A library clip's or a track's key from its position: zero-padded, with room between.
-pub fn order_key(index: usize) -> String {
+pub(crate) fn order_key(index: usize) -> String {
     format!("{:010}", (index as u64 + 1) * 1024)
 }
 
@@ -676,135 +705,64 @@ fn standard_height() -> TrackHeightData {
     }
 }
 
-/// Fails when two tracks or two library clips (the Song's tempo clips included) share an id,
-/// because the id names the piece's file.
-pub fn check_unique_ids(pieces: &Pieces) -> Result<(), String> {
-    let mut clips: Vec<u64> = pieces
-        .clips
-        .iter()
-        .chain(&pieces.song.tempo_clips)
-        .map(Clip::id)
-        .collect();
-    clips.sort_unstable();
-    if let Some(pair) = clips.windows(2).find(|p| p[0] == p[1]) {
-        return Err(format!("two library clips share the id {}", pair[0]));
-    }
-    let mut tracks: Vec<u64> = pieces.sounds.iter().map(|s| s.id).collect();
-    tracks.sort_unstable();
-    if let Some(pair) = tracks.windows(2).find(|p| p[0] == p[1]) {
-        return Err(format!("two tracks share the id {}", pair[0]));
-    }
-    Ok(())
+/// The first value that repeats in `ids`, if any.
+fn first_repeat(mut ids: Vec<u64>) -> Option<u64> {
+    ids.sort_unstable();
+    ids.windows(2).find(|p| p[0] == p[1]).map(|p| p[0])
 }
 
-/// Puts the pieces back together. A tombstoned piece is skipped. Tracks come out in Lane order (key, then id); a Sound or a
-/// Lane without its other half makes no track (the half may still be arriving). Each library
-/// comes out in its clips' order keys (ties by id). A second Sound, Lane or Clip piece with an
-/// id already seen is dropped with one warning (tempo clips in the Song count as Clip pieces).
-pub fn join(pieces: Pieces, warnings: &mut LoadWarnings) -> ProjectFile {
-    let Pieces {
-        song,
-        master,
-        sounds,
-        mut lanes,
-        clips,
-        machine,
-    } = pieces;
-    let Song {
-        format_version: _,
-        project_id: _,
-        project_name,
-        tempo_bpm,
-        time_sig_num,
-        time_sig_den,
-        swing,
-        key,
-        declick_clip_edges,
-        samples_choice,
-        tempo_instances,
-        tempo_clips,
-    } = song;
-    let Master {
-        master_effects,
-        master_effects_off,
-        master_volume,
-        master_pan,
-    } = master;
-    let Machine {
-        grid_division,
-        snap_enabled,
-        count_in,
-        follow,
-        loop_range,
-        links,
-        tempo_row: tempo_view,
-        tracks: machines,
-    } = machine;
+/// Fails when two tracks or two library clips (the Song's tempo clips included) share an id,
+/// because the id names the piece's file.
+pub(crate) fn check_unique_ids(pieces: &Pieces) -> Result<(), String> {
+    let clips = pieces.clips.iter().chain(&pieces.song.tempo_clips);
+    if let Some(id) = first_repeat(clips.map(Clip::id).collect()) {
+        return Err(format!("two library clips share the id {id}"));
+    }
+    match first_repeat(pieces.sounds.iter().map(|s| s.id).collect()) {
+        Some(id) => Err(format!("two tracks share the id {id}")),
+        None => Ok(()),
+    }
+}
 
+/// One track as the load applies it: its three pieces, where a field of two pieces describes one
+/// thing already merged by `tracks`. The machine's `hardware_port` is back in
+/// `sound.hardware`, and a shared `sound.audio_input` beats the machine's bound device, which
+/// otherwise fills it in; both machine fields are `None` here.
+#[derive(Serialize)]
+pub struct TrackPieces {
+    pub sound: Sound,
+    pub lane: Lane,
+    pub machine: TrackMachine,
+}
+
+/// The tracks of a song's pieces. A tombstoned piece is skipped. Tracks come out in Lane order
+/// (key, then id); a Sound or a Lane without its other half makes no track (the half may still
+/// be arriving). A second Sound or Lane piece with an id already seen is dropped with one
+/// warning. A track the machine has no record of gets the defaults.
+pub fn tracks(
+    sounds: Vec<Sound>,
+    lanes: Vec<Lane>,
+    machines: Vec<TrackMachine>,
+    warnings: &mut LoadWarnings,
+) -> Vec<TrackPieces> {
     let mut sounds: BTreeMap<u64, Sound> = unique(sounds, |s| s.id, "Sound", warnings)
         .into_iter()
         .map(|s| (s.id, s))
         .collect();
     let mut machines: BTreeMap<u64, TrackMachine> =
         machines.into_iter().map(|m| (m.id, m)).collect();
-    let mut lanes = unique(std::mem::take(&mut lanes), |l| l.id, "Lane", warnings);
+    let mut lanes = unique(lanes, |l| l.id, "Lane", warnings);
     lanes.sort_by(|a, b| (&a.order, a.id).cmp(&(&b.order, b.id)));
-
     let mut tracks = Vec::new();
     for lane in lanes {
-        let Some(sound) = sounds.remove(&lane.id) else {
+        let Some(mut sound) = sounds.remove(&lane.id) else {
             continue;
         };
         if lane.deleted || sound.deleted {
             continue;
         }
-        let Lane {
-            id,
-            deleted: _,
-            name,
-            color,
-            parent_id,
-            linked_to,
-            order: _,
-            midi_instances,
-            sample_instances,
-            automation_targets,
-            automation_instances,
-        } = lane;
-        let Sound {
-            id: _,
-            deleted: _,
-            kind,
-            instrument,
-            effects,
-            effects_off,
-            midi_effects,
-            midi_effects_off,
-            input_volume,
-            input_pan,
-            output_volume,
-            pan,
-            muted,
-            route_targets,
-            audio_input,
-            mut hardware,
-            returns_from,
-            groovebox,
-        } = sound;
-        let TrackMachine {
-            id: _,
-            midi_claims,
-            height,
-            folded,
-            height_before_fold,
-            solo,
-            latency_base_frames,
-            latency_trim,
-            latency_measured_for,
-            frozen,
-            hardware_port,
-            audio_input_bound,
-        } = machines.remove(&id).unwrap_or(TrackMachine {
+        let id = lane.id;
+        let mut machine = machines.remove(&id).unwrap_or(TrackMachine {
             id,
             midi_claims: Vec::new(),
             height: standard_height(),
@@ -818,54 +776,36 @@ pub fn join(pieces: Pieces, warnings: &mut LoadWarnings) -> ProjectFile {
             hardware_port: None,
             audio_input_bound: None,
         });
-        if let Some(h) = hardware.as_mut() {
-            h.port = hardware_port;
+        let port = machine.hardware_port.take();
+        if let Some(hardware) = sound.hardware.as_mut() {
+            hardware.port = port;
         }
-        tracks.push(TrackData {
-            id,
-            parent_id,
-            linked_to,
-            midi_claims,
-            height,
-            folded,
-            height_before_fold,
-            name,
-            color,
-            input_volume,
-            input_pan,
-            output_volume,
-            pan,
-            muted,
-            solo,
-            kind,
-            midi_instances,
-            sample_instances,
-            automation_targets,
-            automation_instances,
-            instrument,
-            effects,
-            effects_off,
-            midi_effects,
-            midi_effects_off,
-            route_targets,
-            // A rope or Parent in the shared Sound beats this machine's device binding.
-            audio_input: match audio_input {
-                AudioInputData::None => audio_input_bound.unwrap_or(AudioInputData::None),
-                shared => shared,
-            },
-            hardware,
-            returns_from,
-            latency_base_frames,
-            latency_trim,
-            latency_measured_for,
-            groovebox,
-            frozen,
+        let bound = machine.audio_input_bound.take();
+        if matches!(sound.audio_input, AudioInputData::None) {
+            sound.audio_input = bound.unwrap_or(AudioInputData::None);
+        }
+        tracks.push(TrackPieces {
+            sound,
+            lane,
+            machine,
         });
     }
+    tracks
+}
 
-    let mut midi_library = Vec::new();
-    let mut sample_library = Vec::new();
-    let mut automation_library = Vec::new();
+/// The three libraries, each in its clips' order keys (ties by id). A tombstoned clip is skipped;
+/// a second Clip piece with an id already seen is dropped with one warning (the Song's tempo
+/// clips count as Clip pieces and join the automation library in their order).
+pub fn libraries(
+    tempo_clips: Vec<Clip>,
+    clips: Vec<Clip>,
+    warnings: &mut LoadWarnings,
+) -> (
+    Vec<MidiLibraryData>,
+    Vec<SampleLibraryData>,
+    Vec<AutomationLibraryData>,
+) {
+    let (mut midi, mut sample, mut automation) = (Vec::new(), Vec::new(), Vec::new());
     let mut clips = unique(
         tempo_clips.into_iter().chain(clips).collect(),
         Clip::id,
@@ -876,50 +816,29 @@ pub fn join(pieces: Pieces, warnings: &mut LoadWarnings) -> ProjectFile {
     clips.sort_by(|a, b| (&a.order, a.id()).cmp(&(&b.order, b.id())));
     for Clip { body, .. } in clips {
         match body {
-            ClipBody::Midi(c) => midi_library.push(c),
-            ClipBody::Sample(c) => sample_library.push(c),
-            ClipBody::Automation(c) => automation_library.push(c),
+            ClipBody::Midi(c) => midi.push(c),
+            ClipBody::Sample(c) => sample.push(c),
+            ClipBody::Automation(c) => automation.push(c),
         }
     }
+    (midi, sample, automation)
+}
 
-    let tempo_row = match (tempo_view, tempo_instances.is_empty()) {
-        (None, true) => None,
-        (view, _) => {
-            let (shown, height) = view.map_or((false, standard_height()), |v| (v.shown, v.height));
-            Some(TempoRowData {
-                shown,
-                height,
-                instances: tempo_instances,
-            })
-        }
-    };
-
-    ProjectFile {
-        daw_version: DAW_VERSION.to_string(),
-        project_name,
-        tempo_bpm,
-        time_sig_num,
-        time_sig_den,
-        grid_division,
-        snap_enabled,
-        declick_clip_edges,
-        swing,
-        key,
-        count_in,
-        follow,
-        loop_range,
-        master_volume,
-        master_pan,
-        midi_library,
-        sample_library,
-        automation_library,
-        tempo_row,
-        master_effects,
-        master_effects_off,
-        tracks,
-        links,
-        samples_choice,
+/// The tempo row from this machine's view of it and the Song's placements; `None` while it is
+/// hidden and empty. A row without a view is hidden at the standard height.
+pub fn tempo_row(
+    view: Option<TempoRowView>,
+    instances: Vec<AutomationInstanceData>,
+) -> Option<TempoRowData> {
+    if view.is_none() && instances.is_empty() {
+        return None;
     }
+    let (shown, height) = view.map_or((false, standard_height()), |v| (v.shown, v.height));
+    Some(TempoRowData {
+        shown,
+        height,
+        instances,
+    })
 }
 
 /// A piece as a file holds it: the piece and the checksums of the companion files it names.

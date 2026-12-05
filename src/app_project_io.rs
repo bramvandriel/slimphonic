@@ -14,7 +14,7 @@ use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::project::pieces::{
     order_key, Clip, ClipBody, Lane, Machine, Master, Pieces, Song, Sound, TempoRowView,
-    TrackMachine,
+    TrackMachine, TrackPieces,
 };
 use crate::time_signature::TimeSignature;
 use std::path::{Path, PathBuf};
@@ -293,10 +293,10 @@ fn warn_stray_follows(count: usize, warnings: &mut LoadWarnings) {
     }
 }
 
-/// Refuses a project file holding an id above `MAX_SAVED_ID` (in any key named `id` or
-/// ending in `_id`): Slimphonic never writes one, and remapping ids through every reference
-/// would be a second loader. Nothing of the open project is touched.
-fn refuse_oversized_ids(file: &project::ProjectFile) -> Result<(), String> {
+/// Refuses a song holding an id above `MAX_SAVED_ID` (in any key named `id` or ending in `_id`,
+/// in any piece): Slimphonic never writes one, and remapping ids through every reference would
+/// be a second loader. Nothing of the open project is touched.
+fn refuse_oversized_ids(song: &project::SongRead) -> Result<(), String> {
     fn largest(v: &serde_json::Value, key_is_id: bool) -> u64 {
         match v {
             serde_json::Value::Number(n) if key_is_id => n.as_u64().unwrap_or(0),
@@ -313,7 +313,17 @@ fn refuse_oversized_ids(file: &project::ProjectFile) -> Result<(), String> {
             _ => 0,
         }
     }
-    let value = serde_json::to_value(file).map_err(|e| e.to_string())?;
+    let pieces = (
+        &song.song,
+        &song.master,
+        &song.machine,
+        &song.tracks,
+        &song.midi_library,
+        &song.sample_library,
+        &song.automation_library,
+        &song.tempo_row,
+    );
+    let value = serde_json::to_value(pieces).map_err(|e| e.to_string())?;
     let biggest = largest(&value, false);
     if biggest > MAX_SAVED_ID {
         return Err(format!(
@@ -502,7 +512,7 @@ pub(crate) fn read_project_dir(
     crate::load_safety::load_guarded(|| {
         files.run(|| {
             let song = project::read_song(dir)?;
-            refuse_oversized_ids(&song.file)?;
+            refuse_oversized_ids(&song)?;
             Ok(song)
         })
     })
@@ -1209,7 +1219,7 @@ impl SlimphonicApp {
         opened
     }
 
-    /// The apply phase of an open: clears the session and builds `project_file` into it.
+    /// The apply phase of an open: clears the session and builds the song's pieces into it.
     fn apply_project(
         &mut self,
         dir: PathBuf,
@@ -1217,13 +1227,50 @@ impl SlimphonicApp {
         package: Option<package_open::PackageOpen>,
     ) -> Result<(), String> {
         let project::SongRead {
-            file: project_file,
+            song,
+            master,
+            machine,
+            tracks,
+            midi_library,
+            sample_library,
+            automation_library,
+            tempo_row,
             project_id,
             live,
             removed,
             removed_clips,
             warnings: read_warnings,
         } = song;
+        let Song {
+            format_version: _,
+            project_id: _,
+            project_name,
+            tempo_bpm,
+            time_sig_num,
+            time_sig_den,
+            swing,
+            key,
+            declick_clip_edges,
+            samples_choice,
+            tempo_instances: _,
+            tempo_clips: _,
+        } = song;
+        let Master {
+            master_effects,
+            master_effects_off,
+            master_volume,
+            master_pan,
+        } = master;
+        let Machine {
+            grid_division,
+            snap_enabled,
+            count_in,
+            follow,
+            loop_range,
+            links,
+            tempo_row: _,
+            tracks: _,
+        } = machine;
         // One instance for the whole load, flushed once at the end into
         // `self.status` -- every sub-step below records into
         // this instead of writing `status` directly, so several
@@ -1259,15 +1306,15 @@ impl SlimphonicApp {
 
         self.project_name = match &package {
             Some(package) => project::pieces::shown_folder_name(package),
-            None => project_file.project_name,
+            None => project_name,
         };
         self.save.project_id = project_id;
         // Before the tracks load: a frozen track reads its file from this machine's folder.
         self.point_frozen_dir_at(&dir);
         self.save.autosave.live = live;
-        self.tempo_bpm = song_tempo_from_data(project_file.tempo_bpm, &mut warnings);
+        self.tempo_bpm = song_tempo_from_data(tempo_bpm, &mut warnings);
         self.offer_project_tempo_to_link();
-        let meter = TimeSignature::new(project_file.time_sig_num, project_file.time_sig_den);
+        let meter = TimeSignature::new(time_sig_num, time_sig_den);
         let meter = if meter.is_supported() {
             meter
         } else {
@@ -1279,42 +1326,39 @@ impl SlimphonicApp {
         };
         self.time_sig_num = meter.num;
         self.time_sig_den = meter.den;
-        self.grid_division = project_file.grid_division;
-        self.snap_enabled = project_file.snap_enabled;
-        self.declick_clip_edges = project_file.declick_clip_edges;
-        self.save.samples = project_file.samples_choice;
+        self.grid_division = grid_division;
+        self.snap_enabled = snap_enabled;
+        self.declick_clip_edges = declick_clip_edges;
+        self.save.samples = samples_choice;
         self.swing = crate::swing::Swing::STRAIGHT
-            .with_amount(project_file.swing)
+            .with_amount(swing)
             .unwrap_or_else(|| {
-                warnings.push(format!(
-                    "swing {} is not a number; straight",
-                    project_file.swing
-                ));
+                warnings.push(format!("swing {} is not a number; straight", swing));
                 crate::swing::Swing::STRAIGHT
             });
-        if project_file.swing.is_finite() && self.swing.amount != project_file.swing {
+        if swing.is_finite() && self.swing.amount != swing {
             warnings.push(format!(
                 "swing {} % is out of range; {} %",
-                project_file.swing, self.swing.amount
+                swing, self.swing.amount
             ));
         }
-        self.key = song_key_from_data(project_file.key.as_ref(), &mut warnings);
+        self.key = song_key_from_data(key.as_ref(), &mut warnings);
         self.count_in = crate::app_follow::CountIn {
-            on_record: project_file.count_in.on_record,
-            on_play: project_file.count_in.on_play,
-            bars: project_file.count_in.bars.clamp(1, 2),
+            on_record: count_in.on_record,
+            on_play: count_in.on_play,
+            bars: count_in.bars.clamp(1, 2),
         };
-        self.tracks_view.follow = crate::app_follow::FollowMode::from_key(&project_file.follow);
+        self.tracks_view.follow = crate::app_follow::FollowMode::from_key(&follow);
         self.tracks_view.follow_animation = None;
         self.song_loop = crate::loop_range::SongLoop {
-            range: loop_range_from_data(project_file.loop_range, &mut warnings),
+            range: loop_range_from_data(loop_range, &mut warnings),
             ..Default::default()
         };
         self.reset_transport_for_project();
-        self.master_volume = project_file.master_volume;
-        self.master_pan = project_file.master_pan;
+        self.master_volume = master_volume;
+        self.master_pan = master_pan;
 
-        for mld in project_file.midi_library {
+        for mld in midi_library {
             let abs = crate::load_safety::project_file_path(
                 &dir,
                 &mld.midi_file,
@@ -1442,7 +1486,7 @@ impl SlimphonicApp {
             self.midi_library.push(clip);
         }
 
-        for sld in project_file.sample_library {
+        for sld in sample_library {
             // A refused entry is dropped; its placements stay and wait (`collab::resolve`).
             let Some(abs_path) = crate::load_safety::project_file_path(
                 &dir,
@@ -1504,7 +1548,7 @@ impl SlimphonicApp {
             self.waveform_overview_worker.request(sld.id, abs_path);
         }
 
-        for ald in project_file.automation_library {
+        for ald in automation_library {
             let domain = ald
                 .domain
                 .as_deref()
@@ -1642,42 +1686,93 @@ impl SlimphonicApp {
         // Sample and Recording tracks saved with a hidden Sampler.
         let mut ignored_samplers: Vec<usize> = Vec::new();
 
-        for td in project_file.tracks {
-            let audio_input_data = td.audio_input;
-            let id = if track_ids.contains_key(&td.id) {
+        for TrackPieces {
+            sound,
+            lane,
+            machine,
+        } in tracks
+        {
+            let Sound {
+                id: saved_id,
+                deleted: _,
+                kind,
+                instrument,
+                effects,
+                effects_off,
+                midi_effects,
+                midi_effects_off,
+                input_volume,
+                input_pan,
+                output_volume,
+                pan,
+                muted,
+                route_targets,
+                audio_input: audio_input_data,
+                hardware,
+                returns_from,
+                groovebox,
+            } = sound;
+            let Lane {
+                id: _,
+                deleted: _,
+                name,
+                color,
+                parent_id,
+                linked_to,
+                order: _,
+                midi_instances,
+                sample_instances,
+                automation_targets,
+                automation_instances,
+            } = lane;
+            let TrackMachine {
+                id: _,
+                midi_claims,
+                height,
+                folded,
+                height_before_fold,
+                solo,
+                latency_base_frames,
+                latency_trim,
+                latency_measured_for,
+                frozen,
+                // Merged into the Sound's hardware and input by `pieces::tracks`.
+                hardware_port: _,
+                audio_input_bound: _,
+            } = machine;
+            let id = if track_ids.contains_key(&saved_id) {
                 warnings.push(format!(
                     "track {}: its id {} was already taken by another track; references to it go to the first",
                     pending_hierarchy.len() + 1,
-                    td.id
+                    saved_id
                 ));
                 new_id()
             } else {
-                td.id
+                saved_id
             };
-            let idx = self.add_track_with_id(td.name, id);
-            track_ids.entry(td.id).or_insert(id);
-            pending_hierarchy.push((idx, td.parent_id, td.linked_to));
-            pending_ropes.push((idx, td.returns_from, td.latency_measured_for));
-            self.tracks[idx].latency_base_frames = td
-                .latency_base_frames
-                .min(crate::audio::MAX_COMPENSATION_SAMPLES as u32);
-            self.tracks[idx].latency_trim = if td.latency_trim.is_finite() {
-                td.latency_trim.clamp(-1.0, 1.0)
+            let idx = self.add_track_with_id(name, id);
+            track_ids.entry(saved_id).or_insert(id);
+            pending_hierarchy.push((idx, parent_id, linked_to));
+            pending_ropes.push((idx, returns_from, latency_measured_for));
+            self.tracks[idx].latency_base_frames =
+                latency_base_frames.min(crate::audio::MAX_COMPENSATION_SAMPLES as u32);
+            self.tracks[idx].latency_trim = if latency_trim.is_finite() {
+                latency_trim.clamp(-1.0, 1.0)
             } else {
                 0.0
             };
             // A claim on a device that isn't plugged in loads as is, inactive. Only an
             // track that plays notes claims a device.
             let claims_allowed =
-                TrackKind::from_project_str(&td.kind).is_some_and(TrackKind::plays_notes);
-            if !claims_allowed && !td.midi_claims.is_empty() {
+                TrackKind::from_project_str(&kind).is_some_and(TrackKind::plays_notes);
+            if !claims_allowed && !midi_claims.is_empty() {
                 warnings.push(format!(
                     "Track \"{}\": its MIDI device claim was dropped (only a track that plays \
                      notes claims a device).",
                     self.tracks[idx].name
                 ));
             }
-            for claim in td.midi_claims.into_iter().filter(|_| claims_allowed) {
+            for claim in midi_claims.into_iter().filter(|_| claims_allowed) {
                 let device = crate::midi::DeviceId::new(claim.device);
                 let claims = &mut self.tracks[idx].midi_claims;
                 if !claims.iter().any(|c| c.device == device) {
@@ -1685,14 +1780,14 @@ impl SlimphonicApp {
                 }
             }
             let plays_clips =
-                TrackKind::from_project_str(&td.kind).is_some_and(TrackKind::supports_sample_clips);
-            if plays_clips && matches!(td.instrument, project::InstrumentData::Plugin { .. }) {
+                TrackKind::from_project_str(&kind).is_some_and(TrackKind::supports_sample_clips);
+            if plays_clips && matches!(instrument, project::InstrumentData::Plugin { .. }) {
                 // The clip player is their only sound source.
                 ignored_samplers.push(idx + 1);
             } else if let project::InstrumentData::Plugin {
                 plugin,
                 sample_path,
-            } = td.instrument
+            } = instrument
             {
                 let source = source_from_data(&plugin.source);
                 let sample_path_abs = sample_path.and_then(|rel| {
@@ -1772,7 +1867,7 @@ impl SlimphonicApp {
             let Some(track) = self.tracks.get_mut(idx) else {
                 continue;
             };
-            if let Some(data) = td.groovebox {
+            if let Some(data) = groovebox {
                 if track.groovebox.is_some() {
                     track.groovebox =
                         Some(project::groovebox_from_data(data, meter, &mut warnings));
@@ -1783,53 +1878,53 @@ impl SlimphonicApp {
                     ));
                 }
             }
-            track.color_override = color_from_data(td.color, &track.name, &mut warnings);
+            track.color_override = color_from_data(color, &track.name, &mut warnings);
             let at = idx + 1;
             track.track.set_input_gain(level_from_data(
-                td.input_volume,
+                input_volume,
                 DEFAULT_VOLUME,
                 VOLUME_MAX,
                 (at, "input gain"),
                 &mut warnings,
             ));
             track.track.set_input_pan(level_from_data(
-                td.input_pan,
+                input_pan,
                 DEFAULT_PAN,
                 100.0,
                 (at, "input pan"),
                 &mut warnings,
             ));
             track.track.set_output_gain(level_from_data(
-                td.output_volume,
+                output_volume,
                 DEFAULT_VOLUME,
                 VOLUME_MAX,
                 (at, "volume"),
                 &mut warnings,
             ));
             track.track.set_pan(level_from_data(
-                td.pan,
+                pan,
                 DEFAULT_PAN,
                 100.0,
                 (at, "pan"),
                 &mut warnings,
             ));
-            track.muted = td.muted;
-            track.solo = td.solo;
-            track.kind = TrackKind::from_project_str(&td.kind).unwrap_or_else(|| {
+            track.muted = muted;
+            track.solo = solo;
+            track.kind = TrackKind::from_project_str(&kind).unwrap_or_else(|| {
                 warnings.push(format!(
                     "track {at}: unknown kind \"{}\", treated as an instrument",
-                    td.kind
+                    kind
                 ));
                 TrackKind::Instrument
             });
             // Checked once the hierarchy is settled (`repair_heights`).
-            track.height = height_from_data(td.height);
-            track.folded = td.folded;
-            track.height_before_fold = td.height_before_fold.map(height_from_data);
+            track.height = height_from_data(height);
+            track.folded = folded;
+            track.height_before_fold = height_before_fold.map(height_from_data);
             let audio_input_data =
                 project::audio_input_checked(audio_input_data, &track.name, &mut warnings);
             track.audio_input = audio_input_from_data(audio_input_data);
-            track.hardware = match td.hardware {
+            track.hardware = match hardware {
                 Some(data) if track.kind == TrackKind::Bus => {
                     crate::app_bus_hardware::hardware_from_data(data, &track.name, &mut warnings)
                 }
@@ -1873,7 +1968,7 @@ impl SlimphonicApp {
             // of a clip that is not there stays: it is drawn as a stub (`collab::resolve`).
             // References to tracks wait below until every track exists.
             let events_before = audit.events;
-            for mid in td.midi_instances {
+            for mid in midi_instances {
                 let what = format!(
                     "track {}, MIDI clip {:?}",
                     idx + 1,
@@ -1896,7 +1991,7 @@ impl SlimphonicApp {
             }
             let mut invalid_clip_fields = 0;
             let mut invalid_stretches = 0;
-            for sd in td.sample_instances {
+            for sd in sample_instances {
                 let what = format!(
                     "track {}, sample {:?}",
                     idx + 1,
@@ -1941,7 +2036,7 @@ impl SlimphonicApp {
                     idx + 1
                 ));
             }
-            for ad in td.automation_instances {
+            for ad in automation_instances {
                 let what = format!(
                     "track {}, automation clip {:?}",
                     idx + 1,
@@ -1965,15 +2060,13 @@ impl SlimphonicApp {
             if audit.events > events_before {
                 audit.tracks.push(idx);
             }
-            self.tracks[idx].automation_targets = td
-                .automation_targets
+            self.tracks[idx].automation_targets = automation_targets
                 .into_iter()
                 .map(|saved| crate::AutomationTarget { saved, id: None })
                 .collect();
             // An id that names no track in the file stays as stored: the resolver shows the
             // cable as not in effect and a save writes it back (`collab::resolve`).
-            self.tracks[idx].route_targets = td
-                .route_targets
+            self.tracks[idx].route_targets = route_targets
                 .into_iter()
                 .map(|edge| RouteEdge {
                     target: match edge.target {
@@ -2017,8 +2110,8 @@ impl SlimphonicApp {
             if let Some(handle) = self.tracks.get(idx).map(|t| t.track.clone()) {
                 for chain in handle.effect_chains() {
                     let (slots, off) = match chain.role() {
-                        effects::EffectRole::Audio => (&td.effects, td.effects_off),
-                        effects::EffectRole::Midi => (&td.midi_effects, td.midi_effects_off),
+                        effects::EffectRole::Audio => (&effects, effects_off),
+                        effects::EffectRole::Midi => (&midi_effects, midi_effects_off),
                     };
                     chain.set_enabled(!off);
                     for effect_data in slots {
@@ -2050,23 +2143,19 @@ impl SlimphonicApp {
                     }
                 }
             }
-            if let Some(data) = &td.frozen {
-                self.load_frozen(idx, td.id, data, &mut warnings);
+            if let Some(data) = &frozen {
+                self.load_frozen(idx, saved_id, data, &mut warnings);
             }
         }
 
         if let Some(audio) = &self.audio {
-            let master_effects = audio.master_effects.clone();
-            master_effects.set_enabled(!project_file.master_effects_off);
-            for effect_data in &project_file.master_effects {
+            let master_chain = audio.master_effects.clone();
+            master_chain.set_enabled(!master_effects_off);
+            for effect_data in &master_effects {
                 let id = adopt_id(effect_data.id, &mut taken_ids);
-                if let Some(slot) = self.load_effect_onto_chain(
-                    &master_effects,
-                    effect_data,
-                    id,
-                    &dir,
-                    &mut warnings,
-                ) {
+                if let Some(slot) =
+                    self.load_effect_onto_chain(&master_chain, effect_data, id, &dir, &mut warnings)
+                {
                     saved_bases.push((slot.controls.clone(), effect_data.plugin.params.clone()));
                     stray_follows += usize::from(adopt_picks(&slot, effect_data, &mut warnings));
                 }
@@ -2075,7 +2164,7 @@ impl SlimphonicApp {
 
         warn_stray_follows(stray_follows, &mut warnings);
 
-        for data in project_file.links {
+        for data in links {
             let Some(mode) = crate::midi_links::LinkMode::from_id(&data.mode) else {
                 warnings.push(format!(
                     "a controller link on '{}' CC {} names the unknown mode '{}'; link dropped",
@@ -2206,12 +2295,7 @@ impl SlimphonicApp {
             }
         }
 
-        self.load_tempo_row(
-            project_file.tempo_row,
-            &mut taken_ids,
-            &mut warnings,
-            &mut audit,
-        );
+        self.load_tempo_row(tempo_row, &mut taken_ids, &mut warnings, &mut audit);
         self.drop_misplaced_automation(&mut warnings);
         self.drop_overlong_placements(&mut warnings, &mut audit);
         let stubs = (self.routing_view().resolved().unresolved.iter())
@@ -2913,12 +2997,8 @@ impl SlimphonicApp {
         }));
 
         // The tempo domain's clips belong to the Song, the rest to the clip files.
-        let (tempo_clips, knob_clips): (Vec<_>, Vec<_>) = self
-            .automation_library
-            .iter()
-            .enumerate()
-            .map(|(index, clip)| {
-                placed(index, ClipBody::Automation(project::AutomationLibraryData {
+        let automation_data = |clip: &automation::AutomationLibraryClip| {
+            project::AutomationLibraryData {
                 id: clip.id,
                 name: clip.name.clone(),
                 domain: Some(clip.domain.project_str().to_string()),
@@ -2936,8 +3016,13 @@ impl SlimphonicApp {
                     .collect(),
                 length_beats: clip.length_beats,
                 generator: clip.generator().map(project::lfo_to_data),
-                }))
-            })
+            }
+        };
+        let (tempo_clips, knob_clips): (Vec<_>, Vec<_>) = self
+            .automation_library
+            .iter()
+            .enumerate()
+            .map(|(index, clip)| placed(index, ClipBody::Automation(automation_data(clip))))
             .partition(|c| {
                 matches!(&c.body, ClipBody::Automation(a) if a.domain.as_deref() == Some("tempo"))
             });

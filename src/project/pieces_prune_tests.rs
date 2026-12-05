@@ -242,15 +242,8 @@ fn opening_a_song_keeps_its_machine_folder_from_being_pruned() {
             encode, machine_file, machine_folder, read_pieces, MASTER_FILE, SONG_FILE,
         };
         let song = TestDir::new("prune_open_song");
-        let file: super::ProjectFile = serde_json::from_value(serde_json::json!({
-            "daw_version": super::DAW_VERSION, "revision": 0, "project_name": "Old", "tracks": [],
-            "tempo_bpm": 120.0, "time_sig_num": 4, "time_sig_den": 4, "grid_division": 16,
-            "snap_enabled": true, "declick_clip_edges": true, "swing": 50.0,
-            "master_volume": 100.0, "master_pan": 50.0, "midi_library": [], "sample_library": [], "automation_library": [], "master_effects": [], "master_effects_off": false,
-            "samples_choice": "reference",
-        }))
-        .unwrap();
-        let pieces = super::pieces_tests::pieces_of(&file, 7);
+        let mut pieces = super::pieces_tests::rich();
+        pieces.song.project_id = 7;
         let write = |name: &str, bytes: Vec<u8>| {
             let path = song.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();

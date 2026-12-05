@@ -2665,7 +2665,7 @@ Added the same evening: a `manual-link` entry
   sandboxed slot's pipeline delay included; labels in the grid's vocabulary (1/1 .. 1/12 of a
   beat). Mechanism as built: a track's MIDI chain is the existing `EffectChain` with
   `EffectRole::Midi` (`TrackHandle::midi_effects`, `EffectChainId::TrackMidi`,
-  `TrackData::midi_effects`/`midi_effects_off`), so load, save, undo, missing plugins, automation
+  `Sound::midi_effects`/`midi_effects_off`), so load, save, undo, missing plugins, automation
   and wrapper windows are the audio chain's code; Master has none. A plugin's kind is
   `HostedKind` (Instrument, Effect, MidiEffect) in place of `is_instrument`, resolved by
   `PluginPrefs::kind_of` (the user's Kind menu, then the catalogue's `midi-effect` entries, then
@@ -3555,6 +3555,10 @@ A take stays in the machine folder's `takes/` until the user's Save: `complete_t
 
 T2: recovery is only from a crashed session's marker, when its song opens (`recover_waiting_takes` in every open; a marker the start did not reopen is parked as `Stage::Waiting`, and `recover_crashed_session` removes one written over 30 days ago); nothing is adopted from a scan of `takes/`. One 30-day rule deletes everything unused: an unsaved song untouched that long with its audio, and a take in `takes/` not modified that long that the song on disk does not name (the machine folder records its song in a `song` file, since its name is a hash; a song folder whose parent folder is missing too, such as an unmounted drive, counts as not gone and keeps every take); a song a live session has open (computed once at start) is skipped.
 
+
+## Pieces only: no `ProjectFile` between the session and the pieces (`plans/20261205.PiecesOnly.md`, 2026-12-05)
+
+Save and load used to hop through a third shape, `ProjectFile` with `TrackData`, that never touched disk. Three units removed it: the test helpers moved onto the piece files (P2), Save builds `Pieces` directly and `split` went with a one-process byte comparison as proof (P1), and the load applies the pieces themselves (P3). What `join` did besides copying lives in `pieces::tracks` (dedupe, tombstones, pairing, order, the two merges, documented on `TrackPieces`), `libraries` and `tempo_row`; `SongRead` holds the pieces and `apply_project` destructures each without `..`. `refuse_oversized_ids` still refuses the whole song, scanning each decoded piece. The saved format did not change.
 
 ## Test review (2026-12-05)
 

@@ -61,7 +61,7 @@ Paths are relative to `src/`.
 | `app_state/tempo_row.rs` | `TempoRowState`: the tempo row's instances and height (saved, in undo snapshots), `shown` (saved, not undone), `from_outside` and `external_bpm` (the tempo a MIDI clock or Ableton Link sets), the phase lock's trim and the compiled-map cache. |
 | `app_state/track_view.rs` | `TrackView`: one `Track`'s per-frame GUI state (editor window, embedded native GUI, wrapper tab, held test notes, waveform cache, meter peak holds); never saved, never in an undo snapshot; `Track.view` is its last field so the native GUI drops after the engine handle. |
 | `app_state/hardware_buses.rs` | `HardwareBuses`: the extra-output slots of the Audio Output Buses (never reused), a running `NoteSender` per MIDI Output Bus, the hardware last published and the cached MIDI port list. |
-| `app_bus_hardware.rs` | A Bus given hardware (`Track::hardware`: kind, signal, port) in the Bus window (`ui/bus_window.rs`): the types, `PortLists`, `apply_bus_action` (one undo step, in `TrackSnap`), the project record `TrackData::hardware` (`BusHardwareData`, absent for a plain Bus; a record on a non-Bus or a port that cannot be right is dropped with a `LoadWarnings` line, a port the hardware no longer offers stays as saved with one line naming the Bus). It also publishes the Buses to the engine: `sync_hardware_buses` (each frame, on a change) gives the stream the Audio Output Buses' extra outputs and starts a `NoteSender` per MIDI Output Bus, and an Input Bus's pick becomes an `AudioInputBinding` (`port_pick_to_input_pick`, `Track::accepts_audio_input`); an Output Bus is refused effects. The Bus window's latency actions (`SetLatencyBase`, `SetLatencyTrim`, `MeasureLatency`) name the Input Bus of the pair: base and trim are written there (typing a base resets the trim; one undo step each, `publish_hardware` after), and the Mixer's rope drop is `connect_hardware_rope` / `disconnect_hardware_rope`. |
+| `app_bus_hardware.rs` | A Bus given hardware (`Track::hardware`: kind, signal, port) in the Bus window (`ui/bus_window.rs`): the types, `PortLists`, `apply_bus_action` (one undo step, in `TrackSnap`), the project record `Sound::hardware` (`BusHardwareData`, absent for a plain Bus; a record on a non-Bus or a port that cannot be right is dropped with a `LoadWarnings` line, a port the hardware no longer offers stays as saved with one line naming the Bus). It also publishes the Buses to the engine: `sync_hardware_buses` (each frame, on a change) gives the stream the Audio Output Buses' extra outputs and starts a `NoteSender` per MIDI Output Bus, and an Input Bus's pick becomes an `AudioInputBinding` (`port_pick_to_input_pick`, `Track::accepts_audio_input`); an Output Bus is refused effects. The Bus window's latency actions (`SetLatencyBase`, `SetLatencyTrim`, `MeasureLatency`) name the Input Bus of the pair: base and trim are written there (typing a base resets the trim; one undo step each, `publish_hardware` after), and the Mixer's rope drop is `connect_hardware_rope` / `disconnect_hardware_rope`. |
 | `app_bake.rs` | Bake audio (a track's sound becomes a sample clip): the track menu's entries, the connections a bake would cut (`bake_casualties_of`), the confirm dialog and clean-up, the swap (a new Sample track with a new id replaces an Instrument track, `replace_with_sample_track`) in one undo step; renders through `app_freeze.rs`'s run. |
 | `app_clip_audio.rs` | The clip player's feed: worker decodes into `decoded_audio::DecodedAudioCache`, and each frame one `ClipSchedule` per Sample or Recording track from `clip_mix`, published to the engine. A track keeps a key (`clip_schedule_key`) of everything its schedule is built from; an unchanged key skips the build, so a new input to the build joins the key, with a republish test in the file. |
 | `app_clip_preview.rs` | The standalone clip-audition transport (`ClipPreview`), independent of the song transport; `clip_alone_notes`, the one builder of a clip's notes played alone (expanded, performed, swung), which clip play shares. |
@@ -221,9 +221,9 @@ Paths are relative to `src/`.
 | `plugin_prefs.rs` | Per-plugin preferences keyed by `PluginKey`: hidden-by sources and category overrides, with format aliasing; and the Sampler's remembered Slicer method and knobs (`remembered_slicing`, `remember_slicing` on a Method or Knobs edit, written to `settings.json`'s `sampler_slicing` once it has rested 0.5 s, `write_rested_slicing` every frame; a test without `with_temp_config_home` reads none). |
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, categories, `PresetFile`. |
 | `presets/triadic_factory.rs` | The Triadic Synth's factory presets, written as `.triadic` files, plus a check that each renders at a sane level. |
-| `project.rs` | The on-disk project format: `song.json` and its pieces, `samples/`; the hand-written schema types (`ProjectFile`, `TrackData`), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
-| `project/pieces.rs` | The song as pieces (Collaboration plan, section 4): Song, Master, Sound, Lane, Clip and the per-machine rest, which Save builds directly (`write_project_with`, every piece a full struct literal; `check_unique_ids` refuses a repeated id, `order_key` makes the lane and clip keys) and `join` turns back into a `ProjectFile` for the load, the `Envelope` with its manifest, `encode`/`decode` through `LoadWarnings`, `song_files`, `piece_names` (the one walk of the folders), `read_pieces`, `encode_all` (fills the manifests), `sha256_hex`, `write_content_named` (the one write-once content-named writer), `is_project_dir`. Save and Load go through it. |
-| `project/pieces_tests.rs` | Test-only: the join's round trip from `pieces_of` (a `ProjectFile` cut by field name), stable bytes and hashes, refused input, a track needing both halves, `song_files`. |
+| `project.rs` | The on-disk project format: `song.json` and its pieces, `samples/`; the hand-written leaf schema types (`InstrumentData`, `MidiInstanceData`, ...), `SongRead` (the pieces a load applies), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
+| `project/pieces.rs` | The song as pieces (Collaboration plan, section 4): Song, Master, Sound, Lane, Clip and the per-machine rest, which Save builds directly (`write_project_with`, every piece a full struct literal; `check_unique_ids` refuses a repeated id, `order_key` makes the lane and clip keys) and the load applies as they are (`tracks`, `libraries` and `tempo_row` do the pairing, dedupe, tombstones, order and the two merges; `TrackPieces` is a track's three pieces), the `Envelope` with its manifest, `encode`/`decode` through `LoadWarnings`, `song_files`, `piece_names` (the one walk of the folders), `read_pieces`, `encode_all` (fills the manifests), `sha256_hex`, `write_content_named` (the one write-once content-named writer), `is_project_dir`. Save and Load go through it. |
+| `project/pieces_tests.rs` | Test-only: the `rich()` pieces fixture, `tracks`, `libraries` and `tempo_row`'s rules, stable bytes and hashes, refused input, a track needing both halves, `song_files`. |
 | `project/pieces_prune_tests.rs` | Test-only: `prune_old_machine_folders` (age, the 30-day rule for takes, symlinks, layout shape). |
 | `collab/resolve.rs` | The routing resolver (Collaboration plan, stage B6a): `resolve(&Model) -> Resolved` decides from the song in memory which cables, sidechain picks, MIDI-source picks and group parents are in effect, and lists every stored reference that is not (`Why`: waiting, removed, loop, not allowed; `label` gives the text). Pure, never changes the song; a loop in routes plus sidechain taps, or in parents, is cut at the edge leaving the highest track id. No caller yet (B6a2). |
 | `collab/resolve_tests.rs` | Test-only: waiting, removed and refused references, loop cuts in any track order. |
@@ -1046,7 +1046,7 @@ naming the instruments for what lights keys, names notes or carries CC lanes.
 `EffectChain` and `EffectSlot` types with `EffectRole::Midi`, reached through the same
 `effect_chains`/`effect_slots`/`find_effect_slot` walks, so load, save, undo, missing plugins,
 restarts and automation targets are the audio chain's code. Its id is
-`EffectChainId::TrackMidi(id)`; it is saved as `TrackData::midi_effects` and
+`EffectChainId::TrackMidi(id)`; it is saved as `Sound::midi_effects` and
 `midi_effects_off`, both left out when empty or on. `track_hierarchy::takes_midi_effects`
 says who has one: a track that plays notes into an instrument, or a Group with an instrument
 below it; Master never.
@@ -1288,7 +1288,7 @@ tracks through one route table, never through a per-device target list.
   keyboard is device 1 (`midi::devices::KEYBOARD_INDEX`, channel 0,
   through `KeyboardNotes`), so both keyboard paths and a hardware keyboard
   take the same route.
-- **Claims.** `Track::midi_claims` (saved in `TrackData`, snapshotted for
+- **Claims.** `Track::midi_claims` (saved in `TrackMachine`, snapshotted for
   undo) lists the claimed devices (one entry per device, every channel; an
   older file's keys/pads half loads as the whole device), chosen in the "Claim MIDI" dropdown on the instrument wrapper's Generic tab
   (one undo step per check). A claiming track hears only its
@@ -1770,7 +1770,7 @@ wrote):
 - Opening a song counts as using it: `read_machine` sets the side file's modification time to now, so a song opened daily but never saved is not pruned. A Save As out of a never-saved song puts that song's whole machine folder (takes and frozen renders alike) in `Gather::owned`, since `forget_machine` deletes all of it: a stranded take named by an instrument sample or a plugin state is copied in, and a failed copy fails the save.
 
 A track exists when both its `sound.json` and `lane.json` do. Deleting a track or clip writes
-`"deleted": true` into its piece files (a tombstone; `join` skips them), because an absent file
+`"deleted": true` into its piece files (a tombstone; `pieces::tracks` and `libraries` skip them), because an absent file
 cannot be told from one that has not arrived. Only a piece the session had joined into the song
 (`AutosaveState::live`: filled by the open, by every save, emptied by `forget_disk`/`forget_files`)
 is tombstoned when it leaves; a piece that never joined (damaged, half arrived) is never
@@ -1829,7 +1829,7 @@ A sample library entry stores its natural length in seconds
 (`SampleLibraryClip::natural_length_beats(tempo)`), and an edge drag pins
 it to beats like every other kind.
 The on-disk
-schema (`TrackData`, `MidiInstanceData`, `InstrumentData`, ...) is
+schema (`Sound`, `Lane`, `MidiInstanceData`, `InstrumentData`, ...) is
 hand-written and explicitly field-mapped to/from the runtime session
 structs in `save_project`/`open_project` — not a `#[derive]` straight on
 `Track`/`MidiClip` — so the runtime shape can evolve independently of
@@ -1916,7 +1916,7 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   sidechain edges: each take track to its Bus (`take_feeds`) and each hardware rope, Output Bus to
   Input Bus (`hardware_rope_edges`), so the three `would_create_cycle` callers (routing, effect
   moves, project load) refuse a loop back (D14).
-- **The project file.** A Bus's `TrackData::hardware` (`BusHardwareData`), `returns_from`,
+- **The project file.** A Bus's `Sound::hardware` (`BusHardwareData`), `returns_from`,
   `latency_base_frames`, `latency_trim`, `latency_measured_for`, and a take track's input as
   `AudioInputData::Parent`. Loading drops a record on a non-Bus, a port that cannot be right or a
   foreign input on an Input Bus (D19) and an Output Bus's effect chain (D3), each with one
@@ -1947,7 +1947,7 @@ its pure measurement rules, `audio/hardware_bus.rs` its engine half).
   base, trim and `measured_for`; reconnecting the pair measured for applies them again, any other
   starts at 0 (D15). A deleted Bus or changed kind cuts the rope (`drop_stale_hardware_ropes`).
   Takes need no extra offset: the latency is the Bus's own, so the stamps' lateness carries it.
-  Project keys on a Bus's `TrackData`: `returns_from`, `latency_base_frames`, `latency_trim`,
+  Project keys on a Bus's `Sound` and `TrackMachine`: `returns_from`, `latency_base_frames`, `latency_trim`,
   `latency_measured_for`; a `returns_from` naming a missing or non-Output Bus stays stored and waits.
 - **Measure latency** (`app_bus_hardware.rs` `begin_latency_measurement` / `poll_latency_measurement`,
   the pure rules in `hardware_latency.rs`, the state in `app_state::Measurement`): five pings, 300 ms

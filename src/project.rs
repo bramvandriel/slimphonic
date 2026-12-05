@@ -25,68 +25,6 @@ mod pieces_prune_tests;
 #[cfg(test)]
 mod pieces_tests;
 
-pub const DAW_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-fn default_swing() -> f32 {
-    crate::swing::SWING_MIN
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct ProjectFile {
-    pub daw_version: String,
-    pub project_name: String,
-    pub tempo_bpm: f32,
-    pub time_sig_num: u32,
-    pub time_sig_den: u32,
-    pub grid_division: u32,
-    pub snap_enabled: bool,
-    /// "Declick clip edges": the 3 ms ramp every sample clip edge gets
-    /// (`clip_mix`).
-    pub declick_clip_edges: bool,
-    /// The swing amount, percent of a sixteenth pair (`swing.rs`): 50 is straight.
-    /// Defaulted, so a song saved before swing opens straight.
-    #[serde(default = "default_swing")]
-    pub swing: f32,
-    /// The project's key; a file without it is D minor (`computer_keyboard::DEFAULT_KEY`).
-    pub key: Option<KeyData>,
-    /// Defaulted: the songs saved before the count-in rows and the follow
-    /// mode existed lack both (the one reason for a default here).
-    #[serde(default)]
-    pub count_in: CountInData,
-    /// "off", "page" or "smooth" (`app_follow::FollowMode`).
-    #[serde(default = "default_follow")]
-    pub follow: String,
-    /// The song's loop range, `null` without one (`loop_range::LoopRange`;
-    /// validated on load). Whether it is on isn't saved.
-    pub loop_range: Option<LoopRangeData>,
-    pub master_volume: f32,
-    pub master_pan: f32,
-    /// Every named MIDI clip in the project's shared library, independent
-    /// of which track(s) place an instance of it — see `MidiLibraryData`.
-    pub midi_library: Vec<MidiLibraryData>,
-    /// Every named sample in the project's shared library, independent
-    /// of which track(s) place an instance of it — see `SampleLibraryData`.
-    pub sample_library: Vec<SampleLibraryData>,
-    /// Every automation clip in the shared library (knob, tempo and adjustment).
-    pub automation_library: Vec<AutomationLibraryData>,
-    /// The tempo row's placements and height, absent while it is hidden and empty (`TempoRowData`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tempo_row: Option<TempoRowData>,
-    /// The Master bus's own MIDI and audio effects chain — see
-    /// `TrackData::effects` for the per-track equivalent.
-    pub master_effects: Vec<EffectSlotData>,
-    /// Master's whole chain switched off (absent: on).
-    #[serde(default)]
-    pub master_effects_off: bool,
-    pub tracks: Vec<TrackData>,
-    /// Hardware CCs bound to parameters (`midi_links.rs`).
-    #[serde(default)]
-    pub links: Vec<ControllerLinkData>,
-    /// Whether a Save copies outside samples into the project. Required: a file without it
-    /// is malformed like any other.
-    pub samples_choice: SamplesChoice,
-}
-
 /// Where the project's samples live: copied into its folder by every Save, or left where
 /// they are (smaller, but the project then opens fully only on this computer).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -189,92 +127,6 @@ pub struct LoopRangeData {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct MidiClaimData {
     pub device: String,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct TrackData {
-    /// The track's id, unique in the project: every cross-reference
-    /// (routes, automation targets, sidechain sources, the hierarchy)
-    /// names a track by it, never by position.
-    pub id: u64,
-    /// The track holding this one (`Track::parent_id`); `null` at the top
-    /// level.
-    pub parent_id: Option<u64>,
-    /// `Some(parent)` for a Linked Automation Track (`Track::linked_to`).
-    pub linked_to: Option<u64>,
-    /// The MIDI device halves this track claims (`Track::midi_claims`).
-    #[serde(default)]
-    pub midi_claims: Vec<MidiClaimData>,
-    /// How tall the track is drawn (`Track::height`).
-    pub height: TrackHeightData,
-    /// Groups only: folded (`Track::folded`).
-    pub folded: bool,
-    /// A folded Group's member: the height it returns to on unfold.
-    pub height_before_fold: Option<TrackHeightData>,
-    pub name: String,
-    /// The user's "Change color" pick as `#rrggbb`; absent (or `null`)
-    /// means the colour comes from the name.
-    pub color: Option<String>,
-    /// Input gain (0..`VOLUME_MAX`) and Input pan (0..100, 50 = center).
-    pub input_volume: f32,
-    pub input_pan: f32,
-    pub output_volume: f32,
-    pub pan: f32,
-    pub muted: bool,
-    /// User-set Solo; the resulting `daw_muted` is recomputed after load.
-    pub solo: bool,
-    /// `"instrument"`, `"bus"`, `"sample"`, `"recording"`, `"automation"`
-    /// or `"group"`.
-    pub kind: String,
-    /// Placements of library MIDI clips on this track's lane — see
-    /// `MidiInstanceData`.
-    pub midi_instances: Vec<MidiInstanceData>,
-    /// Samples placed on this track's lane — only ever non-empty for a
-    /// `"sample"`-kind track. See `SampleInstanceData`.
-    pub sample_instances: Vec<SampleInstanceData>,
-    /// The parameters this track's lane drives, resolving or waiting — only ever non-empty
-    /// for an `"automation"`-kind track.
-    pub automation_targets: Vec<SavedTarget>,
-    /// Only non-empty for an `"automation"` track.
-    pub automation_instances: Vec<AutomationInstanceData>,
-    pub instrument: InstrumentData,
-    /// This track's own audio effects chain, in processing order — see
-    /// `EffectSlotData`.
-    pub effects: Vec<EffectSlotData>,
-    /// The whole chain switched off (absent: on).
-    #[serde(default)]
-    pub effects_off: bool,
-    /// Its MIDI effects chain, in processing order (absent: empty).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub midi_effects: Vec<EffectSlotData>,
-    /// The MIDI effects chain switched off (absent: on).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub midi_effects_off: bool,
-    /// Every destination this track's output goes to — see
-    /// `RouteEdgeData`.
-    pub route_targets: Vec<RouteEdgeData>,
-    /// Only ever `Bound` for a `"recording"`-kind track — see
-    /// `AudioInputData`.
-    pub audio_input: AudioInputData,
-    /// A Bus standing for hardware (`Track::hardware`); only ever on a `"bus"`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hardware: Option<BusHardwareData>,
-    /// An Input Bus: the id of the Output Bus roped into it (`Track::returns_from`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub returns_from: Option<u64>,
-    /// The pair's latency in frames, its trim (-1..=1) and the Output Bus it was measured for.
-    #[serde(default, skip_serializing_if = "is_zero_frames")]
-    pub latency_base_frames: u32,
-    #[serde(default, skip_serializing_if = "is_zero_trim")]
-    pub latency_trim: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub latency_measured_for: Option<u64>,
-    /// The Groovebox's pattern, on a track playing the Groovebox only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub groovebox: Option<GrooveboxData>,
-    /// Present while the track plays a rendered file (`Track::frozen`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frozen: Option<FrozenData>,
 }
 
 /// `Track::frozen`; the file is `frozen/<track id>-<render>.wav`.
@@ -577,14 +429,6 @@ pub enum AudioInputData {
     },
 }
 
-fn is_zero_frames(v: &u32) -> bool {
-    *v == 0
-}
-
-fn is_zero_trim(v: &f32) -> bool {
-    *v == 0.0
-}
-
 /// `Track::hardware`: kind `"output"` or `"input"`, signal `"audio"` or `"midi"`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct BusHardwareData {
@@ -642,7 +486,7 @@ pub(crate) fn audio_input_checked(
 pub struct SampleLibraryData {
     pub id: u64,
     pub name: String,
-    /// As `TrackData::color`.
+    /// As `Lane::color`.
     pub color: Option<String>,
     /// Relative path (e.g. "samples/kick.wav") into the project folder,
     /// same convention as a Sampler instrument's own `sample_path`.
@@ -1210,10 +1054,19 @@ impl InstrumentData {
     }
 }
 
-/// A song read from its folder: what `apply_project` builds, the song's id and the problems
-/// the read met (a piece skipped), to be reported with the load's own.
+/// A song read from its folder: the pieces `apply_project` builds the session from, the song's
+/// id and the problems the read met (a piece skipped), to be reported with the load's own.
 pub struct SongRead {
-    pub file: ProjectFile,
+    /// Without its tempo parts, which are in `tempo_row` and the automation library.
+    pub song: pieces::Song,
+    pub master: pieces::Master,
+    /// Without its tracks and the tempo row's view, which are in `tracks` and `tempo_row`.
+    pub machine: pieces::Machine,
+    pub tracks: Vec<pieces::TrackPieces>,
+    pub midi_library: Vec<MidiLibraryData>,
+    pub sample_library: Vec<SampleLibraryData>,
+    pub automation_library: Vec<AutomationLibraryData>,
+    pub tempo_row: Option<TempoRowData>,
     pub project_id: u64,
     /// The pieces that joined into the song: what a later save may tombstone.
     pub live: std::collections::HashSet<pieces::PieceName>,
@@ -1232,9 +1085,32 @@ pub fn read_song(dir: &Path) -> Result<SongRead, String> {
     let live = pieces::live_pieces(&pieces);
     let removed = pieces::removed_tracks(&pieces);
     let removed_clips = pieces::removed_clips(&pieces);
-    let file = pieces::join(pieces, &mut warnings);
+    let pieces::Pieces {
+        mut song,
+        master,
+        sounds,
+        lanes,
+        clips,
+        mut machine,
+    } = pieces;
+    let machines = std::mem::take(&mut machine.tracks);
+    let tracks = pieces::tracks(sounds, lanes, machines, &mut warnings);
+    let tempo_clips = std::mem::take(&mut song.tempo_clips);
+    let (midi_library, sample_library, automation_library) =
+        pieces::libraries(tempo_clips, clips, &mut warnings);
+    let tempo_row = pieces::tempo_row(
+        machine.tempo_row.take(),
+        std::mem::take(&mut song.tempo_instances),
+    );
     Ok(SongRead {
-        file,
+        song,
+        master,
+        machine,
+        tracks,
+        midi_library,
+        sample_library,
+        automation_library,
+        tempo_row,
         project_id,
         live,
         removed,
@@ -2302,14 +2178,6 @@ mod tests {
         dir
     }
 
-    /// Writes `file` as Save would, as pieces, keeping the song's id.
-    fn write_file(dir: &Path, file: &ProjectFile) {
-        let id = read_song(dir).map_or(1, |song| song.project_id);
-        let pieces = pieces_tests::pieces_of(file, id);
-        let durability = crate::platform::fs::Durability::Unsynced;
-        crate::app_project_io::write_song_for_tests(dir, &pieces, durability).unwrap();
-    }
-
     /// No "color" key means the colour comes from the name.
     #[test]
     fn an_absent_colour_reads_as_no_pick() {
@@ -2318,395 +2186,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(data.color, None);
-    }
-
-    #[test]
-    fn the_song_round_trips() {
-        let dir = temp_dir("json");
-        let file = ProjectFile {
-            daw_version: "0.1.0".to_string(),
-            project_name: "Test Song".to_string(),
-            tempo_bpm: 128.0,
-            time_sig_num: 3,
-            time_sig_den: 4,
-            grid_division: 16,
-            snap_enabled: false,
-            declick_clip_edges: false,
-            swing: 62.0,
-            key: Some(KeyData {
-                root: 9,
-                scale: "dorian".to_string(),
-            }),
-            count_in: CountInData {
-                on_record: false,
-                on_play: true,
-                bars: 2,
-            },
-            follow: "smooth".to_string(),
-            loop_range: Some(LoopRangeData {
-                start: 4.0,
-                end: 12.0,
-            }),
-            master_volume: 90.0,
-            master_pan: 55.0,
-            midi_library: vec![MidiLibraryData {
-                id: 1,
-                name: "Bass Loop".to_string(),
-                midi_file: "midi/Bass Loop.mid".to_string(),
-                generator: None,
-                note_expressions: Vec::new(),
-                performance: None,
-                skips_midi_effects: false,
-                pitch_view: None,
-                automation_lanes: vec![MidiAutomationLaneData {
-                    target: MidiAutomationTargetData::Cc { number: 74 },
-                    instances: vec![AutomationInstanceData {
-                        id: None,
-                        clip_id: 3,
-                        placement: PlacementData {
-                            start_beat: 0.0,
-                            trim_start: 0.0,
-                            length: None,
-                        },
-                    }],
-                }],
-            }],
-            sample_library: vec![SampleLibraryData {
-                id: 2,
-                name: "Kick".to_string(),
-                color: Some("#12abef".to_string()),
-                path: "samples/kick.wav".to_string(),
-                natural_length_secs: 2.0,
-                tempo_bpm: Some(100.0),
-            }],
-            tempo_row: None,
-            automation_library: vec![AutomationLibraryData {
-                domain: Some("knob".to_string()),
-                mode: Some("absolute".to_string()),
-                id: 3,
-                name: "Fade".to_string(),
-                points: vec![
-                    AutomationPointData {
-                        id: 1,
-                        time_beats: 0.0,
-                        value: 0.0,
-                        tension: 0.0,
-                    },
-                    AutomationPointData {
-                        id: 2,
-                        time_beats: 4.0,
-                        value: 100.0,
-                        tension: 0.5,
-                    },
-                ],
-                length_beats: 4.0,
-                generator: None,
-            }],
-            master_effects: Vec::new(),
-            master_effects_off: false,
-            tracks: vec![
-                TrackData {
-                    id: 7,
-                    parent_id: None,
-                    linked_to: None,
-                    midi_claims: Vec::new(),
-                    height: TrackHeightData {
-                        state: HeightStateData::Expanded,
-                        expanded_multiple: Some(3.0),
-                    },
-                    folded: false,
-                    height_before_fold: None,
-                    name: "0. Sampler".to_string(),
-                    color: None,
-                    input_volume: 80.0,
-                    input_pan: 30.0,
-                    output_volume: 75.0,
-                    pan: 40.0,
-                    muted: true,
-                    solo: false,
-                    kind: "instrument".to_string(),
-                    midi_instances: vec![MidiInstanceData {
-                        id: None,
-                        midi_id: 1,
-                        placement: PlacementData {
-                            start_beat: 0.0,
-                            trim_start: 0.0,
-                            length: Some(4.0),
-                        },
-                    }],
-                    sample_instances: vec![SampleInstanceData {
-                        id: None,
-                        sample_id: 2,
-                        placement: PlacementData {
-                            start_beat: 8.0,
-                            trim_start: 0.0,
-                            length: Some(2.0),
-                        },
-                        fade_in: ClipFadeData {
-                            manual_secs: Some(0.25),
-                            curve: Some(-0.5),
-                        },
-                        fade_out: ClipFadeData {
-                            manual_secs: None,
-                            curve: None,
-                        },
-                        gain_db: -3.5,
-                        stretch: StretchData::Ratio(1.2),
-                    }],
-                    automation_targets: Vec::new(),
-                    automation_instances: Vec::new(),
-                    instrument: InstrumentData::Plugin {
-                        plugin: PluginData {
-                            source: PluginSourceData::Clap {
-                                plugin_path: "/opt/plugins/sampler.clap".to_string(),
-                                plugin_id: "com.slimphonic.sampler".to_string(),
-                            },
-                            display_name: "Sampler".to_string(),
-                            params: vec![("Decay Tension".to_string(), 0.2)],
-                            state_path: Some("plugins/track_1.clapstate".to_string()),
-                        },
-                        sample_path: Some("samples/kick.wav".to_string()),
-                    },
-                    effects: Vec::new(),
-                    effects_off: false,
-                    midi_effects: Vec::new(),
-                    midi_effects_off: false,
-                    route_targets: vec![RouteEdgeData {
-                        target: RouteTargetData::Master,
-                        gain: 100.0,
-                    }],
-                    audio_input: AudioInputData::Bound {
-                        source_id: "alsa_input.usb-MOTU_M4".to_string(),
-                        source_channels: 4,
-                        source_name: Some("MOTU M4".to_string()),
-                        channels: AudioInputChannelsData::Stereo { left: 0, right: 1 },
-                        display_name: "MOTU M4 (In 1+2)".to_string(),
-                    },
-                    hardware: None,
-                    returns_from: None,
-                    latency_base_frames: 0,
-                    latency_trim: 0.0,
-                    latency_measured_for: None,
-                    groovebox: None,
-                    frozen: None,
-                },
-                TrackData {
-                    id: 3,
-                    parent_id: Some(7),
-                    linked_to: Some(7),
-                    midi_claims: Vec::new(),
-                    height: TrackHeightData {
-                        state: HeightStateData::Collapsed,
-                        expanded_multiple: None,
-                    },
-                    folded: false,
-                    height_before_fold: Some(TrackHeightData {
-                        state: HeightStateData::Standard,
-                        expanded_multiple: None,
-                    }),
-                    name: "Automation".to_string(),
-                    color: None,
-                    input_volume: 0.0,
-                    input_pan: 50.0,
-                    output_volume: 0.0,
-                    pan: 50.0,
-                    muted: false,
-                    solo: false,
-                    kind: "automation".to_string(),
-                    midi_instances: Vec::new(),
-                    sample_instances: Vec::new(),
-                    // Targets the Sampler above by its id.
-                    automation_targets: vec![SavedTarget {
-                        target: AutomationTargetData::TrackStrip {
-                            track_id: 7,
-                            control: crate::parameters::StripControl::Volume,
-                        },
-                        name: "Volume".to_string(),
-                    }],
-                    automation_instances: vec![AutomationInstanceData {
-                        id: None,
-                        clip_id: 3,
-                        placement: PlacementData {
-                            start_beat: 0.0,
-                            trim_start: 0.0,
-                            length: None,
-                        },
-                    }],
-                    instrument: InstrumentData::Empty,
-                    effects: Vec::new(),
-                    effects_off: false,
-                    midi_effects: Vec::new(),
-                    midi_effects_off: false,
-                    route_targets: vec![RouteEdgeData {
-                        target: RouteTargetData::Master,
-                        gain: 100.0,
-                    }],
-                    audio_input: AudioInputData::None,
-                    hardware: None,
-                    returns_from: None,
-                    latency_base_frames: 0,
-                    latency_trim: 0.0,
-                    latency_measured_for: None,
-                    groovebox: None,
-                    frozen: None,
-                },
-            ],
-            samples_choice: SamplesChoice::Collect,
-            links: vec![ControllerLinkData {
-                device: "Pad:Pad MIDI 1".to_string(),
-                channel: 0,
-                cc: 74,
-                target: SavedTarget {
-                    target: AutomationTargetData::TrackStrip {
-                        track_id: 1,
-                        control: crate::parameters::StripControl::Volume,
-                    },
-                    name: "Volume".to_string(),
-                },
-                mode: "absolute".to_string(),
-                mode_overridden: true,
-            }],
-        };
-
-        write_file(&dir, &file);
-        assert!(dir.join("song.json").exists());
-        assert!(dir.join("samples").is_dir());
-
-        let read_back = read_song(&dir).unwrap().file;
-        assert_eq!(read_back.project_name, "Test Song");
-        assert_eq!(read_back.time_sig_num, 3);
-        assert_eq!(read_back.swing, 62.0);
-        assert_eq!(
-            read_back.key,
-            Some(KeyData {
-                root: 9,
-                scale: "dorian".to_string()
-            })
-        );
-        assert_eq!(read_back.follow, "smooth");
-        assert_eq!(
-            read_back.count_in,
-            CountInData {
-                on_record: false,
-                on_play: true,
-                bars: 2
-            }
-        );
-        assert_eq!(
-            read_back.loop_range,
-            Some(LoopRangeData {
-                start: 4.0,
-                end: 12.0
-            })
-        );
-        assert_eq!(read_back.midi_library.len(), 1);
-        assert_eq!(read_back.midi_library[0].name, "Bass Loop");
-        assert_eq!(read_back.midi_library[0].automation_lanes.len(), 1);
-        match &read_back.midi_library[0].automation_lanes[0].target {
-            MidiAutomationTargetData::Cc { number } => assert_eq!(*number, 74),
-            _ => panic!("expected Cc{{number: 74}}"),
-        }
-        assert_eq!(
-            read_back.midi_library[0].automation_lanes[0].instances[0].clip_id,
-            3
-        );
-        assert_eq!(read_back.sample_library.len(), 1);
-        assert_eq!(read_back.sample_library[0].name, "Kick");
-        assert_eq!(read_back.sample_library[0].path, "samples/kick.wav");
-        assert_eq!(read_back.sample_library[0].natural_length_secs, 2.0);
-        assert_eq!(read_back.tracks.len(), 2);
-        assert_eq!(read_back.links.len(), 1);
-        assert_eq!(Some(read_back.links[0].cc), Some(74));
-        assert_eq!(read_back.tracks[0].name, "0. Sampler");
-        assert_eq!(read_back.tracks[0].kind, "instrument");
-        assert_eq!(read_back.tracks[0].sample_instances.len(), 1);
-        assert_eq!(read_back.tracks[0].sample_instances[0].sample_id, 2);
-        assert_eq!(
-            read_back.tracks[0].sample_instances[0].placement.start_beat,
-            8.0
-        );
-        assert!(read_back.tracks[0].muted);
-        match &read_back.tracks[0].audio_input {
-            AudioInputData::Bound {
-                source_id,
-                source_channels,
-                source_name,
-                channels,
-                ..
-            } => {
-                assert_eq!(source_id, "alsa_input.usb-MOTU_M4");
-                assert_eq!(*source_channels, 4);
-                assert_eq!(source_name.as_deref(), Some("MOTU M4"));
-                assert_eq!(
-                    *channels,
-                    AudioInputChannelsData::Stereo { left: 0, right: 1 }
-                );
-            }
-            _ => panic!("expected a bound input to round-trip"),
-        }
-        assert!(matches!(
-            read_back.tracks[1].audio_input,
-            AudioInputData::None
-        ));
-        assert_eq!(read_back.tracks[0].midi_instances.len(), 1);
-        assert_eq!(read_back.tracks[0].midi_instances[0].midi_id, 1);
-        assert!(
-            (read_back.tracks[0].midi_instances[0]
-                .placement
-                .length
-                .unwrap()
-                - 4.0)
-                .abs()
-                < 0.001
-        );
-
-        assert_eq!(read_back.automation_library.len(), 1);
-        assert_eq!(read_back.automation_library[0].name, "Fade");
-        assert_eq!(read_back.automation_library[0].points.len(), 2);
-        assert!((read_back.automation_library[0].points[1].tension - 0.5).abs() < 0.001);
-
-        assert_eq!(read_back.tracks[1].kind, "automation");
-        assert_eq!(read_back.tracks[1].id, 3);
-        assert_eq!(read_back.tracks[1].parent_id, Some(7));
-        assert_eq!(read_back.tracks[1].linked_to, Some(7));
-        assert_eq!(read_back.tracks[0].height, file.tracks[0].height);
-        assert_eq!(read_back.tracks[1].height, file.tracks[1].height);
-        assert_eq!(
-            read_back.tracks[1].height_before_fold,
-            file.tracks[1].height_before_fold
-        );
-        assert_eq!(read_back.tracks[1].automation_instances.len(), 1);
-        assert_eq!(read_back.tracks[1].automation_instances[0].clip_id, 3);
-        match read_back.tracks[1].automation_targets.as_slice() {
-            [SavedTarget {
-                target: AutomationTargetData::TrackStrip { track_id, control },
-                ..
-            }] => {
-                assert_eq!(
-                    (*track_id, *control),
-                    (7, crate::parameters::StripControl::Volume)
-                )
-            }
-            other => panic!("expected one volume TrackStrip of track 7, got {other:?}"),
-        }
-        match &read_back.tracks[0].instrument {
-            InstrumentData::Plugin {
-                plugin:
-                    PluginData {
-                        source: PluginSourceData::Clap { plugin_id, .. },
-                        params,
-                        ..
-                    },
-                sample_path,
-            } => {
-                assert_eq!(sample_path.as_deref(), Some("samples/kick.wav"));
-                assert_eq!(plugin_id, "com.slimphonic.sampler");
-                assert!((params[0].1 - 0.2).abs() < 0.001);
-            }
-            _ => panic!("expected CLAP instrument data"),
-        }
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn copy(dir: &Path, source: &Path) -> PathBuf {
