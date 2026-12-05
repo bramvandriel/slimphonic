@@ -7,8 +7,8 @@ use eframe::egui;
 use super::{MeterBridgeAction, MeterBridgeView, TonalMode};
 use crate::meter_bridge::Resolution;
 use crate::ui::parametric_eq_ui::{
-    analyzer_db_to_y, analyzer_display_db, freq_to_x, ANALYZER_BOTTOM_DB, ANALYZER_TOP_DB,
-    FREQ_MAX_HZ, MAJOR_GRID_HZ, MINOR_GRID_HZ,
+    analyzer_db_to_y, analyzer_display_db, draw_freq_grid, freq_to_x, ANALYZER_BOTTOM_DB,
+    ANALYZER_TOP_DB,
 };
 use crate::ui::widgets::button_pill;
 
@@ -102,42 +102,11 @@ fn difference_y(db: f32, rect: egui::Rect) -> f32 {
     rect.center().y - t * rect.height() / 2.0
 }
 
-/// Frequency lines and labels as the EQ's graph has them; level lines every 12 dB on the
-/// analyser's scale, or the Difference's +/- 6 and 12 dB.
+/// The EQ's frequency grid, then level lines every 12 dB on the analyser's scale, or the
+/// Difference's +/- 6 and 12 dB.
 fn draw_grid(painter: &egui::Painter, rect: egui::Rect, difference: bool, visuals: &egui::Visuals) {
+    draw_freq_grid(painter, rect, visuals);
     let weak = visuals.weak_text_color();
-    let vertical = |f: f32, strength: f32| {
-        let x = freq_to_x(f, rect);
-        painter.line_segment(
-            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            egui::Stroke::new(1.0_f32, weak.gamma_multiply(strength)),
-        );
-        x
-    };
-    for &f in &MINOR_GRID_HZ {
-        vertical(f, 0.22);
-    }
-    for &f in &MAJOR_GRID_HZ {
-        let x = vertical(f, 0.5);
-        let text = if f >= 1000.0 {
-            format!("{:.0}k", f / 1000.0)
-        } else {
-            format!("{f:.0}")
-        };
-        // The first label starts at the left edge and the last ends at the right edge.
-        let (anchor, at_x) = if f >= FREQ_MAX_HZ {
-            (egui::Align2::RIGHT_BOTTOM, x - 2.0)
-        } else {
-            (egui::Align2::LEFT_BOTTOM, x + 2.0)
-        };
-        painter.text(
-            egui::pos2(at_x, rect.bottom() - 2.0),
-            anchor,
-            text,
-            crate::fonts::small_font(),
-            weak,
-        );
-    }
     let levels: Vec<f32> = if difference {
         DIFFERENCE_GRID_DB.to_vec()
     } else {

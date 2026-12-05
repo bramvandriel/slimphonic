@@ -306,6 +306,55 @@ pub(in crate::ui) fn freq_to_x(freq_hz: f32, rect: egui::Rect) -> f32 {
         / (FREQ_MAX_HZ.log10() - FREQ_MIN_HZ.log10());
     rect.left() + t.clamp(0.0, 1.0) * rect.width()
 }
+
+/// The log-frequency grid, the Tonal pane's too: decade lines and labels, fainter lines between.
+pub(in crate::ui) fn draw_freq_grid(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    visuals: &egui::Visuals,
+) {
+    let weak = visuals.weak_text_color();
+    let vertical = |f: f32, strength: f32| {
+        let x = freq_to_x(f, rect);
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(1.0_f32, weak.gamma_multiply(strength)),
+        );
+        x
+    };
+    for &f in &MINOR_GRID_HZ {
+        vertical(f, 0.22);
+    }
+    // From the right: the last label has first claim on its place, and a label that would come
+    // within `AXIS_LABEL_GAP` of the one to its right is left out (10k beside 20k on a narrow
+    // half), so no two touch.
+    let mut next_left = f32::INFINITY;
+    for &f in MAJOR_GRID_HZ.iter().rev() {
+        let x = vertical(f, 0.5);
+        let label = if f >= 1000.0 {
+            format!("{:.0}k", f / 1000.0)
+        } else {
+            format!("{f:.0}")
+        };
+        let galley = painter.layout_no_wrap(label, crate::fonts::small_font(), weak);
+        // The first label starts at the graph's left edge and the last ends at its right edge,
+        // so neither leaves the plot.
+        let (anchor, at_x) = if f >= FREQ_MAX_HZ {
+            (egui::Align2::RIGHT_BOTTOM, x - 2.0)
+        } else {
+            (egui::Align2::LEFT_BOTTOM, x + 2.0)
+        };
+        let at = anchor
+            .anchor_size(egui::pos2(at_x, rect.bottom() - 2.0), galley.size())
+            .min;
+        if at.x + galley.size().x + AXIS_LABEL_GAP > next_left {
+            continue;
+        }
+        next_left = at.x;
+        painter.galley(at, galley, weak);
+    }
+}
+
 fn x_to_freq(x: f32, rect: egui::Rect) -> f32 {
     let t = ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
     10f32.powf(FREQ_MIN_HZ.log10() + t * (FREQ_MAX_HZ.log10() - FREQ_MIN_HZ.log10()))
@@ -1150,50 +1199,7 @@ fn draw_graph(
     let post_color = theme::palette().waveform_selected;
     let pre_color = name_color::lighten_toward_white(visuals.panel_fill, 0.2);
 
-    // Log-frequency gridlines: the labeled decade steps, plus fainter
-    // unlabeled ones between them so the log scale reads at a glance.
-    let major_stroke = egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.5));
-    let minor_stroke = egui::Stroke::new(1.0_f32, visuals.weak_text_color().gamma_multiply(0.22));
-    for &f in &MINOR_GRID_HZ {
-        let x = freq_to_x(f, rect);
-        painter.line_segment(
-            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            minor_stroke,
-        );
-    }
-    // From the right: the last label has first claim on its place, and a label that would come
-    // within `AXIS_LABEL_GAP` of the one to its right is left out (10k beside 20k on a narrow
-    // half), so no two touch.
-    let mut next_left = f32::INFINITY;
-    for &f in MAJOR_GRID_HZ.iter().rev() {
-        let x = freq_to_x(f, rect);
-        painter.line_segment(
-            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            major_stroke,
-        );
-        let label = if f >= 1000.0 {
-            format!("{:.0}k", f / 1000.0)
-        } else {
-            format!("{f:.0}")
-        };
-        let galley =
-            painter.layout_no_wrap(label, crate::fonts::small_font(), visuals.weak_text_color());
-        // The first label starts at the graph's left edge and the last ends at its right edge,
-        // so neither leaves the plot.
-        let (anchor, at_x) = if f >= FREQ_MAX_HZ {
-            (egui::Align2::RIGHT_BOTTOM, x - 2.0)
-        } else {
-            (egui::Align2::LEFT_BOTTOM, x + 2.0)
-        };
-        let at = anchor
-            .anchor_size(egui::pos2(at_x, rect.bottom() - 2.0), galley.size())
-            .min;
-        if at.x + galley.size().x + AXIS_LABEL_GAP > next_left {
-            continue;
-        }
-        next_left = at.x;
-        painter.galley(at, galley, visuals.weak_text_color());
-    }
+    draw_freq_grid(&painter, rect, &visuals);
     // Zone names as floating pills along the top edge, each spanning its
     // own range less a gap so neighbours never touch: indicative only, so
     // no boundary lines; the bottom axis keeps the frequency labels.
