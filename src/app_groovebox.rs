@@ -55,21 +55,6 @@ impl SlimphonicApp {
         });
     }
 
-    /// Changes the meter in one undo step that also carries every Groovebox's old Length
-    /// (the checkpoint is taken before the refit): a generator bakes the bar length into its
-    /// notes, and a Groovebox's Length must be one the new meter offers.
-    pub(crate) fn set_time_signature(&mut self, num: u32, den: u32) {
-        let before = self.song_settings();
-        self.push_song_step(GestureEdge::Instant, before);
-        self.time_sig_num = num;
-        self.time_sig_den = den;
-        let meter = self.time_sig();
-        for groovebox in self.tracks.iter_mut().filter_map(|t| t.groovebox.as_mut()) {
-            groovebox.fit_length_to(meter);
-        }
-        self.rerender_generators();
-    }
-
     /// Names the clip the Groovebox of track `track_id` bakes, one undo step; the track's own
     /// name is the default, so typing it back empties the name.
     pub(crate) fn rename_groovebox(&mut self, track_id: u64, name: &str) {

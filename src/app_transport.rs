@@ -12,6 +12,24 @@ impl SlimphonicApp {
         TimeSignature::new(self.time_sig_num, self.time_sig_den)
     }
 
+    /// Changes the meter in one undo step that also carries every Groovebox's old Length
+    /// (the checkpoint is taken before the refit): a generator bakes the bar length into its
+    /// notes, and a Groovebox's Length must be one the new meter offers.
+    pub(crate) fn set_time_signature(&mut self, num: u32, den: u32) {
+        if (num, den) == (self.time_sig_num, self.time_sig_den) {
+            return;
+        }
+        let before = self.song_settings();
+        self.push_song_step(crate::edit_history::GestureEdge::Instant, before);
+        self.time_sig_num = num;
+        self.time_sig_den = den;
+        let meter = self.time_sig();
+        for groovebox in self.tracks.iter_mut().filter_map(|t| t.groovebox.as_mut()) {
+            groovebox.fit_length_to(meter);
+        }
+        self.rerender_generators();
+    }
+
     /// One bar in engine beats (quarters), `time_signature::quarters_per_bar`.
     pub(crate) fn bar_beats(&self) -> f32 {
         self.time_sig().bar_beats()
