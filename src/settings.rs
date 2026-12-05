@@ -819,17 +819,9 @@ fn orphaned_unsaved_projects() -> Vec<RecentProject> {
 /// How long an orphaned unsaved project is kept.
 pub(crate) const UNSAVED_KEEP_DAYS: u64 = 30;
 
-/// Whether the old unsaved folder must stay: another window has it open, or it holds recorded
-/// audio (a take is never deleted by age).
-fn keeps_unsaved_project(dir: &Path, id: Option<u64>) -> bool {
-    let open = sessions_dir().is_some_and(|sessions| {
-        !crate::app_state::session_marker::live_pids_with_open(&sessions, dir).is_empty()
-    });
-    open || crate::project::pieces::holds_recorded_audio(dir, id)
-}
-
-/// Removes the unsaved folders whose song (or the folder itself, when there is
-/// none) is older than 30 days; returns how many.
+/// Removes the unsaved folders whose song (or the folder itself, when there is none) is older
+/// than 30 days, with their audio and machine folder, unless another window has them open;
+/// returns how many.
 pub(crate) fn prune_old_unsaved_projects() -> usize {
     let Some(root) = unsaved_root() else {
         return 0;
@@ -846,12 +838,15 @@ pub(crate) fn prune_old_unsaved_projects() -> usize {
         if !old {
             continue;
         }
-        let id = crate::project::pieces::project_id_of(&path);
-        if keeps_unsaved_project(&path, id) {
+        let open = sessions_dir().is_some_and(|sessions| {
+            !crate::app_state::session_marker::live_pids_with_open(&sessions, &path).is_empty()
+        });
+        if open {
             continue;
         }
+        let id = crate::project::pieces::project_id_of(&path);
         if std::fs::remove_dir_all(&path).is_ok() {
-            // Its machine folder (frozen renders, an empty takes folder) goes with it.
+            // Its machine folder (frozen renders, its takes) goes with it.
             if let Some(id) = id {
                 crate::project::pieces::forget_machine(&path, id);
             }

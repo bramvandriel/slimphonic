@@ -33,15 +33,20 @@ impl SaveWriter<'_> {
         Ok(())
     }
 
-    /// This machine's half of the song, into its side file outside the song folder: a failure is a
+    /// This machine's half of the song, into its side file outside the song folder (and the record
+    /// of which song the machine folder belongs to): a failure is a
     /// warning, since the song itself is saved. Without a state folder nothing is saved and the
     /// defaults come back.
     fn write_machine(&self, dir: &Path, pieces: &Pieces) {
-        let Some(path) = pieces::machine_file(dir, pieces.song.project_id) else {
+        let id = pieces.song.project_id;
+        let (Some(path), Some(record)) =
+            (pieces::machine_file(dir, id), pieces::song_record(dir, id))
+        else {
             return;
         };
         let written = pieces::encode_machine(&pieces.machine).and_then(|bytes| {
-            self.write_outside_song(&path, &bytes)
+            self.write_outside_song(&record, dir.as_os_str().as_encoded_bytes())
+                .and(self.write_outside_song(&path, &bytes))
                 .map_err(|e| e.to_string())
         });
         if let Err(e) = written {

@@ -23,6 +23,7 @@ use super::{
     PortPickData, ProjectFile, RouteEdgeData, SampleInstanceData, SampleLibraryData, SamplesChoice,
     SavedTarget, TempoRowData, TrackData, TrackHeightData, DAW_VERSION,
 };
+use crate::app_state::{session_marker, Stage};
 use crate::load_safety::{plain_project_path, LoadWarnings};
 
 /// The song format's version, in `song.json`. A song of another version is refused.
@@ -466,6 +467,15 @@ fn machine_folder_in(root: &Path, dir: &Path, project_id: u64) -> PathBuf {
         .join(&key[..16])
 }
 
+/// The file in a machine folder that names the song folder it belongs to, for the 30-day
+/// cleanup of its takes (the folder's name is only a hash of that path).
+pub(crate) const SONG_RECORD: &str = "song";
+
+/// Where the machine folder of the song in `dir` records which song it is.
+pub fn song_record(dir: &Path, project_id: u64) -> Option<PathBuf> {
+    machine_folder(dir, project_id).map(|folder| folder.join(SONG_RECORD))
+}
+
 /// Whether `path` sits directly in the `takes/` of the machine folder of the song in `dir`.
 pub fn is_takes_file_of(path: &Path, dir: &Path, project_id: u64) -> bool {
     path.parent()
@@ -488,11 +498,26 @@ fn remove_machine_folder(folder: &Path) {
 }
 
 /// Removes every machine folder (and side file) under `root/projects` that nothing touched for
-/// `UNSAVED_KEEP_DAYS` before `now` and that holds no take; returns how many pairs. A take of
-/// any size, a symlink, an unreadable entry or any error keeps the pair: recorded audio is never
-/// deleted here. An emptied project id folder goes too; anything not shaped like the layout stays.
+/// `UNSAVED_KEEP_DAYS` before `now` and that holds no take, and every take in a `takes/` folder
+/// not modified for that long unless the song on disk still names it in a clip piece (the song
+/// folder gone: all of them; the song unreadable or unknown: none). A song a live session has
+/// open is skipped; a waiting session marker (`Stage::Waiting`) as old goes too. Returns how
+/// many folder pairs. A symlink, an unreadable entry or any error keeps the pair. An emptied
+/// project id folder goes too; anything not shaped like the layout stays.
 pub(crate) fn prune_old_machine_folders(root: &Path, now: std::time::SystemTime) -> usize {
     let limit = std::time::Duration::from_secs(crate::settings::UNSAVED_KEEP_DAYS * 86_400);
+    let old = |time: std::time::SystemTime| now.duration_since(time).is_ok_and(|age| age > limit);
+    let mut open = Vec::new();
+    for (path, written, marker) in crate::settings::sessions_dir()
+        .map(|sessions| session_marker::read_all(&sessions))
+        .unwrap_or_default()
+    {
+        if marker.is_live() {
+            open.push(marker.project_dir);
+        } else if marker.stage == Stage::Waiting && old(written) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
     let mut removed = 0;
     for id in std::fs::read_dir(root.join("projects"))
         .into_iter()
@@ -518,10 +543,16 @@ pub(crate) fn prune_old_machine_folders(root: &Path, now: std::time::SystemTime)
         }
         for key in keys {
             let folder = id_path.join(&key);
-            let stale = last_used(&folder, &id_path.join(format!("{key}.json")))
-                .and_then(|used| now.duration_since(used).ok().map(|age| age > limit))
-                .unwrap_or(false);
-            if stale && !has_entries(&folder.join("takes")) {
+            let song = std::fs::read_to_string(folder.join(SONG_RECORD)).map(PathBuf::from);
+            if song.as_ref().is_ok_and(|song| open.contains(song)) {
+                continue;
+            }
+            let stale = last_used(&folder, &id_path.join(format!("{key}.json"))).is_some_and(old);
+            let takes = folder.join("takes");
+            if let Ok(song) = &song {
+                prune_old_takes(&takes, song, old);
+            }
+            if stale && !has_entries(&takes) {
                 remove_machine_folder(&folder);
                 removed += 1;
             }
@@ -532,19 +563,32 @@ pub(crate) fn prune_old_machine_folders(root: &Path, now: std::time::SystemTime)
     removed
 }
 
+/// Deletes the files of `takes` that `old` calls old and the song in `song` does not name.
+fn prune_old_takes(takes: &Path, song: &Path, old: impl Fn(std::time::SystemTime) -> bool) {
+    let aged: Vec<PathBuf> = std::fs::read_dir(takes)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| e.metadata().and_then(|m| m.modified()).is_ok_and(&old))
+        .map(|e| e.path())
+        .collect();
+    let unnamed = if song.exists() {
+        crate::app_versions::without_files_named_in(song, song, aged).unwrap_or_default()
+    } else {
+        aged
+    };
+    for file in unnamed {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
 /// Whether `dir` has any entry, or cannot be told (kept either way).
 fn has_entries(dir: &Path) -> bool {
     match std::fs::read_dir(dir) {
         Ok(mut entries) => entries.next().is_some(),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
-}
-
-/// Whether the never-saved song in `dir` holds recorded audio: anything in its `samples/` or in
-/// its machine folder's `takes/`. The 30-day cleanup keeps such a song whole.
-pub(crate) fn holds_recorded_audio(dir: &Path, project_id: Option<u64>) -> bool {
-    has_entries(&super::samples_dir(dir))
-        || project_id.is_some_and(|id| has_entries(&machine_folder_or_temp(dir, id).join("takes")))
 }
 
 /// The id of the song in `dir`, read from its Song piece alone (`None` when it has none).

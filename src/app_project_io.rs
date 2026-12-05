@@ -1193,16 +1193,7 @@ impl SlimphonicApp {
         });
         if opened.is_ok() {
             self.save.marker.takes.clear();
-            // A crashed session's reopen brings its marker's takes in itself.
-            if self.save.marker.reopening_from.is_none() {
-                let (placed, _) = self.adopt_loose_takes(Vec::new());
-                if !placed.is_empty() {
-                    self.status.warn(format!(
-                        "Recovered {}",
-                        crate::app_session_marker::recovered_recordings(&placed)
-                    ));
-                }
-            }
+            self.recover_waiting_takes();
             self.sync_session_marker();
         }
         opened

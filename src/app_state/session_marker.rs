@@ -7,11 +7,14 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Where a session is in reopening its project: a crash while `Reopening` makes the next
-/// start blank instead of looping on a project that kills the app.
+/// start blank instead of looping on a project that kills the app. `Waiting` is a crashed
+/// session's marker that lists takes and was not reopened: it only waits for its song to be
+/// opened, and expires after 30 days.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Stage {
     Open,
     Reopening,
+    Waiting,
 }
 
 /// A take a session was recording, for the next start to rescue: the file and what placing its
@@ -53,6 +56,11 @@ impl SessionMarker {
             stage,
             takes: Vec::new(),
         }
+    }
+
+    /// Whether this session had the song `dir` (or its `package`) open.
+    pub(crate) fn names(&self, dir: &Path, package: Option<&Path>) -> bool {
+        self.project_dir == dir || (package.is_some() && self.package.as_deref() == package)
     }
 
     /// Only a running process with this pid, start time and boot is the one that wrote it.
@@ -122,9 +130,11 @@ pub(crate) fn live_pids_with_open(sessions: &Path, dir: &Path) -> Vec<u32> {
 pub(crate) struct SessionMarkerState {
     /// The project folder the marker file on disk names; `None` when there is no file.
     pub(crate) written_for: Option<PathBuf>,
-    /// The crashed session's marker file, kept (stage `Reopening`) until the first frame of
-    /// the reopened project completes.
-    pub(crate) reopening_from: Option<PathBuf>,
+    /// The crashed sessions' marker files whose takes this open recovered, kept (an automatic
+    /// reopen's stays `Reopening`) until the first frame of the opened song completes.
+    pub(crate) stale: Vec<PathBuf>,
+    /// What the last open recovered, for the Status line (the automatic reopen words its own).
+    pub(crate) takes_note: Option<String>,
     /// "recovered 14:03" and the `ui_time` it is shown until (or the first Manual save).
     pub(crate) title_suffix: Option<(String, f64)>,
     /// The takes the marker lists: the ones still recording, and the finished ones until the

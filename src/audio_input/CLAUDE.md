@@ -27,7 +27,7 @@ robustness".
 | `take_drift.rs` | `FitMark`, `DriftReading`, `reading`: drift correction of a take's frames on the no-JACK fallback, and `TrimTrack` / `with_trim`, the phase lock's trim (Ableton Link, Follow MIDI clock) folded into the same resampling pass. |
 | `take_drift/tests.rs` | Test-only: take drift correction. |
 | `take_timing.rs` | `TransportStamps`, `StartAnchor`, `StopAnchor`, `resolve_start`: frame-stamped take start and stop on the device clock. |
-| `take_writer.rs` | `TakeWriter`, `TakeSink`: writes a Recording track's input to a WAV in this machine's `takes/` folder (`pieces::machine_folder`), where a finished take stays, its clip naming that file, until the user's Save copies it into the song's `samples/` under its content name and deletes the original (`retire_copied_takes`, which then empties Undo and Redo); a take recovered after a crash or an open stays there the same way; take naming and numbering. |
+| `take_writer.rs` | `TakeWriter`, `TakeSink`: writes a Recording track's input to a WAV in this machine's `takes/` folder (`pieces::machine_folder`), where a finished take stays, its clip naming that file, until the user's Save copies it into the song's `samples/` under its content name and deletes the original (`retire_copied_takes`, which then empties Undo and Redo); a take a crashed session left is recovered only from that session's marker, when its song opens, and stays there the same way (a file in `takes/` that no marker lists and no clip names is adopted by nothing: the 30-day cleanup removes it); take naming and numbering. |
 | `take_writer/compare.rs` | Test-only, ignored: by-hand check that two takes recorded together are aligned. |
 
 

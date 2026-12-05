@@ -1,10 +1,10 @@
-//! Old per-machine song folders are removed at startup, unless they hold a take.
+//! Old per-machine song folders and the takes in them are removed at startup (the 30-day rule).
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use super::pieces::prune_old_machine_folders;
+use super::pieces::{prune_old_machine_folders, SONG_RECORD};
 use test_tmp::TestDir;
 
 const KEY: &str = "0123456789abcdef";
@@ -57,36 +57,116 @@ fn one_used_29_days_ago_is_kept() {
 }
 
 #[test]
-fn one_with_a_take_is_kept_however_old() {
-    let old = |now| days_ago(now, 400);
-    for (name, make) in [
+fn the_30_day_cleanup_of_takes() {
+    use crate::app_state::{SessionMarker, Stage};
+    #[derive(PartialEq)]
+    enum Song {
+        Unnamed,
+        Named,
+        Unreadable,
+        Gone,
+    }
+    #[derive(PartialEq)]
+    enum Marker {
+        None,
+        Live,
+        OldWaiting,
+    }
+    // (case, the song on disk, a marker naming it, the take's age in days, the take survives)
+    for (name, song, marker, days, kept) in [
         (
-            "file",
-            (|takes: &Path| fs::write(takes.join("t.wav"), b"audio").unwrap()) as fn(&Path),
+            "old, the song does not name it",
+            Song::Unnamed,
+            Marker::None,
+            40,
+            false,
         ),
-        ("empty file", |takes| {
-            fs::write(takes.join("t.wav"), b"").unwrap()
-        }),
-        ("sub-folder", |takes| {
-            fs::create_dir(takes.join("sub")).unwrap()
-        }),
+        ("young", Song::Unnamed, Marker::None, 5, true),
+        (
+            "old, an autosaved clip names it",
+            Song::Named,
+            Marker::None,
+            40,
+            true,
+        ),
+        (
+            "the song cannot be read",
+            Song::Unreadable,
+            Marker::None,
+            40,
+            true,
+        ),
+        (
+            "the song folder is gone",
+            Song::Gone,
+            Marker::None,
+            40,
+            false,
+        ),
+        (
+            "a live marker has the song open",
+            Song::Unnamed,
+            Marker::Live,
+            40,
+            true,
+        ),
+        (
+            "an old waiting marker",
+            Song::Unnamed,
+            Marker::OldWaiting,
+            40,
+            false,
+        ),
     ] {
-        let root = TestDir::new("prune_machine_take");
-        let now = SystemTime::now();
-        let folder = machine(&root, "7", KEY, old(now));
-        let takes = folder.join("takes");
-        fs::create_dir(&takes).unwrap();
-        make(&takes);
-        // The take's own time is old too, as is the rest.
-        for path in fs::read_dir(&takes).unwrap().flatten() {
-            if path.path().is_file() {
-                age(&path.path(), old(now));
+        crate::settings::with_temp_config_home(|| {
+            let root = TestDir::new("prune_machine_takes");
+            let now = SystemTime::now();
+            let folder = machine(&root, "7", KEY, days_ago(now, days));
+            let song_dir = root.join("song");
+            if song != Song::Gone {
+                fs::create_dir_all(&song_dir).unwrap();
             }
-        }
-        age(&takes, old(now));
-        age(&folder, old(now));
-        assert_eq!(prune_old_machine_folders(&root, now), 0, "{name}");
-        assert!(takes.is_dir(), "{name}");
+            if matches!(song, Song::Unnamed | Song::Named) {
+                let text = if song == Song::Named {
+                    r#"{"clip":"Take 1.wav"}"#
+                } else {
+                    "{}"
+                };
+                fs::write(song_dir.join("song.json"), text).unwrap();
+            }
+            let take = folder.join("takes").join("Take 1.wav");
+            fs::create_dir_all(take.parent().unwrap()).unwrap();
+            fs::write(&take, b"audio").unwrap();
+            fs::write(
+                folder.join(SONG_RECORD),
+                song_dir.as_os_str().as_encoded_bytes(),
+            )
+            .unwrap();
+            for path in [
+                &take,
+                &folder.join("takes"),
+                &folder.join(SONG_RECORD),
+                &folder,
+            ] {
+                age(path, days_ago(now, days));
+            }
+            let mut waiting = None;
+            if marker != Marker::None {
+                let sessions = crate::settings::sessions_dir().unwrap();
+                let mut m = SessionMarker::own(song_dir.clone(), Stage::Open);
+                if marker == Marker::OldWaiting {
+                    (m.pid, m.process_start, m.stage) = (u32::MAX - 1, 1, Stage::Waiting);
+                }
+                m.write(&sessions).unwrap();
+                age(&m.path_in(&sessions), days_ago(now, 31));
+                waiting = Some(m.path_in(&sessions));
+            }
+            prune_old_machine_folders(&root, now);
+            assert_eq!(take.exists(), kept, "{name}");
+            if marker == Marker::OldWaiting {
+                assert!(!waiting.unwrap().exists(), "{name}: the marker expired");
+            }
+        });
     }
 }
 

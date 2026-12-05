@@ -170,7 +170,7 @@ fn safe_mode_skips_crash_recovery() {
             .unwrap()
             .to_string()
             .starts_with("Safe mode"));
-        assert!(app.save.marker.reopening_from.is_none());
+        assert!(app.save.marker.stale.is_empty());
         assert_eq!(std::fs::read(stale.path_in(&sessions)).unwrap(), before);
         app.remove_session_marker();
     });

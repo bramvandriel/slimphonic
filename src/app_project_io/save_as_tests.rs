@@ -1806,8 +1806,7 @@ fn save_as_from_an_unsaved_song_copies_the_takes_the_song_uses_and_leaves_the_re
                 .map(|e| std::fs::read(e.path()).unwrap())
                 .collect();
             assert_eq!(kept, vec![used_bytes], "only what the song uses");
-            // Both wait in the machine folder: `prune_old_machine_folders` keeps a folder that
-            // holds a take.
+            // Both wait in the machine folder; the 30-day cleanup decides about the unused one.
             assert!(used.is_file() && std::fs::read(&unused).unwrap() == unused_bytes);
         });
     }
@@ -1854,50 +1853,43 @@ fn old_unsaved_song() -> (PathBuf, u64) {
 }
 
 #[test]
-fn the_30_day_cleanup_keeps_an_unsaved_song_that_holds_audio() {
-    crate::settings::with_temp_config_home(|| {
-        let (in_samples, _) = old_unsaved_song();
-        std::fs::create_dir_all(in_samples.join("samples")).unwrap();
-        let take = in_samples.join("samples").join("take-0a1b2c3d.wav");
-        std::fs::write(&take, b"audio").unwrap();
-        let (in_machine, machine_id) = old_unsaved_song();
-        let takes = project::pieces::machine_folder(&in_machine, machine_id)
-            .unwrap()
-            .join("takes");
-        std::fs::create_dir_all(&takes).unwrap();
-        std::fs::write(takes.join("Take 1.wav"), b"audio").unwrap();
-        assert_eq!(crate::settings::prune_old_unsaved_projects(), 0);
-        assert!(take.is_file() && takes.join("Take 1.wav").is_file());
-        assert!(in_samples.is_dir() && in_machine.is_dir());
-    });
-}
-
-#[test]
-fn the_30_day_cleanup_keeps_one_with_a_live_marker() {
-    crate::settings::with_temp_config_home(|| {
-        let (hidden, _) = old_unsaved_song();
-        let sessions = crate::settings::sessions_dir().unwrap();
-        crate::app_state::SessionMarker::own(hidden.clone(), crate::app_state::Stage::Open)
-            .write(&sessions)
-            .unwrap();
-        assert_eq!(crate::settings::prune_old_unsaved_projects(), 0);
-        assert!(hidden.is_dir(), "another window has it open");
-        let _ = std::fs::remove_dir_all(sessions);
-        assert_eq!(crate::settings::prune_old_unsaved_projects(), 1);
-        assert!(!hidden.exists());
-    });
-}
-
-#[test]
-fn the_30_day_cleanup_removes_the_machine_folder_with_an_empty_old_song() {
-    crate::settings::with_temp_config_home(|| {
-        let (hidden, id) = old_unsaved_song();
-        let machine = project::pieces::machine_folder(&hidden, id).unwrap();
-        std::fs::create_dir_all(machine.join("frozen")).unwrap();
-        std::fs::write(machine.join("frozen").join("a.wav"), b"x").unwrap();
-        std::fs::write(machine.with_extension("json"), b"{}").unwrap();
-        assert_eq!(crate::settings::prune_old_unsaved_projects(), 1);
-        assert!(!hidden.exists());
-        assert!(!machine.exists() && !machine.with_extension("json").exists());
-    });
+fn the_30_day_cleanup_of_unsaved_songs() {
+    // (case, a live marker has it open, touched today)
+    for (name, live, young) in [
+        ("old, with audio", false, false),
+        ("a live marker has it open", true, false),
+        ("young", false, true),
+    ] {
+        crate::settings::with_temp_config_home(|| {
+            let (hidden, id) = old_unsaved_song();
+            let machine = project::pieces::machine_folder(&hidden, id).unwrap();
+            let in_machine = machine.join("takes");
+            std::fs::create_dir_all(&in_machine).unwrap();
+            std::fs::write(in_machine.join("Take 1.wav"), b"audio").unwrap();
+            std::fs::write(machine.with_extension("json"), b"{}").unwrap();
+            std::fs::create_dir_all(hidden.join("samples")).unwrap();
+            std::fs::write(hidden.join("samples").join("take-0a1b.wav"), b"audio").unwrap();
+            if live {
+                let sessions = crate::settings::sessions_dir().unwrap();
+                crate::app_state::SessionMarker::own(hidden.clone(), crate::app_state::Stage::Open)
+                    .write(&sessions)
+                    .unwrap();
+            }
+            if young {
+                std::fs::File::options()
+                    .write(true)
+                    .open(hidden.join("song.json"))
+                    .and_then(|f| f.set_modified(std::time::SystemTime::now()))
+                    .unwrap();
+            }
+            let kept = live || young;
+            assert_eq!(
+                crate::settings::prune_old_unsaved_projects(),
+                usize::from(!kept)
+            );
+            assert_eq!(hidden.exists(), kept, "{name}");
+            assert_eq!(machine.exists(), kept, "{name}: its machine folder");
+            assert_eq!(machine.with_extension("json").exists(), kept, "{name}");
+        });
+    }
 }

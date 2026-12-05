@@ -7,9 +7,6 @@ use crate::app_state::{session_marker, SessionMarker, Stage, TakeEntry};
 use crate::SlimphonicApp;
 use std::path::{Path, PathBuf};
 
-/// The track id of a take no marker listed: it matches no track, so the take gets a new one.
-const NO_TRACK: u64 = u64::MAX;
-
 /// How long the "recovered" title suffix stays when nothing is saved.
 const RECOVERED_SUFFIX_SECS: f64 = 300.0;
 
@@ -40,6 +37,17 @@ fn project_label(dir: &Path) -> String {
     }
 }
 
+/// A crashed session's marker the start did not reopen: one that lists takes waits for its song
+/// to be opened, one that lists none is of no use.
+fn park(sessions: &Path, mut marker: SessionMarker) {
+    if marker.takes.is_empty() {
+        let _ = std::fs::remove_file(marker.path_in(sessions));
+    } else if marker.stage != Stage::Waiting {
+        marker.stage = Stage::Waiting;
+        let _ = marker.write(sessions);
+    }
+}
+
 /// "14:03" on the local clock.
 fn clock_label(time: std::time::SystemTime) -> Option<String> {
     let t = crate::platform::stdout::local_time(time)?;
@@ -49,12 +57,12 @@ fn clock_label(time: std::time::SystemTime) -> Option<String> {
 impl SlimphonicApp {
     /// Brings the marker file in line with the project home: written once the folder exists
     /// (a hidden folder appears with its first write), gone while there is no project on disk.
-    /// Held back while a crashed session's project reopens (`session_marker_frame` finishes).
+    /// Held back while crashed sessions' markers are being recovered (`session_marker_frame` finishes).
     pub(crate) fn sync_session_marker(&mut self) {
         let Some(sessions) = crate::settings::sessions_dir() else {
             return;
         };
-        if self.save.marker.reopening_from.is_some() {
+        if !self.save.marker.stale.is_empty() {
             return;
         }
         let home = self.save.home.dir().to_path_buf();
@@ -118,18 +126,50 @@ impl SlimphonicApp {
         }
     }
 
-    /// Places the takes this song's machine `takes/` folder holds that no clip names, and
-    /// returns their names and what was left alone, for the Status line. `entries` is a
-    /// crashed session's marker: it says which track and beat a take belongs to; a file it does
-    /// not list lands at beat 0 on a new Recording track named after it. The marker is
+    /// Opens recover the takes of every crashed session's marker that names this song, and
+    /// those markers go at the first frame. Nothing is adopted from `takes/` by its own: a
+    /// take no marker lists and no clip names is the 30-day cleanup's.
+    pub(crate) fn recover_waiting_takes(&mut self) {
+        let Some(sessions) = crate::settings::sessions_dir() else {
+            return;
+        };
+        let (dir, package) = (
+            self.save.home.dir().to_path_buf(),
+            self.save.home.package().map(Path::to_path_buf),
+        );
+        let mut entries = Vec::new();
+        for (path, _, marker) in session_marker::read_all(&sessions) {
+            if !marker.takes.is_empty()
+                && !marker.is_live()
+                && marker.names(&dir, package.as_deref())
+            {
+                entries.extend(marker.takes);
+                self.save.marker.stale.push(path);
+            }
+        }
+        let (placed, left) = self.recover_takes(entries);
+        let note = [
+            (!placed.is_empty()).then(|| format!("recovered {}", recovered_recordings(&placed))),
+            (!left.is_empty()).then(|| format!("left alone: {}", left.join(", "))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("; ");
+        if !note.is_empty() {
+            self.status.warn(format!("{}: {note}", project_label(&dir)));
+            self.save.marker.takes_note = Some(note);
+        }
+    }
+
+    /// Places the takes a crashed session's marker listed, and returns their names and what was
+    /// left alone, for the Status line. `entries` say which track and beat a take belongs to;
+    /// one that is gone or that a clip already names is skipped. The marker is
     /// untrusted: only a file directly in this song's machine `takes/` folder is touched, and
     /// never through a symlink. Not an undo step:
     /// an open has just cleared the stacks, and undoing the placement would orphan the file
     /// again; the song is marked changed, so leaving it asks to save.
-    pub(crate) fn adopt_loose_takes(
-        &mut self,
-        mut entries: Vec<TakeEntry>,
-    ) -> (Vec<String>, Vec<String>) {
+    fn recover_takes(&mut self, entries: Vec<TakeEntry>) -> (Vec<String>, Vec<String>) {
         let (mut placed, mut left) = (Vec::new(), Vec::new());
         let undo_mark = self.undo_mark();
         let takes = crate::project::pieces::machine_folder_or_temp(
@@ -143,34 +183,6 @@ impl SlimphonicApp {
                     .symlink_metadata()
                     .map_or(true, |m| !m.file_type().is_symlink())
         };
-        let mut loose: Vec<PathBuf> = std::fs::read_dir(&takes)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-            .map(|e| e.path())
-            .filter(|p| crate::file_kind::FileKind::Audio.is(p))
-            .collect();
-        loose.sort();
-        for path in loose {
-            // One the marker lists, or one a clip already names.
-            if entries.iter().any(|e| e.path == path)
-                || self.existing_sample_clip_id(&path).is_some()
-            {
-                continue;
-            }
-            let sample_rate = crate::audio::AudioFileDecoder::open(&path)
-                .ok()
-                .and_then(|d| d.sample_rate())
-                .unwrap_or(44_100);
-            entries.push(TakeEntry {
-                path,
-                track_id: NO_TRACK,
-                start_beat: 0.0,
-                sample_rate,
-                trim_frames: 0,
-            });
-        }
         for entry in entries {
             if !plain_child(&takes, &entry.path) {
                 left.push(entry.path.display().to_string());
@@ -194,8 +206,7 @@ impl SlimphonicApp {
                     std::fs::metadata(&file).is_ok_and(|m| m.len() > wav_writer::WAV_HEADER_LEN);
                 if has_audio {
                     left.push(format!("{} (its header says no audio)", file.display()));
-                } else if entry.track_id != NO_TRACK {
-                    // The marker said it recorded; a file nobody listed is left as found.
+                } else {
                     let _ = std::fs::remove_file(&entry.path);
                 }
                 continue;
@@ -275,8 +286,9 @@ impl SlimphonicApp {
         ));
     }
 
-    /// At start: a marker whose process is gone is a crashed session. Its project reopens
-    /// unless the crash came while it was reopening; a live marker is another window's.
+    /// At start: a marker whose process is gone is a crashed session. The newest one that is not
+    /// waiting reopens its project, unless the crash came while it was reopening; the others'
+    /// projects stay reachable through Open Recent. A live marker is another window's.
     pub(crate) fn recover_crashed_session(&mut self) {
         let Some(sessions) = crate::settings::sessions_dir() else {
             return;
@@ -285,19 +297,23 @@ impl SlimphonicApp {
             .into_iter()
             .filter(|(_, _, marker)| !marker.is_live())
             .collect();
-        // Newest first; the others' projects stay reachable through Open Recent.
         stale.sort_by_key(|(_, written, _)| std::cmp::Reverse(*written));
-        let mut stale = stale.into_iter();
-        let Some((path, _, mut marker)) = stale.next() else {
+        let newest = stale.iter().position(|(_, _, m)| m.stage != Stage::Waiting);
+        let mut reopen = None;
+        for (i, (path, _, marker)) in stale.into_iter().enumerate() {
+            if Some(i) == newest {
+                reopen = Some((path, marker));
+            } else {
+                park(&sessions, marker);
+            }
+        }
+        let Some((path, mut marker)) = reopen else {
             return;
         };
-        for (older, _, _) in stale {
-            let _ = std::fs::remove_file(older);
-        }
         let dir = marker.project_dir.clone();
         let label = project_label(marker.package.as_deref().unwrap_or(&dir));
         if marker.stage == Stage::Reopening {
-            let _ = std::fs::remove_file(&path);
+            park(&sessions, marker);
             self.status.warn(format!(
                 "Slimphonic stopped while reopening {label}; File > Open Recent to try again"
             ));
@@ -305,29 +321,22 @@ impl SlimphonicApp {
         }
         marker.stage = Stage::Reopening;
         if marker.write(&sessions).is_err() || !crate::project::pieces::is_project_dir(&dir) {
-            let _ = std::fs::remove_file(&path);
+            park(&sessions, marker);
             return;
         }
         let at = crate::project::pieces::last_saved(&dir).and_then(clock_label);
-        self.save.marker.reopening_from = Some(path.clone());
+        self.save.marker.stale.push(path);
         // The working folder: `open_target` leads a package song to its package when that still
         // exists, and a package renamed since the crash does not break the reopen.
         if let Err(e) = self.open_path(dir) {
-            self.save.marker.reopening_from = None;
-            let _ = std::fs::remove_file(&path);
+            self.save.marker.stale.clear();
+            park(&sessions, marker);
             self.status.error(format!("Couldn't reopen {label}: {e}"));
             return;
         }
         let from = at.as_ref().map_or(String::new(), |t| format!(" from {t}"));
-        let (takes, left) = self.adopt_loose_takes(std::mem::take(&mut marker.takes));
-        let mut takes = if takes.is_empty() {
-            String::new()
-        } else {
-            format!("; recovered {}", recovered_recordings(&takes))
-        };
-        if !left.is_empty() {
-            takes.push_str(&format!("; left alone: {}", left.join(", ")));
-        }
+        let takes =
+            (self.save.marker.takes_note.take()).map_or(String::new(), |n| format!("; {n}"));
         self.status.warn(format!(
             "Recovered {label}{from}; the last few seconds may be missing{takes}"
         ));
@@ -339,11 +348,14 @@ impl SlimphonicApp {
         });
     }
 
-    /// Once per frame, after everything drew: the reopened project survived its first frame,
-    /// so the crashed session's marker gives way to this process's own.
+    /// Once per frame, after everything drew: the opened song survived its first frame, so the
+    /// crashed sessions' markers whose takes it recovered give way to this process's own.
     pub(crate) fn session_marker_frame(&mut self) {
-        if let Some(old) = self.save.marker.reopening_from.take() {
-            let _ = std::fs::remove_file(old);
+        let old = std::mem::take(&mut self.save.marker.stale);
+        if !old.is_empty() {
+            for path in old {
+                let _ = std::fs::remove_file(path);
+            }
             self.sync_session_marker();
         }
     }
