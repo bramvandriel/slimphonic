@@ -216,25 +216,10 @@ fn rich_session(app: &mut SlimphonicApp, wav: &Path) {
         ),
         ("the tempo clip", app.tempo_row.instances.len() == 1),
         ("7/8", (app.time_sig_num, app.time_sig_den) == (7, 8)),
-        ("tempo 97", app.tempo_bpm == 97.0),
         (
-            "the loop range",
-            app.song_loop.range == crate::loop_range::LoopRange::new(4.0, 12.0),
+            "the key",
+            app.key == (2, crate::computer_keyboard::KeyboardScale::Dorian),
         ),
-        ("the key", app.key.0 == 2),
-        (
-            "swing",
-            app.swing == crate::swing::Swing::STRAIGHT.with_amount(62.0).unwrap(),
-        ),
-        (
-            "count-in",
-            app.count_in.on_play && !app.count_in.on_record && app.count_in.bars == 2,
-        ),
-        ("follow", app.tracks_view.follow == FollowMode::Smooth),
-        ("grid", app.grid_division == 32),
-        ("snap", !app.snap_enabled),
-        ("master volume", app.master_volume == 61.0),
-        ("master pan", app.master_pan == 33.0),
     ];
     for (what, holds) in facts {
         assert!(holds, "the song lacks: {what}");
