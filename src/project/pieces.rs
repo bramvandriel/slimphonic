@@ -128,19 +128,20 @@ pub fn save_as_refusal(dir: &Path, is_current: bool) -> Option<String> {
     })
 }
 
-/// The suffix of a package's working folder (`song_20261204.slimphonic-open/`), which sits beside
-/// the package file.
+/// The suffix of a package's working folder (`song.slimphonic_20261204.slimphonic-open/`), which
+/// sits beside the package file.
 pub const WORKING_SUFFIX: &str = ".slimphonic-open";
 
 /// The digits of a working folder's date, `YYYYMMDD`.
 const WORKING_DATE_LEN: usize = 8;
 
 /// The working folder of `package` for the day `date` (local clock): beside the package, named
-/// by the package's shown name.
+/// by the package's whole file name, so `package_of_working` reads the package back in whatever
+/// case its suffix was spelled.
 pub fn working_folder_of(package: &Path, date: (i32, u32, u32)) -> PathBuf {
     let name = format!(
         "{}_{:04}{:02}{:02}{WORKING_SUFFIX}",
-        shown_folder_name(package),
+        package.file_name().unwrap_or_default().to_string_lossy(),
         date.0,
         date.1,
         date.2
@@ -154,15 +155,21 @@ pub fn today() -> (i32, u32, u32) {
         .map_or((1970, 1, 1), |t| (t.year, t.month, t.day))
 }
 
-/// The package a working folder (`<name>_<8 digits>.slimphonic-open`) belongs to, by its name.
+/// The package a working folder (`<package file name>_<8 digits>.slimphonic-open`) belongs to,
+/// by its name.
 pub fn package_of_working(dir: &Path) -> Option<PathBuf> {
     let name = dir.file_name()?.to_str()?;
     let stem = name.strip_suffix(WORKING_SUFFIX)?;
     let at = stem.len().checked_sub(WORKING_DATE_LEN + 1)?;
     let (name, date) = stem.split_at_checked(at)?;
     let date = date.strip_prefix('_')?;
-    (!name.is_empty() && date.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| dir.with_file_name(format!("{name}{PROJECT_SUFFIX}")))
+    (is_package_name(name) && date.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| dir.with_file_name(name))
+}
+
+/// Whether `name` is a package's file name: some spelling of `*.slimphonic`.
+fn is_package_name(name: &str) -> bool {
+    name.to_lowercase().ends_with(PROJECT_SUFFIX)
 }
 
 /// Why Save As may not make the package `package` with working folder `working`, decided before
@@ -214,7 +221,7 @@ pub fn is_package_file(path: &Path) -> bool {
     path.is_file()
         && path
             .file_name()
-            .is_some_and(|n| n.to_string_lossy().to_lowercase().ends_with(PROJECT_SUFFIX))
+            .is_some_and(|n| is_package_name(&n.to_string_lossy()))
 }
 
 /// What the Open picker, the Recent list and a drop accept: a song folder or a package file.

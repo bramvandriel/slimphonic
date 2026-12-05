@@ -6,7 +6,7 @@
 
 use super::{
     ancestors, check_invariants, children_of, close_over_subtrees, find, link_allows, link_under,
-    subtree, HierarchyNode,
+    parent_in, subtree, HierarchyNode,
 };
 use crate::parameters::ParameterId;
 use crate::TrackKind;
@@ -114,7 +114,7 @@ pub(crate) fn drop_slot_at<T: HierarchyNode>(
     let first_child = children_of(nodes, row).first().copied();
     let slot = if upper {
         DropSlot::At {
-            parent: node.parent_id(),
+            parent: parent_in(nodes, node).map(|p| p.node_id()),
             before: Some(row),
         }
     } else if !lower {
@@ -129,7 +129,8 @@ pub(crate) fn drop_slot_at<T: HierarchyNode>(
         DropSlot::At {
             parent: next
                 .and_then(|n| find(nodes, n))
-                .and_then(|n| n.parent_id()),
+                .and_then(|n| parent_in(nodes, n))
+                .map(|p| p.node_id()),
             before: next,
         }
     };
@@ -382,7 +383,7 @@ pub(crate) fn group_refusal<T: HierarchyNode>(nodes: &[T], ids: &[u64]) -> Optio
             Some(Refusal::IsAGroup { track: id })
         } else if !node.node_kind().is_target() {
             Some(Refusal::NotGroupable { track: id })
-        } else if node.parent_id().is_some() {
+        } else if parent_in(nodes, node).is_some() {
             Some(Refusal::HasParent { track: id })
         } else {
             None

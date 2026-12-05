@@ -1596,6 +1596,15 @@ impl SlimphonicApp {
             clip.mode = mode;
             self.automation_library.push(clip);
         }
+        // A clip the load refused (a missing `.mid`, a refused path, an unknown domain) is not
+        // the session's: its file stays as it is, and a save neither rewrites nor tombstones it.
+        let loaded: std::collections::HashSet<u64> = (self.midi_library.iter().map(|c| c.id))
+            .chain(self.sample_library.iter().map(|c| c.id))
+            .chain(self.automation_library.iter().map(|c| c.id))
+            .collect();
+        (self.save.autosave.live).retain(
+            |name| !matches!(name, project::pieces::PieceName::Clip(id) if !loaded.contains(id)),
+        );
 
         // Every cross-reference names a track by its saved id, which the track keeps. Another
         // track in the file that claimed it first leaves this one a new id; `track_ids` maps
@@ -2102,14 +2111,15 @@ impl SlimphonicApp {
             ));
         }
 
-        // The hierarchy, now that every track exists; a broken one (a
-        // hand-edited file) is reported and repaired, never kept.
+        // The hierarchy, now that every track exists. A parent that is not in the song stays
+        // stored (the track shows at the top level until it arrives; `track_hierarchy`).
         for (idx, parent, linked) in pending_hierarchy {
             let resolve = |saved: Option<u64>| saved.map(|id| track_ids.get(&id).copied());
-            let (parent, linked) = (resolve(parent), resolve(linked));
-            if parent == Some(None) {
+            let linked = resolve(linked);
+            let parent = parent.map(|id| (id, track_ids.get(&id).copied()));
+            if matches!(parent, Some((_, None))) {
                 warnings.push(format!(
-                    "track {}: its parent track doesn't exist; moved to the top level",
+                    "track {}: its parent track isn't in the song; it shows at the top level until it arrives",
                     idx + 1
                 ));
             }
@@ -2120,7 +2130,7 @@ impl SlimphonicApp {
                 ));
             }
             let track = &mut self.tracks[idx];
-            track.parent_id = parent.flatten();
+            track.parent_id = parent.map(|(saved, mapped)| mapped.unwrap_or(saved));
             track.linked_to = linked.flatten();
         }
         self.resolve_hardware_ropes(&pending_ropes, &track_ids, &mut warnings);

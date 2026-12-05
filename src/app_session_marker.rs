@@ -390,7 +390,8 @@ impl SlimphonicApp {
         }
         let at = crate::project::pieces::last_saved(&dir).and_then(clock_label);
         self.save.marker.reopening_from = Some(path.clone());
-        if let Err(e) = self.open_path(dir) {
+        // A package song reopens through its package, which continues in the working folder.
+        if let Err(e) = self.open_path(marker.package.clone().unwrap_or(dir)) {
             self.save.marker.reopening_from = None;
             let _ = std::fs::remove_file(&path);
             self.status.error(format!("Couldn't reopen {label}: {e}"));

@@ -748,21 +748,28 @@ fn a_working_folder_is_named_by_its_package_and_maps_back_to_it() {
     let working = working_folder_of(package, (2026, 12, 4));
     assert_eq!(
         working,
-        std::path::Path::new("/x/Night Drive_20261204.slimphonic-open")
+        std::path::Path::new("/x/Night Drive.slimphonic_20261204.slimphonic-open")
     );
     assert_eq!(package_of_working(&working).as_deref(), Some(package));
     // `song_v2_…` is not `song`'s, and a name without eight digits is no working folder.
-    let other = std::path::Path::new("/x/song_v2_20261204.slimphonic-open");
+    let other = std::path::Path::new("/x/song_v2.slimphonic_20261204.slimphonic-open");
     assert_eq!(
         package_of_working(other),
         Some(std::path::PathBuf::from("/x/song_v2.slimphonic"))
     );
+    // Whatever case the package's suffix is spelled in comes back as it was.
+    let loud = working_folder_of(std::path::Path::new("/x/Song.SLIMPHONIC"), (2026, 12, 4));
+    assert_eq!(
+        package_of_working(&loud),
+        Some(std::path::PathBuf::from("/x/Song.SLIMPHONIC"))
+    );
     for name in [
         "song.slimphonic-open",
-        "song_2026120.slimphonic-open",
+        "song.slimphonic_2026120.slimphonic-open",
         "_20261204.slimphonic-open",
-        "song_2026120a.slimphonic-open",
-        "song_20261204",
+        "song.slimphonic_2026120a.slimphonic-open",
+        "song_20261204.slimphonic-open",
+        "song.slimphonic_20261204",
     ] {
         assert_eq!(
             package_of_working(std::path::Path::new(name)),

@@ -169,7 +169,6 @@ pub(crate) struct ResolvedSlot {
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct ResolvedTrack {
     pub(crate) id: u64,
-    pub(crate) parent: Pick,
     /// The edges in effect in stored order.
     pub(crate) routes: Vec<RouteEdge>,
     pub(crate) slots: Vec<ResolvedSlot>,
@@ -308,7 +307,6 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
     }
 
     // Parents: missing, refusing, then loops.
-    let mut parents: Vec<Option<u64>> = vec![None; model.tracks.len()];
     let mut parent_edges: Vec<Edge> = Vec::new();
     for &i in &order {
         let t = &model.tracks[i];
@@ -327,13 +325,10 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
             ),
             Some(_) => {
                 parent_edges.push(Edge::new(t.id, p, Slot::Parent(i)));
-                parents[i] = Some(p);
             }
         }
     }
     for e in cut_cycles(&parent_edges) {
-        let Slot::Parent(i) = e.slot else { continue };
-        parents[i] = None;
         unresolved.push(Unresolved {
             owner: RouteTarget::Track(e.from),
             what: Reference::Parent,
@@ -452,11 +447,6 @@ pub(crate) fn resolve(model: &Model) -> Resolved {
         }
         tracks.push(ResolvedTrack {
             id: t.id,
-            parent: match (t.parent_id, parents[i]) {
-                (None, _) => Pick::None,
-                (Some(_), Some(p)) => Pick::Is(p),
-                (Some(_), None) => Pick::Unresolved,
-            },
             routes,
             slots: Vec::new(),
         });

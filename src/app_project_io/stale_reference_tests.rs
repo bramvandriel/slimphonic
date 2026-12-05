@@ -1,5 +1,5 @@
 use super::*;
-use crate::{InstrumentKind, RouteEdge, RouteTarget};
+use crate::{track_hierarchy, InstrumentKind, RouteEdge, RouteTarget};
 use eframe::egui;
 
 fn temp_project_dir(name: &str) -> std::path::PathBuf {
@@ -738,5 +738,180 @@ fn deleting_a_library_clip_still_removes_its_placements() {
         assert!(app.tracks[0].midi_instances.is_empty());
         app.undo();
         assert_eq!(app.tracks[0].midi_instances.len(), 1, "one undo step");
+    });
+}
+
+/// Rewrites a clip piece through `edit` (given the clip's body); the healthy text.
+fn change_clip(p: &Placed, id: u64, edit: impl FnOnce(&mut serde_json::Value)) -> String {
+    let text = std::fs::read_to_string(clip_piece(p, id)).unwrap();
+    let mut piece: serde_json::Value = serde_json::from_str(&text).unwrap();
+    edit(&mut piece["piece"]["body"]);
+    std::fs::write(clip_piece(p, id), piece.to_string()).unwrap();
+    text
+}
+
+/// The clip's piece is still the file the save wrote, and a save of the reopened song leaves it
+/// that way (neither rewritten nor turned into a tombstone).
+fn assert_survives_a_save(p: &Placed, id: u64) {
+    let before = std::fs::read(clip_piece(p, id)).unwrap();
+    let mut app = open(&p.rig);
+    app.save_project(crate::app_state::SaveTier::Manual)
+        .expect("save");
+    assert_eq!(std::fs::read(clip_piece(p, id)).unwrap(), before);
+}
+
+#[test]
+fn a_midi_clip_whose_file_is_missing_survives_the_next_save_on_disk() {
+    crate::settings::with_temp_config_home(|| {
+        let (placed, _) = placed("midi_missing_kept");
+        let notes = placed
+            .rig
+            .join(project::pieces::clip_notes_file(placed.clips[0]));
+        std::fs::rename(&notes, placed.rig.join("away.mid")).unwrap();
+        assert_survives_a_save(&placed, placed.clips[0]);
+    });
+}
+
+#[test]
+fn a_midi_clip_whose_file_is_missing_and_plays_again_once_the_file_is_back() {
+    crate::settings::with_temp_config_home(|| {
+        let (placed, _) = placed("midi_missing_back");
+        let notes = placed
+            .rig
+            .join(project::pieces::clip_notes_file(placed.clips[0]));
+        std::fs::rename(&notes, placed.rig.join("away.mid")).unwrap();
+        assert_eq!(engine_gets(&open(&placed.rig)).0, 0);
+        assert_survives_a_save(&placed, placed.clips[0]);
+        std::fs::rename(placed.rig.join("away.mid"), &notes).unwrap();
+        let back = open(&placed.rig);
+        assert_eq!(instance_counts(&back)[0], 1);
+        assert_eq!(
+            engine_gets(&back).0,
+            1,
+            "the clip and its placement are there"
+        );
+    });
+}
+
+#[test]
+fn a_sample_clip_whose_path_is_refused_survives_the_next_save_on_disk() {
+    crate::settings::with_temp_config_home(|| {
+        let (placed, _) = placed("sample_refused_kept");
+        change_clip(&placed, placed.clips[1], |c| {
+            c["path"] = "../outside.wav".into()
+        });
+        assert_survives_a_save(&placed, placed.clips[1]);
+    });
+}
+
+#[test]
+fn a_sample_clip_whose_path_is_refused_and_plays_again_once_the_path_is_right() {
+    crate::settings::with_temp_config_home(|| {
+        let (placed, _) = placed("sample_refused_back");
+        let healthy = change_clip(&placed, placed.clips[1], |c| c["path"] = "../x.wav".into());
+        assert_eq!(engine_gets(&open(&placed.rig)).1, 0);
+        assert_survives_a_save(&placed, placed.clips[1]);
+        std::fs::write(clip_piece(&placed, placed.clips[1]), healthy).unwrap();
+        let back = open(&placed.rig);
+        assert_eq!(instance_counts(&back)[1], 1);
+        assert_eq!(
+            engine_gets(&back).1,
+            1,
+            "the clip and its placement are there"
+        );
+    });
+}
+
+#[test]
+fn an_automation_clip_of_an_unknown_domain_survives_the_next_save_on_disk() {
+    crate::settings::with_temp_config_home(|| {
+        let (placed, _) = placed("domain_unknown");
+        let healthy = change_clip(&placed, placed.clips[2], |c| c["domain"] = "bogus".into());
+        assert_survives_a_save(&placed, placed.clips[2]);
+        std::fs::write(clip_piece(&placed, placed.clips[2]), healthy).unwrap();
+        let back = open(&placed.rig);
+        assert!(back.routing_view().waiting_clips().is_empty());
+        assert_eq!(back.automation_library.len(), 1, "the clip is back");
+    });
+}
+
+/// A saved song with a track `child` in a Group, and a second Group beside it; the ids in the
+/// order child, first group, second group. The first Group's Lane piece is then cut in half
+/// (the Group "has not arrived"); the healthy text.
+fn child_whose_group_is_missing(rig: &test_tmp::TestDir) -> ([u64; 3], String) {
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let child = app.add_empty_instrument_track();
+    let child = app.tracks[child].id;
+    let group = app.group_tracks(&[child]).expect("grouped");
+    let other = app.add_group_track();
+    let other = app.tracks[other].id;
+    app.save_project_as(rig.to_path_buf(), None).expect("save");
+    let healthy = damage_lane(rig, group);
+    ([child, group, other], healthy)
+}
+
+/// The parent a track's pieces store, read from the song folder.
+fn stored_parent(rig: &test_tmp::TestDir, id: u64) -> Option<u64> {
+    let text = std::fs::read_to_string(rig.join(project::pieces::lane_file(id))).unwrap();
+    let text: String = text.split_whitespace().collect();
+    let at = text.find("\"parent_id\":")? + "\"parent_id\":".len();
+    text[at..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .and_then(|n| n.parse().ok())
+}
+
+#[test]
+fn a_track_whose_group_is_missing_keeps_its_parent_through_a_save() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = test_tmp::TestDir::new("parent_kept");
+        let ([child, group, _], _) = child_whose_group_is_missing(&rig);
+        assert_eq!(stored_parent(&rig, child), Some(group));
+        let mut app = open(&rig);
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
+        assert_eq!(stored_parent(&rig, child), Some(group));
+    });
+}
+
+#[test]
+fn a_track_whose_group_is_missing_shows_top_level_meanwhile() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = test_tmp::TestDir::new("parent_top_level");
+        let ([child, group, _], _) = child_whose_group_is_missing(&rig);
+        let app = open(&rig);
+        assert_eq!(track_hierarchy::depth(&app.tracks, child), 0);
+        assert!(track_hierarchy::preorder(&app.tracks).contains(&child));
+        assert_eq!(track_hierarchy::check_invariants(&app.tracks), Ok(()));
+        let child = app.tracks.iter().find(|t| t.id == child).unwrap();
+        assert_eq!(child.parent_id, Some(group), "stored for the next save");
+    });
+}
+
+#[test]
+fn a_track_whose_group_is_missing_rejoins_the_group_when_it_arrives() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = test_tmp::TestDir::new("parent_arrives");
+        let ([child, group, _], healthy) = child_whose_group_is_missing(&rig);
+        open(&rig)
+            .save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
+        std::fs::write(rig.join(project::pieces::lane_file(group)), healthy).unwrap();
+        let app = open(&rig);
+        assert_eq!(track_hierarchy::depth(&app.tracks, child), 1);
+        assert_eq!(track_hierarchy::children_of(&app.tracks, group), [child]);
+    });
+}
+
+#[test]
+fn a_track_whose_group_is_missing_dragging_it_into_another_group_replaces_the_stored_parent() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = test_tmp::TestDir::new("parent_replaced");
+        let ([child, _, other], _) = child_whose_group_is_missing(&rig);
+        let mut app = open(&rig);
+        assert!(app.drop_tracks(child, track_hierarchy::DropSlot::Into(other)));
+        app.save_project(crate::app_state::SaveTier::Manual)
+            .expect("save");
+        assert_eq!(stored_parent(&rig, child), Some(other));
     });
 }

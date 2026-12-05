@@ -276,7 +276,7 @@ fn a_failed_save_as_package_rolls_back_to_the_previous_home() {
         let baseline = app.save.kept_baseline();
         // The working folder's name fits the disk's 255-byte limit; the package's temporary
         // file (the name plus a suffix) does not: the first step succeeds, the pack fails.
-        let package = place.package(&"s".repeat(220));
+        let package = place.package(&"s".repeat(219));
         let result = app.save_project_as_package(package.clone(), None);
         let Err(message) = result else {
             return; // a disk with longer names
@@ -395,7 +395,7 @@ fn save_as_package_refuses_a_folder_or_a_package_of_that_name() {
         );
         assert_eq!(std::fs::read(&file).unwrap(), b"zip?");
 
-        std::fs::create_dir(place.0.join("Work_20200101.slimphonic-open")).unwrap();
+        std::fs::create_dir(place.0.join("Work.slimphonic_20200101.slimphonic-open")).unwrap();
         let refused = app
             .save_project_as_package(place.package("Work"), None)
             .unwrap_err();
@@ -759,6 +759,35 @@ fn a_leftover_with_the_same_serial_is_continued_and_marked_changed() {
 }
 
 #[test]
+fn a_package_with_an_upper_case_suffix_reopens_its_leftover_working_folder() {
+    crate::settings::with_temp_config_home(|| {
+        let place = Place::new("upper_case");
+        let package = place.0.join("Song.SLIMPHONIC");
+        let mut app = unsaved_song();
+        app.save_project_as_package(package.clone(), None)
+            .expect("save");
+        app.release_working_folder();
+        let mut app = fresh_app();
+        app.open_path(package.clone()).unwrap();
+        let (working, tracks) = (working_of(&app), app.tracks.len());
+        edit(&mut app);
+        app.save_project(SaveTier::Full).expect("an autosave");
+        crash(app);
+
+        let mut again = fresh_app();
+        again.open_path(package.clone()).expect("continue");
+        assert_eq!(again.save.home.package(), Some(package.as_path()));
+        assert_eq!(working_of(&again), working);
+        assert_eq!(again.tracks.len(), tracks + 1, "what the session autosaved");
+        // Opening the working folder itself finds the package too.
+        assert!(matches!(
+            open_target(&working),
+            OpenPlan::Package(found) if found == package
+        ));
+    });
+}
+
+#[test]
 fn a_leftover_of_a_replaced_package_is_refused_and_nothing_is_touched() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("replaced");
@@ -988,13 +1017,17 @@ fn a_partial_unpack_is_cleaned_at_the_next_open() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("partial");
         let (package, _) = package_at_rest(&place, "Song");
-        let ours = place.0.join("Song_20250101.slimphonic-open.partial");
+        let ours = place
+            .0
+            .join("Song.slimphonic_20250101.slimphonic-open.partial");
         let todays = pieces::working_folder_of(&package, pieces::today());
         let todays_partial = place.0.join(format!(
             "{}.partial",
             todays.file_name().unwrap().to_string_lossy()
         ));
-        let others = place.0.join("Other_20250101.slimphonic-open.partial");
+        let others = place
+            .0
+            .join("Other.slimphonic_20250101.slimphonic-open.partial");
         for dir in [&ours, &todays_partial, &others] {
             std::fs::create_dir_all(dir.join("samples")).unwrap();
             std::fs::write(dir.join("song.json"), b"half").unwrap();
@@ -1208,7 +1241,7 @@ fn a_failed_save_as_package_leaves_the_session_marker_as_it_was() {
         assert_eq!(before.2.len(), 1);
 
         // The first step succeeds, the pack fails (a name the disk cannot hold twice).
-        let package = place.package(&"s".repeat(220));
+        let package = place.package(&"s".repeat(219));
         let Err(_) = app.save_project_as_package(package, None) else {
             return; // a disk with longer names
         };

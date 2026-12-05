@@ -62,8 +62,6 @@ pub(crate) fn link_under<T: HierarchyNode>(nodes: &[T], parent: Option<u64>) -> 
 /// A broken hierarchy invariant, naming the first track found breaking it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Violation {
-    /// `parent_id` names a track that isn't in the list.
-    MissingParent { child: u64, parent: u64 },
     /// Following `parent_id` from `track` comes back to it.
     ParentCycle { track: u64 },
     /// The parent's kind doesn't take a child of this kind (invariant 2:
@@ -83,6 +81,13 @@ pub(crate) enum Violation {
 
 fn find<T: HierarchyNode>(nodes: &[T], id: u64) -> Option<&T> {
     nodes.iter().find(|n| n.node_id() == id)
+}
+
+/// `node`'s parent when that track is in the list. A parent the song lacks (a Group that has not
+/// arrived) leaves the track at the top level while `parent_id` keeps it for the next save, so
+/// every reader of the hierarchy asks this, never the raw `parent_id`.
+pub(crate) fn parent_in<'a, T: HierarchyNode>(nodes: &'a [T], node: &T) -> Option<&'a T> {
+    node.parent_id().and_then(|p| find(nodes, p))
 }
 
 /// Whether `parent` holds `child` as its child #`index` of `nodes`: its kind accepts the
@@ -279,18 +284,13 @@ pub(crate) fn movable_block<T: HierarchyNode>(nodes: &[T], ids: &[u64]) -> Vec<u
 pub(crate) fn check_invariants<T: HierarchyNode>(nodes: &[T]) -> Result<(), Violation> {
     for node in nodes {
         let id = node.node_id();
-        let Some(parent_id) = node.parent_id() else {
+        let Some(parent) = parent_in(nodes, node) else {
             if node.linked_to().is_some() {
                 return Err(Violation::BadLink { track: id });
             }
             continue;
         };
-        let Some(parent) = find(nodes, parent_id) else {
-            return Err(Violation::MissingParent {
-                child: id,
-                parent: parent_id,
-            });
-        };
+        let parent_id = parent.node_id();
         if parent_id == id || ancestors(nodes, parent_id).contains(&id) {
             return Err(Violation::ParentCycle { track: id });
         }
@@ -312,7 +312,7 @@ pub(crate) fn check_invariants<T: HierarchyNode>(nodes: &[T]) -> Result<(), Viol
     // Contiguity: a child's row is right below its parent or below an
     // earlier member of the parent's subtree.
     for (i, node) in nodes.iter().enumerate() {
-        let Some(parent) = node.parent_id() else {
+        let Some(parent) = parent_in(nodes, node).map(|p| p.node_id()) else {
             continue;
         };
         let above_ok = i > 0 && {
@@ -373,18 +373,16 @@ pub(crate) fn repair<T: HierarchyNodeMut>(
     let mut report = Vec::new();
     for i in 0..nodes.len() {
         let id = nodes[i].node_id();
-        let Some(parent_id) = nodes[i].parent_id() else {
+        let Some(parent) = parent_in(nodes, &nodes[i]) else {
             continue;
         };
-        let problem = match find(nodes, parent_id) {
-            None => Some("its parent track no longer exists"),
-            Some(_) if parent_id == id || ancestors(nodes, parent_id).contains(&id) => {
-                Some("its parent chain loops back to itself")
-            }
-            Some(parent) if !holds_child(nodes, parent, &nodes[i]) => {
-                Some("its parent can't hold this kind of track")
-            }
-            Some(_) => None,
+        let parent_id = parent.node_id();
+        let problem = if parent_id == id || ancestors(nodes, parent_id).contains(&id) {
+            Some("its parent chain loops back to itself")
+        } else if !holds_child(nodes, parent, &nodes[i]) {
+            Some("its parent can't hold this kind of track")
+        } else {
+            None
         };
         if let Some(problem) = problem {
             report.push(format!(
@@ -829,10 +827,8 @@ pub(crate) mod tests {
         nodes[1].linked = Some(99);
         assert_eq!(
             check_invariants(&nodes),
-            Err(Violation::MissingParent {
-                child: 2,
-                parent: 99
-            })
+            Err(Violation::BadLink { track: 2 }),
+            "a parent that is not in the list leaves the track top level, and top level takes no link"
         );
 
         let mut nodes = sample_tree();
@@ -903,7 +899,7 @@ pub(crate) mod tests {
             top(1, TrackKind::Instrument), //
             Node {
                 parent: Some(42),
-                ..top(4, TrackKind::Bus) // missing parent
+                ..top(4, TrackKind::Bus) // missing parent: stays stored, top level meanwhile
             },
             Node {
                 parent: Some(1),
@@ -917,11 +913,11 @@ pub(crate) mod tests {
             },
         ];
         let report = repair(&mut broken, |n| n.id.to_string());
-        assert!(report.len() >= 4, "{report:?}");
+        assert!(report.len() >= 3, "{report:?}");
         assert_eq!(check_invariants(&broken), Ok(()));
         assert_eq!(ids(&broken), vec![1, 3, 5, 4, 6]);
         assert_eq!(broken[2].targets, vec![on(1)]);
-        assert_eq!(broken[3].parent, None);
+        assert_eq!(broken[3].parent, Some(42));
     }
 
     #[test]

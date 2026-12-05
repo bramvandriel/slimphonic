@@ -102,6 +102,37 @@ fn a_stale_marker_reopens_its_project() {
 }
 
 #[test]
+fn crash_recovery_of_a_package_song_opens_the_package_and_the_next_save_repacks_it() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("package");
+        let package = rig.0.join("Song.SLIMPHONIC");
+        let mut app = new_app();
+        app.save_project_as_package(package.clone(), None)
+            .expect("package");
+        let tracks = app.tracks.len();
+        app.add_track(crate::InstrumentKind::Bus);
+        app.save_project(SaveTier::Full).expect("an autosave");
+        let working = app.save.home.dir().to_path_buf();
+        app.remove_session_marker();
+        drop(app);
+        let packed = std::fs::read(&package).unwrap();
+        let mut crashed = dead(&working, Stage::Open);
+        crashed.package = Some(package.clone());
+        crashed.write(&sessions()).unwrap();
+
+        let mut app = new_app();
+        assert_eq!(app.save.home.package(), Some(package.as_path()));
+        assert_eq!(
+            app.tracks.len(),
+            tracks + 1,
+            "the working folder's autosave"
+        );
+        app.save_project(SaveTier::Manual).expect("save");
+        assert_ne!(std::fs::read(&package).unwrap(), packed, "packed again");
+    });
+}
+
+#[test]
 fn a_live_marker_is_left_alone() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("live");

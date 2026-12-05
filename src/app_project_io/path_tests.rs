@@ -131,11 +131,16 @@ fn a_refused_path_is_not_written_back_and_the_next_open_is_clean() {
     for tier in [SaveTier::Model, SaveTier::Manual] {
         app.save_project(tier).expect("save");
         let text = crate::project::read_text(&dir.0);
-        for bad in ["x.wav", "y.wav", "z.clapstate", "\"path\": \"\""] {
+        // The refused library clip's own piece is left as it was (it is not the session's).
+        assert!(text.contains("x.wav"), "{tier:?} kept the refused clip");
+        for bad in ["y.wav", "z.clapstate", "\"path\": \"\""] {
             assert!(!text.contains(bad), "{tier:?} wrote {bad}");
         }
         let mut again = SlimphonicApp::new(egui::Context::default(), None, None);
         again.open_project(dir.0.clone()).expect("reopens");
-        assert!(!status(&again).contains(REFUSED), "{}", status(&again));
+        // Only the kept clip is refused again: the track's own paths were dropped.
+        let shown = status(&again);
+        assert_eq!(shown.matches(REFUSED).count(), 1, "{shown}");
+        assert!(shown.contains("../../x.wav"), "{shown}");
     }
 }

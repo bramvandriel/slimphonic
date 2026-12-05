@@ -1774,7 +1774,10 @@ A track exists when both its `sound.json` and `lane.json` do. Deleting a track o
 cannot be told from one that has not arrived. Only a piece the session had joined into the song
 (`AutosaveState::live`: filled by the open, by every save, emptied by `forget_disk`/`forget_files`)
 is tombstoned when it leaves; a piece that never joined (damaged, half arrived) is never
-touched. Every file is written atomically and the Song piece last, so a torn save still opens; a clip's `.mid` whose hash differs from its piece's manifest gives one warning at the next open (no interrupted-save marker). A version that finds a file a live piece's manifest names missing keeps itself and says so in the Status bar. Clean Up and the version scans skip tombstoned pieces. A folder holding only an old `project.json` is
+touched. A clip the load refuses (its `.mid` missing, its sample path refused, an unknown
+automation domain or mode) leaves `live` at the end of the library load, so its file stays as it is
+on disk, neither rewritten nor tombstoned, and its placements wait (below); the clip comes back
+when the cause is gone. Every file is written atomically and the Song piece last, so a torn save still opens; a clip's `.mid` whose hash differs from its piece's manifest gives one warning at the next open (no interrupted-save marker). A version that finds a file a live piece's manifest names missing keeps itself and says so in the Status bar. Clean Up and the version scans skip tombstoned pieces. A folder holding only an old `project.json` is
 refused ("made by an older Slimphonic: this version cannot read it") and left untouched (the Open picker and Recent list accept such a folder, `pieces::looks_like_a_song`, so the message shows). The
 project id (`SaveState::project_id`) is kept by Save and new for a Save As into another folder.
 A project folder is named `<song>.slimphonic`: the naming rule lives beside `is_project_dir`
@@ -1839,7 +1842,11 @@ sidechain sources, effect MIDI sources) names a track by id; an effect slot is s
 by its position in the chain. On load a track keeps its saved id unless
 this session already used it or another track in the file took it
 first (then it gets a fresh one and references follow through a map);
-a broken hierarchy is reported and repaired. A cable, sidechain pick or MIDI-source pick that
+a broken hierarchy is reported and repaired, except a parent that is not in the song: that
+`parent_id` stays on the track and is saved back untouched, the track shows at the top level
+(`track_hierarchy::parent_in`, the one predicate every reader asks) until the Group arrives, and
+dragging it into another group replaces the stored id. The resolver reports it as a waiting
+`Reference::Parent`. A cable, sidechain pick or MIDI-source pick that
 names a track the song does not have is kept as stored, saved back untouched and shown by the
 Mixer as not in effect ("waiting for ..." or "removed" for a tombstoned track, `SongRead::removed`
 into `RoutingView`); a loop is cut only in the resolver, at the edge leaving the highest id; one
@@ -2116,7 +2123,7 @@ like the project's own, and a file whose bytes are unchanged is not rewritten
 |---|---|---|---|
 | `Unsaved(folder)` | the hidden folder | the same | `last_full` |
 | `Saved(folder)` | the user's folder | the same | `last_full` |
-| `Package { package, working }` | `working`, `<name>_<YYYYMMDD>.slimphonic-open/` beside the package | the package file | `last_packed` |
+| `Package { package, working }` | `working`, `<package file name>_<YYYYMMDD>.slimphonic-open/` beside the package | the package file | `last_packed` |
 
 A never-saved project has a hidden folder, `settings::unsaved_root()/<yyyymmdd-hhmmss>-<pid>`
 (`dirs::state_dir`, `slimphonic/unsaved`): chosen at start and by New, created by the first
@@ -2301,8 +2308,9 @@ live in memory only). Everything else is at most one quiet time (5 s) or one cap
 A song is saved as a **folder** (`<name>.slimphonic/`, an ordinary project folder: the suffix is
 only a name, never a load check) or as a **package**: one ordinary zip file `<name>.slimphonic`
 that any zip tool opens. The app never edits a package in place. It works in a **working folder**
-beside the package, `<name>_<YYYYMMDD>.slimphonic-open/` (`pieces::working_folder_of`, the day
-the folder was made; `pieces::package_of_working` reads a package back from the name), and packs
+beside the package, `<package file name>_<YYYYMMDD>.slimphonic-open/` (`pieces::working_folder_of`,
+the day the folder was made; `pieces::package_of_working` reads the package back from the name,
+whatever case its `.slimphonic` suffix was spelled in; crash recovery opens `marker.package`), and packs
 it on every user Save. The session's `ProjectHome` (`SaveState::home`, table in "The project
 home") says which: `Package { package, working }`; `dir()` is the working folder,
 `known_path()` the package, and the name shown anywhere (title, Recent, Status) is the package's
@@ -2387,7 +2395,7 @@ The leave question for a package with changes is `The package has changes that a
 
 `resolve` reads a view of the tracks (stored routes, parents, per-slot sidechain and MIDI picks, the removed ids) and returns what is in effect plus every stored reference that is not, with a `Why`: waiting for a track that has not arrived, removed, cut to break a loop, or refused by the kinds. It never changes the song, so a waiting reference stays stored.
 A loop of any length in routes plus sidechain taps, and separately in parents, is cut at the edge leaving the highest track id, the same whatever the track order.
-Nothing calls it yet; unit B6a2 makes load, the engine publisher, the Mixer, Export, Freeze and Bake read it.
+The routing view (`routing.rs`) calls it; it also reports the parents that wait, which `track_hierarchy` reads as top level.
 
 ## Slim Meter Bridge: Follow and "Add reference track"
 
