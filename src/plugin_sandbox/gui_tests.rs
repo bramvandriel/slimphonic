@@ -404,26 +404,11 @@ fn a_sandboxed_plugin_marking_dirty_during_a_host_state_load_leaves_the_project_
     });
 }
 
-/// A folder of the test's own, removed when it ends.
-struct TempDir(TestDir);
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        Self(TestDir::new(&format!("slimphonic_sandbox_drop_{name}")))
-    }
-
-    fn file(&self, name: &str, content: &[u8]) -> std::path::PathBuf {
-        let path = self.0.join(name);
-        std::fs::write(&path, content).unwrap();
-        path
-    }
-}
-
 /// Loading a plugin in its child runs no preset-discovery provider; the first file dropped
 /// creates one for the declarations and one for the check, the second only the check.
 #[test]
 fn a_sandboxed_plugin_runs_no_discovery_provider_until_a_file_is_dropped() {
-    let dir = TempDir::new("lazy");
+    let dir = TestDir::new("lazy");
     let mut loaded = sandboxed_fake();
     let gui = loaded
         .native_gui
@@ -445,7 +430,7 @@ fn a_sandboxed_plugin_runs_no_discovery_provider_until_a_file_is_dropped() {
 #[test]
 fn a_file_handed_to_a_sandboxed_plugin_is_gated_and_loaded_in_the_child_and_its_answer_returns() {
     use crate::plugin_gui::FileLoad;
-    let dir = TempDir::new("gate");
+    let dir = TestDir::new("gate");
     let mut loaded = sandboxed_fake();
     assert!(loaded.facts.loads_files);
     let gui = loaded
@@ -484,7 +469,7 @@ fn a_vstpreset_handed_to_a_sandboxed_vst3_plugin_loads_in_the_child() {
     use crate::plugin_gui::FileLoad;
     use crate::vst3_host::fake_plugin::{COMPONENT_CID, ECHOING_NOTE_EFFECT};
     use crate::vst3_host::preset_file_tests::vstpreset;
-    let dir = TempDir::new("vstpreset");
+    let dir = TestDir::new("vstpreset");
     let source = PluginSource::Vst3 {
         so_path: ECHOING_NOTE_EFFECT.into(),
         class_id: COMPONENT_CID,
@@ -514,7 +499,7 @@ fn a_vstpreset_handed_to_a_sandboxed_vst3_plugin_loads_in_the_child() {
     assert_eq!(
         gui.load_file(&dir.file(
             "Mine.vstpreset",
-            &vstpreset(&class, &[(b"Comp", &[51, 204])])
+            vstpreset(&class, &[(b"Comp", &[51, 204])])
         )),
         FileLoad::Loaded
     );
@@ -523,7 +508,7 @@ fn a_vstpreset_handed_to_a_sandboxed_vst3_plugin_loads_in_the_child() {
     assert_eq!(
         gui.load_file(&dir.file(
             "Theirs.vstpreset",
-            &vstpreset(&"AB".repeat(16), &[(b"Comp", &[1])])
+            vstpreset(&"AB".repeat(16), &[(b"Comp", &[1])])
         )),
         FileLoad::NotOffered("it is a preset for another plugin".to_string())
     );

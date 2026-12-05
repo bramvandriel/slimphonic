@@ -27,6 +27,13 @@ impl TestDir {
     pub fn join(&self, name: impl AsRef<Path>) -> PathBuf {
         self.0.join(name)
     }
+
+    /// Writes `bytes` to `name` in the folder and returns the path.
+    pub fn file(&self, name: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> PathBuf {
+        let path = self.join(name);
+        std::fs::write(&path, bytes).expect("write the test file");
+        path
+    }
 }
 
 /// Every file under `dir` (relative path) with its bytes and modified time: two snapshots that

@@ -11,21 +11,6 @@ use super::*;
 use std::path::{Path, PathBuf};
 use test_tmp::TestDir;
 
-/// A folder of the test's own, removed when it ends.
-struct TempDir(TestDir);
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        Self(TestDir::new(&format!("slimphonic_preset_discovery_{name}")))
-    }
-
-    fn file(&self, name: &str, content: &[u8]) -> PathBuf {
-        let path = self.0.join(name);
-        std::fs::write(&path, content).unwrap();
-        path
-    }
-}
-
 fn types(declared: &[(Option<&str>, Option<&str>)]) -> Arc<FakeState> {
     let state = Arc::new(FakeState::default());
     *state.discovery.lock_ignore_poison() = Some(FakeDiscovery {
@@ -68,7 +53,7 @@ fn the_declared_file_types_are_read_and_the_provider_is_destroyed() {
 
 #[test]
 fn a_wildcard_type_matches_every_file_and_a_dot_is_dropped() {
-    let dir = TempDir::new("wildcard");
+    let dir = TestDir::new("wildcard");
     let state = types(&[(None, None), (Some("x"), Some(".h2p"))]);
     let list = declared(&state);
     assert_eq!(list[0].extension, "", "a null extension means every file");
@@ -111,7 +96,7 @@ fn an_overlong_string_is_cut_at_256_bytes_on_a_character_boundary() {
 
 #[test]
 fn a_file_for_this_plugin_gives_its_preset_and_one_for_another_does_not() {
-    let dir = TempDir::new("ids");
+    let dir = TestDir::new("ids");
     let state = fxp();
     assert_eq!(
         find(&state, &dir.file("a.fxp", FAKE_PRESET)),
@@ -130,7 +115,7 @@ fn a_file_for_this_plugin_gives_its_preset_and_one_for_another_does_not() {
 
 #[test]
 fn a_container_with_two_presets_gives_the_load_key_of_this_plugins() {
-    let dir = TempDir::new("container");
+    let dir = TestDir::new("container");
     let state = fxp();
     let found = find(&state, &dir.file("bank.fxp", CONTAINER_PRESET)).unwrap();
     assert_eq!(found.unwrap().load_key.as_deref(), Some("k2"));
@@ -138,7 +123,7 @@ fn a_container_with_two_presets_gives_the_load_key_of_this_plugins() {
 
 #[test]
 fn a_file_no_provider_declares_is_never_shown_to_a_provider() {
-    let dir = TempDir::new("undeclared");
+    let dir = TestDir::new("undeclared");
     let state = fxp();
     assert_eq!(find(&state, &dir.file("kit.sfz", FAKE_PRESET)), Ok(None));
     assert!(state.metadata_calls.lock_ignore_poison().is_empty());
@@ -189,11 +174,11 @@ fn sforzando_blind_offer_of_sfz_sf2_and_wav() {
         .next()
         .expect("Sforzando lists a plugin");
 
-    let dir = TempDir::new("sforzando_probe");
+    let dir = TestDir::new("sforzando_probe");
     let tone: Vec<f32> = (0..44_100)
         .map(|i| 0.5 * (i as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin())
         .collect();
-    let wav = dir.0.join("x.wav");
+    let wav = dir.join("x.wav");
     wav_writer::write_wav_f32(&wav, 1, 44_100, &tone).unwrap();
     let sfz = dir.file("probe.sfz", b"<region> sample=x.wav\n");
     let sf2 = find_sf2();

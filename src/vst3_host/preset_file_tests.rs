@@ -7,7 +7,6 @@ use super::preset_file::{parse, read_capped, read_preset_file};
 use super::*;
 use crate::plugin_gui::{FileLoad, NativeGui};
 use crate::plugin_source::SavedPluginState;
-use std::path::PathBuf;
 use test_tmp::TestDir;
 
 pub(super) const CLASS_HEX: &str = "00112233445566778899AABBCCDDEEFF";
@@ -204,35 +203,18 @@ fn a_class_id_that_is_not_hex_is_refused() {
     assert_eq!(refusal(&bytes), "its class id is not 32 hex digits");
 }
 
-/// A folder of the test's own, removed when it ends.
-struct TempDir(TestDir);
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        Self(TestDir::new(&format!("slimphonic_vstpreset_{name}")))
-    }
-
-    fn file(&self, name: &str, content: &[u8]) -> PathBuf {
-        let path = self.0.join(name);
-        std::fs::write(&path, content).unwrap();
-        path
-    }
-}
-
 #[test]
 fn a_file_is_read_from_disk_and_a_missing_one_gives_a_reason() {
-    let dir = TempDir::new("disk");
-    let path = dir.file("a.vstpreset", &vstpreset(CLASS_HEX, &[(b"Comp", b"c")]));
+    let dir = TestDir::new("disk");
+    let path = dir.file("a.vstpreset", vstpreset(CLASS_HEX, &[(b"Comp", b"c")]));
     assert_eq!(read_preset_file(&path).unwrap().state.component, b"c");
-    let reason = read_preset_file(&dir.0.join("none.vstpreset"))
-        .err()
-        .unwrap();
+    let reason = read_preset_file(&dir.join("none.vstpreset")).err().unwrap();
     assert!(reason.starts_with("it cannot be read"), "{reason}");
 }
 
 #[test]
 fn a_file_over_the_cap_is_refused_before_it_is_parsed() {
-    let dir = TempDir::new("cap");
+    let dir = TestDir::new("cap");
     let bytes = vstpreset(CLASS_HEX, &[(b"Comp", b"component")]);
     let path = dir.file("big.vstpreset", &bytes);
     let cap = bytes.len() as u64;
@@ -295,7 +277,7 @@ fn fake_gui(split: bool) -> (Arc<FakeState>, Box<Vst3Gui>) {
 
 #[test]
 fn a_preset_for_this_plugin_loads_its_component_and_controller_state() {
-    let dir = TempDir::new("loads");
+    let dir = TestDir::new("loads");
     for (split, hex) in [
         (false, own_class_hex()),
         (true, own_class_hex().to_ascii_lowercase()),
@@ -304,7 +286,7 @@ fn a_preset_for_this_plugin_loads_its_component_and_controller_state() {
         assert!(gui.loads_files());
         let path = dir.file(
             "Warm.vstpreset",
-            &vstpreset(&hex, &[(b"Comp", &[51, 204]), (b"Cont", &[9, 8, 7])]),
+            vstpreset(&hex, &[(b"Comp", &[51, 204]), (b"Cont", &[9, 8, 7])]),
         );
         let dirty = gui.readouts().state_dirty_epoch();
         assert_eq!(gui.load_file(&path), FileLoad::Loaded);
@@ -321,11 +303,11 @@ fn a_preset_for_this_plugin_loads_its_component_and_controller_state() {
 
 #[test]
 fn a_preset_for_another_plugin_or_another_kind_of_file_is_not_offered() {
-    let dir = TempDir::new("foreign");
+    let dir = TestDir::new("foreign");
     let (state, mut gui) = fake_gui(false);
     let other = dir.file(
         "Theirs.vstpreset",
-        &vstpreset(&"AB".repeat(16), &[(b"Comp", &[1, 2])]),
+        vstpreset(&"AB".repeat(16), &[(b"Comp", &[1, 2])]),
     );
     assert_eq!(
         gui.load_file(&other),
@@ -344,7 +326,7 @@ fn a_preset_for_another_plugin_or_another_kind_of_file_is_not_offered() {
 
 #[test]
 fn a_damaged_preset_is_refused_with_the_reader_s_reason_and_a_refusing_plugin_without() {
-    let dir = TempDir::new("damaged");
+    let dir = TestDir::new("damaged");
     let (state, mut gui) = fake_gui(false);
     let mut bytes = vstpreset(&own_class_hex(), &[(b"Comp", &[1, 2])]);
     bytes.truncate(60);
@@ -357,7 +339,7 @@ fn a_damaged_preset_is_refused_with_the_reader_s_reason_and_a_refusing_plugin_wi
     state.set_fail("component.setState");
     let good = dir.file(
         "Good.vstpreset",
-        &vstpreset(&own_class_hex(), &[(b"Comp", &[1, 2])]),
+        vstpreset(&own_class_hex(), &[(b"Comp", &[1, 2])]),
     );
     assert_eq!(gui.load_file(&good), FileLoad::Refused(None));
 }

@@ -625,11 +625,11 @@ fn recording_blocks_a_render() {
     let (mut engine, driver) = fake_engine();
     engine.set_take_flags(true, false);
     let dir = TestDir::new("recording");
-    assert!(engine
-        .begin_render(job(0.0, 1.0, TailMode::Cut, &dir))
-        .is_err());
+    let mut refused = job(0.0, 1.0, TailMode::Cut, &dir);
+    refused.temp_dir = dir.join("render");
+    assert!(engine.begin_render(refused).is_err());
     assert!(!engine.is_rendering());
-    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+    assert!(!dir.join("render").exists());
     assert!(driver.pump(BLOCK), "the device stream kept running");
 }
 
@@ -1377,7 +1377,6 @@ fn crop(
     sounds: &[(usize, f32)],
     denominator: u32,
 ) -> Result<Option<TrackRenderOutput>, String> {
-    std::fs::create_dir_all(dir.path()).unwrap();
     let stem = dir.path().join("stem.wav");
     write_stem(&stem, frames, sounds);
     crop_track_render(
@@ -1394,7 +1393,6 @@ fn a_crop_snaps_to_the_beat_lines_of_a_ramp_map() {
     let map = super::tempo_map_tests::ramp_map();
     let at = |beat: f64| super::tempo_map_tests::frame_of(&map, beat) as usize;
     let dir = TestDir::new("crop-ramp");
-    std::fs::create_dir_all(dir.path()).unwrap();
     let stem = dir.path().join("stem.wav");
     let first = at(5.0) + 100;
     write_stem(&stem, first + 50, &[(first, 0.5), (first + 49, 0.25)]);

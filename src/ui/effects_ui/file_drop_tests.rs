@@ -125,7 +125,7 @@ fn a_file_the_instrument_accepts_loads_through_preset_load_as_one_undo_step() {
         let state = fake(true);
         let mut app = instrument_app_with(state.clone(), crate::WrapperTab::Generic);
         let pushed = app.tracks[0].view.param_undo.pushed();
-        let dir = TempDir::new("accepts");
+        let dir = TestDir::new("accepts");
         let bright = dir.file("Bright.fxp", FAKE_PRESET);
         drop_on(&ctx, &mut app, &[&bright], draw_instruments);
         assert_eq!(
@@ -159,7 +159,7 @@ fn a_refused_file_says_so_in_the_plugin_s_words_and_changes_nothing() {
         let state = fake(true);
         let mut app = instrument_app_with(state.clone(), crate::WrapperTab::Generic);
         let pushed = app.tracks[0].view.param_undo.pushed();
-        let dir = TempDir::new("refused");
+        let dir = TestDir::new("refused");
         let bad = dir.file("Bad.fxp", FAKE_PRESET);
         // The provider names the file, the plugin itself declines it.
         *state.preset_extension.lock_ignore_poison() = Some("zzz");
@@ -194,7 +194,7 @@ fn a_refused_file_says_so_in_the_plugin_s_words_and_changes_nothing() {
 fn a_file_the_plugin_does_not_open_is_not_offered_to_it() {
     crate::settings::with_temp_config_home(|| {
         let ctx = window_ctx();
-        let dir = TempDir::new("not_offered");
+        let dir = TestDir::new("not_offered");
         let state = fake(true);
         let mut app = instrument_app_with(state.clone(), crate::WrapperTab::Generic);
         let pushed = app.tracks[0].view.param_undo.pushed();
@@ -290,7 +290,7 @@ fn an_effect_window_hands_a_dropped_file_to_its_plugin_with_undo() {
                 effect_app_with(state.clone(), crate::WrapperTab::Generic)
             };
             let slot = open_effect(&app);
-            let dir = TempDir::new("effect");
+            let dir = TestDir::new("effect");
             let wide = dir.file("Wide.fxp", FAKE_PRESET);
             drop_on(&ctx, &mut app, &[&wide], draw_effects);
             assert_eq!(
@@ -343,7 +343,7 @@ fn several_files_dropped_at_once_are_each_handled_in_order() {
         let ctx = window_ctx();
         let state = fake(true);
         let mut app = instrument_app_with(state.clone(), crate::WrapperTab::Generic);
-        let dir = TempDir::new("several");
+        let dir = TestDir::new("several");
         let (a, b, c) = (
             dir.file("A.fxp", FAKE_PRESET),
             dir.file("B.sfz", FAKE_PRESET),
@@ -407,15 +407,15 @@ fn a_vstpreset_dropped_on_a_vst3_effect_loads_with_one_undo_step() {
             Some(true)
         );
 
-        let dir = TempDir::new("vstpreset");
+        let dir = TestDir::new("vstpreset");
         let class = crate::plugin_key::vst3_class_id_hex(&COMPONENT_CID);
         let mine = dir.file(
             "Mine.vstpreset",
-            &vstpreset(&class, &[(b"Comp", &[51, 204])]),
+            vstpreset(&class, &[(b"Comp", &[51, 204])]),
         );
         let theirs = dir.file(
             "Theirs.vstpreset",
-            &vstpreset(&"AB".repeat(16), &[(b"Comp", &[1])]),
+            vstpreset(&"AB".repeat(16), &[(b"Comp", &[1])]),
         );
 
         drop_on(&ctx, &mut app, &[&mine], draw_effects);
@@ -511,7 +511,7 @@ fn the_generic_tab_offers_load_preset_file_only_to_a_third_party_plugin_that_loa
 fn a_file_chosen_in_load_preset_file_loads_through_the_drop_path_with_one_undo_step() {
     crate::settings::with_temp_config_home(|| {
         let ctx = window_ctx();
-        let dir = TempDir::new("chosen");
+        let dir = TestDir::new("chosen");
         let bright = dir.file("Bright.fxp", FAKE_PRESET);
         let kit = dir.file("Kit.sfz", FAKE_PRESET);
         let chosen = |file: &Path| WrapperBarOutcome {
@@ -571,23 +571,8 @@ fn a_file_chosen_in_load_preset_file_loads_through_the_drop_path_with_one_undo_s
     });
 }
 
-/// A folder of the test's own, removed when it ends.
-struct TempDir(TestDir);
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        Self(TestDir::new(&format!("slimphonic_file_drop_{name}")))
-    }
-
-    fn file(&self, name: &str, content: &[u8]) -> PathBuf {
-        let path = self.0.join(name);
-        std::fs::write(&path, content).unwrap();
-        path
-    }
-}
-
 /// A `.mid` in `dir` with two notes.
-fn midi_in(dir: &TempDir, name: &str) -> PathBuf {
+fn midi_in(dir: &TestDir, name: &str) -> PathBuf {
     let note = |note, start_beat| crate::midi_file::SmfNote {
         note,
         start_beat,
@@ -596,7 +581,7 @@ fn midi_in(dir: &TempDir, name: &str) -> PathBuf {
         release_velocity: 64,
         expressions: Vec::new(),
     };
-    let path = dir.0.join(name);
+    let path = dir.join(name);
     crate::midi_file::write_smf(&path, &[note(60, 0.0), note(64, 1.0)], None).expect("writes");
     path
 }
@@ -607,7 +592,7 @@ fn midi_in(dir: &TempDir, name: &str) -> PathBuf {
 fn a_midi_file_on_an_instrument_window_makes_a_clip_at_the_playhead() {
     crate::settings::with_temp_config_home(|| {
         let ctx = window_ctx();
-        let dir = TempDir::new("midi_clip");
+        let dir = TestDir::new("midi_clip");
         let mid = midi_in(&dir, "Riff.mid");
         let mut app = instrument_app_with(fake(true), crate::WrapperTab::Generic);
         app.playhead_beats = 4.0;
@@ -629,7 +614,7 @@ fn a_midi_file_on_an_instrument_window_makes_a_clip_at_the_playhead() {
 fn a_midi_file_on_an_effect_window_is_refused_and_changes_nothing() {
     crate::settings::with_temp_config_home(|| {
         let ctx = window_ctx();
-        let dir = TempDir::new("midi_effect");
+        let dir = TestDir::new("midi_effect");
         let mid = midi_in(&dir, "Riff.mid");
         let mut app = effect_app_with(fake(false), crate::WrapperTab::Generic);
         let steps = app.undo_mark();
@@ -666,10 +651,10 @@ fn a_triadic_preset_dropped_on_the_triadic_synth_loads_through_the_preset_bar() 
         let name = |ctx: &egui::Context| crate::ui::preset_ui::bar_snapshot(ctx).name().to_string();
         assert_eq!(name(&ctx), "");
 
-        let dir = TempDir::new("our_preset");
+        let dir = TestDir::new("our_preset");
         let factory = crate::presets::default_load_dir(crate::BUNDLED_TRIADIC_SYNTH_ID)
             .join("Warm Pad.triadic");
-        let dropped = dir.file("Dropped Pad.triadic", &std::fs::read(factory).unwrap());
+        let dropped = dir.file("Dropped Pad.triadic", std::fs::read(factory).unwrap());
         let controls = app.tracks[idx].slot.handle().unwrap().controls.clone();
         let values = |controls: &[effects::EffectControl]| {
             controls.iter().map(|c| c.value.get()).collect::<Vec<_>>()
@@ -713,7 +698,7 @@ fn a_triadic_preset_on_the_sampler_is_refused_and_audio_is_still_its_sample() {
         let idx = app.add_track(crate::InstrumentKind::Sampler);
         app.tracks[idx].view.show_editor = true;
         run_frames(&ctx, &mut app, &[vec![]], draw_instruments);
-        let dir = TempDir::new("sampler");
+        let dir = TestDir::new("sampler");
         let preset = dir.file("Lead.triadic", b"{}");
         drop_on(&ctx, &mut app, &[&preset], draw_instruments);
         let (severity, text) = notice(&app);
@@ -724,7 +709,7 @@ fn a_triadic_preset_on_the_sampler_is_refused_and_audio_is_still_its_sample() {
         );
 
         let tone: Vec<f32> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
-        let wav = dir.0.join("tone.wav");
+        let wav = dir.join("tone.wav");
         wav_writer::write_wav_f32(&wav, 1, 48_000, &tone).unwrap();
         drop_on(&ctx, &mut app, &[&wav], draw_instruments);
         let handle = app.tracks[idx].slot.handle().unwrap();
@@ -742,11 +727,11 @@ fn a_triadic_preset_on_the_sampler_is_refused_and_audio_is_still_its_sample() {
 fn a_kit_file_dropped_on_the_drum_kit_imports_the_kit() {
     crate::settings::with_temp_config_home(|| {
         let ctx = window_ctx();
-        let dir = TempDir::new("drum_kit");
+        let dir = TestDir::new("drum_kit");
         let tone: Vec<f32> = (0..480).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
-        wav_writer::write_wav_f32(&dir.0.join("k.wav"), 1, 48_000, &tone).unwrap();
+        wav_writer::write_wav_f32(&dir.join("k.wav"), 1, 48_000, &tone).unwrap();
         std::fs::write(
-            dir.0.join("Kit.sfz"),
+            dir.join("Kit.sfz"),
             "<region> group_label=Thud sample=k.wav key=40\n",
         )
         .unwrap();
@@ -758,7 +743,7 @@ fn a_kit_file_dropped_on_the_drum_kit_imports_the_kit() {
         );
         app.tracks[idx].view.show_editor = true;
         run_frames(&ctx, &mut app, &[vec![]], draw_instruments);
-        drop_on(&ctx, &mut app, &[&dir.0.join("Kit.sfz")], draw_instruments);
+        drop_on(&ctx, &mut app, &[&dir.join("Kit.sfz")], draw_instruments);
         let names = app.tracks[idx].track.note_names_cached();
         assert_eq!(
             names
