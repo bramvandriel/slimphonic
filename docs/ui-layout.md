@@ -1339,30 +1339,34 @@ saved), all open at first, top to bottom: Channels, Tonal balance, then Stereo a
 (`channels_pane.rs`): a pair of vertical peak meters (left, right,
 `widgets::level_bar` over -60 to 0 dBFS, green below -12, yellow to -3, red above, the hold line as its tick) per
 track cabled to the Bridge's owner (on Master every track cabled to it, Buses, Groups and references through their
-computed edge included), in Mixer order, each name in its track colour under its bars, then the owner's own pair
-last (Master's on Master). The row scrolls sideways when they do not fit. The peaks are the `TrackHandle`'s
+computed edge included): the reference tracks first (in their own order), a thin vertical separator, then the other
+tracks in Mixer order, each name in its track colour under its bars, then the owner's own pair last (Master's on
+Master); the separator is drawn only when there is a reference. The row scrolls sideways when they do not fit. The peaks are the `TrackHandle`'s
 post-fader readings and Master's (`SourcePicks::levels` / `master_levels`, read with the picks); the GUI side falls
 back at 20 dB/s and holds the peak 1.5 s, per shown track in egui memory under the row (dropped with the track), and
 asks for the next frame only while a bar or a hold line is still moving. `draw_meter_bridge` takes a closure that
 builds the list, run only while the row is open. Row 2 is Tonal balance (`meter_bridge_ui/tonal_pane.rs`). Row 3 is
 the Stereo (`stereo_pane.rs`) and Loudness (`loudness_pane.rs`) panes side by side, each half the width and
-`LOWER_PANE_HEIGHT` (154) high; the row folds as one by either heading, because both panes keep their fold state
+the same height (`lower_pane_height`: the taller of the two panes measured with everything shown, 218 px; the Stereo
+pane keeps 6 px under its lowest Corr bar, the Loudness rows are 16 px apart); the row folds as one by either heading, because both panes keep their fold state
 under one key (`PaneOptions::fold_key`, "Stereo · Loudness"), and folded it is one heading reading "Stereo · Loudness"
 (`PaneOptions::folded_title`) as wide as the whole row. The Loudness pane spreads four columns over its inner width
-with even gaps (widths measured from the text): the labels, Song, Reference (values right-aligned under their
-headings) and the meters, the two bars under the heading "Short-term" centred over them, the Reset pill under the
+with even gaps (widths measured from the text): the labels, Song, Ref (the reference's heading in its colour, "Reference" while there is none; values right-aligned
+under their headings) and the meters, the two bars (as tall as the rows) under the heading "Short-term" centred over them, the Reset pill under the
 bars at the pane's inner right edge. The window resizes
 in width only, from the 640 px design width: `draw_panel` returns the content size (640 wide, as tall as the open
 rows) and the effect window passes it to `fit_window_on_change` with `PanelResize::Width`, which pins the height by
 minimum and maximum and takes the content width as the narrowest; closing the window forgets the size last sent
 (`forget_fitted_size`), so a reopened window is refitted to the rows as they are folded. The panes and the canvas
 stretch with the width. Content sizes (the window adds the wrapper bar and margins: 656 wide, 48 more tall): all open
-640 x 577 (window 656 x 625), Channels folded 640 x 470, Tonal balance folded 640 x 363, Stereo and Loudness folded
+640 x 627 (window 656 x 675), Channels folded 640 x 520, Tonal balance folded 640 x 413, Stereo and Loudness folded
 640 x 448.
 
 Tonal balance: the song's average spectrum in the selection colour (the accent) and the reference's in its track
 colour, both as measured (no level matching), over 20 Hz - 20 kHz on the EQ analyser's dB range (0 to -84) and tilt
-(1.5 dB/oct about 1 kHz). Each is the power average of the last 3 s (no peak hold), at two resolutions the
+(1.5 dB/oct about 1 kHz). Each curve is drawn smooth through its band points (`widgets::smooth_through`, a monotone cubic that never overshoots
+between two bands; the values are the bands'). The legend (Song and the reference's name, elided when long) is centred
+between the last control and Reset. Each is the power average of the last 3 s (no peak hold), at two resolutions the
 Coarse / Fine pills switch: third-octave bands (31) or twelfth-octave bands (121), centred on 10^(k/10) and
 10^(k/40) Hz so 1 kHz is a centre. The Difference pill (only with a reference) draws ONE curve instead: song minus
 reference in dB, +/- 12 dB around a 0 line (negative where the reference is louder). Reset is the panel's one Reset (below).

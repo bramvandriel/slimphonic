@@ -10,7 +10,7 @@ use crate::ui::parametric_eq_ui::{
     analyzer_db_to_y, analyzer_display_db, draw_freq_grid, freq_to_x, ANALYZER_BOTTOM_DB,
     ANALYZER_TOP_DB,
 };
-use crate::ui::widgets::button_pill;
+use crate::ui::widgets::{button_pill, smooth_through};
 
 /// The canvas' height; its width is the pane's.
 pub(super) const CANVAS_HEIGHT: f32 = 190.0;
@@ -20,6 +20,8 @@ const DIFFERENCE_RANGE_DB: f32 = 12.0;
 const LEVEL_GRID_STEP_DB: f32 = 12.0;
 const DIFFERENCE_GRID_DB: [f32; 5] = [-12.0, -6.0, 0.0, 6.0, 12.0];
 const CURVE_WIDTH: f32 = 1.5;
+/// The curves' sampling distance between two band points, px.
+const SMOOTH_STEP: f32 = 2.0;
 
 /// The pane's controls (Coarse, Fine, Difference, the legend, Reset) over the canvas.
 pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) -> Option<MeterBridgeAction> {
@@ -39,18 +41,50 @@ pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) -> Option<MeterBri
                 ..mode
             }));
         }
-        ui.colored_label(view.song_colour, "Song");
-        if let Some(reference) = &view.reference {
-            ui.colored_label(reference.colour, &reference.name);
+        draw_legend(ui, view);
+        if button_pill(ui, "Reset", false, PILL_WIDTH).clicked() {
+            action = Some(MeterBridgeAction::Reset);
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if button_pill(ui, "Reset", false, PILL_WIDTH).clicked() {
-                action = Some(MeterBridgeAction::Reset);
-            }
-        });
     });
     draw_canvas(ui, view);
     action
+}
+
+/// "Song" and the reference's name as one group centred in the space left of Reset (which
+/// the caller draws next); a long name is elided so it never pushes Reset.
+fn draw_legend(ui: &mut egui::Ui, view: &MeterBridgeView) {
+    let spacing = ui.spacing().item_spacing.x;
+    let width = (ui.available_width() - 2.0 * spacing - PILL_WIDTH).max(0.0);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, ui.spacing().interact_size.y),
+        egui::Sense::hover(),
+    );
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let painter = ui.painter_at(rect);
+    let galley = |text: &str, colour, max_width: f32| {
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(text.to_owned(), font.clone(), colour);
+        job.wrap.max_width = max_width;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        painter.layout_job(job)
+    };
+    let song = galley("Song", view.song_colour, width);
+    let reference = view.reference.as_ref().map(|r| {
+        galley(
+            &r.name,
+            r.colour,
+            (width - song.size().x - spacing).max(0.0),
+        )
+    });
+    let total = song.size().x + reference.as_ref().map_or(0.0, |g| spacing + g.size().x);
+    let mut x = rect.center().x - total / 2.0;
+    for g in std::iter::once(song).chain(reference) {
+        let top = rect.center().y - g.size().y / 2.0;
+        let next = x + g.size().x + spacing;
+        painter.galley(egui::pos2(x, top), g, egui::Color32::PLACEHOLDER);
+        x = next;
+    }
 }
 
 fn draw_canvas(ui: &mut egui::Ui, view: &MeterBridgeView) {
@@ -80,9 +114,9 @@ fn draw_canvas(ui: &mut egui::Ui, view: &MeterBridgeView) {
                 };
                 egui::pos2(freq_to_x(hz, rect), y)
             })
-            .collect();
+            .collect::<Vec<_>>();
         painter.add(egui::Shape::line(
-            points,
+            smooth_through(&points, SMOOTH_STEP),
             egui::Stroke::new(CURVE_WIDTH, colour),
         ));
     };

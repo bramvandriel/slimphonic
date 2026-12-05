@@ -243,10 +243,11 @@ fn no_reference_shows_dashes_on_the_reference_side() {
 }
 
 #[test]
-fn the_loudness_columns_spread_over_the_pane_and_short_term_heads_the_bars() {
+fn the_loudness_columns_spread_over_the_pane_the_reference_is_headed_ref_and_the_legend_is_centred()
+{
     let slot = fed_slot(true);
     let mut view = view_of(&slot, true, TonalMode::default());
-    view.reference.as_mut().unwrap().name = "A reference track with a very long name".into();
+    view.reference.as_mut().unwrap().name = "A reference track with a very long name".repeat(4);
     let ctx = crate::fonts::context();
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -281,7 +282,8 @@ fn the_loudness_columns_spread_over_the_pane_and_short_term_heads_the_bars() {
     // The last: the Tonal pane's legend also names the song and the reference.
     let rect = |name: &str| *rects(name).last().unwrap();
     let song = rect("Song");
-    let reference = rect("A refer");
+    let reference = rect("Ref");
+    assert_eq!(reference, rects("Ref")[0], "one heading reads Ref");
     // The label "Short-term" is the left one, the heading the right one.
     let heading = rects("Short-term")
         .into_iter()
@@ -300,6 +302,28 @@ fn the_loudness_columns_spread_over_the_pane_and_short_term_heads_the_bars() {
     assert!(label.right() < values(&song), "{label:?} {song:?}");
     assert!(song.right() < values(&reference), "{song:?} {reference:?}");
     assert!(reference.left() > song.right(), "{song:?} {reference:?}");
+    // The Tonal pane's legend (Song, then the reference's name, elided) is centred in the
+    // space between its last control and Reset.
+    let legend_song = rects("Song")[0];
+    let legend_name = rects("A refer")[0];
+    let pill_around = |text: &str| {
+        let at = rects(text)[0].center();
+        *fills
+            .iter()
+            .filter(|r| r.contains(at))
+            .min_by(|a, b| a.area().total_cmp(&b.area()))
+            .unwrap()
+    };
+    let gap = (
+        pill_around("Difference").right(),
+        pill_around("Reset").left(),
+    );
+    let centre = (legend_song.left() + legend_name.right()) / 2.0;
+    assert!(
+        (centre - (gap.0 + gap.1) / 2.0).abs() < 1.0,
+        "{centre} in {gap:?}"
+    );
+    assert!(legend_name.right() < gap.1, "the name never pushes Reset");
     assert!(reference.right() < heading.left());
     // The Reset pill sits under the bars and ends the column at the pane's inner right edge.
     let smallest_around = |at: egui::Pos2| {
@@ -311,9 +335,15 @@ fn the_loudness_columns_spread_over_the_pane_and_short_term_heads_the_bars() {
     };
     let pill = smallest_around(rect("Reset").center());
     let pane = smallest_around(rect("LOUDNESS").min + egui::vec2(2.0, 2.0));
+    let stereo = smallest_around(rect("STEREO").min + egui::vec2(2.0, 2.0));
+    assert_eq!(
+        stereo.bottom(),
+        pane.bottom(),
+        "the third row's panes end on one line"
+    );
     let bars: Vec<_> = fills
         .iter()
-        .filter(|r| (r.width(), r.height()) == (16.0, 88.0))
+        .filter(|r| r.width() == 16.0 && r.height() > 100.0)
         .collect();
     assert_eq!(bars.len(), 2, "{fills:?}");
     let bars_centre =

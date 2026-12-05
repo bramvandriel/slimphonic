@@ -11,6 +11,7 @@ fn feed(id: u64, peaks: [f32; 2]) -> ChannelFeed {
         id,
         name: format!("Track {id}"),
         colour: egui::Color32::from_rgb(200, 100, 50),
+        reference: false,
         peaks,
     }
 }
@@ -50,6 +51,8 @@ struct Frame {
     /// y of every hold line.
     holds: Vec<f32>,
     texts: Vec<(String, f32)>,
+    /// How many vertical lines (the separator) were drawn.
+    separators: usize,
     /// Whether the row asked for another frame.
     repaints: bool,
 }
@@ -76,6 +79,7 @@ impl Rig {
             colours: Vec::new(),
             holds: Vec::new(),
             texts: Vec::new(),
+            separators: 0,
             repaints: out.viewport_output[&egui::ViewportId::ROOT]
                 .repaint_delay
                 .is_zero(),
@@ -89,6 +93,9 @@ impl Rig {
                         None => frame.bars.push((x, r.rect.height())),
                     }
                     frame.colours.push(r.fill);
+                }
+                egui::Shape::LineSegment { points, .. } if points[0].x == points[1].x => {
+                    frame.separators += 1
                 }
                 egui::Shape::LineSegment { points, .. } => frame.holds.push(points[0].y),
                 egui::Shape::Text(t) => frame.texts.push((t.galley.text().to_string(), t.pos.x)),
@@ -253,6 +260,23 @@ fn on_master_every_track_cabled_to_master_is_shown_in_mixer_order_then_master() 
     assert_eq!(ids(&feeds), [1, 2, 3, 4, u64::MAX]);
     assert_eq!(feeds[4].name, "Master");
     assert_eq!(feeds[4].peaks, [-3.0, -3.0]);
+}
+
+#[test]
+fn the_references_come_first_then_a_separator_then_the_other_tracks_then_the_owner() {
+    let p = picks(vec![
+        pick(1, TrackKind::Instrument, &[MASTER]),
+        pick(2, TrackKind::Reference, &[MASTER]),
+        pick(3, TrackKind::Bus, &[MASTER]),
+        pick(4, TrackKind::Reference, &[MASTER]),
+    ]);
+    let feeds = channel_feeds(&p, MASTER, egui::Color32::WHITE);
+    assert_eq!(ids(&feeds), [2, 4, 1, 3, u64::MAX]);
+    let rig = Rig::new();
+    assert_eq!(rig.frame(&feeds, 0.0, 640.0).separators, 1);
+    let song_only = picks(vec![pick(1, TrackKind::Instrument, &[MASTER])]);
+    let without = channel_feeds(&song_only, MASTER, egui::Color32::WHITE);
+    assert_eq!(rig.frame(&without, 0.1, 640.0).separators, 0);
 }
 
 #[test]

@@ -12,6 +12,8 @@ use crate::ui::widgets::{level_bar, BarColour};
 const BAR_WIDTH: f32 = 12.0;
 const BAR_HEIGHT: f32 = 88.0;
 const COLUMN_WIDTH: f32 = 56.0;
+/// The room the references' separator takes.
+const SEPARATOR_WIDTH: f32 = 8.0;
 const RANGE_DBFS: (f32, f32) = (-60.0, 0.0);
 const FALL_DB_PER_S: f32 = 20.0;
 const HOLD_S: f64 = 1.5;
@@ -29,12 +31,14 @@ pub(crate) struct ChannelFeed {
     pub(crate) id: u64,
     pub(crate) name: String,
     pub(crate) colour: egui::Color32,
+    /// A reference track: listed first, a separator after the last one.
+    pub(crate) reference: bool,
     /// Left, right: the latest post-fader peaks, dBFS.
     pub(crate) peaks: [f32; 2],
 }
 
-/// The tracks cabled to `owner` in Mixer order (a reference through its computed edge too),
-/// then the owner's own pair.
+/// The reference tracks cabled to `owner` (through their computed edge) in their own order,
+/// the other tracks in Mixer order, then the owner's own pair.
 pub(crate) fn channel_feeds(
     picks: &SourcePicks,
     owner: crate::RouteTarget,
@@ -47,6 +51,7 @@ pub(crate) fn channel_feeds(
             id: t.id,
             name: t.name.clone(),
             colour,
+            reference: t.kind == crate::TrackKind::Reference,
             peaks: picks
                 .levels
                 .get(i)
@@ -54,18 +59,29 @@ pub(crate) fn channel_feeds(
                 .unwrap_or([f32::NEG_INFINITY; 2]),
         }
     };
-    let mut feeds: Vec<_> = (0..picks.tracks.len())
+    let (mut feeds, others): (Vec<_>, Vec<_>) = (0..picks.tracks.len())
         .filter(|&i| picks.tracks[i].routes_to.contains(&owner))
         .map(feed)
-        .collect();
+        .partition(|f| f.reference);
+    feeds.extend(others);
     feeds.extend(match owner {
         crate::RouteTarget::Master => Some(ChannelFeed {
             id: u64::MAX,
             name: "Master".into(),
             colour: owner_colour,
+            reference: false,
             peaks: picks.master_levels,
         }),
-        crate::RouteTarget::Track(id) => (picks.tracks.iter().position(|t| t.id == id)).map(feed),
+        crate::RouteTarget::Track(id) => {
+            picks
+                .tracks
+                .iter()
+                .position(|t| t.id == id)
+                .map(|i| ChannelFeed {
+                    reference: false,
+                    ..feed(i)
+                })
+        }
     });
     feeds
 }
@@ -106,6 +122,20 @@ struct Falls {
     sides: HashMap<u64, [Side; 2]>,
 }
 
+/// A thin vertical line as tall as a bar, between the references and the song's channels.
+fn draw_separator(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(SEPARATOR_WIDTH, BAR_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let colour = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    ui.painter().vline(
+        rect.center().x,
+        rect.y_range(),
+        egui::Stroke::new(crate::theme::BORDER_WIDTH, colour),
+    );
+}
+
 pub(super) fn draw(ui: &mut egui::Ui, feeds: &[ChannelFeed]) {
     let id = ui.id().with("channel_falls");
     let mut falls = ui.data(|d| d.get_temp::<Falls>(id)).unwrap_or_default();
@@ -118,7 +148,10 @@ pub(super) fn draw(ui: &mut egui::Ui, feeds: &[ChannelFeed]) {
         .id_salt("channels_scroll")
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                for feed in feeds {
+                for (i, feed) in feeds.iter().enumerate() {
+                    if i > 0 && feeds[i - 1].reference && !feed.reference {
+                        draw_separator(ui);
+                    }
                     let sides = falls.sides.entry(feed.id).or_insert([FLOOR; 2]);
                     ui.vertical(|ui| {
                         ui.set_width(COLUMN_WIDTH);

@@ -78,6 +78,7 @@ impl Rig {
                             id: 1,
                             name: "Lead".into(),
                             colour: egui::Color32::WHITE,
+                            reference: false,
                             peaks: [-6.0; 2],
                         }]
                     };

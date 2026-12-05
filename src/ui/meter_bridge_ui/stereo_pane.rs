@@ -7,6 +7,8 @@ use super::MeterBridgeView;
 use crate::ui::widgets::correlation_bar;
 
 const ROW_HEIGHT: f32 = 16.0;
+/// Under the lowest Corr bar.
+const BOTTOM_AIR: f32 = 6.0;
 const LABEL_WIDTH: f32 = 34.0;
 const NUMBER_WIDTH: f32 = 34.0;
 const BAND_NAMES: [&str; 3] = ["Low", "Mid", "High"];
@@ -43,6 +45,7 @@ pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) {
         correlation_bar(ui, strip, value.unwrap_or(0.0), value.is_some(), colour);
         response.on_hover_text(CORRELATION_HELP);
     }
+    ui.add_space(BOTTOM_AIR);
 }
 
 /// Small weak text at the `align` edge of `rect`.

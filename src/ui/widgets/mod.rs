@@ -71,6 +71,9 @@ mod popups;
 mod rate_control;
 mod select_box;
 mod shortcuts;
+mod smooth_curve;
+#[cfg(test)]
+mod smooth_curve_tests;
 mod step_audition;
 mod step_row;
 mod tabs;
@@ -104,6 +107,7 @@ pub(crate) use popups::*;
 pub(crate) use rate_control::*;
 pub(crate) use select_box::*;
 pub(crate) use shortcuts::*;
+pub(crate) use smooth_curve::smooth_through;
 pub(crate) use step_audition::*;
 pub(crate) use step_row::*;
 pub(crate) use tabs::*;

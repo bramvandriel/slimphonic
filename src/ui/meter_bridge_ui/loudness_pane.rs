@@ -10,12 +10,11 @@ use super::{MeterBridgeAction, MeterBridgeView};
 use crate::meter_bridge::{LoudnessReadings, SideReadings};
 use crate::ui::widgets::{button_pill, level_bar, text_width_in_font, BarColour};
 
-const ROW_HEIGHT: f32 = 13.0;
+const ROW_HEIGHT: f32 = 16.0;
 /// The widest a value is written, for the value columns' width.
 const WIDEST_VALUE: &str = "-100.0 LUFS";
 const METERS_HEADING: &str = "Short-term";
 const BAR_WIDTH: f32 = 16.0;
-const BAR_HEIGHT: f32 = 88.0;
 const BAR_RANGE_LUFS: (f32, f32) = (-36.0, 0.0);
 const PILL_WIDTH: f32 = 72.0;
 /// Under half a tenth of a LU the two read the same.
@@ -130,10 +129,10 @@ pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) -> Option<MeterBri
 fn draw_numbers(ui: &mut egui::Ui, view: &MeterBridgeView, columns: &Columns, width: f32) {
     let reference = view.reference.as_ref();
     let sides = [
-        (view.song_colour, "Song".to_string(), &view.loudness.song),
+        (view.song_colour, "Song", &view.loudness.song),
         (
             reference.map_or(ui.visuals().weak_text_color(), |r| r.colour),
-            reference.map_or("Reference".to_string(), |r| r.name.clone()),
+            reference.map_or("Reference", |_| "Ref"),
             &view.loudness.reference,
         ),
     ];
@@ -146,15 +145,13 @@ fn draw_numbers(ui: &mut egui::Ui, view: &MeterBridgeView, columns: &Columns, wi
     let weak = ui.visuals().weak_text_color();
     for (c, (colour, title, side)) in sides.iter().enumerate() {
         let right = rect.left() + columns.value_right(c);
-        // A long reference name is cut to its own column, never into the Song's.
-        let mut job =
-            egui::text::LayoutJob::simple_singleline(title.clone(), font.clone(), *colour);
-        job.wrap.max_width = columns.value;
-        job.wrap.max_rows = 1;
-        job.wrap.break_anywhere = true;
-        let galley = painter.layout_job(job);
-        let top = rect.top() + (ROW_HEIGHT - galley.size().y) / 2.0;
-        painter.galley(egui::pos2(right - galley.size().x, top), galley, *colour);
+        painter.text(
+            egui::pos2(right, rect.top() + ROW_HEIGHT / 2.0),
+            egui::Align2::RIGHT_CENTER,
+            title,
+            font.clone(),
+            *colour,
+        );
         // With no reference its column is dashes, whatever the second input carried.
         let shown = c == 0 || reference.is_some();
         for (r, (name, unit, read)) in ROWS.iter().enumerate() {
@@ -194,6 +191,8 @@ fn draw_meters_heading(ui: &mut egui::Ui, width: f32) {
 
 /// The two bars, centred in the meters column.
 fn draw_bars(ui: &mut egui::Ui, view: &MeterBridgeView, width: f32) {
+    // From under the heading to the last row's bottom.
+    let bar_height = ROWS.len() as f32 * ROW_HEIGHT - ui.spacing().item_spacing.y;
     ui.horizontal(|ui| {
         let bars_width = 2.0 * BAR_WIDTH + ui.spacing().item_spacing.x;
         ui.add_space((width - bars_width) / 2.0);
@@ -215,7 +214,7 @@ fn draw_bars(ui: &mut egui::Ui, view: &MeterBridgeView, width: f32) {
             };
             level_bar(
                 ui,
-                egui::vec2(BAR_WIDTH, BAR_HEIGHT),
+                egui::vec2(BAR_WIDTH, bar_height),
                 BAR_RANGE_LUFS,
                 value,
                 tick,

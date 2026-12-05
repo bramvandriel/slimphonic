@@ -1521,6 +1521,9 @@ fn band_label_column(ui: &mut egui::Ui, band: usize, kind: BandType) {
         egui::vec2(width, ui.available_height()),
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
+            // A child's allocation is what it used: without this the column is as wide as the
+            // current type's name and every knob after it moves with the type.
+            ui.set_min_width(width);
             ui.strong(format!("Band {}", band + 1));
             ui.label(kind.label());
         },
@@ -2125,6 +2128,26 @@ mod polish_tests {
             egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect()),
             _ => None,
         })
+    }
+
+    /// The knobs stay where they are whatever the band's Type: one titled column each.
+    #[test]
+    fn no_knob_moves_when_the_type_turns() {
+        let at = |kind| {
+            let shapes = readout_shapes(kind);
+            ["Type", "Channel", "Freq", "Gain", "Q", "Mid", "Side", "Out"].map(|t| {
+                text_rect(&shapes, t)
+                    .unwrap_or_else(|| panic!("{t}"))
+                    .center()
+                    .x
+            })
+        };
+        let kinds = std::iter::once(BandType::Off)
+            .chain(FILTER_KIND_ORDER.into_iter().map(BandType::Filter));
+        let first = at(BandType::Off);
+        for kind in kinds {
+            assert_eq!(at(kind), first, "{}", kind.label());
+        }
     }
 
     #[test]
