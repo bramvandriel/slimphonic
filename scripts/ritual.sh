@@ -70,7 +70,7 @@
 #
 # A plugin is named by its directory (slimphonic_reverb) or without the
 # prefix (reverb). Every step runs even after one fails and prints its seconds; the last
-# lines are the summary and the seconds per step; the exit status is non-zero on a failure.
+# lines are the seconds per step and the summary; the exit status is non-zero on a failure.
 #
 # Disk-light defaults, each overridable from the environment: no
 # incremental cache and no debug info in dev/test builds. A CARGO_TARGET_DIR
@@ -669,7 +669,7 @@ check_project() {
 # server (CI, no pipewire-jack) is reported as skipped, never as a silent
 # pass; SLIMPHONIC_SMOKE_JACK=1 makes that a failure instead.
 smoke_backend() {
-    local backend=$1 log t0=$SECONDS
+    local backend=$1 log t0
     log="$(mktemp "${TMPDIR:-/tmp}/slimphonic-smoke-$backend.XXXXXX.log")"
     echo "== app smoke ($backend): SLIMPHONIC_SMOKE=1 SLIMPHONIC_BACKEND=$backend timeout $SMOKE_SECS_TIMEOUT cargo run --release (log: $log)"
     # One smoke run at a time on the whole machine: each plays the song out
@@ -681,6 +681,7 @@ smoke_backend() {
         echo "   (waiting for another smoke run to finish)"
         flock "$smoke_lock"
     fi
+    t0=$SECONDS
     # Redirected to a file, never piped: piping alongside `timeout` has
     # dropped buffered stdout.
     (cd "$REPO" && SLIMPHONIC_SMOKE=1 SLIMPHONIC_BACKEND="$backend" timeout "$SMOKE_SECS_TIMEOUT" \

@@ -160,7 +160,7 @@ end-of-branch ritual. The smoke run plays out loud: only you run it, on `master`
 
 - **After a cherry-pick onto `master`:** `scripts/ritual.sh --merge-check` before the push.
   When the merged tree differs from the tested tip (a conflict, another commit under it), run
-  `scripts/ritual.sh --auto --no-smoke --base origin/master` on it instead.
+  `scripts/ritual.sh --auto --base origin/master` on it instead.
 - **When the ritual fails,** the failing test names the module; `git log --oneline
   master..HEAD -- <file>` names the unit. Small breakage is fixed by that unit's implementer;
   anything else goes back as its own fix unit.

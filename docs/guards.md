@@ -72,7 +72,8 @@ a test file must be a `#[cfg(test)] mod x;` file or named `*tests*` / `tests.rs`
 - `scripts/ritual.sh --no-smoke` (the app): build, test, clippy with warnings denied on stable
   only (the `+1.99.1` clippy is CI's), `cargo fmt --check`, then the size warning (never a failure).
 - `scripts/ritual.sh --auto [--no-smoke]`: the same ritual, tiered by the changed files (it judges the
-  tracked uncommitted changes, so run it before committing; a clean tree is refused unless
+  uncommitted changes, new files included, so run it before committing; a clean tree or an
+  empty change list is refused unless
   `--base <ref>` is given), announcing the tier, the
   deciding file and the steps. **docs** (only `*.md`, `docs/`, `.claude/`, `LICENSE*`): the
   source-reading audits of this file. **plugin** (only files of a `crates/<x>` that the app's `cargo tree` (normal, build and dev
