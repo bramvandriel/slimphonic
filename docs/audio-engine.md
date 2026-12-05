@@ -500,6 +500,21 @@ until they have passed) and dB(A) over the last 400 ms (four of them), held in f
 and a Master pan's effect on it are not in the readings; a mono output is one channel, more
 than two measure the first pair; a non-finite sample reads as 0.
 
+**The A/B stage** (`audio/ab_stage.rs`) sits right after the meter point and before the preview,
+the metronome and the clip: one atomic (`EngineShared::ab_source`, 0 = the song, else a track id;
+`AudioEngine::set_ab_source`) says whose block is heard. It reads the listened Reference's
+`TrackHandle::output` of this block (a Reference is a track with `unity_output`; Master waits for
+every track before `render_master` runs, in the serial and the parallel order alike), runs it
+through a preallocated `StereoDelay` by Master's chain latency (so song and reference are at
+the same song position), and mixes `song * (1 - x) + reference * x`, `x` a 5 ms
+`smoothing::LinearRamp`. At rest on the song nothing is touched (one atomic load per block); at
+rest on the reference the song is replaced. A listened id that is no rendered Reference this
+block (deleted, not yet staged, a busy lock) heads for the song; a switch from one reference to
+another, and a change of Master's latency, pass through the song, and a reference fades in only
+once the delay line holds `latency` frames of it. It never changes the meter point (chart, LUFS,
+pre-clip dB, Export's capture), and is skipped, and dropped, while rendering (Export, stems,
+Freeze, Bake); the post-clip VUs follow what is heard.
+
 ## A bypassed effect keeps its latency
 
 An audio chain's latency sums (`total_latency_samples`, `latency_before_slot`, `sidechain_wait`) count every slot, bypassed

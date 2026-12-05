@@ -18,6 +18,7 @@ use crate::effects::EffectChain;
 use crate::instrument::Instrument;
 use crate::note_log::{self, RecordingSink};
 
+mod ab_stage;
 mod automation;
 mod block_clock;
 mod clip_player;
@@ -372,6 +373,9 @@ pub(crate) struct EngineShared {
     /// block's delay compensation worked it out: with the master chain's
     /// latency, what a render trims off its start.
     master_path_latency: AtomicU32,
+    /// What is heard live: 0 the song, else the id of one Reference track played instead of it
+    /// (`ab_stage`). Written by the GUI, never saved.
+    ab_source: AtomicU64,
     /// The most pool workers the mixer may render tracks on, recomputed by
     /// the GUI once a frame (`parallel::graph_cap`); 0 renders serially.
     graph_cap: AtomicU32,
@@ -513,6 +517,7 @@ impl EngineShared {
             render: RenderMode::new(),
             grid_assist: AtomicU32::new(0),
             master_path_latency: AtomicU32::new(0),
+            ab_source: AtomicU64::new(0),
             graph_cap: AtomicU32::new(0),
             graph_workers_peak: AtomicU32::new(0),
             cpu_pressure: AtomicU32::new(NO_PRESSURE),
@@ -1255,6 +1260,22 @@ impl AudioEngine {
     /// The Browser's Preview gain (`PREVIEW_GAIN_MIN_DB..=PREVIEW_GAIN_MAX_DB`).
     pub fn set_preview_gain_db(&self, db: f32) {
         self.shared.preview.set_gain_db(db);
+    }
+
+    /// The A/B switch: `Some(id)` plays that Reference track instead of the song through a 5 ms
+    /// crossfade (a track that is no rendered Reference leaves the song), `None` the song. Live
+    /// only: a render never reads it.
+    #[cfg_attr(not(test), allow(dead_code))] // the A/B button's first caller is its own unit
+    pub fn set_ab_source(&self, reference: Option<u64>) {
+        debug_assert_ne!(reference, Some(0), "0 is the song");
+        self.shared
+            .ab_source
+            .store(reference.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn ab_source(&self) -> Option<u64> {
+        Some(self.shared.ab_source.load(Ordering::Relaxed)).filter(|id| *id != 0)
     }
 
     pub fn set_metronome_enabled(&self, enabled: bool) {

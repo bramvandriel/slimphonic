@@ -52,6 +52,8 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/sync_latency_tests.rs` | Test-only: tempo-synced effects and sidechains behind a path with latency. |
 | `audio/dropouts.rs` | `DropoutCounters`, `DropoutSnapshot`: every way the audio thread loses a block, counted. |
 | `audio/render.rs` | Offline rendering, Export's core: the live engine pumped at full speed on an `OfflineStream` into a temporary 32-bit float WAV of the master. |
+| `audio/ab_stage.rs` | `AbStage`: the A/B switch at the end of `render_master` (a Reference's block, delayed by Master's chain latency, crossfaded 5 ms with the song; live only). |
+| `audio/bus_routing_tests/ab_tests.rs` | Test-only: the A/B switch: off is bit-identical, the crossfade's slope, the same click frame behind a 4,097-frame Master plugin, renders and the meter point unchanged, no allocation, parallel equals serial. |
 | `audio/metronome.rs` | The master bus's metronome click generator, where its clicks fall in a block, and `render_metronome`/`render_click` (the click mixed onto the output). |
 | `audio/automation.rs` | Track-bound and clip-bound automation per block: `apply_track_automation` (Absolute lanes move the knob, Add and Multiply lanes stamp the heard value), `slot_input_latency`, `send_clip_automation`. |
 | `audio/block_clock.rs` | `BlockClock`, `begin_block` (pending Stop/seek, transport, loop wrap, the pass's `cycle` when it wraps), `heard_lateness` and `heard_lateness_ns` (the one master delay every external sync adds to a heard time: the anchored start, MIDI clock out, `song_beat_heard_at`), `anchor_lead_ns`/`anchor_holds`/`anchor_split_frame` (the anchored start's one heard-time arithmetic), `beats_played`, `rescale_ratio`. |

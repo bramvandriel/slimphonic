@@ -1279,6 +1279,7 @@ pub(super) fn render_master(
         graph,
         routing: routing_scratch,
         metronome,
+        ab,
         master_meter,
         oversamplers,
         ..
@@ -1377,6 +1378,24 @@ pub(super) fn render_master(
     master_level_dba.set(master_meter.dba());
     if clock.rendering {
         shared.render.record_pre_clip(metered);
+    }
+
+    // The A/B switch: what the song's Master block is replaced by, live. After the meter point,
+    // so the chart, LUFS, pre-clip dB and an export never see it; before the click and the
+    // preview, which stay audible over a reference.
+    if clock.rendering {
+        ab.rest();
+    } else {
+        ab.mix(
+            shared.ab_source.load(Ordering::Relaxed),
+            tracks,
+            routing_scratch.block_serial,
+            master_effects.total_latency_samples() as usize,
+            dropouts,
+            &mut output[..frame_count * out_channels],
+            out_channels,
+            sample_rate,
+        );
     }
 
     // The Browser's preview and the metronome: after the meter point, before the clip, past the

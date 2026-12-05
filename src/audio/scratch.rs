@@ -16,6 +16,8 @@ pub(super) struct CallbackScratch {
     /// One oversampled clipper per channel.
     pub(super) oversamplers: Vec<crate::oversampling::ChannelOversampler>,
     pub(super) metronome: Metronome,
+    /// The A/B switch's crossfade and delay line.
+    pub(super) ab: ab_stage::AbStage,
     /// "Send MIDI clock" state (see `midi_sync::clock_out`).
     pub(super) clock_out: crate::midi_sync::clock_out::ClockOutScratch,
     /// The output frame (`FrameClock`) of the next `mix_callback` block:
@@ -98,6 +100,7 @@ impl CallbackScratch {
                 })
                 .collect(),
             metronome: Metronome::new(),
+            ab: ab_stage::AbStage::new(),
             clock_out: Default::default(),
             next_out_frame: 0,
             link_heard_ns: None,

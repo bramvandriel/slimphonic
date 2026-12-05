@@ -727,6 +727,7 @@ fn impulse_frames(output: &[f32]) -> Vec<usize> {
         .collect()
 }
 
+mod ab_tests;
 mod adjust_tests;
 mod automation_tests;
 mod bad_audio_tests;

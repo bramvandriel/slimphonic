@@ -25,7 +25,7 @@ struct NoteEvent {
 
 /// What the instrument logs: every note event and every block's transport.
 #[derive(Default)]
-struct Log {
+pub(super) struct Log {
     notes: Vec<NoteEvent>,
     blocks: Vec<crate::instrument::TransportInfo>,
 }
@@ -246,13 +246,13 @@ impl crate::effects::Effect for DuckEffect {
     }
 }
 
-fn fake_engine() -> (AudioEngine, FakeDriver) {
+pub(super) fn fake_engine() -> (AudioEngine, FakeDriver) {
     let (backend, driver) = FakeBackend::new((RATE, RATE));
     let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
     (engine, driver)
 }
 
-fn note(note: u8, start_beat: f32, length_beats: f32) -> PlacedMidiNote {
+pub(super) fn note(note: u8, start_beat: f32, length_beats: f32) -> PlacedMidiNote {
     PlacedMidiNote {
         note,
         start_beat,
@@ -265,7 +265,7 @@ fn note(note: u8, start_beat: f32, length_beats: f32) -> PlacedMidiNote {
 }
 
 /// One instrument track playing `notes` straight into master.
-fn add_track(
+pub(super) fn add_track(
     engine: &AudioEngine,
     notes: Vec<PlacedMidiNote>,
     decay: f32,
@@ -289,14 +289,14 @@ fn add_track(
 
 /// Notes before, across and inside the range `[0.5, 3)` beats, one held
 /// across its end.
-fn song() -> Vec<PlacedMidiNote> {
+pub(super) fn song() -> Vec<PlacedMidiNote> {
     vec![note(60, 0.0, 1.0), note(64, 1.5, 2.0), note(67, 2.25, 0.5)]
 }
 
-struct TempDir(std::path::PathBuf);
+pub(super) struct TempDir(std::path::PathBuf);
 
 impl TempDir {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         Self(std::env::temp_dir().join(format!(
             "slimphonic-render-test-{name}-{}",
             std::process::id()
@@ -310,7 +310,7 @@ impl Drop for TempDir {
     }
 }
 
-fn job(start_beats: f64, end_beats: f64, tail: TailMode, dir: &TempDir) -> RenderJob {
+pub(super) fn job(start_beats: f64, end_beats: f64, tail: TailMode, dir: &TempDir) -> RenderJob {
     RenderJob {
         start_beats,
         end_beats,
@@ -325,7 +325,10 @@ fn job(start_beats: f64, end_beats: f64, tail: TailMode, dir: &TempDir) -> Rende
 
 /// Renders `job` to the end; the file's interleaved samples and what came
 /// back.
-fn render(engine: &mut AudioEngine, job: RenderJob) -> (Vec<f32>, RenderedAudio, RenderEnd) {
+pub(super) fn render(
+    engine: &mut AudioEngine,
+    job: RenderJob,
+) -> (Vec<f32>, RenderedAudio, RenderEnd) {
     engine.begin_render(job).expect("the render starts");
     let mut end = engine.wait_render().expect("a render ran");
     assert_eq!(end.stream_error, None);
@@ -1181,7 +1184,7 @@ fn late_impulse_track(engine: &AudioEngine, at_beat: f32, latency: usize) -> Arc
 }
 
 /// Renders the taps of `tracks` and reads every file back.
-fn render_taps(
+pub(super) fn render_taps(
     engine: &mut AudioEngine,
     tracks: &[(&TrackHandle, TapPoint)],
     end_beats: f64,

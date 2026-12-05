@@ -6,10 +6,10 @@ use super::clip_player_tests::{constant, input, schedule_at};
 use super::*;
 use crate::audio::clip_player::ClipSchedule;
 
-const BEAT: u64 = 24_000;
+pub(super) const BEAT: u64 = 24_000;
 
 /// A Sample-track-like handle playing `buffer` from beat 0, routed to Master at full gain.
-fn clip_track(id: u64, buffer: Arc<AudioBuffer>) -> Arc<TrackHandle> {
+pub(super) fn clip_track(id: u64, buffer: Arc<AudioBuffer>) -> Arc<TrackHandle> {
     let track = TrackHandle::new(id);
     track.set_input_gain(100.0);
     track.set_output_gain(100.0);
@@ -21,7 +21,7 @@ fn clip_track(id: u64, buffer: Arc<AudioBuffer>) -> Arc<TrackHandle> {
 }
 
 /// `clip_track` made a Reference: the cable to Master at gain 0, a unity output stage.
-fn reference_of(track: Arc<TrackHandle>) -> Arc<TrackHandle> {
+pub(super) fn reference_of(track: Arc<TrackHandle>) -> Arc<TrackHandle> {
     track.set_unity_output(true);
     track.set_routes_to_master(true);
     track.set_master_gain(0.0);
@@ -45,7 +45,7 @@ fn ramp_buffer() -> Arc<AudioBuffer> {
     super::clip_player_tests::ramp(2 * BEAT as usize)
 }
 
-fn same_bits(a: &[f32], b: &[f32]) -> bool {
+pub(super) fn same_bits(a: &[f32], b: &[f32]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
