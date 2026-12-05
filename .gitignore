@@ -15,4 +15,4 @@ config/git_token_*
 /plugins/*/target
 
 # Working notes/plans — not part of the shipped project, don't version.
-/plans/
+/plans

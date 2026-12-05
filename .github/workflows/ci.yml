@@ -39,8 +39,8 @@ jobs:
       - run: cargo test --quiet
       - run: cargo clippy --quiet --all-targets
 
-  # The pinned-toolchain clippy the ritual's normal tier leaves out. Keep the version equal to
-  # PINNED_TOOLCHAIN in scripts/ritual.sh.
+  # The pinned-toolchain clippy (the version lives here only; the crates_and_plugins job
+  # below runs the same one).
   app-pinned-clippy:
     name: App (clippy on the pinned toolchain)
     runs-on: ubuntu-latest
@@ -83,6 +83,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - name: The pinned clippy toolchain (equal to the app-pinned-clippy job's)
+        run: rustup toolchain install 1.99.1 --profile minimal --component clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target-shared"
@@ -106,7 +108,8 @@ jobs:
           set -euo pipefail
           for dir in crates/*/; do
             echo "::group::$dir"
-            (cd "$dir" && cargo fmt --check && cargo test --quiet && cargo clippy --quiet --all-targets)
+            (cd "$dir" && cargo fmt --check && cargo test --quiet && cargo clippy --quiet --all-targets \
+              && cargo +1.99.1 clippy --quiet --all-targets)
             echo "::endgroup::"
           done
       - name: Build and test every plugin on its own
@@ -114,6 +117,7 @@ jobs:
           set -euo pipefail
           for dir in plugins/slimphonic_*/; do
             echo "::group::$dir"
-            (cd "$dir" && cargo fmt --check && cargo test --quiet && cargo clippy --quiet --all-targets)
+            (cd "$dir" && cargo fmt --check && cargo test --quiet && cargo clippy --quiet --all-targets \
+              && cargo +1.99.1 clippy --quiet --all-targets)
             echo "::endgroup::"
           done

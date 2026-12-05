@@ -88,19 +88,12 @@ turn it into one clean commit, cheaply.
    reads what you changed (`rg` the changed type, field or function names under `src/` and run
    the test modules of the files that hit: a changed default or a removed field breaks tests
    far from your diff). The aim is that the ritual runs once.
-3. Then the ritual the brief names. **Chained unit** (the brief says "Ritual: unit checks",
-   because more units follow on the same branch): no whole-app ritual. Step 2 is the proof,
-   plus `scripts/ritual.sh --crate <path>` / `--plugin <name>` for each crate or plugin your
-   diff touches (each is its own small project and takes a minute or two). Report exactly
-   which commands ran and their last lines. **Last unit of a branch, a single-unit branch, or
-   a brief that says nothing:** `scripts/ritual.sh --auto --no-smoke` (always `--no-smoke`,
-   even if a brief says "full ritual": the smoke run plays out loud and belongs to the
-   managing session) from the worktree root with the brief's `CARGO_TARGET_DIR` exported, BEFORE
-   the commit: it judges your uncommitted changes. It
-   picks the tier from them (docs, plugin, normal or full; a changed crate or
-   plugin adds its own run; plugin is only crates the app does not link and plugins: their own
-   runs plus the app tests that load the `.clap` files) and prints it: report the printed tier with the summary line and the time line. Read
-   `scripts/ritual.sh --help` only if a flag is unclear.
+3. Then `scripts/ritual.sh --auto --no-smoke` from the worktree root with the brief's
+   `CARGO_TARGET_DIR` exported, BEFORE the commit (always `--no-smoke`: the smoke run plays out
+   loud and belongs to the managing session). It judges your uncommitted changes, new files
+   included, picks the tier and adds the own run of each changed crate or plugin. Report the
+   printed tier line, the summary line and the time line. Read `scripts/ritual.sh --help` only
+   if a flag is unclear.
 4. **No benchmarks.** Never run `cargo test --release bench_...` or any other release build of
    the app's tests (over ten minutes from cold; it has hit the timeout and stalled units): the
    managing session runs the offline benchmarks once per branch at the merge. A crate's or a

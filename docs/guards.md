@@ -87,12 +87,12 @@ a test file must be a `#[cfg(test)] mod x;` file or named `*tests*` / `tests.rs`
   after editing `tier_of_path`). **normal** (only `src/ui/`, `src/fonts.rs`, `src/theme.rs`,
   `assets/` except `assets/presets/`, `config/palette.json`): build, the whole test suite, stable
   clippy, fmt, licences; no smoke run. **full**: everything
-  else, and any doubt (no `master`, a git error, a merge or rebase under way), plus
+  else, and any doubt (a git error, a merge or rebase under way), plus
   `--crate`/`--plugin` for each changed `crates/<x>` / `plugins/<x>`. The lower tiers are
   allow-lists in `tier_of_path`; extend them only on evidence. `--base <ref>` judges against <ref>, `--dry-run` prints the decision only. `--merge-check` (the managing session, on master
   after a cherry-pick) takes the tier over `origin/master..HEAD` and runs the release build and
   both smoke runs only when it is full.
-- `--plugin <name>` / `--crate <path>`: that project's own test, both clippys (warnings
+- `--plugin <name>` / `--crate <path>`: that project's own test, clippy (warnings
   denied) and fmt, each from its own directory. A change in `plugins/` or `crates/` needs this
   as well as the app run: a lint the app build never sees (a dead field in the plugin) fails
   here, as CI does. `--app` adds the app run.

@@ -386,7 +386,7 @@ this way.
 
 ## Testing
 
-- Each plugin tests itself (`scripts/ritual.sh --plugin <name>`: test, both clippys, fmt); a new instrument needs the two sample-accuracy tests named above, and `crates/clap_test_host` drives it through the C ABI.
+- Each plugin tests itself (`scripts/ritual.sh --plugin <name>`: test, clippy, fmt); a new instrument needs the two sample-accuracy tests named above, and `crates/clap_test_host` drives it through the C ABI.
 - Every plugin calls the shared `clap_test_host` checks `assert_process_never_allocates`, `assert_dense_param_events_never_allocate` and `process_while_loading_states`, and every instrument also `whole_and_split`; a plugin's own test stays only where it proves more.
 - The app side checks every committed `.clap`: `clap_host/bundled_plugin_tests.rs`, `bundled_sleep_tests.rs`, `contract_tests.rs` (goldens: `docs/guards.md`). Rebuild the `.clap` before those run.
 - `docs/recipes.md`.

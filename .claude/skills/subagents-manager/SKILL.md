@@ -72,14 +72,11 @@ in this order, and keep the whole brief under about a page:
   symlink makes it readable).
 - **Reading list**: the files above plus at most one area `CLAUDE.md` or `docs/` file,
   then the words "nothing else".
-- **Ritual**: one line, `Ritual: unit checks` or `Ritual: full` (section 8 says which).
 - **Tests**: name the few cases that prove the behaviour rules, as a table where the rule repeats
   over items; the implementer's six test rules apply (`.claude/agents/implementer.md`). Eight to
   twelve named tests per small unit was most of 2026-12-05's test volume: name fewer.
-- **Proof**: the filtered test commands, then for a full-ritual unit `scripts/ritual.sh --auto --no-smoke` run before the commit, judging the unit's own changes (never
-  the full ritual: the smoke run plays the song out loud, and only the managing
-  session runs it, once, on `master` after the merge; Bram, 2026-10-18)
-  (`--crate`/`--plugin` for a crate or plugin). Name every test case to write.
+- **Proof**: the filtered test commands, then `scripts/ritual.sh --auto --no-smoke` before the
+  commit (section 8; never the smoke run). Name every test case to write.
 - **Done when**: a short checklist the report must answer.
 - **Worktree, target dir, attribution lines** for the commit (the implementer's model
   on the `Co-Authored-By` line and this session's `Claude-Session` URL).
@@ -155,29 +152,18 @@ whole queue waits behind it (eight hours on 2026-11-24, found only when Bram ask
 - The implementer's side of this is "Never stall" and "Fail fast" in
   `.claude/agents/implementer.md`: do not repeat those rules in a brief.
 
-## 8. The full ritual once per branch, not once per unit
+## 8. The ritual: one rule
 
-Bram, 2026-11-24. A whole-app ritual is about seven minutes; six chained units paid it six
-times (and most twice) for one feature.
+Every unit runs `scripts/ritual.sh --auto --no-smoke` on its own uncommitted changes (new files
+included) before its commit, and reports the tier, summary and time lines. There is no separate
+end-of-branch ritual. The smoke run plays out loud: only you run it, on `master`.
 
-- **Units chained on one branch:** every unit but the last gets `Ritual: unit checks` in its
-  brief: the implementer's fail-fast set (fmt, clippy with warnings denied, the tests of the
-  modules it changed and of the modules that read what it changed) plus the own ritual of each
-  crate or plugin it touched. You still read each commit before the next unit builds on it.
-- **The last unit of the branch, and any single-unit branch:** `Ritual: full`, which is
-  `scripts/ritual.sh --auto --no-smoke` on that unit's changes (a clean tip is checked with
-  `--base <branch base>`). A docs unit at the end
-  of a branch is a fine carrier for it.
-- **Nothing reaches `master` without it:** before the cherry-pick, the branch tip must have
-  a clean full ritual in its implementer's report; then `--merge-check` on `master` as in
-  section 5. If you add a fix commit after the last unit, the ritual runs again on the new tip
-  (run it yourself in the worktree with the agent target, or brief it).
-- **When the end-of-branch ritual fails,** the failing test names the module; `git log
-  --oneline master..HEAD -- <file>` names the unit. Small breakage is fixed by the last
-  implementer; anything else goes back as its own fix unit.
-- **Keep the per-unit full ritual** for a unit that changes a schema, an audit test, a
-  shared widget or a type many files read (the cases where a far-away test breaks): say so
-  in the brief with `Ritual: full`.
+- **After a cherry-pick onto `master`:** `scripts/ritual.sh --merge-check` before the push.
+  When the merged tree differs from the tested tip (a conflict, another commit under it), run
+  `scripts/ritual.sh --auto --no-smoke --base origin/master` on it instead.
+- **When the ritual fails,** the failing test names the module; `git log --oneline
+  master..HEAD -- <file>` names the unit. Small breakage is fixed by that unit's implementer;
+  anything else goes back as its own fix unit.
 
 ## 9. Benchmarks once per branch, by the managing session
 

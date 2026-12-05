@@ -3,7 +3,7 @@
 # command, plus the safe rebuild of a committed .clap.
 #
 #   scripts/ritual.sh                      the app: build, test, clippy on stable
-#                                          with warnings denied (CI adds the pinned clippy),
+#                                          with warnings denied,
 #                                          fmt --check, then the release smoke runs (cpal, then jack)
 #   scripts/ritual.sh --no-smoke           the same without the smoke run
 #   scripts/ritual.sh --smoke-only         only the release build and smoke run
@@ -30,9 +30,9 @@
 #                                          cargo-about)
 #   scripts/ritual.sh --auto               pick the cheapest safe tier from the changed files
 #                                          and say which tier, which file decided it and which
-#                                          steps run. It judges the tracked uncommitted changes
-#                                          (run it BEFORE committing; a clean tree is refused
-#                                          without --base; untracked files never count):
+#                                          steps run. It judges the uncommitted changes, new
+#                                          files included (run it BEFORE committing; a clean tree
+#                                          or an empty change list is refused):
 #                                            docs    only *.md, docs/, .claude/, top-level LICENSE*:
 #                                                    the audits that read source and doc text
 #                                            plugin  only files of crates/<x> or plugins/<x> that the
@@ -52,7 +52,7 @@
 #                                                    build, the whole test suite, clippy on stable,
 #                                                    fmt, licences; no smoke run; a changed
 #                                                    crate or plugin next to it adds its own run
-#                                            full    anything else, and any doubt (no master, a git
+#                                            full    anything else, and any doubt (a git
 #                                                    error, a merge or rebase under way): the default
 #                                                    ritual, plus --crate/--plugin for each changed
 #                                                    crates/<x> or plugins/<x>. The lower tiers
@@ -65,8 +65,8 @@
 #                                          release build and both smoke runs when it is full or
 #                                          plugin (the committed .clap is what the song plays),
 #                                          else a note and success (--dry-run applies)
-#   scripts/ritual.sh --self-test          decide_tier over fixed lists of changed paths and
-#                                          auto_base, nothing built (CI runs it); run it after editing tier_of_path
+#   scripts/ritual.sh --self-test          decide_tier over fixed lists of changed paths,
+#                                          nothing built (CI runs it); run it after editing tier_of_path
 #
 # A plugin is named by its directory (slimphonic_reverb) or without the
 # prefix (reverb). Every step runs even after one fails and prints its seconds; the last
@@ -91,7 +91,7 @@ export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
 
 usage() {
-    sed -n '2,69p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    awk 'NR > 1 { if (!/^#/) exit; print }' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -374,6 +374,10 @@ changed_files() {
         rm -f "$list"
         return 1
     fi
+    # Untracked new files are changes too (implementers stage only at the commit).
+    if [[ -z "$head" ]]; then
+        git -C "$REPO" ls-files --others --exclude-standard -z >>"$list" || { rm -f "$list"; return 1; }
+    fi
     mapfile -d '' -t CHANGED <"$list"
     rm -f "$list"
 }
@@ -406,7 +410,7 @@ app_tree_crates() {
 decide_tier() {
     local rank=0 f r tree=unknown project
     TIER=docs
-    DECIDER="(no tracked file changed)"
+    DECIDER="(no file changed)"
     FULL_FILES=()
     PLUGIN_FILES=()
     HAS_DOCS=0
@@ -481,8 +485,6 @@ add_changed_projects() {
     done
 }
 
-# --auto's base: <base_ref>, else HEAD if `git diff --quiet HEAD` (its status is $2) failed, else none.
-auto_base() { if [[ -n "$1" ]]; then echo "$1"; elif [[ $2 != 0 ]]; then echo HEAD; else return 1; fi; }
 # --self-test: decide_tier over fixed lists of changed paths, nothing built (a few `cargo tree`
 # runs, offline). Run it after any change to tier_of_path or decide_tier; CI runs it too.
 self_test() {
@@ -525,8 +527,6 @@ self_test() {
     # An unavailable tree sends every crate or plugin file to full.
     app_tree_crates() { return 1; }
     expect full plugins/slimphonic_chorus plugins/slimphonic_chorus/src/lib.rs
-    [[ "$(auto_base x 0)$(auto_base "" 1)" == xHEAD ]] && ! auto_base "" 0 >/dev/null \
-        || { echo "FAIL auto_base"; bad=1; }
     [[ $bad == 0 ]] || { echo "ritual: self-test FAILED"; exit 1; }
     echo "ritual: self-test OK"
     exit 0
@@ -594,9 +594,11 @@ if [[ $merge_check == 1 ]]; then
         exit 0
     fi
 elif [[ $auto == 1 ]]; then
-    base="$(auto_base "$base_ref" "$(git -C "$REPO" diff --quiet HEAD; echo $?)")" \
+    [[ -n "$base_ref" || -n "$(git -C "$REPO" status --porcelain)" ]] \
         || die "--auto on a clean tree has nothing to judge: pass --base <ref> to check committed work"
-    decide_tier "$base"
+    decide_tier "${base_ref:-HEAD}"
+    [[ ${#CHANGED[@]} -gt 0 || $TIER == full ]] \
+        || die "--auto found no changed file against ${base_ref:-HEAD}: nothing to judge"
     add_changed_projects
     case "$TIER" in
         docs) steps="docs audits (cargo test ${DOCS_AUDITS[*]})" ;;
@@ -667,7 +669,7 @@ check_project() {
 # server (CI, no pipewire-jack) is reported as skipped, never as a silent
 # pass; SLIMPHONIC_SMOKE_JACK=1 makes that a failure instead.
 smoke_backend() {
-    local backend=$1 log
+    local backend=$1 log t0=$SECONDS
     log="$(mktemp "${TMPDIR:-/tmp}/slimphonic-smoke-$backend.XXXXXX.log")"
     echo "== app smoke ($backend): SLIMPHONIC_SMOKE=1 SLIMPHONIC_BACKEND=$backend timeout $SMOKE_SECS_TIMEOUT cargo run --release (log: $log)"
     # One smoke run at a time on the whole machine: each plays the song out
@@ -686,6 +688,7 @@ smoke_backend() {
     local status=$?
     flock -u "$smoke_lock"
     exec {smoke_lock}>&-
+    timed+=("$((SECONDS - t0)) app smoke ($backend)")
     grep -F '[smoke]' "$log"
     if [[ $status -eq 0 ]] && grep -qF '[smoke] shutdown done' "$log" \
         && grep -F '[smoke]' "$log" | grep -qF "backend=$backend"; then
@@ -744,8 +747,8 @@ big="$(cd "$REPO" && find src crates plugins tools -name target -prune -o -name 
 print_times() {
     [[ ${#timed[@]} -gt 0 ]] && echo "ritual: time: $(printf '%s\n' "${timed[@]}" | sort -rn | sed -E 's/^([0-9]+) (.*)/\2 \1 s/' | paste -sd, | sed 's/,/, /g')"
 }
-trap print_times EXIT
 elapsed=$((SECONDS - started))
+print_times
 if [[ ${#failed[@]} -eq 0 ]]; then
     note=""
     [[ ${#skipped[@]} -eq 0 ]] || note=", skipped: ${skipped[*]}"

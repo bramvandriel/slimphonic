@@ -50,7 +50,7 @@ Redirect the smoke run to a file rather than piping it: piping through
 `timeout` has silently dropped output before.
 
 CI (`.github/workflows/ci.yml`) runs all but the smoke run once a day (including clippy on the
-pinned toolchain `scripts/ritual.sh` names, which its normal tier skips) (03:17 UTC,
+pinned `1.99.1` toolchain) (03:17 UTC,
 or by hand from the Actions tab; warnings denied through
 `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`, which adds to the
 `x86-64-v2` target-cpu flag in `.cargo/config.toml` where `RUSTFLAGS`
