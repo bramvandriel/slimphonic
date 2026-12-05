@@ -511,18 +511,6 @@ fn sine(amplitude: f32, i: usize) -> f32 {
 }
 
 #[test]
-fn identical_channels_correlate_at_plus_one_and_inverted_ones_at_minus_one() {
-    let wave: Vec<f32> = (0..9_600).map(|i| sine(0.5, i)).collect();
-    let inverted: Vec<f32> = wave.iter().map(|v| -v).collect();
-    let mut same = readouts::Correlation::default();
-    same.push(&wave, &wave, 9_600, SAMPLE_RATE);
-    assert!((same.value - 1.0).abs() < 1e-4, "{}", same.value);
-    let mut opposite = readouts::Correlation::default();
-    opposite.push(&wave, &inverted, 9_600, SAMPLE_RATE);
-    assert!((opposite.value + 1.0).abs() < 1e-4, "{}", opposite.value);
-}
-
-#[test]
 fn independent_noise_correlates_near_zero() {
     let (mut a, mut b) = (1, 99);
     let left: Vec<f32> = (0..48_000).map(|_| noise(&mut a) * 0.5).collect();
@@ -532,19 +520,6 @@ fn independent_noise_correlates_near_zero() {
         c.push(l, r, 480, SAMPLE_RATE);
     }
     assert!(c.value.abs() < 0.1, "{}", c.value);
-}
-
-#[test]
-fn silence_holds_the_last_correlation_and_dims_it() {
-    let wave: Vec<f32> = (0..9_600).map(|i| sine(0.5, i)).collect();
-    let mut c = readouts::Correlation::default();
-    c.push(&wave, &wave, 9_600, SAMPLE_RATE);
-    assert!(c.active);
-    for _ in 0..120 {
-        c.push(&[0.0; 4_800], &[0.0; 4_800], 4_800, SAMPLE_RATE);
-    }
-    assert!(!c.active);
-    assert!((c.value - 1.0).abs() < 1e-4, "{}", c.value);
 }
 
 /// A mid sine and a side `side_db` under it, fed in chunks of `chunk` frames for `frames`.

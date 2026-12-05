@@ -61,19 +61,19 @@ const TYPE_LABELS: [&str; 8] = [
 const CHANNEL_LABELS: [&str; 3] = ["Stereo", "Mid", "Side"];
 const SLOPE_LABELS: [&str; 5] = ["", "-12 dB/oct", "-24 dB/oct", "-36 dB/oct", "-48 dB/oct"];
 
-pub(in crate::ui) const FREQ_MIN_HZ: f32 = 20.0;
-pub(in crate::ui) const FREQ_MAX_HZ: f32 = 20_000.0;
+const FREQ_MIN_HZ: f32 = 20.0;
+const FREQ_MAX_HZ: f32 = 20_000.0;
 /// The graph's gain axis; the plugin clamps every gain param to it.
 const GAIN_MIN_DB: f32 = -16.0;
 const GAIN_MAX_DB: f32 = 16.0;
 /// The least space between two frequency labels, in points.
 const AXIS_LABEL_GAP: f32 = 3.0;
 /// Labeled, brighter frequency gridlines.
-pub(in crate::ui) const MAJOR_GRID_HZ: [f32; 10] = [
+const MAJOR_GRID_HZ: [f32; 10] = [
     20.0, 50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0, 20_000.0,
 ];
 /// Unlabeled, fainter gridlines at the in-between decade steps.
-pub(in crate::ui) const MINOR_GRID_HZ: [f32; 18] = [
+const MINOR_GRID_HZ: [f32; 18] = [
     30.0, 40.0, 60.0, 70.0, 80.0, 90.0, 300.0, 400.0, 600.0, 700.0, 800.0, 900.0, 3_000.0, 4_000.0,
     6_000.0, 7_000.0, 8_000.0, 9_000.0,
 ];
@@ -103,7 +103,7 @@ const ZONE_FAUX_BOLD_OFFSET: f32 = 0.6;
 const TOKEN_SIZE: f32 = 16.0;
 const SELECTED_TOKEN_SIZE: f32 = 20.0;
 
-/// The analyzer reads `BandAnalysis` (`widgets/spectrum.rs`: a short and a long FFT, cross-faded)
+/// The analyzer reads `BandAnalysis` (`spectrum.rs`: a short and a long FFT, cross-faded)
 /// at `DISPLAY_COLUMNS` log-spaced frequencies, which is what every display mode draws.
 /// Log-spaced display columns across the graph, the analyzer's own
 /// resolution: one every ~1.5 px at the panel width.

@@ -158,8 +158,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `plugin_library.rs` | Opening a plugin's shared library for every format, with the module-entry lock. | `docs/plugin-hosting.md` |
 | `plugin_lifecycle.rs` | The format-neutral lifecycle gate: inactive, active, processing, and whether the audio thread may call in. | `docs/plugin-hosting.md` |
 | `plugin_log.rs` | `clap.log`: a lock-free, preallocated queue for messages a hosted plugin logs through the host; the newest ERROR per plugin name (`remember_error`, `last_error_of`) for a panel's failure line. | `docs/plugin-hosting.md` |
-| `correlation.rs` | `Correlation`: left against right over about 300 ms from blocks of samples (value -1..1, `active`, `SILENCE_ENERGY`); the Stereo Imager and the Meter Bridge read it, `ui/widgets/correlation.rs` draws it. | `src/ui/CLAUDE.md` |
-| `correlation/tests.rs` | Test-only: mono, antiphase and silence. | `src/ui/CLAUDE.md` |
+| `correlation.rs` | `Correlation`: left against right over about 300 ms from blocks of samples (value -1..1, `active`, `SILENCE_ENERGY`); the Stereo Imager and the Meter Bridge read it, `ui/widgets/correlation.rs` draws it. | `docs/plugin-hosting.md` |
+| `correlation/tests.rs` | Test-only: mono, antiphase and silence. | `docs/plugin-hosting.md` |
 | `crash_record.rs` | The crash record's reader and attribution: names the plugin library, bundled plugin or own code the last run died in (Status line and log), and turns a third-party culprit's Crash protection (sandbox) on. | `docs/plugin-hosting.md` |
 | `app_log.rs` | The app log: stderr (still on the terminal) and plugins' stdout chatter also go to `~/.cache/slimphonic/slimphonic.log` in the GUI run, 2 MB per file with one rotated `.1`, so a crash leaves a trace. | `docs/plugin-hosting.md` |
 | `plugin_prefs.rs` | Every per-plugin Browser preference (hidden, category override) keyed by `PluginKey` with format aliasing. | `docs/plugin-hosting.md` |
@@ -187,8 +187,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `slice_export/tests.rs` | Test-only: the frames, reverse, fades, channels, names and suffixes, skipped slices and the clean-up after a failed write. | `docs/session-model.md` |
 | `sndfile.rs` | The system libsndfile, dlopened: Export's FLAC, MP3 and Ogg encoder; the only file that names it. | `docs/session-model.md` |
 | `song_swing.rs` | The song's swing as the GUI last published it, the one store its readers off the GUI thread share: the audio callback (Grid assist, once per block) and the `com.slimphonic.swing` CLAP extension; withheld in a sandbox child. | `src/audio/CLAUDE.md` |
-| `spectrum.rs` | The spectrum analysis the Parametric EQ and the Meter Bridge read: `BandAnalysis::new(samples, n, sample_rate)` runs a short and a long FFT, `power_at` / `level_db_at(freq)` read the band around a frequency and `power_between(lo, hi)` any band, the two cross-faded; silence reads -120 dB. No columns, tilt or drawing. | `src/ui/CLAUDE.md` |
-| `spectrum/tests.rs` | Test-only: a tone's peak, the silence floor, too few samples. | `src/ui/CLAUDE.md` |
+| `spectrum.rs` | The spectrum analysis the Parametric EQ and the Meter Bridge read: `BandAnalysis::new(samples, n, sample_rate)` runs a short and a long FFT, `power_at` / `level_db_at(freq)` read the band around a frequency and `power_between(lo, hi)` any band, the two cross-faded; silence reads -120 dB. No columns, tilt or drawing. | `docs/plugin-hosting.md` |
+| `spectrum/tests.rs` | Test-only: a tone's peak, the silence floor, too few samples. | `docs/plugin-hosting.md` |
 | `swing.rs` | The project's swing: the warp of song beats applied to the notes handed to the engine, and its inverse for recorded notes. | `docs/session-model.md` |
 | `grid_assist.rs` | Grid assist's one rule, pure: the song-grid step holding a beat (`SnapGrid`'s lines, through `span_edit::lines_around`), its four zones (target and hold) and a recorded note's move by Strength; the live hold and the record quantize both call it. | `docs/session-model.md` |
 | `grid_assist/tests.rs` | Test-only: every zone edge, every grid of `GRID_OPTIONS` in four meters against `span_edit::snap`, the short step beside a 7/8 bar line, Strength 0/50/100 %, no allocation. | `docs/session-model.md` |
