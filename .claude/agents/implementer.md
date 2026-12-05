@@ -57,7 +57,24 @@ turn it into one clean commit, cheaply.
   work around it by moving code somewhere illogical.
 - Comments say why, briefly. No history narration, no "previously this did X".
 - Tests: the brief lists the cases; write them in the module's existing test style and
-  name them as sentences, like the tests around them.
+  name them as sentences, like the tests around them. Test code is code: it is read, compiled
+  and maintained, so keep it as slim as the production code (Bram, 2026-12-05).
+  1. No local scratch-folder struct, frame runner, click or key builder, shape walker, WAV
+     writer, sine or level helper, or app builder: use the shared one (`test_tmp::TestDir`,
+     `headless_frame::run_frame`, `panel_probe`, `clap_test_host`, `wav_writer`; `docs/recipes.md`
+     lists them) or extend it.
+  2. No test that a removed field, control or function stays removed.
+  3. One rule, one test: a table over the settings, knobs, panels, track kinds or plugins, never
+     a copy of the test per item.
+  4. A pure conversion (`*_from_data`, `*_to_data`, a parser) is tested by calling it; a full
+     save and reopen only for what the disk round trip itself proves.
+  5. Never commit an `#[ignore]`d listening, scoring or diagnostic harness; never re-type a
+     plugin's parameter list or defaults; never re-prove plugin DSP through the app's host;
+     no source-text match (`include_str!`, greps over `src/`) outside the audits in
+     `docs/guards.md`.
+  6. Write the tests the brief names. Add another only for a behaviour rule the brief missed,
+     and say so in the report. Confirm that each new test fails without the change (revert the
+     production lines for a moment) and report which you confirmed.
 
 ## How you prove it
 

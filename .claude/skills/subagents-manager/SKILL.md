@@ -73,6 +73,9 @@ in this order, and keep the whole brief under about a page:
 - **Reading list**: the files above plus at most one area `CLAUDE.md` or `docs/` file,
   then the words "nothing else".
 - **Ritual**: one line, `Ritual: unit checks` or `Ritual: full` (section 8 says which).
+- **Tests**: name the few cases that prove the behaviour rules, as a table where the rule repeats
+  over items; the implementer's six test rules apply (`.claude/agents/implementer.md`). Eight to
+  twelve named tests per small unit was most of 2026-12-05's test volume: name fewer.
 - **Proof**: the filtered test commands, then for a full-ritual unit `scripts/ritual.sh --auto --no-smoke` (never
   the full ritual: the smoke run plays the song out loud, and only the managing
   session runs it, once, on `master` after the merge; Bram, 2026-10-18)
@@ -83,6 +86,17 @@ in this order, and keep the whole brief under about a page:
 - **Out of scope**: the adjacent things it must not touch.
 
 ## 5. Review and merge
+
+**Every unit gets an independent review before it merges; this is never the step to save time on**
+(Bram, 2026-12-05). Spawn a fresh read-only reviewer (`general-purpose`, Opus) that did not write
+the commit, give it the commit hash and the questions that matter for this change, not your
+opinion of it, and have it read through `git show` only. Small units and deletion-only units
+included; reading the diff yourself (step 1 below) comes on top, it is not the review. On
+2026-12-05 every review of the day found a real bug or 40 to 85 removable lines. Its findings
+become a follow-up unit before the merge; a finding that only guards a rare, visible or temporary
+state is dropped at this point, not briefed (`CLAUDE.md`, "Pre-1.0", and the owner's rules on
+transient states and unused audio). Ask each reviewer which new tests cannot fail and what could
+be deleted.
 
 1. Read the diff with `git -C <worktree> show <hash>`, not the agent's summary. Scan
    any egui change for `ctx.`/`ui.` calls inside `memory_mut`/`memory`/`input`

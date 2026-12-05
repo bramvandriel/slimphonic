@@ -296,6 +296,24 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   (only four corner dots show); no outlines. Enforced by `button_audit.rs`
   (`no_bare_button_in_the_daw_chrome`, `no_second_pill_painter`, exception marker
   `// not a pill: <why>`) and `popups.rs` tests. Full text: `src/ui/CLAUDE.md` lesson 25.
+- **Every agent-written commit gets an independent review before it merges** (Bram, 2026-12-05:
+  "do not save time by dropping intermediate reviews"): a fresh, read-only reviewer that did not
+  write it, on every unit, small and deletion-only ones included; the managing session reading the
+  diff does not count. The first iteration is rarely the slimmest: the review's follow-up is part
+  of the unit. Speed comes from tooling and structure, never from skipping this. A reviewer's
+  finding that only guards a rare, visible or temporary state is dropped before it is briefed,
+  not built and removed later. Procedure: `.claude/skills/subagents-manager/SKILL.md` section 5.
+- **Tests stay lean** (the six rules in `.claude/agents/implementer.md`, "Tests"; the review that
+  set them: `docs/design-notes.md`, "Test review"). One rule, one test, as a table over the items;
+  shared helpers (`test_tmp::TestDir`, `headless_frame`, `panel_probe`, `clap_test_host`,
+  `wav_writer`) instead of a local copy; no test that something removed stays removed; no
+  committed `#[ignore]`d listening, scoring or diagnostic harness; a pure conversion is tested by
+  calling it, not through a save and reopen. Real-time, bit-identity, sample-accuracy,
+  untrusted-input, crash-recovery and save-rollback tests are never trimmed for size.
+- **Recorded audio: protect what is used, not every file.** A take the song uses, or one a crash
+  left behind, must not be lost by accident. A take nothing uses (discarded, undone, never
+  reopened) only has to survive 30 days: the start-up cleanup removes it. No scan, walk or guard
+  to keep or resurface unused audio.
 - **New state goes into an `app_state` group** (`src/app_state.rs`: takes, computer keys,
   renames, dialogs, perf readouts, save state, id counters, Tracks view; a track's view state is
   `Track::view`), never as a loose `SlimphonicApp` field; a test caps the field count

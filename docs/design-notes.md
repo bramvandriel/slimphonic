@@ -3552,3 +3552,17 @@ Waits: the collaboration plan's presence module, for "already open on another ma
 ## Take tracking, one place and one state (T1, `plans/20261205.TakeTracking.md`, 2026-12-05)
 
 A take stays in the machine folder's `takes/` until the user's Save: `complete_take` places the clip on that file; `bring_take_into_song`, `name_finished_take`, `final_path`, `instance_id`, `TrackedTake` and `keep_unplaced_audio` are gone, and each project write drops the marker entries of takes no longer running. `gather_media` copies a take of this song into `samples/` (this song's machine `takes/` is always in `Gather.owned`, the leaving song's in every Save As); `Gather.copied` lists every copy, and after the whole Manual save (packed too) `retire_copied_takes` deletes this song's originals and repoints the undo and redo snapshots. A package's "Don't save" now keeps takes finished since the last save. Open: the unused takes of a Save As from an unsaved song, and a take whose save failed after its copy, wait in the machine folder for the 30-day cleanup (T2).
+
+
+## Test review (2026-12-05)
+
+Three independent reviewers read the test code at 5e4e89c8: 363,691 test lines against 329,188
+production lines (1.10), 11,428 tests. The tests that run were mostly sound; the weight was
+scaffolding each file rebuilt (about 70 scratch-folder types, 68 frame runners, the test-app line
+written 770 times), about 11,000 lines of switched-off harnesses left by finished plans, one test
+per control or plugin for one rule, and tests that something removed stays removed. Decided
+(Bram): delete the listening writers, the piano / Triadic / tempo research tables, the settled
+one-off benchmarks, the app-side re-tests of plugin DSP and the duplicate Chorus and sleep tests;
+shrink the audit self-tests to one table; narrow the plugin contract golden files to what a host
+depends on; keep `native_gui_live_tests.rs` and, until Collaboration ships, `write_volume_bench.rs`.
+The six rules that came out of it are in `.claude/agents/implementer.md` ("Tests").
