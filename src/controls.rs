@@ -1657,10 +1657,4 @@ mod tests {
         assert_eq!(shortcut_keys("Ctrl + Z"), "Ctrl + Z");
         assert!(shortcut_keys("{delete}").contains(" / "));
     }
-
-    #[test]
-    fn the_shared_current_scheme_is_the_default_until_set() {
-        // Never sets the process-wide scheme: other tests read it concurrently.
-        assert_eq!(current(), Controls::default());
-    }
 }

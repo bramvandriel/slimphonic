@@ -647,21 +647,8 @@ fn edges_in_components(edges: &[Edge]) -> Vec<Edge> {
         .collect()
 }
 
-// How many loop searches ran on this thread (tests count them).
-#[cfg(test)]
-thread_local! {
-    static LOOP_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(crate) fn loop_searches() -> usize {
-    LOOP_SEARCHES.with(std::cell::Cell::get)
-}
-
 /// The loop `edge` lies on, as its edges, if any: the edges of a path back from its end to its start.
 fn loop_through(alive: &[Edge], edge: &Edge) -> Option<Vec<Edge>> {
-    #[cfg(test)]
-    LOOP_SEARCHES.with(|n| n.set(n.get() + 1));
     let pairs: Vec<(u64, u64)> = alive.iter().map(|e| (e.from, e.to)).collect();
     if edge.from != edge.to && !reaches(&pairs, edge.to, edge.from) {
         return None;

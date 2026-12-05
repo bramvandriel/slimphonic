@@ -1912,15 +1912,6 @@ mod arc_angles_tests {
         let (_, half) = arc_angles(0.0, std::f32::consts::TAU, 1.0, true);
         assert!((quarter - start).abs() < (half - start).abs());
     }
-
-    #[test]
-    fn non_centered_arc_is_unchanged_from_the_original_sweep() {
-        // Regression guard: adding `centered` must not perturb the
-        // existing (default) geometry every other knob still uses.
-        let (start, end) = arc_angles(1.0, 2.0, 0.3, false);
-        assert_eq!(start, 1.0);
-        assert_eq!(end, 1.0 + 0.3 * 2.0);
-    }
 }
 
 /// Takes this frame's smoothed wheel delta so an enclosing `ScrollArea`

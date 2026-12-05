@@ -69,11 +69,6 @@ fn the_checks_can_fail() {
     assert!(segs.iter().any(|(a, b)| a.x == b.x), "{segs:?}");
 }
 
-#[test]
-fn the_bar_is_two_points_taller_than_before() {
-    assert_eq!(WRAPPER_BAR_HEIGHT, TAB_STRIP_HEIGHT + 6.0);
-}
-
 /// Filled rects with their fill, and horizontal lines as (left, right, y).
 type BarShapes = (Vec<(egui::Rect, egui::Color32)>, Vec<(f32, f32, f32)>);
 

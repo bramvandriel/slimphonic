@@ -736,13 +736,6 @@ fn saving_the_open_song_onto_its_own_folder_is_still_allowed() {
 }
 
 #[test]
-fn a_name_ending_in_the_suffix_and_a_dot_is_not_doubled() {
-    assert_eq!(project_folder_name("a.slimphonic."), "a.slimphonic");
-    assert_eq!(project_folder_name("a.slimphonic. "), "a.slimphonic");
-    assert_eq!(project_folder_name("a.slimphonic"), "a.slimphonic");
-}
-
-#[test]
 fn a_working_folder_is_named_by_its_package_and_maps_back_to_it() {
     let package = std::path::Path::new("/x/Night Drive.slimphonic");
     let working = working_folder_of(package, (2026, 12, 4));

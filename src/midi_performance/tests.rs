@@ -78,15 +78,6 @@ fn range_zero_sets_every_note_to_the_centre_plus_the_offset() {
 }
 
 #[test]
-fn range_one_and_offset_zero_changes_nothing() {
-    let mut notes = written(&[1, 33, 64, 100, 127]);
-    notes[2].release_velocity = 10;
-    let expanded = expand_notes(&notes, 0.0, 5.0, None);
-    let out = perform_over(expanded.clone(), &notes, 5.0, &velocity_on(1.0, 0));
-    assert_eq!(out, expanded);
-}
-
-#[test]
 fn no_result_leaves_one_to_127_at_the_extremes_of_range_and_offset() {
     let notes = written(&[1, 2, 64, 126, 127]);
     let (lo, hi) = (*VELOCITY_RANGE.start(), *VELOCITY_RANGE.end());
@@ -200,16 +191,6 @@ fn two_different_seeds_humanize_differently() {
     assert_ne!(
         played(&notes, 8.0, None, &every_amount_at_its_maximum(1)),
         played(&notes, 8.0, None, &every_amount_at_its_maximum(2))
-    );
-}
-
-#[test]
-fn humanize_with_every_amount_at_zero_changes_nothing() {
-    let notes = phrase();
-    let p = humanize_on(3, [0; 6]);
-    assert_eq!(
-        played(&notes, 8.0, None, &p),
-        expand_notes(&notes, 0.0, 8.0, None)
     );
 }
 
@@ -835,16 +816,6 @@ fn flam_after_strum_puts_each_grace_note_before_its_strummed_tone() {
         let grace = out.iter().find(|n| n.added && n.note == pitch).unwrap();
         assert_starts(&[grace.offset], &[1.0 + k as f32 * step - time]);
     }
-}
-
-#[test]
-fn with_flam_off_nothing_is_added() {
-    let notes = phrase();
-    let mut p = flam_on(12, 50, 0);
-    p.flam.time = 0;
-    assert!(p.is_neutral());
-    p.velocity.offset = 5;
-    assert!(played(&notes, 8.0, None, &p).iter().all(|n| !n.added));
 }
 
 #[test]

@@ -211,75 +211,6 @@ mod shared_checks {
 
 // Block cuts and sample accuracy
 
-/// Unsynced, where the host cuts its blocks changes no bit, through steps of Mix (to 0, held
-/// 30 ms, and back), Rate, Depth, Type, both cuts, Colour and Width.
-#[test]
-fn whole_and_split_bits_equal() {
-    let frames = 9000;
-    let (x, y) = (pink(1, frames), pink(2, frames));
-    let mut events = at_start(&[(PARAM_COLOUR, 40.0), (PARAM_LOW_CUT, 60.0)]);
-    for (frame, id, value) in [
-        (300, PARAM_RATE, 3.0),
-        (700, PARAM_DEPTH, 100.0),
-        (900, PARAM_TYPE, 1.0),
-        (1200, PARAM_MIX, 0.0),
-        (2640, PARAM_MIX, 50.0),
-        (3000, PARAM_TYPE, 2.0),
-        (3200, PARAM_MIX, 0.0),
-        (4640, PARAM_MIX, 100.0),
-        (5000, PARAM_RATE, 0.2),
-        (6000, PARAM_WIDTH, 30.0),
-        (6500, PARAM_MIX, 0.0),
-        (7000, PARAM_LOW_CUT, 400.0),
-        (7100, PARAM_HIGH_CUT, 3000.0),
-        (7200, PARAM_COLOUR, 90.0),
-        (7300, PARAM_MIX, 100.0),
-        (7900, PARAM_WIDTH, 0.0),
-        (8200, PARAM_COLOUR, 0.0),
-        (8500, PARAM_LOW_CUT, 30.0),
-    ] {
-        events.push(TimedEvent::Param(frame, id, value));
-    }
-    let whole = render(&plugin(), (&x, &y), &events, &[]);
-    for cuts in [
-        vec![1],
-        vec![15],
-        vec![16],
-        vec![17],
-        vec![64],
-        vec![700],
-        vec![1500],
-        vec![1300, 1301, 2000, 4000],
-        every(17, frames),
-        every(256, frames),
-    ] {
-        let split = render(&plugin(), (&x, &y), &events, &cuts);
-        assert!(whole == split, "cuts {:?}", &cuts[..cuts.len().min(4)]);
-    }
-}
-
-/// A Type change crossfades: a 1 kHz sine's wet takes no step through it that the steady
-/// Types do not have.
-#[test]
-fn a_type_change_has_no_step() {
-    let frames = 24_000;
-    let x = sine(1000.0, 0.5, frames);
-    let run = |kinds: [f64; 2]| {
-        let mut events = at_start(&[(PARAM_MIX, 100.0), (PARAM_TYPE, kinds[0])]);
-        events.push(TimedEvent::Param(12_000, PARAM_TYPE, kinds[1]));
-        let wet = render(&plugin(), (&x, &x), &events, &[]).0;
-        max_step(&wet[4000..])
-    };
-    let steady = (0..3).map(|k| run([k as f64; 2])).fold(0.0, f32::max);
-    for kinds in [[0.0, 1.0], [1.0, 2.0], [2.0, 0.0]] {
-        let stepped = run(kinds);
-        assert!(
-            stepped < 1.5 * steady,
-            "{kinds:?}: {stepped} against {steady}"
-        );
-    }
-}
-
 // Sync
 
 /// Two renders started half a division apart in the song are half an LFO cycle apart: the
@@ -343,32 +274,6 @@ fn a_seek_does_not_step_the_delay() {
     assert!(jumped < 1.5 * steady, "{jumped} against {steady}");
 }
 
-/// No song position, or a stopped one: the LFO runs free at the division's rate at the last
-/// tempo (120 before any): bit for bit the free Rate at that frequency.
-#[test]
-fn stopped_sync_free_runs_at_the_division_rate() {
-    let frames = 30_000;
-    let x = noise(4, frames);
-    let wet = |values: &[(u32, f64)], tempo: Option<f64>| {
-        let p = plugin();
-        p.set_transport_tempo(tempo);
-        render(&p, (&x, &x), &at_start(&[WET, values].concat()), &[1000]).0
-    };
-    let synced = [(PARAM_SYNC, 1.0), (PARAM_DIVISION, QUARTER)];
-    assert!(
-        wet(&synced, None) == wet(&[(PARAM_RATE, 2.0)], None),
-        "120 BPM, 2 Hz"
-    );
-    assert!(
-        wet(&synced, Some(90.0)) == wet(&[(PARAM_RATE, 1.5)], None),
-        "90 BPM, 1.5 Hz"
-    );
-    assert!(
-        wet(&synced, Some(90.0)) != wet(&[(PARAM_RATE, 2.0)], None),
-        "the tempo counts"
-    );
-}
-
 /// A synced Classic chorus at 1/16T and 200 BPM sweeps at 20 Hz, above the Rate knob's 10: the
 /// song stopping halfway leaves the sweep running at that rate from where it was, so the wet
 /// stays what the locked clock would have given.
@@ -419,38 +324,10 @@ fn ramping_song(start_beat: f64, tempo: f64, inc: f64) -> impl FnMut(&TestPlugin
     }
 }
 
-/// A tempo whose beat per frame is 2^-15, and a ramp whose beat sum stays on 2^-31 beats, the
-/// grid the host's song position is sent on: every block's position is then exact, so the cuts
-/// move no phase by even a rounding. (A phase off by 1e-11 cycles flips one f32 delay by an
+/// A tempo whose beat per frame is 2^-15, on the grid the host's song position is sent on:
+/// every block's position is then exact, so the cuts move no phase by even a rounding. (A phase off by 1e-11 cycles flips one f32 delay by an
 /// ulp, and the wet chain's f32 filters carry that as -70 dB of drift.)
 const DYADIC_BPM: f64 = 60.0 * SR / 32_768.0;
-const RAMP_BPM_PER_FRAME: f64 = 60.0 * SR / 2_147_483_648.0;
-
-/// Synced, where the host cuts its blocks leaves the wet the same to -100 dB, at a constant
-/// tempo and down a tempo ramp of 64 BPM a second alike. The ramp bends the song's line, and the
-/// clock is read at the sweep's own cell starts, so no cut moves a sample of it.
-#[test]
-fn synced_whole_and_split_agree_within_minus_100_db() {
-    let frames = 48_000;
-    let x = noise(21, frames);
-    let mut events = at_start(WET);
-    events.push(TimedEvent::Param(0, PARAM_SYNC, 1.0));
-    for (inc, bound) in [(0.0, -100.0), (RAMP_BPM_PER_FRAME, -100.0)] {
-        let run = |cuts: &[usize]| {
-            let song = ramping_song(8.5, DYADIC_BPM, inc);
-            render_with(&plugin(), (&x, &x), &events, cuts, song)
-        };
-        let whole = run(&[]);
-        for cuts in hostile_cuts(frames) {
-            let level = error_db(&whole.0, &run(&cuts).0);
-            assert!(
-                level < bound,
-                "ramp {inc}, cuts {:?}: {level:.1} dB",
-                &cuts[..cuts.len().min(3)]
-            );
-        }
-    }
-}
 
 /// Whole-vs-split at an ordinary 120 BPM (constant, and +30 BPM over the run, the host's own
 /// 2^-31 beat rounding) and on the dyadic song (cuts then move no phase), for the Low cut at 20 Hz

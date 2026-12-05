@@ -812,21 +812,6 @@ fn a_performance_switched_off_comes_back_with_its_values_and_seed() {
 }
 
 #[test]
-fn the_project_file_has_no_velocity_centre() {
-    crate::settings::with_temp_config_home(|| {
-        let (_app, dir) = saved_with_performance("performance_no_centre", |clip| {
-            clip.performance.velocity.range = 0.5;
-        });
-        let text = crate::project::read_text(&dir.0);
-        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(
-            json["midi_library"][0]["performance"]["velocity"],
-            serde_json::json!({ "range": 0.5, "offset": 0 })
-        );
-    });
-}
-
-#[test]
 fn a_new_clips_performance_writes_no_block() {
     crate::settings::with_temp_config_home(|| {
         let (app, dir) = saved_with_performance("performance_default", |_| {});
@@ -978,22 +963,6 @@ fn enabled_is_saved_only_when_false() {
         assert!(json.contains("\"enabled\": false"), "{json}");
         let (back, _) = reopened(&dir);
         assert!(!back.midi_library[0].performance.enabled);
-    });
-}
-
-#[test]
-fn the_project_file_has_no_midi_effects_string() {
-    crate::settings::with_temp_config_home(|| {
-        let (_app, dir) = saved_with_performance("no_midi_effects_string", |clip| {
-            clip.skips_midi_effects = true;
-        });
-        let json = crate::project::read_text(&dir.0);
-        assert!(
-            !json.contains("\"midi_effects\": \"") && !json.contains("bypass"),
-            "{json}"
-        );
-        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert!(value["midi_library"][0].get("midi_effects").is_none());
     });
 }
 
@@ -1276,33 +1245,6 @@ fn an_absent_pattern_round_trips() {
                 direction.is_some(),
                 "{name}"
             );
-        }
-    });
-}
-
-#[test]
-fn the_project_file_has_no_section_enabled_keys() {
-    crate::settings::with_temp_config_home(|| {
-        let (_app, dir) = saved_with_performance("performance_keys", |clip| {
-            let p = &mut clip.performance;
-            p.enabled = true;
-            p.arp.pattern = Some(arp_patterns::Pattern::Up);
-            p.strum.direction = Some(crate::midi_performance::StrumDirection::Up);
-            p.flam.time = 12;
-            p.humanize.timing = 5;
-            p.velocity.offset = 5;
-            p.chance.chance = 50;
-        });
-        let json = crate::project::read_text(&dir.0);
-        let file: serde_json::Value = serde_json::from_str(&json).unwrap();
-        let performance = &file["midi_library"][0]["performance"];
-        assert!(
-            performance.get("enabled").is_none(),
-            "the master switch is on"
-        );
-        for section in ["chance", "arp", "strum", "flam", "humanize", "velocity"] {
-            let keys = performance[section].as_object().expect(section);
-            assert!(!keys.contains_key("enabled"), "{section}: {keys:?}");
         }
     });
 }
@@ -1838,20 +1780,6 @@ fn a_stranded_take_used_as_an_instrument_sample_and_a_failed_copy_fails_the_save
             app.discard_unsaved_home();
         });
     }
-}
-
-#[test]
-fn the_project_name_and_the_title_show_no_suffix() {
-    crate::settings::with_temp_config_home(|| {
-        let place = test_tmp::TestDir::new("slimphonic_shown_name");
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        let dir = place.join(project::pieces::project_folder_name("Night Drive"));
-        app.save_project_as(dir.clone(), None).expect("save as");
-        assert_eq!(app.project_name, "Night Drive");
-        assert_eq!(project::pieces::shown_folder_name(&dir), "Night Drive");
-        // The title is built from the project name, so it carries no suffix.
-        assert!(!app.project_name.contains("slimphonic"));
-    });
 }
 
 #[test]

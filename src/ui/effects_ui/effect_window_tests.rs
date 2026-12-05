@@ -50,13 +50,8 @@ pub(super) mod wrapper_one_bar {
         app
     }
 
-    /// An app whose first track holds the fake effect on its MIDI effects chain, the
-    /// editor open.
-    fn midi_effect_app() -> SlimphonicApp {
-        midi_effect_app_with(state_with_gui(false))
-    }
-
-    /// `midi_effect_app` with the fake plugin's `state`.
+    /// An app whose first track holds the fake effect (with `state`) on its MIDI effects chain,
+    /// the editor open.
     pub(in crate::ui::effects_ui) fn midi_effect_app_with(state: Arc<FakeState>) -> SlimphonicApp {
         let (processor, controls) = fake_effect(state, "Fake");
         let slot =
@@ -205,46 +200,6 @@ pub(super) mod wrapper_one_bar {
                 "Claim MIDI left the bar: {:?}",
                 bars[0]
             );
-        });
-    }
-
-    /// Latch is switched in the MIDI dialog alone: no wrapper bar shows a Latch pill, on any
-    /// tab, native GUI or not.
-    #[test]
-    fn no_wrapper_bar_shows_a_latch_pill() {
-        crate::settings::with_temp_config_home(|| {
-            let ctx = crate::fonts::context();
-            crate::headless_frame::draw_viewports_in_the_frame(&ctx);
-            type Draw = fn(&mut SlimphonicApp, &egui::Context);
-            let cases: [(&str, SlimphonicApp, Draw); 5] = [
-                (
-                    "instrument, native GUI",
-                    instrument_app(true, crate::WrapperTab::Native),
-                    draw_instruments,
-                ),
-                (
-                    "instrument, no GUI",
-                    instrument_app(false, crate::WrapperTab::Generic),
-                    draw_instruments,
-                ),
-                ("MIDI effect", midi_effect_app(), draw_effects),
-                (
-                    "audio effect, native GUI",
-                    effect_app(true, crate::WrapperTab::Native),
-                    draw_effects,
-                ),
-                (
-                    "audio effect, no GUI",
-                    effect_app(false, crate::WrapperTab::Generic),
-                    draw_effects,
-                ),
-            ];
-            for (name, mut app, draw) in cases {
-                let out = run_frames(&ctx, &mut app, &[vec![], vec![]], draw);
-                let bar = bar_labels(&out);
-                assert!(!bar.is_empty(), "{name}: the bar was drawn");
-                assert!(!bar.contains(&"Latch".to_string()), "{name}: {bar:?}");
-            }
         });
     }
 

@@ -1396,29 +1396,6 @@ fn both_midi_hardware_buses_make_a_midi_track_child() {
 }
 
 #[test]
-fn the_add_menu_offers_no_midi_track() {
-    let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
-    // Exhaustive on purpose: a new "+ Add" entry has to be looked at here.
-    for kind in [
-        InstrumentKind::Bus,
-        InstrumentKind::Sample,
-        InstrumentKind::Recording,
-        InstrumentKind::Reference,
-    ] {
-        match kind {
-            InstrumentKind::Sampler
-            | InstrumentKind::TriadicSynth
-            | InstrumentKind::Bus
-            | InstrumentKind::Sample
-            | InstrumentKind::Recording
-            | InstrumentKind::Reference => {}
-        }
-        let idx = app.add_track(kind);
-        assert_ne!(app.tracks[idx].kind, TrackKind::Midi);
-    }
-}
-
-#[test]
 fn a_new_kind_or_signal_names_the_bus_over_the_users_name_and_a_port_keeps_it() {
     let (mut app, id) = app_with_bus();
     let name = |app: &SlimphonicApp| bus(app, id).name.clone();

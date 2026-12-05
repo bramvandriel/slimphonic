@@ -132,27 +132,6 @@ fn the_filter_reaches_the_libraries_and_not_the_project_rows() {
 }
 
 #[test]
-fn the_clips_tab_no_longer_has_a_samples_group() {
-    let ctx = crate::fonts::context();
-    let (mut app, paths) = app_with_two_samples("the_clips_tab_no_longer_has_a_samples_group");
-    app.left_tab = LeftTab::Clips;
-    let drawn = drawn_texts(&mut app, &ctx);
-    // Below the tab strip: the tab itself is also labelled "Samples".
-    let strip_bottom = find(&drawn, "Clips").bottom();
-    for gone in ["Samples", "Kick", "Snare", "No samples placed yet."] {
-        let in_body = drawn
-            .iter()
-            .any(|(t, r)| t == gone && r.top() > strip_bottom);
-        assert!(!in_body, "{gone}: {drawn:?}");
-    }
-    find(&drawn, "Project MIDI");
-    find(&drawn, "Project automation");
-    paths.iter().for_each(|p| {
-        let _ = std::fs::remove_file(p);
-    });
-}
-
-#[test]
 fn the_samples_tab_shows_no_project_path_and_a_libraries_heading_above_the_filter() {
     crate::settings::with_temp_config_home(|| {
         let ctx = crate::fonts::context();

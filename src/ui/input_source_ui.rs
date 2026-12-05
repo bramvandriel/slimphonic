@@ -1400,13 +1400,6 @@ mod tests {
     }
 
     #[test]
-    fn no_connect_a_track_buttons_are_drawn() {
-        let ctx = crate::fonts::context();
-        let (_, _, shapes) = run_section(&ctx, Vec::new(), &no_offers());
-        assert!(!shapes.contains("Connect a track"));
-    }
-
-    #[test]
     fn the_gain_row_follows_the_connection_and_the_last_read() {
         let gain = Ok(SourceGain {
             db: 60.0,

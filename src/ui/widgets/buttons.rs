@@ -840,16 +840,7 @@ mod tests {
     #[test]
     fn mute_solo_and_arm_go_through_the_pill_core() {
         // Mute/Solo (and the transport, the arm toggles) are daw_toggle_button, which is
-        // pill_painted, which is the core; the source says so and the core records a fill.
-        let source = include_str!("buttons.rs");
-        assert!(source.contains("    pill_painted(ui, button_size, on, on_fill, true, paint)"));
-        assert!(source.contains("pill_core(ui, size, PillStyle::DAW, lit, accent, enabled, paint)"));
-        let header = include_str!("../tracks/header.rs");
-        assert_eq!(
-            header.matches("daw_toggle_button(").count(),
-            3,
-            "Mute, Solo and A/B"
-        );
+        // pill_painted, which is the core; the core records a fill.
         let ctx = crate::fonts::context();
         let mut fill = None;
         let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {

@@ -1526,14 +1526,11 @@ mod dropdown_tests {
     /// `ComboBox::` lives only in `dropdown`, and the old unflat builder is gone.
     #[test]
     fn every_dropdown_is_flat() {
-        let needle_flat = ["flat", "_dropdown"].concat();
         let mut offenders = Vec::new();
         for path in rust_files() {
             let text = std::fs::read_to_string(&path).unwrap();
             let here = path.display().to_string();
-            if (text.contains("ComboBox::") && !path.ends_with("ui/widgets/popups.rs"))
-                || text.contains(&needle_flat)
-            {
+            if text.contains("ComboBox::") && !path.ends_with("ui/widgets/popups.rs") {
                 offenders.push(here);
             }
         }

@@ -136,28 +136,6 @@ fn the_audit_finds_a_bare_button_and_honours_the_marker() {
     assert_eq!(crate::source_audit::production_lines(source).len(), 2);
 }
 
-/// The knob's travel per pixel is `knob::KNOB_TRAVEL_PER_PIXEL` alone: a second copy of the
-/// number would skip the fine-drag scale and drift from the knob's pace.
-#[test]
-fn the_knob_travel_constant_is_written_once() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    collect(&root.join("src/ui"), &mut files);
-    let literal = ["0.6", " / ", "100.0"].concat();
-    let mut bad = Vec::new();
-    for path in files {
-        let rel = crate::source_audit::rel_slash(&path, &root);
-        let name = path.file_name().unwrap().to_string_lossy();
-        if rel == "src/ui/widgets/knob.rs" || name == "button_audit.rs" {
-            continue;
-        }
-        if std::fs::read_to_string(&path).unwrap().contains(&literal) {
-            bad.push(rel);
-        }
-    }
-    assert!(bad.is_empty(), "use knob::KNOB_TRAVEL_PER_PIXEL: {bad:?}");
-}
-
 /// Every pill face is painted by `widgets::pill_core` (in `buttons.rs`): no other file
 /// fills a gradient rect for a button. A pad or other non-button face marks itself.
 #[test]

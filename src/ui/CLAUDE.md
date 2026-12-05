@@ -183,7 +183,6 @@ Paths are relative to `src/`.
 | `piano_roll/played_view.rs` | The note grid's played view: a note's fill where it plays and its outline where it is written (`played_fill`), the hover naming its played pan and tuning; hit-testing never reads it. |
 | `piano_roll/performance_pane_tests.rs` | Test-only: the performance panel through real frames: one undo step per gesture, its fit in the window and its frame, the played view's shapes and clicks. |
 | `ui/misdrop_tests.rs` | Test-only: files dropped on the piano roll, automation editor, Bus window, plugin manager, inspector and library dialog are noted once for the Status line (`widgets::note_misdrop`) and change nothing. |
-| `ui/panel_size_tests.rs` | Test-only: every bundled panel's measured size (safety margin included) pinned at the default display scale. |
 | `ui/quiet_frame_tests.rs` | Test-only: a frame with no input leaves every clip's notes generation alone, per view (generator editor, automation editors, clip-bound lane, clip preview, Tracks lanes and Clips tab) and for the whole app. |
 | `ui/effect_drop_tests.rs` | Test-only: where an effect dropped on the MIDI and audio effects pane lands, rule and real pane; the one row of two groups and the one three-line Add box ("+ / Add / effect"), the Add menu's tree, search, keys and routing by kind. |
 | `ui/file_browser/navigation_tests.rs` | Test-only: the Browser's list navigation: filter and rank, Enter and arrows, file stepping, a search through collapsed libraries. |

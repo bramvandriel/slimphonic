@@ -204,19 +204,6 @@ fn the_polarity_pills_pick_the_side() {
     assert_eq!(w.lfo().polarity, Polarity::Bipolar);
 }
 
-/// Invert, New seed, Pulse width, Smooth and Steps are off the panel.
-#[test]
-fn the_removed_controls_are_not_drawn() {
-    let mut w = Window::new();
-    w.click("Square");
-    for gone in ["Invert", "New seed", "Pulse width", "Smooth", "Steps"] {
-        assert!(
-            w.text_at.iter().all(|(text, _)| text != gone),
-            "{gone} is still drawn"
-        );
-    }
-}
-
 /// Every click on Random hold or Perlin draws a new sequence, as one step each; another
 /// shape keeps the seed.
 #[test]

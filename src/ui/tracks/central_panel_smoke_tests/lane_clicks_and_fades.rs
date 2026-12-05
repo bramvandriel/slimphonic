@@ -38,43 +38,6 @@ fn a_name_drag_still_reorders_and_a_right_drag_from_an_empty_lane_still_erases()
     let _ = std::fs::remove_file(path);
 }
 
-/// The reorder handle is gone: no row paints its glyph.
-#[test]
-fn no_row_draws_a_reorder_handle() {
-    fn has_text(shape: &egui::Shape, needle: &str) -> bool {
-        match shape {
-            egui::Shape::Text(text) => text.galley.text().contains(needle),
-            egui::Shape::Vec(shapes) => shapes.iter().any(|s| has_text(s, needle)),
-            _ => false,
-        }
-    }
-    let (mut app, path) = populated_app();
-    let ctx = crate::fonts::context();
-    let _ = layout_at(&mut app, &ctx, 1200.0);
-    let output = crate::headless_frame::run_frame(
-        &ctx,
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1200.0, 700.0),
-            )),
-            ..Default::default()
-        },
-        |ui| {
-            app.draw_central_panel(ui);
-        },
-    );
-    assert!(
-        output
-            .shapes
-            .iter()
-            .any(|s| has_text(&s.shape, ADD_TRACK_LABEL)),
-        "the probe sees the rows' text"
-    );
-    assert!(!output.shapes.iter().any(|s| has_text(&s.shape, "\u{2630}")));
-    let _ = std::fs::remove_file(path);
-}
-
 /// Mute lights `mute_active` for a user mute, the dimmer `mute_by_solo`
 /// for a track only silenced by someone else's Solo.
 #[test]

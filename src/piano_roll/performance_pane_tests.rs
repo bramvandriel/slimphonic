@@ -419,16 +419,6 @@ fn the_timing_hover_names_milliseconds_at_the_given_tempo() {
     assert!(!at_120.to_lowercase().contains("tick"));
 }
 
-#[test]
-fn no_played_view_button() {
-    let mut clip = MidiClip::new(1, "P".to_string());
-    performing(&mut clip);
-    let h = rig(&mut clip);
-    assert_eq!(GEOMETRY.try_get(&h.ctx, "played_view"), None);
-    assert!(!painted_texts(&h).iter().any(|t| t == "Played view"));
-    assert!(clip.show_played_view, "the grid's played view stays on");
-}
-
 /// Where content beat `beat` of `pitch`'s row is on screen, in the frame `h` drew last.
 fn grid_point(h: &Harness, clip: &MidiClip, beat: f32, pitch: u8) -> egui::Pos2 {
     let grid = rect(h, "note_grid");
@@ -1337,15 +1327,6 @@ fn the_checkbox_fits_inside_the_frame() {
     assert!(content.contains_rect(label), "{label:?} in {content:?}");
 }
 
-#[test]
-fn no_reset_centre_pill() {
-    let mut clip = MidiClip::new(1, "P".to_string());
-    performing(&mut clip);
-    clip.performance.velocity.range = 0.5;
-    let h = rig(&mut clip);
-    assert_eq!(GEOMETRY.try_get(&h.ctx, "reset_centre"), None);
-}
-
 // ------------------------------------------------------------ the Performance toggle
 
 #[test]
@@ -1389,29 +1370,6 @@ fn with_performance_off_the_pane_is_not_drawn_and_the_grid_is_as_wide_as_the_win
     assert_eq!(GEOMETRY.try_get(&h.ctx, "pane"), None);
     assert_eq!(h.screen(), WINDOW_SIZE);
     assert_eq!(clip.last_grid_width_px, whole_width(WINDOW_SIZE.x));
-}
-
-#[test]
-fn the_pane_has_no_master_switch() {
-    let mut clip = MidiClip::new(1, "P".to_string());
-    shown(&mut clip);
-    let h = rig(&mut clip);
-    let pane = rect(&h, "pane");
-    assert_eq!(GEOMETRY.try_get(&h.ctx, "master"), None);
-    let texts_in_pane: Vec<String> = h
-        .shapes
-        .iter()
-        .filter_map(|c| match &c.shape {
-            egui::Shape::Text(t) if pane.contains(t.pos) => Some(t.galley.text().to_string()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        !texts_in_pane.iter().any(|t| t == "Performance"),
-        "{texts_in_pane:?}"
-    );
-    // The first section's row starts at the pane's top, under no heading.
-    assert!(rect(&h, "arp_pattern").top() - pane.top() < 30.0);
 }
 
 #[test]

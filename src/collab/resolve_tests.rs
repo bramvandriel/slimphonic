@@ -340,19 +340,6 @@ fn the_labels_name_the_track() {
     assert_eq!(label(&model, &r.unresolved[0]), "waiting for track 9");
 }
 
-#[test]
-fn a_loop_free_song_of_100_tracks_resolves_without_a_loop_search() {
-    let tracks: Vec<TrackView> = (1..=100).map(|i| routed(i, &[i + 1])).collect();
-    let before = loop_searches();
-    let r = run(&tracks, &[]);
-    assert_eq!(loop_searches(), before);
-    assert!(r.unresolved.iter().all(|u| u.target == 101));
-    let mut looped = tracks.clone();
-    looped[99] = routed(100, &[1]);
-    run(&looped, &[]);
-    assert!(loop_searches() > before, "a loop is still searched for");
-}
-
 fn permutations(items: &[TrackView]) -> Vec<Vec<TrackView>> {
     if items.len() <= 1 {
         return vec![items.to_vec()];

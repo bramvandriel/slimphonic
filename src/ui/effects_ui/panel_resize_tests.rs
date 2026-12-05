@@ -30,31 +30,6 @@ fn every_bundled_effect_panel_states_its_resize_fact() {
     }
 }
 
-#[test]
-fn a_bundled_instrument_window_is_fixed_except_the_sampler_and_luthier() {
-    // The instrument size match sits in `draw_instrument_editor_window`; read it as source so
-    // a new kind cannot state its fact elsewhere.
-    let src = include_str!("instrument_window.rs");
-    for (kind, fact) in [
-        ("TriadicSynth", "Fixed"),
-        ("Sampler", "Both"),
-        ("DrumKit", "Fixed"),
-        ("Groovebox", "Fixed"),
-        ("Luthier", "Both"),
-        ("Piano", "Fixed"),
-    ] {
-        let arm = src
-            .split(&format!("BundledInstrumentKind::{kind} =>"))
-            .nth(1)
-            .unwrap_or_else(|| panic!("{kind} has no arm in the size match"));
-        let arm = &arm[..arm.find("BundledInstrumentKind::").unwrap_or(arm.len())];
-        assert!(
-            arm.contains(&format!("{fact},\n")) || arm.contains(&format!("{fact})")),
-            "{kind}"
-        );
-    }
-}
-
 fn resizable_of(builder: &egui::ViewportBuilder) -> Option<bool> {
     builder.resizable
 }

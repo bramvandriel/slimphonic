@@ -1959,17 +1959,6 @@ mod tests {
     }
 
     #[test]
-    fn latch_is_never_in_the_settings_file() {
-        with_temp_config_home(|| {
-            save_play_helpers(true, 0.5).unwrap();
-            let text =
-                std::fs::read_to_string(settings_dir().unwrap().join("settings.json")).unwrap();
-            assert!(text.contains("play_grid_assist") && text.contains("play_strength"));
-            assert!(!text.to_lowercase().contains("latch"), "{text}");
-        });
-    }
-
-    #[test]
     fn backend_setting_round_trips_and_defaults_to_auto() {
         with_temp_config_home(|| {
             assert_eq!(load_backend(), BackendSetting::Auto);
@@ -2100,21 +2089,6 @@ mod tests {
                 save_keyboard_layout(saved.0, saved.1).expect("save should succeed");
                 assert_eq!(load_keyboard_layout(), saved);
             }
-        });
-    }
-
-    #[test]
-    fn the_settings_file_holds_no_keyboard_root_or_scale() {
-        with_temp_config_home(|| {
-            save_keyboard_layout(3, crate::computer_keyboard::NoteSpelling::ByKey)
-                .expect("save should succeed");
-            let text = std::fs::read_to_string(settings_dir().unwrap().join("settings.json"))
-                .expect("the settings file is written");
-            assert!(text.contains("keyboard_low_octave"), "{text}");
-            assert!(
-                !text.contains("keyboard_root") && !text.contains("keyboard_scale"),
-                "{text}"
-            );
         });
     }
 

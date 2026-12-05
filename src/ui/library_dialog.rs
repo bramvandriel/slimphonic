@@ -322,11 +322,6 @@ mod tests {
     }
 
     #[test]
-    fn the_remove_hover_says_files_are_kept() {
-        assert!(REMOVE_HOVER.contains("not deleted"));
-    }
-
-    #[test]
     fn the_manage_tab_lists_rows_without_edits() {
         let ctx = crate::fonts::context();
         let mut dialog = LibraryDialog::new_managing(PathBuf::from("/tmp"));

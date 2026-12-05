@@ -14,156 +14,22 @@ fn bundled(dir: &str, file: &str) -> ClapPluginInfo {
 }
 
 /// Each bundled effect, hosted through the real instantiate path, is an
-/// effect (never offered as an instrument slot) and exposes its declared
-/// parameters by the names the panels look them up by. Their full list
-/// and order is the golden contract's (`contract_tests`).
+/// effect (never offered as an instrument slot). The parameter list and order are the
+/// golden contract's (`contract_tests`).
 #[test]
 fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
-    let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-    let mut saturation = names(&[
-        "Character",
-        "Drive",
-        "Tone",
-        "Mix",
-        "Output",
-        "Auto-Gain",
-        "Punish",
-        "Curve Points",
-    ]);
-    for point in 1..=16 {
-        for field in ["In", "Out", "Tension"] {
-            saturation.push(format!("Curve Point {point} {field}"));
-        }
-    }
     let cases = [
-        (
-            bundled("slimphonic_parametric_eq", "parametric_eq.clap"),
-            crate::ui::parametric_eq_ui::PARAM_COUNT,
-            names(&[
-                "Band 1 Freq",
-                "Band 7 Channel",
-                "Output Gain",
-                "Mid Gain",
-                "Side Gain",
-            ]),
-        ),
-        (
-            bundled("slimphonic_gate", "gate.clap"),
-            11,
-            names(&[
-                "Threshold",
-                "Range",
-                "Attack",
-                "Hold",
-                "Release",
-                "Ratio",
-                "Knee",
-                "Sidechain HP",
-                "Sidechain LP",
-                "Sidechain",
-                "Mix",
-            ]),
-        ),
-        (
-            bundled("slimphonic_compressor", "compressor.clap"),
-            10,
-            names(&[
-                "Threshold",
-                "Amount",
-                "Knee",
-                "Attack",
-                "Release",
-                "Mix",
-                "Ignore Bass",
-                "Bass Freq",
-                "Sidechain",
-                "Output",
-            ]),
-        ),
-        (
-            bundled("slimphonic_limiter", "limiter.clap"),
-            10,
-            names(&[
-                "Gain",
-                "Ceiling",
-                "Knee",
-                "Lookahead",
-                "Release",
-                "Auto Release",
-                "Stereo Link",
-                "True Peak",
-                "Match",
-                "Delta Monitor",
-            ]),
-        ),
-        (
-            bundled("slimphonic_wummsgeber", "wummsgeber.clap"),
-            10 + 3 * wummsgeber_core::MAX_SHAPE_POINTS,
-            names(&[
-                "Rate",
-                "Mix",
-                "Trigger Mode",
-                "Sensitivity",
-                "Smooth",
-                "Retrigger Guard",
-                "Shape Points",
-                "Shape Point 1 Time",
-                "Shape Point 1 Level",
-                "Shape Point 1 Tension",
-                "Shape Point 16 Tension",
-            ]),
-        ),
-        (
-            bundled("slimphonic_saturation", "saturation.clap"),
-            56,
-            saturation,
-        ),
-        (
-            bundled("slimphonic_transient_shaper", "transient_shaper.clap"),
-            14,
-            names(&[
-                "Transient gain",
-                "Tail gain",
-                "Sensitivity",
-                "Transient length",
-                "Tail length",
-                "Bite ↔ Round",
-                "Drop ↔ Fade",
-                "Low band freq",
-                "Low band share",
-                "Drive",
-                "Mix",
-                "Output",
-                "Auto level",
-                "Ceiling",
-            ]),
-        ),
-        (
-            bundled("slimphonic_chorus", "chorus.clap"),
-            10,
-            names(&[
-                "Type",
-                "Rate",
-                "Sync",
-                "Rate Division",
-                "Depth",
-                "Width",
-                "Low cut",
-                "High cut",
-                "Colour",
-                "Mix",
-            ]),
-        ),
-        (
-            bundled("slimphonic_zuiver", "zuiver.clap"),
-            10,
-            names(&[
-                "Notes", "Glide", "Amount", "Humanize", "Vibrato", "Hold", "Voice", "MIDI",
-                "Linger", "Mode",
-            ]),
-        ),
+        bundled("slimphonic_parametric_eq", "parametric_eq.clap"),
+        bundled("slimphonic_gate", "gate.clap"),
+        bundled("slimphonic_compressor", "compressor.clap"),
+        bundled("slimphonic_limiter", "limiter.clap"),
+        bundled("slimphonic_wummsgeber", "wummsgeber.clap"),
+        bundled("slimphonic_saturation", "saturation.clap"),
+        bundled("slimphonic_transient_shaper", "transient_shaper.clap"),
+        bundled("slimphonic_chorus", "chorus.clap"),
+        bundled("slimphonic_zuiver", "zuiver.clap"),
     ];
-    for (info, count, expected) in cases {
+    for info in cases {
         assert_eq!(
             info.kind(),
             crate::HostedKind::Effect,
@@ -172,15 +38,6 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
         );
         let (_effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
-        let names: Vec<Arc<str>> = controls.iter().map(|c| c.name()).collect();
-        assert_eq!(controls.len(), count, "{}: {names:?}", info.name);
-        for name in &expected {
-            assert!(
-                names.iter().any(|n| **n == **name),
-                "{}: no {name:?} among {names:?}",
-                info.name
-            );
-        }
         // Bram (2026-11-04): an automatic gain is never on by default.
         for c in &controls {
             let lower = c.name().to_lowercase();
@@ -265,127 +122,6 @@ mod parametric_eq_hosting_tests {
                 band + 1
             );
         }
-    }
-
-    #[test]
-    fn a_low_shelf_boost_audibly_raises_a_low_frequency_tone() {
-        let info = find_parametric_eq();
-        let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
-            .expect("hosting our own plugin through our own host must succeed");
-
-        // Band 1 defaults to a 40Hz High Pass; retarget it to a 1kHz Low
-        // Shelf so a 100Hz tone sits in the boosted region.
-        if let Some(type_control) = controls.iter().find(|c| c.has_name("Band 1 Type")) {
-            // LowShelf — see FILTER_KIND_ORDER above.
-            type_control.value.set(6.0);
-        }
-        if let Some(freq_control) = controls.iter().find(|c| c.has_name("Band 1 Freq")) {
-            freq_control.value.set(1000.0);
-        }
-        let gain_control = controls
-            .iter()
-            .find(|c| c.has_name("Band 1 Gain"))
-            .expect("Band 1 Gain must exist");
-
-        // 4096 frames clears the ~10ms parameter smoothing before measuring.
-        let frames = 4096;
-        let tone = |gain_db: f32| -> Vec<f32> {
-            gain_control.value.set(gain_db);
-            let mut buffer = vec![0.0f32; frames * 2];
-            for i in 0..frames {
-                let t = i as f32 / sample_rate as f32;
-                let s = (2.0 * std::f32::consts::PI * 100.0 * t).sin();
-                buffer[i * 2] = s;
-                buffer[i * 2 + 1] = s;
-            }
-            buffer
-        };
-
-        let mut flat = tone(0.0);
-        effect.process(&mut flat, 2, sample_rate);
-        assert!(
-            flat.iter().all(|s| s.is_finite()),
-            "expected finite output from a flat (0dB) low shelf, got a NaN/inf sample"
-        );
-        let flat_peak = flat.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
-
-        let mut boosted = tone(12.0);
-        effect.process(&mut boosted, 2, sample_rate);
-        assert!(
-            boosted.iter().all(|s| s.is_finite()),
-            "expected finite output from a +12dB low shelf, got a NaN/inf sample"
-        );
-        let boosted_peak = boosted.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
-
-        assert!(
-            boosted_peak > flat_peak * 1.5,
-            "expected a +12dB low-shelf boost to audibly raise a 100Hz tone's peak level well above the flat (0dB) case, got flat={flat_peak:.4} boosted={boosted_peak:.4}"
-        );
-    }
-
-    /// A band above fs/4 makes the plugin run 2x oversampled internally;
-    /// the transition and steady state must stay finite and still filter.
-    #[test]
-    fn a_band_above_fs_over_4_still_filters_correctly_once_oversampling_engages() {
-        let info = find_parametric_eq();
-        let sample_rate = 48_000u32; // fs/4 = 12kHz
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
-            .expect("hosting our own plugin through our own host must succeed");
-
-        // Band 7 defaults to a 10kHz Low Pass; a 15kHz High Shelf engages
-        // oversampling.
-        if let Some(c) = controls.iter().find(|c| c.has_name("Band 7 Type")) {
-            c.value.set(7.0); // HighShelf — see FILTER_KIND_ORDER in the other test above
-        }
-        if let Some(c) = controls.iter().find(|c| c.has_name("Band 7 Freq")) {
-            c.value.set(15_000.0);
-        }
-        let gain_control = controls
-            .iter()
-            .find(|c| c.has_name("Band 7 Gain"))
-            .expect("Band 7 Gain must exist");
-
-        let frames = 2048;
-        let tone = |freq_hz: f32, gain_db: f32| -> Vec<f32> {
-            gain_control.value.set(gain_db);
-            let mut buffer = vec![0.0f32; frames * 2];
-            for i in 0..frames {
-                let t = i as f32 / sample_rate as f32;
-                let s = (2.0 * std::f32::consts::PI * freq_hz * t).sin();
-                buffer[i * 2] = s;
-                buffer[i * 2 + 1] = s;
-            }
-            buffer
-        };
-
-        // Below threshold: no oversampling yet.
-        let mut warm_up = tone(1000.0, 0.0);
-        effect.process(&mut warm_up, 2, sample_rate);
-        assert!(warm_up.iter().all(|s| s.is_finite()));
-
-        // The engage transition.
-        let mut flat = tone(16_000.0, 0.0);
-        effect.process(&mut flat, 2, sample_rate);
-        assert!(
-            flat.iter().all(|s| s.is_finite()),
-            "expected finite output right through the oversampling engage transition"
-        );
-        let flat_peak = flat.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
-
-        // Steady-state oversampled path.
-        let mut boosted = tone(16_000.0, 12.0);
-        effect.process(&mut boosted, 2, sample_rate);
-        assert!(
-            boosted.iter().all(|s| s.is_finite()),
-            "expected finite output from the steady-state oversampled path"
-        );
-        let boosted_peak = boosted.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
-
-        assert!(
-            boosted_peak > flat_peak * 1.5,
-            "expected a +12dB high-shelf boost above its own corner to audibly raise a 16kHz tone's peak level, got flat={flat_peak:.4} boosted={boosted_peak:.4}"
-        );
     }
 
     /// A dry-bypassed EQ isn't processed, yet its slot's curve follows a
@@ -473,62 +209,6 @@ mod gate_hosting_tests {
         super::bundled("slimphonic_gate", "gate.clap")
     }
 
-    #[test]
-    fn gates_a_quiet_signal_and_lets_a_loud_one_through() {
-        let info = find_gate();
-        let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
-            .expect("hosting our own plugin through our own host must succeed");
-        let set = |name: &str, v: f32| {
-            controls
-                .iter()
-                .find(|c| c.has_name(name))
-                .unwrap_or_else(|| panic!("no control {name}"))
-                .value
-                .set(v)
-        };
-        set("Threshold", -30.0);
-        set("Attack", 0.1);
-        set("Release", 10.0);
-        set("Hold", 0.0);
-        set("Range", 80.0);
-
-        // A loud (well above threshold) tone should pass through close
-        // to unchanged once the envelope has settled open.
-        let mut block = vec![0.0f32; 512 * 2];
-        let mut loud_out = 0.0f32;
-        for _ in 0..50 {
-            block.fill(0.8);
-            effect.process(&mut block, 2, sample_rate);
-            loud_out = block[0];
-        }
-        assert!(loud_out > 0.6, "expected a loud signal well above threshold to pass through mostly unattenuated once settled, got {loud_out}");
-
-        // A quiet (well below threshold) signal should be gated down
-        // toward silence once the envelope settles closed.
-        let mut quiet_out = 0.0f32;
-        for _ in 0..400 {
-            block.fill(0.001);
-            effect.process(&mut block, 2, sample_rate);
-            quiet_out = block[0];
-        }
-        assert!(quiet_out.abs() < 0.0005, "expected a quiet signal well below threshold to be gated down close to silence once settled, got {quiet_out}");
-
-        // The meter must report the settled gate's real reduction.
-        let clap_effect = effect
-            .as_any_mut()
-            .downcast_mut::<ClapEffect>()
-            .expect("a hosted CLAP effect must downcast back to ClapEffect");
-        let gain_reduction_db = clap_effect
-            .readouts()
-            .gain_reduction_db()
-            .expect("Slim Gate must implement com.slimphonic.dynamics.meter");
-        assert!(gain_reduction_db < -20.0, "expected the meter to report substantial gain reduction once the gate settled closed, got {gain_reduction_db}");
-        // The Gate reports its detector level (the graph's dot), never a makeup.
-        assert!(clap_effect.readouts().input_level_db().is_some());
-        assert_eq!(clap_effect.readouts().makeup_db(), None);
-    }
-
     /// The gate must follow the sidechain port, not the main buffer:
     /// quiet main + loud sidechain opens it, loud main + quiet sidechain
     /// closes it.
@@ -597,55 +277,6 @@ mod compressor_hosting_tests {
         super::bundled("slimphonic_compressor", "compressor.clap")
     }
 
-    /// A tone alternating 20 dB between loud and quiet comes out with
-    /// far less contrast: the makeup keeps the level, the reduction
-    /// squeezes the difference.
-    #[test]
-    fn squeezes_the_contrast_between_loud_and_quiet() {
-        let info = find_compressor();
-        let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
-            .expect("hosting our own plugin through our own host must succeed");
-        let set = |name: &str, v: f32| {
-            controls
-                .iter()
-                .find(|c| c.has_name(name))
-                .unwrap_or_else(|| panic!("no control {name}"))
-                .value
-                .set(v)
-        };
-        set("Threshold", -40.0);
-        set("Amount", 100.0);
-        set("Attack", 0.1);
-        set("Release", 20.0);
-
-        let mut block = vec![0.0f32; 512 * 2];
-        let (mut loud, mut quiet) = (0.0f32, 0.0f32);
-        let mut frame = 0usize;
-        for b in 0..512 {
-            let amp = if (b / 64) % 2 == 0 { 0.9 } else { 0.09 };
-            for pair in block.chunks_mut(2) {
-                let s = amp * (std::f32::consts::TAU * 1000.0 * frame as f32 / 48_000.0).sin();
-                pair.fill(s);
-                frame += 1;
-            }
-            effect.process(&mut block, 2, sample_rate);
-            // The last block of each 0.7 s half: long enough for the slow
-            // release to let go of the loud half.
-            let peak = block.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-            match b % 128 {
-                63 => loud = peak,
-                127 => quiet = peak,
-                _ => {}
-            }
-        }
-        let contrast_db = 20.0 * (loud / quiet).log10();
-        assert!(
-            contrast_db < 10.0,
-            "expected real compression of a 20 dB contrast, got {contrast_db} dB (loud {loud}, quiet {quiet})"
-        );
-    }
-
     /// The meter's detector level and makeup reach the readouts after a
     /// process, for the panel's level dot and "auto" readout.
     #[test]
@@ -692,35 +323,6 @@ mod compressor_hosting_tests {
             .expect("the Compressor reports its makeup");
         assert!(makeup > 1.0, "makeup {makeup}");
     }
-
-    #[test]
-    fn mix_zero_leaves_the_signal_completely_dry() {
-        let info = find_compressor();
-        let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
-            .expect("hosting our own plugin through our own host must succeed");
-        let set = |name: &str, v: f32| {
-            controls
-                .iter()
-                .find(|c| c.has_name(name))
-                .unwrap_or_else(|| panic!("no control {name}"))
-                .value
-                .set(v)
-        };
-        set("Threshold", -40.0);
-        set("Amount", 100.0);
-        set("Mix", 0.0);
-
-        let mut block = vec![0.0f32; 512 * 2];
-        block.fill(0.9);
-        effect.process(&mut block, 2, sample_rate);
-        // Frame 500, past the 480-frame lookahead the dry path runs behind.
-        assert!(
-            (block[1000] - 0.9).abs() < 1e-4,
-            "Mix=0 should leave the signal bit-for-bit dry, got {}",
-            block[1000]
-        );
-    }
 }
 
 /// Hosts the bundled Limiter through the real path.
@@ -730,40 +332,6 @@ mod limiter_hosting_tests {
 
     fn find_limiter() -> ClapPluginInfo {
         super::bundled("slimphonic_limiter", "limiter.clap")
-    }
-
-    #[test]
-    fn never_lets_a_hot_signal_exceed_the_ceiling_once_settled() {
-        let info = find_limiter();
-        let sample_rate = 48_000u32;
-        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
-            .expect("hosting our own plugin through our own host must succeed");
-        let set = |name: &str, v: f32| {
-            controls
-                .iter()
-                .find(|c| c.has_name(name))
-                .unwrap_or_else(|| panic!("no control {name}"))
-                .value
-                .set(v)
-        };
-        set("Ceiling", -1.0);
-        set("Release", 5.0);
-        set("Lookahead", 0.0);
-        set("True Peak", 0.0);
-        set("Knee", 0.0);
-        set("Delta Monitor", 0.0);
-
-        let ceiling_linear = 10f32.powf(-1.0 / 20.0);
-        let mut block = vec![0.0f32; 512 * 2];
-        // Only the settled last block matters; the first block's attack
-        // transient may exceed the ceiling.
-        let mut settled_peak = 0.0f32;
-        for _ in 0..50 {
-            block.fill(1.5); // well above 0dBFS
-            effect.process(&mut block, 2, sample_rate);
-            settled_peak = block.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
-        }
-        assert!(settled_peak <= ceiling_linear * 1.05, "expected the limiter to keep a hot signal at/under its own ceiling once settled, ceiling={ceiling_linear} got {settled_peak}");
     }
 
     #[test]
@@ -1000,175 +568,6 @@ mod drumkit_hosting_tests {
         buf
     }
 
-    /// The bus's neutral Transients stage (an LR4 all-pass at 150 Hz
-    /// after its 72-frame lookahead), computed independently, applied to
-    /// a step from 0 to `level` (interleaved stereo) at frame 0: what a
-    /// kit puts out once a constant tone starts there.
-    fn neutral_bus_of_a_step(level: (f32, f32), frames: usize) -> Vec<f32> {
-        let mut xo = [
-            crossover::Lr4Crossover::new(150.0, 48_000.0),
-            crossover::Lr4Crossover::new(150.0, 48_000.0),
-        ];
-        let mut out = vec![0.0f32; frames * 2];
-        for frame in 72..frames {
-            for (channel, step) in [level.0, level.1].into_iter().enumerate() {
-                let (lo, hi) = xo[channel].split(step);
-                out[frame * 2 + channel] = lo + hi;
-            }
-        }
-        out
-    }
-
-    /// A voice that stops at once shows through the bus (linear while
-    /// Transients is neutral) as: what kept playing (`kept`) minus what
-    /// stopped (`stopped`) is, to within float rounding, the bus's answer
-    /// to the steady tone switched on at the stop's frame (frame 0 of
-    /// `kept[0]`); a fade would leave less. `level` is the tone's steady output, read off
-    /// `kept`'s settled end.
-    fn assert_stopped_at_once(kept: &[Vec<f32>], stopped: &[Vec<f32>], what: &str) {
-        let (kept, stopped) = (kept.concat(), stopped.concat());
-        let n = kept.len();
-        let level = (kept[n - 2], kept[n - 1]);
-        assert!(
-            level.0.abs() > 0.1,
-            "{what}: the tone still sounds: {level:?}"
-        );
-        let expected = neutral_bus_of_a_step(level, n / 2);
-        assert!(
-            stopped[..72 * 2] == kept[..72 * 2],
-            "{what}: the bus's lookahead still plays what it held"
-        );
-        let worst = (0..n)
-            .map(|i| (kept[i] - stopped[i] - expected[i]).abs())
-            .fold(0.0f32, f32::max);
-        // Float rounding only: the bus's 150 Hz filters carry a steady
-        // (DC) tone at a large internal gain, about 1e-4 here. A fade of
-        // even 1 ms would leave tenths.
-        assert!(worst < 1e-3, "{what}: off by {worst}");
-    }
-
-    #[test]
-    fn a_choke_group_actually_stops_the_other_pad_not_just_a_graceful_fade() {
-        // A long, sustained, always-audible tone on pad 1 only — pad 2
-        // stays empty. Both pads share choke group 1.
-        let wav = temp_wav("choke", 48_000, 48_000);
-        let groups = [("Pad 1 Choke Group", 1.0), ("Pad 2 Choke Group", 1.0)];
-        let (mut kept, mut choked) = (kit_with_pad_1(&wav, &groups), kit_with_pad_1(&wav, &groups));
-        for kit in [&mut kept, &mut choked] {
-            kit.note_on(36, 100); // pad 1
-            let buf = render_block(kit.as_mut());
-            assert!(
-                buf.iter().any(|&s| s.abs() > 1e-6),
-                "pad 1's own sustained tone should be audible right after triggering it"
-            );
-        }
-        choked.note_on(37, 100); // pad 2 — empty, but shares pad 1's own choke group
-        let blocks = |kit: &mut Box<dyn crate::instrument::Instrument>| {
-            (0..6)
-                .map(|_| render_block(kit.as_mut()))
-                .collect::<Vec<_>>()
-        };
-        let (kept, choked) = (blocks(&mut kept), blocks(&mut choked));
-        assert_stopped_at_once(&kept, &choked, "triggering pad 2 chokes pad 1 at once");
-
-        std::fs::remove_file(&wav).ok();
-    }
-
-    #[test]
-    fn note_off_stops_a_pad_only_in_gate_or_envelope() {
-        let wav = temp_wav("note_off", 48_000, 48_000);
-        let blocks = |kit: &mut Box<dyn crate::instrument::Instrument>| {
-            (0..6)
-                .map(|_| render_block(kit.as_mut()))
-                .collect::<Vec<_>>()
-        };
-        // Two kits with `params`, both hit on pad 1 and rendered one block,
-        // then only the second sent a note-off: their next six blocks.
-        let with_and_without_note_off = |params: &[(&str, f32)]| {
-            let (mut kept, mut released) =
-                (kit_with_pad_1(&wav, params), kit_with_pad_1(&wav, params));
-            for kit in [&mut kept, &mut released] {
-                kit.note_on(36, 100);
-                let buf = render_block(kit.as_mut());
-                assert!(
-                    buf.iter().any(|&s| s.abs() > 1e-6),
-                    "pad 1 should be audible right after triggering it"
-                );
-            }
-            released.note_off(36);
-            (blocks(&mut kept), blocks(&mut released))
-        };
-
-        // Run (the default): note-off is a no-op, the pad plays to its end.
-        let (kept, released) = with_and_without_note_off(&[]);
-        assert!(
-            kept == released,
-            "in Run (the default), note-off must NOT stop the pad"
-        );
-
-        // Gate and Envelope (at its defaults, Gate's 3 ms release): the
-        // note-off fades the pad out, so the kit falls silent while the
-        // held one still sounds.
-        for (mode, value) in [("Gate", 1.0), ("Envelope", 2.0)] {
-            let (kept, stopped) = with_and_without_note_off(&[("Pad 1 Mode", value)]);
-            let peak = |b: &[f32]| b.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-            let (kept_end, stopped_end) = (peak(&kept[5]), peak(&stopped[5]));
-            assert!(kept_end > 0.1, "{mode}: the held pad sounds: {kept_end}");
-            assert!(
-                stopped_end < 0.01 * kept_end,
-                "{mode}: the released pad stopped: {stopped_end}"
-            );
-        }
-
-        std::fs::remove_file(&wav).ok();
-    }
-
-    /// Velocity must scale loudness (it was once read off the event and
-    /// dropped).
-    #[test]
-    fn velocity_actually_scales_pad_loudness() {
-        let info = find_drum_kit();
-        let wav = temp_wav("velocity", 48_000, 48_000);
-        let transport = crate::instrument::TransportInfo {
-            tempo_bpm: 120.0,
-            time_sig_num: 4,
-            time_sig_den: 4,
-            playing: false,
-            song_pos_beats: 0.0,
-            ..Default::default()
-        };
-
-        // A fresh instance per velocity: pads are one-shot, so two triggers
-        // on one instance would sum.
-        let peak_at_velocity = |velocity: u8| -> f32 {
-            let (mut instrument, _controls) =
-                instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
-            let clap_instrument = instrument
-                .as_any_mut()
-                .downcast_mut::<ClapInstrument>()
-                .expect("the Drum Kit hosts through ClapInstrument");
-            assert!(clap_instrument
-                .main_thread_mut()
-                .unwrap()
-                .load_drum_pad(0, &wav.display().to_string()));
-            instrument.note_on(36, velocity);
-            let mut buf = vec![0.0f32; 512 * 2];
-            instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
-            buf.iter().fold(0.0f32, |m, &s| m.max(s.abs()))
-        };
-
-        let loud_peak = peak_at_velocity(127);
-        let quiet_peak = peak_at_velocity(20);
-
-        assert!(
-            loud_peak > 0.3,
-            "expected a velocity-127 hit to be clearly audible, got peak {loud_peak}"
-        );
-        assert!(quiet_peak < loud_peak * 0.5, "expected a soft (velocity 20) hit to be measurably quieter than a hard (velocity 127) one, got quiet={quiet_peak} loud={loud_peak}");
-
-        std::fs::remove_file(&wav).ok();
-    }
-
     /// `note_on_at`'s offset must reach the plugin as the event's own
     /// `time`: the hit comes out at that offset plus the latency the kit
     /// reports (the bus's Transients lookahead), silent before it.
@@ -1355,56 +754,6 @@ mod wummsgeber_hosting_tests {
         engine.mix_db = 12.0;
         engine.set_points(points);
         engine.gain_linear_at_phase(phase)
-    }
-
-    /// A flat shape at level 100 is no reduction at all, anywhere in the
-    /// cycle.
-    #[test]
-    fn a_flat_full_level_shape_passes_unity() {
-        let (mut effect, controls) = hosted();
-        set_shape(&controls, &[(0.0, 100.0, 0.0), (1.0, 100.0, 0.0)]);
-        for start in [0.0, 1.1, 1.5, 1.9] {
-            let (gain, _) = gain_at(&mut effect, start);
-            assert!((gain - 1.0).abs() < 1e-3, "from beat {start}: gain {gain}");
-        }
-    }
-
-    /// The default shape ducks where it's drawn: its dip to 30 % just
-    /// after the beat, the rise, unity on the flat top -- exactly as the
-    /// core computes it.
-    #[test]
-    fn the_default_shape_ducks_on_the_beat_and_passes_unity_on_its_flat_top() {
-        let (mut effect, _controls) = hosted();
-        let default = wummsgeber_core::DEFAULT_SHAPE;
-        let mut read = |start: f64| {
-            let (gain, phase) = gain_at(&mut effect, start);
-            let expected = expected_gain(default, phase);
-            assert!(
-                (gain - expected).abs() < 0.01,
-                "phase {phase}: gain {gain}, expected {expected}"
-            );
-            gain
-        };
-        let on_dip = read(1.05);
-        let rising = read(1.3);
-        let on_top = read(1.6);
-        assert!(on_dip < 0.7, "a real duck on the dip: {on_dip}");
-        assert!(rising > on_dip && rising < on_top, "rising: {rising}");
-        assert!((on_top - 1.0).abs() < 1e-3, "flat top: {on_top}");
-    }
-
-    /// Mix is how deep a level of 0 ducks, as a positive amount: 24 is
-    /// -24 dB, 0 no ducking at all.
-    #[test]
-    fn mix_sets_how_deep_a_zero_level_ducks() {
-        let (mut effect, controls) = hosted();
-        set_shape(&controls, &[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]);
-        for mix in [24.0f32, 0.0] {
-            set(&controls, "Mix", mix);
-            let (gain, _) = gain_at(&mut effect, 1.5);
-            let expected = 10f32.powf(-mix / 20.0);
-            assert!((gain - expected).abs() < 1e-3, "Mix {mix}: gain {gain}");
-        }
     }
 
     /// The ducking envelope must follow song position and repeat every

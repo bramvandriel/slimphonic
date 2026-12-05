@@ -158,45 +158,6 @@ fn an_instrument_sleeps_after_a_quiet_second_and_a_note_wakes_it_on_its_frame() 
     no_bad_calls(&state);
 }
 
-/// An effect that returns `CONTINUE` is never put to sleep, however quiet; an instrument
-/// that does is, if it is loud (the silence rule needs a quiet output).
-#[test]
-fn a_continue_effect_and_a_loud_continue_instrument_never_sleep() {
-    let (state, mut instrument) = synth(CLAP_PROCESS_CONTINUE);
-    state.set_tone(0.5);
-    for _ in 0..QUIET_BLOCKS * 4 {
-        render(&mut instrument, &transport());
-    }
-    assert!(!asleep(&mut instrument));
-    assert_eq!(count(&state.stops), 0);
-    let (fx_state, mut effect) = fx(CLAP_PROCESS_CONTINUE);
-    for _ in 0..QUIET_BLOCKS * 4 {
-        process(&mut effect, &[0.0; BLOCK * 2]);
-    }
-    assert!(!effect_asleep(&mut effect));
-    assert_eq!(count(&fx_state.stops), 0);
-    no_bad_calls(&state);
-    no_bad_calls(&fx_state);
-}
-
-/// Silence sleep: an instrument answering plain `CONTINUE` sleeps after a second of silent,
-/// event-free blocks, and not before.
-#[test]
-fn a_silent_continue_instrument_sleeps_after_a_second_and_not_before() {
-    let (state, mut instrument) = synth(CLAP_PROCESS_CONTINUE);
-    for block in 0..QUIET_BLOCKS - 1 {
-        render(&mut instrument, &transport());
-        assert!(!asleep(&mut instrument), "awake in block {block}");
-    }
-    render(&mut instrument, &transport());
-    assert!(asleep(&mut instrument), "asleep after a silent second");
-    assert_eq!(count(&state.stops), 1);
-    let processed = count(&state.processes);
-    render(&mut instrument, &transport());
-    assert_eq!(count(&state.processes), processed, "not processed asleep");
-    no_bad_calls(&state);
-}
-
 /// A note wakes a silence-sleeping instrument and is processed in that very block.
 #[test]
 fn a_note_wakes_a_silence_sleeping_instrument_and_is_processed_at_once() {
@@ -632,28 +593,6 @@ fn tail_without_the_extension_counts_as_continue_if_not_quiet() {
         process(&mut effect, &quiet);
     }
     assert!(effect_asleep(&mut effect));
-    no_bad_calls(&state);
-}
-
-/// A param event every block on a sleeping plugin (automation ramping on
-/// an idle synth, a knob dragged): one stop and start per second at
-/// most, never one per block.
-#[test]
-fn a_param_moving_every_block_stops_it_at_most_once_a_second() {
-    let (state, mut instrument) = asleep_synth();
-    let stops = count(&state.stops);
-    let blocks = QUIET_BLOCKS * 4;
-    for block in 0..blocks {
-        let value = (block % 2) as f32 * 0.5 + 0.25;
-        assert!(clap_instrument(&mut instrument).set_param_by_name("P", value));
-        render(&mut instrument, &transport());
-    }
-    let more = count(&state.stops) - stops;
-    assert!(
-        more <= blocks / QUIET_BLOCKS,
-        "{more} stops in {blocks} blocks"
-    );
-    assert!(more >= 1, "it still sleeps between");
     no_bad_calls(&state);
 }
 

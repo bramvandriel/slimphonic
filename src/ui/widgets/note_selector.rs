@@ -324,12 +324,6 @@ mod tests {
         assert_eq!(stepped(60, Part::PitchClass, -1, &RANGE), 59);
     }
 
-    #[test]
-    fn the_octave_box_counts_nine_values_in_the_schrittmacher_range() {
-        assert_eq!(Part::Octave.values(&RANGE), 9);
-        assert_eq!(Part::PitchClass.values(&RANGE), 12);
-    }
-
     struct Harness {
         ctx: egui::Context,
         time: f64,

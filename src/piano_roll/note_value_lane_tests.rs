@@ -293,16 +293,6 @@ fn a_double_click_resets_a_bar_and_drops_the_entry() {
 }
 
 #[test]
-fn the_piano_roll_opens_at_one_size() {
-    let tracks = include_str!("../ui/tracks/piano_roll_windows.rs");
-    assert!(!tracks.contains("vec2(760.0, 560.0)"));
-    // Opening and a generator's bake both size to `WINDOW_SIZE`; the performance pane lies
-    // over the grid, so nothing resizes the window when it shows.
-    assert_eq!(tracks.matches("piano_roll::WINDOW_SIZE").count(), 2);
-    assert!(!tracks.contains("follow_pane_width") && !tracks.contains("piano_roll::window_size("));
-}
-
-#[test]
 fn a_double_click_on_a_value_bar_is_one_undo_step() {
     let mut l = Lane::new(PAN);
     l.notes[0].set_expression(NoteExpressionKind::Pan, 0.5);
