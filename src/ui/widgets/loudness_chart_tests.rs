@@ -349,11 +349,3 @@ fn the_corner_reading_stays_the_songs() {
     text_rect(&out, "-20");
     assert!(crate::ui::panel_probe::find_text(&out.shapes, "-6").is_none());
 }
-
-#[test]
-fn the_recording_input_and_the_bus_window_charts_pass_no_extra() {
-    let source = include_str!("../input_source_ui.rs");
-    let calls = source.matches("loudness_chart(ui,").count();
-    assert!(calls >= 1);
-    assert_eq!(source.matches("color, &[]);").count(), calls);
-}

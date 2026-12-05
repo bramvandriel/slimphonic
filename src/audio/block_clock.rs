@@ -72,9 +72,19 @@ pub(super) struct BlockClock<'a> {
 /// master clip's fixed delay. Take timing maps a song position to the frame
 /// it is heard at with it.
 pub(super) fn heard_lateness(shared: &EngineShared) -> u64 {
+    lateness_with(shared, shared.master_effects.total_latency_samples())
+}
+
+/// `heard_lateness` for the GUI: Master's latency from the GUI's copy of the chain, so a poll
+/// never takes the render lock the callback needs (a busy chain skips the whole Master chain).
+pub(super) fn gui_heard_lateness(shared: &EngineShared) -> u64 {
+    lateness_with(shared, shared.master_effects.gui_latency_samples())
+}
+
+fn lateness_with(shared: &EngineShared, master_chain_latency: u32) -> u64 {
     let factor = shared.oversampling_factor.load(Ordering::Relaxed);
     shared.master_path_latency.load(Ordering::Relaxed) as u64
-        + shared.master_effects.total_latency_samples() as u64
+        + master_chain_latency as u64
         + crate::oversampling::latency_frames(factor) as u64
 }
 

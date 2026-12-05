@@ -24,12 +24,12 @@ use super::api::{
 };
 use super::client::{Client, ClientKind};
 use super::ports::ListedPort;
-use super::stream::MAX_BLOCK_FRAMES;
 use crate::audio_backend::pulse_volume;
 use crate::audio_input::{
     AudioInputBackend, CaptureDevice, DeviceProducer, DeviceRegistry, InputCapture, InputPick,
     InputSource, InputSourceKind, SourceGain,
 };
+use crate::effects::MAX_BLOCK_FRAMES;
 use crate::lock::LockIgnorePoison;
 use crate::published::Published;
 

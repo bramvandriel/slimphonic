@@ -1,9 +1,10 @@
 //! The per-callback scratch: what the stream callback and the track tasks keep across blocks.
 
 use super::*;
+use crate::thread_pool::MAX_DAG_TASKS;
 
 /// Everything the stream callback keeps across blocks, sized once up
-/// front (for `MAX_BLOCK_FRAMES` and `ROUTING_TRACKS_RESERVED` tracks), so
+/// front (for `MAX_BLOCK_FRAMES` and `MAX_DAG_TASKS` tracks), so
 /// not even the first busy block grows a buffer on the audio thread.
 /// `EngineProcess` and the test harness both build it here.
 pub(super) struct CallbackScratch {
@@ -166,12 +167,12 @@ impl TaskScratch {
     }
 }
 
-/// Tracks the routing scratch is sized for up front. More grows it once,
-/// on the audio thread: rare enough to accept.
-pub(super) const ROUTING_TRACKS_RESERVED: usize = 64;
-/// Routes (and sidechain edges) per track the scratch is sized for: one to every other track
-/// the scratch is sized for, so no fan-in or fan-out within them grows an edge list.
-pub(super) const ROUTING_EDGES_RESERVED: usize = ROUTING_TRACKS_RESERVED;
+/// The routing scratch is sized for the parallel graph's whole limit (`MAX_DAG_TASKS` tracks), so
+/// every song the graph can run allocates nothing in the callback; past it the graph falls back
+/// to the serial mix and the scratch grows once, on the audio thread: rare enough to accept.
+/// Routes (and sidechain edges) per track: one to every other track, so no fan-in or fan-out
+/// grows an edge list.
+pub(super) const ROUTING_EDGES_RESERVED: usize = MAX_DAG_TASKS;
 /// Automated targets the pass is sized for up front. More grows it once, on the audio
 /// thread: rare enough to accept.
 pub(super) const AUTOMATION_TARGETS_RESERVED: usize = 256;
@@ -316,7 +317,7 @@ pub(super) struct RoutingScratch {
 
 impl RoutingScratch {
     pub(super) fn new() -> Self {
-        let tracks = ROUTING_TRACKS_RESERVED;
+        let tracks = MAX_DAG_TASKS;
         let per_track = |edges: usize| -> Vec<Vec<usize>> {
             (0..tracks).map(|_| Vec::with_capacity(edges)).collect()
         };

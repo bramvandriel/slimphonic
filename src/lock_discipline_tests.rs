@@ -365,3 +365,14 @@ fn gui_paths_take_no_audio_lock_while_the_graph_renders_plugins_on_workers() {
         }
     });
 }
+
+#[test]
+fn a_waiting_link_launch_never_takes_the_master_chain_lock() {
+    crate::settings::with_temp_config_home(|| {
+        let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000));
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let before = test_counters::snapshot();
+        let _ = engine.anchor_safe_lead_ns();
+        assert_eq!(test_counters::snapshot(), before, "GUI thread lock uses");
+    });
+}

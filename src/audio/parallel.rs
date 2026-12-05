@@ -63,7 +63,7 @@ pub(super) struct GraphScratch {
 
 impl GraphScratch {
     pub(super) fn new() -> Self {
-        let tracks = ROUTING_TRACKS_RESERVED;
+        let tracks = MAX_DAG_TASKS;
         Self {
             slots: (0..SLOTS).map(|_| Mutex::new(TaskScratch::new())).collect(),
             in_degree: Vec::with_capacity(tracks),

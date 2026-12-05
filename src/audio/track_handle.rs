@@ -336,8 +336,10 @@ pub struct TrackHandle {
     /// Group's chain output, as it plays none of the Group's clips without a chain.
     group_notes_withheld: AtomicBool,
     /// Set by the GUI for a Reference track (`TrackKind::is_outside_mix`): its output stage is
-    /// unity (no fader, no output pan law), so its tap, `output` and meters carry one level.
-    unity_output: AtomicBool,
+    /// unity (no fader, no output pan law), so its tap, `output` and meters carry one level. Three
+    /// gates read it: that output stage (`track_mix`), `push_level_meter` and the A/B stage's
+    /// pick of its reference (`ab_stage`).
+    outside_mix: AtomicBool,
     /// How many effect slots take this track as their MIDI source, kept by
     /// the GUI (`SlimphonicApp::sync_midi_inputs`); the note log is written
     /// only while it is above zero.
@@ -588,7 +590,7 @@ impl TrackHandle {
             group_midi_latency: AtomicU32::new(0),
             is_note_group: AtomicBool::new(false),
             group_notes_withheld: AtomicBool::new(false),
-            unity_output: AtomicBool::new(false),
+            outside_mix: AtomicBool::new(false),
             note_listeners: AtomicU32::new(0),
             last_cost_ns: AtomicU32::new(0),
             process_on_caller: AtomicBool::new(false),
@@ -1120,12 +1122,12 @@ impl TrackHandle {
     }
 
     /// GUI: whether this track skips its output stage (a Reference track).
-    pub fn set_unity_output(&self, v: bool) {
-        self.unity_output.store(v, Ordering::Relaxed);
+    pub fn set_outside_mix(&self, v: bool) {
+        self.outside_mix.store(v, Ordering::Relaxed);
     }
 
-    pub(super) fn unity_output(&self) -> bool {
-        self.unity_output.load(Ordering::Relaxed)
+    pub(super) fn outside_mix(&self) -> bool {
+        self.outside_mix.load(Ordering::Relaxed)
     }
 
     /// GUI, once per frame: a Reference (`want`) has a loudness meter for `sample_rate`, any
@@ -1160,9 +1162,9 @@ impl TrackHandle {
     }
 
     /// Feeds one block of the final output to the Reference meter; a miss skips it. Only a
-    /// Reference (`unity_output`) so much as tries the lock.
+    /// Reference (`outside_mix`) so much as tries the lock.
     pub(super) fn push_level_meter(&self, block: &[f32], channels: usize) {
-        if !self.unity_output() {
+        if !self.outside_mix() {
             return;
         }
         if let Ok(mut guard) = self.level_meter.try_lock_ignore_poison() {

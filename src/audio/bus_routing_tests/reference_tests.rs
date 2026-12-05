@@ -1,6 +1,6 @@
 //! A Reference track (`TrackKind::Reference`) on the engine: it plays beside the song, never in
 //! it. Its cable to Master has gain 0 (`GraphRoutes::to_master`), its output stage is unity
-//! (`TrackHandle::set_unity_output`), and the master sum skips a 0-gain edge.
+//! (`TrackHandle::set_outside_mix`), and the master sum skips a 0-gain edge.
 
 use super::clip_player_tests::{constant, input, schedule_at};
 use super::*;
@@ -22,7 +22,7 @@ pub(super) fn clip_track(id: u64, buffer: Arc<AudioBuffer>) -> Arc<TrackHandle> 
 
 /// `clip_track` made a Reference: the cable to Master at gain 0, a unity output stage.
 pub(super) fn reference_of(track: Arc<TrackHandle>) -> Arc<TrackHandle> {
-    track.set_unity_output(true);
+    track.set_outside_mix(true);
     track.set_routes_to_master(true);
     track.set_master_gain(0.0);
     track

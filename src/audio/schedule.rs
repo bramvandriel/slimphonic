@@ -192,6 +192,11 @@ pub(super) type QueuedOff = (u8, u8, u32, bool);
 /// onset's offset, so the plugin sees off-then-on (a re-attack); it takes
 /// the earlier note's bypass bit, read before this onset books its own.
 /// The key's deadline is this note's own end: the newest note owns the key.
+///
+/// With either list at its reserved capacity the onset is refused, `false`, for the caller to
+/// count: nothing is booked for it, so no note-on goes out without its note-off and a still
+/// sounding earlier note keeps its own deadline. Offs are queued only with an onset, so there is
+/// never an off to drop on its own.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn queue_onset(
     track: &TrackHandle,
@@ -202,10 +207,16 @@ pub(super) fn queue_onset(
     end_sample: i64,
     end_beat: f64,
     segment: &Segment,
-) {
+) -> bool {
     let pitch = onset.pitch;
     let prior_due = track.scheduled_note_off_sample(pitch);
-    if prior_due < i64::MAX {
+    let needs_off = prior_due < i64::MAX;
+    if note_ons.len() == note_ons.capacity()
+        || (needs_off && note_offs.len() == note_offs.capacity())
+    {
+        return false;
+    }
+    if needs_off {
         note_offs.push((
             pitch,
             track.scheduled_release_velocity(pitch),
@@ -216,6 +227,7 @@ pub(super) fn queue_onset(
     track.mark_note_on(pitch);
     track.schedule_note_off(pitch, end_sample, end_beat, release_velocity, onset.bypass);
     note_ons.push(onset);
+    true
 }
 
 /// Where a dark key whose clip note started before `segment` restarts in it, as a block
@@ -281,33 +293,34 @@ pub(super) fn schedule_block(
     rechase: bool,
     stop_offset: Option<u32>,
     song: &SongClock,
-) {
+) -> u32 {
+    let mut dropped = 0;
     if rechase {
         end_scheduled_notes(track, instrument, 0);
     }
     if let Some(s) = stop_offset {
         let s_frames = (s as usize).min(frames);
         if s_frames > 0 {
-            schedule_segment(
+            dropped += schedule_segment(
                 track, instrument, note_offs, note_ons, base, s_frames, 0, true, song,
             );
             sweep_note_offs(track, instrument, base, s_frames, 0);
         }
         end_scheduled_notes(track, instrument, s);
         track.clear_live_offs();
-        return;
+        return dropped;
     }
     let Some(w) = wrap_at else {
-        schedule_segment(
+        dropped += schedule_segment(
             track, instrument, note_offs, note_ons, base, frames, 0, true, song,
         );
         sweep_note_offs(track, instrument, base, frames, 0);
         track.clear_live_offs();
-        return;
+        return dropped;
     };
     let w_frames = w as usize;
     if w_frames > 0 {
-        schedule_segment(
+        dropped += schedule_segment(
             track, instrument, note_offs, note_ons, base, w_frames, 0, true, song,
         );
         sweep_note_offs(track, instrument, base, w_frames, 0);
@@ -315,12 +328,13 @@ pub(super) fn schedule_block(
     end_scheduled_notes(track, instrument, w);
     let rest = frames - w_frames;
     if rest > 0 {
-        schedule_segment(
+        dropped += schedule_segment(
             track, instrument, note_offs, note_ons, loop_start, rest, w, true, song,
         );
         sweep_note_offs(track, instrument, loop_start, rest, w);
     }
     track.clear_live_offs();
+    dropped
 }
 
 /// Ends, at block offset `offset`, every note sounding from clip playback
@@ -344,7 +358,8 @@ fn end_scheduled_notes(track: &TrackHandle, instrument: &mut dyn Instrument, off
 /// `offset_base + (onset - seg_start)` in the block. With `allow_catch_up`,
 /// a note whose start already passed without firing (playback started or
 /// jumped past it, or a tempo change moved it) fires at the segment's
-/// first frame. `seg_len` must be at least 1.
+/// first frame. `seg_len` must be at least 1. Returns the onsets refused for a full scratch
+/// (`queue_onset`), for `midi_events_dropped`.
 ///
 /// Onsets and their paired note-offs are collected first, then delivered
 /// offs before ons: a pitch still sounding from an earlier note gets that
@@ -362,7 +377,8 @@ pub(super) fn schedule_segment(
     offset_base: u32,
     allow_catch_up: bool,
     song: &SongClock,
-) {
+) -> u32 {
+    let mut dropped = 0;
     let seg_end = seg_start + seg_len as i64;
     let segment = Segment {
         start: seg_start,
@@ -435,7 +451,7 @@ pub(super) fn schedule_segment(
                 } else {
                     restart.unwrap_or(offset_base)
                 };
-                queue_onset(
+                dropped += u32::from(!queue_onset(
                     track,
                     note_offs,
                     note_ons,
@@ -450,7 +466,7 @@ pub(super) fn schedule_segment(
                     end_sample,
                     end_beat,
                     &segment,
-                );
+                ));
             }
         }
     }
@@ -480,6 +496,7 @@ pub(super) fn schedule_segment(
         });
     }
     points.send_before(track, instrument, None);
+    dropped
 }
 
 /// A segment's mid-note expression points, in offset order, merged with its

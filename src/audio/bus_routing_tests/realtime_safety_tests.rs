@@ -255,6 +255,76 @@ fn mix_callback_does_not_allocate_when_a_bus_is_fed_by_forty_tracks() {
     );
 }
 
+/// Two hundred tracks (a fan-in of 199 into one bus, the worst case for the edge lists) stay
+/// inside what the scratch reserved, serial and on the parallel graph alike.
+#[test]
+fn a_song_of_200_tracks_allocates_nothing_in_the_callback() {
+    let bus = TrackHandle::new(0);
+    bus.set_routes_to_master(true);
+    let mut tracks = vec![bus.clone()];
+    for id in 1..200 {
+        let source = TrackHandle::new(id);
+        source.set_instrument(Some(Box::new(ConstantInstrument)));
+        source.set_route_targets(vec![(bus.clone(), 100.0)]);
+        tracks.push(source);
+    }
+    let harness = MixHarness::new(tracks);
+    harness.playing.store(true, Ordering::Relaxed);
+    let pool = Arc::new(crate::thread_pool::ThreadPool::with_workers(2));
+    harness.enable_graph_for_test(pool, 2, Some(2));
+    let mut scratch = BlockScratch::new(256);
+    let counts = || {
+        (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        )
+    };
+    let before = counts();
+    harness.render_into(&mut scratch);
+    assert_eq!(counts(), before, "(allocations, frees) in the first block");
+    harness.render_into(&mut scratch);
+    assert_eq!(counts(), before, "(allocations, frees) in the second block");
+}
+
+/// Three hundred onsets of one key inside one block outrun the 256 reserved note slots: the
+/// surplus is refused (no note-on without its note-off) and counted, never grown into.
+#[test]
+fn a_segment_with_more_onsets_than_the_reserve_drops_and_counts_and_never_reallocates() {
+    let track = TrackHandle::new(1);
+    track.set_instrument(Some(Box::new(ConstantInstrument)));
+    track.set_routes_to_master(true);
+    track.set_midi_notes(
+        (0..300)
+            .map(|k| PlacedMidiNote {
+                note: 60,
+                start_beat: k as f32 * 20.0 / 24_000.0,
+                length_beats: 10.0 / 24_000.0,
+                velocity: 100,
+                release_velocity: 64,
+                expressions: Default::default(),
+                bypass: false,
+            })
+            .collect(),
+    );
+    let harness = MixHarness::new(vec![track]);
+    harness.playing.store(true, Ordering::Relaxed);
+    let mut scratch = BlockScratch::new(crate::effects::MAX_BLOCK_FRAMES);
+    let counts = || {
+        (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        )
+    };
+    let before = counts();
+    harness.render_into(&mut scratch);
+    assert_eq!(counts(), before, "(allocations, frees) in the block");
+    let dropped = counter(&harness, "midi_events_dropped");
+    assert!(
+        (40..=44).contains(&dropped),
+        "the onsets past the reserve are counted, got {dropped}"
+    );
+}
+
 /// Step 4.2: with every buffer pre-sized, not even the *first* block
 /// (a full `MAX_BLOCK_FRAMES` one, with notes, a route into a bus,
 /// track automation and a live input) allocates or frees, and neither

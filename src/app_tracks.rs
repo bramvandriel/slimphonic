@@ -2632,7 +2632,7 @@ impl SlimphonicApp {
                         .map(|t| (t.track.clone(), e.gain)),
                 })
                 .collect();
-            track.track.set_unity_output(track.kind.is_outside_mix());
+            track.track.set_outside_mix(track.kind.is_outside_mix());
             track.track.set_routes_to_master(master_edge.is_some());
             track
                 .track

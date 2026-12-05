@@ -23,11 +23,9 @@ use crate::audio_backend::{
     AudioStream, ExtraOutput, ExtraOutputsError, FrameClock, OutputLinks, Process, Relink,
     StreamEvents, StreamFormat,
 };
+use crate::effects::MAX_BLOCK_FRAMES;
 use crate::lock::LockIgnorePoison;
 
-/// The largest block the process callback renders; the interleave buffer is sized for it at
-/// open. A bigger quantum is refused (silence, counted), never allocated for.
-pub const MAX_BLOCK_FRAMES: usize = 8192;
 pub const OUT_CHANNELS: usize = 2;
 
 /// What the process callback alone touches.
@@ -49,7 +47,8 @@ pub struct Shared {
     pub observed_frames: AtomicU32,
     /// The playback latency range's `max` of our first port, from the latency callback.
     pub output_latency_frames: AtomicU32,
-    /// Blocks bigger than `MAX_BLOCK_FRAMES`, answered with silence.
+    /// Blocks bigger than `MAX_BLOCK_FRAMES` (the interleave buffer is sized for it at open),
+    /// answered with silence; the first one is reported.
     pub refused_blocks: AtomicU64,
     /// The rate the sample-rate callback last announced (0 before one); a value other than
     /// `sample_rate`, new since the last announcement, asks for one rebuild.
@@ -57,8 +56,6 @@ pub struct Shared {
     /// The server's shutdown callback ran: no callback follows and the client must not be
     /// deactivated, only closed.
     pub dead: AtomicBool,
-    /// Ports registered or unregistered on the server, counted; J1c2 reads it.
-    pub port_registrations: AtomicU64,
     /// The server is in freewheel mode (set by its callback).
     pub freewheeling: AtomicBool,
 }
@@ -82,7 +79,6 @@ impl Shared {
             refused_blocks: AtomicU64::new(0),
             announced_rate: AtomicU32::new(0),
             dead: AtomicBool::new(false),
-            port_registrations: AtomicU64::new(0),
             freewheeling: AtomicBool::new(false),
         }
     }
@@ -306,12 +302,6 @@ impl JackStream {
     /// Re-applies the quantum the user chose to a stream opened after a rebuild.
     pub(super) fn reapply_buffer(&mut self, frames: Option<u32>) -> Result<(), String> {
         self.request_buffer_frames(frames).map(|_| ())
-    }
-
-    /// Blocks answered with silence because the quantum exceeded `MAX_BLOCK_FRAMES`.
-    #[allow(dead_code)] // the live tests and J1c2's report read it
-    pub fn refused_blocks(&self) -> u64 {
-        self.shared().refused_blocks.load(Ordering::Relaxed)
     }
 }
 

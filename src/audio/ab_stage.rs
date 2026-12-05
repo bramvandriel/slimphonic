@@ -132,7 +132,7 @@ impl AbStage {
         block.clear();
         let fresh = tracks
             .iter()
-            .find(|t| t.id() == id && t.unity_output())
+            .find(|t| t.id() == id && t.outside_mix())
             .map(|t| {
                 t.output.read(serial, counters, |data| {
                     block.extend_from_slice(&data[..data.len().min(len)]);

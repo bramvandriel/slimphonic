@@ -244,13 +244,15 @@ mod process_body {
         deadline_from_cycle_times as deadline_of, deinterleave, on_buffer_size, on_freewheel,
         on_sample_rate, on_shutdown, output_latency_ns, render_cycle, CycleTiming,
     };
-    use crate::audio_backend::jack::stream::{AudioSide, Shared, MAX_BLOCK_FRAMES, OUT_CHANNELS};
+    use crate::audio_backend::jack::stream::{AudioSide, Shared, OUT_CHANNELS};
     use crate::audio_backend::{DuplexBlock, ExtraOutputs, FrameClock, Process, StreamEvents};
+    use crate::effects::MAX_BLOCK_FRAMES;
 
     #[derive(Default)]
     struct Events {
         xruns: AtomicU64,
         shutdowns: AtomicU64,
+        stream_errors: AtomicU64,
         resets: AtomicU64,
         reason: std::sync::Mutex<String>,
         freewheel_events: AtomicU64,
@@ -260,7 +262,12 @@ mod process_body {
         fn xrun(&self) {
             self.xruns.fetch_add(1, Ordering::Relaxed);
         }
-        fn stream_error(&self, _message: &str) {}
+        fn stream_error(&self, message: &str) {
+            self.stream_errors.fetch_add(1, Ordering::Relaxed);
+            let mut stored = self.reason.lock().unwrap();
+            stored.clear();
+            stored.push_str(message);
+        }
         fn shutdown(&self, reason: &str) {
             self.shutdowns.fetch_add(1, Ordering::Relaxed);
             // Reuses the string's capacity once it is big enough, so a warm call allocates
@@ -386,7 +393,7 @@ mod process_body {
     }
 
     #[test]
-    fn nframes_8193_counts_a_refusal_and_writes_silence() {
+    fn nframes_8193_counts_a_refusal_reports_it_once_and_keeps_the_heartbeat_ticking() {
         let (mut audio, shared, events) = rig(Box::new(Ramp));
         let n = MAX_BLOCK_FRAMES + 1;
         let (mut left, mut right) = (vec![1.0; n], vec![1.0; n]);
@@ -400,8 +407,27 @@ mod process_body {
         );
         assert!(left.iter().chain(&right).all(|v| *v == 0.0));
         assert_eq!(shared.refused_blocks.load(Ordering::Relaxed), 1);
-        assert_eq!(shared.clock.frames(), 0, "a refused block is not rendered");
+        assert_eq!(
+            shared.clock.blocks(),
+            1,
+            "the watchdog sees a live callback"
+        );
         assert_eq!(events.shutdowns.load(Ordering::Relaxed), 0);
+        assert_eq!(events.stream_errors.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            *events.reason.lock().unwrap(),
+            "JACK's buffer of 8193 frames is larger than Slimphonic supports (8192)."
+        );
+        render_cycle(
+            &mut audio,
+            &shared,
+            &mut left,
+            &mut right,
+            ExtraOutputs::empty(),
+            CycleTiming::new(1, None, 0),
+        );
+        assert_eq!(shared.refused_blocks.load(Ordering::Relaxed), 2);
+        assert_eq!(events.stream_errors.load(Ordering::Relaxed), 1, "said once");
         // The largest block is still rendered.
         let n = MAX_BLOCK_FRAMES;
         let (mut left, mut right) = (vec![1.0; n], vec![1.0; n]);
@@ -413,7 +439,8 @@ mod process_body {
             ExtraOutputs::empty(),
             CycleTiming::new(1, None, 0),
         );
-        assert_eq!(left[n - 1], (n - 1) as f32);
+        // The two refused cycles advanced the frame clock, so the ramp carries on from there.
+        assert_eq!(left[n - 1], (2 * (MAX_BLOCK_FRAMES + 1) + n - 1) as f32);
     }
 
     #[test]
@@ -1283,11 +1310,12 @@ mod extra_outputs {
     use crate::audio_backend::jack::api::{JackApi, JackClient, JackPort};
     use crate::audio_backend::jack::callbacks::{render_cycle, CycleTiming};
     use crate::audio_backend::jack::output::{group_playback, JackOutputs, OutputSlot};
-    use crate::audio_backend::jack::stream::{AudioSide, Shared, MAX_BLOCK_FRAMES, OUT_CHANNELS};
+    use crate::audio_backend::jack::stream::{AudioSide, Shared, OUT_CHANNELS};
     use crate::audio_backend::{
         DuplexBlock, ExtraOutput, FrameClock, OutputDevice, Process, StreamEvents,
         MAX_EXTRA_OUTPUTS,
     };
+    use crate::effects::MAX_BLOCK_FRAMES;
 
     const PLAYBACK: u64 = 0x01 | 0x04;
 

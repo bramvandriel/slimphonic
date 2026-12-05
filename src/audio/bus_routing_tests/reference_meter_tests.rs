@@ -17,7 +17,7 @@ fn tone() -> Arc<AudioBuffer> {
 /// reading is the file's own level (the fader's centre pan law would take 3 dB).
 fn song_at_file_level(id: u64) -> Arc<TrackHandle> {
     let track = clip_track(id, tone());
-    track.set_unity_output(true);
+    track.set_outside_mix(true);
     track
 }
 
@@ -58,7 +58,7 @@ fn a_reference_playing_a_known_file_shows_the_lufs_master_shows_for_the_same_fil
 }
 
 #[test]
-fn a_non_reference_track_has_no_meter_and_takes_no_lock() {
+fn a_non_reference_track_has_no_meter_and_pushes_nothing_into_one() {
     let track = clip_track(1, tone());
     track.sync_level_meter(false, 48_000);
     assert!(track.level_meter.lock_ignore_poison().is_none());
@@ -76,6 +76,23 @@ fn a_non_reference_track_has_no_meter_and_takes_no_lock() {
             .short_term_lufs(),
         crate::metering::LevelMeter::new(2, 48_000).short_term_lufs(),
         "nothing was pushed"
+    );
+}
+
+#[test]
+fn an_offline_render_does_not_feed_a_references_meter() {
+    let track = a_reference_with_a_meter(1);
+    let harness = MixHarness::new(vec![track.clone()]);
+    harness.song_end_beats.set(32.0);
+    harness.playing.store(true, Ordering::Relaxed);
+    harness.render.enter_with_taps(&[], 64);
+    for _ in 0..BLOCKS {
+        harness.render_block();
+    }
+    assert_eq!(
+        track.level_lufs(),
+        f32::NEG_INFINITY,
+        "the render was not listened to"
     );
 }
 
@@ -101,7 +118,7 @@ fn the_meter_is_rebuilt_after_a_sample_rate_change_and_the_old_one_is_freed_on_t
         let t = TrackHandle::new(id);
         t.set_instrument(Some(Box::new(ConstantInstrument)));
         t.set_input_gain(100.0);
-        t.set_unity_output(true);
+        t.set_outside_mix(true);
         t.set_routes_to_master(true);
         t
     };
@@ -112,6 +129,7 @@ fn the_meter_is_rebuilt_after_a_sample_rate_change_and_the_old_one_is_freed_on_t
         .lock_ignore_poison()
         .as_ref()
         .map(|m| m as *const _);
+    track.sync_level_meter(true, 48_000);
     assert_eq!(
         track
             .level_meter

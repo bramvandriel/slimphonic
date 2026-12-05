@@ -335,7 +335,7 @@ fn feed_track_notes(
         );
     }
     if clock.is_playing {
-        schedule_block(
+        let dropped = schedule_block(
             track,
             instrument,
             note_offs,
@@ -348,6 +348,7 @@ fn feed_track_notes(
             clock.stop_offset,
             &clock.song,
         );
+        DropoutCounters::add(&ctx.shared.dropouts.midi_events_dropped, dropped);
     } else {
         // No schedule pass reads this block's releases, and a live release on a key no clip
         // note holds is recorded too.
@@ -1168,7 +1169,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
     // Fader/pan, applied once to the whole strip, ramped (see
     // `ramp_gain`).
     // A Reference track's output stage is unity: its tap, output and meters carry one level.
-    if !track.unity_output() {
+    if !track.outside_mix() {
         let out_gain = track.volume_control.delivered_value(ctx.block_serial) / 100.0;
         if out_channels >= 2 {
             let (pan_l, pan_r) =
@@ -1249,8 +1250,11 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         store_f32(&track.level_l_dbfs_bits, combined);
         store_f32(&track.level_r_dbfs_bits, combined);
     }
-    // A Reference's loudness for Master's chart (offline too, as Master's own meter).
-    track.push_level_meter(track_scratch, out_channels);
+    // A Reference's loudness for Master's chart. Not in a render: the meter outlives streams
+    // (Master's is rebuilt with each), so an export's audio would be what a curve shows after.
+    if !rendering {
+        track.push_level_meter(track_scratch, out_channels);
+    }
 }
 
 /// The master stage: inserts, pan, the chart's meter point, the preview and the metronome, the oversampled

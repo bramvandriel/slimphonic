@@ -4,12 +4,14 @@
 //! never allocates.
 
 use std::ffi::{c_int, c_void};
+use std::io::Write;
 use std::sync::atomic::Ordering;
 
 use super::api::{self, jack_latency_range_t, LATENCY_CAPTURE, LATENCY_PLAYBACK};
 use super::client::Client;
-use super::stream::{AudioSide, ProcessState, Shared, MAX_BLOCK_FRAMES, OUT_CHANNELS};
+use super::stream::{AudioSide, ProcessState, Shared, OUT_CHANNELS};
 use crate::audio_backend::{frames_to_ns, run_block_caught, BlockTiming, ExtraOutputs};
+use crate::effects::MAX_BLOCK_FRAMES;
 use crate::platform::rt::current_thread_id;
 use crate::rt_priority::enable_flush_denormals;
 
@@ -162,7 +164,6 @@ extern "C" fn latency_cb(mode: c_int, arg: *mut c_void) {
 
 extern "C" fn port_registration_cb(_port: u32, _registered: c_int, arg: *mut c_void) {
     with_state(arg, |s| {
-        s.shared.port_registrations.fetch_add(1, Ordering::Relaxed);
         s.inputs.note_ports_changed();
         0
     });
@@ -286,8 +287,9 @@ impl CycleTiming {
 }
 
 /// Renders one block into the two port buffers (`left.len()` frames), `extra` being the
-/// zeroed extra output buffers. A quantum past `MAX_BLOCK_FRAMES` is refused with silence; a
-/// panic in the engine's block becomes silence and a rebuild request. No allocation.
+/// zeroed extra output buffers. A quantum past `MAX_BLOCK_FRAMES` is refused with silence, the
+/// first time with a stream error that names it, and the frame clock still advances so the
+/// watchdog sees a live callback instead of rebuilding into the same quantum; a panic in the engine's block becomes silence and a rebuild request. No allocation.
 pub fn render_cycle(
     audio: &mut AudioSide,
     shared: &Shared,
@@ -300,7 +302,21 @@ pub fn render_cycle(
     if frames > MAX_BLOCK_FRAMES {
         left.fill(0.0);
         right.fill(0.0);
-        shared.refused_blocks.fetch_add(1, Ordering::Relaxed);
+        if shared.refused_blocks.fetch_add(1, Ordering::Relaxed) == 0 {
+            // A stack buffer: this is the audio thread.
+            let mut text = [0u8; 120];
+            let mut cursor = std::io::Cursor::new(&mut text[..]);
+            let _ = write!(
+                cursor,
+                "JACK's buffer of {frames} frames is larger than Slimphonic supports \
+                 ({MAX_BLOCK_FRAMES})."
+            );
+            let len = cursor.position() as usize;
+            shared
+                .events
+                .stream_error(std::str::from_utf8(&text[..len]).unwrap_or_default());
+        }
+        shared.clock.advance(frames);
         return;
     }
     let CycleTiming {
