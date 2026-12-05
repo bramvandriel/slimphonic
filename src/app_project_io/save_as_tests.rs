@@ -321,11 +321,7 @@ fn a_compressor_without_a_source_opens_with_its_sidechain_param_off() {
                 _ => {}
             }
         }
-        for file in crate::project::piece_files(&dir) {
-            crate::project::edit_piece(&file, |json: &mut serde_json::Value| {
-                edit(json, &mut edited)
-            });
-        }
+        crate::project::edit_every_piece(&dir, |json| edit(json, &mut edited));
         assert_eq!(edited, 1, "the Compressor's saved Sidechain param");
 
         let mut reopened = on_fake();
@@ -382,12 +378,9 @@ fn a_corrupt_loop_range_is_dropped_with_a_warning() {
             let dir = empty_dir("corrupt_loop_range");
             app.save_project_as(dir.to_path_buf(), None)
                 .expect("save as");
-            project::edit_piece(
-                &project::machine_path(&dir),
-                |machine: &mut pieces::Machine| {
-                    machine.loop_range = Some(project::LoopRangeData { start, end });
-                },
-            );
+            project::edit_machine(&dir, |machine: &mut pieces::Machine| {
+                machine.loop_range = Some(project::LoopRangeData { start, end });
+            });
 
             let mut reopened = SlimphonicApp::for_test();
             reopened.open_project(dir.to_path_buf()).expect("open");

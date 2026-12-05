@@ -145,9 +145,7 @@ fn strip_placement_and_slot_ids(dir: &TestDir) {
             _ => {}
         }
     }
-    for path in project::piece_files(dir.path()) {
-        project::edit_piece(&path, strip);
-    }
+    project::edit_every_piece(dir.path(), strip);
 }
 
 #[test]

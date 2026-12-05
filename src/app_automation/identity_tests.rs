@@ -133,16 +133,6 @@ fn reopen(scratch: &TestDir) -> SlimphonicApp {
     app
 }
 
-/// Edits the saved Sound (or Lane) of the track at `index` in place.
-fn edit_track(
-    scratch: &TestDir,
-    index: usize,
-    file: fn(u64) -> String,
-    edit: impl FnOnce(&mut serde_json::Value),
-) {
-    project::edit_piece(&project::track_piece(scratch.path(), index, file), edit);
-}
-
 fn status(app: &SlimphonicApp) -> String {
     app.status.text().unwrap_or_default().to_string()
 }
@@ -241,15 +231,25 @@ fn a_saved_instrument_target_whose_plugin_changed_waits_and_never_drives_the_new
         let (sampler, synth) = (r.sampler, r.synth);
         // The file now says the Sampler's track holds the Triadic Synth.
         let mut source = serde_json::Value::Null;
-        edit_track(&scratch, synth, pieces::sound_file, |j| {
-            source = j["instrument"]["plugin"]["source"].clone();
-        });
-        edit_track(&scratch, sampler, pieces::sound_file, |j| {
-            let plugin = &mut j["instrument"]["plugin"];
-            plugin["source"] = source;
-            plugin["state_path"] = serde_json::Value::Null;
-            plugin["params"] = serde_json::json!([]);
-        });
+        project::edit_track(
+            scratch.path(),
+            synth,
+            pieces::sound_file,
+            |j: &mut serde_json::Value| {
+                source = j["instrument"]["plugin"]["source"].clone();
+            },
+        );
+        project::edit_track(
+            scratch.path(),
+            sampler,
+            pieces::sound_file,
+            |j: &mut serde_json::Value| {
+                let plugin = &mut j["instrument"]["plugin"];
+                plugin["source"] = source;
+                plugin["state_path"] = serde_json::Value::Null;
+                plugin["params"] = serde_json::json!([]);
+            },
+        );
         let mut app = reopen(&scratch);
         let auto = lane_of(&app);
         assert_eq!(waiting(&app, auto), 1, "kept, driving nothing");
@@ -417,9 +417,14 @@ fn a_saved_target_whose_parameter_id_is_gone_waits_and_the_rest_stay() {
         let scratch = TestDir::new("a3_gone");
         r.save(&scratch);
         let auto = r.auto;
-        edit_track(&scratch, auto, pieces::lane_file, |j| {
-            j["automation_targets"][0]["target"]["parameter"] = 987_654.into();
-        });
+        project::edit_track(
+            scratch.path(),
+            auto,
+            pieces::lane_file,
+            |j: &mut serde_json::Value| {
+                j["automation_targets"][0]["target"]["parameter"] = 987_654.into();
+            },
+        );
         let app = reopen(&scratch);
         let auto = lane_of(&app);
         assert_eq!(driven(&app, auto), [Some(keep)]);
@@ -489,15 +494,20 @@ fn a_controller_link_follows_its_parameter_and_waits_when_its_plugin_is_replaced
         let scratch = TestDir::new("a3_link");
         r.save(&scratch);
         let bus = r.bus;
-        edit_track(&scratch, bus, pieces::sound_file, |j| {
-            let effects = &mut j["effects"];
-            // Reversed above: the Gate is first, the Delay second.
-            let delay = effects[1]["plugin"]["source"].clone();
-            let plugin = &mut effects[0]["plugin"];
-            plugin["source"] = delay;
-            plugin["state_path"] = serde_json::Value::Null;
-            plugin["params"] = serde_json::json!([]);
-        });
+        project::edit_track(
+            scratch.path(),
+            bus,
+            pieces::sound_file,
+            |j: &mut serde_json::Value| {
+                let effects = &mut j["effects"];
+                // Reversed above: the Gate is first, the Delay second.
+                let delay = effects[1]["plugin"]["source"].clone();
+                let plugin = &mut effects[0]["plugin"];
+                plugin["source"] = delay;
+                plugin["state_path"] = serde_json::Value::Null;
+                plugin["params"] = serde_json::json!([]);
+            },
+        );
         let app = reopen(&scratch);
         assert_eq!(app.links.len(), 1, "kept by identity");
         assert!(!app.links[0].active);

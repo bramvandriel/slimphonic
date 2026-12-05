@@ -23,11 +23,7 @@ fn set_saved_param(json: &mut serde_json::Value, name: &str, value: f64) {
 
 /// `set_saved_param` over every piece of the song in `dir`.
 fn set_saved_params(dir: &std::path::Path, name: &str, value: f64) {
-    for path in crate::project::piece_files(dir) {
-        crate::project::edit_piece(&path, |json: &mut serde_json::Value| {
-            set_saved_param(json, name, value)
-        });
-    }
+    crate::project::edit_every_piece(dir, |json| set_saved_param(json, name, value));
 }
 
 fn threshold(app: &SlimphonicApp) -> f32 {

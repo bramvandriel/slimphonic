@@ -101,8 +101,7 @@ fn hardware_on_a_non_bus_is_dropped_with_a_warning() {
         app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let sound = project::track_piece(dir.path(), 0, pieces::sound_file);
-        project::edit_piece(&sound, |sound: &mut Sound| {
+        project::edit_track(dir.path(), 0, pieces::sound_file, |sound: &mut Sound| {
             sound.kind = "recording".to_string()
         });
 
@@ -189,10 +188,7 @@ fn hand_edited(
     app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
     app.save_project(crate::app_state::SaveTier::Manual)
         .expect("save");
-    project::edit_piece(
-        &project::track_piece(dir.path(), index, pieces::sound_file),
-        edit,
-    );
+    project::edit_track(dir.path(), index, pieces::sound_file, edit);
 }
 
 fn reopened(dir: &TestDir) -> SlimphonicApp {

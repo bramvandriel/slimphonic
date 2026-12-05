@@ -11,8 +11,8 @@ fn fade(manual_secs: Option<f32>, tension: f32) -> project::ClipFadeData {
 
 /// Edits the saved project's one sample clip placement.
 fn edit_sample_instance(dir: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
-    let lane = project::track_piece(dir, 0, project::pieces::lane_file);
-    project::edit_piece(&lane, |json: &mut serde_json::Value| {
+    let lane = project::pieces::lane_file;
+    project::edit_track(dir, 0, lane, |json: &mut serde_json::Value| {
         edit(&mut json["sample_instances"][0])
     });
 }
@@ -242,15 +242,15 @@ fn an_old_project_s_hidden_sampler_is_ignored_with_one_warning() {
         std::fs::create_dir_all(&dir).unwrap();
         app.save_project_as(dir.clone(), None).expect("save");
         // An older file: the Sample and Recording tracks carry a Sampler.
-        let sound = |index| project::track_piece(&dir, index, project::pieces::sound_file);
+        let sound = project::pieces::sound_file;
         let mut sampler = serde_json::Value::Null;
-        project::edit_piece(&sound(0), |json: &mut serde_json::Value| {
+        project::edit_track(&dir, 0, sound, |json: &mut serde_json::Value| {
             sampler = json["instrument"].clone();
         });
         assert_eq!(sampler["kind"], "Plugin");
         for index in [1, 2] {
             let sampler = sampler.clone();
-            project::edit_piece(&sound(index), |json: &mut serde_json::Value| {
+            project::edit_track(&dir, index, sound, |json: &mut serde_json::Value| {
                 json["instrument"] = sampler;
             });
         }

@@ -156,12 +156,7 @@ fn a_group_and_its_members_round_trip() {
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
         let first = project::saved_lanes(&dir)[0].id;
-        let sound = pieces::read_pieces(&dir, &mut LoadWarnings::default())
-            .expect("read back")
-            .sounds
-            .into_iter()
-            .find(|s| s.id == first)
-            .unwrap();
+        let sound: Sound = project::read_piece(&dir.join(pieces::sound_file(first)));
         assert_eq!(sound.kind, "group");
 
         let mut fresh = SlimphonicApp::for_test();
@@ -426,7 +421,7 @@ fn invalid_heights_in_a_hand_edited_project_are_reported_and_repaired() {
             project::track_id_named(&dir, "Drums"),
             project::track_id_named(&dir, "Drums volume"),
         );
-        project::edit_piece(&project::machine_path(&dir), |machine: &mut Machine| {
+        project::edit_machine(&dir, |machine: &mut Machine| {
             let track = |id| machine.tracks.iter().position(|t| t.id == id).unwrap();
             let (verb, drums, auto) = (track(verb), track(drums), track(auto));
             let tracks = &mut machine.tracks;

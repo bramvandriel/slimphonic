@@ -95,9 +95,7 @@ impl Rig {
                 _ => {}
             }
         }
-        for file in crate::project::piece_files(&saved) {
-            crate::project::edit_piece(&file, |json| walk(json, &gone, &mut libs));
-        }
+        crate::project::edit_every_piece(&saved, |json| walk(json, &gone, &mut libs));
         let mut app = SlimphonicApp::for_test();
         app.open_project(saved).expect("open");
         let synth = app

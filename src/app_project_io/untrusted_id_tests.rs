@@ -27,8 +27,7 @@ fn renumber_track(dir: &TestDir, id: u64) {
     )
     .unwrap();
     for file in [pieces::sound_file, pieces::lane_file] {
-        let path = dir.join(file(id));
-        crate::project::edit_piece(&path, |j: &mut Value| j["id"] = json!(id));
+        crate::project::edit_piece(&dir.join(file(id)), |j: &mut Value| j["id"] = json!(id));
     }
 }
 
@@ -41,10 +40,9 @@ fn renumber_clip(dir: &TestDir, id: u64) {
 
 /// The saved track claims the device "Keys" (per machine, so in the side file).
 fn claim_keys(dir: &TestDir) {
-    crate::project::edit_piece(
-        &crate::project::machine_path(dir.path()),
-        |j: &mut Value| j["tracks"][0]["midi_claims"] = json!([{ "device": "Keys" }]),
-    );
+    crate::project::edit_machine(dir.path(), |j: &mut Value| {
+        j["tracks"][0]["midi_claims"] = json!([{ "device": "Keys" }])
+    });
 }
 
 fn refused(dir: &TestDir) -> String {

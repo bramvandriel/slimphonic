@@ -75,9 +75,7 @@ pub(crate) fn point_plugins_at(dir: &Path, id: &str, path: Option<&str>) {
             _ => {}
         }
     }
-    for file in crate::project::piece_files(dir) {
-        crate::project::edit_piece(&file, |json: &mut serde_json::Value| walk(json, id, path));
-    }
+    crate::project::edit_every_piece(dir, |json| walk(json, id, path));
 }
 
 /// The saved states of the song, each by its path in the song (the same bytes make the same

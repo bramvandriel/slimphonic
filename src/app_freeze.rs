@@ -2323,12 +2323,9 @@ mod tests {
     }
 
     fn edit_project(dir: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
-        crate::project::edit_piece(
-            &crate::project::machine_path(dir),
-            |json: &mut serde_json::Value| {
-                edit(&mut json["tracks"][0]["frozen"]);
-            },
-        );
+        crate::project::edit_machine(dir, |json: &mut serde_json::Value| {
+            edit(&mut json["tracks"][0]["frozen"]);
+        });
     }
 
     #[test]

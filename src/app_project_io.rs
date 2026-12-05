@@ -3491,15 +3491,6 @@ impl SlimphonicApp {
     }
 }
 
-/// Regression tests for the "loads what it can, reports the rest"
-/// contract `open_project` is supposed to hold when the song
-/// contains a stale by-position or by-id reference (a hand-edit, or a
-/// sibling file that failed to load) -- see
-/// plans/20260924.UntrustedInputHardening.md. Each hand-edits a
-/// freshly-saved, otherwise-valid song via `project::edit_piece`
-/// rather than raw string patching, so the mutation
-/// is precise and the rest of the file stays exactly what a real save
-/// would have produced.
 fn height_to_data(height: crate::track_layout::TrackHeight) -> project::TrackHeightData {
     use crate::track_layout::HeightState;
     use project::HeightStateData;
@@ -3569,6 +3560,15 @@ fn loop_range_from_data(
     range
 }
 
+/// Regression tests for the "loads what it can, reports the rest"
+/// contract `open_project` is supposed to hold when the song
+/// contains a stale by-position or by-id reference (a hand-edit, or a
+/// sibling file that failed to load) -- see
+/// plans/20260924.UntrustedInputHardening.md. Each hand-edits a
+/// freshly-saved, otherwise-valid song via `project::edit_piece`
+/// rather than raw string patching, so the mutation
+/// is precise and the rest of the file stays exactly what a real save
+/// would have produced.
 #[cfg(test)]
 mod stale_reference_tests;
 

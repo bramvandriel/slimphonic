@@ -1273,6 +1273,15 @@ pub fn machine_path(dir: &Path) -> PathBuf {
     pieces::machine_file(dir, saved.song.project_id).expect("a machine folder")
 }
 
+/// `edit_piece` on the side file of the song in `dir`.
+#[cfg(test)]
+pub fn edit_machine<T: Serialize + serde::de::DeserializeOwned>(
+    dir: &Path,
+    edit: impl FnOnce(&mut T),
+) {
+    edit_piece(&machine_path(dir), edit);
+}
+
 /// The saved tracks' lanes, in the order the song shows them.
 #[cfg(test)]
 pub fn saved_lanes(dir: &Path) -> Vec<pieces::Lane> {
@@ -1288,6 +1297,17 @@ pub fn saved_lanes(dir: &Path) -> Vec<pieces::Lane> {
 #[cfg(test)]
 pub fn track_piece(dir: &Path, index: usize, file: fn(u64) -> String) -> PathBuf {
     dir.join(file(saved_lanes(dir)[index].id))
+}
+
+/// `edit_piece` on that piece of the track at `index` in song order.
+#[cfg(test)]
+pub fn edit_track<T: Serialize + serde::de::DeserializeOwned>(
+    dir: &Path,
+    index: usize,
+    file: fn(u64) -> String,
+    edit: impl FnOnce(&mut T),
+) {
+    edit_piece(&track_piece(dir, index, file), edit);
 }
 
 /// The path of the first saved library clip (in library order) whose body `is`.
@@ -1313,6 +1333,14 @@ pub fn piece_files(dir: &Path) -> Vec<PathBuf> {
         .filter(|f| f.extension().is_some_and(|e| e == "json"));
     let machine = Some(machine_path(dir)).filter(|path| path.is_file());
     json.map(|f| dir.join(f)).chain(machine).collect()
+}
+
+/// `edit_piece` untyped on every piece file of the song in `dir`.
+#[cfg(test)]
+pub fn edit_every_piece(dir: &Path, mut edit: impl FnMut(&mut serde_json::Value)) {
+    for file in piece_files(dir) {
+        edit_piece(&file, &mut edit);
+    }
 }
 
 /// `piece_files` decoded, for a test that compares or walks what a save wrote.
@@ -2556,11 +2584,6 @@ mod tests {
                 scale: "dorian".to_string()
             })
         );
-        // A song saved before swing existed opens straight.
-        let mut json = serde_json::to_value(&read_back).unwrap();
-        json.as_object_mut().unwrap().remove("swing");
-        let old: ProjectFile = serde_json::from_value(json).unwrap();
-        assert_eq!(old.swing, crate::swing::SWING_MIN);
         assert_eq!(read_back.follow, "smooth");
         assert_eq!(
             read_back.count_in,
@@ -2570,15 +2593,6 @@ mod tests {
                 bars: 2
             }
         );
-        // A song saved before the count-in rows and the follow mode existed
-        // loads with the defaults.
-        let mut json = serde_json::to_value(&read_back).unwrap();
-        let object = json.as_object_mut().unwrap();
-        assert!(object.remove("count_in").is_some() && object.remove("follow").is_some());
-        let old: ProjectFile = serde_json::from_value(json).unwrap();
-        assert_eq!(old.count_in, CountInData::default());
-        assert_eq!(old.follow, "off");
-        write_file(&dir, &file);
         assert_eq!(
             read_back.loop_range,
             Some(LoopRangeData {

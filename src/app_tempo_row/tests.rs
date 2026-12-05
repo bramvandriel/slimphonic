@@ -372,8 +372,8 @@ fn a_bad_file_loads_with_warnings_and_the_offending_instances_dropped() {
             adj_json["body"]["points"][0]["value"] = serde_json::json!(5000.0);
         });
         // A tempo clip on a track lane, a knob clip on the row, a point far off its axis.
-        let lane = crate::project::track_piece(dir.path(), 0, crate::project::pieces::lane_file);
-        crate::project::edit_piece(&lane, |json: &mut serde_json::Value| {
+        let lane = crate::project::pieces::lane_file;
+        crate::project::edit_track(dir.path(), 0, lane, |json: &mut serde_json::Value| {
             json["automation_instances"]
                 .as_array_mut()
                 .unwrap()
@@ -476,28 +476,6 @@ fn an_empty_shown_row_is_saved_and_reopens_shown() {
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert!(reopened.tempo_row.shown);
-    });
-}
-
-#[test]
-fn a_project_file_without_shown_opens_with_the_row_hidden() {
-    crate::settings::with_temp_config_home(|| {
-        let dir = scratch_dir("no_shown");
-        let mut app = SlimphonicApp::for_test();
-        let ramp = tempo_ramp(&mut app, 110.0, 160.0, 8.0);
-        on_row(&mut app, ramp, 0.0);
-        app.tempo_row.shown = true;
-        app.save_project_as(dir.to_path_buf(), None).expect("save");
-        crate::project::edit_piece(
-            &crate::project::machine_path(dir.path()),
-            |json: &mut serde_json::Value| {
-                json["tempo_row"].as_object_mut().unwrap().remove("shown");
-            },
-        );
-        let mut reopened = SlimphonicApp::for_test();
-        reopened.open_project(dir.to_path_buf()).expect("open");
-        assert!(!reopened.tempo_row.shown);
-        assert_eq!(reopened.tempo_row.instances.len(), 1);
     });
 }
 

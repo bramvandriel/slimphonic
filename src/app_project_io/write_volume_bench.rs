@@ -540,35 +540,7 @@ fn pieces(root: &Value, dir: &Path) -> BTreeMap<String, Vec<u8>> {
 
 /// Today's project tree (what the pieces hold together) with every state path left as it is.
 fn project_value(dir: &Path) -> Value {
-    use crate::project::pieces::ClipBody;
-    fn object<T: serde::Serialize>(piece: &T) -> serde_json::Map<String, Value> {
-        match serde_json::to_value(piece).unwrap() {
-            Value::Object(map) => map,
-            other => panic!("a piece is an object, not {other}"),
-        }
-    }
-    let saved = project::pieces::read_pieces(dir, &mut LoadWarnings::default()).unwrap();
-    let mut root = object(&saved.song);
-    root.extend(object(&saved.master));
-    root.extend(object(&saved.machine));
-    let mut lanes: Vec<_> = saved.lanes.iter().collect();
-    lanes.sort_by(|a, b| a.order.cmp(&b.order));
-    let tracks = lanes.iter().map(|lane| {
-        let mut track = object(saved.sounds.iter().find(|s| s.id == lane.id).unwrap());
-        track.extend(object(lane));
-        Value::Object(track)
-    });
-    root.insert("tracks".into(), tracks.collect());
-    for clip in &saved.clips {
-        let key = match clip.body {
-            ClipBody::Midi(_) => "midi_library",
-            ClipBody::Sample(_) => "sample_library",
-            ClipBody::Automation(_) => "automation_library",
-        };
-        let list = root.entry(key).or_insert_with(|| json!([]));
-        list.as_array_mut().unwrap().push(object(&clip.body).into());
-    }
-    Value::Object(root)
+    serde_json::to_value(project::read_song(dir).unwrap().file).unwrap()
 }
 
 #[derive(Clone, Copy)]

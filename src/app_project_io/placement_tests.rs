@@ -66,14 +66,12 @@ fn placements<'a>(json: &'a mut Value, list: &str, out: &mut Vec<&'a mut Value>)
 /// Edits the placement of the one clip of `list`, wherever its piece is.
 fn edit_placement(rig: &Rig, list: &str, edit: impl Fn(&mut Value)) {
     let mut found = 0;
-    for file in project::piece_files(rig.dir.path()) {
-        project::edit_piece(&file, |json: &mut Value| {
-            let mut out = Vec::new();
-            placements(json, list, &mut out);
-            found += out.len();
-            out.into_iter().for_each(&edit);
-        });
-    }
+    project::edit_every_piece(rig.dir.path(), |json| {
+        let mut out = Vec::new();
+        placements(json, list, &mut out);
+        found += out.len();
+        out.into_iter().for_each(&edit);
+    });
     assert_eq!(found, 1, "one clip in {list}");
 }
 
