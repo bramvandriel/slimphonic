@@ -8,8 +8,8 @@
 //! fresh instance with every parameter restored (asserted, not recorded).
 //!
 //! Loading goes through the host's own `load_and_activate`, and the descriptor, port,
-//! params, state, latency and tail callbacks are called at least once, so a mis-wired
-//! function pointer (which compiles fine) fails here.
+//! params (count, info, get_value, flush), state, latency and tail callbacks are called
+//! at least once, so a mis-wired function pointer (which compiles fine) fails here.
 //!
 //! Regenerate after a deliberate change:
 //! `SLIMPHONIC_UPDATE_GOLDEN=1 cargo test clap_contract`.
@@ -293,7 +293,10 @@ fn contract(info: &ClapPluginInfo) -> String {
         let values = &first_last;
         crate::audio_role::run_as_audio_role(move || flush_params(core_ref.plugin_ptr, values));
         let changed_values = param_values(p);
-        if let Some(bytes) = core.save_state() {
+        if answered.iter().any(|id| id == "clap.state") {
+            let bytes = core.save_state().unwrap_or_else(|| {
+                panic!("{}: answers clap.state but its save failed", info.plugin_id)
+            });
             // The saved state must round-trip into a fresh instance.
             let fresh = load(info);
             assert!(
