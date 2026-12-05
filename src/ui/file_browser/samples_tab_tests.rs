@@ -221,9 +221,10 @@ fn the_preview_gain_knob_sits_right_of_manage_libraries_in_the_bottom_row_with_i
         let drawn = drawn_texts(&mut app, &ctx);
         let pill = *find(&drawn, SAMPLE_LIBRARIES_BUTTON);
         let label = *find(&drawn, "Gain");
-        let knob: egui::Rect = ctx
-            .data_mut(|d| d.get_temp(samples_tab::preview_gain_knob_id()))
-            .expect("the knob is drawn");
+        let knob = ctx
+            .read_response(egui::Id::new(samples_tab::PREVIEW_GAIN_KNOB_ID))
+            .expect("the knob is drawn")
+            .rect;
         assert!(pill.right() < label.left() && label.right() <= knob.left());
         for r in [label, knob] {
             assert!(

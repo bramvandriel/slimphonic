@@ -6,10 +6,8 @@ use crate::ui::widgets::MenuUntilClosedExt;
 /// Tallest the Samples tab's Project list grows before it scrolls.
 const PROJECT_SAMPLES_MAX_HEIGHT: f32 = 140.0;
 
-/// Where the Preview gain knob leaves its rect, for the tests.
-pub(super) fn preview_gain_knob_id() -> egui::Id {
-    egui::Id::new("preview_gain_knob_rect")
-}
+/// The Preview gain knob's interaction id; the tests read its response rect under it.
+pub(super) const PREVIEW_GAIN_KNOB_ID: &str = "preview_gain_knob";
 
 /// Where the clean-up pill leaves its rect, for the tests.
 pub(super) fn clean_up_pill_id() -> egui::Id {
@@ -275,7 +273,7 @@ impl SlimphonicApp {
         let mut db = self.preview_decoder.gain_db;
         let response = crate::ui::widgets::knob_ui(
             ui,
-            egui::Id::new("preview_gain_knob"),
+            egui::Id::new(PREVIEW_GAIN_KNOB_ID),
             &mut db,
             PREVIEW_GAIN_MIN_DB,
             PREVIEW_GAIN_MAX_DB,
@@ -297,8 +295,6 @@ impl SlimphonicApp {
         if response.drag_stopped() {
             self.save_preview_gain();
         }
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(preview_gain_knob_id(), response.rect));
         response.on_hover_text("Preview gain");
     }
 

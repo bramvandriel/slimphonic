@@ -97,9 +97,7 @@ conversation, not ad hoc descriptions like "the left panel":
   project's sample clips, or "no project samples yet"; a row's right-click menu has Change color,
   Rename and Delete: Delete is one undo step that removes the clip and its placements and parks
   its WAV in `samples/.cleaned/` as the broom does, a file outside the project's `samples/`
-  being left alone; a small `Preview gain` knob (-24..0 dB, default -6, double-click resets; `settings.json`'s
-  `preview_gain_db`, never the song) sits right-aligned in the tab's bottom row beside `Manage libraries`, labelled `Gain` at its left, so a Browser audition goes straight to the
-  output, past the Master effects; an icon-only broom pill
+  being left alone; an icon-only broom pill
   right-aligned on its heading cleans up unused WAVs when the project has a folder; a `Sort` pill sits at its far right, and the Clips tab's
   `Project MIDI` heading carries one too),
   then a `Libraries` heading over the filter box and the libraries. `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
@@ -136,7 +134,10 @@ conversation, not ad hoc descriptions like "the left panel":
   calls the resolver. The Instruments and Effects tabs list "Native" (a plugin loaded from a
   bundled plugin's own directory, `AnyPluginInfo::is_bundled`, never by its "Slim " name),
   "Discovered" (both collapsible entry points, open by default; both tabs end in an always
-  visible "Manage plugins" button, as the Samples tab ends in "Manage libraries", which opens
+  visible "Manage plugins" button, as the Samples tab ends in "Manage libraries" (right of it, labelled `Gain`,
+  a small `Preview gain` knob, -24..0 dB, default -6, double-click resets, saved as
+  `preview_gain_db` in `settings.json`, never the song: a Browser audition goes straight to the
+  output, past the Master effects), which opens
   `ui/plugin_manager.rs`; its tree has a ★ pill right of the Filter that keeps only the catalogue's editor's picks, ANDed with the Filter, on at first start and saved in `settings.json` as `plugin_picks_only`; its footer has a left-aligned Rescan pill, `rescan_plugins`, which also loads again the libraries skipped after they crashed a scan), **"From web"** (closed by
   default; "Editor's picks" and "All other" inside: the catalogue entries of the tab's kind or
   `Both` that still have work left, i.e. everything but installed-and-current or installed by the
