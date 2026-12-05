@@ -1373,7 +1373,7 @@ reference in dB, +/- 12 dB around a 0 line (negative where the reference is loud
 Without a reference (nothing followed or picked) it is a single-column analyser: one curve, no Difference. The
 analysis runs only while the panel is shown, in the app's per-frame drain (`meter_bridge/tonal.rs`: one analysis
 per 8192-frame hop, at most four per side per frame); Coarse / Fine / Difference are egui memory per slot, never
-saved. The sidechain picker on its wrapper bar reads "Follow: <name>" (right-click: back to Follow).
+saved. The picker on its wrapper bar is labelled "Compare with:" and reads "Follow: <name>" (right-click: back to Follow).
 
 Stereo (`meter_bridge/stereo.rs`, kept only while the panel is shown): per side and per band, Low below 120 Hz, Mid
 120 Hz - 2 kHz, High above (`crates/crossover`'s `Lr4Split3` on the mid signal (L+R)/2 and the side signal (L-R)/2),
@@ -1397,7 +1397,7 @@ LR4 low-pass on the mono mix) over the last 3 s, both from the same window (a si
 tenth; nothing is changed by it (no level matching). Beside them two vertical bars (`widgets::level_bar`, -36 to 0
 LUFS) move with the short-term value, the integrated value a tick across each. "incomplete since Reset" appears when
 the tap dropped frames while the transport played. The integrated value is recomputed once per counted second and the range every fifth, so a
-reading is at most that stale. A stop counts nothing toward the song (Momentary and Short-term still follow the audio). The transport is read once per GUI frame, and after a start the integrated reading resumes at the first whole 400 ms block (up to 300 ms of the song are not counted). A seek or loop wrap continues, a
+reading is at most that stale. A stop counts nothing toward the song (Momentary and Short-term still follow the audio). The transport is read once per GUI frame, and the 100 ms sub-block a start or a stop cuts is not counted (under 100 ms of the song, plus that frame's delay). A seek or loop wrap continues, a
 tap gap is skipped and flagged, a sample-rate change starts over.
 
 **One Reset** (the Reset pill in the Tonal balance pane and the one in the Loudness pane send the same action):

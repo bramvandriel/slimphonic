@@ -84,6 +84,12 @@ pub(super) fn draw_slot_source_picker(
         SidechainSelection::NotRouted(t) => (format!("{} (not routed)", t.name), Some(warn)),
     };
     let (label, popup_name, new_label) = match kind {
+        // The Meter Bridge's second input is what it compares the song with.
+        SlotInput::Sidechain if bridge.is_some() => (
+            "Compare with:",
+            "sidechain_source",
+            "New input to compare with:",
+        ),
         SlotInput::Sidechain => ("Sidechain:", "sidechain_source", "New sidechain input:"),
         SlotInput::Midi => ("MIDI in:", "midi_source", "New MIDI input:"),
     };

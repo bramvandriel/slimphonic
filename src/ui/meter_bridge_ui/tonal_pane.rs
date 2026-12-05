@@ -54,7 +54,7 @@ pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) -> Option<MeterBri
 /// the caller draws next); a long name is elided so it never pushes Reset.
 fn draw_legend(ui: &mut egui::Ui, view: &MeterBridgeView) {
     let spacing = ui.spacing().item_spacing.x;
-    let width = (ui.available_width() - 2.0 * spacing - PILL_WIDTH).max(0.0);
+    let width = (ui.available_width() - spacing - PILL_WIDTH).max(0.0);
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(width, ui.spacing().interact_size.y),
         egui::Sense::hover(),

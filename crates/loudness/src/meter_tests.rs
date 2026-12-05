@@ -281,38 +281,54 @@ fn uncounted_audio_moves_the_windows_and_leaves_the_integrated_readings_as_if_ne
     // sub-block is counted only when counting was on at its open and its close, so the meter
     // drops the two straddling sub-blocks; the reference gets the same audio and switches at the
     // whole sub-block boundaries around them (4.0 s, 5.6 s), so the equality is exact.
+    // A plain meter fed only the audio before the first cut sub-block anchors both: while
+    // counting is off the integrated reading is exactly what that meter shows. The second
+    // table turns counting off and on again inside one sub-block (4.02 s, 4.06 s).
     let frames = |seconds: f64| (seconds * RATE as f64).round() as usize * 2;
     let stream = sequence(&[(4.05, -23.0), (1.5, -10.0), (5.0, -18.0)]);
-    let mut meter = LoudnessMeter::new(RATE, 2);
-    let mut reference = LoudnessMeter::new(RATE, 2);
-    let mut fed = 0;
-    for (to, meter_counts, reference_counts) in [
+    let mut before = LoudnessMeter::new(RATE, 2);
+    before.push_interleaved(&stream[..frames(4.0)]);
+    let long_stop = [
         (4.0, true, false),
         (4.05, false, false),
         (5.55, true, false),
         (5.6, true, true),
         (10.55, true, true),
-    ] {
-        let end = frames(to);
-        meter.push_interleaved(&stream[fed..end]);
-        reference.push_interleaved(&stream[fed..end]);
-        fed = end;
-        if to == 5.55 {
-            assert!(
-                (meter.momentary_lufs().unwrap() + 10.0).abs() < 0.1,
-                "the window moved"
-            );
+    ];
+    let short_stop = [
+        (4.0, true, false),
+        (4.02, false, false),
+        (4.06, true, false),
+        (4.1, true, true),
+        (10.55, true, true),
+    ];
+    for steps in [long_stop, short_stop] {
+        let mut meter = LoudnessMeter::new(RATE, 2);
+        let mut reference = LoudnessMeter::new(RATE, 2);
+        let mut fed = 0;
+        for (to, meter_counts, reference_counts) in steps {
+            let end = frames(to);
+            meter.push_interleaved(&stream[fed..end]);
+            reference.push_interleaved(&stream[fed..end]);
+            fed = end;
+            if to == 5.55 {
+                assert!(
+                    (meter.momentary_lufs().unwrap() + 10.0).abs() < 0.1,
+                    "the window moved"
+                );
+                assert_eq!(meter.integrated_lufs(), before.integrated_lufs());
+            }
+            meter.set_counting(meter_counts);
+            reference.set_counting(reference_counts);
         }
-        meter.set_counting(meter_counts);
-        reference.set_counting(reference_counts);
+        assert_eq!(meter.integrated_lufs(), reference.integrated_lufs());
+        assert_eq!(meter.loudness_range(), reference.loudness_range());
+        assert_eq!(meter.max_short_term_lufs(), reference.max_short_term_lufs());
+        assert_eq!(
+            meter.loudest_window_frame(),
+            reference.loudest_window_frame()
+        );
+        assert_eq!(meter.true_peak(), reference.true_peak());
+        assert_eq!(meter.sample_peak(), reference.sample_peak());
     }
-    assert_eq!(meter.integrated_lufs(), reference.integrated_lufs());
-    assert_eq!(meter.loudness_range(), reference.loudness_range());
-    assert_eq!(meter.max_short_term_lufs(), reference.max_short_term_lufs());
-    assert_eq!(
-        meter.loudest_window_frame(),
-        reference.loudest_window_frame()
-    );
-    assert_eq!(meter.true_peak(), reference.true_peak());
-    assert_eq!(meter.sample_peak(), reference.sample_peak());
 }

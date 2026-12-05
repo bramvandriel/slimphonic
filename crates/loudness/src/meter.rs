@@ -103,10 +103,10 @@ impl LoudnessMeter {
             self.peaks_count_from = u64::MAX;
         }
         self.counting = counting;
-        if self.sub_blocks.at_boundary() {
-            // A switch between two sub-blocks cuts none.
-            self.counting_at_open = counting;
-        }
+        // A switch between two sub-blocks cuts none; one inside a sub-block that turns
+        // counting off leaves that sub-block uncounted even if counting returns before it ends.
+        self.counting_at_open =
+            counting && (self.sub_blocks.at_boundary() || self.counting_at_open);
     }
 
     /// Feeds interleaved frames.
