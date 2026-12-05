@@ -1,8 +1,8 @@
 //! The Loudness and dynamics accumulator: per side a `loudness::LoudnessMeter` (momentary,
 //! short-term, integrated, loudness range, true peak since Reset) and, per tenth of a second,
 //! the true peak and the below-120 Hz peak and energy, so PSR and the low-end crest read the
-//! newest 3 s. It counts every frame the drain brings, whether or not the panel is open; a
-//! frame that never arrived is simply not counted.
+//! newest 3 s. It reads every frame the drain brings, whether or not the panel is open, and counts them
+//! while the transport plays; a frame that never arrived is simply not counted.
 
 use crate::effects::PairSlice;
 use crossover::Lr4Crossover;
@@ -83,7 +83,8 @@ impl Side {
         }
     }
 
-    fn feed(&mut self, left: &[f32], right: &[f32]) {
+    fn feed(&mut self, left: &[f32], right: &[f32], counting: bool) {
+        self.meter.set_counting(counting);
         let mut at = 0;
         while at < left.len() {
             let take = (left.len() - at).min((self.bucket_len - self.current.frames) as usize);
@@ -100,7 +101,9 @@ impl Side {
                 current.low_squares += f64::from(low * low);
             }
             current.frames += take as u32;
-            self.counted += take as u64;
+            if counting {
+                self.counted += take as u64;
+            }
             at += take;
             if current.frames == self.bucket_len {
                 if self.buckets.len() == WINDOW_BUCKETS {
@@ -149,8 +152,10 @@ pub(super) struct Dynamics {
 }
 
 impl Dynamics {
-    /// Counts `frames`; `gap`: frames were dropped before them. A new `rate` starts over.
-    pub(super) fn feed(&mut self, frames: &PairSlice, rate: u32, gap: bool) {
+    /// Reads `frames`; `gap`: frames were dropped before them. A new `rate` starts over. Not
+    /// `counting` (the transport is stopped), they move the momentary and short-term readings
+    /// only: the integrated loudness, the range and the peaks are the song's.
+    pub(super) fn feed(&mut self, frames: &PairSlice, rate: u32, gap: bool, counting: bool) {
         if self.sides.as_ref().is_some_and(|s| s[0].rate != rate) {
             self.reset();
         }
@@ -158,8 +163,8 @@ impl Dynamics {
             .sides
             .get_or_insert_with(|| [Side::new(rate), Side::new(rate)]);
         self.incomplete |= gap;
-        sides[0].feed(&frames.main_left, &frames.main_right);
-        sides[1].feed(&frames.second_left, &frames.second_right);
+        sides[0].feed(&frames.main_left, &frames.main_right, counting);
+        sides[1].feed(&frames.second_left, &frames.second_right, counting);
     }
 
     pub(super) fn reset(&mut self) {

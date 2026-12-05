@@ -43,7 +43,7 @@ fn fed_slot(reference: bool) -> Arc<effects::EffectSlot> {
         tap.push_post(chunk, 2);
         let bridge = slot.bridge.as_ref().unwrap();
         bridge.mark_viewed(RATE);
-        bridge.drain(&tap, RATE);
+        bridge.drain(&tap, RATE, true);
     }
     slot
 }
@@ -165,7 +165,7 @@ fn same_on_both_sides() -> Arc<effects::EffectSlot> {
             tap.capture_pre(chunk, 2);
             tap.capture_sidechain(Some(chunk), chunk.len() / 2, 2);
             tap.push_post(chunk, 2);
-            bridge.drain(&tap, RATE);
+            bridge.drain(&tap, RATE, true);
         }
     }
     slot

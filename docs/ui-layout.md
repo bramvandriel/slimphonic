@@ -1379,7 +1379,7 @@ the song's and the reference's colours with the number at the right. Under them 
 the shared `Correlation` (left against right over about 0.3 s), drawn by `widgets::correlation_bar` (the Stereo
 Imager's bar, moved there), dimmed while a side is silent.
 
-Tonal balance, Stereo and Loudness stand still while the transport is stopped (the Bridge's tap is fed only while the song plays); the Channels row keeps moving, it reads the track meters.
+Tonal balance, Stereo and the Momentary and Short-term loudness keep moving while the transport is stopped (the Bridge's tap is fed whenever audio passes, and the panel repaints while audible frames arrive); the Integrated loudness, the range, the true peak and the lines built from them advance only while the transport plays. The Channels row keeps moving, it reads the track meters.
 
 Loudness and dynamics (`meter_bridge/dynamics.rs`, counted ALWAYS while the Bridge exists, panel open or not, so
 the integrated figures cover what was played): two columns, song and reference (a dash for every reference figure
@@ -1393,7 +1393,7 @@ LR4 low-pass on the mono mix) over the last 3 s, both from the same window (a si
 tenth; nothing is changed by it (no level matching). Beside them two vertical bars (`widgets::level_bar`, -36 to 0
 LUFS) move with the short-term value, the integrated value a tick across each. "incomplete since Reset" appears when
 the tap dropped frames. The integrated value is recomputed once per counted second and the range every fifth, so a
-reading is at most that stale. A stop counts nothing (the tap does not advance), a seek or loop wrap continues, a
+reading is at most that stale. A stop counts nothing toward the song (Momentary and Short-term still follow the audio; counting resumes with the first whole 400 ms block after a start), a seek or loop wrap continues, a
 tap gap is skipped and flagged, a sample-rate change starts over.
 
 **One Reset** (the Reset pill in the Tonal balance pane and the one in the Loudness pane send the same action):

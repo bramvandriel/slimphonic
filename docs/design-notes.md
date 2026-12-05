@@ -3536,8 +3536,7 @@ Bridge, in Master's chain: it passes audio through bit for bit, takes the refere
 Loudness pane shows the difference in LU. Shipped so far: the Reference kind, the pinned strips, A/B, the Pin toggle,
 foldable panes, the Bridge's host side ("Add reference track" adds it in one undo step) and its panel in two foldable rows:
 Tonal balance, Stereo (width per band over 3 s, correlation) and Loudness and dynamics (momentary, short-term, integrated,
-range, true peak, PLR, PSR, low-end crest, the difference line, two level bars). The loudness is always counted; a stop counts
-nothing, a tap gap is skipped and flagged "incomplete since Reset". The Channels row (a pair of peak meters per track, cabled to the
+range, true peak, PLR, PSR, low-end crest, the difference line, two level bars). The loudness is read always; the integrated figures, range and true peak count only while the transport plays (a stop moves Momentary, Short-term, the spectra and the stereo readings only), a tap gap is skipped and flagged "incomplete since Reset". The Channels row (a pair of peak meters per track, cabled to the
 owner) and L1, the reference curves in Master's loudness chart (one `LevelMeter` per Reference on its `TrackHandle`, one
 thinner curve per reference in its track colour under the song's), are built: the plan is complete.
 

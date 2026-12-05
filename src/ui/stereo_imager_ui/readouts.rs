@@ -8,7 +8,7 @@ use eframe::egui;
 
 use super::Panes;
 pub(super) use crate::correlation::Correlation;
-use crate::correlation::SILENCE_ENERGY;
+use crate::correlation::{mean_square, SILENCE_ENERGY};
 use crate::effects::SpectrumTap;
 use crate::lock::LockIgnorePoison;
 use crate::ui::widgets::{
@@ -33,11 +33,6 @@ pub(super) const MONO_INPUT_TEXT: &str = "Mono input";
 const CORRELATION_HELP: &str = "Correlation: +1 is mono, 0 is wide, below 0 cancels in mono";
 const SCOPE_HELP: &str = "Vectorscope: a vertical line is mono, a wide cloud is stereo, a \
                           horizontal line cancels in mono";
-
-fn mean_square(samples: &[f32]) -> f64 {
-    // An empty slice gives NaN, which no threshold below accepts.
-    samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / samples.len() as f64
-}
 
 /// Whether the INPUT has had no side signal for a second: the side 60 dB under the mid.
 #[derive(Default)]

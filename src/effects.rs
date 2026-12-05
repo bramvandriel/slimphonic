@@ -1520,7 +1520,7 @@ pub enum TapLayout {
     Stereo,
     /// main L, main R, second L, second R: the slot's main input and the aligned second input
     /// it was handed (the Meter Bridge's "Compare with"). A pass-through's post is its main
-    /// input, so `post` reads the main lanes again. Fed only while the transport plays (`is_fed`).
+    /// input, so `post` reads the main lanes again. Fed whenever the block is not an offline render (`is_fed`).
     StereoPair,
 }
 
@@ -1541,11 +1541,11 @@ impl TapLayout {
         }
     }
 
-    /// Whether this block reaches the tap. A pair tap measures the song as it plays: offline
-    /// renders cost it nothing, and a stop is not a gap (the stamp stands still, so the reader
-    /// sees no new frames and flags nothing). The other layouts always take the block.
-    fn is_fed(self, playing: bool, rendering: bool) -> bool {
-        self != Self::StereoPair || (playing && !rendering)
+    /// Whether this block reaches the tap. A pair tap measures what the chain hears live, a
+    /// stopped transport included (the reader decides what counts as the song); offline renders
+    /// cost it nothing. The other layouts always take the block.
+    fn is_fed(self, rendering: bool) -> bool {
+        self != Self::StereoPair || !rendering
     }
 
     /// Frames the transfer ring holds. A pair tap must cover an idle GUI's 100 ms between
@@ -2847,7 +2847,7 @@ impl EffectChain {
             let tap = slot
                 .spectrum_tap
                 .as_ref()
-                .filter(|t| t.layout.is_fed(transport.playing, taps.rendering));
+                .filter(|t| t.layout.is_fed(taps.rendering));
             if let Some(tap) = tap {
                 // A pair tap's post capture overwrites the same lanes.
                 if tap.layout != TapLayout::StereoPair {

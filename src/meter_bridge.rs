@@ -15,6 +15,7 @@ pub use dynamics::{LoudnessReadings, SideReadings};
 pub use stereo::StereoReadings;
 pub use tonal::{Curves, Resolution};
 
+use crate::correlation::{mean_square, SILENCE_ENERGY};
 use crate::effects::{PairSlice, SpectrumTap, NO_SOURCE};
 use crate::lock::LockIgnorePoison;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -30,6 +31,8 @@ pub struct MeterBridge {
     /// The stream's sample rate, set by the panel each frame it is drawn and taken by the next
     /// drain: only a shown panel has its spectra analysed. `0`: not shown.
     viewed_rate: AtomicU32,
+    /// The last drain brought audible frames: the shown panel keeps repainting while it is set.
+    heard: AtomicBool,
     readings: Mutex<Readings>,
 }
 
@@ -50,8 +53,11 @@ struct Readings {
 impl Readings {
     /// Folds the frames just read into `frames` into every accumulator. `rate` is the stream's
     /// sample rate, `viewed` the same while the panel is shown and `0` while it is not: the
-    /// loudness is counted either way, the spectra and the stereo readings only when shown.
-    fn fold(&mut self, rate: u32, viewed: u32) {
+    /// loudness is read either way, the spectra and the stereo readings only when shown.
+    /// `playing`: the transport plays, so the frames are the song and enter its integrated
+    /// readings; stopped, they only move the live windows. The switch follows the GUI frame, not
+    /// the sample: a start or stop may count or miss a few tens of ms.
+    fn fold(&mut self, rate: u32, viewed: u32, playing: bool) {
         let Self {
             cursor,
             frames,
@@ -60,15 +66,15 @@ impl Readings {
             stereo,
             dynamics,
         } = self;
-        // The tap is not fed while the transport is stopped, so a stop leaves no
-        // gap; frames the ring lost to a slow drain do.
+        // The tap is fed across a stop, so a stop is no gap; frames the ring lost to a slow
+        // drain are (no new frames at all, as in an offline render, is none either).
         let gap =
             *settled && frames.newest_stamp.saturating_sub(*cursor) > frames.main_left.len() as u64;
         *settled = true;
         *cursor = frames.newest_stamp;
         tonal.feed(frames, viewed);
         stereo.feed(frames, viewed);
-        dynamics.feed(frames, rate, gap);
+        dynamics.feed(frames, rate, gap, playing);
     }
 
     fn reset(&mut self) {
@@ -86,6 +92,7 @@ impl MeterBridge {
             follows: AtomicBool::new(true),
             followed: AtomicU64::new(NO_SOURCE),
             viewed_rate: AtomicU32::new(0),
+            heard: AtomicBool::new(false),
             readings: Mutex::default(),
         }
     }
@@ -115,8 +122,9 @@ impl MeterBridge {
 
     /// GUI, once per frame, at the stream's sample rate: folds the frames the tap gained since
     /// the last call into the readings. Only the new frames are read (at most the tap's ring
-    /// after a stall); the spectra cost at most `MAX_HOPS_PER_FEED` analyses per side per call.
-    pub fn drain(&self, tap: &SpectrumTap, rate: u32) {
+    /// after a stall); `playing`: see `Readings::fold`. The spectra cost at most
+    /// `MAX_HOPS_PER_FEED` analyses per side per call.
+    pub fn drain(&self, tap: &SpectrumTap, rate: u32, playing: bool) {
         let viewed = self.viewed_rate.swap(0, Ordering::Relaxed);
         if rate == 0 {
             return;
@@ -124,7 +132,16 @@ impl MeterBridge {
         let mut readings = self.readings.lock_ignore_poison();
         let cursor = readings.cursor;
         tap.read_pair_since(cursor, &mut readings.frames);
-        readings.fold(rate, viewed);
+        let audible = [&readings.frames.main_left, &readings.frames.main_right]
+            .iter()
+            .any(|lane| mean_square(lane) >= SILENCE_ENERGY);
+        self.heard.store(audible, Ordering::Relaxed);
+        readings.fold(rate, viewed, playing);
+    }
+
+    /// Whether the last drain brought audible frames.
+    pub fn heard(&self) -> bool {
+        self.heard.load(Ordering::Relaxed)
     }
 
     /// The averaged spectra at `res`; `None` until the first hop has been analysed.

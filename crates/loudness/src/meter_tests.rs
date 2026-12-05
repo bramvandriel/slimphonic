@@ -273,3 +273,33 @@ fn integrated_max_short_term_and_range_match_the_list_form_within_their_bins() {
         assert!((meter.max_short_term_lufs() - max_short_term).abs() < 1e-9);
     }
 }
+
+#[test]
+fn uncounted_audio_moves_the_windows_and_leaves_the_integrated_readings_as_if_never_fed() {
+    // Whole seconds, so the switches fall on sub-block boundaries; the quiet stretches keep the
+    // first blocks a resume skips out of the comparison.
+    let part = |lufs| sequence(&[(1.0, lufs)]);
+    let (song, quiet, loud) = (sequence(&[(4.0, -23.0)]), part(-120.0), part(-10.0));
+    let mut meter = LoudnessMeter::new(RATE, 2);
+    let mut reference = LoudnessMeter::new(RATE, 2);
+    for chunk in [&song, &quiet] {
+        meter.push_interleaved(chunk);
+        reference.push_interleaved(chunk);
+    }
+    meter.set_counting(false);
+    meter.push_interleaved(&loud);
+    assert!(
+        (meter.momentary_lufs().unwrap() + 10.0).abs() < 0.1,
+        "the window moved"
+    );
+    meter.set_counting(true);
+    for chunk in [&quiet, &song] {
+        meter.push_interleaved(chunk);
+    }
+    for chunk in [&quiet, &quiet, &song] {
+        reference.push_interleaved(chunk);
+    }
+    assert_eq!(meter.integrated_lufs(), reference.integrated_lufs());
+    assert_eq!(meter.true_peak(), reference.true_peak());
+    assert_eq!(meter.max_short_term_lufs(), reference.max_short_term_lufs());
+}

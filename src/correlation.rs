@@ -5,6 +5,11 @@ const CORRELATION_SECONDS: f64 = 0.3;
 /// Mean square under which a signal counts as silent (-80 dBFS).
 pub(crate) const SILENCE_ENERGY: f64 = 1e-8;
 
+pub(crate) fn mean_square(samples: &[f32]) -> f64 {
+    // An empty slice gives NaN, which no threshold accepts.
+    samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / samples.len() as f64
+}
+
 /// Left against right over about 300 ms: exponentially decaying sums.
 #[derive(Default)]
 pub(crate) struct Correlation {

@@ -526,9 +526,10 @@ the fade-out against that one block is a one-block step. A block wider than the 
 captures the main input before the slot runs, the slot's second input after `align_sidechain`
 (exactly what the plugin's "Compare with" port receives, so both are sample-aligned at the Bridge;
 zeros without a pick) and hands the block over in `push_post`, in the same `walk_slots` visit as
-every tap. It is fed only while the transport plays and NOT while rendering (`TapLayout::is_fed`;
-`ChainTaps::rendering` is the flag the A/B stage reads): a stopped transport, an Export or a Freeze
-through a Bridge copies and pushes nothing, and the stamp stands still. Its transfer ring holds 32,768
+every tap. It is fed whether or not the transport plays and NOT while rendering (`TapLayout::is_fed`;
+`ChainTaps::rendering` is the flag the A/B stage reads): an Export or a Freeze through a Bridge
+copies and pushes nothing, and the stamp stands still. Whether the frames are the song is the GUI's
+call (`MeterBridge::drain`'s `playing`). Its transfer ring holds 32,768
 frames (about 512 KB), enough for an idle GUI's 100 ms between drains at 192 kHz. A song without a Bridge has no tap
 and pays nothing; with one, a block costs three `try_lock`ed copies into the preallocated scratch
 and one push of the four lanes to the transfer ring (no allocation; a missed lock skips that

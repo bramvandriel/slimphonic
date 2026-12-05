@@ -141,18 +141,17 @@ fn nothing_is_fed_to_the_pair_tap_during_an_export() {
 }
 
 #[test]
-fn a_stopped_transport_feeds_no_pair_tap_and_playing_feeds_it() {
+fn a_stopped_and_a_playing_transport_both_feed_the_pair_tap() {
     let (slot, tap) = bridge_slot(None);
     let harness = super::ab_tests::playing(vec![super::ab_tests::click_track(SONG, 100, 0.5)], 0);
     harness.master_effects.edit(|chain| chain.push(slot));
     harness.playing.store(false, Ordering::Relaxed);
-    for _ in 0..4 {
-        harness.render_block();
-    }
-    assert_eq!(tap.frames_pushed(), 0, "a stopped transport fed the tap");
+    harness.render_block();
+    let stopped = tap.frames_pushed();
+    assert!(stopped > 0, "a stopped transport fed nothing");
     harness.playing.store(true, Ordering::Relaxed);
     harness.render_block();
-    assert!(tap.frames_pushed() > 0);
+    assert!(tap.frames_pushed() > stopped);
 }
 
 #[test]

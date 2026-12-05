@@ -39,7 +39,7 @@ fn feed(readings: &mut Readings, song: (&[f32], &[f32]), reference: (&[f32], &[f
         readings.frames.second_left = part(reference.0);
         readings.frames.second_right = part(reference.1);
         readings.frames.newest_stamp += readings.frames.main_left.len() as u64;
-        readings.fold(RATE, viewed);
+        readings.fold(RATE, viewed, true);
     }
 }
 
@@ -218,16 +218,35 @@ fn reset_clears_both_sides() {
 }
 
 #[test]
-fn nothing_counts_while_stopped_and_a_stop_is_no_gap() {
+fn a_stopped_transport_moves_the_live_readings_and_leaves_the_songs_alone() {
     let mut readings = Readings::default();
-    let file = varying(4);
-    song_only(&mut readings, &file, &file);
+    let song = varying(4);
+    song_only(&mut readings, &song, &song);
+    let played = readings.dynamics.readings().song;
     let counted = readings.dynamics.counted();
-    // Stopped: the tap's ring has no new frames and its stamp stands still.
-    readings.frames.main_left.clear();
-    readings.frames.main_right.clear();
-    readings.fold(RATE, RATE);
+    // Stopped: a louder second second of audio keeps arriving, the stamp advancing.
+    let live = sine(1000.0, 0.5, 4.0);
+    readings.frames.main_left = live.clone();
+    readings.frames.main_right = live;
+    readings.frames.newest_stamp += readings.frames.main_left.len() as u64;
+    readings.fold(RATE, RATE, false);
+    let stopped = readings.dynamics.readings();
+    assert!(!stopped.incomplete, "a stop is no gap");
     assert_eq!(readings.dynamics.counted(), counted);
+    let song_side = stopped.song;
+    assert_ne!(song_side.momentary, played.momentary);
+    assert_ne!(song_side.short_term, played.short_term);
+    assert!(readings.tonal.hops_held() > 0 && readings.stereo.readings()[0].correlation.is_some());
+    for (now, before) in [
+        (song_side.integrated, played.integrated),
+        (song_side.lra, played.lra),
+        (song_side.true_peak, played.true_peak),
+    ] {
+        assert_eq!(now, before, "the song's own readings");
+    }
+    // Playing again continues the song's count, still without a gap.
+    song_only(&mut readings, &song, &song);
+    assert!(readings.dynamics.counted() > counted);
     assert!(!readings.dynamics.readings().incomplete);
 }
 
@@ -240,7 +259,7 @@ fn a_gap_in_the_tap_shows_incomplete_until_reset() {
     readings.frames.newest_stamp += 3 * u64::from(RATE);
     readings.frames.main_left = file[..RATE as usize].to_vec();
     readings.frames.main_right = file[..RATE as usize].to_vec();
-    readings.fold(RATE, RATE);
+    readings.fold(RATE, RATE, true);
     assert!(readings.dynamics.readings().incomplete);
     readings.reset();
     assert!(!readings.dynamics.readings().incomplete);
@@ -270,7 +289,7 @@ fn the_work_per_frame_is_bounded_and_allocates_nothing_after_warm_up() {
     };
     // The panel is closed: the loudness is counted, no spectrum is analysed (that allocates).
     let drained = || {
-        bridge.drain(&tap, RATE);
+        bridge.drain(&tap, RATE, true);
     };
     // 20 s: the long-lived buffers have reached their size.
     for _ in 0..160 {
@@ -312,7 +331,7 @@ fn the_work_per_frame_is_bounded_and_allocates_nothing_after_warm_up() {
         push();
     }
     let counted = bridge.readings.lock_ignore_poison().dynamics.counted();
-    bridge.drain(&tap, RATE);
+    bridge.drain(&tap, RATE, true);
     let read = bridge.readings.lock_ignore_poison().dynamics.counted() - counted;
     assert!(read <= 2 * u64::from(RATE), "{read} frames in one drain");
     assert!(bridge.loudness_readings().incomplete);

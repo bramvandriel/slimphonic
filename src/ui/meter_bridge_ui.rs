@@ -162,6 +162,11 @@ pub(crate) fn draw_panel(
         return egui::Vec2::ZERO;
     };
     bridge.mark_viewed(sample_rate);
+    // Audible frames arrive with the transport stopped too: keep drawing them, and let an idle
+    // silent app sleep.
+    if bridge.heard() {
+        ui.ctx().request_repaint();
+    }
     let mode_id = ui.make_persistent_id(("meter_bridge_mode", slot.id));
     let mode = ui
         .data(|d| d.get_temp::<TonalMode>(mode_id))
