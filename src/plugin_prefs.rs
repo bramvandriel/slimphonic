@@ -84,14 +84,11 @@ pub(crate) struct PluginPrefs {
     /// in-process, needs no row.
     sandboxed: HashSet<PluginKey>,
     /// The Sampler's Slicer method and knobs as last set in any Sampler, as the file holds
-    /// them (a row this build cannot read stays until a new choice replaces it).
+    /// them.
     sampler_slicing: Option<settings::SlicingSetting>,
     /// The `ui_time` of a Slicer change not yet written: a knob drag changes it every frame,
     /// so the file is written once it has rested (`write_rested_slicing`).
     slicing_unwritten_since: Option<f64>,
-    /// Saved rows this build can't read (a key or a category from a newer build), written back
-    /// unchanged so that build still has them.
-    unread: settings::PluginPrefsState,
 }
 
 impl PluginPrefs {
@@ -126,7 +123,7 @@ impl PluginPrefs {
     }
 
     /// The user's part, as the settings file holds it; a key that does not parse or a
-    /// category this build does not know is ignored here, and kept for the next save.
+    /// category this build does not know is dropped.
     pub(crate) fn apply_saved(&mut self, saved: &settings::PluginPrefsState) {
         self.user_hidden = parse_keys(&saved.hidden);
         self.unhidden = parse_keys(&saved.unhidden);
@@ -158,99 +155,42 @@ impl PluginPrefs {
         self.keep_on_one_core = parse_keys(&saved.keep_on_one_core);
         self.sandboxed = parse_keys(&saved.sandboxed);
         self.sampler_slicing = saved.sampler_slicing.clone();
-        let unread = |keys: &[String]| -> Vec<String> {
-            keys.iter()
-                .filter(|k| PluginKey::parse(k).is_none())
-                .cloned()
-                .collect()
-        };
-        self.unread = settings::PluginPrefsState {
-            hidden: unread(&saved.hidden),
-            unhidden: unread(&saved.unhidden),
-            categories: saved
-                .categories
-                .iter()
-                .filter(|(key, id)| {
-                    PluginKey::parse(key).is_none() || PluginCategory::from_id(id).is_none()
-                })
-                .map(|(key, id)| (key.clone(), id.clone()))
-                .collect(),
-            effect_categories: saved
-                .effect_categories
-                .iter()
-                .filter(|(key, id)| {
-                    PluginKey::parse(key).is_none() || EffectGroup::from_id(id).is_none()
-                })
-                .map(|(key, id)| (key.clone(), id.clone()))
-                .collect(),
-            kinds: saved
-                .kinds
-                .iter()
-                .filter(|(key, label)| {
-                    PluginKey::parse(key).is_none() || HostedKind::from_label(label).is_none()
-                })
-                .map(|(key, label)| (key.clone(), label.clone()))
-                .collect(),
-            gui_scales: saved
-                .gui_scales
-                .iter()
-                .filter(|(key, percent)| {
-                    PluginKey::parse(key).is_none() || !GUI_SCALE_RANGE.contains(percent)
-                })
-                .map(|(key, percent)| (key.clone(), *percent))
-                .collect(),
-            keys_to_plugin: unread(&saved.keys_to_plugin),
-            never_sleep: unread(&saved.never_sleep),
-            keep_on_one_core: unread(&saved.keep_on_one_core),
-            sandboxed: unread(&saved.sandboxed),
-            sampler_slicing: None,
-        };
     }
 
     /// The user's part as the settings file holds it, sorted for a stable file.
-    /// The rows this build couldn't read go back as they came.
     fn saved_state(&self) -> settings::PluginPrefsState {
-        let sorted = |keys: &HashSet<PluginKey>, unread: &[String]| {
+        let sorted = |keys: &HashSet<PluginKey>| {
             let mut texts: Vec<String> = keys.iter().map(PluginKey::to_string).collect();
-            texts.extend_from_slice(unread);
             texts.sort();
             texts
         };
-        let mut categories = self.unread.categories.clone();
-        categories.extend(
-            self.overrides
-                .iter()
-                .map(|(key, category)| (key.to_string(), category.id().to_string())),
-        );
-        let mut effect_categories = self.unread.effect_categories.clone();
-        effect_categories.extend(
-            self.effect_overrides
-                .iter()
-                .map(|(key, group)| (key.to_string(), group.id().to_string())),
-        );
-        let mut kinds = self.unread.kinds.clone();
-        kinds.extend(
-            self.kind_overrides
-                .iter()
-                .map(|(key, kind)| (key.to_string(), kind.label().to_string())),
-        );
-        let mut gui_scales = self.unread.gui_scales.clone();
-        gui_scales.extend(
-            self.gui_scales
-                .iter()
-                .map(|(key, percent)| (key.to_string(), *percent)),
-        );
         settings::PluginPrefsState {
-            hidden: sorted(&self.user_hidden, &self.unread.hidden),
-            unhidden: sorted(&self.unhidden, &self.unread.unhidden),
-            categories,
-            effect_categories,
-            kinds,
-            gui_scales,
-            keys_to_plugin: sorted(&self.keys_to_plugin, &self.unread.keys_to_plugin),
-            never_sleep: sorted(&self.never_sleep, &self.unread.never_sleep),
-            keep_on_one_core: sorted(&self.keep_on_one_core, &self.unread.keep_on_one_core),
-            sandboxed: sorted(&self.sandboxed, &self.unread.sandboxed),
+            hidden: sorted(&self.user_hidden),
+            unhidden: sorted(&self.unhidden),
+            categories: self
+                .overrides
+                .iter()
+                .map(|(key, category)| (key.to_string(), category.id().to_string()))
+                .collect(),
+            effect_categories: self
+                .effect_overrides
+                .iter()
+                .map(|(key, group)| (key.to_string(), group.id().to_string()))
+                .collect(),
+            kinds: self
+                .kind_overrides
+                .iter()
+                .map(|(key, kind)| (key.to_string(), kind.label().to_string()))
+                .collect(),
+            gui_scales: self
+                .gui_scales
+                .iter()
+                .map(|(key, percent)| (key.to_string(), *percent))
+                .collect(),
+            keys_to_plugin: sorted(&self.keys_to_plugin),
+            never_sleep: sorted(&self.never_sleep),
+            keep_on_one_core: sorted(&self.keep_on_one_core),
+            sandboxed: sorted(&self.sandboxed),
             sampler_slicing: self.sampler_slicing.clone(),
         }
     }
@@ -343,16 +283,7 @@ impl PluginPrefs {
         key: &PluginKey,
         category: Option<PluginCategory>,
     ) -> Result<(), String> {
-        if let Some(alias) = self.aliases.alias(key) {
-            self.unread.categories.remove(&alias.to_string());
-            self.overrides.remove(&alias);
-        }
-        // A newer build's category for this plugin is replaced by this choice.
-        self.unread.categories.remove(&key.to_string());
-        match category {
-            Some(c) => self.overrides.insert(key.clone(), c),
-            None => self.overrides.remove(key),
-        };
+        set_row(&mut self.overrides, key, self.aliases.alias(key), category);
         self.save()
     }
 
@@ -363,16 +294,12 @@ impl PluginPrefs {
         key: &PluginKey,
         group: Option<EffectGroup>,
     ) -> Result<(), String> {
-        if let Some(alias) = self.aliases.alias(key) {
-            self.unread.effect_categories.remove(&alias.to_string());
-            self.effect_overrides.remove(&alias);
-        }
-        // A newer build's group for this plugin is replaced by this choice.
-        self.unread.effect_categories.remove(&key.to_string());
-        match group {
-            Some(g) => self.effect_overrides.insert(key.clone(), g),
-            None => self.effect_overrides.remove(key),
-        };
+        set_row(
+            &mut self.effect_overrides,
+            key,
+            self.aliases.alias(key),
+            group,
+        );
         self.save()
     }
 
@@ -401,15 +328,7 @@ impl PluginPrefs {
         key: &PluginKey,
         kind: Option<HostedKind>,
     ) -> Result<(), String> {
-        if let Some(alias) = self.aliases.alias(key) {
-            self.unread.kinds.remove(&alias.to_string());
-            self.kind_overrides.remove(&alias);
-        }
-        self.unread.kinds.remove(&key.to_string());
-        match kind {
-            Some(k) => self.kind_overrides.insert(key.clone(), k),
-            None => self.kind_overrides.remove(key),
-        };
+        set_row(&mut self.kind_overrides, key, self.aliases.alias(key), kind);
         self.save()
     }
 
@@ -445,15 +364,7 @@ impl PluginPrefs {
         key: &PluginKey,
         percent: Option<u16>,
     ) -> Result<(), String> {
-        if let Some(alias) = self.aliases.alias(key) {
-            self.unread.gui_scales.remove(&alias.to_string());
-            self.gui_scales.remove(&alias);
-        }
-        self.unread.gui_scales.remove(&key.to_string());
-        match percent {
-            Some(p) => self.gui_scales.insert(key.clone(), p),
-            None => self.gui_scales.remove(key),
-        };
+        set_row(&mut self.gui_scales, key, self.aliases.alias(key), percent);
         self.save()
     }
 
@@ -465,17 +376,7 @@ impl PluginPrefs {
 
     /// Sets the plugin's keyboard pill for both of its keys, saved at once.
     pub(crate) fn set_keys_to_plugin(&mut self, key: &PluginKey, on: bool) -> Result<(), String> {
-        let keys: Vec<PluginKey> = std::iter::once(key.clone())
-            .chain(self.aliases.alias(key))
-            .collect();
-        for k in &keys {
-            self.keys_to_plugin.remove(k);
-            let text = k.to_string();
-            self.unread.keys_to_plugin.retain(|t| *t != text);
-        }
-        if on {
-            self.keys_to_plugin.insert(key.clone());
-        }
+        set_member(&mut self.keys_to_plugin, key, self.aliases.alias(key), on);
         self.save()
     }
 
@@ -487,17 +388,7 @@ impl PluginPrefs {
 
     /// Sets the plugin's sleep checkbox for both of its keys, saved at once.
     pub(crate) fn set_may_sleep(&mut self, key: &PluginKey, on: bool) -> Result<(), String> {
-        let keys: Vec<PluginKey> = std::iter::once(key.clone())
-            .chain(self.aliases.alias(key))
-            .collect();
-        for k in &keys {
-            self.never_sleep.remove(k);
-            let text = k.to_string();
-            self.unread.never_sleep.retain(|t| *t != text);
-        }
-        if !on {
-            self.never_sleep.insert(key.clone());
-        }
+        set_member(&mut self.never_sleep, key, self.aliases.alias(key), !on);
         self.save()
     }
 
@@ -509,17 +400,7 @@ impl PluginPrefs {
     /// Sets the plugin's "Keep on one core" for both of its keys, saved at once; off
     /// removes the row, back to the built-in list's verdict.
     pub(crate) fn set_keep_on_one_core(&mut self, key: &PluginKey, on: bool) -> Result<(), String> {
-        let keys: Vec<PluginKey> = std::iter::once(key.clone())
-            .chain(self.aliases.alias(key))
-            .collect();
-        for k in &keys {
-            self.keep_on_one_core.remove(k);
-            let text = k.to_string();
-            self.unread.keep_on_one_core.retain(|t| *t != text);
-        }
-        if on {
-            self.keep_on_one_core.insert(key.clone());
-        }
+        set_member(&mut self.keep_on_one_core, key, self.aliases.alias(key), on);
         self.save()
     }
 
@@ -530,17 +411,7 @@ impl PluginPrefs {
 
     /// Sets the plugin's sandbox for both of its keys, saved at once; off removes the row.
     pub(crate) fn set_sandboxed(&mut self, key: &PluginKey, on: bool) -> Result<(), String> {
-        let keys: Vec<PluginKey> = std::iter::once(key.clone())
-            .chain(self.aliases.alias(key))
-            .collect();
-        for k in &keys {
-            self.sandboxed.remove(k);
-            let text = k.to_string();
-            self.unread.sandboxed.retain(|t| *t != text);
-        }
-        if on {
-            self.sandboxed.insert(key.clone());
-        }
+        set_member(&mut self.sandboxed, key, self.aliases.alias(key), on);
         self.save()
     }
 
@@ -618,6 +489,38 @@ impl PluginPrefs {
 }
 
 /// Every key of the catalogue's `midi-effect` entries, in both formats.
+/// Sets or clears (`None`) a plugin's row under its key, and clears its alias's.
+fn set_row<V>(
+    map: &mut HashMap<PluginKey, V>,
+    key: &PluginKey,
+    alias: Option<PluginKey>,
+    value: Option<V>,
+) {
+    if let Some(alias) = alias {
+        map.remove(&alias);
+    }
+    map.remove(key);
+    if let Some(value) = value {
+        map.insert(key.clone(), value);
+    }
+}
+
+/// Puts a plugin's key in the set (`present`) or takes it and its alias out.
+fn set_member(
+    set: &mut HashSet<PluginKey>,
+    key: &PluginKey,
+    alias: Option<PluginKey>,
+    present: bool,
+) {
+    if let Some(alias) = alias {
+        set.remove(&alias);
+    }
+    set.remove(key);
+    if present {
+        set.insert(key.clone());
+    }
+}
+
 fn curated_kinds(catalog: &Catalog) -> HashMap<PluginKey, HostedKind> {
     let mut kinds = HashMap::new();
     for entry in catalog
@@ -821,35 +724,6 @@ mod tests {
     }
 
     #[test]
-    fn saved_effect_rows_with_an_unknown_group_survive_a_save() {
-        crate::settings::with_temp_config_home(|| {
-            let mut prefs = prefs();
-            prefs.apply_saved(&settings::PluginPrefsState {
-                effect_categories: [
-                    ("clap:org.x.z".to_string(), "karaoke".to_string()),
-                    ("clap:org.x.y".to_string(), "reverb".to_string()),
-                ]
-                .into(),
-                ..Default::default()
-            });
-            assert_eq!(prefs.effect_overrides.len(), 1);
-            prefs
-                .set_hidden(&clap("org.q.r", &["audio-effect"]).key(), true)
-                .unwrap();
-            let file = crate::settings::load_plugin_prefs();
-            assert_eq!(file.effect_categories["clap:org.x.z"], "karaoke");
-            assert_eq!(file.effect_categories["clap:org.x.y"], "reverb");
-            // A choice made here replaces the row it was made on.
-            let newer = clap("org.x.z", &["audio-effect"]);
-            prefs
-                .set_effect_group(&newer.key(), Some(EffectGroup::Vocal))
-                .unwrap();
-            let file = crate::settings::load_plugin_prefs();
-            assert_eq!(file.effect_categories["clap:org.x.z"], "vocal");
-        });
-    }
-
-    #[test]
     fn saved_overrides_load_and_bad_rows_are_ignored() {
         let mut prefs = prefs();
         prefs.apply_saved(&settings::PluginPrefsState {
@@ -859,9 +733,11 @@ mod tests {
                 ("nonsense".to_string(), "fm".to_string()),
             ]
             .into(),
+            effect_categories: [("clap:org.x.z".to_string(), "karaoke".to_string())].into(),
             ..Default::default()
         });
         assert_eq!(prefs.overrides.len(), 1);
+        assert!(prefs.effect_overrides.is_empty());
         assert_eq!(
             prefs.category_of(&clap("org.x.y", &["instrument"])),
             PluginCategory::Keys
@@ -872,64 +748,9 @@ mod tests {
         );
     }
 
-    /// Rows a newer build wrote (a category this build doesn't know, a key it can't parse)
-    /// survive a save made here; a choice made here for the same plugin replaces its row.
-    #[test]
-    fn rows_from_a_newer_build_survive_a_save() {
-        crate::settings::with_temp_config_home(|| {
-            let mut prefs = prefs();
-            let saved = settings::PluginPrefsState {
-                hidden: vec!["lv2:urn:x".to_string(), "clap:org.a.b".to_string()],
-                unhidden: vec!["au:x".to_string()],
-                categories: [
-                    ("clap:org.x.z".to_string(), "chiptune".to_string()),
-                    ("lv2:urn:y".to_string(), "fm".to_string()),
-                    ("clap:org.x.y".to_string(), "keys".to_string()),
-                ]
-                .into(),
-                effect_categories: Default::default(),
-                kinds: [("lv2:urn:k".to_string(), "effect".to_string())].into(),
-                gui_scales: [("lv2:urn:z".to_string(), 125)].into(),
-                keys_to_plugin: vec!["lv2:urn:k".to_string()],
-                never_sleep: Vec::new(),
-                keep_on_one_core: Vec::new(),
-                sandboxed: Vec::new(),
-                sampler_slicing: None,
-            };
-            prefs.apply_saved(&saved);
-            let plain = clap("org.q.r", &["instrument"]);
-            prefs.set_hidden(&plain.key(), true).unwrap();
-            let file = crate::settings::load_plugin_prefs();
-            assert_eq!(
-                file.hidden,
-                ["clap:org.a.b", "clap:org.q.r", "lv2:urn:x"],
-                "the unknown key kept"
-            );
-            assert_eq!(file.unhidden, ["au:x"]);
-            assert_eq!(file.categories, saved.categories, "every category row kept");
-            assert_eq!(
-                file.gui_scales, saved.gui_scales,
-                "the unknown key's scale kept"
-            );
-            assert_eq!(file.keys_to_plugin, ["lv2:urn:k"]);
-            assert_eq!(file.kinds, saved.kinds, "the unknown key's kind kept");
-
-            let newer = clap("org.x.z", &["instrument"]);
-            prefs
-                .set_category(&newer.key(), Some(PluginCategory::Keys))
-                .unwrap();
-            let file = crate::settings::load_plugin_prefs();
-            assert_eq!(file.categories["clap:org.x.z"], "keys", "replaced here");
-            prefs.set_category(&newer.key(), None).unwrap();
-            let file = crate::settings::load_plugin_prefs();
-            assert!(!file.categories.contains_key("clap:org.x.z"), "and gone");
-            assert_eq!(file.categories["lv2:urn:y"], "fm");
-        });
-    }
-
     /// The wrapper bar's scale is the app's, saved under the plugin's key in the settings
     /// file: set on the VST3 row it holds for the CLAP row, a fresh start reads it back, a
-    /// saved scale out of range is ignored (and kept), and Auto removes both rows.
+    /// saved scale out of range is dropped, and Auto removes both rows.
     #[test]
     // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
     #[cfg(target_os = "linux")]
@@ -960,134 +781,71 @@ mod tests {
 
             restarted.set_gui_scale(&clap.key(), None).unwrap();
             assert_eq!(restarted.gui_scale(&vst3.key()), None);
-            assert_eq!(
-                crate::settings::load_plugin_prefs().gui_scales,
-                [("clap:org.x.y".to_string(), 1000)].into(),
-                "only the unread row is left"
-            );
+            assert!(crate::settings::load_plugin_prefs().gui_scales.is_empty());
         });
     }
 
-    /// The wrapper's keyboard pill is the app's, saved under the plugin's key in the settings
-    /// file: selected on the VST3 row it holds for the CLAP row, a fresh start reads it back,
-    /// and deselecting it on the CLAP row removes the row.
+    /// Each wrapper checkbox is per plugin and saved under its key: set on the VST3 row it
+    /// holds for the CLAP row and not for another plugin, a fresh start reads it back, and
+    /// putting it back to its default on the CLAP row removes the row.
     #[test]
     // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
     #[cfg(target_os = "linux")]
-    fn keys_to_the_plugin_are_saved_per_plugin_and_hold_for_its_other_format() {
-        crate::settings::with_temp_config_home(|| {
-            let mut first = prefs();
-            let vst3 = surge_vst3("");
-            let clap = clap(SURGE_CLAP, &["instrument"]);
-            assert!(
-                !first.keys_to_plugin(&clap.key()),
-                "keys to the DAW by default"
-            );
-            first.set_keys_to_plugin(&vst3.key(), true).unwrap();
-            assert!(first.keys_to_plugin(&clap.key()));
-            assert!(
-                !first.keys_to_plugin(&clap_key("org.x.y")),
-                "only that plugin"
-            );
-            let file = crate::settings::load_plugin_prefs();
-            assert_eq!(
-                file.keys_to_plugin,
-                [vst3.key().to_string()],
-                "keyed by the plugin"
-            );
+    fn a_checkbox_is_saved_per_plugin_and_holds_for_its_other_format() {
+        type Set = fn(&mut PluginPrefs, &PluginKey, bool) -> Result<(), String>;
+        type Get = fn(&PluginPrefs, &PluginKey) -> bool;
+        type Rows = fn(&settings::PluginPrefsState) -> &[String];
+        // Keys to the DAW, sleeping allowed and the rest off are the defaults.
+        let table: [(Set, Get, Rows, bool); 4] = [
+            (
+                PluginPrefs::set_keys_to_plugin,
+                PluginPrefs::keys_to_plugin,
+                |s| &s.keys_to_plugin,
+                false,
+            ),
+            (
+                PluginPrefs::set_may_sleep,
+                PluginPrefs::may_sleep,
+                |s| &s.never_sleep,
+                true,
+            ),
+            (
+                PluginPrefs::set_keep_on_one_core,
+                PluginPrefs::keeps_on_one_core,
+                |s| &s.keep_on_one_core,
+                false,
+            ),
+            (
+                PluginPrefs::set_sandboxed,
+                PluginPrefs::sandboxed,
+                |s| &s.sandboxed,
+                false,
+            ),
+        ];
+        for (set, get, rows, default) in table {
+            crate::settings::with_temp_config_home(|| {
+                let mut first = prefs();
+                let vst3 = surge_vst3("");
+                let clap = clap(SURGE_CLAP, &["instrument"]);
+                assert_eq!(get(&first, &clap.key()), default);
+                set(&mut first, &vst3.key(), !default).unwrap();
+                assert_eq!(get(&first, &clap.key()), !default);
+                assert_eq!(
+                    get(&first, &clap_key("org.x.y")),
+                    default,
+                    "only that plugin"
+                );
+                let file = crate::settings::load_plugin_prefs();
+                assert_eq!(rows(&file), [vst3.key().to_string()], "keyed by the plugin");
 
-            let mut restarted = prefs();
-            restarted.apply_saved(&file);
-            assert!(restarted.keys_to_plugin(&vst3.key()));
-            restarted.set_keys_to_plugin(&clap.key(), false).unwrap();
-            assert!(!restarted.keys_to_plugin(&vst3.key()));
-            assert!(crate::settings::load_plugin_prefs()
-                .keys_to_plugin
-                .is_empty());
-        });
-    }
-
-    /// "Keep on one core" is per plugin, saved under its key, off by default; unchecking
-    /// removes the row and it holds for the plugin's other format.
-    #[test]
-    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
-    #[cfg(target_os = "linux")]
-    fn keep_on_one_core_is_saved_per_plugin_and_unchecking_removes_the_row() {
-        crate::settings::with_temp_config_home(|| {
-            let mut first = prefs();
-            let vst3 = surge_vst3("");
-            let clap = clap(SURGE_CLAP, &["instrument"]);
-            assert!(!first.keeps_on_one_core(&clap.key()), "off by default");
-            first.set_keep_on_one_core(&vst3.key(), true).unwrap();
-            assert!(first.keeps_on_one_core(&clap.key()));
-            assert!(
-                !first.keeps_on_one_core(&clap_key("org.x.y")),
-                "only that plugin"
-            );
-            let file = crate::settings::load_plugin_prefs();
-            assert_eq!(file.keep_on_one_core, [vst3.key().to_string()]);
-
-            let mut restarted = prefs();
-            restarted.apply_saved(&file);
-            assert!(restarted.keeps_on_one_core(&vst3.key()));
-            restarted.set_keep_on_one_core(&clap.key(), false).unwrap();
-            assert!(!restarted.keeps_on_one_core(&vst3.key()));
-            assert!(crate::settings::load_plugin_prefs()
-                .keep_on_one_core
-                .is_empty());
-        });
-    }
-
-    /// The sandbox pref is per plugin, saved under its key, off by default; unchecking removes
-    /// the row and it holds for the plugin's other format.
-    #[test]
-    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
-    #[cfg(target_os = "linux")]
-    fn sandboxed_is_saved_per_plugin_and_unchecking_removes_the_row() {
-        crate::settings::with_temp_config_home(|| {
-            let mut first = prefs();
-            let vst3 = surge_vst3("");
-            let clap = clap(SURGE_CLAP, &["instrument"]);
-            assert!(!first.sandboxed(&clap.key()), "off by default");
-            first.set_sandboxed(&vst3.key(), true).unwrap();
-            assert!(first.sandboxed(&clap.key()));
-            assert!(!first.sandboxed(&clap_key("org.x.y")), "only that plugin");
-            let file = crate::settings::load_plugin_prefs();
-            assert_eq!(file.sandboxed, [vst3.key().to_string()]);
-
-            let mut restarted = prefs();
-            restarted.apply_saved(&file);
-            assert!(restarted.sandboxed(&vst3.key()));
-            restarted.set_sandboxed(&clap.key(), false).unwrap();
-            assert!(!restarted.sandboxed(&vst3.key()));
-            assert!(crate::settings::load_plugin_prefs().sandboxed.is_empty());
-        });
-    }
-
-    /// The sleep checkbox is per plugin, saved under its key; sleeping is allowed by default
-    /// and an off setting holds for the plugin's other format.
-    #[test]
-    // Linux only: the curated rows come from the catalogue, which exists on Linux only (docs/windows-port.md, decision 5).
-    #[cfg(target_os = "linux")]
-    fn the_sleep_checkbox_is_saved_per_plugin_and_defaults_to_on() {
-        crate::settings::with_temp_config_home(|| {
-            let mut first = prefs();
-            let vst3 = surge_vst3("");
-            let clap = clap(SURGE_CLAP, &["instrument"]);
-            assert!(first.may_sleep(&clap.key()), "sleeping allowed by default");
-            first.set_may_sleep(&vst3.key(), false).unwrap();
-            assert!(!first.may_sleep(&clap.key()));
-            assert!(first.may_sleep(&clap_key("org.x.y")), "only that plugin");
-            let file = crate::settings::load_plugin_prefs();
-            assert_eq!(file.never_sleep, [vst3.key().to_string()]);
-
-            let mut restarted = prefs();
-            restarted.apply_saved(&file);
-            assert!(!restarted.may_sleep(&vst3.key()));
-            restarted.set_may_sleep(&clap.key(), true).unwrap();
-            assert!(restarted.may_sleep(&vst3.key()));
-            assert!(crate::settings::load_plugin_prefs().never_sleep.is_empty());
-        });
+                let mut restarted = prefs();
+                restarted.apply_saved(&file);
+                assert_eq!(get(&restarted, &vst3.key()), !default);
+                set(&mut restarted, &clap.key(), default).unwrap();
+                assert_eq!(get(&restarted, &vst3.key()), default);
+                assert!(rows(&crate::settings::load_plugin_prefs()).is_empty());
+            });
+        }
     }
 
     /// Surge XT filed as a MIDI effect by the catalogue: its scan says instrument.
