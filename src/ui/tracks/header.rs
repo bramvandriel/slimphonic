@@ -1191,7 +1191,22 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                                           // and painted top-anchored. An Automation track reserves
                                           // the space and draws nothing (not an early return: it
                                           // still has a lane).
-    if !track_shows_mute_solo(track.kind) {
+    if track.kind == crate::TrackKind::Reference {
+        // A/B takes the place of Mute and Solo: one button, the row's height.
+        if daw_toggle_button(
+            ui,
+            egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE),
+            row.ab_listened == Some(track.id),
+            "A/B",
+            Some(MUTE_SOLO_FONT_SIZE),
+            theme::palette().selection_stroke,
+        )
+        .on_hover_text("Hear this reference instead of the song (`)")
+        .clicked()
+        {
+            row.actions.toggle_ab = Some(track.id);
+        }
+    } else if !track_shows_mute_solo(track.kind) {
         ui.allocate_exact_size(egui::vec2(MUTE_COL_WIDTH, KNOB_SIZE), egui::Sense::hover());
     } else {
         ui.allocate_ui_with_layout(

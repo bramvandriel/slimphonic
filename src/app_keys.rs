@@ -30,6 +30,7 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
             ("Home / End", "Start position to the song's start / end"),
             ("Ctrl + Shift + R / F9", "Record on or off"),
             ("Ctrl + Shift + M", "Metronome on or off"),
+            ("`", "A/B: the song, or the last selected reference track"),
         ],
     ),
     (
@@ -155,6 +156,10 @@ impl SlimphonicApp {
                     self.file_save();
                 }
             }
+        }
+
+        if plain {
+            self.handle_ab_key(ctx);
         }
 
         // Transport.

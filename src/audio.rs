@@ -1265,7 +1265,6 @@ impl AudioEngine {
     /// The A/B switch: `Some(id)` plays that Reference track instead of the song through a 5 ms
     /// crossfade (a track that is no rendered Reference leaves the song), `None` the song. Live
     /// only: a render never reads it.
-    #[cfg_attr(not(test), allow(dead_code))] // the A/B button's first caller is its own unit
     pub fn set_ab_source(&self, reference: Option<u64>) {
         debug_assert_ne!(reference, Some(0), "0 is the song");
         self.shared
@@ -1273,7 +1272,7 @@ impl AudioEngine {
             .store(reference.unwrap_or(0), Ordering::Relaxed);
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), allow(dead_code))] // the GUI reads its own state; the tests read this
     pub fn ab_source(&self) -> Option<u64> {
         Some(self.shared.ab_source.load(Ordering::Relaxed)).filter(|id| *id != 0)
     }

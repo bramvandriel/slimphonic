@@ -1056,11 +1056,13 @@ impl SlimphonicApp {
         self.close_editor();
     }
 
-    /// Export and Freeze: every editor closes, pinned ones are parked and shown again,
+    /// Export, Freeze and Bake: every editor closes, pinned ones are parked and shown again,
     /// still pinned, once the run ends (`reopen_parked_editors`).
     pub(crate) fn close_editors_for_render(&mut self) {
         self.editor_pins.park();
         self.close_editor();
+        // A render is the song's; the engine skips A/B in it and the button must not stay lit.
+        self.set_ab(None);
     }
 
     /// Once a frame: shows again the pinned windows a render hid, when none runs and the

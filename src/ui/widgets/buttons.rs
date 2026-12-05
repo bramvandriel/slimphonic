@@ -847,8 +847,8 @@ mod tests {
         let header = include_str!("../tracks/header.rs");
         assert_eq!(
             header.matches("daw_toggle_button(").count(),
-            2,
-            "Mute and Solo"
+            3,
+            "Mute, Solo and A/B"
         );
         let ctx = crate::fonts::context();
         let mut fill = None;

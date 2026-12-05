@@ -28,6 +28,8 @@ pub(crate) struct TracksView {
     pub(crate) tool: crate::ui::widgets::EditTool,
     /// The lanes' left edge as of the last drawn frame, where the header's pills start.
     pub(crate) lanes_left: Option<f32>,
+    /// The A/B switch: the Reference heard instead of the song. Not saved, no undo step.
+    pub(crate) ab: crate::app_ab::AbState,
 }
 
 impl TracksView {
@@ -44,6 +46,7 @@ impl TracksView {
             clip_trim: None,
             tool: Default::default(),
             lanes_left: None,
+            ab: Default::default(),
         }
     }
 }

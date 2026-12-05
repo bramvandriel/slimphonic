@@ -220,6 +220,11 @@ conversation, not ad hoc descriptions like "the left panel":
   strip's place) shows; dropping there is `NewTrackDrop::ReferenceWithClip` (one undo step, the clip
   at beat 0). The add row's drop still makes a Sample track. A reference's fader and output pan are
   no automation or link targets (`parameters::strip_knob_offered`); load clears a stored Mute or Solo.
+  **A/B**: a reference row's Mute / Solo space holds one `daw_toggle_button` "A/B" (`draw_mute_solo`); lit
+  means that reference plays instead of the song, one at a time, a click on the lit one returns the song, and
+  the key left of `1` (physical Backquote, `app_ab.rs`) switches between the song and the last selected
+  reference (not in a text field or a modal; listed in `FIXED_KEYS`). Runtime only (`AbState`), never
+  saved or an undo step; the song returns on open, New, Export, Freeze, Bake and a deleted reference.
   A **sample clip** on a Sample or Recording lane carries its handles
   (`ui/tracks/fade_handles.rs`; the data is on the instance, the fades the
   lane draws come from `clip_mix::resolve_clips`, the same call the engine plays):

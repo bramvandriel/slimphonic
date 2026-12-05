@@ -466,6 +466,7 @@ impl SlimphonicApp {
                 visuals: &visuals,
                 libs: &libs,
                 selection: &self.selection,
+                ab_listened: self.tracks_view.ab.listened,
                 row_visuals: &row_visuals,
                 effective_snap,
                 loop_range: self.song_loop.active().map(|r| (r.start(), r.end())),

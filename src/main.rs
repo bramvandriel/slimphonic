@@ -7,6 +7,9 @@ mod automation_override;
 mod fonts;
 // `biquad`/`fft` are separate crates (shared with the plugins), not
 // modules here.
+mod app_ab;
+#[cfg(test)]
+mod app_ab_tests;
 mod app_automation;
 mod app_autosave;
 mod app_bake;
@@ -1890,6 +1893,7 @@ impl SlimphonicApp {
     /// Lays out every track's row (`track_layout::compute`): once per
     /// frame, before any pane draws.
     fn refresh_track_layout(&mut self) {
+        self.settle_ab();
         self.tracks_view.track_layout =
             track_layout::compute(&self.tracks, &self.tracks_view.track_layout_config);
     }

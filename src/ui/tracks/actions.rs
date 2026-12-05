@@ -203,6 +203,8 @@ pub(super) struct TracksPaneActions {
     pub toggle_fold: Option<u64>,
     /// Mute clicked on this track id: one undo step, then the flip.
     pub toggle_mute: Option<u64>,
+    /// A Reference row's A/B button clicked: hear it, or the song when it was the lit one.
+    pub toggle_ab: Option<u64>,
     /// Input pan / Input gain knob gestures this frame, one undo step per gesture.
     pub knob_steps: Vec<crate::app_undo::KnobStep>,
     /// An Automation track's target popup added or removed a target.
@@ -395,6 +397,7 @@ impl SlimphonicApp {
             expand_collapsed,
             toggle_fold,
             toggle_mute,
+            toggle_ab,
             knob_steps,
             automation_targets_edit,
         } = actions;
@@ -415,6 +418,9 @@ impl SlimphonicApp {
                     t.muted = !t.muted;
                 }
             }
+        }
+        if let Some(id) = toggle_ab {
+            self.toggle_ab_of(id);
         }
         if let Some((id, action)) = automation_targets_edit {
             self.apply_automation_targets_edit(id, action);

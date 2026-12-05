@@ -68,6 +68,8 @@ pub(super) struct RowCtx<'a> {
     pub visuals: &'a egui::Visuals,
     pub libs: &'a ClipLibraries<'a>,
     pub selection: &'a crate::Selection,
+    /// The Reference heard instead of the song, whose A/B button is lit.
+    pub ab_listened: Option<u64>,
     /// How each row is drawn (`track_selection::row_visuals`); read this
     /// for looks, `selection` for behaviour.
     pub row_visuals: &'a std::collections::HashMap<u64, RowVisual>,

@@ -82,6 +82,7 @@ Paths are relative to `src/`.
 | `app_inputs.rs` | A Recording track's external input: connect/disconnect, async open, and each take's life (armed, timed, written, placed). |
 | `app_follow.rs` | Follow playhead (`FollowMode`, `follow_playhead_view` once per frame in `update()`) and the count-in rows (`CountIn`); saved in the project (`follow`, `count_in`), set from the Play button's right-click menu (`draw_play_menu`). |
 | `app_freeze.rs` | Freeze (`Track::frozen`, files `<machine folder>/frozen/<track id>-<render>.wav`): menu actions, the modal render and its edit generation (`change_key` at start vs end), the buffer cache keyed `(track id, render)` that undo and redo read, `refresh_frozen_audio` once a frame, load-time validation (an unusable freeze loads the track unfrozen with a `LoadWarnings` line). |
+| `app_ab.rs` | The A/B switch's session side: `AbState` (in `TracksView`, runtime only: never saved, never an undo step), `set_ab` as its one writer (posts `set_ab_source` to the engine), the Backquote key, `settle_ab` once a frame (a listened Reference that is gone or no longer a Reference returns the song; the last selected Reference is the key's target). The song returns on project open and New (`clear_previous_project`) and on Export, Freeze and Bake (`close_editors_for_render`). Tests: `app_ab_tests.rs`. |
 | `app_keys.rs` | The main window's DAW-wide keys, fixed in every control scheme (`FIXED_KEYS`, also the F1 list): project, transport, selection, clip, view and undo keys; `split_selected_clips_at_playhead` and `quantize_selected_clips_start` live in `app_clips.rs`. |
 | `app_inputs/alignment_tests.rs` | Test-only: frame-stamped takes on per-device captures, whole app on the fake backend and scripted capture devices. |
 | `app_inputs/alignment_tests/jack_live.rs` | Test-only, ignored (`SLIMPHONIC_JACK_LIVE=1`): the whole app on a silent JACK engine records the built-in microphone on two tracks (sample-identical) and a software loopback (lands on the grid). |
@@ -1736,7 +1737,7 @@ moved hardware knob), in every scheme. The dialog is
 `ui/controls_ui.rs`, the Controls button beside Audio in the Top menu.
 Fixed in every scheme: the keys (`app_keys.rs`, `FIXED_KEYS`, never a
 bare letter since the computer keyboard plays notes: Ctrl+N/O/S/Shift+S,
-Space, Home/End, Ctrl+Shift+R/F9 record, Ctrl+Shift+M metronome, Ctrl+A (every clip) and
+Space, Home/End, Ctrl+Shift+R/F9 record, Ctrl+Shift+M metronome, ` (Backquote, by its physical key: A/B between the song and the last selected Reference), Ctrl+A (every clip) and
 Ctrl+Shift+A, Esc drops the clip selection, F2/Ctrl+R, Ctrl+D, Ctrl+C/X/V
 (clip clipboard), Left/Right (nudge the selected clips), Ctrl+E split
 at the playhead, Alt+Q/Ctrl+U quantize the selected clips' starts, Delete, Ctrl++/=/-

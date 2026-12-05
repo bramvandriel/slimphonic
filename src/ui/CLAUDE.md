@@ -236,6 +236,7 @@ Paths are relative to `src/`.
 | `ui/tracks/indent.rs` | The track hierarchy's indentation bars: one per level in the header gutter. |
 | `ui/tracks/reorder.rs` | The track reorder drag's target: slot under the pointer, insertion line or drop-into mark. |
 | `ui/tracks/segment_rows.rs` | One stack of track rows (`draw_segment_rows`), the song's in the scrolling list and the Reference tracks' in the pinned strip below it, drawn by the same row painters; `collapsed_band_clicks`. |
+| `ui/tracks/central_panel_smoke_tests/ab_button.rs` | Test-only: a Reference row's A/B button where Mute and Solo sit, exclusive, a click on the lit one returns the song. |
 | `ui/tracks/central_panel_smoke_tests/reference_strip.rs` | Test-only: the pinned strip through real frames: scroll and zoom shared, heights, what skips a reference, clips between the stacks, Tracks and Mixer rows level. |
 | `ui/tracks/row.rs` | One Tracks-pane row: background, the lane's frame and painted contents, whole-row drop and reorder checks (`RowCtx`, `will_record`), the shared take box. |
 | `ui/tracks/lane_gestures.rs` | What a press, drag and release on a track's lane does: clicks, the eraser, clip/fade/stretch drags, the hover cursor. |

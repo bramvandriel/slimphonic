@@ -2,6 +2,7 @@ use super::*;
 use crate::app_samples::sample_clip_instance_tests::temp_wav;
 use crate::InstrumentKind;
 
+mod ab_button;
 mod clip_selection_and_rename;
 mod freeze_links_and_expanded_rows;
 mod gui_frame_bench;

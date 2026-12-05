@@ -969,6 +969,7 @@ impl SlimphonicApp {
         // Editors first: a plugin editor is hidden before its plugin drops. Pinned ones go
         // too: the project they belong to is gone.
         self.close_all_editors();
+        self.set_ab(None);
         // A measurement's ping sits on a Bus about to go.
         self.end_latency_measurement("Latency measurement stopped");
         self.forget_port_lists();
