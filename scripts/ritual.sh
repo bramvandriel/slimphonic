@@ -3,14 +3,14 @@
 # command, plus the safe rebuild of a committed .clap.
 #
 #   scripts/ritual.sh                      the app: build, test, clippy on stable
-#                                          and on +1.99.1 with warnings denied,
+#                                          with warnings denied (CI adds the pinned clippy),
 #                                          fmt --check, then the release smoke runs (cpal, then jack)
 #   scripts/ritual.sh --no-smoke           the same without the smoke run
 #   scripts/ritual.sh --smoke-only         only the release build and smoke run
 #                                          (master after a merge whose tree the
 #                                          worktree's --no-smoke ritual checked)
 #   scripts/ritual.sh --crate crates/fft   a crate as its own project: test,
-#   scripts/ritual.sh --plugin reverb      clippy (both toolchains), fmt --check;
+#   scripts/ritual.sh --plugin reverb      clippy, fmt --check;
 #                                          repeatable; add --app to run the app too
 #   scripts/ritual.sh --windows-check      cargo check --all-targets for x86_64-pc-windows-gnu
 #                                          (no build, no run); fails on a file with errors
@@ -29,10 +29,10 @@
 #                                          default ritual only checks them (skipped without
 #                                          cargo-about)
 #   scripts/ritual.sh --auto               pick the cheapest safe tier from the changed files
-#                                          (commits since `git merge-base HEAD master`, plus
-#                                          tracked uncommitted changes; untracked files never
-#                                          count) and say which tier, which file decided it and
-#                                          which steps run:
+#                                          and say which tier, which file decided it and which
+#                                          steps run. It judges the tracked uncommitted changes
+#                                          (run it BEFORE committing; a clean tree is refused
+#                                          without --base; untracked files never count):
 #                                            docs    only *.md, docs/, .claude/, top-level LICENSE*:
 #                                                    the audits that read source and doc text
 #                                            plugin  only files of crates/<x> or plugins/<x> that the
@@ -40,7 +40,7 @@
 #                                                    `cargo tree`, dev and target-specific
 #                                                    dependencies included; a plugin never is one),
 #                                                    next to docs: each changed project's own run
-#                                                    (test, clippy x2, fmt), for a changed crate also
+#                                                    (test, clippy, fmt), for a changed crate also
 #                                                    every bundled plugin that compiles it, the app
 #                                                    tests that load the committed .clap files
 #                                                    (PLUGIN_APP_TESTS), the docs audits when docs
@@ -50,8 +50,7 @@
 #                                            normal  only src/ui/, src/fonts.rs, src/theme.rs,
 #                                                    assets/ (not assets/presets/), config/palette.json:
 #                                                    build, the whole test suite, clippy on stable,
-#                                                    fmt, licences; no pinned-toolchain clippy, no
-#                                                    smoke run (CI runs the pinned clippy); a changed
+#                                                    fmt, licences; no smoke run; a changed
 #                                                    crate or plugin next to it adds its own run
 #                                            full    anything else, and any doubt (no master, a git
 #                                                    error, a merge or rebase under way): the default
@@ -59,19 +58,19 @@
 #                                                    crates/<x> or plugins/<x>. The lower tiers
 #                                                    are allow-lists: an unknown path is full.
 #                                          order docs < plugin < normal < full; the highest wins
-#                                          --base <ref> replaces the merge base; --dry-run only
+#                                          --base <ref> judges against <ref>; --dry-run only
 #                                          prints the decision; --no-smoke applies as always
 #   scripts/ritual.sh --merge-check        the managing session's step on master after a
 #                                          cherry-pick: the tier over origin/master..HEAD; the
 #                                          release build and both smoke runs when it is full or
 #                                          plugin (the committed .clap is what the song plays),
 #                                          else a note and success (--dry-run applies)
-#   scripts/ritual.sh --self-test          decide_tier over fixed lists of changed paths, nothing
-#                                          built (CI runs it); run it after editing tier_of_path
+#   scripts/ritual.sh --self-test          decide_tier over fixed lists of changed paths and
+#                                          auto_base, nothing built (CI runs it); run it after editing tier_of_path
 #
 # A plugin is named by its directory (slimphonic_reverb) or without the
-# prefix (reverb). Every step runs even after one fails; the last line is a
-# one-line summary and the exit status is non-zero if anything failed.
+# prefix (reverb). Every step runs even after one fails and prints its seconds; the last
+# lines are the summary and the seconds per step; the exit status is non-zero on a failure.
 #
 # Disk-light defaults, each overridable from the environment: no
 # incremental cache and no debug info in dev/test builds. A CARGO_TARGET_DIR
@@ -84,7 +83,6 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PINNED_TOOLCHAIN="1.99.1"
 SMOKE_SECS_TIMEOUT=30
 SMOKE_LOCK=/tmp/slimphonic-smoke.lock
 
@@ -93,7 +91,7 @@ export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
 
 usage() {
-    sed -n '2,83p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,69p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -483,6 +481,8 @@ add_changed_projects() {
     done
 }
 
+# --auto's base: <base_ref>, else HEAD if `git diff --quiet HEAD` (its status is $2) failed, else none.
+auto_base() { if [[ -n "$1" ]]; then echo "$1"; elif [[ $2 != 0 ]]; then echo HEAD; else return 1; fi; }
 # --self-test: decide_tier over fixed lists of changed paths, nothing built (a few `cargo tree`
 # runs, offline). Run it after any change to tier_of_path or decide_tier; CI runs it too.
 self_test() {
@@ -525,6 +525,8 @@ self_test() {
     # An unavailable tree sends every crate or plugin file to full.
     app_tree_crates() { return 1; }
     expect full plugins/slimphonic_chorus plugins/slimphonic_chorus/src/lib.rs
+    [[ "$(auto_base x 0)$(auto_base "" 1)" == xHEAD ]] && ! auto_base "" 0 >/dev/null \
+        || { echo "FAIL auto_base"; bad=1; }
     [[ $bad == 0 ]] || { echo "ritual: self-test FAILED"; exit 1; }
     echo "ritual: self-test OK"
     exit 0
@@ -538,7 +540,6 @@ auto=0
 merge_check=0
 dry_run=0
 base_ref=""
-pinned=1
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --crate)
@@ -593,34 +594,29 @@ if [[ $merge_check == 1 ]]; then
         exit 0
     fi
 elif [[ $auto == 1 ]]; then
-    decide_tier "${base_ref:-$(git -C "$REPO" merge-base HEAD master 2>/dev/null)}"
+    base="$(auto_base "$base_ref" "$(git -C "$REPO" diff --quiet HEAD; echo $?)")" \
+        || die "--auto on a clean tree has nothing to judge: pass --base <ref> to check committed work"
+    decide_tier "$base"
+    add_changed_projects
     case "$TIER" in
-        docs) announce "docs audits (cargo test ${DOCS_AUDITS[*]})" ;;
+        docs) steps="docs audits (cargo test ${DOCS_AUDITS[*]})" ;;
         plugin)
-            add_changed_projects
             steps="app tests that load the .clap files (cargo test ${PLUGIN_APP_TESTS[*]})"
             [[ $HAS_DOCS == 1 ]] && steps+=", docs audits"
             steps+=", licences"
-            for dir in "${projects[@]}"; do steps+="; ${dir#"$REPO"/}: test, clippy x2, fmt"; done
-            announce "$steps"
             ;;
         normal)
-            add_changed_projects
-            steps="app build, test, clippy (stable), fmt, licences"
-            for dir in "${projects[@]}"; do steps+="; ${dir#"$REPO"/}: test, clippy x2, fmt"; done
-            announce "$steps"
-            pinned=0
+            steps="app build, test, clippy, fmt, licences"
             smoke=0
             ;;
         full)
-            add_changed_projects
-            steps="app build, test, clippy (stable and +$PINNED_TOOLCHAIN), fmt"
+            steps="app build, test, clippy, fmt"
             [[ $smoke == 1 ]] && steps+=", release build, smoke (cpal), smoke (jack)"
             steps+=", licences"
-            for dir in "${projects[@]}"; do steps+="; ${dir#"$REPO"/}: test, clippy x2, fmt"; done
-            announce "$steps"
             ;;
     esac
+    for dir in "${projects[@]}"; do steps+="; ${dir#"$REPO"/}: test, clippy, fmt"; done
+    announce "$steps"
     [[ $dry_run == 1 ]] && exit 0
 fi
 if [[ $auto == 1 ]]; then
@@ -635,7 +631,7 @@ passed=()
 skipped=()
 # A step's exit status for "did not run, did not fail": reported as skipped, never as passed.
 SKIPPED=77
-failed=()
+failed=() timed=()
 started=$SECONDS
 
 # step <label> <dir> <command...>: run one step, record its result.
@@ -643,8 +639,10 @@ step() {
     local label="$1" dir="$2"
     shift 2
     echo "== $label: $*"
-    local status=0
+    local status=0 t0=$SECONDS
     (cd "$dir" && "$@") || status=$?
+    echo "== $label: $((SECONDS - t0)) s"
+    timed+=("$((SECONDS - t0)) $label")
     if [[ $status == 0 ]]; then
         passed+=("$label")
     elif [[ $status == "$SKIPPED" ]]; then
@@ -660,8 +658,6 @@ check_project() {
     [[ "$with_build" == 1 ]] && step "$name build" "$dir" cargo build --quiet
     step "$name test" "$dir" cargo test --quiet
     step "$name clippy" "$dir" cargo clippy --quiet --all-targets -- -D warnings
-    [[ $pinned == 1 ]] && step "$name clippy+$PINNED_TOOLCHAIN" "$dir" \
-        cargo "+$PINNED_TOOLCHAIN" clippy --quiet --all-targets -- -D warnings
     step "$name fmt" "$dir" cargo fmt --check
 }
 
@@ -734,7 +730,6 @@ if [[ $run_app == 1 || ( $auto == 1 && $TIER == plugin ) ]]; then
     fi
 fi
 # Each project's own ritual is the whole one, whatever the app's tier skips.
-pinned=1
 for dir in "${projects[@]}"; do
     check_project "$dir" "${dir#"$REPO"/}" 0
 done
@@ -745,6 +740,11 @@ big="$(cd "$REPO" && find src crates plugins tools -name target -prune -o -name 
     | xargs -0 wc -l | awk '$2 != "total" && $1 > 4000 {printf " %s %d", $2, $1}')"
 [[ -n "$big" ]] && echo "files past 4,000 lines (a split is the managing session's call):$big"
 
+# Every timed step on one line, longest first.
+print_times() {
+    [[ ${#timed[@]} -gt 0 ]] && echo "ritual: time: $(printf '%s\n' "${timed[@]}" | sort -rn | sed -E 's/^([0-9]+) (.*)/\2 \1 s/' | paste -sd, | sed 's/,/, /g')"
+}
+trap print_times EXIT
 elapsed=$((SECONDS - started))
 if [[ ${#failed[@]} -eq 0 ]]; then
     note=""

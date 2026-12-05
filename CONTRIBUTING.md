@@ -26,7 +26,7 @@ them). The two rules that matter most:
 `scripts/ritual.sh` runs all of it and must end in `ritual: OK`
 (`--help` for checking one crate or plugin, or skipping the smoke run).
 `scripts/ritual.sh --auto` picks a cheaper tier when only documentation (audits only) or only
-the UI look (no pinned-toolchain clippy, no smoke run) changed; any other path, and any doubt,
+the UI look (no smoke run) changed; any other path, and any doubt,
 runs everything below. It prints the tier and the file that decided it.
 By hand, all of these must be clean:
 

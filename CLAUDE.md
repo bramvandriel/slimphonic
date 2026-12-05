@@ -251,14 +251,15 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
 - **Before every commit:** `scripts/ritual.sh --auto` (`--help` for the tiers and the other
   options; an implementer's unit chained on a worktree branch runs the lighter unit checks, and the
   full ritual runs once on the branch tip before anything reaches `master`:
-  `.claude/skills/subagents-manager/SKILL.md` section 8). It picks a tier from the changed files and prints it, the deciding file and the
+  `.claude/skills/subagents-manager/SKILL.md` section 8). It judges the uncommitted changes, so run it BEFORE committing; a clean tree needs
+  `--base <ref>` to check committed work. It picks a tier from the changed files and prints it, the deciding file and the
   steps: **docs** (`*.md`, `docs/`, `.claude/`) runs the source-reading audits; **plugin** (only
   files of a `crates/<x>` the app does not compile, or of a `plugins/<x>`) runs each project's own
   ritual, the app tests that load the `.clap` files, no whole-app suite; **normal**
   (`src/ui/`, `fonts.rs`, `theme.rs`, `assets/` but presets, the palette) runs build, the
   whole test suite, clippy on stable, fmt and licences; **full** (every other path, and any
-  doubt) is the whole ritual: build, test, clippy with warnings denied on stable and on
-  `+1.99.1`, `cargo fmt --check`, licences and the release smoke runs (`SLIMPHONIC_SMOKE=1`,
+  doubt) is the whole ritual: build, test, clippy with warnings denied (stable only
+  locally: the `+1.99.1` clippy is CI's), `cargo fmt --check`, licences and the release smoke runs (`SLIMPHONIC_SMOKE=1`,
   which plays a built-in song and prints one `[smoke]` line with the dropout counters, then
   `[smoke] shutdown done`), plus `--crate`/`--plugin` for each changed crate or plugin. Plain
   `scripts/ritual.sh` is still the full ritual. All of it clean before a change is done.

@@ -95,12 +95,11 @@ turn it into one clean commit, cheaply.
    which commands ran and their last lines. **Last unit of a branch, a single-unit branch, or
    a brief that says nothing:** `scripts/ritual.sh --auto --no-smoke` (always `--no-smoke`,
    even if a brief says "full ritual": the smoke run plays out loud and belongs to the
-   managing session) from the worktree root with the brief's `CARGO_TARGET_DIR` exported. It
-   picks the tier from the branch's whole diff (docs, plugin, normal or full; a changed crate or
+   managing session) from the worktree root with the brief's `CARGO_TARGET_DIR` exported, BEFORE
+   the commit: it judges your uncommitted changes. It
+   picks the tier from them (docs, plugin, normal or full; a changed crate or
    plugin adds its own run; plugin is only crates the app does not link and plugins: their own
-   runs plus the app tests that load the `.clap` files) and prints it: report the printed tier with the summary line. A
-   failure there that an EARLIER unit of the branch caused is yours to fix when it is small
-   (a stale test, a lint) and to report verbatim when it is not. Read
+   runs plus the app tests that load the `.clap` files) and prints it: report the printed tier with the summary line and the time line. Read
    `scripts/ritual.sh --help` only if a flag is unclear.
 4. **No benchmarks.** Never run `cargo test --release bench_...` or any other release build of
    the app's tests (over ten minutes from cold; it has hit the timeout and stalled units): the

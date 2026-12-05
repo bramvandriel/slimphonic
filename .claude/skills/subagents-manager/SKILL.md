@@ -76,7 +76,7 @@ in this order, and keep the whole brief under about a page:
 - **Tests**: name the few cases that prove the behaviour rules, as a table where the rule repeats
   over items; the implementer's six test rules apply (`.claude/agents/implementer.md`). Eight to
   twelve named tests per small unit was most of 2026-12-05's test volume: name fewer.
-- **Proof**: the filtered test commands, then for a full-ritual unit `scripts/ritual.sh --auto --no-smoke` (never
+- **Proof**: the filtered test commands, then for a full-ritual unit `scripts/ritual.sh --auto --no-smoke` run before the commit, judging the unit's own changes (never
   the full ritual: the smoke run plays the song out loud, and only the managing
   session runs it, once, on `master` after the merge; Bram, 2026-10-18)
   (`--crate`/`--plugin` for a crate or plugin). Name every test case to write.
@@ -106,14 +106,14 @@ be deleted.
 3. `git cherry-pick <hash>` onto `master` in the main checkout. Never checkout or
    switch branches there.
 4. Check master on top of what the agent checked. The agent ran `scripts/ritual.sh --auto
-   --no-smoke` on its commit. If master did not move since the agent's base, the
+   --no-smoke` on its changes before committing. If master did not move since the agent's base, the
    cherry-picked tree is exactly the tree it checked (`git diff <agent-commit> HEAD` is
    empty): run `scripts/ritual.sh --merge-check` on master. It takes the tier over the
    unpushed commits (`origin/master..HEAD`): full and plugin get the release build and both smoke runs
    (audible, the managing session's alone; a plugin-tier range keeps them because the committed
    `.clap` is what the song plays); docs and normal print "no smoke needed" and pass
    (`--dry-run` shows the decision first; `--smoke-only` still forces the smoke runs).
-   If master moved, or the diff is not empty, run `scripts/ritual.sh --auto` on master.
+   If master moved, or the diff is not empty, run `scripts/ritual.sh --auto --base origin/master` on master.
    `ritual.sh` holds a machine-wide lock (`/tmp/slimphonic-smoke.lock`) around the smoke
    run, so two rituals never play at once.
 5. Check the ritual's "files past 4,000 lines" warning: a file new to the list gets a split
@@ -165,7 +165,8 @@ times (and most twice) for one feature.
   modules it changed and of the modules that read what it changed) plus the own ritual of each
   crate or plugin it touched. You still read each commit before the next unit builds on it.
 - **The last unit of the branch, and any single-unit branch:** `Ritual: full`, which is
-  `scripts/ritual.sh --auto --no-smoke` over the branch's whole diff. A docs unit at the end
+  `scripts/ritual.sh --auto --no-smoke` on that unit's changes (a clean tip is checked with
+  `--base <branch base>`). A docs unit at the end
   of a branch is a fine carrier for it.
 - **Nothing reaches `master` without it:** before the cherry-pick, the branch tip must have
   a clean full ritual in its implementer's report; then `--merge-check` on `master` as in
