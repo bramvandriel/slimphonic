@@ -5,6 +5,7 @@
 use super::*;
 use crate::app_project_io::missing_plugin_tests::track_json;
 use crate::project::{self, pieces};
+use serde_json::Value;
 use test_tmp::TestDir;
 
 use crate::midi_links::ControllerLink;
@@ -230,12 +231,12 @@ fn a_saved_instrument_target_whose_plugin_changed_waits_and_never_drives_the_new
         r.save(&scratch);
         let (sampler, synth) = (r.sampler, r.synth);
         // The file now says the Sampler's track holds the Triadic Synth.
-        let mut source = serde_json::Value::Null;
+        let mut source = Value::Null;
         project::edit_track(
             scratch.path(),
             synth,
             pieces::sound_file,
-            |j: &mut serde_json::Value| {
+            |j: &mut Value| {
                 source = j["instrument"]["plugin"]["source"].clone();
             },
         );
@@ -243,10 +244,10 @@ fn a_saved_instrument_target_whose_plugin_changed_waits_and_never_drives_the_new
             scratch.path(),
             sampler,
             pieces::sound_file,
-            |j: &mut serde_json::Value| {
+            |j: &mut Value| {
                 let plugin = &mut j["instrument"]["plugin"];
                 plugin["source"] = source;
-                plugin["state_path"] = serde_json::Value::Null;
+                plugin["state_path"] = Value::Null;
                 plugin["params"] = serde_json::json!([]);
             },
         );
@@ -417,14 +418,9 @@ fn a_saved_target_whose_parameter_id_is_gone_waits_and_the_rest_stay() {
         let scratch = TestDir::new("a3_gone");
         r.save(&scratch);
         let auto = r.auto;
-        project::edit_track(
-            scratch.path(),
-            auto,
-            pieces::lane_file,
-            |j: &mut serde_json::Value| {
-                j["automation_targets"][0]["target"]["parameter"] = 987_654.into();
-            },
-        );
+        project::edit_track(scratch.path(), auto, pieces::lane_file, |j: &mut Value| {
+            j["automation_targets"][0]["target"]["parameter"] = 987_654.into();
+        });
         let app = reopen(&scratch);
         let auto = lane_of(&app);
         assert_eq!(driven(&app, auto), [Some(keep)]);
@@ -494,20 +490,15 @@ fn a_controller_link_follows_its_parameter_and_waits_when_its_plugin_is_replaced
         let scratch = TestDir::new("a3_link");
         r.save(&scratch);
         let bus = r.bus;
-        project::edit_track(
-            scratch.path(),
-            bus,
-            pieces::sound_file,
-            |j: &mut serde_json::Value| {
-                let effects = &mut j["effects"];
-                // Reversed above: the Gate is first, the Delay second.
-                let delay = effects[1]["plugin"]["source"].clone();
-                let plugin = &mut effects[0]["plugin"];
-                plugin["source"] = delay;
-                plugin["state_path"] = serde_json::Value::Null;
-                plugin["params"] = serde_json::json!([]);
-            },
-        );
+        project::edit_track(scratch.path(), bus, pieces::sound_file, |j: &mut Value| {
+            let effects = &mut j["effects"];
+            // Reversed above: the Gate is first, the Delay second.
+            let delay = effects[1]["plugin"]["source"].clone();
+            let plugin = &mut effects[0]["plugin"];
+            plugin["source"] = delay;
+            plugin["state_path"] = Value::Null;
+            plugin["params"] = serde_json::json!([]);
+        });
         let app = reopen(&scratch);
         assert_eq!(app.links.len(), 1, "kept by identity");
         assert!(!app.links[0].active);
@@ -684,8 +675,7 @@ fn the_file_has_no_position_based_fields_and_an_older_form_fails_to_load() {
         let auto = r.auto;
         let lane = track_json(scratch.path(), auto, pieces::lane_file);
         let target = &lane["automation_targets"][0]["target"];
-        let machine: serde_json::Value =
-            project::read_piece(&project::machine_path(scratch.path()));
+        let machine: Value = project::read_piece(&project::machine_path(scratch.path()));
         assert_eq!(target["owner_kind"], "TrackEffect");
         assert!(target["plugin"].as_str().unwrap().starts_with("clap:"));
         assert_eq!(target["parameter"], r.gate_stable_id(GATE_CONTROL));
@@ -705,8 +695,7 @@ fn the_file_has_no_position_based_fields_and_an_older_form_fails_to_load() {
             .flatten()
         {
             let path = lane.path().join("lane.json");
-            let mut piece: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let mut piece: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             if let Some(targets) = piece["piece"]["automation_targets"].as_array_mut() {
                 if !targets.is_empty() {
                     targets[0] = old.clone();
