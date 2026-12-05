@@ -513,7 +513,13 @@ block (deleted, not yet staged, a busy lock) heads for the song; a switch from o
 another, and a change of Master's latency, pass through the song, and a reference fades in only
 once the delay line holds `latency` frames of it. It never changes the meter point (chart, LUFS,
 pre-clip dB, Export's capture), and is skipped, and dropped, while rendering (Export, stems,
-Freeze, Bake); the post-clip VUs follow what is heard.
+Freeze, Bake); the post-clip VUs follow what is heard. Off asks nothing of Master (the latency
+is a closure, called only when the stage works). The delay is stereo: on an output of more than
+two channels only a reference's first two are aligned. A Master latency above `MAX_ALIGN_FRAMES`
+is clamped, so the reference is then early. Switching on starts after Master's latency. A lost
+reference block re-arms the line (`filled` back to 0) so its zeros are never heard; at latency 0
+the fade-out against that one block is a one-block step. A block wider than the buffer's capacity
+(`MAX_BLOCK_FRAMES * MAX_GRAPH_CHANNELS` samples) leaves the song at once and never allocates.
 
 ## A bypassed effect keeps its latency
 

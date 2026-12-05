@@ -53,14 +53,15 @@ impl AbStage {
     }
 
     /// Mixes the reference `want` (0: the song) into `out`, the metered Master block.
-    /// `latency` is Master's chain latency in frames.
+    /// `latency` gives Master's chain latency in frames; it is asked only when the stage works,
+    /// so off costs the caller one atomic load.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn mix(
         &mut self,
         want: u64,
         tracks: &[Arc<TrackHandle>],
         serial: u64,
-        latency: usize,
+        latency: impl FnOnce() -> usize,
         counters: &DropoutCounters,
         out: &mut [f32],
         channels: usize,
@@ -69,19 +70,30 @@ impl AbStage {
         if want == 0 && self.source == 0 {
             return;
         }
-        let latency = latency.min(MAX_ALIGN_FRAMES);
+        // A stream wider than the buffer's capacity is never resized for: the song plays.
+        if out.len() > self.block.capacity() {
+            self.rest();
+            return;
+        }
+        let latency = latency().min(MAX_ALIGN_FRAMES);
         // A listened track that is no reference, or did not render this block, is the song.
         let loaded = want != 0 && self.load(tracks, want, serial, counters, out.len());
         self.plan(if loaded { want } else { 0 }, latency, sample_rate);
         if self.source == 0 {
             return;
         }
-        if !(loaded && self.source == want) {
-            self.load(tracks, self.source, serial, counters, out.len());
-        }
+        let fresh = (loaded && self.source == want)
+            || self.load(tracks, self.source, serial, counters, out.len());
         self.delay
             .process(&mut self.block, channels, self.delay_frames);
-        self.filled = self.filled.saturating_add(out.len() / channels.max(1));
+        // A lost block is a hole of zeros that comes out `delay_frames` later: the line counts
+        // as empty again until it has passed. (At latency 0 the fade-out against that block's
+        // silence is one block's step.)
+        self.filled = if fresh {
+            self.filled.saturating_add(out.len() / channels.max(1))
+        } else {
+            0
+        };
         if self.ramp.settled() {
             if self.ramp.target() >= 1.0 {
                 out.copy_from_slice(&self.block);

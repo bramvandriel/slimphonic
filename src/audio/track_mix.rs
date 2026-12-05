@@ -1390,7 +1390,7 @@ pub(super) fn render_master(
             shared.ab_source.load(Ordering::Relaxed),
             tracks,
             routing_scratch.block_serial,
-            master_effects.total_latency_samples() as usize,
+            || master_effects.total_latency_samples() as usize,
             dropouts,
             &mut output[..frame_count * out_channels],
             out_channels,

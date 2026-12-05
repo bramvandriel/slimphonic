@@ -109,7 +109,7 @@ impl RenderMode {
         self.active.store(true, Ordering::Release);
     }
 
-    fn leave(&self) {
+    pub(super) fn leave(&self) {
         self.active.store(false, Ordering::Release);
         self.through_master.store(NO_STEM, Ordering::Relaxed);
         *self.taps.lock_ignore_poison() = None;

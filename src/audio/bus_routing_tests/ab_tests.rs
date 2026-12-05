@@ -6,6 +6,7 @@ use super::reference_tests::{clip_track, reference_of, same_bits, BEAT};
 use super::render_tests::{fake_engine, job, note, render, render_taps, song, TempDir};
 use super::sync_latency_tests::latency_slot;
 use super::*;
+use crate::audio::ab_stage::AbStage;
 
 const SONG: u64 = 1;
 const REFERENCE: u64 = 2;
@@ -432,5 +433,157 @@ fn the_metronome_and_the_preview_are_heard_on_top_of_the_reference() {
             .zip(&plain[from..from + 512])
             .all(|(heard, bare)| (heard - bare - 0.2).abs() < 1e-5),
         "the preview sits on the reference"
+    );
+}
+
+fn mix_once(stage: &mut AbStage, want: u64, out: &mut [f32], latency: impl FnOnce() -> usize) {
+    stage.mix(
+        want,
+        &[],
+        1,
+        latency,
+        &DropoutCounters::default(),
+        out,
+        2,
+        48_000,
+    );
+}
+
+#[test]
+fn ab_off_does_not_ask_master_for_its_latency() {
+    let mut stage = AbStage::new();
+    let mut out = vec![0.5f32; 512];
+    let asked = std::cell::Cell::new(0);
+    let latency = || {
+        asked.set(asked.get() + 1);
+        0
+    };
+    mix_once(&mut stage, 0, &mut out, latency);
+    assert_eq!(asked.get(), 0, "off asks nothing");
+    mix_once(&mut stage, REFERENCE, &mut out, latency);
+    assert_eq!(asked.get(), 1, "on does ask");
+}
+
+#[test]
+fn a_lost_reference_block_is_never_heard_as_a_hole_behind_master_latency() {
+    let song_track = level_track(SONG, 0.25);
+    let reference_track = reference(REFERENCE, 0.5);
+    let harness = playing(vec![song_track.clone(), reference_track.clone()], 300);
+    let warm = heard(&harness, &repeat(REFERENCE, 40));
+    assert!((left(&warm)[39 * 256 + 255] - 0.5).abs() < 1e-6, "heard");
+    harness.publish_tracks(vec![song_track.clone()]);
+    let mut after = heard(&harness, &[REFERENCE]);
+    harness.publish_tracks(vec![song_track, reference_track]);
+    after.extend(heard(&harness, &repeat(REFERENCE, 24)));
+    let lowest = left(&after)
+        .into_iter()
+        .fold(f32::MAX, |least, s| least.min(s));
+    assert!(lowest > 0.17, "a hole of {lowest} was heard");
+}
+
+#[test]
+fn a_block_wider_than_the_buffer_leaves_the_song_and_allocates_nothing() {
+    let wide = crate::effects::MAX_BLOCK_FRAMES * 8 + 2;
+    let mut stage = AbStage::new();
+    let mut out = vec![0.5f32; wide];
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    mix_once(&mut stage, REFERENCE, &mut out, || 100);
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(before, after, "(allocations, frees)");
+    assert!(out.iter().all(|s| *s == 0.5), "the song plays untouched");
+}
+
+/// The frame a click is heard at with `track_latency` frames of plugin on the song track and
+/// `reference_latency` on the reference, behind a 512-frame Master plugin.
+fn click_frame_behind(track_latency: u32, reference_latency: u32, ab: bool) -> usize {
+    let at = 20_000;
+    let song = click_track(SONG, at, 0.25);
+    let reference = reference_of(click_track(REFERENCE, at, 0.5));
+    for (track, latency) in [(&song, track_latency), (&reference, reference_latency)] {
+        if latency > 0 {
+            track
+                .effects
+                .edit(|chain| chain.push(latency_slot(latency)));
+        }
+    }
+    let harness = playing(vec![song, reference], 512);
+    let out = left(&heard(
+        &harness,
+        &repeat(if ab { REFERENCE } else { 0 }, 130),
+    ));
+    out.iter()
+        .position(|s| s.abs() > 0.02)
+        .expect("the click is heard")
+}
+
+#[test]
+fn a_click_lands_on_the_same_frame_with_latency_on_a_track_and_on_the_reference_itself() {
+    for (track, reference) in [(700, 0), (0, 700), (700, 300)] {
+        assert_eq!(
+            click_frame_behind(track, reference, true),
+            click_frame_behind(track, reference, false),
+            "track {track}, reference {reference}"
+        );
+    }
+}
+
+#[test]
+fn an_export_with_references_and_ab_on_equals_the_export_of_the_song_without_any_reference() {
+    let export = |references: bool| {
+        let (mut engine, _driver) = fake_engine();
+        super::render_tests::add_track(&engine, song(), 0.999, false);
+        if references {
+            let listened: Vec<_> = (0..2u8)
+                .map(|n| {
+                    let (track, _) = super::render_tests::add_track(
+                        &engine,
+                        vec![note(60 + n, 0.0, 4.0)],
+                        1.0,
+                        false,
+                    );
+                    reference_of(track)
+                })
+                .collect();
+            engine.set_ab_source(Some(listened[0].id()));
+        }
+        engine.commit_routes();
+        let dir = TempDir::new("ab-export-without-references");
+        render(&mut engine, job(0.5, 3.0, TailMode::Cut, &dir)).0
+    };
+    let without = export(false);
+    assert!(without.iter().any(|s| s.abs() > 0.01), "the song sounds");
+    assert!(same_bits(&without, &export(true)));
+}
+
+#[test]
+fn after_an_export_started_while_a_reference_was_heard_live_play_resumes_on_the_song_and_fades_back_without_a_step(
+) {
+    let harness = playing(
+        vec![level_track(SONG, 0.25), reference(REFERENCE, 0.5)],
+        300,
+    );
+    heard(&harness, &repeat(REFERENCE, 40));
+    harness.render.enter_with_taps(&[], 64);
+    let during = heard(&harness, &repeat(REFERENCE, 3));
+    harness.render.leave();
+    let resumed = heard(&harness, &repeat(REFERENCE, 30));
+    let window = [&during[during.len() - 2..], &resumed[..]].concat();
+    // The song sits at 0.25 through the Master's centre pan law.
+    let song = 0.25 * std::f32::consts::FRAC_1_SQRT_2;
+    assert!((left(&resumed)[0] - song).abs() < 1e-4, "back on the song");
+    let step = max_step(&left(&window));
+    assert!(
+        step <= (0.5 - song) / FADE as f32 + 1e-5,
+        "a step of {step}"
+    );
+    assert!(
+        (left(&resumed)[30 * 256 - 1] - 0.5).abs() < 1e-6,
+        "faded back"
     );
 }
