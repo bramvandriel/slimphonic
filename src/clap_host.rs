@@ -154,6 +154,8 @@ mod bundled_sleep_tests;
 #[cfg(test)]
 mod host_call_tests;
 #[cfg(test)]
+mod meter_bridge_tests;
+#[cfg(test)]
 mod sampler_message_tests;
 #[cfg(test)]
 mod zuiver_hosting_tests;

@@ -483,6 +483,7 @@ mod tests {
             ("Slim Saturation", Some("distortion")),
             ("Slim Transient Shaper", Some("transient-shaper")),
             ("Slim Stereo Imager", Some("utility")),
+            ("Slim Meter Bridge", Some("analyzer")),
             ("Slim Wummsgeber", Some("compressor")),
             ("Slim Drum Kit", Some("drum-machine")),
             ("Slim Sampler", Some("sampler")),
