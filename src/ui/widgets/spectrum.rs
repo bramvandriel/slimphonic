@@ -77,12 +77,11 @@ impl BandPowers {
         below + (self.cumulative[k + 1] - below) * (u - k as f32) as f64
     }
 
-    /// The power in the `DISPLAY_SMOOTHING_OCTAVES` band around
-    /// `freq_hz`, widened evenly to `MIN_BAND_BINS` where it's narrower.
-    fn around(&self, freq_hz: f32) -> f32 {
-        let half = 2f32.powf(DISPLAY_SMOOTHING_OCTAVES / 2.0);
-        let mut lo = freq_hz / half / self.bin_hz;
-        let mut hi = freq_hz * half / self.bin_hz;
+    /// The power between `lo_hz` and `hi_hz`, widened evenly to `MIN_BAND_BINS` where it is
+    /// narrower.
+    fn between(&self, lo_hz: f32, hi_hz: f32) -> f32 {
+        let mut lo = lo_hz / self.bin_hz;
+        let mut hi = hi_hz / self.bin_hz;
         let pad = (MIN_BAND_BINS - (hi - lo)) / 2.0;
         if pad > 0.0 {
             lo -= pad;
@@ -132,19 +131,31 @@ impl BandAnalysis {
         Some(Self { short, long })
     }
 
-    /// The linear power in the band around `freq_hz`, the two FFTs cross-faded.
+    /// The linear power in the `DISPLAY_SMOOTHING_OCTAVES` band around `freq_hz`, the two FFTs
+    /// cross-faded.
     pub(crate) fn power_at(&self, freq_hz: f32) -> f32 {
+        let half = 2f32.powf(DISPLAY_SMOOTHING_OCTAVES / 2.0);
+        self.blend(freq_hz, freq_hz / half, freq_hz * half)
+    }
+
+    /// The linear power between `lo_hz` and `hi_hz`, the two FFTs cross-faded at the band's
+    /// geometric centre: what a third-octave or a twelfth-octave band holds.
+    pub(crate) fn power_between(&self, lo_hz: f32, hi_hz: f32) -> f32 {
+        self.blend((lo_hz * hi_hz).sqrt(), lo_hz, hi_hz)
+    }
+
+    fn blend(&self, centre_hz: f32, lo_hz: f32, hi_hz: f32) -> f32 {
         let w = if self.long.is_some() {
-            short_fft_weight(freq_hz)
+            short_fft_weight(centre_hz)
         } else {
             1.0
         };
         let mut power = 0.0;
         if w > 0.0 {
-            power += w * self.short.around(freq_hz);
+            power += w * self.short.between(lo_hz, hi_hz);
         }
         if let Some(long) = self.long.as_ref().filter(|_| w < 1.0) {
-            power += (1.0 - w) * long.around(freq_hz);
+            power += (1.0 - w) * long.between(lo_hz, hi_hz);
         }
         power
     }

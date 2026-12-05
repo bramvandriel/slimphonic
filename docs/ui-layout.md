@@ -1333,5 +1333,22 @@ view draws its grid with the timelines' own `timeline::paint_grid_line`.
 ## The Slim Meter Bridge's panel
 
 `ui/meter_bridge_ui.rs` (`BundledEffectKind::MeterBridge`): a read-only `MeterBridgeView` and a returned
-`MeterBridgeAction`; for now a shell of the song's and the reference's highest peak since Reset and a Reset
-pill. The sidechain picker on its wrapper bar reads "Follow: <name>" (right-click: back to Follow).
+`MeterBridgeAction`, in two rows, each folding by its heading (`PaneFold`; the state is in egui memory, never
+saved). Row 1 is Tonal balance (`meter_bridge_ui/tonal_pane.rs`); row 2 is the Stereo and Loudness panes (empty
+until M3; the row folds by Stereo's heading, and Loudness goes with it). The window resizes in width only, from the
+640 px design width: `draw_panel` returns the content size (640 wide, as tall as the open rows) and the effect
+window passes it to `fit_window_on_change` with `PanelResize::Width`, which pins the height by minimum and maximum
+and takes the content width as the narrowest. The panes and the canvas stretch with the width. Content sizes (the
+window adds the wrapper bar and margins: 656 wide, 48 more tall): open 640 x 380, Tonal balance folded 640 x 166,
+Stereo and Loudness folded 640 x 299.
+
+Tonal balance: the song's average spectrum in the selection colour (the accent) and the reference's in its track
+colour, both as measured (no level matching), over 20 Hz - 20 kHz on the EQ analyser's dB range (0 to -84) and tilt
+(1.5 dB/oct about 1 kHz). Each is the power average of the last 3 s (no peak hold), at two resolutions the
+Coarse / Fine pills switch: third-octave bands (31) or twelfth-octave bands (121), centred on 10^(k/10) and
+10^(k/40) Hz so 1 kHz is a centre. The Difference pill (only with a reference) draws ONE curve instead: song minus
+reference in dB, +/- 12 dB around a 0 line (negative where the reference is louder). Reset clears the averages.
+Without a reference (nothing followed or picked) it is a single-column analyser: one curve, no Difference. The
+analysis runs only while the panel is shown, in the app's per-frame drain (`meter_bridge/tonal.rs`: one analysis
+per 8192-frame hop, at most four per side per frame); Coarse / Fine / Difference are egui memory per slot, never
+saved. The sidechain picker on its wrapper bar reads "Follow: <name>" (right-click: back to Follow).

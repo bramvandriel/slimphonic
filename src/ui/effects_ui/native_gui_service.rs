@@ -286,7 +286,8 @@ pub(super) const MAX_WRAPPER_WIDTH: f32 = 16384.0;
 /// whenever it changes, never every frame: each viewport command asks for a repaint. The last
 /// size sent is kept per window (`key`, `window`) in `ui.memory`. A `Width` window pins its
 /// height by minimum and maximum, so those follow the new height too, or the window would
-/// clamp the inner size back. `true` when it sent.
+/// clamp the inner size back, and its minimum width is the content's own width (the panel's
+/// design width). `true` when it sent.
 pub(in crate::ui) fn fit_window_on_change(
     ui: &egui::Ui,
     key: &'static str,
@@ -302,7 +303,7 @@ pub(in crate::ui) fn fit_window_on_change(
     ui.memory_mut(|m| m.data.insert_temp(sent_id, content));
     let size = wrapper_window_size(content);
     if resize == PanelResize::Width {
-        let min = egui::ViewportCommand::MinInnerSize(egui::vec2(MIN_WRAPPER_WIDTH, size.y));
+        let min = egui::ViewportCommand::MinInnerSize(size);
         let max = egui::ViewportCommand::MaxInnerSize(egui::vec2(MAX_WRAPPER_WIDTH, size.y));
         // The minimum never passes the maximum, not even between two commands.
         let growing = previous.is_none_or(|p| wrapper_window_size(p).y < size.y);

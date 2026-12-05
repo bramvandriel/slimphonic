@@ -33,7 +33,7 @@ pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> 
         K::StereoImager => (super::super::stereo_imager_ui::measure_panel_size(), Fixed),
         K::Arpeggiatore => (super::super::arpeggiatore_ui::measure_panel_size(), Width),
         K::Zuiver => (super::super::zuiver_ui::measure_panel_size(), Fixed),
-        K::MeterBridge => (super::super::meter_bridge_ui::measure_panel_size(), Fixed),
+        K::MeterBridge => (super::super::meter_bridge_ui::measure_panel_size(), Width),
     };
     PanelWindow {
         size: wrapper_window_size(content).into(),
@@ -344,7 +344,31 @@ pub(super) fn draw_effect_editor_window(
                                     super::super::arpeggiatore_ui::draw_panel(ui, slot);
                                 }
                                 K::MeterBridge => {
-                                    super::super::meter_bridge_ui::draw_panel(ui, slot);
+                                    // The compared track's name and colour, as the picker lists it.
+                                    let reference = slot
+                                        .sidechain_pick()
+                                        .and_then(|id| {
+                                            track_picker.tracks.iter().find(|t| t.id == id)
+                                        })
+                                        .map(|t| super::super::meter_bridge_ui::ReferenceLook {
+                                            name: t.name.clone(),
+                                            colour: t
+                                                .color
+                                                .unwrap_or(egui::Color32::from_gray(160)),
+                                        });
+                                    let wanted = super::super::meter_bridge_ui::draw_panel(
+                                        ui,
+                                        slot,
+                                        sample_rate,
+                                        reference,
+                                    );
+                                    fit_window_on_change(
+                                        ui,
+                                        "meter_bridge_window_size",
+                                        slot.id as usize,
+                                        wanted,
+                                        PanelResize::Width,
+                                    );
                                 }
                                 K::Zuiver => {
                                     super::super::zuiver_ui::draw_panel(

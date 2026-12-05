@@ -1,83 +1,173 @@
 //! Slim Meter Bridge's panel: a read-only view of the slot's readings that returns actions
-//! (`links_ui.rs`' shape). A shell for now: the song's and the reference's highest peak since
-//! Reset, which proves the pair tap's frames reach the GUI.
+//! (`links_ui.rs`' shape), in two rows that fold by their headings (`PaneFold`). Row 1 is
+//! Tonal balance (`tonal_pane.rs`); row 2 is the Stereo and Loudness panes, empty until
+//! they are built. The window resizes in width only from `PANEL_WIDTH`; the panes and the
+//! canvas stretch with it, and the height follows the open rows (`fit_window_on_change`).
+
+mod tonal_pane;
 
 use std::sync::Arc;
 
 use eframe::egui;
 
-use super::widgets::button_pill;
+use super::panel_probe::{probe_frame, PerScale, SafetyMargin};
+use super::widgets::{titled_pane_with, PaneFold, PaneOptions};
 use crate::effects;
+use crate::meter_bridge::{Curves, Resolution};
 
-/// The panel's size until its rows are designed.
-const PANEL_SIZE: egui::Vec2 = egui::vec2(640.0, 64.0);
-/// A peak below this reads "-inf".
-const FLOOR_DB: f32 = -120.0;
+/// The design width: the window's narrowest.
+pub(crate) const PANEL_WIDTH: f32 = 640.0;
+/// Row 2's panes, both the same height.
+const LOWER_PANE_HEIGHT: f32 = 120.0;
+
+/// Which curves the Tonal balance pane draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TonalMode {
+    pub(crate) resolution: Resolution,
+    /// Song minus reference as one curve (needs a reference).
+    pub(crate) difference: bool,
+}
+
+/// The compared reference track.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReferenceLook {
+    pub(crate) name: String,
+    pub(crate) colour: egui::Color32,
+}
 
 /// What the panel shows.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MeterBridgeView {
-    /// Highest peak since Reset in dBFS; `None` until a sample has arrived.
-    pub(crate) song_peak_db: Option<f32>,
-    pub(crate) reference_peak_db: Option<f32>,
+    pub(crate) mode: TonalMode,
+    pub(crate) song_colour: egui::Color32,
+    /// `None`: nothing followed or picked; the panel is a single-column analyser.
+    pub(crate) reference: Option<ReferenceLook>,
+    /// The averaged levels at `mode.resolution`; `None` until the first hop is analysed.
+    pub(crate) tonal: Option<Curves>,
 }
 
-/// What the panel asks the app to do.
+/// What the panel asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MeterBridgeAction {
+    /// Clears the averages.
     Reset,
-}
-
-pub(crate) fn measure_panel_size() -> egui::Vec2 {
-    PANEL_SIZE
+    /// Coarse / Fine, Difference: view state, kept in egui memory.
+    SetMode(TonalMode),
 }
 
 /// `None` for a slot that is no Bridge.
-pub(crate) fn meter_bridge_view(slot: &effects::EffectSlot) -> Option<MeterBridgeView> {
-    let (song, reference) = slot.bridge.as_ref()?.peaks();
-    let db = |peak: f32| (peak > 0.0).then(|| decibel::gain_to_db_floored(peak, FLOOR_DB));
+pub(crate) fn meter_bridge_view(
+    slot: &effects::EffectSlot,
+    mode: TonalMode,
+    song_colour: egui::Color32,
+    reference: Option<ReferenceLook>,
+) -> Option<MeterBridgeView> {
+    let bridge = slot.bridge.as_ref()?;
     Some(MeterBridgeView {
-        song_peak_db: db(song),
-        reference_peak_db: db(reference),
+        mode,
+        song_colour,
+        reference,
+        tonal: bridge.tonal_curves(mode.resolution),
     })
 }
 
 pub(crate) fn apply_meter_bridge_action(slot: &effects::EffectSlot, action: MeterBridgeAction) {
-    match (&slot.bridge, action) {
-        (Some(bridge), MeterBridgeAction::Reset) => bridge.reset(),
-        (None, _) => {}
+    if let (Some(bridge), MeterBridgeAction::Reset) = (&slot.bridge, action) {
+        bridge.reset();
     }
 }
 
-fn peak_text(label: &str, peak_db: Option<f32>) -> String {
-    match peak_db {
-        Some(db) => format!("{label} peak {db:.1} dBFS"),
-        None => format!("{label} peak -inf dBFS"),
-    }
-}
-
+/// Both rows, as wide as `ui` offers. Row 2 folds as one by its first pane's heading.
 pub(crate) fn draw_meter_bridge(
     ui: &mut egui::Ui,
     view: &MeterBridgeView,
 ) -> Option<MeterBridgeAction> {
-    let mut action = None;
+    let width = ui.available_width();
+    let row = |fold, min_height, fixed_width| PaneOptions {
+        min_height,
+        fixed_width: Some(fixed_width),
+        fold,
+        ..Default::default()
+    };
+    let (_, _, tonal) = titled_pane_with(
+        ui,
+        "Tonal balance",
+        row(PaneFold::StartsOpen, 0.0, width),
+        |ui| tonal_pane::draw(ui, view),
+    );
     ui.horizontal(|ui| {
-        ui.label(peak_text("Song", view.song_peak_db));
-        ui.label(peak_text("Reference", view.reference_peak_db));
-        if button_pill(ui, "Reset", false, 56.0).clicked() {
-            action = Some(MeterBridgeAction::Reset);
+        let half = (width - ui.spacing().item_spacing.x) / 2.0;
+        let (_, _, open) = titled_pane_with(
+            ui,
+            "Stereo",
+            row(PaneFold::StartsOpen, LOWER_PANE_HEIGHT, half),
+            |_| {},
+        );
+        if open.is_some() {
+            titled_pane_with(
+                ui,
+                "Loudness",
+                row(PaneFold::Never, LOWER_PANE_HEIGHT, half),
+                |_| {},
+            );
         }
     });
-    action
+    tonal.flatten()
 }
 
-pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
-    let Some(view) = meter_bridge_view(slot) else {
-        return;
+/// The panel in the window. Returns the content size the window should have: `PANEL_WIDTH`
+/// wide (its narrowest) and as tall as the open rows.
+pub(crate) fn draw_panel(
+    ui: &mut egui::Ui,
+    slot: &Arc<effects::EffectSlot>,
+    sample_rate: u32,
+    reference: Option<ReferenceLook>,
+) -> egui::Vec2 {
+    let Some(bridge) = &slot.bridge else {
+        return egui::Vec2::ZERO;
     };
-    if let Some(action) = draw_meter_bridge(ui, &view) {
-        apply_meter_bridge_action(slot, action);
+    bridge.mark_viewed(sample_rate);
+    let mode_id = ui.make_persistent_id(("meter_bridge_mode", slot.id));
+    let mode = ui
+        .data(|d| d.get_temp::<TonalMode>(mode_id))
+        .unwrap_or_default();
+    let song = ui.visuals().selection.bg_fill;
+    let Some(view) = meter_bridge_view(slot, mode, song, reference) else {
+        return egui::Vec2::ZERO;
+    };
+    let drawn = ui.vertical(|ui| draw_meter_bridge(ui, &view));
+    match drawn.inner {
+        Some(MeterBridgeAction::SetMode(mode)) => {
+            ui.data_mut(|d| d.insert_temp(mode_id, mode));
+            ui.ctx().request_repaint();
+        }
+        Some(action) => apply_meter_bridge_action(slot, action),
+        None => {}
     }
+    egui::vec2(PANEL_WIDTH, drawn.response.rect.height().with_margin())
+}
+
+/// The open window's content size, for its default.
+pub(crate) fn measure_panel_size() -> egui::Vec2 {
+    static MEASURED: PerScale<egui::Vec2> = PerScale::new();
+    MEASURED.get_or_make(|| {
+        let view = MeterBridgeView {
+            mode: TonalMode::default(),
+            song_colour: egui::Color32::WHITE,
+            reference: None,
+            tonal: None,
+        };
+        probe_frame(|ui| {
+            let height = ui
+                .allocate_ui(egui::vec2(PANEL_WIDTH, 0.0), |ui| {
+                    draw_meter_bridge(ui, &view)
+                })
+                .response
+                .rect
+                .height();
+            egui::vec2(PANEL_WIDTH, height.with_margin())
+        })
+    })
 }
 
 #[cfg(test)]

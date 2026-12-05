@@ -61,19 +61,19 @@ const TYPE_LABELS: [&str; 8] = [
 const CHANNEL_LABELS: [&str; 3] = ["Stereo", "Mid", "Side"];
 const SLOPE_LABELS: [&str; 5] = ["", "-12 dB/oct", "-24 dB/oct", "-36 dB/oct", "-48 dB/oct"];
 
-const FREQ_MIN_HZ: f32 = 20.0;
-const FREQ_MAX_HZ: f32 = 20_000.0;
+pub(in crate::ui) const FREQ_MIN_HZ: f32 = 20.0;
+pub(in crate::ui) const FREQ_MAX_HZ: f32 = 20_000.0;
 /// The graph's gain axis; the plugin clamps every gain param to it.
 const GAIN_MIN_DB: f32 = -16.0;
 const GAIN_MAX_DB: f32 = 16.0;
 /// The least space between two frequency labels, in points.
 const AXIS_LABEL_GAP: f32 = 3.0;
 /// Labeled, brighter frequency gridlines.
-const MAJOR_GRID_HZ: [f32; 10] = [
+pub(in crate::ui) const MAJOR_GRID_HZ: [f32; 10] = [
     20.0, 50.0, 100.0, 200.0, 500.0, 1_000.0, 2_000.0, 5_000.0, 10_000.0, 20_000.0,
 ];
 /// Unlabeled, fainter gridlines at the in-between decade steps.
-const MINOR_GRID_HZ: [f32; 18] = [
+pub(in crate::ui) const MINOR_GRID_HZ: [f32; 18] = [
     30.0, 40.0, 60.0, 70.0, 80.0, 90.0, 300.0, 400.0, 600.0, 700.0, 800.0, 900.0, 3_000.0, 4_000.0,
     6_000.0, 7_000.0, 8_000.0, 9_000.0,
 ];
@@ -116,8 +116,8 @@ const A4_HZ: f32 = 440.0;
 /// top of the graph, `ANALYZER_BOTTOM_DB` at the bottom. Not an offset
 /// onto the ±dB gain axis: a kick's fundamental is nearly a sine and
 /// would shoot off the top.
-const ANALYZER_TOP_DB: f32 = 0.0;
-const ANALYZER_BOTTOM_DB: f32 = -84.0;
+pub(in crate::ui) const ANALYZER_TOP_DB: f32 = 0.0;
+pub(in crate::ui) const ANALYZER_BOTTOM_DB: f32 = -84.0;
 /// Music falls with frequency even per 1/24-octave band (pink noise is
 /// flat per band, most mixes fall ~1.5 dB/oct faster); tilting the
 /// display up by this much around 1 kHz makes music read roughly level
@@ -301,7 +301,7 @@ fn read_band(controls: &[EffectControl], band: usize) -> BandValues {
 
 // --- graph coordinate mapping ---
 
-fn freq_to_x(freq_hz: f32, rect: egui::Rect) -> f32 {
+pub(in crate::ui) fn freq_to_x(freq_hz: f32, rect: egui::Rect) -> f32 {
     let t = (freq_hz.max(FREQ_MIN_HZ).log10() - FREQ_MIN_HZ.log10())
         / (FREQ_MAX_HZ.log10() - FREQ_MIN_HZ.log10());
     rect.left() + t.clamp(0.0, 1.0) * rect.width()
@@ -322,7 +322,7 @@ fn y_to_db(y: f32, rect: egui::Rect) -> f32 {
 /// A raw per-bin level at `freq_hz` as the analyzer shows it: tilted
 /// (`ANALYZER_TILT_DB_PER_OCT`) so the display reads level for natural
 /// material.
-fn analyzer_display_db(raw_db: f32, freq_hz: f32) -> f32 {
+pub(in crate::ui) fn analyzer_display_db(raw_db: f32, freq_hz: f32) -> f32 {
     raw_db + ANALYZER_TILT_DB_PER_OCT * (freq_hz.max(1.0) / ANALYZER_TILT_PIVOT_HZ).log2()
 }
 
@@ -332,7 +332,7 @@ fn analyzer_norm(display_db: f32) -> f32 {
     ((display_db - ANALYZER_BOTTOM_DB) / (ANALYZER_TOP_DB - ANALYZER_BOTTOM_DB)).clamp(0.0, 1.0)
 }
 
-fn analyzer_db_to_y(display_db: f32, rect: egui::Rect) -> f32 {
+pub(in crate::ui) fn analyzer_db_to_y(display_db: f32, rect: egui::Rect) -> f32 {
     rect.bottom() - analyzer_norm(display_db) * rect.height()
 }
 

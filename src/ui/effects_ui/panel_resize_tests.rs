@@ -10,7 +10,7 @@ fn every_bundled_effect_panel_states_its_resize_fact() {
     use effects::BundledEffectKind as K;
     for kind in K::ALL {
         let expected = match kind {
-            K::ParametricEq | K::TransientShaper | K::Arpeggiatore => Width,
+            K::ParametricEq | K::TransientShaper | K::Arpeggiatore | K::MeterBridge => Width,
             K::Delay
             | K::Reverb
             | K::Gate
@@ -20,8 +20,7 @@ fn every_bundled_effect_panel_states_its_resize_fact() {
             | K::Chorus
             | K::StereoImager
             | K::Wummsgeber
-            | K::Zuiver
-            | K::MeterBridge => Fixed,
+            | K::Zuiver => Fixed,
         };
         assert_eq!(
             dedicated_effect_window_size(kind).resize,

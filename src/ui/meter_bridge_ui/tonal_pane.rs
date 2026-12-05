@@ -1,0 +1,178 @@
+//! The Tonal balance pane: the song's and the reference's average spectrum over a log
+//! frequency axis, as measured (no level matching), on the EQ analyser's dB range and tilt;
+//! or, with Difference, one curve of song minus reference around a 0 line.
+
+use eframe::egui;
+
+use super::{MeterBridgeAction, MeterBridgeView, TonalMode};
+use crate::meter_bridge::Resolution;
+use crate::ui::parametric_eq_ui::{
+    analyzer_db_to_y, analyzer_display_db, freq_to_x, ANALYZER_BOTTOM_DB, ANALYZER_TOP_DB,
+    FREQ_MAX_HZ, MAJOR_GRID_HZ, MINOR_GRID_HZ,
+};
+use crate::ui::widgets::button_pill;
+
+/// The canvas' height; its width is the pane's.
+pub(super) const CANVAS_HEIGHT: f32 = 190.0;
+const PILL_WIDTH: f32 = 72.0;
+/// The Difference curve's range either side of 0 dB.
+const DIFFERENCE_RANGE_DB: f32 = 12.0;
+const LEVEL_GRID_STEP_DB: f32 = 12.0;
+const DIFFERENCE_GRID_DB: [f32; 5] = [-12.0, -6.0, 0.0, 6.0, 12.0];
+const CURVE_WIDTH: f32 = 1.5;
+
+/// The pane's controls (Coarse, Fine, Difference, the legend, Reset) over the canvas.
+pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) -> Option<MeterBridgeAction> {
+    let mut action = None;
+    let mode = view.mode;
+    ui.horizontal(|ui| {
+        for (label, resolution) in [("Coarse", Resolution::Coarse), ("Fine", Resolution::Fine)] {
+            if button_pill(ui, label, mode.resolution == resolution, PILL_WIDTH).clicked() {
+                action = Some(MeterBridgeAction::SetMode(TonalMode { resolution, ..mode }));
+            }
+        }
+        if view.reference.is_some()
+            && button_pill(ui, "Difference", mode.difference, PILL_WIDTH).clicked()
+        {
+            action = Some(MeterBridgeAction::SetMode(TonalMode {
+                difference: !mode.difference,
+                ..mode
+            }));
+        }
+        ui.colored_label(view.song_colour, "Song");
+        if let Some(reference) = &view.reference {
+            ui.colored_label(reference.colour, &reference.name);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if button_pill(ui, "Reset", false, PILL_WIDTH).clicked() {
+                action = Some(MeterBridgeAction::Reset);
+            }
+        });
+    });
+    draw_canvas(ui, view);
+    action
+}
+
+fn draw_canvas(ui: &mut egui::Ui, view: &MeterBridgeView) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), CANVAS_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let painter = ui.painter_at(rect);
+    let visuals = ui.visuals();
+    painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    let difference = view.mode.difference && view.reference.is_some();
+    draw_grid(&painter, rect, difference, visuals);
+    let Some(curves) = &view.tonal else {
+        return;
+    };
+    let resolution = view.mode.resolution;
+    let line = |levels: &[f32], colour: egui::Color32| {
+        let points = levels
+            .iter()
+            .enumerate()
+            .map(|(i, &db)| {
+                let hz = resolution.centre_hz(i);
+                let y = if difference {
+                    difference_y(db, rect)
+                } else {
+                    analyzer_db_to_y(analyzer_display_db(db, hz), rect)
+                };
+                egui::pos2(freq_to_x(hz, rect), y)
+            })
+            .collect();
+        painter.add(egui::Shape::line(
+            points,
+            egui::Stroke::new(CURVE_WIDTH, colour),
+        ));
+    };
+    if difference {
+        line(&curves.difference(), visuals.strong_text_color());
+    } else {
+        if let Some(reference) = &view.reference {
+            line(&curves.reference, reference.colour);
+        }
+        line(&curves.song, view.song_colour);
+    }
+}
+
+fn difference_y(db: f32, rect: egui::Rect) -> f32 {
+    let t = (db / DIFFERENCE_RANGE_DB).clamp(-1.0, 1.0);
+    // not a waveform height: a dB axis
+    rect.center().y - t * rect.height() / 2.0
+}
+
+/// Frequency lines and labels as the EQ's graph has them; level lines every 12 dB on the
+/// analyser's scale, or the Difference's +/- 6 and 12 dB.
+fn draw_grid(painter: &egui::Painter, rect: egui::Rect, difference: bool, visuals: &egui::Visuals) {
+    let weak = visuals.weak_text_color();
+    let vertical = |f: f32, strength: f32| {
+        let x = freq_to_x(f, rect);
+        painter.line_segment(
+            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+            egui::Stroke::new(1.0_f32, weak.gamma_multiply(strength)),
+        );
+        x
+    };
+    for &f in &MINOR_GRID_HZ {
+        vertical(f, 0.22);
+    }
+    for &f in &MAJOR_GRID_HZ {
+        let x = vertical(f, 0.5);
+        let text = if f >= 1000.0 {
+            format!("{:.0}k", f / 1000.0)
+        } else {
+            format!("{f:.0}")
+        };
+        // The first label starts at the left edge and the last ends at the right edge.
+        let (anchor, at_x) = if f >= FREQ_MAX_HZ {
+            (egui::Align2::RIGHT_BOTTOM, x - 2.0)
+        } else {
+            (egui::Align2::LEFT_BOTTOM, x + 2.0)
+        };
+        painter.text(
+            egui::pos2(at_x, rect.bottom() - 2.0),
+            anchor,
+            text,
+            crate::fonts::small_font(),
+            weak,
+        );
+    }
+    let levels: Vec<f32> = if difference {
+        DIFFERENCE_GRID_DB.to_vec()
+    } else {
+        let steps = ((ANALYZER_TOP_DB - ANALYZER_BOTTOM_DB) / LEVEL_GRID_STEP_DB) as usize;
+        (0..=steps)
+            .map(|i| ANALYZER_TOP_DB - i as f32 * LEVEL_GRID_STEP_DB)
+            .collect()
+    };
+    for (i, &db) in levels.iter().enumerate() {
+        let y = if difference {
+            difference_y(db, rect)
+        } else {
+            analyzer_db_to_y(db, rect)
+        };
+        // The 0 dB line of the Difference is its horizon.
+        let strength = if difference && db == 0.0 { 1.0 } else { 0.35 };
+        painter.line_segment(
+            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            egui::Stroke::new(1.0_f32, weak.gamma_multiply(strength)),
+        );
+        // The outer lines are the canvas' edges: their labels would sit outside it or on
+        // the frequency row.
+        if i != 0 && i + 1 != levels.len() {
+            let text = if difference {
+                format!("{db:+.0}")
+            } else {
+                format!("{db:.0}")
+            };
+            painter.text(
+                egui::pos2(rect.left() + 2.0, y),
+                egui::Align2::LEFT_BOTTOM,
+                text,
+                crate::fonts::small_font(),
+                weak,
+            );
+        }
+    }
+}

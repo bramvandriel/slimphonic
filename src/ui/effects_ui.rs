@@ -430,3 +430,6 @@ mod wrapper_bar_tests;
 
 #[cfg(test)]
 mod panel_resize_tests;
+
+#[cfg(test)]
+mod meter_bridge_window_tests;

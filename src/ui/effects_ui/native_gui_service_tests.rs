@@ -138,7 +138,7 @@ fn a_width_only_window_gets_new_height_limits_after_a_fold() {
     assert_eq!(
         fit_commands(&ctx, PanelResize::Width, egui::vec2(500.0, 120.0)),
         vec![
-            egui::ViewportCommand::MinInnerSize(egui::vec2(MIN_WRAPPER_WIDTH, size.y)),
+            egui::ViewportCommand::MinInnerSize(size),
             egui::ViewportCommand::MaxInnerSize(egui::vec2(MAX_WRAPPER_WIDTH, size.y)),
             egui::ViewportCommand::InnerSize(size),
         ]

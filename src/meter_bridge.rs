@@ -3,9 +3,15 @@
 //! session follows (`app_meter_bridge.rs`), and the frames its `StereoPair` tap carries are
 //! drained into the readings here every frame, whether or not its window is open.
 
+mod tonal;
+#[cfg(test)]
+mod tonal_tests;
+
+pub use tonal::{Curves, Resolution};
+
 use crate::effects::{PairSlice, SpectrumTap, NO_SOURCE};
 use crate::lock::LockIgnorePoison;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 /// The state only a Bridge slot has (`EffectSlot::bridge`).
@@ -15,6 +21,9 @@ pub struct MeterBridge {
     /// The reference being followed, or `NO_SOURCE`. Runtime only: never saved, never undone,
     /// written by the session's per-frame pass alone.
     followed: AtomicU64,
+    /// The stream's sample rate, set by the panel each frame it is drawn and taken by the next
+    /// drain: only a shown panel has its spectra analysed. `0`: not shown.
+    viewed_rate: AtomicU32,
     readings: Mutex<Readings>,
 }
 
@@ -25,9 +34,7 @@ struct Readings {
     cursor: u64,
     /// Reused between reads, so a frame allocates nothing once it has grown.
     frames: PairSlice,
-    /// Highest absolute sample since Reset, either channel.
-    song_peak: f32,
-    reference_peak: f32,
+    tonal: tonal::Tonal,
 }
 
 impl MeterBridge {
@@ -36,6 +43,7 @@ impl MeterBridge {
         Self {
             follows: AtomicBool::new(true),
             followed: AtomicU64::new(NO_SOURCE),
+            viewed_rate: AtomicU32::new(0),
             readings: Mutex::default(),
         }
     }
@@ -58,32 +66,32 @@ impl MeterBridge {
             .store(id.unwrap_or(NO_SOURCE), Ordering::Relaxed);
     }
 
+    /// The panel is on screen at `sample_rate`: the next drain analyses the spectra.
+    pub fn mark_viewed(&self, sample_rate: u32) {
+        self.viewed_rate.store(sample_rate, Ordering::Relaxed);
+    }
+
     /// GUI, once per frame: folds the frames the tap gained since the last call into the
-    /// readings.
+    /// readings. The spectra cost at most `MAX_HOPS_PER_FEED` analyses per side per call.
     pub fn drain(&self, tap: &SpectrumTap) {
+        let rate = self.viewed_rate.swap(0, Ordering::Relaxed);
         let mut readings = self.readings.lock_ignore_poison();
         let Readings {
             cursor,
             frames,
-            song_peak,
-            reference_peak,
+            tonal,
         } = &mut *readings;
         tap.read_pair_since(*cursor, frames);
         *cursor = frames.newest_stamp;
-        let peak = |a: &[f32], b: &[f32]| a.iter().chain(b).fold(0.0f32, |m, v| m.max(v.abs()));
-        *song_peak = song_peak.max(peak(&frames.main_left, &frames.main_right));
-        *reference_peak = reference_peak.max(peak(&frames.second_left, &frames.second_right));
+        tonal.feed(frames, rate);
     }
 
-    /// The highest peaks since Reset as linear amplitudes: (song, reference).
-    pub fn peaks(&self) -> (f32, f32) {
-        let readings = self.readings.lock_ignore_poison();
-        (readings.song_peak, readings.reference_peak)
+    /// The averaged spectra at `res`; `None` until the first hop has been analysed.
+    pub fn tonal_curves(&self, res: Resolution) -> Option<Curves> {
+        self.readings.lock_ignore_poison().tonal.curves(res)
     }
 
     pub fn reset(&self) {
-        let mut readings = self.readings.lock_ignore_poison();
-        readings.song_peak = 0.0;
-        readings.reference_peak = 0.0;
+        self.readings.lock_ignore_poison().tonal.reset();
     }
 }
