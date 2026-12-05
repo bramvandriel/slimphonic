@@ -272,6 +272,34 @@ fn a_child_that_closed_its_socket_is_killed_and_reported_crashed() {
     );
 }
 
+/// A frame the host cannot decode, arriving outside any request, marks the plugin dead and
+/// kills the child just as a failed request does.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_undecodable_message_outside_a_request_is_reported_crashed() {
+    use std::io::Write;
+    let mut host = Host::start().unwrap();
+    assert!(host
+        .tell(&super::link::Request::SleepMainThread(4_000))
+        .unwrap());
+    let (ours, mut theirs) = crate::platform::channel::Channel::pair().unwrap();
+    host.child.channel = ours;
+    theirs
+        .write_all(&[4, 0, 0, 0, b'n', b'o', b'p', b'e'])
+        .unwrap();
+    host.poll();
+    assert!(host.wire.is_dead());
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(failure) = host.check() {
+            assert_eq!(failure, super::PluginFailure::Crashed);
+            break;
+        }
+        assert!(Instant::now() < until, "the failure was never reported");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// No rig can send a gigabyte, so the two ways a message fails before the socket are checked at
 /// the link: both are `InvalidInput` (which `Host::request` does not kill the child for) and
 /// nothing is written.

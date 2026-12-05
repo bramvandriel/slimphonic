@@ -216,6 +216,18 @@ impl Watch {
     }
 }
 
+/// Whether a failed read or write says the link itself is broken. A socket read past its
+/// timeout reports `WouldBlock` on Linux; `InvalidInput` is a message that never reached the
+/// socket, which says nothing about the child.
+fn breaks_link(kind: std::io::ErrorKind) -> bool {
+    !matches!(
+        kind,
+        std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::InvalidInput
+    )
+}
+
 impl Host {
     /// Creates the block, starts a child and returns once it has mapped the block.
     pub(crate) fn start() -> std::io::Result<Self> {
@@ -283,28 +295,28 @@ impl Host {
             return Err(std::io::ErrorKind::WouldBlock.into());
         }
         let reply = self.exchange(request, timeout);
-        // A socket read past its timeout reports `WouldBlock` on Linux.
         match reply.as_ref().err().map(|e| e.kind()) {
             Some(std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {
                 self.unresponsive = true;
                 self.pinged_at = Instant::now();
             }
-            // A message that never reached the socket says nothing about the child.
-            Some(std::io::ErrorKind::InvalidInput) => {}
-            // A broken link or an undecodable reply: the child can no longer be talked to.
-            // Only a child still ours is killed (a reaped one's pid may be reused); `check`
-            // reports the crash once the kill lands.
-            Some(_) if self.exited().is_none() => {
-                self.kill();
-                self.wire.mark_dead();
-            }
-            Some(_) => {}
-            None => {}
+            Some(kind) if breaks_link(kind) => self.fail_link(),
+            _ => {}
         }
         // The child may have held its jobs for the request (a render switch, a save): the hang
         // check starts over after it.
         self.watch = Watch::new();
         reply
+    }
+
+    /// The link is broken or undecodable: the child can no longer be talked to. Only a child
+    /// still ours is killed (a reaped one's pid may be reused); `check` reports the crash
+    /// once the kill lands.
+    fn fail_link(&mut self) {
+        if self.exited().is_none() {
+            self.kill();
+            self.wire.mark_dead();
+        }
     }
 
     /// Main thread, once per frame: takes, without waiting, what the child sent that no
@@ -327,10 +339,17 @@ impl Host {
             {
                 break;
             }
-            let Ok((id, reply)) = link::recv(&mut self.child.channel) else {
-                break;
-            };
-            self.received(id, reply);
+            match link::recv(&mut self.child.channel) {
+                Ok((id, reply)) => self.received(id, reply),
+                Err(e) => {
+                    // A stalled read is not a failure; a bad frame has eaten its header, so
+                    // the stream cannot be trusted again.
+                    if breaks_link(e.kind()) {
+                        self.fail_link();
+                    }
+                    break;
+                }
+            }
         }
         if self.unresponsive
             && self.ping.is_none()
