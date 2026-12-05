@@ -13,26 +13,21 @@ const NO_TRACK: u64 = u64::MAX;
 /// How long the "recovered" title suffix stays when nothing is saved.
 const RECOVERED_SUFFIX_SECS: f64 = 300.0;
 
-thread_local! {
-    /// Set when the app exits with a take still recording (an exit nobody could refuse): its
-    /// marker stays, so the next start recovers the take. The GUI thread runs both the exit and
-    /// the removal after it.
-    static KEEP_MARKER_FOR_TAKES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-pub(crate) fn keep_marker_for_recovery() {
-    KEEP_MARKER_FOR_TAKES.set(true);
-}
-
 /// Deletes this process's marker: the exit was clean. A free function so `main` can call it
 /// once the window has closed.
 pub(crate) fn remove_own_marker() {
-    if KEEP_MARKER_FOR_TAKES.get() {
-        return;
-    }
     if let Some(sessions) = crate::settings::sessions_dir() {
         let _ = std::fs::remove_file(session_marker::file_for(&sessions, std::process::id()));
     }
+}
+
+/// What a Status line says of the takes an open placed.
+pub(crate) fn recovered_recordings(placed: &[String]) -> String {
+    format!(
+        "{} recording(s) that were not placed: {}",
+        placed.len(),
+        placed.join(", ")
+    )
 }
 
 /// The name a Status line gives a project folder: a hidden one is "Unsaved <date time>".
@@ -209,15 +204,8 @@ impl SlimphonicApp {
             .collect();
         loose.sort();
         for path in loose {
-            // A running take's own file, one the marker lists, or one a clip already names.
-            let writing = self
-                .save
-                .marker
-                .takes
-                .iter()
-                .any(|t| t.entry.path == path && !t.placed);
-            if writing
-                || entries.iter().any(|e| e.path == path)
+            // One the marker lists, or one a clip already names.
+            if entries.iter().any(|e| e.path == path)
                 || self.existing_sample_clip_id(&path).is_some()
             {
                 continue;
@@ -282,24 +270,16 @@ impl SlimphonicApp {
                     .iter()
                     .any(|t| t.sample_instances.iter().any(|i| i.id == id))
             });
-            let file = if file.starts_with(&samples) {
+            if file.starts_with(&samples) {
                 // An interrupted move may have left its source behind.
                 let _ = std::fs::remove_file(&entry.path);
-                file
-            } else if held {
-                continue;
-            } else {
-                // Still in this machine's folder: it goes into the song like a finished take,
-                // tracked first so the marker names its final path before the move.
-                self.save.marker.takes.push(TrackedTake {
-                    entry: entry.clone(),
-                    placed: false,
-                });
-                self.bring_take_into_song(&file)
-            };
+            }
             if held {
                 continue;
             }
+            // A take still in this machine's folder stays there: moving it into a package's
+            // working folder would lose it when the user leaves without saving. The next
+            // Save brings it into `samples/`.
             entry.final_path = file.starts_with(&samples).then(|| file.clone());
             let Ok(sample_id) = self.find_or_create_sample_clip(&file) else {
                 continue;
@@ -418,10 +398,10 @@ impl SlimphonicApp {
         }
         let from = at.as_ref().map_or(String::new(), |t| format!(" from {t}"));
         let (takes, left) = self.adopt_loose_takes(std::mem::take(&mut marker.takes));
-        let mut takes = match takes.len() {
-            0 => String::new(),
-            1 => format!("; recovered take {}", takes[0]),
-            n => format!("; {n} takes placed ({})", takes.join(", ")),
+        let mut takes = if takes.is_empty() {
+            String::new()
+        } else {
+            format!("; recovered {}", recovered_recordings(&takes))
         };
         if !left.is_empty() {
             takes.push_str(&format!("; left alone: {}", left.join(", ")));

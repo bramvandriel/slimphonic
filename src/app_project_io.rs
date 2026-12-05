@@ -1177,9 +1177,8 @@ impl SlimphonicApp {
                 let (placed, _) = self.adopt_loose_takes(Vec::new());
                 if !placed.is_empty() {
                     self.status.warn(format!(
-                        "Recovered {} recording(s) that were not placed: {}",
-                        placed.len(),
-                        placed.join(", ")
+                        "Recovered {}",
+                        crate::app_session_marker::recovered_recordings(&placed)
                     ));
                 }
             }
