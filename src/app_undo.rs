@@ -444,6 +444,25 @@ impl AppSnapshot {
         }
     }
 
+    /// Names the copy of every file in `moved` (`(original, copy)`) where the original is named.
+    fn repoint_files(&mut self, moved: &[(PathBuf, PathBuf)]) {
+        let repoint = |path: &mut PathBuf| {
+            if let Some((_, copy)) = moved.iter().find(|(original, _)| original == path) {
+                path.clone_from(copy);
+            }
+        };
+        self.sample_library
+            .iter_mut()
+            .for_each(|c| repoint(&mut c.path));
+        for track in &mut self.tracks {
+            if let SlotSnap::Plugin { sample_path, .. } | SlotSnap::Missing { sample_path, .. } =
+                &mut track.slot
+            {
+                sample_path.iter_mut().for_each(repoint);
+            }
+        }
+    }
+
     /// Removes the library clip `clip` and every placement of it.
     fn forget_clip(&mut self, clip: ClipRef) {
         match clip {
@@ -1035,6 +1054,18 @@ impl SlimphonicApp {
             .chain(self.undo.redo_stack.iter_mut())
         {
             snapshot.forget_clip(clip);
+        }
+    }
+
+    /// A save copied files into the song: every undo and redo step names the copies.
+    pub(crate) fn repoint_undo_files(&mut self, moved: &[(PathBuf, PathBuf)]) {
+        for snapshot in self
+            .undo
+            .undo_stack
+            .iter_mut()
+            .chain(self.undo.redo_stack.iter_mut())
+        {
+            snapshot.repoint_files(moved);
         }
     }
 

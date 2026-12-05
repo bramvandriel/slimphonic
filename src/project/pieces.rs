@@ -466,21 +466,6 @@ fn machine_folder_in(root: &Path, dir: &Path, project_id: u64) -> PathBuf {
         .join(&key[..16])
 }
 
-/// Whether `path` is a take file still in a machine folder's `takes/` (a move into `samples/`
-/// that failed leaves a clip pointing there).
-pub fn is_machine_take(path: &Path) -> bool {
-    let root = crate::settings::state_dir().map(|dir| dir.join("projects"));
-    let temp = std::env::temp_dir()
-        .join("slimphonic-state")
-        .join("projects");
-    path.parent()
-        .is_some_and(|takes| takes.file_name().is_some_and(|n| n == "takes"))
-        && [root, Some(temp)]
-            .into_iter()
-            .flatten()
-            .any(|projects| path.starts_with(projects))
-}
-
 /// Whether `path` sits directly in the `takes/` of the machine folder of the song in `dir`.
 pub fn is_takes_file_of(path: &Path, dir: &Path, project_id: u64) -> bool {
     path.parent()

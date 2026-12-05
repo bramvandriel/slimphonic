@@ -1354,8 +1354,6 @@ impl SlimphonicApp {
                 );
                 self.track_take_in_marker(crate::app_state::TakeEntry {
                     path,
-                    final_path: None,
-                    instance_id: None,
                     track_id,
                     start_beat: self.playhead_beats,
                     sample_rate,
@@ -1677,15 +1675,6 @@ impl SlimphonicApp {
             self.drop_take_from_marker(&path);
             return;
         }
-        // The finished file moves into `samples/` under its content name (the writer's own name
-        // was temporary): hashed where it is, the final path written into the marker, then the
-        // move. A crash between any two steps finds the take in the machine folder or at its
-        // final path.
-        let named = self.bring_take_into_song(&path);
-        // Whatever follows, the model (or the user's library) holds the take from here on.
-        self.mark_take_placed(&path);
-        let take_file = path;
-        let path = named;
         self.push_app_undo();
         // The writer already folded this file's overview live, block by
         // block, as it wrote -- register it with that overview directly
@@ -1704,16 +1693,14 @@ impl SlimphonicApp {
         let Some(track_idx) = track_idx else {
             return;
         };
-        if let Some(instance_id) = self.place_take_clip(
+        self.place_take_clip(
             track_idx,
             sample_id,
             take.start_beat,
             take.sample_rate,
             take.trim_frames,
             frames,
-        ) {
-            self.name_take_instance_in_marker(&take_file, instance_id);
-        }
+        );
         if error.is_none() {
             let lost = if take.lost_frames_reported > 0 {
                 format!(
@@ -1736,40 +1723,6 @@ impl SlimphonicApp {
             ));
             self.offer_session_tempo(take.session_bpm_at_start);
         }
-    }
-
-    /// The take's file in the song's `samples/`, or the machine-folder file with a warning when
-    /// the move fails (the clip then points there; the next save brings it in). Shared by a
-    /// finishing take and the recovery of a crashed one.
-    pub(crate) fn bring_take_into_song(&mut self, path: &std::path::Path) -> std::path::PathBuf {
-        self.name_finished_take(path).unwrap_or_else(|e| {
-            self.status
-                .warn(format!("Recording kept as {}: {e}", path.display()));
-            path.to_path_buf()
-        })
-    }
-
-    /// Moves a finished take from this machine's folder into the song's `samples/` under its
-    /// content name (a rename, or a copy and delete across file systems). The marker names the
-    /// final path before the file moves.
-    fn name_finished_take(
-        &mut self,
-        path: &std::path::Path,
-    ) -> std::io::Result<std::path::PathBuf> {
-        let samples = crate::project::samples_dir(self.save.home.dir());
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        let plan = crate::project::plan_sample(&samples, &stem, path)?;
-        self.name_take_final_path_in_marker(path, &plan.path);
-        crate::project::store_sample(
-            &samples,
-            &stem,
-            path,
-            crate::project::Place::Move,
-            // Synced: across two disks the move is a copy, and a power cut must not leave an
-            // empty take where the source was.
-            crate::platform::fs::Durability::Synced,
-        )
-        .map(|done| done.path)
     }
 
     /// A take recorded at a session tempo other than the project's says so on the Status bar
@@ -1803,7 +1756,7 @@ impl SlimphonicApp {
         sample_rate: u32,
         trim_frames: u64,
         frames: u64,
-    ) -> Option<u64> {
+    ) {
         let trim = trim_frames.min(frames);
         // Project time: a take recorded under the phase lock's trim is stretched to it.
         let map = self.untrimmed_played_map();
@@ -1812,10 +1765,11 @@ impl SlimphonicApp {
         };
         let trim_beats = to_beats(trim);
         let length_beats = to_beats(frames - trim).max(0.01);
-        let id = new_id();
-        let track = self.tracks.get_mut(track_idx)?;
+        let Some(track) = self.tracks.get_mut(track_idx) else {
+            return;
+        };
         track.sample_instances.push(SampleClipInstance {
-            id,
+            id: new_id(),
             sample_id,
             placement: crate::clip_placement::Placement {
                 start_beat,
@@ -1827,7 +1781,6 @@ impl SlimphonicApp {
             gain_db: 0.0,
             stretch: Default::default(),
         });
-        Some(id)
     }
 
     /// Drops placed takes whose `fsync` is done, reporting one that failed.
@@ -2498,10 +2451,12 @@ pub(crate) mod take_tests {
     }
 
     #[test]
-    fn a_finished_take_leaves_the_marker_after_the_next_write() {
+    fn a_write_drops_the_marker_entries_of_takes_that_no_longer_run() {
         crate::settings::with_temp_config_home(|| {
             let (mut app, idx) = app_with_armed_track("marker_finished");
             record_a_short_take(&mut app, idx);
+            app.save_project(crate::app_state::SaveTier::Model).unwrap();
+            assert_eq!(marker_take_paths().len(), 1, "a running take stays listed");
             app.playing = false;
             update_until_no_take(&mut app);
             assert_eq!(marker_take_paths().len(), 1, "still listed until a write");
@@ -2527,7 +2482,7 @@ pub(crate) mod take_tests {
     }
 
     #[test]
-    fn a_crash_right_after_a_take_finishes_recovers_it_under_its_content_name() {
+    fn a_crash_right_after_a_take_finishes_recovers_it_once_where_it_lies() {
         crate::settings::with_temp_config_home(|| {
             let song = test_tmp::TestDir::new("take-crash-after-finish");
             let (mut app, idx) = app_with_armed_track("marker_renamed");
@@ -2539,7 +2494,10 @@ pub(crate) mod take_tests {
             app.takes.finish_takes_for_exit();
             let named = app.sample_library[0].path.clone();
             let audio = std::fs::read(&named).unwrap();
-            assert_ne!(named, temporary);
+            assert_eq!(
+                named, temporary,
+                "the clip names the file where it was written"
+            );
             // What a crash now leaves: the marker on disk, the project not saved since.
             assert_eq!(marker_take_paths(), vec![temporary]);
             crash(&mut app);
@@ -2614,37 +2572,6 @@ pub(crate) mod take_tests {
             app.takes.active_takes.clear();
             app.remove_session_marker();
             app.discard_unsaved_home();
-        });
-    }
-
-    #[test]
-    fn a_take_whose_move_failed_is_brought_in_by_the_next_save() {
-        crate::settings::with_temp_config_home(|| {
-            let song = test_tmp::TestDir::new("take-move-failed");
-            let (mut app, idx) = app_with_armed_track("move_failed");
-            app.save_project_as(song.to_path_buf(), None).unwrap();
-            // A file where `samples/` should be: the move cannot create its folder.
-            std::fs::remove_dir_all(song.join("samples")).ok();
-            std::fs::write(song.join("samples"), b"in the way").unwrap();
-            record_a_short_take(&mut app, idx);
-            app.playing = false;
-            update_until_no_take(&mut app);
-            app.takes.finish_takes_for_exit();
-            let stuck = app.sample_library[0].path.clone();
-            assert!(crate::project::pieces::is_machine_take(&stuck), "{stuck:?}");
-            assert!(stuck.is_file());
-
-            std::fs::remove_file(song.join("samples")).unwrap();
-            app.save_project(crate::app_state::SaveTier::Manual)
-                .unwrap();
-            let brought = &app.sample_library[0].path;
-            assert_eq!(brought.parent(), Some(song.join("samples").as_path()));
-            assert!(brought.is_file(), "brought in");
-            assert!(
-                !stuck.exists(),
-                "the song's own take moves, nothing stays in takes/"
-            );
-            app.remove_session_marker();
         });
     }
 
@@ -3133,52 +3060,32 @@ pub(crate) mod take_tests {
         );
     }
 
-    /// The writer's own name is temporary: the placed clip's file is named by what it holds.
     #[test]
-    fn a_finished_take_lands_in_samples_under_its_content_name() {
+    fn a_finished_take_stays_in_the_machine_folder_and_plays() {
         crate::settings::with_temp_config_home(|| {
-            let (mut app, idx) = app_with_armed_track("content_name");
-            let capture = FakeCapture::new();
-            app.tracks[idx].track.set_input(Some(capture.clone()));
-            app.playing = true;
-            app.update_recording();
-            capture.take.push(&[0.25; 960]);
-            let writer = app
-                .takes
-                .active_takes
-                .values()
-                .next()
-                .unwrap()
-                .writer
-                .clone();
-            let temporary = writer.path().to_path_buf();
-            assert!(wait_for(|| writer.frames_written() == 960));
+            let song = test_tmp::TestDir::new("take-stays");
+            let (mut app, idx) = app_with_armed_track("stays");
+            app.save_project_as(song.to_path_buf(), None).unwrap();
+            let temporary = record_a_short_take(&mut app, idx);
             app.playing = false;
             update_until_no_take(&mut app);
             app.takes.finish_takes_for_exit();
 
-            let path = app.sample_library[0].path.clone();
-            let stem = temporary
-                .file_stem()
+            let clip = &app.sample_library[0];
+            assert_eq!(clip.path, temporary, "the clip names the file as written");
+            assert!(temporary.starts_with(
+                crate::project::pieces::machine_folder(&song, app.save.project_id).unwrap()
+            ));
+            assert_eq!(app.tracks[idx].sample_instances.len(), 1);
+            let frames = crate::audio::AudioFileDecoder::open(&clip.path)
                 .unwrap()
-                .to_string_lossy()
-                .into_owned();
-            assert_ne!(path, temporary);
-            assert!(!temporary.exists(), "the temporary name is gone");
-            assert_eq!(
-                path.parent(),
-                Some(crate::project::samples_dir(app.save.home.dir()).as_path())
-            );
-            let hash8 = &crate::project::pieces::sha256_hex(&std::fs::read(&path).unwrap())[..8];
-            assert_eq!(
-                path.file_name().unwrap().to_string_lossy(),
-                format!("{}-{hash8}.wav", crate::names::file_stem(&stem))
-            );
-            assert_eq!(app.sample_library[0].name, crate::names::file_stem(&stem));
-            let _ = std::fs::remove_file(&path);
-
+                .frame_count();
+            assert_eq!(frames, Some(960), "it plays");
+            assert!(!song
+                .join("samples")
+                .join(temporary.file_name().unwrap())
+                .exists());
             app.remove_session_marker();
-            app.discard_unsaved_home();
         });
     }
 
@@ -3223,8 +3130,10 @@ pub(crate) mod take_tests {
             app.playing = false;
             update_until_no_take(&mut app);
             app.takes.finish_takes_for_exit();
-            assert!(!temporary.exists(), "moved out when finished");
-            assert!(app.sample_library[0].path.starts_with(song.join("samples")));
+            assert_eq!(
+                app.sample_library[0].path, temporary,
+                "it stays until a Save"
+            );
             app.remove_session_marker();
         });
     }
@@ -3244,8 +3153,84 @@ pub(crate) mod take_tests {
             let kept = app.sample_library[0].path.clone();
             assert_eq!(kept.parent(), Some(song.join("samples").as_path()));
             assert_eq!(std::fs::read(&kept).unwrap(), bytes);
-            assert_eq!(kept.file_name(), hidden.file_name(), "the content name");
             assert_eq!(app.tracks[idx].sample_instances.len(), 1);
+            app.remove_session_marker();
+        });
+    }
+
+    /// Records a short take on `idx` and lets it finish; returns its file in the machine folder.
+    fn finished_take(app: &mut SlimphonicApp, idx: usize) -> std::path::PathBuf {
+        let temporary = record_a_short_take(app, idx);
+        app.playing = false;
+        update_until_no_take(app);
+        app.takes.finish_takes_for_exit();
+        temporary
+    }
+
+    #[test]
+    fn save_brings_a_take_into_samples_and_deletes_the_temp_file() {
+        crate::settings::with_temp_config_home(|| {
+            let song = test_tmp::TestDir::new("take-save-brings");
+            let (mut app, idx) = app_with_armed_track("save_brings");
+            app.save_project_as(song.to_path_buf(), None).unwrap();
+            let temporary = finished_take(&mut app, idx);
+            let bytes = std::fs::read(&temporary).unwrap();
+
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .unwrap();
+            let kept = app.sample_library[0].path.clone();
+            assert_eq!(kept.parent(), Some(song.join("samples").as_path()));
+            assert_eq!(std::fs::read(&kept).unwrap(), bytes);
+            assert!(!temporary.exists(), "the temp file is cleaned up");
+            assert!(marker_take_paths().is_empty());
+            app.remove_session_marker();
+        });
+    }
+
+    #[test]
+    fn undo_after_save_still_plays_the_take() {
+        crate::settings::with_temp_config_home(|| {
+            let song = test_tmp::TestDir::new("take-save-undo");
+            let (mut app, idx) = app_with_armed_track("save_undo");
+            app.save_project_as(song.to_path_buf(), None).unwrap();
+            let temporary = finished_take(&mut app, idx);
+            // A step whose snapshot holds the take's clip.
+            app.push_app_undo();
+            app.add_track(crate::InstrumentKind::Bus);
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .unwrap();
+            assert!(!temporary.exists());
+
+            app.undo();
+            let clip = &app.sample_library[0];
+            assert!(
+                clip.path.starts_with(song.join("samples")),
+                "{:?}",
+                clip.path
+            );
+            let frames = crate::audio::AudioFileDecoder::open(&clip.path)
+                .unwrap()
+                .frame_count();
+            assert_eq!(frames, Some(960));
+            app.remove_session_marker();
+        });
+    }
+
+    #[test]
+    fn a_packages_dont_save_leaves_a_take_finished_since_the_last_save_on_disk() {
+        crate::settings::with_temp_config_home(|| {
+            let place = test_tmp::TestDir::new("take-package-dont-save");
+            let (mut app, idx) = app_with_armed_track("package_dont_save");
+            app.save_project_as_package(place.join("Song.slimphonic"), None)
+                .unwrap();
+            let working = app.save.home.dir().to_path_buf();
+            let temporary = finished_take(&mut app, idx);
+            app.save_project(crate::app_state::SaveTier::Full).unwrap();
+
+            app.answer_quit_question(&egui::Context::default(), 1);
+            app.release_working_folder();
+            assert!(!working.exists(), "Don't save removes the working folder");
+            assert!(temporary.is_file(), "the take was never in it");
             app.remove_session_marker();
         });
     }

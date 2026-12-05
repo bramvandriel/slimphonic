@@ -42,6 +42,9 @@ enum Mode {
 pub(crate) struct Gather {
     pub(crate) all: bool,
     pub(crate) owned: Vec<PathBuf>,
+    /// Every file this save copied in, and its copy, whoever asked (a clip, an instrument, a
+    /// plugin state): the save deletes a machine take's original only when all of it worked.
+    pub(crate) copied: Rc<RefCell<Vec<(PathBuf, PathBuf)>>>,
 }
 
 impl Gather {
@@ -49,8 +52,19 @@ impl Gather {
     pub(crate) fn everything() -> Self {
         Gather {
             all: true,
-            owned: Vec::new(),
+            ..Default::default()
         }
+    }
+
+    pub(crate) fn note_copy(&self, from: &Path, to: &Path) {
+        self.copied
+            .borrow_mut()
+            .push((from.to_path_buf(), to.to_path_buf()));
+    }
+
+    /// The files copied in so far, as `(original, copy)`.
+    pub(crate) fn copied(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.copied.borrow().clone()
     }
 
     /// Whether a save copies `path` in.
@@ -269,6 +283,7 @@ impl ProjectFiles {
                         counts.read += done.read;
                     }
                     self.copied.set(counts);
+                    self.gather.note_copy(path, &done.path);
                     done.path
                 }
                 Err(e) => {
@@ -357,6 +372,26 @@ mod tests {
     /// A file a plugin names that exists but cannot be copied in is a failure the save
     /// reports, so a Save As does not delete the folder the file is still only in.
     #[test]
+    fn a_state_naming_a_file_in_an_owned_folder_is_copied_and_noted_for_the_save() {
+        let (takes, project) = (temp_dir("noted_takes"), temp_dir("noted_proj"));
+        let take = takes.join("take.wav");
+        std::fs::write(&take, b"take").unwrap();
+        let gather = Gather {
+            owned: vec![takes.clone()],
+            ..Default::default()
+        };
+        let save = ProjectFiles::saving(&project, FileCopies::new(), gather.clone());
+        let mapped = save.run(|| abstract_path(&take.to_string_lossy()));
+        assert!(mapped.is_some_and(|m| m.starts_with("samples/")));
+        let copied = gather.copied();
+        assert_eq!(copied.len(), 1);
+        assert_eq!(copied[0].0, take);
+        assert!(copied[0].1.starts_with(&project));
+        let _ = std::fs::remove_dir_all(&takes);
+        let _ = std::fs::remove_dir_all(&project);
+    }
+
+    #[test]
     fn a_plugin_sample_that_cannot_be_copied_fails_the_save_as_and_keeps_the_hidden_folder() {
         let (outside, project) = (temp_dir("fail_out"), temp_dir("fail_proj"));
         let kick = outside.join("kick.wav");
@@ -366,6 +401,7 @@ mod tests {
         let gather = Gather {
             all: true,
             owned: vec![outside.clone()],
+            ..Default::default()
         };
         let save = ProjectFiles::saving(&project, FileCopies::new(), gather);
         let mapped = save.run(|| abstract_path(&kick.to_string_lossy()));

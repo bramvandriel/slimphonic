@@ -784,7 +784,10 @@ fn collected<E: std::fmt::Display>(
     copy: Result<PathBuf, E>,
 ) -> Result<PathBuf, String> {
     match copy {
-        Ok(copied) => Ok(copied),
+        Ok(copied) => {
+            gather.note_copy(source, &copied);
+            Ok(copied)
+        }
         Err(e) if gather.owns(source) => Err(e.to_string()),
         Err(e) => {
             crate::plugin_files::warn(format!(
@@ -794,28 +797,6 @@ fn collected<E: std::fmt::Display>(
             Ok(source.to_path_buf())
         }
     }
-}
-
-/// Copies every file of a never-saved song's `samples/` and of its machine `takes/` into the
-/// new folder's `samples/` (a file the save already put there is reused by its content name).
-fn keep_unplaced_audio(old: &Path, old_id: u64, new: &Path) -> Result<(), String> {
-    let folders = [
-        project::samples_dir(old),
-        project::pieces::machine_folder_or_temp(old, old_id).join("takes"),
-    ];
-    for entry in folders
-        .iter()
-        .flat_map(std::fs::read_dir)
-        .flatten()
-        .flatten()
-    {
-        let path = entry.path();
-        if path.is_file() {
-            project::copy_into_samples(new, &path, Durability::Synced)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-        }
-    }
-    Ok(())
 }
 
 /// Copies the clips of the song folder `old` that the session does not hold (the load left them
@@ -939,17 +920,11 @@ impl SlimphonicApp {
             None => crate::app_state::ProjectHome::Saved(dir),
         };
         let previous = std::mem::replace(&mut self.save.home, home);
-        // Every audio file the hidden song holds is its own take or bake, also one whose clip
-        // was undone or deleted: it moves with the song first, and a failed copy fails the
-        // Save As before anything is deleted.
-        let kept = match &hidden {
-            Some(old) => keep_unplaced_audio(old, previous_id, self.save.home.dir()),
-            None => Ok(()),
-        };
-        let kept = kept.and_then(|()| match &leaving {
+        // A failed copy fails the Save As before anything is deleted.
+        let kept = match &leaving {
             Some(old) => carry_left_alone_clips(old, self.save.home.dir(), &self.loaded_clip_ids()),
             None => Ok(()),
-        });
+        };
         let result = kept.and_then(|()| {
             self.save_project_from(
                 SaveTier::Manual,
@@ -965,7 +940,6 @@ impl SlimphonicApp {
                 // Undo steps name files in the folder that goes now.
                 self.undo.undo_stack.clear();
                 self.undo.redo_stack.clear();
-                project::pieces::forget_machine(&old, previous_id);
                 let _ = std::fs::remove_dir_all(old);
             }
             (Ok(_), None) => self.remove_working_folder(old_working),
@@ -2608,18 +2582,26 @@ impl SlimphonicApp {
         let gather = if tier == SaveTier::Manual {
             crate::plugin_files::Gather {
                 all: self.save.samples == project::SamplesChoice::Collect,
-                // The machine folder of a never-saved song (frozen renders, takes) is deleted
-                // with its hidden folder; a saved song's survives the Save As.
-                owned: previous
-                    .map(|(dir, _)| dir.to_path_buf())
-                    .into_iter()
-                    .chain(
-                        previous
-                            .filter(|(dir, _)| crate::settings::is_unsaved_dir(dir))
-                            .map(|(dir, id)| project::pieces::machine_folder_or_temp(dir, id)),
-                    )
-                    .chain([self.online().project_staging.clone()])
-                    .collect(),
+                // This song's machine `takes/` (copied in, the originals deleted after the
+                // save), and what a Save As leaves: its home, and its machine `takes/` (a
+                // never-saved song's whole machine folder, frozen renders too).
+                owned: [
+                    project::pieces::machine_folder_or_temp(&dir, self.save.project_id)
+                        .join("takes"),
+                ]
+                .into_iter()
+                .chain(previous.map(|(old, _)| old.to_path_buf()))
+                .chain(previous.map(|(old, id)| {
+                    let machine = project::pieces::machine_folder_or_temp(old, id);
+                    if crate::settings::is_unsaved_dir(old) {
+                        machine
+                    } else {
+                        machine.join("takes")
+                    }
+                }))
+                .chain([self.online().project_staging.clone()])
+                .collect(),
+                ..Default::default()
             }
         } else {
             Default::default()
@@ -2629,7 +2611,7 @@ impl SlimphonicApp {
             std::mem::take(&mut self.plugin_file_copies),
             gather.clone(),
         );
-        let written = files.run(|| self.write_project(&dir, durability, tier, gather));
+        let written = files.run(|| self.write_project(&dir, durability, tier, gather.clone()));
         self.plugin_file_copies = files.copies();
         written?;
         if let Some(failure) = files.take_failure() {
@@ -2639,7 +2621,11 @@ impl SlimphonicApp {
             self.save.left_outside = self.samples_outside(&dir, files.named_files());
         }
         // This write holds every clip a finished take placed: the marker need not list them.
-        self.save.marker.drop_placed_takes();
+        let running = &self.takes.active_takes;
+        let still_recording = |take: &crate::app_state::TakeEntry| {
+            running.values().any(|a| a.writer.path() == take.path)
+        };
+        self.save.marker.takes.retain(still_recording);
         self.sync_session_marker();
         self.version_after_write(tier);
         if tier == SaveTier::Manual {
@@ -2648,6 +2634,7 @@ impl SlimphonicApp {
         let mut warnings = files.take_warnings();
         if tier == SaveTier::Manual {
             self.pack_working_folder(&mut warnings)?;
+            self.retire_copied_takes(&dir, gather.copied());
         }
         let took = started.elapsed();
         if took > crate::app_state::SLOW_SAVE {
@@ -2772,31 +2759,6 @@ impl SlimphonicApp {
         // Library entries live once project-wide, so copy each once.
         let staging = self.online().project_staging.clone();
         for clip in self.sample_library.iter_mut() {
-            // A finished take whose move into `samples/` failed still sits in the machine
-            // folder: the song takes it in now.
-            if project::pieces::is_machine_take(&clip.path) && clip.path.is_file() {
-                // The song's own take moves in (nothing else names it, and a copy would leave
-                // it in `takes/` for good); another song's stays for that song.
-                let own = project::pieces::is_takes_file_of(&clip.path, dir, self.save.project_id);
-                let stem = clip.path.file_stem().unwrap_or_default().to_string_lossy();
-                let place = if own {
-                    project::Place::Move
-                } else {
-                    project::Place::Copy
-                };
-                let stored = project::store_sample(
-                    &project::samples_dir(dir),
-                    &stem,
-                    &clip.path,
-                    place,
-                    Durability::Synced,
-                )
-                .map(|stored| stored.path);
-                // Always a hard error, even for another song's take: the machine folder is
-                // not the user's and can be deleted after this save, so a warning would lose it.
-                clip.path = stored.map_err(|e| e.to_string())?;
-                continue;
-            }
             // A sound downloaded for the project is filed under the name the user gave it
             // in the Project list, not the site's (Bram, 2026-10-30). Copied, not moved:
             // an undo step from before the save still names the staged file.
@@ -2825,6 +2787,21 @@ impl SlimphonicApp {
             }
         }
         Ok(())
+    }
+
+    /// After a Manual save that succeeded (written, and packed for a package): deletes the
+    /// originals of this song's machine takes the save copied into `samples/`, and points the
+    /// undo and redo snapshots at the copies, so an Undo still plays. A Save As leaves the
+    /// originals to the song it left. The one place a save deletes a take file.
+    fn retire_copied_takes(&mut self, dir: &Path, copied: Vec<(PathBuf, PathBuf)>) {
+        let taken: Vec<_> = copied
+            .into_iter()
+            .filter(|(from, _)| project::pieces::is_takes_file_of(from, dir, self.save.project_id))
+            .collect();
+        for (from, _) in &taken {
+            let _ = std::fs::remove_file(from);
+        }
+        self.repoint_undo_files(&taken);
     }
 
     fn write_project_with(&mut self, dir: &Path, w: &SaveWriter) -> Result<(), String> {

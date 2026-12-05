@@ -1216,18 +1216,13 @@ fn a_failed_save_as_package_leaves_the_session_marker_as_it_was() {
         let mut app = unsaved_song();
         // The song has a take the marker lists, and the marker is on disk.
         app.save_project(SaveTier::Full).expect("an autosave");
-        app.save.marker.takes.push(crate::app_state::TrackedTake {
-            entry: crate::app_state::TakeEntry {
-                path: PathBuf::from("/nonexistent/take.wav"),
-                final_path: None,
-                instance_id: Some(7),
-                track_id: 1,
-                start_beat: 0.0,
-                sample_rate: 44100,
-                trim_frames: 0,
-            },
-            // In the model, not yet on disk: a successful save would drop it from the marker.
-            placed: true,
+        // Not running: a successful save would drop it from the marker.
+        app.save.marker.takes.push(crate::app_state::TakeEntry {
+            path: PathBuf::from("/nonexistent/take.wav"),
+            track_id: 1,
+            start_beat: 0.0,
+            sample_rate: 44100,
+            trim_frames: 0,
         });
         app.sync_session_marker();
         let sessions = crate::settings::sessions_dir().unwrap();
@@ -1257,6 +1252,55 @@ fn failed_save(app: &mut SlimphonicApp, place: &Place) -> Option<String> {
     let refused = app.save_project(SaveTier::Manual);
     std::fs::set_permissions(place.0.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     refused.err()
+}
+
+/// A take in the machine `takes/` of the open song, named by a clip on its Sample track.
+fn song_with_a_take(app: &mut SlimphonicApp) -> PathBuf {
+    let takes = pieces::machine_folder(app.save.home.dir(), app.save.project_id)
+        .unwrap()
+        .join("takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    let take = takes.join("Take 2.wav");
+    write_test_wav(&take, 44100, 3000);
+    app.create_sample_instance(1, &take, 4.0);
+    take
+}
+
+#[test]
+fn a_failed_save_or_pack_deletes_no_take() {
+    crate::settings::with_temp_config_home(|| {
+        // The pack fails: the folder beside the package is read-only.
+        let place = Place::new("failed_pack_keeps_take");
+        let mut app = unsaved_song();
+        app.save_project_as_package(place.package("Song"), None)
+            .expect("save");
+        let take = song_with_a_take(&mut app);
+        if failed_save(&mut app, &place).is_none() {
+            return;
+        }
+        assert!(take.is_file(), "a failed pack deletes no take");
+
+        // The song's write fails: a second take, copied after the first, cannot be read.
+        let place = Place::new("failed_write_keeps_take");
+        let mut app = unsaved_song();
+        app.save_project_as_package(place.package("Song"), None)
+            .expect("save");
+        let take = song_with_a_take(&mut app);
+        let unreadable = take.with_file_name("Take 3.wav");
+        write_test_wav(&unreadable, 44100, 3000);
+        app.create_sample_instance(1, &unreadable, 8.0);
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&unreadable).is_ok() {
+            return;
+        }
+        let saved = app.save_project(SaveTier::Manual);
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(saved.is_err());
+        assert!(
+            take.is_file() && unreadable.is_file(),
+            "a failed save deletes no take"
+        );
+    });
 }
 
 #[test]

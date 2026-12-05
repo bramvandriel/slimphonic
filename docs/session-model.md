@@ -2129,7 +2129,7 @@ A never-saved project has a hidden folder, `settings::unsaved_root()/<yyyymmdd-h
 (`dirs::state_dir`, `slimphonic/unsaved`): chosen at start and by New, created by the first
 write into it (finished takes and bakes in `samples/`, the autosave), so a
 blank app leaves nothing. `ProjectHome::saved()` is the user's folder (a package's working
-folder counts; Export, Samples tab, Open/Save As start), `dir()` any. Save As moves everything in (every audio file of the hidden `samples/` and machine `takes/`, also a take whose clip was undone or deleted: `keep_unplaced_audio`, a failed copy fails the Save As) except the versions made in the hidden folder (they go with it: the
+folder counts; Export, Samples tab, Open/Save As start), `dir()` any. Save As moves in what the song uses (`gather_media`: a take its clip or instrument names is copied from the machine `takes/`, a failed copy fails the Save As; a take no clip names stays in the hidden song's machine folder, which `forget_machine` no longer deletes, and `prune_old_machine_folders` keeps it while its `takes/` holds any file) except the versions made in the hidden folder (they go with it: the
 new song's Revert list starts empty) and deletes the hidden folder; Quit, New's and Open's Close on a never-saved project delete it
 (`discard_unsaved_home`). A crash or a kill leaves it: Open Recent lists every such
 folder holding a `project.json` as "Unsaved <date time>" after the saved ones (never
@@ -2241,15 +2241,17 @@ and the user starts the app again.
 
 The marker lists the running takes (`TakeEntry`: file path, track id, start beat, sample rate,
 skipped frames), added by `start_take` the moment the writer exists and refreshed once the take's
-start is resolved. `complete_take` places the clip and marks the entry finished; the first write
-of any tier after that drops it, so the model and the marker never both describe the clip.
+start is resolved. `complete_take` places the clip on the file where it was written (the machine
+`takes/`, nothing moves at finish); the first write of any tier after that drops every entry whose
+take no longer runs, so the model and the marker never both describe the clip. An entry has one
+state: no final path, no placement id.
 Recovery (`adopt_loose_takes`) places each entry whose file exists and which no sample clip of the loaded project
 references, through `place_take_clip` (the one placement path `complete_take` uses), on its
 track if it still takes sample clips, else on a new Recording track named after the file; the
 Status line names the takes. The same function runs after every open of a song (`open_project_in`)
 with no marker entries: a file in the song's machine `takes/` that no clip names
 (a marker dropped by the loop guard, an older crash, a failed reopen, a lost marker) is adopted at beat 0 on a new
-Recording track named after it, with one Status line "Recovered N recording(s) that were not placed" (one formatter, `recovered_recordings`, for the open and the crash reopen). A marker's entry and a scanned file follow one rule: the clip names the file where it lies in `takes/`, nothing is moved on open (a move into a package's working folder would be deleted by Close with "Don't save"), so a dropped session leaves the file for the next open to adopt again. Only the user's Save moves it into `samples/` (`gather_media`: a move for the song's own take, a copy for another song's; an autosave gathers nothing). It marks the
+Recording track named after it, with one Status line "Recovered N recording(s) that were not placed" (one formatter, `recovered_recordings`, for the open and the crash reopen). A marker's entry and a scanned file follow one rule: the clip names the file where it lies in `takes/`, nothing is moved on open (a move into a package's working folder would be deleted by Close with "Don't save"), so a dropped session leaves the file for the next open to adopt again. Only the user's Save brings it into `samples/` (`gather_media`: a content-named copy, every user of the path repointed, this song's and the leaving song's machine `takes/` are in `Gather.owned` so a failed copy fails the save; after the whole save, and the pack for a package, `retire_copied_takes` deletes this song's copied originals and repoints the undo and redo snapshots, the one place a save deletes a take file; a Save As deletes none; an autosave gathers nothing). It marks the
 song changed and is no undo step (undoing it would orphan the file again). A zero-frame file with audio behind it is left as found. The take writer rewrites the WAV header every few seconds; recovery
 first runs `wav_writer::repair_header` on the file, so a crashed take comes back at all the audio on disk.
 
@@ -2322,7 +2324,7 @@ file name without `.slimphonic`, never the working folder's.
 |---|---|---|
 | Pieces (`song.json`, `master/`, `tracks/`, `clips/`), `samples/` | the project folder | the working folder, and in the package zip |
 | `package.json` `{ "save_serial": n }` | none | the working folder and the package's first entry; `n` counts the package's Saves |
-| Versions (`versions/`), `frozen/` audio | `versions/` in the folder; frozen audio and takes in the machine folder | `versions/` in the working folder (never packed); frozen audio, and a take while it records, in the machine folder keyed by the package (`pieces::package_of_working`, `machine_folder_in`), so deleting the working folder loses neither of those; a FINISHED take is in the working folder's `samples/` (`name_finished_take`) and goes with the folder on Don't save |
+| Versions (`versions/`), `frozen/` audio | `versions/` in the folder; frozen audio and takes in the machine folder | `versions/` in the working folder (never packed); frozen audio, and a take while it records, in the machine folder keyed by the package (`pieces::package_of_working`, `machine_folder_in`), so deleting the working folder loses neither of those; a take, finished or not, stays in the machine folder's `takes/` until a Save copies it into the working folder's `samples/`, so Don't save keeps a take finished since the last save |
 | The session marker's `package` field | none | the package path |
 
 What a pack holds is `pieces::song_files(working, warnings)` plus `package.json`: the piece

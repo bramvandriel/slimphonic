@@ -18,14 +18,8 @@ pub(crate) enum Stage {
 /// clip needs (the inputs of `place_take_clip`; the length comes from the file itself).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TakeEntry {
-    /// The take's file in this machine's folder, while it records.
+    /// The take's file in this machine's folder: it stays there until a Save copies it in.
     pub(crate) path: PathBuf,
-    /// Where it goes in the song's `samples/`, written before the move so a crash finds the
-    /// take in exactly one of these two places.
-    pub(crate) final_path: Option<PathBuf>,
-    /// The placement the take made, once it exists: recovery places a take only when the
-    /// reopened project holds no such placement on the track.
-    pub(crate) instance_id: Option<u64>,
     pub(crate) track_id: u64,
     pub(crate) start_beat: f32,
     pub(crate) sample_rate: u32,
@@ -133,22 +127,9 @@ pub(crate) struct SessionMarkerState {
     pub(crate) reopening_from: Option<PathBuf>,
     /// "recovered 14:03" and the `ui_time` it is shown until (or the first Manual save).
     pub(crate) title_suffix: Option<(String, f64)>,
-    /// The takes the marker lists; `placed` once the model holds their clip, after which the
-    /// next write of the project drops them.
-    pub(crate) takes: Vec<TrackedTake>,
+    /// The takes the marker lists: the ones still recording, and the finished ones until the
+    /// next write of the project, which holds their clips.
+    pub(crate) takes: Vec<TakeEntry>,
     /// The takes the marker file on disk lists.
     pub(crate) written_takes: Vec<TakeEntry>,
-}
-
-#[derive(Clone)]
-pub(crate) struct TrackedTake {
-    pub(crate) entry: TakeEntry,
-    pub(crate) placed: bool,
-}
-
-impl SessionMarkerState {
-    /// The project on disk now holds every placed take's clip: they leave the marker.
-    pub(crate) fn drop_placed_takes(&mut self) {
-        self.takes.retain(|t| !t.placed);
-    }
 }

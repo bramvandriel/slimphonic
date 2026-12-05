@@ -264,31 +264,16 @@ fn a_clean_quit_removes_the_marker() {
     });
 }
 
-/// A project with one Recording track and a marker of a dead process naming a take for it: in
-/// the machine folder, or (`held_by_the_model`) already moved into `samples/` and placed.
-/// Returns the track's id and the project folder.
-fn crashed_with_a_take(rig: &Rig, held_by_the_model: bool) -> (u64, PathBuf) {
-    let held = std::cell::Cell::new(None);
-    let named = |project: &Path| project.join("samples").join("take-00000000.wav");
+/// A project with one Recording track and a marker of a dead process naming a take for it, in
+/// the machine folder. Returns the track's id and the project folder.
+fn crashed_with_a_take(rig: &Rig) -> (u64, PathBuf) {
     crashed_with_entry(
         rig,
-        |app, idx, project| {
-            if held_by_the_model {
-                std::fs::create_dir_all(project.join("samples")).unwrap();
-                write_wav(&named(project), 44100);
-                app.create_sample_instance(idx, &named(project), 3.0);
-                held.set(Some(app.tracks[idx].sample_instances[0].id));
-            }
-        },
-        |track_id, machine, project| {
+        |_, _, _| {},
+        |track_id, machine, _| {
             let wav = machine.join("take.wav");
-            if held_by_the_model {
-                let mut entry = take_entry(track_id, wav, Some(named(project)));
-                entry.instance_id = held.get();
-                return entry;
-            }
             write_wav(&wav, 44100);
-            take_entry(track_id, wav, None)
+            take_entry(track_id, wav)
         },
     )
 }
@@ -297,7 +282,7 @@ fn crashed_with_a_take(rig: &Rig, held_by_the_model: bool) -> (u64, PathBuf) {
 fn recovery_places_a_take_the_model_does_not_have() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("take_placed");
-        let (track_id, project) = crashed_with_a_take(&rig, false);
+        let (track_id, project) = crashed_with_a_take(&rig);
         let app = new_app();
         let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
         assert_eq!(track.sample_instances.len(), 1);
@@ -310,10 +295,28 @@ fn recovery_places_a_take_the_model_does_not_have() {
 }
 
 #[test]
-fn recovery_skips_a_take_the_model_already_holds() {
+fn recovery_skips_a_take_a_clip_of_the_project_already_names() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("take_held");
-        let (track_id, _) = crashed_with_a_take(&rig, true);
+        let mut app = new_app();
+        let idx = app.add_track(crate::InstrumentKind::Recording);
+        let track_id = app.tracks[idx].id;
+        let project = rig.0.join("project");
+        app.save_project_as(project.clone(), None).expect("save");
+        let takes = crate::project::pieces::machine_folder(&project, app.save.project_id)
+            .expect("a state folder")
+            .join("takes");
+        std::fs::create_dir_all(&takes).unwrap();
+        let wav = takes.join("take.wav");
+        write_wav(&wav, 44100);
+        app.create_sample_instance(idx, &wav, 3.0);
+        // An autosave wrote the clip before the crash, and the marker still lists the take.
+        app.save_project(SaveTier::Full).expect("autosave");
+        app.remove_session_marker();
+        let mut crashed = dead(&project, Stage::Open);
+        crashed.takes.push(take_entry(track_id, wav));
+        crashed.write(&sessions()).unwrap();
+
         let app = new_app();
         let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
         assert_eq!(track.sample_instances.len(), 1, "no second copy");
@@ -340,8 +343,6 @@ fn a_take_interrupted_by_a_crash_is_recovered_from_the_machine_folder() {
         let mut crashed = dead(&project, Stage::Open);
         crashed.takes.push(crate::app_state::TakeEntry {
             path: wav.clone(),
-            final_path: None,
-            instance_id: None,
             track_id,
             start_beat: 4.0,
             sample_rate: 44100,
@@ -383,15 +384,9 @@ fn crashed_with_entry(
     (track_id, project)
 }
 
-fn take_entry(
-    track_id: u64,
-    path: PathBuf,
-    final_path: Option<PathBuf>,
-) -> crate::app_state::TakeEntry {
+fn take_entry(track_id: u64, path: PathBuf) -> crate::app_state::TakeEntry {
     crate::app_state::TakeEntry {
         path,
-        final_path,
-        instance_id: None,
         track_id,
         start_beat: 4.0,
         sample_rate: 44100,
@@ -415,7 +410,7 @@ fn recovery_deletes_the_file_of_an_empty_take() {
                 let path = machine.join("Take 1.wav");
                 write_wav(&path, 0);
                 *wav.borrow_mut() = path.clone();
-                take_entry(track_id, path, None)
+                take_entry(track_id, path)
             },
         );
         let app = new_app();
@@ -461,7 +456,7 @@ fn a_marker_naming_a_file_outside_the_takes_folder_is_refused_and_the_file_stays
                 |_, _, _| {},
                 |track_id, machine, _| {
                     *named.borrow_mut() = make(&rig, machine);
-                    take_entry(track_id, named.borrow().clone(), None)
+                    take_entry(track_id, named.borrow().clone())
                 },
             );
             let app = new_app();
@@ -477,30 +472,6 @@ fn a_marker_naming_a_file_outside_the_takes_folder_is_refused_and_the_file_stays
             );
         });
     }
-}
-
-#[test]
-fn a_marker_final_path_outside_samples_is_refused() {
-    crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("final_outside");
-        let victim = rig.0.join("victim.wav");
-        write_wav(&victim, 44100);
-        let machine_take = std::cell::RefCell::new(PathBuf::new());
-        let (track_id, _) = crashed_with_entry(
-            &rig,
-            |_, _, _| {},
-            |track_id, machine, _| {
-                let wav = machine.join("Take 1.wav");
-                write_wav(&wav, 44100);
-                *machine_take.borrow_mut() = wav.clone();
-                take_entry(track_id, wav, Some(victim.clone()))
-            },
-        );
-        let app = new_app();
-        let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
-        assert!(track.sample_instances.is_empty());
-        assert!(victim.is_file() && machine_take.borrow().is_file());
-    });
 }
 
 /// A float take the take writer left: `frames` mono frames of audio, then the header put back
@@ -525,7 +496,7 @@ fn a_take_cut_off_by_a_crash_is_recovered_at_its_full_length() {
             |track_id, machine, _| {
                 let path = machine.join("Take 1.wav");
                 write_cut_off_take(&path, 3 * 44100, 44100);
-                take_entry(track_id, path, None)
+                take_entry(track_id, path)
             },
         );
         let app = new_app();
@@ -544,36 +515,6 @@ fn a_take_cut_off_by_a_crash_is_recovered_at_its_full_length() {
 }
 
 #[test]
-fn a_take_already_in_samples_is_never_repaired() {
-    crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("take_in_samples");
-        let finished = std::cell::RefCell::new(PathBuf::new());
-        crashed_with_entry(
-            &rig,
-            |_, _, _| {},
-            |track_id, machine, project| {
-                // The take's move happened: only the song's samples/ holds it, and its header
-                // claims less than the audio behind it (the marker is untrusted).
-                let samples = project.join("samples");
-                std::fs::create_dir_all(&samples).unwrap();
-                let moved = samples.join("take-00000000.wav");
-                write_cut_off_take(&moved, 3 * 44100, 44100);
-                *finished.borrow_mut() = moved.clone();
-                take_entry(track_id, machine.join("Take 1.wav"), Some(moved))
-            },
-        );
-        let moved = finished.into_inner();
-        let before = std::fs::read(&moved).unwrap();
-        let _ = new_app();
-        assert_eq!(
-            std::fs::read(&moved).unwrap(),
-            before,
-            "its bytes are as they were"
-        );
-    });
-}
-
-#[test]
 fn a_take_with_no_frames_is_still_treated_as_empty() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("take_no_frames");
@@ -585,7 +526,7 @@ fn a_take_with_no_frames_is_still_treated_as_empty() {
                 let path = machine.join("Take 1.wav");
                 write_cut_off_take(&path, 0, 0);
                 *wav.borrow_mut() = path.clone();
-                take_entry(track_id, path, None)
+                take_entry(track_id, path)
             },
         );
         let app = new_app();
@@ -611,7 +552,7 @@ fn a_take_that_crashed_before_its_header_was_updated_is_not_deleted() {
                 bytes.resize(bytes.len() + 4096, 0);
                 std::fs::write(&path, bytes).unwrap();
                 *wav.borrow_mut() = path.clone();
-                take_entry(track_id, path, None)
+                take_entry(track_id, path)
             },
         );
         let app = new_app();
@@ -639,7 +580,7 @@ fn a_take_whose_header_says_no_audio_is_left_alone_and_named_on_the_status_line(
                 bytes.resize(bytes.len() + 4096, 0);
                 std::fs::write(&path, bytes).unwrap();
                 *wav.borrow_mut() = path.clone();
-                take_entry(track_id, path, None)
+                take_entry(track_id, path)
             },
         );
         let app = new_app();
@@ -661,13 +602,13 @@ fn a_second_crash_during_recovery_still_recovers_the_take_once() {
                 let wav = machine.join("Take 1.wav");
                 write_wav(&wav, 44100);
                 *bytes.borrow_mut() = std::fs::read(&wav).unwrap();
-                take_entry(track_id, wav, None)
+                take_entry(track_id, wav)
             },
         );
         let first = new_app();
         // The recovery leaves the file where it lies.
-        let entry = first.save.marker.takes[0].entry.clone();
-        assert!(entry.final_path.is_none() && entry.path.is_file());
+        let entry = first.save.marker.takes[0].clone();
+        assert!(entry.path.is_file());
         drop(first);
         // The crash came before the first frame saved anything: the marker as the first
         // recovery left it.
@@ -810,7 +751,7 @@ fn a_take_with_a_marker_entry_lands_on_its_track_at_its_beat() {
                 write_wav(&machine.join("Unlisted.wav"), 44100);
                 let wav = machine.join("Take 1.wav");
                 write_wav(&wav, 44100);
-                take_entry(track_id, wav, None)
+                take_entry(track_id, wav)
             },
         );
         let app = new_app();

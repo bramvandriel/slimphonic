@@ -3,7 +3,7 @@
 //! the next start blank) and refuses a folder another live Slimphonic has open.
 //! The file and its liveness test are `app_state/session_marker.rs`.
 
-use crate::app_state::{session_marker, SessionMarker, Stage, TakeEntry, TrackedTake};
+use crate::app_state::{session_marker, SessionMarker, Stage, TakeEntry};
 use crate::SlimphonicApp;
 use std::path::{Path, PathBuf};
 
@@ -62,13 +62,7 @@ impl SlimphonicApp {
             self.remove_session_marker();
             return;
         }
-        let takes: Vec<TakeEntry> = self
-            .save
-            .marker
-            .takes
-            .iter()
-            .map(|t| t.entry.clone())
-            .collect();
+        let takes = self.save.marker.takes.clone();
         if self.save.marker.written_for.as_ref() == Some(&home)
             && self.save.marker.written_takes == takes
         {
@@ -93,73 +87,29 @@ impl SlimphonicApp {
 
     /// A take's writer exists: the marker lists its file from now on.
     pub(crate) fn track_take_in_marker(&mut self, entry: TakeEntry) {
-        self.save.marker.takes.push(TrackedTake {
-            entry,
-            placed: false,
-        });
-        self.sync_session_marker();
-    }
-
-    /// A finished take is about to move to `to` in `samples/`: the marker names it (and is
-    /// written at once) before the file moves, so a crash finds it in one of two places.
-    pub(crate) fn name_take_final_path_in_marker(&mut self, take: &Path, to: &Path) {
-        for tracked in self
-            .save
-            .marker
-            .takes
-            .iter_mut()
-            .filter(|t| t.entry.path == take)
-        {
-            tracked.entry.final_path = Some(to.to_path_buf());
-        }
-        self.sync_session_marker();
-    }
-
-    /// The take's placement exists in the model: the marker names it, so recovery does not
-    /// place the take a second time.
-    pub(crate) fn name_take_instance_in_marker(&mut self, take: &Path, instance_id: u64) {
-        for tracked in self
-            .save
-            .marker
-            .takes
-            .iter_mut()
-            .filter(|t| t.entry.path == take)
-        {
-            tracked.entry.instance_id = Some(instance_id);
-        }
+        self.save.marker.takes.push(entry);
         self.sync_session_marker();
     }
 
     /// A take that holds no audio is not worth recovering: its entry goes at once.
     pub(crate) fn drop_take_from_marker(&mut self, take: &Path) {
-        self.save.marker.takes.retain(|t| t.entry.path != take);
+        self.save.marker.takes.retain(|t| t.path != take);
         self.sync_session_marker();
-    }
-
-    /// The take's clip is in the model; the next write of the project drops its entry.
-    pub(crate) fn mark_take_placed(&mut self, path: &Path) {
-        for take in &mut self.save.marker.takes {
-            if take.entry.path == path {
-                take.placed = true;
-            }
-        }
     }
 
     /// A running take's start is resolved after it began: its entry follows, once per change.
     pub(crate) fn refresh_marker_takes(&mut self) {
         let mut changed = false;
-        for tracked in self.save.marker.takes.iter_mut().filter(|t| !t.placed) {
-            let Some(take) = self.takes.active_takes.get(&tracked.entry.track_id) else {
+        for entry in &mut self.save.marker.takes {
+            let Some(take) = self.takes.active_takes.get(&entry.track_id) else {
                 continue;
             };
-            if take.writer.path() != tracked.entry.path {
+            if take.writer.path() != entry.path {
                 continue;
             }
-            if tracked.entry.start_beat != take.start_beat
-                || tracked.entry.trim_frames != take.trim_frames
-            {
-                tracked.entry.start_beat = take.start_beat;
-                tracked.entry.trim_frames = take.trim_frames;
+            if entry.start_beat != take.start_beat || entry.trim_frames != take.trim_frames {
+                entry.start_beat = take.start_beat;
+                entry.trim_frames = take.trim_frames;
                 changed = true;
             }
         }
@@ -172,8 +122,8 @@ impl SlimphonicApp {
     /// returns their names and what was left alone, for the Status line. `entries` is a
     /// crashed session's marker: it says which track and beat a take belongs to; a file it does
     /// not list lands at beat 0 on a new Recording track named after it. The marker is
-    /// untrusted: only a file directly in this song's machine `takes/` folder and a final path
-    /// directly in its `samples/` are touched, and never through a symlink. Not an undo step:
+    /// untrusted: only a file directly in this song's machine `takes/` folder is touched, and
+    /// never through a symlink. Not an undo step:
     /// an open has just cleared the stacks, and undoing the placement would orphan the file
     /// again; the song is marked changed, so leaving it asks to save.
     pub(crate) fn adopt_loose_takes(
@@ -182,7 +132,6 @@ impl SlimphonicApp {
     ) -> (Vec<String>, Vec<String>) {
         let (mut placed, mut left) = (Vec::new(), Vec::new());
         let undo_mark = self.undo_mark();
-        let samples = crate::project::samples_dir(self.save.home.dir());
         let takes = crate::project::pieces::machine_folder_or_temp(
             self.save.home.dir(),
             self.save.project_id,
@@ -216,36 +165,24 @@ impl SlimphonicApp {
                 .unwrap_or(44_100);
             entries.push(TakeEntry {
                 path,
-                final_path: None,
-                instance_id: None,
                 track_id: NO_TRACK,
                 start_beat: 0.0,
                 sample_rate,
                 trim_frames: 0,
             });
         }
-        for mut entry in entries {
-            if !plain_child(&takes, &entry.path)
-                || entry
-                    .final_path
-                    .as_ref()
-                    .is_some_and(|f| !plain_child(&samples, f))
-            {
+        for entry in entries {
+            if !plain_child(&takes, &entry.path) {
                 left.push(entry.path.display().to_string());
                 continue;
             }
-            // Exactly two places: the final path (the move happened) or the machine folder.
-            let at_final = entry.final_path.clone().filter(|p| p.is_file());
-            let Some(file) = at_final.or_else(|| Some(entry.path.clone()).filter(|p| p.is_file()))
-            else {
+            let file = entry.path.clone();
+            // A clip of the project already names the file: its placement is in the song.
+            if !file.is_file() || self.existing_sample_clip_id(&file).is_some() {
                 continue;
-            };
-            // A header written seconds before the crash undersells the audio on disk. Only a
-            // take still in the machine's folder is in progress: a file in the song's samples
-            // is finished and the marker is untrusted.
-            if file == entry.path {
-                let _ = wav_writer::repair_header(&file);
             }
+            // A header written seconds before the crash undersells the audio on disk.
+            let _ = wav_writer::repair_header(&file);
             let frames = crate::audio::AudioFileDecoder::open(&file)
                 .ok()
                 .and_then(|d| d.frame_count())
@@ -263,24 +200,6 @@ impl SlimphonicApp {
                 }
                 continue;
             }
-            // The take's own placement is in the project already (the same file may carry
-            // another take's placement too).
-            let held = entry.instance_id.is_some_and(|id| {
-                self.tracks
-                    .iter()
-                    .any(|t| t.sample_instances.iter().any(|i| i.id == id))
-            });
-            if file.starts_with(&samples) {
-                // An interrupted move may have left its source behind.
-                let _ = std::fs::remove_file(&entry.path);
-            }
-            if held {
-                continue;
-            }
-            // A take still in this machine's folder stays there: moving it into a package's
-            // working folder would lose it when the user leaves without saving. The next
-            // Save brings it into `samples/`.
-            entry.final_path = file.starts_with(&samples).then(|| file.clone());
             let Ok(sample_id) = self.find_or_create_sample_clip(&file) else {
                 continue;
             };
@@ -300,7 +219,7 @@ impl SlimphonicApp {
                     idx
                 }
             };
-            entry.instance_id = self.place_take_clip(
+            self.place_take_clip(
                 track_idx,
                 sample_id,
                 entry.start_beat,
@@ -309,14 +228,15 @@ impl SlimphonicApp {
                 frames,
             );
             // In the model now, not yet on disk: listed until the next write.
-            let tracked = TrackedTake {
-                entry,
-                placed: true,
-            };
-            let known = |t: &TrackedTake| t.entry.path == tracked.entry.path;
-            match self.save.marker.takes.iter_mut().find(|t| known(t)) {
-                Some(slot) => *slot = tracked,
-                None => self.save.marker.takes.push(tracked),
+            match self
+                .save
+                .marker
+                .takes
+                .iter_mut()
+                .find(|t| t.path == entry.path)
+            {
+                Some(slot) => *slot = entry,
+                None => self.save.marker.takes.push(entry),
             }
             placed.push(name);
         }

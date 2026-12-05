@@ -2494,7 +2494,7 @@ mod tests {
     }
 
     #[test]
-    fn saving_an_unsaved_project_moves_its_frozen_files_to_its_machine_folder() {
+    fn saving_an_unsaved_project_copies_its_frozen_files_to_its_machine_folder() {
         let dir = temp_dir("moves-in");
         let mut r = rig();
         r.freeze(TapPoint::Wet);
@@ -2502,7 +2502,8 @@ mod tests {
         assert!(scratch_file.starts_with(&r.app.freeze.scratch));
         assert!(scratch_file.is_file());
         r.app.save_project_as(dir.clone(), None).unwrap();
-        assert!(!scratch_file.exists(), "moved out of the scratch folder");
+        // The hidden song's machine folder is left to the 30-day cleanup: the copy is the song's.
+        assert_ne!(r.app.frozen_dir(), r.app.freeze.scratch);
         assert_eq!(
             r.app.frozen_dir(),
             frozen_dir_of(&dir, r.app.save.project_id)
