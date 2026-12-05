@@ -3540,3 +3540,11 @@ range, true peak, PLR, PSR, low-end crest, the difference line, two level bars).
 nothing, a tap gap is skipped and flagged "incomplete since Reset". The Channels row (a pair of peak meters per track, cabled to the
 owner) and L1, the reference curves in Master's loudness chart (one `LevelMeter` per Reference on its `TrackHandle`, one
 thinner curve per reference in its track colour under the song's), are built: the plan is complete.
+
+## Project packages: a song as one `.slimphonic` file (`plans/20261130.ProjectPackage.md`, 2026-12-04 to 12-05)
+
+Decided (Bram, 2026-11-30): a package is an ordinary zip any zip tool opens (the `zip` crate, extras off, wrapped in `crates/project_package`); new projects keep "Keep references" for samples; the working folder sits beside the package, also in a synced folder (no extra copying); Save As preselects Folder for a never-saved project, Package one click away; a package is single-user. The app never edits the zip: it unpacks to `<name>_<YYYYMMDD>.slimphonic-open/` and packs on every user Save, the autosave writes only the working folder and the `*` stays until the next Save.
+
+Shipped: the `.slimphonic` suffix on project folders (hidden in every shown name, never a load check) and the Save As dialog (song name, Folder or Package, Samples row); `ProjectHome::Package`, `package.json` with a save serial, the pack step and its rollback; opening a package into `.partial` then the working folder; the leftover table (same song and serial continued, one ahead or no serial continued as an unfinished save, otherwise refused with "move the folder aside", never "delete"); the close rule (the working folder is deleted when the package holds the song or after "Don't save"); Revert keeping the package home; the Save / Don't save / Cancel question. Details: `docs/session-model.md`, "Project packages".
+
+Waits: the collaboration plan's presence module, for "already open on another machine", the "which one do you keep" question for a replaced package and a read-only package folder; a progress dialog (the Wait cursor only, a `BusyJob` cannot report progress) unless P0's measurements ask for one. Two windows unpacking one package at once, and a working folder whose package is gone (opens as a plain folder), are left unhandled on purpose.

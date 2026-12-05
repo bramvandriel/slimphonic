@@ -2104,7 +2104,7 @@ themselves (`open_project`, `save_project`, ...) stay direct calls for code that
 The project is written a few seconds after every change, and a crashed session reopens by
 itself. One save path (`save_project(tier)` in `app_project_io.rs`) serves Ctrl+S, the
 autosave, and the questions; every file it writes goes temp + rename
-(`platform::fs::write_atomic`), the sweeps run after `project.json` and remove only files shaped
+(`platform::fs::write_atomic`), the sweeps run after the Song piece (`song.json`) and remove only files shaped
 like the project's own, and a file whose bytes are unchanged is not rewritten
 (`app_state/written_files.rs`).
 
@@ -2136,61 +2136,17 @@ an open or New) for a package. The Full autosave writes a package's working fold
 packs, so the `*` stays until the next user Save. `AutosaveState::last_full` is private to
 `app_state`: nothing else reads a baseline field.
 
-**Save As to a package** (`( Folder ) ( Package )` row of the picker, `BusyJob::SaveAs(.., SaveFormat)`):
-the folder Save As of the working folder (`save_project_as_into`, with its rollback), then one pack
-step (`app_project_io/package.rs`, inside `save_project_from` for every Manual save of a Package
-home): `package.json` `{ "save_serial": n }` (previous + 1) is written into the working folder
-(and put back as it was when the pack fails, so the folder's serial never runs ahead of the
-package's), `song_files` plus it are zipped (`crates/project_package`) into `<package>.<unique>.tmp` and
-renamed over the package (`write_atomic_with`). A failed pack leaves the old package, the working
-folder saved and the song changed; in a Save As the rollback restores the previous home, id,
-name and baseline and removes the new working folder. Refusals (`pieces::save_as_package_refusal`):
-a folder, another package file or a working folder (any day) of that name. The per-machine folder
-and side file of a working folder are keyed by its package (`pieces::package_of_working`, the name
-rule in `machine_folder_in`). The session marker names the package (`package`).
-
-**Opening a package** (`app_project_io/package_open.rs`). Every way in (the picker, Open Recent,
-a drop, `--safe-mode <path>`, crash recovery) goes through `open_path`, which asks
-`open_target(path) -> OpenPlan` first, before any state changes: `Folder`, `Unsaved`, `Package`
-(a regular `*.slimphonic` file that `project_package::list` reads and that names `song.json`; a
-working folder of an existing package lands here too, so the user never edits one as a folder
-project) or `Refused(reason)`. Opening a package: a working folder of that package beside it
-(any day) that another window of this app has open refuses the open ("already open"); one whose
-`song.json` project id is not the package's (decided only when both decode), whose `song.json` cannot be read
-(the package's fails the open with the load error; the working copy's refuses it), or whose `package.json` serial is neither the package's
-nor its +1 refuses it too (the package was replaced; the "which one do you keep" question is not built, and every
-refusal says "move the folder aside", never "delete"); nothing is touched by any of them. A leftover one save ahead, or with no readable
-serial, is a save that did not finish (killed during the zip): continued like the next one, with its own Status line. Then stale
-`<package>.<unique>.tmp` files and `.partial` folders of that package are deleted. A leftover that is the
-open song's own working folder and that the leave decision drops (unchanged, or "Don't save") is
-deleted and the package unpacked afresh, never reloaded as saved. A leftover with
-the package's serial is continued: opened as the Package home, the song marked changed
-(`mark_package_behind`) with one Status line. With no leftover the package is unpacked
-into `<working>.partial/` (free space against the sum of the entries' sizes first,
-`platform::fs::free_bytes`; entries left out go to `LoadWarnings`, one line per kind) and renamed
-only when complete, then opened as the folder with the Package home (`open_project_in`), its name
-and Recent entry the package's. A failed open of a fresh unpack removes it again.
-
-**Closing a package.** The working folder is deleted by `working_to_leave` / `remove_working_folder`
-(`release_working_folder` at quit) only when the package holds what is in memory
-(`kept_baseline` equals the song) or the user answered "Don't save" (`SaveState::dont_save`, set
-by the leave question's middle button for a Package home); the answer is taken once at the start of an open, refused or not; Revert reopens through
-`reopen_keeping_home` (Package home kept, package marked behind); callers: the exit (`on_exit`), New
-(`start_blank_project`), Open (`open_path_keeping_safe_mode`, after the new song opened) and a Save
-As to another home. A crash, a kill or a failed pack never reaches them. Frozen audio and takes
-live in the machine folder keyed by the package, so deleting the working folder loses neither.
-
-**Not built yet** (the package plan's P5 and presence): the "which one do you keep" question,
-presence across machines, read-only package folders.
+**Packages.** A `Package` home saves, opens and closes as "Project packages" below says.
 
 ### The save tiers
 
 `SaveTier` (`app_state/autosave.rs`):
 
-- **Manual** (Ctrl+S, Save As, the questions): `project.json`, the `.mid` files and every
+- **Manual** (Ctrl+S, Save As, the questions): the pieces, the `.mid` files and every
   plugin's state; frozen files are moved, the recent entry is noted, and referenced media
   (plugin state files included) is copied into `samples/` only when the project's
-  `samples_choice` is Collect. Needs a folder the user chose. The only tier that fsyncs.
+  `samples_choice` is Collect. Needs a folder the user chose. The only tier that fsyncs. For a Package home the pack step
+  follows it ("Project packages").
 - **Full** (autosave, transport stopped): the model, the `.mid` files and every plugin's state,
   into whatever folder the project lives in, the hidden one included. No media copy, no recent.
   No fsync either (`durability_of`): it runs on the GUI thread, where one fsync on a busy disk
@@ -2240,7 +2196,9 @@ the existing main-thread path).
 ### The questions
 
 Leaving the project asks `leave_question` (`draw_new_project_question` for New): a saved
-project "Are you sure you want to close?" Close (writes first) / Cancel; a never-saved one
+project "Are you sure you want to close?" Close (writes first) / Cancel; a package with
+changes Close (saves and packs first) / Don't save (drops the changes and the working folder) /
+Cancel (Open offers the same three); a never-saved one
 Close (drops it and its hidden folder) / Save As / Cancel. Quit, File > New (`file_new`, no
 folder) and Open (`request_open_project`, no Save As) ask the same way; an empty untitled
 session and a clean saved project leave unasked. `reset_to_blank_project` then returns to what
@@ -2333,6 +2291,93 @@ in the title and a Status line counting the kept plugins; Open, New and Save As 
 An edit made inside a plugin's own GUI since the last stop (a Model write asks no plugin, so
 state changes during playback wait for the next Full write), and the undo history (snapshots
 live in memory only). Everything else is at most one quiet time (5 s) or one cap (60 s) old.
+
+## Project packages (`app_project_io/package.rs`, `package_open.rs`, `crates/project_package`)
+
+A song is saved as a **folder** (`<name>.slimphonic/`, an ordinary project folder: the suffix is
+only a name, never a load check) or as a **package**: one ordinary zip file `<name>.slimphonic`
+that any zip tool opens. The app never edits a package in place. It works in a **working folder**
+beside the package, `<name>_<YYYYMMDD>.slimphonic-open/` (`pieces::working_folder_of`, the day
+the folder was made; `pieces::package_of_working` reads a package back from the name), and packs
+it on every user Save. The session's `ProjectHome` (`SaveState::home`, table in "The project
+home") says which: `Package { package, working }`; `dir()` is the working folder,
+`known_path()` the package, and the name shown anywhere (title, Recent, Status) is the package's
+file name without `.slimphonic`, never the working folder's.
+
+### Where each file lives
+
+| What | Folder home | Package home |
+|---|---|---|
+| Pieces (`song.json`, `master/`, `tracks/`, `clips/`), `samples/` | the project folder | the working folder, and in the package zip |
+| `package.json` `{ "save_serial": n }` | none | the working folder and the package's first entry; `n` counts the package's Saves |
+| Versions (`versions/`), `frozen/` audio | `versions/` in the folder; frozen audio and takes in the machine folder | `versions/` in the working folder (never packed); frozen audio and takes in the machine folder keyed by the package (`pieces::package_of_working`, `machine_folder_in`), so deleting the working folder loses neither |
+| The session marker's `package` field | none | the package path |
+
+What a pack holds is `pieces::song_files(working, warnings)` plus `package.json`: the piece
+files of every live piece, the files each piece's manifest names (plugin states, a clip's
+`.mid`), and the files directly in `samples/` (a subfolder, a link or any other non-file there is
+skipped with a warning, as are `versions/`, `frozen/` and everything else). `crates/project_package`
+writes them (`write`, `list`, `read_entry`, `unpack`; unsafe names, links, encrypted and
+duplicate-by-case entries are left out of an unpack and reported once per kind).
+
+### What each action does
+
+| Action | Package home |
+|---|---|
+| Autosave (Full / Model) | writes the working folder only; the package is not touched and the title's `*` stays (`SaveState::kept_baseline` is `last_packed`) |
+| Save (Ctrl+S) | the ordinary Manual save of the working folder, then the pack step (`pack_working_folder`, inside `save_project_from`): `package.json` gets serial + 1, the files are zipped into `<package>.<unique>.tmp` and renamed over the package (`write_atomic_with`), then `mark_packed` makes the package the baseline |
+| A failed pack | the old package stays, the old `package.json` is put back (the folder's serial never runs ahead of the package's), the working folder is saved and the song stays changed; Status: `The package "<path>" could not be written (<what>: <error>); the changes are saved in <working>` |
+| Save As, Folder or Package | `Save Project As`: see `docs/ui-layout.md`. To a package: the folder Save As of a new working folder (`save_project_as_into` with its rollback), then one pack. A failed one restores the previous home, id, name and baseline and removes the new working folder. Save As to the open package's own name is the plain Save |
+| Open (picker, Recent, drop, command line, crash recovery) | `open_path` asks `open_target` first, before any state changes: `Folder`, `Unsaved`, `Package` (a regular `*.slimphonic` file that `project_package::list` reads and that names `song.json`; a working folder whose package file exists lands here too, so the user never edits one as a folder) or `Refused(reason)` |
+| Revert | `reopen_keeping_home`: the working folder reopens at the version, the home stays the package and the package is marked behind (`mark_package_behind`) |
+| New, Open, Quit | leave question, then the close rule below |
+
+### Opening: the leftover table
+
+`open_package` looks at the working folders beside the package (any day, `leftovers_of`; the
+newest by name wins) and decides before unpacking. `package serial` is `package.json` in the
+zip (0 when it has none), `working serial` the one in the working folder.
+
+| Leftover working folder | Result |
+|---|---|
+| none | unpack into `<working>.partial/`, rename when complete, open it as the Package home |
+| open in another window of this app on this machine | refused: `"<name>.slimphonic" is already open in another Slimphonic window.` |
+| its `song.json` project id is not the package's | refused: `"<folder>" is not a working copy of "<file>"; move the folder aside to open the package.` |
+| its `song.json` cannot be read | refused: `The working copy "<folder>" cannot be read; move the folder aside to open the package.` (the package's own unreadable `song.json`: `The song in "<file>" cannot be read.`) |
+| same song, working serial = package serial | continued: opened as the Package home, the song marked changed, Status `Continued where the last session stopped; the package is saved again with the next Save.` |
+| same song, working serial = package serial + 1, or no readable working serial | continued as an unfinished save (killed during the zip): Status `The last save of this package did not finish; continued from the working copy, and the next Save writes the package again.` |
+| same song, any other serial | refused (the package was replaced): `"<file>" was changed since the working copy "<folder>" was made; move the folder "<folder>" aside to open the package.` |
+
+No refusal says "delete". Before an unpack, stale `<package>.<unique>.tmp` files and `.partial`
+folders of that package are removed; a free-space check (`platform::fs::free_bytes` against the
+sum of the entries' sizes) refuses with `There is not enough free space beside "<name>" to open it:
+it needs <n> MB and <m> MB are free.`; a failed unpack leaves nothing
+(`"<name>" could not be unpacked: <error>`). Other refusals: `"<name>" is neither a project folder
+nor a .slimphonic package.`, `"<name>" is a package without a song in it.`, `"<name>" is not a
+readable package: <error>.` A working folder that is the open song's own and that the leave
+decision drops is unpacked afresh and swapped in only once complete.
+
+### Closing
+
+The working folder is deleted (`working_to_leave`, `remove_working_folder`; `release_working_folder`
+at quit) only when the package holds what is in memory (`!differs_from_saved`: the last pack
+succeeded and nothing changed since) or the user answered **Don't save**
+(`SaveState::dont_save`, taken once at the start of an open even when it is refused). The callers
+are the exit, New, Open (after the new song opened) and a Save As to another home. A crash, a
+kill or a failed pack never reaches them, so the folder stays and the next open continues in it.
+The leave question for a package with changes is `The package has changes that are not saved.
+<Quit|Close> saves it first; Don't save drops the changes.` with Quit / Close, Don't save, Cancel.
+
+### Deliberately not handled
+
+- Two windows unpacking the same package at once: the "already open" check reads only a working
+  folder that already exists, and both would unpack into the same `.partial`.
+- A working folder whose package file was deleted or moved: `open_target` finds no package and
+  opens it as a plain project folder (a working folder is a valid song folder).
+- Not built, waiting for the collaboration plan's presence module (`src/project/presence.rs`
+  does not exist): "already open on another machine", the "which one do you keep" question for a
+  replaced package, and a read-only package folder. Same-machine is
+  `open_in_another_window` (`app_session_marker.rs`).
 
 ## The routing resolver (`collab/resolve.rs`)
 
