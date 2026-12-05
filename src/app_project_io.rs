@@ -933,13 +933,11 @@ impl SlimphonicApp {
         });
         if result.is_ok() {
             self.leave_safe_mode();
+            self.undo.clear_history();
         }
         match (&result, hidden) {
             // Everything was copied or moved in by the save.
             (Ok(_), Some(old)) => {
-                // Undo steps name files in the folder that goes now.
-                self.undo.undo_stack.clear();
-                self.undo.redo_stack.clear();
                 let _ = std::fs::remove_dir_all(old);
             }
             (Ok(_), None) => self.remove_working_folder(old_working),
@@ -2789,22 +2787,22 @@ impl SlimphonicApp {
     }
 
     /// After a Manual save that succeeded (written, and packed for a package): deletes the
-    /// originals of this song's machine takes the save copied into `samples/`, and points the
-    /// undo and redo snapshots at every copy, so an Undo still plays. A Save As leaves the
-    /// originals to the song it left. The one place a save deletes a take file.
+    /// originals of this song's machine takes the save copied into `samples/`. Undo and Redo
+    /// are emptied when one went (their steps name it); the Status line says so. A Save As
+    /// leaves the originals to the song it left. The one place a save deletes a take file.
     fn retire_copied_takes(&mut self, dir: &Path) {
-        let moved: Vec<_> = self
-            .plugin_file_copies
-            .iter()
-            .filter(|(_, to)| to.starts_with(dir))
-            .map(|(from, to)| (from.clone(), to.clone()))
-            .collect();
-        for (from, _) in &moved {
-            if project::pieces::is_takes_file_of(from, dir, self.save.project_id) {
-                let _ = std::fs::remove_file(from);
+        let mut removed = false;
+        for (from, to) in &self.plugin_file_copies {
+            if to.starts_with(dir)
+                && project::pieces::is_takes_file_of(from, dir, self.save.project_id)
+            {
+                removed |= std::fs::remove_file(from).is_ok();
             }
         }
-        self.repoint_undo_files(&moved);
+        self.save.history_cleared = removed;
+        if removed {
+            self.undo.clear_history();
+        }
     }
 
     fn write_project_with(&mut self, dir: &Path, w: &SaveWriter) -> Result<(), String> {

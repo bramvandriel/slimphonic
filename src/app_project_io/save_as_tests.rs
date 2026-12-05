@@ -1502,27 +1502,23 @@ fn a_save_as_copies_a_stranded_take_and_leaves_the_original() {
     }
 }
 
-/// A Save As from a saved song keeps its Undo: no step may name a file of the song it left,
-/// whose next Save deletes it.
 #[test]
-fn undo_after_a_save_as_from_a_saved_song_names_no_take_of_the_old_song() {
-    for by_instrument in [false, true] {
-        crate::settings::with_temp_config_home(|| {
-            let (first, second) = (empty_dir("undo_as_a"), empty_dir("undo_as_b"));
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-            app.save_project_as(first.to_path_buf(), None)
-                .expect("save");
-            let take = take_named_by(&mut app, &first, by_instrument);
-            app.push_app_undo();
-            app.add_track(InstrumentKind::Bus);
-            app.save_project_as(second.to_path_buf(), None)
-                .expect("save as");
-            app.undo();
-            let named = named_take(&app, by_instrument);
-            assert!(named.starts_with(second.join("samples")), "{named:?}");
-            assert!(named.is_file() && take.is_file());
-        });
-    }
+fn a_save_as_empties_undo_and_redo() {
+    crate::settings::with_temp_config_home(|| {
+        let (first, second) = (empty_dir("undo_as_a"), empty_dir("undo_as_b"));
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.save_project_as(first.to_path_buf(), None)
+            .expect("save");
+        app.push_app_undo();
+        app.add_track(InstrumentKind::Bus);
+        app.push_app_undo();
+        app.add_track(InstrumentKind::Bus);
+        app.undo();
+        assert!(!app.undo.undo_stack.is_empty() && !app.undo.redo_stack.is_empty());
+        app.save_project_as(second.to_path_buf(), None)
+            .expect("save as");
+        assert!(app.undo.undo_stack.is_empty() && app.undo.redo_stack.is_empty());
+    });
 }
 
 #[test]

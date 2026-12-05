@@ -3188,30 +3188,35 @@ pub(crate) mod take_tests {
     }
 
     #[test]
-    fn undo_after_save_still_plays_the_take() {
+    fn a_save_that_brings_a_take_in_empties_undo_and_redo_and_says_so() {
         crate::settings::with_temp_config_home(|| {
             let song = test_tmp::TestDir::new("take-save-undo");
             let (mut app, idx) = app_with_armed_track("save_undo");
             app.save_project_as(song.to_path_buf(), None).unwrap();
             let temporary = finished_take(&mut app, idx);
-            // A step whose snapshot holds the take's clip.
             app.push_app_undo();
             app.add_track(crate::InstrumentKind::Bus);
-            app.save_project(crate::app_state::SaveTier::Manual)
-                .unwrap();
-            assert!(!temporary.exists());
-
             app.undo();
+            assert!(!app.undo.redo_stack.is_empty());
+            let issues = app
+                .save_project(crate::app_state::SaveTier::Manual)
+                .unwrap();
+            app.post_save_result(issues);
+            assert!(!temporary.exists());
+            assert!(app.undo.undo_stack.is_empty() && app.undo.redo_stack.is_empty());
+            assert!(app.status.text().unwrap().contains("Undo history cleared"));
             let clip = &app.sample_library[0];
-            assert!(
-                clip.path.starts_with(song.join("samples")),
-                "{:?}",
-                clip.path
-            );
+            assert!(clip.path.starts_with(song.join("samples")));
             let frames = crate::audio::AudioFileDecoder::open(&clip.path)
                 .unwrap()
                 .frame_count();
             assert_eq!(frames, Some(960));
+
+            // A save with nothing to bring in leaves the history alone.
+            app.push_app_undo();
+            app.save_project(crate::app_state::SaveTier::Manual)
+                .unwrap();
+            assert_eq!(app.undo.undo_stack.len(), 1);
             app.remove_session_marker();
         });
     }

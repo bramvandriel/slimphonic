@@ -33,6 +33,13 @@ pub(crate) struct UndoMark {
 }
 
 impl UndoState {
+    /// Empties Undo and Redo: a step names every library path, so a step cannot outlive a
+    /// file that moved.
+    pub(crate) fn clear_history(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
     /// A gesture frame the app found changed nothing and made no step for: after a refused
     /// `Begin`, the gesture's `Continue`s must open their own step, not join the one below.
     pub(crate) fn frame_changed_nothing(&mut self, edge: GestureEdge) {

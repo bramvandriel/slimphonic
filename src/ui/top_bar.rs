@@ -696,11 +696,20 @@ impl SlimphonicApp {
             1 => Some(format!("1 sample stays {OUTSIDE_NOTE}")),
             n => Some(format!("{n} samples stay {OUTSIDE_NOTE}")),
         };
-        match (issues, outside) {
-            (Some(issues), Some(outside)) => self.status.warn(format!("{issues} {outside}")),
-            (Some(issues), None) => self.status.warn(issues),
-            (None, Some(outside)) => self.status.info(outside),
-            (None, None) => self.status.info("Project saved."),
+        let cleared = self
+            .save
+            .history_cleared
+            .then(|| "Undo history cleared: the recorded takes moved into the song".to_string());
+        let notes = [outside, cleared]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(". ");
+        match (issues, notes.is_empty()) {
+            (Some(issues), false) => self.status.warn(format!("{issues} {notes}")),
+            (Some(issues), true) => self.status.warn(issues),
+            (None, false) => self.status.info(notes),
+            (None, true) => self.status.info("Project saved."),
         }
     }
 
