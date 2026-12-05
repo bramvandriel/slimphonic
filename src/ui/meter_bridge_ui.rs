@@ -1,5 +1,5 @@
 //! Slim Meter Bridge's panel: a read-only view of the slot's readings that returns actions
-//! (`links_ui.rs`' shape), in three rows that fold by their headings (`PaneFold`), all open at
+//! (`links_ui.rs`' shape), in three rows that fold by their headings (`PaneOptions::foldable`), all open at
 //! first. Row 1 is Channels (`channels_pane.rs`); row 2 is Tonal balance (`tonal_pane.rs`);
 //! row 3 is the Stereo (`stereo_pane.rs`) and Loudness (`loudness_pane.rs`) panes side by side,
 //! folding as one by either heading and, folded, one heading as wide as the row. The window resizes in width only from `PANEL_WIDTH`; the panes and the
@@ -15,16 +15,16 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::panel_probe::{probe_frame, PerScale, SafetyMargin};
-use super::widgets::{pane_is_open, titled_pane_with, PaneFold, PaneOptions};
+use super::widgets::{pane_is_open, titled_pane_with, PaneOptions};
 use crate::effects;
 use crate::meter_bridge::{Curves, LoudnessReadings, Resolution, StereoReadings};
 pub(crate) use channels_pane::{channel_feeds, ChannelFeed};
 
 /// The design width: the window's narrowest.
 pub(crate) const PANEL_WIDTH: f32 = 640.0;
-/// The third row's panes, both the same height: the Loudness pane's rows, the diff lines and the bars.
 /// The third row's name: its heading while folded and the key of the fold its two panes share.
 const LOWER_ROW: &str = "Stereo · Loudness";
+/// The third row's panes, both the same height: the Loudness pane's rows, the diff lines and the bars.
 const LOWER_PANE_HEIGHT: f32 = 154.0;
 
 /// Which curves the Tonal balance pane draws.
@@ -111,33 +111,27 @@ pub(crate) fn draw_meter_bridge(
     channels: &dyn Fn() -> Vec<ChannelFeed>,
 ) -> Option<MeterBridgeAction> {
     let width = ui.available_width();
-    let row = |fold, min_height, fixed_width| PaneOptions {
+    let row = |min_height, fixed_width| PaneOptions {
         min_height,
         fixed_width: Some(fixed_width),
-        fold,
+        foldable: true,
         ..Default::default()
     };
-    titled_pane_with(
-        ui,
-        "Channels",
-        row(PaneFold::StartsOpen, 0.0, width),
-        |ui| channels_pane::draw(ui, &channels()),
-    );
-    let (_, _, tonal) = titled_pane_with(
-        ui,
-        "Tonal balance",
-        row(PaneFold::StartsOpen, 0.0, width),
-        |ui| tonal_pane::draw(ui, view),
-    );
+    titled_pane_with(ui, "Channels", row(0.0, width), |ui| {
+        channels_pane::draw(ui, &channels())
+    });
+    let (_, _, tonal) = titled_pane_with(ui, "Tonal balance", row(0.0, width), |ui| {
+        tonal_pane::draw(ui, view)
+    });
     let mut lower = None;
     ui.horizontal(|ui| {
         // Folded, the one heading keeps the row's full width.
-        let open = pane_is_open(ui, LOWER_ROW, PaneFold::StartsOpen);
+        let open = pane_is_open(ui, LOWER_ROW);
         let half = (width - ui.spacing().item_spacing.x) / 2.0;
         let shared = |fixed_width| PaneOptions {
             folded_title: Some(LOWER_ROW),
             fold_key: Some(LOWER_ROW),
-            ..row(PaneFold::StartsOpen, LOWER_PANE_HEIGHT, fixed_width)
+            ..row(LOWER_PANE_HEIGHT, fixed_width)
         };
         titled_pane_with(
             ui,
@@ -145,7 +139,10 @@ pub(crate) fn draw_meter_bridge(
             shared(if open { half } else { width }),
             |ui| stereo_pane::draw(ui, view),
         );
-        if open {
+        if open && !pane_is_open(ui, LOWER_ROW) {
+            // Stereo's heading was clicked this frame: leave its place empty until the next.
+            ui.allocate_space(egui::vec2(half, 0.0));
+        } else if open {
             let (_, _, loudness) = titled_pane_with(ui, "Loudness", shared(half), |ui| {
                 loudness_pane::draw(ui, view)
             });

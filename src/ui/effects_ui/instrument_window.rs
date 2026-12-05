@@ -143,6 +143,9 @@ fn draw_instrument_window(
     if !editor_visible_now && track.view.embedded_gui.is_none() {
         // The viewport closes; a new one starts from its builder.
         ctx.memory_mut(|m| m.data.remove::<bool>(visible_sent_id));
+        if let InstrumentSlot::Plugin(handle) = &track.slot {
+            forget_fitted_size(ctx, GROOVEBOX_FIT_KEY, Arc::as_ptr(handle) as usize);
+        }
         return outcome;
     }
     // This instrument's own accent is its owning track's color

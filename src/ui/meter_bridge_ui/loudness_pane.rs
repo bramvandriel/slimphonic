@@ -146,13 +146,15 @@ fn draw_numbers(ui: &mut egui::Ui, view: &MeterBridgeView, columns: &Columns, wi
     let weak = ui.visuals().weak_text_color();
     for (c, (colour, title, side)) in sides.iter().enumerate() {
         let right = rect.left() + columns.value_right(c);
-        painter.text(
-            egui::pos2(right, rect.top() + ROW_HEIGHT / 2.0),
-            egui::Align2::RIGHT_CENTER,
-            title,
-            font.clone(),
-            *colour,
-        );
+        // A long reference name is cut to its own column, never into the Song's.
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(title.clone(), font.clone(), *colour);
+        job.wrap.max_width = columns.value;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let galley = painter.layout_job(job);
+        let top = rect.top() + (ROW_HEIGHT - galley.size().y) / 2.0;
+        painter.galley(egui::pos2(right - galley.size().x, top), galley, *colour);
         // With no reference its column is dashes, whatever the second input carried.
         let shown = c == 0 || reference.is_some();
         for (r, (name, unit, read)) in ROWS.iter().enumerate() {
@@ -186,7 +188,7 @@ fn draw_meters_heading(ui: &mut egui::Ui, width: f32) {
         egui::Align2::CENTER_CENTER,
         METERS_HEADING,
         egui::TextStyle::Small.resolve(ui.style()),
-        ui.visuals().weak_text_color(),
+        ui.visuals().text_color(),
     );
 }
 

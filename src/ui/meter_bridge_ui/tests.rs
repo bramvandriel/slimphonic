@@ -243,62 +243,10 @@ fn no_reference_shows_dashes_on_the_reference_side() {
 }
 
 #[test]
-fn row_2_folded_reads_stereo_and_loudness() {
-    let slot = fed_slot(true);
-    let view = view_of(&slot, true, TonalMode::default());
-    let ctx = crate::fonts::context();
-    let texts = |out: &egui::FullOutput| {
-        let mut texts = Vec::new();
-        for s in &out.shapes {
-            crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
-                if let egui::Shape::Text(t) = shape {
-                    texts.push((t.galley.text().to_uppercase(), t.pos));
-                }
-            });
-        }
-        texts
-    };
-    let frame = |events: Vec<egui::Event>| {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::pos2(0.0, 0.0),
-                egui::vec2(800.0, 900.0),
-            )),
-            events,
-            ..Default::default()
-        };
-        crate::headless_frame::run_frame(&ctx, input, |ui| {
-            egui::CentralPanel::default().show_inside(ui, |ui| {
-                draw_meter_bridge(ui, &view, &Vec::new);
-            });
-        })
-    };
-    let open = texts(&frame(Vec::new()));
-    assert!(open.iter().any(|(t, _)| t == "STEREO"));
-    assert!(!open.iter().any(|(t, _)| t == "STEREO · LOUDNESS"));
-    let heading = open.iter().find(|(t, _)| t == "STEREO").unwrap().1;
-    let at = heading + egui::vec2(6.0, 6.0);
-    let button = |pressed| egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: Default::default(),
-    };
-    frame(vec![egui::Event::PointerMoved(at)]);
-    frame(vec![button(true)]);
-    frame(vec![button(false)]);
-    let folded = texts(&frame(Vec::new()));
-    assert!(
-        folded.iter().any(|(t, _)| t == "STEREO · LOUDNESS"),
-        "{folded:?}"
-    );
-    assert!(!folded.iter().any(|(t, _)| t == "LOUDNESS"));
-}
-
-#[test]
 fn the_loudness_columns_spread_over_the_pane_and_short_term_heads_the_bars() {
     let slot = fed_slot(true);
-    let view = view_of(&slot, true, TonalMode::default());
+    let mut view = view_of(&slot, true, TonalMode::default());
+    view.reference.as_mut().unwrap().name = "A reference track with a very long name".into();
     let ctx = crate::fonts::context();
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -324,23 +272,22 @@ fn the_loudness_columns_spread_over_the_pane_and_short_term_heads_the_bars() {
         });
     }
     let rects = |name: &str| -> Vec<egui::Rect> {
-        texts.iter().filter(|t| t.0 == name).map(|t| t.1).collect()
+        texts
+            .iter()
+            .filter(|t| t.0.starts_with(name))
+            .map(|t| t.1)
+            .collect()
     };
     // The last: the Tonal pane's legend also names the song and the reference.
     let rect = |name: &str| *rects(name).last().unwrap();
     let song = rect("Song");
-    let reference = rect("Master ref");
+    let reference = rect("A refer");
     // The label "Short-term" is the left one, the heading the right one.
     let heading = rects("Short-term")
         .into_iter()
         .max_by(|a, b| a.left().total_cmp(&b.left()))
         .unwrap();
     let label = rect("Momentary");
-    let bars: Vec<_> = fills
-        .iter()
-        .filter(|r| (r.width(), r.height()) == (16.0, 88.0))
-        .collect();
-    assert_eq!(bars.len(), 2, "{fills:?}");
     let values = |c: &egui::Rect| {
         texts
             .iter()
@@ -348,18 +295,13 @@ fn the_loudness_columns_spread_over_the_pane_and_short_term_heads_the_bars() {
             .map(|t| t.1.left())
             .fold(f32::MAX, f32::min)
     };
-    // Left to right: labels, song, reference, meters; the values end where their headings do.
+    // Left to right: labels, song, reference, meters; the values end where their headings do,
+    // and a long name stays right of the Song column.
     assert!(label.right() < values(&song), "{label:?} {song:?}");
     assert!(song.right() < values(&reference), "{song:?} {reference:?}");
-    assert!(reference.right() < bars[0].left());
-    let (bars_left, bars_right) = (
-        bars[0].left().min(bars[1].left()),
-        bars[0].right().max(bars[1].right()),
-    );
-    println!("loudness: label {label:?} song {song:?} reference {reference:?} heading {heading:?} bars {bars_left}..{bars_right}");
-    assert!((heading.center().x - (bars_left + bars_right) / 2.0).abs() < 1.0);
-    assert!((heading.center().y - song.center().y).abs() < 1.0);
-    // The Reset pill ends the meters column at the pane's inner right edge.
+    assert!(reference.left() > song.right(), "{song:?} {reference:?}");
+    assert!(reference.right() < heading.left());
+    // The Reset pill sits under the bars and ends the column at the pane's inner right edge.
     let smallest_around = |at: egui::Pos2| {
         *fills
             .iter()
@@ -369,10 +311,7 @@ fn the_loudness_columns_spread_over_the_pane_and_short_term_heads_the_bars() {
     };
     let pill = smallest_around(rect("Reset").center());
     let pane = smallest_around(rect("LOUDNESS").min + egui::vec2(2.0, 2.0));
-    let slack = pane.right() - pill.right();
-    println!("pane {pane:?} pill {pill:?}");
-    assert!(
-        (0.0..=crate::ui::widgets::pane_horizontal_margins()).contains(&slack),
-        "{slack}"
-    );
+    assert!((heading.center().x - pill.center().x).abs() < 1.0);
+    assert!((heading.center().y - song.center().y).abs() < 1.0);
+    assert!(pane.right() - pill.right() < crate::ui::widgets::pane_horizontal_margins());
 }

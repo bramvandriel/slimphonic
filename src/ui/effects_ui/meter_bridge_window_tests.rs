@@ -69,6 +69,33 @@ impl Rig {
 
     /// One frame in a window whose content is `content_width` wide.
     fn frame(&self, content_width: f32, events: Vec<egui::Event>) -> Frame {
+        self.frame_with(content_width, events, |ui| {
+            egui::CentralPanel::default()
+                .show_inside(ui, |ui| {
+                    let channels = || {
+                        self.built.set(self.built.get() + 1);
+                        vec![ChannelFeed {
+                            id: 1,
+                            name: "Lead".into(),
+                            colour: egui::Color32::WHITE,
+                            peaks: [-6.0; 2],
+                        }]
+                    };
+                    let wanted = draw_panel(ui, &self.slot, RATE, None, &channels);
+                    fit_window_on_change(ui, "meter_bridge_test", 1, wanted, PanelResize::Width);
+                    wanted
+                })
+                .inner
+        })
+    }
+
+    /// One frame of `body`, which returns the content size it wants.
+    fn frame_with(
+        &self,
+        content_width: f32,
+        events: Vec<egui::Event>,
+        mut body: impl FnMut(&mut egui::Ui) -> egui::Vec2,
+    ) -> Frame {
         let input = egui::RawInput {
             events,
             screen_rect: Some(egui::Rect::from_min_size(
@@ -78,21 +105,7 @@ impl Rig {
             ..Default::default()
         };
         let mut wanted = egui::Vec2::ZERO;
-        let out = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
-            egui::CentralPanel::default().show_inside(ui, |ui| {
-                let channels = || {
-                    self.built.set(self.built.get() + 1);
-                    vec![ChannelFeed {
-                        id: 1,
-                        name: "Lead".into(),
-                        colour: egui::Color32::WHITE,
-                        peaks: [-6.0; 2],
-                    }]
-                };
-                wanted = draw_panel(ui, &self.slot, RATE, None, &channels);
-                fit_window_on_change(ui, "meter_bridge_test", 1, wanted, PanelResize::Width);
-            });
-        });
+        let out = crate::headless_frame::run_frame(&self.ctx, input, |ui| wanted = body(ui));
         let (mut texts, mut widest, mut rects) = (Vec::new(), 0.0f32, Vec::new());
         for s in &out.shapes {
             walk(&s.shape, &mut |shape| match shape {
@@ -106,9 +119,11 @@ impl Rig {
         }
         Frame {
             wanted,
-            commands: out.viewport_output[&egui::ViewportId::ROOT]
-                .commands
-                .clone(),
+            commands: out
+                .viewport_output
+                .values()
+                .flat_map(|v| v.commands.iter().cloned())
+                .collect(),
             texts,
             widest,
             rects,
@@ -211,15 +226,6 @@ fn the_four_window_sizes() {
     let lower_folded = rig.click_heading(PANEL_WIDTH, "Stereo").wanted;
     rig.click_heading(PANEL_WIDTH, "Stereo · Loudness");
     let channels_folded = rig.click_heading(PANEL_WIDTH, "Channels").wanted;
-    for (what, content) in [
-        ("all open", open),
-        ("tonal folded", tonal_folded),
-        ("stereo and loudness folded", lower_folded),
-        ("channels folded", channels_folded),
-    ] {
-        let window = wrapper_window_size(content);
-        println!("meter bridge {what}: content {content:?}, window {window:?}");
-    }
     assert_eq!(
         wrapper_window_size(open).x,
         PANEL_WIDTH + 2.0 * CENTRAL_PANEL_MARGIN
@@ -278,18 +284,10 @@ fn the_rows_run_channels_tonal_balance_stereo_and_loudness_and_the_third_folds_a
 fn a_reopened_window_is_fitted_to_the_rows_as_they_are_folded() {
     let rig = Rig::new();
     let mut placements = WindowPlacements::default();
-    // One frame of the real effect window: the sizes it sent and where each text starts.
-    let mut frame = |show: bool, events: Vec<egui::Event>| {
+    // One frame of the real effect window; the sizes it sent are in the frame's commands.
+    let mut window = |show: bool, events: Vec<egui::Event>| {
         rig.slot.show_editor.store(show, Ordering::Relaxed);
-        let input = egui::RawInput {
-            events,
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(900.0, 1200.0),
-            )),
-            ..Default::default()
-        };
-        let out = crate::headless_frame::run_frame(&rig.ctx, input, |ui| {
+        let frame = rig.frame_with(900.0 - 2.0 * CENTRAL_PANEL_MARGIN, events, |ui| {
             let ctx = &ui.ctx().clone();
             let _ = draw_effect_editor_window(
                 ctx,
@@ -308,46 +306,36 @@ fn a_reopened_window_is_fitted_to_the_rows_as_they_are_folded() {
                 EffectWindowKeys::default(),
                 false,
             );
+            egui::Vec2::ZERO
         });
-        let sent: Vec<egui::Vec2> = out
-            .viewport_output
-            .values()
-            .flat_map(|v| v.commands.iter())
+        let sent: Vec<egui::Vec2> = frame
+            .commands
+            .iter()
             .filter_map(|c| match c {
                 egui::ViewportCommand::InnerSize(size) => Some(*size),
                 _ => None,
             })
             .collect();
-        let mut channels = None;
-        for s in &out.shapes {
-            walk(&s.shape, &mut |shape| {
-                if let egui::Shape::Text(t) = shape {
-                    if t.galley.text().eq_ignore_ascii_case("channels") {
-                        channels = Some(t.pos);
-                    }
-                }
-            });
-        }
-        (sent, channels)
+        (sent, frame)
     };
-    let (first, _) = frame(true, vec![]);
+    let (first, _) = window(true, vec![]);
     assert_eq!(first.len(), 1, "the first frame fits the window: {first:?}");
-    let (_, channels) = frame(true, vec![]);
-    let at = channels.expect("the Channels heading") + egui::vec2(8.0, 4.0);
+    let (_, shown) = window(true, vec![]);
+    let at = shown.at("Channels") + egui::vec2(8.0, 4.0);
     let button = |pressed| egui::Event::PointerButton {
         pos: at,
         button: egui::PointerButton::Primary,
         pressed,
         modifiers: Default::default(),
     };
-    frame(true, vec![egui::Event::PointerMoved(at)]);
-    frame(true, vec![button(true), button(false)]);
-    let (folded, _) = frame(true, vec![]);
+    window(true, vec![egui::Event::PointerMoved(at)]);
+    window(true, vec![button(true), button(false)]);
+    let (folded, _) = window(true, vec![]);
     assert_eq!(folded.len(), 1, "folding sends the new size: {folded:?}");
     assert!(folded[0].y < first[0].y);
-    assert!(frame(false, vec![]).0.is_empty());
+    assert!(window(false, vec![]).0.is_empty());
     assert_eq!(
-        frame(true, vec![]).0,
+        window(true, vec![]).0,
         folded,
         "the reopened window is refitted"
     );

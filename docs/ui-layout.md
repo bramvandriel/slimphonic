@@ -1334,7 +1334,7 @@ view draws its grid with the timelines' own `timeline::paint_grid_line`.
 ## The Slim Meter Bridge's panel
 
 `ui/meter_bridge_ui.rs` (`BundledEffectKind::MeterBridge`): a read-only `MeterBridgeView` and a returned
-`MeterBridgeAction`, in three rows, each folding by its heading (`PaneFold`; the state is in egui memory, never
+`MeterBridgeAction`, in three rows, each folding by its heading (`PaneOptions::foldable`; the state is in egui memory, never
 saved), all open at first, top to bottom: Channels, Tonal balance, then Stereo and Loudness. Row 1 is Channels
 (`channels_pane.rs`): a pair of vertical peak meters (left, right,
 `widgets::level_bar` over -60 to 0 dBFS, green below -12, yellow to -3, red above, the hold line as its tick) per

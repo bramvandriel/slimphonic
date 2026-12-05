@@ -1,4 +1,4 @@
-//! Test-only: the foldable pane (`PaneFold`, `titled_pane_with`).
+//! Test-only: the foldable pane (`PaneOptions::foldable`, `titled_pane_with`).
 
 use super::*;
 
@@ -34,7 +34,7 @@ impl Rig {
     fn frame(
         &self,
         scope: u32,
-        fold: PaneFold,
+        foldable: bool,
         fixed_width: Option<f32>,
         events: Vec<egui::Event>,
     ) -> Frame {
@@ -45,7 +45,7 @@ impl Rig {
                     let mut ran = false;
                     let options = PaneOptions {
                         fixed_width,
-                        fold,
+                        foldable,
                         ..Default::default()
                     };
                     let (rect, _, ret) = titled_pane_with(ui, "Env", options, |ui| {
@@ -64,7 +64,7 @@ impl Rig {
     }
 
     /// Clicks the heading of the pane at `rect`, then runs a settling frame.
-    fn click_heading(&self, scope: u32, fold: PaneFold, rect: egui::Rect) -> Frame {
+    fn click_heading(&self, scope: u32, foldable: bool, rect: egui::Rect) -> Frame {
         let at = rect.min + egui::vec2(40.0, PANE_MARGIN + 6.0);
         let button = |pressed| egui::Event::PointerButton {
             pos: at,
@@ -74,12 +74,17 @@ impl Rig {
         };
         self.frame(
             scope,
-            fold,
+            foldable,
             Some(200.0),
             vec![egui::Event::PointerMoved(at)],
         );
-        self.frame(scope, fold, Some(200.0), vec![button(true), button(false)]);
-        self.frame(scope, fold, Some(200.0), vec![])
+        self.frame(
+            scope,
+            foldable,
+            Some(200.0),
+            vec![button(true), button(false)],
+        );
+        self.frame(scope, foldable, Some(200.0), vec![])
     }
 }
 
@@ -99,7 +104,7 @@ fn a_pane_that_never_folds_draws_as_before() {
             });
         });
     });
-    let never = rig.frame(1, PaneFold::Never, None, vec![]);
+    let never = rig.frame(1, false, None, vec![]);
     assert_eq!(never.rect, plain.unwrap());
     assert!(never.open && never.ran);
 }
@@ -107,18 +112,18 @@ fn a_pane_that_never_folds_draws_as_before() {
 #[test]
 fn a_click_on_the_heading_folds_and_unfolds() {
     let rig = Rig::new();
-    let open = rig.frame(1, PaneFold::StartsOpen, Some(200.0), vec![]);
-    let folded = rig.click_heading(1, PaneFold::StartsOpen, open.rect);
+    let open = rig.frame(1, true, Some(200.0), vec![]);
+    let folded = rig.click_heading(1, true, open.rect);
     assert!(!folded.open, "the click folded it");
-    let again = rig.click_heading(1, PaneFold::StartsOpen, open.rect);
+    let again = rig.click_heading(1, true, open.rect);
     assert!(again.open, "the second click opened it");
 }
 
 #[test]
 fn a_folded_pane_is_its_heading_only() {
     let rig = Rig::new();
-    let open = rig.frame(1, PaneFold::StartsOpen, Some(200.0), vec![]);
-    let folded = rig.click_heading(1, PaneFold::StartsOpen, open.rect);
+    let open = rig.frame(1, true, Some(200.0), vec![]);
+    let folded = rig.click_heading(1, true, open.rect);
     assert!(!folded.ran && !folded.open, "the contents did not run");
     assert_eq!(folded.rect.width(), open.rect.width());
     assert!(folded.rect.height() < open.rect.height() - 60.0 + 1.0);
@@ -127,11 +132,11 @@ fn a_folded_pane_is_its_heading_only() {
 #[test]
 fn fold_state_is_per_instance() {
     let rig = Rig::new();
-    let first = rig.frame(1, PaneFold::StartsOpen, Some(200.0), vec![]);
-    rig.frame(2, PaneFold::StartsOpen, Some(200.0), vec![]);
-    assert!(!rig.click_heading(1, PaneFold::StartsOpen, first.rect).open);
+    let first = rig.frame(1, true, Some(200.0), vec![]);
+    rig.frame(2, true, Some(200.0), vec![]);
+    assert!(!rig.click_heading(1, true, first.rect).open);
     assert!(
-        rig.frame(2, PaneFold::StartsOpen, Some(200.0), vec![]).open,
+        rig.frame(2, true, Some(200.0), vec![]).open,
         "the other instance stays open"
     );
 }

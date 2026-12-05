@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The Groovebox window's key for `fit_window_on_change`.
+pub(super) const GROOVEBOX_FIT_KEY: &str = "groovebox_window_size";
+
 /// Which bundled instrument (if any) `plugin_id` names — the one place
 /// that resolves a plugin id into "this instrument has its own
 /// dedicated, Slimphonic-drawn panel (`draw_instrument_panel`'s own
@@ -258,7 +261,7 @@ pub(super) fn draw_instrument_panel(
             let wanted = super::super::groovebox_ui::window_content_size(pattern, meter);
             fit_window_on_change(
                 ui,
-                "groovebox_window_size",
+                GROOVEBOX_FIT_KEY,
                 Arc::as_ptr(handle) as usize,
                 wanted,
                 PanelResize::Fixed,

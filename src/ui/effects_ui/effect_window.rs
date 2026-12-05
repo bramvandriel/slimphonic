@@ -74,9 +74,7 @@ pub(super) fn draw_effect_editor_window(
     pinned: bool,
 ) -> EffectWindowOutcome {
     if !slot.show_editor.load(Ordering::Relaxed) {
-        if slot.bridge.is_some() {
-            forget_fitted_size(ctx, METER_BRIDGE_FIT_KEY, slot.id as usize);
-        }
+        forget_fitted_size(ctx, METER_BRIDGE_FIT_KEY, slot.id as usize);
         return EffectWindowOutcome::default();
     }
     // A missing plugin has no controls for a bundled panel to read.
