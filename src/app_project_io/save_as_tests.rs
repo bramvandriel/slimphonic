@@ -1,6 +1,6 @@
 use super::*;
 use crate::project::pieces::{self, is_project_dir, ClipBody};
-use crate::track_layout::{HeightState, TrackHeight};
+use crate::track_layout::HeightState;
 use crate::InstrumentKind;
 use eframe::egui;
 use test_tmp::TestDir;
@@ -36,126 +36,218 @@ fn save_as_keeps_the_open_project_and_reloads_it_intact() {
     });
 }
 
-/// What a save wrote: every piece file and the machine file, by path. A field a save wrote from
-/// one place and the open read back into another would show as a byte that differs here.
+/// What a save wrote: every file of the song (pieces, companions, samples) and the machine file,
+/// by path. A field a save wrote from one place and the open read back into another would show as
+/// a byte that differs here.
 fn saved_bytes(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
-    project::piece_files(dir)
-        .into_iter()
+    let song = pieces::song_files(dir, &mut crate::load_safety::LoadWarnings::default());
+    song.into_iter()
+        .map(|file| dir.join(file))
+        .chain([project::machine_path(dir)])
         .map(|file| {
-            let bytes = std::fs::read(&file).expect("a piece reads");
+            let bytes = std::fs::read(&file).expect("a saved file reads");
             (file, bytes)
         })
         .collect()
 }
 
-#[test]
-fn a_saved_song_reopened_and_saved_again_writes_the_same_bytes() {
+/// Every kind of thing a song holds, set once, and a table of what must then be true of it.
+fn rich_session(app: &mut SlimphonicApp, wav: &Path) {
     use crate::app_follow::FollowMode;
     use crate::audio_input::InputChannels;
     use crate::{AudioInputBinding, InputOrigin};
+    // Before the Groovebox, which takes its length from the meter.
+    app.time_sig_num = 7;
+    app.time_sig_den = 8;
+    let synth = app.add_track(InstrumentKind::TriadicSynth);
+    let clip = app.create_kept_midi_clip(Some(synth));
+    app.midi_library
+        .iter_mut()
+        .find(|c| c.id == clip)
+        .expect("the clip")
+        .notes
+        .push(crate::midi_clip::MidiNote {
+            id: 1,
+            note: 62,
+            start_beat: 1.0,
+            length_beats: 2.0,
+            velocity: 90,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
+        });
+    app.create_midi_instance(synth, clip, 0.0);
+    app.tracks[synth].muted = true;
+    app.tracks[synth].track.set_output_gain(37.0);
+    app.tracks[synth].track.set_pan(21.0);
+    app.set_track_color(synth, Some(crate::name_color::swatch_color(3, 4)));
+    let sample = app.add_track(InstrumentKind::Sample);
+    app.tracks[sample].solo = true;
+    app.create_sample_instance(sample, wav, 1.0);
+    app.tracks[sample].sample_instances[0].gain_db = -4.5;
+    app.tracks[sample].sample_instances[0].fade_out = crate::clip_mix::ClipFade {
+        manual_secs: Some(0.125),
+        tension: Some(0.5),
+    };
+    app.tracks[sample].sample_instances[0].fade_in = crate::clip_mix::ClipFade {
+        manual_secs: Some(0.25),
+        tension: Some(-0.5),
+    };
+    let recording = app.add_track(InstrumentKind::Recording);
+    app.tracks[recording].audio_input = Some(AudioInputBinding {
+        origin: InputOrigin::Device {
+            source_id: "fake".to_string(),
+            source_channels: 2,
+            source_name: Some("Fake".to_string()),
+        },
+        channels: InputChannels::Stereo(0, 1),
+        display_name: "Fake 1+2".to_string(),
+        arm: crate::ArmState::Off,
+    });
+    let beat = app.add_track_with_clap_plugin(
+        &crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap"),
+        crate::BUNDLED_GROOVEBOX_ID,
+        "Beat",
+    );
+    let beat_id = app.tracks[beat].id;
+    let mut pattern = app.tracks[beat].groovebox.clone().expect("a Groovebox");
+    pattern.slots[0].rows[0].steps[0] = 120;
+    pattern.slots[0].rows[1].steps[4] = 90;
+    app.apply_groovebox_edit(beat_id, pattern, crate::edit_history::GestureEdge::Instant);
+    let automation = app.add_automation_track();
+    let knob = app.create_automation_clip(4.0);
+    app.create_automation_instance(automation, knob, 0.0);
+    app.add_tempo_clip_at(8.0);
+    let bus = app.add_track(InstrumentKind::Bus);
+    let bus_id = app.tracks[bus].id;
+    app.tracks[recording].height.state = HeightState::Hidden;
+    app.tracks[synth].route_targets = vec![crate::RouteEdge {
+        target: crate::RouteTarget::Track(bus_id),
+        gain: 70.0,
+    }];
+    let group_id = app.group_tracks(&[bus_id]).expect("a group");
+    assert!(app.toggle_fold(group_id));
+    app.swing = crate::swing::Swing::STRAIGHT.with_amount(62.0).unwrap();
+    app.count_in = crate::app_follow::CountIn {
+        on_record: false,
+        on_play: true,
+        bars: 2,
+    };
+    app.tracks_view.follow = FollowMode::Smooth;
+    app.grid_division = 32;
+    app.snap_enabled = false;
+    app.master_volume = 61.0;
+    app.master_pan = 33.0;
+    app.tempo_bpm = 97.0;
+    app.song_loop.range = crate::loop_range::LoopRange::new(4.0, 12.0);
+    app.set_keyboard_layout(crate::computer_keyboard::KeyboardLayout {
+        root: 2,
+        scale: crate::computer_keyboard::KeyboardScale::Dorian,
+        ..Default::default()
+    });
+
+    // Facts a save could lose silently if the song were not what this test thinks it is.
+    let note = app
+        .midi_library
+        .iter()
+        .find(|c| c.id == clip)
+        .map(|c| c.notes.len());
+    let group = app
+        .tracks
+        .iter()
+        .find(|t| t.id == group_id)
+        .expect("the group");
+    let member = app
+        .tracks
+        .iter()
+        .find(|t| t.id == bus_id)
+        .expect("the member");
+    let clip_in = &app.tracks[sample].sample_instances[0];
+    let facts = [
+        ("muted", app.tracks[synth].muted),
+        (
+            "output volume",
+            app.tracks[synth].track.output_gain() == 37.0,
+        ),
+        ("pan", app.tracks[synth].track.pan() == 21.0),
+        ("colour", app.tracks[synth].color_override.is_some()),
+        (
+            "the Track route's gain",
+            app.tracks[synth].route_targets[0].gain == 70.0,
+        ),
+        ("solo", app.tracks[sample].solo),
+        (
+            "the Hidden height",
+            app.tracks[recording].height.state == HeightState::Hidden,
+        ),
+        ("the Group folded", group.folded),
+        (
+            "the member collapsed",
+            member.height.state == HeightState::Collapsed,
+        ),
+        (
+            "the Recording track's input",
+            app.tracks[recording].audio_input.is_some(),
+        ),
+        (
+            "Groovebox step 0",
+            app.tracks[beat].groovebox.as_ref().unwrap().slots[0].rows[0].steps[0] == 120,
+        ),
+        (
+            "Groovebox step 4",
+            app.tracks[beat].groovebox.as_ref().unwrap().slots[0].rows[1].steps[4] == 90,
+        ),
+        ("the MIDI clip's note", note == Some(1)),
+        (
+            "the MIDI instance",
+            app.tracks[synth].midi_instances.len() == 1,
+        ),
+        (
+            "the sample clip's fade-in",
+            clip_in.fade_in.manual_secs == Some(0.25),
+        ),
+        (
+            "the sample clip's fade-out",
+            clip_in.fade_out.manual_secs == Some(0.125),
+        ),
+        ("the sample clip's gain", clip_in.gain_db == -4.5),
+        (
+            "the automation instance",
+            app.tracks[automation].automation_instances.len() == 1,
+        ),
+        ("the tempo clip", app.tempo_row.instances.len() == 1),
+        ("7/8", (app.time_sig_num, app.time_sig_den) == (7, 8)),
+        ("tempo 97", app.tempo_bpm == 97.0),
+        (
+            "the loop range",
+            app.song_loop.range == crate::loop_range::LoopRange::new(4.0, 12.0),
+        ),
+        ("the key", app.key.0 == 2),
+        (
+            "swing",
+            app.swing == crate::swing::Swing::STRAIGHT.with_amount(62.0).unwrap(),
+        ),
+        (
+            "count-in",
+            app.count_in.on_play && !app.count_in.on_record && app.count_in.bars == 2,
+        ),
+        ("follow", app.tracks_view.follow == FollowMode::Smooth),
+        ("grid", app.grid_division == 32),
+        ("snap", !app.snap_enabled),
+        ("master volume", app.master_volume == 61.0),
+        ("master pan", app.master_pan == 33.0),
+    ];
+    for (what, holds) in facts {
+        assert!(holds, "the song lacks: {what}");
+    }
+}
+
+#[test]
+fn a_saved_song_reopened_and_saved_again_writes_the_same_bytes() {
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::for_test();
         let wav =
             crate::app_samples::sample_clip_instance_tests::temp_wav("round_trip", 44100, 44100);
-        // Before the Groovebox, which takes its length from the meter.
-        app.time_sig_num = 7;
-        app.time_sig_den = 8;
-        let synth = app.add_track(InstrumentKind::TriadicSynth);
-        let clip = app.create_kept_midi_clip(Some(synth));
-        app.midi_library
-            .iter_mut()
-            .find(|c| c.id == clip)
-            .expect("the clip")
-            .notes
-            .push(crate::midi_clip::MidiNote {
-                id: 1,
-                note: 62,
-                start_beat: 1.0,
-                length_beats: 2.0,
-                velocity: 90,
-                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
-                expressions: Vec::new(),
-            });
-        app.create_midi_instance(synth, clip, 0.0);
-        app.tracks[synth].muted = true;
-        app.tracks[synth].track.set_output_gain(37.0);
-        app.tracks[synth].track.set_pan(21.0);
-        app.set_track_color(synth, Some(crate::name_color::swatch_color(3, 4)));
-        let sample = app.add_track(InstrumentKind::Sample);
-        app.tracks[sample].solo = true;
-        app.create_sample_instance(sample, &wav, 1.0);
-        app.tracks[sample].sample_instances[0].gain_db = -4.5;
-        app.tracks[sample].sample_instances[0].fade_out = crate::clip_mix::ClipFade {
-            manual_secs: Some(0.125),
-            tension: Some(0.5),
-        };
-        app.tracks[sample].sample_instances[0].fade_in = crate::clip_mix::ClipFade {
-            manual_secs: Some(0.25),
-            tension: Some(-0.5),
-        };
-        let recording = app.add_track(InstrumentKind::Recording);
-        app.tracks[recording].audio_input = Some(AudioInputBinding {
-            origin: InputOrigin::Device {
-                source_id: "fake".to_string(),
-                source_channels: 2,
-                source_name: Some("Fake".to_string()),
-            },
-            channels: InputChannels::Stereo(0, 1),
-            display_name: "Fake 1+2".to_string(),
-            arm: crate::ArmState::Off,
-        });
-        let beat = app.add_track_with_clap_plugin(
-            &crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap"),
-            crate::BUNDLED_GROOVEBOX_ID,
-            "Beat",
-        );
-        let beat_id = app.tracks[beat].id;
-        let mut pattern = app.tracks[beat].groovebox.clone().expect("a Groovebox");
-        pattern.slots[0].rows[0].steps[0] = 120;
-        pattern.slots[0].rows[1].steps[4] = 90;
-        app.apply_groovebox_edit(beat_id, pattern, crate::edit_history::GestureEdge::Instant);
-        let automation = app.add_automation_track();
-        let knob = app.create_automation_clip(4.0);
-        app.create_automation_instance(automation, knob, 0.0);
-        app.add_tempo_clip_at(8.0);
-        let bus = app.add_track(InstrumentKind::Bus);
-        let bus_id = app.tracks[bus].id;
-        app.tracks[bus].height.state = HeightState::Hidden;
-        app.tracks[bus].height_before_fold = Some(TrackHeight::STANDARD);
-        app.tracks[synth].route_targets = vec![crate::RouteEdge {
-            target: crate::RouteTarget::Track(bus_id),
-            gain: 70.0,
-        }];
-        let group = app.group_tracks(&[bus_id]).expect("a group");
-        let group = app.tracks.iter().position(|t| t.id == group).unwrap();
-        app.tracks[group].folded = true;
-        app.swing = crate::swing::Swing::STRAIGHT.with_amount(62.0).unwrap();
-        app.count_in = crate::app_follow::CountIn {
-            on_record: false,
-            on_play: true,
-            bars: 2,
-        };
-        app.tracks_view.follow = FollowMode::Smooth;
-        app.grid_division = 32;
-        app.snap_enabled = false;
-        app.master_volume = 61.0;
-        app.master_pan = 33.0;
-        app.tempo_bpm = 97.0;
-        app.song_loop.range = crate::loop_range::LoopRange::new(4.0, 12.0);
-        app.set_keyboard_layout(crate::computer_keyboard::KeyboardLayout {
-            root: 2,
-            scale: crate::computer_keyboard::KeyboardScale::Dorian,
-            ..Default::default()
-        });
-
-        // Facts a save could lose silently if the song were not what this test thinks it is.
-        assert!(app
-            .midi_library
-            .iter()
-            .any(|c| c.id == clip && !c.notes.is_empty()));
-        assert_eq!(app.tracks[synth].midi_instances.len(), 1);
-        assert_eq!(app.tracks[automation].automation_instances.len(), 1);
-        assert_eq!(app.tempo_row.instances.len(), 1);
+        rich_session(&mut app, &wav);
 
         let dir = empty_dir("round_trip_bytes");
         app.save_project_as(dir.to_path_buf(), None)
@@ -169,6 +261,12 @@ fn a_saved_song_reopened_and_saved_again_writes_the_same_bytes() {
         std::fs::remove_file(wav).ok();
 
         assert!(before.len() > 10, "{:?}", before.keys());
+        assert!(
+            before
+                .keys()
+                .any(|f| f.extension().is_some_and(|e| e == "mid")),
+            "the notes file is compared too"
+        );
         assert_eq!(
             before.keys().collect::<Vec<_>>(),
             after.keys().collect::<Vec<_>>()
@@ -180,6 +278,21 @@ fn a_saved_song_reopened_and_saved_again_writes_the_same_bytes() {
                 file.display()
             );
         }
+
+        // A copy holds the same values; the name is the folder's and the id the song's own.
+        let copy = empty_dir("round_trip_copy");
+        reopened
+            .save_project_as(copy.to_path_buf(), None)
+            .expect("save as again");
+        let values = |dir: &Path| {
+            let mut all = project::saved_values(dir);
+            for piece in all.iter_mut().filter_map(|p| p.as_object_mut()) {
+                piece.remove("project_name");
+                piece.remove("project_id");
+            }
+            all
+        };
+        assert_eq!(values(dir.path()), values(copy.path()));
     });
 }
 
