@@ -20,7 +20,7 @@ struct Probe {
 }
 
 fn probe_on_a_track() -> Probe {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = app.add_track(InstrumentKind::TriadicSynth);
     let chain_owner = app.tracks[idx].track.clone();
     app.add_effect_to_chain(

@@ -2405,7 +2405,7 @@ pub(crate) mod take_tests {
     /// An app with one armed (Armed-for-play) mono Recording track named
     /// after `tag`, so parallel tests' take files never meet.
     pub(crate) fn app_with_armed_track(tag: &str) -> (SlimphonicApp, usize) {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(crate::InstrumentKind::Recording);
         app.tracks[idx].name = format!("TakeTest {tag} {}", std::process::id());
         app.tracks[idx].audio_input = Some(AudioInputBinding {
@@ -2502,7 +2502,7 @@ pub(crate) mod take_tests {
             assert_eq!(marker_take_paths(), vec![temporary]);
             crash(&mut app);
 
-            let recovered = SlimphonicApp::new(egui::Context::default(), None, None);
+            let recovered = SlimphonicApp::for_test();
             let track = recovered.tracks.iter().find(|t| t.id == track_id).unwrap();
             assert_eq!(track.sample_instances.len(), 1, "exactly one clip");
             assert_eq!(recovered.sample_library.len(), 1);
@@ -3266,7 +3266,7 @@ pub(crate) mod take_tests {
 
     #[test]
     fn a_panicking_input_listing_frees_the_slot_so_the_next_open_lists_again() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.input_state.backend_override = Some(Arc::new(PanicsOnceBackend {
             listed: AtomicBool::new(false),
         }));

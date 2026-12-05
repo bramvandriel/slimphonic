@@ -1175,7 +1175,7 @@ mod delete_automation_clip_tests {
 
     #[test]
     fn deleting_a_clip_removes_every_placement_in_one_undo_step() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let a = app.add_automation_track();
         let b = app.add_automation_track();
         let gone = app.create_automation_clip(4.0);
@@ -1228,7 +1228,7 @@ mod untouched_new_clip_tests {
     /// An app with one Automation track and a clip just double-clicked
     /// onto its lane: `(app, track_idx, clip_id, undo depth before)`.
     fn with_new_clip() -> (SlimphonicApp, usize, u64, usize) {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_automation_track();
         let undo_depth = app.undo.undo_stack.len();
         app.add_automation_clip_at(idx, 4.0);
@@ -1362,7 +1362,7 @@ mod automation_persistence_tests {
             app.save_project(crate::app_state::SaveTier::Manual)
                 .expect("save should succeed");
 
-            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut reloaded = SlimphonicApp::for_test();
             reloaded
                 .open_project(dir.clone())
                 .expect("reload should succeed");
@@ -1410,7 +1410,7 @@ mod automation_persistence_tests {
             app.save_project(crate::app_state::SaveTier::Manual)
                 .expect("save should succeed");
 
-            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut reloaded = SlimphonicApp::for_test();
             reloaded
                 .open_project(dir.clone())
                 .expect("reload should succeed");
@@ -1657,7 +1657,7 @@ mod automation_persistence_tests {
             app.save_project(crate::app_state::SaveTier::Manual)
                 .expect("save should succeed");
 
-            let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut reloaded = SlimphonicApp::for_test();
             reloaded
                 .open_project(dir.clone())
                 .expect("reload should succeed");

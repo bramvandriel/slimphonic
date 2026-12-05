@@ -56,7 +56,7 @@ fn parents(app: &SlimphonicApp) -> Vec<(u64, Option<u64>)> {
 /// `n` tracks, alternating empty Instrument and Bus (no plugin loads),
 /// each straight to Master, nothing selected, no undo history.
 fn app_with(n: usize) -> (SlimphonicApp, Vec<u64>) {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     for i in 0..n {
         if i % 2 == 0 {
             app.add_empty_instrument_track();

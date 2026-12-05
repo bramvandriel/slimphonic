@@ -2888,7 +2888,7 @@ mod quit_tests {
     fn quit_is_refused_while_recording_on_every_quit_path() {
         let ctx = egui::Context::default();
         for work in [false, true] {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             if work {
                 app.add_empty_instrument_track();
             }
@@ -2921,7 +2921,7 @@ mod quit_tests {
 
     #[test]
     fn an_empty_untitled_session_quits_unasked() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let ctx = egui::Context::default();
         assert!(!app.has_unsaved_work());
         assert!(!cancels_close(&frame(&mut app, &ctx, true)));
@@ -2930,7 +2930,7 @@ mod quit_tests {
 
     #[test]
     fn unsaved_work_asks_and_cancel_returns_to_the_app() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
         assert!(app.has_unsaved_work());
         let ctx = egui::Context::default();
@@ -2972,7 +2972,7 @@ mod quit_tests {
     #[test]
     fn a_click_outside_the_quit_dialog_changes_nothing_and_its_buttons_still_answer() {
         use crate::ui::widgets::modal_tests::{Screen, OUTSIDE};
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
         app.dialogs.quit_dialog_open = true;
         let screen = Screen::new();
@@ -3022,7 +3022,7 @@ mod quit_tests {
     fn collect_samples_is_inactive_until_the_project_is_saved() {
         use crate::ui::widgets::modal_tests::Screen;
         crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             let screen = Screen::new();
             screen.settle(&mut |ui| app.file_menu_entries(ui));
             screen.click_text("Collect samples", &mut |ui| app.file_menu_entries(ui));
@@ -3038,7 +3038,7 @@ mod quit_tests {
 
     #[test]
     fn new_on_a_fresh_app_resets_at_once() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
         app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
         app.mark_saved();
@@ -3051,7 +3051,7 @@ mod quit_tests {
 
     #[test]
     fn new_with_unsaved_work_asks_and_cancel_keeps_everything() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let ctx = egui::Context::default();
         app.add_empty_instrument_track();
         app.file_new();
@@ -3065,7 +3065,7 @@ mod quit_tests {
 
     #[test]
     fn new_after_close_resets_and_the_title_is_untitled() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
         app.project_name = "Song".to_string();
         app.file_new();
@@ -3078,7 +3078,7 @@ mod quit_tests {
     #[test]
     fn new_with_save_on_a_never_saved_project_opens_save_as_then_starts_it() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             app.add_empty_instrument_track();
             app.file_new();
             app.answer_new_project_question(1);
@@ -3101,7 +3101,7 @@ mod quit_tests {
     }
 
     fn saved_app_with_a_change(dir: &std::path::Path) -> SlimphonicApp {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
         app.save_project_as(dir.to_path_buf(), None).expect("save");
         app.add_empty_instrument_track();
@@ -3126,7 +3126,7 @@ mod quit_tests {
             app.answer_quit_question(&ctx, 0);
             app.run_busy_jobs(&ctx);
             assert!(app.save.quit_allowed && !app.has_unsaved_work());
-            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut reopened = SlimphonicApp::for_test();
             reopened.open_project(dir.0.clone()).expect("open");
             assert_eq!(reopened.tracks.len(), 2);
         });
@@ -3155,7 +3155,7 @@ mod quit_tests {
     #[test]
     fn an_unsaved_project_asks_quit_save_as_or_cancel() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             app.add_empty_instrument_track();
             let (message, buttons) = app.leave_question("quit");
             assert!(message.starts_with("This project has never been saved."));
@@ -3168,7 +3168,7 @@ mod quit_tests {
                 app.save.quit_allowed && !home.exists(),
                 "Quit drops the folder"
             );
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             app.add_empty_instrument_track();
             app.answer_quit_question(&ctx, 1);
             assert!(app.folder_picker.is_some() && !app.save.quit_allowed);
@@ -3178,7 +3178,7 @@ mod quit_tests {
     #[test]
     fn new_on_an_unsaved_project_with_close_drops_the_folder() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             app.add_empty_instrument_track();
             let home = app.save.home.dir().to_path_buf();
             std::fs::create_dir_all(&home).expect("home");
@@ -3192,11 +3192,11 @@ mod quit_tests {
     fn open_with_unsaved_work_asks_first() {
         crate::settings::with_temp_config_home(|| {
             let dir = folder("open");
-            let mut other = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut other = SlimphonicApp::for_test();
             other.add_empty_instrument_track();
             other.add_empty_instrument_track();
             other.save_project_as(dir.0.clone(), None).expect("save");
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             app.add_empty_instrument_track();
             let home = app.save.home.dir().to_path_buf();
             std::fs::create_dir_all(&home).expect("home");
@@ -3232,7 +3232,7 @@ mod quit_tests {
 
     #[test]
     fn a_reset_leaves_no_open_editor_and_no_clip_selection() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
         let id = app.tracks[0].id;
         app.open_editor(crate::editor_window::EditorWindow::Instrument(id));
@@ -3247,7 +3247,7 @@ mod quit_tests {
 
     #[test]
     fn a_saved_project_without_changes_quits_unasked() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
         app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
         app.mark_saved();
@@ -3315,7 +3315,7 @@ mod cpu_popup_tests {
     #[test]
     fn a_plugin_reads_sleeping_only_while_it_would_be_processed() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             let idx = app.add_track(crate::InstrumentKind::Bus);
             let track = app.tracks[idx].track.clone();
             let gate = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
@@ -3507,7 +3507,7 @@ mod cpu_popup_tests {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             app.save_project_as(dir.clone(), None).expect("save");
-            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut reopened = SlimphonicApp::for_test();
             assert!(reopened.declick_clip_edges);
             reopened.open_project(dir.clone()).expect("open");
             assert!(!reopened.declick_clip_edges);
@@ -3994,7 +3994,7 @@ mod folder_picker_escape_tests {
     fn escape_closes_the_folder_picker() {
         let ctx = crate::fonts::context();
         crate::headless_frame::draw_viewports_in_the_frame(&ctx);
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.file_open();
         let frame = |app: &mut SlimphonicApp, events| {
             let input = egui::RawInput {

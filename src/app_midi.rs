@@ -1790,7 +1790,7 @@ mod discarded_new_clip_undo_tests {
 
     /// An app with one empty Instrument track, and its undo depth.
     fn app() -> (SlimphonicApp, usize, usize) {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_empty_instrument_track();
         let depth = app.undo.undo_stack.len();
         (app, idx, depth)
@@ -1919,7 +1919,7 @@ mod discarded_new_clip_undo_tests {
     /// new clip closes (and so discards) the first, and neither leaves a step.
     #[test]
     fn untouched_new_automation_clips_opened_in_a_row_leave_no_steps() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_automation_track();
         let depth = app.undo.undo_stack.len();
         app.add_automation_clip_at(idx, 0.0);
@@ -1944,13 +1944,12 @@ mod discarded_new_clip_undo_tests {
 #[cfg(test)]
 mod delete_tests {
     use crate::{ClipRef, SlimphonicApp};
-    use eframe::egui;
 
     /// Deleting a MIDI clip forgets it everywhere: the Browser selection
     /// and the clip cursor no longer name it, as for an automation clip.
     #[test]
     fn deleting_a_midi_clip_clears_its_selection_and_cursor() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let id = app.create_midi_clip(None);
         app.browser_selection.midi_clip = Some(id);
         app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(id)));
@@ -2005,7 +2004,7 @@ mod group_midi_tests {
     /// in the library. Returns the app, the group's and the children's
     /// indices and the clip id.
     pub(super) fn grouped_pair() -> (SlimphonicApp, usize, usize, usize, u64) {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let a = app.add_empty_instrument_track();
         let b = app.add_empty_instrument_track();
         let ids = [app.tracks[a].id, app.tracks[b].id];
@@ -2143,7 +2142,7 @@ mod group_midi_tests {
             app.save_project(crate::app_state::SaveTier::Manual)
                 .expect("save");
 
-            let mut loaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut loaded = SlimphonicApp::for_test();
             loaded.open_project(dir.clone()).expect("open");
             let g = loaded
                 .tracks
@@ -2216,7 +2215,7 @@ mod group_midi_tests {
 
     #[test]
     fn a_group_of_many_instruments_previews_the_first_sixteen_and_says_so() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let ids: Vec<u64> = (0..18)
             .map(|_| {
                 let i = app.add_empty_instrument_track();
@@ -2286,7 +2285,7 @@ mod song_playhead_tests {
     const BAR: f32 = 4.0;
 
     fn app_with_clip() -> (SlimphonicApp, usize, u64) {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(InstrumentKind::Sampler);
         let clip = app.create_midi_clip(Some(idx));
         (app, idx, clip)

@@ -31,13 +31,9 @@ fn sessions() -> PathBuf {
     crate::settings::sessions_dir().expect("inside with_temp_config_home")
 }
 
-fn new_app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
-
 /// A saved project in `rig`, left by an app that has since gone (its marker removed).
 fn saved_project(rig: &Rig) {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     app.save_project_as(rig.0.to_path_buf(), None)
         .expect("first save");
     app.remove_session_marker();
@@ -81,7 +77,7 @@ fn a_stale_marker_reopens_its_project() {
         let old = dead(rig.0.path(), Stage::Open);
         old.write(&sessions()).unwrap();
 
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         assert_eq!(app.save.home.saved(), Some(rig.0.path()));
         let status = app.status.text().unwrap().to_string();
         assert!(status.starts_with("Recovered "), "{status}");
@@ -106,7 +102,7 @@ fn crash_recovery_of_a_package_song_opens_the_package_and_the_next_save_repacks_
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("package");
         let package = rig.0.join("Song.SLIMPHONIC");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.save_project_as_package(package.clone(), None)
             .expect("package");
         let tracks = app.tracks.len();
@@ -120,7 +116,7 @@ fn crash_recovery_of_a_package_song_opens_the_package_and_the_next_save_repacks_
         crashed.package = Some(package.clone());
         crashed.write(&sessions()).unwrap();
 
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         assert_eq!(app.save.home.package(), Some(package.as_path()));
         assert_eq!(
             app.tracks.len(),
@@ -137,7 +133,7 @@ fn crash_recovery_of_a_package_song_still_opens_the_working_folder_when_the_pack
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("package_renamed");
         let package = rig.0.join("Song.SLIMPHONIC");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.save_project_as_package(package.clone(), None)
             .expect("package");
         let tracks = app.tracks.len();
@@ -151,7 +147,7 @@ fn crash_recovery_of_a_package_song_still_opens_the_working_folder_when_the_pack
         crashed.package = Some(package);
         crashed.write(&sessions()).unwrap();
 
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         assert_eq!(
             app.tracks.len(),
             tracks + 1,
@@ -168,7 +164,7 @@ fn a_live_marker_is_left_alone() {
         let other = live(rig.0.path());
         other.write(&sessions()).unwrap();
 
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         assert_eq!(app.project_name, "Untitled Project");
         assert!(app.save.home.is_unsaved());
         assert_eq!(marker_files(), vec![other.path_in(&sessions())]);
@@ -191,7 +187,7 @@ fn a_different_boot_id_is_stale() {
         .write(&sessions())
         .unwrap();
 
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         assert_eq!(app.save.home.saved(), Some(rig.0.path()));
     });
 }
@@ -205,7 +201,7 @@ fn a_reopening_marker_starts_blank_with_a_line() {
             .write(&sessions())
             .unwrap();
 
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         assert!(app.save.home.is_unsaved());
         let status = app.status.text().unwrap().to_string();
         assert!(status.contains("stopped while reopening"), "{status}");
@@ -221,7 +217,7 @@ fn a_second_open_of_a_live_folder_is_refused() {
         saved_project(&rig);
         live(rig.0.path()).write(&sessions()).unwrap();
 
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         assert!(app.open_project(rig.0.to_path_buf()).is_err());
         app.request_open_project(rig.0.to_path_buf());
         app.run_busy_jobs(&egui::Context::default());
@@ -238,7 +234,7 @@ fn a_second_open_of_a_live_folder_is_refused() {
 fn the_marker_appears_with_the_lazy_unsaved_folder() {
     crate::settings::with_temp_config_home(|| {
         let _rig = Rig::new("lazy");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         assert!(marker_files().is_empty(), "no folder yet, no marker");
 
         app.save_project(SaveTier::Full).expect("autosave write");
@@ -254,7 +250,7 @@ fn the_marker_appears_with_the_lazy_unsaved_folder() {
 fn a_clean_quit_removes_the_marker() {
     crate::settings::with_temp_config_home(|| {
         let _rig = Rig::new("quit");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.save_project(SaveTier::Full).expect("autosave write");
         assert_eq!(marker_files().len(), 1);
 
@@ -283,7 +279,7 @@ fn recovery_places_a_take_the_model_does_not_have() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("take_placed");
         let (track_id, project) = crashed_with_a_take(&rig);
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
         assert_eq!(track.sample_instances.len(), 1);
         assert_eq!(track.sample_instances[0].start_beat, 4.0);
@@ -298,7 +294,7 @@ fn recovery_places_a_take_the_model_does_not_have() {
 fn recovery_skips_a_take_a_clip_of_the_project_already_names() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("take_held");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(crate::InstrumentKind::Recording);
         let track_id = app.tracks[idx].id;
         let project = rig.0.join("project");
@@ -317,7 +313,7 @@ fn recovery_skips_a_take_a_clip_of_the_project_already_names() {
         crashed.takes.push(take_entry(track_id, wav));
         crashed.write(&sessions()).unwrap();
 
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
         assert_eq!(track.sample_instances.len(), 1, "no second copy");
         assert_eq!(track.sample_instances[0].start_beat, 3.0);
@@ -328,7 +324,7 @@ fn recovery_skips_a_take_a_clip_of_the_project_already_names() {
 fn a_take_interrupted_by_a_crash_is_recovered_from_the_machine_folder() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("take_machine");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(crate::InstrumentKind::Recording);
         let track_id = app.tracks[idx].id;
         let project = rig.0.join("project");
@@ -350,7 +346,7 @@ fn a_take_interrupted_by_a_crash_is_recovered_from_the_machine_folder() {
         });
         crashed.write(&sessions()).unwrap();
 
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
         assert_eq!(track.sample_instances.len(), 1);
         assert_eq!(app.sample_library[0].path, wav, "named where it lies");
@@ -366,7 +362,7 @@ fn crashed_with_entry(
     prepare: impl FnOnce(&mut SlimphonicApp, usize, &Path),
     entry: impl FnOnce(u64, &Path, &Path) -> crate::app_state::TakeEntry,
 ) -> (u64, PathBuf) {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let idx = app.add_track(crate::InstrumentKind::Recording);
     let track_id = app.tracks[idx].id;
     let project = rig.0.join("project");
@@ -413,7 +409,7 @@ fn recovery_deletes_the_file_of_an_empty_take() {
                 take_entry(track_id, path)
             },
         );
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
         assert!(track.sample_instances.is_empty());
         assert!(!wav.borrow().exists());
@@ -459,7 +455,7 @@ fn a_marker_naming_a_file_outside_the_takes_folder_is_refused_and_the_file_stays
                     take_entry(track_id, named.borrow().clone())
                 },
             );
-            let app = new_app();
+            let app = SlimphonicApp::for_test();
             let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
             assert!(track.sample_instances.is_empty(), "{name}");
             assert!(victim.is_file(), "{name}: neither moved nor deleted");
@@ -499,7 +495,7 @@ fn a_take_cut_off_by_a_crash_is_recovered_at_its_full_length() {
                 take_entry(track_id, path)
             },
         );
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
         assert_eq!(track.sample_instances.len(), 1);
         let clip = app
@@ -529,7 +525,7 @@ fn a_take_with_no_frames_is_still_treated_as_empty() {
                 take_entry(track_id, path)
             },
         );
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
         assert!(track.sample_instances.is_empty());
         assert!(!wav.borrow().exists());
@@ -555,7 +551,7 @@ fn a_take_that_crashed_before_its_header_was_updated_is_not_deleted() {
                 take_entry(track_id, path)
             },
         );
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         let kept = wav.borrow().is_file();
         let placed = app
             .sample_library
@@ -583,7 +579,7 @@ fn a_take_whose_header_says_no_audio_is_left_alone_and_named_on_the_status_line(
                 take_entry(track_id, path)
             },
         );
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         assert!(wav.borrow().is_file());
         let status = app.status.text().unwrap().to_string();
         assert!(status.contains("its header says no audio"), "{status}");
@@ -605,7 +601,7 @@ fn a_second_crash_during_recovery_still_recovers_the_take_once() {
                 take_entry(track_id, wav)
             },
         );
-        let first = new_app();
+        let first = SlimphonicApp::for_test();
         // The recovery leaves the file where it lies.
         let entry = first.save.marker.takes[0].clone();
         assert!(entry.path.is_file());
@@ -616,7 +612,7 @@ fn a_second_crash_during_recovery_still_recovers_the_take_once() {
         let mut crashed = dead(&project, Stage::Open);
         crashed.takes.push(entry);
         crashed.write(&sessions()).unwrap();
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         let track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
         assert_eq!(track.sample_instances.len(), 1, "exactly one clip");
         let clip = app
@@ -632,7 +628,7 @@ fn a_second_crash_during_recovery_still_recovers_the_take_once() {
 /// A package in `rig` saved by an app that has since gone, its working folder left as a crash
 /// leaves it; returns the package and the working folder.
 fn crashed_package(rig: &Rig) -> (PathBuf, PathBuf) {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     app.add_track(crate::InstrumentKind::Sample);
     let package = rig.0.join("Song.slimphonic");
     app.save_project_as_package(package.clone(), None)
@@ -651,7 +647,7 @@ fn crash_recovery_lands_in_the_package_home() {
         old.package = Some(package.clone());
         old.write(&sessions()).unwrap();
 
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         assert_eq!(
             app.save.home,
             crate::app_state::ProjectHome::Package {
@@ -675,7 +671,7 @@ fn a_package_open_in_another_window_is_refused() {
         live(&working).write(&sessions()).unwrap();
         let before = test_tmp::snapshot(rig.0.path());
 
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         let refused = app.open_path(package.clone()).unwrap_err();
         assert!(refused.contains("already open"), "{refused}");
         assert_eq!(test_tmp::snapshot(rig.0.path()), before, "nothing unpacked");
@@ -691,7 +687,7 @@ fn a_package_open_in_another_window_is_refused() {
 /// A saved song in `rig` and a finished-looking take its machine `takes/` holds that no clip
 /// names, as a lost marker leaves it. Returns the song folder and the take.
 fn song_with_a_loose_take(rig: &Rig) -> (PathBuf, PathBuf) {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     app.save_project_as(rig.0.to_path_buf(), None)
         .expect("first save");
     let takes = crate::project::pieces::machine_folder(rig.0.path(), app.save.project_id)
@@ -722,7 +718,7 @@ fn opening_a_song_adopts_a_take_no_clip_names_onto_a_new_recording_track() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("adopt_open");
         let (project, wav) = song_with_a_loose_take(&rig);
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_project(project.clone()).expect("open");
         assert_eq!(placements(&app), vec![("Loose take".to_string(), 0.0)]);
         let track = app.tracks.last().unwrap();
@@ -754,7 +750,7 @@ fn a_take_with_a_marker_entry_lands_on_its_track_at_its_beat() {
                 take_entry(track_id, wav)
             },
         );
-        let app = new_app();
+        let app = SlimphonicApp::for_test();
         let on_track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
         assert_eq!(on_track.sample_instances.len(), 1);
         assert_eq!(on_track.sample_instances[0].placement.start_beat, 4.0);
@@ -770,7 +766,7 @@ fn a_take_a_clip_already_names_is_not_adopted_twice() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("adopt_twice");
         let (project, wav) = song_with_a_loose_take(&rig);
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_project(project).expect("open");
         assert_eq!(placements(&app).len(), 1);
         // Asked again, the song already holds it.
@@ -827,7 +823,7 @@ fn after_the_reopen_loop_guard_dropped_the_marker_the_take_is_still_adopted() {
             let rig = Rig::new("adopt_after_drop");
             let (project, _) = song_with_a_loose_take(&rig);
             let mend = break_it(&project);
-            let mut app = new_app();
+            let mut app = SlimphonicApp::for_test();
             assert!(placements(&app).is_empty(), "{name}: nothing placed yet");
             mend();
             app.open_project(project).expect("open");
@@ -839,7 +835,7 @@ fn after_the_reopen_loop_guard_dropped_the_marker_the_take_is_still_adopted() {
 /// A package saved once, then a loose take in its machine `takes/`; returns the package and the
 /// take.
 fn package_with_a_loose_take(rig: &Rig) -> (PathBuf, PathBuf) {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     app.add_track(crate::InstrumentKind::Sample);
     let package = rig.0.join("Song.slimphonic");
     app.save_project_as_package(package.clone(), None)
@@ -859,13 +855,13 @@ fn an_adopted_take_survives_dont_save_on_a_package_and_is_adopted_again_on_the_n
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("adopt_dont_save");
         let (package, wav) = package_with_a_loose_take(&rig);
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).expect("open");
         assert_eq!(placements(&app).len(), 1);
         let working = app.save.home.dir().to_path_buf();
         // Close with "Don't save": the working folder goes.
         app.remove_working_folder(Some(working.clone()));
-        let mut other = new_app();
+        let mut other = SlimphonicApp::for_test();
         other.open_path(package).expect("open again");
         assert!(wav.is_file(), "the take never left the machine folder");
         assert_eq!(placements(&other), vec![("Loose take".to_string(), 0.0)]);
@@ -878,7 +874,7 @@ fn an_adopted_take_is_brought_into_samples_by_the_next_save() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("adopt_then_save");
         let (project, wav) = song_with_a_loose_take(&rig);
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_project(project.clone()).expect("open");
         assert!(wav.is_file());
         app.save_project(crate::app_state::SaveTier::Manual)
@@ -894,7 +890,7 @@ fn reverting_right_after_adoption_keeps_the_take_adoptable() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("adopt_then_revert");
         let (project, wav) = song_with_a_loose_take(&rig);
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_project(project.clone()).expect("open");
         assert_eq!(placements(&app).len(), 1);
         // The song as saved holds no clip: opening it again is what a revert does.

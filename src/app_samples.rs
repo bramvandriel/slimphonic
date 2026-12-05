@@ -1248,7 +1248,7 @@ pub(crate) mod sample_clip_instance_tests {
 
     #[test]
     fn an_untrimmed_sample_clip_keeps_its_true_length_at_any_tempo_and_a_pinned_one_its_beats() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("sample_tempo_follow", 44100, 88200); // 2 seconds
         app.create_sample_instance(idx, &path, 0.0);
@@ -1523,7 +1523,7 @@ pub(crate) mod sample_clip_instance_tests {
     }
 
     fn two_clips(name: &str) -> (SlimphonicApp, usize, std::path::PathBuf, Vec<u64>) {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(InstrumentKind::Sample);
         let path = temp_wav(name, 44100, 4410);
         app.create_sample_instance(idx, &path, 0.0);
@@ -1892,7 +1892,7 @@ pub(crate) mod wav_meta_tests {
     #[test]
     fn a_dropped_wav_with_smpl_sets_root_fine_and_loop() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             let idx = app.add_track(crate::InstrumentKind::Sampler);
             // A low and a high unity note are placed in A3..F5, the fine cents untouched; one
             // inside stays.
@@ -1911,7 +1911,7 @@ pub(crate) mod wav_meta_tests {
     #[test]
     fn a_root_set_by_hand_is_not_folded() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             let idx = app.add_track(crate::InstrumentKind::Sampler);
             let InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
                 panic!("no plugin");
@@ -1954,7 +1954,7 @@ pub(crate) mod wav_meta_tests {
     #[test]
     fn the_status_line_names_what_the_file_set() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             let idx = app.add_track(crate::InstrumentKind::Sampler);
             let wav = wav_with_smpl("smpl_status", 36);
             app.load_wav_as_sampler(idx, &wav);
@@ -1995,7 +1995,7 @@ pub(crate) mod wav_meta_tests {
                     })
                     .collect(),
             );
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             let idx = app.add_track(crate::InstrumentKind::Sampler);
             let before = param(&app, idx, "Root Key");
             app.load_wav_as_sampler(idx, &noise);
@@ -2065,7 +2065,7 @@ pub(crate) mod wav_meta_tests {
     #[test]
     fn a_dropped_acid_loop_sets_sample_tempo() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             let idx = app.add_track(crate::InstrumentKind::Sampler);
             // Two seconds would estimate 120 BPM; the chunk says 100.
             let wav = wav_with_acid("acid_tempo", 2.0, Some(100.0));
@@ -2080,7 +2080,7 @@ pub(crate) mod wav_meta_tests {
     #[test]
     fn a_dropped_plain_loop_gets_the_estimated_tempo() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             let idx = app.add_track(crate::InstrumentKind::Sampler);
             app.tempo_bpm = 120.0;
             // Two bars of 4/4 in 2.4 s is 200 BPM, one bar 100: the song's
@@ -2099,7 +2099,7 @@ pub(crate) mod wav_meta_tests {
 
     #[test]
     fn an_acid_sample_gets_its_tempo_at_import() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(crate::InstrumentKind::Sample);
         // Two seconds would estimate 120 BPM; the chunk says 100.
         let wav = wav_with_acid("acid_import", 2.0, Some(100.0));
@@ -2157,7 +2157,7 @@ pub(crate) mod wav_meta_tests {
 
     #[test]
     fn a_long_recording_has_no_tempo() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         // One beat per bar: no loop of 17 s is 60 BPM or more.
         app.time_sig_num = 1;
         let idx = app.add_track(crate::InstrumentKind::Sample);
@@ -2169,7 +2169,7 @@ pub(crate) mod wav_meta_tests {
 
     /// Two ToTempo placements of one 100 BPM sample at song tempo 120.
     fn app_with_two_stretched_clips(name: &str) -> (SlimphonicApp, std::path::PathBuf) {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.tempo_bpm = 120.0;
         let idx = app.add_track(crate::InstrumentKind::Sample);
         let wav = wav_with_acid(name, 2.0, Some(100.0));
@@ -2308,7 +2308,7 @@ pub(crate) mod wav_meta_tests {
     #[test]
     fn an_undo_restores_the_params_a_drop_set() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             let idx = app.add_track(crate::InstrumentKind::Sampler);
             let before = param(&app, idx, "Root Key");
             let wav = wav_with_smpl("smpl_undo", 28);

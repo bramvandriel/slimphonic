@@ -462,7 +462,7 @@ fn a_restart_is_reported_in_the_status_bar_rate_limited() {
     use crate::app_plugin_host::RESTART_NOTICE_SECS;
     let fx = fake(true, 0.0);
     let slot = slot_for(&fx);
-    let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = crate::SlimphonicApp::for_test();
     let idx = app.add_track(crate::InstrumentKind::Bus);
     app.tracks[idx]
         .track
@@ -498,7 +498,7 @@ fn a_restart_is_reported_in_the_status_bar_rate_limited() {
 fn a_refused_activate_leaves_it_inactive_and_untouched() {
     let fx = fake(true, 0.0);
     let slot = slot_for(&fx);
-    let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = crate::SlimphonicApp::for_test();
     let idx = app.add_track(crate::InstrumentKind::Bus);
     app.tracks[idx]
         .track

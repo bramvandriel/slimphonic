@@ -21,7 +21,7 @@ fn an_in_process_plugin_gets_the_songs_swing_and_sees_the_guis_next_publish() {
     crate::song_swing::reset_song_swing_for_test();
     let state = Arc::new(FakeState::default());
     let _core = FakeFactory::new(state.clone()).load("Fake").unwrap();
-    let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = crate::SlimphonicApp::for_test();
     app.swing = crate::swing::Swing::STRAIGHT.with_amount(66.0).unwrap();
     app.publish_midi_notes(4.0);
     let swing = read_swing(state.host()).expect("offered once the GUI published");

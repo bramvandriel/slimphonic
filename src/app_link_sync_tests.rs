@@ -131,7 +131,7 @@ fn starting_up_with_link_saved_on_keeps_the_session_s_tempo() {
 /// A project saved at 100 BPM.
 fn project_at_100() -> TestDir {
     let dir = TestDir::new("slim_link_load");
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     app.tempo_bpm = 100.0;
     app.save_project_as(dir.to_path_buf(), None).expect("saves");
     dir

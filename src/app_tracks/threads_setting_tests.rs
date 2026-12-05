@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn a_keep_on_one_core_check_keeps_the_track_on_the_caller_and_unchecking_lets_it_go() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let source = app.tracks[idx].slot.handle().unwrap().source.clone();
         let key = source.key().unwrap();
@@ -37,7 +37,7 @@ fn a_keep_on_one_core_check_keeps_the_track_on_the_caller_and_unchecking_lets_it
 #[test]
 fn a_listed_plugin_stays_kept_when_the_user_unchecks_it() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let source = app.tracks[idx].slot.handle().unwrap().source.clone();
         let key = source.key().unwrap();

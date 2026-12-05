@@ -45,7 +45,7 @@ fn drumkit() -> PathBuf {
 /// viewport itself.
 #[test]
 fn a_swap_resets_every_piece_of_editor_state() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = add_triadic(&mut app);
     let view = instrument_editor_view(&app.tracks[idx]);
     assert_eq!(view.bundled_kind, Some(BundledInstrumentKind::TriadicSynth));
@@ -77,7 +77,7 @@ fn a_swap_resets_every_piece_of_editor_state() {
 /// not the tab picked for the one being undone.
 #[test]
 fn undoing_a_swap_gives_the_restored_plugin_its_own_view() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = add_triadic(&mut app);
     swap_to_clap(&mut app, idx, &drumkit());
     app.tracks[idx].view.wrapper_tab = Some(WrapperTab::Generic);
@@ -97,7 +97,7 @@ fn undoing_a_swap_gives_the_restored_plugin_its_own_view() {
 fn triadic_then_swap_to_vital_shows_vitals_own_gui() {
     let Some(vital) = vital() else { return };
     for pick_generic_first in [false, true] {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = add_triadic(&mut app);
         // What the open editor's first frame asks.
         let before = instrument_editor_view(&app.tracks[idx]);
@@ -135,7 +135,7 @@ fn swap_from_vital_to_surge_stays_native() {
     let (Some(vital), Some(surge)) = (vital(), surge()) else {
         return;
     };
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = add_triadic(&mut app);
     swap_to_clap(&mut app, idx, &vital);
     assert!(instrument_editor_view(&app.tracks[idx]).gui_supported);

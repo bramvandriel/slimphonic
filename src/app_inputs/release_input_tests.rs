@@ -46,7 +46,7 @@ fn undo_while_recording_finishes_the_take_and_stop_places_it() {
 #[test]
 fn undo_that_removes_a_recording_track_finishes_its_take() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.push_app_undo();
         let (with_track, idx) = app_with_armed_track("undo-removes");
         let binding = with_track.tracks[idx].audio_input.clone();
@@ -103,7 +103,7 @@ fn save_as_is_refused_while_a_take_runs_and_the_take_file_survives() {
 
 #[test]
 fn the_file_menu_disables_save_as_while_recording() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let ctx = egui::Context::default();
     let enabled_in_frame = |app: &SlimphonicApp| {
         let mut enabled = false;

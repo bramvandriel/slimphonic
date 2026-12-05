@@ -115,7 +115,7 @@ impl Rig {
 
 /// A Group of `members` empty instruments; returns the app, the Group's id and the members'.
 fn group_of(members: usize) -> (SlimphonicApp, u64, Vec<u64>) {
-    let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let ids: Vec<u64> = (0..members)
         .map(|_| {
             let idx = app.add_empty_instrument_track();
@@ -238,7 +238,7 @@ fn a_latched_keys_off_is_recorded_on_the_lane_its_on_was() {
 #[test]
 fn a_key_on_a_plain_instrument_is_recorded_on_its_own_lane() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_empty_instrument_track();
         let lane = app.tracks[idx].id;
         let mut rig = Rig::new(app);
@@ -306,7 +306,7 @@ fn a_group_whose_every_member_is_frozen_is_no_record_target() {
 #[test]
 fn a_frozen_instrument_is_no_record_target() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_empty_instrument_track();
         let lane = app.tracks[idx].id;
         freeze(&mut app, lane);

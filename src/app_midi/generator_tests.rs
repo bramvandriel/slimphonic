@@ -8,10 +8,6 @@ use crate::midi_generator::schrittmacher::{self, Mode, Schrittmacher};
 use crate::midi_generator::{GeneratorEntry, Phase};
 use crate::project::{self, GeneratorData};
 
-fn app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
-
 fn generator_of(app: &SlimphonicApp, id: u64) -> Schrittmacher {
     let clip = app.midi_library.iter().find(|c| c.id == id).unwrap();
     match clip.generator.as_ref().unwrap() {
@@ -94,7 +90,7 @@ fn pinned(start: f32, trim: f32, length: f32) -> Placement {
 
 #[test]
 fn a_new_generator_clip_is_rendered_named_and_closed() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let a = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let b = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     assert_eq!(clip_of(&app, a).name, "Schrittmacher 1");
@@ -113,7 +109,7 @@ fn rerendering_a_plain_clip_changes_nothing_and_a_generator_keeps_its_view_state
     assert!(plain.notes.is_empty());
     assert_eq!(plain.loop_markers(), (0.0, 8.0));
 
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let clip = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     clip.scroll_beats = 12.0;
@@ -125,7 +121,7 @@ fn rerendering_a_plain_clip_changes_nothing_and_a_generator_keeps_its_view_state
 
 #[test]
 fn an_instant_edit_is_one_app_undo_step_and_one_history_entry() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let before = clip_of(&app, id).generator.clone().unwrap();
     let depth = app.undo.undo_stack.len();
@@ -146,7 +142,7 @@ fn an_instant_edit_is_one_app_undo_step_and_one_history_entry() {
 
 #[test]
 fn a_five_frame_drag_is_one_app_undo_step_and_one_history_entry() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let before = clip_of(&app, id).generator.clone().unwrap();
     let depth = app.undo.undo_stack.len();
@@ -176,7 +172,7 @@ fn a_five_frame_drag_is_one_app_undo_step_and_one_history_entry() {
 
 #[test]
 fn editor_undo_restores_parameters_and_notes_without_a_new_history_entry() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let original_notes = note_tuples(clip_of(&app, id));
     let g = edited(&app, id, |s| s.rows[1].steps[3] = 127);
@@ -203,7 +199,7 @@ fn editor_undo_restores_parameters_and_notes_without_a_new_history_entry() {
 
 #[test]
 fn a_parameter_edit_that_changes_no_note_is_still_an_unsaved_change() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let g = edited(&app, id, |s| s.rows[7].steps = [0; 16]);
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
@@ -219,7 +215,7 @@ fn a_parameter_edit_that_changes_no_note_is_still_an_unsaved_change() {
 
 #[test]
 fn a_clip_start_generator_plays_its_rendered_notes_offset_and_looped() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let starts = played_starts(&app, pinned(8.0, 0.0, 8.0), id);
     assert_eq!(starts, vec![8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0]);
@@ -227,7 +223,7 @@ fn a_clip_start_generator_plays_its_rendered_notes_offset_and_looped() {
 
 #[test]
 fn a_right_edge_extension_past_one_cycle_plays_the_second_loop() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     two_step_pattern(&mut app, id, Phase::ClipStart);
     assert_eq!(
@@ -242,7 +238,7 @@ fn a_right_edge_extension_past_one_cycle_plays_the_second_loop() {
 
 #[test]
 fn a_song_bars_generator_placed_at_beat_5_of_a_4_beat_cycle_starts_at_content_beat_1() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     // The Init's kicks are on every beat; content beat 1 is the second one.
     let g = edited(&app, id, |s| s.phase = Phase::SongBars);
@@ -260,7 +256,7 @@ fn a_song_bars_generator_placed_at_beat_5_of_a_4_beat_cycle_starts_at_content_be
 
 #[test]
 fn a_left_trim_of_one_beat_shifts_the_pattern_under_clip_start() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     two_step_pattern(&mut app, id, Phase::ClipStart);
     // The first step (content beat 0) is cut off; the second moves to 0.5.
@@ -279,7 +275,7 @@ fn a_left_trim_of_one_beat_shifts_the_pattern_under_clip_start() {
 
 #[test]
 fn a_left_trim_of_one_beat_keeps_every_step_on_its_beat_under_song_bars() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     two_step_pattern(&mut app, id, Phase::SongBars);
     // The trim only shortens the window; both steps stay where the song puts them.
@@ -298,7 +294,7 @@ fn a_left_trim_of_one_beat_keeps_every_step_on_its_beat_under_song_bars() {
 
 #[test]
 fn a_time_signature_change_moves_a_bar_row() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let g = edited(&app, id, |s| {
         let row = &mut s.rows[0];
@@ -321,7 +317,7 @@ fn a_time_signature_change_moves_a_bar_row() {
 
 #[test]
 fn a_7_and_a_half_beat_cycle_gets_a_natural_length_of_15_beats_in_4_4() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let g = edited(&app, id, |s| {
         s.rows[0].rate = schrittmacher::Rate::N8;
@@ -336,7 +332,7 @@ fn a_7_and_a_half_beat_cycle_gets_a_natural_length_of_15_beats_in_4_4() {
 
 #[test]
 fn a_generator_clips_natural_length_is_whole_cycles_of_at_least_a_bar() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     assert_eq!(clip_of(&app, id).length_beats(4.0), 4.0, "one 4-beat cycle");
     let g = edited(&app, id, |s| {
@@ -353,7 +349,7 @@ fn a_generator_clips_natural_length_is_whole_cycles_of_at_least_a_bar() {
 /// quarters, 7/8 three and a half (`time_signature::quarters_per_bar`).
 #[test]
 fn a_bar_step_and_the_natural_length_follow_the_true_bar_in_eighth_meters() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     (app.time_sig_num, app.time_sig_den) = (6, 8);
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let g = edited(&app, id, |s| {
@@ -405,7 +401,7 @@ fn a_bar_step_and_the_natural_length_follow_the_true_bar_in_eighth_meters() {
 
 #[test]
 fn cloning_a_generator_clip_keeps_the_generator_loop_markers_and_lanes() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     app.midi_library[0]
         .automation_lanes
@@ -425,7 +421,7 @@ fn cloning_a_generator_clip_keeps_the_generator_loop_markers_and_lanes() {
 
 #[test]
 fn cloning_a_generator_clip_keeps_the_meter_it_was_rendered_in() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     app.time_sig_num = 3;
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     app.clone_midi_clip(id);
@@ -437,7 +433,7 @@ fn cloning_a_generator_clip_keeps_the_meter_it_was_rendered_in() {
 
 #[test]
 fn a_duplicate_keeps_the_performance_settings_the_seed_and_the_midi_effects_choice() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_midi_clip(None);
     let source = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     source.performance.velocity.range = 0.25;
@@ -460,7 +456,7 @@ fn a_duplicate_keeps_the_performance_settings_the_seed_and_the_midi_effects_choi
 
 #[test]
 fn clone_midi_clip_with_takes_the_given_notes_and_pushes_no_undo_step() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_midi_clip(None);
     let note = midi_clip::MidiNote {
         id: 40,
@@ -492,7 +488,7 @@ fn clone_midi_clip_with_takes_the_given_notes_and_pushes_no_undo_step() {
 #[cfg(debug_assertions)]
 #[should_panic(expected = "a generator clip's notes are rendered")]
 fn writing_a_generator_clips_notes_by_hand_is_refused() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let clip = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     clip.notes_mut().clear();
@@ -502,7 +498,7 @@ fn writing_a_generator_clips_notes_by_hand_is_refused() {
 #[cfg(debug_assertions)]
 #[should_panic(expected = "a generator clip's loop is its cycle")]
 fn setting_a_generator_clips_loop_by_hand_is_refused() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let clip = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     clip.set_loop_markers(0.0, 2.0);
@@ -510,7 +506,7 @@ fn setting_a_generator_clips_loop_by_hand_is_refused() {
 
 #[test]
 fn an_edit_for_a_plain_or_missing_clip_is_ignored() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let plain = app.create_midi_clip(None);
     let depth = app.undo.undo_stack.len();
     let g = GeneratorKind::Schrittmacher.init();
@@ -526,7 +522,7 @@ fn an_edit_for_a_plain_or_missing_clip_is_ignored() {
 /// four times: what `publish_midi_notes` rebuilds and compares every frame.
 #[test]
 fn publishing_four_placements_of_a_16_bar_generator_stays_cheap() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_track(InstrumentKind::TriadicSynth);
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let g = edited(&app, id, |s| {
@@ -571,7 +567,7 @@ mod save_and_load {
     }
 
     fn saved_with_a_generator(name: &str, phase: Phase) -> (std::path::PathBuf, SlimphonicApp) {
-        let mut app = app();
+        let mut app = SlimphonicApp::for_test();
         let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
         let g = edited(&app, id, |s| {
             s.phase = phase;
@@ -593,7 +589,7 @@ mod save_and_load {
         for phase in [Phase::ClipStart, Phase::SongBars] {
             crate::settings::with_temp_config_home(|| {
                 let (dir, saved) = saved_with_a_generator("round_trip", phase);
-                let mut reopened = app();
+                let mut reopened = SlimphonicApp::for_test();
                 reopened.open_project(dir.clone()).expect("open");
                 let (a, b) = (&saved.midi_library[0], &reopened.midi_library[0]);
                 assert_eq!(b.generator, a.generator);
@@ -620,7 +616,7 @@ mod save_and_load {
                 } else {
                     std::fs::remove_file(&mid).unwrap();
                 }
-                let mut reopened = app();
+                let mut reopened = SlimphonicApp::for_test();
                 reopened.open_project(dir.clone()).expect("open");
                 assert_eq!(reopened.midi_library.len(), 1, "corrupt: {corrupt}");
                 assert_eq!(
@@ -636,7 +632,7 @@ mod save_and_load {
     #[test]
     fn opening_a_project_renders_generators_at_its_time_signature() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = app();
+            let mut app = SlimphonicApp::for_test();
             let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
             let g = edited(&app, id, |s| {
                 s.rows[0].rate = schrittmacher::Rate::Bar;
@@ -650,7 +646,7 @@ mod save_and_load {
             app.rerender_generators();
             let dir = empty_dir("time_sig");
             app.save_project_as(dir.clone(), None).expect("save as");
-            let mut reopened = self::app();
+            let mut reopened = SlimphonicApp::for_test();
             reopened.open_project(dir.clone()).expect("open");
             assert_eq!(reopened.time_sig_num, 3);
             assert_eq!(reopened.midi_library[0].loop_end, 3.0);
@@ -803,7 +799,7 @@ mod save_and_load {
 
 #[test]
 fn undo_restores_the_meter() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let g = edited(&app, id, |s| {
         s.rows[0].rate = schrittmacher::Rate::Bar;

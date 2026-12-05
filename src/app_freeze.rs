@@ -1869,7 +1869,7 @@ mod tests {
     #[test]
     fn a_frozen_file_with_nan_reads_back_silenced_and_the_status_names_it() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             app.freeze.dir = temp_dir("frozen-nan");
             let path = app.frozen_path(7, 1);
             let samples = [0.5, f32::NAN, f32::INFINITY, -0.5, 1.0e30, 0.25];
@@ -2385,7 +2385,7 @@ mod tests {
 
     /// An app with one Instrument track holding one effect, and that effect's id.
     fn track_with_an_effect() -> (SlimphonicApp, u64, u64) {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_empty_instrument_track();
         app.tracks[idx].name = "Lead".to_string();
         let slot = crate::effects::EffectSlot::new(
@@ -2652,7 +2652,7 @@ mod tests {
                     }
                 }
             });
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             app.open_project(dir.clone()).unwrap();
             let track = app
                 .tracks

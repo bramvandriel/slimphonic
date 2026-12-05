@@ -25,7 +25,7 @@ fn an_unreadable_project_fails_with_a_dialog_and_keeps_the_open_one() {
             r#"{"daw_version": "0.0.1", "project_name": "old"}"#,
         )
         .unwrap();
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.add_track(InstrumentKind::Sampler);
         let err = app
             .open_project(dir.clone())
@@ -76,7 +76,7 @@ fn an_unreadable_project_fails_with_a_dialog_and_keeps_the_open_one() {
 
 /// Three Buses saved as a song in `rig`: the app and the ids in track order.
 fn three_buses(rig: &test_tmp::TestDir) -> (SlimphonicApp, [u64; 3]) {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     for _ in 0..3 {
         app.add_track(InstrumentKind::Bus);
     }
@@ -86,7 +86,7 @@ fn three_buses(rig: &test_tmp::TestDir) -> (SlimphonicApp, [u64; 3]) {
 }
 
 fn open(rig: &test_tmp::TestDir) -> SlimphonicApp {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     app.open_project(rig.to_path_buf()).expect("open");
     app
 }
@@ -282,7 +282,7 @@ fn an_unresolved_automation_target_is_not_counted_as_a_cable() {
 /// A saved song: a Bus whose rope feeds a Recording track as its input. The app and the ids
 /// `(source, recording)`.
 fn recorded_input(rig: &test_tmp::TestDir) -> (SlimphonicApp, [u64; 2]) {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let source = app.add_track(InstrumentKind::Bus);
     let rec = app.add_track(InstrumentKind::Recording);
     let ids = [app.tracks[source].id, app.tracks[rec].id];
@@ -398,7 +398,7 @@ impl Drop for Placed {
 fn placed(name: &str) -> (Placed, SlimphonicApp) {
     let rig = test_tmp::TestDir::new(name);
     let wav = crate::app_samples::sample_clip_instance_tests::temp_wav(name, 44100, 44100);
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let synth = app.add_track(InstrumentKind::Sampler);
     let midi = app.add_midi_clip_at(synth, 0.0);
     let clip = app.midi_library.iter_mut().find(|c| c.id == midi).unwrap();
@@ -664,7 +664,7 @@ fn an_operation_that_needs_the_clip_says_it_is_not_there() {
 fn a_tempo_row_placement_of_a_missing_clip_is_kept() {
     crate::settings::with_temp_config_home(|| {
         let rig = test_tmp::TestDir::new("tempo_stub");
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let points = vec![crate::automation::AutomationPoint {
             id: 1,
             time_beats: 0.0,
@@ -856,7 +856,7 @@ fn an_automation_clip_of_an_unknown_domain_survives_the_next_save_on_disk() {
 /// order child, first group, second group. The first Group's Lane piece is then cut in half
 /// (the Group "has not arrived"); the healthy text.
 fn child_whose_group_is_missing(rig: &test_tmp::TestDir) -> ([u64; 3], String) {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let child = app.add_empty_instrument_track();
     let child = app.tracks[child].id;
     let group = app.group_tracks(&[child]).expect("grouped");

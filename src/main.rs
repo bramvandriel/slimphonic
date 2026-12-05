@@ -1694,6 +1694,12 @@ impl SlimphonicApp {
         )
     }
 
+    /// `new` with a fresh egui context, no audio engine and no audio error.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self::new(egui::Context::default(), None, None)
+    }
+
     fn new_with(
         ctx: egui::Context,
         audio: Option<audio::AudioEngine>,

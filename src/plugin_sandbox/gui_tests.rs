@@ -302,7 +302,7 @@ fn a_window_the_child_does_not_make_in_2_s_falls_back_with_no_companion_and_the_
 #[test]
 fn the_hidden_window_rule_destroys_the_window_in_the_child() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = crate::SlimphonicApp::for_test();
         let slot = fake_slot_on_bus(&mut app);
         slot.with_native_gui_mut(|gui| {
             assert!(gui.supported());
@@ -342,7 +342,7 @@ fn the_hidden_window_rule_destroys_the_window_in_the_child() {
 
 /// The app marked saved, so that only what the plugin does moves the unsaved check.
 fn saved_app_with_fake() -> (crate::SlimphonicApp, Arc<EffectSlot>) {
-    let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = crate::SlimphonicApp::for_test();
     let slot = fake_slot_on_bus(&mut app);
     app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
     app.mark_saved();

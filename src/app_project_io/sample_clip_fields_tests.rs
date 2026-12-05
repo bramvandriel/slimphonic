@@ -1,7 +1,6 @@
 use super::*;
 use crate::app_samples::sample_clip_instance_tests::temp_wav;
 use crate::clip_mix::ClipFade;
-use eframe::egui;
 
 fn fade(manual_secs: Option<f32>, tension: f32) -> project::ClipFadeData {
     project::ClipFadeData {
@@ -11,7 +10,7 @@ fn fade(manual_secs: Option<f32>, tension: f32) -> project::ClipFadeData {
 }
 
 fn saved_project(name: &str) -> (PathBuf, PathBuf) {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_track(crate::InstrumentKind::Sample);
     let wav = temp_wav(name, 44100, 4410);
     app.create_sample_instance(track, &wav, 0.0);
@@ -35,7 +34,7 @@ fn saved_project(name: &str) -> (PathBuf, PathBuf) {
 fn fades_gain_and_the_declick_flag_round_trip_through_the_project_file() {
     crate::settings::with_temp_config_home(|| {
         let (dir, wav) = saved_project("round_trip");
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         assert!(reopened.declick_clip_edges, "on by default");
         reopened.open_project(dir.clone()).expect("open");
         let track = reopened
@@ -74,7 +73,7 @@ fn tempo_and_stretch_round_trip() {
             track["sample_instances"][0]["stretch"] = serde_json::json!({"ratio": 1.5});
         });
 
-        let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut opened = SlimphonicApp::for_test();
         opened.open_project(dir.clone()).expect("open");
         assert_eq!(opened.sample_library[0].tempo_bpm, Some(100.0));
         let idx = opened
@@ -88,7 +87,7 @@ fn tempo_and_stretch_round_trip() {
         );
         opened.tracks[idx].sample_instances[0].stretch = crate::clip_mix::ClipStretch::ToTempo;
         opened.save_project_as(dir.clone(), None).expect("save");
-        let mut again = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut again = SlimphonicApp::for_test();
         again.open_project(dir.clone()).expect("open");
         let idx = again
             .tracks
@@ -120,7 +119,7 @@ fn a_bad_ratio_or_tempo_loads_with_a_line() {
             track["sample_instances"][0]["stretch"] = serde_json::json!({"ratio": 99.0});
         });
 
-        let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut opened = SlimphonicApp::for_test();
         opened.open_project(dir.clone()).expect("open");
         assert_eq!(opened.sample_library[0].tempo_bpm, None, "dropped");
         let inst = &opened
@@ -147,7 +146,7 @@ fn a_project_without_the_stretch_fields_loads_unstretched() {
             !text.contains("\"stretch\""),
             "an unstretched clip writes no key"
         );
-        let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut opened = SlimphonicApp::for_test();
         opened.open_project(dir.clone()).expect("open");
         let inst = &opened
             .tracks
@@ -179,7 +178,7 @@ fn a_hand_edited_invalid_fade_loads_as_the_default_with_one_warning() {
             inst["gain_db"] = serde_json::json!(500.0);
         });
 
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.clone()).expect("open");
         let inst = &reopened
             .tracks
@@ -219,7 +218,7 @@ fn a_fade_from_before_the_one_curve_loads_with_the_automatic_curve() {
                 serde_json::json!({"manual_secs": 0.25, "shape": "single", "tension": -0.6});
         });
 
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.clone()).expect("open");
         let inst = &reopened
             .tracks
@@ -244,7 +243,7 @@ fn a_fade_from_before_the_one_curve_loads_with_the_automatic_curve() {
 #[test]
 fn an_old_project_s_hidden_sampler_is_ignored_with_one_warning() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.add_track(crate::InstrumentKind::Sampler);
         app.add_track(crate::InstrumentKind::Sample);
         app.add_track(crate::InstrumentKind::Recording);
@@ -262,7 +261,7 @@ fn an_old_project_s_hidden_sampler_is_ignored_with_one_warning() {
             tracks[2]["instrument"] = sampler;
         });
 
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.clone()).expect("open");
         assert!(matches!(reopened.tracks[0].slot, InstrumentSlot::Plugin(_)));
         for idx in [1, 2] {

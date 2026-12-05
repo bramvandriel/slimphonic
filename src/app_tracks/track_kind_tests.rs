@@ -434,7 +434,7 @@ pub(crate) fn adding_a_bundled_instrument_track_by_discovery_names_it_without_th
 /// when its own track goes.
 #[test]
 fn an_open_track_rename_follows_its_track_across_a_removal() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let first = app.add_track(InstrumentKind::TriadicSynth);
     let second = app.add_track(InstrumentKind::TriadicSynth);
     let second_id = app.tracks[second].id;
@@ -711,7 +711,7 @@ pub(crate) fn loading_the_same_instrument_twice_postfixes_rather_than_prefixes()
 #[test]
 fn a_bundled_plugin_loads_under_its_shown_name_as_effect_and_as_instrument() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let path = crate::plugin_library::bundled_clap("slimphonic_delay", "delay.clap");
         let delay = crate::clap_host::plugins_in_file(&path)
             .expect("the bundled plugin scans")
@@ -738,7 +738,7 @@ fn a_bundled_plugin_loads_under_its_shown_name_as_effect_and_as_instrument() {
 }
 
 fn app_with_reference() -> (SlimphonicApp, usize, usize) {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let song = app.add_track(InstrumentKind::Sampler);
     let reference = app.add_track(InstrumentKind::Reference);
     (app, song, reference)

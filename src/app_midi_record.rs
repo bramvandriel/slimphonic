@@ -476,7 +476,7 @@ mod midi_record_tests {
     /// An app with one focused Instrument track, Record on, transport
     /// playing and seen playing by the recorder.
     fn recording_app() -> (SlimphonicApp, u64) {
-        let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_empty_instrument_track();
         app.tracks[idx].name = "Keys".to_string();
         let lane = app.tracks[idx].id;
@@ -669,7 +669,7 @@ mod midi_record_tests {
 
     #[test]
     fn group_clip_lands_on_group_lane() {
-        let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let a = app.add_empty_instrument_track();
         let b = app.add_empty_instrument_track();
         let ids = [app.tracks[a].id, app.tracks[b].id];
@@ -772,7 +772,7 @@ mod midi_record_tests {
     fn a_midi_take_lands_on_the_take_track() {
         use crate::app_bus_hardware::{HardwareKind, PortPick, Signal};
         use crate::ui::bus_window::BusAction;
-        let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.midi.plug_for_test(&["Pad:Pad MIDI 1 20:0"]);
         let pad = crate::midi::DeviceId::new("Pad:Pad MIDI 1");
         let bus_idx = app.add_track(crate::InstrumentKind::Bus);

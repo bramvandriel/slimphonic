@@ -268,7 +268,7 @@ fn structural_locks(f: impl FnOnce()) -> usize {
 #[test]
 fn structural_edits_take_each_lock_once_and_never_around_plugin_code() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let reverb = bundled("slimphonic_reverb", "reverb.clap");
 
         // A new instrument track: its instrument slot, once.

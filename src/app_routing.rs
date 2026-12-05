@@ -629,7 +629,7 @@ mod tests {
     /// goes to Bus Y at 50, Y to Master; X has a linked automation track.
     /// Bus-kind sources: no plugin loads.
     fn rig() -> Rig {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let add = |app: &mut SlimphonicApp, name: &str| {
             let idx = app.add_track(InstrumentKind::Bus);
             app.tracks[idx].name = name.to_string();
@@ -1220,7 +1220,7 @@ mod tests {
     #[test]
     fn a_take_track_feeds_its_parent_in_the_edges() {
         use crate::app_bus_hardware::{BusHardware, HardwareKind};
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let bus = app.add_track(InstrumentKind::Bus);
         let bus_id = app.tracks[bus].id;
         app.tracks[bus].set_hardware(Some(BusHardware::new(HardwareKind::Input)));

@@ -6,10 +6,6 @@ use super::*;
 use crate::clip_placement::PlacementLength;
 use crate::edit_history::GestureEdge;
 
-fn app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
-
 fn note(id: u64, start_beat: f32, length_beats: f32) -> midi_clip::MidiNote {
     midi_clip::MidiNote {
         id,
@@ -24,7 +20,7 @@ fn note(id: u64, start_beat: f32, length_beats: f32) -> midi_clip::MidiNote {
 
 /// One instrument track playing library clip 7 (`starts` as one-beat notes) from beat 0.
 fn one_track(starts: &[f32]) -> (SlimphonicApp, usize) {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let idx = app.add_empty_instrument_track();
     let mut clip = midi_clip::MidiClip::new(7, "Clip".to_string());
     clip.notes = starts
@@ -51,7 +47,7 @@ fn builds() -> usize {
 
 #[test]
 fn unchanged_notes_are_expanded_once_over_many_frames() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let mut clip_ids = Vec::new();
     for t in 0..64u64 {
         let idx = app.add_empty_instrument_track();
@@ -136,7 +132,7 @@ fn a_loop_marker_change_is_republished() {
 #[test]
 fn a_generator_edit_is_republished() {
     use crate::midi_generator::{Generator, GeneratorEdit, GeneratorKind, Phase};
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let idx = app.add_empty_instrument_track();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     app.create_midi_instance(idx, id, 1.0);

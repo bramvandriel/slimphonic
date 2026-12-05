@@ -25,7 +25,7 @@ fn clip(app: &mut SlimphonicApp, mode: ClipMode, percent: f32) -> u64 {
 
 #[test]
 fn a_lane_publishes_one_entry_per_target_and_mode_and_only_absolute_clips_crossfade() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_automation_track();
     let owner = crate::parameters::ParameterOwner::TrackStrip(app.tracks[track].id);
     let targets: Vec<_> = (0..2)

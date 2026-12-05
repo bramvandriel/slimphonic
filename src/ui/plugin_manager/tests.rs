@@ -557,7 +557,7 @@ fn the_rescan_pill_loads_a_skipped_library_again() {
                 .arm(&delay)
                 .unwrap(),
         );
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let listed = |app: &SlimphonicApp| {
             app.available_plugins
                 .iter()

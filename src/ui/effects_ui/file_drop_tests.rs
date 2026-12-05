@@ -388,7 +388,7 @@ fn a_vstpreset_dropped_on_a_vst3_effect_loads_with_one_undo_step() {
             class_id: COMPONENT_CID,
         };
         let slot = effects::EffectSlot::new("Fake".to_string(), source, controls, processor, None);
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let bus = app.add_track(crate::InstrumentKind::Bus);
         app.tracks[bus]
             .track
@@ -638,7 +638,7 @@ fn a_midi_file_on_an_effect_window_is_refused_and_changes_nothing() {
 fn a_triadic_preset_dropped_on_the_triadic_synth_loads_through_the_preset_bar() {
     crate::settings::with_temp_config_home(|| {
         let ctx = window_ctx();
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track_with_clap_plugin(
             &crate::plugin_library::bundled_clap("slimphonic_triadic_synth", "triadic_synth.clap"),
             crate::BUNDLED_TRIADIC_SYNTH_ID,
@@ -694,7 +694,7 @@ fn a_triadic_preset_dropped_on_the_triadic_synth_loads_through_the_preset_bar() 
 fn a_triadic_preset_on_the_sampler_is_refused_and_audio_is_still_its_sample() {
     crate::settings::with_temp_config_home(|| {
         let ctx = window_ctx();
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(crate::InstrumentKind::Sampler);
         app.tracks[idx].view.show_editor = true;
         run_frames(&ctx, &mut app, &[vec![]], draw_instruments);
@@ -735,7 +735,7 @@ fn a_kit_file_dropped_on_the_drum_kit_imports_the_kit() {
             "<region> group_label=Thud sample=k.wav key=40\n",
         )
         .unwrap();
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track_with_clap_plugin(
             &crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap"),
             crate::BUNDLED_DRUMKIT_ID,

@@ -71,7 +71,7 @@ fn plugin_side_bypass(slot: &crate::effects::EffectSlot) -> f32 {
 #[test]
 fn a_dry_bypassed_slot_saves_and_loads() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(InstrumentKind::Bus);
         let chain = app.tracks[idx].track.clone();
         app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
@@ -82,11 +82,7 @@ fn a_dry_bypassed_slot_saves_and_loads() {
         assert_eq!(bypass_states(&app, idx), [(true, true), (false, false)]);
 
         let dir = empty_dir("dry");
-        let reopened = save_and_reopen(
-            &mut app,
-            &dir,
-            SlimphonicApp::new(egui::Context::default(), None, None),
-        );
+        let reopened = save_and_reopen(&mut app, &dir, SlimphonicApp::for_test());
         assert_eq!(bypass_states(&reopened, 0), [(true, true), (false, false)]);
         assert!(!reopened.has_unsaved_work(), "an opened project is saved");
     });
@@ -100,7 +96,7 @@ fn a_dry_bypassed_slot_saves_and_loads() {
 #[test]
 fn an_own_bypass_param_slot_saves_and_loads() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(InstrumentKind::Bus);
         let chain = app.tracks[idx].track.clone();
         app.add_effect_to_chain(&chain.effects, &probe());
@@ -111,11 +107,7 @@ fn an_own_bypass_param_slot_saves_and_loads() {
         assert_eq!(bypass_states(&app, idx), [(true, false), (false, false)]);
 
         let dir = empty_dir("own");
-        let reopened = save_and_reopen(
-            &mut app,
-            &dir,
-            SlimphonicApp::new(egui::Context::default(), None, None),
-        );
+        let reopened = save_and_reopen(&mut app, &dir, SlimphonicApp::for_test());
         assert_eq!(bypass_states(&reopened, 0), [(true, false), (false, false)]);
         let slots = reopened.tracks[0].track.effects.snapshot();
         assert_eq!(plugin_side_bypass(&slots[0]), 1.0, "the state agrees");
@@ -130,7 +122,7 @@ fn an_own_bypass_param_slot_saves_and_loads() {
 #[test]
 fn the_saved_flag_is_applied_after_the_plugin_state() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(InstrumentKind::Bus);
         let chain = app.tracks[idx].track.clone();
         app.add_effect_to_chain(&chain.effects, &probe());
@@ -145,7 +137,7 @@ fn the_saved_flag_is_applied_after_the_plugin_state() {
                 .unwrap(),
         );
 
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         let slot = reopened.tracks[0].track.effects.snapshot()[0].clone();
         assert!(slot.is_bypassed() && !slot.passes_dry());
@@ -185,7 +177,7 @@ fn master_chain_bypass_saves_and_loads() {
 #[test]
 fn undo_of_a_bypass_click_restores_a_slot_with_its_own_bypass_param() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(InstrumentKind::Bus);
         let chain = app.tracks[idx].track.clone();
         app.add_effect_to_chain(&chain.effects, &probe());

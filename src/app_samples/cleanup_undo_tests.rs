@@ -22,7 +22,7 @@ impl Drop for Rig {
 
 /// A saved project whose one sample-track clip keeps its file, with `stray.wav` beside it.
 fn rig(name: &str) -> Rig {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     app.save.samples = crate::project::SamplesChoice::Collect;
     let idx = app.add_track(InstrumentKind::Sample);
     let wav = temp_wav(&format!("cleanup_undo_{name}"), 44100, 4410);

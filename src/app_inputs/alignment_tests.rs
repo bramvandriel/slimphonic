@@ -1206,7 +1206,7 @@ fn the_app_input_backend_is_the_engines() {
     let rig = Rig::new("engines", vec![m4()]);
     let engines = rig.engine().input_backend().unwrap();
     assert!(Arc::ptr_eq(&rig.app.input_backend(), &engines));
-    let app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let app = SlimphonicApp::for_test();
     // No engine: the platform default, not the engine's fake.
     assert!(!Arc::ptr_eq(&app.input_backend(), &engines));
 }

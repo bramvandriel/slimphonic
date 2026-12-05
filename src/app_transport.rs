@@ -1236,7 +1236,7 @@ mod stop_tests {
     /// a take runs.
     #[test]
     fn the_timeline_reaches_the_range_end() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         assert_eq!(app.timeline_reach_bars(), 1.0);
         app.song_loop.range = crate::loop_range::LoopRange::new(8.0, 21.0);
         assert_eq!(app.timeline_reach_bars(), 6.0);
@@ -1249,7 +1249,6 @@ mod stop_tests {
 mod song_end_tests {
     use crate::clip_placement::{Placement, PlacementLength};
     use crate::{InstrumentKind, SampleClipInstance, SampleLibraryClip, SlimphonicApp};
-    use eframe::egui;
 
     /// A 4-bar loop at 161 BPM (44.1 kHz, cut to the nearest frame) on a Samples track at
     /// 134 BPM, its tempo estimated from its length as the import does, placed with
@@ -1258,7 +1257,7 @@ mod song_end_tests {
         stretch: crate::clip_mix::ClipStretch,
         length: PlacementLength,
     ) -> SlimphonicApp {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.tempo_bpm = 134.0;
         let idx = app.add_track(InstrumentKind::Sample);
         let (rate, frames) = (44_100_u32, 262_957_usize);

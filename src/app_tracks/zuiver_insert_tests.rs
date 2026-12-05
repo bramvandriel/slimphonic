@@ -17,7 +17,7 @@ fn zuiver() -> AnyPluginInfo {
 
 /// An app with one track, its key set.
 fn app_in(key: (u8, KeyboardScale)) -> (SlimphonicApp, usize) {
-    let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     app.key = key;
     let idx = app.add_track(InstrumentKind::TriadicSynth);
     (app, idx)

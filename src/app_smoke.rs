@@ -574,7 +574,7 @@ mod tests {
     /// alone, loops over its two bars, and its Reverb does not modulate.
     #[test]
     fn the_smoke_song_builds_a_synth_track_with_a_still_reverb_a_shaper_and_a_placed_clip() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.build_smoke_song().expect("smoke song builds");
         assert_eq!(app.tracks.len(), 1);
         let track = &app.tracks[0];

@@ -53,7 +53,7 @@ fn app_on(ctx: &egui::Context) -> SlimphonicApp {
 
 /// A saved project holding one track named `name`.
 fn saved_project(dir: &TestDir, name: &str) {
-    let mut saver = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut saver = SlimphonicApp::for_test();
     let idx = saver.add_empty_instrument_track();
     saver.tracks[idx].name = name.to_string();
     saver

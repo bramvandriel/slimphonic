@@ -146,12 +146,7 @@ impl SlimphonicApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui;
     use std::time::{Duration, Instant};
-
-    fn app() -> SlimphonicApp {
-        SlimphonicApp::new(egui::Context::default(), None, None)
-    }
 
     fn finish(app: &mut SlimphonicApp) {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -204,7 +199,7 @@ mod tests {
     fn a_cancelled_password_dialog_changes_nothing() {
         crate::settings::with_temp_config_home(|| {
             for code in [126, 127] {
-                let mut app = app();
+                let mut app = SlimphonicApp::for_test();
                 app.perf.rt_retry_tried = true;
                 app.start_priority_raise_with(move || Ok(Some(code)));
                 finish(&mut app);
@@ -221,7 +216,7 @@ mod tests {
     #[test]
     fn a_failed_raise_says_so_in_the_status_bar() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = app();
+            let mut app = SlimphonicApp::for_test();
             app.status.clear();
             app.start_priority_raise_with(|| Ok(Some(1)));
             finish(&mut app);
@@ -237,7 +232,7 @@ mod tests {
     fn a_successful_raise_rereads_the_limits_and_rejoins_the_workers() {
         crate::settings::with_temp_config_home(|| {
             crate::clap_host::global_thread_pool();
-            let mut app = app();
+            let mut app = SlimphonicApp::for_test();
             app.perf.rt_retry_tried = true;
             let generation = crate::clap_host::global_thread_pool_context_generation();
             let resets =

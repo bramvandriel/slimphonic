@@ -5,15 +5,10 @@ use crate::app_samples::sample_clip_instance_tests::temp_wav;
 use crate::lane_owner::LaneOwner;
 use crate::midi_clip::MidiAutomationTarget;
 use crate::{ClipRef, DragPayload, InstrumentKind, SlimphonicApp};
-use eframe::egui;
-
-fn app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
 
 #[test]
 fn a_clip_fits_the_lanes_the_old_call_sites_offered_it() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let instrument = app.add_empty_instrument_track();
     let sample = app.add_track(InstrumentKind::Sample);
     let automation = app.add_automation_track();
@@ -59,7 +54,7 @@ fn a_clip_fits_the_lanes_the_old_call_sites_offered_it() {
 
 #[test]
 fn a_refused_placement_adds_no_instance() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let instrument = app.add_empty_instrument_track();
     let wav = temp_wav("place_refused", 44100, 44100);
     let sample_clip = app.find_or_create_sample_clip(&wav).unwrap();
@@ -77,7 +72,7 @@ fn a_refused_placement_adds_no_instance() {
 
 #[test]
 fn a_browser_drop_of_each_clip_kind_is_one_undo_step() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let instrument = app.add_empty_instrument_track();
     let midi = app.create_kept_midi_clip(Some(instrument));
     let sample = app.add_track(InstrumentKind::Sample);

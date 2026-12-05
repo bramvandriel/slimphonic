@@ -138,7 +138,7 @@ fn live_keys_clip_play_and_the_audition_of_a_group_whose_chain_runs_go_to_the_gr
 
 #[test]
 fn only_a_groups_first_sixteen_instruments_are_linked_to_play_its_chain() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let ids: Vec<u64> = (0..18)
         .map(|_| {
             let i = app.add_empty_instrument_track();
@@ -161,7 +161,7 @@ fn only_a_groups_first_sixteen_instruments_are_linked_to_play_its_chain() {
 #[test]
 fn a_groovebox_play_taking_one_of_two_members_withholds_the_groups_chain_output_from_that_member_only(
 ) {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
     let beat = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
     let other = app.add_empty_instrument_track();

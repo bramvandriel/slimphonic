@@ -1928,7 +1928,7 @@ mod tests {
             assert_eq!(load_samples_choice(), SamplesChoice::Reference);
             write_settings_text(r#"{"samples_choice": "collect"}"#);
             assert_eq!(load_samples_choice(), SamplesChoice::Collect);
-            let mut app = crate::SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+            let mut app = crate::SlimphonicApp::for_test();
             assert_eq!(app.save.samples, SamplesChoice::Collect);
             app.save.samples = SamplesChoice::Reference;
             app.reset_to_blank_project();
@@ -2200,7 +2200,7 @@ mod tests {
         with_temp_config_home(|| {
             let dir = test_tmp::TestDir::new("slim_preview_gain_song");
             save_preview_gain_db(-13.5).unwrap();
-            let mut app = crate::SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+            let mut app = crate::SlimphonicApp::for_test();
             assert_eq!(app.preview_decoder.gain_db, -13.5);
             app.save_project_as(dir.join("song"), None).unwrap();
             let mut files = vec![dir.join("song")];
@@ -2217,7 +2217,7 @@ mod tests {
                 }
             }
             save_preview_gain_db(-9.0).unwrap();
-            let mut fresh = crate::SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+            let mut fresh = crate::SlimphonicApp::for_test();
             fresh.open_project(dir.join("song")).unwrap();
             assert_eq!(fresh.preview_decoder.gain_db, -9.0);
             assert_eq!(load_preview_gain_db(), -9.0);

@@ -101,7 +101,7 @@ fn a_plugin_parameter_knob_offers_the_link() {
 
 #[test]
 fn a_mixer_strip_knob_offers_the_link() {
-    let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = crate::SlimphonicApp::for_test();
     let idx = app.add_track(crate::InstrumentKind::Bus);
     let track = &app.tracks[idx];
     let param = crate::parameters::track_volume(track);

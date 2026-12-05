@@ -30,7 +30,7 @@ struct Window {
 impl Window {
     fn new() -> Self {
         let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
         let mut window = Window {
             ctx: egui::Context::default(),

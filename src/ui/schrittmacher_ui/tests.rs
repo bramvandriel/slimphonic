@@ -30,7 +30,7 @@ struct Window {
 
 impl Window {
     fn new() -> Self {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let clip_id = app.create_generator_clip_from(
             GeneratorKind::Schrittmacher,
             GeneratorKind::Schrittmacher.init(),
@@ -581,7 +581,7 @@ fn the_preset_host_rejects_garbage_and_knows_the_init() {
 /// panel and not the piano roll, and a song playing through a placement lights the marker.
 #[test]
 fn the_piano_roll_window_loop_draws_a_generator_editor_and_applies_its_edits() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let track = app.add_track(InstrumentKind::TriadicSynth);
     app.create_midi_instance(track, id, 0.0);

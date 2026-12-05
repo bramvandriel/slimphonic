@@ -30,7 +30,7 @@ impl Drop for Place {
 
 /// A never-saved song with a synth, a clip, and a take of 3000 frames in its hidden folder.
 fn unsaved_song() -> SlimphonicApp {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let synth = app.add_track(InstrumentKind::TriadicSynth);
     let clip = app.create_midi_clip(Some(synth));
     app.create_midi_instance(synth, clip, 0.0);
@@ -152,7 +152,7 @@ fn unpacking_the_package_gives_a_folder_that_opens_as_the_same_song() {
         let out = TestDir::new("slim_package_unpacked");
         let report = project_package::unpack(&package, out.path()).unwrap();
         assert!(report.skipped.is_empty());
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(out.to_path_buf()).expect("open");
         assert_eq!(reopened.tracks.len(), app.tracks.len());
         assert_eq!(reopened.midi_library.len(), 1);
@@ -483,10 +483,6 @@ fn package_at_rest(place: &Place, name: &str) -> (PathBuf, SlimphonicApp) {
     (package, app)
 }
 
-fn fresh_app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
-
 /// A session that did not close: the app gone, nothing deleted, the marker as a crash leaves it.
 fn crash(app: SlimphonicApp) {
     drop(app);
@@ -515,7 +511,7 @@ fn a_package_opens_into_a_working_folder_and_is_the_same_song() {
         let take = std::fs::read(&first.sample_library[0].path).unwrap_or_default();
         drop(first);
 
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).expect("open");
         let working = pieces::working_folder_of(&package, pieces::today());
         assert_eq!(
@@ -549,7 +545,7 @@ fn opening_a_package_twice_in_a_row_is_a_reload_and_not_a_continued_session() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("reload");
         let (package, _) = package_at_rest(&place, "Song");
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).unwrap();
         let working = working_of(&app);
         app.open_path(package).unwrap();
@@ -568,7 +564,7 @@ fn a_failed_fresh_unpack_keeps_the_open_songs_working_folder() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("failed_unpack");
         let (package, _) = package_at_rest(&place, "Song");
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).unwrap();
         let working = working_of(&app);
         // A file where the unpack wants its `.partial` folder makes the unpack fail the way a
@@ -617,7 +613,7 @@ fn closing_through_new_and_through_open_removes_the_working_folder_of_a_saved_pa
         let (package, _) = package_at_rest(&place, "Song");
         // (An edit counter shared by every app of the process: make the other song first.)
         let (other, _) = package_at_rest(&place, "Other");
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).unwrap();
         let working = working_of(&app);
         app.start_blank_project();
@@ -664,7 +660,7 @@ fn dont_save_before_new_or_open_removes_the_working_folder_once_it_has_happened(
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("dont_save_new");
         let (package, _) = package_at_rest(&place, "Song");
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).unwrap();
         edit(&mut app);
         let working = working_of(&app);
@@ -690,7 +686,7 @@ fn an_unsaved_change_and_a_crash_leave_the_working_folder() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("crash");
         let (package, _) = package_at_rest(&place, "Song");
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).unwrap();
         let working = working_of(&app);
         edit(&mut app);
@@ -727,7 +723,7 @@ fn a_leftover_with_the_same_serial_is_continued_and_marked_changed() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("continue");
         let (package, _) = package_at_rest(&place, "Song");
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).unwrap();
         let tracks = app.tracks.len();
         edit(&mut app);
@@ -735,7 +731,7 @@ fn a_leftover_with_the_same_serial_is_continued_and_marked_changed() {
         let working = working_of(&app);
         crash(app);
 
-        let mut again = fresh_app();
+        let mut again = SlimphonicApp::for_test();
         again.open_path(package.clone()).expect("continue");
         assert_eq!(again.save.home.package(), Some(package.as_path()));
         assert_eq!(working_of(&again), working);
@@ -767,14 +763,14 @@ fn a_package_with_an_upper_case_suffix_reopens_its_leftover_working_folder() {
         app.save_project_as_package(package.clone(), None)
             .expect("save");
         app.release_working_folder();
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).unwrap();
         let (working, tracks) = (working_of(&app), app.tracks.len());
         edit(&mut app);
         app.save_project(SaveTier::Full).expect("an autosave");
         crash(app);
 
-        let mut again = fresh_app();
+        let mut again = SlimphonicApp::for_test();
         again.open_path(package.clone()).expect("continue");
         assert_eq!(again.save.home.package(), Some(package.as_path()));
         assert_eq!(working_of(&again), working);
@@ -792,7 +788,7 @@ fn a_leftover_of_a_replaced_package_is_refused_and_nothing_is_touched() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("replaced");
         let (package, _) = package_at_rest(&place, "Song");
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).unwrap();
         crash(app);
         // The package is replaced meanwhile: another copy of the song, saved once more.
@@ -807,7 +803,7 @@ fn a_leftover_of_a_replaced_package_is_refused_and_nothing_is_touched() {
         project_package::write(&package, &other.join("x"), &files).unwrap();
         let before = snapshot(place.0.path());
 
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         let refused = app.open_path(package.clone()).unwrap_err();
         assert!(refused.contains("was changed since"), "{refused}");
         assert!(refused.contains("Song.slimphonic"), "{refused}");
@@ -821,7 +817,7 @@ fn a_leftover_of_a_replaced_package_is_refused_and_nothing_is_touched() {
 /// leaves it, and that folder.
 fn leftover_after_a_kill(place: &Place) -> (PathBuf, PathBuf, usize) {
     let (package, _) = package_at_rest(place, "Song");
-    let mut app = fresh_app();
+    let mut app = SlimphonicApp::for_test();
     app.open_path(package.clone()).unwrap();
     edit(&mut app);
     app.save_project(SaveTier::Full).expect("an autosave");
@@ -859,7 +855,7 @@ fn a_working_copy_one_save_ahead_is_continued_as_an_unfinished_save() {
         let serial = serial_in(&package);
         set_working_serial(&working, serial + 1);
 
-        let mut again = fresh_app();
+        let mut again = SlimphonicApp::for_test();
         again.open_path(package.clone()).expect("continued");
         assert_eq!(working_of(&again), working);
         assert_eq!(again.tracks.len(), tracks, "the edit is there");
@@ -885,7 +881,7 @@ fn a_working_copy_without_a_readable_serial_is_continued_when_it_is_the_same_son
             } else {
                 std::fs::remove_file(&info).unwrap();
             }
-            let mut again = fresh_app();
+            let mut again = SlimphonicApp::for_test();
             again.open_path(package.clone()).expect("continued");
             assert_eq!(again.tracks.len(), tracks);
             assert!(again.differs_from_saved());
@@ -907,7 +903,9 @@ fn a_working_copy_two_saves_ahead_or_behind_is_refused_and_untouched() {
         for other in [serial + 2, serial + 40] {
             set_working_serial(&working, other);
             let before = snapshot(place.0.path());
-            let refused = fresh_app().open_path(package.clone()).unwrap_err();
+            let refused = SlimphonicApp::for_test()
+                .open_path(package.clone())
+                .unwrap_err();
             assert!(refused.contains("was changed since"), "{refused}");
             assert_eq!(snapshot(place.0.path()), before, "nothing was touched");
         }
@@ -915,7 +913,7 @@ fn a_working_copy_two_saves_ahead_or_behind_is_refused_and_untouched() {
         replace_entry(&package, "package.json", br#"{"save_serial":7}"#);
         set_working_serial(&working, 5);
         let before = snapshot(place.0.path());
-        assert!(fresh_app().open_path(package).is_err());
+        assert!(SlimphonicApp::for_test().open_path(package).is_err());
         assert_eq!(snapshot(place.0.path()), before);
     });
 }
@@ -927,7 +925,7 @@ fn an_unreadable_song_file_in_the_working_copy_is_refused_without_advising_to_de
         let (package, working, _) = leftover_after_a_kill(&place);
         std::fs::write(working.join("song.json"), b"{not json").unwrap();
         let before = snapshot(place.0.path());
-        let refused = fresh_app().open_path(package).unwrap_err();
+        let refused = SlimphonicApp::for_test().open_path(package).unwrap_err();
         assert!(refused.contains("cannot be read"), "{refused}");
         assert!(refused.contains("move the folder aside"), "{refused}");
         assert!(!refused.contains("delete"), "{refused}");
@@ -942,7 +940,7 @@ fn an_unreadable_song_file_in_the_package_fails_the_open_and_touches_nothing() {
         let (package, working, _) = leftover_after_a_kill(&place);
         replace_entry(&package, "song.json", b"{not json");
         let before = snapshot(place.0.path());
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         let failed = app.open_path(package).unwrap_err();
         assert!(failed.contains("cannot be read"), "{failed}");
         assert!(
@@ -966,14 +964,22 @@ fn no_refusal_advises_deleting() {
         let (other, _) = package_at_rest(&other_place, "Other");
         let mine = std::fs::read(&package).unwrap();
         std::fs::copy(&other, &package).unwrap();
-        refusals.push(fresh_app().open_path(package.clone()).unwrap_err());
+        refusals.push(
+            SlimphonicApp::for_test()
+                .open_path(package.clone())
+                .unwrap_err(),
+        );
         std::fs::write(&package, mine).unwrap();
         // A serial far apart.
         set_working_serial(&working, 99);
-        refusals.push(fresh_app().open_path(package.clone()).unwrap_err());
+        refusals.push(
+            SlimphonicApp::for_test()
+                .open_path(package.clone())
+                .unwrap_err(),
+        );
         // An unreadable working copy.
         std::fs::write(working.join("song.json"), b"{not json").unwrap();
-        refusals.push(fresh_app().open_path(package).unwrap_err());
+        refusals.push(SlimphonicApp::for_test().open_path(package).unwrap_err());
         for text in refusals {
             assert!(text.contains("aside"), "{text}");
             assert!(!text.to_lowercase().contains("delete"), "{text}");
@@ -986,13 +992,13 @@ fn opening_a_working_folder_opens_its_package() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("working_to_package");
         let (package, _) = package_at_rest(&place, "Song");
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).unwrap();
         let working = working_of(&app);
         crash(app);
         assert_eq!(open_target(&working), OpenPlan::Package(package.clone()));
 
-        let mut again = fresh_app();
+        let mut again = SlimphonicApp::for_test();
         again.open_path(working.clone()).unwrap();
         assert_eq!(again.save.home, ProjectHome::Package { package, working });
     });
@@ -1003,7 +1009,7 @@ fn a_working_folder_whose_package_is_gone_opens_as_a_folder() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("orphan_working");
         let (package, _) = package_at_rest(&place, "Song");
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).unwrap();
         let working = working_of(&app);
         crash(app);
@@ -1032,7 +1038,7 @@ fn a_partial_unpack_is_cleaned_at_the_next_open() {
             std::fs::create_dir_all(dir.join("samples")).unwrap();
             std::fs::write(dir.join("song.json"), b"half").unwrap();
         }
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package).expect("open");
         assert!(!ours.exists() && !todays_partial.exists());
         assert!(
@@ -1052,7 +1058,7 @@ fn stale_temp_files_beside_the_package_are_removed() {
         let foreign = place.0.join("Other.slimphonic.4242-1.tmp");
         std::fs::write(&stale, b"half a zip").unwrap();
         std::fs::write(&foreign, b"not ours").unwrap();
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package).expect("open");
         assert!(!stale.exists());
         assert!(foreign.exists());
@@ -1097,7 +1103,7 @@ fn an_unsafe_entry_is_skipped_with_a_warning_and_the_song_still_opens() {
         let (package, first) = package_at_rest(&place, "Song");
         let scratch = TestDir::new("slim_package_unsafe");
         with_unsafe_entries(&package, &scratch);
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package).expect("the song opens");
         assert_eq!(app.tracks.len(), first.tracks.len());
         let status = app.status.text().unwrap().to_string();
@@ -1121,7 +1127,7 @@ fn a_file_that_is_not_a_package_is_refused_without_a_trace() {
         std::fs::write(&fake, b"just some text").unwrap();
         let plain = place.0.join("notes.txt");
         std::fs::write(&plain, b"text").unwrap();
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         for path in [&fake, &plain] {
             let OpenPlan::Refused(reason) = open_target(path) else {
                 panic!("{} is refused", path.display());
@@ -1141,7 +1147,7 @@ fn a_zip_without_a_song_is_refused_without_a_trace() {
         std::fs::write(root.join("readme.txt"), b"hello").unwrap();
         let package = place.package("Empty");
         project_package::write(&package, root.path(), &[PathBuf::from("readme.txt")]).unwrap();
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         assert!(app
             .open_path(package)
             .unwrap_err()
@@ -1168,7 +1174,7 @@ fn frozen_audio_and_takes_survive_close_and_reopen_of_a_package() {
         for file in ["frozen/f.wav", "takes/t.wav"] {
             assert!(machine.join(file).is_file(), "{file} outlives the close");
         }
-        let mut again = fresh_app();
+        let mut again = SlimphonicApp::for_test();
         again.open_path(package.clone()).unwrap();
         assert_eq!(
             pieces::machine_folder(again.save.home.dir(), again.save.project_id),
@@ -1185,7 +1191,7 @@ fn open_recent_opens_a_package() {
         let (package, _) = package_at_rest(&place, "Night Drive");
         let entry = crate::settings::load_recent_projects(None).remove(0);
         assert!(pieces::is_openable(&entry.path), "the menu lists it");
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.request_open_project(entry.path);
         app.run_busy_jobs(&egui::Context::default());
         assert_eq!(app.save.home.package(), Some(package.as_path()));
@@ -1198,7 +1204,7 @@ fn a_package_with_unsaved_work_in_the_open_song_asks_before_it_opens() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("asks");
         let (package, _) = package_at_rest(&place, "Song");
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.add_track(InstrumentKind::Bus);
         app.request_open_project(package.clone());
         assert_eq!(app.dialogs.open_question, Some(package));
@@ -1352,7 +1358,7 @@ fn after_a_failed_save_and_a_crash_the_package_opens_and_continues_in_the_workin
         let working = working_of(&app);
         crash(app);
 
-        let mut again = fresh_app();
+        let mut again = SlimphonicApp::for_test();
         again.open_path(package.clone()).expect("continues");
         assert_eq!(working_of(&again), working);
         assert_eq!(again.tracks.len(), tracks + 1, "the unsaved edit is there");
@@ -1370,7 +1376,7 @@ fn dont_save_then_opening_the_same_package_loads_the_package_as_saved() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("dont_save_same");
         let (package, _) = package_at_rest(&place, "Song");
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).unwrap();
         let tracks = app.tracks.len();
         let working = working_of(&app);
@@ -1397,7 +1403,7 @@ fn reopening_an_unchanged_package_gives_the_same_song_unchanged() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("reopen_unchanged");
         let (package, _) = package_at_rest(&place, "Song");
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).unwrap();
         let tracks = app.tracks.len();
         let id = app.save.project_id;
@@ -1414,7 +1420,7 @@ fn a_dont_save_whose_open_is_refused_does_not_remove_a_folder_later() {
     crate::settings::with_temp_config_home(|| {
         let place = Place::new("dont_save_refused");
         let (package, _) = package_at_rest(&place, "Song");
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_path(package.clone()).unwrap();
         edit(&mut app);
         let working = working_of(&app);
@@ -1441,7 +1447,7 @@ fn a_folder_that_only_has_the_name_of_a_working_copy_is_not_continued() {
         project_package::unpack(&other, &name).unwrap();
         let before = snapshot(place.0.path());
 
-        let mut app = fresh_app();
+        let mut app = SlimphonicApp::for_test();
         let refused = app.open_path(package.clone()).unwrap_err();
         assert!(refused.contains("not a working copy"), "{refused}");
         assert_eq!(snapshot(place.0.path()), before, "nothing was touched");

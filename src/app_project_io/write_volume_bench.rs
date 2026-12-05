@@ -11,7 +11,6 @@ use crate::app_state::SaveTier;
 use crate::midi_clip::MidiNote;
 use crate::ui::drumkit_ui;
 use crate::{AnyPluginInfo, InstrumentKind};
-use eframe::egui;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
@@ -149,7 +148,7 @@ fn midi_clip_on(app: &mut SlimphonicApp, track: usize, count: usize, seed: u64) 
 fn build_song(root: &Path, tag: &str, sketch: bool) -> Song {
     let wavs = root.join(format!("wavs_{tag}"));
     std::fs::create_dir_all(&wavs).unwrap();
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let mut instruments = Vec::new();
     let synth = app.add_track(InstrumentKind::TriadicSynth);
     instruments.push(synth);

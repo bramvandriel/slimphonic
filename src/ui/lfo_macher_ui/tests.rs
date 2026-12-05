@@ -26,7 +26,7 @@ struct Window {
 
 impl Window {
     fn new() -> Self {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let clip_id = app.create_generated_automation_clip(LfoGenerator::default());
         let mut window = Window {
             ctx: crate::fonts::context(),

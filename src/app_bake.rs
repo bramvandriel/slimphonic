@@ -913,7 +913,7 @@ mod tests {
                 app.draw_bake_dialog(&ctx)
             }
         }
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.bake.pending = Some(PendingBake {
             targets: vec![(1, "Lead".to_string(), TapPoint::Wet)],
             shown: Vec::new(),

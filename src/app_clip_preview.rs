@@ -537,7 +537,7 @@ mod audition_overlap_tests {
     /// and nothing at beat 4 (the newest note owns the key, as in the song).
     #[test]
     fn an_audition_of_overlapping_notes_on_a_key_follows_the_newest_note() {
-        let app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let app = SlimphonicApp::for_test();
         let mut clip = MidiClip::new(1, "overlap".into());
         clip.notes.push(note(1, 40, 0.0, 4.0));
         clip.notes.push(note(2, 120, 1.0, 1.0));
@@ -867,7 +867,7 @@ mod audition_performance_tests {
     /// A clip with a beat-long note at each of `starts` (pitch 60 + index, velocity 100),
     /// placed at bar 1 of a new Sampler track, its audition started at `ui_time` 100.
     fn auditioned(starts: &[f32]) -> (SlimphonicApp, u64) {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let track = app.add_track(InstrumentKind::Sampler);
         let clip = app.create_midi_clip(Some(track));
         clip_mut(&mut app, clip).notes = starts

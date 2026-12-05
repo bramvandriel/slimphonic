@@ -453,7 +453,7 @@ mod tests {
     const PAD_PORT: &str = "Pad:Pad MIDI 1 20:0";
 
     fn app_with_pair() -> (SlimphonicApp, ParameterId) {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.midi.plug_for_test(&[PAD_PORT]);
         let idx = app.add_empty_instrument_track();
         let target = ParameterId::PluginParam(
@@ -544,7 +544,7 @@ mod tests {
     #[test]
     fn a_knob_menu_link_request_before_any_cc_moved_says_so_and_adds_nothing() {
         let (mut app, _) = app_with_pair();
-        let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut fresh = SlimphonicApp::for_test();
         fresh.last_touched_parameter = app.last_touched_parameter.take();
         knob_menu_asks_for_a_link(&mut fresh);
         assert!(fresh.links.is_empty());
@@ -552,7 +552,7 @@ mod tests {
             fresh.status.text(),
             Some("Nothing to link: move a hardware knob first, then pick Link again")
         );
-        let mut bare = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut bare = SlimphonicApp::for_test();
         knob_menu_asks_for_a_link(&mut bare);
         assert!(bare.links.is_empty());
         assert!(bare
@@ -563,7 +563,7 @@ mod tests {
 
     #[test]
     fn ctrl_l_without_a_pair_says_why() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         press_ctrl_l(&mut app, false);
         assert!(app.links.is_empty());
         assert!(app
@@ -689,7 +689,7 @@ mod tests {
 
     #[test]
     fn an_instrument_parameter_shows_the_track_alone_and_an_effect_one_the_effect() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_empty_instrument_track();
         let id = app.tracks[idx].id;
         let name = app.tracks[idx].name.clone();

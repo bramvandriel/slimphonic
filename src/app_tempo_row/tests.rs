@@ -5,10 +5,6 @@ use crate::DragPayload;
 use eframe::egui;
 use test_tmp::TestDir;
 
-fn new_app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
-
 fn scratch_dir(name: &str) -> TestDir {
     TestDir::new(&format!("slimphonic_tempo_row_{name}"))
 }
@@ -58,7 +54,7 @@ fn on_row(app: &mut SlimphonicApp, clip: u64, start: f32) {
 
 #[test]
 fn the_song_map_is_flat_without_clips_and_follows_the_row_with_them() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     app.tempo_bpm = 120.0;
     assert!(app.played_map().is_flat());
     let ramp = tempo_ramp(&mut app, 120.0, 180.0, 4.0);
@@ -68,7 +64,7 @@ fn the_song_map_is_flat_without_clips_and_follows_the_row_with_them() {
     assert_eq!(map.seconds_at(4.0), 2.0);
     assert!((map.bpm_at(50.0) - 180.0).abs() < 1e-3);
     // A neutral adjustment and a clip sitting on the start tempo keep the flat map.
-    let mut calm = new_app();
+    let mut calm = SlimphonicApp::for_test();
     calm.tempo_bpm = 120.0;
     let level = tempo_ramp(&mut calm, 120.0, 120.0, 4.0);
     let neutral = adjustment(&mut calm, 1.0, 2.0);
@@ -80,7 +76,7 @@ fn the_song_map_is_flat_without_clips_and_follows_the_row_with_them() {
 
 #[test]
 fn a_clock_drives_the_tempo_and_the_row_is_not_played() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     app.tempo_bpm = 100.0;
     let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
     on_row(&mut app, ramp, 0.0);
@@ -92,7 +88,7 @@ fn a_clock_drives_the_tempo_and_the_row_is_not_played() {
 
 #[test]
 fn an_edit_to_the_row_or_a_clip_in_it_recompiles_the_map() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
     on_row(&mut app, ramp, 0.0);
     let before = app.played_map();
@@ -111,7 +107,7 @@ fn an_edit_to_the_row_or_a_clip_in_it_recompiles_the_map() {
 
 #[test]
 fn the_rows_clips_never_reach_the_engines_automation() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_automation_track();
     let knob = app.create_automation_clip(4.0);
     app.create_automation_instance(track, knob, 0.0);
@@ -136,7 +132,7 @@ fn the_rows_clips_never_reach_the_engines_automation() {
 
 #[test]
 fn a_knob_clip_is_refused_on_the_row_and_a_tempo_clip_on_a_track_lane() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_automation_track();
     let knob = app.create_automation_clip(4.0);
     let tempo = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
@@ -162,7 +158,7 @@ fn a_knob_clip_is_refused_on_the_row_and_a_tempo_clip_on_a_track_lane() {
 
 #[test]
 fn a_tempo_clip_dropped_on_a_lane_or_loaded_on_the_cursor_places_nothing() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_automation_track();
     let tempo = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
     app.drop_on_track(track, DragPayload::AutomationFromLibrary(tempo), 0.0, true);
@@ -184,7 +180,7 @@ fn a_tempo_clip_dropped_on_a_lane_or_loaded_on_the_cursor_places_nothing() {
 
 #[test]
 fn paste_follows_fits() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_automation_track();
     let knob = app.create_automation_clip(4.0);
     let tempo = library_clip(&mut app, TEMPO_CLIP, &[(0.0, 50.0), (4.0, 50.0)]);
@@ -213,7 +209,7 @@ fn paste_follows_fits() {
 
 #[test]
 fn a_pasted_tempo_clip_goes_to_the_row_and_never_to_the_track_it_was_selected_on() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_automation_track();
     let knob = app.create_automation_clip(4.0);
     app.create_automation_instance(track, knob, 0.0);
@@ -244,7 +240,7 @@ fn a_pasted_tempo_clip_goes_to_the_row_and_never_to_the_track_it_was_selected_on
 
 #[test]
 fn undo_and_redo_bring_the_row_back_and_leave_the_clock_tempo_alone() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
     app.push_app_undo();
     on_row(&mut app, ramp, 0.0);
@@ -271,7 +267,7 @@ fn undo_and_redo_bring_the_row_back_and_leave_the_clock_tempo_alone() {
 
 #[test]
 fn undo_does_not_bring_back_a_tempo_row_placement_of_a_forgotten_clip() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
     on_row(&mut app, ramp, 0.0);
     app.push_app_undo();
@@ -284,7 +280,7 @@ fn undo_does_not_bring_back_a_tempo_row_placement_of_a_forgotten_clip() {
 fn a_tempo_row_round_trips_through_the_project_file() {
     crate::settings::with_temp_config_home(|| {
         let dir = scratch_dir("round_trip");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.tempo_bpm = 110.0;
         let ramp = tempo_ramp(&mut app, 110.0, 160.0, 8.0);
         let slow = adjustment(&mut app, 0.7, 4.0);
@@ -300,7 +296,7 @@ fn a_tempo_row_round_trips_through_the_project_file() {
         let map = app.played_map();
         app.save_project_as(dir.to_path_buf(), None).expect("save");
 
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert_eq!(
             reopened.status.text(),
@@ -339,12 +335,12 @@ fn a_tempo_row_round_trips_through_the_project_file() {
 fn a_project_without_a_row_saves_none_and_a_hidden_empty_row_is_not_saved() {
     crate::settings::with_temp_config_home(|| {
         let dir = scratch_dir("absent");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.tempo_row.shown = false;
         app.save_project_as(dir.to_path_buf(), None).expect("save");
         let json: serde_json::Value = crate::project::read_json(dir.path());
         assert!(json.get("tempo_row").is_none());
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert!(reopened.tempo_row.instances.is_empty());
     });
@@ -354,7 +350,7 @@ fn a_project_without_a_row_saves_none_and_a_hidden_empty_row_is_not_saved() {
 fn a_bad_file_loads_with_warnings_and_the_offending_instances_dropped() {
     crate::settings::with_temp_config_home(|| {
         let dir = scratch_dir("bad");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         let track = app.add_automation_track();
         let knob = app.create_automation_clip(4.0);
         app.create_automation_instance(track, knob, 0.0);
@@ -381,7 +377,7 @@ fn a_bad_file_loads_with_warnings_and_the_offending_instances_dropped() {
             adj_json["points"][0]["value"] = serde_json::json!(5000.0);
         });
 
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         let message = reopened.status.text().expect("warnings").to_string();
         assert!(
@@ -417,14 +413,14 @@ fn a_bad_file_loads_with_warnings_and_the_offending_instances_dropped() {
 fn a_tempo_clip_of_an_unknown_mode_is_dropped_and_its_placement_waits() {
     crate::settings::with_temp_config_home(|| {
         let dir = scratch_dir("kind");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
         on_row(&mut app, ramp, 0.0);
         app.save_project_as(dir.to_path_buf(), None).expect("save");
         crate::project::edit_json(dir.path(), |json| {
             json["automation_library"][0]["mode"] = serde_json::json!("swing");
         });
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert!(reopened.automation_library.is_empty());
         assert_eq!(reopened.tempo_row.instances.len(), 1, "the placement waits");
@@ -434,7 +430,7 @@ fn a_tempo_clip_of_an_unknown_mode_is_dropped_and_its_placement_waits() {
 
 #[test]
 fn a_row_past_the_segment_limit_says_so_once_in_the_status_bar() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let zigzag: Vec<(f32, f32)> = (0..=300)
         .map(|i| (i as f32 * 0.25, if i % 2 == 0 { 0.0 } else { 100.0 }))
         .collect();
@@ -465,10 +461,10 @@ fn saved_json_of(app: &mut SlimphonicApp, dir: &TestDir) -> serde_json::Value {
 fn an_empty_shown_row_is_saved_and_reopens_shown() {
     crate::settings::with_temp_config_home(|| {
         let dir = scratch_dir("empty_shown");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.tempo_row.shown = true;
         assert!(saved_json_of(&mut app, &dir).get("tempo_row").is_some());
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert!(reopened.tempo_row.shown);
     });
@@ -478,14 +474,14 @@ fn an_empty_shown_row_is_saved_and_reopens_shown() {
 fn a_project_file_without_shown_opens_with_the_row_hidden() {
     crate::settings::with_temp_config_home(|| {
         let dir = scratch_dir("no_shown");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         let ramp = tempo_ramp(&mut app, 110.0, 160.0, 8.0);
         on_row(&mut app, ramp, 0.0);
         app.tempo_row.shown = true;
         let mut json = saved_json_of(&mut app, &dir);
         json["tempo_row"].as_object_mut().unwrap().remove("shown");
         crate::project::write_json(dir.path(), &json);
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert!(!reopened.tempo_row.shown);
         assert_eq!(reopened.tempo_row.instances.len(), 1);
@@ -494,7 +490,7 @@ fn a_project_file_without_shown_opens_with_the_row_hidden() {
 
 #[test]
 fn hiding_the_row_keeps_its_clips_playing() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
     on_row(&mut app, ramp, 0.0);
     app.set_tempo_row_shown(true);
@@ -507,7 +503,7 @@ fn hiding_the_row_keeps_its_clips_playing() {
 
 #[test]
 fn undo_does_not_flip_show_tempo_row() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     app.add_tempo_clip_at(0.0);
     app.set_tempo_row_shown(true);
     app.undo();
@@ -529,7 +525,7 @@ fn row_selected(app: &SlimphonicApp) -> usize {
 
 #[test]
 fn select_all_skips_a_hidden_row_and_hiding_drops_its_clips_from_the_selection() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
     on_row(&mut app, ramp, 0.0);
     app.select_all_clips();
@@ -543,7 +539,7 @@ fn select_all_skips_a_hidden_row_and_hiding_drops_its_clips_from_the_selection()
 
 #[test]
 fn select_all_then_hide_then_delete_leaves_the_tempo_clips() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
     on_row(&mut app, ramp, 0.0);
     app.set_tempo_row_shown(true);
@@ -579,7 +575,7 @@ fn set_rate(app: &mut SlimphonicApp, id: u64, rate: LfoRate) {
 
 #[test]
 fn a_generated_clip_dropped_on_the_tempo_row_lands_locked_to_multiply() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let id = lfo_on_row(&mut app, 4.0);
     let clip = library_of(&app, id);
     assert!(clip.is_generated());
@@ -627,7 +623,7 @@ fn the_tempo_lfo_renders_at_the_start_tempo_and_two_frames_publish_the_same_map_
 
 #[test]
 fn a_rate_change_recompiles_the_tempo_map() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     app.tempo_bpm = 100.0;
     let id = lfo_on_row(&mut app, 0.0);
     set_rate(
@@ -645,7 +641,7 @@ fn a_rate_change_recompiles_the_tempo_map() {
 
 #[test]
 fn the_compile_key_does_not_render_the_lfo() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let id = lfo_on_row(&mut app, 0.0);
     // The drop's own render is dropped, then the key is asked for many times.
     app.automation_library
@@ -666,7 +662,7 @@ fn the_compile_key_does_not_render_the_lfo() {
 
 #[test]
 fn past_1024_segments_the_status_bar_says_so() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let id = lfo_on_row(&mut app, 0.0);
     set_rate(&mut app, id, LfoRate::Hz(20.0));
     app.tempo_row.instances[0].placement.length =
@@ -680,14 +676,14 @@ fn past_1024_segments_the_status_bar_says_so() {
 fn a_generated_tempo_clip_round_trips_through_the_project_file() {
     crate::settings::with_temp_config_home(|| {
         let dir = scratch_dir("lfo_round_trip");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.tempo_bpm = 110.0;
         let id = lfo_on_row(&mut app, 8.0);
         set_rate(&mut app, id, LfoRate::Hz(1.5));
         let map = app.played_map();
         app.save_project_as(dir.to_path_buf(), None).expect("save");
 
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert_eq!(reopened.status.text(), Some("Project ready."));
         let clip = library_of(&reopened, id);
@@ -700,7 +696,7 @@ fn a_generated_tempo_clip_round_trips_through_the_project_file() {
         crate::project::edit_json(dir.path(), |json| {
             json["automation_library"][0]["mode"] = serde_json::json!("absolute");
         });
-        let mut refused = new_app();
+        let mut refused = SlimphonicApp::for_test();
         refused.open_project(dir.to_path_buf()).expect("open");
         assert!(refused.automation_library.is_empty());
         assert_eq!(refused.tempo_row.instances.len(), 1);
@@ -726,7 +722,7 @@ fn selected_tempo_clip(app: &mut SlimphonicApp) {
 
 #[test]
 fn the_keys_leave_a_selected_tempo_clip_alone_while_the_tempo_comes_from_outside() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     selected_tempo_clip(&mut app);
     assert_eq!(app.copy_selected_clips(), 1);
     app.tempo_row.from_outside = true;
@@ -746,7 +742,7 @@ fn the_keys_leave_a_selected_tempo_clip_alone_while_the_tempo_comes_from_outside
 
 #[test]
 fn a_selected_tempo_clip_is_edited_by_key_in_internal_mode() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     selected_tempo_clip(&mut app);
     assert!(app.nudge_selected_clips(0.25));
     assert_eq!(app.tempo_row.instances[0].start_beat, 1.25);

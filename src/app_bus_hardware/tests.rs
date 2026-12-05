@@ -13,7 +13,7 @@ use super::*;
 use crate::{InstrumentKind, RouteTarget};
 
 fn app_with_bus() -> (SlimphonicApp, u64) {
-    let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = app.add_track(InstrumentKind::Bus);
     let id = app.tracks[idx].id;
     (app, id)
@@ -79,7 +79,7 @@ fn changing_the_signal_clears_the_port_and_a_repeat_pick_is_no_undo_step() {
 
 #[test]
 fn a_group_takes_no_hardware_action() {
-    let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = app.add_track(InstrumentKind::Bus);
     app.tracks[idx].kind = TrackKind::Group;
     let id = app.tracks[idx].id;
@@ -1378,7 +1378,7 @@ fn both_midi_hardware_buses_make_a_midi_track_child() {
     let (app, bus) = midi_output_app();
     let send = send_track_of(&app, bus);
     assert_eq!((send.kind, send.name.as_str()), (TrackKind::Midi, "MIDI"));
-    let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     app.midi.plug_for_test(&["Pad:Pad MIDI 1 20:0"]);
     let input = app.add_track(InstrumentKind::Bus);
     let input = app.tracks[input].id;
@@ -1509,7 +1509,7 @@ fn stop_releases_the_notes_a_midi_output_bus_holds() {
 
 /// A fresh app with one MIDI Output Bus on port "synth" (channel 1), as ids.
 fn midi_output_app() -> (SlimphonicApp, u64) {
-    let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let bus = app.add_track(InstrumentKind::Bus);
     let bus = app.tracks[bus].id;
     app.apply_bus_action(bus, BusAction::SetKind(Some(HardwareKind::Output)));

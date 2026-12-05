@@ -307,7 +307,7 @@ fn the_open_dialog_lists_packages_and_opens_one() {
     with_temp_config_home(|| {
         let place = TestDir::new("slimphonic_open_picker");
         let package = place.join("Night Drive.slimphonic");
-        let mut maker = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut maker = SlimphonicApp::for_test();
         maker.add_track(crate::InstrumentKind::Sample);
         maker
             .save_project_as_package(package.clone(), None)
@@ -349,7 +349,7 @@ fn the_open_dialog_lists_packages_and_opens_one() {
 fn the_save_as_dialog_does_not_list_a_package_file() {
     with_temp_config_home(|| {
         let mut rig = Rig::new("Song");
-        let mut maker = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut maker = SlimphonicApp::for_test();
         let package = rig.place.join("Other.slimphonic");
         maker.save_project_as_package(package, None).unwrap();
         maker.release_working_folder();

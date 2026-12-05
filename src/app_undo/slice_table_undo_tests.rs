@@ -20,7 +20,7 @@ impl Rig {
     }
 
     fn with_samples(tag: &str, samples: &[f32]) -> Self {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(crate::InstrumentKind::Sampler);
         let wav = std::env::temp_dir().join(format!(
             "slimphonic_test_slices_{tag}_{}.wav",

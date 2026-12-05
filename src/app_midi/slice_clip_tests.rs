@@ -95,7 +95,7 @@ fn a_reversed_slice_still_gets_its_ordinary_note() {
 #[test]
 fn to_midi_clip_places_one_selected_clip_at_the_bar_under_the_playhead_in_one_undo_step() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(InstrumentKind::Sampler);
         let track_id = app.tracks[idx].id;
         // A clip already where the new one lands: it stays, the new one over it.

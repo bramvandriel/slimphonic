@@ -41,7 +41,7 @@ fn with_rig(
     test: impl FnOnce(&mut SlimphonicApp, u64),
 ) {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_empty_instrument_track();
         app.tracks[idx].name = "Keys".to_string();
         let lane = app.tracks[idx].id;

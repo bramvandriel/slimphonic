@@ -184,7 +184,7 @@ mod gui_scale {
             processor,
             None,
         );
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let bus = app.add_track(crate::InstrumentKind::Bus);
         app.tracks[bus]
             .track
@@ -608,7 +608,7 @@ mod gui_scale {
             None,
         );
         assert!(slot.loads_files, "the fake declares preset-load");
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let bus = app.add_track(crate::InstrumentKind::Bus);
         app.tracks[bus]
             .track

@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::AnyPluginInfo;
-use eframe::egui;
 use test_tmp::TestDir;
 
 fn clap_source() -> PluginSource {
@@ -36,7 +35,7 @@ fn reopen(app: &mut SlimphonicApp, dir: &TestDir, delete_states: bool) -> Slimph
             std::fs::remove_file(file).unwrap();
         }
     }
-    let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut reopened = SlimphonicApp::for_test();
     reopened.open_project(dir.to_path_buf()).expect("open");
     reopened
 }
@@ -45,7 +44,7 @@ fn reopen(app: &mut SlimphonicApp, dir: &TestDir, delete_states: bool) -> Slimph
 fn a_missing_plugin_state_file_is_reported_and_the_plugin_loads_its_parameters() {
     crate::settings::with_temp_config_home(|| {
         let dir = TestDir::new("instrument");
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
         app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
         let reopened = reopen(&mut app, &dir, true);
@@ -63,7 +62,7 @@ fn a_missing_plugin_state_file_is_reported_and_the_plugin_loads_its_parameters()
 fn a_missing_effect_state_file_is_reported() {
     crate::settings::with_temp_config_home(|| {
         let dir = TestDir::new("effect");
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_empty_instrument_track();
         let gate = crate::clap_host::plugins_in_file(&crate::plugin_library::bundled_clap(
             "slimphonic_gate",

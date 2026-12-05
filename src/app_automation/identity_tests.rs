@@ -18,10 +18,6 @@ fn clap(plugin_dir: &str, file: &str) -> AnyPluginInfo {
     AnyPluginInfo::from_arc(Arc::new(info))
 }
 
-fn new_app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
-
 /// A Sampler track, a Triadic Synth track, a Bus holding a Delay and a Gate, and an
 /// Automation track with no targets yet.
 struct Rig {
@@ -33,7 +29,7 @@ struct Rig {
 }
 
 fn rig() -> Rig {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let sampler = app.add_track(InstrumentKind::Sampler);
     let synth = app.add_track(InstrumentKind::TriadicSynth);
     let bus = app.add_track(InstrumentKind::Bus);
@@ -130,7 +126,7 @@ fn lane_of(app: &SlimphonicApp) -> usize {
 }
 
 fn reopen(scratch: &TestDir) -> SlimphonicApp {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     app.open_project(scratch.path().to_path_buf())
         .expect("open");
     app
@@ -693,7 +689,7 @@ fn the_file_has_no_position_based_fields_and_an_older_form_fails_to_load() {
                 }
             }
         }
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         // A lane piece in the old form is damaged: its track is left out, with a warning.
         app.open_project(scratch.path().to_path_buf()).unwrap();
         assert!(app.tracks.iter().all(|t| t.automation_targets.is_empty()));

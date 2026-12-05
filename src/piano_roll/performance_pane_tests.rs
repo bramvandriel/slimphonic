@@ -1600,7 +1600,7 @@ fn the_wheel_over_the_pane_leaves_the_grid_where_it_is_and_left_of_it_scrolls_it
 /// no Performance toggle.
 #[test]
 fn a_generator_clip_has_no_performance_toggle() {
-    let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = crate::SlimphonicApp::for_test();
     let id = app.create_generator_clip(
         crate::midi_generator::GeneratorKind::Schrittmacher,
         app.generator_init(),

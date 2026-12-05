@@ -3,7 +3,6 @@
 
 use std::path::PathBuf;
 
-use eframe::egui;
 use serde_json::{json, Value};
 
 use super::{placement_from_data, PlacementAudit};
@@ -24,17 +23,13 @@ impl Drop for Rig {
     }
 }
 
-fn new_app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
-
 /// A saved project with one clip of each kind placed at beat 0: a MIDI clip carrying a
 /// clip-bound lane, a sample clip and an automation clip.
 fn saved(name: &str) -> Rig {
     let dir = TestDir::new(&format!("slimphonic_placement_{name}"));
     let wav = temp_wav(&format!("placement_{name}"), 44100, 44100);
     let rig = Rig { dir, wav };
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let synth = app.add_track(InstrumentKind::Sampler);
     let midi = app.add_midi_clip_at(synth, 0.0);
     app.add_midi_clip_automation_at(midi, midi_clip::MidiAutomationTarget::Cc(1), 0.0, 4.0);
@@ -85,7 +80,7 @@ const LISTS: [&str; 4] = [
 ];
 
 fn open(rig: &Rig) -> SlimphonicApp {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     app.open_project(rig.dir.to_path_buf()).expect("open");
     app
 }

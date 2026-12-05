@@ -16,7 +16,7 @@ use test_tmp::TestDir;
 const WAIT: Duration = Duration::from_secs(60);
 
 fn app_for(catalog: Validated<Catalog>, env: PlanEnv) -> SlimphonicApp {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     app.web_catalog = WebCatalog::with_parts(
         catalog,
         Vec::new(),
@@ -200,7 +200,7 @@ fn a_refusal_is_a_failed_job_and_sends_nothing() {
 
         // A link-only entry of the real catalogue: Vitalium, never installed here (Vital
         // may be, and then reads as installed by the user instead).
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         assert!(matches!(
             app.web_catalog.status_of("vitalium"),
             EntryStatus::LinkOnly(url) if url.starts_with("https://")
@@ -420,7 +420,7 @@ fn a_quarantine_marker_shows_at_start_up() {
             settings::WriteKind::User,
         )
         .unwrap();
-        let app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let app = SlimphonicApp::for_test();
         assert_eq!(
             app.web_catalog.status_of("dexed"),
             EntryStatus::Quarantined(None)
@@ -439,7 +439,7 @@ fn app_with_a_quarantined(file: &Path) -> SlimphonicApp {
         settings::WriteKind::User,
     )
     .unwrap();
-    SlimphonicApp::new(egui::Context::default(), None, None)
+    SlimphonicApp::for_test()
 }
 
 /// Runs the start-up re-check to its end, as the frames would.
@@ -576,7 +576,7 @@ fn a_quarantined_file_is_not_loaded_until_the_user_tries_again() {
         )
         .unwrap();
 
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         assert!(
             !lists_plugin_from(&app, &delay),
             "the quarantined file was loaded"
@@ -621,7 +621,7 @@ fn app_with_a_left_editor_marker(delay: &Path) -> SlimphonicApp {
         settings::WriteKind::User,
     )
     .unwrap();
-    SlimphonicApp::new(egui::Context::default(), None, None)
+    SlimphonicApp::for_test()
 }
 
 #[test]
@@ -1061,7 +1061,7 @@ mod catalogue_refresh {
     fn checked(manifest: Serve, signature: Serve) -> (SlimphonicApp, TestDir) {
         let dir = TestDir::new("slim-tools");
         let fakes = fake(manifest, signature);
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.status.clear();
         app.web_catalog
             .set_refresh_source(source(dir.path(), &fakes));
@@ -1364,7 +1364,7 @@ fn a_users_own_library_is_skipped_named_for_rescan_and_loaded_again_by_rescan() 
         // The marker of a load that never returned: the guard's drop never ran.
         std::mem::forget(Quarantine::in_settings().unwrap().arm(&delay).unwrap());
 
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         assert!(
             !lists_plugin_from(&app, &delay),
             "the quarantined library was loaded"

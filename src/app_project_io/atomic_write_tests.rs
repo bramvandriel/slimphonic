@@ -4,7 +4,6 @@
 use super::*;
 use crate::midi_clip::MidiNote;
 use crate::InstrumentKind;
-use eframe::egui;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use test_tmp::TestDir;
@@ -38,7 +37,7 @@ fn note(id: u64, pitch: u8) -> MidiNote {
 }
 
 fn app_with_clip() -> SlimphonicApp {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let synth = app.add_track(InstrumentKind::TriadicSynth);
     let clip = app.create_midi_clip(Some(synth));
     app.create_midi_instance(synth, clip, 0.0);

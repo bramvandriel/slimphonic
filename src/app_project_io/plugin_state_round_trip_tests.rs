@@ -1,7 +1,6 @@
 use super::*;
 use crate::plugin_source::SavedPluginState;
 use crate::AnyPluginInfo;
-use eframe::egui;
 
 fn empty_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -15,7 +14,7 @@ fn empty_dir(name: &str) -> PathBuf {
 
 fn save_and_reopen(app: &mut SlimphonicApp, dir: &Path) -> SlimphonicApp {
     app.save_project_as(dir.to_path_buf(), None).expect("save");
-    let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut reopened = SlimphonicApp::for_test();
     reopened.open_project(dir.to_path_buf()).expect("open");
     reopened
 }
@@ -42,7 +41,7 @@ fn first_value(controls: &[effects::EffectControl]) -> f32 {
 #[test]
 fn clap_and_ladspa_state_round_trips_through_a_project() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
         let handle = app.tracks[idx].slot.handle().unwrap().clone();
@@ -105,7 +104,7 @@ fn clap_and_ladspa_state_round_trips_through_a_project() {
 #[test]
 fn an_effect_inserted_before_an_automated_one_keeps_the_target_on_it() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let bundled = |dir: &str, file: &str| {
             let path = crate::plugin_library::bundled_clap(dir, file);
             let info = crate::clap_host::plugins_in_file(&path)
@@ -175,7 +174,7 @@ fn live_surge_xt_vst3_state_round_trips_through_a_project() {
         return;
     };
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let instrument = AnyPluginInfo::from_arc(Arc::new(instrument));
         let idx = app.add_track_with_plugin(&instrument.source(), instrument.name());
         let chain = app.tracks[idx].track.clone();

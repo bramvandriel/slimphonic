@@ -8,18 +8,13 @@ use crate::load_safety::LoadWarnings;
 use crate::project::pieces::{self, is_project_dir};
 use crate::track_layout::{HeightState, TrackHeight};
 use crate::InstrumentKind;
-use eframe::egui;
 use std::collections::BTreeMap;
 use test_tmp::TestDir;
-
-fn new_app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
 
 /// A song with a synth, a Bus with a send into a group, MIDI, sample and automation clips,
 /// a solo, a loop range and a changed height.
 fn busy_song() -> SlimphonicApp {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let synth = app.add_track(InstrumentKind::TriadicSynth);
     let clip = app.create_midi_clip(Some(synth));
     app.create_midi_instance(synth, clip, 0.0);
@@ -121,7 +116,7 @@ fn a_song_saved_and_reopened_is_equal() {
         assert!(saved["tracks"].as_array().unwrap().len() >= 4);
         assert_eq!(saved["loop_range"]["start"], 4.0);
 
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(first.to_path_buf()).expect("open");
         assert_eq!(reopened.status.text(), Some("Project ready."));
         assert_eq!(reopened.tracks.len(), app.tracks.len());
@@ -411,7 +406,7 @@ fn a_folder_with_only_an_old_project_json_is_refused_and_left_untouched() {
         let rig = TestDir::new("old");
         std::fs::write(rig.join("project.json"), br#"{"daw_version": "0.1.0"}"#).unwrap();
         let before = snapshot(rig.path());
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         let err = app.open_project(rig.to_path_buf()).unwrap_err();
         assert!(
             err.contains("made by an older Slimphonic: this version cannot read it"),
@@ -443,7 +438,7 @@ fn a_deleted_track_stays_deleted_when_its_files_linger() {
             "the file lingers as a tombstone"
         );
 
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(rig.to_path_buf()).expect("open");
         assert_eq!(reopened.tracks.len(), left);
         assert!(reopened.tracks.iter().all(|t| t.id != gone));
@@ -454,7 +449,7 @@ fn a_deleted_track_stays_deleted_when_its_files_linger() {
 fn a_half_arrived_track_does_not_appear() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("half");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.add_track(InstrumentKind::Bus);
         app.add_track(InstrumentKind::Bus);
         app.add_track(InstrumentKind::Bus);
@@ -463,7 +458,7 @@ fn a_half_arrived_track_does_not_appear() {
         std::fs::remove_file(rig.join(pieces::lane_file(ids[0]))).unwrap();
         std::fs::remove_file(rig.join(pieces::sound_file(ids[1]))).unwrap();
 
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(rig.to_path_buf()).expect("open");
         let shown: Vec<u64> = reopened.tracks.iter().map(|t| t.id).collect();
         assert_eq!(shown, [ids[2]], "only the complete track appears");
@@ -545,7 +540,7 @@ fn is_project_dir_means_song_json() {
 
 /// A saved song of three Bus tracks with the pieces of the first one's track id, in `rig`.
 fn three_buses(rig: &TestDir) -> (SlimphonicApp, Vec<u64>) {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     for _ in 0..3 {
         app.add_track(InstrumentKind::Bus);
     }
@@ -555,7 +550,7 @@ fn three_buses(rig: &TestDir) -> (SlimphonicApp, Vec<u64>) {
 }
 
 fn open(rig: &TestDir) -> SlimphonicApp {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     app.open_project(rig.to_path_buf()).expect("open");
     app
 }
@@ -734,7 +729,7 @@ fn a_revert_that_fails_half_way_leaves_no_stale_write_cache() {
 fn a_crash_between_the_notes_and_the_clip_piece_is_reported() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("notes_torn");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         let synth = app.add_track(InstrumentKind::TriadicSynth);
         let clip = app.create_midi_clip(Some(synth));
         app.create_midi_instance(synth, clip, 0.0);
@@ -745,7 +740,7 @@ fn a_crash_between_the_notes_and_the_clip_piece_is_reported() {
         bytes.push(0);
         std::fs::write(&notes, bytes).unwrap();
 
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(rig.to_path_buf()).expect("opens");
 
         let status = reopened.status.text().unwrap_or_default().to_string();
@@ -761,7 +756,9 @@ fn an_old_format_folder_can_be_picked_and_gets_the_older_slimphonic_message() {
         std::fs::write(rig.join("project.json"), "{}").unwrap();
         assert!(pieces::looks_like_a_song(rig.path()));
         assert!(!is_project_dir(rig.path()));
-        let err = new_app().open_project(rig.to_path_buf()).unwrap_err();
+        let err = SlimphonicApp::for_test()
+            .open_project(rig.to_path_buf())
+            .unwrap_err();
         assert!(err.contains("made by an older Slimphonic"), "{err}");
 
         let partial = TestDir::new("pieces_only");
@@ -1004,7 +1001,7 @@ fn saved_synth(rig: &TestDir) -> SlimphonicApp {
 
 /// A synth and a Bus, neither grouped (the synth can be deleted alone), saved as a folder.
 fn saved_lone_synth(rig: &TestDir) -> SlimphonicApp {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     app.add_track(InstrumentKind::TriadicSynth);
     app.add_track(InstrumentKind::Bus);
     // An open editor would hold the removal back a frame.
@@ -1264,7 +1261,7 @@ fn a_track_deleted_while_playing_and_undone_keeps_its_state_through_a_prune() {
         app.undo();
         app.save_project(SaveTier::Model).expect("model save");
         assert!(files.iter().all(|f| rig.join(f).is_file()), "{files:?}");
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(rig.to_path_buf()).expect("reopens");
         assert_eq!(sound_manifest_on_disk(rig.path(), synth).len(), files.len());
         app.save_project(SaveTier::Full).expect("full save");

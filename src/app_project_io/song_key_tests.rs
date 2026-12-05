@@ -1,19 +1,18 @@
 use super::*;
 use crate::computer_keyboard::{KeyboardScale, DEFAULT_KEY};
-use eframe::egui;
 use test_tmp::TestDir;
 
 /// A project saved in A Dorian, its `project.json` passed through `edit`, then opened by a
 /// fresh app in C major (so a key that loads is the file's, not the default): the opened app.
 fn reopened(name: &str, edit: impl FnOnce(&mut serde_json::Value)) -> SlimphonicApp {
     let dir = TestDir::new(&format!("slimphonic_song_key_{name}"));
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     app.key = (9, KeyboardScale::Dorian);
     app.save_project_as(dir.to_path_buf(), None).expect("save");
     crate::project::edit_json(dir.path(), |json| {
         edit(json);
     });
-    let mut opened = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut opened = SlimphonicApp::for_test();
     opened.key = (0, KeyboardScale::Major);
     opened.open_project(dir.to_path_buf()).expect("open");
     opened
@@ -79,7 +78,7 @@ fn a_bad_root_and_an_unknown_scale_each_warn_once_and_keep_the_other_half() {
 #[test]
 fn file_new_is_d_minor() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         assert_eq!(app.key, DEFAULT_KEY);
         app.key = (0, KeyboardScale::Major);
         app.reset_to_blank_project();

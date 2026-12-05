@@ -7,7 +7,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eframe::egui;
 use test_tmp::TestDir;
 
 use crate::clap_host::test_probe_tests::probe_info;
@@ -18,16 +17,12 @@ fn probe() -> AnyPluginInfo {
     AnyPluginInfo::from_arc(Arc::new(probe_info()))
 }
 
-fn new_app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
-
 /// A project with a Sampler instrument track and, on a Bus, two probe
 /// effects, an Automation track aimed at the Sampler's first parameter and
 /// at the first probe's, and a controller link on the probe's. Returns the
 /// app and the ids (Sampler track, Bus track).
 fn project_with_plugins() -> (SlimphonicApp, u64, u64) {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let synth = app.add_track(InstrumentKind::Sampler);
     let bus = app.add_track(InstrumentKind::Bus);
     let (synth_id, bus_id) = (app.tracks[synth].id, app.tracks[bus].id);
@@ -109,7 +104,7 @@ fn save_unknown_and_resave(first: &Path, second: &Path, path: Option<&str>) -> S
     app.save_project_as(first.to_path_buf(), None)
         .expect("save");
     point_plugins_at(first, "unknown.plugin.id", path);
-    let mut reopened = new_app();
+    let mut reopened = SlimphonicApp::for_test();
     reopened.open_project(first.to_path_buf()).expect("open");
     reopened
         .save_project_as(second.to_path_buf(), None)
@@ -131,7 +126,7 @@ fn a_project_with_an_unknown_clap_id_loads_with_the_slot_kept_and_saves_the_same
         let params_before = json(first.path());
         point_plugins_at(first.path(), "unknown.plugin.id", None);
 
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened
             .open_project(first.path().to_path_buf())
             .expect("open");
@@ -215,7 +210,7 @@ fn a_plugin_whose_file_is_gone_is_reported_as_not_found() {
 fn the_sample_path_of_a_missing_instrument_round_trips() {
     crate::settings::with_temp_config_home(|| {
         let (first, second) = (TestDir::new("sample_a"), TestDir::new("sample_b"));
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.save.samples = crate::project::SamplesChoice::Collect;
         let idx = app.add_track(InstrumentKind::Sampler);
         let wav = crate::app_samples::sample_clip_instance_tests::temp_wav(
@@ -231,7 +226,7 @@ fn the_sample_path_of_a_missing_instrument_round_trips() {
         assert!(saved.is_string(), "the Sampler saved a sample: {saved}");
         point_plugins_at(first.path(), "unknown.plugin.id", None);
 
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened
             .open_project(first.path().to_path_buf())
             .expect("open");
@@ -335,7 +330,7 @@ fn one_load_warning_per_missing_plugin() {
         let (first, second) = (TestDir::new("warn_a"), TestDir::new("warn_b"));
         let reopened = save_unknown_and_resave(first.path(), second.path(), None);
         // The status line of the load was replaced by the save's; load again.
-        let mut again = new_app();
+        let mut again = SlimphonicApp::for_test();
         again
             .open_project(first.path().to_path_buf())
             .expect("open");
@@ -358,7 +353,7 @@ fn a_project_with_the_removed_recorder_opens_with_a_missing_plugin_warning() {
             "com.slimphonic.recorder",
             Some("/nonexistent/removed/recorder.clap"),
         );
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened
             .open_project(dir.path().to_path_buf())
             .expect("open");

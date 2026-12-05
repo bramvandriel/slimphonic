@@ -22,7 +22,7 @@ fn clap_handle(app: &SlimphonicApp, idx: usize) -> Arc<InstrumentHandle> {
 
 #[test]
 fn undoing_a_clip_move_keeps_every_instrument_and_its_editor_state() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let clip = app.create_kept_midi_clip(None);
     let a = add_triadic(&mut app);
     let b = add_triadic(&mut app);
@@ -77,7 +77,7 @@ fn undoing_a_clip_move_keeps_every_instrument_and_its_editor_state() {
 #[test]
 fn a_synth_windows_undo_touches_only_its_own_instrument() {
     use crate::param_undo::GestureInput;
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let a = add_triadic(&mut app);
     let b = add_triadic(&mut app);
     let (ha, hb) = (clap_handle(&app, a), clap_handle(&app, b));
@@ -111,7 +111,7 @@ fn a_synth_windows_undo_touches_only_its_own_instrument() {
 #[test]
 fn a_synth_window_undo_and_redo_reach_the_plugin() {
     use crate::param_undo::GestureInput;
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = add_triadic(&mut app);
     let handle = clap_handle(&app, idx);
     let control = &handle.controls[0];
@@ -153,7 +153,7 @@ fn a_synth_window_undo_and_redo_reach_the_plugin() {
 #[test]
 fn a_replaced_instrument_starts_an_empty_param_history() {
     use crate::param_undo::GestureInput;
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = add_triadic(&mut app);
     let handle = clap_handle(&app, idx);
     let undo = &mut app.tracks[idx].view.param_undo;
@@ -177,7 +177,7 @@ fn a_replaced_instrument_starts_an_empty_param_history() {
 
 #[test]
 fn undoing_an_added_track_removes_only_it_and_redo_never_opens_its_editor() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let a = add_triadic(&mut app);
     let kept = app.tracks[a].track.clone();
     let kept_slot = clap_handle(&app, a);
@@ -213,7 +213,7 @@ fn undoing_an_added_track_removes_only_it_and_redo_never_opens_its_editor() {
 #[test]
 fn the_drum_kit_clap_loads_as_the_groovebox_and_both_are_listed() {
     let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Groovebox");
     assert_eq!(
         clap_handle(&app, idx).plugin_id(),
@@ -255,7 +255,7 @@ fn the_drum_kit_clap_loads_as_the_groovebox_and_both_are_listed() {
 #[test]
 fn undoing_an_instrument_swap_brings_back_the_old_plugin_with_its_state() {
     let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
     let track_handle = app.tracks[idx].track.clone();
     let wav = temp_wav("undo_swap_drum_pad", 48_000, 4800);
@@ -324,7 +324,7 @@ fn undo_after_repicking_restores_the_state(
             None => panic!("the plugin keeps a state"),
         };
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track_with_plugin(source, name);
         let handle = clap_handle(&app, idx);
         let control = &handle.controls[knob];

@@ -7,11 +7,6 @@ use crate::clip_mix::{resolve_track, ClipFade, ClipStretch, ResolvedClip};
 use crate::clip_placement::PlacementLength;
 use crate::tempo_map::TempoMap;
 use crate::InstrumentKind;
-use eframe::egui;
-
-fn app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
 
 fn pinned(beats: f32) -> PlacementLength {
     PlacementLength::Pinned(beats)
@@ -33,7 +28,7 @@ fn midi_clip(app: &mut SlimphonicApp) -> (usize, u64) {
 
 #[test]
 fn split_keeps_left_fade_in_right_fade_out() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_track(InstrumentKind::Sample);
     let path = temp_wav("cut_fades", 44100, 176_400);
     app.create_sample_instance(track, &path, 0.0);
@@ -176,7 +171,7 @@ fn halves_keep_the_audio(map: TempoMap) {
 
 #[test]
 fn a_cut_lfo_right_half_keeps_trim_zero_and_renders_from_content_0() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_automation_track();
     let clip = app.create_generated_automation_clip(LfoGenerator::default());
     app.create_automation_instance(track, clip, 0.0);
@@ -206,7 +201,7 @@ fn a_cut_lfo_right_half_keeps_trim_zero_and_renders_from_content_0() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     app.save_project_as(dir.clone(), None).expect("save");
-    let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut reopened = SlimphonicApp::for_test();
     reopened.open_project(dir.clone()).expect("open");
     std::fs::remove_dir_all(&dir).ok();
     let list = &reopened.tracks[track].automation_instances;
@@ -217,7 +212,7 @@ fn a_cut_lfo_right_half_keeps_trim_zero_and_renders_from_content_0() {
 
 #[test]
 fn cut_below_min_length_is_skipped() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, id) = midi_clip(&mut app);
     let sel = selected(&app, track, ClipKind::Midi, id);
     let depth = app.undo.undo_stack.len();
@@ -233,7 +228,7 @@ fn cut_below_min_length_is_skipped() {
 
 #[test]
 fn drop_shorter_writes_back_the_survivor_equal_drops_right() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, id) = midi_clip(&mut app);
     let sel = selected(&app, track, ClipKind::Midi, id);
     // Equal halves: the right goes, the original stays in place.
@@ -256,7 +251,7 @@ fn drop_shorter_writes_back_the_survivor_equal_drops_right() {
 
 #[test]
 fn a_cut_selects_all_parts_of_a_selected_clip_and_leaves_an_unselected_one_alone() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, id) = midi_clip(&mut app);
     let sel = selected(&app, track, ClipKind::Midi, id);
     assert!(app.cut_clips(&[(sel, vec![5.0, 6.0])], false));
@@ -284,7 +279,7 @@ fn midi_ids(app: &SlimphonicApp, track: usize) -> Vec<u64> {
 
 #[test]
 fn a_cut_keeps_the_stacking_order_of_sample_clips() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_track(InstrumentKind::Sample);
     let path = temp_wav("cut_stack", 44100, 176_400);
     app.create_sample_instance(track, &path, 0.0);
@@ -338,7 +333,7 @@ fn a_cut_keeps_the_stacking_order_of_sample_clips() {
 
 #[test]
 fn a_cut_whose_right_part_survives_drops_the_old_selection_entry() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, id) = midi_clip(&mut app);
     let sel = selected(&app, track, ClipKind::Midi, id);
     app.clip_selection.replace(vec![sel]);
@@ -357,7 +352,7 @@ fn a_cut_whose_right_part_survives_drops_the_old_selection_entry() {
 
 #[test]
 fn a_cut_within_a_hundredth_of_an_edge_is_refused_and_changes_nothing() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, id) = midi_clip(&mut app);
     let sel = selected(&app, track, ClipKind::Midi, id);
     let depth = app.undo.undo_stack.len();
@@ -370,7 +365,7 @@ fn a_cut_within_a_hundredth_of_an_edge_is_refused_and_changes_nothing() {
 
 #[test]
 fn a_generated_clip_cut_below_its_minimal_length_is_refused() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_automation_track();
     let faded = LfoGenerator {
         fade_in_beats: 8.0,
@@ -389,7 +384,7 @@ fn a_generated_clip_cut_below_its_minimal_length_is_refused() {
 
 #[test]
 fn several_beats_on_one_sample_clip_give_distinct_ids_in_order() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_track(InstrumentKind::Sample);
     let path = temp_wav("cut_many", 44100, 176_400);
     app.create_sample_instance(track, &path, 0.0);
@@ -409,7 +404,7 @@ fn several_beats_on_one_sample_clip_give_distinct_ids_in_order() {
 
 #[test]
 fn undo_and_redo_of_a_cut_restore_ids_and_order_and_the_selection_that_still_exists() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, id) = midi_clip(&mut app);
     let sel = selected(&app, track, ClipKind::Midi, id);
     app.clip_selection.replace(vec![sel]);
@@ -431,7 +426,7 @@ fn undo_and_redo_of_a_cut_restore_ids_and_order_and_the_selection_that_still_exi
 
 #[test]
 fn the_song_ends_where_a_cut_generated_clip_ends_for_the_loop_and_the_export() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_automation_track();
     let clip = app.create_generated_automation_clip(LfoGenerator::default());
     app.create_automation_instance(track, clip, 0.0);

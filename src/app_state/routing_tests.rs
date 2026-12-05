@@ -4,8 +4,6 @@
 
 use std::sync::Arc;
 
-use eframe::egui;
-
 use super::resolves;
 use crate::app_bus_hardware::BusChild;
 use crate::{AnyPluginInfo, InstrumentKind, RouteTarget, SlimphonicApp};
@@ -13,10 +11,6 @@ use crate::{AnyPluginInfo, InstrumentKind, RouteTarget, SlimphonicApp};
 /// One track as the engine is staged with it: its id, the tracks it feeds with their gains,
 /// whether it goes to Master and at what gain.
 type Staged = (u64, Vec<(u64, f32)>, bool, f32);
-
-fn new_app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
 
 fn gate() -> AnyPluginInfo {
     let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
@@ -91,7 +85,7 @@ fn add_take_feed(app: &mut SlimphonicApp) {
 /// Buses 0 and 1 send to each other's neighbours with gains, 2 and 3 are in a Group, a gate on
 /// bus 1 listens to bus 0. Returns the app and the Group's index.
 fn healthy_song() -> (SlimphonicApp, usize) {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     for _ in 0..4 {
         app.add_track(InstrumentKind::Bus);
     }
@@ -212,7 +206,7 @@ fn the_view_is_recomputed_only_when_its_inputs_change() {
 #[test]
 fn an_in_memory_three_track_loop_is_cut_before_it_is_published() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         for _ in 0..3 {
             app.add_track(InstrumentKind::Bus);
         }
@@ -261,7 +255,7 @@ const MIDI: crate::effects::SlotInput = crate::effects::SlotInput::Midi;
 /// Buses A, B, C with A -> B -> C stored and a gate on A whose sidechain pick is C: the tap
 /// C -> A would close the loop, so the resolver cuts it.
 fn a_sidechain_that_closes_a_loop() -> (SlimphonicApp, [u64; 3], Arc<crate::effects::EffectSlot>) {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     for _ in 0..3 {
         app.add_track(InstrumentKind::Bus);
     }
@@ -340,7 +334,7 @@ fn a_rebuilt_slot_with_a_pick_in_effect_follows_it_after_the_publish() {
 #[test]
 fn the_in_effect_source_is_set_only_when_it_changes() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.add_track(InstrumentKind::Bus);
         app.tracks[0].kind = crate::TrackKind::Instrument;
         let own = id(&app, 0);
@@ -393,7 +387,7 @@ fn saving_writes_the_chosen_pick_not_the_one_in_effect() {
         app.save_project_as(dir.join("song"), None)
             .expect("save as");
 
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.join("song")).expect("open");
         let again = reopened.tracks[0].track.effects.snapshot()[0].clone();
         assert_eq!(again.chosen(SIDECHAIN), Some(c));
@@ -468,7 +462,7 @@ fn damage_lane(dir: &test_tmp::TestDir, id: u64) -> String {
 /// An instrument track routed into a Bus whose gate picks that track for its sidechain and
 /// its notes, saved in `dir`.
 fn song_with_gate_picking_the_first(dir: &test_tmp::TestDir) -> (SlimphonicApp, [u64; 2]) {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     for _ in 0..2 {
         app.add_track(InstrumentKind::Bus);
     }
@@ -484,7 +478,7 @@ fn song_with_gate_picking_the_first(dir: &test_tmp::TestDir) -> (SlimphonicApp, 
 }
 
 fn open_in(dir: &test_tmp::TestDir) -> SlimphonicApp {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     app.open_project(dir.to_path_buf()).expect("open");
     app
 }
@@ -602,7 +596,7 @@ fn the_removed_set_is_reset_by_new_and_by_opening_another_song() {
         let dir = test_tmp::TestDir::new("removed_reset");
         let other = test_tmp::TestDir::new("removed_reset_other");
         let (app, ids) = song_with_gate_picking_the_first(&dir);
-        let mut second = new_app();
+        let mut second = SlimphonicApp::for_test();
         second.add_track(InstrumentKind::Bus);
         second
             .save_project_as(other.to_path_buf(), None)
@@ -663,7 +657,7 @@ fn the_removed_set_is_reset_by_new_and_by_opening_another_song() {
 /// closing a loop so that the cable c -> a is the one cut (the highest id leaves).
 fn a_pick_behind_a_cable_the_view_cuts(
 ) -> (SlimphonicApp, Arc<crate::effects::EffectSlot>, [u64; 3]) {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     for _ in 0..3 {
         app.add_track(InstrumentKind::Bus);
     }
@@ -727,7 +721,7 @@ fn the_summary_counts_a_cut_cable_once() {
 fn a_loaded_slot_with_no_pick_never_listens_to_a_silent_sidechain() {
     crate::settings::with_temp_config_home(|| {
         let dir = test_tmp::TestDir::new("follow_no_pick");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.add_track(InstrumentKind::Bus);
         app.add_effect_to_chain(&app.tracks[0].track.clone().effects, &gate());
         let slot = app.tracks[0].track.effects.snapshot()[0].clone();
@@ -748,7 +742,7 @@ fn a_loaded_slot_with_no_pick_never_listens_to_a_silent_sidechain() {
 
 #[test]
 fn a_master_slot_can_pick_a_reference_as_its_sidechain_source() {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let song = app.add_track(InstrumentKind::Sampler);
     let reference = app.add_track(InstrumentKind::Reference);
     app.add_effect_to_chain(&app.tracks[song].track.clone().effects, &gate());
@@ -776,7 +770,7 @@ fn a_master_slot_can_pick_a_reference_as_its_sidechain_source() {
 fn a_reference_round_trips_through_save_and_reopen() {
     crate::settings::with_temp_config_home(|| {
         let dir = test_tmp::TestDir::new("reference_round_trip");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.add_track(InstrumentKind::Sampler);
         let reference = app.add_track(InstrumentKind::Reference);
         app.tracks[reference].track.set_input_gain(80.0);
@@ -806,7 +800,7 @@ fn a_reference_round_trips_through_save_and_reopen() {
 fn stored_cables_on_a_reference_are_dropped_on_load_with_one_warning() {
     crate::settings::with_temp_config_home(|| {
         let dir = test_tmp::TestDir::new("reference_stored_cable");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         let reference = app.add_track(InstrumentKind::Reference);
         app.tracks[reference].route_targets.push(master_at(100.0));
         app.save_project_as(dir.to_path_buf(), None).expect("save");
@@ -829,7 +823,7 @@ fn stored_cables_on_a_reference_are_dropped_on_load_with_one_warning() {
 fn a_stored_mute_or_solo_on_a_reference_is_cleared_on_load_with_one_warning() {
     crate::settings::with_temp_config_home(|| {
         let dir = test_tmp::TestDir::new("reference_stored_mute");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         let reference = app.add_track(InstrumentKind::Reference);
         app.tracks[reference].muted = true;
         app.tracks[reference].solo = true;

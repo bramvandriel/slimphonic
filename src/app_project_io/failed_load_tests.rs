@@ -4,7 +4,6 @@
 use super::*;
 use crate::app_state::SaveTier;
 use crate::InstrumentKind;
-use eframe::egui;
 use std::cell::Cell;
 use test_tmp::TestDir;
 
@@ -36,7 +35,7 @@ impl Drop for Rig {
 }
 
 fn saved_synth(dir: &Path) -> SlimphonicApp {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     app.add_track(InstrumentKind::TriadicSynth);
     app.save_project_as(dir.to_path_buf(), None).expect("save");
     app

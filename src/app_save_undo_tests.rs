@@ -3,7 +3,6 @@
 
 use crate::app_state::SaveTier;
 use crate::{InstrumentKind, SampleLibraryClip, SlimphonicApp};
-use eframe::egui;
 use std::path::{Path, PathBuf};
 use test_tmp::TestDir;
 
@@ -17,10 +16,6 @@ impl Rig {
     fn project(&self) -> PathBuf {
         self.0.join("project")
     }
-}
-
-fn new_app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
 }
 
 fn add_sample(app: &mut SlimphonicApp, id: u64, path: &Path) {
@@ -42,7 +37,7 @@ fn add_sample(app: &mut SlimphonicApp, id: u64, path: &Path) {
 fn save_as_of_an_unsaved_project_starts_a_fresh_undo_history() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("fresh");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         let hidden = app.save.home.dir().to_path_buf();
         add_sample(&mut app, 1, &hidden.join("samples/take.wav"));
         app.push_app_undo();
@@ -64,7 +59,7 @@ fn save_as_of_an_unsaved_project_starts_a_fresh_undo_history() {
 fn undo_after_a_regular_save_still_saves() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("regular");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         let outside = rig.0.join("outside/kick.wav");
         add_sample(&mut app, 1, &outside);
         app.save_project_as(rig.project(), None)
@@ -82,7 +77,7 @@ fn undo_after_a_regular_save_still_saves() {
 fn a_missing_sample_source_skips_one_clip_with_a_warning_not_the_whole_save() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("missing");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.save.samples = crate::project::SamplesChoice::Collect;
         let good = rig.0.join("outside/good.wav");
         let gone = rig.0.join("outside/gone.wav");

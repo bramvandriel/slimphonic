@@ -20,7 +20,7 @@ fn freeware(url: &'static str) -> impl FnOnce(&mut Value) {
 }
 
 fn app_with(rig: &Rig, edit: impl FnOnce(&mut Value)) -> SlimphonicApp {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let env = rig.env();
     app.web_catalog = crate::app_web_catalog::WebCatalog::with_parts(
         rig.catalog(edit),

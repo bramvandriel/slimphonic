@@ -4,7 +4,6 @@
 use super::*;
 use crate::midi_clip::{MidiNote, NoteExpressionKind as K};
 use crate::InstrumentKind;
-use eframe::egui;
 use test_tmp::TestDir;
 
 /// Every `.mid` of a saved project, by file name.
@@ -38,7 +37,7 @@ fn note(id: u64, pitch: u8, start: f32, length: f32) -> MidiNote {
 
 /// An app with one clip (fixed id, so two apps write the same file name) placed at `start`.
 fn app_with_clip(start: f32) -> SlimphonicApp {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let synth = app.add_track(InstrumentKind::TriadicSynth);
     app.create_midi_clip(Some(synth));
     app.midi_library[0].id = 4242;
@@ -118,7 +117,7 @@ fn a_clips_notes_survive_save_and_reopen_at_an_odd_tempo_and_meter() {
         app.time_sig_den = 8;
         let rig = TestDir::new("round_trip");
         app.save_project_as(rig.to_path_buf(), None).expect("save");
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(rig.to_path_buf()).expect("open");
         let clip = &reopened.midi_library[0];
         assert_eq!((clip.loop_start, clip.loop_end), (0.5, 3.5), "the loop");
@@ -143,7 +142,7 @@ fn a_clips_notes_survive_save_and_reopen_at_an_odd_tempo_and_meter() {
 fn a_generator_clips_file_is_the_same_whatever_the_meter() {
     use crate::midi_generator::GeneratorKind;
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
         let four = TestDir::new("gen4");
         app.save_project_as(four.to_path_buf(), None).expect("save");
@@ -163,7 +162,7 @@ fn a_generator_clips_file_is_the_same_whatever_the_meter() {
         let before = notes_of(&app);
         assert!(!before.is_empty(), "the generator rendered notes");
         assert_eq!(mid_files(four.path()), mid_files(seven.path()));
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(seven.to_path_buf()).expect("open");
         assert!(reopened
             .midi_library

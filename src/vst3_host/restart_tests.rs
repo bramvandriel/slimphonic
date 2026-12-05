@@ -422,7 +422,7 @@ fn a_project_load_runs_no_cycle() {
         controller: None,
     };
     let slot = slot_for_saved(&state, Some(&saved));
-    let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = crate::SlimphonicApp::for_test();
     let idx = app.add_track(crate::InstrumentKind::Bus);
     app.tracks[idx]
         .track
@@ -504,7 +504,7 @@ fn a_refused_reactivation_leaves_it_inactive_with_a_status_line() {
     let state = fake(true);
     *state.out_fill.lock().unwrap() = Some(0.5);
     let slot = slot_for(&state);
-    let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = crate::SlimphonicApp::for_test();
     let idx = app.add_track(crate::InstrumentKind::Bus);
     app.tracks[idx]
         .track
@@ -545,7 +545,7 @@ fn a_reload_keeps_the_slot_and_its_automation_targets() {
         .param_flags
         .store(vst3_abi::PARAM_CAN_AUTOMATE, Ordering::SeqCst);
     let slot = slot_for(&state);
-    let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = crate::SlimphonicApp::for_test();
     let idx = app.add_track(crate::InstrumentKind::Bus);
     let track_id = app.tracks[idx].id;
     app.tracks[idx]

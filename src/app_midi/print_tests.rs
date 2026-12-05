@@ -8,10 +8,6 @@ use crate::clip_placement::PlacementLength;
 use crate::midi_clip::{ExpressionPoint, MidiNote, NoteExpression, NoteExpressionKind};
 use crate::midi_performance::{self, Performance};
 
-fn app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
-
 /// The largest difference allowed between a note's length before and after a flat Print:
 /// the printed note is re-read as `(start + length) - start` in `f32`, one rounding of its
 /// end beat (an ulp of a beat under 1,024 is at most 6.1e-5).
@@ -98,7 +94,7 @@ struct Rig {
 const CLIP: u64 = 7;
 
 fn rig(notes: Vec<MidiNote>, loop_markers: (f32, f32), trim: f32, length: Option<f32>) -> Rig {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let track = app.add_empty_instrument_track();
     let mut clip = midi_clip::MidiClip::new(CLIP, "Riff".to_string());
     clip.next_note_id = notes.len() as u64 + 1;
@@ -334,7 +330,7 @@ fn three_thousand_notes_over_64_passes_print_and_five_thousand_refuse_with_the_c
 
 #[test]
 fn an_unplaced_clip_prints_to_a_new_unplaced_clip_and_the_editor_moves_to_it() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let mut clip = midi_clip::MidiClip::new(CLIP, "Riff".to_string());
     *clip.notes_mut() = song_notes();
     every_section(&mut clip.performance);

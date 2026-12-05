@@ -4,12 +4,7 @@
 
 use super::*;
 use crate::{AnyPluginInfo, InstrumentKind};
-use eframe::egui;
 use test_tmp::TestDir;
-
-fn new_app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
 
 fn gate() -> AnyPluginInfo {
     let gate = crate::clap_host::plugins_in_file(&crate::plugin_library::bundled_clap(
@@ -23,7 +18,7 @@ fn gate() -> AnyPluginInfo {
 
 /// A Bus with a Gate on it and a MIDI clip placed on it.
 fn project_with_one_of_each() -> SlimphonicApp {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     let bus = app.add_track(InstrumentKind::Bus);
     let chain = app.tracks[bus].track.clone();
     app.add_effect_to_chain(&chain.effects, &gate());
@@ -70,7 +65,7 @@ fn two_sessions_opening_one_project_make_ids_that_differ_from_each_other_and_the
         crate::app_state::use_random_ids_on_this_thread();
         let mut made = Vec::new();
         for _ in 0..2 {
-            let mut session = new_app();
+            let mut session = SlimphonicApp::for_test();
             open_in(&mut session, &dir);
             let bus = session.add_track(InstrumentKind::Bus);
             let chain = session.tracks[bus].track.clone();
@@ -117,7 +112,7 @@ fn placement_and_effect_slot_ids_survive_a_save_and_reopen() {
         let dir = TestDir::new("save_reopen");
         let mut app = project_with_one_of_each();
         save(&mut app, &dir);
-        let mut other = new_app();
+        let mut other = SlimphonicApp::for_test();
         open_in(&mut other, &dir);
         assert_eq!(all_ids(&other), all_ids(&app));
     });
@@ -160,7 +155,7 @@ fn a_project_saved_before_placement_and_slot_ids_loads_clean_and_gets_them_at_th
         assert!(before.tracks[0].effects[0].id.is_none());
         assert!(before.tracks[0].midi_instances[0].id.is_none());
 
-        let mut old = new_app();
+        let mut old = SlimphonicApp::for_test();
         open_in(&mut old, &dir);
         assert_eq!(old.tracks.len(), 1);
         assert!(!old.differs_from_saved(), "assigned ids are not an edit");
@@ -190,13 +185,13 @@ fn a_project_saved_before_placement_and_slot_ids_loads_clean_and_gets_them_at_th
 fn a_track_folder_holding_another_tracks_id_loads_with_one_warning_and_no_second_track() {
     crate::settings::with_temp_config_home(|| {
         let dir = TestDir::new("duplicate");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.add_track(InstrumentKind::Bus);
         app.add_track(InstrumentKind::Bus);
         save(&mut app, &dir);
         crate::project::copy_one_track_folder_over_another(dir.path());
 
-        let mut reopened = new_app();
+        let mut reopened = SlimphonicApp::for_test();
         open_in(&mut reopened, &dir);
         assert_eq!(
             reopened.tracks.len(),
@@ -234,7 +229,7 @@ fn undo_and_redo_of_adding_a_track_a_clip_and_an_effect_restore_the_same_ids() {
 fn a_new_track_midi_clip_and_automation_clip_get_small_human_numbers_not_their_ids() {
     crate::settings::with_temp_config_home(|| {
         crate::app_state::use_random_ids_on_this_thread();
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         let first = app.add_track(InstrumentKind::Bus);
         let second = app.add_track(InstrumentKind::Bus);
         for idx in [first, second] {

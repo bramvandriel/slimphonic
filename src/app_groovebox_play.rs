@@ -210,7 +210,7 @@ mod tests {
 
     fn app_with_groovebox() -> (SlimphonicApp, usize, u64) {
         let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_GROOVEBOX_ID, "Beat");
         let id = app.tracks[idx].id;
         app.tracks[idx].view.show_editor = true;

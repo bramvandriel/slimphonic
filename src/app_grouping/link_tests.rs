@@ -6,7 +6,6 @@
 use super::*;
 use crate::parameters::{self, ParameterId, ParameterOwner};
 use crate::{InstrumentKind, RouteTarget};
-use eframe::egui;
 
 fn track(app: &SlimphonicApp, id: u64) -> &Track {
     app.tracks.iter().find(|t| t.id == id).unwrap()
@@ -25,10 +24,6 @@ fn new_id(idx: usize, app: &SlimphonicApp) -> u64 {
     app.tracks[idx].id
 }
 
-fn fresh_app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
-
 /// A free Automation track automating `targets`, at the end of the list.
 fn free_automation(app: &mut SlimphonicApp, targets: Vec<ParameterId>) -> u64 {
     let i = app.add_automation_track();
@@ -44,7 +39,7 @@ fn settle(app: &mut SlimphonicApp) {
 
 #[test]
 fn add_automation_links_below_the_parents_children_on_each_kind() {
-    let mut app = fresh_app();
+    let mut app = SlimphonicApp::for_test();
     let ins = new_id(app.add_empty_instrument_track(), &app);
     let sample = new_id(app.add_track(InstrumentKind::Sample), &app);
     let bus = new_id(app.add_track(InstrumentKind::Bus), &app);
@@ -90,7 +85,7 @@ fn add_automation_links_below_the_parents_children_on_each_kind() {
 
 #[test]
 fn add_automation_on_a_group_adds_a_free_last_child_routed_to_it() {
-    let mut app = fresh_app();
+    let mut app = SlimphonicApp::for_test();
     let ins = new_id(app.add_empty_instrument_track(), &app);
     let other = new_id(app.add_track(InstrumentKind::Bus), &app);
     let g = app.group_tracks(&[ins]).unwrap();
@@ -118,7 +113,7 @@ fn add_automation_on_a_group_adds_a_free_last_child_routed_to_it() {
 
 #[test]
 fn a_linked_track_offers_and_takes_only_its_parents_parameters() {
-    let mut app = fresh_app();
+    let mut app = SlimphonicApp::for_test();
     let synth = new_id(app.add_track(InstrumentKind::TriadicSynth), &app);
     let bus = new_id(app.add_track(InstrumentKind::Bus), &app);
     let linked = app.add_automation_for(synth, true).unwrap();
@@ -184,7 +179,7 @@ fn a_linked_track_offers_and_takes_only_its_parents_parameters() {
 
 #[test]
 fn dropping_a_free_automation_track_onto_a_parent_links_it_or_refuses() {
-    let mut app = fresh_app();
+    let mut app = SlimphonicApp::for_test();
     let ins = new_id(app.add_empty_instrument_track(), &app);
     let bus = new_id(app.add_track(InstrumentKind::Bus), &app);
     let fits = free_automation(&mut app, vec![volume(ins)]);
@@ -227,7 +222,7 @@ fn refused(app: &SlimphonicApp, dragged: u64, slot: DropSlot) -> bool {
 
 #[test]
 fn deleting_a_parent_says_how_many_linked_tracks_go_and_undo_restores_all() {
-    let mut app = fresh_app();
+    let mut app = SlimphonicApp::for_test();
     let ins = new_id(app.add_empty_instrument_track(), &app);
     let keep = new_id(app.add_track(InstrumentKind::Bus), &app);
     let a = app.add_automation_for(ins, true).unwrap();
@@ -263,7 +258,7 @@ fn deleting_a_parent_says_how_many_linked_tracks_go_and_undo_restores_all() {
 
 #[test]
 fn a_linked_tracks_recent_list_is_only_its_parents_touched_parameters() {
-    let mut app = fresh_app();
+    let mut app = SlimphonicApp::for_test();
     let synth = new_id(app.add_track(InstrumentKind::TriadicSynth), &app);
     let other = new_id(app.add_track(InstrumentKind::Bus), &app);
     let parents = ParameterId::PluginParam(ParameterOwner::Instrument(synth), 0);

@@ -73,7 +73,7 @@ fn gui_calls(state: &FakeState) -> Vec<String> {
 
 #[test]
 fn destroy_long_hidden_editors_waits_out_the_clock() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = app.add_track(InstrumentKind::Sampler);
     app.tracks[idx].view.gui_hidden_since = Some(100.0);
 
@@ -99,7 +99,7 @@ fn destroy_long_hidden_editors_waits_out_the_clock() {
 
 #[test]
 fn destroy_long_hidden_editors_only_destroys_one_per_call() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let a = app.add_track(InstrumentKind::Sampler);
     let b = app.add_track(InstrumentKind::TriadicSynth);
     app.tracks[a].view.show_editor = false;
@@ -122,7 +122,7 @@ fn destroy_long_hidden_editors_only_destroys_one_per_call() {
 
 #[test]
 fn destroy_long_hidden_editors_leaves_a_never_hidden_editor_alone() {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = app.add_track(InstrumentKind::Sampler);
     assert!(app.tracks[idx].view.gui_hidden_since.is_none());
     app.destroy_long_hidden_editors(1000.0);
@@ -135,7 +135,7 @@ fn destroy_long_hidden_editors_leaves_a_never_hidden_editor_alone() {
 #[test]
 fn a_destroyed_clap_instrument_gui_is_created_anew_on_reopen() {
     let state = gui_fake(true);
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = track_with_fake(&mut app, &state);
     app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
     let id = app.tracks[idx].id;
@@ -178,7 +178,7 @@ fn a_destroyed_clap_instrument_gui_is_created_anew_on_reopen() {
 #[test]
 fn a_destroyed_clap_effect_gui_is_created_anew_on_reopen() {
     let state = gui_fake(true);
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let (processor, controls) = fake_effect(state.clone(), "Fake");
     let slot = slot_on_bus(&mut app, fake_source(), processor, controls);
     app.open_editor(EditorWindow::Effect(slot.id));
@@ -208,7 +208,7 @@ fn a_destroyed_clap_effect_gui_is_created_anew_on_reopen() {
 fn a_destroyed_vst3_view_is_created_anew_on_reopen() {
     let (processor, controls, log) =
         crate::vst3_host::fake_plugin::fake_effect_with_view((400, 300));
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let source = PluginSource::Vst3 {
         so_path: "/nowhere/fake.vst3".into(),
         class_id: [1; 16],
@@ -248,7 +248,7 @@ fn a_destroyed_vst3_view_is_created_anew_on_reopen() {
 #[test]
 fn a_hidden_gui_waits_while_shown_dragged_onto_external_or_opted_out() {
     let state = gui_fake(true);
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = track_with_fake(&mut app, &state);
     let id = app.tracks[idx].id;
     app.tracks[idx].track.with_native_gui_mut(open_gui);
@@ -291,7 +291,7 @@ fn a_hidden_gui_waits_while_shown_dragged_onto_external_or_opted_out() {
 #[test]
 fn an_open_external_window_is_never_destroyed() {
     let state = gui_fake(false);
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let (processor, controls) = fake_effect(state.clone(), "Fake");
     let slot = slot_on_bus(&mut app, fake_source(), processor, controls);
     app.open_editor(EditorWindow::Effect(slot.id));

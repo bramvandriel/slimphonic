@@ -39,7 +39,7 @@ pub(super) mod wrapper_one_bar {
         let (processor, controls) = fake_effect(state, "Fake");
         let slot =
             effects::EffectSlot::new("Fake".to_string(), fake_source(), controls, processor, None);
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let bus = app.add_track(crate::InstrumentKind::Bus);
         app.tracks[bus]
             .track
@@ -56,7 +56,7 @@ pub(super) mod wrapper_one_bar {
         let (processor, controls) = fake_effect(state, "Fake");
         let slot =
             effects::EffectSlot::new("Fake".to_string(), fake_source(), controls, processor, None);
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_empty_instrument_track();
         app.tracks[idx]
             .track
@@ -77,7 +77,7 @@ pub(super) mod wrapper_one_bar {
         tab: crate::WrapperTab,
     ) -> SlimphonicApp {
         let (instrument, controls) = fake_instrument(state, "Fake", 64);
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_empty_instrument_track();
         let track = &mut app.tracks[idx];
         track.track.set_instrument(Some(instrument));
@@ -873,7 +873,7 @@ mod wrapper_modal_hide {
         let (processor, controls) = fake_effect(Arc::new(FakeState::default()), "Fake");
         let slot =
             effects::EffectSlot::new("Fake".to_string(), fake_source(), controls, processor, None);
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let bus = app.add_track(crate::InstrumentKind::Bus);
         app.tracks[bus]
             .track
@@ -885,7 +885,7 @@ mod wrapper_modal_hide {
 
     fn instrument_app() -> SlimphonicApp {
         let (instrument, controls) = fake_instrument(Arc::new(FakeState::default()), "Fake", 64);
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_empty_instrument_track();
         let track = &mut app.tracks[idx];
         track.track.set_instrument(Some(instrument));
@@ -1025,7 +1025,7 @@ mod effect_owner_accent {
         crate::settings::with_temp_config_home(|| {
             // No engine: the parameter values reach the plugin by the offline flush, as a project
             // save does.
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             let bass = app.add_track_with_name("Bass".into());
             let handle = app.tracks[bass].track.clone();
             app.add_effect_to_chain(&handle.effects, &bundled_gate());

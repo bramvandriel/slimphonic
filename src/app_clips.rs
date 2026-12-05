@@ -1814,15 +1814,10 @@ mod clip_kind_dispatch_tests {
     use super::*;
     use crate::app_samples::sample_clip_instance_tests::temp_wav;
     use crate::InstrumentKind;
-    use eframe::egui;
-
-    fn app() -> SlimphonicApp {
-        SlimphonicApp::new(egui::Context::default(), None, None)
-    }
 
     #[test]
     fn a_pasted_sample_clip_lands_on_top_of_the_stack() {
-        let mut app = app();
+        let mut app = SlimphonicApp::for_test();
         let track = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("paste_stack", 44100, 4410);
         app.create_sample_instance(track, &path, 0.0);
@@ -1848,7 +1843,7 @@ mod clip_kind_dispatch_tests {
     /// library clip, and nothing on an empty stretch of lane.
     #[test]
     fn hit_resolves_each_kind_to_its_own_library_clip() {
-        let mut app = app();
+        let mut app = SlimphonicApp::for_test();
         let midi_track = app.add_track_with_name("Keys".into());
         let midi_id = app.create_kept_midi_clip(Some(midi_track));
         app.create_midi_instance(midi_track, midi_id, 0.0);
@@ -1895,7 +1890,7 @@ mod clip_kind_dispatch_tests {
     /// bar lines, and in 4/4 it is the plain grid.
     #[test]
     fn placing_and_moving_a_clip_snaps_to_seven_eight_bars() {
-        let mut app = app();
+        let mut app = SlimphonicApp::for_test();
         app.time_sig_num = 7;
         app.time_sig_den = 8;
         app.grid_division = 1;
@@ -1926,7 +1921,7 @@ mod clip_kind_dispatch_tests {
     /// nearer a line than the start (`snapped_move`).
     #[test]
     fn a_moved_clip_ends_on_the_grid_when_its_end_is_nearer() {
-        let mut app = app();
+        let mut app = SlimphonicApp::for_test();
         app.grid_division = 1;
         let track = app.add_track_with_name("Keys".into());
         let midi_id = app.create_midi_clip(Some(track));
@@ -1949,7 +1944,7 @@ mod clip_kind_dispatch_tests {
     /// kind-agnostic call and land on the right instance list.
     #[test]
     fn place_duplicate_and_remove_dispatch_by_kind() {
-        let mut app = app();
+        let mut app = SlimphonicApp::for_test();
         let sample_track = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("clip_kind_dispatch", 44100, 44100);
         let sample_id = app
@@ -1985,17 +1980,12 @@ mod clip_color_tests {
     use super::*;
     use crate::app_samples::sample_clip_instance_tests::temp_wav;
     use crate::InstrumentKind;
-    use eframe::egui;
-
-    fn app() -> SlimphonicApp {
-        SlimphonicApp::new(egui::Context::default(), None, None)
-    }
 
     /// A pick lands on the library clip (so every placement follows), is
     /// one undo step, and undo brings the name colour back.
     #[test]
     fn a_clip_colour_pick_is_one_undo_step_on_the_library_clip() {
-        let mut app = app();
+        let mut app = SlimphonicApp::for_test();
         let track = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("clip_color_pick_undo", 44100, 4410);
         app.create_sample_instance(track, &path, 0.0);
@@ -2022,7 +2012,7 @@ mod clip_color_tests {
 
     #[test]
     fn reset_goes_back_to_the_name_colour() {
-        let mut app = app();
+        let mut app = SlimphonicApp::for_test();
         let sample_track = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("clip_color_reset", 44100, 4410);
         app.create_sample_instance(sample_track, &path, 0.0);
@@ -2041,7 +2031,7 @@ mod clip_color_tests {
     /// to offer or change.
     #[test]
     fn a_midi_clip_has_no_colour_of_its_own() {
-        let mut app = app();
+        let mut app = SlimphonicApp::for_test();
         let track = app.add_track_with_name("Keys".into());
         let midi_id = app.create_midi_clip(Some(track));
         let clip = ClipRef::Midi(midi_id);
@@ -2055,7 +2045,7 @@ mod clip_color_tests {
     /// empty Instrument) shows in its colour and undoes back to neutral.
     #[test]
     fn a_neutral_track_colour_pick_shows_and_undoes() {
-        let mut app = app();
+        let mut app = SlimphonicApp::for_test();
         let tracks = [
             app.add_track(InstrumentKind::Bus),
             app.add_automation_track(),
@@ -2077,7 +2067,7 @@ mod clip_color_tests {
 
     #[test]
     fn a_track_colour_pick_shows_and_undoes() {
-        let mut app = app();
+        let mut app = SlimphonicApp::for_test();
         let synth = app.add_track(InstrumentKind::TriadicSynth);
         let from_name = crate::ui::tracks::track_color(&app.tracks[synth]);
         let pick = name_color::swatch_color(4, 2);

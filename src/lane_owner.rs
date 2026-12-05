@@ -132,7 +132,6 @@ impl SlimphonicApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui;
 
     #[test]
     fn a_drag_never_crosses_lane_owner_kinds() {
@@ -149,7 +148,7 @@ mod tests {
 
     #[test]
     fn all_automation_instances_visits_tracks_and_midi_lanes() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let track = app.add_automation_track();
         let clip = app.create_automation_clip(4.0);
         app.create_automation_instance(track, clip, 2.0);

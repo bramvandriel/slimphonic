@@ -2,7 +2,6 @@ use super::*;
 use crate::parameters::{ParameterId, ParameterOwner};
 use crate::track_hierarchy::check_invariants;
 use crate::{InstrumentKind, RouteEdge, RouteTarget};
-use eframe::egui;
 
 fn temp_project_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -18,7 +17,7 @@ fn temp_project_dir(name: &str) -> PathBuf {
 /// routed into Drums, then Verb moved to the top: positions and ids
 /// now differ.
 fn app_with_hierarchy() -> SlimphonicApp {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let drums = app.add_track(InstrumentKind::Bus);
     app.tracks[drums].name = "Drums".to_string();
     let drums_id = app.tracks[drums].id;
@@ -89,7 +88,7 @@ fn ids_hierarchy_and_routes_round_trip_by_id_after_a_reorder() {
         assert_eq!(file_ids, saved_ids, "the song stores each track's id");
 
         // A fresh session keeps the saved ids.
-        let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut fresh = SlimphonicApp::for_test();
         fresh.open_project(dir.clone()).expect("open");
         assert_same_structure(&fresh);
         let fresh_ids: Vec<u64> = fresh.tracks.iter().map(|t| t.id).collect();
@@ -113,7 +112,7 @@ fn ids_hierarchy_and_routes_round_trip_by_id_after_a_reorder() {
 #[test]
 fn a_target_that_resolves_to_nothing_round_trips_with_its_name_and_identity() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let auto = app.add_automation_track();
         let lost = crate::AutomationTarget {
             saved: crate::project::SavedTarget {
@@ -131,7 +130,7 @@ fn a_target_that_resolves_to_nothing_round_trips_with_its_name_and_identity() {
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut fresh = SlimphonicApp::for_test();
         fresh.open_project(dir.clone()).expect("open");
         let reloaded = fresh
             .tracks
@@ -159,7 +158,7 @@ fn a_group_and_its_members_round_trip() {
         let file = project::read(&dir).expect("read back");
         assert_eq!(file.tracks[0].kind, "group");
 
-        let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut fresh = SlimphonicApp::for_test();
         fresh.open_project(dir.clone()).expect("open");
         let names: Vec<&str> = fresh.tracks.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, vec!["Group", "Verb", "Drums", "Drums volume"]);
@@ -194,7 +193,7 @@ fn a_broken_hierarchy_in_a_hand_edited_project_is_reported_and_repaired() {
         file.tracks[0].parent_id = Some(424_242);
         project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
-        let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");
         assert_same_structure(&reloaded);
         let msg = reloaded.status.text().unwrap_or_default().to_string();
@@ -208,7 +207,7 @@ fn a_broken_hierarchy_in_a_hand_edited_project_is_reported_and_repaired() {
         file.tracks[verb].parent_id = Some(drums_id);
         file.tracks[verb].linked_to = Some(drums_id);
         project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
-        let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");
         assert_same_structure(&reloaded);
         let msg = reloaded.status.text().unwrap_or_default().to_string();
@@ -232,7 +231,7 @@ fn unusable_levels_in_a_hand_edited_project_are_reported_and_clamped() {
         file.tracks[drums].pan = -5.0;
         project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
-        let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");
         let track = &by_name(&reloaded, "Drums").track;
         assert_eq!(track.output_gain(), VOLUME_MAX);
@@ -276,7 +275,7 @@ fn an_unknown_track_kind_is_reported_and_loads_as_an_instrument() {
         file.tracks[drums].kind = "Group".to_string();
         project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
-        let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");
         let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("unknown kind \"Group\""), "{msg}");
@@ -302,7 +301,7 @@ fn a_link_to_a_missing_track_is_reported() {
         file.tracks[auto].linked_to = Some(424_242);
         project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
-        let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");
         let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.contains("it was linked to doesn't exist"), "{msg}");
@@ -322,7 +321,7 @@ fn a_track_folder_holding_another_tracks_id_is_left_out_and_reported() {
         // second one holds the first's pieces, which name an id that is not its own.
         project::copy_one_track_folder_over_another(&dir);
 
-        let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");
         let ids: std::collections::HashSet<u64> = reloaded.tracks.iter().map(|t| t.id).collect();
         assert_eq!(
@@ -366,7 +365,7 @@ fn heights_and_fold_state_round_trip() {
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
 
-        let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut fresh = SlimphonicApp::for_test();
         fresh.open_project(dir.clone()).expect("open");
         assert_eq!(fresh.status.text(), Some("Project ready."));
         let g = fresh.tracks.iter().find(|t| t.id == group).unwrap();
@@ -387,7 +386,7 @@ fn heights_and_fold_state_round_trip() {
         fresh
             .save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let mut again = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut again = SlimphonicApp::for_test();
         again.open_project(dir.clone()).expect("open");
         assert_eq!(again.tracks[1].height, expanded);
         std::fs::remove_dir_all(&dir).ok();
@@ -427,7 +426,7 @@ fn invalid_heights_in_a_hand_edited_project_are_reported_and_repaired() {
         };
         project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
-        let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");
         let msg = reloaded.status.text().unwrap_or_default().to_string();
         assert!(msg.starts_with("Project loaded with issues"), "{msg}");
@@ -469,7 +468,7 @@ fn a_routing_loop_in_a_hand_edited_project_stays_stored_and_is_reported_as_not_i
             });
         project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
 
-        let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");
         assert_same_structure(&reloaded);
         let drums_id = by_name(&reloaded, "Drums").id;

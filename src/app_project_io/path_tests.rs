@@ -1,7 +1,6 @@
 //! A path read from `project.json` never names a file outside the project folder: `..` is
 //! refused everywhere, an absolute path only where a save writes one (a sample).
 
-use eframe::egui;
 use serde_json::{json, Value};
 use test_tmp::TestDir;
 
@@ -10,12 +9,12 @@ use crate::{InstrumentKind, SlimphonicApp};
 /// A saved project (a Sampler track with a MIDI clip) whose JSON `edit` changed, opened.
 fn opened_with(name: &str, edit: impl FnOnce(&mut Value)) -> (TestDir, SlimphonicApp) {
     let dir = TestDir::new(&format!("slimphonic_paths_{name}"));
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = app.add_track(InstrumentKind::Sampler);
     app.add_midi_clip_at(idx, 0.0);
     app.save_project_as(dir.to_path_buf(), None).expect("save");
     crate::project::edit_json(dir.path(), edit);
-    let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut reopened = SlimphonicApp::for_test();
     reopened.open_project(dir.to_path_buf()).expect("opens");
     assert_eq!(reopened.tracks.len(), 1, "the rest of the project opens");
     (dir, reopened)
@@ -123,7 +122,7 @@ fn a_refused_path_is_not_written_back_and_the_next_open_is_clean() {
         for bad in ["y.wav", "z.clapstate", "\"path\": \"\""] {
             assert!(!text.contains(bad), "{tier:?} wrote {bad}");
         }
-        let mut again = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut again = SlimphonicApp::for_test();
         again.open_project(dir.to_path_buf()).expect("reopens");
         // Only the kept clip is refused again: the track's own paths were dropped.
         let shown = status(&again);

@@ -4,13 +4,12 @@
 use super::*;
 use crate::midi_clip::MidiNote;
 use crate::InstrumentKind;
-use eframe::egui;
 
 #[test]
 #[ignore]
 fn bench_save_project_cost() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let synths: Vec<usize> = (0..8)
             .map(|_| app.add_track(InstrumentKind::TriadicSynth))
             .collect();

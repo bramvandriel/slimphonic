@@ -520,7 +520,7 @@ fn automating_the_real_parametric_eq_freq_turns_its_knob() {
         eprintln!("skipping: parametric_eq.clap not found");
         return;
     };
-    let mut app = crate::SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+    let mut app = crate::SlimphonicApp::for_test();
     let track_idx = app.add_track(crate::InstrumentKind::Bus);
     let track_id = app.tracks[track_idx].id;
     let handle = app.tracks[track_idx].track.clone();
@@ -586,7 +586,7 @@ fn automating_the_real_parametric_eq_freq_turns_its_knob() {
 /// Each lands where its knob's travel puts it.
 #[test]
 fn automating_the_real_triadic_synth_turns_its_knobs() {
-    let mut app = crate::SlimphonicApp::new(eframe::egui::Context::default(), None, None);
+    let mut app = crate::SlimphonicApp::for_test();
     let track_idx = app.add_track(crate::InstrumentKind::TriadicSynth);
     let track_id = app.tracks[track_idx].id;
     let controls = match &app.tracks[track_idx].slot {

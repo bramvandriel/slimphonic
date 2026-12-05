@@ -18,7 +18,7 @@ fn id(name: &str) -> DeviceId {
 }
 
 fn app_with_ports(ports: &[&str]) -> SlimphonicApp {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     app.midi.plug_for_test(ports);
     app
 }
@@ -197,7 +197,7 @@ fn saved_project_with_claim(name: &str) -> (std::path::PathBuf, crate::project::
 fn project_with_claim_loads_without_the_device() {
     crate::settings::with_temp_config_home(|| {
         let (dir, _) = saved_project_with_claim("absent");
-        let mut other = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut other = SlimphonicApp::for_test();
         other.open_project(dir.clone()).expect("opens");
         let track = other.tracks.iter().find(|t| t.name == "A").unwrap();
         assert_eq!(
@@ -228,7 +228,7 @@ fn a_saved_keys_or_pads_claim_loads_as_the_whole_device() {
                 }
             }
         });
-        let mut other = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut other = SlimphonicApp::for_test();
         other.open_project(dir.clone()).expect("opens");
         let track = other.tracks.iter().find(|t| t.name == "A").unwrap();
         assert_eq!(track.midi_claims.len(), 1, "one claim per device");

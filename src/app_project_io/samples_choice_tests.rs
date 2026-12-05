@@ -24,7 +24,7 @@ impl Rig {
 }
 
 fn app_with_outside_sample(rig: &Rig) -> SlimphonicApp {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let path = rig.outside();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"RIFF").unwrap();
@@ -131,7 +131,7 @@ fn the_choice_round_trips_and_a_file_without_it_does_not_open() {
             let mut app = app_with_outside_sample(&rig);
             app.save.samples = choice;
             save_as_job(&mut app, &rig.project());
-            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut reopened = SlimphonicApp::for_test();
             reopened.save.samples = match choice {
                 SamplesChoice::Collect => SamplesChoice::Reference,
                 SamplesChoice::Reference => SamplesChoice::Collect,
@@ -168,7 +168,7 @@ fn collect_samples_copies_everything_in_flips_the_choice_and_saves_in_one_job() 
         run_jobs(&mut app);
         assert_eq!(app.save.samples, SamplesChoice::Collect);
         assert!(kick_copy(&rig).is_file());
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(rig.project()).expect("opens");
         assert!(reopened.sample_library[0].path.starts_with(rig.project()));
         assert_eq!(reopened.save.samples, SamplesChoice::Collect);
@@ -201,7 +201,7 @@ fn a_drum_pad_sample_follows_the_choice() {
     for choice in SamplesChoice::ALL {
         crate::settings::with_temp_config_home(|| {
             let rig = Rig::new("drum_pad");
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             app.save.samples = choice;
             let idx =
                 app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
@@ -256,7 +256,7 @@ fn save_as_out_of_the_unsaved_home_keeps_takes_and_bakes_but_not_the_users_outsi
             .push(clip(3, "bake", &hidden.join("samples/bake_1.wav")));
         save_as_job(&mut app, &rig.project());
         assert!(!hidden.exists(), "the hidden folder went");
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(rig.project()).expect("opens");
         let paths: Vec<_> = reopened
             .sample_library
@@ -291,7 +291,7 @@ fn save_as_from_one_project_to_another_copies_the_first_ones_own_files() {
         app.sample_library.push(clip(2, "user", &user));
         save_as_job(&mut app, &rig.0.join("b"));
         std::fs::remove_dir_all(rig.0.join("a")).unwrap();
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(rig.0.join("b")).expect("opens");
         let own = &reopened.sample_library[0].path;
         assert!(own.starts_with(rig.0.join("b")) && own.is_file(), "{own:?}");
@@ -306,7 +306,7 @@ fn a_staged_file_a_drum_pad_names_is_copied_in_even_under_keep_references() {
     let drumkit = crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap");
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("staged_pad");
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
         let staging = app.online().project_staging.clone();
         let staged = staging.join(format!("slim_choice_pad_{}.wav", std::process::id()));

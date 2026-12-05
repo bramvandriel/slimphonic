@@ -428,7 +428,7 @@ fn a_right_click_anywhere_on_a_slot_opens_its_menu() {
 #[test]
 fn selecting_an_automation_track_empties_the_pane() {
     let ctx = crate::fonts::context();
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let bus = app.add_track(crate::InstrumentKind::Bus);
     let bus_id = app.tracks[bus].id;
     let auto_id = crate::app_tracks::multi_track_tests::add_linked_automation(&mut app, bus);

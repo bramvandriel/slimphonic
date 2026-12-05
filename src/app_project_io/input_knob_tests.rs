@@ -1,12 +1,11 @@
 use super::*;
 use crate::parameters::{self, strip, ParameterId, ParameterOwner};
 use crate::InstrumentKind;
-use eframe::egui;
 
 /// An empty Instrument track with its input knobs off their defaults,
 /// plus a Bus.
 fn app_with_input_knobs() -> (SlimphonicApp, usize) {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let synth = app.add_empty_instrument_track();
     app.add_track(InstrumentKind::Bus);
     app.tracks[synth].track.set_input_gain(63.0);
@@ -34,7 +33,7 @@ fn input_gain_and_pan_round_trip_through_the_project_file() {
             (63.0, 20.0)
         );
 
-        let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut fresh = SlimphonicApp::for_test();
         fresh.open_project(dir.clone()).expect("open");
         assert_eq!(fresh.tracks[synth].track.input_gain(), 63.0);
         assert_eq!(fresh.tracks[synth].track.input_pan(), 20.0);
@@ -108,7 +107,7 @@ fn the_input_knobs_are_listed_for_the_tracks_that_show_them() {
 /// One track of each kind, all with their input knobs off neutral, a Linked Automation Track
 /// and a controller link aimed at the Samples track's Input gain.
 fn app_with_every_kind_off_neutral() -> SlimphonicApp {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     app.add_empty_instrument_track();
     app.add_track(InstrumentKind::Sample);
     app.add_track(InstrumentKind::Recording);
@@ -166,7 +165,7 @@ fn saved_and_reopened(app: &mut SlimphonicApp) -> SlimphonicApp {
     app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
     app.save_project(crate::app_state::SaveTier::Manual)
         .expect("save");
-    let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut fresh = SlimphonicApp::for_test();
     fresh.open_project(dir.clone()).expect("open");
     std::fs::remove_dir_all(&dir).ok();
     fresh
@@ -226,7 +225,7 @@ fn hidden_knob_warnings(app: &SlimphonicApp) -> usize {
 #[test]
 fn a_samples_tracks_input_gain_reset_at_load_is_reported_once_for_that_track() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.add_track(InstrumentKind::Sample);
         app.tracks[0].track.set_input_gain(60.0);
         let fresh = saved_and_reopened(&mut app);
@@ -241,7 +240,7 @@ fn a_samples_tracks_input_gain_reset_at_load_is_reported_once_for_that_track() {
 #[test]
 fn a_samples_track_with_neutral_input_knobs_loads_silently() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.add_track(InstrumentKind::Sample);
         let fresh = saved_and_reopened(&mut app);
         assert_eq!(hidden_knob_warnings(&fresh), 0);
@@ -253,7 +252,7 @@ fn a_samples_track_with_neutral_input_knobs_loads_silently() {
 #[test]
 fn a_recording_tracks_input_gain_loads_as_saved_and_its_automation_resolves() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let rec = app.add_track(InstrumentKind::Recording);
         let auto = app.add_automation_track();
         app.tracks[rec].track.set_input_gain(60.0);
@@ -273,7 +272,7 @@ fn a_recording_tracks_input_gain_loads_as_saved_and_its_automation_resolves() {
 #[test]
 fn a_hardware_input_bus_keeps_its_input_knobs_through_a_reload() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let at = app.add_track(InstrumentKind::Bus);
         let id = app.tracks[at].id;
         app.apply_bus_action(
@@ -307,7 +306,7 @@ fn a_hardware_input_bus_keeps_its_input_knobs_through_a_reload() {
 #[test]
 fn a_bus_that_is_no_hardware_input_loads_with_its_values_and_no_warning() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let at = app.add_track(InstrumentKind::Bus);
         app.tracks[at].track.set_input_gain(63.0);
         app.tracks[at].track.set_input_pan(20.0);
@@ -351,7 +350,7 @@ fn automation_and_links_cannot_drive_a_samples_tracks_input_knob() {
 #[test]
 fn an_automation_target_on_a_buss_input_knob_survives_a_reload() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let bus = app.add_track(InstrumentKind::Bus);
         let auto = app.add_automation_track();
         let target = ParameterId::PluginParam(

@@ -25,7 +25,7 @@ struct Rig {
 
 impl Rig {
     fn new(tag: &str) -> Self {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track_with_clap_plugin(
             &crate::plugin_library::bundled_clap("slimphonic_drumkit", "drumkit.clap"),
             crate::BUNDLED_DRUMKIT_ID,
@@ -86,7 +86,7 @@ fn renaming_a_drum_kit_pad_reads_unsaved_and_a_save_and_reopen_keeps_the_name() 
         rig.app
             .save_project_as(rig.project.clone(), None)
             .expect("save");
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(rig.project.clone()).expect("open");
         let idx = reopened
             .tracks

@@ -3,7 +3,6 @@
 
 use super::data_housekeeping::*;
 use crate::SlimphonicApp;
-use eframe::egui;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -187,7 +186,7 @@ fn no_unsaved_folder_at_all_names_nothing() {
 
 /// An app whose staging folder is `staging`, and the unsaved root `with_temp_config_home` gives.
 fn app_staging_in(staging: &Path) -> SlimphonicApp {
-    let app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let app = SlimphonicApp::for_test();
     app.online().project_staging = staging.to_path_buf();
     app
 }

@@ -237,7 +237,7 @@ fn the_app_starts_with_the_saved_helpers_and_latch_off() {
         rig.click_text("Latch");
         assert!(rig.app.play_helpers.latch());
         save_play_helpers(true, 0.3).unwrap();
-        let app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let app = SlimphonicApp::for_test();
         assert!(app.play_helpers.grid_assist());
         assert_eq!(app.play_helpers.strength(), 0.3);
         assert!(!app.play_helpers.latch());

@@ -547,7 +547,6 @@ mod tests {
     use crate::midi::DeviceId;
     use crate::midi_links::RelativeEncoding;
     use crate::parameters::{strip, ParameterOwner};
-    use eframe::egui;
 
     const PAD_PORT: &str = "Pad:Pad MIDI 1 20:0";
     const PAD_ID: &str = "Pad:Pad MIDI 1";
@@ -561,7 +560,7 @@ mod tests {
     const CC: u8 = 74;
 
     fn app_with_ports(ports: &[&str]) -> SlimphonicApp {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.midi.plug_for_test(ports);
         app
     }

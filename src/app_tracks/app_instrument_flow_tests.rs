@@ -499,7 +499,7 @@ pub(crate) fn recompute_daw_mutes_silences_every_other_track_while_one_is_soloed
 /// An Input Bus with its audio take track (right below it) and a Sampler track.
 fn input_bus_with_take_track() -> (SlimphonicApp, usize, usize, usize) {
     use crate::app_bus_hardware::{BusHardware, HardwareKind};
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let bus = app.add_track(InstrumentKind::Bus);
     let bus_id = app.tracks[bus].id;
     app.tracks[bus].set_hardware(Some(BusHardware::new(HardwareKind::Input)));

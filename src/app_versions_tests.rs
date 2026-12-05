@@ -4,18 +4,13 @@
 use super::app_versions::{names_to_prune, VersionWhy};
 use crate::app_state::SaveTier;
 use crate::{InstrumentKind, SlimphonicApp};
-use eframe::egui;
 use std::path::{Path, PathBuf};
 use test_tmp::TestDir;
-
-fn new_app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
 
 /// A project saved in `rig` and opened again, so no version exists and the next write is the
 /// session's first.
 fn opened_project(rig: &TestDir) -> SlimphonicApp {
-    let mut app = new_app();
+    let mut app = SlimphonicApp::for_test();
     app.add_track(InstrumentKind::TriadicSynth);
     app.save_project_as(rig.to_path_buf(), None)
         .expect("first save");
@@ -185,7 +180,7 @@ fn revert_leaves_a_manual_version_of_the_current_state_and_reloads_the_chosen_on
 fn revert_keeps_sample_paths_intact() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("samples");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.save.samples = crate::project::SamplesChoice::Collect;
         let track = app.add_track(InstrumentKind::Sample);
         let wav = crate::app_samples::sample_clip_instance_tests::temp_wav("revert", 44100, 4410);
@@ -275,7 +270,7 @@ fn versions_copy_only_the_projects_own_files() {
 fn an_unsaved_projects_versions_go_with_its_hidden_folder_on_save_as() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("not_moved");
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.add_track(InstrumentKind::TriadicSynth);
         app.save_project(SaveTier::Full).unwrap();
         app.write_version_unpruned(VersionWhy::Timed, "20260101-100000")

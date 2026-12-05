@@ -6,10 +6,6 @@ use super::*;
 use crate::automation::lfo::{Division, LfoGenerator, LfoRate, LfoShape};
 use crate::clip_placement::PlacementLength;
 
-fn app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
-
 fn faded() -> LfoGenerator {
     LfoGenerator {
         fade_in_beats: 8.0,
@@ -34,7 +30,7 @@ fn clip(app: &SlimphonicApp, id: u64) -> &automation::AutomationLibraryClip {
 
 #[test]
 fn a_new_generated_clip_is_four_bars_long_and_named_in_order() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let a = app.create_generated_automation_clip(LfoGenerator::default());
     let b = app.create_generated_automation_clip(LfoGenerator::default());
     assert_eq!(clip(&app, a).name, "LFO-macher 1");
@@ -45,7 +41,7 @@ fn a_new_generated_clip_is_four_bars_long_and_named_in_order() {
 
 #[test]
 fn a_clips_natural_length_is_never_below_its_fades_minimum() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let long = LfoGenerator {
         fade_in_beats: 16.0,
         fade_out_beats: 8.0,
@@ -60,7 +56,7 @@ fn a_clips_natural_length_is_never_below_its_fades_minimum() {
 /// (the flicker of a dragged edge); asked again, the same copy comes back.
 #[test]
 fn a_generated_clip_renders_any_length_it_is_asked_for() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     let c = clip(&app, id);
     let expected = |len: f32| automation::lfo::render(c.generator().unwrap(), 120.0, 4.0, len);
@@ -73,7 +69,7 @@ fn a_generated_clip_renders_any_length_it_is_asked_for() {
 
 #[test]
 fn a_drawn_clip_plays_its_own_points_shared_until_they_change() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.push_library_automation_clip(Vec::new(), 4.0);
     let c = clip(&app, id);
     let shared = c.points_for(4.0);
@@ -93,7 +89,7 @@ fn a_drawn_clip_plays_its_own_points_shared_until_they_change() {
 
 #[test]
 fn a_tempo_change_renders_a_free_rate_again() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let hz = LfoGenerator {
         rate: LfoRate::Hz(1.0),
         ..LfoGenerator::default()
@@ -109,7 +105,7 @@ fn a_tempo_change_renders_a_free_rate_again() {
 /// change moves no placement; the next edit sets it at the new meter.
 #[test]
 fn a_meter_change_keeps_the_clips_length_until_the_next_edit() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     app.time_sig_num = 3;
     app.refresh_generated_automation();
@@ -125,7 +121,7 @@ fn a_meter_change_keeps_the_clips_length_until_the_next_edit() {
 
 #[test]
 fn the_render_cache_drops_the_oldest_length_past_eight() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     let c = clip(&app, id);
     let first = c.points_for(4.0);
@@ -149,7 +145,7 @@ fn free_hz() -> LfoGenerator {
 
 #[test]
 fn renders_at_different_tempi_are_cached_side_by_side() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (_, id) = placed(&mut app, free_hz(), 0.0);
     let c = clip(&app, id);
     let slow = c.points_at(16.0, 60.0);
@@ -169,7 +165,7 @@ fn renders_at_different_tempi_are_cached_side_by_side() {
 
 #[test]
 fn a_free_hz_placement_renders_at_the_map_s_tempo_where_it_starts() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, id) = placed(&mut app, free_hz(), 0.0);
     app.create_automation_instance(track, id, 32.0);
     let target = crate::parameters::ParameterId::PluginParam(
@@ -203,7 +199,7 @@ fn a_free_hz_placement_renders_at_the_map_s_tempo_where_it_starts() {
 
 #[test]
 fn a_generated_instance_resolves_to_its_render_at_the_instances_start() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, id) = placed(&mut app, LfoGenerator::default(), 8.0);
     let target = crate::parameters::ParameterId::PluginParam(
         crate::parameters::ParameterOwner::TrackStrip(app.tracks[track].id),
@@ -231,7 +227,7 @@ fn a_generated_instance_resolves_to_its_render_at_the_instances_start() {
 
 #[test]
 fn a_multi_target_lane_shares_one_set_of_points() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, _) = placed(&mut app, LfoGenerator::default(), 0.0);
     let owner = crate::parameters::ParameterOwner::TrackStrip(app.tracks[track].id);
     app.aim_lane(
@@ -249,7 +245,7 @@ fn a_multi_target_lane_shares_one_set_of_points() {
 
 #[test]
 fn growing_lifts_a_short_pinned_instance_and_leaves_the_rest() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     let short = app.tracks[track].automation_instances[0].id;
     app.tracks[track].automation_instances[0].placement.length = PlacementLength::Pinned(4.0);
@@ -286,7 +282,7 @@ fn growing_lifts_a_short_pinned_instance_and_leaves_the_rest() {
 
 #[test]
 fn growing_a_drawn_clip_does_nothing() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let id = app.push_library_automation_clip(Vec::new(), 4.0);
     let track = app.add_automation_track();
     app.create_automation_instance(track, id, 0.0);
@@ -300,7 +296,7 @@ fn growing_a_drawn_clip_does_nothing() {
 
 #[test]
 fn an_instance_knows_its_clips_minimum_and_that_it_is_generated() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, id) = placed(&mut app, faded(), 0.0);
     let inst = &app.tracks[track].automation_instances[0];
     assert_eq!(
@@ -318,7 +314,7 @@ fn an_instance_knows_its_clips_minimum_and_that_it_is_generated() {
 
 #[test]
 fn no_lane_edit_touches_a_generated_clips_points() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     let before = clip(&app, id).points.clone();
     let undo_depth = app.undo.undo_stack.len();
@@ -340,7 +336,7 @@ fn no_lane_edit_touches_a_generated_clips_points() {
 
 #[test]
 fn a_lane_double_click_on_a_generated_clip_opens_the_editor_not_a_point() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     let c = clip(&app, id);
     let map = crate::ui::tracks::AutomationLaneMap::new(
@@ -358,7 +354,7 @@ fn a_lane_double_click_on_a_generated_clip_opens_the_editor_not_a_point() {
 
 #[test]
 fn pinning_trims_zeroes_a_generated_instances_trim_only() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, _) = placed(&mut app, LfoGenerator::default(), 0.0);
     let drawn = app.push_library_automation_clip(Vec::new(), 4.0);
     app.create_automation_instance(track, drawn, 50.0);
@@ -376,7 +372,7 @@ fn pinning_trims_zeroes_a_generated_instances_trim_only() {
 
 #[test]
 fn recording_over_a_generated_instance_leaves_no_trim_on_the_piece_that_survives() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, _) = placed(&mut app, LfoGenerator::default(), 0.0);
     app.clear_automation_span(track, 0.0, 6.0);
     let inst = &app.tracks[track].automation_instances[0];
@@ -409,7 +405,7 @@ fn saved_and_reopened(app: &mut SlimphonicApp, tag: &str) -> SlimphonicApp {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     app.save_project_as(dir.clone(), None).expect("save");
-    let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut reopened = SlimphonicApp::for_test();
     reopened.open_project(dir.clone()).expect("open");
     std::fs::remove_dir_all(&dir).ok();
     reopened
@@ -418,7 +414,7 @@ fn saved_and_reopened(app: &mut SlimphonicApp, tag: &str) -> SlimphonicApp {
 #[test]
 fn every_shape_survives_a_save_and_open_and_renders_the_same() {
     for shape in LfoShape::ALL {
-        let mut app = app();
+        let mut app = SlimphonicApp::for_test();
         let lfo = LfoGenerator {
             shape,
             rate: LfoRate::Synced(Division(11)),
@@ -465,7 +461,7 @@ fn every_shape_survives_a_save_and_open_and_renders_the_same() {
 
 #[test]
 fn a_hz_rate_and_a_custom_curve_survive_too() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let mut lfo = LfoGenerator {
         shape: LfoShape::Custom,
         rate: LfoRate::Hz(2.5),
@@ -486,7 +482,7 @@ fn a_hz_rate_and_a_custom_curve_survive_too() {
 /// The saved length is the clip's own, not re-derived at the file's meter.
 #[test]
 fn a_generated_clip_keeps_its_saved_length() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     app.automation_library
         .iter_mut()
@@ -500,7 +496,7 @@ fn a_generated_clip_keeps_its_saved_length() {
 /// A hand-edited file's clip too short for its fades is lifted, with a warning.
 #[test]
 fn a_saved_length_shorter_than_the_fades_is_lifted() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (_, id) = placed(&mut app, faded(), 0.0);
     let dir = std::env::temp_dir().join(format!("slimphonic_lfo_short_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -511,7 +507,7 @@ fn a_saved_length_shorter_than_the_fades_is_lifted() {
             entry["length_beats"] = serde_json::json!(4.0);
         }
     });
-    let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut reopened = SlimphonicApp::for_test();
     reopened.open_project(dir.clone()).expect("open");
     std::fs::remove_dir_all(&dir).ok();
     assert_eq!(clip(&reopened, id).length_beats, 16.0, "lifted to 2+2 bars");
@@ -523,7 +519,7 @@ fn a_saved_length_shorter_than_the_fades_is_lifted() {
 
 #[test]
 fn a_generated_clips_points_are_not_written_to_the_file() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     let dir = std::env::temp_dir().join(format!("slimphonic_lfo_nopoints_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -591,7 +587,7 @@ fn a_good_generator_loads_without_a_warning() {
 
 #[test]
 fn a_dirty_check_notices_an_edited_generator() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     app.mark_saved();
     let deeper = LfoGenerator {
@@ -618,7 +614,7 @@ fn edit(clip_id: u64, lfo: LfoGenerator, gesture: GestureEdge) -> LfoEdit {
 
 #[test]
 fn an_edit_that_lengthens_the_fades_grows_a_short_instance_inside_the_same_undo_step() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     app.tracks[track].automation_instances[0].placement.length = PlacementLength::Pinned(4.0);
     let undo_depth = app.undo.undo_stack.len();
@@ -641,7 +637,7 @@ fn an_edit_that_lengthens_the_fades_grows_a_short_instance_inside_the_same_undo_
 
 #[test]
 fn the_editors_undo_restores_the_generator_but_not_the_grown_length() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (track, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     app.tracks[track].automation_instances[0].placement.length = PlacementLength::Pinned(4.0);
     app.apply_lfo_edits(vec![edit(id, faded(), GestureEdge::Instant)]);
@@ -664,7 +660,7 @@ fn the_editors_undo_restores_the_generator_but_not_the_grown_length() {
 
 #[test]
 fn a_drag_of_edits_is_one_undo_step_and_one_history_entry() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     let undo_depth = app.undo.undo_stack.len();
     for (depth, gesture) in [
@@ -686,7 +682,7 @@ fn a_drag_of_edits_is_one_undo_step_and_one_history_entry() {
 
 #[test]
 fn an_edit_for_a_drawn_or_missing_clip_is_ignored() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let drawn = app.push_library_automation_clip(Vec::new(), 4.0);
     app.apply_lfo_edits(vec![
         edit(drawn, faded(), GestureEdge::Instant),
@@ -698,7 +694,7 @@ fn an_edit_for_a_drawn_or_missing_clip_is_ignored() {
 
 #[test]
 fn an_edit_makes_the_pre_pass_render_the_new_curve() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     let before = clip(&app, id).points_for(16.0).to_vec();
     let square = LfoGenerator {

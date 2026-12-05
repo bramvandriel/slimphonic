@@ -1,14 +1,10 @@
 use super::*;
 use crate::ui::library_dialog::{LibraryEdit, LibraryTab};
 
-fn app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
-
 #[test]
 fn the_samples_tab_button_says_manage_libraries_and_opens_on_the_add_tab() {
     assert_eq!(SAMPLE_LIBRARIES_BUTTON, "Manage libraries");
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     app.open_sample_libraries_adding();
     assert_eq!(
         app.sample_library_manager.as_ref().map(|d| d.tab()),
@@ -18,7 +14,7 @@ fn the_samples_tab_button_says_manage_libraries_and_opens_on_the_add_tab() {
 
 #[test]
 fn the_right_click_entry_opens_on_the_manage_tab() {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     app.open_sample_libraries_managing();
     assert_eq!(
         app.sample_library_manager.as_ref().map(|d| d.tab()),
@@ -32,7 +28,7 @@ fn removing_a_sample_library_forgets_it_and_keeps_its_files() {
         let dir = std::env::temp_dir().join(format!("slim_lib_keep_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.wav"), b"x").unwrap();
-        let mut app = app();
+        let mut app = SlimphonicApp::for_test();
         let before = app.sample_libraries.len();
         app.apply_sample_library_edits(vec![LibraryEdit::Add {
             name: "Mine".into(),

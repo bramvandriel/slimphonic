@@ -3,7 +3,7 @@ use crate::track_selection::ClickMods;
 
 /// `n` Bus tracks (no plugins to load), nothing selected, no undo.
 fn app_with_buses(n: usize) -> SlimphonicApp {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     for _ in 0..n {
         app.add_track(InstrumentKind::Bus);
     }

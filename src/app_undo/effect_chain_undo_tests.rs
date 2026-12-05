@@ -42,7 +42,7 @@ fn probe() -> AnyPluginInfo {
 
 /// An app with one Bus track and nothing on the undo stacks.
 fn app_with_bus() -> (SlimphonicApp, usize) {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = app.add_track(InstrumentKind::Bus);
     app.undo.undo_stack.clear();
     (app, idx)
@@ -416,7 +416,7 @@ fn an_undone_removal_whose_plugin_vanished_comes_back_as_a_missing_slot() {
 #[test]
 fn an_undone_instrument_change_whose_plugin_vanished_comes_back_as_a_missing_slot() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(InstrumentKind::Sampler);
         let id = app.tracks[idx].id;
         app.push_app_undo();

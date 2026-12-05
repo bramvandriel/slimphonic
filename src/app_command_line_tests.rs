@@ -16,10 +16,6 @@ fn args(list: &[&str]) -> Vec<OsString> {
     list.iter().map(OsString::from).collect()
 }
 
-fn app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
-
 fn reverb() -> AnyPluginInfo {
     let path = crate::plugin_library::bundled_clap("slimphonic_reverb", "reverb.clap");
     let info = crate::clap_host::plugins_in_file(&path)
@@ -30,7 +26,7 @@ fn reverb() -> AnyPluginInfo {
 
 /// A saved project with a Triadic Synth track and a Reverb on it.
 fn saved_project(rig: &TestDir) {
-    let mut app = app();
+    let mut app = SlimphonicApp::for_test();
     let idx = app.add_track_with_clap_plugin(
         &crate::bundled_triadic_synth_path(),
         crate::BUNDLED_TRIADIC_SYNTH_ID,

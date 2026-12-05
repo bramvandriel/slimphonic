@@ -255,7 +255,7 @@ mod tests {
     }
 
     fn app_with(plugin_id: &str) -> (SlimphonicApp, usize) {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track_with_clap_plugin(&drumkit(), plugin_id, "Beat");
         (app, idx)
     }
@@ -348,7 +348,7 @@ mod tests {
 
             let dir = project_dir("round_trip");
             app.save_project_as(dir.clone(), None).expect("save as");
-            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut reopened = SlimphonicApp::for_test();
             reopened.open_project(dir.clone()).expect("open");
             let msg = reopened.status.text().unwrap_or_default().to_string();
             assert!(!msg.contains("issues"), "a clean load: {msg:?}");
@@ -370,7 +370,7 @@ mod tests {
             g.slots[0].rows[0].steps = vec![1, 2, 3];
             crate::project::write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
 
-            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut reopened = SlimphonicApp::for_test();
             reopened.open_project(dir.clone()).expect("open");
             let msg = reopened.status.text().unwrap_or_default().to_string();
             for needle in [

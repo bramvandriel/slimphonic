@@ -59,7 +59,7 @@ fn raw_input(time: f64, events: Vec<egui::Event>, modifiers: egui::Modifiers) ->
 
 /// An app with one MIDI clip whose Mod Wheel lane holds a 4-beat instance at beat 0.
 fn app_with_lane() -> (SlimphonicApp, u64) {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let midi_id = app.create_midi_clip(None);
     app.add_midi_clip_automation_at(midi_id, TARGET, 0.0, 4.0);
     app.midi_library

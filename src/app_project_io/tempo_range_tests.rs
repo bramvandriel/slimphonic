@@ -1,5 +1,4 @@
 use super::*;
-use eframe::egui;
 use test_tmp::TestDir;
 
 fn lines(bpm: f32) -> (f32, Option<String>) {
@@ -35,12 +34,12 @@ fn a_song_tempo_outside_the_range_loads_clamped_with_one_warning_line() {
 fn a_project_file_with_a_tempo_of_1000_opens_at_300() {
     crate::settings::with_temp_config_home(|| {
         let dir = TestDir::new("slimphonic_tempo_range");
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.save_project_as(dir.to_path_buf(), None).expect("save");
         crate::project::edit_json(dir.path(), |json| {
             json["tempo_bpm"] = serde_json::json!(1000.0);
         });
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert_eq!(reopened.tempo_bpm, 300.0);
         let message = reopened.status.text().unwrap().to_string();

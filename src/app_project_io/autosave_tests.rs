@@ -226,7 +226,7 @@ fn a_model_write_right_after_open_keeps_the_loaded_state_paths() {
         let rig = TestDir::new("after_open");
         // No engine: the plugins are asked directly, where a fake engine's heartbeat never
         // comes.
-        let mut first = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut first = SlimphonicApp::for_test();
         first.add_track(InstrumentKind::TriadicSynth);
         add_reverb(&mut first);
         first

@@ -34,7 +34,7 @@ impl Rig {
         wav_writer::write_wav_f32(&first, 1, 48_000, &[0.5; 96_000]).unwrap();
         wav_writer::write_wav_f32(&second, 1, 48_000, &[0.25; 48_000]).unwrap();
         let project = TestDir::new(&format!("slimphonic_test_slicer_settings_{tag}_project"));
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(crate::InstrumentKind::Sampler);
         app.load_wav_as_sampler(idx, &first);
         Self {
@@ -213,7 +213,7 @@ fn a_reopened_project_keeps_its_manual_points_and_its_own_method() {
         rig.app
             .save_project_as(rig.project.to_path_buf(), None)
             .expect("save");
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened
             .open_project(rig.project.to_path_buf())
             .expect("open");

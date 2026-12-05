@@ -28,7 +28,7 @@ fn step(notes: usize) -> UndoSnapshot {
 
 /// `clips` library clips of `notes` notes, each with `steps` editor history entries.
 fn app_with(clips: u64, notes: usize, steps: usize) -> SlimphonicApp {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     for id in 1..=clips {
         let mut clip = MidiClip::new(id, format!("clip {id}"));
         *clip.notes = (0..notes as u64).map(note).collect();

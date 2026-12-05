@@ -24,10 +24,6 @@ fn probe() -> AnyPluginInfo {
     AnyPluginInfo::from_arc(Arc::new(probe_info()))
 }
 
-fn new_app() -> SlimphonicApp {
-    SlimphonicApp::new(egui::Context::default(), None, None)
-}
-
 /// A reopened project whose Sampler track and two Bus effects are placeholders.
 struct Rig {
     app: SlimphonicApp,
@@ -45,7 +41,7 @@ impl Rig {
         let saved = scratch.join("project");
         let gone = scratch.join("gone");
         std::fs::create_dir_all(&gone).unwrap();
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         let synth = app.add_track(InstrumentKind::Sampler);
         let bus = app.add_track(InstrumentKind::Bus);
         let (synth_id, bus_id) = (app.tracks[synth].id, app.tracks[bus].id);
@@ -102,7 +98,7 @@ impl Rig {
         crate::project::edit_json(&saved, |json| {
             walk(json, &gone, &mut libs);
         });
-        let mut app = new_app();
+        let mut app = SlimphonicApp::for_test();
         app.open_project(saved).expect("open");
         let synth = app
             .tracks
@@ -369,7 +365,7 @@ fn locate_refuses_a_file_without_that_plugin_id() {
 // Linux only: the catalogue exists on Linux only (docs/windows-port.md, decision 5).
 #[cfg(target_os = "linux")]
 fn install_shows_only_when_the_catalogue_knows_the_plugin() {
-    let app = new_app();
+    let app = SlimphonicApp::for_test();
     let missing = |id: &str| MissingPlugin {
         source: PluginSource::clap(Path::new("/nowhere/X.clap"), id),
         display_name: "X".to_string(),

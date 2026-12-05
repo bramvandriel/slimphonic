@@ -5,11 +5,10 @@ use super::*;
 use crate::app_bus_hardware::{BusHardware, HardwareKind, PortPick, Signal};
 use crate::midi::DeviceId;
 use crate::InstrumentKind;
-use eframe::egui;
 use test_tmp::TestDir;
 
 fn app_with_hardware_bus(hardware: BusHardware) -> SlimphonicApp {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let bus = app.add_track(InstrumentKind::Bus);
     app.tracks[bus].name = "Monitors".to_string();
     app.tracks[bus].set_hardware(Some(hardware));
@@ -20,7 +19,7 @@ fn saved_and_reloaded(app: &mut SlimphonicApp, dir: &TestDir) -> SlimphonicApp {
     app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
     app.save_project(crate::app_state::SaveTier::Manual)
         .expect("save");
-    let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut reloaded = SlimphonicApp::for_test();
     reloaded.open_project(dir.to_path_buf()).expect("opens");
     reloaded
 }
@@ -106,7 +105,7 @@ fn hardware_on_a_non_bus_is_dropped_with_a_warning() {
         project::write(dir.path(), &file, crate::platform::fs::Durability::Synced)
             .expect("write back");
 
-        let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reloaded = SlimphonicApp::for_test();
         reloaded
             .open_project(dir.to_path_buf())
             .expect("opens anyway");
@@ -154,7 +153,7 @@ fn a_hardware_rope_to_a_missing_bus_survives_open_and_save_untouched() {
         hand_edited(&mut app, &dir, |file| {
             file.tracks[1].returns_from = Some(9999);
         });
-        let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reloaded = SlimphonicApp::for_test();
         reloaded
             .open_project(dir.to_path_buf())
             .expect("opens anyway");
@@ -192,7 +191,7 @@ fn hand_edited(
 }
 
 fn reopened(dir: &TestDir) -> SlimphonicApp {
-    let mut reloaded = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut reloaded = SlimphonicApp::for_test();
     reloaded
         .open_project(dir.to_path_buf())
         .expect("opens anyway");
@@ -276,7 +275,7 @@ fn ropes_into_a_loaded_input_bus_are_dropped_with_a_line() {
 fn an_output_bus_with_effects_loads_without_them_and_says_so() {
     crate::settings::with_temp_config_home(|| {
         let dir = TestDir::new("output_effects");
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let bus = app.add_track(InstrumentKind::Bus);
         app.tracks[bus].name = "Monitors".to_string();
         let path = crate::plugin_library::bundled_clap("slimphonic_gate", "gate.clap");
@@ -302,7 +301,7 @@ fn an_output_bus_with_effects_loads_without_them_and_says_so() {
 fn a_send_track_survives_save_and_reload() {
     crate::settings::with_temp_config_home(|| {
         let dir = TestDir::new("send_track");
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let bus = app.add_track(InstrumentKind::Bus);
         let bus = app.tracks[bus].id;
         app.apply_bus_action(
@@ -344,7 +343,7 @@ fn a_send_track_survives_save_and_reload() {
 fn a_linked_track_under_a_plain_bus_is_unlinked_on_load_with_a_line() {
     crate::settings::with_temp_config_home(|| {
         let dir = TestDir::new("plain_bus_child");
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let bus = app.add_track(InstrumentKind::Bus);
         let bus = app.tracks[bus].id;
         let child = app.add_empty_instrument_track();
@@ -421,7 +420,7 @@ fn open_midi_port(app: &mut SlimphonicApp, bus: u64) {
 /// `(app, audio bus id, MIDI bus id)`.
 fn app_with_both_output_buses(dir: &TestDir) -> (SlimphonicApp, u64, u64) {
     use crate::ui::bus_window::BusAction;
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let mut output_bus = |signal, port| {
         let idx = app.add_track(InstrumentKind::Bus);
         let id = app.tracks[idx].id;

@@ -7,8 +7,6 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use eframe::egui;
-
 use crate::app_project_io::missing_plugin_tests::{json, point_plugins_at, state_files};
 use crate::audio::TapPoint;
 use crate::clap_host::test_probe_tests::probe_info;
@@ -40,7 +38,7 @@ fn probe() -> AnyPluginInfo {
 
 /// An app with one Bus track and nothing on the undo stacks; the track's id.
 fn app_with_bus() -> (SlimphonicApp, u64) {
-    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let mut app = SlimphonicApp::for_test();
     let idx = app.add_track(InstrumentKind::Bus);
     app.undo.undo_stack.clear();
     let id = app.tracks[idx].id;
@@ -111,7 +109,7 @@ fn a_midi_chain_slot_and_its_plugin_state_survive_save_and_reopen_and_a_file_wit
         app.save_project_as(first.path().to_path_buf(), None)
             .expect("save");
 
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened
             .open_project(first.path().to_path_buf())
             .expect("open");
@@ -133,7 +131,7 @@ fn a_midi_chain_slot_and_its_plugin_state_survive_save_and_reopen_and_a_file_wit
         saved.remove("midi_effects_off");
         std::fs::create_dir_all(second.path()).unwrap();
         crate::project::write_json(second.path(), &file);
-        let mut without = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut without = SlimphonicApp::for_test();
         without
             .open_project(second.path().to_path_buf())
             .expect("a project without the field opens");
@@ -214,7 +212,7 @@ fn an_unknown_plugin_on_the_midi_chain_loads_as_a_kept_placeholder_and_saves_the
         assert_eq!(before.len(), 1, "the probe keeps a state");
         point_plugins_at(first.path(), "unknown.plugin.id", None);
 
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened
             .open_project(first.path().to_path_buf())
             .expect("open");
@@ -280,7 +278,7 @@ fn a_midi_chain_slots_parameter_is_polled_automatable_and_its_target_survives_sa
         assert_eq!(saved_target["owner_kind"], "TrackEffect");
         assert_eq!(saved_target["slot_id"], slot.id);
 
-        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut reopened = SlimphonicApp::for_test();
         reopened
             .open_project(dir.path().to_path_buf())
             .expect("open");

@@ -1870,7 +1870,6 @@ fn reload_sample(track: &Track, handle: &crate::InstrumentHandle, path: &Path, s
 mod height_undo_tests {
     use crate::track_layout::{HeightState, TrackHeight};
     use crate::{InstrumentKind, SlimphonicApp};
-    use eframe::egui;
 
     /// A height or fold change made after an undo checkpoint is one undo
     /// step: undo brings every track's height, multiple, fold state and
@@ -1878,7 +1877,7 @@ mod height_undo_tests {
     /// as an unsaved change.
     #[test]
     fn undo_restores_heights_and_fold_state() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let a = app.add_track(InstrumentKind::Bus);
         let b = app.add_track(InstrumentKind::Bus);
         let group = app.add_group_track();
@@ -1914,7 +1913,6 @@ mod height_undo_tests {
 mod loop_range_undo_tests {
     use crate::loop_range::LoopRange;
     use crate::SlimphonicApp;
-    use eframe::egui;
 
     fn range(start: f32, end: f32) -> Option<LoopRange> {
         LoopRange::new(start, end)
@@ -1933,7 +1931,7 @@ mod loop_range_undo_tests {
     /// redo walk them both ways and never move the start position.
     #[test]
     fn range_edits_undo_and_redo_one_gesture_at_a_time() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         assert!(gesture(&mut app, range(4.0, 8.0)), "create");
         assert!(gesture(&mut app, range(4.0, 10.0)), "resize");
         assert!(gesture(&mut app, range(6.0, 12.0)), "move");
@@ -1959,7 +1957,7 @@ mod loop_range_undo_tests {
     /// removal with no range neither.
     #[test]
     fn a_gesture_that_changes_nothing_leaves_no_undo_step() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         assert!(!gesture(&mut app, None));
         app.remove_loop_range();
         assert!(app.undo.undo_stack.is_empty());
@@ -1972,7 +1970,7 @@ mod loop_range_undo_tests {
     /// the project unsaved, even one that moves it back.
     #[test]
     fn moving_the_range_is_unsaved_work() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         gesture(&mut app, range(4.0, 8.0));
         app.mark_saved();
         assert!(!app.differs_from_saved());
@@ -2044,7 +2042,6 @@ mod unsaved_plugin_state_tests {
     use crate::lock::LockIgnorePoison;
     use crate::plugin_source::PluginSource;
     use crate::{AnyPluginInfo, InstrumentKind, SlimphonicApp};
-    use eframe::egui;
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
@@ -2094,7 +2091,7 @@ mod unsaved_plugin_state_tests {
 
     /// A saved project with one Bus track holding `slots`.
     fn saved_project_with(slots: Vec<Arc<EffectSlot>>) -> SlimphonicApp {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(InstrumentKind::Bus);
         app.tracks[idx]
             .track
@@ -2229,7 +2226,7 @@ mod unsaved_plugin_state_tests {
     #[test]
     fn an_opened_project_with_plugins_reads_as_saved() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::for_test();
             let idx = app.add_track(InstrumentKind::Sampler);
             let gate = crate::clap_host::plugins_in_file(&crate::plugin_library::bundled_clap(
                 "slimphonic_gate",
@@ -2248,7 +2245,7 @@ mod unsaved_plugin_state_tests {
                 .expect("save should succeed");
             assert!(!app.has_unsaved_work());
 
-            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut reopened = SlimphonicApp::for_test();
             reopened.open_project(dir.clone()).expect("opens");
             assert_eq!(reopened.tracks[0].track.effects.snapshot().len(), 1);
             assert!(!reopened.has_unsaved_work(), "an opened project is saved");
@@ -2263,7 +2260,6 @@ mod plugin_hash_bench {
     use crate::effects::{EffectControl, EffectSlot, NoopEffect};
     use crate::plugin_source::PluginSource;
     use crate::{InstrumentHandle, InstrumentKind, InstrumentSlot, SlimphonicApp};
-    use eframe::egui;
     use std::sync::{Arc, Mutex};
 
     fn controls(n: usize) -> Vec<EffectControl> {
@@ -2283,7 +2279,7 @@ mod plugin_hash_bench {
     /// A heavy session: 32 instrument tracks of 300 params, each with
     /// four effects of 200 params.
     fn heavy_session() -> SlimphonicApp {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         for t in 0..32 {
             let idx = app.add_track(InstrumentKind::Bus);
             app.tracks[idx].slot = InstrumentSlot::Plugin(Arc::new(InstrumentHandle {
@@ -2338,11 +2334,10 @@ mod unsaved_rule_tests {
     use crate::parameters::{ParameterId, ParameterOwner};
     use crate::plugin_source::PluginSource;
     use crate::{InstrumentKind, SlimphonicApp};
-    use eframe::egui;
     use std::sync::Arc;
 
     fn app() -> SlimphonicApp {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
         app.mark_saved();
         app
@@ -2494,7 +2489,7 @@ mod unsaved_rule_tests {
                 .expect("save should succeed");
             assert!(!a.has_unsaved_work());
 
-            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut reopened = SlimphonicApp::for_test();
             reopened.open_project(dir.0.clone()).expect("opens");
             assert!(!reopened.has_unsaved_work());
         });
@@ -2599,10 +2594,9 @@ mod song_settings_tests {
     use crate::edit_history::GestureEdge;
     use crate::midi_sync::{MidiSync, MidiSyncSettings, SyncMode};
     use crate::SlimphonicApp;
-    use eframe::egui;
 
     fn app() -> SlimphonicApp {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
         app.mark_saved();
         app
@@ -2727,10 +2721,9 @@ mod name_lane_target_tests {
     use crate::parameters::{ParameterId, ParameterOwner};
     use crate::ui::automation_targets_ui::AutomationTargetsAction;
     use crate::SlimphonicApp;
-    use eframe::egui;
 
     fn app() -> SlimphonicApp {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         app.save.home = crate::app_state::ProjectHome::Saved(std::env::temp_dir());
         app.mark_saved();
         app
@@ -2906,7 +2899,6 @@ mod name_lane_target_tests {
 mod track_view_undo_tests {
     use super::TrackSnap;
     use crate::{InstrumentKind, SlimphonicApp};
-    use eframe::egui;
 
     /// Every field of a track's snapshot, named and none skipped: a new field
     /// fails to compile here until someone decides whether it belongs in the
@@ -2953,7 +2945,7 @@ mod track_view_undo_tests {
     /// (editor generation, hidden-since time, peak holds) as it was.
     #[test]
     fn track_view_state_is_neither_saved_nor_undone() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::for_test();
         let idx = app.add_track(InstrumentKind::Bus);
         app.push_app_undo();
         app.tracks[idx].name = "renamed".into();
