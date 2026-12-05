@@ -139,10 +139,7 @@ pub(crate) fn draw_meter_bridge(
             shared(if open { half } else { width }),
             |ui| stereo_pane::draw(ui, view),
         );
-        if open && !pane_is_open(ui, LOWER_ROW) {
-            // Stereo's heading was clicked this frame: leave its place empty until the next.
-            ui.allocate_space(egui::vec2(half, 0.0));
-        } else if open {
+        if open {
             let (_, _, loudness) = titled_pane_with(ui, "Loudness", shared(half), |ui| {
                 loudness_pane::draw(ui, view)
             });

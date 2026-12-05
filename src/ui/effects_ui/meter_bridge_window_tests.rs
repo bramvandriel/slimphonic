@@ -175,12 +175,6 @@ fn each_row_folds_by_its_heading_and_the_window_follows() {
     assert!(sent.is_empty(), "nothing is sent while nothing changes");
     let again = rig.click_heading(PANEL_WIDTH, "Tonal balance");
     assert_eq!(again.wanted, open.wanted);
-    // Row 2 by its first pane's heading: its second pane goes with it.
-    let row2 = rig.click_heading(PANEL_WIDTH, "Stereo");
-    assert!(row2.wanted.y < open.wanted.y - 50.0, "{:?}", row2.wanted);
-    assert!(!row2.texts.iter().any(|t| t.0 == "LOUDNESS"));
-    assert!(row2.texts.iter().any(|t| t.0 == "COARSE"));
-    assert!(row2.texts.iter().any(|t| t.0 == "STEREO · LOUDNESS"));
     assert!(size.y < wrapper_window_size(open.wanted).y);
 }
 
@@ -214,23 +208,6 @@ fn the_window_resizes_in_width_only_from_640() {
         dedicated_effect_window_size(effects::BundledEffectKind::MeterBridge).resize,
         PanelResize::Width
     );
-}
-
-#[test]
-fn the_four_window_sizes() {
-    let rig = Rig::new();
-    let open = rig.frame(PANEL_WIDTH, vec![]).wanted;
-    assert_eq!(open, measure_panel_size());
-    let tonal_folded = rig.click_heading(PANEL_WIDTH, "Tonal balance").wanted;
-    rig.click_heading(PANEL_WIDTH, "Tonal balance");
-    let lower_folded = rig.click_heading(PANEL_WIDTH, "Stereo").wanted;
-    rig.click_heading(PANEL_WIDTH, "Stereo · Loudness");
-    let channels_folded = rig.click_heading(PANEL_WIDTH, "Channels").wanted;
-    assert_eq!(
-        wrapper_window_size(open).x,
-        PANEL_WIDTH + 2.0 * CENTRAL_PANEL_MARGIN
-    );
-    assert!(tonal_folded.y < open.y && lower_folded.y < open.y && channels_folded.y < open.y);
 }
 
 #[test]

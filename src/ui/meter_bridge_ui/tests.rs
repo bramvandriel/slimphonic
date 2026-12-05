@@ -311,7 +311,14 @@ fn the_loudness_columns_spread_over_the_pane_and_short_term_heads_the_bars() {
     };
     let pill = smallest_around(rect("Reset").center());
     let pane = smallest_around(rect("LOUDNESS").min + egui::vec2(2.0, 2.0));
-    assert!((heading.center().x - pill.center().x).abs() < 1.0);
+    let bars: Vec<_> = fills
+        .iter()
+        .filter(|r| (r.width(), r.height()) == (16.0, 88.0))
+        .collect();
+    assert_eq!(bars.len(), 2, "{fills:?}");
+    let bars_centre =
+        (bars[0].left().min(bars[1].left()) + bars[0].right().max(bars[1].right())) / 2.0;
+    assert!((heading.center().x - bars_centre).abs() < 1.0);
     assert!((heading.center().y - song.center().y).abs() < 1.0);
     assert!(pane.right() - pill.right() < crate::ui::widgets::pane_horizontal_margins());
 }
