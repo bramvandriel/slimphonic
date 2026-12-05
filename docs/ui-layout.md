@@ -1381,7 +1381,7 @@ Imager's bar, moved there), dimmed while a side is silent.
 
 Tonal balance, Stereo and the Momentary and Short-term loudness keep moving while the transport is stopped (the Bridge's tap is fed whenever audio passes, and the panel repaints while audible frames arrive); the Integrated loudness, the range, the true peak and the lines built from them advance only while the transport plays. The Channels row keeps moving, it reads the track meters.
 
-Loudness and dynamics (`meter_bridge/dynamics.rs`, counted ALWAYS while the Bridge exists, panel open or not, so
+Loudness and dynamics (`meter_bridge/dynamics.rs`, counted whenever the transport plays, panel open or not, so
 the integrated figures cover what was played): two columns, song and reference (a dash for every reference figure
 while no reference is followed or picked), one decimal, the units Master's chart uses. **Momentary** LUFS: the last
 400 ms block; **Short-term** LUFS: the last 3 s (a dash before 3 s); **Integrated** LUFS: BS.1770 with both gates
@@ -1392,8 +1392,8 @@ LR4 low-pass on the mono mix) over the last 3 s, both from the same window (a si
 "reference is x.x LU louder / quieter (short-term)" and "(integrated)", "level with the song, 0.0 LU" inside half a
 tenth; nothing is changed by it (no level matching). Beside them two vertical bars (`widgets::level_bar`, -36 to 0
 LUFS) move with the short-term value, the integrated value a tick across each. "incomplete since Reset" appears when
-the tap dropped frames. The integrated value is recomputed once per counted second and the range every fifth, so a
-reading is at most that stale. A stop counts nothing toward the song (Momentary and Short-term still follow the audio; counting resumes with the first whole 400 ms block after a start), a seek or loop wrap continues, a
+the tap dropped frames while the transport played. The integrated value is recomputed once per counted second and the range every fifth, so a
+reading is at most that stale. A stop counts nothing toward the song (Momentary and Short-term still follow the audio). The transport is read once per GUI frame, and after a start the integrated reading resumes at the first whole 400 ms block (up to 300 ms of the song are not counted). A seek or loop wrap continues, a
 tap gap is skipped and flagged, a sample-rate change starts over.
 
 **One Reset** (the Reset pill in the Tonal balance pane and the one in the Loudness pane send the same action):

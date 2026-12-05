@@ -162,7 +162,7 @@ impl Dynamics {
         let sides = self
             .sides
             .get_or_insert_with(|| [Side::new(rate), Side::new(rate)]);
-        self.incomplete |= gap;
+        self.incomplete |= gap && counting;
         sides[0].feed(&frames.main_left, &frames.main_right, counting);
         sides[1].feed(&frames.second_left, &frames.second_right, counting);
     }

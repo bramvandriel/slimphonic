@@ -276,30 +276,43 @@ fn integrated_max_short_term_and_range_match_the_list_form_within_their_bins() {
 
 #[test]
 fn uncounted_audio_moves_the_windows_and_leaves_the_integrated_readings_as_if_never_fed() {
-    // Whole seconds, so the switches fall on sub-block boundaries; the quiet stretches keep the
-    // first blocks a resume skips out of the comparison.
-    let part = |lufs| sequence(&[(1.0, lufs)]);
-    let (song, quiet, loud) = (sequence(&[(4.0, -23.0)]), part(-120.0), part(-10.0));
+    // The switches fall in the middle of a 100 ms sub-block (4.05 s off, 5.55 s on), and the
+    // uncounted stretch is loud, so a leak into a counted block, window or peak shows. A
+    // sub-block is counted only when counting was on at its open and its close, so the meter
+    // drops the two straddling sub-blocks; the reference gets the same audio and switches at the
+    // whole sub-block boundaries around them (4.0 s, 5.6 s), so the equality is exact.
+    let frames = |seconds: f64| (seconds * RATE as f64).round() as usize * 2;
+    let stream = sequence(&[(4.05, -23.0), (1.5, -10.0), (5.0, -18.0)]);
     let mut meter = LoudnessMeter::new(RATE, 2);
     let mut reference = LoudnessMeter::new(RATE, 2);
-    for chunk in [&song, &quiet] {
-        meter.push_interleaved(chunk);
-        reference.push_interleaved(chunk);
-    }
-    meter.set_counting(false);
-    meter.push_interleaved(&loud);
-    assert!(
-        (meter.momentary_lufs().unwrap() + 10.0).abs() < 0.1,
-        "the window moved"
-    );
-    meter.set_counting(true);
-    for chunk in [&quiet, &song] {
-        meter.push_interleaved(chunk);
-    }
-    for chunk in [&quiet, &quiet, &song] {
-        reference.push_interleaved(chunk);
+    let mut fed = 0;
+    for (to, meter_counts, reference_counts) in [
+        (4.0, true, false),
+        (4.05, false, false),
+        (5.55, true, false),
+        (5.6, true, true),
+        (10.55, true, true),
+    ] {
+        let end = frames(to);
+        meter.push_interleaved(&stream[fed..end]);
+        reference.push_interleaved(&stream[fed..end]);
+        fed = end;
+        if to == 5.55 {
+            assert!(
+                (meter.momentary_lufs().unwrap() + 10.0).abs() < 0.1,
+                "the window moved"
+            );
+        }
+        meter.set_counting(meter_counts);
+        reference.set_counting(reference_counts);
     }
     assert_eq!(meter.integrated_lufs(), reference.integrated_lufs());
-    assert_eq!(meter.true_peak(), reference.true_peak());
+    assert_eq!(meter.loudness_range(), reference.loudness_range());
     assert_eq!(meter.max_short_term_lufs(), reference.max_short_term_lufs());
+    assert_eq!(
+        meter.loudest_window_frame(),
+        reference.loudest_window_frame()
+    );
+    assert_eq!(meter.true_peak(), reference.true_peak());
+    assert_eq!(meter.sample_peak(), reference.sample_peak());
 }

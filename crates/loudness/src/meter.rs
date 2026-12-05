@@ -58,8 +58,11 @@ pub struct LoudnessMeter {
     counting: bool,
     /// The first input frame whose peak readings count.
     peaks_count_from: u64,
-    /// Sub-blocks closed in a row while counting: a 400 ms block or 3 s window is only taken
-    /// whole, so audio fed uncounted never leaks into a counted block.
+    /// Whether counting was on when the open sub-block started: a sub-block a switch cuts in
+    /// two is not counted.
+    counting_at_open: bool,
+    /// Counted sub-blocks closed in a row: a 400 ms block or 3 s window is only taken whole, so
+    /// audio fed uncounted never leaks into a counted block.
     counted_run: u64,
 }
 
@@ -83,13 +86,15 @@ impl LoudnessMeter {
             loudest: None,
             counting: true,
             peaks_count_from: 0,
+            counting_at_open: true,
             counted_run: 0,
         }
     }
 
     /// Switches whether the frames fed from now on are counted (the default) or only slide the
-    /// momentary and short-term windows. A switch takes effect at the next closed 100 ms sub-block;
-    /// counting resumes with the first whole block after it.
+    /// momentary and short-term windows. A 100 ms sub-block counts only if counting was on
+    /// at its start and its end; the integrated readings resume with the first whole 400 ms block
+    /// of counted sub-blocks.
     pub fn set_counting(&mut self, counting: bool) {
         if counting && !self.counting {
             // The peak readings still carry the uncounted tail for the interpolator's delay.
@@ -98,6 +103,10 @@ impl LoudnessMeter {
             self.peaks_count_from = u64::MAX;
         }
         self.counting = counting;
+        if self.sub_blocks.at_boundary() {
+            // A switch between two sub-blocks cuts none.
+            self.counting_at_open = counting;
+        }
     }
 
     /// Feeds interleaved frames.
@@ -107,11 +116,10 @@ impl LoudnessMeter {
             for (peak, &s) in self.peaks.iter_mut().zip(frame) {
                 let reading = peak.push(s);
                 self.recent_true_peak = self.recent_true_peak.max(reading);
-                if self.frames < self.peaks_count_from {
-                    continue;
+                if self.counting {
+                    self.sample_peak = self.sample_peak.max(s.abs());
                 }
-                self.sample_peak = self.sample_peak.max(s.abs());
-                if reading > self.true_peak {
+                if self.frames >= self.peaks_count_from && reading > self.true_peak {
                     self.true_peak = reading;
                     // The reading belongs to the sample fed `GROUP_DELAY_FRAMES` ago.
                     self.true_peak_frame = Some(self.frames.saturating_sub(GROUP_DELAY));
@@ -129,7 +137,9 @@ impl LoudnessMeter {
         self.recent.rotate_left(1);
         self.recent[WINDOW - 1] = sub_block;
         self.sub_blocks_done += 1;
-        if !self.counting {
+        let counted = self.counting_at_open && self.counting;
+        self.counting_at_open = self.counting;
+        if !counted {
             self.counted_run = 0;
             return;
         }

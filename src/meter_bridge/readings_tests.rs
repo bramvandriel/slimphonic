@@ -228,10 +228,14 @@ fn a_stopped_transport_moves_the_live_readings_and_leaves_the_songs_alone() {
     let live = sine(1000.0, 0.5, 4.0);
     readings.frames.main_left = live.clone();
     readings.frames.main_right = live;
-    readings.frames.newest_stamp += readings.frames.main_left.len() as u64;
+    // Three seconds more than it returns went missing while stopped: still no gap.
+    readings.frames.newest_stamp += 3 * u64::from(RATE) + readings.frames.main_left.len() as u64;
     readings.fold(RATE, RATE, false);
     let stopped = readings.dynamics.readings();
-    assert!(!stopped.incomplete, "a stop is no gap");
+    assert!(
+        !stopped.incomplete,
+        "a loss while stopped is none of the song's"
+    );
     assert_eq!(readings.dynamics.counted(), counted);
     let song_side = stopped.song;
     assert_ne!(song_side.momentary, played.momentary);

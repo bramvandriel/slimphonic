@@ -57,6 +57,11 @@ impl SubBlocks {
         Some(mean_square)
     }
 
+    /// Whether no frame of the next sub-block has arrived yet.
+    pub fn at_boundary(&self) -> bool {
+        self.filled == 0
+    }
+
     /// Forgets everything, filters included; allocates nothing.
     pub fn reset(&mut self) {
         self.weighting.iter_mut().for_each(KWeighting::reset);
