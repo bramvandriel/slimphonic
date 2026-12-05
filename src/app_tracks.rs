@@ -845,7 +845,7 @@ impl SlimphonicApp {
     }
 
     /// Every effect slot, on any track's chains or Master's.
-    fn all_effect_slots(&self) -> Vec<Arc<crate::effects::EffectSlot>> {
+    pub(crate) fn all_effect_slots(&self) -> Vec<Arc<crate::effects::EffectSlot>> {
         let mut slots: Vec<_> = self
             .tracks
             .iter()
@@ -1323,7 +1323,7 @@ impl SlimphonicApp {
     /// (`instantiate_effect`): the new slot and whether that state was
     /// refused, or `None` if the chain is full or the plugin failed to load
     /// (both a status message).
-    fn load_effect(
+    pub(crate) fn load_effect(
         &mut self,
         chain: &effects::EffectChain,
         source: &PluginSource,
@@ -1469,6 +1469,7 @@ impl SlimphonicApp {
             bypassed: old.is_bypassed(),
             sidechain_source: old.chosen(effects::SlotInput::Sidechain),
             midi_source: old.chosen(effects::SlotInput::Midi),
+            follows: old.follows_reference(),
             params: saved.params,
             state: saved.state,
             missing: None,
@@ -1623,6 +1624,7 @@ impl SlimphonicApp {
         slot.follow_sidechain(false);
         slot.set_source(effects::SlotInput::Sidechain, restored.sidechain_source);
         slot.set_source(effects::SlotInput::Midi, restored.midi_source);
+        slot.set_follows_reference(restored.follows);
         Ok(slot)
     }
 
@@ -1667,6 +1669,7 @@ impl SlimphonicApp {
         slot.set_bypassed(restored.bypassed);
         slot.set_source(effects::SlotInput::Sidechain, restored.sidechain_source);
         slot.set_source(effects::SlotInput::Midi, restored.midi_source);
+        slot.set_follows_reference(restored.follows);
     }
 
     /// A pass-through slot standing in for `plugin`.

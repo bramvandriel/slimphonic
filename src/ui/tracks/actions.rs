@@ -463,7 +463,7 @@ impl SlimphonicApp {
                     self.add_track(InstrumentKind::Recording);
                 }
                 PickedInstrument::Reference => {
-                    self.add_track(InstrumentKind::Reference);
+                    self.add_reference_track();
                 }
                 PickedInstrument::EmptyInstrument => {
                     self.add_empty_instrument_track();
@@ -1270,9 +1270,7 @@ impl SlimphonicApp {
                 (NewTrackDrop::SamplesTrackWithClip, DragPayload::Wav(_)) => {
                     app.add_track(InstrumentKind::Sample)
                 }
-                (NewTrackDrop::ReferenceWithClip, DragPayload::Wav(_)) => {
-                    app.add_track(InstrumentKind::Reference)
-                }
+                (NewTrackDrop::ReferenceWithClip, DragPayload::Wav(_)) => app.add_reference_track(),
                 (
                     NewTrackDrop::EmptyInstrumentWithClip,
                     DragPayload::MidiFromLibrary(_)
@@ -1368,6 +1366,36 @@ pub(super) mod drop_below_tracks_tests {
             assert_eq!(track.sample_instances[0].start_beat, expected);
             undo_removes_it(&mut app, idx);
         }
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_file_drop_on_the_drop_line_equals_the_menu() {
+        use crate::app_meter_bridge_tests::{bridges, master_slots};
+        let path = temp_wav("drop_line_reference", 44100, 4410);
+        let (mut dropped, _driver) = crate::app_ab_tests::app_with_engine();
+        let idx = drop_as_one_step(
+            &mut dropped,
+            NewTrackDrop::ReferenceWithClip,
+            DragPayload::Wav(path.clone()),
+            0.0,
+            false,
+        );
+        assert_eq!(dropped.tracks[idx].kind, TrackKind::Reference);
+        assert_eq!(dropped.tracks[idx].sample_instances.len(), 1, "its clip");
+        let (mut menu, _driver) = crate::app_ab_tests::app_with_engine();
+        menu.add_reference_track();
+        let (from_drop, from_menu) = (bridges(&dropped), bridges(&menu));
+        assert_eq!((from_drop.len(), from_menu.len()), (1, 1), "the Bridge too");
+        assert_eq!(
+            from_drop[0].follows_reference(),
+            from_menu[0].follows_reference()
+        );
+        undo_removes_it(&mut dropped, idx);
+        assert!(
+            master_slots(&dropped).is_empty(),
+            "one step takes both away"
+        );
         std::fs::remove_file(&path).ok();
     }
 

@@ -20,7 +20,8 @@ fn every_bundled_effect_panel_states_its_resize_fact() {
             | K::Chorus
             | K::StereoImager
             | K::Wummsgeber
-            | K::Zuiver => Fixed,
+            | K::Zuiver
+            | K::MeterBridge => Fixed,
         };
         assert_eq!(
             dedicated_effect_window_size(kind).resize,

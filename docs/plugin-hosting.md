@@ -257,6 +257,22 @@ whether there can be any, and a slot without one passes its input through.
   over the wire, `D` late with the audio ("Sandbox", "Notes out", below).
 - **LADSPA:** no notes.
 
+## Slim Meter Bridge (a bundled kind with a pair tap)
+
+`BundledEffectKind::MeterBridge`, found by plugin id (`com.slimphonic.meter_bridge`), panel
+`ui/meter_bridge_ui.rs` in the ordinary wrapper window. The plugin passes its main input through and
+has a second stereo input, "Compare with", declared as a sidechain port, so the existing sidechain
+picker appears on its wrapper bar. Its slot gets a `TapLayout::StereoPair` tap (lanes: main L/R,
+second L/R; `docs/audio-engine.md`, "The pair tap"), read by `SpectrumTap::read_pair_since(cursor,
+&mut PairSlice)`, which fills reused vectors with the frames after a stamp and puts the stamp to
+ask from next in `newest_stamp`; the per-frame drain is `MeterBridge::drain` (`meter_bridge.rs`),
+called from `settle_meter_bridges`. `EffectSlot::bridge` exists for this kind only: the saved Follow
+flag, the followed reference (runtime) and the readings. The picker for such a slot reads "Follow:
+<name>" or "Follow"; picking a row fixes it, a right-click returns to Follow (one `EffectStep::
+BridgePick`, which undoes the pick and the flag together). The routing resolves
+`EffectSlot::sidechain_pick`, the followed track while following, else the saved pick, so the engine
+sees an ordinary sidechain pick.
+
 ## Restarts
 
 - **`PluginHost` (`plugin_host.rs`) is the GUI-side host an effect slot and an

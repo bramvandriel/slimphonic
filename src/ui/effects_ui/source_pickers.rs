@@ -32,8 +32,19 @@ pub(super) fn draw_slot_source_picker(
         .find(|(id, k, _)| *id == slot.id && *k == kind)
         .map(|(_, _, why)| why.as_str());
     let current = slot.chosen(kind);
-    let options = slot_source_options(picks, owner, kind, current);
-    let mut selection = sidechain_selection(picks, &options, current);
+    // A Meter Bridge's sidechain follows the A/B reference unless the user fixed one.
+    let bridge = slot
+        .bridge
+        .as_ref()
+        .filter(|_| kind == SlotInput::Sidechain);
+    let following = bridge.is_some_and(|b| b.follows());
+    let shown = if following {
+        bridge.and_then(|b| b.followed())
+    } else {
+        current
+    };
+    let options = slot_source_options(picks, owner, kind, shown);
+    let mut selection = sidechain_selection(picks, &options, shown);
     if let (SlotInput::Midi, SidechainSelection::NotRouted(_)) = (kind, &selection) {
         selection = SidechainSelection::None;
     }
@@ -51,6 +62,12 @@ pub(super) fn draw_slot_source_picker(
     let not_routed_text =
         |t: &SidechainPick| egui::RichText::new(format!("{} (not routed)", t.name)).color(warn);
     let (selected_text, selected_color) = match selection {
+        _ if following => match &selection {
+            SidechainSelection::Routed(t) | SidechainSelection::NotRouted(t) => {
+                (format!("Follow: {}", t.name), t.color)
+            }
+            SidechainSelection::None => ("Follow".to_string(), None),
+        },
         _ if unresolved.is_some() => {
             let why = unresolved.unwrap_or_default();
             let name = current.and_then(|id| picks.iter().find(|t| t.id == id));
@@ -84,10 +101,10 @@ pub(super) fn draw_slot_source_picker(
     let items: Vec<PickerItem> = rows
         .iter()
         .map(|row| match row {
-            SidechainRow::None => PickerItem::new("None", current.is_none()),
+            SidechainRow::None => PickerItem::new("None", !following && current.is_none()),
             SidechainRow::OwnTrack => PickerItem::new(THIS_TRACK, current == own),
             SidechainRow::Routed(t) | SidechainRow::New(t) => {
-                PickerItem::new(pick_text(t), current == Some(t.id))
+                PickerItem::new(pick_text(t), !following && current == Some(t.id))
             }
             SidechainRow::NotRouted(t) => PickerItem::new(not_routed_text(t), true).inert(),
             SidechainRow::NoneYet => PickerItem::new(
@@ -110,21 +127,41 @@ pub(super) fn draw_slot_source_picker(
         &items,
     );
     let mut new_source = None;
+    // One step for the pick and the flag together, so an undo brings back both.
+    let step = |steps: &mut Vec<EffectStep>| {
+        steps.push(match bridge {
+            Some(_) => EffectStep::BridgePick(slot.id, current, following),
+            None => EffectStep::Source(slot.id, kind, current),
+        });
+        if let Some(bridge) = bridge {
+            bridge.set_follows(false);
+        }
+    };
     match picked.and_then(|i| rows.get(i)) {
         Some(SidechainRow::None) => {
-            steps.push(EffectStep::Source(slot.id, kind, current));
+            step(steps);
             slot.set_source(kind, None)
         }
         Some(SidechainRow::Routed(t)) => {
-            steps.push(EffectStep::Source(slot.id, kind, current));
+            step(steps);
             slot.set_source(kind, Some(t.id))
         }
         Some(SidechainRow::OwnTrack) => {
-            steps.push(EffectStep::Source(slot.id, kind, current));
+            step(steps);
             slot.set_source(kind, own)
         }
-        Some(SidechainRow::New(t)) => new_source = Some(t.id),
+        Some(SidechainRow::New(t)) => {
+            if let Some(bridge) = bridge {
+                bridge.set_follows(false);
+            }
+            new_source = Some(t.id)
+        }
         _ => {}
+    }
+    if let Some(bridge) = bridge.filter(|_| !following && combo.secondary_clicked()) {
+        steps.push(EffectStep::BridgePick(slot.id, current, false));
+        bridge.set_follows(true);
+        slot.set_source(kind, None);
     }
     #[cfg(test)]
     {
@@ -155,6 +192,9 @@ pub(super) fn draw_slot_source_picker(
               into this one send theirs, in step with its audio. A track under \"New MIDI \
               input\" gets a silent (0 %) route into this one when picked; erasing the \
               cable keeps the choice, not in effect until the cable is back."
+            .to_string(),
+        _ if bridge.is_some() => "Follow compares with the reference last selected or \
+              listened to. Pick a reference to fix it; right-click here to follow again."
             .to_string(),
         (_, SidechainSelection::NotRouted(t)) => format!(
             "{} still feeds this sidechain but is no longer routed into this \

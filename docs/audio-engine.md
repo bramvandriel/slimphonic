@@ -521,6 +521,19 @@ reference block re-arms the line (`filled` back to 0) so its zeros are never hea
 the fade-out against that one block is a one-block step. A block wider than the buffer's capacity
 (`MAX_BLOCK_FRAMES * MAX_GRAPH_CHANNELS` samples) leaves the song at once and never allocates.
 
+**The pair tap** (`TapLayout::StereoPair`, `effects.rs`): the Slim Meter Bridge's slot carries a
+`SpectrumTap` of four lanes per frame, main L/R and second L/R. `EffectChain::process_with_notes`
+captures the main input before the slot runs, the slot's second input after `align_sidechain`
+(exactly what the plugin's "Compare with" port receives, so both are sample-aligned at the Bridge;
+zeros without a pick) and hands the block over in `push_post`, in the same `walk_slots` visit as
+every tap. It is NOT fed while rendering (`ChainTaps::rendering`, the flag the A/B stage reads):
+an Export or Freeze through a Bridge copies and pushes nothing. A song without a Bridge has no tap
+and pays nothing; with one, a block costs three `try_lock`ed copies into the preallocated scratch
+and one push of the four lanes to the transfer ring (no allocation; a missed lock skips that
+block's frames, a full ring refuses and counts them). The GUI drains it every frame while the slot
+exists, window open or not (`app_meter_bridge.rs`), so the ring never fills; the GUI-side history
+holds `SPECTRUM_RING_CAPACITY` frames (about 2.7 s at 48 kHz).
+
 ## A bypassed effect keeps its latency
 
 An audio chain's latency sums (`total_latency_samples`, `latency_before_slot`, `sidechain_wait`) count every slot, bypassed

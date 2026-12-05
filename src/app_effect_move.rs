@@ -211,6 +211,7 @@ impl SlimphonicApp {
             bypassed: original.is_bypassed(),
             sidechain_source: None,
             midi_source: None,
+            follows: original.follows_reference(),
             params: saved.params,
             state: saved.state,
             missing: original.missing.as_deref().cloned().map(Arc::new),

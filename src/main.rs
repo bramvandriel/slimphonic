@@ -41,6 +41,9 @@ mod app_link_sync;
 #[cfg(test)]
 mod app_link_sync_tests;
 mod app_log;
+mod app_meter_bridge;
+#[cfg(test)]
+mod app_meter_bridge_tests;
 mod app_midi;
 mod app_midi_links;
 mod app_midi_record;
@@ -111,6 +114,7 @@ mod lock;
 #[cfg(test)]
 mod lock_discipline_tests;
 mod loop_range;
+mod meter_bridge;
 mod metering;
 mod midi;
 mod midi_clip;
@@ -605,6 +609,7 @@ const BUNDLED_SATURATION_ID: &str = plugin_library::bundled_id("slimphonic_satur
 const BUNDLED_TRANSIENT_SHAPER_ID: &str = plugin_library::bundled_id("slimphonic_transient_shaper");
 const BUNDLED_CHORUS_ID: &str = plugin_library::bundled_id("slimphonic_chorus");
 const BUNDLED_STEREO_IMAGER_ID: &str = plugin_library::bundled_id("slimphonic_stereo_imager");
+const BUNDLED_METER_BRIDGE_ID: &str = plugin_library::bundled_id("slimphonic_meter_bridge");
 const BUNDLED_ZUIVER_ID: &str = plugin_library::bundled_id("slimphonic_zuiver");
 /// A MIDI effect: on a track's MIDI effects chain, notes in and notes out.
 const BUNDLED_ARPEGGIATORE_ID: &str = plugin_library::bundled_id("slimphonic_arpeggiatore");
@@ -1894,6 +1899,7 @@ impl SlimphonicApp {
     /// frame, before any pane draws.
     fn refresh_track_layout(&mut self) {
         self.settle_ab();
+        self.settle_meter_bridges();
         self.tracks_view.track_layout =
             track_layout::compute(&self.tracks, &self.tracks_view.track_layout_config);
     }

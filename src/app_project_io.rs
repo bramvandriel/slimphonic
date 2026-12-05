@@ -260,6 +260,9 @@ fn adopt_picks(slot: &effects::EffectSlot, data: &project::EffectSlotData) {
     if let Some(source) = data.midi_source_track_id {
         slot.set_source(SlotInput::Midi, Some(source));
     }
+    if let (Some(bridge), Some(follows)) = (&slot.bridge, data.follows_reference) {
+        bridge.set_follows(follows);
+    }
 }
 
 /// Refuses a project file holding an id above `MAX_SAVED_ID` (in any key named `id` or
@@ -1065,6 +1068,7 @@ impl SlimphonicApp {
         self.count_in = Default::default();
         self.tracks_view.follow = Default::default();
         self.tracks_view.follow_animation = None;
+        self.reset_ab();
         self.song_loop = crate::loop_range::SongLoop::default();
         self.reset_transport_for_project();
         self.master_volume = DEFAULT_VOLUME;
@@ -1214,6 +1218,7 @@ impl SlimphonicApp {
         };
         self.tracks_view.follow = crate::app_follow::FollowMode::from_key(&project_file.follow);
         self.tracks_view.follow_animation = None;
+        self.reset_ab();
         self.song_loop = crate::loop_range::SongLoop {
             range: loop_range_from_data(project_file.loop_range, &mut warnings),
             ..Default::default()
@@ -2861,6 +2866,7 @@ impl SlimphonicApp {
                         bypassed: slot.is_bypassed(),
                         sidechain_source_track_id: slot.chosen(SlotInput::Sidechain),
                         midi_source_track_id: slot.chosen(SlotInput::Midi),
+                        follows_reference: slot.bridge.as_ref().map(|b| b.follows()),
                     })
                     .collect()
             };

@@ -130,10 +130,12 @@ pub enum BundledEffectKind {
     Arpeggiatore,
     /// Pitch correction (Zuiver pitch-correct): a note input, no analyzer.
     Zuiver,
+    /// Slim Meter Bridge: the song against a reference, measured on the GUI side.
+    MeterBridge,
 }
 
 impl BundledEffectKind {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::ParametricEq,
         Self::Delay,
         Self::Reverb,
@@ -147,6 +149,7 @@ impl BundledEffectKind {
         Self::StereoImager,
         Self::Arpeggiatore,
         Self::Zuiver,
+        Self::MeterBridge,
     ];
 
     pub fn plugin_id(self) -> &'static str {
@@ -164,6 +167,7 @@ impl BundledEffectKind {
             Self::StereoImager => crate::BUNDLED_STEREO_IMAGER_ID,
             Self::Arpeggiatore => crate::BUNDLED_ARPEGGIATORE_ID,
             Self::Zuiver => crate::BUNDLED_ZUIVER_ID,
+            Self::MeterBridge => crate::BUNDLED_METER_BRIDGE_ID,
         }
     }
 
@@ -179,6 +183,7 @@ impl BundledEffectKind {
         match self {
             Self::ParametricEq | Self::Limiter | Self::StereoImager => Some(TapLayout::Stereo),
             Self::Wummsgeber => Some(TapLayout::Sidechain),
+            Self::MeterBridge => Some(TapLayout::StereoPair),
             Self::Gate | Self::Compressor | Self::Saturation | Self::TransientShaper => {
                 Some(TapLayout::Mono)
             }
@@ -925,6 +930,8 @@ pub struct EffectSlot {
     /// pass-through (`NoopEffect`, no controls, latency 0) that keeps the
     /// plugin's identity and saved state for the next save and undo.
     pub missing: Option<Arc<crate::missing_plugin::MissingPlugin>>,
+    /// Only a Slim Meter Bridge has one: whether it follows a reference, and its readings.
+    pub bridge: Option<crate::meter_bridge::MeterBridge>,
 }
 
 /// An id no slot has: for a copy built through `rebuild_effect_slot`.
@@ -992,6 +999,8 @@ impl EffectSlot {
         let line = (find_own_bypass(&controls) == NO_OWN_BYPASS)
             .then(|| LatencyLine::for_latency(latency))
             .flatten();
+        let bridge = (source.bundled_kind() == Some(BundledEffectKind::MeterBridge))
+            .then(crate::meter_bridge::MeterBridge::new);
         Arc::new(Self {
             id: fresh_effect_id(),
             display_name,
@@ -1025,6 +1034,7 @@ impl EffectSlot {
             in_midi_chain: AtomicBool::new(false),
             sidechain_delay: Mutex::new(None),
             missing: None,
+            bridge,
         })
     }
 
@@ -1349,6 +1359,27 @@ impl EffectSlot {
         self.sidechain.get()
     }
 
+    /// The sidechain pick the routing resolves: a following Bridge's followed reference,
+    /// else the user's choice.
+    pub fn sidechain_pick(&self) -> Option<u64> {
+        match &self.bridge {
+            Some(bridge) if bridge.follows() => bridge.followed(),
+            _ => self.chosen(SlotInput::Sidechain),
+        }
+    }
+
+    /// A Bridge's saved flag (`None` on any other slot).
+    pub fn follows_reference(&self) -> Option<bool> {
+        self.bridge.as_ref().map(|b| b.follows())
+    }
+
+    /// Sets a Bridge's flag; the saved form, an undo or a copy of a slot hands it back here.
+    pub fn set_follows_reference(&self, follows: Option<bool>) {
+        if let (Some(bridge), Some(follows)) = (&self.bridge, follows) {
+            bridge.set_follows(follows);
+        }
+    }
+
     /// The source of the input `kind`.
     pub fn input(&self, kind: SlotInput) -> &SlotSource {
         match kind {
@@ -1487,6 +1518,10 @@ pub enum TapLayout {
     Sidechain,
     /// pre L, pre R, post L, post R.
     Stereo,
+    /// main L, main R, second L, second R: the slot's main input and the aligned second input
+    /// it was handed (the Meter Bridge's "Compare with"). A pass-through's post is its main
+    /// input, so `post` reads the main lanes again. Not fed while rendering offline.
+    StereoPair,
 }
 
 /// The lanes one signal of a tap occupies: a single lane or a left and right pair.
@@ -1502,13 +1537,19 @@ impl TapLayout {
         match self {
             Self::Mono => 2,
             Self::Sidechain => 3,
-            Self::Stereo => 4,
+            Self::Stereo | Self::StereoPair => 4,
         }
+    }
+
+    /// Whether blocks rendered offline (Export, Freeze) reach the tap. A pair tap measures
+    /// the live song for the panel and costs the render nothing.
+    fn feeds_while_rendering(self) -> bool {
+        self != Self::StereoPair
     }
 
     /// The lanes the input is captured into: one (a downmix) or a left and right pair.
     fn pre(self) -> Signal {
-        if self == Self::Stereo {
+        if matches!(self, Self::Stereo | Self::StereoPair) {
             Signal::Pair(0, 1)
         } else {
             Signal::One(0)
@@ -1516,7 +1557,9 @@ impl TapLayout {
     }
 
     fn post(self) -> Signal {
-        if self == Self::Stereo {
+        if self == Self::StereoPair {
+            Signal::Pair(0, 1)
+        } else if self == Self::Stereo {
             Signal::Pair(2, 3)
         } else {
             Signal::One(1)
@@ -1525,6 +1568,15 @@ impl TapLayout {
 
     fn sidechain(self) -> Option<usize> {
         (self == Self::Sidechain).then_some(2)
+    }
+
+    /// Where the slot's second input goes: the sidechain lane, or the second pair.
+    fn second(self) -> Option<Signal> {
+        match self {
+            Self::Sidechain => Some(Signal::One(2)),
+            Self::StereoPair => Some(Signal::Pair(2, 3)),
+            Self::Mono | Self::Stereo => None,
+        }
     }
 }
 
@@ -1699,6 +1751,19 @@ pub struct SpectrumSlice {
     pub newest_stamp: u64,
 }
 
+/// The newest frames of a `StereoPair` tap, one `Vec` per lane, reused from call to call
+/// (`SpectrumTap::read_pair_since`).
+#[derive(Default, Debug)]
+pub struct PairSlice {
+    pub main_left: Vec<f32>,
+    pub main_right: Vec<f32>,
+    /// The aligned second input: silence while the slot has no pick.
+    pub second_left: Vec<f32>,
+    pub second_right: Vec<f32>,
+    /// The tap's stamp of the last frame (`SpectrumSlice::newest_stamp`).
+    pub newest_stamp: u64,
+}
+
 /// A `Stereo` tap's post audio per channel, over the span of `SpectrumSlice::post`.
 #[derive(Default, Debug)]
 pub struct StereoPost {
@@ -1757,21 +1822,27 @@ impl SpectrumTap {
     /// Audio thread, before the slot processes a block of `frames`: the
     /// sidechain signal handed to it (interleaved like the main buffer),
     /// or `None` when none is connected this block, which zeroes the
-    /// lane. A no-op on any layout but `Sidechain`.
+    /// lane (or pair). A no-op on a layout with no second input.
     pub fn capture_sidechain(&self, sidechain: Option<&[f32]>, frames: usize, channels: usize) {
-        let Some(lane) = self.layout.sidechain() else {
+        let Some(second) = self.layout.second() else {
             return;
         };
         self.sidechain_connected
             .store(sidechain.is_some(), Ordering::Relaxed);
         match sidechain {
             Some(signal) => {
-                self.capture_lanes(Signal::One(lane), signal, channels);
+                self.capture_lanes(second, signal, channels);
             }
             None => {
                 if let Ok(mut scratch) = self.frames_scratch.try_lock_ignore_poison() {
                     for slot in scratch.chunks_exact_mut(self.layout.lanes()).take(frames) {
-                        slot[lane] = 0.0;
+                        match second {
+                            Signal::One(lane) => slot[lane] = 0.0,
+                            Signal::Pair(left, right) => {
+                                slot[left] = 0.0;
+                                slot[right] = 0.0;
+                            }
+                        }
                     }
                 }
             }
@@ -1873,6 +1944,31 @@ impl SpectrumTap {
             slice.stereo = Some(stereo);
         }
         slice
+    }
+
+    /// GUI: the frames of a `StereoPair` tap after stamp `since` (at most the history's
+    /// capacity, and only those that follow one another exactly), oldest first, into `out`;
+    /// `out.newest_stamp` is the stamp to ask from next. Empty on any other layout.
+    pub fn read_pair_since(&self, since: u64, out: &mut PairSlice) {
+        let mut history = self.history.lock_ignore_poison();
+        self.drain(&mut history);
+        out.newest_stamp = history.newest_stamp;
+        let wanted = if self.layout == TapLayout::StereoPair {
+            (history.newest_stamp.saturating_sub(since) as usize).min(history.contiguous)
+        } else {
+            0
+        };
+        let lanes = [
+            &mut out.main_left,
+            &mut out.main_right,
+            &mut out.second_left,
+            &mut out.second_right,
+        ];
+        for (lane, out) in lanes.into_iter().enumerate() {
+            out.clear();
+            out.resize(wanted, 0.0);
+            history.copy_signal(Signal::One(lane), out, wanted);
+        }
     }
 
     /// GUI: the latest pairs, oldest first, both channels over one and
@@ -2239,6 +2335,8 @@ pub struct ChainTaps<'a> {
     pub epoch: u64,
     /// A seek was applied at the start of this block.
     pub seeked: bool,
+    /// The block is rendered offline (Export, Freeze): a `StereoPair` tap is not fed.
+    pub rendering: bool,
 }
 
 /// One block as a chain's slots see it (`EffectChain::walk_slots`).
@@ -2679,6 +2777,7 @@ impl EffectChain {
                 bad_audio: &UNCOUNTED_DROPS,
                 epoch: 0,
                 seeked: false,
+                rendering: false,
             },
         )
     }
@@ -2740,7 +2839,11 @@ impl EffectChain {
                 }
                 return;
             }
-            if let Some(tap) = &slot.spectrum_tap {
+            let tap = slot
+                .spectrum_tap
+                .as_ref()
+                .filter(|t| t.layout.feeds_while_rendering() || !taps.rendering);
+            if let Some(tap) = tap {
                 tap.capture_pre(buffer, channels);
             }
             let processed = match visit {
@@ -2779,7 +2882,7 @@ impl EffectChain {
                         );
                     }
                     let sidechain = has_sidechain.then_some(sidechain_scratch.as_slice());
-                    if let Some(tap) = &slot.spectrum_tap {
+                    if let Some(tap) = tap {
                         tap.capture_sidechain(sidechain, buffer.len() / channels.max(1), channels);
                     }
                     run.timed(|processor| {
@@ -2793,7 +2896,7 @@ impl EffectChain {
                     true
                 }
                 SlotVisit::Missed(..) | SlotVisit::Skipped(..) => {
-                    if let Some(tap) = &slot.spectrum_tap {
+                    if let Some(tap) = tap {
                         tap.capture_sidechain(None, buffer.len() / channels.max(1), channels);
                     }
                     false
@@ -2802,7 +2905,7 @@ impl EffectChain {
             if let Some(line) = line {
                 line.finish(buffer, channels, sample_rate);
             }
-            if let Some(tap) = &slot.spectrum_tap {
+            if let Some(tap) = tap {
                 tap.push_post(buffer, channels);
                 // The phase the plugin just reported belongs to this
                 // block's last frame, which is the tap's newest.

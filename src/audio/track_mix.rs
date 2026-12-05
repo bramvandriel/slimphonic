@@ -1133,6 +1133,7 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
                 bad_audio: &dropouts.plugin_bad_audio,
                 epoch: reset_generation.wrapping_add(panic_generation),
                 seeked,
+                rendering,
             },
         );
         DropoutCounters::add(&dropouts.lost_effect_lock, missed);
@@ -1344,6 +1345,7 @@ pub(super) fn render_master(
             bad_audio: &dropouts.plugin_bad_audio,
             epoch: clock.reset_generation.wrapping_add(clock.panic_generation),
             seeked: clock.seeked,
+            rendering: clock.rendering,
         },
     );
     DropoutCounters::add(&dropouts.lost_effect_lock, missed);

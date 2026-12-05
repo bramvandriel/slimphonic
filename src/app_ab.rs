@@ -16,7 +16,20 @@ pub(crate) struct AbState {
     selected_seen: Option<u64>,
 }
 
+impl AbState {
+    /// The Reference most recently selected or listened to.
+    pub(crate) fn last(&self) -> Option<u64> {
+        self.last
+    }
+}
+
 impl SlimphonicApp {
+    /// A project was opened or started: the song plays, and no Reference counts as chosen yet.
+    pub(crate) fn reset_ab(&mut self) {
+        self.set_ab(None);
+        self.tracks_view.ab = AbState::default();
+    }
+
     fn is_reference(&self, id: u64) -> bool {
         self.tracks
             .iter()

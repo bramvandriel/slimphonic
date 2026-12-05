@@ -49,7 +49,7 @@ fn slot_view(slot: &EffectSlot, midi_chain: bool) -> SlotView {
     SlotView {
         id: slot.id,
         midi_chain,
-        sidechain: slot.chosen(SlotInput::Sidechain),
+        sidechain: slot.sidechain_pick(),
         midi: slot.chosen(SlotInput::Midi),
     }
 }

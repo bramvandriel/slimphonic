@@ -296,6 +296,7 @@ impl SlimphonicApp {
             bypassed: old.is_bypassed(),
             sidechain_source: old.chosen(SlotInput::Sidechain),
             midi_source: old.chosen(SlotInput::Midi),
+            follows: old.follows_reference(),
             params: missing.saved.params.clone(),
             state: missing.saved.state.clone(),
             missing: None,

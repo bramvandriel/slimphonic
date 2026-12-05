@@ -36,6 +36,7 @@ pub(crate) mod link_ui;
 pub(crate) mod links_ui;
 pub(crate) mod list_click;
 mod luthier_ui;
+mod meter_bridge_ui;
 mod missing_plugin_ui;
 mod mixer;
 mod piano_ui;

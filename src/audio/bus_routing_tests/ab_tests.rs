@@ -23,7 +23,7 @@ fn reference(id: u64, level: f32) -> Arc<TrackHandle> {
 }
 
 /// A playing harness over `tracks` whose Master chain delays by `latency` frames.
-fn playing(tracks: Vec<Arc<TrackHandle>>, latency: u32) -> MixHarness {
+pub(super) fn playing(tracks: Vec<Arc<TrackHandle>>, latency: u32) -> MixHarness {
     let harness = MixHarness::new(tracks);
     if latency > 0 {
         harness
@@ -211,7 +211,7 @@ fn the_meter_point_is_unchanged_by_ab() {
 }
 
 /// A clip that is silent but for one click, `at` frames in.
-fn click_track(id: u64, at: usize, level: f32) -> Arc<TrackHandle> {
+pub(super) fn click_track(id: u64, at: usize, level: f32) -> Arc<TrackHandle> {
     let frames = 2 * BEAT as usize;
     let mut samples = vec![0.0; frames * 2];
     samples[at * 2] = level;

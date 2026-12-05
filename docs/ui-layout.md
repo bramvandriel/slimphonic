@@ -1329,3 +1329,9 @@ view draws its grid with the timelines' own `timeline::paint_grid_line`.
   Zoomed in past it (under half a bucket per pixel; the pane zooms in to
   `TRACKS_MIN_VISIBLE_SECS`, 50 ms), a clip whose render is in `ClipAudio::cache` draws
   from that render's frames instead (`ClipFrames`, `waveform_overview::columns_from_frames`)
+
+## The Slim Meter Bridge's panel
+
+`ui/meter_bridge_ui.rs` (`BundledEffectKind::MeterBridge`): a read-only `MeterBridgeView` and a returned
+`MeterBridgeAction`; for now a shell of the song's and the reference's highest peak since Reset and a Reset
+pill. The sidechain picker on its wrapper bar reads "Follow: <name>" (right-click: back to Follow).

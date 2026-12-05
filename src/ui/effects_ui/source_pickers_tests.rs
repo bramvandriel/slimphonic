@@ -493,3 +493,162 @@ fn a_sidechain_pick_whose_track_has_not_arrived_reaches_the_picker_as_waiting() 
     );
     assert_eq!(reason(&picks, SlotInput::Midi), None);
 }
+
+/// A Slim Meter Bridge slot (the bundled id is what makes it one) and a Reference to pick.
+fn bridge_rig() -> (Arc<effects::EffectSlot>, SourcePicks) {
+    let source = crate::plugin_source::PluginSource::clap(
+        std::path::Path::new(""),
+        crate::BUNDLED_METER_BRIDGE_ID,
+    );
+    let slot = effects::EffectSlot::new(
+        "Slim Meter Bridge".to_string(),
+        source,
+        Vec::new(),
+        Box::new(effects::NoopEffect),
+        None,
+    );
+    let picks = SourcePicks {
+        tracks: vec![SidechainPick {
+            id: 7,
+            name: "Reference".to_string(),
+            color: None,
+            kind: TrackKind::Reference,
+            carries_audio: true,
+            routes_to: vec![RouteTarget::Master],
+        }],
+        ..Default::default()
+    };
+    (slot, picks)
+}
+
+fn bridge_frame(
+    ctx: &egui::Context,
+    slot: &Arc<effects::EffectSlot>,
+    picks: &SourcePicks,
+    events: Vec<egui::Event>,
+    steps: &mut Vec<crate::app_undo::EffectStep>,
+) -> egui::Rect {
+    let input = egui::RawInput {
+        events,
+        ..Default::default()
+    };
+    let _ = crate::headless_frame::run_frame(ctx, input, |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            draw_slot_source_picker(
+                ui,
+                slot,
+                RouteTarget::Master,
+                picks,
+                BarLayer::Plain,
+                SlotInput::Sidechain,
+                steps,
+            );
+        });
+    });
+    ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(SIDECHAIN_COMBO_PROBE_ID)))
+        .expect("the dropdown")
+}
+
+/// A press and a release of `button` at `pos`, a frame each.
+fn click_at(
+    ctx: &egui::Context,
+    slot: &Arc<effects::EffectSlot>,
+    picks: &SourcePicks,
+    pos: egui::Pos2,
+    button: egui::PointerButton,
+    steps: &mut Vec<crate::app_undo::EffectStep>,
+) {
+    for pressed in [true, false] {
+        let events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ];
+        bridge_frame(ctx, slot, picks, events, steps);
+    }
+}
+
+#[test]
+fn a_picked_reference_stays_and_a_right_click_returns_to_follow() {
+    use crate::app_undo::EffectStep;
+    let (slot, picks) = bridge_rig();
+    let bridge = slot.bridge.as_ref().expect("a Bridge");
+    bridge.set_followed(Some(7));
+    let ctx = crate::fonts::context();
+    let mut steps = Vec::new();
+    let combo = bridge_frame(&ctx, &slot, &picks, vec![], &mut steps);
+    assert!(bridge.follows(), "a new Bridge follows");
+
+    // Open the list and pick the Reference row.
+    click_at(
+        &ctx,
+        &slot,
+        &picks,
+        combo.center(),
+        egui::PointerButton::Primary,
+        &mut steps,
+    );
+    bridge_frame(&ctx, &slot, &picks, vec![], &mut steps);
+    let entries = ctx
+        .data(|d| {
+            d.get_temp::<Vec<(Option<u64>, egui::Rect)>>(egui::Id::new(SIDECHAIN_ENTRY_PROBE_ID))
+        })
+        .expect("the open list");
+    let row = entries
+        .iter()
+        .find(|(id, _)| *id == Some(7))
+        .expect("the reference")
+        .1;
+    click_at(
+        &ctx,
+        &slot,
+        &picks,
+        row.center(),
+        egui::PointerButton::Primary,
+        &mut steps,
+    );
+    assert!(!bridge.follows(), "a pick fixes it");
+    assert_eq!(slot.chosen(SlotInput::Sidechain), Some(7));
+    assert_eq!(steps, vec![EffectStep::BridgePick(slot.id, None, true)]);
+
+    // The followed track moves on; a fixed Bridge does not.
+    bridge.set_followed(Some(9));
+    assert_eq!(slot.sidechain_pick(), Some(7));
+
+    steps.clear();
+    let ctx = crate::fonts::context();
+    let combo = bridge_frame(&ctx, &slot, &picks, vec![], &mut steps);
+    click_at(
+        &ctx,
+        &slot,
+        &picks,
+        combo.center(),
+        egui::PointerButton::Secondary,
+        &mut steps,
+    );
+    assert!(bridge.follows(), "a right-click follows again");
+    assert_eq!(slot.chosen(SlotInput::Sidechain), None);
+    assert_eq!(slot.sidechain_pick(), Some(9));
+    assert_eq!(steps, vec![EffectStep::BridgePick(slot.id, Some(7), false)]);
+}
+
+#[test]
+fn undoing_a_pick_on_a_bridge_brings_back_follow() {
+    let (slot, _) = bridge_rig();
+    let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+    let idx = app.add_track_with_name("Track".into());
+    let handle = app.tracks[idx].track.clone();
+    handle.effects.edit(|slots| slots.push(slot.clone()));
+    // A pick that fixes it, already made: the step holds the flag and source it had.
+    slot.bridge.as_ref().unwrap().set_follows(false);
+    slot.set_source(SlotInput::Sidechain, Some(7));
+    app.push_effect_step(crate::app_undo::EffectStep::BridgePick(slot.id, None, true));
+    app.undo();
+    let back = handle.effects.snapshot()[0].clone();
+    assert_eq!(back.follows_reference(), Some(true));
+    assert_eq!(back.chosen(SlotInput::Sidechain), None);
+}

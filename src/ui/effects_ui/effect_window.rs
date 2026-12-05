@@ -33,6 +33,7 @@ pub(super) fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> 
         K::StereoImager => (super::super::stereo_imager_ui::measure_panel_size(), Fixed),
         K::Arpeggiatore => (super::super::arpeggiatore_ui::measure_panel_size(), Width),
         K::Zuiver => (super::super::zuiver_ui::measure_panel_size(), Fixed),
+        K::MeterBridge => (super::super::meter_bridge_ui::measure_panel_size(), Fixed),
     };
     PanelWindow {
         size: wrapper_window_size(content).into(),
@@ -341,6 +342,9 @@ pub(super) fn draw_effect_editor_window(
                                 }
                                 K::Arpeggiatore => {
                                     super::super::arpeggiatore_ui::draw_panel(ui, slot);
+                                }
+                                K::MeterBridge => {
+                                    super::super::meter_bridge_ui::draw_panel(ui, slot);
                                 }
                                 K::Zuiver => {
                                     super::super::zuiver_ui::draw_panel(

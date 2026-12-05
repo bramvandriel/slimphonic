@@ -220,6 +220,9 @@ pub(crate) enum EffectStep {
     Bypass(u64, bool),
     /// A slot's sidechain or MIDI source: slot id, which, and the source it had.
     Source(u64, crate::effects::SlotInput, Option<u64>),
+    /// A Meter Bridge's pick changed with its follow flag: slot id, the sidechain source and
+    /// the flag it had.
+    BridgePick(u64, Option<u64>, bool),
 }
 
 struct TrackSnap {
@@ -293,6 +296,8 @@ struct EffectSnap {
     bypassed: bool,
     sidechain_source: Option<u64>,
     midi_source: Option<u64>,
+    /// A Meter Bridge's follow flag (`EffectSlot::follows_reference`).
+    follows: Option<bool>,
     /// The placeholder this slot was at the checkpoint (kept as it was, so
     /// undoing a Retry, Locate or Replace brings it back unchanged).
     missing: Option<Arc<crate::missing_plugin::MissingPlugin>>,
@@ -319,6 +324,7 @@ pub(crate) struct RestoredEffect {
     pub bypassed: bool,
     pub sidechain_source: Option<u64>,
     pub midi_source: Option<u64>,
+    pub follows: Option<bool>,
     pub params: Vec<(String, f32)>,
     pub state: Option<SavedPluginState>,
     /// Set for a slot that was a placeholder: it comes back as that one.
@@ -334,6 +340,7 @@ impl EffectSnap {
             bypassed: slot.is_bypassed(),
             sidechain_source: slot.chosen(crate::effects::SlotInput::Sidechain),
             midi_source: slot.chosen(crate::effects::SlotInput::Midi),
+            follows: slot.follows_reference(),
             missing: slot.missing.clone(),
             removed: None,
         }
@@ -351,6 +358,7 @@ impl EffectSnap {
             bypassed: self.bypassed,
             sidechain_source: self.sidechain_source,
             midi_source: self.midi_source,
+            follows: self.follows,
             params,
             state,
             missing: self.missing,
@@ -730,6 +738,12 @@ impl SlimphonicApp {
                     }
                 }
             }
+            EffectStep::BridgePick(slot, source, follows) => {
+                if let Some(entry) = snap.effect_entry_mut(slot) {
+                    entry.sidechain_source = source;
+                    entry.follows = Some(follows);
+                }
+            }
         }
         self.push_app_undo_snapshot(snap);
     }
@@ -922,6 +936,7 @@ impl SlimphonicApp {
                     }
                     slot.set_source(crate::effects::SlotInput::Sidechain, entry.sidechain_source);
                     slot.set_source(crate::effects::SlotInput::Midi, entry.midi_source);
+                    slot.set_follows_reference(entry.follows);
                     slots.push(slot.clone());
                 }
                 None => slots.push(self.restore_effect_slot(entry.into_restored(), chain.role())),

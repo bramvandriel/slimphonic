@@ -496,6 +496,10 @@ pub struct EffectSlotData {
     pub sidechain_source_track_id: Option<u64>,
     /// The track whose notes the effect receives (a plugin with a note port).
     pub midi_source_track_id: Option<u64>,
+    /// Slim Meter Bridge only: it compares with the reference last selected or listened to
+    /// (the followed track is never saved), and `sidechain_source_track_id` is then empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows_reference: Option<bool>,
 }
 
 /// A route's destination, by track id.
@@ -2778,6 +2782,7 @@ mod tests {
             bypassed: true,
             sidechain_source_track_id: Some(2),
             midi_source_track_id: Some(3),
+            follows_reference: None,
         };
         let json = serde_json::to_string(&slot).unwrap();
         let read_back: EffectSlotData = serde_json::from_str(&json).unwrap();
