@@ -665,21 +665,6 @@ fn the_web_tabs_try_again_clears_an_editor_marker() {
     });
 }
 
-/// How the catalogue's `formats.clap.plugin_ids` / `formats.vst3.class_ids` get filled: run
-/// `cargo test print_scanned_plugin_ids -- --ignored --nocapture` on a machine that has the
-/// plugin installed in both formats and copy its two rows into `catalog/linux.json`, in the
-/// same order in both lists.
-#[test]
-#[ignore = "prints what this machine's scan finds"]
-fn print_scanned_plugin_ids() {
-    for plugin in crate::scan_all_plugins(&crate::plugin_library::ScanSafety::NONE).plugins {
-        if plugin.format().spec().catalogue.is_some() {
-            let label = plugin.format().spec().label;
-            println!("{label} {:<28} {}", plugin.key_id(), plugin.name());
-        }
-    }
-}
-
 mod dedupe_tests {
     use std::sync::Arc;
 

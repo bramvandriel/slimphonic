@@ -211,6 +211,53 @@ mod shared_checks {
 
 // Block cuts and sample accuracy
 
+/// Unsynced, where the host cuts its blocks changes no bit, through steps of Mix (to 0, held
+/// 30 ms, and back), Rate, Depth, Type, both cuts, Colour and Width.
+#[test]
+fn whole_and_split_bits_equal() {
+    let frames = 9000;
+    let (x, y) = (pink(1, frames), pink(2, frames));
+    let mut events = at_start(&[(PARAM_COLOUR, 40.0), (PARAM_LOW_CUT, 60.0)]);
+    for (frame, id, value) in [
+        (300, PARAM_RATE, 3.0),
+        (700, PARAM_DEPTH, 100.0),
+        (900, PARAM_TYPE, 1.0),
+        (1200, PARAM_MIX, 0.0),
+        (2640, PARAM_MIX, 50.0),
+        (3000, PARAM_TYPE, 2.0),
+        (3200, PARAM_MIX, 0.0),
+        (4640, PARAM_MIX, 100.0),
+        (5000, PARAM_RATE, 0.2),
+        (6000, PARAM_WIDTH, 30.0),
+        (6500, PARAM_MIX, 0.0),
+        (7000, PARAM_LOW_CUT, 400.0),
+        (7100, PARAM_HIGH_CUT, 3000.0),
+        (7200, PARAM_COLOUR, 90.0),
+        (7300, PARAM_MIX, 100.0),
+        (7900, PARAM_WIDTH, 0.0),
+        (8200, PARAM_COLOUR, 0.0),
+        (8500, PARAM_LOW_CUT, 30.0),
+    ] {
+        events.push(TimedEvent::Param(frame, id, value));
+    }
+    let whole = render(&plugin(), (&x, &y), &events, &[]);
+    for cuts in [
+        vec![1],
+        vec![15],
+        vec![16],
+        vec![17],
+        vec![64],
+        vec![700],
+        vec![1500],
+        vec![1300, 1301, 2000, 4000],
+        every(17, frames),
+        every(256, frames),
+    ] {
+        let split = render(&plugin(), (&x, &y), &events, &cuts);
+        assert!(whole == split, "cuts {:?}", &cuts[..cuts.len().min(4)]);
+    }
+}
+
 // Sync
 
 /// Two renders started half a division apart in the song are half an LFO cycle apart: the
@@ -325,8 +372,9 @@ fn ramping_song(start_beat: f64, tempo: f64, inc: f64) -> impl FnMut(&TestPlugin
 }
 
 /// A tempo whose beat per frame is 2^-15, on the grid the host's song position is sent on:
-/// every block's position is then exact, so the cuts move no phase by even a rounding. (A phase off by 1e-11 cycles flips one f32 delay by an
-/// ulp, and the wet chain's f32 filters carry that as -70 dB of drift.)
+/// every block's position is then exact, so the cuts move no phase by even a rounding. (A phase
+/// off by 1e-11 cycles flips one f32 delay by an ulp, and the wet chain's f32 filters carry
+/// that as -70 dB of drift.)
 const DYADIC_BPM: f64 = 60.0 * SR / 32_768.0;
 
 /// Whole-vs-split at an ordinary 120 BPM (constant, and +30 BPM over the run, the host's own

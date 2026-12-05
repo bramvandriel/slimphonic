@@ -60,7 +60,6 @@ dependencies = [
  "dynamics_core",
  "mix_law",
  "warmth",
- "wav_writer",
  "waveshaping",
  "xorshift",
 ]
@@ -70,17 +69,6 @@ name = "warmth"
 version = "0.1.0"
 dependencies = [
  "waveshaping",
-]
-
-[[package]]
-name = "wav_meta"
-version = "0.1.0"
-
-[[package]]
-name = "wav_writer"
-version = "0.1.0"
-dependencies = [
- "wav_meta",
 ]
 
 [[package]]

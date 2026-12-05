@@ -3758,35 +3758,6 @@ mod handoff_tests {
         assert_eq!(render_hits(&used, 60), render_hits(&fresh, 60));
     }
 
-    /// A hand-run measurement: what the neutral stage does to a kick's
-    /// peak and loudness.
-    #[test]
-    #[ignore = "a measurement, run by hand with --nocapture"]
-    fn measure_neutral_transients_on_a_kick() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let voices = kit_with_kick();
-        voices_only(&voices);
-        let (voice, _) = render_hits(&voices, 200);
-        let kit = kit_with_kick();
-        let (out, _) = render_hits(&kit, 200);
-        let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        let d = 72;
-        let hit = 47 * 256 + 30;
-        for (name, range) in [("first 10 ms", 0..480), ("first 50 ms", 0..2400)] {
-            let v = &voice[hit + range.start..hit + range.end];
-            let o = &out[hit + d + range.start..hit + d + range.end];
-            println!(
-                "{name}: peak {:+.2} dB, rms {:+.3} dB",
-                20.0 * (peak(o) / peak(v)).log10(),
-                rms_db(o) - rms_db(v)
-            );
-        }
-        println!(
-            "whole: rms {:+.4} dB",
-            rms_db(&out[d..]) - rms_db(&voice[..voice.len() - d])
-        );
-    }
-
     fn key_of(plugin: &Plugin, pad: usize) -> Option<u8> {
         unsafe { super::Plugin::shared_of(plugin.ptr) }.key_of(pad)
     }

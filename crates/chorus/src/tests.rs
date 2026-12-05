@@ -56,7 +56,7 @@ pub(crate) fn tine(f0: f64, frames: usize, amp: f32) -> Vec<f32> {
 }
 
 /// A short Rhodes-like phrase then a chord, 6 s: (start s, MIDI note) of each tine.
-pub(crate) fn rhodes_phrase() -> Vec<f32> {
+fn rhodes_phrase() -> Vec<f32> {
     let frames = (6.0 * SR) as usize;
     let notes = [
         (0.0, 60),

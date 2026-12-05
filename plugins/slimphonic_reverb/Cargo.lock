@@ -83,7 +83,6 @@ dependencies = [
  "ducker",
  "mix_law",
  "smoothing",
- "wav_writer",
 ]
 
 [[package]]
@@ -96,15 +95,4 @@ version = "0.1.0"
 dependencies = [
  "biquad",
  "delay_line",
-]
-
-[[package]]
-name = "wav_meta"
-version = "0.1.0"
-
-[[package]]
-name = "wav_writer"
-version = "0.1.0"
-dependencies = [
- "wav_meta",
 ]

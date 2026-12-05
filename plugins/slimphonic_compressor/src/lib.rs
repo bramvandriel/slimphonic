@@ -120,14 +120,10 @@ const FAST_START_MAX_ATTACK_SECS: f32 = 0.003;
 /// `FAST_START_MAX_ATTACK_SECS` (a faster knob is left alone). The
 /// gentlest law that keeps a 0 dBFS 1 kHz sine and the drum loops at most
 /// +1 dB over settled in every 10 ms of their first 50 ms, across the
-/// Attack range at Amount 50 and 100 % (`start_tests::fast_start_sweep`).
+/// Attack range at Amount 50 and 100 %.
 /// The makeup is constant, so nothing softens the start: the reduction must
 /// already be in place, which takes this harder law.
 fn fast_start_for(attack_secs: f32) -> (f32, f32) {
-    #[cfg(test)]
-    if let Some(forced) = test_util::FAST_START_OVERRIDE.with(|c| c.get()) {
-        return forced;
-    }
     (
         FAST_START_SECS,
         (attack_secs / FAST_START_MAX_ATTACK_SECS).max(1.0),

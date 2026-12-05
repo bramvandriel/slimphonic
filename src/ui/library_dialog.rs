@@ -15,7 +15,7 @@ use super::widgets::{dialog_viewport, tab_strip, InlineRename, RenameEvent, TAB_
 pub(crate) const TAB_LABELS: [&str; 2] = ["Add library", "Manage libraries"];
 
 /// What the Remove button says on hover: removing never touches disk.
-pub(crate) const REMOVE_HOVER: &str = "Forget this library. Its files are not deleted.";
+const REMOVE_HOVER: &str = "Forget this library. Its files are not deleted.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LibraryTab {

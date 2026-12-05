@@ -8,31 +8,6 @@ use super::*;
 /// The Attack knob settings the start is checked across (ms).
 const ATTACKS_MS: [f64; 4] = [1.0, 10.0, 30.0, 100.0];
 
-/// Prints the start table: `cargo test --release start_numbers --
-/// --ignored --nocapture`.
-#[test]
-#[ignore]
-fn start_numbers() {
-    for (amount, attack) in AMOUNTS.into_iter().flat_map(|a| ATTACKS_MS.map(|t| (a, t))) {
-        let params = [(PARAM_ATTACK, attack), (PARAM_AMOUNT, amount)];
-        let p = plugin(&params);
-        let out = render(&p, &sine(1.0, 1000.0, 2.0));
-        let ex = excess_over_steady(&out, latency(&p), SR, 50);
-        println!("[start] {amount} % attack {attack} ms sine 0-50 ms over steady: {ex:+.2?} dB");
-        for (name, x) in [("drums", drum_loop(3)), ("drums+bass", drums_and_bass(3))] {
-            let p = plugin(&params);
-            let out = render(&p, &x);
-            let lat = latency(&p);
-            let ex = excess_over_steady(&out, lat, 2 * SR, 50);
-            println!(
-                "[start] {amount} % attack {attack} ms {name} 0-50 ms over steady: {ex:+.2?} dB"
-            );
-            let ex = rms_excess(&out, lat, 2 * SR, 50);
-            println!("[start] {amount} % attack {attack} ms {name} RMS 0-50 ms over steady: {ex:+.2?} dB");
-        }
-    }
-}
-
 /// Amount 50 % (the default) and 100 %.
 const AMOUNTS: [f64; 2] = [50.0, 100.0];
 
@@ -159,68 +134,4 @@ fn at_a_30_ms_attack_the_settled_drum_peaks_are_within_1_db_of_no_lookahead() {
         .map(|(a, b)| (a - b).abs())
         .fold(0.0f32, f32::max);
     assert!(worst <= 1.0, "{worst}");
-}
-
-/// Prints the punch numbers: the loudest settled drum peak with the
-/// 1 ms lookahead, with none, and with the full 10 ms, per attack.
-#[test]
-#[ignore]
-fn punch_numbers() {
-    for attack in [10.0, 30.0] {
-        let [ours, none, full] = [48, 0, 480].map(|l| max_of(&settled_drum_peaks(attack, l)));
-        println!(
-            "[punch] attack {attack} ms: settled drum peak {ours:+.2} dBFS (1 ms ahead), \
-             {none:+.2} (no lookahead), {full:+.2} (10 ms ahead)"
-        );
-    }
-}
-
-/// How the fast start's attack and length trade a held sine's first
-/// moments against a first drum hit's undershoot, per Attack, at the
-/// defaults and at Amount 100 %: `cargo test --release fast_start_sweep
-/// -- --ignored --nocapture`. The fast start attacks in at most `fast`
-/// ms (never slower than the knob) for its first `length` ms. Marks the
-/// gentlest pair (the slowest fast attack, then the shortest length)
-/// that keeps the sine and the drums at most +1 dB over settled at both.
-#[test]
-#[ignore]
-fn fast_start_sweep() {
-    let sine_x = sine(1.0, 1000.0, 2.0);
-    let (drums, dense) = (drum_loop(2), drums_and_bass(2));
-    let configs: [&[(u32, f64)]; 2] = [&[], &[(PARAM_AMOUNT, 100.0)]];
-    for attack in [0.1f32, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0] {
-        let mut best: Option<(f32, f32)> = None;
-        for fast in [10.0f32, 7.0, 5.0, 4.0, 3.0, 2.0, 1.5, 1.0, 0.5] {
-            for length in [2.5f32, 5.0, 7.5, 10.0, 15.0, 20.0, 30.0] {
-                let divisor = (attack / fast).max(1.0);
-                FAST_START_OVERRIDE.with(|c| c.set(Some((length / 1000.0, divisor))));
-                let mut passes = true;
-                for (c, config) in configs.iter().enumerate() {
-                    let run = |x: &[f32], period: usize| {
-                        let mut params = config.to_vec();
-                        params.push((PARAM_ATTACK, attack as f64));
-                        let p = plugin(&params);
-                        excess_over_steady(&render(&p, x), 480, period, 50)
-                    };
-                    let s = max_of(&run(&sine_x, SR));
-                    let a = run(&drums, 2 * SR);
-                    let b = run(&dense, 2 * SR);
-                    println!(
-                        "[sweep] config {c} attack {attack} ms fast {fast} ms for {length} ms: \
-                         sine max {s:+.2}, drums min {:+.2} max {:+.2}, dense min {:+.2} max {:+.2}",
-                        min_of(&a),
-                        max_of(&a),
-                        min_of(&b),
-                        max_of(&b)
-                    );
-                    passes &= s <= 1.0 && max_of(&a) <= 1.0 && max_of(&b) <= 1.0;
-                }
-                if passes && best.is_none() {
-                    best = Some((fast, length));
-                }
-            }
-        }
-        FAST_START_OVERRIDE.with(|c| c.set(None));
-        println!("[sweep] attack {attack} ms gentlest passing (fast ms, length ms): {best:?}");
-    }
 }

@@ -765,8 +765,7 @@ fn a_modulated_stack_stays_harmonic() {
 /// Hz to 4.8 kHz fall about 0, 12 and 24 dB at Freedom 0, 0.5 and 1
 /// (white, pink, brown), and all three sound equally loud: their
 /// K-weighted levels (ITU-R BS.1770, `chaos_osc::loudness`) within 1 dB.
-/// (Freedom 0 being the old white noise bit for bit is `chaos_osc`'s test
-/// and `ab_triadic_synth`'s.)
+/// (Freedom 0 being the old white noise bit for bit is `chaos_osc`'s test.)
 #[test]
 fn noise_freedom_slopes_the_noise_in_the_synth_at_one_loudness() {
     let play = |freedom: f64| {

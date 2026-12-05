@@ -130,8 +130,8 @@ Letters are chronological. **Done** (`plans/done/`):
   the panel shows the first 16. Not played: filters, EQ, LFOs, pitch
   envelopes, keyswitch changes, the off fade's shape, crossfades
   (`xfin`/`xfout`), `rt_decay`, CC-triggered regions; the import lists
-  what a kit uses of those. `crates/sfz`'s ignored `corpus_report` over the
-  sfzinstruments drum kits (`tools/sfz_corpus/fetch.py`): 1,808 files parse.
+  what a kit uses of those. A corpus report over the sfzinstruments drum kits
+  (`tools/sfz_corpus/fetch.py`) parsed 1,808 files.
   State version 8 (version 7 still loads). Before that: one sample per pad, no velocity layers. Since 2026-10-25 a note's
   Tuning and Pan expressions retune and place the hit its note-on started
   (`resampling::VoicePool::express_newest`; older hits still ringing on
@@ -2512,8 +2512,8 @@ Added the same evening: a `manual-link` entry
   `is_hardware_child_kind`), replacing the role exceptions (`is_midi_bus_child`,
   `accepts_midi_clips_without_instrument`, the extra lane gate). Project tag `"midi"`. A Midi track
   is its own MIDI destination, cannot freeze, is no audio sidechain source but is a MIDI source,
-  and draws the empty aligned Mixer row an Automation track gets. Not offered in the Add menu
-  (`the_add_menu_offers_no_midi_track`); MIDI Volume/Pan knobs not wanted (Bram). The engine did not
+  and draws the empty aligned Mixer row an Automation track gets. Not offered in the Add menu;
+  MIDI Volume/Pan knobs not wanted (Bram). The engine did not
   change.
 - **20261109. Consistency fixes** (`plans/done/20261109.ConsistencyFixes.md`, from wave 1 of the
   consistency review; units C1-C21, one implementer at a time, built 2026-11-09). Bram: fix 12 of the

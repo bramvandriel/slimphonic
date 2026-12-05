@@ -458,54 +458,6 @@ fn the_cc0_body_percussion_kit_parses_completely() {
     assert!(files > 0);
 }
 
-/// The compatibility report over a corpus of real kits: every `.sfz` under
-/// `SFZ_CORPUS` (`tools/sfz_corpus/fetch.py` downloads one) parses, and
-/// the opcodes this crate has no field for are listed by how often they
-/// appear. `cargo test -- --ignored corpus --nocapture`.
-#[test]
-#[ignore]
-fn corpus_report() {
-    let Some(root) = std::env::var_os("SFZ_CORPUS") else {
-        eprintln!("SFZ_CORPUS not set");
-        return;
-    };
-    let mut files = Vec::new();
-    let mut stack = vec![std::path::PathBuf::from(root)];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("sfz") {
-                files.push(path);
-            }
-        }
-    }
-    let mut unsupported: BTreeMap<String, usize> = BTreeMap::new();
-    let (mut regions_total, mut empty_files) = (0, 0);
-    for path in &files {
-        let i = parse_file(path).unwrap();
-        regions_total += i.regions.len();
-        if i.regions.is_empty() {
-            empty_files += 1;
-        }
-        for (k, n) in i.unsupported {
-            *unsupported.entry(k).or_insert(0) += n;
-        }
-    }
-    let unsupported_total: usize = unsupported.values().sum();
-    let mut by_count: Vec<_> = unsupported.into_iter().collect();
-    by_count.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-    eprintln!(
-        "{} files, {regions_total} regions, {empty_files} files without regions",
-        files.len()
-    );
-    eprintln!("unsupported opcode uses: {unsupported_total} (applied to regions)");
-    for (k, n) in by_count.iter().take(40) {
-        eprintln!("{n:8} {k}");
-    }
-}
-
 #[test]
 fn an_include_of_a_device_or_fifo_is_refused_without_reading_it() {
     let dir = temp_dir("device");

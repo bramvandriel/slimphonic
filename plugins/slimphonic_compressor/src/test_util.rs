@@ -2,17 +2,10 @@
 
 use super::*;
 use clap_test_host::TestPlugin;
-use std::cell::Cell;
 
 pub(crate) const SR: usize = 48_000;
 pub(crate) const BLOCK: usize = 256;
 pub(crate) const MS: usize = SR / 1000;
-
-thread_local! {
-    /// Replaces `fast_start_for`'s law on this thread (`start_tests::
-    /// fast_start_sweep`); `TestPlugin` processes on the calling thread.
-    pub(crate) static FAST_START_OVERRIDE: Cell<Option<(f32, f32)>> = const { Cell::new(None) };
-}
 
 pub(crate) fn plugin(params: &[(u32, f64)]) -> TestPlugin {
     let p = TestPlugin::new(&clap_entry, PLUGIN_ID);
@@ -209,14 +202,6 @@ pub(crate) fn rms_excess(out: &[f32], latency: usize, period: usize, ms: usize) 
             rms_db(&out[a..a + 10 * MS]) - rms_db(&out[a + period..a + period + 10 * MS])
         })
         .collect()
-}
-
-pub(crate) fn max_of(v: &[f32]) -> f32 {
-    v.iter().cloned().fold(f32::MIN, f32::max)
-}
-
-pub(crate) fn min_of(v: &[f32]) -> f32 {
-    v.iter().cloned().fold(f32::MAX, f32::min)
 }
 
 /// Kick and snare at 120 BPM, alternating, with exact zeros between the

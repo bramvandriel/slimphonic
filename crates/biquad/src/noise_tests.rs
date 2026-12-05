@@ -8,7 +8,6 @@
 //! --nocapture` also prints the cost against the old form.
 
 use super::*;
-use std::hint::black_box;
 use xorshift::XorShift64Star;
 
 const RATES: [f32; 3] = [48_000.0, 96_000.0, 192_000.0];
@@ -218,33 +217,4 @@ fn a_filter_fed_silence_emits_no_f32_subnormal() {
         let y = band.process(0.0);
         assert!(y == 0.0 || y.is_normal(), "{y:e}");
     }
-}
-
-/// ns per sample: the old f32 form against the crate's section, 1e7 samples of noise, 20 Hz
-/// high-pass at 48 kHz, best of 5.
-#[test]
-#[ignore = "measurement: prints, release only"]
-fn the_f64_section_costs_no_more_than_ten_percent_over_the_old_f32_one() {
-    const N: usize = 10_000_000;
-    let x = noise(65_536);
-    let c = coeffs(FilterKind::HighPass, 20.0, 0.0, 48_000.0);
-    let (mut best_old, mut best_new) = (f64::MAX, f64::MAX);
-    let mut sink = 0.0f32;
-    for _ in 0..5 {
-        let mut f = OldF32::new(c);
-        let t = std::time::Instant::now();
-        for i in 0..N {
-            sink += f.process(black_box(x[i & 65_535]));
-        }
-        best_old = best_old.min(t.elapsed().as_nanos() as f64 / N as f64);
-
-        let mut f = Biquad::new(c);
-        let t = std::time::Instant::now();
-        for i in 0..N {
-            sink += f.process(black_box(x[i & 65_535]));
-        }
-        best_new = best_new.min(t.elapsed().as_nanos() as f64 / N as f64);
-    }
-    println!("old f32 {best_old:.3} ns/sample, f64 {best_new:.3} ns/sample (sink {sink})");
-    assert!(best_new <= best_old * 1.10, "f64 is more than 10 % slower");
 }

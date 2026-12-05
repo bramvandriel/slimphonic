@@ -16,7 +16,6 @@ mix_law = { path = "../mix_law" }
 [dev-dependencies]
 alloc_counter = { path = "../alloc_counter" }
 xorshift = { path = "../xorshift" }
-wav_writer = { path = "../wav_writer" }
 
 # Standalone workspace root: referenced by path from the bundled plugins,
 # which are separate Cargo projects.

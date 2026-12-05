@@ -333,7 +333,7 @@ fn the_vst3_bundle_subdir_is_one_literal() {
 /// carry a value are read where they are used.
 #[test]
 fn boolean_env_switches_are_read_through_env_switch() {
-    const VALUES: [&str; 14] = [
+    const VALUES: [&str; 13] = [
         "SMOKE_SECS",
         "BACKEND",
         "COST_LOG",
@@ -346,7 +346,6 @@ fn boolean_env_switches_are_read_through_env_switch() {
         "LIVE_SOURCE",
         "PULSE_LIVE",
         "BENCH_PROFILE",
-        "SLICER_BREAK",
         "UPDATE_GOLDEN",
     ];
     fn walk(dir: &Path, hits: &mut Vec<String>) {

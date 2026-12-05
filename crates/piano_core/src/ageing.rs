@@ -27,7 +27,7 @@ pub struct Rate {
 }
 
 /// Register anchors of the half-life in seconds (A0, C2, C4, C6, C8), fitted against the
-/// spectral centroid of the full source notes (`ageing_fit_tests.rs`), interpolated in key.
+/// spectral centroid of the full source notes, interpolated in key.
 const ANCHORS: [(f32, f32); 5] = [
     (21.0, 8.0),
     (36.0, 1.0),

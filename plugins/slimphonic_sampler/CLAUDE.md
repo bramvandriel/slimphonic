@@ -109,7 +109,4 @@ both (`docs/ui-layout.md`, "Sampler"). Design and decisions: `docs/design-notes.
   playback` (pinned hashes: Playback mode never changes by accident) and
   `playback_after_a_round_trip_through_slicer_mode_renders_bit_for_bit`; one fade test per
   way of stopping (`slice_stop_tests.rs`, plus the end and Gate in `slice_play_tests.rs`);
-  the mirror tests (`mirror_tests.rs`). The listening files for judging fades and the snap
-  window by ear: `SLIMPHONIC_SLICER_BREAK=<wav> cargo test --quiet slicer_listening --
-  --ignored` writes them to `~/.cache/slimphonic/live/slicer-listen/` (without the variable,
-  a synthesised break).
+  the mirror tests (`mirror_tests.rs`).

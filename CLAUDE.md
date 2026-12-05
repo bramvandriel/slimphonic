@@ -270,8 +270,8 @@ descriptions like "the left panel". Each region in full: `docs/ui-layout.md`.
   the managing session at the merge** (never by an implementer: a cold release build of the app's
   tests takes over ten minutes; `.claude/skills/subagents-manager/SKILL.md` section 9):
   `cargo test --release bench_ -- --ignored --nocapture --test-threads=1`
-  (`clap_host/bench.rs`, `audio.rs`'s `bench_mix_callback`). Old vs new must
-  run in one process, interleaved: `SLIMPHONIC_BENCH_BASELINE=<dir of the old
+  (`clap_host/bench.rs`, `audio/bus_routing_tests/bench_tests.rs`'s `bench_mix_callback`). Old
+  vs new must run in one process, interleaved: `SLIMPHONIC_BENCH_BASELINE=<dir of the old
   .clap files>`, plus `SLIMPHONIC_BENCH_COMPARE=1` to bit-compare outputs.
   This laptop's clocks swing 3x between runs with the power profile, so
   note `powerprofilesctl get` with the numbers.

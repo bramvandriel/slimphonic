@@ -1523,7 +1523,7 @@ mod dropdown_tests {
         files
     }
 
-    /// `ComboBox::` lives only in `dropdown`, and the old unflat builder is gone.
+    /// `ComboBox::` lives only in `dropdown`.
     #[test]
     fn every_dropdown_is_flat() {
         let mut offenders = Vec::new();

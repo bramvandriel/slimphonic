@@ -20,8 +20,6 @@ mod cut_tests;
 #[cfg(test)]
 mod encode_tests;
 #[cfg(test)]
-mod listen_tests;
-#[cfg(test)]
 mod loops_tests;
 #[cfg(test)]
 mod mda_tests;

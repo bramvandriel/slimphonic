@@ -718,21 +718,6 @@ mod tests {
         }
     }
 
-    /// Prints the smoke song's peak per block size and rate (run by hand).
-    #[test]
-    #[ignore]
-    fn print_the_smoke_peak_by_block_size_and_rate() {
-        for rate in [44_100u32, 48_000] {
-            for block in [256usize, 512, 1024] {
-                let m = smoke_run_at(rate, block, 0, 0, 1, true);
-                println!(
-                    "PEAK rate={rate} block={block} peak={:.2} truth={:.2}",
-                    m.peak_dbfs, m.truth_dbfs
-                );
-            }
-        }
-    }
-
     #[test]
     fn a_smoke_run_with_one_frame_a_second_measures_the_same_audio_as_one_with_a_frame_per_block() {
         // 94 blocks of 512 frames at 48 kHz: one frame a second.

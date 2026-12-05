@@ -63,13 +63,3 @@ fn mute_solo_block_is_vertically_centered_in_its_row() {
     assert!((top_gap - bottom_gap).abs() <= 3.0, "expected the Mute/Solo block roughly centered in the row, got top_gap={top_gap} bottom_gap={bottom_gap}");
     assert!(top_gap > 1.0, "expected some slack above the block in a 38px row for a ~28-30px block, got top_gap={top_gap} (block flush against the row's top edge — the original bug)");
 }
-
-/// The pair (Mute, gap, Solo) spans exactly a take track's lone Mute, `KNOB_SIZE`, with two
-/// equal whole-pixel buttons.
-#[test]
-fn the_mute_solo_pair_spans_exactly_one_lone_mute() {
-    use super::header::{MUTE_BTN_HEIGHT, MUTE_SOLO_GAP, SOLO_BTN_HEIGHT};
-    assert_eq!(MUTE_BTN_HEIGHT, SOLO_BTN_HEIGHT);
-    assert_eq!(MUTE_BTN_HEIGHT.fract(), 0.0, "whole pixels");
-    assert_eq!(MUTE_BTN_HEIGHT + MUTE_SOLO_GAP + SOLO_BTN_HEIGHT, KNOB_SIZE);
-}

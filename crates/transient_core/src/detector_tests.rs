@@ -287,27 +287,3 @@ fn the_meter_reads_the_high_band_whatever_the_low_band_share() {
     assert_eq!(peak_for(0.0).to_bits(), peak_for(100.0).to_bits());
     assert!(peak_for(0.0) > 5.0);
 }
-
-/// Writes the listening files for the low band's share of the hits into
-/// `~/.cache/slimphonic/live/shaper-listen/` (`LISTEN_TAG` names the build: before, after).
-#[test]
-#[ignore]
-fn write_shaper_listening_files() {
-    let tag = std::env::var("LISTEN_TAG").unwrap_or_else(|_| "after".into());
-    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap())
-        .join(".cache/slimphonic/live/shaper-listen");
-    std::fs::create_dir_all(&dir).unwrap();
-    let x = kick_loop(1000.0, 250.0, 8, 0.0);
-    let write = |name: String, y: &[f32]| {
-        let stereo: Vec<f32> = y.iter().flat_map(|&v| [v, v]).collect();
-        wav_writer::write_wav_f32(&dir.join(name), 2, SR as u32, &stereo).unwrap();
-    };
-    write("dry.wav".into(), &x);
-    for (name, low) in [("default", 60.0), ("share0", 0.0), ("share100", 100.0)] {
-        let q = ShaperParams {
-            link: true,
-            ..params(70.0, 0.0, low)
-        };
-        write(format!("{tag}_{name}.wav"), &shape(q, &x));
-    }
-}

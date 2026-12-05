@@ -113,6 +113,20 @@ fn velocity_picks_the_layer() {
 }
 
 #[test]
+fn a_pad_without_a_velocity_table_plays_louder_at_a_higher_velocity() {
+    let dir = temp_dir("default_law");
+    let path = dc_wav(&dir, 0.5);
+    let plugin = kit();
+    let plain = ClapDrumkitLayer {
+        velocity_gain: [-1.0; 128],
+        ..layer(&path)
+    };
+    load(&plugin, 0, &[plain]);
+    assert!(close(hit(&plugin, 0, 0.2), 0.1));
+    assert!(close(hit(&plugin, 0, 1.0), 0.5));
+}
+
+#[test]
 fn round_robin_cycles_and_a_reset_starts_it_again() {
     let dir = temp_dir("round_robin");
     let paths: Vec<String> = [0.1, 0.2, 0.3].iter().map(|l| dc_wav(&dir, *l)).collect();

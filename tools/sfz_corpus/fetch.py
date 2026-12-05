@@ -1,10 +1,8 @@
 """Fetches only the SFZ text files (no samples) of the sfzinstruments drum
-kits on GitHub, the corpus `crates/sfz`'s ignored `corpus_report` test
-reads. Not committed: several are CC-BY, and the corpus is about 12 MB.
+kits on GitHub, a corpus to try `crates/sfz` on. Not committed:
+several are CC-BY, and the corpus is about 12 MB.
 
-Usage: python3 -I tools/sfz_corpus/fetch.py OUT_DIR
-       SFZ_CORPUS=OUT_DIR cargo test --release corpus -- --ignored --nocapture
-       (in crates/sfz)"""
+Usage: python3 -I tools/sfz_corpus/fetch.py OUT_DIR"""
 import json, os, sys, urllib.request
 out = sys.argv[1]
 repos = ["virtuosity_drums", "body_percussion", "karoryfer.frankensnare", "karoryfer.unruly-drums",

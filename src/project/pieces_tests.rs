@@ -656,6 +656,7 @@ fn a_project_folder_name_is_safe_whatever_the_name() {
         "Ärger über Öl.slimphonic"
     );
     assert_eq!(project_folder_name("song."), "song.slimphonic");
+    assert_eq!(project_folder_name("a.slimphonic."), "a.slimphonic");
     assert_eq!(project_folder_name("song  "), "song.slimphonic");
     assert_eq!(project_folder_name(""), "Untitled.slimphonic");
     assert_eq!(project_folder_name("../x"), "_x.slimphonic");
