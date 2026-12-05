@@ -6,7 +6,8 @@
 //! window (the app's momentary meter); [`SubBlocks`] is the 100 ms
 //! K-weighted accumulator both meters share; [`TruePeak`] is the interpolator
 //! alone; [`lufs`] and [`short_term`] are pure functions over mean squares. The meter keeps
-//! fixed-size histograms of its blocks and windows: its memory and the cost of a reading are constant.
+//! fixed-size histograms of its blocks and windows: its memory and the cost of a reading are
+//! constant.
 
 mod histogram;
 mod iir;

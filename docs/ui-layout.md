@@ -100,7 +100,10 @@ conversation, not ad hoc descriptions like "the left panel":
   being left alone; an icon-only broom pill
   right-aligned on its heading cleans up unused WAVs when the project has a folder; a `Sort` pill sits at its far right, and the Clips tab's
   `Project MIDI` heading carries one too),
-  then a `Libraries` heading over the filter box and the libraries. `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
+  then a `Libraries` heading over the filter box and the libraries; the tab ends in a bottom row with
+  Manage libraries at the left and `Gain` plus the `Preview gain` knob at the right edge (-24..0 dB,
+  default -6, double-click resets, saved as `preview_gain_db` in `settings.json`, never the song: a
+  Browser audition goes straight to the output, past the Master effects). `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
   (`tabs.rs`) checks the last tab's right edge fits at that width.
   Nothing in the Browser sorts per frame: project clips list in library (creation) order, and a
   `Sort` press reorders the libraries themselves by name in natural order (`sort_sample_library`,
@@ -134,10 +137,7 @@ conversation, not ad hoc descriptions like "the left panel":
   calls the resolver. The Instruments and Effects tabs list "Native" (a plugin loaded from a
   bundled plugin's own directory, `AnyPluginInfo::is_bundled`, never by its "Slim " name),
   "Discovered" (both collapsible entry points, open by default; both tabs end in an always
-  visible "Manage plugins" button, as the Samples tab ends in "Manage libraries" (right of it, labelled `Gain`,
-  a small `Preview gain` knob, -24..0 dB, default -6, double-click resets, saved as
-  `preview_gain_db` in `settings.json`, never the song: a Browser audition goes straight to the
-  output, past the Master effects), which opens
+  visible "Manage plugins" button, as the Samples tab ends in "Manage libraries", which opens
   `ui/plugin_manager.rs`; its tree has a ★ pill right of the Filter that keeps only the catalogue's editor's picks, ANDed with the Filter, on at first start and saved in `settings.json` as `plugin_picks_only`; its footer has a left-aligned Rescan pill, `rescan_plugins`, which also loads again the libraries skipped after they crashed a scan), **"From web"** (closed by
   default; "Editor's picks" and "All other" inside: the catalogue entries of the tab's kind or
   `Both` that still have work left, i.e. everything but installed-and-current or installed by the

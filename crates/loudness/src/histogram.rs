@@ -1,8 +1,10 @@
 //! The fixed-size history behind the gated readings: a histogram of block loudness in 0.1 LU
 //! bins from -70 to +30 LUFS (the form of EBU R 128 and libebur128), each bin holding a count
-//! and the sum of its blocks' mean squares. Memory and the cost of a reading never grow. The gated mean is exact up to the gate's bin
-//! edge (well under 0.01 LU); a percentile is read from a bin, so a Loudness Range is typically
-//! within 0.1 LU of the list form, at worst about 0.2.
+//! and the sum of its blocks' mean squares. Memory and the cost of a reading never grow. The
+//! gated mean comes from exact per-bin sums, so Integrated equals the list form unless blocks lie
+//! within 0.05 LU of the relative gate (a bin-centre decision can include or exclude them, and
+//! the list form is itself discontinuous there); a percentile is read from a bin, so a Loudness
+//! Range is typically within 0.1 LU of the list form, at worst about 0.2.
 
 use crate::lufs;
 
