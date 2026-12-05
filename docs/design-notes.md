@@ -3288,7 +3288,7 @@ Vocal group (`EffectGroup`, `plugin_category.rs`) for `vocoder` (a non-standard 
 TAL declares, kept in `EXTRA_CATEGORY_FEATURES` beside the header mirror), `pitch-correction` and
 `de-esser`. Any non-bundled audio effect, CLAP, VST3 or LADSPA, takes the same right-click
 Category menu as instruments (one generic `category_menu`); the choice is saved in
-`settings.json` as `plugin_effect_categories`, aliases and unread rows handled as for
+`settings.json` as `plugin_effect_categories`, aliases handled as for
 instruments. No catalogue curation for effects.
 
 ## Zuiver pitch-correct
