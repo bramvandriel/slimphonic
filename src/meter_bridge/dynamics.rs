@@ -3,9 +3,6 @@
 //! the true peak and the below-120 Hz peak and energy, so PSR and the low-end crest read the
 //! newest 3 s. It counts every frame the drain brings, whether or not the panel is open; a
 //! frame that never arrived is simply not counted.
-//!
-//! The integrated value and the range read the meter's fixed-size histograms, so they are
-//! recomputed once per counted second and every fifth second: a reading is at most that stale.
 
 use crate::effects::PairSlice;
 use crossover::Lr4Crossover;
@@ -17,7 +14,6 @@ const WINDOW_BUCKETS: usize = 30;
 const BUCKETS_PER_SECOND: u32 = 10;
 /// The range shows a dash until this many seconds are counted.
 const LRA_MIN_SECONDS: u64 = 60;
-const LRA_EVERY_SECONDS: u64 = 5;
 
 /// One tenth of a second of the 3 s window.
 #[derive(Clone, Copy, Default)]
@@ -63,8 +59,6 @@ struct Side {
     counted: u64,
     /// Reused between feeds.
     interleaved: Vec<f32>,
-    integrated: Option<f32>,
-    lra: Option<f32>,
 }
 
 fn finite(db: f64) -> Option<f32> {
@@ -86,13 +80,10 @@ impl Side {
             rate,
             counted: 0,
             interleaved: Vec::new(),
-            integrated: None,
-            lra: None,
         }
     }
 
     fn feed(&mut self, left: &[f32], right: &[f32]) {
-        let seconds_before = self.counted / u64::from(self.rate);
         let mut at = 0;
         while at < left.len() {
             let take = (left.len() - at).min((self.bucket_len - self.current.frames) as usize);
@@ -119,20 +110,15 @@ impl Side {
                 *current = Bucket::default();
             }
         }
-        let seconds = self.counted / u64::from(self.rate);
-        if seconds > seconds_before {
-            self.integrated = finite(self.meter.integrated_lufs());
-            if seconds >= LRA_MIN_SECONDS
-                && seconds / LRA_EVERY_SECONDS > seconds_before / LRA_EVERY_SECONDS
-            {
-                self.lra = self.meter.loudness_range().and_then(finite);
-            }
-        }
     }
 
     fn readings(&self) -> SideReadings {
         let window = || self.buckets.iter().chain(std::iter::once(&self.current));
         let short_term = finite(self.meter.short_term_lufs());
+        let integrated = finite(self.meter.integrated_lufs());
+        let lra = (self.counted >= LRA_MIN_SECONDS * u64::from(self.rate))
+            .then(|| self.meter.loudness_range().and_then(finite))
+            .flatten();
         let true_peak = peak_db(self.meter.true_peak());
         let window_peak = peak_db(window().map(|b| b.true_peak).fold(0.0, f32::max));
         let low_peak = peak_db(window().map(|b| b.low_peak).fold(0.0, f32::max));
@@ -145,10 +131,10 @@ impl Side {
         SideReadings {
             momentary: self.meter.momentary_lufs().and_then(finite),
             short_term,
-            integrated: self.integrated,
-            lra: self.lra,
+            integrated,
+            lra,
             true_peak,
-            plr: true_peak.zip(self.integrated).map(|(p, i)| p - i),
+            plr: true_peak.zip(integrated).map(|(p, i)| p - i),
             psr: window_peak.zip(short_term).map(|(p, s)| p - s),
             low_crest: low_peak.zip(low_rms).map(|(p, r)| p - r),
         }

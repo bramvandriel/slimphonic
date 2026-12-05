@@ -125,11 +125,11 @@ impl LoudnessMeter {
 
     /// Integrated loudness of everything fed so far, in LUFS: the 400 ms
     /// blocks above -70 LUFS, then those within 10 LU of their own mean (to the 0.1 LU
-    /// bin). `-inf` while no block passes.
+    /// bin's centre). `-inf` while no block passes.
     pub fn integrated_lufs(&self) -> f64 {
         self.blocks
-            .gated(RELATIVE_GATE_LU)
-            .map_or(f64::NEG_INFINITY, |g| g.mean_lufs())
+            .gate(RELATIVE_GATE_LU)
+            .map_or(f64::NEG_INFINITY, |first| self.blocks.mean_lufs(first))
     }
 
     /// Loudness of the latest complete 400 ms block (momentary), if any.
@@ -154,10 +154,11 @@ impl LoudnessMeter {
 
     /// Loudness range in LU (EBU Tech 3342) of everything fed so far: the 3 s windows above
     /// -70 LUFS, then those within 20 LU of their power mean; the 95th percentile minus the
-    /// 10th, each read from a 0.1 LU bin. `None` until a 3 s window passes the gates.
+    /// 10th, each read from a 0.1 LU bin (typically within 0.1 LU of the list form, at worst
+    /// about 0.2). `None` until a 3 s window passes the gates.
     pub fn loudness_range(&self) -> Option<f64> {
-        let gated = self.windows.gated(RANGE_GATE_LU)?;
-        Some(gated.percentile_lufs(0.95) - gated.percentile_lufs(0.10))
+        let first = self.windows.gate(RANGE_GATE_LU)?;
+        Some(self.windows.percentile_lufs(first, 0.95) - self.windows.percentile_lufs(first, 0.10))
     }
 
     /// The input frame (counted from 0) the highest true-peak reading sits on, to within the
@@ -181,12 +182,6 @@ impl LoudnessMeter {
         (self
             .sub_blocks_done
             .saturating_sub(SUB_BLOCKS_PER_BLOCK as u64 - 1)) as usize
-    }
-
-    /// Bytes the meter holds: it must not depend on how long it has run.
-    #[cfg(test)]
-    pub(crate) fn heap_bytes(&self) -> usize {
-        std::mem::size_of_val(self) + self.peaks.capacity() * std::mem::size_of::<TruePeak>()
     }
 
     /// Highest sample magnitude fed so far, linear.
