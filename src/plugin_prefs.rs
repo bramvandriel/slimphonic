@@ -488,7 +488,6 @@ impl PluginPrefs {
     }
 }
 
-/// Every key of the catalogue's `midi-effect` entries, in both formats.
 /// Sets or clears (`None`) a plugin's row under its key, and clears its alias's.
 fn set_row<V>(
     map: &mut HashMap<PluginKey, V>,
@@ -521,6 +520,7 @@ fn set_member(
     }
 }
 
+/// Every key of the catalogue's `midi-effect` entries, in both formats.
 fn curated_kinds(catalog: &Catalog) -> HashMap<PluginKey, HostedKind> {
     let mut kinds = HashMap::new();
     for entry in catalog
