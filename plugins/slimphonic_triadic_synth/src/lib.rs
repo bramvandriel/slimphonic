@@ -713,9 +713,6 @@ mod expression_tests;
 mod glide_tests;
 
 #[cfg(test)]
-mod unison_diag;
-
-#[cfg(test)]
 mod loudness_diag;
 
 #[cfg(test)]

@@ -24,8 +24,6 @@ pub use tuning::{equal_temperament, KEYS, RESONATORS};
 #[cfg(test)]
 mod bench_tests;
 #[cfg(test)]
-mod listen_tests;
-#[cfg(test)]
 mod tests;
 
 /// The 88-string resonance bank. Key index 0 is A0, 87 is C8.

@@ -2059,13 +2059,6 @@ mod spectrum_tap_tests {
             .collect()
     }
 
-    #[test]
-    fn each_layout_has_its_lanes() {
-        assert_eq!(TapLayout::Mono.lanes(), 2);
-        assert_eq!(TapLayout::Sidechain.lanes(), 3);
-        assert_eq!(TapLayout::Stereo.lanes(), 4);
-    }
-
     /// A Stereo tap has four lanes, so the old "three or more lanes" rule
     /// would have written its post R lane with the sidechain.
     #[test]

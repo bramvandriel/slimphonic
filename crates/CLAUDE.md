@@ -379,9 +379,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   so a block cut anywhere renders the same bits; `note_on`, `note_off` and
   `render` allocate nothing and take no lock (`engine.rs`'s header has the calling
   rules). Real sets are not needed to test: `test_support.rs` writes synthetic
-  ones; the `#[ignore]`d `*_listen_tests.rs`, `s1_score_tests.rs` and
-  `real_set_tests.rs` read the real sets and write listening files; `wobble_tests.rs` measures the
-  held-tail ripple with each wobble fix switched off (`set::FIXES_OFF`, test builds only).
+  ones.
 - `pitch_detect` — `detect_root` runs YIN on a mono buffer and returns the note,
   cents and a confidence, or `None` (the Sampler's Detect pill, on the decode
   worker). `PitchTracker` runs the same YIN core (`yin.rs`) on a stream: it

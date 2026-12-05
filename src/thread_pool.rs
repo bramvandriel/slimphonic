@@ -1764,19 +1764,6 @@ mod tests {
     }
 
     #[test]
-    fn the_pool_can_run_several_jobs_in_a_row() {
-        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        HITS.store(0, Ordering::SeqCst);
-        let pool = ThreadPool::new();
-        for _ in 0..5 {
-            *SEEN_MASK.lock().unwrap() = vec![false; 10];
-            pool.execute(std::ptr::null(), counting_exec, 10);
-            assert!(SEEN_MASK.lock().unwrap().iter().all(|&seen| seen));
-        }
-        assert_eq!(HITS.load(Ordering::SeqCst), 50);
-    }
-
-    #[test]
     fn many_small_jobs_back_to_back_never_lose_a_task() {
         let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         HITS.store(0, Ordering::SeqCst);

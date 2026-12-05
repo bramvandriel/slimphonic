@@ -80,14 +80,6 @@ fn rossler_orbit_time_matches_the_literature() {
     assert!((5.7..6.2).contains(&orbit_time), "{orbit_time}");
 }
 
-#[test]
-#[ignore]
-fn diag_calibrations() {
-    let cal = prepare();
-    let orbit_time = std::f64::consts::TAU / cal.rossler.omega.abs();
-    println!("rossler: T {orbit_time:.3} omega {:.3}", cal.rossler.omega);
-}
-
 /// Calibration is `prepare`'s alone: making, starting, restarting and
 /// running every kind afterwards never calibrates (on the audio thread,
 /// that was a 15-22 ms block at the first Duffing note).

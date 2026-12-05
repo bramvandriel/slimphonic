@@ -32,7 +32,6 @@ file; every file opens with what it owns and what it does not.
 | `src/slice_play_tests.rs` | Tests: slice playback, and Playback mode pinned bit for bit (`playback_mode_renders_bit_for_bit_as_before_slice_playback`). |
 | `src/slice_stop_tests.rs` | Tests: every way a slice stops is a fade (one test each), `reset` and a swap still cut, `clap.note-name`. |
 | `src/mirror_tests.rs` | Tests: the mirror in Slicer mode and none in Playback, reverse per slice, the way back to Playback, memory given back. |
-| `src/slice_listen_tests.rs` | The listening files, run by hand (ignored). |
 | `src/slice_active_tests.rs` | Tests: a slice switched off has no key (the keys close up over it), no key plays it, the note names skip it, Play Through runs on through it. |
 
 ## Slicer mode

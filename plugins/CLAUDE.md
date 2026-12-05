@@ -155,9 +155,7 @@ Known limits, for a maintainer not to rediscover:
   the audio, `README`, `LICENSE` and (grand, upright) `CREDITS.txt`, written by
   `tools/piano_set_builder` from `tools/piano_set_builder/texts/<set>/` (the texts are the source of
   truth), the audio marked binary in `.gitattributes`. Changing a set adds its whole size to the
-  history again: do it rarely. The plugin's `real_set_tests.rs` run on them in every test run;
-  `piano_core`'s real-set tests still read `SLIMPHONIC_PIANO_SET` (each test's header says how) and
-  stay `#[ignore]`d, being measurements.
+  history again: do it rarely. The plugin's `real_set_tests.rs` run on them in every test run.
 - **Listed**: `bundled_plugin_dirs` (`src/clap_host/scan.rs`), `tools/install_clap_plugins.sh`
   (the symlink in `~/.clap` resolves to the repository's `.clap`, so `sounds/` is found),
   `bundled_sleep_tests.rs`, and `bundled_plugin_tests.rs`'s `piano_hosting_tests` (the committed

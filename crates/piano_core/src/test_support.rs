@@ -155,30 +155,6 @@ pub fn worst_window_db(sample: &SetSample, rate: u32, fade: usize) -> Option<f64
     Some(worst)
 }
 
-/// The loop's own spread: the lowest and highest 20 ms window (steps of 5 ms) in the part the
-/// fade does not touch, in dB against the loop's mean. A wrap inside this range is as steady
-/// as the recording itself.
-pub fn natural_range_db(sample: &SetSample, rate: u32, fade: usize) -> Option<(f64, f64)> {
-    let l = sample.loop_points?;
-    let window = (rate as i64 / 50).max(1);
-    let (from, to) = (l.start as i64, l.end as i64 - fade as i64);
-    if to - from <= window {
-        return None;
-    }
-    let source = sample.source(0);
-    let mean = loop_db(&source, &l);
-    let step = (rate as i64 / 200).max(1);
-    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
-    let mut at = from;
-    while at + window <= to {
-        let d = window_db(&source, at, at + window) - mean;
-        lo = lo.min(d);
-        hi = hi.max(d);
-        at += step;
-    }
-    Some((lo, hi))
-}
-
 /// A set of looped tones (up to 4 roots and 4 layers), root `r` at MIDI `40 + 12 r`. The
 /// layers of a root play one tone at one level unless `layer_amps` says otherwise, as the real
 /// grand's files, level-equalised per layer, do; each layer has its own file.

@@ -11,19 +11,7 @@ name = "string_resonance"
 version = "0.1.0"
 dependencies = [
  "alloc_counter",
- "wav_writer",
  "xorshift",
-]
-
-[[package]]
-name = "wav_meta"
-version = "0.1.0"
-
-[[package]]
-name = "wav_writer"
-version = "0.1.0"
-dependencies = [
- "wav_meta",
 ]
 
 [[package]]

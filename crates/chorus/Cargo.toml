@@ -19,5 +19,3 @@ alloc_counter = { path = "../alloc_counter" }
 # The loudness test measures behind the plugin's default cuts.
 biquad = { path = "../biquad" }
 xorshift = { path = "../xorshift" }
-# The listening render writes 16-bit WAVs.
-wav_writer = { path = "../wav_writer" }

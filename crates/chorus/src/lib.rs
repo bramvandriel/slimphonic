@@ -507,8 +507,6 @@ mod bench_tests;
 #[cfg(test)]
 mod clock_tests;
 #[cfg(test)]
-mod listen_tests;
-#[cfg(test)]
 mod process_with_tests;
 #[cfg(test)]
 mod switch_tests;

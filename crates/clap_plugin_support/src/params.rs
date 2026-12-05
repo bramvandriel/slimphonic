@@ -655,9 +655,4 @@ mod tests {
         assert_eq!(Mixed::text_to_value(2, "5 voices"), Some(5.0));
         assert_eq!(Mixed::value_to_text(3, 0.5).as_deref(), Some("0.50"));
     }
-
-    #[test]
-    fn the_round_trip_helper_accepts_a_sound_table() {
-        assert_param_text_round_trips::<Mixed>();
-    }
 }

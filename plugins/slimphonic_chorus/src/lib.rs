@@ -14,8 +14,6 @@
 mod tone;
 
 #[cfg(test)]
-mod listen_tests;
-#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tone_tests;

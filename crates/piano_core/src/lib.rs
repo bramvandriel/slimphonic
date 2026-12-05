@@ -31,8 +31,6 @@ pub use manifest::SetKind;
 pub use set::{LoadError, SoundSet};
 
 #[cfg(test)]
-mod ageing_fit_tests;
-#[cfg(test)]
 mod ageing_tests;
 #[cfg(test)]
 mod alias_tests;
@@ -41,21 +39,11 @@ mod bench_tests;
 #[cfg(test)]
 mod comb_tests;
 #[cfg(test)]
-mod d2_listen_tests;
-#[cfg(test)]
 mod damper_tests;
-#[cfg(test)]
-mod decay_listen_tests;
-#[cfg(test)]
-mod e6_listen_tests;
-#[cfg(test)]
-mod e7_listen_tests;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
 mod ep_fx_tests;
-#[cfg(test)]
-mod ep_listen_tests;
 #[cfg(test)]
 mod equal_power_tests;
 #[cfg(test)]
@@ -68,29 +56,15 @@ mod golden_tests;
 #[cfg(test)]
 mod keymap_tests;
 #[cfg(test)]
-mod listen_tests;
-#[cfg(test)]
 mod manifest_tests;
-#[cfg(test)]
-mod morph_listen_tests;
 #[cfg(test)]
 mod morph_tests;
 #[cfg(test)]
 mod noise_tests;
 #[cfg(test)]
-mod pitch_real_tests;
-#[cfg(test)]
 mod pitch_tests;
 #[cfg(test)]
-mod real_set_tests;
-#[cfg(test)]
-mod resonance_listen_tests;
-#[cfg(test)]
 mod resonance_tests;
-#[cfg(test)]
-mod s1_listen_tests;
-#[cfg(test)]
-mod s1_score_tests;
 #[cfg(test)]
 mod set_tests;
 #[cfg(test)]
@@ -109,5 +83,3 @@ mod variation_tests;
 mod voice_tests;
 #[cfg(test)]
 mod width_tests;
-#[cfg(test)]
-mod wobble_tests;

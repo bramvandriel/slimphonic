@@ -14,9 +14,7 @@ Preset management"). The design, from its record (plan A and later):
   Cutoff is followed at once and a fade of 0 semitones does nothing at
   any time, bit for bit; a Fade Out of 0 starts no fade on release (an
   unfinished Fade In carries on). Written in C at first; ported to Rust on
-  `crates/clap_plugin_support` on 2026-09-26, bit-identical output
-  (`clap_host/bench.rs`'s `ab_triadic_synth`, which compares any old
-  build against the current one). Since then its events land on their
+  `crates/clap_plugin_support` on 2026-09-26, bit-identical output. Since then its events land on their
   own frame (the block renders up to each one) and `reset` restores the
   start-up state, like every other bundled instrument. Unison reworked
   2026-10-11 after an A/B with Vital: up to 7 voices, random start
@@ -26,7 +24,7 @@ Preset management"). The design, from its record (plan A and later):
   40 cents and Width 100 (Vital's); a modulated stack gives every voice
   its own detuned modulator(s), so FM/AM stay harmonic, and a stacked
   source modulates as its one-voice self. One voice is bit-identical to
-  before; `unison_diag.rs` holds the by-hand measurements. Since
+  before. Since
   2026-10-16 (Bram, a listening build; no backward compatibility, the
   factory presets to be regenerated): unison is Osc 3's alone (Osc 1 and
   2's unison params are gone, ids renumbered), every oscillator has a
@@ -125,8 +123,7 @@ Preset management"). The design, from its record (plan A and later):
   harmonics rise over the rest by 18-36 dB at R 75 once, 37-64 twice; a
   saw passes C1 within 0.5 dB. Cost (power-saver, 16 voices, 256 frames):
   a saw through C1 or C2 about 395 µs against 296 through LP, 448 twice
-  (`bench_triadic_synth_voices`); every non-comb `ab_triadic_synth`
-  scenario 0 differing samples against the build before.
+  (`bench_triadic_synth_voices`).
   The LFO (2026-11-03, plan 20261102 section 7, U3a): one LFO type,
   `lfo::LfoCursor` (phase, cycle count, a salt for its noise values),
   whose shapes are the oscillators' own clean functions (Sine, Triangle,
@@ -177,7 +174,7 @@ Preset management"). The design, from its record (plan A and later):
   Freedom) per grid point (`Voice::apply_lfo_chaos`; `ensure_generators`
   reads the same offset); Noise ignores it. With no row heard (every
   depth 0 or target None) no LFO -> Osc code runs and the output is bit
-  for bit the build before (`ab_triadic_synth`); `bench_triadic_synth_
+  for bit the build before; `bench_triadic_synth_
   voices`, power-saver: 0.96-1.05x of the build before on every scenario,
   the heaviest patch with every row heard 1829 µs against 1792 without.
   Tests: `lfo.rs`'s and `lfo_tests.rs` (buffer sizes, reset, depth 0, each
@@ -293,7 +290,7 @@ Preset management"). The design, from its record (plan A and later):
   ones (a file that exists is kept) and, in its migration mode
   (`add_missing_params_to_triadic_presets`), params missing from a file.
   Speed pass (2026-10-17, Bram's list): a section that does nothing runs
-  no code, bit for bit as before (`ab_triadic_synth`, 0 differing samples
+  no code, bit for bit as before (0 differing samples
   in all 38 scenarios, three of which switch Levels, Amounts, LFO depths
   and Filter Type on and off under held notes). A basic oscillator nobody
   hears or reads (`BlockSettings::basic_runs`: Level 0 and the next one
@@ -336,9 +333,8 @@ Preset management"). The design, from its record (plan A and later):
   stay bit for bit: not done; `plans/20261017.MultiCore.md` concludes voice
   threading is not worth it and a host-side parallel track graph is the better route).
   Loudness balance (2026-10-17, Bram: the waveforms and the filters
-  differed a lot in loudness; `balance.rs`, measured by `loudness_diag.rs`,
-  K-weighted per BS.1770 with both channels summed, `cargo test --release
-  diag_loudness -- --ignored --nocapture`). Measured first: the chaos
+  differed a lot in loudness; `balance.rs`, measured with `loudness_diag.rs`'s
+  helpers, K-weighted per BS.1770 with both channels summed). Measured first: the chaos
   generators (Osc 1, Level 1, held C3) sit within 1.2 dB of each other,
   -10.7 LUFS under the old fixed -6 dB trim; the basic five ranged from
   1.5 dB under (triangle) to 3.6 over (block), noise 2.7 over. Each basic
@@ -377,5 +373,5 @@ Preset management"). The design, from its record (plan A and later):
   0.6/0.45/0.35 -13.2 LUFS, peaks -2.4; three saws at full Level still go
   over 0 dBFS (+6.8), which Output Gain or the Levels are there for. The
   factory presets were not compensated (Bram re-tunes them by ear); the
-  migration gave each Output Gain at -9. Every `ab_triadic_synth` scenario
+  migration gave each Output Gain at -9. Every scenario
   now differs from a build before this (the trim and the waveform gains).

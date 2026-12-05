@@ -29,7 +29,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/note_expression_tests.rs` | Test-only: placed notes' expressions and release velocity on their way to the instrument. |
 | `audio/bus_routing_tests/automation_tests.rs` | Test-only: automation through the callback: clip-bound lanes, user overrides, plugin-parameter targets, knob tapers. |
 | `audio/bus_routing_tests/adjust_tests.rs` | Test-only: Add and Multiply lanes through the callback: the heard value's block, lapse, latch, render stop, serial across a rebuild, parallel equals serial, no allocation. |
-| `audio/bus_routing_tests/bench_tests.rs` | Test-only: the mixer benchmarks run by hand (`bench_mix_callback*`, `bench_realistic_song`, `bench_heavy_synths`, `bench_note_scan`, `bench_graph_overhead`, `bench_expression_block`). |
+| `audio/bus_routing_tests/bench_tests.rs` | Test-only: the mixer benchmarks run by hand (`bench_mix_callback*`, `bench_realistic_song`, `bench_expression_block`). |
 | `audio/bus_routing_tests/input_stage_tests.rs` | Test-only: the live input path: a bound track's monitor and the Input gain and pan stage. |
 | `audio/bus_routing_tests/bypass_latency_tests.rs` | Test-only: switching a latent slot or its chain on and off during playback (track, Master, Group member) equals never switching, to the bit; refill, missed lock, sums, allocation. |
 | `audio/bus_routing_tests/latency_tests.rs` | Test-only: plugin latency compensation and the sidechain taps behind it. |
@@ -44,8 +44,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/routing_tests.rs` | Test-only: the track graph: buses, fan-out, mute, edge gains, clipping, a reroute published with a removal. |
 | `audio/bus_routing_tests/tempo_map_tests.rs` | Test-only: the engine on a ramp map installed by the test: notes, loop wraps, installs, muted tracks, clock ticks and delayed transports at the frames `seconds_at` gives, serial and parallel. |
 | `audio/bus_routing_tests/tempo_map_bench_tests.rs` | Test-only: `bench_tempo_map` (ignored): 64 tracks with dense notes, 200 clips each, latent slots and a short loop, per-block percentiles on a flat and a ramp map and the install block; run once per build and compared by alternating an old and a new binary. |
-| `audio/bus_routing_tests/time_gate_tests.rs` | Test-only: the time gate: three fixture projects (MIDI with expressions, sample clips, a loop range with tempo changes) with pinned hashes of their per-block event logs and renders, serial and parallel, the gate for song-time arithmetic (re-pinned onto `time.rs` in Z1a); `write_time_gate_logs` writes them out. |
-| `audio/bus_routing_tests/time_gate_tests/compare.rs` | Test-only: `compare_time_gate_logs` (ignored), the difference report of the gate's logs and renders against a baseline written by `write_time_gate_logs` (`SLIMPHONIC_TIME_GATE_BASELINE=<dir>`): events by song frame, the plan's rounding rule checked, audio sample diffs. |
+| `audio/bus_routing_tests/time_gate_tests.rs` | Test-only: the time gate: three fixture projects (MIDI with expressions, sample clips, a loop range with tempo changes) with pinned hashes of their per-block event logs and renders, serial and parallel, the gate for song-time arithmetic (re-pinned onto `time.rs` in Z1a). |
 | `audio/bus_routing_tests/track_input_tests.rs` | Test-only: a Recording track's input from a rope in the callback: exact content at rope gain, other ropes not recorded, the latency the feed reports, no allocation. |
 | `audio/bus_routing_tests/transport_tests.rs` | Test-only: loop length, a seek with a tempo change, MIDI clock out, the block transport. |
 | `audio/bus_routing_tests/render_tests.rs` | Test-only: offline renders against the same engine on the fake backend: what is written, where it stops, the stream coming back. |
@@ -550,8 +549,7 @@ U−1 to U4; `docs/design-notes.md` has the record).
   model of the hand-out (`thread_pool/loom_model.rs`, about 11 minutes, not in
   the ritual): `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="--cfg
   slimphonic_loom" cargo test --release loom_ -- --ignored --nocapture`. Speed:
-  `bench_heavy_synths` (2.75x at 64 frames, 2.81x at 256, k 3, balanced profile,
-  2026-10-27) and `bench_worker_wake_latency` (the source of `WAKE_P99_NS`).
+  `bench_worker_wake_latency` (the source of `WAKE_P99_NS`).
 
 ### 24. Parallel summation stays bit-identical only if the order of every float add is fixed
 

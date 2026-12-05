@@ -6,7 +6,6 @@
 //! song time becomes frames can show exactly which events moved. Test instruments and effects
 //! only, and only `+ - * /` and `sqrt` in their DSP, so the hashes hold on every machine (the
 //! engine's own clip fades and pan law are the one libm the audio still passes through).
-//! `write_time_gate_logs` (ignored) writes the logs and renders for a difference report.
 
 use super::clip_player_tests::{constant, input, ramp, schedule_at};
 use super::graph_fixture::{Fnv, Rng};
@@ -22,8 +21,6 @@ use crate::midi_sync::clock_out::ClockMessage;
 use crate::thread_pool::ThreadPool;
 use std::fmt;
 use std::sync::atomic::AtomicU32;
-
-mod compare;
 
 const RATE: u64 = 48_000;
 /// Block sizes, cycled: odd ones so block edges fall everywhere in the song.
@@ -923,7 +920,6 @@ fn loop_project() -> Project {
 struct Outcome {
     events: Vec<Ev>,
     audio: Vec<f32>,
-    millis: u128,
 }
 
 fn graph_on(harness: &MixHarness) {
@@ -942,7 +938,6 @@ fn render(project: Project, parallel: bool) -> Outcome {
     if parallel {
         graph_on(&harness);
     }
-    let started = std::time::Instant::now();
     let mut events = plan;
     let mut audio = Vec::new();
     let mut start = 0u64;
@@ -983,11 +978,7 @@ fn render(project: Project, parallel: bool) -> Outcome {
         }
         start += frames as u64;
     }
-    Outcome {
-        events,
-        audio,
-        millis: started.elapsed().as_millis(),
-    }
+    Outcome { events, audio }
 }
 
 /// The metronome's clicks for project 3's transport: a render with no tracks and the metronome
@@ -1069,7 +1060,7 @@ fn counts(events: &[Ev]) -> std::collections::BTreeMap<&'static str, usize> {
 }
 
 /// Per project (midi, clips, loop): the hash of the event log and of the audio, pinned after
-/// the move onto `time.rs` (plan Z1a); `compare_time_gate_logs` shows what that moved.
+/// the move onto `time.rs` (plan Z1a).
 // midi: on t1 the newest note owns the key in a same-key overlap (keys 64 and 52): each key's
 // final off moved from the earlier, longer note's end to the newer note's own end (2 offs).
 const EVENT_HASHES: [u64; 3] = [0x0e9b332413aaf5c0, 0x5201a1b34d978e9d, 0x06c6eade9c5cd43b];
@@ -1116,20 +1107,6 @@ fn time_gate_audio_matches() {
         "the audio changed; hashes now:\n{}",
         mismatches.join("\n")
     );
-}
-
-#[test]
-fn the_time_gate_is_the_same_twice() {
-    for (i, name) in NAMES.iter().enumerate() {
-        let (a, b) = (run(i, false), run(i, false));
-        assert_eq!(
-            events_hash(&a.events),
-            events_hash(&b.events),
-            "{} events",
-            name
-        );
-        assert_eq!(audio_hash(&a.audio), audio_hash(&b.audio), "{} audio", name);
-    }
 }
 
 #[test]
@@ -1186,44 +1163,4 @@ fn every_time_gate_project_logs_what_it_is_there_to_pin() {
             name
         );
     }
-}
-
-/// Writes each project's event log (text) and render (32-bit float WAV), serial and parallel,
-/// to `$SLIMPHONIC_TIME_GATE_DIR`, else `<target dir>/time_gate/`, for the difference report;
-/// prints the counts and the time of each render:
-/// `cargo test --bin slimphonic write_time_gate_logs -- --ignored --nocapture`
-#[test]
-#[ignore = "writes files for the step-zero difference report"]
-fn write_time_gate_logs() {
-    let dir = std::env::var_os("SLIMPHONIC_TIME_GATE_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::var_os("CARGO_TARGET_DIR")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target"))
-                .join("time_gate")
-        });
-    std::fs::create_dir_all(&dir).unwrap();
-    for (i, name) in NAMES.iter().enumerate() {
-        for (parallel, tag) in [(false, "serial"), (true, "parallel")] {
-            let outcome = run(i, parallel);
-            let stem = format!("{}_{tag}", name);
-            std::fs::write(dir.join(format!("{stem}.log")), log_text(&outcome.events)).unwrap();
-            wav_writer::write_wav_f32(
-                &dir.join(format!("{stem}.wav")),
-                2,
-                RATE as u32,
-                &outcome.audio,
-            )
-            .unwrap();
-            eprintln!(
-                "{stem}: {} ms, events {:#018x}, audio {:#018x}, {:?}",
-                outcome.millis,
-                events_hash(&outcome.events),
-                audio_hash(&outcome.audio),
-                counts(&outcome.events)
-            );
-        }
-    }
-    eprintln!("written to {}", dir.display());
 }

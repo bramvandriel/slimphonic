@@ -12,5 +12,3 @@ publish = false
 [dev-dependencies]
 alloc_counter = { path = "../alloc_counter" }
 xorshift = { path = "../xorshift" }
-# The listening render writes 16-bit WAVs.
-wav_writer = { path = "../wav_writer" }
