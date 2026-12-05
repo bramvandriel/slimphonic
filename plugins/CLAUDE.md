@@ -385,6 +385,6 @@ this way.
 ## Testing
 
 - Each plugin tests itself (`scripts/ritual.sh --plugin <name>`: test, clippy, fmt); a new instrument needs the two sample-accuracy tests named above, and `crates/clap_test_host` drives it through the C ABI.
-- Every plugin calls the shared `clap_test_host` checks `assert_process_never_allocates`, `assert_dense_param_events_never_allocate` and `process_while_loading_states`, and every instrument also `whole_and_split`; a plugin's own test stays only where it proves more.
+- Every plugin with parameters makes one call, `clap_test_host::standard_plugin_tests!` (entry, id, `instrument`, then optional `shared`, `tempo`, `step`; its doc comment has the rules), inside a test module of its crate. It expands to `every_parameter_text_round_trips`, `process_neither_allocates_nor_frees`, `process_with_5000_param_events_allocates_nothing`, `process_runs_safely_while_state_is_loaded_and_read` and, for an effect, `a_param_step_lands_on_its_own_frame` (`step`: a parameter that is audible on noise; an instrument or MIDI effect has none, its output is silent without notes). A plugin whose text test has extra checks leaves `shared` out and keeps its own. Every instrument also `whole_and_split`; a plugin's own test stays only where it proves more.
 - The app side checks every committed `.clap`: `clap_host/bundled_plugin_tests.rs`, `bundled_sleep_tests.rs`, `contract_tests.rs` (goldens: `docs/guards.md`). Rebuild the `.clap` before those run.
 - `docs/recipes.md`.

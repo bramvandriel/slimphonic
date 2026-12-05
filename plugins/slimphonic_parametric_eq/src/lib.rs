@@ -739,28 +739,16 @@ unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
 clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
 
 #[cfg(test)]
+mod standard_tests {
+    clap_test_host::standard_plugin_tests! {
+        entry: &super::clap_entry, id: super::PLUGIN_ID, instrument: false,
+        shared: super::Shared,
+        step: (super::PARAM_OUTPUT_GAIN, -12.0),
+    }
+}
+
+#[cfg(test)]
 mod alloc_tests {
-    /// Once warmed up, `process` neither allocates nor frees, with every
-    /// param moving mid-block.
-    #[test]
-    fn process_neither_allocates_nor_frees() {
-        clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);
-    }
-
-    /// A param step at frame N takes effect at frame N, not at frame 0.
-    #[test]
-    fn a_param_step_lands_on_its_own_frame() {
-        let input: Vec<f32> = (0..1024u32)
-            .map(|i| (((i * 7919) % 211) as f32 / 211.0 - 0.5) * 0.8)
-            .collect();
-        clap_test_host::assert_param_step_lands_on_its_frame(
-            || clap_test_host::TestPlugin::new(&super::clap_entry, super::PLUGIN_ID),
-            super::PARAM_OUTPUT_GAIN,
-            -12.0,
-            &input,
-        );
-    }
-
     /// A block longer than the scratch buffers is rendered whole, not cut off.
     #[test]
     fn a_block_past_the_scratch_size_is_rendered_to_its_end() {
@@ -771,32 +759,10 @@ mod alloc_tests {
         plugin.process_params(Some((&input, &input)), &mut l, &mut r, &[]);
         assert!(l[frames - 100..].iter().all(|v| (v - 0.5).abs() < 0.05));
     }
-
-    /// A block of 5000 param events (past `PARAM_EVENT_CAPACITY`) allocates nothing:
-    /// the list and every band's bucket were built with their capacity.
-    #[test]
-    fn process_with_5000_param_events_allocates_nothing() {
-        clap_test_host::assert_dense_param_events_never_allocate(
-            &super::clap_entry,
-            super::PLUGIN_ID,
-            false,
-            5000,
-        );
-    }
 }
 
 #[cfg(test)]
 mod thread_safety_tests {
-    #[test]
-    fn process_runs_safely_while_state_is_loaded_and_read() {
-        clap_test_host::process_while_loading_states(
-            &super::clap_entry,
-            super::PLUGIN_ID,
-            false,
-            std::time::Duration::from_secs(1),
-        );
-    }
-
     /// The interleaving the loop above hits only now and then, made certain:
     /// `process` reads the bands for a re-apply, a state load lands, then
     /// `process` applies what it read. A save right after returns the loaded

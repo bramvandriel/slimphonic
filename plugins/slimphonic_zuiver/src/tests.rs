@@ -538,11 +538,11 @@ fn reset_clears_everything() {
     assert!(mono(&b, &fresh) == first);
 }
 
-// allocation
+// allocation and threads
 
-#[test]
-fn assert_process_never_allocates() {
-    clap_test_host::assert_process_never_allocates(&clap_entry, PLUGIN_ID, false);
+// Its own text test above also checks the Linger, Glide and Mode texts.
+clap_test_host::standard_plugin_tests! {
+    entry: &clap_entry, id: PLUGIN_ID, instrument: false,
 }
 
 #[test]

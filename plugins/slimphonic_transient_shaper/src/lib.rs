@@ -399,56 +399,11 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
 clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
 
 #[cfg(test)]
-mod alloc_tests {
-    #[test]
-    fn every_parameter_text_round_trips() {
-        clap_plugin_support::assert_param_text_round_trips::<super::Shared>();
-    }
-
-    /// Once warmed up, `process` neither allocates nor frees, with every param moving
-    /// mid-block.
-    #[test]
-    fn assert_process_never_allocates() {
-        clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);
-    }
-
-    /// A param step at frame N takes effect at frame N, not at frame 0.
-    #[test]
-    fn a_param_step_lands_on_its_own_frame() {
-        let input: Vec<f32> = (0..1024u32)
-            .map(|i| (((i * 7919) % 211) as f32 / 211.0 - 0.5) * 0.8)
-            .collect();
-        clap_test_host::assert_param_step_lands_on_its_frame(
-            || clap_test_host::TestPlugin::new(&super::clap_entry, super::PLUGIN_ID),
-            super::PARAM_OUTPUT,
-            6.0,
-            &input,
-        );
-    }
-
-    /// A block of 5000 param events (past `PARAM_EVENT_CAPACITY`) allocates nothing:
-    /// the list was built with its capacity and the rest is dropped.
-    #[test]
-    fn process_with_5000_param_events_allocates_nothing() {
-        clap_test_host::assert_dense_param_events_never_allocate(
-            &super::clap_entry,
-            super::PLUGIN_ID,
-            false,
-            5000,
-        );
-    }
-}
-
-#[cfg(test)]
-mod thread_safety_tests {
-    #[test]
-    fn process_while_loading_states() {
-        clap_test_host::process_while_loading_states(
-            &super::clap_entry,
-            super::PLUGIN_ID,
-            false,
-            std::time::Duration::from_secs(1),
-        );
+mod standard_tests {
+    clap_test_host::standard_plugin_tests! {
+        entry: &super::clap_entry, id: super::PLUGIN_ID, instrument: false,
+        shared: super::Shared,
+        step: (super::PARAM_OUTPUT, 6.0),
     }
 }
 

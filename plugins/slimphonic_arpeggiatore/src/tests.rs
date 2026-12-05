@@ -413,11 +413,6 @@ fn the_four_params_show_in_the_grids_words() {
 }
 
 #[test]
-fn every_parameter_text_round_trips() {
-    clap_plugin_support::assert_param_text_round_trips::<Shared>();
-}
-
-#[test]
 fn with_c_e_g_held_at_120_bpm_up_at_1_4_the_steps_are_c_e_g_c_on_the_step_lines() {
     let mut rig = Rig::new();
     let out = rig.run(4 * STEP, 512, &c_e_g(0), steady(120.0));
@@ -1051,26 +1046,12 @@ mod alloc_tests {
     #[global_allocator]
     static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
-    /// The shared check: notes, controllers and every param moving, with a tempo but no beat
-    /// timeline (so no steps).
-    #[test]
-    fn process_neither_allocates_nor_frees() {
-        clap_test_host::assert_process_never_allocates_with_tempo(
-            &clap_entry,
-            PLUGIN_ID,
-            true,
-            Some(120.0),
-        );
-    }
-
-    #[test]
-    fn process_with_5000_param_events_allocates_nothing() {
-        clap_test_host::assert_dense_param_events_never_allocate(
-            &clap_entry,
-            PLUGIN_ID,
-            true,
-            5000,
-        );
+    // Notes, controllers and every param moving, with a tempo but no beat timeline (so no
+    // steps).
+    clap_test_host::standard_plugin_tests! {
+        entry: &clap_entry, id: PLUGIN_ID, instrument: true,
+        shared: Shared,
+        tempo: 120.0,
     }
 
     /// Steps playing: presses, releases, Random, Waltz chords and param moves, on the song's
@@ -1118,14 +1099,4 @@ mod alloc_tests {
         assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
         assert!(ons(&rig.collected.events).len() > 10);
     }
-}
-
-#[test]
-fn process_runs_safely_while_state_is_loaded_and_read() {
-    clap_test_host::process_while_loading_states(
-        &clap_entry,
-        PLUGIN_ID,
-        true,
-        std::time::Duration::from_secs(1),
-    );
 }

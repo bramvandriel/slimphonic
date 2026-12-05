@@ -58,11 +58,6 @@ mod alloc_tests {
     use super::*;
 
     #[test]
-    fn every_parameter_text_round_trips() {
-        clap_plugin_support::assert_param_text_round_trips::<Shared>();
-    }
-
-    #[test]
     fn parameters_read_in_the_users_terms() {
         let text = |id, v| Shared::value_to_text(id, v).unwrap();
         assert_eq!(text(PARAM_WIDTH, 100.0), "100 %");
@@ -80,47 +75,16 @@ mod alloc_tests {
             Some(3500.0)
         );
     }
-
-    /// Once warmed up, `process` neither allocates nor frees, with every param moving
-    /// mid-block.
-    #[test]
-    fn assert_process_never_allocates() {
-        clap_test_host::assert_process_never_allocates(&clap_entry, PLUGIN_ID, false);
-    }
-
-    /// A block of 5000 param events (past `PARAM_EVENT_CAPACITY`) allocates nothing.
-    #[test]
-    fn process_with_5000_param_events_allocates_nothing() {
-        clap_test_host::assert_dense_param_events_never_allocate(
-            &clap_entry,
-            PLUGIN_ID,
-            false,
-            5000,
-        );
-    }
 }
 
-mod thread_safety_tests {
-    #[test]
-    fn process_while_loading_states() {
-        clap_test_host::process_while_loading_states(
-            &super::clap_entry,
-            super::PLUGIN_ID,
-            false,
-            std::time::Duration::from_secs(1),
-        );
-    }
+clap_test_host::standard_plugin_tests! {
+    entry: &clap_entry, id: PLUGIN_ID, instrument: false,
+    shared: Shared,
+    step: (PARAM_PAN, 60.0),
 }
 
 mod timing_tests {
     use super::*;
-
-    /// The shared check on a centred input, where Pan is audible.
-    #[test]
-    fn a_param_step_lands_on_its_own_frame() {
-        let input = noise(1024, 1);
-        clap_test_host::assert_param_step_lands_on_its_frame(plugin, PARAM_PAN, 60.0, &input);
-    }
 
     /// The same check with different left and right (Width and Swap are silent on a mono
     /// input), on both channels.

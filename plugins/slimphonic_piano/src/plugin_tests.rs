@@ -36,11 +36,6 @@ fn rms(x: &[f32]) -> f64 {
 }
 
 #[test]
-fn every_parameter_text_round_trips() {
-    clap_plugin_support::assert_param_text_round_trips::<Shared>();
-}
-
-#[test]
 fn a_note_starts_on_its_own_frame() {
     let piano = new_piano();
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);

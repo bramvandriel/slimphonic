@@ -126,11 +126,6 @@ fn render(blocks: &[EventList]) -> Vec<f32> {
 }
 
 #[test]
-fn every_parameter_text_round_trips() {
-    clap_plugin_support::assert_param_text_round_trips::<Shared>();
-}
-
-#[test]
 fn every_choice_shows_a_name_not_a_number() {
     let text = |id: usize, value: f64| Shared::value_to_text(id as u32, value).unwrap();
     assert_eq!(text(osc_wave(0), SAW_WAVE), "Saw");
@@ -303,23 +298,9 @@ fn an_output_gain_jump_does_not_step() {
 mod alloc_tests {
     use super::*;
 
-    /// Once warmed up, `process` neither allocates nor frees, with notes
-    /// and every param moving mid-block.
-    #[test]
-    fn process_neither_allocates_nor_frees() {
-        clap_test_host::assert_process_never_allocates(&clap_entry, PLUGIN_ID, true);
-    }
-
-    /// A block of 5000 param events allocates nothing: the event list was
-    /// built with its capacity and the rest is dropped.
-    #[test]
-    fn process_with_5000_param_events_allocates_nothing() {
-        clap_test_host::assert_dense_param_events_never_allocate(
-            &clap_entry,
-            PLUGIN_ID,
-            true,
-            5000,
-        );
+    clap_test_host::standard_plugin_tests! {
+        entry: &clap_entry, id: PLUGIN_ID, instrument: true,
+        shared: Shared,
     }
 
     /// Every feature at once, including voice stealing and every event
@@ -369,18 +350,6 @@ fn the_state_round_trips_every_parameter() {
         assert!(
             (loaded - value).abs() < 1e-5 * value.abs().max(1.0),
             "param {id}: {loaded} != {value}"
-        );
-    }
-}
-
-mod thread_safety_tests {
-    #[test]
-    fn process_runs_safely_while_state_is_loaded_and_read() {
-        clap_test_host::process_while_loading_states(
-            &super::clap_entry,
-            super::PLUGIN_ID,
-            true,
-            std::time::Duration::from_secs(1),
         );
     }
 }

@@ -1236,6 +1236,90 @@ pub fn assert_param_step_lands_on_its_frame(
     );
 }
 
+/// [`assert_param_step_lands_on_its_frame`] on the standard 1024-frame
+/// pseudo-noise input, fed to both channels of a fresh plugin each run.
+pub fn assert_param_step_lands_on_its_frame_in_noise(
+    entry: &ClapPluginEntry,
+    plugin_id: &CStr,
+    id: u32,
+    value: f64,
+) {
+    let input: Vec<f32> = (0..1024u32)
+        .map(|i| (((i * 7919) % 211) as f32 / 211.0 - 0.5) * 0.8)
+        .collect();
+    assert_param_step_lands_on_its_frame(|| TestPlugin::new(entry, plugin_id), id, value, &input);
+}
+
+/// The standard tests every bundled plugin has, as `#[test]` functions
+/// (call it inside the plugin's test module, once per crate):
+/// `every_parameter_text_round_trips`, `process_neither_allocates_nor_frees`,
+/// `process_with_5000_param_events_allocates_nothing`,
+/// `process_runs_safely_while_state_is_loaded_and_read`, and for an effect
+/// `a_param_step_lands_on_its_own_frame`. The test binary needs the
+/// `alloc_counter::CountingAllocator` global allocator, and the plugin crate
+/// `clap_plugin_support` as a dependency.
+///
+/// `entry` is `&clap_entry`, `id` the plugin id `&CStr`, `instrument` whether
+/// it is fed notes (true) or noise (false). Optional, in this order: `shared`
+/// (the `PluginParams` type; leave it out when the plugin's text test has its
+/// own extra checks), `tempo` (BPM carried by every block, for a plugin that
+/// reads the song tempo), `step` (`(param id, value)`: the parameter an
+/// effect steps at frame 700, audible on noise; an instrument leaves it out).
+#[macro_export]
+macro_rules! standard_plugin_tests {
+    (
+        entry: $entry:expr, id: $id:expr, instrument: $instrument:expr
+        $(, shared: $shared:ty)?
+        $(, tempo: $tempo:expr)?
+        $(, step: ($step_id:expr, $step_value:expr))?
+        $(,)?
+    ) => {
+        $(
+            #[test]
+            fn every_parameter_text_round_trips() {
+                ::clap_plugin_support::assert_param_text_round_trips::<$shared>();
+            }
+        )?
+
+        #[test]
+        fn process_neither_allocates_nor_frees() {
+            $crate::assert_process_never_allocates_with_tempo(
+                $entry,
+                $id,
+                $instrument,
+                None $(.or(Some($tempo)))?,
+            );
+        }
+
+        #[test]
+        fn process_with_5000_param_events_allocates_nothing() {
+            $crate::assert_dense_param_events_never_allocate($entry, $id, $instrument, 5000);
+        }
+
+        #[test]
+        fn process_runs_safely_while_state_is_loaded_and_read() {
+            $crate::process_while_loading_states(
+                $entry,
+                $id,
+                $instrument,
+                ::std::time::Duration::from_secs(1),
+            );
+        }
+
+        $(
+            #[test]
+            fn a_param_step_lands_on_its_own_frame() {
+                $crate::assert_param_step_lands_on_its_frame_in_noise(
+                    $entry,
+                    $id,
+                    $step_id,
+                    $step_value,
+                );
+            }
+        )?
+    };
+}
+
 /// The shared concurrency test. One thread runs `process` (a decaying
 /// noise input for an effect, a note every few blocks for an instrument,
 /// a `reset` now and then) until `TARGET_BLOCKS` blocks and `TARGET_LOADS`

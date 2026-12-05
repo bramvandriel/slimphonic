@@ -737,6 +737,4 @@ mod slicing_tests;
 #[cfg(test)]
 mod stretch_tests;
 #[cfg(test)]
-mod thread_safety_tests;
-#[cfg(test)]
 mod voice_info_tests;

@@ -145,46 +145,11 @@ fn synced_wet(start_beat: f64, frames: usize) -> (Vec<f32>, Vec<f32>) {
 mod shared_checks {
     use super::*;
 
-    #[test]
-    fn process_allocates_nothing_with_every_param_moving() {
-        clap_test_host::assert_process_never_allocates_with_tempo(
-            &clap_entry,
-            PLUGIN_ID,
-            false,
-            Some(100.0),
-        );
-    }
-
-    #[test]
-    fn process_with_5000_param_events_allocates_nothing() {
-        clap_test_host::assert_dense_param_events_never_allocate(
-            &clap_entry,
-            PLUGIN_ID,
-            false,
-            5000,
-        );
-    }
-
-    #[test]
-    fn every_parameter_text_round_trips() {
-        clap_plugin_support::assert_param_text_round_trips::<Shared>();
-    }
-
-    #[test]
-    fn process_while_loading_states() {
-        clap_test_host::process_while_loading_states(
-            &clap_entry,
-            PLUGIN_ID,
-            false,
-            std::time::Duration::from_secs(1),
-        );
-    }
-
-    /// A step at frame 700 lands there, not at frame 0 (Mix ramps from that frame on).
-    #[test]
-    fn a_param_step_lands_on_its_own_frame() {
-        let input = noise(5, 1024);
-        clap_test_host::assert_param_step_lands_on_its_frame(plugin, PARAM_MIX, 100.0, &input);
+    clap_test_host::standard_plugin_tests! {
+        entry: &clap_entry, id: PLUGIN_ID, instrument: false,
+        shared: Shared,
+        tempo: 100.0,
+        step: (PARAM_MIX, 100.0),
     }
 
     /// A synced chorus on a moving song allocates nothing either.
