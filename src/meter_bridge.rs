@@ -3,10 +3,16 @@
 //! session follows (`app_meter_bridge.rs`), and the frames its `StereoPair` tap carries are
 //! drained into the readings here every frame, whether or not its window is open.
 
+mod dynamics;
+#[cfg(test)]
+mod readings_tests;
+mod stereo;
 mod tonal;
 #[cfg(test)]
 mod tonal_tests;
 
+pub use dynamics::{LoudnessReadings, SideReadings};
+pub use stereo::StereoReadings;
 pub use tonal::{Curves, Resolution};
 
 use crate::effects::{PairSlice, SpectrumTap, NO_SOURCE};
@@ -34,7 +40,43 @@ struct Readings {
     cursor: u64,
     /// Reused between reads, so a frame allocates nothing once it has grown.
     frames: PairSlice,
+    /// The first read after a Reset or a start only sets the cursor: it cannot tell a gap.
+    settled: bool,
     tonal: tonal::Tonal,
+    stereo: stereo::Stereo,
+    dynamics: dynamics::Dynamics,
+}
+
+impl Readings {
+    /// Folds the frames just read into `frames` into every accumulator. `rate` is the stream's
+    /// sample rate, `viewed` the same while the panel is shown and `0` while it is not: the
+    /// loudness is counted either way, the spectra and the stereo readings only when shown.
+    fn fold(&mut self, rate: u32, viewed: u32) {
+        let Self {
+            cursor,
+            frames,
+            settled,
+            tonal,
+            stereo,
+            dynamics,
+        } = self;
+        // The ring does not advance while the transport is stopped, so a stop leaves no
+        // gap; frames the ring lost to a slow drain do.
+        let gap =
+            *settled && frames.newest_stamp.saturating_sub(*cursor) > frames.main_left.len() as u64;
+        *settled = true;
+        *cursor = frames.newest_stamp;
+        tonal.feed(frames, viewed);
+        stereo.feed(frames, viewed);
+        dynamics.feed(frames, rate, gap);
+    }
+
+    fn reset(&mut self) {
+        self.settled = false;
+        self.tonal.reset();
+        self.stereo.reset();
+        self.dynamics.reset();
+    }
 }
 
 impl MeterBridge {
@@ -71,19 +113,18 @@ impl MeterBridge {
         self.viewed_rate.store(sample_rate, Ordering::Relaxed);
     }
 
-    /// GUI, once per frame: folds the frames the tap gained since the last call into the
-    /// readings. The spectra cost at most `MAX_HOPS_PER_FEED` analyses per side per call.
-    pub fn drain(&self, tap: &SpectrumTap) {
-        let rate = self.viewed_rate.swap(0, Ordering::Relaxed);
+    /// GUI, once per frame, at the stream's sample rate: folds the frames the tap gained since
+    /// the last call into the readings. Only the new frames are read (at most the tap's ring
+    /// after a stall); the spectra cost at most `MAX_HOPS_PER_FEED` analyses per side per call.
+    pub fn drain(&self, tap: &SpectrumTap, rate: u32) {
+        let viewed = self.viewed_rate.swap(0, Ordering::Relaxed);
+        if rate == 0 {
+            return;
+        }
         let mut readings = self.readings.lock_ignore_poison();
-        let Readings {
-            cursor,
-            frames,
-            tonal,
-        } = &mut *readings;
-        tap.read_pair_since(*cursor, frames);
-        *cursor = frames.newest_stamp;
-        tonal.feed(frames, rate);
+        let cursor = readings.cursor;
+        tap.read_pair_since(cursor, &mut readings.frames);
+        readings.fold(rate, viewed);
     }
 
     /// The averaged spectra at `res`; `None` until the first hop has been analysed.
@@ -91,7 +132,18 @@ impl MeterBridge {
         self.readings.lock_ignore_poison().tonal.curves(res)
     }
 
+    /// Per side (song, reference), `None` widths and correlation until the panel has been shown.
+    pub fn stereo_readings(&self) -> [StereoReadings; 2] {
+        self.readings.lock_ignore_poison().stereo.readings()
+    }
+
+    pub fn loudness_readings(&self) -> LoudnessReadings {
+        self.readings.lock_ignore_poison().dynamics.readings()
+    }
+
+    /// The one Reset: the spectrum averages, the stereo readings and both sides' loudness,
+    /// true peak and range.
     pub fn reset(&self) {
-        self.readings.lock_ignore_poison().tonal.reset();
+        self.readings.lock_ignore_poison().reset();
     }
 }

@@ -1,9 +1,11 @@
 //! Slim Meter Bridge's panel: a read-only view of the slot's readings that returns actions
 //! (`links_ui.rs`' shape), in two rows that fold by their headings (`PaneFold`). Row 1 is
-//! Tonal balance (`tonal_pane.rs`); row 2 is the Stereo and Loudness panes, empty until
-//! they are built. The window resizes in width only from `PANEL_WIDTH`; the panes and the
+//! Tonal balance (`tonal_pane.rs`); row 2 is the Stereo (`stereo_pane.rs`) and Loudness
+//! (`loudness_pane.rs`) panes side by side, folding as one. The window resizes in width only from `PANEL_WIDTH`; the panes and the
 //! canvas stretch with it, and the height follows the open rows (`fit_window_on_change`).
 
+mod loudness_pane;
+mod stereo_pane;
 mod tonal_pane;
 
 use std::sync::Arc;
@@ -13,12 +15,12 @@ use eframe::egui;
 use super::panel_probe::{probe_frame, PerScale, SafetyMargin};
 use super::widgets::{titled_pane_with, PaneFold, PaneOptions};
 use crate::effects;
-use crate::meter_bridge::{Curves, Resolution};
+use crate::meter_bridge::{Curves, LoudnessReadings, Resolution, StereoReadings};
 
 /// The design width: the window's narrowest.
 pub(crate) const PANEL_WIDTH: f32 = 640.0;
-/// Row 2's panes, both the same height.
-const LOWER_PANE_HEIGHT: f32 = 120.0;
+/// Row 2's panes, both the same height: the Loudness pane's rows, the diff lines and the bars.
+const LOWER_PANE_HEIGHT: f32 = 154.0;
 
 /// Which curves the Tonal balance pane draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,12 +46,23 @@ pub(crate) struct MeterBridgeView {
     pub(crate) reference: Option<ReferenceLook>,
     /// The averaged levels at `mode.resolution`; `None` until the first hop is analysed.
     pub(crate) tonal: Option<Curves>,
+    /// Song, then reference.
+    pub(crate) stereo: [StereoReadings; 2],
+    pub(crate) loudness: LoudnessReadings,
+}
+
+impl MeterBridgeView {
+    /// The colour and stereo readings of each side shown: the reference only when there is one.
+    fn sides(&self) -> impl Iterator<Item = (egui::Color32, StereoReadings)> + '_ {
+        let reference = self.reference.as_ref().map(|r| (r.colour, self.stereo[1]));
+        std::iter::once((self.song_colour, self.stereo[0])).chain(reference)
+    }
 }
 
 /// What the panel asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MeterBridgeAction {
-    /// Clears the averages.
+    /// The one Reset: the averages, the stereo readings, the loudness and the true peak.
     Reset,
     /// Coarse / Fine, Difference: view state, kept in egui memory.
     SetMode(TonalMode),
@@ -63,11 +76,18 @@ pub(crate) fn meter_bridge_view(
     reference: Option<ReferenceLook>,
 ) -> Option<MeterBridgeView> {
     let bridge = slot.bridge.as_ref()?;
+    let mut loudness = bridge.loudness_readings();
+    if reference.is_none() {
+        // The second input is silence: nothing of it is shown.
+        loudness.reference = Default::default();
+    }
     Some(MeterBridgeView {
         mode,
         song_colour,
         reference,
         tonal: bridge.tonal_curves(mode.resolution),
+        stereo: bridge.stereo_readings(),
+        loudness,
     })
 }
 
@@ -95,24 +115,25 @@ pub(crate) fn draw_meter_bridge(
         row(PaneFold::StartsOpen, 0.0, width),
         |ui| tonal_pane::draw(ui, view),
     );
+    let mut lower = None;
     ui.horizontal(|ui| {
         let half = (width - ui.spacing().item_spacing.x) / 2.0;
-        let (_, _, open) = titled_pane_with(
-            ui,
-            "Stereo",
-            row(PaneFold::StartsOpen, LOWER_PANE_HEIGHT, half),
-            |_| {},
-        );
+        let first = PaneOptions {
+            folded_title: Some("Stereo · Loudness"),
+            ..row(PaneFold::StartsOpen, LOWER_PANE_HEIGHT, half)
+        };
+        let (_, _, open) = titled_pane_with(ui, "Stereo", first, |ui| stereo_pane::draw(ui, view));
         if open.is_some() {
-            titled_pane_with(
+            let (_, _, loudness) = titled_pane_with(
                 ui,
                 "Loudness",
                 row(PaneFold::Never, LOWER_PANE_HEIGHT, half),
-                |_| {},
+                |ui| loudness_pane::draw(ui, view),
             );
+            lower = loudness.flatten();
         }
     });
-    tonal.flatten()
+    tonal.flatten().or(lower)
 }
 
 /// The panel in the window. Returns the content size the window should have: `PANEL_WIDTH`
@@ -156,6 +177,8 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
             song_colour: egui::Color32::WHITE,
             reference: None,
             tonal: None,
+            stereo: Default::default(),
+            loudness: Default::default(),
         };
         probe_frame(|ui| {
             let height = ui

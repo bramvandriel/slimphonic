@@ -643,7 +643,11 @@ fn marker(rig: &Rig) -> Option<egui::Pos2> {
     for s in &rig.shapes {
         walk(&s.shape, &mut |shape| {
             if let egui::Shape::Rect(r) = shape {
-                if (r.rect.size() - readouts::MARKER_SIZE).abs().max_elem() < 0.01 {
+                if (r.rect.size() - crate::ui::widgets::CORRELATION_MARKER_SIZE)
+                    .abs()
+                    .max_elem()
+                    < 0.01
+                {
                     found = Some(r.rect.center());
                 }
             }

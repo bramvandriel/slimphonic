@@ -11,8 +11,8 @@ use crate::effects::SpectrumTap;
 use crate::lock::LockIgnorePoison;
 pub(super) use crate::ui::widgets::Correlation;
 use crate::ui::widgets::{
-    callout, callout_size, paint_phosphor_xy, request_strip_repaint, CalloutKind, PhosphorRing,
-    SILENCE_ENERGY,
+    callout, callout_size, correlation_bar, paint_phosphor_xy, request_strip_repaint, CalloutKind,
+    PhosphorRing, SILENCE_ENERGY,
 };
 
 /// Frames read per GUI frame at most (about 43 ms at 48 kHz): bounded work, the scope's window.
@@ -32,9 +32,6 @@ pub(super) const MONO_INPUT_TEXT: &str = "Mono input";
 const CORRELATION_HELP: &str = "Correlation: +1 is mono, 0 is wide, below 0 cancels in mono";
 const SCOPE_HELP: &str = "Vectorscope: a vertical line is mono, a wide cloud is stereo, a \
                           horizontal line cancels in mono";
-pub(super) const MARKER_SIZE: egui::Vec2 = egui::vec2(3.0, 10.0);
-const TRACK_HEIGHT: f32 = 2.0;
-const DIMMED: f32 = 0.4;
 
 fn mean_square(samples: &[f32]) -> f64 {
     // An empty slice gives NaN, which no threshold below accepts.
@@ -152,7 +149,13 @@ pub(super) fn advance_readouts(
 
 /// Draws the three readouts into the places `Panes` names.
 pub(super) fn draw_readouts(ui: &mut egui::Ui, panes: &Panes, readouts: &Readouts, salt: usize) {
-    draw_correlation(ui, panes.correlation, &readouts.correlation);
+    correlation_bar(
+        ui,
+        panes.correlation,
+        readouts.correlation.value,
+        readouts.correlation.active,
+        crate::theme::palette().selection_stroke,
+    );
     draw_scope(ui, panes.scope, readouts);
     for (rect, name, help) in [
         (panes.correlation, "correlation_bar", CORRELATION_HELP),
@@ -169,37 +172,6 @@ pub(super) fn draw_readouts(ui: &mut egui::Ui, panes: &Panes, readouts: &Readout
             |ui| callout(ui, "mono_input", CalloutKind::Warning, MONO_INPUT_TEXT),
         );
     }
-}
-
-/// A thin track from -1 to +1 with ticks at the ends and the centre, a fill from the centre to
-/// the marker, dimmed while a side is silent.
-fn draw_correlation(ui: &mut egui::Ui, strip: egui::Rect, c: &Correlation) {
-    let grey = crate::theme::palette().selection_stroke;
-    let fade = |color: egui::Color32| {
-        if c.active {
-            color
-        } else {
-            color.gamma_multiply(DIMMED)
-        }
-    };
-    let painter = ui.painter_at(strip);
-    let (left, right) = (strip.left() + MARKER_SIZE.x, strip.right() - MARKER_SIZE.x);
-    let middle = strip.center();
-    let track = egui::Rect::from_x_y_ranges(
-        left..=right,
-        middle.y - TRACK_HEIGHT / 2.0..=middle.y + TRACK_HEIGHT / 2.0,
-    );
-    painter.rect_filled(track, 0.0, ui.visuals().extreme_bg_color);
-    let tick = ui.visuals().weak_text_color().gamma_multiply(DIMMED);
-    for x in [left, middle.x, right] {
-        // line, not a border: a tick on the correlation track
-        painter.vline(x, strip.y_range(), egui::Stroke::new(1.0_f32, tick));
-    }
-    let x = middle.x + c.value * (right - left) / 2.0;
-    let fill = egui::Rect::from_x_y_ranges(x.min(middle.x)..=x.max(middle.x), track.y_range());
-    painter.rect_filled(fill, 0.0, fade(grey.gamma_multiply(0.5)));
-    let marker = egui::Rect::from_center_size(egui::pos2(x, middle.y), MARKER_SIZE);
-    painter.rect_filled(marker, 0.0, fade(grey));
 }
 
 /// The output as a phosphor XY trace over the faint left and right axes.

@@ -3524,4 +3524,18 @@ too; Export and Freeze (Bake with them, one path) park pins and reopen the windo
 adds a disclosure triangle and a clickable heading row; folded, the contents do not run and the pane
 returns `None`. State: egui memory per title under the caller's id scope, never saved. `fit_window_on_change`
 moved to `native_gui_service.rs` for effect windows and sends min and max height as well for a `Width`
-window. No panel uses the fold yet. The Pin toggle is now a `PillStyle::PANEL` pill like the bar's others.
+window. The Slim Meter Bridge is the first user. The Pin toggle is now a `PillStyle::PANEL` pill like the bar's others.
+
+## Reference Mastering: reference tracks and the Slim Meter Bridge (`plans/20261203.ReferenceTrack.md`, 2026-12-03 to 12-05)
+Decided with Bram (2026-12-04): a reference is a `TrackKind::Reference` track, pinned near Master, feeding Master through a
+cable that cannot be cut and playing at its true file level; an A/B button (and a key) switches Master's output between the
+song and the last selected reference with a 5 ms crossfade, never saved. The analysis lives in a bundled effect, Slim Meter
+Bridge, in Master's chain: it passes audio through bit for bit, takes the reference as a sidechain-style second input
+(Follow: the reference last selected or listened to, or a fixed pick) and every number is computed on the GUI side from a
+`StereoPair` tap. Nothing is level-matched or changed automatically: Tonal balance draws both curves as measured and the
+Loudness pane shows the difference in LU. Shipped so far: the Reference kind, the pinned strips, A/B, the Pin toggle,
+foldable panes, the Bridge's host side ("Add reference track" adds it in one undo step) and its panel in two foldable rows:
+Tonal balance, Stereo (width per band over 3 s, correlation) and Loudness and dynamics (momentary, short-term, integrated,
+range, true peak, PLR, PSR, low-end crest, the difference line, two level bars). The loudness is always counted; a stop counts
+nothing, a tap gap is skipped and flagged "incomplete since Reset". Still to come: the Channels row (per-track level meters,
+M4) and the reference curves in Master's loudness chart (L1).

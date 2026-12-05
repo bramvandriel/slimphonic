@@ -1334,21 +1334,49 @@ view draws its grid with the timelines' own `timeline::paint_grid_line`.
 
 `ui/meter_bridge_ui.rs` (`BundledEffectKind::MeterBridge`): a read-only `MeterBridgeView` and a returned
 `MeterBridgeAction`, in two rows, each folding by its heading (`PaneFold`; the state is in egui memory, never
-saved). Row 1 is Tonal balance (`meter_bridge_ui/tonal_pane.rs`); row 2 is the Stereo and Loudness panes (empty
-until M3; the row folds by Stereo's heading, and Loudness goes with it). The window resizes in width only, from the
-640 px design width: `draw_panel` returns the content size (640 wide, as tall as the open rows) and the effect
-window passes it to `fit_window_on_change` with `PanelResize::Width`, which pins the height by minimum and maximum
-and takes the content width as the narrowest. The panes and the canvas stretch with the width. Content sizes (the
-window adds the wrapper bar and margins: 656 wide, 48 more tall): open 640 x 380, Tonal balance folded 640 x 166,
-Stereo and Loudness folded 640 x 299.
+saved). Row 1 is Tonal balance (`meter_bridge_ui/tonal_pane.rs`); row 2 is the Stereo
+(`stereo_pane.rs`) and Loudness (`loudness_pane.rs`) panes side by side, each half the width and `LOWER_PANE_HEIGHT`
+(154) high; the row folds by Stereo's heading, which reads "Stereo · Loudness" while folded
+(`PaneOptions::folded_title`; the fold state stays keyed by "Stereo"), and Loudness goes with it. The window resizes
+in width only, from the 640 px design width: `draw_panel` returns the content size (640 wide, as tall as the open
+rows) and the effect window passes it to `fit_window_on_change` with `PanelResize::Width`, which pins the height by
+minimum and maximum and takes the content width as the narrowest. The panes and the canvas stretch with the width.
+Content sizes (the window adds the wrapper bar and margins: 656 wide, 48 more tall): open 640 x 413 (window
+656 x 461), Tonal balance folded 640 x 199, Stereo and Loudness folded 640 x 299.
 
 Tonal balance: the song's average spectrum in the selection colour (the accent) and the reference's in its track
 colour, both as measured (no level matching), over 20 Hz - 20 kHz on the EQ analyser's dB range (0 to -84) and tilt
 (1.5 dB/oct about 1 kHz). Each is the power average of the last 3 s (no peak hold), at two resolutions the
 Coarse / Fine pills switch: third-octave bands (31) or twelfth-octave bands (121), centred on 10^(k/10) and
 10^(k/40) Hz so 1 kHz is a centre. The Difference pill (only with a reference) draws ONE curve instead: song minus
-reference in dB, +/- 12 dB around a 0 line (negative where the reference is louder). Reset clears the averages.
+reference in dB, +/- 12 dB around a 0 line (negative where the reference is louder). Reset is the panel's one Reset (below).
 Without a reference (nothing followed or picked) it is a single-column analyser: one curve, no Difference. The
 analysis runs only while the panel is shown, in the app's per-frame drain (`meter_bridge/tonal.rs`: one analysis
 per 8192-frame hop, at most four per side per frame); Coarse / Fine / Difference are egui memory per slot, never
 saved. The sidechain picker on its wrapper bar reads "Follow: <name>" (right-click: back to Follow).
+
+Stereo (`meter_bridge/stereo.rs`, kept only while the panel is shown): per side and per band, Low below 120 Hz, Mid
+120 Hz - 2 kHz, High above (`crates/crossover`'s `Lr4Split3` on the mid signal (L+R)/2 and the side signal (L-R)/2),
+the **width** = side energy / (mid + side energy) summed over the last 3 s (thirty tenth-of-a-second buckets plus
+the one filling), 0 (mono) to 1 (all side), a dash while the band is silent; drawn as a bar per band per side in
+the song's and the reference's colours with the number at the right. Under them one **correlation** bar per side:
+the shared `Correlation` (left against right over about 0.3 s), drawn by `widgets::correlation_bar` (the Stereo
+Imager's bar, moved there), dimmed while a side is silent.
+
+Loudness and dynamics (`meter_bridge/dynamics.rs`, counted ALWAYS while the Bridge exists, panel open or not, so
+the integrated figures cover what was played): two columns, song and reference (a dash for every reference figure
+while no reference is followed or picked), one decimal, the units Master's chart uses. **Momentary** LUFS: the last
+400 ms block; **Short-term** LUFS: the last 3 s (a dash before 3 s); **Integrated** LUFS: BS.1770 with both gates
+(`loudness::LoudnessMeter`, one per side); **Range (LRA)** LU: EBU Tech 3342, a dash until 60 s are counted;
+**True peak** dBTP: the highest 8x-oversampled peak since Reset; **PLR** dB = true peak minus integrated; **PSR** dB =
+the true peak of the last 3 s minus short-term; **Low-end crest** dB = peak minus RMS of the band below 120 Hz (one
+LR4 low-pass on the mono mix) over the last 3 s, both from the same window (a sine reads 3.0 dB). Under the numbers
+"reference is x.x LU louder / quieter (short-term)" and "(integrated)", "level with the song, 0.0 LU" inside half a
+tenth; nothing is changed by it (no level matching). Beside them two vertical bars (`widgets::level_bar`, -36 to 0
+LUFS) move with the short-term value, the integrated value a tick across each. "incomplete since Reset" appears when
+the tap dropped frames. The integrated value is recomputed once per counted second and the range every fifth, so a
+reading is at most that stale. A stop counts nothing (the tap does not advance), a seek or loop wrap continues, a
+tap gap is skipped and flagged, a sample-rate change starts over.
+
+**One Reset** (the Reset pill in the Tonal balance pane and the one in the Loudness pane send the same action):
+clears the spectrum averages, the stereo readings and both sides' loudness, range, true peak and the incomplete mark.

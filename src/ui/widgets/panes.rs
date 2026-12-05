@@ -559,6 +559,9 @@ pub(crate) struct PaneOptions {
     /// `Some(on)`: a power switch ends the heading ([`titled_pane_with_switch`]).
     pub switch: Option<bool>,
     pub fold: PaneFold,
+    /// The heading while folded, when it should name more than the pane (a row of panes folds
+    /// by its first pane's heading); the fold state stays keyed by the title.
+    pub folded_title: Option<&'static str>,
 }
 
 /// A foldable pane's heading: the triangle's lead room at the left.
@@ -585,6 +588,7 @@ pub(crate) fn titled_pane_with<R>(
         state,
         switch: switch_on,
         fold,
+        folded_title,
     } = options;
     let foldable = fold != PaneFold::Never;
     let fold_id = ui.make_persistent_id(("pane_fold", title));
@@ -616,7 +620,12 @@ pub(crate) fn titled_pane_with<R>(
                     if fixed_width.is_some() {
                         ui.set_min_width(ui.available_width());
                     }
-                    let heading = pane_heading_with_room(ui, title, room, lead);
+                    let shown = if open {
+                        title
+                    } else {
+                        folded_title.unwrap_or(title)
+                    };
+                    let heading = pane_heading_with_room(ui, shown, room, lead);
                     let ret = if !open {
                         None
                     } else if let Some(on) = switch_on {

@@ -43,7 +43,7 @@ fn fed_slot(reference: bool) -> Arc<effects::EffectSlot> {
         tap.push_post(chunk, 2);
         let bridge = slot.bridge.as_ref().unwrap();
         bridge.mark_viewed(RATE);
-        bridge.drain(&tap);
+        bridge.drain(&tap, RATE);
     }
     slot
 }
@@ -148,4 +148,149 @@ fn a_reset_action_clears_the_view_and_the_view_has_the_resolutions_bands() {
 fn a_slot_that_is_no_bridge_has_no_view() {
     let slot = crate::ui::panel_probe::probe_effect_slot("Fx", Vec::new());
     assert!(meter_bridge_view(&slot, TonalMode::default(), SONG, None).is_none());
+}
+
+/// `fed_slot`'s tone, the same on both inputs.
+fn same_on_both_sides() -> Arc<effects::EffectSlot> {
+    let (slot, tap) = bridge_slot();
+    let bridge = slot.bridge.as_ref().unwrap();
+    for _ in 0..8 {
+        let second: Vec<f32> = (0..RATE as usize)
+            .flat_map(|i| {
+                let v = 0.3 * (std::f32::consts::TAU * 1000.0 * i as f32 / RATE as f32).sin();
+                [v, v]
+            })
+            .collect();
+        for chunk in second.chunks(1024) {
+            tap.capture_pre(chunk, 2);
+            tap.capture_sidechain(Some(chunk), chunk.len() / 2, 2);
+            tap.push_post(chunk, 2);
+            bridge.drain(&tap, RATE);
+        }
+    }
+    slot
+}
+
+#[test]
+fn the_same_file_on_both_sides_gives_identical_values_and_a_0_0_lu_difference() {
+    let slot = same_on_both_sides();
+    let view = view_of(&slot, true, TonalMode::default());
+    assert_eq!(view.loudness.song, view.loudness.reference);
+    assert!(view.loudness.song.integrated.is_some());
+    let lines = loudness_pane::difference_lines(&view.loudness);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.iter().all(|l| l.contains("0.0 LU")), "{lines:?}");
+}
+
+#[test]
+fn the_difference_line_reads_louder_and_quieter_with_the_right_sign() {
+    let side = |short_term, integrated| crate::meter_bridge::SideReadings {
+        short_term: Some(short_term),
+        integrated: Some(integrated),
+        ..Default::default()
+    };
+    let lines = |song, reference| {
+        loudness_pane::difference_lines(&LoudnessReadings {
+            song,
+            reference,
+            incomplete: false,
+        })
+    };
+    let louder = lines(side(-14.0, -14.0), side(-11.5, -12.0));
+    assert!(louder[0].contains("2.5 LU louder"), "{louder:?}");
+    assert!(louder[1].contains("2.0 LU louder"), "{louder:?}");
+    let quieter = lines(side(-10.0, -10.0), side(-12.3, -9.0));
+    assert!(quieter[0].contains("2.3 LU quieter"), "{quieter:?}");
+    assert!(quieter[1].contains("1.0 LU louder"), "{quieter:?}");
+    // Nothing to compare with: no line.
+    assert!(lines(side(-10.0, -10.0), Default::default()).is_empty());
+}
+
+#[test]
+fn no_reference_shows_dashes_on_the_reference_side() {
+    // The second input carried a tone, but no reference is picked: its column reads dashes.
+    let slot = fed_slot(true);
+    let view = view_of(&slot, false, TonalMode::default());
+    assert_eq!(view.loudness.reference, Default::default());
+    assert_eq!(
+        loudness_pane::reading_text(view.loudness.reference.momentary, "LUFS"),
+        "–"
+    );
+    assert!(view.loudness.song.momentary.is_some());
+    assert_eq!(view.sides().count(), 1);
+    // Drawn, no number sits in the reference column: every value text is the song's or a dash.
+    let ctx = crate::fonts::context();
+    let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
+        egui::CentralPanel::default().show_inside(ui, |ui| {
+            draw_meter_bridge(ui, &view);
+        });
+    });
+    let mut texts = Vec::new();
+    for s in &out.shapes {
+        crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Text(t) = shape {
+                texts.push(t.galley.text().to_string());
+            }
+        });
+    }
+    let dashes = texts.iter().filter(|t| t.as_str() == "–").count();
+    let numbers = texts
+        .iter()
+        .filter(|t| t.ends_with(" LUFS") || t.ends_with(" dB"))
+        .count();
+    assert!(dashes >= 8, "{texts:?}");
+    assert!(numbers <= 4, "the song's own readings only: {texts:?}");
+}
+
+#[test]
+fn row_2_folded_reads_stereo_and_loudness() {
+    let slot = fed_slot(true);
+    let view = view_of(&slot, true, TonalMode::default());
+    let ctx = crate::fonts::context();
+    let texts = |out: &egui::FullOutput| {
+        let mut texts = Vec::new();
+        for s in &out.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    texts.push((t.galley.text().to_uppercase(), t.pos));
+                }
+            });
+        }
+        texts
+    };
+    let frame = |events: Vec<egui::Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(800.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        crate::headless_frame::run_frame(&ctx, input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                draw_meter_bridge(ui, &view);
+            });
+        })
+    };
+    let open = texts(&frame(Vec::new()));
+    assert!(open.iter().any(|(t, _)| t == "STEREO"));
+    assert!(!open.iter().any(|(t, _)| t == "STEREO · LOUDNESS"));
+    let heading = open.iter().find(|(t, _)| t == "STEREO").unwrap().1;
+    let at = heading + egui::vec2(6.0, 6.0);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(vec![egui::Event::PointerMoved(at)]);
+    frame(vec![button(true)]);
+    frame(vec![button(false)]);
+    let folded = texts(&frame(Vec::new()));
+    assert!(
+        folded.iter().any(|(t, _)| t == "STEREO · LOUDNESS"),
+        "{folded:?}"
+    );
+    assert!(!folded.iter().any(|(t, _)| t == "LOUDNESS"));
 }

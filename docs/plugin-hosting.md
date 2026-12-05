@@ -267,7 +267,12 @@ second L/R; `docs/audio-engine.md`, "The pair tap"), read by `SpectrumTap::read_
 &mut PairSlice)`, which fills reused vectors with the frames after a stamp and puts the stamp to
 ask from next in `newest_stamp`; the per-frame drain is `MeterBridge::drain` (`meter_bridge.rs`),
 called from `settle_meter_bridges`. `EffectSlot::bridge` exists for this kind only: the saved Follow
-flag, the followed reference (runtime) and the readings. The picker for such a slot reads "Follow:
+flag, the followed reference (runtime) and the readings, which live on the GUI side only: the Tonal
+balance spectra and the Stereo readings (analysed only while the panel is shown, `meter_bridge/tonal.rs`,
+`stereo.rs`) and the loudness and dynamics figures (`dynamics.rs`: counted every frame the slot exists, one
+`loudness::LoudnessMeter` per side; `ui-layout.md` defines each number). A drain reads only the frames after its
+cursor, at most the tap's history after a stall, and a gap between cursor and returned frames marks the integrated
+figures "incomplete since Reset". The picker for such a slot reads "Follow:
 <name>" or "Follow"; picking a row fixes it, a right-click returns to Follow (one `EffectStep::
 BridgePick`, which undoes the pick and the flag together). The routing resolves
 `EffectSlot::sidechain_pick`, the followed track while following, else the saved pick, so the engine

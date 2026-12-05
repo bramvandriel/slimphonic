@@ -39,6 +39,9 @@ minisign-verify = "=0.3.0"
 # tree in. The GUI depends on the DSP crates directly so a plugin panel
 # draws the same curve the plugin computes.
 biquad = { path = "crates/biquad" }
+# The Meter Bridge's band splits (src/meter_bridge/); the Drum Kit's bus tests also compute
+# its neutral Transients stage with it (src/clap_host/bundled_plugin_tests.rs).
+crossover = { path = "crates/crossover" }
 fft = { path = "crates/fft" }
 pitch_detect = { path = "crates/pitch_detect" }
 onsets = { path = "crates/onsets" }
@@ -122,9 +125,6 @@ cc = "1.11.3"
 [dev-dependencies]
 alloc_counter = { path = "crates/alloc_counter" }
 clap_test_host = { path = "crates/clap_test_host" }
-# The Drum Kit's bus tests compute its neutral Transients stage (an LR4
-# all-pass) independently (src/clap_host/bundled_plugin_tests.rs).
-crossover = { path = "crates/crossover" }
 test_tmp = { path = "crates/test_tmp" }
 # Export tests read tags back and decode with gapless on, as audio_decode does.
 symphonia = { version = "0.5", features = ["aiff", "mp3", "aac", "isomp4"] }
@@ -167,3 +167,7 @@ opt-level = 3
 # unoptimized, an integration step costs tens of times more.
 [profile.dev.package.chaos_osc]
 opt-level = 2
+
+# The Slim Meter Bridge's tests feed a minute of audio through the true-peak interpolator.
+[profile.dev.package.loudness]
+opt-level = 3

@@ -50,6 +50,7 @@ impl SlimphonicApp {
     /// window open or not.
     pub(crate) fn settle_meter_bridges(&mut self) {
         let last = self.tracks_view.ab.last();
+        let rate = self.audio.as_ref().map_or(0, |a| a.sample_rate);
         let settle = |slots: &[Arc<crate::effects::EffectSlot>]| {
             for slot in slots {
                 let Some(bridge) = &slot.bridge else {
@@ -59,7 +60,7 @@ impl SlimphonicApp {
                     bridge.set_followed(last);
                 }
                 if let Some(tap) = &slot.spectrum_tap {
-                    bridge.drain(tap);
+                    bridge.drain(tap, rate);
                 }
             }
         };

@@ -114,8 +114,9 @@ fn each_row_folds_by_its_heading_and_the_window_follows() {
     // Row 1 by its heading.
     let row1 = rig.click_heading(PANEL_WIDTH, "Tonal balance");
     assert!(row1.wanted.y < open.wanted.y - 150.0, "{:?}", row1.wanted);
-    // Folded, the Reset pill and the canvas are gone; row 2 stays.
-    assert!(!row1.texts.iter().any(|t| t.0 == "RESET"));
+    // Folded, the canvas and its pills are gone; row 2, with its own Reset pill, stays.
+    assert!(!row1.texts.iter().any(|t| t.0 == "COARSE"));
+    assert!(row1.texts.iter().any(|t| t.0 == "RESET"));
     assert!(row1.texts.iter().any(|t| t.0 == "STEREO"));
     let size = wrapper_window_size(row1.wanted);
     let sent = rig.frame(PANEL_WIDTH, vec![]).commands;
@@ -126,7 +127,8 @@ fn each_row_folds_by_its_heading_and_the_window_follows() {
     let row2 = rig.click_heading(PANEL_WIDTH, "Stereo");
     assert!(row2.wanted.y < open.wanted.y - 50.0, "{:?}", row2.wanted);
     assert!(!row2.texts.iter().any(|t| t.0 == "LOUDNESS"));
-    assert!(row2.texts.iter().any(|t| t.0 == "RESET"));
+    assert!(row2.texts.iter().any(|t| t.0 == "COARSE"));
+    assert!(row2.texts.iter().any(|t| t.0 == "STEREO · LOUDNESS"));
     assert!(size.y < wrapper_window_size(open.wanted).y);
 }
 
@@ -181,8 +183,8 @@ fn the_three_window_sizes() {
     let window = wrapper_window_size(open);
     assert_eq!(window.x, PANEL_WIDTH + 2.0 * CENTRAL_PANEL_MARGIN);
     assert!(
-        window.y <= 440.0,
-        "the open window is about 640 x 430: {window:?}"
+        window.y <= 470.0,
+        "the open window is about 656 x 461: {window:?}"
     );
     assert!(row1_folded.y < open.y && row2_folded.y < open.y);
 }
