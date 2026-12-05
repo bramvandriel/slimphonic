@@ -106,40 +106,6 @@ fn track_ids(dir: &Path) -> Vec<u64> {
 }
 
 #[test]
-fn a_song_saved_and_reopened_is_equal() {
-    crate::settings::with_temp_config_home(|| {
-        let (first, second) = (TestDir::new("equal_a"), TestDir::new("equal_b"));
-        let mut app = busy_song();
-        app.save_project_as(first.to_path_buf(), None)
-            .expect("save");
-        assert!(crate::project::saved_lanes(first.path()).len() >= 4);
-        let machine: serde_json::Value =
-            crate::project::read_piece(&crate::project::machine_path(first.path()));
-        assert_eq!(machine["loop_range"]["start"], 4.0);
-
-        let mut reopened = SlimphonicApp::for_test();
-        reopened.open_project(first.to_path_buf()).expect("open");
-        assert_eq!(reopened.status.text(), Some("Project ready."));
-        assert_eq!(reopened.tracks.len(), app.tracks.len());
-        assert_eq!(reopened.tempo_bpm, 97.0);
-        assert!(reopened.tracks.iter().any(|t| t.solo));
-        reopened
-            .save_project_as(second.to_path_buf(), None)
-            .expect("save again");
-        // The name is the folder's, and the id is the song's own, so the copy's differ.
-        let pieces = |dir: &Path| {
-            let mut all = crate::project::saved_values(dir);
-            for piece in all.iter_mut().filter_map(|p| p.as_object_mut()) {
-                piece.remove("project_name");
-                piece.remove("project_id");
-            }
-            all
-        };
-        assert_eq!(pieces(first.path()), pieces(second.path()));
-    });
-}
-
-#[test]
 fn a_knob_move_rewrites_one_sound_piece_and_nothing_else() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("knob");

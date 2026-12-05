@@ -1,5 +1,6 @@
 use super::*;
 use crate::project::pieces::{self, is_project_dir, ClipBody};
+use crate::track_layout::{HeightState, TrackHeight};
 use crate::InstrumentKind;
 use eframe::egui;
 use test_tmp::TestDir;
@@ -60,11 +61,34 @@ fn a_saved_song_reopened_and_saved_again_writes_the_same_bytes() {
         app.time_sig_num = 7;
         app.time_sig_den = 8;
         let synth = app.add_track(InstrumentKind::TriadicSynth);
-        let clip = app.create_midi_clip(Some(synth));
+        let clip = app.create_kept_midi_clip(Some(synth));
+        app.midi_library
+            .iter_mut()
+            .find(|c| c.id == clip)
+            .expect("the clip")
+            .notes
+            .push(crate::midi_clip::MidiNote {
+                id: 1,
+                note: 62,
+                start_beat: 1.0,
+                length_beats: 2.0,
+                velocity: 90,
+                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                expressions: Vec::new(),
+            });
         app.create_midi_instance(synth, clip, 0.0);
         app.tracks[synth].muted = true;
+        app.tracks[synth].track.set_output_gain(37.0);
+        app.tracks[synth].track.set_pan(21.0);
+        app.set_track_color(synth, Some(crate::name_color::swatch_color(3, 4)));
         let sample = app.add_track(InstrumentKind::Sample);
+        app.tracks[sample].solo = true;
         app.create_sample_instance(sample, &wav, 1.0);
+        app.tracks[sample].sample_instances[0].gain_db = -4.5;
+        app.tracks[sample].sample_instances[0].fade_out = crate::clip_mix::ClipFade {
+            manual_secs: Some(0.125),
+            tension: Some(0.5),
+        };
         app.tracks[sample].sample_instances[0].fade_in = crate::clip_mix::ClipFade {
             manual_secs: Some(0.25),
             tension: Some(-0.5),
@@ -96,6 +120,12 @@ fn a_saved_song_reopened_and_saved_again_writes_the_same_bytes() {
         app.add_tempo_clip_at(8.0);
         let bus = app.add_track(InstrumentKind::Bus);
         let bus_id = app.tracks[bus].id;
+        app.tracks[bus].height.state = HeightState::Hidden;
+        app.tracks[bus].height_before_fold = Some(TrackHeight::STANDARD);
+        app.tracks[synth].route_targets = vec![crate::RouteEdge {
+            target: crate::RouteTarget::Track(bus_id),
+            gain: 70.0,
+        }];
         let group = app.group_tracks(&[bus_id]).expect("a group");
         let group = app.tracks.iter().position(|t| t.id == group).unwrap();
         app.tracks[group].folded = true;
@@ -110,6 +140,22 @@ fn a_saved_song_reopened_and_saved_again_writes_the_same_bytes() {
         app.snap_enabled = false;
         app.master_volume = 61.0;
         app.master_pan = 33.0;
+        app.tempo_bpm = 97.0;
+        app.song_loop.range = crate::loop_range::LoopRange::new(4.0, 12.0);
+        app.set_keyboard_layout(crate::computer_keyboard::KeyboardLayout {
+            root: 2,
+            scale: crate::computer_keyboard::KeyboardScale::Dorian,
+            ..Default::default()
+        });
+
+        // Facts a save could lose silently if the song were not what this test thinks it is.
+        assert!(app
+            .midi_library
+            .iter()
+            .any(|c| c.id == clip && !c.notes.is_empty()));
+        assert_eq!(app.tracks[synth].midi_instances.len(), 1);
+        assert_eq!(app.tracks[automation].automation_instances.len(), 1);
+        assert_eq!(app.tempo_row.instances.len(), 1);
 
         let dir = empty_dir("round_trip_bytes");
         app.save_project_as(dir.to_path_buf(), None)
@@ -117,7 +163,7 @@ fn a_saved_song_reopened_and_saved_again_writes_the_same_bytes() {
         let before = saved_bytes(dir.path());
 
         let (mut reopened, message) = reopened(&dir);
-        assert!(!message.contains("issues"), "a clean load: {message:?}");
+        assert_eq!(message, "Project ready.");
         reopened.save_project(SaveTier::Manual).expect("save");
         let after = saved_bytes(dir.path());
         std::fs::remove_file(wav).ok();
