@@ -76,7 +76,7 @@ fn draw(view: &MeterBridgeView) -> (Option<MeterBridgeAction>, Vec<egui::Color32
     let mut action = None;
     let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            action = draw_meter_bridge(ui, view);
+            action = draw_meter_bridge(ui, view, &Vec::new);
         });
     });
     (action, curve_colours(&out.shapes))
@@ -222,7 +222,7 @@ fn no_reference_shows_dashes_on_the_reference_side() {
     let ctx = crate::fonts::context();
     let out = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            draw_meter_bridge(ui, &view);
+            draw_meter_bridge(ui, &view, &Vec::new);
         });
     });
     let mut texts = Vec::new();
@@ -269,7 +269,7 @@ fn row_2_folded_reads_stereo_and_loudness() {
         };
         crate::headless_frame::run_frame(&ctx, input, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                draw_meter_bridge(ui, &view);
+                draw_meter_bridge(ui, &view, &Vec::new);
             });
         })
     };

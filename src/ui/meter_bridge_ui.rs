@@ -1,9 +1,11 @@
 //! Slim Meter Bridge's panel: a read-only view of the slot's readings that returns actions
-//! (`links_ui.rs`' shape), in two rows that fold by their headings (`PaneFold`). Row 1 is
+//! (`links_ui.rs`' shape), in three rows that fold by their headings (`PaneFold`). Row 1 is
 //! Tonal balance (`tonal_pane.rs`); row 2 is the Stereo (`stereo_pane.rs`) and Loudness
-//! (`loudness_pane.rs`) panes side by side, folding as one. The window resizes in width only from `PANEL_WIDTH`; the panes and the
+//! (`loudness_pane.rs`) panes side by side, folding as one; row 3 is Channels
+//! (`channels_pane.rs`), starting folded. The window resizes in width only from `PANEL_WIDTH`; the panes and the
 //! canvas stretch with it, and the height follows the open rows (`fit_window_on_change`).
 
+mod channels_pane;
 mod loudness_pane;
 mod stereo_pane;
 mod tonal_pane;
@@ -16,6 +18,7 @@ use super::panel_probe::{probe_frame, PerScale, SafetyMargin};
 use super::widgets::{titled_pane_with, PaneFold, PaneOptions};
 use crate::effects;
 use crate::meter_bridge::{Curves, LoudnessReadings, Resolution, StereoReadings};
+pub(crate) use channels_pane::{channel_feeds, ChannelFeed};
 
 /// The design width: the window's narrowest.
 pub(crate) const PANEL_WIDTH: f32 = 640.0;
@@ -97,10 +100,12 @@ pub(crate) fn apply_meter_bridge_action(slot: &effects::EffectSlot, action: Mete
     }
 }
 
-/// Both rows, as wide as `ui` offers. Row 2 folds as one by its first pane's heading.
+/// All rows, as wide as `ui` offers. Row 2 folds as one by its first pane's heading. `channels`
+/// builds row 3's list and runs only while that row is open.
 pub(crate) fn draw_meter_bridge(
     ui: &mut egui::Ui,
     view: &MeterBridgeView,
+    channels: &dyn Fn() -> Vec<ChannelFeed>,
 ) -> Option<MeterBridgeAction> {
     let width = ui.available_width();
     let row = |fold, min_height, fixed_width| PaneOptions {
@@ -133,6 +138,12 @@ pub(crate) fn draw_meter_bridge(
             lower = loudness.flatten();
         }
     });
+    titled_pane_with(
+        ui,
+        "Channels",
+        row(PaneFold::StartsFolded, 0.0, width),
+        |ui| channels_pane::draw(ui, &channels()),
+    );
     tonal.flatten().or(lower)
 }
 
@@ -143,6 +154,7 @@ pub(crate) fn draw_panel(
     slot: &Arc<effects::EffectSlot>,
     sample_rate: u32,
     reference: Option<ReferenceLook>,
+    channels: &dyn Fn() -> Vec<ChannelFeed>,
 ) -> egui::Vec2 {
     let Some(bridge) = &slot.bridge else {
         return egui::Vec2::ZERO;
@@ -156,7 +168,7 @@ pub(crate) fn draw_panel(
     let Some(view) = meter_bridge_view(slot, mode, song, reference) else {
         return egui::Vec2::ZERO;
     };
-    let drawn = ui.vertical(|ui| draw_meter_bridge(ui, &view));
+    let drawn = ui.vertical(|ui| draw_meter_bridge(ui, &view, channels));
     match drawn.inner {
         Some(MeterBridgeAction::SetMode(mode)) => {
             ui.data_mut(|d| d.insert_temp(mode_id, mode));
@@ -183,7 +195,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
         probe_frame(|ui| {
             let height = ui
                 .allocate_ui(egui::vec2(PANEL_WIDTH, 0.0), |ui| {
-                    draw_meter_bridge(ui, &view)
+                    draw_meter_bridge(ui, &view, &Vec::new)
                 })
                 .response
                 .rect
@@ -193,5 +205,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
     })
 }
 
+#[cfg(test)]
+mod channels_tests;
 #[cfg(test)]
 mod tests;

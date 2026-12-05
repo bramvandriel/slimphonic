@@ -48,7 +48,7 @@ fn every_bundled_panel_measures_the_size_it_always_did() {
         ("drumkit", 584.375, 295.40625),
         ("gate", 647.53125, 238.0),
         ("limiter", 495.75, 257.0),
-        ("meter-bridge", 640.0, 414.0),
+        ("meter-bridge", 640.0, 456.0),
         ("piano", 451.0, 126.0),
         ("reverb", 385.0, 184.0),
         ("sampler", 786.0, 484.125),

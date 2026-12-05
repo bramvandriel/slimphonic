@@ -360,6 +360,9 @@ pub(crate) struct SidechainPick {
 #[derive(Default)]
 pub(crate) struct SourcePicks {
     pub(crate) tracks: Vec<SidechainPick>,
+    /// Each of `tracks`' post-fader peaks, left and right, dBFS, as of this frame.
+    pub(crate) levels: Vec<[f32; 2]>,
+    pub(crate) master_levels: [f32; 2],
     /// (slot id, which input, why) of every pick the routing view does not put in effect.
     pub(crate) unresolved: Vec<(u64, SlotInput, String)>,
 }
@@ -405,7 +408,18 @@ pub(crate) fn sidechain_picks(app: &crate::SlimphonicApp) -> SourcePicks {
                 .collect(),
         })
         .collect();
-    SourcePicks { tracks, unresolved }
+    let levels = (app.tracks.iter())
+        .map(|t| [t.track.level_l_dbfs(), t.track.level_r_dbfs()])
+        .collect();
+    let master_levels = app.audio.as_ref().map_or([f32::NEG_INFINITY; 2], |a| {
+        [a.master_level_l_dbfs(), a.master_level_r_dbfs()]
+    });
+    SourcePicks {
+        tracks,
+        levels,
+        master_levels,
+        unresolved,
+    }
 }
 
 /// What the sidechain dropdown shows as selected.

@@ -361,6 +361,13 @@ pub(super) fn draw_effect_editor_window(
                                         slot,
                                         sample_rate,
                                         reference,
+                                        &|| {
+                                            super::super::meter_bridge_ui::channel_feeds(
+                                                track_picker,
+                                                owner.unwrap_or(crate::RouteTarget::Master),
+                                                accent,
+                                            )
+                                        },
                                     );
                                     fit_window_on_change(
                                         ui,

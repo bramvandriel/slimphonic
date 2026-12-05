@@ -52,6 +52,8 @@ mod knob;
 #[cfg(test)]
 mod knob_link_tests;
 mod level_bar;
+#[cfg(test)]
+mod level_bar_tests;
 pub(crate) mod look;
 mod loudness_chart;
 mod mini_curve;
@@ -94,7 +96,7 @@ pub(crate) use file_drop::*;
 pub(crate) use form_row::*;
 pub(crate) use icon_label::*;
 pub(crate) use knob::*;
-pub(crate) use level_bar::level_bar;
+pub(crate) use level_bar::{level_bar, BarColour};
 pub(crate) use loudness_chart::*;
 pub(crate) use mini_curve::*;
 pub(crate) use name_field::*;

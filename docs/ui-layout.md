@@ -1333,7 +1333,7 @@ view draws its grid with the timelines' own `timeline::paint_grid_line`.
 ## The Slim Meter Bridge's panel
 
 `ui/meter_bridge_ui.rs` (`BundledEffectKind::MeterBridge`): a read-only `MeterBridgeView` and a returned
-`MeterBridgeAction`, in two rows, each folding by its heading (`PaneFold`; the state is in egui memory, never
+`MeterBridgeAction`, in three rows, each folding by its heading (`PaneFold`; the state is in egui memory, never
 saved). Row 1 is Tonal balance (`meter_bridge_ui/tonal_pane.rs`); row 2 is the Stereo
 (`stereo_pane.rs`) and Loudness (`loudness_pane.rs`) panes side by side, each half the width and `LOWER_PANE_HEIGHT`
 (154) high; the row folds by Stereo's heading, which reads "Stereo · Loudness" while folded
@@ -1341,8 +1341,17 @@ saved). Row 1 is Tonal balance (`meter_bridge_ui/tonal_pane.rs`); row 2 is the S
 in width only, from the 640 px design width: `draw_panel` returns the content size (640 wide, as tall as the open
 rows) and the effect window passes it to `fit_window_on_change` with `PanelResize::Width`, which pins the height by
 minimum and maximum and takes the content width as the narrowest. The panes and the canvas stretch with the width.
-Content sizes (the window adds the wrapper bar and margins: 656 wide, 48 more tall): open 640 x 413 (window
-656 x 461), Tonal balance folded 640 x 199, Stereo and Loudness folded 640 x 299.
+Row 3 is Channels (`channels_pane.rs`), starting folded: a pair of vertical peak meters (left, right,
+`widgets::level_bar` over -60 to 0 dBFS, green below -12, yellow to -3, red above, the hold line as its tick) per
+track cabled to the Bridge's owner (on Master every track cabled to it, Buses, Groups and references through their
+computed edge included), in Mixer order, each name in its track colour under its bars, then the owner's own pair
+last (Master's on Master). The row scrolls sideways when they do not fit. The peaks are the `TrackHandle`'s
+post-fader readings and Master's (`SourcePicks::levels` / `master_levels`, read with the picks); the GUI side falls
+back at 20 dB/s and holds the peak 1.5 s, per shown track in egui memory under the row (dropped with the track).
+`draw_meter_bridge` takes a closure that builds the list, run only while the row is open.
+Content sizes (the window adds the wrapper bar and margins: 656 wide, 48 more tall): Channels folded (the start)
+640 x 456 (window 656 x 504), Channels open 640 x 563 (window 656 x 611), Tonal balance folded 640 x 242, Stereo
+and Loudness folded 640 x 341 (those two with Channels folded).
 
 Tonal balance: the song's average spectrum in the selection colour (the accent) and the reference's in its track
 colour, both as measured (no level matching), over 20 Hz - 20 kHz on the EQ analyser's dB range (0 to -84) and tilt

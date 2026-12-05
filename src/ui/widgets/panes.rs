@@ -545,8 +545,6 @@ pub(crate) enum PaneFold {
     #[default]
     Never,
     StartsOpen,
-    // No panel starts folded yet; the first user comes with its panel.
-    #[allow(dead_code)]
     StartsFolded,
 }
 

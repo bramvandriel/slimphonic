@@ -2,7 +2,7 @@
 //! headless frames, as the effect window runs them; no window is opened.
 
 use super::*;
-use crate::ui::meter_bridge_ui::{draw_panel, measure_panel_size, PANEL_WIDTH};
+use crate::ui::meter_bridge_ui::{draw_panel, measure_panel_size, ChannelFeed, PANEL_WIDTH};
 use crate::ui::panel_probe::walk;
 
 const RATE: u32 = 48_000;
@@ -10,6 +10,8 @@ const RATE: u32 = 48_000;
 struct Rig {
     ctx: egui::Context,
     slot: Arc<effects::EffectSlot>,
+    /// How often the Channels row asked for its list.
+    built: std::cell::Cell<usize>,
 }
 
 /// What one frame showed and sent.
@@ -38,6 +40,7 @@ impl Rig {
         Self {
             ctx: crate::fonts::context(),
             slot,
+            built: Default::default(),
         }
     }
 
@@ -54,7 +57,16 @@ impl Rig {
         let mut wanted = egui::Vec2::ZERO;
         let out = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                wanted = draw_panel(ui, &self.slot, RATE, None);
+                let channels = || {
+                    self.built.set(self.built.get() + 1);
+                    vec![ChannelFeed {
+                        id: 1,
+                        name: "Lead".into(),
+                        colour: egui::Color32::WHITE,
+                        peaks: [-6.0; 2],
+                    }]
+                };
+                wanted = draw_panel(ui, &self.slot, RATE, None, &channels);
                 fit_window_on_change(ui, "meter_bridge_test", 1, wanted, PanelResize::Width);
             });
         });
@@ -165,14 +177,17 @@ fn the_window_resizes_in_width_only_from_640() {
 }
 
 #[test]
-fn the_three_window_sizes() {
+fn the_four_window_sizes() {
     let rig = Rig::new();
     let open = rig.frame(PANEL_WIDTH, vec![]).wanted;
     assert_eq!(open, measure_panel_size());
     let row1_folded = rig.click_heading(PANEL_WIDTH, "Tonal balance").wanted;
     rig.click_heading(PANEL_WIDTH, "Tonal balance");
     let row2_folded = rig.click_heading(PANEL_WIDTH, "Stereo").wanted;
+    rig.click_heading(PANEL_WIDTH, "Stereo · Loudness");
+    let channels_open = rig.click_heading(PANEL_WIDTH, "Channels").wanted;
     for (what, content) in [
+        ("channels open", channels_open),
         ("open", open),
         ("row 1 folded", row1_folded),
         ("row 2 folded", row2_folded),
@@ -183,8 +198,30 @@ fn the_three_window_sizes() {
     let window = wrapper_window_size(open);
     assert_eq!(window.x, PANEL_WIDTH + 2.0 * CENTRAL_PANEL_MARGIN);
     assert!(
-        window.y <= 470.0,
-        "the open window is about 656 x 461: {window:?}"
+        window.y <= 510.0,
+        "Channels folded: about 656 x 504 (611 with it open): {window:?}"
     );
-    assert!(row1_folded.y < open.y && row2_folded.y < open.y);
+    assert!(row1_folded.y < open.y && row2_folded.y < open.y && open.y < channels_open.y);
+}
+
+#[test]
+fn the_row_starts_folded_and_the_window_grows_by_its_height_when_opened() {
+    let rig = Rig::new();
+    let folded = rig.frame(PANEL_WIDTH, vec![]);
+    assert_eq!(folded.wanted, measure_panel_size());
+    assert!(folded.texts.iter().any(|t| t.0 == "CHANNELS"));
+    assert!(!folded.texts.iter().any(|t| t.0 == "LEAD"));
+    let open = rig.click_heading(PANEL_WIDTH, "Channels");
+    assert!(open.texts.iter().any(|t| t.0 == "LEAD"));
+    let grew = open.wanted.y - folded.wanted.y;
+    assert!((88.0..140.0).contains(&grew), "{grew}");
+}
+
+#[test]
+fn a_folded_row_builds_no_list() {
+    let rig = Rig::new();
+    rig.frame(PANEL_WIDTH, vec![]);
+    assert_eq!(rig.built.get(), 0);
+    rig.click_heading(PANEL_WIDTH, "Channels");
+    assert!(rig.built.get() > 0);
 }
