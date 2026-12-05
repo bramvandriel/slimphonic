@@ -1541,10 +1541,21 @@ impl TapLayout {
         }
     }
 
-    /// Whether blocks rendered offline (Export, Freeze) reach the tap. A pair tap measures
-    /// the live song for the panel and costs the render nothing.
-    fn feeds_while_rendering(self) -> bool {
-        self != Self::StereoPair
+    /// Whether this block reaches the tap. A pair tap measures the song as it plays: offline
+    /// renders cost it nothing, and a stop is not a gap (the stamp stands still, so the reader
+    /// sees no new frames and flags nothing). The other layouts always take the block.
+    fn is_fed(self, playing: bool, rendering: bool) -> bool {
+        self != Self::StereoPair || (playing && !rendering)
+    }
+
+    /// Frames the transfer ring holds. A pair tap must cover an idle GUI's 100 ms between
+    /// drains at 192 kHz (19,200 frames) with room: 32,768. The others take a few GUI frames.
+    fn transfer_frames(self) -> usize {
+        if self == Self::StereoPair {
+            32_768
+        } else {
+            SPECTRUM_TRANSFER_PAIRS
+        }
     }
 
     /// The lanes the input is captured into: one (a downmix) or a left and right pair.
@@ -1779,7 +1790,7 @@ impl SpectrumTap {
         let lanes = layout.lanes();
         Arc::new(Self {
             layout,
-            transfer: rt_handoff::SpscRing::new(SPECTRUM_TRANSFER_PAIRS * lanes + 1),
+            transfer: rt_handoff::SpscRing::new(layout.transfer_frames() * lanes + 1),
             frames_scratch: Mutex::new(vec![0.0; MAX_BLOCK_FRAMES * lanes]),
             sidechain_connected: AtomicBool::new(false),
             block_channels: AtomicUsize::new(2),
@@ -2835,9 +2846,12 @@ impl EffectChain {
             let tap = slot
                 .spectrum_tap
                 .as_ref()
-                .filter(|t| t.layout.feeds_while_rendering() || !taps.rendering);
+                .filter(|t| t.layout.is_fed(transport.playing, taps.rendering));
             if let Some(tap) = tap {
-                tap.capture_pre(buffer, channels);
+                // A pair tap's post capture overwrites the same lanes.
+                if tap.layout != TapLayout::StereoPair {
+                    tap.capture_pre(buffer, channels);
+                }
             }
             let processed = match visit {
                 SlotVisit::Run(mut run) => {

@@ -60,7 +60,7 @@ impl Readings {
             stereo,
             dynamics,
         } = self;
-        // The ring does not advance while the transport is stopped, so a stop leaves no
+        // The tap is not fed while the transport is stopped, so a stop leaves no
         // gap; frames the ring lost to a slow drain do.
         let gap =
             *settled && frames.newest_stamp.saturating_sub(*cursor) > frames.main_left.len() as u64;

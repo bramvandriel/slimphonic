@@ -141,6 +141,34 @@ fn nothing_is_fed_to_the_pair_tap_during_an_export() {
 }
 
 #[test]
+fn a_stopped_transport_feeds_no_pair_tap_and_playing_feeds_it() {
+    let (slot, tap) = bridge_slot(None);
+    let harness = super::ab_tests::playing(vec![super::ab_tests::click_track(SONG, 100, 0.5)], 0);
+    harness.master_effects.edit(|chain| chain.push(slot));
+    harness.playing.store(false, Ordering::Relaxed);
+    for _ in 0..4 {
+        harness.render_block();
+    }
+    assert_eq!(tap.frames_pushed(), 0, "a stopped transport fed the tap");
+    harness.playing.store(true, Ordering::Relaxed);
+    harness.render_block();
+    assert!(tap.frames_pushed() > 0);
+}
+
+#[test]
+fn an_idle_gui_reads_every_frame_of_100_ms_at_192_khz_from_a_pair_tap() {
+    let tap = SpectrumTap::new(TapLayout::StereoPair);
+    // 38 blocks of 512 frames: just over the 19,200 of 100 ms at 192 kHz.
+    let block = vec![0.25_f32; 2 * 512];
+    for _ in 0..38 {
+        tap.push_post(&block, 2);
+    }
+    let mut slice = PairSlice::default();
+    tap.read_pair_since(0, &mut slice);
+    assert_eq!(slice.main_left.len(), 38 * 512);
+}
+
+#[test]
 fn the_pair_tap_allocates_nothing_and_a_song_without_a_bridge_is_bit_identical() {
     let click = |id| super::ab_tests::click_track(id, 300, 0.5);
     let render_song = |with_bridge: bool| {

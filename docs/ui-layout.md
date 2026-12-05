@@ -1379,6 +1379,8 @@ the song's and the reference's colours with the number at the right. Under them 
 the shared `Correlation` (left against right over about 0.3 s), drawn by `widgets::correlation_bar` (the Stereo
 Imager's bar, moved there), dimmed while a side is silent.
 
+Tonal balance, Stereo and Loudness stand still while the transport is stopped (the Bridge's tap is fed only while the song plays); the Channels row keeps moving, it reads the track meters.
+
 Loudness and dynamics (`meter_bridge/dynamics.rs`, counted ALWAYS while the Bridge exists, panel open or not, so
 the integrated figures cover what was played): two columns, song and reference (a dash for every reference figure
 while no reference is followed or picked), one decimal, the units Master's chart uses. **Momentary** LUFS: the last
