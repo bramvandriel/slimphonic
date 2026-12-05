@@ -42,7 +42,7 @@ fn a_machine_folder_unused_for_31_days_without_takes_is_removed_with_its_side_fi
     let root = TestDir::new("prune_machine_old");
     let now = SystemTime::now();
     let folder = machine(&root, "7", KEY, days_ago(now, 31));
-    assert_eq!(prune_old_machine_folders(&root, now), 1);
+    assert_eq!(prune_old_machine_folders(&root, now, &[]), 1);
     assert!(!folder.exists());
     assert!(!folder.with_extension("json").exists());
 }
@@ -52,78 +52,64 @@ fn one_used_29_days_ago_is_kept() {
     let root = TestDir::new("prune_machine_recent");
     let now = SystemTime::now();
     let folder = machine(&root, "7", KEY, days_ago(now, 29));
-    assert_eq!(prune_old_machine_folders(&root, now), 0);
+    assert_eq!(prune_old_machine_folders(&root, now, &[]), 0);
     assert!(folder.is_dir() && folder.with_extension("json").is_file());
 }
 
 #[test]
 fn the_30_day_cleanup_of_takes() {
-    use crate::app_state::{SessionMarker, Stage};
     #[derive(PartialEq)]
     enum Song {
         Unnamed,
         Named,
         Unreadable,
         Gone,
+        GoneWithItsParent,
     }
-    #[derive(PartialEq)]
-    enum Marker {
-        None,
-        Live,
-        OldWaiting,
-    }
-    // (case, the song on disk, a marker naming it, the take's age in days, the take survives)
-    for (name, song, marker, days, kept) in [
+    // (case, the song on disk, a live session has it open, the take's age in days, the take survives)
+    for (name, song, open, days, kept) in [
         (
             "old, the song does not name it",
             Song::Unnamed,
-            Marker::None,
+            false,
             40,
             false,
         ),
-        ("young", Song::Unnamed, Marker::None, 5, true),
+        ("young", Song::Unnamed, false, 5, true),
         (
             "old, an autosaved clip names it",
             Song::Named,
-            Marker::None,
-            40,
-            true,
-        ),
-        (
-            "the song cannot be read",
-            Song::Unreadable,
-            Marker::None,
-            40,
-            true,
-        ),
-        (
-            "the song folder is gone",
-            Song::Gone,
-            Marker::None,
-            40,
             false,
+            40,
+            true,
         ),
+        ("the song cannot be read", Song::Unreadable, false, 40, true),
+        ("the song folder is gone", Song::Gone, false, 40, false),
         (
-            "a live marker has the song open",
-            Song::Unnamed,
-            Marker::Live,
+            "the song folder and its parent are gone",
+            Song::GoneWithItsParent,
+            false,
             40,
             true,
         ),
         (
-            "an old waiting marker",
+            "a live session has the song open",
             Song::Unnamed,
-            Marker::OldWaiting,
+            true,
             40,
-            false,
+            true,
         ),
     ] {
-        crate::settings::with_temp_config_home(|| {
+        {
             let root = TestDir::new("prune_machine_takes");
             let now = SystemTime::now();
             let folder = machine(&root, "7", KEY, days_ago(now, days));
-            let song_dir = root.join("song");
-            if song != Song::Gone {
+            let song_dir = if song == Song::GoneWithItsParent {
+                root.join("no drive").join("song")
+            } else {
+                root.join("song")
+            };
+            if !matches!(song, Song::Gone | Song::GoneWithItsParent) {
                 fs::create_dir_all(&song_dir).unwrap();
             }
             if matches!(song, Song::Unnamed | Song::Named) {
@@ -150,23 +136,10 @@ fn the_30_day_cleanup_of_takes() {
             ] {
                 age(path, days_ago(now, days));
             }
-            let mut waiting = None;
-            if marker != Marker::None {
-                let sessions = crate::settings::sessions_dir().unwrap();
-                let mut m = SessionMarker::own(song_dir.clone(), Stage::Open);
-                if marker == Marker::OldWaiting {
-                    (m.pid, m.process_start, m.stage) = (u32::MAX - 1, 1, Stage::Waiting);
-                }
-                m.write(&sessions).unwrap();
-                age(&m.path_in(&sessions), days_ago(now, 31));
-                waiting = Some(m.path_in(&sessions));
-            }
-            prune_old_machine_folders(&root, now);
+            let open = if open { vec![song_dir] } else { vec![] };
+            prune_old_machine_folders(&root, now, &open);
             assert_eq!(take.exists(), kept, "{name}");
-            if marker == Marker::OldWaiting {
-                assert!(!waiting.unwrap().exists(), "{name}: the marker expired");
-            }
-        });
+        }
     }
 }
 
@@ -178,7 +151,7 @@ fn an_old_folder_with_an_empty_takes_folder_is_removed() {
     fs::create_dir(folder.join("takes")).unwrap();
     age(&folder.join("takes"), days_ago(now, 90));
     age(&folder, days_ago(now, 90));
-    assert_eq!(prune_old_machine_folders(&root, now), 1);
+    assert_eq!(prune_old_machine_folders(&root, now, &[]), 1);
     assert!(!folder.exists());
 }
 
@@ -188,7 +161,7 @@ fn a_recent_file_deep_inside_keeps_it() {
     let now = SystemTime::now();
     let folder = machine(&root, "7", KEY, days_ago(now, 90));
     age(&folder.join("frozen").join("a.wav"), days_ago(now, 2));
-    assert_eq!(prune_old_machine_folders(&root, now), 0);
+    assert_eq!(prune_old_machine_folders(&root, now, &[]), 0);
     assert!(folder.is_dir());
 }
 
@@ -201,7 +174,7 @@ fn a_side_file_without_a_folder_is_pruned_and_a_folder_without_a_side_file_too()
     fs::remove_dir_all(&only_file).unwrap();
     let only_folder = machine(&root, "8", OTHER_KEY, old);
     fs::remove_file(only_folder.with_extension("json")).unwrap();
-    assert_eq!(prune_old_machine_folders(&root, now), 2);
+    assert_eq!(prune_old_machine_folders(&root, now, &[]), 2);
     assert!(!only_file.with_extension("json").exists());
     assert!(!only_folder.exists());
 }
@@ -214,7 +187,7 @@ fn an_empty_project_id_folder_is_removed_and_one_with_another_machine_folder_sta
     machine(&root, "7", KEY, old);
     machine(&root, "8", KEY, old);
     let kept = machine(&root, "8", OTHER_KEY, days_ago(now, 1));
-    assert_eq!(prune_old_machine_folders(&root, now), 2);
+    assert_eq!(prune_old_machine_folders(&root, now, &[]), 2);
     assert!(!root.join("projects").join("7").exists());
     assert!(kept.is_dir());
 }
@@ -228,7 +201,7 @@ fn a_symlink_inside_keeps_the_folder_and_is_never_followed() {
     fs::write(outside.join("precious.txt"), b"keep").unwrap();
     let folder = machine(&root, "7", KEY, days_ago(now, 90));
     std::os::unix::fs::symlink(outside.path(), folder.join("frozen").join("link")).unwrap();
-    assert_eq!(prune_old_machine_folders(&root, now), 0);
+    assert_eq!(prune_old_machine_folders(&root, now, &[]), 0);
     assert!(folder.is_dir());
     assert!(outside.join("precious.txt").is_file());
 }
@@ -244,7 +217,7 @@ fn entries_that_are_not_machine_folders_are_left_alone() {
     fs::write(projects.join("stray.txt"), b"x").unwrap();
     age(&projects.join("stray.txt"), old);
     fs::write(projects.join("7").join("readme.txt"), b"x").unwrap();
-    assert_eq!(prune_old_machine_folders(&root, now), 0);
+    assert_eq!(prune_old_machine_folders(&root, now, &[]), 0);
     assert!(odd_key.is_dir() && odd_id.is_dir());
     assert!(projects.join("stray.txt").is_file());
     assert!(projects.join("7").join("readme.txt").is_file());
@@ -253,7 +226,7 @@ fn entries_that_are_not_machine_folders_are_left_alone() {
 #[test]
 fn a_missing_projects_folder_is_no_error() {
     let root = TestDir::new("prune_machine_none");
-    assert_eq!(prune_old_machine_folders(&root, SystemTime::now()), 0);
+    assert_eq!(prune_old_machine_folders(&root, SystemTime::now(), &[]), 0);
 }
 
 #[test]
@@ -292,7 +265,7 @@ fn opening_a_song_keeps_its_machine_folder_from_being_pruned() {
         }
         read_pieces(song.path(), &mut Default::default()).unwrap();
         let root = crate::settings::state_dir().unwrap();
-        assert_eq!(prune_old_machine_folders(&root, now), 0);
+        assert_eq!(prune_old_machine_folders(&root, now, &[]), 0);
         assert!(folder.is_dir() && side.is_file());
     });
 }

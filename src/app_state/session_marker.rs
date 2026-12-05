@@ -125,6 +125,15 @@ pub(crate) fn live_pids_with_open(sessions: &Path, dir: &Path) -> Vec<u32> {
         .collect()
 }
 
+/// The song folders live sessions have open.
+pub(crate) fn live_open_dirs(sessions: &Path) -> Vec<PathBuf> {
+    read_all(sessions)
+        .into_iter()
+        .filter(|(_, _, m)| m.is_live())
+        .map(|(_, _, m)| m.project_dir)
+        .collect()
+}
+
 /// What this session's marker says now, and the reopening bookkeeping `update` finishes.
 #[derive(Default)]
 pub(crate) struct SessionMarkerState {
@@ -133,8 +142,6 @@ pub(crate) struct SessionMarkerState {
     /// The crashed sessions' marker files whose takes this open recovered, kept (an automatic
     /// reopen's stays `Reopening`) until the first frame of the opened song completes.
     pub(crate) stale: Vec<PathBuf>,
-    /// What the last open recovered, for the Status line (the automatic reopen words its own).
-    pub(crate) takes_note: Option<String>,
     /// "recovered 14:03" and the `ui_time` it is shown until (or the first Manual save).
     pub(crate) title_suffix: Option<(String, f64)>,
     /// The takes the marker lists: the ones still recording, and the finished ones until the

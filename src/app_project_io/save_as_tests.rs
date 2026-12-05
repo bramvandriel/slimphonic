@@ -733,7 +733,7 @@ fn orphaned_unsaved_folders_are_listed_in_recent_and_old_ones_pruned() {
         );
         assert_eq!(listed[0].path, fresh);
 
-        assert_eq!(crate::settings::prune_old_unsaved_projects(), 2);
+        assert_eq!(crate::settings::prune_old_unsaved_projects(&[]), 2);
         assert!(fresh.is_dir() && !old.exists() && !empty_old.exists());
         app.discard_unsaved_home();
     });
@@ -1869,12 +1869,6 @@ fn the_30_day_cleanup_of_unsaved_songs() {
             std::fs::write(machine.with_extension("json"), b"{}").unwrap();
             std::fs::create_dir_all(hidden.join("samples")).unwrap();
             std::fs::write(hidden.join("samples").join("take-0a1b.wav"), b"audio").unwrap();
-            if live {
-                let sessions = crate::settings::sessions_dir().unwrap();
-                crate::app_state::SessionMarker::own(hidden.clone(), crate::app_state::Stage::Open)
-                    .write(&sessions)
-                    .unwrap();
-            }
             if young {
                 std::fs::File::options()
                     .write(true)
@@ -1883,8 +1877,9 @@ fn the_30_day_cleanup_of_unsaved_songs() {
                     .unwrap();
             }
             let kept = live || young;
+            let open = if live { vec![hidden.clone()] } else { vec![] };
             assert_eq!(
-                crate::settings::prune_old_unsaved_projects(),
+                crate::settings::prune_old_unsaved_projects(&open),
                 usize::from(!kept)
             );
             assert_eq!(hidden.exists(), kept, "{name}");

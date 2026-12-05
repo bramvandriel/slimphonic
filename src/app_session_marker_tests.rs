@@ -731,18 +731,26 @@ fn a_take_waits_and_is_recovered_by_the_next_open_by_hand() {
 }
 
 #[test]
-fn a_waiting_marker_never_reopens_a_song_and_says_nothing_at_start() {
-    crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("waiting_quiet");
-        saved_project(&rig);
-        let mut waiting = dead(rig.0.path(), Stage::Waiting);
-        waiting.takes.push(take_entry(1, rig.0.join("take.wav")));
-        waiting.write(&sessions()).unwrap();
-        let app = SlimphonicApp::for_test();
-        assert!(app.save.home.is_unsaved());
-        assert!(app.status.text().is_none());
-        assert_eq!(marker_files(), vec![waiting.path_in(&sessions())]);
-    });
+fn a_waiting_marker_never_reopens_a_song_says_nothing_at_start_and_expires_after_30_days() {
+    // (days since it was written, it is still there)
+    for (days, kept) in [(5, true), (31, false)] {
+        crate::settings::with_temp_config_home(|| {
+            let rig = Rig::new("waiting_quiet");
+            saved_project(&rig);
+            let mut waiting = dead(rig.0.path(), Stage::Waiting);
+            waiting.takes.push(take_entry(1, rig.0.join("take.wav")));
+            waiting.write(&sessions()).unwrap();
+            let file = std::fs::File::open(waiting.path_in(&sessions())).unwrap();
+            let written =
+                std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+            file.set_modified(written).unwrap();
+            let app = SlimphonicApp::for_test();
+            assert!(app.save.home.is_unsaved());
+            assert!(app.status.text().is_none());
+            let there = marker_files() == vec![waiting.path_in(&sessions())];
+            assert_eq!(there, kept, "{days} days");
+        });
+    }
 }
 
 #[test]

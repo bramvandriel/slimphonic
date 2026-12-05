@@ -820,9 +820,9 @@ fn orphaned_unsaved_projects() -> Vec<RecentProject> {
 pub(crate) const UNSAVED_KEEP_DAYS: u64 = 30;
 
 /// Removes the unsaved folders whose song (or the folder itself, when there is none) is older
-/// than 30 days, with their audio and machine folder, unless another window has them open;
+/// than 30 days, with their audio and machine folder, unless a live session has them in `open`;
 /// returns how many.
-pub(crate) fn prune_old_unsaved_projects() -> usize {
+pub(crate) fn prune_old_unsaved_projects(open: &[PathBuf]) -> usize {
     let Some(root) = unsaved_root() else {
         return 0;
     };
@@ -835,13 +835,7 @@ pub(crate) fn prune_old_unsaved_projects() -> usize {
         let old = modified
             .and_then(|m| m.elapsed().ok())
             .is_some_and(|age| age > limit);
-        if !old {
-            continue;
-        }
-        let open = sessions_dir().is_some_and(|sessions| {
-            !crate::app_state::session_marker::live_pids_with_open(&sessions, &path).is_empty()
-        });
-        if open {
+        if !old || open.contains(&path) {
             continue;
         }
         let id = crate::project::pieces::project_id_of(&path);

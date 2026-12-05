@@ -23,7 +23,6 @@ use super::{
     PortPickData, ProjectFile, RouteEdgeData, SampleInstanceData, SampleLibraryData, SamplesChoice,
     SavedTarget, TempoRowData, TrackData, TrackHeightData, DAW_VERSION,
 };
-use crate::app_state::{session_marker, Stage};
 use crate::load_safety::{plain_project_path, LoadWarnings};
 
 /// The song format's version, in `song.json`. A song of another version is refused.
@@ -500,24 +499,17 @@ fn remove_machine_folder(folder: &Path) {
 /// Removes every machine folder (and side file) under `root/projects` that nothing touched for
 /// `UNSAVED_KEEP_DAYS` before `now` and that holds no take, and every take in a `takes/` folder
 /// not modified for that long unless the song on disk still names it in a clip piece (the song
-/// folder gone: all of them; the song unreadable or unknown: none). A song a live session has
-/// open is skipped; a waiting session marker (`Stage::Waiting`) as old goes too. Returns how
-/// many folder pairs. A symlink, an unreadable entry or any error keeps the pair. An emptied
-/// project id folder goes too; anything not shaped like the layout stays.
-pub(crate) fn prune_old_machine_folders(root: &Path, now: std::time::SystemTime) -> usize {
+/// folder gone, its parent still there: all of them; the song unreadable or unknown: none). A
+/// song in `open` (the folders live sessions have open) is skipped. Returns how many folder
+/// pairs. A symlink, an unreadable entry or any error keeps the pair. An emptied project id
+/// folder goes too; anything not shaped like the layout stays.
+pub(crate) fn prune_old_machine_folders(
+    root: &Path,
+    now: std::time::SystemTime,
+    open: &[PathBuf],
+) -> usize {
     let limit = std::time::Duration::from_secs(crate::settings::UNSAVED_KEEP_DAYS * 86_400);
     let old = |time: std::time::SystemTime| now.duration_since(time).is_ok_and(|age| age > limit);
-    let mut open = Vec::new();
-    for (path, written, marker) in crate::settings::sessions_dir()
-        .map(|sessions| session_marker::read_all(&sessions))
-        .unwrap_or_default()
-    {
-        if marker.is_live() {
-            open.push(marker.project_dir);
-        } else if marker.stage == Stage::Waiting && old(written) {
-            let _ = std::fs::remove_file(path);
-        }
-    }
     let mut removed = 0;
     for id in std::fs::read_dir(root.join("projects"))
         .into_iter()
@@ -573,6 +565,10 @@ fn prune_old_takes(takes: &Path, song: &Path, old: impl Fn(std::time::SystemTime
         .filter(|e| e.metadata().and_then(|m| m.modified()).is_ok_and(&old))
         .map(|e| e.path())
         .collect();
+    // A song on a drive that is not mounted looks gone: only a folder whose parent is there is.
+    if aged.is_empty() || (!song.exists() && !song.parent().is_some_and(Path::exists)) {
+        return;
+    }
     let unnamed = if song.exists() {
         crate::app_versions::without_files_named_in(song, song, aged).unwrap_or_default()
     } else {

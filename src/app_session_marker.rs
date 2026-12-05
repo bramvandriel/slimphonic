@@ -28,7 +28,7 @@ pub(crate) fn recovered_recordings(placed: &[String]) -> String {
 }
 
 /// The name a Status line gives a project folder: a hidden one is "Unsaved <date time>".
-fn project_label(dir: &Path) -> String {
+pub(crate) fn project_label(dir: &Path) -> String {
     let name = crate::project::pieces::shown_folder_name(dir);
     if crate::settings::is_unsaved_dir(dir) {
         crate::settings::unsaved_label(&name)
@@ -128,11 +128,10 @@ impl SlimphonicApp {
 
     /// Opens recover the takes of every crashed session's marker that names this song, and
     /// those markers go at the first frame. Nothing is adopted from `takes/` by its own: a
-    /// take no marker lists and no clip names is the 30-day cleanup's.
-    pub(crate) fn recover_waiting_takes(&mut self) {
-        let Some(sessions) = crate::settings::sessions_dir() else {
-            return;
-        };
+    /// take no marker lists and no clip names is the 30-day cleanup's. Returns what it did, for
+    /// the Status line.
+    pub(crate) fn recover_waiting_takes(&mut self) -> Option<String> {
+        let sessions = crate::settings::sessions_dir()?;
         let (dir, package) = (
             self.save.home.dir().to_path_buf(),
             self.save.home.package().map(Path::to_path_buf),
@@ -144,7 +143,9 @@ impl SlimphonicApp {
                 && marker.names(&dir, package.as_deref())
             {
                 entries.extend(marker.takes);
-                self.save.marker.stale.push(path);
+                if !self.save.marker.stale.contains(&path) {
+                    self.save.marker.stale.push(path);
+                }
             }
         }
         let (placed, left) = self.recover_takes(entries);
@@ -156,10 +157,7 @@ impl SlimphonicApp {
         .flatten()
         .collect::<Vec<_>>()
         .join("; ");
-        if !note.is_empty() {
-            self.status.warn(format!("{}: {note}", project_label(&dir)));
-            self.save.marker.takes_note = Some(note);
-        }
+        (!note.is_empty()).then_some(note)
     }
 
     /// Places the takes a crashed session's marker listed, and returns their names and what was
@@ -298,11 +296,14 @@ impl SlimphonicApp {
             .filter(|(_, _, marker)| !marker.is_live())
             .collect();
         stale.sort_by_key(|(_, written, _)| std::cmp::Reverse(*written));
+        let keep = std::time::Duration::from_secs(crate::settings::UNSAVED_KEEP_DAYS * 86_400);
         let newest = stale.iter().position(|(_, _, m)| m.stage != Stage::Waiting);
         let mut reopen = None;
-        for (i, (path, _, marker)) in stale.into_iter().enumerate() {
+        for (i, (path, written, marker)) in stale.into_iter().enumerate() {
             if Some(i) == newest {
                 reopen = Some((path, marker));
+            } else if marker.stage == Stage::Waiting && written.elapsed().is_ok_and(|a| a > keep) {
+                let _ = std::fs::remove_file(path);
             } else {
                 park(&sessions, marker);
             }
@@ -335,8 +336,9 @@ impl SlimphonicApp {
             return;
         }
         let from = at.as_ref().map_or(String::new(), |t| format!(" from {t}"));
-        let takes =
-            (self.save.marker.takes_note.take()).map_or(String::new(), |n| format!("; {n}"));
+        let takes = self
+            .recover_waiting_takes()
+            .map_or(String::new(), |n| format!("; {n}"));
         self.status.warn(format!(
             "Recovered {label}{from}; the last few seconds may be missing{takes}"
         ));

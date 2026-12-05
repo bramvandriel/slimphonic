@@ -1193,7 +1193,13 @@ impl SlimphonicApp {
         });
         if opened.is_ok() {
             self.save.marker.takes.clear();
-            self.recover_waiting_takes();
+            // The automatic reopen (its marker is already in `stale`) words the takes itself.
+            if self.save.marker.stale.is_empty() {
+                if let Some(note) = self.recover_waiting_takes() {
+                    let label = crate::app_session_marker::project_label(self.save.home.dir());
+                    self.status.warn(format!("{label}: {note}"));
+                }
+            }
             self.sync_session_marker();
         }
         opened
