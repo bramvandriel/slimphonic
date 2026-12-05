@@ -7,7 +7,7 @@ use crate::Instance;
 use clap_abi::{
     ffi_guard, ClapEventHeader, ClapEventNote, ClapNotePortInfo, ClapOutputEvents, ClapPlugin,
     ClapPluginNotePorts, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_IS_LIVE, CLAP_EVENT_NOTE_OFF,
-    CLAP_EVENT_NOTE_ON, CLAP_NOTE_DIALECT_CLAP,
+    CLAP_EVENT_NOTE_ON, CLAP_NOTE_DIALECT_CLAP, CLAP_NOTE_DIALECT_MIDI,
 };
 
 /// One note port as `clap.note-ports` describes it.
@@ -28,6 +28,14 @@ impl NotePort {
             name,
             supported_dialects: CLAP_NOTE_DIALECT_CLAP,
             preferred_dialect: CLAP_NOTE_DIALECT_CLAP,
+        }
+    }
+
+    /// A port taking CLAP note events, and MIDI bytes as the fallback.
+    pub const fn clap_and_midi(id: u32, name: &'static str) -> Self {
+        Self {
+            supported_dialects: CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI,
+            ..Self::clap(id, name)
         }
     }
 }

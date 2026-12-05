@@ -14,8 +14,9 @@
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
-    LatencyCell, ParamSpec, PluginInfo, PluginLatency, PluginParams, SegmentWalker,
+    does_nothing, ext, ext_lookup, port_channels, returns_true, stereo_slices, stereo_slices_mut,
+    AudioPort, Instance, LatencyCell, ParamSpec, PluginAudioPorts, PluginInfo, PluginLatency,
+    PluginParams, SegmentWalker,
 };
 use dynamics_core::{
     DetectorMode, DynamicsProcessor, GainComputer, GainMode, LookaheadBuffer, GATE_HYSTERESIS_DB,
@@ -377,66 +378,37 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         if panic_tests::PANIC_IN_PROCESS.with(|p| p.get()) {
             panic!("test-triggered panic in process");
         }
-        const CLAP_PROCESS_CONTINUE: i32 = 1;
-        const CLAP_PROCESS_CONTINUE_IF_NOT_QUIET: i32 = 2;
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
         let frame_count = proc.frames_count as usize;
 
-        inst.events.clear();
-        for event in param_values(proc.in_events) {
-            inst.events.push(event);
-        }
-        inst.events.sort();
+        inst.events.fill(proc.in_events);
 
-        let silent = proc.audio_outputs_count == 0
-            || frame_count == 0
-            || (*proc.audio_outputs).channel_count < 2
-            || (*proc.audio_outputs).data32.is_null();
-        if silent {
+        let outputs = port_channels(proc.audio_outputs, proc.audio_outputs_count, 0, 2)
+            .filter(|_| frame_count > 0);
+        let Some(outputs) = outputs else {
             // No audio to render: every event still lands in the atomics, and the
             // state is re-derived (`state_load`/`flush` only write the atomics).
             inst.apply_params(shared, 0..inst.events.len());
             return CLAP_PROCESS_CONTINUE;
-        }
-        let output = &mut *proc.audio_outputs;
-        let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
-        let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
+        };
+        let (out_l, out_r) = stereo_slices_mut(outputs, frame_count);
 
         // Main input — required for there to be anything to gate at all.
-        if proc.audio_inputs_count == 0 || (*proc.audio_inputs).data32.is_null() {
+        let Some(main_in) = port_channels(proc.audio_inputs, proc.audio_inputs_count, 0, 1) else {
             out_l.fill(0.0);
             out_r.fill(0.0);
             inst.apply_params(shared, 0..inst.events.len());
             return CLAP_PROCESS_CONTINUE;
-        }
-        let main_in = &*proc.audio_inputs;
-        let main_l = std::slice::from_raw_parts(*main_in.data32, frame_count);
-        let main_r = if main_in.channel_count >= 2 {
-            std::slice::from_raw_parts(*main_in.data32.add(1), frame_count)
-        } else {
-            main_l
         };
+        let (main_l, main_r) = stereo_slices(main_in, frame_count);
 
         // The external sidechain: only when the param is on and a host actually
         // connected it; otherwise the main input's level.
-        let sidechain: Option<(&[f32], &[f32])> = if proc.audio_inputs_count >= 2 {
-            let sc_in = &*proc.audio_inputs.add(1);
-            if sc_in.data32.is_null() {
-                None
-            } else {
-                let sc_l = std::slice::from_raw_parts(*sc_in.data32, frame_count);
-                let sc_r = if sc_in.channel_count >= 2 {
-                    std::slice::from_raw_parts(*sc_in.data32.add(1), frame_count)
-                } else {
-                    sc_l
-                };
-                Some((sc_l, sc_r))
-            }
-        } else {
-            None
-        };
+        let sidechain: Option<(&[f32], &[f32])> =
+            port_channels(proc.audio_inputs, proc.audio_inputs_count, 1, 1)
+                .map(|pair| stereo_slices(pair, frame_count));
 
         let mut walk = SegmentWalker::new(frame_count);
         let mut input_level_db = f32::NEG_INFINITY;
@@ -562,61 +534,13 @@ unsafe extern "C" fn plugin_get_extension(
 
 // clap.audio-ports: one main stereo pair plus an optional sidechain
 
-unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
-    clap_abi::ffi_guard(0, || if is_input { 2 } else { 1 })
+impl PluginAudioPorts for Shared {
+    const INPUTS: &'static [AudioPort] =
+        &[AudioPort::stereo("Input"), AudioPort::stereo("Sidechain")];
+    const OUTPUTS: &'static [AudioPort] = &[AudioPort::stereo("Output")];
 }
 
-unsafe extern "C" fn audio_ports_get(
-    _plugin: *const ClapPlugin,
-    index: u32,
-    is_input: bool,
-    info: *mut ClapAudioPortInfo,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        if info.is_null() {
-            return false;
-        }
-        let info = &mut *info;
-        if !is_input {
-            if index != 0 {
-                return false;
-            }
-            info.id = 0;
-            write_c_string(&mut info.name, "Output");
-            info.flags = CLAP_AUDIO_PORT_IS_MAIN;
-            info.channel_count = 2;
-            info.port_type = c"stereo".as_ptr();
-            info.in_place_pair = u32::MAX;
-            return true;
-        }
-        match index {
-            0 => {
-                info.id = 0;
-                write_c_string(&mut info.name, "Input");
-                info.flags = CLAP_AUDIO_PORT_IS_MAIN;
-                info.channel_count = 2;
-                info.port_type = c"stereo".as_ptr();
-                info.in_place_pair = u32::MAX;
-                true
-            }
-            1 => {
-                info.id = 1;
-                write_c_string(&mut info.name, "Sidechain");
-                info.flags = 0; // not the main port — optional
-                info.channel_count = 2;
-                info.port_type = c"stereo".as_ptr();
-                info.in_place_pair = u32::MAX;
-                true
-            }
-            _ => false,
-        }
-    })
-}
-
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
-    count: audio_ports_count,
-    get: audio_ports_get,
-};
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = Plugin::audio_ports_ext();
 
 // clap.params
 

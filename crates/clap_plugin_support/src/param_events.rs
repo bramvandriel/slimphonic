@@ -66,6 +66,20 @@ impl ParamEvents {
         self.dropped = 0;
     }
 
+    /// Replaces the list with this block's parameter events, sorted: the start of an
+    /// effect's `process`.
+    ///
+    /// # Safety
+    /// `in_events` is null or the host's list for this call (see [`param_values`]).
+    #[inline]
+    pub unsafe fn fill(&mut self, in_events: *const ClapInputEvents) {
+        self.clear();
+        for event in param_values(in_events) {
+            self.push(event);
+        }
+        self.sort();
+    }
+
     /// Takes `event` while there is room, else counts it dropped.
     pub fn push(&mut self, event: ParamEvent) {
         if self.events.len() < PARAM_EVENT_CAPACITY {

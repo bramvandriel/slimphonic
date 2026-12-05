@@ -155,6 +155,8 @@ carry no marker: they are the features themselves (MMCSS, WASAPI, HWND, an event
    so is the Windows `drumkit.clap` (a keyless pad that takes a sample gets no key of its own,
    so a pad past 16 stays silent), and there is no Windows `arpeggiatore.clap` at all (Bram,
    2026-11-14), nor a Windows `piano.clap`: the Windows session builds both as it builds the rest.
+   The other committed Windows `.clap` files fall behind the rebuilt Linux ones (their audio and
+   note ports come from `clap_plugin_support`'s tables now) until they are rebuilt there.
 3. `cargo build`, then `cargo test`: the Linux-only tests are gated `cfg(all(test, target_os =
    "linux"))`, listed by `grep -rn 'all(test, target_os' src`.
 4. Fill the markers (section above) in this order: sleep, fd, fs and process, dylib, rt (MMCSS,

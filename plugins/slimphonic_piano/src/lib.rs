@@ -18,8 +18,8 @@ mod process;
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, returns_true, write_c_string, Instance, ParamSpec, PluginInfo,
-    PluginParams,
+    does_nothing, ext, ext_lookup, returns_true, AudioPort, Instance, NotePort, ParamSpec,
+    PluginAudioPorts, PluginInfo, PluginNotePorts, PluginParams,
 };
 use params::*;
 use process::AudioState;
@@ -173,65 +173,21 @@ unsafe extern "C" fn plugin_get_extension(
 
 // clap.audio-ports: one stereo output
 
-unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
-    clap_abi::ffi_guard(0, || if is_input { 0 } else { 1 })
+impl PluginAudioPorts for Shared {
+    const INPUTS: &'static [AudioPort] = &[];
+    const OUTPUTS: &'static [AudioPort] = &[AudioPort::stereo("Stereo Out")];
 }
 
-unsafe extern "C" fn audio_ports_get(
-    _plugin: *const ClapPlugin,
-    index: u32,
-    is_input: bool,
-    info: *mut ClapAudioPortInfo,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        if is_input || index != 0 || info.is_null() {
-            return false;
-        }
-        let info = &mut *info;
-        info.id = 0;
-        write_c_string(&mut info.name, "Stereo Out");
-        info.flags = CLAP_AUDIO_PORT_IS_MAIN;
-        info.channel_count = 2;
-        info.port_type = c"stereo".as_ptr();
-        info.in_place_pair = u32::MAX; // CLAP_INVALID_ID: no in-place pair
-        true
-    })
-}
-
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
-    count: audio_ports_count,
-    get: audio_ports_get,
-};
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = Plugin::audio_ports_ext();
 
 // clap.note-ports: one input port
 
-unsafe extern "C" fn note_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
-    clap_abi::ffi_guard(0, || if is_input { 1 } else { 0 })
+impl PluginNotePorts for Shared {
+    const INPUTS: &'static [NotePort] = &[NotePort::clap_and_midi(0, "Notes In")];
+    const OUTPUTS: &'static [NotePort] = &[];
 }
 
-unsafe extern "C" fn note_ports_get(
-    _plugin: *const ClapPlugin,
-    index: u32,
-    is_input: bool,
-    info: *mut ClapNotePortInfo,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        if !is_input || index != 0 || info.is_null() {
-            return false;
-        }
-        let info = &mut *info;
-        info.id = 0;
-        info.supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
-        info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
-        write_c_string(&mut info.name, "Notes In");
-        true
-    })
-}
-
-static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
-    count: note_ports_count,
-    get: note_ports_get,
-};
+static NOTE_PORTS_EXT: ClapPluginNotePorts = Plugin::note_ports_ext();
 
 // clap.params and clap.state
 

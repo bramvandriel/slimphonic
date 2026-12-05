@@ -28,9 +28,9 @@ mod engine;
 use arp_patterns::Pattern;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, host_swing, note_events, param_values, push_note_off,
-    push_note_on, returns_true, swing_ext, Instance, NoteEvent, NoteMatch, NotePort, OutNote,
-    ParamEvents, ParamSpec, PluginInfo, PluginNotePorts, PluginParams,
+    does_nothing, ext, ext_lookup, host_swing, note_events, push_note_off, push_note_on,
+    returns_true, swing_ext, AudioPort, Instance, NoteEvent, NoteMatch, NotePort, OutNote,
+    ParamEvents, ParamSpec, PluginAudioPorts, PluginInfo, PluginNotePorts, PluginParams,
 };
 use engine::{Arp, Settings, Sink, Timeline};
 use std::ffi::{c_char, c_void, CStr};
@@ -275,11 +275,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let frame_count = proc.frames_count;
         let mut out = HostOut(proc.out_events);
 
-        inst.events.clear();
-        for event in param_values(proc.in_events) {
-            inst.events.push(event);
-        }
-        inst.events.sort();
+        inst.events.fill(proc.in_events);
         // From the atomics as they stand before this block's events (a `flush` or a state
         // load wrote only those); the events follow at their frames.
         let mut settings = shared.settings();
@@ -374,23 +370,12 @@ static NOTE_PORTS_EXT: ClapPluginNotePorts = Plugin::note_ports_ext();
 
 // clap.audio-ports: none, said outright, so no host assumes a stereo pair.
 
-unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bool) -> u32 {
-    0
+impl PluginAudioPorts for Shared {
+    const INPUTS: &'static [AudioPort] = &[];
+    const OUTPUTS: &'static [AudioPort] = &[];
 }
 
-unsafe extern "C" fn audio_ports_get(
-    _plugin: *const ClapPlugin,
-    _index: u32,
-    _is_input: bool,
-    _info: *mut ClapAudioPortInfo,
-) -> bool {
-    false
-}
-
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
-    count: audio_ports_count,
-    get: audio_ports_get,
-};
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = Plugin::audio_ports_ext();
 
 unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,

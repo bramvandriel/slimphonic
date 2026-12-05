@@ -31,9 +31,10 @@
 use clap_abi::*;
 use clap_plugin_support::{
     absolute_state_path, abstract_state_path, apply_f64_values, does_nothing, event_walk, ext,
-    ext_lookup, returns_true, stream_read_exact, stream_write_all, write_c_string, ExpressionKind,
-    Instance, LatencyCell, NoteEvent, NoteMatch, NoteNameHost, ParamSpec, PluginInfo,
-    PluginLatency, PluginParams, PluginRender, RenderMode, SleepGap, Step,
+    ext_lookup, port_channels, returns_true, stereo_slices_mut, stream_read_exact,
+    stream_write_all, write_c_string, AudioPort, ExpressionKind, Instance, LatencyCell, NoteEvent,
+    NoteMatch, NoteNameHost, NotePort, ParamSpec, PluginAudioPorts, PluginInfo, PluginLatency,
+    PluginNotePorts, PluginParams, PluginRender, RenderMode, SleepGap, Step,
 };
 use note_expression::balance_gains;
 use pad::{LayerRules, LayerSpec, PadVoice};
@@ -1044,8 +1045,6 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
-        const CLAP_PROCESS_CONTINUE: i32 = 1;
-        const CLAP_PROCESS_CONTINUE_IF_NOT_QUIET: i32 = 2;
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
@@ -1067,15 +1066,12 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             shared.reset_controllers(inst);
         }
 
-        if proc.audio_outputs_count == 0 || frame_count == 0 {
+        let outputs = port_channels(proc.audio_outputs, proc.audio_outputs_count, 0, 2)
+            .filter(|_| frame_count > 0);
+        let Some(outputs) = outputs else {
             return CLAP_PROCESS_CONTINUE;
-        }
-        let output = &mut *proc.audio_outputs;
-        if output.channel_count < 2 || output.data32.is_null() {
-            return CLAP_PROCESS_CONTINUE;
-        }
-        let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
-        let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
+        };
+        let (out_l, out_r) = stereo_slices_mut(outputs, frame_count);
         out_l.fill(0.0);
         out_r.fill(0.0);
 
@@ -1357,65 +1353,21 @@ fn render_pads_segment(
 
 // clap.audio-ports: one stereo output, no input
 
-unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
-    clap_abi::ffi_guard(0, || if is_input { 0 } else { 1 })
+impl PluginAudioPorts for Shared {
+    const INPUTS: &'static [AudioPort] = &[];
+    const OUTPUTS: &'static [AudioPort] = &[AudioPort::stereo("Output")];
 }
 
-unsafe extern "C" fn audio_ports_get(
-    _plugin: *const ClapPlugin,
-    index: u32,
-    is_input: bool,
-    info: *mut ClapAudioPortInfo,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        if is_input || index != 0 || info.is_null() {
-            return false;
-        }
-        let info = &mut *info;
-        info.id = 0;
-        write_c_string(&mut info.name, "Output");
-        info.flags = CLAP_AUDIO_PORT_IS_MAIN;
-        info.channel_count = 2;
-        info.port_type = c"stereo".as_ptr();
-        info.in_place_pair = u32::MAX;
-        true
-    })
-}
-
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
-    count: audio_ports_count,
-    get: audio_ports_get,
-};
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = Plugin::audio_ports_ext();
 
 // clap.note-ports: one input port
 
-unsafe extern "C" fn note_ports_count(_plugin: *const ClapPlugin, is_input: bool) -> u32 {
-    clap_abi::ffi_guard(0, || if is_input { 1 } else { 0 })
+impl PluginNotePorts for Shared {
+    const INPUTS: &'static [NotePort] = &[NotePort::clap_and_midi(0, "Pads")];
+    const OUTPUTS: &'static [NotePort] = &[];
 }
 
-unsafe extern "C" fn note_ports_get(
-    _plugin: *const ClapPlugin,
-    index: u32,
-    is_input: bool,
-    info: *mut ClapNotePortInfo,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        if !is_input || index != 0 || info.is_null() {
-            return false;
-        }
-        let info = &mut *info;
-        info.id = 0;
-        info.supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
-        info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
-        write_c_string(&mut info.name, "Pads");
-        true
-    })
-}
-
-static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
-    count: note_ports_count,
-    get: note_ports_get,
-};
+static NOTE_PORTS_EXT: ClapPluginNotePorts = Plugin::note_ports_ext();
 
 // clap.note-name: every pad with a sample or a name of its own reports
 // that name at its trigger key; an empty, unrenamed pad is left out.

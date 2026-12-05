@@ -20,7 +20,11 @@
 //!   in time order with the renders between them: nothing collected, sorted or capped;
 //! - [`note_events`]: a block's note events decoded once ([`NoteEvent`]: note on/off/
 //!   choke/expression, MIDI notes folded in, `-1` wildcards as [`NoteMatch`] `None`s);
-//! - a note effect's `clap.note-ports` table ([`NotePort`], [`PluginNotePorts`],
+//! - a plugin's `clap.audio-ports` table ([`AudioPort`], [`PluginAudioPorts`],
+//!   [`Instance::audio_ports_ext`]);
+//! - [`port_channels`]: the two channel pointers of one audio port, `None` for a block a plugin
+//!   cannot read, and [`stereo_slices`] / [`stereo_slices_mut`] over them;
+//! - a plugin's `clap.note-ports` table ([`NotePort`], [`PluginNotePorts`],
 //!   [`Instance::note_ports_ext`]) and the notes it sends at a frame ([`push_note_on`],
 //!   [`push_note_off`], `CLAP_EVENT_IS_LIVE` on request);
 //! - [`MainThreadCell`]: main-thread-only state (a GUI) inside the shared
@@ -49,6 +53,8 @@
 //! Every callback here is wrapped in `clap_abi::ffi_guard`, as the
 //! plugins' own are, so a panic never unwinds into the host.
 
+mod audio_io;
+mod audio_ports;
 mod entry;
 mod event_walk;
 mod extension;
@@ -68,6 +74,8 @@ mod state;
 mod stream;
 mod transport;
 
+pub use audio_io::{port_channels, stereo_slices, stereo_slices_mut};
+pub use audio_ports::{AudioPort, PluginAudioPorts};
 pub use clap_abi;
 pub use entry::{
     descriptor, does_nothing, entry_deinit, entry_init, factory_for_id, plugin_id_matches,

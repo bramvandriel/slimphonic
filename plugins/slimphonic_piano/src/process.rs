@@ -30,7 +30,9 @@ use crate::loader::Sets;
 use crate::params::*;
 use crate::Shared;
 use clap_abi::{ClapProcess, CLAP_PROCESS_CONTINUE, CLAP_PROCESS_CONTINUE_IF_NOT_QUIET};
-use clap_plugin_support::{event_walk, NoteEvent, PluginParams, SleepGap, Step};
+use clap_plugin_support::{
+    event_walk, port_channels, stereo_slices_mut, NoteEvent, PluginParams, SleepGap, Step,
+};
 use decibel::db_to_gain_f64;
 use piano_core::{Caps, Engine, SoundSet};
 use std::sync::Arc;
@@ -290,17 +292,8 @@ impl AudioState {
                 engine.advance(slept);
             }
         }
-        let mut output = if proc.audio_outputs_count == 0 || proc.audio_outputs.is_null() {
-            None
-        } else {
-            let output = &*proc.audio_outputs;
-            (output.channel_count >= 2 && !output.data32.is_null()).then(|| {
-                (
-                    std::slice::from_raw_parts_mut(*output.data32, frames),
-                    std::slice::from_raw_parts_mut(*output.data32.add(1), frames),
-                )
-            })
-        };
+        let mut output = port_channels(proc.audio_outputs, proc.audio_outputs_count, 0, 2)
+            .map(|pair| stereo_slices_mut(pair, frames));
         for step in event_walk(proc.in_events, frames) {
             match step {
                 Step::Render(range) => {

@@ -34,9 +34,9 @@ mod tests;
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, event_walk, ext, ext_lookup, host_transport, returns_true, write_c_string,
-    Instance, LatencyCell, NotePort, ParamSpec, PluginInfo, PluginLatency, PluginNotePorts,
-    PluginParams, Step,
+    does_nothing, event_walk, ext, ext_lookup, host_transport, port_channels, returns_true,
+    AudioPort, Instance, LatencyCell, NotePort, ParamSpec, PluginAudioPorts, PluginInfo,
+    PluginLatency, PluginNotePorts, PluginParams, Step,
 };
 use correction::CorrectionParams;
 use engine::{Engine, Mode};
@@ -231,36 +231,8 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     })
 }
 
-/// The first two channel pointers of the first of `count` ports (the first one twice for a
-/// one-channel port), or `None` when there is no port, fewer than `min_channels` channels, or
-/// a null array or channel pointer: a block that fails the check is never read.
-///
-/// # Safety
-/// `ports` is null or points to `count` buffers whose `data32` holds `channel_count` pointers.
-unsafe fn port_channels(
-    ports: *const ClapAudioBuffer,
-    count: u32,
-    min_channels: u32,
-) -> Option<(*mut f32, *mut f32)> {
-    if count == 0 || ports.is_null() {
-        return None;
-    }
-    let port = &*ports;
-    if port.channel_count < min_channels || port.data32.is_null() {
-        return None;
-    }
-    let left = *port.data32;
-    let right = if port.channel_count >= 2 {
-        *port.data32.add(1)
-    } else {
-        left
-    };
-    (!left.is_null() && !right.is_null()).then_some((left, right))
-}
-
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
-        const CLAP_PROCESS_CONTINUE: i32 = 1;
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
@@ -275,8 +247,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             inst.engine.latency_in(shared.mode()),
         );
 
-        let outputs = port_channels(proc.audio_outputs, proc.audio_outputs_count, 2);
-        let inputs = port_channels(proc.audio_inputs, proc.audio_inputs_count, 1)
+        let outputs = port_channels(proc.audio_outputs, proc.audio_outputs_count, 0, 2);
+        let inputs = port_channels(proc.audio_inputs, proc.audio_inputs_count, 0, 1)
             .map(|(left, right)| (left as *const f32, right as *const f32));
 
         let transport = host_transport(process);
@@ -385,37 +357,12 @@ unsafe extern "C" fn plugin_get_extension(
 
 // clap.audio-ports: one main stereo pair, no sidechain
 
-unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bool) -> u32 {
-    clap_abi::ffi_guard(0, || 1)
+impl PluginAudioPorts for Shared {
+    const INPUTS: &'static [AudioPort] = &[AudioPort::stereo("Input")];
+    const OUTPUTS: &'static [AudioPort] = &[AudioPort::stereo("Output")];
 }
 
-unsafe extern "C" fn audio_ports_get(
-    _plugin: *const ClapPlugin,
-    index: u32,
-    is_input: bool,
-    info: *mut ClapAudioPortInfo,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        if info.is_null() || index != 0 {
-            return false;
-        }
-        let info = &mut *info;
-        info.id = 0;
-        write_c_string(&mut info.name, if is_input { "Input" } else { "Output" });
-        info.flags = CLAP_AUDIO_PORT_IS_MAIN;
-        info.channel_count = 2;
-        info.port_type = c"stereo".as_ptr();
-        // Not declared in place, as in every bundled plugin. A host that hands one buffer for
-        // both anyway is safe: the input is staged before the output is written.
-        info.in_place_pair = u32::MAX;
-        true
-    })
-}
-
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
-    count: audio_ports_count,
-    get: audio_ports_get,
-};
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = Plugin::audio_ports_ext();
 
 // clap.params
 

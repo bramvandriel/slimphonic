@@ -933,53 +933,6 @@ fn the_plugin_activates_and_corrects_at_every_common_rate() {
 }
 
 #[test]
-fn a_port_without_readable_channels_is_never_read() {
-    let mut a = [0.0f32; 4];
-    let mut b = [0.0f32; 4];
-    let mut both = [a.as_mut_ptr(), b.as_mut_ptr()];
-    let mut null_second = [a.as_mut_ptr(), std::ptr::null_mut()];
-    let port = |data32: *mut *mut f32, channel_count| ClapAudioBuffer {
-        data32,
-        data64: std::ptr::null_mut(),
-        channel_count,
-        latency: 0,
-        constant_mask: 0,
-    };
-    unsafe {
-        let ok = port(both.as_mut_ptr(), 2);
-        assert_eq!(port_channels(&ok, 1, 2), Some((both[0], both[1])));
-        assert!(port_channels(&ok, 0, 2).is_none(), "no ports");
-        assert!(
-            port_channels(std::ptr::null(), 1, 2).is_none(),
-            "null ports"
-        );
-        let zero_channels = port(both.as_mut_ptr(), 0);
-        assert!(
-            port_channels(&zero_channels, 1, 1).is_none(),
-            "zero channels"
-        );
-        assert!(port_channels(&zero_channels, 1, 2).is_none());
-        let null_array = port(std::ptr::null_mut(), 2);
-        assert!(
-            port_channels(&null_array, 1, 2).is_none(),
-            "null channel array"
-        );
-        let half = port(null_second.as_mut_ptr(), 2);
-        assert!(port_channels(&half, 1, 2).is_none(), "null channel pointer");
-        let mono = port(both.as_mut_ptr(), 1);
-        assert!(
-            port_channels(&mono, 1, 2).is_none(),
-            "an output needs two channels"
-        );
-        assert_eq!(
-            port_channels(&mono, 1, 1),
-            Some((both[0], both[0])),
-            "a mono input is both channels"
-        );
-    }
-}
-
-#[test]
 fn precise_cut_at_odd_frames_and_by_a_parameter_event_is_bit_identical_to_whole() {
     let rate = SR as usize;
     let x = vowel_at(SRF, rate * 2, |t| {

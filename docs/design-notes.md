@@ -3560,6 +3560,10 @@ T2: recovery is only from a crashed session's marker, when its song opens (`reco
 
 Save and load used to hop through a third shape, `ProjectFile` with `TrackData`, that never touched disk. Three units removed it: the test helpers moved onto the piece files (P2), Save builds `Pieces` directly and `split` went with a one-process byte comparison as proof (P1), and the load applies the pieces themselves (P3). What `join` did besides copying lives in `pieces::tracks` (dedupe, tombstones, pairing, order, the two merges, documented on `TrackPieces`), `libraries` and `tempo_row`; `SongRead` holds the pieces and `apply_project` destructures each without `..`. `refuse_oversized_ids` still refuses the whole song, scanning each decoded piece. The saved format did not change.
 
+## Plugin boilerplate (`plans/20261205.PluginBoilerplate.md`, 2026-12-05)
+
+Every bundled plugin hand-wrote its audio-port callbacks and every effect repeated the start of `process`. B1 moved the audio ports (and the four instruments' note ports) into two const tables in `clap_plugin_support` (`PluginAudioPorts`, `PluginNotePorts`); test_probe keeps its own because its awkward spec is the point. B2 added `ParamEvents::fill` and `audio_io::port_channels(ports, count, index, min_channels)` with `stereo_slices[_mut]`, and the status codes come from `clap_abi`. The two prologue families stay: five effects need a stereo input and output and otherwise only apply parameters, five need only the output (a missing input is silence, a mono input is L = R); the helper also takes a null channel pointer, a port with no channels and a null port list as a missing port, where the old checks read invalid memory. The Parametric EQ keeps its own event lines (it pushes its re-apply events between the clear and the host's). The proof is the bit-compare benchmark and the unchanged contract goldens.
+
 ## Test review (2026-12-05)
 
 Three independent reviewers read the test code at 5e4e89c8: 363,691 test lines against 329,188

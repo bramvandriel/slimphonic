@@ -276,7 +276,16 @@ The host side of this section is in `src/clap_host/CLAUDE.md`.
   goes in a `MainThreadCell` inside `Shared`). `impl PluginParams for
   Shared` plus a `ParamSpec` table gives the whole `clap.params`
   (`Instance::params_ext()`) and, for a params-only state,
-  `Instance::f64_state_ext::<MAGIC, VERSION>()`. A choice or switch is
+  `Instance::f64_state_ext::<MAGIC, VERSION>()`. The ports are two tables, not
+  callbacks: `impl PluginAudioPorts for Shared` (`AudioPort::stereo(name)`, `.in_place(n)`;
+  id = index, the first of a direction is main) gives `Instance::audio_ports_ext()`, and
+  `impl PluginNotePorts for Shared` gives `Instance::note_ports_ext()`; only `slimphonic_test_probe`
+  keeps hand-written ports (its awkward spec is the point). `process` opens with
+  `inst.events.fill(proc.in_events)` (the block's parameter events, sorted) and reads each port
+  through `port_channels(ports, count, index, min_channels)` (`None` for a port that is missing,
+  null or too narrow; mono is L = R at `min_channels` 1), then `stereo_slices[_mut]` where it
+  wants slices; the status codes (`CLAP_PROCESS_CONTINUE` ...) come from `clap_abi`, never a
+  local `const`. A choice or switch is
   `ParamSpec::choice(name, labels, default_index)` / `::switch` (`choice_in`,
   `switch_in` with a module): the default `value_to_text`/`text_to_value` show and
   parse its words (any case, never its index: a bare "3" is refused), a plain stepped parameter shows an

@@ -42,8 +42,9 @@ use waveshaping::{HalfbandStage, STAGE_LATENCY_FRAMES as OVERSAMPLE_LATENCY_SAMP
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, param_values, returns_true, write_c_string, Instance,
-    LatencyCell, ParamEvents, PluginInfo, PluginLatency, PluginParams, SegmentWalker,
+    does_nothing, ext, ext_lookup, param_values, port_channels, returns_true, stereo_slices,
+    stereo_slices_mut, AudioPort, Instance, LatencyCell, ParamEvents, PluginAudioPorts, PluginInfo,
+    PluginLatency, PluginParams, SegmentWalker,
 };
 
 use bands::*;
@@ -537,8 +538,6 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
-        const CLAP_PROCESS_CONTINUE: i32 = 1;
-        const CLAP_PROCESS_CONTINUE_IF_NOT_QUIET: i32 = 2;
         let host = Plugin::host_of(plugin);
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
@@ -565,25 +564,22 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             mini_curve::note_moved(plugin);
         }
 
-        let silent = proc.audio_inputs_count == 0
-            || proc.audio_outputs_count == 0
-            || frame_count == 0
-            || (*proc.audio_inputs).channel_count < 2
-            || (*proc.audio_outputs).channel_count < 2
-            || (*proc.audio_inputs).data32.is_null()
-            || (*proc.audio_outputs).data32.is_null();
-        if silent {
+        let io = port_channels(proc.audio_inputs, proc.audio_inputs_count, 0, 2)
+            .zip(port_channels(
+                proc.audio_outputs,
+                proc.audio_outputs_count,
+                0,
+                2,
+            ))
+            .filter(|_| frame_count > 0);
+        let Some((inputs, outputs)) = io else {
             // No audio to render: every event still lands in the atomics and bands.
             inst.apply_params(shared, 0..inst.events.len(), reapplied);
             shared.latency.publish(host, inst.current_latency_samples());
             return CLAP_PROCESS_CONTINUE;
-        }
-        let input = &*proc.audio_inputs;
-        let output = &mut *proc.audio_outputs;
-        let in_l = std::slice::from_raw_parts(*input.data32, frame_count);
-        let in_r = std::slice::from_raw_parts(*input.data32.add(1), frame_count);
-        let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
-        let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
+        };
+        let (in_l, in_r) = stereo_slices(inputs, frame_count);
+        let (out_l, out_r) = stereo_slices_mut(outputs, frame_count);
 
         inst.render_block(shared, (in_l, in_r), (out_l, out_r), reapplied);
         shared.latency.publish(host, inst.current_latency_samples());
@@ -620,35 +616,12 @@ unsafe extern "C" fn plugin_get_extension(
 
 // clap.audio-ports: one stereo input, one stereo output
 
-unsafe extern "C" fn audio_ports_count(_plugin: *const ClapPlugin, _is_input: bool) -> u32 {
-    clap_abi::ffi_guard(0, || 1)
+impl PluginAudioPorts for Shared {
+    const INPUTS: &'static [AudioPort] = &[AudioPort::stereo("Input")];
+    const OUTPUTS: &'static [AudioPort] = &[AudioPort::stereo("Output")];
 }
 
-unsafe extern "C" fn audio_ports_get(
-    _plugin: *const ClapPlugin,
-    index: u32,
-    is_input: bool,
-    info: *mut ClapAudioPortInfo,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        if index != 0 || info.is_null() {
-            return false;
-        }
-        let info = &mut *info;
-        info.id = 0;
-        write_c_string(&mut info.name, if is_input { "Input" } else { "Output" });
-        info.flags = CLAP_AUDIO_PORT_IS_MAIN;
-        info.channel_count = 2;
-        info.port_type = c"stereo".as_ptr();
-        info.in_place_pair = u32::MAX;
-        true
-    })
-}
-
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
-    count: audio_ports_count,
-    get: audio_ports_get,
-};
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = Plugin::audio_ports_ext();
 
 // clap.params
 

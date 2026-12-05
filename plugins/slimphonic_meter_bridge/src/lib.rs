@@ -9,7 +9,7 @@
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, ext, ext_lookup, returns_true, write_c_string, PluginInfo,
+    does_nothing, ext, ext_lookup, returns_true, AudioPort, PluginAudioPorts, PluginInfo,
 };
 use std::ffi::{c_char, c_void, CStr};
 
@@ -18,13 +18,13 @@ use std::ffi::{c_char, c_void, CStr};
 #[global_allocator]
 static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
-/// Nothing is shared and nothing is kept between blocks.
-type Plugin = clap_plugin_support::Instance<(), ()>;
+/// Nothing is kept between blocks.
+type Plugin = clap_plugin_support::Instance<Ports, ()>;
 
 fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapPlugin {
     ClapPlugin {
         desc,
-        plugin_data: Plugin::new(host, (), ()).into_plugin_data(),
+        plugin_data: Plugin::new(host, Ports, ()).into_plugin_data(),
         init: returns_true,
         destroy: Plugin::destroy,
         activate,
@@ -83,52 +83,19 @@ unsafe extern "C" fn get_extension(_: *const ClapPlugin, id: *const c_char) -> *
 
 // clap.audio-ports: the main stereo pair and "Compare with", declared as the Gate's sidechain.
 
-unsafe extern "C" fn audio_ports_count(_: *const ClapPlugin, is_input: bool) -> u32 {
-    clap_abi::ffi_guard(0, || if is_input { 2 } else { 1 })
+/// Nothing is shared; the type only carries the ports. Output over input in place is allowed
+/// (main ports pair at id 0): `process` copies only what differs.
+struct Ports;
+
+impl PluginAudioPorts for Ports {
+    const INPUTS: &'static [AudioPort] = &[
+        AudioPort::stereo("Input").in_place(0),
+        AudioPort::stereo("Compare with"),
+    ];
+    const OUTPUTS: &'static [AudioPort] = &[AudioPort::stereo("Output").in_place(0)];
 }
 
-unsafe extern "C" fn audio_ports_get(
-    _: *const ClapPlugin,
-    index: u32,
-    is_input: bool,
-    info: *mut ClapAudioPortInfo,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let name = match (is_input, index) {
-            (_, 0) => {
-                if is_input {
-                    "Input"
-                } else {
-                    "Output"
-                }
-            }
-            (true, 1) => "Compare with",
-            _ => return false,
-        };
-        if info.is_null() {
-            return false;
-        }
-        let info = &mut *info;
-        info.id = index;
-        write_c_string(&mut info.name, name);
-        info.flags = if index == 0 {
-            CLAP_AUDIO_PORT_IS_MAIN
-        } else {
-            0
-        };
-        info.channel_count = 2;
-        info.port_type = c"stereo".as_ptr();
-        // Output over input in place is allowed (main ports pair at id 0): `process` copies only
-        // what differs.
-        info.in_place_pair = if index == 0 { 0 } else { u32::MAX };
-        true
-    })
-}
-
-static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
-    count: audio_ports_count,
-    get: audio_ports_get,
-};
+static AUDIO_PORTS_EXT: ClapPluginAudioPorts = Plugin::audio_ports_ext();
 
 // Descriptor, factory, entry point
 
