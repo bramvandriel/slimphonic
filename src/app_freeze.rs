@@ -2503,7 +2503,6 @@ mod tests {
         assert!(scratch_file.is_file());
         r.app.save_project_as(dir.clone(), None).unwrap();
         // The hidden song's machine folder is left to the 30-day cleanup: the copy is the song's.
-        assert_ne!(r.app.frozen_dir(), r.app.freeze.scratch);
         assert_eq!(
             r.app.frozen_dir(),
             frozen_dir_of(&dir, r.app.save.project_id)

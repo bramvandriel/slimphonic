@@ -785,7 +785,7 @@ fn collected<E: std::fmt::Display>(
 ) -> Result<PathBuf, String> {
     match copy {
         Ok(copied) => {
-            gather.note_copy(source, &copied);
+            crate::plugin_files::note_copy(source, &copied);
             Ok(copied)
         }
         Err(e) if gather.owns(source) => Err(e.to_string()),
@@ -2601,7 +2601,6 @@ impl SlimphonicApp {
                 }))
                 .chain([self.online().project_staging.clone()])
                 .collect(),
-                ..Default::default()
             }
         } else {
             Default::default()
@@ -2611,7 +2610,7 @@ impl SlimphonicApp {
             std::mem::take(&mut self.plugin_file_copies),
             gather.clone(),
         );
-        let written = files.run(|| self.write_project(&dir, durability, tier, gather.clone()));
+        let written = files.run(|| self.write_project(&dir, durability, tier, gather));
         self.plugin_file_copies = files.copies();
         written?;
         if let Some(failure) = files.take_failure() {
@@ -2634,7 +2633,7 @@ impl SlimphonicApp {
         let mut warnings = files.take_warnings();
         if tier == SaveTier::Manual {
             self.pack_working_folder(&mut warnings)?;
-            self.retire_copied_takes(&dir, gather.copied());
+            self.retire_copied_takes(&dir, &files.copies());
         }
         let took = started.elapsed();
         if took > crate::app_state::SLOW_SAVE {
@@ -2791,17 +2790,20 @@ impl SlimphonicApp {
 
     /// After a Manual save that succeeded (written, and packed for a package): deletes the
     /// originals of this song's machine takes the save copied into `samples/`, and points the
-    /// undo and redo snapshots at the copies, so an Undo still plays. A Save As leaves the
+    /// undo and redo snapshots at every copy, so an Undo still plays. A Save As leaves the
     /// originals to the song it left. The one place a save deletes a take file.
-    fn retire_copied_takes(&mut self, dir: &Path, copied: Vec<(PathBuf, PathBuf)>) {
-        let taken: Vec<_> = copied
-            .into_iter()
-            .filter(|(from, _)| project::pieces::is_takes_file_of(from, dir, self.save.project_id))
+    fn retire_copied_takes(&mut self, dir: &Path, copies: &crate::plugin_files::FileCopies) {
+        let moved: Vec<_> = copies
+            .iter()
+            .filter(|(_, to)| to.starts_with(dir))
+            .map(|(from, to)| (from.clone(), to.clone()))
             .collect();
-        for (from, _) in &taken {
-            let _ = std::fs::remove_file(from);
+        for (from, _) in &moved {
+            if project::pieces::is_takes_file_of(from, dir, self.save.project_id) {
+                let _ = std::fs::remove_file(from);
+            }
         }
-        self.repoint_undo_files(&taken);
+        self.repoint_undo_files(&moved);
     }
 
     fn write_project_with(&mut self, dir: &Path, w: &SaveWriter) -> Result<(), String> {

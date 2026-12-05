@@ -138,3 +138,23 @@ fn every_pad_edit_marks_the_plugin_state_changed() {
         );
     }
 }
+
+/// A Save that copies a file in names the copy in every undo step, a kit's sample path among
+/// them, so an Undo never brings back a path the save deleted.
+#[test]
+fn repointing_the_undo_steps_reaches_a_kits_sample_path() {
+    let mut rig = Rig::new("repoint");
+    let copy = rig.wav.with_file_name("copy.wav");
+    let crate::InstrumentSlot::Plugin(handle) = &rig.app.tracks[rig.idx].slot else {
+        panic!("the kit is a plugin slot");
+    };
+    *crate::lock::LockIgnorePoison::lock_ignore_poison(&handle.sample_path) = Some(rig.wav.clone());
+    rig.app.push_app_undo();
+    rig.app
+        .repoint_undo_files(&[(rig.wav.clone(), copy.clone())]);
+    let step = rig.app.undo.undo_stack.last().unwrap();
+    let super::SlotSnap::Plugin { sample_path, .. } = &step.tracks[rig.idx].slot else {
+        panic!("the kit is a plugin slot");
+    };
+    assert_eq!(sample_path.as_ref(), Some(&copy));
+}

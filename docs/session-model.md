@@ -2127,9 +2127,9 @@ like the project's own, and a file whose bytes are unchanged is not rewritten
 
 A never-saved project has a hidden folder, `settings::unsaved_root()/<yyyymmdd-hhmmss>-<pid>`
 (`dirs::state_dir`, `slimphonic/unsaved`): chosen at start and by New, created by the first
-write into it (finished takes and bakes in `samples/`, the autosave), so a
+write into it (the autosave, a Save's bakes in `samples/`; a finished take waits in the machine `takes/` until a Save copies it into the song), so a
 blank app leaves nothing. `ProjectHome::saved()` is the user's folder (a package's working
-folder counts; Export, Samples tab, Open/Save As start), `dir()` any. Save As moves in what the song uses (`gather_media`: a take its clip or instrument names is copied from the machine `takes/`, a failed copy fails the Save As; a take no clip names stays in the hidden song's machine folder, which `forget_machine` no longer deletes, and `prune_old_machine_folders` keeps it while its `takes/` holds any file) except the versions made in the hidden folder (they go with it: the
+folder counts; Export, Samples tab, Open/Save As start), `dir()` any. Save As moves in what the song uses (`gather_media`: a take its clip or instrument names is copied from the machine `takes/`, a failed copy fails the Save As; a take no clip names stays in the hidden song's machine folder, and `prune_old_machine_folders` keeps it while its `takes/` holds any file) except the versions made in the hidden folder (they go with it: the
 new song's Revert list starts empty) and deletes the hidden folder; Quit, New's and Open's Close on a never-saved project delete it
 (`discard_unsaved_home`). A crash or a kill leaves it: Open Recent lists every such
 folder holding a `project.json` as "Unsaved <date time>" after the saved ones (never
@@ -2243,8 +2243,8 @@ The marker lists the running takes (`TakeEntry`: file path, track id, start beat
 skipped frames), added by `start_take` the moment the writer exists and refreshed once the take's
 start is resolved. `complete_take` places the clip on the file where it was written (the machine
 `takes/`, nothing moves at finish); the first write of any tier after that drops every entry whose
-take no longer runs, so the model and the marker never both describe the clip. An entry has one
-state: no final path, no placement id.
+take no longer runs, so the model and the marker never both describe the clip. An entry is a
+running take: its file path, no final path, no placement id.
 Recovery (`adopt_loose_takes`) places each entry whose file exists and which no sample clip of the loaded project
 references, through `place_take_clip` (the one placement path `complete_take` uses), on its
 track if it still takes sample clips, else on a new Recording track named after the file; the

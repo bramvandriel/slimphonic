@@ -1275,10 +1275,9 @@ fn a_failed_save_or_pack_deletes_no_take() {
         app.save_project_as_package(place.package("Song"), None)
             .expect("save");
         let take = song_with_a_take(&mut app);
-        if failed_save(&mut app, &place).is_none() {
-            return;
+        if failed_save(&mut app, &place).is_some() {
+            assert!(take.is_file(), "a failed pack deletes no take");
         }
-        assert!(take.is_file(), "a failed pack deletes no take");
 
         // The song's write fails: a second take, copied after the first, cannot be read.
         let place = Place::new("failed_write_keeps_take");
@@ -1299,6 +1298,11 @@ fn a_failed_save_or_pack_deletes_no_take() {
         assert!(
             take.is_file() && unreadable.is_file(),
             "a failed save deletes no take"
+        );
+        app.save_project(SaveTier::Manual).expect("the retry");
+        assert!(
+            !take.exists() && !unreadable.exists(),
+            "the retry moves both in"
         );
     });
 }
