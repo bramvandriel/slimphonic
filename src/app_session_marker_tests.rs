@@ -679,9 +679,9 @@ fn a_recovered_take_whose_move_fails_is_placed_from_the_machine_folder() {
 }
 
 #[test]
-fn a_take_left_alone_by_recovery_is_still_in_the_marker_afterwards() {
+fn a_take_whose_header_says_no_audio_is_left_alone_and_named_on_the_status_line() {
     crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("take_left_tracked");
+        let rig = Rig::new("take_left_alone");
         let wav = std::cell::RefCell::new(PathBuf::new());
         crashed_with_entry(
             &rig,
@@ -697,16 +697,9 @@ fn a_take_left_alone_by_recovery_is_still_in_the_marker_afterwards() {
             },
         );
         let app = new_app();
-        let listed: Vec<_> = app
-            .save
-            .marker
-            .takes
-            .iter()
-            .filter(|t| t.entry.path == *wav.borrow())
-            .collect();
-        assert_eq!(listed.len(), 1, "tracked once");
-        assert!(!listed[0].placed, "kept until a save or a later recovery");
         assert!(wav.borrow().is_file());
+        let status = app.status.text().unwrap().to_string();
+        assert!(status.contains("its header says no audio"), "{status}");
     });
 }
 
@@ -810,4 +803,178 @@ fn a_package_open_in_another_window_is_refused() {
         assert!(status.contains("already open"), "{status}");
         assert!(app.save.home.is_unsaved(), "the blank session stays");
     });
+}
+
+/// A saved song in `rig` and a finished-looking take its machine `takes/` holds that no clip
+/// names, as a lost marker leaves it. Returns the song folder and the take.
+fn song_with_a_loose_take(rig: &Rig) -> (PathBuf, PathBuf) {
+    let mut app = new_app();
+    app.save_project_as(rig.0.to_path_buf(), None)
+        .expect("first save");
+    let takes = crate::project::pieces::machine_folder(rig.0.path(), app.save.project_id)
+        .expect("a state folder")
+        .join("takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    let wav = takes.join("Loose take.wav");
+    write_wav(&wav, 44100);
+    app.remove_session_marker();
+    (rig.0.to_path_buf(), wav)
+}
+
+/// Every placement of every track, as (track name, start beat).
+fn placements(app: &SlimphonicApp) -> Vec<(String, f32)> {
+    app.tracks
+        .iter()
+        .flat_map(|t| {
+            let name = t.name.clone();
+            t.sample_instances
+                .iter()
+                .map(move |i| (name.clone(), i.placement.start_beat))
+        })
+        .collect()
+}
+
+#[test]
+fn opening_a_song_adopts_a_take_no_clip_names_onto_a_new_recording_track() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("adopt_open");
+        let (project, wav) = song_with_a_loose_take(&rig);
+        let mut app = new_app();
+        app.open_project(project.clone()).expect("open");
+        assert_eq!(placements(&app), vec![("Loose take".to_string(), 0.0)]);
+        let track = app.tracks.last().unwrap();
+        assert_eq!(track.kind, crate::TrackKind::Recording);
+        let clip = &app.sample_library[0];
+        assert_eq!(clip.path.parent(), Some(project.join("samples").as_path()));
+        assert!(clip.path.is_file() && !wav.exists(), "moved into the song");
+        let status = app.status.text().unwrap().to_string();
+        assert!(
+            status.starts_with("Recovered 1 recording(s) that were not placed: Loose take"),
+            "{status}"
+        );
+        assert!(app.has_unsaved_work(), "the user saves to keep it");
+        assert!(app.undo.undo_stack.is_empty(), "no undo step");
+    });
+}
+
+#[test]
+fn a_take_with_a_marker_entry_lands_on_its_track_at_its_beat() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("adopt_marker_entry");
+        let (track_id, _) = crashed_with_entry(
+            &rig,
+            |_, _, _| {},
+            |track_id, machine, _| {
+                // Another take sits beside it that the marker does not list.
+                write_wav(&machine.join("Unlisted.wav"), 44100);
+                let wav = machine.join("Take 1.wav");
+                write_wav(&wav, 44100);
+                take_entry(track_id, wav, None)
+            },
+        );
+        let app = new_app();
+        let on_track = app.tracks.iter().find(|t| t.id == track_id).unwrap();
+        assert_eq!(on_track.sample_instances.len(), 1);
+        assert_eq!(on_track.sample_instances[0].placement.start_beat, 4.0);
+        let mut all = placements(&app);
+        all.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], ("Unlisted".to_string(), 0.0));
+    });
+}
+
+#[test]
+fn a_take_a_clip_already_names_is_not_adopted_twice() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("adopt_twice");
+        let (project, wav) = song_with_a_loose_take(&rig);
+        let mut app = new_app();
+        app.open_project(project).expect("open");
+        assert_eq!(placements(&app).len(), 1);
+        // Again, and with the same audio back in `takes/`: the song already holds it.
+        assert_eq!(app.adopt_loose_takes(Vec::new()).0.len(), 0);
+        // A clip naming a file still in `takes/` (a failed move) keeps it there, placed once.
+        write_wav(&wav, 44100);
+        let idx = app.add_track(crate::InstrumentKind::Sample);
+        app.create_sample_instance(idx, &wav, 2.0);
+        let before = placements(&app).len();
+        assert_eq!(app.adopt_loose_takes(Vec::new()).0.len(), 0);
+        assert_eq!(placements(&app).len(), before);
+        assert!(wav.is_file());
+    });
+}
+
+#[test]
+fn a_take_being_written_is_not_adopted() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("adopt_writing");
+        let (project, wav) = song_with_a_loose_take(&rig);
+        let mut app = new_app();
+        app.open_project(project).expect("open");
+        // Back in `takes/` as a running take's file: the marker lists it, not yet placed.
+        write_wav(&wav, 44100);
+        let mut entry = take_entry(1, wav.clone(), None);
+        entry.sample_rate = 44100;
+        app.track_take_in_marker(entry);
+        let before = placements(&app).len();
+        assert_eq!(app.adopt_loose_takes(Vec::new()).0.len(), 0);
+        assert_eq!(placements(&app).len(), before);
+        assert!(wav.is_file());
+    });
+}
+
+#[test]
+fn after_the_reopen_loop_guard_dropped_the_marker_the_take_is_still_adopted() {
+    // Each case leaves a crashed session's marker as a start drops it without placing its
+    // takes; the take is adopted when the song is opened later.
+    type Break = fn(&Path) -> Box<dyn FnOnce()>;
+    let cases: [(&str, Break); 4] = [
+        ("loop guard", |project| {
+            dead(project, Stage::Reopening).write(&sessions()).unwrap();
+            Box::new(|| {})
+        }),
+        ("older marker", |project| {
+            let mut older = marker(project, u32::MAX - 2, 1, &os::boot_id(), Stage::Open);
+            older.takes.clear();
+            older.write(&sessions()).unwrap();
+            let file = std::fs::File::options()
+                .write(true)
+                .open(older.path_in(&sessions()))
+                .unwrap();
+            file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+                .unwrap();
+            // The newest names a folder with no song: it is dropped too.
+            dead(&project.join("gone"), Stage::Open)
+                .write(&sessions())
+                .unwrap();
+            Box::new(|| {})
+        }),
+        ("no project at the time", |project| {
+            let song = project.join("song.json");
+            let hidden = project.join("song.json.away");
+            std::fs::rename(&song, &hidden).unwrap();
+            dead(project, Stage::Open).write(&sessions()).unwrap();
+            let back = (song, hidden);
+            Box::new(move || std::fs::rename(back.1, back.0).unwrap())
+        }),
+        ("failed reopen", |project| {
+            let song = project.join("song.json");
+            let good = std::fs::read(&song).unwrap();
+            std::fs::write(&song, b"not a song").unwrap();
+            dead(project, Stage::Open).write(&sessions()).unwrap();
+            Box::new(move || std::fs::write(song, good).unwrap())
+        }),
+    ];
+    for (name, break_it) in cases {
+        crate::settings::with_temp_config_home(|| {
+            let rig = Rig::new("adopt_after_drop");
+            let (project, _) = song_with_a_loose_take(&rig);
+            let mend = break_it(&project);
+            let mut app = new_app();
+            assert!(placements(&app).is_empty(), "{name}: nothing placed yet");
+            mend();
+            app.open_project(project).expect("open");
+            assert_eq!(placements(&app).len(), 1, "{name}");
+        });
+    }
 }

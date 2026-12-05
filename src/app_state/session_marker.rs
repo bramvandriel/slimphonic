@@ -114,6 +114,15 @@ pub(crate) fn read_all(sessions: &Path) -> Vec<(PathBuf, std::time::SystemTime, 
     found
 }
 
+/// The pids of the live sessions that have `dir` open.
+pub(crate) fn live_pids_with_open(sessions: &Path, dir: &Path) -> Vec<u32> {
+    read_all(sessions)
+        .into_iter()
+        .filter(|(_, _, m)| m.project_dir == dir && m.is_live())
+        .map(|(_, _, m)| m.pid)
+        .collect()
+}
+
 /// What this session's marker says now, and the reopening bookkeeping `update` finishes.
 #[derive(Default)]
 pub(crate) struct SessionMarkerState {

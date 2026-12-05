@@ -796,6 +796,28 @@ fn collected<E: std::fmt::Display>(
     }
 }
 
+/// Copies every file of a never-saved song's `samples/` and of its machine `takes/` into the
+/// new folder's `samples/` (a file the save already put there is reused by its content name).
+fn keep_unplaced_audio(old: &Path, old_id: u64, new: &Path) -> Result<(), String> {
+    let folders = [
+        project::samples_dir(old),
+        project::pieces::machine_folder_or_temp(old, old_id).join("takes"),
+    ];
+    for entry in folders
+        .iter()
+        .flat_map(std::fs::read_dir)
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path();
+        if path.is_file() {
+            project::copy_into_samples(new, &path, Durability::Synced)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// A loaded plugin's controls beside its saved parameter values.
 type SavedBases = (Vec<effects::EffectControl>, Vec<(String, f32)>);
 
@@ -892,10 +914,19 @@ impl SlimphonicApp {
             None => crate::app_state::ProjectHome::Saved(dir),
         };
         let previous = std::mem::replace(&mut self.save.home, home);
-        let result = self.save_project_from(
-            SaveTier::Manual,
-            leaving.as_deref().map(|dir| (dir, previous_id)),
-        );
+        // Every audio file the hidden song holds is its own take or bake, also one whose clip
+        // was undone or deleted: it moves with the song first, and a failed copy fails the
+        // Save As before anything is deleted.
+        let kept = match &hidden {
+            Some(old) => keep_unplaced_audio(old, previous_id, self.save.home.dir()),
+            None => Ok(()),
+        };
+        let result = kept.and_then(|()| {
+            self.save_project_from(
+                SaveTier::Manual,
+                leaving.as_deref().map(|dir| (dir, previous_id)),
+            )
+        });
         if result.is_ok() {
             self.leave_safe_mode();
         }
@@ -1141,6 +1172,17 @@ impl SlimphonicApp {
         });
         if opened.is_ok() {
             self.save.marker.takes.clear();
+            // A crashed session's reopen brings its marker's takes in itself.
+            if self.save.marker.reopening_from.is_none() {
+                let (placed, _) = self.adopt_loose_takes(Vec::new());
+                if !placed.is_empty() {
+                    self.status.warn(format!(
+                        "Recovered {} recording(s) that were not placed: {}",
+                        placed.len(),
+                        placed.join(", ")
+                    ));
+                }
+            }
             self.sync_session_marker();
         }
         opened

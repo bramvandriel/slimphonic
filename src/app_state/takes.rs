@@ -79,8 +79,12 @@ impl Takes {
 
     /// Shutdown: ends every take and waits until its file is on disk, the
     /// one place a GUI-side caller waits on a writer. Nothing is placed:
-    /// the app is closing.
+    /// the app is closing; the marker keeps naming them (`keep_marker_for_recovery`), so the
+    /// next start places them. Quit is refused while recording: this is the exit that cannot be.
     pub(crate) fn finish_takes_for_exit(&mut self) {
+        if !self.active_takes.is_empty() {
+            crate::app_session_marker::keep_marker_for_recovery();
+        }
         for take in self.active_takes.values() {
             // Frame 0 is behind every window: the take ends where it is.
             take.capture.end_take(0);

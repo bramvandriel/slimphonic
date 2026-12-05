@@ -1915,3 +1915,133 @@ fn a_project_folder_without_the_suffix_still_opens_and_keeps_its_name() {
         assert_eq!(reopened.save.home.saved(), Some(plain.as_path()));
     });
 }
+
+/// A never-saved song whose `samples/` holds a take no clip names (placed, then its clip was
+/// deleted) and whose machine `takes/` holds another. Returns the app, the two files and the
+/// hidden folder.
+fn unsaved_with_two_unplaced_takes() -> (SlimphonicApp, PathBuf, PathBuf, PathBuf) {
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let recording = app.add_track(InstrumentKind::Recording);
+    let hidden = app.save.home.dir().to_path_buf();
+    std::fs::create_dir_all(hidden.join("samples")).unwrap();
+    let deleted = hidden.join("samples").join("Deleted take-0a1b2c3d.wav");
+    crate::app_samples::sample_clip_instance_tests::write_test_wav(&deleted, 44100, 4410);
+    app.create_sample_instance(recording, &deleted, 1.0);
+    let clip = app.sample_library[0].id;
+    app.delete_sample_clip(clip);
+    let takes = project::pieces::machine_folder(&hidden, app.save.project_id)
+        .unwrap()
+        .join("takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    let lost = takes.join("Lost take.wav");
+    crate::app_samples::sample_clip_instance_tests::write_test_wav(&lost, 44100, 8820);
+    (app, deleted, lost, hidden)
+}
+
+#[test]
+fn save_as_from_an_unsaved_song_keeps_a_take_whose_clip_was_deleted_or_undone() {
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, deleted, lost, hidden) = unsaved_with_two_unplaced_takes();
+        let (deleted_bytes, lost_bytes) = (
+            std::fs::read(&deleted).unwrap(),
+            std::fs::read(&lost).unwrap(),
+        );
+        let dest = test_tmp::TestDir::new("save_as_keeps_unplaced_takes");
+        let dir = dest.join("Song");
+        app.save_project_as(dir.clone(), None).expect("save as");
+        assert!(!hidden.exists());
+        let kept: Vec<Vec<u8>> = std::fs::read_dir(dir.join("samples"))
+            .unwrap()
+            .flatten()
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect();
+        assert!(kept.contains(&deleted_bytes) && kept.contains(&lost_bytes));
+    });
+}
+
+#[test]
+fn a_failed_copy_of_such_a_take_fails_the_save_as_and_deletes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    crate::settings::with_temp_config_home(|| {
+        let (mut app, deleted, lost, hidden) = unsaved_with_two_unplaced_takes();
+        std::fs::set_permissions(&lost, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let dest = test_tmp::TestDir::new("save_as_failed_take_copy");
+        let dir = dest.join("Song");
+        let refused = app.save_project_as(dir.clone(), None);
+        std::fs::set_permissions(&lost, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(refused.is_err(), "the copy failed");
+        assert!(app.save.home.is_unsaved() && hidden.is_dir());
+        assert!(deleted.is_file() && lost.is_file(), "nothing deleted");
+        assert!(!dir.exists(), "no half folder");
+    });
+}
+
+/// An old never-saved song written to disk (its marker gone), every file stamped 31 days old.
+fn old_unsaved_song() -> (PathBuf, u64) {
+    fn age(path: &Path) {
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 86_400);
+        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+            if entry.path().is_dir() {
+                age(&entry.path());
+            }
+            std::fs::File::open(entry.path())
+                .and_then(|f| f.set_modified(old))
+                .unwrap();
+        }
+    }
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    app.add_track(InstrumentKind::Bus);
+    let hidden = write_into_hidden_folder(&mut app);
+    app.remove_session_marker();
+    age(&hidden);
+    (hidden, app.save.project_id)
+}
+
+#[test]
+fn the_30_day_cleanup_keeps_an_unsaved_song_that_holds_audio() {
+    crate::settings::with_temp_config_home(|| {
+        let (in_samples, _) = old_unsaved_song();
+        std::fs::create_dir_all(in_samples.join("samples")).unwrap();
+        let take = in_samples.join("samples").join("take-0a1b2c3d.wav");
+        std::fs::write(&take, b"audio").unwrap();
+        let (in_machine, machine_id) = old_unsaved_song();
+        let takes = project::pieces::machine_folder(&in_machine, machine_id)
+            .unwrap()
+            .join("takes");
+        std::fs::create_dir_all(&takes).unwrap();
+        std::fs::write(takes.join("Take 1.wav"), b"audio").unwrap();
+        assert_eq!(crate::settings::prune_old_unsaved_projects(), 0);
+        assert!(take.is_file() && takes.join("Take 1.wav").is_file());
+        assert!(in_samples.is_dir() && in_machine.is_dir());
+    });
+}
+
+#[test]
+fn the_30_day_cleanup_keeps_one_with_a_live_marker() {
+    crate::settings::with_temp_config_home(|| {
+        let (hidden, _) = old_unsaved_song();
+        let sessions = crate::settings::sessions_dir().unwrap();
+        crate::app_state::SessionMarker::own(hidden.clone(), crate::app_state::Stage::Open)
+            .write(&sessions)
+            .unwrap();
+        assert_eq!(crate::settings::prune_old_unsaved_projects(), 0);
+        assert!(hidden.is_dir(), "another window has it open");
+        let _ = std::fs::remove_dir_all(sessions);
+        assert_eq!(crate::settings::prune_old_unsaved_projects(), 1);
+        assert!(!hidden.exists());
+    });
+}
+
+#[test]
+fn the_30_day_cleanup_removes_the_machine_folder_with_an_empty_old_song() {
+    crate::settings::with_temp_config_home(|| {
+        let (hidden, id) = old_unsaved_song();
+        let machine = project::pieces::machine_folder(&hidden, id).unwrap();
+        std::fs::create_dir_all(machine.join("frozen")).unwrap();
+        std::fs::write(machine.join("frozen").join("a.wav"), b"x").unwrap();
+        std::fs::write(machine.with_extension("json"), b"{}").unwrap();
+        assert_eq!(crate::settings::prune_old_unsaved_projects(), 1);
+        assert!(!hidden.exists());
+        assert!(!machine.exists() && !machine.with_extension("json").exists());
+    });
+}

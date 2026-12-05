@@ -2122,11 +2122,11 @@ A never-saved project has a hidden folder, `settings::unsaved_root()/<yyyymmdd-h
 (`dirs::state_dir`, `slimphonic/unsaved`): chosen at start and by New, created by the first
 write into it (finished takes and bakes in `samples/`, the autosave), so a
 blank app leaves nothing. `ProjectHome::saved()` is the user's folder (a package's working
-folder counts; Export, Samples tab, Open/Save As start), `dir()` any. Save As moves everything in except the versions made in the hidden folder (they go with it: the
+folder counts; Export, Samples tab, Open/Save As start), `dir()` any. Save As moves everything in (every audio file of the hidden `samples/` and machine `takes/`, also a take whose clip was undone or deleted: `keep_unplaced_audio`, a failed copy fails the Save As) except the versions made in the hidden folder (they go with it: the
 new song's Revert list starts empty) and deletes the hidden folder; Quit, New's and Open's Close on a never-saved project delete it
 (`discard_unsaved_home`). A crash or a kill leaves it: Open Recent lists every such
 folder holding a `project.json` as "Unsaved <date time>" after the saved ones (never
-remembered as a saved recent), and `SlimphonicApp::new` prunes those older than 30 days. The
+remembered as a saved recent), and `SlimphonicApp::new` prunes those older than 30 days, except one that another live session has open or whose `samples/` or machine `takes/` holds any file (recorded audio is never deleted by age); a pruned one takes its machine folder with it. The
 title and the `*` work for an unsaved project as for a saved one.
 
 **The baseline rule.** `SaveState::kept_baseline()` is the one thing the title's `*`
@@ -2210,7 +2210,7 @@ Each running Slimphonic keeps `sessions/<pid>.json` in `settings::state_dir()`
 (`app_state/session_marker.rs`, owned by `app_session_marker.rs`): the open project's folder,
 its pid, process start time and boot id, a `Stage` and the running takes. It is written when
 the home changes (`sync_session_marker`: open, Save As, New, the first write into the hidden
-folder) and deleted on a clean quit (`quit_now`, and after `run_native` returns). A marker is
+folder) and deleted on a clean quit (`quit_now`, and after `run_native` returns). Quit is refused while recording (`recording_blocks_reason`: the close button, the question's answers and `quit_now` all ask it, with "Stop recording first."); an exit that cannot be refused with a take running keeps the marker (`keep_marker_for_recovery`, set by `finish_takes_for_exit`), so the next start recovers the take. A marker is
 live only when pid, start time and boot id all match a running process (`platform::process`,
 `platform::os::boot_id`); any other is a crashed session.
 
@@ -2236,10 +2236,14 @@ The marker lists the running takes (`TakeEntry`: file path, track id, start beat
 skipped frames), added by `start_take` the moment the writer exists and refreshed once the take's
 start is resolved. `complete_take` places the clip and marks the entry finished; the first write
 of any tier after that drops it, so the model and the marker never both describe the clip.
-Recovery places each entry whose file exists and which no sample clip of the loaded project
+Recovery (`adopt_loose_takes`) places each entry whose file exists and which no sample clip of the loaded project
 references, through `place_take_clip` (the one placement path `complete_take` uses), on its
 track if it still takes sample clips, else on a new Recording track named after the file; the
-Status line names the takes. The take writer rewrites the WAV header every few seconds; recovery
+Status line names the takes. The same function runs after every open of a song (`open_project_in`)
+with no marker entries: a file in the song's machine `takes/` that no clip names and no running take writes
+(a marker dropped by the loop guard, an older crash, a failed reopen, a lost marker) is adopted at beat 0 on a new
+Recording track named after it, with one Status line "Recovered N recording(s) that were not placed". It marks the
+song changed and is no undo step (undoing it would orphan the file again). A zero-frame file with audio behind it is left as found. The take writer rewrites the WAV header every few seconds; recovery
 first runs `wav_writer::repair_header` on the file, so a crashed take comes back at all the audio on disk.
 
 ### Versions and Revert
@@ -2310,7 +2314,7 @@ file name without `.slimphonic`, never the working folder's.
 |---|---|---|
 | Pieces (`song.json`, `master/`, `tracks/`, `clips/`), `samples/` | the project folder | the working folder, and in the package zip |
 | `package.json` `{ "save_serial": n }` | none | the working folder and the package's first entry; `n` counts the package's Saves |
-| Versions (`versions/`), `frozen/` audio | `versions/` in the folder; frozen audio and takes in the machine folder | `versions/` in the working folder (never packed); frozen audio and takes in the machine folder keyed by the package (`pieces::package_of_working`, `machine_folder_in`), so deleting the working folder loses neither |
+| Versions (`versions/`), `frozen/` audio | `versions/` in the folder; frozen audio and takes in the machine folder | `versions/` in the working folder (never packed); frozen audio, and a take while it records, in the machine folder keyed by the package (`pieces::package_of_working`, `machine_folder_in`), so deleting the working folder loses neither of those; a FINISHED take is in the working folder's `samples/` (`name_finished_take`) and goes with the folder on Don't save |
 | The session marker's `package` field | none | the package path |
 
 What a pack holds is `pieces::song_files(working, warnings)` plus `package.json`: the piece

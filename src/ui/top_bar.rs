@@ -2636,13 +2636,19 @@ impl SlimphonicApp {
         if self.smoke.is_some() {
             return;
         }
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.save.quit_allowed
-            && self.has_unsaved_work()
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            self.dialogs.quit_dialog_open = true;
+        if ctx.input(|i| i.viewport().close_requested()) && !self.save.quit_allowed {
+            // A take being recorded is placed and saved only while the app runs: no quit
+            // until it stops.
+            if let Some(reason) = self.recording_blocks_reason() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.status.error(reason);
+                return;
+            }
+            if self.has_unsaved_work() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.dialogs.quit_dialog_open = true;
+            }
         }
         if !self.dialogs.quit_dialog_open {
             return;
@@ -2662,6 +2668,10 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn answer_quit_question(&mut self, ctx: &egui::Context, answer: usize) {
+        if let Some(reason) = self.recording_blocks_reason() {
+            self.status.error(reason);
+            return;
+        }
         // An export's temporary take tracks must not reach the saved project.
         if answer == 0 && !self.abandon_export() {
             self.status
@@ -2824,6 +2834,10 @@ impl SlimphonicApp {
 
     /// Closes the main window, past the unsaved-work question.
     pub(crate) fn quit_now(&mut self, ctx: &egui::Context) {
+        if let Some(reason) = self.recording_blocks_reason() {
+            self.status.error(reason);
+            return;
+        }
         self.save.quit_allowed = true;
         self.remove_session_marker();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2856,6 +2870,41 @@ mod quit_tests {
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .is_some_and(|v| v.commands.contains(&egui::ViewportCommand::CancelClose))
+    }
+
+    #[test]
+    fn quit_is_refused_while_recording_on_every_quit_path() {
+        let ctx = egui::Context::default();
+        for work in [false, true] {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            if work {
+                app.add_empty_instrument_track();
+            }
+            app.recording = true;
+            // The window's close button, with and without unsaved work to ask about.
+            let output = frame(&mut app, &ctx, true);
+            assert!(cancels_close(&output), "work {work}");
+            assert!(!app.dialogs.quit_dialog_open && !app.save.quit_allowed);
+            assert_eq!(app.status.text(), Some("Stop recording first."));
+            // The question's answers and the save that quits after it.
+            app.status.clear();
+            app.answer_quit_question(&ctx, 0);
+            assert!(
+                !app.save.quit_allowed && app.status.text().is_some(),
+                "answer"
+            );
+            app.status.clear();
+            app.quit_now(&ctx);
+            assert!(
+                !app.save.quit_allowed && app.status.text().is_some(),
+                "quit_now"
+            );
+            // Stopped: the same request goes through.
+            app.recording = false;
+            app.status.clear();
+            app.quit_now(&ctx);
+            assert!(app.save.quit_allowed);
+        }
     }
 
     #[test]

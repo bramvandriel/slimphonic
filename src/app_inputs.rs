@@ -2554,6 +2554,26 @@ pub(crate) mod take_tests {
     }
 
     #[test]
+    fn an_exit_that_cannot_be_refused_keeps_the_marker_so_the_take_is_recovered() {
+        crate::settings::with_temp_config_home(|| {
+            let song = test_tmp::TestDir::new("take-exit-keeps-marker");
+            let (mut app, idx) = app_with_armed_track("exit_marker");
+            let track_id = app.tracks[idx].id;
+            app.save_project_as(song.to_path_buf(), None).unwrap();
+            let temporary = record_a_short_take(&mut app, idx);
+            // The session ends under a running take: `on_exit`, then `main`'s clean-exit removal.
+            app.takes.finish_takes_for_exit();
+            crate::app_session_marker::remove_own_marker();
+            assert_eq!(marker_take_paths(), vec![temporary]);
+            crash(&mut app);
+
+            let recovered = SlimphonicApp::new(egui::Context::default(), None, None);
+            let track = recovered.tracks.iter().find(|t| t.id == track_id).unwrap();
+            assert_eq!(track.sample_instances.len(), 1, "the take is placed");
+        });
+    }
+
+    #[test]
     fn an_empty_take_leaves_no_marker_entry_and_no_file() {
         crate::settings::with_temp_config_home(|| {
             let (mut app, idx) = app_with_armed_track("empty_take");

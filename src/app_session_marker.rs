@@ -7,12 +7,29 @@ use crate::app_state::{session_marker, SessionMarker, Stage, TakeEntry, TrackedT
 use crate::SlimphonicApp;
 use std::path::{Path, PathBuf};
 
+/// The track id of a take no marker listed: it matches no track, so the take gets a new one.
+const NO_TRACK: u64 = u64::MAX;
+
 /// How long the "recovered" title suffix stays when nothing is saved.
 const RECOVERED_SUFFIX_SECS: f64 = 300.0;
+
+thread_local! {
+    /// Set when the app exits with a take still recording (an exit nobody could refuse): its
+    /// marker stays, so the next start recovers the take. The GUI thread runs both the exit and
+    /// the removal after it.
+    static KEEP_MARKER_FOR_TAKES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn keep_marker_for_recovery() {
+    KEEP_MARKER_FOR_TAKES.set(true);
+}
 
 /// Deletes this process's marker: the exit was clean. A free function so `main` can call it
 /// once the window has closed.
 pub(crate) fn remove_own_marker() {
+    if KEEP_MARKER_FOR_TAKES.get() {
+        return;
+    }
     if let Some(sessions) = crate::settings::sessions_dir() {
         let _ = std::fs::remove_file(session_marker::file_for(&sessions, std::process::id()));
     }
@@ -156,12 +173,20 @@ impl SlimphonicApp {
         }
     }
 
-    /// Places the takes a crashed session left that the reopened project does not hold, and
-    /// returns their names and what was left alone, for the Status line. The marker is
+    /// Places the takes this song's machine `takes/` folder holds that no clip names, and
+    /// returns their names and what was left alone, for the Status line. `entries` is a
+    /// crashed session's marker: it says which track and beat a take belongs to; a file it does
+    /// not list lands at beat 0 on a new Recording track named after it. The marker is
     /// untrusted: only a file directly in this song's machine `takes/` folder and a final path
-    /// directly in its `samples/` are touched, and never through a symlink.
-    fn recover_takes(&mut self, entries: Vec<TakeEntry>) -> (Vec<String>, Vec<String>) {
+    /// directly in its `samples/` are touched, and never through a symlink. Not an undo step:
+    /// an open has just cleared the stacks, and undoing the placement would orphan the file
+    /// again; the song is marked changed, so leaving it asks to save.
+    pub(crate) fn adopt_loose_takes(
+        &mut self,
+        mut entries: Vec<TakeEntry>,
+    ) -> (Vec<String>, Vec<String>) {
         let (mut placed, mut left) = (Vec::new(), Vec::new());
+        let undo_mark = self.undo_mark();
         let samples = crate::project::samples_dir(self.save.home.dir());
         let takes = crate::project::pieces::machine_folder_or_temp(
             self.save.home.dir(),
@@ -174,6 +199,43 @@ impl SlimphonicApp {
                     .symlink_metadata()
                     .map_or(true, |m| !m.file_type().is_symlink())
         };
+        let mut loose: Vec<PathBuf> = std::fs::read_dir(&takes)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .map(|e| e.path())
+            .filter(|p| crate::file_kind::FileKind::Audio.is(p))
+            .collect();
+        loose.sort();
+        for path in loose {
+            // A running take's own file, one the marker lists, or one a clip already names.
+            let writing = self
+                .save
+                .marker
+                .takes
+                .iter()
+                .any(|t| t.entry.path == path && !t.placed);
+            if writing
+                || entries.iter().any(|e| e.path == path)
+                || self.existing_sample_clip_id(&path).is_some()
+            {
+                continue;
+            }
+            let sample_rate = crate::audio::AudioFileDecoder::open(&path)
+                .ok()
+                .and_then(|d| d.sample_rate())
+                .unwrap_or(44_100);
+            entries.push(TakeEntry {
+                path,
+                final_path: None,
+                instance_id: None,
+                track_id: NO_TRACK,
+                start_beat: 0.0,
+                sample_rate,
+                trim_frames: 0,
+            });
+        }
         for mut entry in entries {
             if !plain_child(&takes, &entry.path)
                 || entry
@@ -207,12 +269,8 @@ impl SlimphonicApp {
                     std::fs::metadata(&file).is_ok_and(|m| m.len() > wav_writer::WAV_HEADER_LEN);
                 if has_audio {
                     left.push(format!("{} (its header says no audio)", file.display()));
-                    // Tracked on, so the marker keeps it until a later recovery handles it.
-                    self.save.marker.takes.push(TrackedTake {
-                        entry,
-                        placed: false,
-                    });
-                } else {
+                } else if entry.track_id != NO_TRACK {
+                    // The marker said it recorded; a file nobody listed is left as found.
                     let _ = std::fs::remove_file(&entry.path);
                 }
                 continue;
@@ -282,6 +340,13 @@ impl SlimphonicApp {
             }
             placed.push(name);
         }
+        // The new tracks pushed steps of their own: undoing one would orphan its file again.
+        while self.made_step_since(undo_mark) {
+            self.undo.undo_stack.pop();
+        }
+        if !placed.is_empty() {
+            crate::edit_history::note_edit();
+        }
         (placed, left)
     }
 
@@ -297,9 +362,9 @@ impl SlimphonicApp {
         let Some(sessions) = crate::settings::sessions_dir() else {
             return false;
         };
-        session_marker::read_all(&sessions)
+        session_marker::live_pids_with_open(&sessions, dir)
             .into_iter()
-            .any(|(_, _, m)| m.pid != std::process::id() && m.project_dir == dir && m.is_live())
+            .any(|pid| pid != std::process::id())
     }
 
     /// The Status line a refused open shows.
@@ -352,7 +417,7 @@ impl SlimphonicApp {
             return;
         }
         let from = at.as_ref().map_or(String::new(), |t| format!(" from {t}"));
-        let (takes, left) = self.recover_takes(std::mem::take(&mut marker.takes));
+        let (takes, left) = self.adopt_loose_takes(std::mem::take(&mut marker.takes));
         let mut takes = match takes.len() {
             0 => String::new(),
             1 => format!("; recovered take {}", takes[0]),

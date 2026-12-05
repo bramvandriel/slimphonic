@@ -542,10 +542,28 @@ pub(crate) fn prune_old_machine_folders(root: &Path, now: std::time::SystemTime)
 
 /// Whether `takes/` under `folder` has any entry, or cannot be told (kept either way).
 fn holds_takes(folder: &Path) -> bool {
-    match std::fs::read_dir(folder.join("takes")) {
+    has_entries(&folder.join("takes"))
+}
+
+fn has_entries(dir: &Path) -> bool {
+    match std::fs::read_dir(dir) {
         Ok(mut entries) => entries.next().is_some(),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
+}
+
+/// Whether the never-saved song in `dir` holds recorded audio: anything in its `samples/` or in
+/// its machine folder's `takes/`. The 30-day cleanup keeps such a song whole.
+pub(crate) fn holds_recorded_audio(dir: &Path, project_id: Option<u64>) -> bool {
+    has_entries(&super::samples_dir(dir))
+        || project_id.is_some_and(|id| holds_takes(&machine_folder_or_temp(dir, id)))
+}
+
+/// The id of the song in `dir`, read from its Song piece alone (`None` when it has none).
+pub(crate) fn project_id_of(dir: &Path) -> Option<u64> {
+    let mut warnings = LoadWarnings::default();
+    let bytes = read_piece(&dir.join(SONG_FILE), &mut warnings)?;
+    Some(decode_song(&bytes, &mut warnings)?.piece.project_id)
 }
 
 /// The newest modification time of the side file, the folder and everything under it; `None`
