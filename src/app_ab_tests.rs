@@ -238,3 +238,16 @@ fn the_key_is_listed_in_the_fixed_keys_table_and_collides_with_none() {
         }
     }
 }
+
+#[test]
+fn only_a_reference_gets_a_loudness_meter_and_is_charted() {
+    let (mut app, _driver, ids) = song(1);
+    let plain = app.add_track(InstrumentKind::Sample);
+    app.settle_reference_meters();
+    let has_meter = |app: &SlimphonicApp, idx: usize| app.tracks[idx].track.has_level_meter();
+    let reference = app.tracks.iter().position(|t| t.id == ids[0]).unwrap();
+    assert!(has_meter(&app, reference));
+    assert!(!has_meter(&app, plain));
+    assert_eq!(app.reference_chart_series().len(), 1);
+    assert_eq!(app.reference_chart_series()[0].0, ids[0]);
+}

@@ -123,4 +123,16 @@ impl SlimphonicApp {
             }
         }
     }
+
+    /// Once per frame: each Reference has the loudness meter Master's chart draws its curve
+    /// from, at the stream's rate, and no other track has one (`TrackHandle::sync_level_meter`
+    /// frees a stale one here, never on the audio thread).
+    pub(crate) fn settle_reference_meters(&self) {
+        let Some(rate) = self.audio.as_ref().map(|a| a.sample_rate) else {
+            return;
+        };
+        for t in &self.tracks {
+            t.track.sync_level_meter(t.kind.is_outside_mix(), rate);
+        }
+    }
 }

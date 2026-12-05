@@ -1249,6 +1249,8 @@ pub(super) fn render_track(i: usize, ctx: &GraphCtx, task: &mut TaskScratch) {
         store_f32(&track.level_l_dbfs_bits, combined);
         store_f32(&track.level_r_dbfs_bits, combined);
     }
+    // A Reference's loudness for Master's chart (offline too, as Master's own meter).
+    track.push_level_meter(track_scratch, out_channels);
 }
 
 /// The master stage: inserts, pan, the chart's meter point, the preview and the metronome, the oversampled

@@ -367,6 +367,15 @@ pub struct TrackHandle {
     /// them; `clear_compensation_delays` locks them blocking, only while no
     /// stream runs.
     pub(super) compensation_delay_l: Mutex<delay_line::DelayLine>,
+    /// A Reference track's loudness meter for Master's chart: built, replaced and freed by the
+    /// GUI (`sync_level_meter`), only ever `Some` on a Reference; the audio thread `try_lock`s
+    /// it after the output stage and skips the push when the GUI holds it.
+    pub(super) level_meter: Mutex<Option<crate::metering::LevelMeter>>,
+    /// The sample rate `level_meter` was built for, 0 while there is none (GUI-side check).
+    level_meter_rate: AtomicU32,
+    /// That meter's short-term LUFS and dB(A), written after each push.
+    level_lufs: AtomicF32,
+    level_dba: AtomicF32,
     pub(super) compensation_delay_r: Mutex<delay_line::DelayLine>,
     /// Holds the track's input back until the slowest sidechain source of
     /// its effects arrives (`EffectChain::sidechain_wait`). Audio thread
@@ -591,6 +600,10 @@ impl TrackHandle {
             compensation_delay_r: Mutex::new(delay_line::DelayLine::new(
                 MAX_COMPENSATION_SAMPLES + 8,
             )),
+            level_meter: Mutex::new(None),
+            level_meter_rate: AtomicU32::new(0),
+            level_lufs: AtomicF32::new(f32::NEG_INFINITY),
+            level_dba: AtomicF32::new(f32::NEG_INFINITY),
             sidechain_wait: Mutex::new(super::stereo_delay::StereoDelay::new()),
             instrument_cpu_load: AtomicF32::new(0.0),
             host: Default::default(),
@@ -1113,6 +1126,52 @@ impl TrackHandle {
 
     pub(super) fn unity_output(&self) -> bool {
         self.unity_output.load(Ordering::Relaxed)
+    }
+
+    /// GUI, once per frame: a Reference (`want`) has a loudness meter for `sample_rate`, any
+    /// other track has none. A stale or surplus meter is freed here, on the GUI thread. Takes
+    /// the lock only when something changes.
+    pub fn sync_level_meter(&self, want: bool, sample_rate: u32) {
+        let wanted_rate = if want { sample_rate } else { 0 };
+        if self.level_meter_rate.load(Ordering::Relaxed) == wanted_rate {
+            return;
+        }
+        let fresh = want.then(|| crate::metering::LevelMeter::new(2, sample_rate));
+        let stale = std::mem::replace(&mut *self.level_meter.lock_ignore_poison(), fresh);
+        drop(stale);
+        self.level_meter_rate.store(wanted_rate, Ordering::Relaxed);
+        self.level_lufs.set(f32::NEG_INFINITY);
+        self.level_dba.set(f32::NEG_INFINITY);
+    }
+
+    /// Whether the Reference meter is built.
+    #[cfg(test)]
+    pub fn has_level_meter(&self) -> bool {
+        self.level_meter_rate.load(Ordering::Relaxed) != 0
+    }
+
+    /// The Reference meter's short-term LUFS and dB(A), `-inf` while it has none.
+    pub fn level_lufs(&self) -> f32 {
+        self.level_lufs.get()
+    }
+
+    pub fn level_dba(&self) -> f32 {
+        self.level_dba.get()
+    }
+
+    /// Feeds one block of the final output to the Reference meter; a miss skips it. Only a
+    /// Reference (`unity_output`) so much as tries the lock.
+    pub(super) fn push_level_meter(&self, block: &[f32], channels: usize) {
+        if !self.unity_output() {
+            return;
+        }
+        if let Ok(mut guard) = self.level_meter.try_lock_ignore_poison() {
+            if let Some(meter) = guard.as_mut() {
+                meter.push(block, channels);
+                self.level_lufs.set(meter.short_term_lufs());
+                self.level_dba.set(meter.dba());
+            }
+        }
     }
 
     /// How many effect slots take this track's notes (GUI-maintained).

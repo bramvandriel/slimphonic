@@ -37,6 +37,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/metering_tests.rs` | Test-only: level meters and the metronome: per-channel readings, clicks, count-in, the master chain. |
 | `audio/bus_routing_tests/note_timing_tests.rs` | Test-only: when notes reach an instrument: sample offsets, retriggers, catch-up onsets, live events, the segment scan. |
 | `audio/bus_routing_tests/realtime_safety_tests.rs` | Test-only: caught panics, dropout counters and no allocation on the audio thread. |
+| `audio/bus_routing_tests/reference_meter_tests.rs` | Test-only: a Reference's own loudness meter: same LUFS as Master for the same file, built and freed on the GUI, no push on other tracks, a missed try_lock skips, no allocation. |
 | `audio/bus_routing_tests/reference_tests.rs` | Test-only: a Reference track beside the song: the master sum skips its 0-gain cable (NaN stays out), its unity output stage, its latency delays the song. |
 | `audio/bus_routing_tests/bad_audio_tests.rs` | Test-only: a NaN or infinity from a plugin is silenced, counted (`plugin_bad_audio`) and the plugin reset. |
 | `audio/bus_routing_tests/reset_tests.rs` | Test-only: the reset handshake: a Stop resets every instrument, the acks the GUI waits for. |

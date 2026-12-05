@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use crate::metering;
 use eframe::egui;
 
-use super::paint_filled_curve;
+use super::{paint_filled_curve, paint_filled_curve_with_width};
 
 /// How far back the chart's window reaches.
 pub(crate) const LOUDNESS_CHART_WINDOW_SECONDS: f64 = 5.0;
@@ -22,6 +22,9 @@ pub(crate) const LOUDNESS_CHART_DB_CEIL: f32 = 6.0;
 const MOMENTARY_LINE_RELEASE_SECONDS: f32 = 0.15;
 // Short-term LUFS is already a 3 s average (`metering::LevelMeter`): reading and line show it
 // as it is, with no further hold or smoothing.
+
+/// A Reference's line, thinner than the song's.
+const EXTRA_LINE_WIDTH: f32 = 0.75;
 
 const READOUT_FONT_SIZE: f32 = 10.0;
 const READOUT_INSET: egui::Vec2 = egui::vec2(4.0, 3.0);
@@ -111,9 +114,9 @@ impl LoudnessReadings {
     }
 }
 
-/// What the chart keeps across frames.
-pub(crate) struct LoudnessChartState {
-    mode: LoudnessMode,
+/// One plotted curve's memory: its history and the ballistics of its line and reading. The
+/// song and each extra series are one of these.
+struct Series {
     /// The plotted readings, oldest first, as `(time, dB)`.
     history: VecDeque<(f64, f32)>,
     /// The numeric readout's ballistics (`LoudnessMode::reading_ballistics`).
@@ -122,10 +125,9 @@ pub(crate) struct LoudnessChartState {
     smoother: Option<metering::AsymmetricSmoother>,
 }
 
-impl LoudnessChartState {
-    pub(crate) fn new(mode: LoudnessMode) -> Self {
+impl Series {
+    fn new(mode: LoudnessMode) -> Self {
         Self {
-            mode,
             history: VecDeque::new(),
             reading_hold: mode
                 .reading_ballistics()
@@ -134,21 +136,6 @@ impl LoudnessChartState {
                 .line_release_seconds()
                 .map(metering::AsymmetricSmoother::new),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn mode(&self) -> LoudnessMode {
-        self.mode
-    }
-
-    #[cfg(test)]
-    pub(crate) fn plotted_points(&self) -> usize {
-        self.history.len()
-    }
-
-    /// Forgets everything shown (a new source); the mode stays.
-    pub(crate) fn reset(&mut self) {
-        *self = Self::new(self.mode);
     }
 
     /// Feeds one frame's reading: the plotted point, the window trimmed;
@@ -171,6 +158,89 @@ impl LoudnessChartState {
             None => current_db,
         }
     }
+
+    /// The history as points in the canvas.
+    fn points(
+        &self,
+        time_to_x: impl Fn(f64) -> f32,
+        db_to_y: impl Fn(f32) -> f32,
+    ) -> Vec<egui::Pos2> {
+        self.history
+            .iter()
+            .map(|&(t, db)| {
+                let db = if db.is_finite() {
+                    db
+                } else {
+                    LOUDNESS_CHART_DB_FLOOR
+                };
+                egui::pos2(time_to_x(t), db_to_y(db))
+            })
+            .collect()
+    }
+}
+
+/// One extra curve beside the song's: a key that stays with its source (a Reference track's
+/// id), its readings this frame and its colour.
+pub(crate) type ExtraSeries = (u64, LoudnessReadings, egui::Color32);
+
+/// What the chart keeps across frames.
+pub(crate) struct LoudnessChartState {
+    mode: LoudnessMode,
+    /// The song's curve.
+    song: Series,
+    /// The extra curves by key, in the order they were first seen; a key no longer passed is
+    /// dropped, so a deleted source's history goes and a new one starts empty.
+    extras: Vec<(u64, Series)>,
+}
+
+impl LoudnessChartState {
+    pub(crate) fn new(mode: LoudnessMode) -> Self {
+        Self {
+            mode,
+            song: Series::new(mode),
+            extras: Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mode(&self) -> LoudnessMode {
+        self.mode
+    }
+
+    #[cfg(test)]
+    pub(crate) fn plotted_points(&self) -> usize {
+        self.song.history.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn extra_points(&self, key: u64) -> Option<usize> {
+        self.extras
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, s)| s.history.len())
+    }
+
+    /// Forgets everything shown (a new source); the mode stays.
+    pub(crate) fn reset(&mut self) {
+        *self = Self::new(self.mode);
+    }
+
+    /// Feeds each extra series its reading, dropping those not passed.
+    fn update_extras(&mut self, extra: &[ExtraSeries], dt_seconds: f32, now: f64) {
+        self.extras.retain(|(k, _)| extra.iter().any(|e| e.0 == *k));
+        for &(key, readings, _) in extra {
+            let at = match self.extras.iter().position(|(k, _)| *k == key) {
+                Some(at) => at,
+                None => {
+                    self.extras.push((key, Series::new(self.mode)));
+                    self.extras.len() - 1
+                }
+            };
+            self.extras[at]
+                .1
+                .update(readings.of(self.mode), dt_seconds, now);
+        }
+    }
 }
 
 /// The text of a reading's value: a whole number, "-∞" when silent.
@@ -187,7 +257,10 @@ fn value_text(reading_db: f32) -> String {
 /// Draws the chart in `rect` (allocated here, click-sensitive), fed this frame's `readings`;
 /// a click cycles the mode and restarts the curve (the response says it was clicked). The
 /// readout "<value> <unit>" sits top left inside the canvas, the value right-aligned in a
-/// slot as wide as "-88" or "-∞", so the unit never moves.
+/// slot as wide as "-88" or "-∞", so the unit never moves. `extra` curves (one per Reference
+/// track) are drawn first, thinner, in their own colour; the song's curve and the readout,
+/// which stays the song's, come last and on top.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn loudness_chart(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -196,8 +269,10 @@ pub(crate) fn loudness_chart(
     now: f64,
     readings: LoudnessReadings,
     color: egui::Color32,
+    extra: &[ExtraSeries],
 ) -> egui::Response {
-    let reading = state.update(readings.of(state.mode), dt_seconds, now);
+    let reading = state.song.update(readings.of(state.mode), dt_seconds, now);
+    state.update_extras(extra, dt_seconds, now);
     let response = ui.allocate_rect(rect, egui::Sense::click());
     let response = response.on_hover_text(state.mode.hover());
     if response.clicked() {
@@ -223,20 +298,19 @@ pub(crate) fn loudness_chart(
         rect.max.x - ((now - t) / LOUDNESS_CHART_WINDOW_SECONDS) as f32 * rect.width()
     };
 
-    let points: Vec<egui::Pos2> = state
-        .history
-        .iter()
-        .map(|&(t, db)| {
-            egui::pos2(
-                time_to_x(t),
-                db_to_y(if db.is_finite() {
-                    db
-                } else {
-                    LOUDNESS_CHART_DB_FLOOR
-                }),
-            )
-        })
-        .collect();
+    for (key, series) in &state.extras {
+        if let Some(&(_, _, extra_color)) = extra.iter().find(|e| e.0 == *key) {
+            let points = series.points(time_to_x, db_to_y);
+            paint_filled_curve_with_width(
+                &painter,
+                &points,
+                rect.max.y,
+                extra_color,
+                EXTRA_LINE_WIDTH,
+            );
+        }
+    }
+    let points = state.song.points(time_to_x, db_to_y);
     paint_filled_curve(&painter, &points, rect.max.y, color);
 
     let font = egui::FontId::proportional(READOUT_FONT_SIZE);

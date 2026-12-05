@@ -1900,6 +1900,7 @@ impl SlimphonicApp {
     fn refresh_track_layout(&mut self) {
         self.settle_ab();
         self.settle_meter_bridges();
+        self.settle_reference_meters();
         self.tracks_view.track_layout =
             track_layout::compute(&self.tracks, &self.tracks_view.track_layout_config);
     }

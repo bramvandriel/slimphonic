@@ -799,7 +799,7 @@ fn draw_level_row(ui: &mut egui::Ui, level: &mut LevelInputs, title: &str, dt: f
             dba: capture.map_or(f32::NEG_INFINITY, |c| c.level_dba()),
         };
         let color = ui.visuals().selection.bg_fill;
-        loudness_chart(ui, rect, &mut row.chart, dt, now, readings, color);
+        loudness_chart(ui, rect, &mut row.chart, dt, now, readings, color, &[]);
         let (fill, at_full_scale, _) = super::mixer::vu_fill_and_clip(
             row.light.update(peak_db, dt),
             color,

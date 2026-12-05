@@ -3537,5 +3537,6 @@ Loudness pane shows the difference in LU. Shipped so far: the Reference kind, th
 foldable panes, the Bridge's host side ("Add reference track" adds it in one undo step) and its panel in two foldable rows:
 Tonal balance, Stereo (width per band over 3 s, correlation) and Loudness and dynamics (momentary, short-term, integrated,
 range, true peak, PLR, PSR, low-end crest, the difference line, two level bars). The loudness is always counted; a stop counts
-nothing, a tap gap is skipped and flagged "incomplete since Reset". Still to come: the Channels row (per-track level meters,
-M4) and the reference curves in Master's loudness chart (L1).
+nothing, a tap gap is skipped and flagged "incomplete since Reset". The Channels row (a pair of peak meters per track, cabled to the
+owner) and L1, the reference curves in Master's loudness chart (one `LevelMeter` per Reference on its `TrackHandle`, one
+thinner curve per reference in its track colour under the song's), are built: the plan is complete.

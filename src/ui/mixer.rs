@@ -36,7 +36,8 @@ pub(crate) const MASTER_PANE_PROBE_ID: &str = "mixer_master_pane_probe";
 #[cfg(test)]
 pub(crate) const MASTER_ENDPOINT_PROBE_ID: &str = "mixer_master_endpoint_probe";
 use super::widgets::{
-    loudness_chart, vu_knob_ui, KnobSize, LoudnessChartState, LoudnessMode, LoudnessReadings,
+    loudness_chart, vu_knob_ui, ExtraSeries, KnobSize, LoudnessChartState, LoudnessMode,
+    LoudnessReadings,
 };
 
 /// VU fill color + clip flag + raw fraction for one channel's held
@@ -708,6 +709,22 @@ struct MixerFrame {
 }
 
 impl SlimphonicApp {
+    /// Master's chart: one curve per Reference track, in its track colour, keyed by its id.
+    pub(crate) fn reference_chart_series(&self) -> Vec<ExtraSeries> {
+        self.tracks
+            .iter()
+            .filter(|t| t.kind.is_outside_mix())
+            .map(|t| {
+                let readings = LoudnessReadings {
+                    lufs: t.track.level_lufs(),
+                    db: t.track.level_l_dbfs().max(t.track.level_r_dbfs()),
+                    dba: t.track.level_dba(),
+                };
+                (t.id, readings, track_color(t))
+            })
+            .collect()
+    }
+
     pub(crate) fn draw_mixer(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
         self.ensure_track_layout();
@@ -1281,6 +1298,7 @@ impl SlimphonicApp {
             dba: master_dba,
         };
         let chart_time = ui.input(|i| i.time);
+        let references = self.reference_chart_series();
         // A click on the chart cycles its mode *and* selects
         // Master, like a click anywhere else in the pane.
         let chart_clicked = draw_master_loudness_chart(
@@ -1289,6 +1307,7 @@ impl SlimphonicApp {
             master_dt,
             chart_time,
             chart_readings,
+            &references,
             master_pan_rect,
             master_endpoint_rect,
         );
@@ -2014,12 +2033,14 @@ pub(crate) const MASTER_PANE_LINE_OFFSET: f32 = 8.0 + 3.0;
 
 /// The Master loudness chart under the knob row, as wide as the two knobs and the connector
 /// together; a click on it cycles its mode (the widget's own). Returns whether it was clicked.
+#[allow(clippy::too_many_arguments)]
 fn draw_master_loudness_chart(
     ui: &mut egui::Ui,
     chart: &mut LoudnessChartState,
     dt_seconds: f32,
     now: f64,
     readings: LoudnessReadings,
+    references: &[ExtraSeries],
     pan_rect: egui::Rect,
     endpoint_rect: egui::Rect,
 ) -> bool {
@@ -2033,7 +2054,10 @@ fn draw_master_loudness_chart(
     #[cfg(test)]
     ui.ctx()
         .data_mut(|d| d.insert_temp(egui::Id::new("master_chart").with("test_rect"), rect));
-    loudness_chart(ui, rect, chart, dt_seconds, now, readings, color).clicked()
+    loudness_chart(
+        ui, rect, chart, dt_seconds, now, readings, color, references,
+    )
+    .clicked()
 }
 
 /// Where the chart sits: from the Pan knob's left edge to the connector's right edge, filling

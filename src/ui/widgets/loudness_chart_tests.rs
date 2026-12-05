@@ -43,6 +43,7 @@ fn frame(
             time,
             readings,
             egui::Color32::LIGHT_BLUE,
+            &[],
         );
     })
 }
@@ -81,7 +82,7 @@ fn click_chart(state: &mut LoudnessChartState, time: f64) {
 fn feed(state: &mut LoudnessChartState, db: f32, seconds: f32, now: &mut f64) -> f32 {
     let mut reading = f32::NEG_INFINITY;
     for _ in 0..(seconds / 0.016).round() as usize {
-        reading = state.update(db, 0.016, *now);
+        reading = state.song.update(db, 0.016, *now);
         *now += 0.016;
     }
     reading
@@ -173,7 +174,7 @@ fn every_chart_uses_the_same_timings_per_mode() {
                 feed(&mut b, db, 0.5, &mut now_b)
             );
         }
-        assert_eq!(a.history, b.history, "{mode:?}");
+        assert_eq!(a.song.history, b.song.history, "{mode:?}");
     }
 }
 
@@ -200,14 +201,14 @@ fn lufs_mode_shows_the_short_term_value_as_it_is() {
     let mut now = 0.0;
     for db in [-40.0, -20.0, -35.0] {
         assert_eq!(feed(&mut state, db, 0.032, &mut now), db);
-        assert_eq!(state.history.back().unwrap().1, db);
+        assert_eq!(state.song.history.back().unwrap().1, db);
     }
 }
 
 #[test]
 fn a_reset_keeps_the_mode() {
     let mut state = LoudnessChartState::new(LoudnessMode::DbA);
-    state.update(-6.0, 0.016, 0.0);
+    state.song.update(-6.0, 0.016, 0.0);
     state.reset();
     assert_eq!(state.mode(), LoudnessMode::DbA);
     assert_eq!(state.plotted_points(), 0);
@@ -217,25 +218,142 @@ fn a_reset_keeps_the_mode() {
 fn the_history_keeps_only_the_window() {
     let mut state = LoudnessChartState::new(LoudnessMode::Db);
     for step in 0..200 {
-        state.update(-20.0, 0.1, step as f64 * 0.1);
+        state.song.update(-20.0, 0.1, step as f64 * 0.1);
     }
-    let first = state.history.front().unwrap().0;
-    let last = state.history.back().unwrap().0;
+    let first = state.song.history.front().unwrap().0;
+    let last = state.song.history.back().unwrap().0;
     assert!(last - first <= LOUDNESS_CHART_WINDOW_SECONDS);
-    assert!(state.history.len() < 200);
+    assert!(state.song.history.len() < 200);
 }
 
 #[test]
 fn a_momentary_line_is_eased_down_not_up() {
     let mut state = LoudnessChartState::new(LoudnessMode::Db);
-    state.update(-40.0, 0.016, 0.0);
-    state.update(-6.0, 0.016, 0.016);
+    state.song.update(-40.0, 0.016, 0.0);
+    state.song.update(-6.0, 0.016, 0.016);
     assert_eq!(
-        state.history.back().unwrap().1,
+        state.song.history.back().unwrap().1,
         -6.0,
         "a rise lands at once"
     );
-    state.update(-40.0, 0.016, 0.032);
-    let eased = state.history.back().unwrap().1;
+    state.song.update(-40.0, 0.016, 0.032);
+    let eased = state.song.history.back().unwrap().1;
     assert!(eased < -6.0 && eased > -40.0, "a drop eases: {eased}");
+}
+
+const REFERENCE_COLOR: egui::Color32 = egui::Color32::from_rgb(200, 60, 60);
+
+/// One frame with `extra` curves, over the same `readings` for the song.
+fn frame_with(
+    state: &mut LoudnessChartState,
+    readings: LoudnessReadings,
+    time: f64,
+    extra: &[ExtraSeries],
+) -> egui::FullOutput {
+    let ctx = CTX.with(|c| c.clone());
+    let input = egui::RawInput {
+        time: Some(time),
+        ..Default::default()
+    };
+    crate::headless_frame::run_frame(&ctx, input, |ui| {
+        loudness_chart(
+            ui,
+            CHART,
+            state,
+            0.016,
+            time,
+            readings,
+            egui::Color32::LIGHT_BLUE,
+            extra,
+        );
+    })
+}
+
+/// The curve lines drawn, in paint order, as `(width, colour)`.
+fn curve_lines(out: &egui::FullOutput) -> Vec<(f32, egui::Color32)> {
+    out.shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::LineSegment { .. } | egui::Shape::Rect(_) => None,
+            egui::Shape::Path(p) => match &p.stroke.color {
+                egui::epaint::ColorMode::Solid(color) => Some((p.stroke.width, *color)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn run_frames(state: &mut LoudnessChartState, extra: &[ExtraSeries]) -> egui::FullOutput {
+    let mut out = None;
+    for step in 0..4 {
+        out = Some(frame_with(
+            state,
+            reading_of(-20.0),
+            step as f64 * 0.016,
+            extra,
+        ));
+    }
+    out.unwrap()
+}
+
+#[test]
+fn no_reference_draws_todays_chart() {
+    let mut state = LoudnessChartState::new(LoudnessMode::Lufs);
+    let out = run_frames(&mut state, &[]);
+    assert_eq!(
+        curve_lines(&out),
+        vec![(1.25, egui::Color32::LIGHT_BLUE)],
+        "one curve, the song's, in today's line"
+    );
+    assert_eq!(state.extra_points(1), None);
+}
+
+#[test]
+fn a_deleted_references_curve_goes() {
+    let mut state = LoudnessChartState::new(LoudnessMode::Lufs);
+    let extra = [(7, reading_of(-10.0), REFERENCE_COLOR)];
+    run_frames(&mut state, &extra);
+    assert_eq!(state.extra_points(7), Some(4));
+    let out = run_frames(&mut state, &[]);
+    assert_eq!(state.extra_points(7), None);
+    assert_eq!(curve_lines(&out).len(), 1);
+    run_frames(&mut state, &extra);
+    assert_eq!(state.extra_points(7), Some(4), "a new one starts empty");
+}
+
+#[test]
+fn the_songs_curve_is_drawn_last_in_todays_colour_and_each_reference_thinner_in_its_track_colour() {
+    let mut state = LoudnessChartState::new(LoudnessMode::Lufs);
+    let other = egui::Color32::from_rgb(60, 200, 60);
+    let extra = [
+        (7, reading_of(-10.0), REFERENCE_COLOR),
+        (8, reading_of(-30.0), other),
+    ];
+    let lines = curve_lines(&run_frames(&mut state, &extra));
+    assert_eq!(
+        lines,
+        vec![
+            (0.75, REFERENCE_COLOR),
+            (0.75, other),
+            (1.25, egui::Color32::LIGHT_BLUE),
+        ]
+    );
+}
+
+#[test]
+fn the_corner_reading_stays_the_songs() {
+    let mut state = LoudnessChartState::new(LoudnessMode::Lufs);
+    let extra = [(7, reading_of(-6.0), REFERENCE_COLOR)];
+    let out = run_frames(&mut state, &extra);
+    text_rect(&out, "-20");
+    assert!(crate::ui::panel_probe::find_text(&out.shapes, "-6").is_none());
+}
+
+#[test]
+fn the_recording_input_and_the_bus_window_charts_pass_no_extra() {
+    let source = include_str!("../input_source_ui.rs");
+    let calls = source.matches("loudness_chart(ui,").count();
+    assert!(calls >= 1);
+    assert_eq!(source.matches("color, &[]);").count(), calls);
 }

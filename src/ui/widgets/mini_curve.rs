@@ -165,7 +165,18 @@ pub(crate) fn paint_filled_curve(
     floor_y: f32,
     color: egui::Color32,
 ) {
-    painter.extend(filled_curve_shapes(points, floor_y, color));
+    paint_filled_curve_with_width(painter, points, floor_y, color, CURVE_LINE_WIDTH);
+}
+
+/// `paint_filled_curve` with the line `line_width` wide (a secondary curve under a main one).
+pub(crate) fn paint_filled_curve_with_width(
+    painter: &egui::Painter,
+    points: &[egui::Pos2],
+    floor_y: f32,
+    color: egui::Color32,
+    line_width: f32,
+) {
+    painter.extend(filled_curve_shapes(points, floor_y, color, line_width));
 }
 
 /// What `paint_filled_curve` paints: the fill (one quad per pair of
@@ -174,6 +185,7 @@ pub(crate) fn filled_curve_shapes(
     points: &[egui::Pos2],
     floor_y: f32,
     color: egui::Color32,
+    line_width: f32,
 ) -> Vec<egui::Shape> {
     if points.len() < 2 {
         return Vec::new();
@@ -181,7 +193,7 @@ pub(crate) fn filled_curve_shapes(
     let fill = color.gamma_multiply(CURVE_FILL_SHARE);
     vec![
         egui::Shape::mesh(filled_area_mesh(points, floor_y, fill)),
-        egui::Shape::line(points.to_vec(), egui::Stroke::new(CURVE_LINE_WIDTH, color)),
+        egui::Shape::line(points.to_vec(), egui::Stroke::new(line_width, color)),
     ]
 }
 
@@ -252,7 +264,7 @@ mod tests {
             egui::pos2(4.0, 2.0),
             egui::pos2(8.0, 9.0),
         ];
-        let shapes = filled_curve_shapes(&points, 20.0, color);
+        let shapes = filled_curve_shapes(&points, 20.0, color, CURVE_LINE_WIDTH);
         let [egui::Shape::Mesh(mesh), egui::Shape::Path(line)] = &shapes[..] else {
             panic!("a fill then a line: {shapes:?}");
         };
@@ -269,7 +281,7 @@ mod tests {
             egui::epaint::ColorMode::Solid(color),
             "the line is opaque"
         );
-        assert!(filled_curve_shapes(&points[..1], 20.0, color).is_empty());
+        assert!(filled_curve_shapes(&points[..1], 20.0, color, CURVE_LINE_WIDTH).is_empty());
     }
 
     /// 0 and 65535 break the line; 1 is the bottom edge, 65534 full scale,
