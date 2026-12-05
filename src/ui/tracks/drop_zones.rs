@@ -191,6 +191,9 @@ pub(crate) enum NewTrackDrop {
     /// An Automation track with no target yet, the clip placed at the
     /// drop beat.
     AutomationWithClip,
+    /// A Reference track with the sample as its clip at beat 0 (the drop line, which shows
+    /// while no Reference exists).
+    ReferenceWithClip,
 }
 
 /// What dropping `payload` on one of the two zones below the last track
@@ -411,3 +414,46 @@ pub(super) fn draw_below_tracks_drop_zones(
         actions.drop_below_tracks = Some((drop, beat));
     }
 }
+
+/// How tall the drop line is, where the pinned strip would sit.
+pub(super) const REFERENCE_DROP_LINE_HEIGHT: f32 = 18.0;
+
+/// Whether the drop line shows: an audio file is dragged and the song has no Reference yet.
+pub(super) fn reference_drop_line_shown(
+    dragging: Option<&DragPayload>,
+    tracks: &[crate::Track],
+) -> bool {
+    matches!(dragging, Some(DragPayload::Wav(_))) && !tracks.iter().any(|t| t.kind.is_outside_mix())
+}
+
+/// Paints the drop line over `rect` and queues the drop that makes a Reference track with the
+/// dragged file at beat 0.
+pub(super) fn draw_reference_drop_line(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    pointer_pos: Option<egui::Pos2>,
+    pointer_released: bool,
+    actions: &mut TracksPaneActions,
+) {
+    let hovered = pointer_pos.is_some_and(|p| rect.contains(p));
+    let palette = theme::palette();
+    let color = if hovered {
+        palette.drag_drop_highlight
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        egui::Stroke::new(theme::BORDER_WIDTH, color),
+    );
+    draw_drop_hint(ui, f32::INFINITY, REFERENCE_DROP_HINT, |size| {
+        drop_hint_rect(rect, size)
+    });
+    if hovered && pointer_released {
+        actions.drop_below_tracks = Some((NewTrackDrop::ReferenceWithClip, 0.0));
+    }
+}
+
+/// The hint on the drop line.
+const REFERENCE_DROP_HINT: &str = "Drop here for a Reference track";

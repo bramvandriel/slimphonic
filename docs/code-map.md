@@ -205,6 +205,7 @@ Submodules of the same-named file in the table above, unless noted.
 | Directory | Owns | Area |
 |---|---|---|
 | `app_grouping/` | Tests for grouping and linked automation (`app_grouping.rs`). | `docs/session-model.md` |
+| `parameters/` | Test-only: what a Reference track offers as automation or link targets (`parameters.rs`). | `docs/plugin-hosting.md` |
 | `app_automation/` | Tests for generated (LFO-macher) automation clips, target identity and the fixtures that aim a lane or a link (`app_automation.rs`). | `docs/session-model.md` |
 | `app_tempo_row/` | Tests for the tempo row's session model (`app_tempo_row.rs`). | `docs/session-model.md` |
 | `app_tempo_menu/` | Tests for the tempo menu through real top-bar input: Tap, the field, the Show tempo row toggle. | `docs/session-model.md` |

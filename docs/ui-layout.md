@@ -212,6 +212,14 @@ conversation, not ad hoc descriptions like "the left panel":
   starts none; the band's rows are the Main stack's), grouping (`group_tracks`) and clips crossing
   between the stacks (`LaneOwner::crosses_strip`, read by the row drop target and `move_placed_clip`);
   clips move within the strip as on any Samples lane. Selecting one shows its effect chain.
+  The Cut tool works there: `finish_cut` runs once per segment on that segment's rows and lane
+  area (the strip's after the scroll area), so a cut line never spans both; the eraser and
+  Ctrl+V on a selected reference go through the shared lane and `track_holds_clip_kind` paths. While
+  an audio file (`DragPayload::Wav`) is dragged and no reference exists, a thin **drop line**
+  (`drop_zones::draw_reference_drop_line`, `Panel::bottom("tracks_reference_drop_line")`, the
+  strip's place) shows; dropping there is `NewTrackDrop::ReferenceWithClip` (one undo step, the clip
+  at beat 0). The add row's drop still makes a Sample track. A reference's fader and output pan are
+  no automation or link targets (`parameters::strip_knob_offered`); load clears a stored Mute or Solo.
   A **sample clip** on a Sample or Recording lane carries its handles
   (`ui/tracks/fade_handles.rs`; the data is on the instance, the fades the
   lane draws come from `clip_mix::resolve_clips`, the same call the engine plays):

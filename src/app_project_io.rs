@@ -1894,15 +1894,27 @@ impl SlimphonicApp {
                     ),
                 })
                 .collect();
-            // A Reference's one cable is computed (`Track::reference_edge`): stored ones are
-            // not read.
-            if self.tracks[idx].kind.is_outside_mix() && !self.tracks[idx].route_targets.is_empty()
-            {
-                warnings.push(format!(
-                    "track \"{}\": a reference track has no stored cables, dropped",
-                    self.tracks[idx].name
-                ));
-                self.tracks[idx].route_targets.clear();
+            // A Reference's one cable is computed (`Track::reference_edge`) and it has no Mute
+            // or Solo button: stored ones are not read, one warning per track.
+            let track = &mut self.tracks[idx];
+            if track.kind.is_outside_mix() {
+                let dropped: Vec<&str> = [
+                    ("cables", !track.route_targets.is_empty()),
+                    ("Mute", track.muted),
+                    ("Solo", track.solo),
+                ]
+                .into_iter()
+                .filter_map(|(what, stored)| stored.then_some(what))
+                .collect();
+                if !dropped.is_empty() {
+                    warnings.push(format!(
+                        "track \"{}\": a reference track has no stored {}, dropped",
+                        track.name,
+                        dropped.join(" or ")
+                    ));
+                    track.route_targets.clear();
+                    (track.muted, track.solo) = (false, false);
+                }
             }
 
             if let Some(handle) = self.tracks.get(idx).map(|t| t.track.clone()) {

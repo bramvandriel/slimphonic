@@ -181,3 +181,66 @@ fn the_tap_the_output_and_the_meters_of_a_reference_carry_one_level() {
         assert!((db - want_db).abs() < 0.01, "meter {db} vs {want_db}");
     }
 }
+
+/// Passes its audio through untouched, so a slot keyed on a sidechain changes nothing it hears.
+struct PassThroughEffect;
+impl crate::effects::Effect for PassThroughEffect {
+    fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+#[test]
+fn a_song_with_a_reference_carrying_an_effect_and_keying_a_master_slot_renders_bit_identical_with_and_without_it_serial_and_parallel(
+) {
+    use super::sync_latency_tests::slot_of;
+    const REFERENCE_ID: u64 = 9;
+    let song = || -> Vec<Arc<TrackHandle>> {
+        (1..=3)
+            .map(|id| {
+                let track = clip_track(id, ramp_buffer());
+                track.set_pan(20.0 + 30.0 * id as f32);
+                track
+            })
+            .collect()
+    };
+    let render_song = |with_reference: bool, parallel: bool| {
+        let mut tracks = song();
+        if with_reference {
+            let reference =
+                reference_of(clip_track(REFERENCE_ID, constant(2 * BEAT as usize, 0.5)));
+            let slot = slot_of(Box::new(PassThroughEffect), 0, Vec::new());
+            reference.effects.edit(|chain| chain.push(slot));
+            tracks.push(reference);
+        }
+        let harness = MixHarness::new(tracks);
+        let keyed = slot_of(Box::new(PassThroughEffect), 0, Vec::new());
+        keyed.set_live(crate::effects::SlotInput::Sidechain, Some(REFERENCE_ID));
+        harness.master_effects.edit(|chain| chain.push(keyed));
+        if parallel {
+            harness.enable_graph_for_test(
+                Arc::new(crate::thread_pool::ThreadPool::with_workers(2)),
+                2,
+                Some(2),
+            );
+        }
+        harness.song_end_beats.set(32.0);
+        harness.playing.store(true, Ordering::Relaxed);
+        (0..8)
+            .flat_map(|_| harness.render_block())
+            .collect::<Vec<f32>>()
+    };
+    let baseline = render_song(false, false);
+    assert!(baseline.iter().any(|s| s.abs() > 0.001), "the song sounds");
+    for parallel in [false, true] {
+        assert!(
+            same_bits(&baseline, &render_song(true, parallel)),
+            "with the reference, parallel = {parallel}"
+        );
+    }
+    assert!(
+        same_bits(&baseline, &render_song(false, true)),
+        "the song alone, parallel"
+    );
+}

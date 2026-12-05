@@ -416,3 +416,149 @@ fn tracks_and_mixer_reference_rows_align() {
         assert!(row.top() < pinned[0].top());
     }
 }
+
+/// The point of beat `beat` on lane `lane`'s middle line.
+fn on_lane(app: &SlimphonicApp, lane: egui::Rect, beat: f32) -> egui::Pos2 {
+    egui::pos2(view_of(app).beat_to_x(lane, beat), lane.center().y)
+}
+
+/// The sample clips of each track, by track index.
+fn clip_counts(app: &SlimphonicApp) -> Vec<usize> {
+    app.tracks
+        .iter()
+        .map(|t| t.sample_instances.len())
+        .collect()
+}
+
+/// Cut tool picked, laid out (the overlay must exist a frame before a press).
+fn cutting(extra: usize) -> (SlimphonicApp, egui::Context, Wav, TracksLayoutProbe) {
+    let (mut app, ctx, wav) = song(extra);
+    app.tracks_view.tool = crate::ui::widgets::EditTool::Cut;
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    (app, ctx, wav, probe)
+}
+
+#[test]
+fn the_cut_tool_cuts_a_clip_on_a_reference_lane() {
+    let (mut app, ctx, _wav, probe) = cutting(0);
+    assert_eq!(clip_counts(&app), [1, 1, 1]);
+    let at = on_lane(&app, probe.reference_rows[0].1, 2.0);
+    super::super::cut_tool_tests::press_at(&mut app, &ctx, at, egui::PointerButton::Primary);
+    assert_eq!(
+        clip_counts(&app),
+        [1, 2, 1],
+        "only the reference's clip is cut"
+    );
+}
+
+#[test]
+fn a_cut_never_reaches_across_the_two_segments() {
+    use super::super::cut_tool_tests::press_drag;
+    let (mut app, ctx, _wav, probe) = cutting(0);
+    let (main, strip) = (probe.rows[0].1, probe.reference_rows[0].1);
+    let (from_main, from_strip) = (on_lane(&app, main, 2.0), on_lane(&app, strip, 2.0));
+    let left = egui::PointerButton::Primary;
+    // Pressed on a song lane, let go over the strip: the song's rows only.
+    press_drag(
+        &mut app,
+        &ctx,
+        (from_main, from_strip),
+        left,
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(clip_counts(&app)[1], 1, "the reference is untouched");
+    assert!(clip_counts(&app)[0] == 2, "the song row is cut");
+    // And the other way round: the reference alone.
+    let before = clip_counts(&app);
+    press_drag(
+        &mut app,
+        &ctx,
+        (from_strip, from_main),
+        left,
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(clip_counts(&app)[1], 2, "the reference is cut");
+    assert_eq!(
+        (clip_counts(&app)[0], clip_counts(&app)[2]),
+        (before[0], before[2]),
+        "no song row is"
+    );
+}
+
+/// A pointer at `at`, then the primary button let go there, with an audio file in the air.
+fn drop_file_at(app: &mut SlimphonicApp, ctx: &egui::Context, wav: &Wav, at: egui::Pos2) {
+    app.dragging = Some(DragPayload::Wav(wav.0.clone()));
+    let release = egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame_at(app, ctx, 300.0, vec![egui::Event::PointerMoved(at)]);
+    frame_at(app, ctx, 300.1, vec![release]);
+    frame_at(app, ctx, 300.2, Vec::new());
+}
+
+#[test]
+fn dragging_an_audio_file_shows_the_drop_line_when_no_reference_exists() {
+    let (mut app, ctx, wav) = song(0);
+    app.tracks.retain(|t| !t.kind.is_outside_mix());
+    app.refresh_track_layout();
+    assert!(
+        layout_at(&mut app, &ctx, 1200.0).drop_line.is_none(),
+        "nothing is dragged"
+    );
+    app.dragging = Some(DragPayload::Wav(wav.0.clone()));
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let line = probe.drop_line.expect("an audio file is dragged");
+    assert!(
+        line.top() >= probe.footer.bottom(),
+        "under the scrollbar footer"
+    );
+    app.dragging = Some(DragPayload::MidiFile(wav.0.clone()));
+    assert!(
+        layout_at(&mut app, &ctx, 1200.0).drop_line.is_none(),
+        "not a MIDI file"
+    );
+    app.dragging = Some(DragPayload::Wav(wav.0.clone()));
+    app.add_track(InstrumentKind::Reference);
+    app.refresh_track_layout();
+    assert!(
+        layout_at(&mut app, &ctx, 1200.0).drop_line.is_none(),
+        "the strip is there"
+    );
+}
+
+#[test]
+fn dropping_a_file_on_the_drop_line_adds_a_reference_with_that_clip_in_one_undo_step() {
+    let (mut app, ctx, wav) = song(0);
+    app.tracks.retain(|t| !t.kind.is_outside_mix());
+    app.refresh_track_layout();
+    app.dragging = Some(DragPayload::Wav(wav.0.clone()));
+    let line = layout_at(&mut app, &ctx, 1200.0).drop_line.unwrap();
+    let (tracks, steps) = (app.tracks.len(), app.undo.undo_stack.len());
+    drop_file_at(&mut app, &ctx, &wav, line.center());
+    assert_eq!(app.tracks.len(), tracks + 1);
+    let added = app.tracks.last().unwrap();
+    assert!(added.kind.is_outside_mix());
+    assert_eq!(added.sample_instances.len(), 1);
+    assert_eq!(added.sample_instances[0].start_beat, 0.0);
+    assert_eq!(app.undo.undo_stack.len(), steps + 1, "one undo step");
+    app.undo();
+    assert_eq!(app.tracks.len(), tracks, "one undo takes it all away");
+}
+
+#[test]
+fn dropping_a_file_on_the_add_row_still_makes_a_sample_track() {
+    let (mut app, ctx, wav) = song(0);
+    app.tracks.retain(|t| !t.kind.is_outside_mix());
+    app.refresh_track_layout();
+    let probe = layout_at(&mut app, &ctx, 1200.0);
+    let tracks = app.tracks.len();
+    let at = egui::pos2(probe.split_x + 200.0, probe.add_slot.center().y);
+    drop_file_at(&mut app, &ctx, &wav, at);
+    assert_eq!(app.tracks.len(), tracks + 1);
+    let added = app.tracks.last().unwrap();
+    assert_eq!(added.kind, crate::TrackKind::Sample);
+    assert_eq!(added.sample_instances.len(), 1);
+}

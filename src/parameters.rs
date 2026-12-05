@@ -250,6 +250,13 @@ pub(crate) fn track_input_pan(track: &Track) -> Parameter {
     strip_param(track, strip::INPUT_PAN, &track.track.input_pan_control)
 }
 
+/// Whether `track` offers its strip knob `index` as an automation or link target. A Reference
+/// skips its output stage, so its fader and output pan would be dead lanes; its input Gain and
+/// Pan stay.
+fn strip_knob_offered(track: &Track, index: usize) -> bool {
+    !(track.kind.is_outside_mix() && matches!(index, strip::VOLUME | strip::PAN))
+}
+
 /// How the dialog's tree labels a track's own Volume/Pan "plugin".
 pub(crate) const MIXER_STRIP_LABEL: &str = "Mixer";
 
@@ -293,8 +300,12 @@ pub(crate) fn list_parameters(
 ) -> Vec<Parameter> {
     let mut params = Vec::new();
     for track in tracks {
-        params.push(track_volume(track));
-        params.push(track_pan(track));
+        if strip_knob_offered(track, strip::VOLUME) {
+            params.push(track_volume(track));
+        }
+        if strip_knob_offered(track, strip::PAN) {
+            params.push(track_pan(track));
+        }
         if track.has_input_knobs() {
             params.push(track_input_gain(track));
             params.push(track_input_pan(track));
@@ -450,6 +461,9 @@ pub(crate) fn control_of(
     match owner {
         ParameterOwner::TrackStrip(track_id) => {
             let track = tracks.iter().find(|t| t.id == track_id)?;
+            if !strip_knob_offered(track, index) {
+                return None;
+            }
             match index {
                 strip::VOLUME => Some(track.track.volume_control.clone()),
                 strip::PAN => Some(track.track.pan_control.clone()),
@@ -597,6 +611,9 @@ pub(crate) fn resolve_control_touch(
     }
     (None, fallback_name.to_string())
 }
+
+#[cfg(test)]
+mod reference_tests;
 
 #[cfg(test)]
 mod target_filter_tests {

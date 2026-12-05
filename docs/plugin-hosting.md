@@ -18,6 +18,7 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `ladspa.rs` | LADSPA host: `scan_plugins`, `LadspaPluginInfo`, instantiate as an `effects::Effect`. |
 | `param_mirror.rs` | `ParamMirror`: host-side parameter values and per-block delivery shared by the CLAP and VST3 audio halves. |
 | `parameters.rs` | `Parameter`, `ParameterOwner`, `ParameterId`: one way to discover and address every automatable value. |
+| `parameters/reference_tests.rs` | Test-only: a Reference track's fader and output pan are not automation or link targets; its input Gain and Pan are. |
 | `plugin_callback_guard.rs` | `ThreadGate`, `OnceSet`: main-thread check with a once-only warning, and the panic catch, for host callbacks. |
 | `plugin_category.rs` | `PluginCategory`: instrument kind for the Browser's groups; override, catalogue row, metadata, in that order. |
 | `plugin_channels.rs` | `stream_to_port`, `port_to_stream`: the one channel rule between the track's interleaved stream and a plugin port, for CLAP, LADSPA and VST3, a main input, a sidechain and a main output ("Audio ports and channels" below). |

@@ -1264,6 +1264,9 @@ impl SlimphonicApp {
                 (NewTrackDrop::SamplesTrackWithClip, DragPayload::Wav(_)) => {
                     app.add_track(InstrumentKind::Sample)
                 }
+                (NewTrackDrop::ReferenceWithClip, DragPayload::Wav(_)) => {
+                    app.add_track(InstrumentKind::Reference)
+                }
                 (
                     NewTrackDrop::EmptyInstrumentWithClip,
                     DragPayload::MidiFromLibrary(_)

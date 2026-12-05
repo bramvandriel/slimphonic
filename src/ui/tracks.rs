@@ -126,6 +126,8 @@ pub(crate) struct TracksLayoutProbe {
     pub tempo_row: Option<egui::Rect>,
     pub add_slot: egui::Rect,
     pub footer: egui::Rect,
+    /// The Reference drop line, while it shows.
+    pub drop_line: Option<egui::Rect>,
 }
 
 #[cfg(test)]
@@ -140,6 +142,7 @@ impl Default for TracksLayoutProbe {
             tempo_row: None,
             add_slot: egui::Rect::NOTHING,
             footer: egui::Rect::NOTHING,
+            drop_line: None,
         }
     }
 }
@@ -407,6 +410,7 @@ impl SlimphonicApp {
                 _ => 0.0,
             };
             let dragging_is_move = matches!(&self.dragging, Some(DragPayload::Instance { .. }));
+            let drop_line = drop_zones::reference_drop_line_shown(self.dragging.as_ref(), &self.tracks);
             let dragging_strip_side = match &self.dragging {
                 Some(DragPayload::Instance { source, .. }) => source.in_reference_strip(&self.tracks),
                 _ => None,
@@ -537,6 +541,8 @@ impl SlimphonicApp {
             let strip_panel_height = strip_height + super::mixer::MASTER_PANE_LINE_OFFSET;
             let mut strip_rows = segment_rows::SegmentRows::default();
             let mut strip_rect = egui::Rect::NOTHING;
+            #[cfg(test)]
+            let mut drop_line_rect = None;
             if strip_height > 0.0 {
                 strip_rect = egui::Panel::bottom("tracks_reference_strip")
                     .exact_size(strip_panel_height)
@@ -567,6 +573,27 @@ impl SlimphonicApp {
                     })
                     .response
                     .rect;
+            }
+
+            // No Reference yet and an audio file in the air: the drop line holds the strip's place.
+            if drop_line {
+                let line = egui::Panel::bottom("tracks_reference_drop_line")
+                    .exact_size(drop_zones::REFERENCE_DROP_LINE_HEIGHT)
+                    .frame(egui::Frame::new())
+                    .show_separator_line(false)
+                    .show_inside(ui, |ui| ui.max_rect())
+                    .inner;
+                drop_zones::draw_reference_drop_line(
+                    ui,
+                    line,
+                    pointer_pos,
+                    pointer_released,
+                    row.actions,
+                );
+                #[cfg(test)]
+                {
+                    drop_line_rect = Some(line);
+                }
             }
 
             // A draggable indicator of where the view sits in the song.
@@ -884,6 +911,25 @@ impl SlimphonicApp {
                         box_rows = row_rects;
                     });
             self.tracks_view.tracks_scroll_y = scroll_output.state.offset.y;
+            // The strip's own Cut overlay: a cut line never spans both segments.
+            if let Some(split_x) = header_split_x.filter(|_| strip_rect.is_positive()) {
+                finish_cut(
+                    ui,
+                    CutOverlay {
+                        cutting,
+                        lanes_area: egui::Rect::from_x_y_ranges(
+                            split_x..=ruler_rect.right(),
+                            strip_rect.y_range(),
+                        )
+                        .intersect(ui.clip_rect()),
+                        rows: &strip_rows.row_rects,
+                        view,
+                        snap: self.snap_enabled,
+                        grid: snap_grid,
+                    },
+                    &mut actions,
+                );
+            }
             // After the rows, so no lane's own hover cursor overrides it.
             if matches!(self.dragging, Some(DragPayload::TrackReorder { .. })) {
                 ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -974,6 +1020,7 @@ impl SlimphonicApp {
                     layout_probe.split_x = split_x;
                     layout_probe.separator = separator;
                     layout_probe.footer = footer_rect;
+                    layout_probe.drop_line = drop_line_rect;
                     ctx.data_mut(|d| {
                         d.insert_temp(egui::Id::new(TracksLayoutProbe::ID), layout_probe)
                     });

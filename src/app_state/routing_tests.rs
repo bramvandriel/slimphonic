@@ -824,3 +824,32 @@ fn stored_cables_on_a_reference_are_dropped_on_load_with_one_warning() {
         }
     });
 }
+
+#[test]
+fn a_stored_mute_or_solo_on_a_reference_is_cleared_on_load_with_one_warning() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = test_tmp::TestDir::new("reference_stored_mute");
+        let mut app = new_app();
+        let reference = app.add_track(InstrumentKind::Reference);
+        app.tracks[reference].muted = true;
+        app.tracks[reference].solo = true;
+        // Cables too: the one warning names both.
+        app.tracks[reference].route_targets.push(master_at(100.0));
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        let back = open_in(&dir);
+        assert!(!back.tracks[reference].muted && !back.tracks[reference].solo);
+        let text = back.status.text().unwrap_or_default();
+        assert_eq!(
+            text.matches("a reference track has no stored").count(),
+            1,
+            "{text}"
+        );
+        assert!(
+            text.contains("Mute or Solo") || text.contains("cables or Mute"),
+            "{text}"
+        );
+        for mut app in [app, back] {
+            app.graceful_shutdown_plugins();
+        }
+    });
+}
