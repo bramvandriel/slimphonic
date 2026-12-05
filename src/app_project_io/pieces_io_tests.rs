@@ -112,9 +112,10 @@ fn a_song_saved_and_reopened_is_equal() {
         let mut app = busy_song();
         app.save_project_as(first.to_path_buf(), None)
             .expect("save");
-        let saved = crate::project::read_json(first.path());
-        assert!(saved["tracks"].as_array().unwrap().len() >= 4);
-        assert_eq!(saved["loop_range"]["start"], 4.0);
+        assert!(crate::project::saved_lanes(first.path()).len() >= 4);
+        let machine: serde_json::Value =
+            crate::project::read_piece(&crate::project::machine_path(first.path()));
+        assert_eq!(machine["loop_range"]["start"], 4.0);
 
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(first.to_path_buf()).expect("open");
@@ -125,10 +126,16 @@ fn a_song_saved_and_reopened_is_equal() {
         reopened
             .save_project_as(second.to_path_buf(), None)
             .expect("save again");
-        // The name is the folder's, so the copy's differs.
-        let mut again = crate::project::read_json(second.path());
-        again["project_name"] = saved["project_name"].clone();
-        assert_eq!(saved, again);
+        // The name is the folder's, and the id is the song's own, so the copy's differ.
+        let pieces = |dir: &Path| {
+            let mut all = crate::project::saved_values(dir);
+            for piece in all.iter_mut().filter_map(|p| p.as_object_mut()) {
+                piece.remove("project_name");
+                piece.remove("project_id");
+            }
+            all
+        };
+        assert_eq!(pieces(first.path()), pieces(second.path()));
     });
 }
 
@@ -502,7 +509,7 @@ fn a_version_restores_the_pieces() {
             .into_iter()
             .find(|v| v.why == crate::app_versions::VersionWhy::Manual)
             .expect("a manual version");
-        let kept = crate::project::read_json(&chosen.path);
+        let kept = crate::project::saved_values(&chosen.path);
         app.delete_tracks(&[removed], false);
         let added = app.add_track(InstrumentKind::Bus);
         let added = app.tracks[added].id;
@@ -521,7 +528,7 @@ fn a_version_restores_the_pieces() {
         assert_eq!(app.tempo_bpm, 100.0);
         // Per-machine data is not in a version: this machine's side file is not what it was.
         std::fs::remove_file(side_file(&app, rig.path())).unwrap();
-        assert_eq!(crate::project::read_json(rig.path()), kept);
+        assert_eq!(crate::project::saved_values(rig.path()), kept);
     });
 }
 
@@ -801,7 +808,7 @@ fn a_state_file_is_named_by_its_content_and_sits_in_its_tracks_folder() {
             );
             assert!(file.starts_with(&format!("tracks/{synth}/")), "{file}");
         }
-        let json = crate::project::read_text(rig.path());
+        let json = crate::project::saved_text(rig.path());
         assert!(files.iter().all(|f| json.contains(f.as_str())), "{files:?}");
         assert!(!rig.join("plugins").exists() && !rig.join("midi").exists());
     });

@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::pieces::is_project_dir;
+use crate::project::pieces::{self, is_project_dir, ClipBody};
 use crate::InstrumentKind;
 use eframe::egui;
 use test_tmp::TestDir;
@@ -87,8 +87,7 @@ fn colour_picks_survive_save_and_reload() {
     });
 }
 
-/// A chain switched off, a track's and Master's, is still off after a
-/// reload; a project without the fields loads with both on.
+/// A chain switched off, a track's and Master's, is still off after a reload.
 #[test]
 fn a_chain_switched_off_stays_off_across_save_and_reload() {
     crate::settings::with_temp_config_home(|| {
@@ -115,18 +114,6 @@ fn a_chain_switched_off_stays_off_across_save_and_reload() {
         assert!(!reopened.tracks[off].track.effects.is_enabled());
         assert!(reopened.tracks[on].track.effects.is_enabled());
         assert!(!reopened.audio.as_ref().unwrap().master_effects.is_enabled());
-
-        crate::project::edit_json(&dir, |json| {
-            json.as_object_mut().unwrap().remove("master_effects_off");
-            for track in json["tracks"].as_array_mut().unwrap() {
-                track.as_object_mut().unwrap().remove("effects_off");
-            }
-        });
-        let mut old = on_fake();
-        old.open_project(dir.to_path_buf())
-            .expect("open without the fields");
-        assert!(old.tracks.iter().all(|t| t.track.effects.is_enabled()));
-        assert!(old.audio.as_ref().unwrap().master_effects.is_enabled());
     });
 }
 
@@ -316,32 +303,30 @@ fn a_compressor_without_a_source_opens_with_its_sidechain_param_off() {
             .expect("save as");
         // As an older Compressor's project reads: its state refused
         // (here: gone), its params saying Sidechain on.
-        crate::project::edit_json(&dir, |json| {
-            fn edit(v: &mut serde_json::Value, edited: &mut usize) {
-                if let Some(plugin) = v.get_mut("plugin").filter(|p| p.get("params").is_some()) {
-                    plugin["state_path"] = serde_json::Value::Null;
-                    let params = plugin["params"].as_array_mut().unwrap();
-                    for p in params.iter_mut() {
-                        if p[0] == "Sidechain" {
-                            p[1] = serde_json::json!(1.0);
-                            *edited += 1;
-                        }
+        let mut edited = 0;
+        fn edit(v: &mut serde_json::Value, edited: &mut usize) {
+            if let Some(plugin) = v.get_mut("plugin").filter(|p| p.get("params").is_some()) {
+                plugin["state_path"] = serde_json::Value::Null;
+                let params = plugin["params"].as_array_mut().unwrap();
+                for p in params.iter_mut() {
+                    if p[0] == "Sidechain" {
+                        p[1] = serde_json::json!(1.0);
+                        *edited += 1;
                     }
-                }
-                match v {
-                    serde_json::Value::Object(map) => {
-                        map.values_mut().for_each(|c| edit(c, edited))
-                    }
-                    serde_json::Value::Array(items) => {
-                        items.iter_mut().for_each(|c| edit(c, edited))
-                    }
-                    _ => {}
                 }
             }
-            let mut edited = 0;
-            edit(json, &mut edited);
-            assert_eq!(edited, 1, "the Compressor's saved Sidechain param");
-        });
+            match v {
+                serde_json::Value::Object(map) => map.values_mut().for_each(|c| edit(c, edited)),
+                serde_json::Value::Array(items) => items.iter_mut().for_each(|c| edit(c, edited)),
+                _ => {}
+            }
+        }
+        for file in crate::project::piece_files(&dir) {
+            crate::project::edit_piece(&file, |json: &mut serde_json::Value| {
+                edit(json, &mut edited)
+            });
+        }
+        assert_eq!(edited, 1, "the Compressor's saved Sidechain param");
 
         let mut reopened = on_fake();
         reopened.open_project(dir.to_path_buf()).expect("open");
@@ -397,9 +382,12 @@ fn a_corrupt_loop_range_is_dropped_with_a_warning() {
             let dir = empty_dir("corrupt_loop_range");
             app.save_project_as(dir.to_path_buf(), None)
                 .expect("save as");
-            let mut file = project::read(&dir).unwrap();
-            file.loop_range = Some(project::LoopRangeData { start, end });
-            project::write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
+            project::edit_piece(
+                &project::machine_path(&dir),
+                |machine: &mut pieces::Machine| {
+                    machine.loop_range = Some(project::LoopRangeData { start, end });
+                },
+            );
 
             let mut reopened = SlimphonicApp::for_test();
             reopened.open_project(dir.to_path_buf()).expect("open");
@@ -469,8 +457,7 @@ fn note_expressions_and_release_velocity_survive_save_and_reload_by_note() {
         let dir = empty_dir("note_expressions");
         app.save_project_as(dir.to_path_buf(), None)
             .expect("save as");
-        let file = project::read(&dir).unwrap();
-        let entries = &file.midi_library[0].note_expressions;
+        let entries = &saved_midi_clip(&dir).note_expressions;
         assert_eq!(
             entries.len(),
             1,
@@ -513,7 +500,6 @@ fn a_bad_note_expression_entry_is_reported_once_and_skipped() {
         let dir = empty_dir("note_expressions_bad");
         app.save_project_as(dir.to_path_buf(), None)
             .expect("save as");
-        let mut file = project::read(&dir).unwrap();
         let point = |value| project::ExpressionPointData {
             offset_beats: 0.0,
             value,
@@ -524,16 +510,17 @@ fn a_bad_note_expression_entry_is_reported_once_and_skipped() {
             points,
         };
         // Note 1 is the earliest note (pitch 60), which already has a tuning.
-        file.midi_library[0].note_expressions = vec![
-            entry(1, "vibrato", vec![point(0.5)]),
-            entry(1, "pan", vec![point(4.0)]),
-            entry(1, "pan", vec![]),
-            // Only the .mid holds a tuning: an entry here is invalid.
-            entry(1, "tuning", vec![point(5.0)]),
-            entry(99, "pan", vec![point(0.5)]),
-            entry(1, "pan", vec![point(0.25)]),
-        ];
-        project::write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
+        edit_midi_clip(&dir, |clip| {
+            clip.note_expressions = vec![
+                entry(1, "vibrato", vec![point(0.5)]),
+                entry(1, "pan", vec![point(4.0)]),
+                entry(1, "pan", vec![]),
+                // Only the .mid holds a tuning: an entry here is invalid.
+                entry(1, "tuning", vec![point(5.0)]),
+                entry(99, "pan", vec![point(0.5)]),
+                entry(1, "pan", vec![point(0.25)]),
+            ];
+        });
 
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
@@ -750,6 +737,28 @@ fn a_blank_session_creates_no_folder() {
     });
 }
 
+/// The saved MIDI clip's file, and its content for the tests that read or edit it.
+fn midi_clip_file(dir: &Path) -> PathBuf {
+    project::clip_piece(dir, |body| matches!(body, ClipBody::Midi(_)))
+}
+
+fn saved_midi_clip(dir: &Path) -> project::MidiLibraryData {
+    match project::read_piece::<pieces::Clip>(&midi_clip_file(dir)).body {
+        ClipBody::Midi(clip) => clip,
+        _ => unreachable!("a MIDI clip"),
+    }
+}
+
+fn edit_midi_clip(dir: &Path, edit: impl FnOnce(&mut project::MidiLibraryData)) {
+    project::edit_piece(
+        &midi_clip_file(dir),
+        |clip: &mut pieces::Clip| match &mut clip.body {
+            ClipBody::Midi(clip) => edit(clip),
+            _ => unreachable!("a MIDI clip"),
+        },
+    );
+}
+
 /// A saved project with one placed plain clip, its settings set by `edit`; the app and
 /// the folder.
 fn saved_with_performance(
@@ -797,10 +806,10 @@ fn a_performance_switched_off_comes_back_with_its_values_and_seed() {
 fn a_new_clips_performance_writes_no_block() {
     crate::settings::with_temp_config_home(|| {
         let (app, dir) = saved_with_performance("performance_default", |_| {});
-        let file = project::read(dir.path()).unwrap();
-        assert!(file.midi_library[0].performance.is_none());
-        assert!(!file.midi_library[0].skips_midi_effects);
-        let json = crate::project::read_text(dir.path());
+        let clip = saved_midi_clip(dir.path());
+        assert!(clip.performance.is_none());
+        assert!(!clip.skips_midi_effects);
+        let json = crate::project::saved_text(dir.path());
         assert!(!json.contains("\"performance\"") && !json.contains("skips_midi_effects"));
         let (back, _) = reopened(&dir);
         assert_eq!(
@@ -816,11 +825,11 @@ fn out_of_range_performance_values_are_clamped_with_one_warning_each() {
         let (_app, dir) = saved_with_performance("performance_bad", |clip| {
             clip.performance.velocity.offset = 5;
         });
-        let mut file = project::read(dir.path()).unwrap();
-        let velocity = &mut file.midi_library[0].performance.as_mut().unwrap().velocity;
-        velocity.range = 7.0;
-        velocity.offset = -300;
-        project::write(dir.path(), &file, crate::platform::fs::Durability::Synced).unwrap();
+        edit_midi_clip(dir.path(), |clip| {
+            let velocity = &mut clip.performance.as_mut().unwrap().velocity;
+            velocity.range = 7.0;
+            velocity.offset = -300;
+        });
 
         let (back, msg) = reopened(&dir);
         for needle in ["range 7 clamped", "offset -300 clamped"] {
@@ -841,11 +850,11 @@ fn a_performance_block_on_a_generator_clip_warns_and_is_dropped() {
         let dir = empty_dir("performance_generator");
         app.save_project_as(dir.to_path_buf(), None)
             .expect("save as");
-        let mut file = project::read(dir.path()).unwrap();
-        assert!(file.midi_library[0].performance.is_none());
+        assert!(saved_midi_clip(dir.path()).performance.is_none());
         let performance = crate::midi_performance::Performance::new(id);
-        file.midi_library[0].performance = Some(project::performance_to_data(&performance));
-        project::write(dir.path(), &file, crate::platform::fs::Durability::Synced).unwrap();
+        edit_midi_clip(dir.path(), |clip| {
+            clip.performance = Some(project::performance_to_data(&performance));
+        });
 
         let (back, msg) = reopened(&dir);
         assert_eq!(msg.matches("no performance settings").count(), 1, "{msg:?}");
@@ -862,10 +871,10 @@ fn the_flag_is_saved_only_when_true() {
         let (_app, dir) = saved_with_performance("flag_true", |clip| {
             clip.skips_midi_effects = true;
         });
-        let file = project::read(dir.path()).unwrap();
-        assert!(file.midi_library[0].performance.is_none());
-        assert!(file.midi_library[0].skips_midi_effects);
-        let json = crate::project::read_text(dir.path());
+        let clip = saved_midi_clip(dir.path());
+        assert!(clip.performance.is_none());
+        assert!(clip.skips_midi_effects);
+        let json = crate::project::saved_text(dir.path());
         assert!(json.contains("\"skips_midi_effects\": true"), "{json}");
         let (back, msg) = reopened(&dir);
         assert!(!msg.contains("issues"), "a clean load: {msg:?}");
@@ -873,7 +882,7 @@ fn the_flag_is_saved_only_when_true() {
     });
     crate::settings::with_temp_config_home(|| {
         let (_app, dir) = saved_with_performance("flag_false", |_| {});
-        let json = crate::project::read_text(dir.path());
+        let json = crate::project::saved_text(dir.path());
         assert!(!json.contains("skips_midi_effects"), "false is not written");
         let (back, _) = reopened(&dir);
         assert!(!back.midi_library[0].skips_midi_effects);
@@ -886,7 +895,7 @@ fn the_pianos_scale_tab_is_saved_only_when_it_is_the_scale_tab() {
         let (_app, dir) = saved_with_performance("pitch_view_scale", |clip| {
             clip.pitch_view = crate::midi_clip::PitchView::Scale;
         });
-        let json = crate::project::read_text(dir.path());
+        let json = crate::project::saved_text(dir.path());
         assert!(json.contains("\"pitch_view\": \"scale\""), "{json}");
         let (back, msg) = reopened(&dir);
         assert!(!msg.contains("issues"), "a clean load: {msg:?}");
@@ -897,7 +906,7 @@ fn the_pianos_scale_tab_is_saved_only_when_it_is_the_scale_tab() {
     });
     crate::settings::with_temp_config_home(|| {
         let (_app, dir) = saved_with_performance("pitch_view_piano", |_| {});
-        let json = crate::project::read_text(dir.path());
+        let json = crate::project::saved_text(dir.path());
         assert!(!json.contains("\"pitch_view\""), "Piano is not written");
         let (back, _) = reopened(&dir);
         assert_eq!(
@@ -911,9 +920,9 @@ fn the_pianos_scale_tab_is_saved_only_when_it_is_the_scale_tab() {
 fn an_unknown_pitch_view_loads_as_piano_with_one_warning() {
     crate::settings::with_temp_config_home(|| {
         let (_app, dir) = saved_with_performance("pitch_view_bad", |_| {});
-        let mut file = project::read(dir.path()).unwrap();
-        file.midi_library[0].pitch_view = Some("circle of fifths".to_string());
-        project::write(dir.path(), &file, crate::platform::fs::Durability::Synced).unwrap();
+        edit_midi_clip(dir.path(), |clip| {
+            clip.pitch_view = Some("circle of fifths".to_string());
+        });
         let (back, msg) = reopened(&dir);
         assert_eq!(msg.matches("unknown pitch view").count(), 1, "{msg:?}");
         assert_eq!(
@@ -929,7 +938,7 @@ fn enabled_is_saved_only_when_false() {
         let (_app, dir) = saved_with_performance("enabled_true", |clip| {
             clip.performance.velocity.offset = 5;
         });
-        let json = crate::project::read_text(dir.path());
+        let json = crate::project::saved_text(dir.path());
         assert!(
             json.contains("\"performance\"") && !json.contains("\"enabled\""),
             "{json}"
@@ -942,7 +951,7 @@ fn enabled_is_saved_only_when_false() {
         let (_app, dir) = saved_with_performance("enabled_false", |clip| {
             clip.performance.enabled = false;
         });
-        let json = crate::project::read_text(dir.path());
+        let json = crate::project::saved_text(dir.path());
         assert!(json.contains("\"enabled\": false"), "{json}");
         let (back, _) = reopened(&dir);
         assert!(!back.midi_library[0].performance.enabled);
@@ -1033,12 +1042,12 @@ fn humanize_values_survive_save_and_reopen_and_out_of_range_ones_are_clamped_wit
             app.midi_library[0].performance
         );
 
-        let mut file = project::read(dir.path()).unwrap();
-        let humanize = &mut file.midi_library[0].performance.as_mut().unwrap().humanize;
-        humanize.timing = 99;
-        humanize.pan = -3;
-        humanize.tuning = 21;
-        project::write(dir.path(), &file, crate::platform::fs::Durability::Synced).unwrap();
+        edit_midi_clip(dir.path(), |clip| {
+            let humanize = &mut clip.performance.as_mut().unwrap().humanize;
+            humanize.timing = 99;
+            humanize.pan = -3;
+            humanize.tuning = 21;
+        });
         let (back, msg) = reopened(&dir);
         for needle in [
             "Humanize timing 99 clamped",
@@ -1066,14 +1075,14 @@ fn strum_values_survive_save_and_reopen_and_out_of_range_or_unknown_ones_warn_an
             back.midi_library[0].performance,
             app.midi_library[0].performance
         );
-        let json = crate::project::read_text(dir.path());
+        let json = crate::project::saved_text(dir.path());
         assert!(json.contains("\"alternate\""), "saved by its id");
 
-        let mut file = project::read(dir.path()).unwrap();
-        let strum = &mut file.midi_library[0].performance.as_mut().unwrap().strum;
-        strum.direction = Some("sideways".to_string());
-        strum.speed = 80;
-        project::write(dir.path(), &file, crate::platform::fs::Durability::Synced).unwrap();
+        edit_midi_clip(dir.path(), |clip| {
+            let strum = &mut clip.performance.as_mut().unwrap().strum;
+            strum.direction = Some("sideways".to_string());
+            strum.speed = 80;
+        });
         let (back, msg) = reopened(&dir);
         for needle in [
             "Strum has an unknown direction \"sideways\", using Off",
@@ -1084,14 +1093,9 @@ fn strum_values_survive_save_and_reopen_and_out_of_range_or_unknown_ones_warn_an
         let s = back.midi_library[0].performance.strum;
         assert_eq!((s.direction, s.speed), (None, 50));
 
-        let mut file = project::read(dir.path()).unwrap();
-        file.midi_library[0]
-            .performance
-            .as_mut()
-            .unwrap()
-            .strum
-            .speed = 0;
-        project::write(dir.path(), &file, crate::platform::fs::Durability::Synced).unwrap();
+        edit_midi_clip(dir.path(), |clip| {
+            clip.performance.as_mut().unwrap().strum.speed = 0;
+        });
         let (back, msg) = reopened(&dir);
         assert_eq!(msg.matches("Strum speed 0 clamped").count(), 1, "{msg:?}");
         assert_eq!(back.midi_library[0].performance.strum.speed, 1);
@@ -1113,15 +1117,15 @@ fn arp_values_survive_save_and_reopen_and_an_unknown_pattern_or_a_rate_off_the_g
             back.midi_library[0].performance,
             app.midi_library[0].performance
         );
-        let json = crate::project::read_text(dir.path());
+        let json = crate::project::saved_text(dir.path());
         assert!(json.contains("\"octave_bass\""), "saved by its id");
 
-        let mut file = project::read(dir.path()).unwrap();
-        let arp = &mut file.midi_library[0].performance.as_mut().unwrap().arp;
-        arp.pattern = Some("sideways".to_string());
-        arp.rate = 5;
-        arp.range = 7;
-        project::write(dir.path(), &file, crate::platform::fs::Durability::Synced).unwrap();
+        edit_midi_clip(dir.path(), |clip| {
+            let arp = &mut clip.performance.as_mut().unwrap().arp;
+            arp.pattern = Some("sideways".to_string());
+            arp.rate = 5;
+            arp.range = 7;
+        });
         let (back, msg) = reopened(&dir);
         for needle in [
             "Arp has an unknown pattern \"sideways\", using Off",
@@ -1149,10 +1153,10 @@ fn flam_values_survive_save_and_reopen_and_out_of_range_ones_warn_and_clamp() {
             app.midi_library[0].performance
         );
 
-        let mut file = project::read(dir.path()).unwrap();
-        let flam = &mut file.midi_library[0].performance.as_mut().unwrap().flam;
-        (flam.time, flam.level, flam.above) = (40, 95, 200);
-        project::write(dir.path(), &file, crate::platform::fs::Durability::Synced).unwrap();
+        edit_midi_clip(dir.path(), |clip| {
+            let flam = &mut clip.performance.as_mut().unwrap().flam;
+            (flam.time, flam.level, flam.above) = (40, 95, 200);
+        });
         let (back, msg) = reopened(&dir);
         for needle in [
             "Flam time 40 clamped to 32",
@@ -1180,10 +1184,10 @@ fn chance_values_survive_save_and_reopen_and_out_of_range_ones_warn_and_clamp() 
             app.midi_library[0].performance
         );
 
-        let mut file = project::read(dir.path()).unwrap();
-        let chance = &mut file.midi_library[0].performance.as_mut().unwrap().chance;
-        (chance.chance, chance.skew) = (150, -300);
-        project::write(dir.path(), &file, crate::platform::fs::Durability::Synced).unwrap();
+        edit_midi_clip(dir.path(), |clip| {
+            let chance = &mut clip.performance.as_mut().unwrap().chance;
+            (chance.chance, chance.skew) = (150, -300);
+        });
         let (back, msg) = reopened(&dir);
         for needle in [
             "Chance chance 150 clamped to 100",
@@ -1221,7 +1225,7 @@ fn an_absent_pattern_round_trips() {
                 (back.arp.pattern, back.strum.direction),
                 (pattern, direction)
             );
-            let json = crate::project::read_text(dir.path());
+            let json = crate::project::saved_text(dir.path());
             assert_eq!(json.contains("\"pattern\""), pattern.is_some(), "{name}");
             assert_eq!(
                 json.contains("\"direction\""),

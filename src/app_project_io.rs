@@ -3496,8 +3496,8 @@ impl SlimphonicApp {
 /// contains a stale by-position or by-id reference (a hand-edit, or a
 /// sibling file that failed to load) -- see
 /// plans/20260924.UntrustedInputHardening.md. Each hand-edits a
-/// freshly-saved, otherwise-valid song via `project::read`/
-/// `project::write` rather than raw string patching, so the mutation
+/// freshly-saved, otherwise-valid song via `project::edit_piece`
+/// rather than raw string patching, so the mutation
 /// is precise and the rest of the file stays exactly what a real save
 /// would have produced.
 fn height_to_data(height: crate::track_layout::TrackHeight) -> project::TrackHeightData {

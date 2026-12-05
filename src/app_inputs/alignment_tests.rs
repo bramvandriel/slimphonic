@@ -1850,16 +1850,18 @@ fn a_take_track_loaded_with_other_channels_rebinds_to_its_bus() {
         rig.app
             .save_project(crate::app_state::SaveTier::Manual)
             .expect("saves");
-        let mut value = crate::project::read_json(&dir);
         let mut edited = 0;
-        for t in value["tracks"].as_array_mut().unwrap() {
-            if t["audio_input"]["kind"] == "Parent" {
-                t["audio_input"]["channels"] = serde_json::json!({"kind": "Mono", "channel": 3});
-                edited += 1;
-            }
+        for lane in crate::project::saved_lanes(&dir) {
+            let sound = dir.join(crate::project::pieces::sound_file(lane.id));
+            crate::project::edit_piece(&sound, |t: &mut serde_json::Value| {
+                if t["audio_input"]["kind"] == "Parent" {
+                    t["audio_input"]["channels"] =
+                        serde_json::json!({"kind": "Mono", "channel": 3});
+                    edited += 1;
+                }
+            });
         }
-        assert_eq!(edited, 1, "the take's Parent binding was found in {value}");
-        crate::project::write_json(&dir, &value);
+        assert_eq!(edited, 1, "the take's Parent binding was found");
         rig.app.open_project(dir.to_path_buf()).expect("opens");
         let take = rig.app.tracks.iter().find(|t| t.is_take_track()).unwrap();
         let bus = rig
@@ -1908,8 +1910,9 @@ fn a_recording_take_track_saves_and_snapshots_the_users_mute() {
         rig.app
             .save_project(crate::app_state::SaveTier::Manual)
             .expect("saves mid-take");
-        let saved = crate::project::read(&dir).expect("reads back");
-        let saved_take = saved.tracks.iter().find(|t| t.id == take).expect("saved");
+        let saved = crate::project::pieces::read_pieces(&dir, &mut Default::default());
+        let saved = saved.expect("reads back");
+        let saved_take = saved.sounds.iter().find(|t| t.id == take).expect("saved");
         assert!(!saved_take.muted, "the file holds the user's Mute");
         rig.track(take).muted = true;
         rig.app.undo();

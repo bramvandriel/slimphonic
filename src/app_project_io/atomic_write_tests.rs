@@ -63,7 +63,9 @@ fn a_failed_project_write_leaves_the_old_project_readable() {
         let mut app = app_with_clip();
         app.save_project_as(rig.0.to_path_buf(), None)
             .expect("first save");
-        let first = project::read(rig.0.path()).expect("read");
+        let first = project::read_piece::<project::pieces::Song>(
+            &rig.0.path().join(project::pieces::SONG_FILE),
+        );
 
         app.midi_library[0].notes.push(note(2, 64));
         app.tempo_bpm += 10.0;
@@ -73,7 +75,9 @@ fn a_failed_project_write_leaves_the_old_project_readable() {
         if refused.is_ok() {
             return; // running as root: the mode bits do not bind
         }
-        let after = project::read(rig.0.path()).expect("the old project still reads");
+        let after = project::read_piece::<project::pieces::Song>(
+            &rig.0.path().join(project::pieces::SONG_FILE),
+        );
         assert_eq!(after.tempo_bpm, first.tempo_bpm);
     });
 }

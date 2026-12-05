@@ -1,5 +1,6 @@
 use super::*;
 use crate::parameters::{ParameterId, ParameterOwner};
+use crate::project::pieces::{self, Lane, Machine, Sound};
 use crate::track_hierarchy::check_invariants;
 use crate::{InstrumentKind, RouteEdge, RouteTarget};
 
@@ -83,8 +84,7 @@ fn ids_hierarchy_and_routes_round_trip_by_id_after_a_reorder() {
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
 
-        let file = project::read(&dir).expect("read back");
-        let file_ids: Vec<u64> = file.tracks.iter().map(|t| t.id).collect();
+        let file_ids: Vec<u64> = project::saved_lanes(&dir).iter().map(|l| l.id).collect();
         assert_eq!(file_ids, saved_ids, "the song stores each track's id");
 
         // A fresh session keeps the saved ids.
@@ -155,8 +155,14 @@ fn a_group_and_its_members_round_trip() {
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let file = project::read(&dir).expect("read back");
-        assert_eq!(file.tracks[0].kind, "group");
+        let first = project::saved_lanes(&dir)[0].id;
+        let sound = pieces::read_pieces(&dir, &mut LoadWarnings::default())
+            .expect("read back")
+            .sounds
+            .into_iter()
+            .find(|s| s.id == first)
+            .unwrap();
+        assert_eq!(sound.kind, "group");
 
         let mut fresh = SlimphonicApp::for_test();
         fresh.open_project(dir.clone()).expect("open");
@@ -188,10 +194,23 @@ fn a_broken_hierarchy_in_a_hand_edited_project_is_reported_and_repaired() {
 
         // The linked child moved above its parent, and Verb claims a
         // parent that doesn't exist.
-        let mut file = project::read(&dir).expect("read back");
-        file.tracks.swap(1, 2);
-        file.tracks[0].parent_id = Some(424_242);
-        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
+        let lanes = project::saved_lanes(&dir);
+        let orders: Vec<String> = lanes.iter().map(|l| l.order.clone()).collect();
+        let swapped = [(1, 2), (2, 1)];
+        for (from, to) in swapped {
+            project::edit_piece(
+                &dir.join(pieces::lane_file(lanes[from].id)),
+                |lane: &mut Lane| {
+                    lane.order = orders[to].clone();
+                },
+            );
+        }
+        project::edit_piece(
+            &dir.join(pieces::lane_file(lanes[0].id)),
+            |lane: &mut Lane| {
+                lane.parent_id = Some(424_242);
+            },
+        );
 
         let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");
@@ -201,12 +220,12 @@ fn a_broken_hierarchy_in_a_hand_edited_project_is_reported_and_repaired() {
         assert!(msg.contains("directly below"), "{msg}");
 
         // A kind its parent can't hold, linked to it.
-        let mut file = project::read(&dir).expect("read back");
-        let verb = file.tracks.iter().position(|t| t.name == "Verb").unwrap();
-        let drums_id = file.tracks.iter().find(|t| t.name == "Drums").unwrap().id;
-        file.tracks[verb].parent_id = Some(drums_id);
-        file.tracks[verb].linked_to = Some(drums_id);
-        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
+        let drums_id = project::track_id_named(&dir, "Drums");
+        let verb = project::track_id_named(&dir, "Verb");
+        project::edit_piece(&dir.join(pieces::lane_file(verb)), |lane: &mut Lane| {
+            lane.parent_id = Some(drums_id);
+            lane.linked_to = Some(drums_id);
+        });
         let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");
         assert_same_structure(&reloaded);
@@ -225,11 +244,11 @@ fn unusable_levels_in_a_hand_edited_project_are_reported_and_clamped() {
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let mut file = project::read(&dir).expect("read back");
-        let drums = file.tracks.iter().position(|t| t.name == "Drums").unwrap();
-        file.tracks[drums].output_volume = 99_999.0;
-        file.tracks[drums].pan = -5.0;
-        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
+        let drums = project::track_id_named(&dir, "Drums");
+        project::edit_piece(&dir.join(pieces::sound_file(drums)), |sound: &mut Sound| {
+            sound.output_volume = 99_999.0;
+            sound.pan = -5.0;
+        });
 
         let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");
@@ -270,10 +289,10 @@ fn an_unknown_track_kind_is_reported_and_loads_as_an_instrument() {
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let mut file = project::read(&dir).expect("read back");
-        let drums = file.tracks.iter().position(|t| t.name == "Drums").unwrap();
-        file.tracks[drums].kind = "Group".to_string();
-        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
+        let drums = project::track_id_named(&dir, "Drums");
+        project::edit_piece(&dir.join(pieces::sound_file(drums)), |sound: &mut Sound| {
+            sound.kind = "Group".to_string();
+        });
 
         let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");
@@ -292,14 +311,10 @@ fn a_link_to_a_missing_track_is_reported() {
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let mut file = project::read(&dir).expect("read back");
-        let auto = file
-            .tracks
-            .iter()
-            .position(|t| t.name == "Drums volume")
-            .unwrap();
-        file.tracks[auto].linked_to = Some(424_242);
-        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
+        let auto = project::track_id_named(&dir, "Drums volume");
+        project::edit_piece(&dir.join(pieces::lane_file(auto)), |lane: &mut Lane| {
+            lane.linked_to = Some(424_242);
+        });
 
         let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");
@@ -406,25 +421,25 @@ fn invalid_heights_in_a_hand_edited_project_are_reported_and_repaired() {
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let mut file = project::read(&dir).expect("read back");
-        let pos = |file: &project::ProjectFile, name: &str| {
-            file.tracks.iter().position(|t| t.name == name).unwrap()
-        };
         let (verb, drums, auto) = (
-            pos(&file, "Verb"),
-            pos(&file, "Drums"),
-            pos(&file, "Drums volume"),
+            project::track_id_named(&dir, "Verb"),
+            project::track_id_named(&dir, "Drums"),
+            project::track_id_named(&dir, "Drums volume"),
         );
-        file.tracks[auto].height.state = project::HeightStateData::Expanded;
-        // Verb holds nothing; Drums, holding its linked track, may fold.
-        file.tracks[verb].folded = true;
-        file.tracks[drums].folded = true;
-        file.tracks[verb].height_before_fold = Some(file.tracks[verb].height);
-        file.tracks[verb].height = project::TrackHeightData {
-            state: project::HeightStateData::Expanded,
-            expanded_multiple: Some(40.0),
-        };
-        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
+        project::edit_piece(&project::machine_path(&dir), |machine: &mut Machine| {
+            let track = |id| machine.tracks.iter().position(|t| t.id == id).unwrap();
+            let (verb, drums, auto) = (track(verb), track(drums), track(auto));
+            let tracks = &mut machine.tracks;
+            tracks[auto].height.state = project::HeightStateData::Expanded;
+            // Verb holds nothing; Drums, holding its linked track, may fold.
+            tracks[verb].folded = true;
+            tracks[drums].folded = true;
+            tracks[verb].height_before_fold = Some(tracks[verb].height);
+            tracks[verb].height = project::TrackHeightData {
+                state: project::HeightStateData::Expanded,
+                expanded_multiple: Some(40.0),
+            };
+        });
 
         let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");
@@ -457,16 +472,14 @@ fn a_routing_loop_in_a_hand_edited_project_stays_stored_and_is_reported_as_not_i
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
         // Drums back into Verb, which already feeds Drums.
-        let mut file = project::read(&dir).expect("read back");
-        let verb_id = file.tracks.iter().find(|t| t.name == "Verb").unwrap().id;
-        let drums = file.tracks.iter().position(|t| t.name == "Drums").unwrap();
-        file.tracks[drums]
-            .route_targets
-            .push(project::RouteEdgeData {
+        let verb_id = project::track_id_named(&dir, "Verb");
+        let drums = project::track_id_named(&dir, "Drums");
+        project::edit_piece(&dir.join(pieces::sound_file(drums)), |sound: &mut Sound| {
+            sound.route_targets.push(project::RouteEdgeData {
                 target: project::RouteTargetData::Track { track_id: verb_id },
                 gain: 100.0,
             });
-        project::write(&dir, &file, crate::platform::fs::Durability::Synced).expect("write back");
+        });
 
         let mut reloaded = SlimphonicApp::for_test();
         reloaded.open_project(dir.clone()).expect("opens anyway");

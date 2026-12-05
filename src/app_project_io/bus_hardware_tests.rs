@@ -4,6 +4,7 @@
 use super::*;
 use crate::app_bus_hardware::{BusHardware, HardwareKind, PortPick, Signal};
 use crate::midi::DeviceId;
+use crate::project::pieces::{self, Sound};
 use crate::InstrumentKind;
 use test_tmp::TestDir;
 
@@ -100,10 +101,10 @@ fn hardware_on_a_non_bus_is_dropped_with_a_warning() {
         app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let mut file = project::read(dir.path()).expect("read back");
-        file.tracks[0].kind = "recording".to_string();
-        project::write(dir.path(), &file, crate::platform::fs::Durability::Synced)
-            .expect("write back");
+        let sound = project::track_piece(dir.path(), 0, pieces::sound_file);
+        project::edit_piece(&sound, |sound: &mut Sound| {
+            sound.kind = "recording".to_string()
+        });
 
         let mut reloaded = SlimphonicApp::for_test();
         reloaded
@@ -150,9 +151,7 @@ fn a_hardware_rope_to_a_missing_bus_survives_open_and_save_untouched() {
     crate::settings::with_temp_config_home(|| {
         let dir = TestDir::new("missing_rope");
         let mut app = roped_pair();
-        hand_edited(&mut app, &dir, |file| {
-            file.tracks[1].returns_from = Some(9999);
-        });
+        hand_edited(&mut app, &dir, 1, |sound| sound.returns_from = Some(9999));
         let mut reloaded = SlimphonicApp::for_test();
         reloaded
             .open_project(dir.to_path_buf())
@@ -172,22 +171,28 @@ fn a_hardware_rope_to_a_missing_bus_survives_open_and_save_untouched() {
         reloaded
             .save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let file = project::read(dir.path()).expect("read back");
-        assert_eq!(file.tracks[1].returns_from, Some(9999));
+        let sound = project::track_piece(dir.path(), 1, pieces::sound_file);
+        assert_eq!(
+            project::read_piece::<Sound>(&sound).returns_from,
+            Some(9999)
+        );
     });
 }
 
+/// Saves `app` into `dir` and edits the Sound of its track at `index` in the file.
 fn hand_edited(
     app: &mut SlimphonicApp,
     dir: &TestDir,
-    edit: impl FnOnce(&mut project::ProjectFile),
+    index: usize,
+    edit: impl FnOnce(&mut Sound),
 ) {
     app.save.home = crate::app_state::ProjectHome::Saved(dir.to_path_buf());
     app.save_project(crate::app_state::SaveTier::Manual)
         .expect("save");
-    let mut file = project::read(dir.path()).expect("read back");
-    edit(&mut file);
-    project::write(dir.path(), &file, crate::platform::fs::Durability::Synced).expect("write back");
+    project::edit_piece(
+        &project::track_piece(dir.path(), index, pieces::sound_file),
+        edit,
+    );
 }
 
 fn reopened(dir: &TestDir) -> SlimphonicApp {
@@ -204,9 +209,9 @@ fn a_cable_that_closes_a_loop_with_a_loaded_rope_is_cut_and_the_rope_stays_in_ef
         let dir = TestDir::new("rope_loop");
         let mut app = roped_pair();
         let out_id = app.tracks[0].id;
-        hand_edited(&mut app, &dir, |file| {
+        hand_edited(&mut app, &dir, 1, |sound| {
             // The Input Bus also routes to the Output Bus it returns from.
-            file.tracks[1].route_targets.push(project::RouteEdgeData {
+            sound.route_targets.push(project::RouteEdgeData {
                 target: project::RouteTargetData::Track { track_id: out_id },
                 gain: 100.0,
             });
@@ -245,13 +250,11 @@ fn ropes_into_a_loaded_input_bus_are_dropped_with_a_line() {
         let mut app = roped_pair();
         let track = app.add_track(InstrumentKind::Sample);
         let (track_id, in_id) = (app.tracks[track].id, app.tracks[1].id);
-        hand_edited(&mut app, &dir, |file| {
-            file.tracks[track]
-                .route_targets
-                .push(project::RouteEdgeData {
-                    target: project::RouteTargetData::Track { track_id: in_id },
-                    gain: 100.0,
-                });
+        hand_edited(&mut app, &dir, track, |sound| {
+            sound.route_targets.push(project::RouteEdgeData {
+                target: project::RouteTargetData::Track { track_id: in_id },
+                gain: 100.0,
+            });
         });
         let reloaded = reopened(&dir);
         let loaded = reloaded.tracks.iter().find(|t| t.id == track_id).unwrap();

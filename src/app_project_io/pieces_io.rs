@@ -94,7 +94,7 @@ impl SaveWriter<'_> {
     }
 }
 
-/// `project::write` for the tests: the song's pieces written as a save would, through the same
+/// The song's pieces for the tests of `project`, written as a save would, through the same
 /// writer, with the pieces already on disk as what the session had (so a removed track is
 /// tombstoned).
 #[cfg(test)]

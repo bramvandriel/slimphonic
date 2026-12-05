@@ -21,6 +21,15 @@ fn set_saved_param(json: &mut serde_json::Value, name: &str, value: f64) {
     }
 }
 
+/// `set_saved_param` over every piece of the song in `dir`.
+fn set_saved_params(dir: &std::path::Path, name: &str, value: f64) {
+    for path in crate::project::piece_files(dir) {
+        crate::project::edit_piece(&path, |json: &mut serde_json::Value| {
+            set_saved_param(json, name, value)
+        });
+    }
+}
+
 fn threshold(app: &SlimphonicApp) -> f32 {
     app.tracks[0].track.effects.snapshot()[0]
         .controls
@@ -71,19 +80,17 @@ fn a_project_opened_with_an_adjusting_lane_keeps_the_saved_base() {
         app.create_automation_instance(auto, clip, 0.0);
         app.save_project_as(dir.to_path_buf(), None).expect("save");
 
-        crate::project::edit_json(dir.path(), |json| {
-            set_saved_param(json, "Threshold", -5.0);
-        });
+        set_saved_params(dir.path(), "Threshold", -5.0);
 
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert!((threshold(&reopened) - -5.0).abs() < 1e-3, "the base");
 
         // The same project with the lane's clip made Absolute: the saved value wins there too.
-        crate::project::edit_json(dir.path(), |json| {
-            set_saved_param(json, "Threshold", -5.0);
-            let library = json["automation_library"].as_array_mut().unwrap();
-            library[0]["mode"] = "absolute".into();
+        set_saved_params(dir.path(), "Threshold", -5.0);
+        let clip = crate::project::clip_piece(dir.path(), |_| true);
+        crate::project::edit_piece(&clip, |json: &mut serde_json::Value| {
+            json["body"]["mode"] = "absolute".into();
         });
         let mut absolute = SlimphonicApp::for_test();
         absolute.open_project(dir.to_path_buf()).expect("open");

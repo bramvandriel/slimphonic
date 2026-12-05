@@ -363,12 +363,14 @@ mod tests {
             let (mut app, _) = app_with(crate::BUNDLED_GROOVEBOX_ID);
             let dir = project_dir("bad");
             app.save_project_as(dir.clone(), None).expect("save as");
-            let mut file = crate::project::read(&dir).unwrap();
-            let g = file.tracks[0].groovebox.as_mut().unwrap();
-            g.length = 13;
-            g.rows = 40;
-            g.slots[0].rows[0].steps = vec![1, 2, 3];
-            crate::project::write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
+            let id = crate::project::saved_lanes(&dir)[0].id;
+            let sound = dir.join(crate::project::pieces::sound_file(id));
+            crate::project::edit_piece(&sound, |s: &mut crate::project::pieces::Sound| {
+                let g = s.groovebox.as_mut().unwrap();
+                g.length = 13;
+                g.rows = 40;
+                g.slots[0].rows[0].steps = vec![1, 2, 3];
+            });
 
             let mut reopened = SlimphonicApp::for_test();
             reopened.open_project(dir.clone()).expect("open");

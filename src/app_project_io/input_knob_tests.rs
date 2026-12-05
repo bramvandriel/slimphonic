@@ -24,14 +24,12 @@ fn input_gain_and_pan_round_trip_through_the_project_file() {
         app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let file = project::read(&dir).expect("read back");
-        assert_eq!(
-            (
-                file.tracks[synth].input_volume,
-                file.tracks[synth].input_pan
-            ),
-            (63.0, 20.0)
-        );
+        let sound: project::pieces::Sound = project::read_piece(&project::track_piece(
+            &dir,
+            synth,
+            project::pieces::sound_file,
+        ));
+        assert_eq!((sound.input_volume, sound.input_pan), (63.0, 20.0));
 
         let mut fresh = SlimphonicApp::for_test();
         fresh.open_project(dir.clone()).expect("open");

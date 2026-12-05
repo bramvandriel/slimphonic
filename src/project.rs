@@ -1243,31 +1243,100 @@ pub fn read_song(dir: &Path) -> Result<SongRead, String> {
     })
 }
 
-/// `read_song` for the tests, which look at the `ProjectFile` only.
+/// The piece in the file at `path`.
 #[cfg(test)]
-pub fn read(dir: &Path) -> Result<ProjectFile, String> {
-    read_song(dir).map(|song| song.file)
+pub fn read_piece<T: serde::de::DeserializeOwned>(path: &Path) -> T {
+    let bytes = std::fs::read(path).expect("the piece reads");
+    serde_json::from_slice::<pieces::Envelope<T>>(&bytes)
+        .expect("a piece")
+        .piece
 }
 
-/// The saved song as the one JSON tree of a `ProjectFile`, which the tests that hand-edit a
-/// saved project walk by key.
+/// Decodes the piece file at `path`, applies `edit` and writes it back with its manifest, as
+/// a hand edit of a saved song would. `T = serde_json::Value` edits a key or a type untyped.
 #[cfg(test)]
-pub fn read_json(dir: &Path) -> serde_json::Value {
-    serde_json::to_value(read(dir).expect("the song reads")).expect("a song is JSON")
+pub fn edit_piece<T: Serialize + serde::de::DeserializeOwned>(
+    path: &Path,
+    edit: impl FnOnce(&mut T),
+) {
+    let bytes = std::fs::read(path).expect("the piece reads");
+    let mut envelope: pieces::Envelope<T> = serde_json::from_slice(&bytes).expect("a piece");
+    edit(&mut envelope.piece);
+    let bytes = pieces::encode(&envelope.piece, envelope.manifest).expect("a piece encodes");
+    std::fs::write(path, bytes).expect("the piece writes");
 }
 
-/// The saved song as JSON text, for the tests that look for a key or a value in it.
+/// The side file of the song in `dir`: this machine's half of its pieces.
 #[cfg(test)]
-pub fn read_text(dir: &Path) -> String {
-    serde_json::to_string_pretty(&read_json(dir)).expect("a song is JSON")
+pub fn machine_path(dir: &Path) -> PathBuf {
+    let saved = pieces::read_pieces(dir, &mut LoadWarnings::default()).expect("the song reads");
+    pieces::machine_file(dir, saved.song.project_id).expect("a machine folder")
 }
 
-/// `read_json`, `edit`, and the whole song written back.
+/// The saved tracks' lanes, in the order the song shows them.
 #[cfg(test)]
-pub fn edit_json(dir: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
-    let mut json = read_json(dir);
-    edit(&mut json);
-    write_json(dir, &json);
+pub fn saved_lanes(dir: &Path) -> Vec<pieces::Lane> {
+    let mut lanes = pieces::read_pieces(dir, &mut LoadWarnings::default())
+        .expect("the song reads")
+        .lanes;
+    lanes.sort_by(|a, b| a.order.cmp(&b.order));
+    lanes
+}
+
+/// The path of a piece of the track at `index` in song order: `pieces::sound_file` or
+/// `pieces::lane_file`.
+#[cfg(test)]
+pub fn track_piece(dir: &Path, index: usize, file: fn(u64) -> String) -> PathBuf {
+    dir.join(file(saved_lanes(dir)[index].id))
+}
+
+/// The path of the first saved library clip (in library order) whose body `is`.
+#[cfg(test)]
+pub fn clip_piece(dir: &Path, is: fn(&pieces::ClipBody) -> bool) -> PathBuf {
+    let mut clips = pieces::read_pieces(dir, &mut LoadWarnings::default())
+        .expect("the song reads")
+        .clips;
+    clips.sort_by(|a, b| a.order.cmp(&b.order));
+    let clip = clips
+        .iter()
+        .find(|c| is(&c.body))
+        .expect("a clip of that kind");
+    dir.join(pieces::clip_file(clip.id()))
+}
+
+/// Every piece file of the song in `dir`, its side file last when there is one.
+#[cfg(test)]
+pub fn piece_files(dir: &Path) -> Vec<PathBuf> {
+    let files = pieces::song_files(dir, &mut LoadWarnings::default());
+    let json = files
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "json"));
+    let machine = Some(machine_path(dir)).filter(|path| path.is_file());
+    json.map(|f| dir.join(f)).chain(machine).collect()
+}
+
+/// `piece_files` decoded, for a test that compares or walks what a save wrote.
+#[cfg(test)]
+pub fn saved_values(dir: &Path) -> Vec<serde_json::Value> {
+    piece_files(dir)
+        .iter()
+        .map(|file| read_piece(file))
+        .collect()
+}
+
+/// `piece_files` as one text, for a test that looks for a key or a value anywhere in what a
+/// save wrote.
+#[cfg(test)]
+pub fn saved_text(dir: &Path) -> String {
+    let read = |path: PathBuf| std::fs::read_to_string(path).expect("a piece reads");
+    piece_files(dir).into_iter().map(read).collect()
+}
+
+/// The id of the saved track named `name`.
+#[cfg(test)]
+pub fn track_id_named(dir: &Path, name: &str) -> u64 {
+    let lanes = saved_lanes(dir);
+    lanes.iter().find(|l| l.name == name).expect(name).id
 }
 
 /// Makes the second track's folder hold the first track's pieces (so it names an id that is not
@@ -1286,31 +1355,6 @@ pub fn copy_one_track_folder_over_another(dir: &Path) -> u64 {
         std::fs::copy(from, to).expect("the piece copies");
     }
     ids[1]
-}
-
-/// `write` for a song given as its JSON tree.
-#[cfg(test)]
-pub fn write_json(dir: &Path, json: &serde_json::Value) {
-    let file = serde_json::from_value(json.clone()).expect("the edited song is still a song");
-    write(dir, &file, crate::platform::fs::Durability::Unsynced).expect("the song writes");
-}
-
-/// Writes `project` into `dir` through Save's own piece writer (the tests edit a saved project
-/// and write it back); a track or clip no longer in `project` is tombstoned. The song keeps
-/// its id.
-#[cfg(test)]
-pub fn write(
-    dir: &Path,
-    project: &ProjectFile,
-    durability: crate::platform::fs::Durability,
-) -> Result<(), String> {
-    let id = read_song(dir).map_or(1, |song| song.project_id);
-    let pieces = pieces::split(
-        serde_json::from_value(serde_json::to_value(project).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?,
-        id,
-    )?;
-    crate::app_project_io::write_song_for_tests(dir, &pieces, durability)
 }
 
 /// `<project_dir>/samples/`: where every audio file the project uses is kept.
@@ -2230,6 +2274,15 @@ mod tests {
         dir
     }
 
+    /// Writes `file` as Save would, through `pieces::split`, keeping the song's id.
+    fn write_file(dir: &Path, file: &ProjectFile) {
+        let id = read_song(dir).map_or(1, |song| song.project_id);
+        let file = serde_json::from_value(serde_json::to_value(file).unwrap()).unwrap();
+        let pieces = pieces::split(file, id).unwrap();
+        let durability = crate::platform::fs::Durability::Unsynced;
+        crate::app_project_io::write_song_for_tests(dir, &pieces, durability).unwrap();
+    }
+
     /// No "color" key means the colour comes from the name.
     #[test]
     fn an_absent_colour_reads_as_no_pick() {
@@ -2488,11 +2541,11 @@ mod tests {
             }],
         };
 
-        write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
+        write_file(&dir, &file);
         assert!(dir.join("song.json").exists());
         assert!(dir.join("samples").is_dir());
 
-        let read_back = read(&dir).unwrap();
+        let read_back = read_song(&dir).unwrap().file;
         assert_eq!(read_back.project_name, "Test Song");
         assert_eq!(read_back.time_sig_num, 3);
         assert_eq!(read_back.swing, 62.0);
@@ -2504,7 +2557,7 @@ mod tests {
             })
         );
         // A song saved before swing existed opens straight.
-        let mut json = read_json(&dir);
+        let mut json = serde_json::to_value(&read_back).unwrap();
         json.as_object_mut().unwrap().remove("swing");
         let old: ProjectFile = serde_json::from_value(json).unwrap();
         assert_eq!(old.swing, crate::swing::SWING_MIN);
@@ -2519,13 +2572,13 @@ mod tests {
         );
         // A song saved before the count-in rows and the follow mode existed
         // loads with the defaults.
-        let mut json = read_json(&dir);
+        let mut json = serde_json::to_value(&read_back).unwrap();
         let object = json.as_object_mut().unwrap();
         assert!(object.remove("count_in").is_some() && object.remove("follow").is_some());
         let old: ProjectFile = serde_json::from_value(json).unwrap();
         assert_eq!(old.count_in, CountInData::default());
         assert_eq!(old.follow, "off");
-        write(&dir, &file, crate::platform::fs::Durability::Synced).unwrap();
+        write_file(&dir, &file);
         assert_eq!(
             read_back.loop_range,
             Some(LoopRangeData {

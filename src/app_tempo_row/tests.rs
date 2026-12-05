@@ -338,8 +338,7 @@ fn a_project_without_a_row_saves_none_and_a_hidden_empty_row_is_not_saved() {
         let mut app = SlimphonicApp::for_test();
         app.tempo_row.shown = false;
         app.save_project_as(dir.to_path_buf(), None).expect("save");
-        let json: serde_json::Value = crate::project::read_json(dir.path());
-        assert!(json.get("tempo_row").is_none());
+        assert!(saved_machine(dir.path()).tempo_row.is_none());
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert!(reopened.tempo_row.instances.is_empty());
@@ -360,21 +359,25 @@ fn a_bad_file_loads_with_warnings_and_the_offending_instances_dropped() {
         on_row(&mut app, adj, 8.0);
         app.save_project_as(dir.to_path_buf(), None).expect("save");
 
-        crate::project::edit_json(dir.path(), |json| {
-            let placement = json["tempo_row"]["instances"][0]["placement"].clone();
-            // A tempo clip on a track lane, a knob clip on the row, a point far off its axis.
-            json["tracks"][0]["automation_instances"]
-                .as_array_mut()
-                .unwrap()
-                .push(serde_json::json!({"clip_id": ramp, "placement": placement}));
-            json["tempo_row"]["instances"]
+        let mut placement = serde_json::Value::Null;
+        edit_song(dir.path(), |json| {
+            placement = json["tempo_instances"][0]["placement"].clone();
+            json["tempo_instances"]
                 .as_array_mut()
                 .unwrap()
                 .push(serde_json::json!({"clip_id": knob, "placement": placement}));
-            let library = json["automation_library"].as_array_mut().unwrap();
-            let adj_json = library.iter_mut().find(|c| c["id"] == adj).unwrap();
+            let clips = json["tempo_clips"].as_array_mut().unwrap();
+            let adj_json = clips.iter_mut().find(|c| c["body"]["id"] == adj).unwrap();
             // JSON has no NaN, and a 1e999 fails the whole parse; a point off the axis is clamped.
-            adj_json["points"][0]["value"] = serde_json::json!(5000.0);
+            adj_json["body"]["points"][0]["value"] = serde_json::json!(5000.0);
+        });
+        // A tempo clip on a track lane, a knob clip on the row, a point far off its axis.
+        let lane = crate::project::track_piece(dir.path(), 0, crate::project::pieces::lane_file);
+        crate::project::edit_piece(&lane, |json: &mut serde_json::Value| {
+            json["automation_instances"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({"clip_id": ramp, "placement": placement}));
         });
 
         let mut reopened = SlimphonicApp::for_test();
@@ -417,8 +420,8 @@ fn a_tempo_clip_of_an_unknown_mode_is_dropped_and_its_placement_waits() {
         let ramp = tempo_ramp(&mut app, 100.0, 200.0, 4.0);
         on_row(&mut app, ramp, 0.0);
         app.save_project_as(dir.to_path_buf(), None).expect("save");
-        crate::project::edit_json(dir.path(), |json| {
-            json["automation_library"][0]["mode"] = serde_json::json!("swing");
+        edit_song(dir.path(), |json| {
+            json["tempo_clips"][0]["body"]["mode"] = serde_json::json!("swing");
         });
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
@@ -452,9 +455,14 @@ fn a_row_past_the_segment_limit_says_so_once_in_the_status_bar() {
     assert!(app.status.text().is_none(), "said once");
 }
 
-fn saved_json_of(app: &mut SlimphonicApp, dir: &TestDir) -> serde_json::Value {
-    app.save_project_as(dir.to_path_buf(), None).expect("save");
-    crate::project::read_json(dir.path())
+/// The side file of the song saved in `dir`.
+fn saved_machine(dir: &std::path::Path) -> crate::project::pieces::Machine {
+    crate::project::read_piece(&crate::project::machine_path(dir))
+}
+
+/// Edits the saved Song piece in place.
+fn edit_song(dir: &std::path::Path, edit: impl FnOnce(&mut serde_json::Value)) {
+    crate::project::edit_piece(&dir.join(crate::project::pieces::SONG_FILE), edit);
 }
 
 #[test]
@@ -463,7 +471,8 @@ fn an_empty_shown_row_is_saved_and_reopens_shown() {
         let dir = scratch_dir("empty_shown");
         let mut app = SlimphonicApp::for_test();
         app.tempo_row.shown = true;
-        assert!(saved_json_of(&mut app, &dir).get("tempo_row").is_some());
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        assert!(saved_machine(dir.path()).tempo_row.is_some());
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert!(reopened.tempo_row.shown);
@@ -478,9 +487,13 @@ fn a_project_file_without_shown_opens_with_the_row_hidden() {
         let ramp = tempo_ramp(&mut app, 110.0, 160.0, 8.0);
         on_row(&mut app, ramp, 0.0);
         app.tempo_row.shown = true;
-        let mut json = saved_json_of(&mut app, &dir);
-        json["tempo_row"].as_object_mut().unwrap().remove("shown");
-        crate::project::write_json(dir.path(), &json);
+        app.save_project_as(dir.to_path_buf(), None).expect("save");
+        crate::project::edit_piece(
+            &crate::project::machine_path(dir.path()),
+            |json: &mut serde_json::Value| {
+                json["tempo_row"].as_object_mut().unwrap().remove("shown");
+            },
+        );
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         assert!(!reopened.tempo_row.shown);
@@ -693,8 +706,8 @@ fn a_generated_tempo_clip_round_trips_through_the_project_file() {
         assert_eq!(reopened.played_map(), map);
 
         // A tempo generator in any other mode is still refused; its placement waits.
-        crate::project::edit_json(dir.path(), |json| {
-            json["automation_library"][0]["mode"] = serde_json::json!("absolute");
+        edit_song(dir.path(), |json| {
+            json["tempo_clips"][0]["body"]["mode"] = serde_json::json!("absolute");
         });
         let mut refused = SlimphonicApp::for_test();
         refused.open_project(dir.to_path_buf()).expect("open");

@@ -67,7 +67,7 @@ fn sample_files(dir: &Path) -> usize {
 }
 
 fn json(dir: &Path) -> String {
-    crate::project::read_text(dir)
+    crate::project::saved_text(dir)
 }
 
 #[test]

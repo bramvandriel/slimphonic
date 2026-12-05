@@ -118,7 +118,14 @@ fn placement_and_effect_slot_ids_survive_a_save_and_reopen() {
     });
 }
 
-/// `project.json` as an older Slimphonic wrote it: no `id` on placements or effect slots.
+/// The one saved track's Sound and Lane.
+fn saved_track(dir: &Path) -> (project::pieces::Sound, project::pieces::Lane) {
+    let saved = project::pieces::read_pieces(dir, &mut LoadWarnings::default()).expect("read");
+    let (mut sounds, mut lanes) = (saved.sounds, saved.lanes);
+    (sounds.remove(0), lanes.remove(0))
+}
+
+/// The song as an older Slimphonic wrote it: no `id` on placements or effect slots.
 fn strip_placement_and_slot_ids(dir: &TestDir) {
     fn strip(v: &mut serde_json::Value) {
         match v {
@@ -138,9 +145,9 @@ fn strip_placement_and_slot_ids(dir: &TestDir) {
             _ => {}
         }
     }
-    crate::project::edit_json(dir.path(), |value| {
-        strip(value);
-    });
+    for path in project::piece_files(dir.path()) {
+        project::edit_piece(&path, strip);
+    }
 }
 
 #[test]
@@ -151,9 +158,9 @@ fn a_project_saved_before_placement_and_slot_ids_loads_clean_and_gets_them_at_th
         save(&mut app, &dir);
         let before_states = state_files(dir.path());
         strip_placement_and_slot_ids(&dir);
-        let before = project::read(dir.path()).expect("read");
-        assert!(before.tracks[0].effects[0].id.is_none());
-        assert!(before.tracks[0].midi_instances[0].id.is_none());
+        let (sound, lane) = saved_track(dir.path());
+        assert!(sound.effects[0].id.is_none());
+        assert!(lane.midi_instances[0].id.is_none());
 
         let mut old = SlimphonicApp::for_test();
         open_in(&mut old, &dir);
@@ -167,10 +174,10 @@ fn a_project_saved_before_placement_and_slot_ids_loads_clean_and_gets_them_at_th
         );
 
         save(&mut old, &dir);
-        let file = project::read(dir.path()).expect("read back");
-        assert_eq!(file.tracks[0].effects[0].id, Some(slot.id));
+        let (sound, lane) = saved_track(dir.path());
+        assert_eq!(sound.effects[0].id, Some(slot.id));
         assert_eq!(
-            file.tracks[0].midi_instances[0].id,
+            lane.midi_instances[0].id,
             Some(old.tracks[0].midi_instances[0].id)
         );
         assert_eq!(

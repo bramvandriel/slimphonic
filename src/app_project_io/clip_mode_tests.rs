@@ -25,10 +25,23 @@ fn app_with_both() -> (SlimphonicApp, u64, u64) {
     (app, knob, tempo)
 }
 
-fn edited_json(dir: &TestDir, edit: impl FnOnce(&mut serde_json::Value)) {
-    crate::project::edit_json(dir.path(), |json| {
-        edit(json);
+/// Edits the body of every saved automation clip: the knob one's piece and the song's tempo ones.
+fn edited_clips(dir: &TestDir, edit: impl Fn(&mut serde_json::Value)) {
+    use crate::project::pieces::{ClipBody, SONG_FILE};
+    let knob = crate::project::clip_piece(dir.path(), |b| matches!(b, ClipBody::Automation(_)));
+    crate::project::edit_piece(&knob, |json: &mut serde_json::Value| {
+        edit(&mut json["body"])
     });
+    crate::project::edit_piece(
+        &dir.path().join(SONG_FILE),
+        |json: &mut serde_json::Value| {
+            json["tempo_clips"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .for_each(|c| edit(&mut c["body"]))
+        },
+    );
 }
 
 #[test]
@@ -37,9 +50,12 @@ fn domain_and_mode_round_trip_through_the_project_file() {
         let dir = dir("round_trip");
         let (mut app, knob, tempo) = app_with_both();
         app.save_project_as(dir.to_path_buf(), None).expect("save");
-        let json: serde_json::Value = crate::project::read_json(dir.path());
-        let lib = json["automation_library"].as_array().unwrap();
-        assert!(lib.iter().all(|c| c.get("kind").is_none()));
+        let saved = crate::project::pieces::read_pieces(dir.path(), &mut Default::default());
+        let saved = saved.unwrap();
+        let clips = saved.clips.iter().chain(&saved.song.tempo_clips);
+        assert!(clips
+            .filter(|c| matches!(c.body, crate::project::pieces::ClipBody::Automation(_)))
+            .all(|c| serde_json::to_value(&c.body).unwrap().get("kind").is_none()));
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.to_path_buf()).expect("open");
         let shape = |app: &SlimphonicApp, id| {
@@ -68,14 +84,12 @@ fn an_old_clip_without_a_mode_is_reported_once_and_dropped_its_instances_wait_an
         let (mut app, knob, tempo) = app_with_both();
         app.save_project_as(dir.to_path_buf(), None).expect("save");
         // The old shape: a `kind` string and neither `domain` nor `mode`.
-        edited_json(&dir, |json| {
-            for clip in json["automation_library"].as_array_mut().unwrap() {
-                let object = clip.as_object_mut().unwrap();
-                object.remove("domain");
-                object.remove("mode");
-                if object["id"] == tempo {
-                    object.insert("kind".into(), "adjustment".into());
-                }
+        edited_clips(&dir, |clip| {
+            let object = clip.as_object_mut().unwrap();
+            object.remove("domain");
+            object.remove("mode");
+            if object["id"] == tempo {
+                object.insert("kind".into(), "adjustment".into());
             }
         });
         let mut reopened = SlimphonicApp::for_test();
@@ -106,11 +120,9 @@ fn an_unknown_mode_string_is_reported_and_dropped() {
         let dir = dir("unknown_mode");
         let (mut app, knob, tempo) = app_with_both();
         app.save_project_as(dir.to_path_buf(), None).expect("save");
-        edited_json(&dir, |json| {
-            for clip in json["automation_library"].as_array_mut().unwrap() {
-                if clip["id"] == knob {
-                    clip["mode"] = "subtract".into();
-                }
+        edited_clips(&dir, |clip| {
+            if clip["id"] == knob {
+                clip["mode"] = "subtract".into();
             }
         });
         let mut reopened = SlimphonicApp::for_test();

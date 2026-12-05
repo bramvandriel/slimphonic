@@ -14,8 +14,7 @@ fn a_save_while_following_writes_the_projects_own_tempo() {
         let rig = TestDir::new("following");
         app.save_project_as(rig.to_path_buf(), None)
             .expect("following save");
-        let json = crate::project::read_text(&rig);
-        let saved: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(saved["tempo_bpm"], 120.0);
+        let saved = crate::project::pieces::read_pieces(&rig, &mut Default::default()).unwrap();
+        assert_eq!(saved.song.tempo_bpm, 120.0);
     });
 }

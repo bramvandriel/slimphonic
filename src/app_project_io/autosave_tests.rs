@@ -45,7 +45,7 @@ fn tick(app: &mut SlimphonicApp, secs: f64) {
 
 /// The song as it stands on disk, for "was anything written".
 fn on_disk(rig: &TestDir) -> String {
-    project::read_text(rig.path())
+    project::saved_text(rig.path())
 }
 
 /// Moves the first control of track 0 away from where it is and returns the new value.
@@ -234,7 +234,7 @@ fn a_model_write_right_after_open_keeps_the_loaded_state_paths() {
             .expect("first save");
         drop(first);
         let named = || {
-            crate::project::read_text(&rig)
+            crate::project::saved_text(&rig)
                 .matches("\"state_path\": \"")
                 .count()
         };

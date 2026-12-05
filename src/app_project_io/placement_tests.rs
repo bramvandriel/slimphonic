@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use super::{placement_from_data, PlacementAudit};
 use crate::app_samples::sample_clip_instance_tests::temp_wav;
 use crate::load_safety::LoadWarnings;
+use crate::project::pieces::{self, ClipBody};
 use crate::{midi_clip, project, InstrumentKind, SlimphonicApp};
 use test_tmp::TestDir;
 
@@ -42,34 +43,46 @@ fn saved(name: &str) -> Rig {
     rig
 }
 
-fn edit_json(rig: &Rig, edit: impl FnOnce(&mut Value)) {
-    crate::project::edit_json(rig.dir.path(), edit);
-}
-
-/// The placement of the one clip of `list` (`midi_instances`, `sample_instances`,
+/// Every placement of the lists called `list` in `json` (`midi_instances`, `sample_instances`,
 /// `automation_instances`, or a clip-bound lane's `instances`).
-fn placement<'a>(json: &'a mut Value, list: &str) -> &'a mut Value {
-    fn walk<'a>(v: &'a mut Value, list: &str, out: &mut Vec<&'a mut Value>) {
-        match v {
-            Value::Object(map) => {
-                for (key, child) in map.iter_mut() {
-                    if key == list {
-                        for item in child.as_array_mut().into_iter().flatten() {
-                            out.push(&mut item["placement"]);
-                        }
-                    } else {
-                        walk(child, list, out);
+fn placements<'a>(json: &'a mut Value, list: &str, out: &mut Vec<&'a mut Value>) {
+    match json {
+        Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if key == list {
+                    for item in child.as_array_mut().into_iter().flatten() {
+                        out.push(&mut item["placement"]);
                     }
+                } else {
+                    placements(child, list, out);
                 }
             }
-            Value::Array(items) => items.iter_mut().for_each(|c| walk(c, list, out)),
-            _ => {}
         }
+        Value::Array(items) => items.iter_mut().for_each(|c| placements(c, list, out)),
+        _ => {}
     }
-    let mut out = Vec::new();
-    walk(json, list, &mut out);
-    assert_eq!(out.len(), 1, "one clip in {list}");
-    out.pop().unwrap()
+}
+
+/// Edits the placement of the one clip of `list`, wherever its piece is.
+fn edit_placement(rig: &Rig, list: &str, edit: impl Fn(&mut Value)) {
+    let mut found = 0;
+    for file in project::piece_files(rig.dir.path()) {
+        project::edit_piece(&file, |json: &mut Value| {
+            let mut out = Vec::new();
+            placements(json, list, &mut out);
+            found += out.len();
+            out.into_iter().for_each(&edit);
+        });
+    }
+    assert_eq!(found, 1, "one clip in {list}");
+}
+
+/// Edits the body of the one saved library clip of a kind.
+fn edit_clip(rig: &Rig, is: fn(&ClipBody) -> bool, edit: impl FnOnce(&mut Value)) {
+    project::edit_piece(
+        &project::clip_piece(rig.dir.path(), is),
+        |json: &mut Value| edit(&mut json["body"]),
+    );
 }
 
 const LISTS: [&str; 4] = [
@@ -144,9 +157,7 @@ fn a_nan_or_negative_placement_is_dropped_with_a_line() {
     // And through a file, for each kind: a negative start drops that clip only.
     for kind in 0..4 {
         let rig = saved(&format!("negative_{kind}"));
-        edit_json(&rig, |json| {
-            placement(json, LISTS[kind])["start_beat"] = json!(-3.0);
-        });
+        edit_placement(&rig, LISTS[kind], |p| p["start_beat"] = json!(-3.0));
         let app = open(&rig);
         let mut want = [1, 1, 1, 1];
         want[kind] = 0;
@@ -164,9 +175,7 @@ fn a_nan_or_negative_placement_is_dropped_with_a_line() {
 #[test]
 fn a_negative_trim_is_clamped_with_a_line() {
     let rig = saved("trim");
-    edit_json(&rig, |json| {
-        placement(json, "sample_instances")["trim_start"] = json!(-2.0);
-    });
+    edit_placement(&rig, "sample_instances", |p| p["trim_start"] = json!(-2.0));
     let app = open(&rig);
     assert_eq!(instance_counts(&app), (1, 1, 1, 1), "nothing dropped");
     let message = app.status.text().unwrap().to_string();
@@ -182,17 +191,16 @@ fn a_negative_trim_is_clamped_with_a_line() {
 #[test]
 fn twenty_one_drops_report_twenty_and_one_more() {
     let rig = saved("many");
-    edit_json(&rig, |json| {
-        let tracks = json["tracks"].as_array_mut().unwrap();
-        let track = tracks
-            .iter_mut()
-            .find(|t| !t["midi_instances"].as_array().unwrap().is_empty())
-            .unwrap();
-        let one = track["midi_instances"][0].clone();
-        let mut bad = one;
-        bad["placement"]["start_beat"] = json!(-1.0);
-        track["midi_instances"] = Value::Array(vec![bad; 21]);
-    });
+    for lane in project::saved_lanes(rig.dir.path()) {
+        let file = rig.dir.path().join(pieces::lane_file(lane.id));
+        project::edit_piece(&file, |track: &mut Value| {
+            if !track["midi_instances"].as_array().unwrap().is_empty() {
+                let mut bad = track["midi_instances"][0].clone();
+                bad["placement"]["start_beat"] = json!(-1.0);
+                track["midi_instances"] = Value::Array(vec![bad; 21]);
+            }
+        });
+    }
     let app = open(&rig);
     let message = app.status.text().unwrap().to_string();
     assert_eq!(message.matches("clip dropped").count(), 20, "{message}");
@@ -207,9 +215,7 @@ fn twenty_one_drops_report_twenty_and_one_more() {
 fn a_dropped_clip_does_not_mark_the_project_unsaved() {
     crate::settings::with_temp_config_home(|| {
         let rig = saved("unsaved");
-        edit_json(&rig, |json| {
-            placement(json, "midi_instances")["start_beat"] = json!(-1.0);
-        });
+        edit_placement(&rig, "midi_instances", |p| p["start_beat"] = json!(-1.0));
         let app = open(&rig);
         assert_eq!(instance_counts(&app).0, 0);
         assert!(!app.differs_from_saved());
@@ -220,10 +226,16 @@ fn a_dropped_clip_does_not_mark_the_project_unsaved() {
 #[test]
 fn a_library_entry_with_an_absurd_length_is_clamped_and_its_clips_dropped() {
     let rig = saved("library");
-    edit_json(&rig, |json| {
-        json["sample_library"][0]["natural_length_secs"] = json!(9.0e8);
-        json["automation_library"][0]["length_beats"] = json!(-5.0);
-    });
+    edit_clip(
+        &rig,
+        |b| matches!(b, ClipBody::Sample(_)),
+        |clip| clip["natural_length_secs"] = json!(9.0e8),
+    );
+    edit_clip(
+        &rig,
+        |b| matches!(b, ClipBody::Automation(_)),
+        |clip| clip["length_beats"] = json!(-5.0),
+    );
     let app = open(&rig);
     let message = app.status.text().unwrap().to_string();
     assert!(message.contains("clamped"), "{message}");

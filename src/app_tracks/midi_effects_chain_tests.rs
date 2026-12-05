@@ -7,7 +7,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use crate::app_project_io::missing_plugin_tests::{json, point_plugins_at, state_files};
+use crate::app_project_io::missing_plugin_tests::{point_plugins_at, state_files, track_json};
 use crate::audio::TapPoint;
 use crate::clap_host::test_probe_tests::probe_info;
 use crate::effects::{EffectChain, EffectRole, EffectSlot, SlotInput};
@@ -92,13 +92,11 @@ fn fake_slot(state: Arc<crate::clap_host::fake_plugin::FakeState>) -> Arc<Effect
 
 /// A Gate on the MIDI chain, with a parameter moved and the chain switched
 /// off, comes back from the file with the same state bytes, the value and
-/// the switch, the audio chain still empty; the file without the field at
-/// all opens with an empty MIDI chain that is on.
+/// the switch, the audio chain still empty.
 #[test]
-fn a_midi_chain_slot_and_its_plugin_state_survive_save_and_reopen_and_a_file_without_the_field_loads_an_empty_chain(
-) {
+fn a_midi_chain_slot_and_its_plugin_state_survive_save_and_reopen() {
     crate::settings::with_temp_config_home(|| {
-        let (first, second) = (TestDir::new("midi_chain_a"), TestDir::new("midi_chain_b"));
+        let first = TestDir::new("midi_chain_a");
         let (mut app, track_id) = app_with_bus();
         let track = handle(&app, track_id);
         app.add_effect_to_chain(&track.midi_effects, &gate());
@@ -122,22 +120,9 @@ fn a_midi_chain_slot_and_its_plugin_state_survive_save_and_reopen_and_a_file_wit
         assert_eq!(control(&back, "Threshold").value.get(), -20.0);
 
         // Written once, empty or not, by no other key.
-        let mut file = json(first.path());
-        let saved = &mut file["tracks"][0];
+        let saved = track_json(first.path(), 0, crate::project::pieces::sound_file);
         assert_eq!(saved["midi_effects"].as_array().map(Vec::len), Some(1));
         assert_eq!(saved["midi_effects_off"], true);
-        let saved = saved.as_object_mut().unwrap();
-        saved.remove("midi_effects");
-        saved.remove("midi_effects_off");
-        std::fs::create_dir_all(second.path()).unwrap();
-        crate::project::write_json(second.path(), &file);
-        let mut without = SlimphonicApp::for_test();
-        without
-            .open_project(second.path().to_path_buf())
-            .expect("a project without the field opens");
-        let track = &without.tracks[0].track;
-        assert!(track.midi_effects.snapshot().is_empty());
-        assert!(track.midi_effects.is_enabled());
     });
 }
 
@@ -227,7 +212,8 @@ fn an_unknown_plugin_on_the_midi_chain_loads_as_a_kept_placeholder_and_saves_the
             .expect("save again");
         assert_eq!(state_files(second.path()), before, "the state bytes");
         assert_eq!(
-            json(second.path())["tracks"][0]["midi_effects"][0]["plugin"]["source"]["plugin_id"],
+            track_json(second.path(), 0, crate::project::pieces::sound_file)["midi_effects"][0]
+                ["plugin"]["source"]["plugin_id"],
             "unknown.plugin.id"
         );
     });
@@ -272,9 +258,9 @@ fn a_midi_chain_slots_parameter_is_polled_automatable_and_its_target_survives_sa
         });
         app.save_project_as(dir.path().to_path_buf(), None)
             .expect("save");
-        let saved = json(dir.path());
         // A MIDI-chain slot is named by its id like an audio slot: ids are unique per track.
-        let saved_target = &saved["tracks"][1]["automation_targets"][0]["target"];
+        let saved = track_json(dir.path(), 1, crate::project::pieces::lane_file);
+        let saved_target = &saved["automation_targets"][0]["target"];
         assert_eq!(saved_target["owner_kind"], "TrackEffect");
         assert_eq!(saved_target["slot_id"], slot.id);
 

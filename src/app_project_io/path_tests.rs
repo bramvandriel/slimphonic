@@ -2,18 +2,21 @@
 //! refused everywhere, an absolute path only where a save writes one (a sample).
 
 use serde_json::{json, Value};
+use std::path::Path;
 use test_tmp::TestDir;
 
+use crate::project::pieces::{self, ClipBody};
+use crate::project::{self, edit_piece};
 use crate::{InstrumentKind, SlimphonicApp};
 
-/// A saved project (a Sampler track with a MIDI clip) whose JSON `edit` changed, opened.
-fn opened_with(name: &str, edit: impl FnOnce(&mut Value)) -> (TestDir, SlimphonicApp) {
+/// A saved project (a Sampler track with a MIDI clip) whose pieces `edit` changed, opened.
+fn opened_with(name: &str, edit: impl FnOnce(&Path)) -> (TestDir, SlimphonicApp) {
     let dir = TestDir::new(&format!("slimphonic_paths_{name}"));
     let mut app = SlimphonicApp::for_test();
     let idx = app.add_track(InstrumentKind::Sampler);
     app.add_midi_clip_at(idx, 0.0);
     app.save_project_as(dir.to_path_buf(), None).expect("save");
-    crate::project::edit_json(dir.path(), edit);
+    edit(dir.path());
     let mut reopened = SlimphonicApp::for_test();
     reopened.open_project(dir.to_path_buf()).expect("opens");
     assert_eq!(reopened.tracks.len(), 1, "the rest of the project opens");
@@ -30,10 +33,21 @@ fn assert_one_refusal(status: &str, bad: &str) {
     assert!(!status.contains("; "), "more than one line: {status}");
 }
 
-fn add_library_sample(json: &mut Value, path: &str) {
-    json["sample_library"] = json!([
-        { "id": 99, "name": "Kick", "path": path, "natural_length_secs": 1.0 }
-    ]);
+/// Edits the first track's Sound or Lane (`pieces::sound_file`, `pieces::lane_file`).
+fn edit_track(dir: &Path, file: fn(u64) -> String, edit: impl FnOnce(&mut Value)) {
+    edit_piece(&project::track_piece(dir, 0, file), edit);
+}
+
+/// Puts a sample clip with `path` into the song's library.
+fn add_library_sample(dir: &Path, path: &str) {
+    let clip = json!({ "order": "zz", "body": {
+        "clip_kind": "Sample", "id": 99, "name": "Kick", "path": path, "natural_length_secs": 1.0
+    }});
+    std::fs::write(
+        dir.join(pieces::clip_file(99)),
+        pieces::encode(&clip, Default::default()).unwrap(),
+    )
+    .unwrap();
 }
 
 const REFUSED: &str = "leaves the project folder";
@@ -41,8 +55,10 @@ const REFUSED: &str = "leaves the project folder";
 #[test]
 fn a_state_path_that_leaves_the_project_is_refused_with_one_line() {
     for (name, bad) in [("state_up", "../../x.clapstate"), ("state_abs", "/etc/x")] {
-        let (_dir, app) = opened_with(name, |j| {
-            j["tracks"][0]["instrument"]["plugin"]["state_path"] = json!(bad)
+        let (_dir, app) = opened_with(name, |dir| {
+            edit_track(dir, pieces::sound_file, |j| {
+                j["instrument"]["plugin"]["state_path"] = json!(bad)
+            })
         });
         assert_one_refusal(&status(&app), bad);
     }
@@ -52,9 +68,10 @@ fn a_state_path_that_leaves_the_project_is_refused_with_one_line() {
 fn a_midi_file_that_leaves_the_project_is_refused_with_one_line() {
     for (name, bad) in [("mid_up", "../x.mid"), ("mid_abs", "/etc/x.mid")] {
         // Without its placement, which would add its own "wait for their clip" line.
-        let (_dir, app) = opened_with(name, |j| {
-            j["midi_library"][0]["midi_file"] = json!(bad);
-            j["tracks"][0]["midi_instances"] = json!([]);
+        let (_dir, app) = opened_with(name, |dir| {
+            let clip = project::clip_piece(dir, |b| matches!(b, ClipBody::Midi(_)));
+            edit_piece(&clip, |j: &mut Value| j["body"]["midi_file"] = json!(bad));
+            edit_track(dir, pieces::lane_file, |j| j["midi_instances"] = json!([]));
         });
         assert_one_refusal(&status(&app), bad);
         assert!(app.midi_library.is_empty(), "the clip is dropped");
@@ -63,15 +80,17 @@ fn a_midi_file_that_leaves_the_project_is_refused_with_one_line() {
 
 #[test]
 fn a_sample_path_with_dotdot_is_refused_in_the_library_and_on_an_instrument() {
-    let (_dir, app) = opened_with("sample_up", |j| {
-        add_library_sample(j, "../../x.wav");
-        j["tracks"][0]["sample_instances"] = json!([{
-            "id": 5, "sample_id": 99,
-            "placement": { "start_beat": 0.0, "trim_start": 0.0, "length": 1.0 },
-            "fade_in": { "manual_secs": null, "curve": null },
-            "fade_out": { "manual_secs": null, "curve": null },
-            "gain_db": 0.0
-        }]);
+    let (_dir, app) = opened_with("sample_up", |dir| {
+        add_library_sample(dir, "../../x.wav");
+        edit_track(dir, pieces::lane_file, |j| {
+            j["sample_instances"] = json!([{
+                "id": 5, "sample_id": 99,
+                "placement": { "start_beat": 0.0, "trim_start": 0.0, "length": 1.0 },
+                "fade_in": { "manual_secs": null, "curve": null },
+                "fade_out": { "manual_secs": null, "curve": null },
+                "gain_db": 0.0
+            }])
+        });
     });
     // The refusal, then the one summary line for the placement that now waits.
     let text = status(&app);
@@ -85,22 +104,26 @@ fn a_sample_path_with_dotdot_is_refused_in_the_library_and_on_an_instrument() {
         "{text}"
     );
     assert!(app.sample_library.is_empty() && app.tracks[0].sample_instances.len() == 1);
-    let (_dir, app) = opened_with("inst_up", |j| {
-        j["tracks"][0]["instrument"]["sample_path"] = json!("../x.wav")
+    let (_dir, app) = opened_with("inst_up", |dir| {
+        edit_track(dir, pieces::sound_file, |j| {
+            j["instrument"]["sample_path"] = json!("../x.wav")
+        })
     });
     assert_one_refusal(&status(&app), "../x.wav");
 }
 
 #[test]
 fn an_absolute_sample_path_and_a_subfolder_path_still_load() {
-    let (_dir, app) = opened_with("sample_ok", |j| {
-        add_library_sample(j, "/somewhere/else/kick.wav");
-        j["tracks"][0]["instrument"]["sample_path"] = json!("/somewhere/else/kick.wav");
+    let (_dir, app) = opened_with("sample_ok", |dir| {
+        add_library_sample(dir, "/somewhere/else/kick.wav");
+        edit_track(dir, pieces::sound_file, |j| {
+            j["instrument"]["sample_path"] = json!("/somewhere/else/kick.wav")
+        });
     });
     assert!(!status(&app).contains(REFUSED), "{}", status(&app));
     assert_eq!(app.sample_library.len(), 1);
-    let (_dir, app) = opened_with("sample_sub", |j| {
-        add_library_sample(j, "samples/sub/kick.wav")
+    let (_dir, app) = opened_with("sample_sub", |dir| {
+        add_library_sample(dir, "samples/sub/kick.wav")
     });
     assert!(!status(&app).contains(REFUSED), "{}", status(&app));
     assert_eq!(app.sample_library.len(), 1);
@@ -109,14 +132,16 @@ fn an_absolute_sample_path_and_a_subfolder_path_still_load() {
 #[test]
 fn a_refused_path_is_not_written_back_and_the_next_open_is_clean() {
     use crate::app_state::SaveTier;
-    let (dir, mut app) = opened_with("write_back", |j| {
-        add_library_sample(j, "../../x.wav");
-        j["tracks"][0]["instrument"]["sample_path"] = json!("../y.wav");
-        j["tracks"][0]["instrument"]["plugin"]["state_path"] = json!("../z.clapstate");
+    let (dir, mut app) = opened_with("write_back", |dir| {
+        add_library_sample(dir, "../../x.wav");
+        edit_track(dir, pieces::sound_file, |j| {
+            j["instrument"]["sample_path"] = json!("../y.wav");
+            j["instrument"]["plugin"]["state_path"] = json!("../z.clapstate");
+        });
     });
     for tier in [SaveTier::Model, SaveTier::Manual] {
         app.save_project(tier).expect("save");
-        let text = crate::project::read_text(dir.path());
+        let text = crate::project::saved_text(dir.path());
         // The refused library clip's own piece is left as it was (it is not the session's).
         assert!(text.contains("x.wav"), "{tier:?} kept the refused clip");
         for bad in ["y.wav", "z.clapstate", "\"path\": \"\""] {

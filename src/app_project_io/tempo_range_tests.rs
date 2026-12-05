@@ -36,7 +36,8 @@ fn a_project_file_with_a_tempo_of_1000_opens_at_300() {
         let dir = TestDir::new("slimphonic_tempo_range");
         let mut app = SlimphonicApp::for_test();
         app.save_project_as(dir.to_path_buf(), None).expect("save");
-        crate::project::edit_json(dir.path(), |json| {
+        let song = dir.path().join(crate::project::pieces::SONG_FILE);
+        crate::project::edit_piece(&song, |json: &mut serde_json::Value| {
             json["tempo_bpm"] = serde_json::json!(1000.0);
         });
         let mut reopened = SlimphonicApp::for_test();

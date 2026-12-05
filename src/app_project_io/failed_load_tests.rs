@@ -118,19 +118,19 @@ fn a_model_autosave_after_an_instrument_swap_does_not_reuse_the_old_state_file()
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("swap");
         let mut app = saved_synth(rig.0.path());
-        let old = project::read(rig.0.path()).unwrap().tracks[0]
-            .instrument
-            .state_path()
-            .map(str::to_string)
-            .expect("the synth's state was written");
+        let state_path = |dir: &std::path::Path| {
+            let sound = project::track_piece(dir, 0, project::pieces::sound_file);
+            project::read_piece::<project::pieces::Sound>(&sound)
+                .instrument
+                .state_path()
+                .map(str::to_string)
+        };
+        let old = state_path(rig.0.path()).expect("the synth's state was written");
         let sampler = InstrumentKind::Sampler.bundled_source();
         app.load_instrument_onto_track(0, &sampler, "Sampler", &[], None, None)
             .expect("the swap loads");
         app.save_project(SaveTier::Model).expect("model write");
-        let after = project::read(rig.0.path()).unwrap().tracks[0]
-            .instrument
-            .state_path()
-            .map(str::to_string);
+        let after = state_path(rig.0.path());
         assert_ne!(after.as_deref(), Some(old.as_str()));
     });
 }

@@ -11,6 +11,7 @@ use test_tmp::TestDir;
 
 use crate::clap_host::test_probe_tests::probe_info;
 use crate::parameters::{ParameterId, ParameterOwner};
+use crate::project::pieces;
 use crate::{AnyPluginInfo, InstrumentKind, InstrumentSlot, SlimphonicApp};
 
 fn probe() -> AnyPluginInfo {
@@ -74,9 +75,9 @@ pub(crate) fn point_plugins_at(dir: &Path, id: &str, path: Option<&str>) {
             _ => {}
         }
     }
-    crate::project::edit_json(dir, |json| {
-        walk(json, id, path);
-    });
+    for file in crate::project::piece_files(dir) {
+        crate::project::edit_piece(&file, |json: &mut serde_json::Value| walk(json, id, path));
+    }
 }
 
 /// The saved states of the song, each by its path in the song (the same bytes make the same
@@ -93,8 +94,37 @@ pub(crate) fn state_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-pub(crate) fn json(dir: &Path) -> serde_json::Value {
-    crate::project::read_json(dir)
+/// The saved Sound (`pieces::sound_file`) or Lane (`pieces::lane_file`) of the track at
+/// `index`, as JSON.
+pub(crate) fn track_json(dir: &Path, index: usize, file: fn(u64) -> String) -> serde_json::Value {
+    crate::project::read_piece(&crate::project::track_piece(dir, index, file))
+}
+
+/// The side file's saved controller links.
+fn links_json(dir: &Path) -> serde_json::Value {
+    let machine: serde_json::Value = crate::project::read_piece(&crate::project::machine_path(dir));
+    machine["links"].clone()
+}
+
+/// Every `params` value in the pieces of the song.
+fn saved_params(dir: &Path) -> Vec<serde_json::Value> {
+    fn walk(v: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
+        match v {
+            serde_json::Value::Object(m) => {
+                if let Some(p) = m.get("params") {
+                    out.push(p.clone());
+                }
+                m.values().for_each(|v| walk(v, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    crate::project::saved_values(dir)
+        .iter()
+        .for_each(|piece| walk(piece, &mut out));
+    out
 }
 
 /// Saves `project_with_plugins` to `first`, makes its plugins unknown there
@@ -123,7 +153,7 @@ fn a_project_with_an_unknown_clap_id_loads_with_the_slot_kept_and_saves_the_same
         let before = state_files(first.path());
         // The two effects share one state, so one file.
         assert_eq!(before.len(), 2, "the plugins keep a state");
-        let params_before = json(first.path());
+        let params_before = saved_params(first.path());
         point_plugins_at(first.path(), "unknown.plugin.id", None);
 
         let mut reopened = SlimphonicApp::for_test();
@@ -156,27 +186,11 @@ fn a_project_with_an_unknown_clap_id_loads_with_the_slot_kept_and_saves_the_same
         assert_eq!(state_files(second.path()), before, "the state bytes");
         // Parameters and identity too (only the plugin id was edited, so
         // compare the params arrays).
-        let params = |j: &serde_json::Value| -> Vec<serde_json::Value> {
-            let mut out = Vec::new();
-            fn walk(v: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
-                match v {
-                    serde_json::Value::Object(m) => {
-                        if let Some(p) = m.get("params") {
-                            out.push(p.clone());
-                        }
-                        m.values().for_each(|v| walk(v, out));
-                    }
-                    serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
-                    _ => {}
-                }
-            }
-            walk(j, &mut out);
-            out
-        };
-        assert_eq!(params(&json(second.path())), params(&params_before));
-        assert!(!params(&params_before).is_empty());
+        assert_eq!(saved_params(second.path()), params_before);
+        assert!(!params_before.is_empty());
         assert_eq!(
-            json(second.path())["tracks"][1]["effects"][0]["plugin"]["source"]["plugin_id"],
+            track_json(second.path(), 1, pieces::sound_file)["effects"][0]["plugin"]["source"]
+                ["plugin_id"],
             "unknown.plugin.id"
         );
     });
@@ -222,7 +236,8 @@ fn the_sample_path_of_a_missing_instrument_round_trips() {
         app.save_project_as(first.path().to_path_buf(), None)
             .expect("save");
         let _ = std::fs::remove_file(&wav);
-        let saved = json(first.path())["tracks"][0]["instrument"]["sample_path"].clone();
+        let saved =
+            track_json(first.path(), 0, pieces::sound_file)["instrument"]["sample_path"].clone();
         assert!(saved.is_string(), "the Sampler saved a sample: {saved}");
         point_plugins_at(first.path(), "unknown.plugin.id", None);
 
@@ -237,7 +252,8 @@ fn the_sample_path_of_a_missing_instrument_round_trips() {
         reopened
             .save_project_as(second.path().to_path_buf(), None)
             .expect("save again");
-        let again = json(second.path())["tracks"][0]["instrument"]["sample_path"].clone();
+        let again =
+            track_json(second.path(), 0, pieces::sound_file)["instrument"]["sample_path"].clone();
         assert_eq!(again, saved);
         assert!(second.path().join(again.as_str().unwrap()).is_file());
     });
@@ -284,10 +300,10 @@ fn targets_an_undo_restores_onto_a_missing_plugin_are_still_saved() {
         app.save_project_as(third.path().to_path_buf(), None)
             .unwrap();
         assert_eq!(
-            json(third.path())["tracks"][2]["automation_targets"],
-            json(first.path())["tracks"][2]["automation_targets"]
+            track_json(third.path(), 2, pieces::lane_file)["automation_targets"],
+            track_json(first.path(), 2, pieces::lane_file)["automation_targets"]
         );
-        assert_eq!(json(third.path())["links"], json(first.path())["links"]);
+        assert_eq!(links_json(third.path()), links_json(first.path()));
     });
 }
 
@@ -310,10 +326,9 @@ fn automation_and_links_on_a_missing_plugin_survive_load_and_write_nothing() {
         assert!(!reopened.links[0].active);
         // Saved back as it was.
         let targets_of = |dir: &Path| {
-            let j = json(dir);
             (
-                j["tracks"][2]["automation_targets"].clone(),
-                j["links"].clone(),
+                track_json(dir, 2, pieces::lane_file)["automation_targets"].clone(),
+                links_json(dir),
             )
         };
         let (first_targets, first_links) = targets_of(first.path());

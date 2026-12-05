@@ -2323,9 +2323,12 @@ mod tests {
     }
 
     fn edit_project(dir: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
-        crate::project::edit_json(dir, |json| {
-            edit(&mut json["tracks"][0]["frozen"]);
-        });
+        crate::project::edit_piece(
+            &crate::project::machine_path(dir),
+            |json: &mut serde_json::Value| {
+                edit(&mut json["tracks"][0]["frozen"]);
+            },
+        );
     }
 
     #[test]
@@ -2645,13 +2648,14 @@ mod tests {
             let mut r = rig();
             r.freeze(TapPoint::Dry);
             r.app.save_project_as(dir.clone(), None).unwrap();
-            crate::project::edit_json(&dir, |json| {
-                for track in json["tracks"].as_array_mut().unwrap() {
-                    for instance in track["midi_instances"].as_array_mut().unwrap() {
+            for lane in crate::project::saved_lanes(&dir) {
+                let path = dir.join(crate::project::pieces::lane_file(lane.id));
+                crate::project::edit_piece(&path, |json: &mut serde_json::Value| {
+                    for instance in json["midi_instances"].as_array_mut().unwrap() {
                         instance["placement"]["start_beat"] = serde_json::json!(-1.0);
                     }
-                }
-            });
+                });
+            }
             let mut app = SlimphonicApp::for_test();
             app.open_project(dir.clone()).unwrap();
             let track = app

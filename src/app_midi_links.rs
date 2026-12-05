@@ -927,10 +927,13 @@ mod tests {
             assert_eq!(reopened.links[0].target, volume_of(&reopened, 0));
 
             // A hand-edited file: one target gone, one mode unknown.
-            crate::project::edit_json(&dir, |json| {
-                json["links"][0]["target"]["target"]["track_id"] = 987_654.into();
-                json["links"][1]["mode"] = "sideways".into();
-            });
+            crate::project::edit_piece(
+                &crate::project::machine_path(&dir),
+                |json: &mut serde_json::Value| {
+                    json["links"][0]["target"]["target"]["track_id"] = 987_654.into();
+                    json["links"][1]["mode"] = "sideways".into();
+                },
+            );
             let mut damaged = app_with_ports(&[PAD_PORT]);
             damaged.open_project(dir.clone()).expect("open");
             assert_eq!(damaged.links.len(), 1, "the unresolved one waits");

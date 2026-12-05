@@ -292,6 +292,21 @@ fn recorded_input(rig: &test_tmp::TestDir) -> (SlimphonicApp, [u64; 2]) {
     (app, ids)
 }
 
+/// Every saved track that takes its input from a track now takes it from track 9999.
+fn point_inputs_at_a_missing_track(rig: &test_tmp::TestDir) {
+    for lane in project::saved_lanes(rig.path()) {
+        let sound = rig.path().join(project::pieces::sound_file(lane.id));
+        project::edit_piece(&sound, |track: &mut project::pieces::Sound| {
+            if let project::AudioInputData::Track {
+                source_track_id, ..
+            } = &mut track.audio_input
+            {
+                *source_track_id = 9999;
+            }
+        });
+    }
+}
+
 fn input_of(app: &SlimphonicApp, id: u64) -> (Option<u64>, bool) {
     let track = app.tracks.iter().find(|t| t.id == id).unwrap();
     let source = track.audio_input.as_ref().and_then(|b| b.source_track_id());
@@ -303,13 +318,7 @@ fn a_recording_input_from_a_missing_track_survives_open_and_save_untouched() {
     crate::settings::with_temp_config_home(|| {
         let rig = test_tmp::TestDir::new("input_missing_kept");
         let (_, ids) = recorded_input(&rig);
-        crate::project::edit_json(&rig, |json| {
-            for track in json["tracks"].as_array_mut().unwrap() {
-                if track["audio_input"]["kind"] == "Track" {
-                    track["audio_input"]["source_track_id"] = 9999.into();
-                }
-            }
-        });
+        point_inputs_at_a_missing_track(&rig);
         let mut opened = open(&rig);
         assert_eq!(
             input_of(&opened, ids[1]),
@@ -362,13 +371,7 @@ fn the_load_summary_counts_them() {
         app.tracks[hardware].returns_from = Some(998);
         app.save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        crate::project::edit_json(&rig, |json| {
-            for track in json["tracks"].as_array_mut().unwrap() {
-                if track["audio_input"]["kind"] == "Track" {
-                    track["audio_input"]["source_track_id"] = 9999.into();
-                }
-            }
-        });
+        point_inputs_at_a_missing_track(&rig);
         let message = open(&rig).status.text().unwrap_or_default().to_string();
         assert!(
             message
@@ -681,8 +684,9 @@ fn a_tempo_row_placement_of_a_missing_clip_is_kept() {
         (entry.domain, entry.mode) = (domain, mode);
         assert!(app.place_automation_instance(&crate::lane_owner::LaneOwner::TempoRow, clip, 0.0));
         app.save_project_as(rig.to_path_buf(), None).expect("save");
-        project::edit_json(&rig, |json| {
-            json["automation_library"] = serde_json::json!([])
+        let song = rig.path().join(project::pieces::SONG_FILE);
+        project::edit_piece(&song, |json: &mut serde_json::Value| {
+            json["tempo_clips"] = serde_json::json!([])
         });
 
         let mut reopened = open(&rig);
@@ -690,8 +694,8 @@ fn a_tempo_row_placement_of_a_missing_clip_is_kept() {
         reopened
             .save_project(crate::app_state::SaveTier::Manual)
             .expect("save");
-        let saved = project::read_json(&rig);
-        assert_eq!(saved["tempo_row"]["instances"].as_array().unwrap().len(), 1);
+        let saved = project::pieces::read_pieces(rig.path(), &mut Default::default()).unwrap();
+        assert_eq!(saved.song.tempo_instances.len(), 1);
     });
 }
 

@@ -179,7 +179,7 @@ fn reconnect_restores_claims() {
     });
 }
 
-fn saved_project_with_claim(name: &str) -> (std::path::PathBuf, crate::project::ProjectFile) {
+fn saved_project_with_claim(name: &str) -> std::path::PathBuf {
     let mut app = app_with_ports(&[PAD_PORT]);
     let a = instrument(&mut app, "A");
     claim(&mut app, a, "Pad:Pad MIDI 1", true);
@@ -189,14 +189,13 @@ fn saved_project_with_claim(name: &str) -> (std::path::PathBuf, crate::project::
     app.save.home = crate::app_state::ProjectHome::Saved(dir.clone());
     app.save_project(crate::app_state::SaveTier::Manual)
         .expect("save");
-    let file = crate::project::read(&dir).expect("read back");
-    (dir, file)
+    dir
 }
 
 #[test]
 fn project_with_claim_loads_without_the_device() {
     crate::settings::with_temp_config_home(|| {
-        let (dir, _) = saved_project_with_claim("absent");
+        let dir = saved_project_with_claim("absent");
         let mut other = SlimphonicApp::for_test();
         other.open_project(dir.clone()).expect("opens");
         let track = other.tracks.iter().find(|t| t.name == "A").unwrap();
@@ -216,18 +215,21 @@ fn project_with_claim_loads_without_the_device() {
 #[test]
 fn a_saved_keys_or_pads_claim_loads_as_the_whole_device() {
     crate::settings::with_temp_config_home(|| {
-        let (dir, _) = saved_project_with_claim("old_half");
-        crate::project::edit_json(&dir, |json| {
-            for track in json["tracks"].as_array_mut().unwrap() {
-                if let Some(claims) = track["midi_claims"].as_array_mut() {
-                    for claim in claims.iter_mut() {
-                        claim["half"] = "keys".into();
+        let dir = saved_project_with_claim("old_half");
+        crate::project::edit_piece(
+            &crate::project::machine_path(&dir),
+            |json: &mut serde_json::Value| {
+                for track in json["tracks"].as_array_mut().unwrap() {
+                    if let Some(claims) = track["midi_claims"].as_array_mut() {
+                        for claim in claims.iter_mut() {
+                            claim["half"] = "keys".into();
+                        }
+                        let again = claims.clone();
+                        claims.extend(again);
                     }
-                    let again = claims.clone();
-                    claims.extend(again);
                 }
-            }
-        });
+            },
+        );
         let mut other = SlimphonicApp::for_test();
         other.open_project(dir.clone()).expect("opens");
         let track = other.tracks.iter().find(|t| t.name == "A").unwrap();

@@ -338,7 +338,7 @@ mod gui_scale {
 
             let dir = tempfile_dir();
             app.save_project_as(dir.clone(), None).unwrap();
-            let project = crate::project::read_text(&dir);
+            let project = crate::project::saved_text(&dir);
             assert!(
                 !project.contains("gui_scale"),
                 "an app setting, not the project's"
@@ -389,7 +389,7 @@ mod gui_scale {
             );
             let dir = tempfile_dir();
             app.save_project_as(dir.clone(), None).unwrap();
-            let project = crate::project::read_text(&dir);
+            let project = crate::project::saved_text(&dir);
             assert!(
                 !project.contains("keys_to"),
                 "an app setting, not the project's"

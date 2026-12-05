@@ -249,7 +249,7 @@ fn a_failed_pack_keeps_the_old_package_and_the_song_changed() {
         );
         assert!(app.differs_from_saved(), "the song is still changed");
         assert_eq!(
-            crate::project::read(&working).unwrap().tracks.len(),
+            crate::project::saved_lanes(&working).len(),
             app.tracks.len(),
             "the working folder is saved"
         );

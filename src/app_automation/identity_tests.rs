@@ -3,7 +3,8 @@
 //! loses it instead of re-pointing it.
 
 use super::*;
-use crate::app_project_io::missing_plugin_tests::json;
+use crate::app_project_io::missing_plugin_tests::track_json;
+use crate::project::{self, pieces};
 use test_tmp::TestDir;
 
 use crate::midi_links::ControllerLink;
@@ -132,9 +133,14 @@ fn reopen(scratch: &TestDir) -> SlimphonicApp {
     app
 }
 
-/// Edits the saved song in place.
-fn edit_json(scratch: &TestDir, edit: impl FnOnce(&mut serde_json::Value)) {
-    crate::project::edit_json(scratch.path(), edit);
+/// Edits the saved Sound (or Lane) of the track at `index` in place.
+fn edit_track(
+    scratch: &TestDir,
+    index: usize,
+    file: fn(u64) -> String,
+    edit: impl FnOnce(&mut serde_json::Value),
+) {
+    project::edit_piece(&project::track_piece(scratch.path(), index, file), edit);
 }
 
 fn status(app: &SlimphonicApp) -> String {
@@ -234,9 +240,12 @@ fn a_saved_instrument_target_whose_plugin_changed_waits_and_never_drives_the_new
         r.save(&scratch);
         let (sampler, synth) = (r.sampler, r.synth);
         // The file now says the Sampler's track holds the Triadic Synth.
-        edit_json(&scratch, |j| {
-            let source = j["tracks"][synth]["instrument"]["plugin"]["source"].clone();
-            let plugin = &mut j["tracks"][sampler]["instrument"]["plugin"];
+        let mut source = serde_json::Value::Null;
+        edit_track(&scratch, synth, pieces::sound_file, |j| {
+            source = j["instrument"]["plugin"]["source"].clone();
+        });
+        edit_track(&scratch, sampler, pieces::sound_file, |j| {
+            let plugin = &mut j["instrument"]["plugin"];
             plugin["source"] = source;
             plugin["state_path"] = serde_json::Value::Null;
             plugin["params"] = serde_json::json!([]);
@@ -248,11 +257,10 @@ fn a_saved_instrument_target_whose_plugin_changed_waits_and_never_drives_the_new
         let again = TestDir::new("a3_instrument_again");
         app.save_project_as(again.path().to_path_buf(), None)
             .unwrap();
-        let (first, second) = (json(scratch.path()), json(again.path()));
-        assert_eq!(
-            second["tracks"][auto]["automation_targets"],
-            first["tracks"][auto]["automation_targets"]
-        );
+        let targets = |dir: &TestDir| {
+            track_json(dir.path(), auto, pieces::lane_file)["automation_targets"].clone()
+        };
+        assert_eq!(targets(&again), targets(&scratch));
     });
 }
 
@@ -409,8 +417,8 @@ fn a_saved_target_whose_parameter_id_is_gone_waits_and_the_rest_stay() {
         let scratch = TestDir::new("a3_gone");
         r.save(&scratch);
         let auto = r.auto;
-        edit_json(&scratch, |j| {
-            j["tracks"][auto]["automation_targets"][0]["target"]["parameter"] = 987_654.into();
+        edit_track(&scratch, auto, pieces::lane_file, |j| {
+            j["automation_targets"][0]["target"]["parameter"] = 987_654.into();
         });
         let app = reopen(&scratch);
         let auto = lane_of(&app);
@@ -436,12 +444,16 @@ fn strip_controls_are_saved_by_name_and_survive_a_track_reorder() {
 
         let scratch = TestDir::new("a3_strip");
         r.save(&scratch);
-        let saved = json(scratch.path());
-        let mut names: Vec<String> = saved["tracks"]
-            .as_array()
-            .unwrap()
+        let saved = project::saved_lanes(scratch.path());
+        let mut names: Vec<String> = saved
             .iter()
-            .flat_map(|t| t["automation_targets"].as_array().unwrap().clone())
+            .flat_map(|l| {
+                serde_json::to_value(&l.automation_targets)
+                    .unwrap()
+                    .as_array()
+                    .unwrap()
+                    .clone()
+            })
             .map(|t| t["target"]["control"].as_str().unwrap().to_string())
             .collect();
         names.sort();
@@ -477,8 +489,8 @@ fn a_controller_link_follows_its_parameter_and_waits_when_its_plugin_is_replaced
         let scratch = TestDir::new("a3_link");
         r.save(&scratch);
         let bus = r.bus;
-        edit_json(&scratch, |j| {
-            let effects = &mut j["tracks"][bus]["effects"];
+        edit_track(&scratch, bus, pieces::sound_file, |j| {
+            let effects = &mut j["effects"];
             // Reversed above: the Gate is first, the Delay second.
             let delay = effects[1]["plugin"]["source"].clone();
             let plugin = &mut effects[0]["plugin"];
@@ -512,7 +524,8 @@ fn a_link_lost_in_the_session_is_kept_inactive_and_saved_like_one_lost_at_load()
         r.app.redo();
         let scratch = TestDir::new("a3_link_session");
         r.save(&scratch);
-        assert_eq!(json(scratch.path())["links"].as_array().unwrap().len(), 1);
+        let saved = pieces::read_pieces(scratch.path(), &mut Default::default()).unwrap();
+        assert_eq!(saved.machine.links.len(), 1);
         let app = reopen(&scratch);
         assert_eq!(app.links.len(), 1);
         assert!(!app.links[0].active);
@@ -653,19 +666,21 @@ fn the_file_has_no_position_based_fields_and_an_older_form_fails_to_load() {
         r.app.add_link(link(&r.app, r.gate_target(GATE_CONTROL)));
         let scratch = TestDir::new("a3_shape");
         r.save(&scratch);
-        let saved = json(scratch.path());
-        let text = saved.to_string();
+        let text = project::saved_text(scratch.path());
         assert!(
             !text.contains("param_index") && !text.contains("slot_index"),
             "{text}"
         );
         let auto = r.auto;
-        let target = &saved["tracks"][auto]["automation_targets"][0]["target"];
+        let lane = track_json(scratch.path(), auto, pieces::lane_file);
+        let target = &lane["automation_targets"][0]["target"];
+        let machine: serde_json::Value =
+            project::read_piece(&project::machine_path(scratch.path()));
         assert_eq!(target["owner_kind"], "TrackEffect");
         assert!(target["plugin"].as_str().unwrap().starts_with("clap:"));
         assert_eq!(target["parameter"], r.gate_stable_id(GATE_CONTROL));
-        assert_eq!(saved["links"][0]["target"]["target"], *target);
-        assert!(!saved["links"][0]["target"]["name"]
+        assert_eq!(machine["links"][0]["target"]["target"], *target);
+        assert!(!machine["links"][0]["target"]["name"]
             .as_str()
             .unwrap()
             .is_empty());
@@ -794,7 +809,9 @@ fn an_unresolved_target_survives_open_and_save_untouched() {
         assert_eq!(waiting(&app, auto), 1, "kept on open");
         app.save_project_as(second.path().to_path_buf(), None)
             .unwrap();
-        let lane = |dir: &TestDir| json(dir.path())["tracks"][auto]["automation_targets"].clone();
+        let lane = |dir: &TestDir| {
+            track_json(dir.path(), auto, pieces::lane_file)["automation_targets"].clone()
+        };
         assert_eq!(lane(&first), lane(&second));
         assert_eq!(lane(&first).as_array().map(Vec::len), Some(1));
     });

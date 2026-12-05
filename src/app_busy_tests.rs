@@ -62,6 +62,16 @@ fn saved_project(dir: &TestDir, name: &str) {
     saver.remove_session_marker();
 }
 
+/// Every file of the saved song at `dir`, to see whether a save wrote anything.
+fn saved_bytes(dir: &std::path::Path) -> Vec<Vec<u8>> {
+    let files =
+        crate::project::pieces::song_files(dir, &mut crate::load_safety::LoadWarnings::default());
+    files
+        .iter()
+        .map(|f| std::fs::read(dir.join(f)).unwrap())
+        .collect()
+}
+
 fn track_names(app: &SlimphonicApp) -> Vec<String> {
     app.tracks.iter().map(|t| t.name.clone()).collect()
 }
@@ -98,17 +108,17 @@ fn a_manual_save_waits_one_frame_behind_the_busy_cursor() {
         let ctx = crate::fonts::context();
         let mut app = app_on(&ctx);
         app.open_project(project.to_path_buf()).expect("opens");
-        let before = crate::project::read_text(project.path());
+        let before = saved_bytes(project.path());
         app.add_empty_instrument_track();
         let queued = frame(&mut app, &ctx, |app| app.file_save());
         assert_eq!(cursor(&queued), egui::CursorIcon::Wait);
         assert_eq!(
-            crate::project::read_text(project.path()),
+            saved_bytes(project.path()),
             before,
             "nothing is written in the frame that queued the save"
         );
         let ran = frame(&mut app, &ctx, |_| {});
-        assert_ne!(crate::project::read_text(project.path()), before);
+        assert_ne!(saved_bytes(project.path()), before);
         assert_eq!(cursor(&ran), egui::CursorIcon::Default);
         assert!(!app
             .status
@@ -249,8 +259,8 @@ fn save_then_quit_saves_and_closes_the_window_in_the_frame_after() {
         assert!(ran.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .contains(&egui::ViewportCommand::Close));
-        let saved = crate::project::read(project.path()).expect("reads");
-        assert_eq!(saved.tracks.len(), 2, "the save came first");
+        let saved = crate::project::saved_lanes(project.path());
+        assert_eq!(saved.len(), 2, "the save came first");
     });
 }
 
@@ -270,8 +280,8 @@ fn save_then_open_saves_this_project_and_opens_the_other() {
         });
         frame(&mut app, &ctx, |_| {});
         assert_eq!(track_names(&app), ["Other"]);
-        let saved = crate::project::read(current.path()).expect("reads");
-        assert_eq!(saved.tracks.len(), 2, "the open project was saved first");
+        let saved = crate::project::saved_lanes(current.path());
+        assert_eq!(saved.len(), 2, "the open project was saved first");
         app.remove_session_marker();
     });
 }

@@ -493,6 +493,13 @@ fn a_generated_clip_keeps_its_saved_length() {
     assert_eq!(clip(&reopened, id).length_beats, 20.0);
 }
 
+/// The piece file of the one saved automation clip.
+fn automation_clip_file(dir: &std::path::Path) -> std::path::PathBuf {
+    crate::project::clip_piece(dir, |b| {
+        matches!(b, crate::project::pieces::ClipBody::Automation(_))
+    })
+}
+
 /// A hand-edited file's clip too short for its fades is lifted, with a warning.
 #[test]
 fn a_saved_length_shorter_than_the_fades_is_lifted() {
@@ -502,10 +509,9 @@ fn a_saved_length_shorter_than_the_fades_is_lifted() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     app.save_project_as(dir.clone(), None).unwrap();
-    crate::project::edit_json(&dir, |json| {
-        for entry in json["automation_library"].as_array_mut().unwrap() {
-            entry["length_beats"] = serde_json::json!(4.0);
-        }
+    let file = automation_clip_file(&dir);
+    crate::project::edit_piece(&file, |json: &mut serde_json::Value| {
+        json["body"]["length_beats"] = serde_json::json!(4.0);
     });
     let mut reopened = SlimphonicApp::for_test();
     reopened.open_project(dir.clone()).expect("open");
@@ -525,13 +531,9 @@ fn a_generated_clips_points_are_not_written_to_the_file() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     app.save_project_as(dir.clone(), None).unwrap();
-    let json: serde_json::Value = crate::project::read_json(&dir);
-    let entry = json["automation_library"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["id"] == id)
-        .unwrap();
+    let json: serde_json::Value = crate::project::read_piece(&automation_clip_file(&dir));
+    let entry = &json["body"];
+    assert_eq!(entry["id"], id);
     assert!(entry.get("points").is_none(), "{entry}");
     assert_eq!(entry["generator"]["shape"], "sine");
     assert_eq!(entry["generator"]["rate"], "1 bar");

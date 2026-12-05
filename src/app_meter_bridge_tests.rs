@@ -299,7 +299,7 @@ fn reopened_with(
     }
     let rig = TestDir::new("bridge-load-edit");
     app.save_project_as(rig.to_path_buf(), None).expect("saves");
-    crate::project::edit_json(&rig, edit);
+    crate::project::edit_piece(&rig.path().join(crate::project::pieces::MASTER_FILE), edit);
     app.open_project(rig.to_path_buf()).expect("reopens");
     let text = app.status.text().unwrap_or_default().to_string();
     (app, text)
