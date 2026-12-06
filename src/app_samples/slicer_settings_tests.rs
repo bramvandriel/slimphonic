@@ -295,6 +295,22 @@ fn a_new_sampler_opens_in_playback_with_the_last_method_and_knobs_set_anywhere()
             restarted.remembered_slicing(),
             Some((SliceMethod::Divisions, knobs))
         );
+
+        let manual = SliceEdit::Method(SliceMethod::Manual);
+        rig.app.apply_slice_action(
+            id,
+            SliceAction {
+                edit: manual,
+                gesture: GestureEdge::Instant,
+            },
+        );
+        let idx = rig.app.add_track(crate::InstrumentKind::Sampler);
+        let table = rig.app.tracks[idx].track.sampler_slice_table().unwrap();
+        assert_eq!(
+            table.proposal_method(),
+            SliceMethod::Manual,
+            "plain Manual shows nothing"
+        );
     });
 }
 

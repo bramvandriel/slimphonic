@@ -556,6 +556,48 @@ fn switching_to_manual_and_back_leaves_no_manual_slice() {
     });
 }
 
+/// The first Move or Delete in untouched Manual turns every shown slice into a manual point,
+/// then moves or removes only the one asked for.
+#[test]
+fn the_first_move_or_delete_in_untouched_manual_claims_every_shown_slice() {
+    use crate::controls::RmbAction;
+    crate::settings::with_temp_config_home(|| {
+        crate::controls::with_scheme(scheme_with(RmbAction::Delete), || {
+            for delete in [false, true] {
+                let mut rig = Rig::slicer("claim");
+                rig.edit(divisions(4));
+                rig.click_text("Manual");
+                let shown = rig.starts();
+                let line = rig.line_of(3);
+                if delete {
+                    rig.right_click(line);
+                } else {
+                    rig.drag(line, egui::vec2(40.0, 0.0));
+                }
+                let table = rig.table();
+                let points: Vec<f32> = table.manual_points().iter().map(|p| p.position).collect();
+                assert_eq!(table.proposal_method(), SliceMethod::Manual);
+                assert_eq!(
+                    points.len(),
+                    shown.len() - usize::from(delete),
+                    "{points:?}"
+                );
+                assert!(!points.contains(&0.5), "{points:?}");
+                for kept in shown.iter().filter(|s| **s != 0.5) {
+                    assert!(points.contains(kept), "{kept} in {points:?}");
+                }
+                if !delete {
+                    let expected = 0.5 + 40.0 / rig.plot().width();
+                    assert!(
+                        points.iter().any(|p| (p - expected).abs() < 0.01),
+                        "{points:?}"
+                    );
+                }
+            }
+        });
+    });
+}
+
 /// With Reverse on, the switch to Slicer flips Play Start and Play End so the same audio
 /// stays selected, and one Ctrl+Z takes back the switch and the flip together.
 #[test]

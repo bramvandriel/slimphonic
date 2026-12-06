@@ -679,6 +679,16 @@ fn a_table_round_trips_through_bytes() {
     );
 }
 
+#[test]
+fn a_version_1_table_loads_without_proposals() {
+    let mut t = full_table();
+    t.set_method(SliceMethod::Beats);
+    let mut bytes = t.to_bytes();
+    bytes.remove(5); // the proposals byte version 2 added
+    bytes[3] = 1;
+    assert_eq!(SliceTable::from_bytes(&bytes), (t, 0));
+}
+
 /// A table with three manual points and two suppressed positions.
 fn full_table() -> SliceTable {
     let mut t = table(SliceMethod::Divisions);

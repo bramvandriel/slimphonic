@@ -760,6 +760,8 @@ impl SlimphonicApp {
             return;
         };
         table.set_method(method);
+        // A remembered Manual is plain Manual, not the default table's onsets kept on show.
+        table.claim_shown(&[]);
         table.set_knobs(knobs);
         track.track.set_sampler_slice_table(&table);
     }

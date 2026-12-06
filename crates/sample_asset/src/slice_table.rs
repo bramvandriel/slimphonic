@@ -770,7 +770,7 @@ pub fn base_key_for(slices: usize, white_keys: bool) -> u8 {
 
 // --- bytes ---------------------------------------------------------------------------
 //
-// Version 1, little-endian:
+// Version 2, little-endian (version 1 lacks the proposals byte):
 //   "SLT" 2 | method u8, proposals u8 (255: none), count u8, grid u8, sensitivity f32, min length ms f32 |
 //   base key u8 (255: none), white keys u8 | manual count u16, each: position f32,
 //   gain dB f32, pitch f32, flags u8 (bit 0 reversed, bit 1 switched off, so a point
@@ -820,7 +820,12 @@ impl SliceTable {
     pub fn from_bytes(bytes: &[u8]) -> (Self, usize) {
         let mut table = Self::default();
         let mut read = Reader { bytes, at: 0 };
-        if read.take(3) != Some(MAGIC.as_slice()) || read.u8() != Some(VERSION) {
+        // Version 1 (no proposals byte) is still read: saved songs keep their slicing.
+        let version = read
+            .take(3)
+            .filter(|m| *m == MAGIC.as_slice())
+            .and(read.u8());
+        if !matches!(version, Some(1 | VERSION)) {
             return (table, 1);
         }
         let mut dropped = 0;
@@ -829,11 +834,13 @@ impl SliceTable {
         let method = read.u8().and_then(SliceMethod::from_code);
         setting(method.is_some());
         table.method = method.unwrap_or_default();
-        let proposals = read.u8();
-        setting(proposals.is_some());
-        table.proposals = proposals
-            .and_then(SliceMethod::from_code)
-            .filter(|_| table.method == SliceMethod::Manual);
+        if version == Some(VERSION) {
+            let proposals = read.u8();
+            setting(proposals.is_some());
+            table.proposals = proposals
+                .and_then(SliceMethod::from_code)
+                .filter(|_| table.method == SliceMethod::Manual);
+        }
         let defaults = SliceKnobs::DEFAULT;
         let count = read.u8().filter(|c| COUNT_RANGE.contains(c));
         setting(count.is_some());
