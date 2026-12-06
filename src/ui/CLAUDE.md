@@ -190,6 +190,18 @@ Paths are relative to `src/`.
 | `ui/file_browser/open_folder_tests.rs` | Test-only: the Browser's "Open Folder" entry through real frames: the rows that offer it, the folder handed to the file manager, a folder that is gone. |
 | `ui/top_bar/save_as_picker_tests.rs` | Test-only: Save As through the real picker window: a name and a place make `<name>.slimphonic`, refusals, a project row is no place, Enter in the name field. |
 | `ui/top_bar/view_setting_tests.rs` | Test-only: snap, grid, count-in and follow mode each mark the song changed. |
+| `ui/top_bar/sync_menu_tests.rs` | Test-only: the sync port list refreshes only when a submenu opens. |
+| `ui/top_bar/transport_button_glyph_tests.rs` | Test-only: the play button shows pause while playing. |
+| `ui/top_bar/audio_settings_popup_tests.rs` | Test-only: the Audio and CPU popups keep a sane width; the backend row without an engine. |
+| `ui/top_bar/quit_tests.rs` | Test-only: quit paths: refused while recording, unasked when empty, asking on unsaved work. |
+| `ui/top_bar/cpu_popup_tests.rs` | Test-only: the CPU popup rows, plugin sleep state and the play button's menu. |
+| `ui/top_bar/dropout_summary_tests.rs` | Test-only: the popup heading sums the four dropout readings. |
+| `ui/top_bar/overdub_label_tests.rs` | Test-only: the overdub label only with loop and a MIDI take. |
+| `ui/top_bar/workers_text_tests.rs` | Test-only: the workers line counts only the usable workers. |
+| `ui/top_bar/tempo_field_tests.rs` | Test-only: the tempo field keeps one width, shows one decimal, focus alone keeps the tempo. |
+| `ui/top_bar/stream_change_tests.rs` | Test-only: when the audio popup refuses a stream change; buffer label and backend retry row. |
+| `ui/top_bar/status_bar_tests.rs` | Test-only: the status bar draws each severity in its colour and a click clears a warning. |
+| `ui/top_bar/folder_picker_escape_tests.rs` | Test-only: Escape closes the folder picker. |
 | `ui/file_browser/pickers_tests.rs` | Test-only: the folder browser's pick and confirm. |
 | `ui/file_browser/sample_search_tests.rs` | Test-only: the Samples search through real frames: the memo, debounce, folder sweep, Rescan and "Indexing…". |
 | `ui/file_browser/samples_tab_tests.rs` | Test-only: the Samples tab's Project section and its place above the filter box. |
