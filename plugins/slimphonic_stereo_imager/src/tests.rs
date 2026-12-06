@@ -54,7 +54,7 @@ fn bits(v: &[f32]) -> Vec<u32> {
     v.iter().map(|x| x.to_bits()).collect()
 }
 
-mod alloc_tests {
+mod parameter_text_tests {
     use super::*;
 
     #[test]

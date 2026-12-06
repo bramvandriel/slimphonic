@@ -65,6 +65,8 @@
 #                                          release build and both smoke runs when it is full or
 #                                          plugin (the committed .clap is what the song plays),
 #                                          else a note and success (--dry-run applies)
+#   (every run but --merge-check and --smoke-only first fails on an untracked *.rs under a source
+#   folder: stage new files with `git add <file>` before the ritual)
 #   scripts/ritual.sh --self-test          decide_tier over fixed lists of changed paths,
 #                                          nothing built (CI runs it); run it after editing tier_of_path
 #
@@ -574,6 +576,21 @@ done
 [[ $auto == 0 || $merge_check == 0 ]] || die "--auto and --merge-check exclude each other"
 [[ $dry_run == 0 || $auto == 1 || $merge_check == 1 ]] || die "--dry-run needs --auto or --merge-check"
 [[ -z "$base_ref" || $auto == 1 ]] || die "--base needs --auto"
+
+# An untracked Rust file in a source folder is never right at ritual time: tracked code may
+# declare it (`mod x;`) and the commit would break for everyone else while the ritual passes on
+# the file left on disk. Stage new files (`git add <file>`) before the ritual.
+check_no_untracked_sources() {
+    local found
+    found="$(git -C "$REPO" ls-files --others --exclude-standard -- \
+        'src/*.rs' 'build.rs' 'benches/*.rs' 'tests/*.rs' \
+        'crates/*/src/*.rs' 'crates/*/build.rs' 'crates/*/benches/*.rs' 'crates/*/tests/*.rs' \
+        'plugins/*/src/*.rs' 'plugins/*/build.rs' 'plugins/*/benches/*.rs' 'plugins/*/tests/*.rs' \
+        'tools/*/src/*.rs' 'tools/*/build.rs' 'tools/*/benches/*.rs' 'tools/*/tests/*.rs')" \
+        || die "git ls-files failed while looking for untracked source files"
+    [[ -z "$found" ]] || die "untracked source files (git add them, or delete them): $(tr '\n' ' ' <<<"$found")"
+}
+[[ $merge_check == 1 || $smoke_only == 1 ]] || check_no_untracked_sources
 
 # The decision, printed before anything runs so a wrong choice shows at once.
 announce() {

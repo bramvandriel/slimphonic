@@ -126,7 +126,7 @@ A shell left waiting on a build that never returned kept one unit silent for eig
 
 ## How you finish
 
-- One commit, files staged by name, message in the repo's style: a one-line title
+- New files are staged (`git add <file>`) before the ritual: it fails on an untracked `.rs` in a source folder. One commit, files staged by name, message in the repo's style: a one-line title
   that says what changed and why, then the attribution lines the brief gives.
 - Never clean the shared target; clean only a target the brief calls your own.
 - Check that none of your builds, test runs or wait loops is still running. Wait for a

@@ -69,6 +69,7 @@ a test file must be a `#[cfg(test)] mod x;` file or named `*tests*` / `tests.rs`
 
 ## The ritual's per-project checks
 
+- **Untracked source file** (`check_no_untracked_sources` in `scripts/ritual.sh`, every run but `--merge-check` and `--smoke-only`): any untracked, not-ignored `*.rs` under `src/`, `crates/*/src/`, `plugins/*/src/`, `tools/*/src/` (or their `build.rs`, `benches/`, `tests/`) fails at once with "untracked source files (git add them, or delete them): ...". It trips when a new file was never `git add`ed (the ritual would pass on the file left on disk and the commit break for everyone else). Stage new files by name before the ritual.
 - `scripts/ritual.sh --no-smoke` (the app): build, test, clippy with warnings denied on stable
   only (the `+1.99.1` clippy is CI's), `cargo fmt --check`, then the size warning (never a failure).
 - `scripts/ritual.sh --auto [--no-smoke]`: the same ritual, tiered by the changed files (it judges the

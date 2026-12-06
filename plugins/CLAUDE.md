@@ -379,17 +379,17 @@ Export's 2x path (R2b): `waveshaping::OfflineOversampler2x` (63-tap halfbands, e
 
 ## 18. Rebuilding a plugin the host may have loaded
 
-Never write a new `.clap` over the old file in place (`cp new.so X.clap`):
+Rebuild a committed `.clap` with `scripts/ritual.sh rebuild-clap <plugin>`, never by writing over
+the old file in place (`cp new.so X.clap`):
 a running Slimphonic (or any host) has `X.clap`
 `dlopen`ed, i.e. memory-mapped, and truncating or rewriting that file
 under it makes the next page fault on the old code a SIGBUS — it
 happened for real, the app died two seconds after a worktree rebuilt
-`luthier.clap` while Bram played it. Write beside it and rename over it:
-`cp target/release/libX.so X.clap.tmp && mv X.clap.tmp X.clap`. The
+`luthier.clap` while Bram played it. Rebuild with
+`scripts/ritual.sh rebuild-clap <plugin>`: it builds beside the `.clap` as `X.clap.tmp` and `mv`s it over. The
 rename swaps the directory entry; the running process keeps the old
-inode and picks up the new binary on its next launch. Every plugin's
-documented rebuild command and `tools/install_clap_plugins.sh` do it
-this way.
+inode and picks up the new binary on its next launch. The install script
+`tools/install_clap_plugins.sh` symlinks the rebuilt file in place.
 
 ## Testing
 

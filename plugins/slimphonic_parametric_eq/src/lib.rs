@@ -721,7 +721,7 @@ mod standard_tests {
 }
 
 #[cfg(test)]
-mod alloc_tests {
+mod long_block_tests {
     /// A block longer than the scratch buffers is rendered whole, not cut off.
     #[test]
     fn a_block_past_the_scratch_size_is_rendered_to_its_end() {
