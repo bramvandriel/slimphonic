@@ -53,7 +53,7 @@ fn a_second_window_opens_read_only_until_the_first_is_gone() {
             .title_suffix()
             .contains("read-only: open in another window"));
         assert!(
-            second.status.notice().unwrap().action.is_some(),
+            second.status.pinned().next().unwrap().1.action.is_some(),
             "Open anyway is offered"
         );
         // The first window dies without removing its file: its session is not alive.
@@ -215,7 +215,7 @@ fn a_leftover_name_in_people_never_replaces_the_open_anyway_offer() {
         third.save.marker.nonce = crate::app_state::random_id();
         third.open_project(dir.to_path_buf()).expect("opens");
         third.presence_frame();
-        let notice = third.status.notice().unwrap();
+        let notice = third.status.pinned().next().unwrap().1;
         assert!(notice.action.is_some(), "{}", notice.text);
     });
 }
@@ -248,5 +248,41 @@ fn a_people_file_judged_gone_is_deleted_but_a_rebooted_computers_waits_its_150_s
             assert_eq!(people_files(&song), files, "at {secs} s");
         }
         assert!(app.save.read_only.is_none());
+    });
+}
+
+#[test]
+fn the_read_only_notice_stays_through_other_messages_and_a_dismissal_lasts() {
+    two_windows(|_, second, _| {
+        assert_eq!(second.status.pinned().count(), 1);
+        second.status.warn("something else");
+        second.status.clear();
+        assert_eq!(
+            second.status.pinned().count(),
+            1,
+            "pinned beside passing ones"
+        );
+        second.status.dismiss("presence");
+        second.ui_time = presence::POLL_SECS;
+        second.presence_frame();
+        assert_eq!(
+            second.status.pinned().count(),
+            0,
+            "not back at the next poll"
+        );
+        assert!(second.save.read_only.is_some());
+        second.open_anyway();
+        assert_eq!(second.status.pinned().count(), 0);
+    });
+}
+
+#[test]
+fn the_read_only_notice_goes_when_the_window_turns_writable() {
+    two_windows(|_, second, _| {
+        std::fs::remove_file(first_marker()).unwrap();
+        second.ui_time = presence::POLL_SECS;
+        second.presence_frame();
+        assert!(second.save.read_only.is_none());
+        assert_eq!(second.status.pinned().count(), 0);
     });
 }

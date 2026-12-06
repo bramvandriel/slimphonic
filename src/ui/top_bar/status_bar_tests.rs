@@ -81,3 +81,53 @@ fn a_click_on_the_status_bar_clears_a_warning() {
     frame(&ctx, &mut app, vec![button(false)]);
     assert_eq!(app.status.text(), None);
 }
+
+#[test]
+fn a_pinned_notice_draws_beside_the_passing_one_and_its_clicks_remove_only_it() {
+    use crate::app_state::{Severity, StatusAction};
+    let ctx = crate::fonts::context();
+    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+    app.status.pin(
+        "test",
+        Severity::Info,
+        "open elsewhere".into(),
+        Some(StatusAction::OpenAnyway),
+    );
+    app.status.warn("a warning");
+    let output = (0..4)
+        .map(|_| frame(&ctx, &mut app, Vec::new()))
+        .last()
+        .unwrap();
+    let text_at = text_rect(&output, "open elsewhere")
+        .expect("pinned text")
+        .center();
+    assert!(text_rect(&output, "a warning").is_some());
+    let click = |app: &mut SlimphonicApp, at: egui::Pos2| {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, app, vec![egui::Event::PointerMoved(at)]);
+        frame(&ctx, app, vec![button(true)]);
+        frame(&ctx, app, vec![button(false)]);
+    };
+    click(&mut app, text_at);
+    assert_eq!(app.status.pinned().count(), 0);
+    assert_eq!(app.status.text(), Some("a warning"));
+
+    app.status.pin(
+        "test",
+        Severity::Info,
+        "other text".into(),
+        Some(StatusAction::OpenAnyway),
+    );
+    for _ in 0..3 {
+        frame(&ctx, &mut app, Vec::new());
+    }
+    let output = frame(&ctx, &mut app, Vec::new());
+    let pill_at = text_rect(&output, "Open anyway").expect("pill").center();
+    click(&mut app, pill_at);
+    assert_eq!(app.status.pinned().count(), 0, "the pill's click unpins it");
+}

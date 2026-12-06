@@ -122,3 +122,42 @@ fn the_same_offer_again_only_restarts_its_time() {
         "another action is another notice"
     );
 }
+
+#[test]
+fn a_pinned_notice_stays_through_every_other_post_and_the_timeout() {
+    let mut line = StatusLine::default();
+    line.tick(1.0);
+    line.pin("a", Severity::Info, "read-only".into(), None);
+    for post in [StatusLine::info, StatusLine::warn, StatusLine::error] {
+        post(&mut line, "passing");
+        line.tick(100.0);
+        assert_eq!(line.pinned().count(), 1);
+    }
+    line.clear();
+    line.set(Severity::Warn, None);
+    line.info("late");
+    line.tick(200.0);
+    assert_eq!(line.pinned().count(), 1, "no timeout");
+
+    line.pin("a", Severity::Info, "checking".into(), None);
+    line.pin("b", Severity::Warn, "other".into(), None);
+    let texts: Vec<_> = line.pinned().map(|(k, n)| (k, n.text.as_str())).collect();
+    assert_eq!(
+        texts,
+        [("a", "checking"), ("b", "other")],
+        "in place, in order"
+    );
+    line.unpin("a");
+    assert_eq!(line.pinned().map(|(k, _)| k).collect::<Vec<_>>(), ["b"]);
+}
+
+#[test]
+fn a_dismissed_pinned_notice_returns_only_with_other_text() {
+    let mut line = StatusLine::default();
+    line.pin("a", Severity::Info, "read-only".into(), None);
+    line.dismiss("a");
+    line.pin("a", Severity::Info, "read-only".into(), None);
+    assert_eq!(line.pinned().count(), 0);
+    line.pin("a", Severity::Info, "read-only elsewhere".into(), None);
+    assert_eq!(line.pinned().count(), 1);
+}

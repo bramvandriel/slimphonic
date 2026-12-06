@@ -48,11 +48,30 @@ pub(crate) struct Notice {
     pub(crate) posted: f64,
 }
 
+impl Notice {
+    fn same_content_as(
+        &self,
+        severity: Severity,
+        text: &str,
+        action: Option<StatusAction>,
+    ) -> bool {
+        self.severity == severity && self.text == text && self.action == action
+    }
+
+    fn same_content(&self, other: &Notice) -> bool {
+        self.same_content_as(other.severity, &other.text, other.action)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct StatusLine {
     /// `ui_time` of this frame, set by `tick`, so a writer needs no clock.
     now: f64,
     notice: Option<Notice>,
+    /// Notices of a state, one per source key, in pin order.
+    pinned: Vec<(&'static str, Notice)>,
+    /// The pinned notice the user clicked away: pinned again only with other text.
+    dismissed: Option<(&'static str, String)>,
     /// For `post_limited`: per source key, when and at what severity it last posted.
     limited: Vec<(&'static str, f64, Severity)>,
 }
@@ -90,7 +109,7 @@ impl StatusLine {
 
     fn post_with(&mut self, severity: Severity, text: String, action: Option<StatusAction>) {
         if let Some(shown) = &mut self.notice {
-            if shown.severity == severity && shown.text == text && shown.action == action {
+            if shown.same_content_as(severity, &text, action) {
                 shown.posted = self.now;
                 return;
             }
@@ -145,6 +164,56 @@ impl StatusLine {
 
     pub(crate) fn clear(&mut self) {
         self.notice = None;
+    }
+
+    /// Pins a notice under `key`, replacing that key's notice in place. A notice the user
+    /// dismissed does not come back with the same text.
+    pub(crate) fn pin(
+        &mut self,
+        key: &'static str,
+        severity: Severity,
+        text: String,
+        action: Option<StatusAction>,
+    ) {
+        if self
+            .dismissed
+            .as_ref()
+            .is_some_and(|(k, t)| *k == key && *t == text)
+        {
+            return;
+        }
+        let notice = Notice {
+            severity,
+            text,
+            action,
+            posted: self.now,
+        };
+        match self.pinned.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, shown)) if shown.same_content(&notice) => {}
+            Some((_, shown)) => *shown = notice,
+            None => self.pinned.push((key, notice)),
+        }
+    }
+
+    /// The state behind `key` ended: its notice goes, and no dismissal is remembered.
+    pub(crate) fn unpin(&mut self, key: &'static str) {
+        self.pinned.retain(|(k, _)| *k != key);
+        self.dismissed.take_if(|(k, _)| *k == key);
+    }
+
+    /// The user clicked `key`'s notice away: it goes and stays away while its text is unchanged.
+    pub(crate) fn dismiss(&mut self, key: &'static str) {
+        let text = self
+            .pinned
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, n)| n.text.clone());
+        self.unpin(key);
+        self.dismissed = text.map(|text| (key, text));
+    }
+
+    pub(crate) fn pinned(&self) -> impl Iterator<Item = (&'static str, &Notice)> {
+        self.pinned.iter().map(|(key, notice)| (*key, notice))
     }
 
     #[cfg(test)]

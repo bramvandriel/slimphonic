@@ -556,9 +556,28 @@ impl SlimphonicApp {
                         draw_link_readout(ui, &readout, true);
                         // What is left of the row, filled from its left edge.
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let pinned: Vec<_> = self
+                                .status
+                                .pinned()
+                                .map(|(key, notice)| (key, notice.clone()))
+                                .collect();
+                            for (key, notice) in &pinned {
+                                match draw_status_notice(ui, notice, 1.0, false) {
+                                    StatusEvent::None => {}
+                                    StatusEvent::Dismissed => self.status.dismiss(key),
+                                    StatusEvent::Acted(action) => {
+                                        self.status.unpin(key);
+                                        self.apply_status_action(action);
+                                    }
+                                }
+                            }
                             if let Some(notice) = self.status.notice().cloned() {
-                                match draw_status_notice(ui, &notice, self.status.opacity(&notice))
-                                {
+                                match draw_status_notice(
+                                    ui,
+                                    &notice,
+                                    self.status.opacity(&notice),
+                                    true,
+                                ) {
                                     StatusEvent::None => {}
                                     StatusEvent::Dismissed => self.status.clear(),
                                     StatusEvent::Acted(action) => {
@@ -2125,14 +2144,20 @@ enum StatusEvent {
 
 /// The Status bar's notice: Info in the text colour, fading out; Warn and Error in their
 /// palette colours; an action as a pill after the text.
-fn draw_status_notice(ui: &mut egui::Ui, notice: &Notice, opacity: f32) -> StatusEvent {
+/// `fades`: a passing notice, whose Info needs the repaints of its fade.
+fn draw_status_notice(
+    ui: &mut egui::Ui,
+    notice: &Notice,
+    opacity: f32,
+    fades: bool,
+) -> StatusEvent {
     let palette = theme::palette();
     let color = match notice.severity {
         Severity::Info => ui.visuals().text_color(),
         Severity::Warn => palette.status_warn,
         Severity::Error => palette.status_error,
     };
-    if notice.severity == Severity::Info && notice.action.is_none() {
+    if fades && notice.severity == Severity::Info && notice.action.is_none() {
         // Nothing else repaints an idle window while the fade runs.
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(50));

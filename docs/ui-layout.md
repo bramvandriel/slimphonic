@@ -61,7 +61,10 @@ conversation, not ad hoc descriptions like "the left panel":
   fades out after 4 s; a Warn (degraded but working, or an action refused;
   palette `status_warn`) and an Error (a failure to act on; `status_error`)
   stay until replaced or until the bar is clicked; a notice posted with
-  `status.offer(text, StatusAction)` carries a one-click pill after its text and stays likewise
+  `status.pin(key, ..)` (`StatusLine::pin`) keeps a notice of a STATE beside it, drawn first through the same
+  `draw_status_notice`: it stays until its cause ends (`unpin`) or a click on its text dismisses it (it
+  returns only with other text); the read-only notice of a song open elsewhere is the first.
+  A notice posted with `status.offer(text, StatusAction)` carries a one-click pill after its text and stays likewise
   until replaced, dismissed or acted on. The one offer today is `StatusAction::AdoptTempo`: a take
   recorded while a MIDI clock or Ableton Link set a tempo that differs from the project's by over
   0.01 BPM says "Recorded at 128 BPM; the project is at 120 BPM." with a "Use 128 BPM" pill;

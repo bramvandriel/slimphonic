@@ -2317,7 +2317,7 @@ recovered): a read-only open recovers no waiting takes and leaves the crashed se
 takes for a writable open, and the open's purge of `.cleaned/` runs only when no other people file
 is in the folder. Export's default folder while read-only is the unsaved song's (Music), never
 `<song>/Exports`; a folder picked inside the song is refused. Edits still work in memory and Save As copies into a writable
-folder. The title says why and the Status line offers Open anyway (also the File menu): writable at
+folder. The title says why and a pinned Status notice (`pin("presence")`: it survives every other message, the poll refreshes its text, a click dismisses it until its text changes) offers Open anyway (also the File menu): writable at
 once, nobody told, the last save wins. A session of this computer (same host name AND boot id, both in the file) is live while its
 session marker is (a dead one's file is deleted); a file left before this computer's reboot has
 another boot id and is judged by its counter like another computer's; another computer's is live while its counter keeps changing and

@@ -5,7 +5,10 @@
 //! writes there (`writable_song_dir`: Clean Up, deleting or renaming a sample, bake, Send to
 //! Drum Kit, a version); the purge of `samples/.cleaned/` skips the folder silently.
 
-use crate::app_state::{session_marker, ProjectHome, StatusAction};
+use crate::app_state::{session_marker, ProjectHome, Severity, StatusAction};
+
+/// The pinned Status notice of a read-only song: a state, so it stays until the state ends.
+const READ_ONLY_NOTICE: &str = "presence";
 use crate::load_safety::LoadWarnings;
 use crate::project::presence::{self, Seen};
 use crate::SlimphonicApp;
@@ -48,6 +51,7 @@ impl SlimphonicApp {
         let want = want.cloned();
         self.leave_presence();
         self.save.read_only = None;
+        self.status.unpin(READ_ONLY_NOTICE);
         self.save.presence.warned.clear();
         self.save.presence.forget();
         self.save.presence.dir = want.clone();
@@ -93,7 +97,6 @@ impl SlimphonicApp {
         for gone in others.iter().filter(|o| self.save.presence.is_gone(now, o)) {
             presence::remove(dir, gone.nonce);
         }
-        // Before the offer, which then stays; a later poll never replaces it.
         if opening || self.save.read_only.is_none() {
             if let Some(text) = warnings.into_status_message("People files") {
                 self.status.warn(text);
@@ -102,6 +105,7 @@ impl SlimphonicApp {
         match seen {
             Seen::Alone => {
                 let was = self.save.read_only.take();
+                self.status.unpin(READ_ONLY_NOTICE);
                 self.write_people_file();
                 if let Some(was) = was {
                     self.status.info(format!(
@@ -111,7 +115,7 @@ impl SlimphonicApp {
                 }
             }
             seen => {
-                if opening {
+                {
                     let label = crate::app_session_marker::project_label(dir);
                     let text = match &seen {
                         Seen::Checking(place) => {
@@ -119,7 +123,12 @@ impl SlimphonicApp {
                         }
                         _ => format!("{label} is open {}: read-only here", seen.place()),
                     };
-                    self.status.offer(text, StatusAction::OpenAnyway);
+                    self.status.pin(
+                        READ_ONLY_NOTICE,
+                        Severity::Info,
+                        text,
+                        Some(StatusAction::OpenAnyway),
+                    );
                 }
                 self.save.read_only = Some(seen);
             }
@@ -145,6 +154,7 @@ impl SlimphonicApp {
     /// "Open anyway": writable now. The other session is not told; the last save wins.
     pub(crate) fn open_anyway(&mut self) {
         if self.save.read_only.take().is_some() {
+            self.status.unpin(READ_ONLY_NOTICE);
             self.write_people_file();
         }
     }
