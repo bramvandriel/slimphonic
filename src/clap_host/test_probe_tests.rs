@@ -767,8 +767,6 @@ fn the_probe_restarts_through_the_host_while_the_engine_renders() {
 
     let pump = Pump::start(driver.clone());
     pump.wait_blocks(4);
-    let loaded = calls();
-    assert_eq!(loaded, [CALL_ACTIVATE, CALL_START], "at load");
 
     trigger.value.set(1.0);
     let asked = std::time::Instant::now();
@@ -780,15 +778,22 @@ fn the_probe_restarts_through_the_host_while_the_engine_renders() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     app.service_plugin_callbacks();
-    assert_eq!(
-        calls()[loaded.len()..],
-        [CALL_STOP, CALL_DEACTIVATE, CALL_ACTIVATE, CALL_START],
-        "one cycle, in order"
-    );
     pump.wait_blocks(4);
     pump.finish();
     app.service_plugin_callbacks();
-    assert_eq!(calls().len(), loaded.len() + 4, "nothing more");
+    // Read after the pump stops: save_state takes the audio lock the callback try_locks.
+    assert_eq!(
+        calls(),
+        [
+            CALL_ACTIVATE,
+            CALL_START,
+            CALL_STOP,
+            CALL_DEACTIVATE,
+            CALL_ACTIVATE,
+            CALL_START
+        ],
+        "one cycle after load, in order, nothing more"
+    );
     assert_eq!(counter(&app, "plugin_restarts"), 1);
     assert_eq!(counter(&app, "lost_effect_lock"), 0);
     assert_eq!(app.status.text(), Some("Probe restarted."));

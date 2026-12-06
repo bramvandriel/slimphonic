@@ -387,6 +387,8 @@ fn adopting_a_tempo_alone_still_posts_it_to_the_session() {
         r.app
             .apply_status_action(crate::app_state::StatusAction::AdoptTempo(130.0));
         r.step();
+        // A preempted tick drops its stamp (`MAX_CLOCK_GAP_NS`); the next one carries the tempo.
+        r.step();
         assert_eq!(r.session_tempo(), 130.0);
     });
 }
