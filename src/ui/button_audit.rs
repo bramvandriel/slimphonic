@@ -1,6 +1,7 @@
 //! A source-grep test that keeps the DAW chrome on the one pill primitive
 //! (`widgets::pill_button` / `pill` / `pill_toggle`): a stock egui button is only
-//! allowed as a menu entry or in a plugin panel, never as a standalone button.
+//! allowed as a menu entry or in a plugin panel, never as a standalone button. It also keeps
+//! the plugin panels' gap between panes in `widgets::PANEL_ROW_GAP`.
 
 use std::path::{Path, PathBuf};
 
@@ -107,6 +108,64 @@ fn no_bare_button_in_the_daw_chrome() {
         bad.is_empty(),
         "a stock egui button, toggle, radio, checkbox or slider in the DAW chrome: use \
          widgets::pill_button / pill / pill_toggle / flat_field, or mark a menu entry with `{MARKER} <why>`:\n{}",
+        bad.join("\n")
+    );
+}
+
+/// The panels whose panes sit `PANEL_ROW_GAP` apart (src/ui/CLAUDE.md lesson 27).
+const PANE_GAP_PANELS: &[&str] = &[
+    "arpeggiatore",
+    "chorus",
+    "compressor",
+    "delay",
+    "drumkit",
+    "gate",
+    "limiter",
+    "piano",
+    "reverb",
+    "sampler",
+    "saturation",
+    "stereo_imager",
+    "transient_shaper",
+    "triadic_synth",
+    "wummsgeber",
+    "zuiver",
+];
+
+#[test]
+fn plugin_panels_take_the_gap_between_panes_from_panes_rs() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    collect(&root.join("src/ui"), &mut files);
+    let mut bad = Vec::new();
+    for path in files {
+        let rel = crate::source_audit::rel_slash(&path, &root);
+        let panel = PANE_GAP_PANELS.iter().any(|p| {
+            rel.strip_prefix("src/ui/")
+                .is_some_and(|r| r.starts_with(&format!("{p}_ui")))
+        });
+        if !panel {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        for (n, line) in crate::source_audit::production_lines(&source) {
+            let code = line.split("//").next().unwrap_or("");
+            let typed_spacing = code.contains("item_spacing = egui::vec2(")
+                && code
+                    .split("vec2(")
+                    .nth(1)
+                    .is_some_and(|a| a.starts_with(|c: char| c.is_ascii_digit()));
+            let own_gap = ["ROW_GAP: f32 = ", "PANE_GAP: f32 = "]
+                .iter()
+                .any(|c| code.trim_start().starts_with("const ") && code.contains(c));
+            if typed_spacing || own_gap {
+                bad.push(format!("{rel}:{n}: {}", line.trim()));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "a plugin panel types its own gap between panes: use widgets::PANEL_ROW_GAP:\n{}",
         bad.join("\n")
     );
 }

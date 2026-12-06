@@ -33,9 +33,18 @@ pub(crate) const PILL_WIDTH: f32 = 26.0;
 /// vertical-centering math.
 pub(crate) const PILL_HEIGHT: f32 = KnobSize::M.px();
 pub(crate) const PILL_SPACING: f32 = 2.0;
-/// The gap between a plugin panel's rows and panes (the Triadic Synth
-/// and the Luthier use 4.0 of their own).
-pub(crate) const PANEL_ROW_GAP: f32 = 3.0;
+/// The gap between a plugin panel's panes, in a row and from row to row (Bram, 2026-12-06).
+/// The Luthier keeps a 4.0 of its own.
+pub(crate) const PANEL_ROW_GAP: f32 = 6.0;
+/// The gap between a panel's top row (Init, Browse, the preset bar) and the panes under it:
+/// the panel's outer margin.
+pub(crate) const TOP_ROW_GAP: f32 = 8.0;
+
+/// Call right after a panel's top row: the space that makes the gap to the next row exactly
+/// [`TOP_ROW_GAP`], counting the item spacing that follows every widget.
+pub(crate) fn top_row_gap(ui: &mut egui::Ui) {
+    ui.add_space(TOP_ROW_GAP - ui.spacing().item_spacing.y);
+}
 
 /// The scroll area a dedicated plugin panel sits in: its window is sized to the panel, so the
 /// area only matters when the screen is smaller, and its scroll bars never show (Bram,

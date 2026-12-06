@@ -738,7 +738,7 @@ fn the_readouts_leave_the_panels_size_and_pane_heights_alone() {
     );
     let measured = measure_panel_size();
     assert!(
-        (measured.x - 870.94).abs() < 1.0 && (measured.y - 208.0).abs() < 1.0,
+        (measured.x - 873.9).abs() < 1.0 && (measured.y - 208.0).abs() < 1.0,
         "{measured:?}"
     );
 }

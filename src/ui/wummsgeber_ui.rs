@@ -19,8 +19,8 @@ use super::panel_probe::{probe_controls_from, probe_effect_slot, probe_frame, Pe
 use super::timeline::paint_grid_line;
 use super::widgets::db_format;
 use super::widgets::{
-    button_pill, control_pill_row, control_pills, toggle_pill, widget_state_scope, PillSpec,
-    WidgetState, PANEL_ROW_GAP,
+    button_pill, control_pill_row, control_pills, toggle_pill, top_row_gap, widget_state_scope,
+    PillSpec, WidgetState, PANEL_ROW_GAP,
 };
 use super::widgets::{
     edit_param_curve, knob_control_ui, pill_width_for, titled_pane, waveform_peaks_ui, KnobFormat,
@@ -116,6 +116,7 @@ pub(crate) fn draw_panel(
     if let Some(shape) = shape_controls(c) {
         draw_preset_strip(ui, strip, &shape, salt);
     }
+    top_row_gap(ui);
     let cycle_grid = CycleGrid::for_controls(c, grid);
     let top = ui
         .horizontal(|ui| {

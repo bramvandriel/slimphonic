@@ -32,8 +32,6 @@ use super::widgets::{
 };
 use crate::{effects, theme};
 
-/// Room between two panes of the controls row.
-const PANE_GAP: f32 = PANEL_ROW_GAP + 4.0;
 /// The curve view's width; its height is `VIEW_HEIGHT`, shared with the
 /// waveform beside it so the two line up.
 const GRAPH_WIDTH: f32 = 220.0;
@@ -344,7 +342,7 @@ fn draw_controls_row(
     salt: usize,
     row_width: Option<f32>,
 ) {
-    ui.spacing_mut().item_spacing.x = PANE_GAP;
+    ui.spacing_mut().item_spacing.x = PANEL_ROW_GAP;
     let natural = PANES.map(|draw| {
         let mut probe = invisible_probe(ui, ("saturation_pane_probe", draw as usize));
         draw(
@@ -499,7 +497,7 @@ mod tests {
 
     /// The panel's content height (pills, 190 px curve view, the Character
     /// and Output panes), measured; the layout must not grow past it.
-    const OLD_CONTENT_HEIGHT: f32 = 319.0;
+    const OLD_CONTENT_HEIGHT: f32 = 321.0;
 
     fn run_panel(ctx: &egui::Context, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
         let mut size = egui::Vec2::ZERO;
@@ -705,7 +703,7 @@ mod tests {
         );
     }
 
-    /// Character, Output; one height, `PANE_GAP` apart. No
+    /// Character, Output; one height, `PANEL_ROW_GAP` apart. No
     /// Oversampling pane: the factor is fixed.
     #[test]
     fn the_panes_run_character_output_at_one_height() {
@@ -727,7 +725,7 @@ mod tests {
                 "{panes:?}"
             );
             let gap = pair[1].left() - pair[0].right();
-            assert!((gap - PANE_GAP).abs() < 0.5, "gap {gap}: {panes:?}");
+            assert!((gap - PANEL_ROW_GAP).abs() < 0.5, "gap {gap}: {panes:?}");
         }
     }
 

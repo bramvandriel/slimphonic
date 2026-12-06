@@ -22,8 +22,8 @@ use super::list_click::{rename_click, ListClick};
 use super::widgets::db_format;
 use super::widgets::{adsr_cluster_format, draw_adsr_knob_cluster, AdsrLabels, ADSR_PARAM_NAMES};
 use super::widgets::{
-    button_pill, control_pill_row, flat_field, widget_state_scope_why, BrowseDialog, PillSpec,
-    PILL_SPACING,
+    button_pill, control_pill_row, flat_field, top_row_gap, widget_state_scope_why, BrowseDialog,
+    PillSpec, PILL_SPACING,
 };
 use super::widgets::{
     knob_column, knob_control_ui, label_and_right_knobs, pan_knob_control_ui, right_aligned_knob,
@@ -1001,7 +1001,7 @@ pub(crate) fn draw_panel(
         window.problems_mark(ui);
     };
     super::preset_ui::preset_bar(ui, &target, salt, Some(&mut kit_button));
-    ui.add_space(4.0);
+    top_row_gap(ui);
     draw_kit_browser_dialog(ui, track, &kit_dialog, &window, PAD_COUNT);
     draw_kit_export_dialog(ui, handle, track, &export_dialog, &window);
     draw_sample_browser_dialog(ui, track, &sample_dialog, &window, selected_pad);

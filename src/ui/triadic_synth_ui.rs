@@ -34,9 +34,9 @@ use super::widgets::{
 use super::widgets::{
     draw_adsr_knob_cluster, knob_control_ui, labeled_knob, pan_knob_control_ui, pane_heading,
     pane_heading_width, percent_of_control, pill_button_look_font, pill_width_padded,
-    push_to_floor, right_aligned_knob, step_fine_knobs, styled_pane, text_width, with_full_name,
-    AdsrLabels, KnobFormat, KnobSize, PaneHeading, KNOB_SPACING, PILL_HEIGHT, PILL_SPACING,
-    PILL_WIDTH, STEP_FORMAT,
+    push_to_floor, right_aligned_knob, step_fine_knobs, styled_pane, text_width, top_row_gap,
+    with_full_name, AdsrLabels, KnobFormat, KnobSize, PaneHeading, KNOB_SPACING, PANEL_ROW_GAP,
+    PILL_HEIGHT, PILL_SPACING, PILL_WIDTH, STEP_FORMAT, TOP_ROW_GAP,
 };
 use crate::{effects, parameters, InstrumentHandle};
 
@@ -92,7 +92,6 @@ const COMB_PILLS: [(&str, CycleValues, &str); 2] = [
          rings, and how clean). Click again for two in series, a third time for off",
     ),
 ];
-const ROW_GAP: f32 = 4.0;
 /// Between the panel's three columns (LFO -> Osc, the Osc rows, Output):
 /// one width for both gaps (Bram, 2026-11-04), keeping the panel 732 pt
 /// wide as it was with gaps of 24 and 8 and a Free/Sync row 4 pt too wide.
@@ -184,7 +183,7 @@ pub(crate) fn draw_triadic_synth_panel(
     let c = &handle.controls;
     let salt = Arc::as_ptr(handle) as usize;
 
-    ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+    ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
 
     let target = PresetTarget {
         plugin_id: handle.plugin_id(),
@@ -192,7 +191,7 @@ pub(crate) fn draw_triadic_synth_panel(
         host: preset_host,
     };
     let bar_rect = preset_bar(ui, &target, salt, None);
-    ui.add_space(ROW_GAP);
+    top_row_gap(ui);
 
     let PanelLayout {
         block_side,
@@ -203,15 +202,15 @@ pub(crate) fn draw_triadic_synth_panel(
 
     let scroll_size = crate::ui::widgets::panel_scroll_area()
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+            ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
             ui.horizontal(|ui| {
                 // Three columns, the LFO -> Osc pane, the Osc rows and the
                 // Output pane, one `COLUMN_GAP` apart: wider than the gaps
                 // between the Osc rows, since each column works on all three.
                 let top = ui.cursor().top();
-                let rows_height = pane_height * 3.0 + ROW_GAP * 2.0;
+                let rows_height = pane_height * 3.0 + PANEL_ROW_GAP * 2.0;
                 let (heard, lfo) = lfo_pane::lfo_pane(ui, c, salt, rows_height);
-                ui.add_space(COLUMN_GAP - ROW_GAP);
+                ui.add_space(COLUMN_GAP - PANEL_ROW_GAP);
                 let osc_rows = ui.vertical(|ui| {
                     draw_osc_row(ui, c, 1, salt, pane_height, Some(osc_row_width), block_side);
                     draw_osc_row(ui, c, 2, salt, pane_height, Some(osc_row_width), block_side);
@@ -221,7 +220,7 @@ pub(crate) fn draw_triadic_synth_panel(
                 for rope in lfo_pane::ropes(ui, &heard, lfo.right(), top, pane_height, osc_left) {
                     ui.painter().add(rope);
                 }
-                ui.add_space(COLUMN_GAP - ROW_GAP);
+                ui.add_space(COLUMN_GAP - PANEL_ROW_GAP);
                 // As tall as the three Osc rows combined, including the
                 // two gaps between them.
                 draw_output_box(
@@ -229,7 +228,7 @@ pub(crate) fn draw_triadic_synth_panel(
                     handle,
                     c,
                     salt,
-                    pane_height * 3.0 + ROW_GAP * 2.0,
+                    pane_height * 3.0 + PANEL_ROW_GAP * 2.0,
                     envelope_width,
                     pane_height,
                 );
@@ -244,7 +243,7 @@ pub(crate) fn draw_triadic_synth_panel(
     // worth too short.
     egui::vec2(
         scroll_size.x.max(bar_rect.width()),
-        scroll_size.y + bar_rect.height() + ROW_GAP,
+        scroll_size.y + bar_rect.height() + TOP_ROW_GAP,
     )
 }
 
@@ -359,7 +358,7 @@ fn measure_layout(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, salt: usize
 /// How much taller than three Osc rows of `row_height` (and their two gaps)
 /// the Output pane's `output_height` is, 0 if it fits.
 fn output_shortfall(output_height: f32, row_height: f32) -> f32 {
-    (output_height - (3.0 * row_height + 2.0 * ROW_GAP))
+    (output_height - (3.0 * row_height + 2.0 * PANEL_ROW_GAP))
         .max(0.0)
         .ceil()
 }
@@ -1518,7 +1517,7 @@ mod output_pane_regression_probe {
         let unison_height = 97.0_f32;
         let natural = draw(0.0, unison_height);
         let pane_height = unison_height + output_shortfall(natural, unison_height) / 2.0;
-        let target_min_height = pane_height * 3.0 + ROW_GAP * 2.0;
+        let target_min_height = pane_height * 3.0 + PANEL_ROW_GAP * 2.0;
         let height = draw(target_min_height, pane_height);
         assert!(height <= target_min_height, "Output box grew to {height}px, taller than the {target_min_height}px target (three Osc rows combined, incl. gaps)");
     }

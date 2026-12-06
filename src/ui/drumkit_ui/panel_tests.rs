@@ -427,12 +427,12 @@ fn parameters_of_the_first_pads_never_reach_a_pad_past_16() {
 }
 
 /// The panel is back to one preset bar, the 4x4 grid and the panes, with no pill row between:
-/// the size it had before the pages, less the message row (584.4 x 295.4, measured).
+/// the size it had before the pages, less the message row (584.4 x 296.4, measured).
 #[test]
 fn the_panel_without_pages_has_its_pinned_size() {
     let size = measure_panel_size();
     assert!((size.x - 584.4).abs() < 0.5, "{size:?}");
-    assert!((size.y - 295.4).abs() < 0.5, "{size:?}");
+    assert!((size.y - 296.4).abs() < 0.5, "{size:?}");
 }
 
 /// Files `problems` as the window's own, as an import would, and draws it.

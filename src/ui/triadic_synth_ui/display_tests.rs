@@ -632,7 +632,7 @@ fn the_layout_is_measured_once_and_never_depends_on_values_or_room() {
     let _ = crate::headless_frame::run_frame(&ctx, input, |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             // The panel's own spacing, as it measures in.
-            ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+            ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
             fresh = Some(measure_layout(ui, &h.handle, salt));
         });
     });
@@ -777,9 +777,9 @@ fn the_osc_rows_end_level_with_the_output_pane() {
     let mut heights = None;
     let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
         egui::CentralPanel::default().show_inside(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+            ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
             let layout = measure_layout(ui, &h.handle, salt);
-            let rows = 3.0 * layout.pane_height + 2.0 * ROW_GAP;
+            let rows = 3.0 * layout.pane_height + 2.0 * PANEL_ROW_GAP;
             let mut probe = crate::ui::panel_probe::invisible_probe(ui, "level_probe");
             let output = draw_output_box(
                 &mut probe,
@@ -795,9 +795,12 @@ fn the_osc_rows_end_level_with_the_output_pane() {
     });
     let (output, rows) = heights.unwrap();
     assert!((output - rows).abs() < 0.5, "Output {output}, rows {rows}");
-    assert_eq!(output_shortfall(3.0 * 100.0 + 2.0 * ROW_GAP, 100.0), 0.0);
     assert_eq!(
-        output_shortfall(3.0 * 100.0 + 2.0 * ROW_GAP + 5.5, 100.0),
+        output_shortfall(3.0 * 100.0 + 2.0 * PANEL_ROW_GAP, 100.0),
+        0.0
+    );
+    assert_eq!(
+        output_shortfall(3.0 * 100.0 + 2.0 * PANEL_ROW_GAP + 5.5, 100.0),
         6.0
     );
 }

@@ -460,7 +460,7 @@ fn row_label_width(ui: &egui::Ui) -> f32 {
 /// A level line in the synth's accent across the gap, from the pane's
 /// right edge to the Osc rows' left (`osc_left`), at the middle of each
 /// heard row's Osc pane (the panes start at `top`, each `row_height` tall
-/// and `ROW_GAP` apart).
+/// and `PANEL_ROW_GAP` apart).
 pub(super) fn ropes(
     ui: &egui::Ui,
     heard: &[bool; NUM_ROWS],
@@ -475,7 +475,7 @@ pub(super) fn ropes(
         .enumerate()
         .filter(|(_, heard)| **heard)
         .map(|(o, _)| {
-            let y = top + o as f32 * (row_height + ROW_GAP) + row_height / 2.0;
+            let y = top + o as f32 * (row_height + PANEL_ROW_GAP) + row_height / 2.0;
             egui::Shape::line_segment([egui::pos2(pane_right, y), egui::pos2(osc_left, y)], stroke)
         })
         .collect()

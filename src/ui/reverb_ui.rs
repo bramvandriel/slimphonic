@@ -18,9 +18,6 @@ use super::widgets::{
 };
 use crate::effects;
 
-/// Room between two panes.
-const PANE_GAP: f32 = 4.0;
-
 /// One knob row: the param's name, the row's label, its id key, size and
 /// format.
 struct Knob {
@@ -151,7 +148,7 @@ fn draw_panel_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
     crate::ui::widgets::panel_scroll_area()
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(PANE_GAP, PANEL_ROW_GAP);
+            ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
             let layout = PaneLayout::new(ui);
             let height = tallest_pane_height(ui, c, salt, &layout);
             ui.horizontal_top(|ui| {
@@ -395,7 +392,7 @@ mod tests {
     }
 
     /// Left to right Space, Character, Output, all one height and
-    /// `PANE_GAP` apart; in every row the label sits at the content's
+    /// `PANEL_ROW_GAP` apart; in every row the label sits at the content's
     /// left edge and the knob at its right edge.
     #[test]
     fn panes_line_up_with_labels_left_and_knobs_right() {
@@ -406,7 +403,7 @@ mod tests {
         let mut layout = None;
         let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = PANE_GAP;
+                ui.spacing_mut().item_spacing.x = PANEL_ROW_GAP;
                 let l = PaneLayout::new(ui);
                 let height = tallest_pane_height(ui, &controls, 1, &l);
                 rects = ui
@@ -445,7 +442,7 @@ mod tests {
         let layout = layout.unwrap();
         for pair in rects.windows(2) {
             assert!(
-                (pair[1].left() - pair[0].right() - PANE_GAP).abs() < 0.5,
+                (pair[1].left() - pair[0].right() - PANEL_ROW_GAP).abs() < 0.5,
                 "{rects:?}"
             );
             assert_eq!(pair[0].height(), pair[1].height(), "{rects:?}");
@@ -579,13 +576,13 @@ mod tests {
     }
 
     /// Panes of 102 + 123 + 130 (label rows 82, 103, 110, 20 of margins
-    /// each) and two 4 gaps; measured 381 x 184 content (369 before the wider pane side margins) (was 398 wide: one shared
+    /// each) and two 6 gaps; measured 385 x 180 content (was 398 wide: one shared
     /// 130 pane width). Must not grow back.
     #[test]
-    fn the_reverb_panel_is_no_wider_than_381() {
+    fn the_reverb_panel_is_no_wider_than_385() {
         let size = measure_panel_size()
             - egui::Vec2::splat(crate::ui::panel_probe::MEASURED_SIZE_SAFETY_MARGIN);
-        assert!(size.x <= 381.0, "{size:?}");
+        assert!(size.x <= 385.0, "{size:?}");
     }
 
     #[test]

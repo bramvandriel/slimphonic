@@ -19,7 +19,7 @@ Paths are relative to `src/`.
 | `ui/audio_load.rs` | Engine busy/calm state from the CPU light's load, published per frame so scopes can ease off. |
 | `ui/bus_window.rs` | The Bus window (a left-click on a Bus name): Kind and Signal, a separator, then the pane they decide: MIDI's Channel and Port dropdown; Output + Audio's Width pills over the shared tree in outputs mode; Input + Audio's two panes from `input_source_ui.rs` (interfaces only; Level, Gain, arm). Then the latency rows (value, trim knob, Measure latency with its countdown, the first-time hint). Fixed width, height measured from the content each frame; `BusView` in, one `BusAction` out (`app_bus_hardware.rs` applies it); a vanished port stays named in grey. |
 | `ui/test_geometry.rs` | Test-only: `Geometry`, one recorder of where a panel drew its named parts this frame (`note`, `note_first` for a name drawn several times, `try_get`, `get`, `forget`, `clear`), one per panel by scope: the Groovebox, the Performance pane, Schrittmacher and the LFO-macher each hold one as a `GEOMETRY` constant, and the tests aim pointer input at what it holds. |
-| `ui/button_audit.rs` | Test-only: a source grep keeping the DAW chrome on the one pill primitive; a stock egui button is allowed only as a menu entry or in a plugin panel. |
+| `ui/button_audit.rs` | Test-only: a source grep keeping the DAW chrome on the one pill primitive; a stock egui button is allowed only as a menu entry or in a plugin panel; and the plugin panels' pane gap (lesson 27). |
 | `ui/automation_targets_ui.rs` | The Automation track's targets dialog: an Element > Plugin > Parameter tree and the current targets. |
 | `ui/automation_ui.rs` | The automation clip editor window: toolbar with "Automation name" (`widgets::name_field`; `CLIP_NAME_LABEL`, `AUTOMATION_NAME_LABEL`) and the mode dropdown, ruler, the profile's value grid, point and line editing. |
 | `ui/automation_ui/mode_tests.rs` | Test-only: the clip editor's mode dropdown through real frames: what it offers per placement, the shape kept, the untouched clip's move to neutral, the editor's undo of the mode. |
@@ -344,7 +344,7 @@ region or panel you are changing before you change it.
 # Lessons
 
 One line per lesson of `StyleGuideAndTips.md`; the full text, with the examples and the
-reasons, is in `docs/ui-lessons.md` (read the lesson before working in its area). Lessons 25 and 26 follow in full.
+reasons, is in `docs/ui-lessons.md` (read the lesson before working in its area). Lessons 25, 26 and 27 follow in full.
 
 - **1. The recurring bug: unbounded-width layout frames** — Never put a centred or right-aligned layout inside a content-sized parent (`fixed_width: None`); it stretches to the whole available width, so bound the width explicitly (`labeled_knob_control_sized`, `allocate_ui_with_layout`).
 - **2. Measure, don't guess** — Every legibility-critical width or height is measured with a headless text-layout probe and the number is left in a comment; hand-typed constants were wrong each time.
@@ -442,6 +442,18 @@ taller than its neighbours puts the shorter ones at the top. The Triadic Synth's
 point (`each_target_row_centres_its_name_dropdown_and_knob_on_one_line`). A deliberate
 exception, such as a baseline-aligned text run or a knob with its label above, is stated in a
 comment on the line.
+
+## 27. The gaps between a plugin panel's panes: two numbers
+
+Bram, 2026-12-06: panes sat too close. Between panes, in a row and from row to row, a panel
+leaves `widgets::PANEL_ROW_GAP` (6 points); between its top row (Init, Browse, the preset bar)
+and the panes under it, `widgets::TOP_ROW_GAP` (8, the panel's outer margin), by calling
+`top_row_gap(ui)` right after the top row (it subtracts the item spacing that follows). A panel
+sets `item_spacing = vec2(PANEL_ROW_GAP, PANEL_ROW_GAP)` and never types a gap or a
+`ROW_GAP`/`PANE_GAP` const of its own (`button_audit.rs`, `plugin_panels_take_the_gap_between_panes_from_panes_rs`).
+Not standardised: spacing inside a pane (`KNOB_SPACING`, `PILL_SPACING`, `PANE_MARGIN`), the
+preset bar's `BAR_GAP`, the Triadic Synth's column gaps, the Parametric EQ, Meter Bridge, Groovebox,
+Schrittmacher and Luthier layouts, and the DAW chrome.
 
 ## Selection visuals
 
