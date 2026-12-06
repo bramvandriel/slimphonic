@@ -824,7 +824,6 @@ fn method_controls(
                 slice_knob(
                     ui,
                     egui::Id::new((salt, "slice_sensitivity")),
-                    None,
                     "Sensitivity: how many of the hits found become slices, strongest first",
                     (0.0, 1.0),
                     SliceKnobs::DEFAULT.sensitivity,
@@ -846,7 +845,6 @@ fn method_controls(
                 slice_knob(
                     ui,
                     egui::Id::new((salt, "slice_min_length")),
-                    None,
                     "Min length: of two hits closer than this, the weaker is no slice",
                     (
                         *sample_asset::MIN_LENGTH_MS_RANGE.start(),
@@ -882,12 +880,10 @@ fn knob_row<R>(ui: &mut egui::Ui, label: &str, knob: impl FnOnce(&mut egui::Ui) 
         .inner
 }
 
-/// A knob over a table value (no param), in the pane's size and accent, with `label` over it
-/// when given.
+/// A knob over a table value (no param), in the pane's size and accent.
 fn slice_knob<'a>(
     ui: &egui::Ui,
     id: egui::Id,
-    label: Option<&'a str>,
     hover: &'a str,
     range: (f32, f32),
     default: f32,
@@ -902,7 +898,7 @@ fn slice_knob<'a>(
         accent: ui.visuals().selection.bg_fill,
         size: SLICE_KNOB,
         value_in_centre: false,
-        label: label.map(|l| (l, knob_width(ui, l, SLICE_KNOB))),
+        label: None,
     }
 }
 
@@ -991,7 +987,6 @@ fn slice_pane(
                 slice_knob(
                     ui,
                     egui::Id::new((p.salt, "slice_gain")),
-                    None,
                     "Gain: this slice's level",
                     (
                         *sample_asset::SLICE_GAIN_DB_RANGE.start(),
