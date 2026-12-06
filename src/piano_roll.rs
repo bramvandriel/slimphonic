@@ -2689,13 +2689,15 @@ fn draw_note_value_lane(
         };
         let y = y_of(drawn);
         // The value mark: where the note plays, which only the grid's played view may move.
-        let mark_len = (view.beat_to_x(grid_rect, n.start_beat + n.length_beats) - x - 1.0)
+        // It starts at the bar's right edge, so the bar never hides it.
+        let mark_x = x + LANE_BAR_HALF_WIDTH;
+        let mark_len = (view.beat_to_x(grid_rect, n.start_beat + n.length_beats) - mark_x - 1.0)
             .clamp(2.0, VALUE_MARK_LEN);
         let mark_y = y_of(played_lane_value(lane, played, n));
         painter.line_segment(
             [
-                egui::pos2(x - LANE_BAR_HALF_WIDTH, mark_y),
-                egui::pos2(x - LANE_BAR_HALF_WIDTH + mark_len, mark_y),
+                egui::pos2(mark_x, mark_y),
+                egui::pos2(mark_x + mark_len, mark_y),
             ],
             egui::Stroke::new(1.0_f32, color), // line, not a border: the note's value mark
         );

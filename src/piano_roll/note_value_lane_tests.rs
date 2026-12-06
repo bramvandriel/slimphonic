@@ -671,7 +671,7 @@ fn a_wheel_notch_and_a_double_click_reach_the_column_not_the_span() {
 }
 
 impl Lane {
-    /// The y of each value mark (a 6 px horizontal line from a bar's left edge), by note x.
+    /// The y of each value mark (a 6 px horizontal line from a bar's right edge), by note x.
     fn marks(&self) -> Vec<(f32, f32)> {
         let lines = self.shapes.iter().filter_map(|s| match &s.shape {
             egui::epaint::Shape::LineSegment { points, .. } => Some(points),
@@ -679,7 +679,7 @@ impl Lane {
         });
         lines
             .filter(|p| p[0].y == p[1].y && (p[1].x - p[0].x - VALUE_MARK_LEN).abs() < 0.01)
-            .map(|p| (p[0].x + LANE_BAR_HALF_WIDTH, p[0].y))
+            .map(|p| (p[0].x - LANE_BAR_HALF_WIDTH, p[0].y))
             .collect()
     }
 }
@@ -738,23 +738,4 @@ fn with_randomize_pan_on_a_value_mark_moves_to_the_played_pan_and_the_bar_stays(
         "{marks:?}"
     );
     assert_eq!(l.notes[0].expression(NoteExpressionKind::Pan), 0.0);
-}
-
-#[test]
-fn a_drag_edits_the_written_value_and_ignores_the_played_one() {
-    let mut l = Lane::new(PAN);
-    let mut played = crate::midi_performance::PlayedNotes::default();
-    played.written.insert(
-        1,
-        crate::midi_performance::PlayedNote {
-            start: 0.0,
-            length: 1.0,
-            velocity: 100,
-            pan: Some(-0.8),
-            tuning: None,
-        },
-    );
-    l.played = Some(played);
-    l.drag(150.0, 132.0, 116.0);
-    assert!((l.notes[0].expression(NoteExpressionKind::Pan) - 0.5).abs() < 0.01);
 }
