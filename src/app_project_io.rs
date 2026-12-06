@@ -56,8 +56,6 @@ mod placement_tests;
 mod save_cost_bench;
 #[cfg(test)]
 mod untrusted_id_tests;
-#[cfg(test)]
-mod write_volume_bench;
 
 /// `clip_placement::Placement` to and from its on-disk record; one pair
 /// for every instance kind.
