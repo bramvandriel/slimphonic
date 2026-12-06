@@ -113,15 +113,18 @@ pub(crate) fn plain_bar_fill(visuals: &egui::Visuals) -> egui::Color32 {
 
 /// A bar's fill: plain, or `parent_row_tint`, the parent's row background
 /// as drawn when selected (`selected_row_tint`), so a lit bar and the
-/// Group's own background are one colour.
+/// Group's own background are one colour. A plain bar on a Collapsed row's thin line is
+/// transparent: a dark block beside the line only adds noise.
 pub(crate) fn bar_fill(
     visuals: &egui::Visuals,
     role: BarRole,
     parent_row_tint: egui::Color32,
+    state: HeightState,
 ) -> egui::Color32 {
-    match role {
-        BarRole::Plain => plain_bar_fill(visuals),
-        BarRole::ParentLit => parent_row_tint,
+    match (role, state) {
+        (BarRole::Plain, HeightState::Collapsed) => egui::Color32::TRANSPARENT,
+        (BarRole::Plain, _) => plain_bar_fill(visuals),
+        (BarRole::ParentLit, _) => parent_row_tint,
     }
 }
 
@@ -142,13 +145,22 @@ pub(super) fn draw_indent_bars(
         HEADER_GUTTER_WIDTH,
         config.indent_bar_width,
     );
+    let state = tracks
+        .iter()
+        .position(|t| t.id == track_id)
+        .map_or(HeightState::Standard, |i| {
+            crate::track_layout::effective_state(tracks, i)
+        });
     for bar in bars {
         let parent_tint = tracks
             .iter()
             .find(|t| t.id == bar.parent)
             .map_or(egui::Color32::TRANSPARENT, |t| selected_row_tint(ui, t));
-        ui.painter()
-            .rect_filled(bar.rect, 0.0, bar_fill(ui.visuals(), bar.role, parent_tint));
+        ui.painter().rect_filled(
+            bar.rect,
+            0.0,
+            bar_fill(ui.visuals(), bar.role, parent_tint, state),
+        );
     }
 }
 
@@ -305,10 +317,48 @@ mod tests {
     #[test]
     fn a_lit_bar_is_the_parents_selected_row_tint_and_the_plain_bar_darker_than_the_row() {
         let visuals = theme::daw_visuals();
-        let plain = bar_fill(&visuals, BarRole::Plain, egui::Color32::RED);
+        let plain = bar_fill(
+            &visuals,
+            BarRole::Plain,
+            egui::Color32::RED,
+            HeightState::Standard,
+        );
         let panel = visuals.panel_fill;
         assert!(plain.r() < panel.r() && plain.g() < panel.g() && plain.b() < panel.b());
         let tint = egui::Color32::from_rgb(70, 40, 40);
-        assert_eq!(bar_fill(&visuals, BarRole::ParentLit, tint), tint);
+        assert_eq!(
+            bar_fill(&visuals, BarRole::ParentLit, tint, HeightState::Standard),
+            tint
+        );
+    }
+
+    #[test]
+    fn a_collapsed_row_drops_the_plain_bar_and_keeps_the_lit_one() {
+        let visuals = theme::daw_visuals();
+        let tint = egui::Color32::from_rgb(70, 40, 40);
+        for (role, state, want) in [
+            (
+                BarRole::Plain,
+                HeightState::Collapsed,
+                egui::Color32::TRANSPARENT,
+            ),
+            (BarRole::ParentLit, HeightState::Collapsed, tint),
+            (
+                BarRole::Plain,
+                HeightState::Standard,
+                plain_bar_fill(&visuals),
+            ),
+            (
+                BarRole::Plain,
+                HeightState::Expanded,
+                plain_bar_fill(&visuals),
+            ),
+        ] {
+            assert_eq!(
+                bar_fill(&visuals, role, tint, state),
+                want,
+                "{role:?} {state:?}"
+            );
+        }
     }
 }

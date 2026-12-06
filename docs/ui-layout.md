@@ -186,7 +186,7 @@ conversation, not ad hoc descriptions like "the left panel":
   bottom, one row per `Track` regardless of `TrackKind` (see the root `CLAUDE.md`, "Core data-model patterns"). Per row, left to right: a gutter holding
   the hierarchy's indentation (`ui/tracks/indent.rs`: one narrow dark
   bar per level of `track_hierarchy::depth`, `INDENT_BAR_WIDTH` wide,
-  lit in the parent's selected-row colour; nothing else in the row
+  lit in the parent's selected-row colour, a plain one not painted on a Collapsed row; nothing else in the row
   moves, and the drag's insertion line starts where the landing depth's
   bars end; there is no reorder handle, a track drags by its background,
   name or a Bus's placeholder lane, never from an empty lane of a track

@@ -226,8 +226,18 @@ fn a_depth_two_row_paints_two_bars_and_nothing_moves() {
     let visuals = theme::daw_visuals();
     // The bar and the selected Group's row background are one colour.
     let group_bg = selected_row_color(&visuals, &app.tracks[0]);
-    let lit = bar_fill(&visuals, BarRole::ParentLit, group_bg);
-    let plain = bar_fill(&visuals, BarRole::Plain, egui::Color32::TRANSPARENT);
+    let lit = bar_fill(
+        &visuals,
+        BarRole::ParentLit,
+        group_bg,
+        crate::track_layout::HeightState::Standard,
+    );
+    let plain = bar_fill(
+        &visuals,
+        BarRole::Plain,
+        egui::Color32::TRANSPARENT,
+        crate::track_layout::HeightState::Standard,
+    );
     // Filled rects inside row `i`'s gutter, left to right.
     let gutter_rects = |i: usize| {
         let row = probe.rows[i].0;
