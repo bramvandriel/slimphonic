@@ -413,42 +413,28 @@ impl SlimphonicApp {
     /// last with none selected; at an end it stays), skipping Hidden rows, and has the Tracks
     /// pane scroll it into view.
     pub(crate) fn select_adjacent_track(&mut self, delta: isize) {
-        let shown = |i: usize| {
-            self.tracks_view
-                .track_layout
-                .row(i)
-                .is_none_or(|r| r.visible())
-        };
-        let focus = self
-            .selection
-            .focus()
-            .and_then(|f| self.tracks.iter().position(|t| t.id == f));
-        let mut next = focus;
-        let mut i = focus.map_or(
-            if delta > 0 {
-                -1
-            } else {
-                self.tracks.len() as isize
-            },
-            |f| f as isize,
-        );
-        while let Some(j) = Some(i + delta).filter(|j| (0..self.tracks.len() as isize).contains(j))
-        {
-            i = j;
-            if shown(j as usize) {
-                next = Some(j as usize);
-                break;
-            }
-        }
-        if let Some(idx) = next.filter(|&n| Some(n) != focus) {
-            self.select_track(idx);
+        let len = self.tracks.len() as isize;
+        let focus = self.focus_track_idx();
+        let start = focus.map_or(if delta > 0 { -1 } else { len }, |f| f as isize);
+        let next = (1..=len)
+            .map(|k| start + k * delta)
+            .take_while(|j| (0..len).contains(j))
+            .map(|j| j as usize)
+            .find(|&j| {
+                self.tracks_view
+                    .track_layout
+                    .row(j)
+                    .is_none_or(|r| r.visible())
+            });
+        if let Some(idx) = next {
+            self.click_track(idx, crate::track_selection::ClickMods::Plain);
             self.tracks_view.scroll_to_track = Some(self.tracks[idx].id);
         }
     }
 
     /// The Right / Left keys: one height step on the focus track and what the selection
-    /// implies (`step_track_heights`); Right on a track a folded parent holds unfolds that
-    /// parent instead.
+    /// implies (`step_track_heights`); Right on a track folded ancestors hold unfolds the
+    /// outermost of them instead.
     pub(crate) fn step_focus_track_height(&mut self, step: crate::track_layout::HeightStep) {
         let Some(id) = self.selection.focus() else {
             return;
@@ -456,6 +442,7 @@ impl SlimphonicApp {
         if step == crate::track_layout::HeightStep::Larger {
             let folded = crate::track_hierarchy::ancestors(&self.tracks, id)
                 .into_iter()
+                .rev()
                 .find(|a| self.tracks.iter().any(|t| t.id == *a && t.folded));
             if let Some(parent) = folded {
                 self.toggle_fold(parent);

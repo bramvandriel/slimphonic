@@ -62,7 +62,7 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
             ),
             (
                 "Left / Right",
-                "Move the selected clips by a grid step; with no clip selected, a smaller / larger track (Right on a folded group's member unfolds it)",
+                "Move the selected clips by a grid step; with no clip selected, make the selected track smaller / larger (Right on a folded track's member unfolds it)",
             ),
             ("Up / Down", "Select the previous / next track"),
             (
@@ -650,7 +650,7 @@ mod tests {
         let (mut app, ctx) = app();
         app.browser_active = false;
         for _ in 0..count {
-            app.add_track(InstrumentKind::TriadicSynth);
+            app.add_empty_instrument_track();
         }
         let ids = app.track_order();
         app.group_tracks(&ids[1..3]).expect("grouped");
@@ -689,6 +689,27 @@ mod tests {
             assert_eq!(focus_index(&app), Some(want), "{start:?} {key:?}");
         }
         assert_eq!(app.undo.undo_stack.len(), depth, "selection only");
+        // Up / Down act as a click on the header: the clips selected before are let go.
+        let (mut app, ctx, ids) = tracks_with_a_group(4);
+        let (a, track) = (app.add_track(InstrumentKind::TriadicSynth), ids[0]);
+        let clip = app.create_kept_midi_clip(Some(a));
+        app.create_midi_instance(a, clip, 0.0);
+        let inst = app.tracks[a].midi_instances[0].id;
+        app.clip_selection
+            .single(crate::app_clips::SelectedClipInstance::on_track(
+                app.tracks[a].id,
+                crate::ClipKind::Midi,
+                inst,
+            ));
+        app.selection = crate::Selection::single(track);
+        press(&mut app, &ctx, egui::Key::ArrowDown, egui::Modifiers::NONE);
+        assert!(app.clip_selection.is_empty());
+        press(&mut app, &ctx, egui::Key::Delete, egui::Modifiers::NONE);
+        assert_eq!(
+            app.tracks[a].midi_instances.len(),
+            1,
+            "Delete removed no clip"
+        );
     }
 
     #[test]
@@ -727,6 +748,20 @@ mod tests {
         assert!(app.tracks[1].folded);
         press(&mut app, &ctx, egui::Key::ArrowRight, egui::Modifiers::NONE);
         assert!(!app.tracks[1].folded);
+        // A folded group inside a folded group: the outer one opens first.
+        let (mut app, ctx, ids) = tracks_with_a_group(4);
+        let (inner, outer) = (ids[2], ids[1]);
+        let member = app
+            .add_automation_for(inner, false)
+            .expect("automation track");
+        app.toggle_fold(inner);
+        app.toggle_fold(outer);
+        app.selection = crate::Selection::single(member);
+        for want in [[true, false], [false, false]] {
+            press(&mut app, &ctx, egui::Key::ArrowRight, egui::Modifiers::NONE);
+            let folded = |id| app.tracks.iter().find(|t| t.id == id).unwrap().folded;
+            assert_eq!([folded(inner), folded(outer)], want);
+        }
     }
 
     #[test]
