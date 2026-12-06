@@ -202,7 +202,7 @@ fn notes_selected_last<'a>(
 }
 
 /// Which notes a note-lane wheel notch at `beat` should adjust, given whether a selection is
-/// active (`grab_beats`: see `reached_notes`):
+/// active (`bar_beats`: see `reached_notes`):
 /// - A selection active, hovering the column of a *selected* note: every selected note (the
 ///   whole selection moves together, by the same amount, so a chord's relative balance
 ///   survives).
@@ -215,9 +215,9 @@ fn velocity_scroll_targets(
     notes: EditableNotes<'_>,
     selected_notes: &HashSet<u64>,
     beat: f32,
-    grab_beats: f32,
+    bar_beats: f32,
 ) -> Vec<u64> {
-    let owners = reached_notes(notes, selected_notes, beat, grab_beats);
+    let owners = reached_notes(notes, selected_notes, beat, bar_beats);
     if selected_notes.is_empty() || owners.is_empty() {
         owners
     } else {
@@ -2427,32 +2427,32 @@ const DOUBLE_CLICK_WINDOW_SECS: f64 = 0.3;
 const CHORD_EPSILON_BEATS: f32 = 1e-4;
 
 /// Half the width of a lane bar in pixels: the bar is drawn from its note's start `x` to
-/// `x + 2 * this`, and the pointer grabs the note from `this` before `x` (`grab_beats`).
+/// `x + 2 * this`, and the pointer reaches the note over exactly that span.
 const LANE_BAR_HALF_WIDTH: f32 = 2.0;
 
 /// The notes a sweep, a double-click or a wheel notch at `beat` reaches: the ones whose column
-/// the pointer is in. A note owns the lane from its start (`grab_beats` earlier, the bar's left
-/// half) up to the next later-starting note, only the selected ones counting when a selection
-/// exists, and is reached only while its own length still covers `beat`: in the gap after a
-/// short note nothing is reached, not the long note underneath.
+/// the pointer is in. A note owns the lane from its start up to the next later-starting note,
+/// only the selected ones counting when a selection exists, and is reached only while its own
+/// length, or its bar (`bar_beats` wide) when that is longer, still covers `beat`: in the gap
+/// after a short note nothing is reached, not the long note underneath.
 fn reached_notes(
     notes: EditableNotes<'_>,
     selected: &HashSet<u64>,
     beat: f32,
-    grab_beats: f32,
+    bar_beats: f32,
 ) -> Vec<u64> {
     let counts = |n: &&MidiNote| selected.is_empty() || selected.contains(&n.id);
     let latest = notes
         .into_iter()
         .filter(counts)
-        .filter(|n| n.start_beat <= beat + grab_beats)
+        .filter(|n| n.start_beat <= beat)
         .map(|n| n.start_beat)
         .fold(f32::NEG_INFINITY, f32::max);
     notes
         .into_iter()
         .filter(counts)
         .filter(|n| (n.start_beat - latest).abs() < CHORD_EPSILON_BEATS)
-        .filter(|n| beat < n.start_beat + n.length_beats)
+        .filter(|n| beat < n.start_beat + n.length_beats.max(bar_beats))
         .map(|n| n.id)
         .collect()
 }
@@ -2757,7 +2757,8 @@ fn draw_note_value_lane(
         .unwrap_or_default();
     let in_grid = |p: egui::Pos2| p.x >= grid_rect.left();
     let beat_at = |x: f32| view.x_to_beat(grid_rect, x);
-    let grab_beats = || beat_at(grid_rect.left() + LANE_BAR_HALF_WIDTH) - beat_at(grid_rect.left());
+    let bar_beats =
+        || beat_at(grid_rect.left() + 2.0 * LANE_BAR_HALF_WIDTH) - beat_at(grid_rect.left());
     let mut open_undo = |pushed: &mut bool, notes: &[MidiNote]| {
         push_undo_once(pushed, notes, selected_notes, history);
     };
@@ -2768,7 +2769,7 @@ fn draw_note_value_lane(
                 editable_notes(notes, axis),
                 selected_notes,
                 beat_at(pos.x),
-                grab_beats(),
+                bar_beats(),
             );
             if !reset.is_empty() {
                 open_undo(&mut gesture.pushed, notes);
@@ -2799,7 +2800,7 @@ fn draw_note_value_lane(
                 editable_notes(notes, axis),
                 selected_notes,
                 beat_at(pos.x),
-                grab_beats(),
+                bar_beats(),
             );
             // reads every note: it checks the notes the lane reached, by id
             let changes = notes
@@ -2886,7 +2887,7 @@ fn draw_note_value_lane(
                 editable_notes(notes, axis),
                 selected_notes,
                 beat_at(pos.x),
-                grab_beats(),
+                bar_beats(),
             );
             let step = wheel_step(lane, precise, scroll);
             nudge_by_wheel(

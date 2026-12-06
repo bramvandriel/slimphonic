@@ -126,7 +126,7 @@ fn a_note_owns_the_lane_from_its_column_to_the_next_column() {
 }
 
 #[test]
-fn a_chord_is_reached_together_and_the_left_half_of_a_bar_grabs_it() {
+fn a_chord_is_reached_together() {
     let notes = vec![
         note(1, 60, 1.0, 1.0),
         note(2, 64, 1.0, 1.0),
@@ -137,14 +137,10 @@ fn a_chord_is_reached_together_and_the_left_half_of_a_bar_grabs_it() {
         reached_notes(editable_notes(&notes, PitchAxis::Piano), &none, 1.5, 0.0),
         vec![1, 2]
     );
-    // 0.03 beats before the chord: only inside the bar's half-width.
+    // Before the chord the long note under it is still the one reached.
     assert_eq!(
         reached_notes(editable_notes(&notes, PitchAxis::Piano), &none, 0.97, 0.0),
         vec![3]
-    );
-    assert_eq!(
-        reached_notes(editable_notes(&notes, PitchAxis::Piano), &none, 0.97, 0.05),
-        vec![1, 2]
     );
 }
 

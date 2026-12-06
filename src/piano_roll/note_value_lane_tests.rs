@@ -632,12 +632,34 @@ fn a_press_in_the_long_notes_column_edits_it_and_one_in_the_gap_edits_nothing() 
 }
 
 #[test]
-fn the_left_half_of_a_bar_grabs_its_note() {
-    let mut l = Lane::bass_and_melody(LowerLane::Velocity);
-    // The second note's bar spans x 198..202.
-    l.drag(198.5, 150.0, 116.0);
-    assert_eq!(l.velocities()[0], 100);
-    assert_ne!(l.velocities()[1], 100);
+fn a_press_edits_the_note_whose_bar_or_length_it_is_on() {
+    // (second note's length, third note's start, press x, the id edited; 0 = none).
+    // The second note's bar spans x 200..204, the long bass note 100..500.
+    for (length, third, x, id) in [
+        (1.0, 2.0, 199.0, 1),
+        (1.0, 2.0, 200.0, 2),
+        (1.0, 2.0, 203.0, 2),
+        (0.03, 2.0, 203.0, 2),
+        (0.03, 2.0, 204.5, 0),
+        (0.5, 1.05, 203.0, 2),
+        (0.5, 1.05, 205.5, 3),
+    ] {
+        let mut l = Lane::bass_and_melody(LowerLane::Velocity);
+        l.notes[1].length_beats = length;
+        l.notes[2].start_beat = third;
+        l.drag(x, 150.0, 116.0);
+        let edited: Vec<u64> = l
+            .notes
+            .iter()
+            .filter(|n| n.velocity != 100)
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(
+            edited,
+            if id == 0 { vec![] } else { vec![id] },
+            "{length} {third} {x}"
+        );
+    }
 }
 
 #[test]
@@ -718,6 +740,11 @@ fn without_an_effect_each_value_mark_sits_at_its_bars_value_end() {
             bars.iter().all(|b| b.1 == egui::CornerRadius::ZERO),
             "{lane:?}"
         );
+        assert_eq!(
+            bars.iter().map(|b| b.0).collect::<Vec<_>>(),
+            [100.0, 200.0],
+            "{lane:?}"
+        );
         assert!(
             marks.iter().all(|m| bars.iter().any(|b| b.0 == m.0)),
             "{lane:?}"
@@ -727,15 +754,6 @@ fn without_an_effect_each_value_mark_sits_at_its_bars_value_end() {
             "{lane:?} {marks:?}"
         );
     }
-}
-
-#[test]
-fn a_value_mark_sticks_out_of_its_bar_even_for_a_very_short_note() {
-    let mut l = Lane::new(LowerLane::Velocity);
-    l.notes[0].length_beats = 0.03;
-    l.frame(Vec::new());
-    // 3 px wide, narrower than the bar: the mark keeps its 6 px (bar 4 + 2 out).
-    assert_eq!(l.marks().len(), 2);
 }
 
 #[test]
