@@ -101,7 +101,7 @@ Paths are relative to `src/`.
 | `ui/wrapper_overlay.rs` | The plugin wrapper bar's pickers, plugin menu and hover texts in an always-on-top OS window of their own while a native GUI is docked (`BarLayer`), egui's popup and tooltip otherwise. |
 | `fonts.rs` | The app's fonts (DejaVu Sans Condensed, Mono) and text-style sizes; `SMALL_FONT_SIZE` / `small_font()`, the one small-label size (9 pt: "wheel", axis and lane labels, a knob's centre value); the headless measuring context. |
 | `name_color.rs` | A stable colour derived from a name (`color_for_name`), and the swatch grid. |
-| `piano_roll.rs` | The piano roll editor windows: toolbar (row 1 name, instrument, undo/redo; row 2 the Piano / Scale tabs, the modes, the Performance toggle), note grid (one grid for both tabs, through `PitchAxis`; the played view, the note flash, the sounding-row tint), lower lane (Velocity, Release velocity, Pan, Tuning, Pressure per note, or one clip-automation lane), loop ruler, shortcuts help. |
+| `piano_roll.rs` | The piano roll editor windows: toolbar (row 1 name, instrument, undo/redo; row 2 the Piano / Scale tabs, the modes, the Performance toggle), note grid (one grid for both tabs, through `PitchAxis`; the played view, the note flash, the sounding-row tint), lower lane (Velocity, Release velocity, Pan, Tuning, Pressure per note, each bar with a value mark at the played value, or one clip-automation lane), loop ruler, shortcuts help. |
 | `theme.rs` | The colour palette from `config/palette.json` and the two `egui::Visuals` (DAW, plugin). |
 | `track_layout.rs` | Track heights and the once-per-frame layout pass that places every row. |
 

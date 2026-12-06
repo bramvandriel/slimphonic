@@ -2353,6 +2353,8 @@ struct LowerLaneCtx<'a> {
     view: TimelineView,
     grid_bars: u32,
     meter: TimeSignature,
+    /// How the notes play, for each bar's value mark; `None` marks the written value.
+    played: Option<&'a crate::midi_performance::PlayedNotes>,
 }
 
 /// The change one wheel frame makes to `lane`'s value: `VELOCITY_SCROLL_STEP` notches of the
@@ -2540,6 +2542,28 @@ fn lane_value(lane: LowerLane, n: &MidiNote) -> f32 {
     }
 }
 
+/// How long the value mark runs right of a bar's left edge, in points.
+const VALUE_MARK_LEN: f32 = 6.0;
+
+/// The value `n` plays with in `lane`: the played pan or tuning where the played view has one,
+/// else the written value (Velocity is played too; Release and Pressure have no played value).
+fn played_lane_value(
+    lane: LowerLane,
+    played: Option<&crate::midi_performance::PlayedNotes>,
+    n: &MidiNote,
+) -> f32 {
+    let Some(p) = played.and_then(|p| p.get(&n.id)) else {
+        return lane_value(lane, n);
+    };
+    match lane {
+        LowerLane::Velocity => Some(p.velocity as f32),
+        LowerLane::Expression(NoteExpressionKind::Pan) => p.pan,
+        LowerLane::Expression(NoteExpressionKind::Tuning) => p.tuning,
+        _ => None,
+    }
+    .unwrap_or_else(|| lane_value(lane, n))
+}
+
 fn set_lane_value(lane: LowerLane, n: &mut MidiNote, value: f32) {
     let (lo, hi) = lane_range(lane);
     let value = value.clamp(lo, hi);
@@ -2616,6 +2640,7 @@ fn draw_note_value_lane(
     default_velocity: &mut u8,
     view: TimelineView,
     lane_height: f32,
+    played: Option<&crate::midi_performance::PlayedNotes>,
 ) {
     let palette = crate::theme::palette();
     let (lo, hi) = lane_range(lane);
@@ -2631,6 +2656,14 @@ fn draw_note_value_lane(
             egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()),
         );
     }
+    let y_of = |v: f32| {
+        let v = v.clamp(lo, hi);
+        if bipolar {
+            centre_y - v / hi * lane_height * 0.5
+        } else {
+            grid_rect.bottom() - (v - lo) / (hi - lo) * lane_height
+        }
+    };
     // Selected notes last so they draw over their neighbours.
     let mut order: Vec<&MidiNote> = notes.iter().collect();
     order.sort_by_key(|n| selected_notes.contains(&n.id));
@@ -2649,14 +2682,23 @@ fn draw_note_value_lane(
         } else {
             palette.clip_fill_off_key
         };
-        let (base_y, y) = if bipolar {
-            (centre_y, centre_y - drawn / hi * lane_height * 0.5)
+        let base_y = if bipolar {
+            centre_y
         } else {
-            (
-                grid_rect.bottom(),
-                grid_rect.bottom() - (drawn - lo) / (hi - lo) * lane_height,
-            )
+            grid_rect.bottom()
         };
+        let y = y_of(drawn);
+        // The value mark: where the note plays, which only the grid's played view may move.
+        let mark_len = (view.beat_to_x(grid_rect, n.start_beat + n.length_beats) - x - 1.0)
+            .clamp(2.0, VALUE_MARK_LEN);
+        let mark_y = y_of(played_lane_value(lane, played, n));
+        painter.line_segment(
+            [
+                egui::pos2(x - LANE_BAR_HALF_WIDTH, mark_y),
+                egui::pos2(x - LANE_BAR_HALF_WIDTH + mark_len, mark_y),
+            ],
+            egui::Stroke::new(1.0_f32, color), // line, not a border: the note's value mark
+        );
         if value == default && matches!(lane, LowerLane::Expression(_)) {
             // No bar to draw: a tick keeps the note's x visible.
             painter.rect_filled(
@@ -2673,14 +2715,6 @@ fn draw_note_value_lane(
         painter.rect_filled(bar, 1.0, color);
         if let Some(curve) = lane_curve(lane, n).filter(|c| c.points.len() > 1) {
             // The step curve as playback sends it: each value holds to the next point.
-            let y_of = |v: f32| {
-                let v = v.clamp(lo, hi);
-                if bipolar {
-                    centre_y - v / hi * lane_height * 0.5
-                } else {
-                    grid_rect.bottom() - (v - lo) / (hi - lo) * lane_height
-                }
-            };
             let end_x = view.beat_to_x(grid_rect, n.start_beat + n.length_beats);
             let stroke = egui::Stroke::new(1.0_f32, color);
             for (i, p) in curve.points.iter().enumerate() {
@@ -2889,6 +2923,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
         view,
         grid_bars,
         meter,
+        played,
     } = ctx;
     // The lower lane: same horizontal mapping, a fixed strip outside the vertical scroll area.
     let (lane_rect, _) =
@@ -3059,6 +3094,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                 default_velocity,
                 view,
                 lane_height,
+                played,
             )
         }
         LowerLane::Automation(target) => {
@@ -3594,6 +3630,7 @@ pub fn draw_panel(
                 view,
                 grid_bars,
                 meter,
+                played,
             },
         );
         ui.separator();

@@ -960,7 +960,9 @@ a tone's first, a grace note) is a fill alone at half opacity, under the written
 names a played pan or tuning that differs from the written one. Clicks and drags edit the
 outline: hit-testing never reads the played view. With each pass on and the song playing, it
 shows the pass the song plays under the editor's placement, otherwise the first. Fills are not
-swung, and ghost notes of other clips stay written. The view is kept per open piano roll in
+swung, and ghost notes of other clips stay written. In the lower lane each bar keeps the written
+value and gets a 6 px value mark (a horizontal line from the bar's left edge, in the bar's colour)
+at the played velocity, pan or tuning; Release velocity and Pressure mark the written value. The view is kept per open piano roll in
 `app_state/performed_notes.rs`, rebuilt only when the clip, the pass or the bar length changes.
 
 **Playback in the grid.** A note flashes white as the playhead passes its played start and fades

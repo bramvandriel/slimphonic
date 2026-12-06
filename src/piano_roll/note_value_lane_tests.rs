@@ -10,6 +10,7 @@ struct Lane {
     default_velocity: u8,
     mods: egui::Modifiers,
     shapes: Vec<egui::epaint::ClippedShape>,
+    played: Option<crate::midi_performance::PlayedNotes>,
 }
 
 /// The lane's grid: 100 px per beat from x = 100, 64 px tall from y = 100.
@@ -28,6 +29,7 @@ impl Lane {
             default_velocity: 100,
             mods: egui::Modifiers::NONE,
             shapes: Vec::new(),
+            played: None,
         }
     }
 
@@ -48,6 +50,7 @@ impl Lane {
             self.lane,
             &mut self.default_velocity,
         );
+        let played = self.played.clone();
         let out = crate::headless_frame::run_frame(&self.ctx, input, |ui| {
             egui::CentralPanel::default().show_inside(ui, |ui| {
                 let response = ui.interact(
@@ -69,6 +72,7 @@ impl Lane {
                     default_velocity,
                     TimelineView::new(2.0, 0.0, 4.0),
                     64.0,
+                    played.as_ref(),
                 );
             });
         });
@@ -664,4 +668,93 @@ fn a_wheel_notch_and_a_double_click_reach_the_column_not_the_span() {
         l.frame(vec![l.button(pos, false)]);
     }
     assert_eq!(l.velocities(), vec![30, 30, 100, 30]);
+}
+
+impl Lane {
+    /// The y of each value mark (a 6 px horizontal line from a bar's left edge), by note x.
+    fn marks(&self) -> Vec<(f32, f32)> {
+        let lines = self.shapes.iter().filter_map(|s| match &s.shape {
+            egui::epaint::Shape::LineSegment { points, .. } => Some(points),
+            _ => None,
+        });
+        lines
+            .filter(|p| p[0].y == p[1].y && (p[1].x - p[0].x - VALUE_MARK_LEN).abs() < 0.01)
+            .map(|p| (p[0].x + LANE_BAR_HALF_WIDTH, p[0].y))
+            .collect()
+    }
+}
+
+#[test]
+fn without_an_effect_each_value_mark_sits_at_its_bars_value_end() {
+    // 100 px per beat from x = 100; the lane is 64 px tall from y = 100, centre 132.
+    for (lane, y_of) in [
+        (
+            LowerLane::Velocity,
+            (|v| 164.0 - v / 127.0 * 64.0) as fn(f32) -> f32,
+        ),
+        (PAN, |v| 132.0 - v * 32.0),
+    ] {
+        let mut l = Lane::new(lane);
+        l.notes
+            .iter_mut()
+            .for_each(|n| set_lane_value(lane, n, 0.5 * lane_range(lane).1));
+        l.frame(Vec::new());
+        let value = lane_value(lane, &l.notes[0]);
+        let marks = l.marks();
+        assert_eq!(marks.len(), 2, "{lane:?}");
+        assert!(
+            marks.iter().all(|m| (m.1 - y_of(value)).abs() < 0.01),
+            "{lane:?} {marks:?}"
+        );
+    }
+}
+
+#[test]
+fn a_value_marks_length_stays_within_the_notes_width() {
+    let mut l = Lane::new(LowerLane::Velocity);
+    l.notes[0].length_beats = 0.03;
+    l.frame(Vec::new());
+    // 3 px wide: 2 px is the shortest mark, so no 6 px mark is drawn for it.
+    assert_eq!(l.marks().len(), 1);
+}
+
+#[test]
+fn with_randomize_pan_on_a_value_mark_moves_to_the_played_pan_and_the_bar_stays() {
+    let mut l = Lane::new(PAN);
+    let mut clip = crate::midi_clip::MidiClip::new(9, "Lane".to_string());
+    clip.notes = l.notes.clone();
+    clip.performance = crate::midi_performance::Performance::new(3);
+    clip.performance.humanize.pan = *crate::midi_performance::HUMANIZE_PAN.end();
+    let played = crate::played_notes(&clip, 4.0, 0, crate::computer_keyboard::DEFAULT_KEY);
+    l.played = Some(played.clone());
+    l.frame(Vec::new());
+    let marks = l.marks();
+    let pan = played.written[&1].pan.expect("humanized pan");
+    assert!(pan.abs() > 0.01);
+    assert!(
+        marks
+            .iter()
+            .any(|m| (m.1 - (132.0 - pan * 32.0)).abs() < 0.01),
+        "{marks:?}"
+    );
+    assert_eq!(l.notes[0].expression(NoteExpressionKind::Pan), 0.0);
+}
+
+#[test]
+fn a_drag_edits_the_written_value_and_ignores_the_played_one() {
+    let mut l = Lane::new(PAN);
+    let mut played = crate::midi_performance::PlayedNotes::default();
+    played.written.insert(
+        1,
+        crate::midi_performance::PlayedNote {
+            start: 0.0,
+            length: 1.0,
+            velocity: 100,
+            pan: Some(-0.8),
+            tuning: None,
+        },
+    );
+    l.played = Some(played);
+    l.drag(150.0, 132.0, 116.0);
+    assert!((l.notes[0].expression(NoteExpressionKind::Pan) - 0.5).abs() < 0.01);
 }
