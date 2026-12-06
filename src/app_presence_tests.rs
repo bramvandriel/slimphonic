@@ -129,8 +129,31 @@ fn a_read_only_window_leaves_the_song_folder_byte_for_byte_unchanged() {
             },
             spans: Vec::new(),
         };
+        let song = dir.to_path_buf();
         type Action = Box<dyn Fn(&mut SlimphonicApp)>;
-        let actions: [(&str, Action); 7] = [
+        let actions: [(&str, Action); 9] = [
+            (
+                "a third window opens the song",
+                Box::new(move |_| {
+                    let mut third = SlimphonicApp::for_test();
+                    third.save.marker.nonce = crate::app_state::random_id();
+                    third.open_project(song.clone()).expect("opens");
+                    assert!(third.save.read_only.is_some());
+                }),
+            ),
+            (
+                "export with the default folder",
+                Box::new(|a| {
+                    let info = a.export_context();
+                    let mut dlg =
+                        crate::ui::export_ui::ExportDialog::new(&Default::default(), &info);
+                    assert!(!dlg.choices.out_dir(&info).starts_with(a.save.home.dir()));
+                    // A folder picked inside the song is refused before it is created.
+                    dlg.choices.folder = Some(a.save.home.dir().join("Exports"));
+                    a.begin_export_from(&mut dlg, &info);
+                    assert!(dlg.notice.is_some());
+                }),
+            ),
             (
                 "the purge at quit",
                 Box::new(|a| assert_eq!(a.purge_parked_samples(), 0)),
@@ -163,14 +186,17 @@ fn a_read_only_window_leaves_the_song_folder_byte_for_byte_unchanged() {
                 Box::new(move |a| a.send_slices_to_drum_kit(None, track, send.clone())),
             ),
         ];
+        let mut failed = Vec::new();
         for (name, action) in actions {
             action(second);
-            assert_eq!(test_tmp::snapshot(dir.path()), before, "{name}");
-            assert!(
-                !second.freeze.is_running() && second.tracks[0].view.kit_send.is_none(),
-                "{name} started nothing"
-            );
+            if test_tmp::snapshot(dir.path()) != before
+                || second.freeze.is_running()
+                || second.tracks[0].view.kit_send.is_some()
+            {
+                failed.push(name);
+            }
         }
+        assert!(failed.is_empty(), "changed the song: {failed:?}");
         second.reset_to_blank_project();
         assert_eq!(test_tmp::snapshot(dir.path()), before, "New");
     });
@@ -191,5 +217,36 @@ fn a_leftover_name_in_people_never_replaces_the_open_anyway_offer() {
         third.presence_frame();
         let notice = third.status.notice().unwrap();
         assert!(notice.action.is_some(), "{}", notice.text);
+    });
+}
+
+#[test]
+fn a_people_file_judged_gone_is_deleted_but_a_rebooted_computers_waits_its_150_seconds() {
+    crate::settings::with_temp_config_home(|| {
+        let song = TestDir::new("slim_presence_gone");
+        let mut owner = SlimphonicApp::for_test();
+        owner.save_project_as(song.to_path_buf()).expect("save");
+        owner.presence_frame();
+        owner.leave_presence();
+        let own = presence::Watch::default();
+        for (nonce, host, boot_id) in [
+            (1, "far".to_string(), "x".to_string()),
+            (2, own.host.clone(), "an earlier boot".to_string()),
+        ] {
+            let mut watch = presence::Watch::default();
+            (watch.host, watch.boot_id) = (host, boot_id);
+            presence::write(song.path(), nonce, &watch).unwrap();
+        }
+        let mut app = SlimphonicApp::for_test();
+        app.save.marker.nonce = crate::app_state::random_id();
+        app.open_project(song.to_path_buf()).expect("opens");
+        assert!(app.save.read_only.is_some());
+        // (seconds, people files left): the 150 s rule deletes both, the second's own comes.
+        for (secs, files) in [(0.0, 2), (149.0, 2), (155.0, 1)] {
+            app.ui_time = secs;
+            app.presence_frame();
+            assert_eq!(people_files(&song), files, "at {secs} s");
+        }
+        assert!(app.save.read_only.is_none());
     });
 }

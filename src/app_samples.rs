@@ -225,7 +225,10 @@ impl SlimphonicApp {
     /// placement go, and its file is parked in `samples/.cleaned/` as the broom does when it
     /// lies in the project's `samples/` (a file elsewhere, a library's, is left alone).
     pub(crate) fn delete_sample_clip(&mut self, sample_id: u64) {
-        if let Err(refusal) = self.writable_song_dir() {
+        // Only a file inside the song folder is the other window's concern.
+        let file = self.sample_library.iter().find(|c| c.id == sample_id);
+        if let Err(refusal) = file.map_or(Ok(()), |c| self.refuse_inside_a_read_only_song(&c.path))
+        {
             self.status.warn(refusal);
             return;
         }

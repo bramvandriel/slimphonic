@@ -131,6 +131,10 @@ impl SlimphonicApp {
     /// take no marker lists and no clip names is the 30-day cleanup's. Returns what it did, for
     /// the Status line.
     pub(crate) fn recover_waiting_takes(&mut self) -> Option<String> {
+        // A read-only window leaves the crashed session's takes and marker for a writable open.
+        if self.save.read_only.is_some() {
+            return None;
+        }
         let sessions = crate::settings::sessions_dir()?;
         let (dir, package) = (
             self.save.home.dir().to_path_buf(),
@@ -326,6 +330,9 @@ impl SlimphonicApp {
             park(&sessions, marker);
             self.status.error(format!("Couldn't reopen {label}: {e}"));
             return;
+        }
+        if self.save.read_only.is_some() {
+            self.save.marker.stale.clear();
         }
         let from = at.as_ref().map_or(String::new(), |t| format!(" from {t}"));
         let takes = self

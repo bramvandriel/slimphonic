@@ -5,7 +5,7 @@
 //! counter moves and as gone `GONE_SECS` after the last move was seen. A session on this
 //! computer (same host name and boot id) is answered by its session marker instead, at once;
 //! a file a crash left before this computer's reboot has another boot id, so it is judged by
-//! its counter like a stranger's and is not deleted by us.
+//! its counter like a stranger's; any file judged gone is deleted.
 
 use crate::load_safety::LoadWarnings;
 use crate::platform;
@@ -175,6 +175,15 @@ impl Watch {
     /// Whether a people file is a session of this computer, answered by its marker.
     pub(crate) fn is_here(&self, other: &Other) -> bool {
         other.host == self.host && other.boot_id == self.boot_id
+    }
+
+    /// Whether `status` judged this file gone: another computer's file silent for `GONE_SECS`.
+    pub(crate) fn is_gone(&self, now: f64, other: &Other) -> bool {
+        !self.is_here(other)
+            && self
+                .seen
+                .get(&other.nonce)
+                .is_some_and(|at| now - at.since >= GONE_SECS)
     }
 
     /// What `others` add up to at `now`. `live` answers for a session on this computer from

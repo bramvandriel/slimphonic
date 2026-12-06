@@ -1029,7 +1029,10 @@ impl SlimphonicApp {
             bar_beats: self.bar_beats(),
             project_rate: self.audio.as_ref().map_or(48_000, |a| a.sample_rate),
             project_name: self.project_name.clone(),
-            project_dir: self.save.home.saved().map(std::path::Path::to_path_buf),
+            // Read-only: the default folder is the unsaved song's, never `<song>/Exports`.
+            project_dir: (self.save.read_only.is_none())
+                .then(|| self.save.home.saved().map(std::path::Path::to_path_buf))
+                .flatten(),
             blocked: self.export_blocked_reason(),
             stems: self.stem_picks(),
             live_hardware: !self.live_input_buses().is_empty(),

@@ -452,8 +452,10 @@ fn rig_where_b_opened_the_song_a_has_open() -> Rig {
     rig.deliver(Order::Written);
     let folder = rig.machines[1].folder.to_path_buf();
     rig.machines[1].run(move |app, _| {
-        app.open_project(folder).expect("open");
+        // B's first open (in `Rig::new`) was before A's file arrived; this one is the test's.
+        app.reset_to_blank_project();
         app.presence_frame();
+        app.open_project(folder).expect("open");
     });
     rig
 }

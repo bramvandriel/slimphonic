@@ -13,25 +13,31 @@ use std::path::{Path, PathBuf};
 
 impl SlimphonicApp {
     /// Once per frame, before the autosave tick: follows the project home, looks at the folder
-    /// every `POLL_SECS` while read-only, writes the heartbeat while writable.
-    pub(crate) fn presence_frame(&mut self) {
+    /// every `POLL_SECS` while read-only, writes the heartbeat while writable. Returns when
+    /// the next frame is due.
+    pub(crate) fn presence_frame(&mut self) -> Option<f64> {
         self.sync_presence();
         let (now, watch) = (self.ui_time, &self.save.presence);
-        let Some(dir) = watch.dir.clone() else {
-            return;
-        };
+        let dir = watch.dir.clone()?;
         if self.save.read_only.is_some() {
             if now - watch.last_poll >= presence::POLL_SECS {
                 self.save.presence.last_poll = now;
                 self.look_at(&dir, false);
             }
-        } else if now - watch.last_beat >= presence::HEARTBEAT_SECS {
-            self.write_people_file();
+            Some(presence::POLL_SECS)
+        } else {
+            if now - watch.last_beat >= presence::HEARTBEAT_SECS {
+                self.write_people_file();
+            }
+            Some(
+                (presence::HEARTBEAT_SECS - (self.ui_time - self.save.presence.last_beat)).max(0.0),
+            )
         }
     }
 
-    /// Sets presence up for a song folder the home has moved to (an open, a Save As, New).
-    fn sync_presence(&mut self) {
+    /// Sets presence up for a song folder the home has moved to (an open, a Save As, New). The
+    /// open calls it before anything is recovered into the song or purged from it.
+    pub(crate) fn sync_presence(&mut self) {
         let want = match &self.save.home {
             ProjectHome::Saved(dir) => Some(dir),
             _ => None,
@@ -76,10 +82,16 @@ impl SlimphonicApp {
             }
             !dead
         });
+        let now = self.ui_time;
         let seen = self
             .save
             .presence
-            .status(self.ui_time, &others, |n| live.contains(&n));
+            .status(now, &others, |n| live.contains(&n));
+        // A file judged gone (silent for 150 s) is deleted, so no later open waits for it; a
+        // session alive after all rewrites its whole file at its next heartbeat.
+        for gone in others.iter().filter(|o| self.save.presence.is_gone(now, o)) {
+            presence::remove(dir, gone.nonce);
+        }
         // Before the offer, which then stays; a later poll never replaces it.
         if opening || self.save.read_only.is_none() {
             if let Some(text) = warnings.into_status_message("People files") {
@@ -166,7 +178,7 @@ impl SlimphonicApp {
 
     /// Arming or recording while read-only is refused, so no take is made that Save cannot keep.
     pub(crate) fn refuse_if_read_only(&mut self) -> bool {
-        let refusal = self.read_only_refusal();
+        let refusal = self.writable_song_dir().err();
         if let Some(text) = &refusal {
             self.status.warn(text.clone());
         }

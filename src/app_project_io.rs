@@ -1201,6 +1201,8 @@ impl SlimphonicApp {
             .inspect_err(|_| self.reset_to_blank_project())
         });
         if opened.is_ok() {
+            // The one decision point: before takes are recovered into the song, read-only or not.
+            self.sync_presence();
             self.save.marker.takes.clear();
             // The automatic reopen (its marker is already in `stale`) words the takes itself.
             if self.save.marker.stale.is_empty() {
@@ -1290,8 +1292,17 @@ impl SlimphonicApp {
         // A crash left these behind: nothing can undo them any more.
         let leftover_cleaned = if old_dir.as_deref() == Some(dir.as_path()) {
             purged.saturating_sub(tracked)
-        } else {
+        } else if project::presence::others(
+            &dir,
+            self.save.marker.nonce,
+            &mut Default::default(),
+            &mut Default::default(),
+        )
+        .is_empty()
+        {
             project::purge_cleaned_samples(&dir)
+        } else {
+            0
         };
         self.undo.undo_stack.clear();
         self.undo.redo_stack.clear();

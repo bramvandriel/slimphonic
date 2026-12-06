@@ -796,3 +796,34 @@ fn a_marker_written_before_nonces_is_read_kept_and_has_nonce_zero() {
         assert!(sessions().join("old.json").exists());
     });
 }
+
+#[test]
+fn a_read_only_open_leaves_a_crashed_sessions_takes_and_marker_for_a_writable_open() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("read_only_waits");
+        let (_, project) = crashed_with_a_take(&rig);
+        // Another computer has the song open: the start's own reopen of it is read-only.
+        let mut stranger = crate::project::presence::Watch::default();
+        (stranger.host, stranger.boot_id) = ("far".to_string(), "elsewhere".to_string());
+        crate::project::presence::write(&project, 77, &stranger).unwrap();
+        let mut app = SlimphonicApp::for_test();
+        assert!(app.save.read_only.is_some());
+        app.session_marker_frame();
+        assert!(placements(&app).is_empty(), "nothing placed into the song");
+        let crashed = |m: &SessionMarker| !m.takes.is_empty() && !m.is_live();
+        let waiting = session_marker::read_all(&sessions());
+        assert!(
+            waiting.iter().any(|(_, _, m)| crashed(m)),
+            "the marker stands"
+        );
+        drop(app);
+        std::fs::remove_dir_all(project.join("people")).unwrap();
+        let mut later = SlimphonicApp::for_test();
+        later.open_project(project).expect("open");
+        assert_eq!(
+            placements(&later).len(),
+            1,
+            "a writable open recovers the take"
+        );
+    });
+}

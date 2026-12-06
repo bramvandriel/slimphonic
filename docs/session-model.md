@@ -2310,15 +2310,17 @@ in `save_project`, `autosave_blocked`, `save_project_as_into` for the same folde
 `record_now`, `toggle_record_button`). Nothing in the song folder is written, moved or deleted
 while read-only: every other user action that would (Clean Up, Delete or rename of a sample, bake,
 Send to Drum Kit, a version) asks `writable_song_dir` and gets the same refusal, and the purge of
-`samples/.cleaned/` (quit, New, Open) skips the folder. One gap: opening a song purges its
-`.cleaned/` before presence is known. Edits still work in memory and Save As copies into a writable
+`samples/.cleaned/` (quit, New, Open) skips the folder. The open decides read-only at once (`sync_presence`, right after the load, before anything is
+recovered): a read-only open recovers no waiting takes and leaves the crashed session's marker and
+takes for a writable open, and the open's purge of `.cleaned/` runs only when no other people file
+is in the folder. Export's default folder while read-only is the unsaved song's (Music), never
+`<song>/Exports`; a folder picked inside the song is refused. Edits still work in memory and Save As copies into a writable
 folder. The title says why and the Status line offers Open anyway (also the File menu): writable at
 once, nobody told, the last save wins. A session of this computer (same host name AND boot id, both in the file) is live while its
 session marker is (a dead one's file is deleted); a file left before this computer's reboot has
-another boot id and is judged by its counter like another computer's, and not deleted; another computer's is live while its counter keeps changing and
-gone 150 s (heartbeat plus 30 s) after it was first seen unchanged. A read-only window looks every 5 s
-and becomes writable by itself when nobody is left. `main.rs` asks a repaint every 5 s while a
-saved song is open, so the heartbeat and the poll run in an idle or hidden window (whether a
+another boot id and is judged by its counter like another computer's; another computer's is live while its counter keeps changing and
+gone 150 s (heartbeat plus 30 s) after it was first seen unchanged, and a file judged gone is deleted (a session alive after all rewrites it at its next heartbeat). A read-only window looks every 5 s
+and becomes writable by itself when nobody is left. `main.rs` asks a repaint every 5 s while read-only and at the next heartbeat while writable, so the heartbeat and the poll run in an idle or hidden window (whether a
 minimised window gets those frames is unverified). Files in `people/` not named `<16 hex>.json`
 (sync temp and conflict copies) are ignored; an unreadable one, a link included, warns once. Nothing here locks anything yet.
 

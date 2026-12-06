@@ -170,6 +170,10 @@ impl SlimphonicApp {
             self.status
                 .error(format!("The export choices were not saved: {e}"));
         }
+        if let Err(refusal) = self.refuse_inside_a_read_only_song(&request.out_dir) {
+            dlg.notice = Some(refusal);
+            return;
+        }
         if let Err(e) = std::fs::create_dir_all(&request.out_dir) {
             dlg.notice = Some(format!(
                 "Could not create {}: {e}",
