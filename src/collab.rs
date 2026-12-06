@@ -3,3 +3,5 @@
 pub(crate) mod resolve;
 #[cfg(test)]
 mod resolve_tests;
+#[cfg(test)]
+mod rig_tests;

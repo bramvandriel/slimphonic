@@ -154,6 +154,7 @@ fn safe_mode_skips_crash_recovery() {
             project_dir: rig.to_path_buf(),
             package: None,
             pid: u32::MAX - 1,
+            nonce: 1,
             process_start: 1,
             boot_id: crate::platform::os::boot_id(),
             stage: Stage::Open,

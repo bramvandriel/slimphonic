@@ -76,7 +76,7 @@ impl SlimphonicApp {
         {
             return;
         }
-        let mut marker = SessionMarker::own(home.clone(), Stage::Open);
+        let mut marker = SessionMarker::own(home.clone(), Stage::Open, self.save.marker.nonce);
         marker.package = self.save.home.package().map(Path::to_path_buf);
         marker.takes = takes.clone();
         match marker.write(&sessions) {
@@ -271,9 +271,9 @@ impl SlimphonicApp {
         let Some(sessions) = crate::settings::sessions_dir() else {
             return false;
         };
-        session_marker::live_pids_with_open(&sessions, dir)
+        session_marker::live_nonces_with_open(&sessions, dir)
             .into_iter()
-            .any(|pid| pid != std::process::id())
+            .any(|nonce| nonce != self.save.marker.nonce)
     }
 
     /// The Status line a refused open shows.

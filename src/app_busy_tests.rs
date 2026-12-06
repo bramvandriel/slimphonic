@@ -7,11 +7,14 @@ use eframe::egui;
 use test_tmp::TestDir;
 
 /// One whole app frame (`eframe::App::ui`) on `ctx` for viewport `viewport`; `then` runs inside
-/// it after the app's own pass, as a click's handler does.
-fn frame_on(
+/// it after the app's own pass, as a click's handler does. `time` is the frame's `RawInput::time`
+/// (what `ui_time` reads), `events` its input.
+pub(crate) fn frame_on(
     app: &mut SlimphonicApp,
     ctx: &egui::Context,
     viewport: egui::ViewportId,
+    time: Option<f64>,
+    events: Vec<egui::Event>,
     then: impl FnOnce(&mut SlimphonicApp),
 ) -> egui::FullOutput {
     let mut host_frame = eframe::Frame::_new_kittest();
@@ -20,6 +23,8 @@ fn frame_on(
             egui::Pos2::ZERO,
             egui::vec2(1200.0, 700.0),
         )),
+        time,
+        events,
         ..Default::default()
     };
     input.viewport_id = viewport;
@@ -40,7 +45,7 @@ fn frame(
     ctx: &egui::Context,
     then: impl FnOnce(&mut SlimphonicApp),
 ) -> egui::FullOutput {
-    frame_on(app, ctx, egui::ViewportId::ROOT, then)
+    frame_on(app, ctx, egui::ViewportId::ROOT, None, Vec::new(), then)
 }
 
 fn cursor(output: &egui::FullOutput) -> egui::CursorIcon {
@@ -204,7 +209,7 @@ fn a_second_window_shows_the_busy_cursor_while_a_job_waits() {
             app.run_busy(|app, _| app.clean_up_reporting())
         });
         let other = egui::ViewportId::from_hash_of("a second window");
-        let out = frame_on(&mut app, &ctx, other, |_| {});
+        let out = frame_on(&mut app, &ctx, other, None, Vec::new(), |_| {});
         assert_eq!(cursor(&out), egui::CursorIcon::Wait);
         app.remove_session_marker();
     });

@@ -42,7 +42,7 @@ pub(crate) fn new_project_id() -> u64 {
     random_id()
 }
 
-fn random_id() -> u64 {
+pub(crate) fn random_id() -> u64 {
     static STATE: std::sync::LazyLock<RandomState> = std::sync::LazyLock::new(RandomState::new);
     static DRAWS: AtomicU64 = AtomicU64::new(0);
     let mut hasher = STATE.build_hasher();

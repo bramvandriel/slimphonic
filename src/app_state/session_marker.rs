@@ -38,6 +38,8 @@ pub(crate) struct SessionMarker {
     /// a package can be opened, for a recovery to land on it.
     pub(crate) package: Option<PathBuf>,
     pub(crate) pid: u32,
+    /// Which app in the process wrote it: two windows of one process share the pid.
+    pub(crate) nonce: u64,
     pub(crate) process_start: u64,
     pub(crate) boot_id: String,
     pub(crate) stage: Stage,
@@ -46,11 +48,12 @@ pub(crate) struct SessionMarker {
 
 impl SessionMarker {
     /// This process's marker for `project_dir`.
-    pub(crate) fn own(project_dir: PathBuf, stage: Stage) -> Self {
+    pub(crate) fn own(project_dir: PathBuf, stage: Stage, nonce: u64) -> Self {
         Self {
             project_dir,
             package: None,
             pid: std::process::id(),
+            nonce,
             process_start: platform::process::own_start_time(),
             boot_id: platform::os::boot_id(),
             stage,
@@ -116,16 +119,16 @@ pub(crate) fn read_all(sessions: &Path) -> Vec<(PathBuf, std::time::SystemTime, 
     found
 }
 
-/// The pids of the live sessions that have `dir` open.
-pub(crate) fn live_pids_with_open(sessions: &Path, dir: &Path) -> Vec<u32> {
+/// The nonces of the live sessions that have `dir` open.
+pub(crate) fn live_nonces_with_open(sessions: &Path, dir: &Path) -> Vec<u64> {
     read_all(sessions)
         .into_iter()
         .filter(|(_, _, m)| m.project_dir == dir && m.is_live())
-        .map(|(_, _, m)| m.pid)
+        .map(|(_, _, m)| m.nonce)
         .collect()
 }
 
-/// The song folders live sessions have open.
+//The song folders live sessions have open.
 pub(crate) fn live_open_dirs(sessions: &Path) -> Vec<PathBuf> {
     read_all(sessions)
         .into_iter()
@@ -135,8 +138,9 @@ pub(crate) fn live_open_dirs(sessions: &Path) -> Vec<PathBuf> {
 }
 
 /// What this session's marker says now, and the reopening bookkeeping `update` finishes.
-#[derive(Default)]
 pub(crate) struct SessionMarkerState {
+    /// This app's own, made once: what "is that marker mine" compares.
+    pub(crate) nonce: u64,
     /// The project folder the marker file on disk names; `None` when there is no file.
     pub(crate) written_for: Option<PathBuf>,
     /// The crashed sessions' marker files whose takes this open recovered, kept (an automatic
@@ -149,4 +153,23 @@ pub(crate) struct SessionMarkerState {
     pub(crate) takes: Vec<TakeEntry>,
     /// The takes the marker file on disk lists.
     pub(crate) written_takes: Vec<TakeEntry>,
+}
+
+impl Default for SessionMarkerState {
+    fn default() -> Self {
+        Self {
+            // Tests that reopen a song in a second app of the process mean the same window; the
+            // ones that mean another set their own `nonce`.
+            nonce: if cfg!(test) {
+                0
+            } else {
+                crate::app_state::random_id()
+            },
+            written_for: None,
+            stale: Vec::new(),
+            title_suffix: None,
+            takes: Vec::new(),
+            written_takes: Vec::new(),
+        }
+    }
 }

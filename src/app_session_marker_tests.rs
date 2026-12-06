@@ -44,6 +44,7 @@ fn marker(dir: &Path, pid: u32, start: u64, boot: &str, stage: Stage) -> Session
         project_dir: dir.to_path_buf(),
         package: None,
         pid,
+        nonce: 1,
         process_start: start,
         boot_id: boot.to_string(),
         stage,
@@ -631,6 +632,22 @@ fn a_package_open_in_another_window_is_refused() {
         let status = app.status.text().unwrap().to_string();
         assert!(status.contains("already open"), "{status}");
         assert!(app.save.home.is_unsaved(), "the blank session stays");
+    });
+}
+
+#[test]
+fn two_apps_of_one_process_are_other_windows_to_each_other() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("two_apps");
+        let mut first = SlimphonicApp::for_test();
+        first.save_project_as(rig.0.to_path_buf()).expect("save");
+        let mut second = SlimphonicApp::for_test();
+        second.save.marker.nonce = crate::app_state::random_id();
+        assert!(second.open_in_another_window(rig.0.path()));
+        assert!(
+            !first.open_in_another_window(rig.0.path()),
+            "its own marker is its own"
+        );
     });
 }
 
