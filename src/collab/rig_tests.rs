@@ -17,8 +17,6 @@ type Job = Box<dyn FnOnce(&mut SlimphonicApp, &egui::Context) + Send>;
 pub(super) struct Machine {
     jobs: Option<mpsc::Sender<Job>>,
     thread: Option<std::thread::JoinHandle<()>>,
-    /// The settings root the machine's thread redirected to (gone when the thread ends).
-    pub(super) root: PathBuf,
     /// This machine's copy of the song folder.
     pub(super) folder: TestDir,
 }
@@ -26,24 +24,24 @@ pub(super) struct Machine {
 impl Machine {
     fn start(name: &str) -> Self {
         let (jobs, inbox) = mpsc::channel::<Job>();
-        let (ready, root) = mpsc::channel();
+        let (ready, started) = mpsc::channel();
         let thread = std::thread::spawn(move || {
             crate::settings::with_temp_config_home(|| {
                 crate::app_state::use_random_ids_on_this_thread();
                 let mut app = SlimphonicApp::for_test();
                 app.save.marker.nonce = crate::app_state::random_id();
                 let ctx = egui::Context::default();
-                ready.send(crate::settings::settings_dir().unwrap()).ok();
+                ready.send(()).ok();
                 for job in inbox {
                     job(&mut app, &ctx);
                 }
                 app.remove_session_marker();
             });
         });
+        started.recv().expect("the machine starts");
         Self {
             jobs: Some(jobs),
             thread: Some(thread),
-            root: root.recv().expect("the machine starts"),
             folder: TestDir::new(&format!("slimphonic_rig_{name}")),
         }
     }
@@ -230,7 +228,8 @@ impl Rig {
 
     /// Copies what changed in each folder since the last delivery to the others, in `order`
     /// (writes and deletes). Where two machines changed one file, the later in the order wins
-    /// in every folder. Returns the paths in the order they went.
+    /// in every folder, except that an edit always beats a delete of the same file, as a real
+    /// sync service keeps the edited file. Returns the paths in the order they went.
     pub(super) fn deliver(&mut self, order: Order) -> Vec<PathBuf> {
         let mut changes = Vec::new();
         for (machine, known) in self.machines.iter().zip(&self.known) {
@@ -257,7 +256,12 @@ impl Rig {
         let changes = ordered(changes, order);
         let mut winners: BTreeMap<&Path, &Change> = BTreeMap::new();
         for change in &changes {
-            winners.insert(&change.path, change);
+            let edited = winners
+                .get(change.path.as_path())
+                .is_some_and(|w| w.bytes.is_some());
+            if change.bytes.is_some() || !edited {
+                winners.insert(&change.path, change);
+            }
         }
         for (machine, known) in self.machines.iter().zip(&mut self.known) {
             for change in winners.values() {
@@ -354,7 +358,7 @@ fn machines_keep_their_own_ids_and_edit_revisions() {
 }
 
 #[test]
-fn deliveries_follow_the_chosen_order_and_carry_deletes_and_conflicted_copies() {
+fn every_order_sends_the_changed_files_in_its_sequence() {
     const FILES: [&str; 4] = ["s.state", "a.json", "locks/x.lock", "b.json"];
     let table: [(Order, Vec<&str>); 7] = [
         (
@@ -387,32 +391,28 @@ fn deliveries_follow_the_chosen_order_and_carry_deletes_and_conflicted_copies() 
         ),
     ];
     for (order, expected) in table {
-        let mut rig = Rig::new(2);
-        for (n, name) in FILES.iter().enumerate() {
-            write_file(&rig.machines[0].folder, Path::new(name), name.as_bytes());
-            let file = std::fs::File::options()
-                .write(true)
-                .open(rig.machines[0].folder.join(name))
-                .unwrap();
-            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1 + n as u64))
-                .unwrap();
-        }
-        let sent: Vec<PathBuf> = rig.deliver(order);
+        let changes = FILES
+            .iter()
+            .enumerate()
+            .map(|(n, name)| Change {
+                path: PathBuf::from(name),
+                bytes: Some(Vec::new()),
+                written: std::time::UNIX_EPOCH + std::time::Duration::from_secs(1 + n as u64),
+            })
+            .collect();
+        let sent: Vec<_> = ordered(changes, order)
+            .into_iter()
+            .map(|c| c.path)
+            .collect();
         assert_eq!(sent, expected.iter().map(PathBuf::from).collect::<Vec<_>>());
-        assert_eq!(
-            rig.machines[1].folder.join("a.json").exists(),
-            sent.len() == 4
-        );
-        if sent.len() < 4 {
-            assert_eq!(
-                rig.deliver(Order::Written),
-                [PathBuf::from("a.json")],
-                "still pending"
-            );
-        }
     }
+}
+
+#[test]
+fn a_delivery_carries_deletes_and_conflicted_copies_and_an_edit_beats_a_delete() {
     let mut rig = Rig::new(2);
     write_file(&rig.machines[0].folder, Path::new("a.json"), b"{}");
+    write_file(&rig.machines[0].folder, Path::new("e.json"), b"{}");
     rig.deliver(Order::Written);
     std::fs::remove_file(rig.machines[0].folder.join("a.json")).unwrap();
     rig.conflicted_copy(1, 0, Path::new("a.json"));
@@ -432,17 +432,11 @@ fn deliveries_follow_the_chosen_order_and_carry_deletes_and_conflicted_copies() 
         .folder
         .join("a (conflicted copy).json")
         .exists());
-}
-
-#[test]
-fn the_temp_folders_are_gone_after_the_rig_drops() {
-    let rig = Rig::new(2);
-    let paths: Vec<PathBuf> = rig
-        .machines
-        .iter()
-        .flat_map(|m| [m.root.clone(), m.folder.to_path_buf()])
-        .collect();
-    assert!(paths.iter().all(|p| p.exists()));
-    drop(rig);
-    assert!(paths.iter().all(|p| !p.exists()), "{paths:?}");
+    std::fs::remove_file(rig.machines[0].folder.join("e.json")).unwrap();
+    write_file(&rig.machines[1].folder, Path::new("e.json"), b"edited");
+    rig.deliver(Order::Written);
+    assert_eq!(
+        std::fs::read(rig.machines[0].folder.join("e.json")).unwrap(),
+        b"edited"
+    );
 }

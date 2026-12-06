@@ -801,3 +801,18 @@ fn a_marker_names_a_song_by_its_folder_or_its_package() {
     assert!(!named.names(Path::new("/work/B"), Some(Path::new("/songs/B.slimphonic"))));
     assert!(!named.names(Path::new("/work/B"), None));
 }
+
+#[test]
+fn a_marker_written_before_nonces_is_read_kept_and_has_nonce_zero() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("no_nonce");
+        let mut json = serde_json::to_value(dead(rig.0.path(), Stage::Open)).unwrap();
+        json.as_object_mut().unwrap().remove("nonce");
+        std::fs::create_dir_all(sessions()).unwrap();
+        std::fs::write(sessions().join("old.json"), json.to_string()).unwrap();
+        let found = session_marker::read_all(&sessions());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].2.nonce, 0);
+        assert!(sessions().join("old.json").exists());
+    });
+}

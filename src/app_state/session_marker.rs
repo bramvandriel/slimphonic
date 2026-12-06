@@ -39,6 +39,7 @@ pub(crate) struct SessionMarker {
     pub(crate) package: Option<PathBuf>,
     pub(crate) pid: u32,
     /// Which app in the process wrote it: two windows of one process share the pid.
+    #[serde(default)]
     pub(crate) nonce: u64,
     pub(crate) process_start: u64,
     pub(crate) boot_id: String,
@@ -128,7 +129,7 @@ pub(crate) fn live_nonces_with_open(sessions: &Path, dir: &Path) -> Vec<u64> {
         .collect()
 }
 
-//The song folders live sessions have open.
+/// The song folders live sessions have open.
 pub(crate) fn live_open_dirs(sessions: &Path) -> Vec<PathBuf> {
     read_all(sessions)
         .into_iter()
