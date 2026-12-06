@@ -2052,7 +2052,7 @@ impl SlimphonicApp {
             }
             Some(PickerAction::Cancel) => {
                 self.folder_picker = None;
-                self.save.new_after_save = false;
+                self.save.after_save_as = None;
             }
             None => {}
         }
@@ -2450,7 +2450,7 @@ impl SlimphonicApp {
             return;
         }
         // An export's temporary take tracks must not reach the saved project.
-        if answer == 0 && !self.abandon_export() {
+        if (answer == 0 || (self.save.home.is_unsaved() && answer == 1)) && !self.abandon_export() {
             self.status
                 .error("An export is still stopping; quit again in a moment.");
             return;
@@ -2458,18 +2458,14 @@ impl SlimphonicApp {
         match (self.save.home.is_unsaved(), answer) {
             (false, 0) => self.queue_busy_job(BusyJob::Save(AfterSave::Quit)),
             (true, 0) => {
-                self.discard_unsaved_home();
-                self.quit_now(ctx);
+                self.save.after_save_as = Some(AfterSave::Quit);
+                self.file_save_as();
+                self.status
+                    .warn("Choose where to save the project; Slimphonic quits after.");
             }
             (true, 1) => {
-                self.folder_picker = Some(FolderPicker::new(
-                    PickerMode::SaveAs,
-                    None,
-                    self.save.samples,
-                    &self.project_name,
-                ));
-                self.status
-                    .warn("Choose where to save the project, then quit again.");
+                self.discard_unsaved_home();
+                self.quit_now(ctx);
             }
             (false, 1) if self.save.home.package().is_some() => {
                 self.save.dont_save = true;
@@ -2489,9 +2485,7 @@ impl SlimphonicApp {
             ("Save and continue", "Continue without saving")
         };
         let message = "There are still unsaved changes.".to_string();
-        if self.save.home.is_unsaved() {
-            (message, vec![drop, save, "Cancel"])
-        } else if self.save.home.package().is_some() {
+        if self.save.home.is_unsaved() || self.save.home.package().is_some() {
             (message, vec![save, drop, "Cancel"])
         } else {
             (message, vec![save, "Cancel"])
@@ -2499,7 +2493,7 @@ impl SlimphonicApp {
     }
 
     /// Open asks the same question as New before it replaces the project; with nothing to lose
-    /// it opens at once. A saved project's Close writes it first.
+    /// it opens at once. A saved project's Save writes it first.
     pub(crate) fn request_open_project(&mut self, dir: PathBuf) {
         if self.has_unsaved_work() {
             self.dialogs.open_question = Some(dir);
@@ -2523,7 +2517,7 @@ impl SlimphonicApp {
         let (message, mut buttons) = self.leave_question("close");
         // Save As is not offered here: Cancel keeps the project.
         if self.save.home.is_unsaved() {
-            buttons.remove(1);
+            buttons.retain(|b| !b.starts_with("Save"));
         }
         let Some(answer) =
             crate::ui::confirm_modal(ctx, "Open project", &message, &buttons, buttons.len() - 1)
@@ -2579,14 +2573,14 @@ impl SlimphonicApp {
         match (self.save.home.is_unsaved(), answer) {
             (false, 0) => self.queue_busy_job(BusyJob::Save(AfterSave::NewProject)),
             (true, 0) => {
-                self.discard_unsaved_home();
-                self.start_blank_project();
-            }
-            (true, 1) => {
-                self.save.new_after_save = true;
+                self.save.after_save_as = Some(AfterSave::NewProject);
                 self.file_save_as();
                 self.status
                     .warn("Choose where to save the project; the new project starts after.");
+            }
+            (true, 1) => {
+                self.discard_unsaved_home();
+                self.start_blank_project();
             }
             (false, 1) if self.save.home.package().is_some() => {
                 self.save.dont_save = true;

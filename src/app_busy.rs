@@ -52,11 +52,12 @@ impl SlimphonicApp {
                 if saved.is_err() {
                     self.save.samples = before;
                 }
-                let started = saved.is_ok() && std::mem::take(&mut self.save.new_after_save);
-                match saved {
-                    Ok(_) if started => self.start_blank_project(),
-                    Ok(issues) => self.post_save_result(issues),
-                    Err(e) => self.status.error(format!("Save failed: {e}")),
+                let then = self.save.after_save_as.take();
+                match (saved, then) {
+                    (Ok(_), Some(AfterSave::Quit)) => self.quit_now(ctx),
+                    (Ok(_), Some(AfterSave::NewProject)) => self.start_blank_project(),
+                    (Ok(issues), _) => self.post_save_result(issues),
+                    (Err(e), _) => self.status.error(format!("Save failed: {e}")),
                 }
             }
             BusyJob::Revert(version) => {

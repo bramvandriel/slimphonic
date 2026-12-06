@@ -357,3 +357,31 @@ fn the_save_as_dialog_does_not_list_a_package_file() {
         assert!(!drawn.iter().any(|(t, _)| t.contains("Other")), "{drawn:?}");
     });
 }
+
+#[test]
+fn save_and_quit_on_a_never_saved_song_quits_after_the_picker_saves_and_not_after_a_cancel() {
+    with_temp_config_home(|| {
+        let mut rig = Rig::new("Quitter");
+        rig.app.add_empty_instrument_track();
+        let ctx = rig.ctx.clone();
+        let place = rig.place.to_path_buf();
+        // Cancel: nothing quits, and the next ordinary Save As does not either.
+        rig.app.answer_quit_question(&ctx, 0);
+        rig.picker().current_dir = place.clone();
+        rig.click("Cancel");
+        assert!(rig.app.folder_picker.is_none() && !rig.app.save.quit_allowed);
+        rig.app.file_save_as();
+        rig.picker().current_dir = place.clone();
+        rig.click("Save \"Quitter\"");
+        assert!(rig.saved_as("Quitter.slimphonic") && !rig.app.save.quit_allowed);
+        // A never-saved song again: the saved Save As quits.
+        let mut rig = Rig::new("Quitter2");
+        rig.app.add_empty_instrument_track();
+        let ctx = rig.ctx.clone();
+        rig.app.answer_quit_question(&ctx, 0);
+        let place = rig.place.to_path_buf();
+        rig.picker().current_dir = place;
+        rig.click("Save \"Quitter2\"");
+        assert!(rig.saved_as("Quitter2.slimphonic") && rig.app.save.quit_allowed);
+    });
+}

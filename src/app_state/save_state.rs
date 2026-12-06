@@ -115,8 +115,9 @@ impl ProjectHome {
 pub(crate) struct SaveState {
     /// The open project folder, or the hidden `Unsaved` one.
     pub(crate) home: ProjectHome,
-    /// The Save As the New question opened starts the new project once it saves.
-    pub(crate) new_after_save: bool,
+    /// What the Save As a leave question opened does once it saves (`NewProject` or `Quit`);
+    /// dropped when the picker is cancelled or the save fails.
+    pub(crate) after_save_as: Option<crate::app_state::AfterSave>,
     /// The user chose to quit: the next close goes through unasked.
     pub(crate) quit_allowed: bool,
     /// `ui_time` of the last dirty-flag recomputation — see `update`.
@@ -166,7 +167,7 @@ impl SaveState {
     pub(crate) fn new() -> Self {
         Self {
             home: ProjectHome::new_unsaved(),
-            new_after_save: false,
+            after_save_as: None,
             quit_allowed: false,
             last_dirty_check: f64::NEG_INFINITY,
             dirty: false,

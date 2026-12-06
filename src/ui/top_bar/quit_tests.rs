@@ -209,7 +209,7 @@ fn new_after_close_resets_and_the_title_is_untitled() {
     app.add_empty_instrument_track();
     app.project_name = "Song".to_string();
     app.file_new();
-    app.answer_new_project_question(0);
+    app.answer_new_project_question(1);
     assert!(app.tracks.is_empty() && !app.has_unsaved_work());
     assert_eq!(app.project_name, "Untitled Project");
     assert!(app.save.home.is_unsaved());
@@ -221,8 +221,8 @@ fn new_with_save_on_a_never_saved_project_opens_save_as_then_starts_it() {
         let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
         app.file_new();
-        app.answer_new_project_question(1);
-        assert!(app.folder_picker.is_some() && app.save.new_after_save);
+        app.answer_new_project_question(0);
+        assert!(app.folder_picker.is_some() && app.save.after_save_as.is_some());
         assert_eq!(app.tracks.len(), 1);
     });
 }
@@ -297,20 +297,19 @@ fn an_unsaved_project_asks_quit_save_as_or_cancel() {
     crate::settings::with_temp_config_home(|| {
         let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
-        let (message, buttons) = app.leave_question("quit");
+        let (message, _) = app.leave_question("quit");
         assert_eq!(message, "There are still unsaved changes.");
-        assert_eq!(buttons, ["Quit without saving", "Save and Quit", "Cancel"]);
         let home = app.save.home.dir().to_path_buf();
         std::fs::create_dir_all(&home).expect("home");
         let ctx = egui::Context::default();
-        app.answer_quit_question(&ctx, 0);
+        app.answer_quit_question(&ctx, 1);
         assert!(
             app.save.quit_allowed && !home.exists(),
             "Quit drops the folder"
         );
         let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
-        app.answer_quit_question(&ctx, 1);
+        app.answer_quit_question(&ctx, 0);
         assert!(app.folder_picker.is_some() && !app.save.quit_allowed);
     });
 }
@@ -323,7 +322,7 @@ fn new_on_an_unsaved_project_with_close_drops_the_folder() {
         let home = app.save.home.dir().to_path_buf();
         std::fs::create_dir_all(&home).expect("home");
         app.file_new();
-        app.answer_new_project_question(0);
+        app.answer_new_project_question(1);
         assert!(app.tracks.is_empty() && !home.exists());
     });
 }
@@ -394,4 +393,54 @@ fn a_saved_project_without_changes_quits_unasked() {
     assert!(!app.has_unsaved_work());
     app.add_empty_instrument_track();
     assert!(app.has_unsaved_work());
+}
+
+#[test]
+fn every_leave_question_lists_save_first_and_cancel_last() {
+    use crate::app_state::ProjectHome;
+    crate::settings::with_temp_config_home(|| {
+        let app = SlimphonicApp::for_test();
+        for (home, verb, expected) in [
+            (
+                ProjectHome::Saved("/x".into()),
+                "quit",
+                &["Save and Quit", "Cancel"][..],
+            ),
+            (
+                ProjectHome::Saved("/x".into()),
+                "close",
+                &["Save and continue", "Cancel"],
+            ),
+            (
+                ProjectHome::Package {
+                    package: "/x.slimphonic".into(),
+                    working: "/y".into(),
+                },
+                "quit",
+                &["Save and Quit", "Quit without saving", "Cancel"],
+            ),
+            (
+                ProjectHome::Package {
+                    package: "/x.slimphonic".into(),
+                    working: "/y".into(),
+                },
+                "close",
+                &["Save and continue", "Continue without saving", "Cancel"],
+            ),
+            (
+                app.save.home.clone(),
+                "quit",
+                &["Save and Quit", "Quit without saving", "Cancel"],
+            ),
+            (
+                app.save.home.clone(),
+                "close",
+                &["Save and continue", "Continue without saving", "Cancel"],
+            ),
+        ] {
+            let mut app = SlimphonicApp::for_test();
+            app.save.home = home;
+            assert_eq!(app.leave_question(verb).1, expected, "{verb}");
+        }
+    });
 }

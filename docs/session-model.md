@@ -2206,12 +2206,14 @@ the existing main-thread path).
 
 ### The questions
 
-Leaving the project asks `leave_question` (`draw_new_project_question` for New): a saved
-project "There are still unsaved changes." Save and Quit / Save and continue (writes first) / Cancel; a package with
-changes Save and Quit / Save and continue (saves and packs first) / Quit without saving / Continue without saving (drops the changes and the working folder) /
-Cancel (Open offers the same three); a never-saved one
-Quit without saving / Continue without saving (drops it and its hidden folder) / Save and Quit (Save As) / Cancel. Quit, File > New (`file_new`, no
-folder) and Open (`request_open_project`, no Save As) ask the same way; an empty untitled
+Leaving the project asks `leave_question` (`draw_new_project_question` for New), with the same
+order everywhere and Cancel last (also Escape): a saved project's folder has Save and Quit / Save
+and continue (writes first) and Cancel; a package adds Quit without saving / Continue without
+saving after the Save button (drops the changes and the working folder); a never-saved one has the
+same three, its Save going through Save As, after which the app quits or starts the new project
+(`save.after_save_as`; a cancelled picker or a failed save drops it). Open asks the same, without
+the Save button for a never-saved song (no Save As there). Quit, File > New (`file_new`) and Open
+(`request_open_project`) ask the same way; an empty untitled
 session and a clean saved project leave unasked. `reset_to_blank_project` then returns to what
 a fresh app has (`home` `Unsaved`, so the first Save goes through Save As).
 
