@@ -9,7 +9,7 @@ use super::panel_tests::{
 };
 use super::*;
 use crate::edit_history::GestureEdge;
-use crate::ui::panel_probe::find_text;
+use crate::ui::panel_probe::{find_text, knob_beside};
 use crate::ui::widgets::{is_black_key, BLACK_KEY, WHITE_KEY};
 use crate::SlimphonicApp;
 use sample_asset::{BeatGrid, SliceMethod, SliceTable};
@@ -81,7 +81,7 @@ fn the_lower_rows_share_one_height_and_the_panel_one_size_in_both_modes() {
     // The Stretch pane (the top row's tallest) is Length, Keep onsets and the file-tempo line:
     // 20 px lower than with the Tempo field, ÷2/×2 and the Bars row, and as wide.
     assert!(
-        (seen[0].3 - egui::vec2(791.0, 491.1)).length() < 0.5,
+        (seen[0].3 - egui::vec2(791.0, 493.1)).length() < 0.5,
         "the panel is {:?}",
         seen[0].3
     );
@@ -246,6 +246,14 @@ impl Rig {
     /// The knob under `label` (the last drawn of that name), dragged up by `dy` points.
     fn turn(&mut self, label: &str, dy: f32) {
         self.turn_under(self.at(label), dy);
+    }
+
+    /// The knob right of `label` (a label-left row), dragged up by `dy` points.
+    fn turn_beside(&mut self, label: &str, dy: f32) {
+        let knob = knob_beside(&self.shapes, self.at(label))
+            .expect("a knob beside the label")
+            .center();
+        self.drag(knob, egui::vec2(0.0, -dy));
     }
 
     fn turn_under(&mut self, label: egui::Rect, dy: f32) {
@@ -434,6 +442,38 @@ fn each_method_shows_only_its_controls() {
     });
 }
 
+/// Every method's controls start level with the first method pill, under the heading's rule,
+/// and the Slicing pane keeps its size (the panes right of it stay put) whatever the method.
+#[test]
+fn every_methods_controls_start_beside_the_first_pill_and_the_pane_keeps_its_size() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::slicer("methods_top");
+        let mut panes = Vec::new();
+        for (method, first) in [
+            ("Divisions", "Count"),
+            ("Beats", "1/16"),
+            ("Onsets", "Sensitivity"),
+        ] {
+            rig.click_text(method);
+            let (pill, control) = (rig.at("Divisions"), rig.at(first));
+            assert!(
+                (control.center().y - pill.center().y).abs() < 3.0 && control.left() > pill.right(),
+                "{first} is not in the first pill's row: {control:?} {pill:?}"
+            );
+            panes.push((
+                rig.at("SLICE").min,
+                rig.at("Send to Drum Kit").min,
+                control.center().y,
+            ));
+        }
+        for pane in &panes[1..] {
+            assert_eq!(pane.0, panes[0].0, "the Slice pane stays where it is");
+            assert_eq!(pane.1, panes[0].1, "the row keeps its height");
+            assert!((pane.2 - panes[0].2).abs() < 3.0, "one y: {panes:?}");
+        }
+    });
+}
+
 /// A Sensitivity drag changes the table, one undo step for the whole drag.
 #[test]
 fn a_sensitivity_drag_changes_the_table_in_one_undo_step() {
@@ -443,7 +483,7 @@ fn a_sensitivity_drag_changes_the_table_in_one_undo_step() {
         // The plugin's own base key lands when its onsets do: compare the knobs.
         let before = rig.table().knobs();
         let steps = rig.steps();
-        rig.turn("Sensitivity", 40.0);
+        rig.turn_beside("Sensitivity", 40.0);
         let after = rig.table().knobs().sensitivity;
         assert!(after > before.sensitivity, "{after}");
         assert_eq!(rig.steps(), steps + 1, "one step for the drag");
@@ -460,7 +500,7 @@ fn a_count_change_sets_the_divisions() {
         rig.click_text("Divisions");
         assert_eq!(rig.slices().slices.len(), 16);
         let steps = rig.steps();
-        rig.turn("Count", -40.0);
+        rig.turn_beside("Count", -40.0);
         let count = rig.table().knobs().count;
         assert!(count < 16, "{count}");
         assert_eq!(rig.slices().slices.len(), usize::from(count));
@@ -671,7 +711,7 @@ fn the_windows_ctrl_z_undoes_knob_and_slice_edits_newest_first() {
         let (g0, s0) = (gain(&rig), sensitivity(&rig));
         rig.turn_under(rig.at_top("Gain"), 30.0);
         let g1 = gain(&rig);
-        rig.turn("Sensitivity", 40.0);
+        rig.turn_beside("Sensitivity", 40.0);
         let s1 = sensitivity(&rig);
         rig.turn_under(rig.at_top("Gain"), 30.0);
         let g2 = gain(&rig);
@@ -1923,16 +1963,16 @@ fn the_grid_pill_works_in_slicer_mode_and_is_playbacks_grid() {
     });
 }
 
-// --- To MIDI clip (S8) ------------------------------------------------------------------
+// --- Create MIDI clip (S8) ------------------------------------------------------------------
 
-/// "To MIDI clip" places the slices as a selected clip on the Sampler's own track, named
+/// "Create MIDI clip" places the slices as a selected clip on the Sampler's own track, named
 /// after the sample, and the Sampler window stays open.
 #[test]
 fn to_midi_clip_places_the_slices_on_the_samplers_track_and_keeps_the_window_open() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::slicer("to_clip");
         rig.edit(divisions(8));
-        rig.click_text("To MIDI clip");
+        rig.click_text("Create MIDI clip");
         let track = &rig.app.tracks[rig.idx];
         assert!(track.view.show_editor, "the Sampler window stays open");
         let [placed] = track.midi_instances.as_slice() else {
@@ -1956,7 +1996,7 @@ fn the_windows_ctrl_z_leaves_the_clip_to_the_main_window() {
         let mut rig = Rig::third_selected("to_clip_undo");
         rig.click_text("Reverse");
         let reversed = rig.table();
-        rig.click_text("To MIDI clip");
+        rig.click_text("Create MIDI clip");
         assert_eq!(rig.app.tracks[rig.idx].midi_instances.len(), 1);
         rig.key(egui::Key::Z);
         assert_eq!(rig.app.tracks[rig.idx].midi_instances.len(), 1);
@@ -2030,13 +2070,13 @@ impl Rig {
     }
 }
 
-/// "Send to Drum Kit" sits under "To MIDI clip" in the Play pane, centred under it in the
+/// "Send to Drum Kit" sits under "Create MIDI clip" in the Play pane, centred under it in the
 /// same column (the panel keeps its size: `the_lower_rows_share_one_height_and_...`).
 #[test]
 fn send_to_drum_kit_sits_under_to_midi_clip_in_the_play_pane() {
     crate::settings::with_temp_config_home(|| {
         let (rig, _project) = Rig::sending("send_place", 4);
-        let (clip, send) = (rig.at("To MIDI clip"), rig.at("Send to Drum Kit"));
+        let (clip, send) = (rig.at("Create MIDI clip"), rig.at("Send to Drum Kit"));
         assert!(send.top() > clip.bottom(), "{clip:?} {send:?}");
         assert!((send.center().x - clip.center().x).abs() < 0.5);
         assert!(
@@ -2263,7 +2303,7 @@ fn a_slice_switched_off_is_veiled_its_line_grey_and_no_key_tinted_for_it() {
     });
 }
 
-/// To MIDI clip leaves a slice switched off out: three notes on the three keys, at the
+/// Create MIDI clip leaves a slice switched off out: three notes on the three keys, at the
 /// starts of slices 1, 3 and 4.
 #[test]
 fn to_midi_clip_leaves_a_slice_switched_off_out() {
@@ -2271,7 +2311,7 @@ fn to_midi_clip_leaves_a_slice_switched_off_out() {
         let mut rig = Rig::slicer("active_clip");
         rig.edit(divisions(4));
         rig.switch_off(2);
-        rig.click_text("To MIDI clip");
+        rig.click_text("Create MIDI clip");
         let clip = rig.app.midi_library.last().expect("a clip");
         let notes: Vec<(u8, f32)> = clip.notes.iter().map(|n| (n.note, n.start_beat)).collect();
         assert_eq!(notes, [(48, 0.0), (49, 2.0), (50, 3.0)]);
@@ -2349,7 +2389,7 @@ fn with_every_slice_switched_off_nothing_is_handed_on() {
         }
         assert!(rig.keys().iter().all(Option::is_none));
         let tracks = rig.app.tracks.len();
-        rig.click_text("To MIDI clip");
+        rig.click_text("Create MIDI clip");
         rig.click_text("Send to Drum Kit");
         assert!(rig.app.tracks[rig.idx].midi_instances.is_empty());
         assert!(rig.app.tracks[rig.idx].view.kit_send.is_none());
@@ -2366,7 +2406,7 @@ fn with_every_slice_switched_off_nothing_is_handed_on() {
         rig.app.slices_to_midi_clip(id, &source);
         assert_eq!(
             rig.app.status.text(),
-            Some("To MIDI clip: no active slices")
+            Some("Create MIDI clip: no active slices")
         );
         let send = crate::app_slice_kit::KitSend {
             source: rig.wav.clone(),

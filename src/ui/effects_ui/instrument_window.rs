@@ -56,7 +56,7 @@ enum InstrumentWindowAction {
     AppStep(crate::edit_history::UndoStep),
     /// One of the Sampler's slice table edits.
     Slice(super::super::sampler_ui::SliceAction),
-    /// The Sampler's "To MIDI clip".
+    /// The Sampler's "Create MIDI clip".
     SliceClip(crate::app_midi::SliceClipSource),
     /// The Sampler's "Send to Drum Kit".
     SendToKit(crate::app_slice_kit::KitSend),

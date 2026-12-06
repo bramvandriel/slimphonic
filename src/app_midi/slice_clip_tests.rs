@@ -1,4 +1,4 @@
-//! "To MIDI clip" from the Sampler's Slicer: the notes a slice table gives, and the clip the
+//! "Create MIDI clip" from the Sampler's Slicer: the notes a slice table gives, and the clip the
 //! app places with them.
 
 use super::*;

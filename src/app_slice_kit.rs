@@ -17,7 +17,7 @@ use crate::{SlimphonicApp, Track};
 const KIT_PADS: usize = CLAP_DRUMKIT_MAX_PADS as usize;
 
 /// What the Sampler's "Send to Drum Kit" hands the app: the sample, its edits and the active
-/// slices shown, as To MIDI clip reads them, plus each one's span: where it starts playing and
+/// slices shown, as Create MIDI clip reads them, plus each one's span: where it starts playing and
 /// its number.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct KitSend {

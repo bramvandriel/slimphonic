@@ -537,6 +537,11 @@ fn the_loop_pane_stacks_its_modes_then_its_buttons_with_xfade_right_of_them() {
         "{xfade:?}"
     );
     assert!(pane.contains(xfade.center()));
+    let label = text(&shapes, "Xfade");
+    assert!(
+        (buttons[0].top() - label.center().y).abs() < PILL_HEIGHT / 2.0,
+        "the label level with the first pill row: {label:?} {buttons:?}"
+    );
 }
 
 /// The Loop heading's switch, at the pane's inner right edge in the heading row.
@@ -677,7 +682,7 @@ fn every_pill_is_borderless() {
     }
 }
 
-/// The top row's big knobs and Fine share one floor, and Xfade sits on the Loop pane's.
+/// The top row's big knobs and Fine share one floor.
 #[test]
 fn the_knobs_sit_on_their_panes_floors() {
     let shapes = Harness::new().shapes();
@@ -696,11 +701,6 @@ fn the_knobs_sit_on_their_panes_floors() {
     let fine = knob_beside(&shapes, text(&shapes, "Fine")).expect("the Fine knob");
     let fine = knob_rect(fine, KnobSize::S).bottom();
     assert!((fine - hold).abs() <= 0.5, "Fine {fine} vs Hold {hold}");
-    let xfade = bottom("Xfade", KnobSize::M);
-    assert!(
-        (xfade - floor(plates[LOOP])).abs() <= 0.5,
-        "{xfade} vs {plates:?}"
-    );
 }
 
 /// Where a marker at whole-sample fraction `frac` is grabbed: just
@@ -1089,8 +1089,8 @@ fn right_clicking_a_strip_key_sets_root() {
     assert_eq!(h.get("Root Key"), 67.0);
 }
 
-/// Keys stacks Key track, Root and Detect on one left edge under the title, the two
-/// pills as wide as the Root row.
+/// Keys' left column stacks Key track, Root and Detect on one left edge under the title, the
+/// two pills as wide as the Root row or wider.
 #[test]
 fn the_keys_pane_stacks_key_track_root_and_detect_as_wide_as_the_root_row() {
     let shapes = Harness::new().shapes();
@@ -1105,10 +1105,7 @@ fn the_keys_pane_stacks_key_track_root_and_detect_as_wide_as_the_root_row() {
             (pill.left() - root_label.left()).abs() < 0.5,
             "{pill:?} {root_label:?}"
         );
-        assert!(
-            (pill.width() - root_w).abs() < 0.5,
-            "{pill:?} vs Root row {root_w}"
-        );
+        assert!(pill.width() > root_w - 0.5, "{pill:?} vs Root row {root_w}");
         assert!(pane.contains_rect(pill));
     }
     assert!(key_track.bottom() < root_box.top() && root_box.bottom() < detect.top());
@@ -1120,17 +1117,20 @@ fn the_keys_pane_stacks_key_track_root_and_detect_as_wide_as_the_root_row() {
     );
 }
 
-/// Reverse is the Keys pane's fourth pill, as wide as the others under Detect, and no
-/// Direction pane is drawn.
+/// Keys' right column holds Keep tempo over Reverse, right of Key track with its top level, all
+/// four pills one width, and no Direction pane is drawn.
 #[test]
-fn reverse_sits_under_detect_in_the_keys_pane_and_no_direction_pane_remains() {
+fn the_keys_panes_right_column_holds_keep_tempo_over_reverse_level_with_key_track() {
     let shapes = Harness::new().shapes();
     let pane = plates(&shapes)[KEYS];
-    let (detect, reverse) = (pill(&shapes, DETECT_LABEL), pill(&shapes, "Reverse"));
-    assert!(pane.contains_rect(reverse), "{reverse:?} in {pane:?}");
-    assert!(detect.bottom() < reverse.top());
-    assert!((reverse.left() - detect.left()).abs() < 0.5);
-    assert!((reverse.width() - detect.width()).abs() < 0.5);
+    let [key_track, detect, keep, reverse] =
+        ["Key track", DETECT_LABEL, "Keep tempo", "Reverse"].map(|t| pill(&shapes, t));
+    assert!(pane.contains_rect(reverse) && pane.contains_rect(keep));
+    assert!(keep.left() > key_track.right() && (keep.top() - key_track.top()).abs() < 0.5);
+    assert!(keep.bottom() < reverse.top() && (reverse.left() - keep.left()).abs() < 0.5);
+    for pill in [detect, keep, reverse] {
+        assert!((pill.width() - key_track.width()).abs() < 0.5, "{pill:?}");
+    }
     let drawn = |wanted: &str| {
         let mut found = false;
         for s in &shapes {
@@ -1600,9 +1600,9 @@ fn keep_onsets_toggles() {
     assert_eq!(h.get("Keep Onsets"), 1.0);
 }
 
-/// The pill is as wide as its neighbours in Keys and its label fits inside it.
+/// The pill is in Keys, as wide as its neighbours, and its label fits inside it.
 #[test]
-fn keys_keep_tempo_sits_in_keys_under_reverse_as_wide_as_the_other_pills() {
+fn keys_keep_tempo_sits_in_keys_as_wide_as_the_other_pills() {
     let shapes = Harness::loaded().shapes();
     let keys = plates(&shapes)[KEYS];
     let label = text(&shapes, "Keep tempo");
@@ -1613,10 +1613,6 @@ fn keys_keep_tempo_sits_in_keys_under_reverse_as_wide_as_the_other_pills() {
         "not in Stretch"
     );
     assert!(face.contains_rect(label), "label {label:?} fits {face:?}");
-    assert!(
-        face.top() > pill(&shapes, "Reverse").bottom() - 0.5,
-        "under Reverse"
-    );
     assert!((face.width() - pill(&shapes, "Reverse").width()).abs() < 0.5);
 }
 

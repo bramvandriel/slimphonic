@@ -978,7 +978,7 @@ mod waveform_peaks_tests {
 }
 
 /// A sample waveform editor's plot height (the Sampler).
-pub(crate) const WAVEFORM_EDITOR_HEIGHT: f32 = 110.0;
+pub(crate) const WAVEFORM_EDITOR_HEIGHT: f32 = 134.0;
 /// The narrowest a waveform editor zooms to, in seconds.
 pub(crate) const WAVEFORM_MIN_VISIBLE_SECS: f32 = 0.01;
 /// The scrollbar row under a waveform editor.

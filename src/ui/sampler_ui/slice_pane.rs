@@ -47,7 +47,7 @@ const DEACTIVATE_LABEL: &str = "Deactivate slice";
 const ACTIVATE_LABEL: &str = "Activate slice";
 const GAIN_LABEL: &str = "Gain";
 const PITCH_LABEL: &str = "Pitch";
-const TO_MIDI_CLIP_LABEL: &str = "To MIDI clip";
+const TO_MIDI_CLIP_LABEL: &str = "Create MIDI clip";
 const SEND_TO_KIT_LABEL: &str = "Send to Drum Kit";
 /// The base key shown before the plugin has resolved one: C3, where its own rule starts.
 const BASE_KEY_FALLBACK: u8 = 48;
@@ -186,7 +186,7 @@ impl SliceView {
             .unwrap_or_else(|| sample_asset::ManualPoint::at(slice.start))
     }
 
-    /// What "Send to Drum Kit" sends: `source` with `edits`, the slices To MIDI clip reads,
+    /// What "Send to Drum Kit" sends: `source` with `edits`, the slices Create MIDI clip reads,
     /// each one's span (where it starts playing, its number in slice order).
     pub(super) fn kit_send(
         &self,
@@ -209,7 +209,7 @@ impl SliceView {
         }
     }
 
-    /// What "To MIDI clip" builds its notes from: the active slices shown, the play region,
+    /// What "Create MIDI clip" builds its notes from: the active slices shown, the play region,
     /// the sample's length and tempo.
     fn clip_source(&self) -> crate::app_midi::SliceClipSource {
         crate::app_midi::SliceClipSource {
@@ -345,14 +345,14 @@ impl SliceView {
     }
 
     /// The shown slices that are active, with their index in slice order: what is handed on
-    /// (To MIDI clip, Send to Drum Kit).
+    /// (Create MIDI clip, Send to Drum Kit).
     pub(super) fn active(
         &self,
     ) -> impl Iterator<Item = (usize, &crate::clap_host::SamplerSlice)> + '_ {
         self.shown().filter(|(_, s)| s.slice.active)
     }
 
-    /// Why To MIDI clip and Send to Drum Kit are inactive, if they are.
+    /// Why Create MIDI clip and Send to Drum Kit are inactive, if they are.
     fn nothing_to_hand_on(&self) -> Option<&'static str> {
         if self.shown().next().is_none() {
             Some("no slices yet")
@@ -699,7 +699,7 @@ fn push(out: &Sink, edit: SliceEdit, gesture: GestureEdge) {
 pub(super) struct SlicerRow {
     pub rects: [egui::Rect; 3],
     pub actions: Vec<SliceAction>,
-    /// "To MIDI clip" was clicked: the slices to place, for the app after the window loop.
+    /// "Create MIDI clip" was clicked: the slices to place, for the app after the window loop.
     pub to_midi_clip: Option<crate::app_midi::SliceClipSource>,
     /// "Send to Drum Kit" was clicked.
     pub send_to_kit: bool,
@@ -759,7 +759,7 @@ fn slicing_pane(
                 .enumerate()
                 .map(|(i, method)| {
                     let mut probe = invisible_probe(ui, ("slice_controls_probe", p.salt, i));
-                    let salt = p.salt.wrapping_add(PROBE_SALT);
+                    let salt = p.salt.wrapping_add(FLOOR_PROBE_SALT);
                     method_controls(&mut probe, salt, p, view, method, &Sink::default());
                     probe.min_rect().width()
                 })
@@ -785,9 +785,9 @@ fn method_controls(
 ) {
     let knobs = view.table.knobs();
     match method {
-        SliceMethod::Divisions => on_floor(ui, p, |ui, floor_salt, _| {
+        SliceMethod::Divisions => {
             let count = IntKnob {
-                id: egui::Id::new((salt, floor_salt, "slice_count")),
+                id: egui::Id::new((salt, "slice_count")),
                 min: i32::from(*sample_asset::COUNT_RANGE.start()),
                 max: i32::from(*sample_asset::COUNT_RANGE.end()),
                 default: i32::from(SliceKnobs::DEFAULT.count),
@@ -798,10 +798,8 @@ fn method_controls(
                 size: SLICE_KNOB,
                 value_in_centre: false,
             };
-            let width = knob_width(ui, COUNT_LABEL, SLICE_KNOB);
-            let (changed, _) = knob_column(ui, COUNT_LABEL, width, |ui| {
-                count.show(ui, i32::from(knobs.count))
-            });
+            let (changed, _) =
+                knob_row(ui, COUNT_LABEL, |ui| count.show(ui, i32::from(knobs.count)));
             if let Some((value, gesture)) = changed {
                 let count = u8::try_from(value).unwrap_or(knobs.count);
                 push(
@@ -810,19 +808,19 @@ fn method_controls(
                     gesture,
                 );
             }
-        }),
+        }
         SliceMethod::Beats => {
             grid_dropdown(ui, salt, view, out);
             if let Some(tempo) = p.control("Sample Tempo") {
                 length_row(ui, p, tempo, "slice_length", length_row_width(ui));
             }
         }
-        SliceMethod::Onsets => on_floor(ui, p, |ui, floor_salt, _| {
-            ui.horizontal(|ui| {
-                let sensitivity = slice_knob(
+        SliceMethod::Onsets => {
+            let sensitivity = knob_row(ui, SENSITIVITY_LABEL, |ui| {
+                slice_knob(
                     ui,
-                    egui::Id::new((salt, floor_salt, "slice_sensitivity")),
-                    SENSITIVITY_LABEL,
+                    egui::Id::new((salt, "slice_sensitivity")),
+                    None,
                     "Sensitivity: how many of the hits found become slices, strongest first",
                     (0.0, 1.0),
                     SliceKnobs::DEFAULT.sensitivity,
@@ -831,18 +829,20 @@ fn method_controls(
                     },
                 )
                 .show(ui, knobs.sensitivity)
-                .0;
-                if let Some((sensitivity, gesture)) = sensitivity {
-                    let knobs = SliceKnobs {
-                        sensitivity,
-                        ..knobs
-                    };
-                    push(out, SliceEdit::Knobs(knobs), gesture);
-                }
-                let min_length = slice_knob(
+                .0
+            });
+            if let Some((sensitivity, gesture)) = sensitivity {
+                let knobs = SliceKnobs {
+                    sensitivity,
+                    ..knobs
+                };
+                push(out, SliceEdit::Knobs(knobs), gesture);
+            }
+            let min_length = knob_row(ui, MIN_LENGTH_LABEL, |ui| {
+                slice_knob(
                     ui,
-                    egui::Id::new((salt, floor_salt, "slice_min_length")),
-                    MIN_LENGTH_LABEL,
+                    egui::Id::new((salt, "slice_min_length")),
+                    None,
                     "Min length: of two hits closer than this, the weaker is no slice",
                     (
                         *sample_asset::MIN_LENGTH_MS_RANGE.start(),
@@ -855,25 +855,35 @@ fn method_controls(
                     },
                 )
                 .show(ui, knobs.min_length_ms)
-                .0;
-                if let Some((min_length_ms, gesture)) = min_length {
-                    let knobs = SliceKnobs {
-                        min_length_ms,
-                        ..knobs
-                    };
-                    push(out, SliceEdit::Knobs(knobs), gesture);
-                }
+                .0
             });
-        }),
+            if let Some((min_length_ms, gesture)) = min_length {
+                let knobs = SliceKnobs {
+                    min_length_ms,
+                    ..knobs
+                };
+                push(out, SliceEdit::Knobs(knobs), gesture);
+            }
+        }
         SliceMethod::Manual => {}
     }
 }
 
-/// A labelled knob over a table value (no param), in the pane's size and accent.
+/// A label left and its knob flush right, as Beats' Length row: one row style for every
+/// method's controls, `knob` drawn right to left.
+fn knob_row<R>(ui: &mut egui::Ui, label: &str, knob: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let mut row = knob_row_ui(ui, length_row_width(ui));
+    row.label(label);
+    row.with_layout(egui::Layout::right_to_left(egui::Align::Center), knob)
+        .inner
+}
+
+/// A knob over a table value (no param), in the pane's size and accent, with `label` over it
+/// when given.
 fn slice_knob<'a>(
     ui: &egui::Ui,
     id: egui::Id,
-    label: &'a str,
+    label: Option<&'a str>,
     hover: &'a str,
     range: (f32, f32),
     default: f32,
@@ -888,7 +898,7 @@ fn slice_knob<'a>(
         accent: ui.visuals().selection.bg_fill,
         size: SLICE_KNOB,
         value_in_centre: false,
-        label: Some((label, knob_width(ui, label, SLICE_KNOB))),
+        label: label.map(|l| (l, knob_width(ui, l, SLICE_KNOB))),
     }
 }
 
@@ -966,7 +976,7 @@ fn slice_pane(
                 let w = pill_width_for(ui, &[ACTIVE_LABEL]);
                 let response = button_pill(ui, ACTIVE_LABEL, active, w).on_hover_text(
                     "Active: this slice has a key and is sent on. Off, it keeps its place \
-                     but no key plays it, the keys after it move down, and To MIDI clip and \
+                     but no key plays it, the keys after it move down, and Create MIDI clip and \
                      Send to Drum Kit leave it out",
                 );
                 if let Some(slice) = slice.filter(|_| response.clicked()) {
@@ -978,7 +988,7 @@ fn slice_pane(
                     let gain = slice_knob(
                         ui,
                         egui::Id::new((p.salt, floor_salt, "slice_gain")),
-                        GAIN_LABEL,
+                        Some(GAIN_LABEL),
                         "Gain: this slice's level",
                         (
                             *sample_asset::SLICE_GAIN_DB_RANGE.start(),
@@ -1022,13 +1032,13 @@ fn slice_pane(
     .0
 }
 
-/// "To MIDI clip"'s hover: whether the clip keeps time at any song tempo, which Stretch decides.
+/// "Create MIDI clip"'s hover: whether the clip keeps time at any song tempo, which Stretch decides.
 pub(super) fn to_midi_clip_hover(stretching: bool) -> &'static str {
     if stretching {
-        "To MIDI clip: a clip that plays the slices in order, placed on this track at the bar \
+        "Create MIDI clip: a clip that plays the slices in order, placed on this track at the bar \
          under the playhead. With Stretch on it plays the loop at any song tempo"
     } else {
-        "To MIDI clip: a clip that plays the slices in order, placed on this track at the bar \
+        "Create MIDI clip: a clip that plays the slices in order, placed on this track at the bar \
          under the playhead. With Stretch off it plays the loop only at the sample's own tempo"
     }
 }
@@ -1051,7 +1061,7 @@ struct PlayClicks {
     send_to_kit: bool,
 }
 
-/// One-shot | Gate and Mono | Poly in pairs with "To MIDI clip" and "Send to Drum Kit" under
+/// One-shot | Gate and Mono | Poly in pairs with "Create MIDI clip" and "Send to Drum Kit" under
 /// them; Play through, White keys only and the base key in a column right of them. Also which
 /// of the two buttons was clicked; a send while the last one is still writing is no click.
 fn play_pane(

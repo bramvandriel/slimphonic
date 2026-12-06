@@ -1006,7 +1006,7 @@ stretch the picture; peaks are bucketed one per drawn point (256..=4096).
   Stretch off) | Envelope (its switch in the heading, the AHDSR knobs) | Output (Delay, the voice's
   start delay, sound and envelope together, then Gain). The Envelope Curve,
   Lin by default, is on the Generic tab only.
-- **The info strip:** the file name; in Slicer mode, while a slice point is hovered or
+- **The info strip:** the file name; its tempo says "other keys repitch" only in Playback; in Slicer mode, while a slice point is hovered or
   dragged, the timing readout in its place ("Slice 3: 12 % late (15 ms)", "Slice 3: on the
   sixteenth"): the point's distance from the nearest sixteenth of the Sample Tempo, counted
   from Play Start, as a percentage of a sixteenth with milliseconds second.
@@ -1019,16 +1019,18 @@ stretch the picture; peaks are bucketed one per drawn point (256..=4096).
   End, in the same undo step, so the same audio stays selected; in Slicer mode the waveform
   is drawn unreversed. In Slicer mode the Grid snap pill sits beside the toggle (Playback has
   it in its Loop pane; one state).
-- **The lower row in Playback:** Keys (Key track, the Root readout, Detect, the
-  whole-sample Reverse and Keep tempo (the Keys Keep Tempo switch; its hover starts "Keys keep tempo:") stacked, the pills all as wide as the Root row; Keep
+- **The lower row in Playback:** Keys (two columns: Key track, the Root readout and Detect; Keep tempo (the Keys Keep Tempo switch; its hover starts "Keys keep tempo:") and the
+  whole-sample Reverse; the pills all one width, the Root row's or wider; Keep
   tempo is inactive with Stretch off, and has no pill in Slicer mode) | Loop (its switch in the
   heading, Loop Mode Off or not: off, everything under it is inactive and inert, as in
   Stretch, and on again it plays the mode last used, Forward at first
   (`WaveformCache::last_loop_mode`); the modes Forward, Fwd + release and Ping-Pong stacked;
-  Grid, Start→0 and End→0; Xfade on the floor), which takes the rest of the width.
+  Grid, Start→0 and End→0; Xfade, its label level with the first pill row), which takes the rest of the width.
 - **The lower row in Slicer mode:** Slicing | Slice | Play. Under the Beats method the Slicing pane has the same Length row.
+
   - Slicing: the method pills Divisions, Beats, Onsets, Manual, and only the chosen method's
-    controls: Count; the grid dropdown (entries that would give more than 64 slices
+    controls, label-left rows of the knob (Beats' Length row's style) beside the pills from
+    the heading's rule down, the pane one size in every method: Count; the grid dropdown (entries that would give more than 64 slices
     inactive) with the Sample Tempo and its halve and double, since Beats and the MIDI clip
     are only as right as that tempo; Sensitivity (how many of the hits found become slices,
     strongest first) and Min length. Into Manual the slices shown become manual points.
@@ -1037,11 +1039,11 @@ stretch the picture; peaks are bucketed one per drawn point (256..=4096).
     resets a knob. A setting on a computed slice makes it a manual point in place. A slice
     switched off (Active unlit) keeps its place and stays a cut, but has no key: the active
     slices take the keys from the base key in order, so the keys after it move down, and
-    Play Through runs on through it. To MIDI clip and Send to Drum Kit leave it out.
-  - Play: One-shot | Gate and Mono | Poly, with To MIDI clip and Send to Drum Kit under them
+    Play Through runs on through it. Create MIDI clip and Send to Drum Kit leave it out.
+  - Play: One-shot | Gate and Mono | Poly, with Create MIDI clip and Send to Drum Kit under them
     (the same width); Play through, White keys only and the Base key field in a column right
     of them. A drag or a typed note sets the base; a right-click hands it back to the plugin.
-    To MIDI clip (inactive without an active slice) places the active slices in order as a
+    Create MIDI clip (inactive without an active slice) places the active slices in order as a
     clip on the Sampler's track at the bar under the playhead, selected, the window staying
     open; its hover says that without Stretch the clip keeps time only at the sample's own
     tempo. Send
@@ -1067,7 +1069,7 @@ stretch the picture; peaks are bucketed one per drawn point (256..=4096).
 - **The Status bar** says when slices were left out over 64 or above key 127, once per change.
 - **Ctrl+Z in the window** undoes the newest of its edits across both histories, a knob
   through the window's parameter undo or a slice-table edit through app undo
-  (`edit_history::UndoLanes`); the clip To MIDI clip placed is left to the main window's undo.
+  (`edit_history::UndoLanes`); the clip Create MIDI clip placed is left to the main window's undo.
 
 ## The Drum Kit's panel
 

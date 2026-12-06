@@ -17,7 +17,7 @@ use crate::{midi_clip, midi_file, DragPayload, MidiClipInstance, SlimphonicApp, 
 #[cfg(test)]
 use eframe::egui;
 
-/// What "To MIDI clip" reads from a Sampler in Slicer mode (`ui/sampler_ui/slice_pane.rs`):
+/// What "Create MIDI clip" reads from a Sampler in Slicer mode (`ui/sampler_ui/slice_pane.rs`):
 /// the slices it plays, ascending, and what places them in time. Positions are fractions of
 /// the sample, as the slice table's.
 #[derive(Clone, Debug, PartialEq)]
@@ -690,7 +690,7 @@ impl SlimphonicApp {
         })
     }
 
-    /// "To MIDI clip" from track `track_id`'s Sampler in Slicer mode (plan 4.6): one note per
+    /// "Create MIDI clip" from track `track_id`'s Sampler in Slicer mode (plan 4.6): one note per
     /// active slice (`slice_clip_notes`) in a clip "<sample stem> slices" on the Sampler's own track
     /// at the bar under the playhead, one pass of the play region, selected, one undo step; the
     /// Sampler window stays open. Slices with no key are left out and the Status bar says how
@@ -701,13 +701,13 @@ impl SlimphonicApp {
             return;
         };
         if source.slices.is_empty() {
-            self.status.warn("To MIDI clip: no active slices");
+            self.status.warn("Create MIDI clip: no active slices");
             return;
         }
         let (notes, keyless) = slice_clip_notes(source);
         if notes.is_empty() {
             self.status
-                .warn("To MIDI clip: no slice has a key: lower the base key".to_string());
+                .warn("Create MIDI clip: no slice has a key: lower the base key".to_string());
             return;
         }
         let stem = self.tracks[idx]
@@ -731,7 +731,7 @@ impl SlimphonicApp {
             ));
         if keyless > 0 {
             self.status.warn(format!(
-                "To MIDI clip: {keyless} slices above key 127 have no key and were left out"
+                "Create MIDI clip: {keyless} slices above key 127 have no key and were left out"
             ));
         } else if let Some(clip) = self.midi_library.last() {
             self.status

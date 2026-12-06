@@ -408,7 +408,7 @@ pub(crate) struct SamplerPanelOutput {
     pub status: Option<String>,
     /// The Slicer's table edits, for the app to apply after the window loop.
     pub slice_actions: Vec<SliceAction>,
-    /// "To MIDI clip": the slices for the app to place as a clip after the window loop.
+    /// "Create MIDI clip": the slices for the app to place as a clip after the window loop.
     pub slice_clip: Option<crate::app_midi::SliceClipSource>,
     /// "Send to Drum Kit": the sample, its edits and the slices, for the app to send.
     pub send_to_kit: Option<crate::app_slice_kit::KitSend>,
@@ -1071,10 +1071,10 @@ fn delay_knob(ui: &mut egui::Ui, salt: impl std::hash::Hash, delay: &effects::Ef
     );
 }
 
-/// Key track, Root, Detect, the whole-sample Reverse and Keep tempo (the Keys Keep Tempo
-/// switch) stacked under the title; the pills take the Root row's width, measured on an invisible copy of the row.
-/// Reverse and Keys keep tempo are playback settings: the Slicer reverses per slice and keeps
-/// no keys' tempo, and this pane is drawn in Playback only.
+/// Two columns under the title: Key track, Root and Detect; Keep tempo (the Keys Keep Tempo
+/// switch) and the whole-sample Reverse. The pills of both columns take the Root row's width (or the widest
+/// label's), measured on an invisible copy of the row. Reverse and Keys keep tempo are playback settings: the Slicer
+/// reverses per slice and keeps no keys' tempo, and this pane is drawn in Playback only.
 fn keys_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
     titled_pane(ui, "Keys", height, width, |ui| {
         let salt = p.salt;
@@ -1082,47 +1082,55 @@ fn keys_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> e
         // The plugin ignores Root while Key track is off.
         let tracking = tracking_ctrl.is_none_or(|c| c.value.get() >= 0.5);
         let root = p.control("Root Key");
-        // The Root row's width; without Root, the widest label's pill.
-        let row_w = match root {
+        let pill_w = pill_width_for(
+            ui,
+            &["Key track", DETECT_LABEL, KEYS_KEEP_TEMPO_LABEL, "Reverse"],
+        );
+        // The Root row's width or the widest pill's, for both columns.
+        let col_w = match root {
             Some(root) => {
                 let mut probe = invisible_probe(ui, ("sampler_root_row", salt));
                 root_readout(&mut probe, root, tracking);
-                probe.min_rect().width()
+                probe.min_rect().width().max(pill_w)
             }
-            None => pill_width_for(
-                ui,
-                &["Key track", DETECT_LABEL, "Reverse", KEYS_KEEP_TEMPO_LABEL],
-            ),
+            None => pill_w,
         };
-        if let Some(c) = tracking_ctrl {
-            toggle_pill(ui, c, "Key track", row_w).on_hover_text(
-                "Keyboard Tracking: each key plays the sample transposed from Root; off, every \
-                 key plays it at its own pitch",
-            );
-        }
-        let Some(root) = root else {
-            return;
-        };
-        root_readout(ui, root, tracking);
-        widget_state_scope(ui, WidgetState::active_if(p.has_sample), |ui| {
-            let response = button_pill(ui, DETECT_LABEL, p.detecting, row_w).on_hover_text(
-                "Detect: estimate the sample's pitch and set Root and Fine so it plays in tune",
-            );
-            if response.clicked() && p.has_sample && !p.detecting {
-                p.detect_clicked.set(true);
-            }
-        });
-        if let Some(c) = p.control("Reverse") {
-            toggle_pill(ui, c, "Reverse", row_w).on_hover_text("Play the sample backwards");
-        }
-        if let Some(keys) = p.control("Keys Keep Tempo") {
-            // Only a stretched sample has a tempo to keep. The pane is drawn in Playback only,
-            // where this applies.
-            widget_state_scope(ui, WidgetState::active_if(p.stretching()), |ui| {
-                toggle_pill(ui, keys, KEYS_KEEP_TEMPO_LABEL, row_w)
-                    .on_hover_text(KEYS_KEEP_TEMPO_HINT);
+        ui.horizontal_top(|ui| {
+            column(ui, col_w, 0.0, |ui| {
+                if let Some(c) = tracking_ctrl {
+                    toggle_pill(ui, c, "Key track", col_w).on_hover_text(
+                        "Keyboard Tracking: each key plays the sample transposed from Root; off, \
+                         every key plays it at its own pitch",
+                    );
+                }
+                let Some(root) = root else {
+                    return;
+                };
+                root_readout(ui, root, tracking);
+                widget_state_scope(ui, WidgetState::active_if(p.has_sample), |ui| {
+                    let response = button_pill(ui, DETECT_LABEL, p.detecting, col_w).on_hover_text(
+                        "Detect: estimate the sample's pitch and set Root and Fine so it \
+                             plays in tune",
+                    );
+                    if response.clicked() && p.has_sample && !p.detecting {
+                        p.detect_clicked.set(true);
+                    }
+                });
             });
-        }
+            ui.add_space(COLUMN_GAP);
+            column(ui, col_w, 0.0, |ui| {
+                if let Some(keys) = p.control("Keys Keep Tempo") {
+                    // Only a stretched sample has a tempo to keep.
+                    widget_state_scope(ui, WidgetState::active_if(p.stretching()), |ui| {
+                        toggle_pill(ui, keys, KEYS_KEEP_TEMPO_LABEL, col_w)
+                            .on_hover_text(KEYS_KEEP_TEMPO_HINT);
+                    });
+                }
+                if let Some(c) = p.control("Reverse") {
+                    toggle_pill(ui, c, "Reverse", col_w).on_hover_text("Play the sample backwards");
+                }
+            });
+        });
     })
     .0
 }
@@ -1262,19 +1270,16 @@ fn loop_pane(
             if p.control("Loop Crossfade").is_some() {
                 ui.add_space(COLUMN_GAP);
                 column(ui, knob_width(ui, "Xfade", KnobSize::M), floor, |ui| {
-                    on_floor(ui, p, |ui, salt, p| {
-                        let Some(xfade) = p.control("Loop Crossfade") else {
-                            return;
-                        };
+                    if let Some(xfade) = p.control("Loop Crossfade") {
                         knob(
                             ui,
                             "Xfade",
-                            (salt, "xfade"),
+                            (p.salt, "xfade"),
                             xfade,
                             KnobSize::M,
                             percent_of_control(xfade),
                         );
-                    });
+                    }
                 });
             }
         });
@@ -1374,6 +1379,17 @@ fn length_row_width(ui: &egui::Ui) -> f32 {
         .ceil()
 }
 
+/// A row `width` wide and a Length knob tall, its content laid left to right on the centre line.
+fn knob_row_ui(ui: &mut egui::Ui, width: f32) -> egui::Ui {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, LENGTH_KNOB.px()), egui::Sense::hover());
+    ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    )
+}
+
 /// The Length row, the Stretch pane's and the Slicer's Beats: how many bars of the song the play
 /// region fills at the Sample Tempo, as text with a knob flush right. The knob edits the bars and
 /// writes the tempo that makes the region that long; it snaps to `LENGTH_LADDER` (to whole beats
@@ -1403,13 +1419,7 @@ fn length_row(
     let id = egui::Id::new((p.salt, salt));
     let state = WidgetState::active_if(live.is_some());
     widget_state_scope_why(ui, state, "The play region is empty", |ui| {
-        let (rect, _) =
-            ui.allocate_exact_size(egui::vec2(width, LENGTH_KNOB.px()), egui::Sense::hover());
-        let mut row = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
+        let mut row = knob_row_ui(ui, width);
         row.label(LENGTH_LABEL);
         row.weak(bars.map_or("\u{2013}".to_string(), bars_text));
         let (bars, (lo, hi)) = live.unwrap_or((1.0, (0.25, 32.0)));
@@ -1644,7 +1654,11 @@ fn draw_display(
         sample_bpm,
         sample_bars(region_secs, sample_bpm, meter.quarters_per_bar()),
     );
-    let repitch = p.stretching() && p.is_on("Keyboard Tracking") && !p.is_on("Keys Keep Tempo");
+    // Key track is unused in Slicer mode (`slices` is set there).
+    let repitch = slices.is_none()
+        && p.stretching()
+        && p.is_on("Keyboard Tracking")
+        && !p.is_on("Keys Keep Tempo");
     let grid_bpm = grid_tempo(p.grid_follows_sample_tempo(), sample_bpm, tempo_bpm);
     // Its room now, its text once the slices' gestures have said which point is pointed at.
     let strip = InfoStrip {
