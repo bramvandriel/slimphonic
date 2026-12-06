@@ -943,7 +943,7 @@ fn grid_dropdown(ui: &mut egui::Ui, salt: usize, view: &SliceView, out: &Sink) {
     }
 }
 
-/// The selected slice's name, Reverse, and its Gain and Pitch knobs on the floor; with no
+/// The selected slice's name, Reverse and Active, then its Gain and Pitch as label-left knob rows; with no
 /// selection "Select a slice" and the same controls inactive, so the pane keeps its size.
 fn slice_pane(
     ui: &mut egui::Ui,
@@ -987,50 +987,47 @@ fn slice_pane(
                     push(out, SliceEdit::Active(slice, !active), GestureEdge::Instant);
                 }
             });
-            on_floor(ui, p, |ui, floor_salt, _| {
-                ui.horizontal(|ui| {
-                    let gain = slice_knob(
-                        ui,
-                        egui::Id::new((p.salt, floor_salt, "slice_gain")),
-                        Some(GAIN_LABEL),
-                        "Gain: this slice's level",
-                        (
-                            *sample_asset::SLICE_GAIN_DB_RANGE.start(),
-                            *sample_asset::SLICE_GAIN_DB_RANGE.end(),
-                        ),
-                        0.0,
-                        KnobFormat::Raw {
-                            decimals: 1,
-                            suffix: " dB",
-                        },
-                    )
-                    .show(ui, gain)
-                    .0;
-                    if let Some(((db, gesture), slice)) = gain.zip(slice) {
-                        push(out, SliceEdit::Gain(slice, db), gesture);
-                    }
-                    // Whole semitones, as the Tune pane's Step; Fine has no per-slice twin.
-                    let pitch_knob = IntKnob {
-                        id: egui::Id::new((p.salt, floor_salt, "slice_pitch")),
-                        min: *sample_asset::SLICE_PITCH_RANGE.start() as i32,
-                        max: *sample_asset::SLICE_PITCH_RANGE.end() as i32,
-                        default: 0,
-                        suffix: " st",
-                        signed: true,
-                        hover: "Pitch: this slice transposed, in semitones",
-                        accent: ui.visuals().selection.bg_fill,
-                        size: SLICE_KNOB,
-                        value_in_centre: false,
-                    };
-                    let width = knob_width(ui, PITCH_LABEL, SLICE_KNOB);
-                    let (changed, _) = knob_column(ui, PITCH_LABEL, width, |ui| {
-                        pitch_knob.show(ui, pitch.round() as i32)
-                    });
-                    if let Some(((semitones, gesture), slice)) = changed.zip(slice) {
-                        push(out, SliceEdit::Pitch(slice, semitones as f32), gesture);
-                    }
-                });
+            let gain = knob_row(ui, GAIN_LABEL, |ui| {
+                slice_knob(
+                    ui,
+                    egui::Id::new((p.salt, "slice_gain")),
+                    None,
+                    "Gain: this slice's level",
+                    (
+                        *sample_asset::SLICE_GAIN_DB_RANGE.start(),
+                        *sample_asset::SLICE_GAIN_DB_RANGE.end(),
+                    ),
+                    0.0,
+                    KnobFormat::Raw {
+                        decimals: 1,
+                        suffix: " dB",
+                    },
+                )
+                .show(ui, gain)
+                .0
             });
+            if let Some(((db, gesture), slice)) = gain.zip(slice) {
+                push(out, SliceEdit::Gain(slice, db), gesture);
+            }
+            // Whole semitones, as the Tune pane's Step; Fine has no per-slice twin.
+            let pitch_knob = IntKnob {
+                id: egui::Id::new((p.salt, "slice_pitch")),
+                min: *sample_asset::SLICE_PITCH_RANGE.start() as i32,
+                max: *sample_asset::SLICE_PITCH_RANGE.end() as i32,
+                default: 0,
+                suffix: " st",
+                signed: true,
+                hover: "Pitch: this slice transposed, in semitones",
+                accent: ui.visuals().selection.bg_fill,
+                size: SLICE_KNOB,
+                value_in_centre: false,
+            };
+            let (changed, _) = knob_row(ui, PITCH_LABEL, |ui| {
+                pitch_knob.show(ui, pitch.round() as i32)
+            });
+            if let Some(((semitones, gesture), slice)) = changed.zip(slice) {
+                push(out, SliceEdit::Pitch(slice, semitones as f32), gesture);
+            }
         });
     })
     .0

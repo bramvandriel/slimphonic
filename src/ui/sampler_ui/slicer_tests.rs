@@ -243,11 +243,6 @@ impl Rig {
         self.idle();
     }
 
-    /// The knob under `label` (the last drawn of that name), dragged up by `dy` points.
-    fn turn(&mut self, label: &str, dy: f32) {
-        self.turn_under(self.at(label), dy);
-    }
-
     /// The knob right of `label` (a label-left row), dragged up by `dy` points.
     fn turn_beside(&mut self, label: &str, dy: f32) {
         let knob = knob_beside(&self.shapes, self.at(label))
@@ -1803,14 +1798,14 @@ fn reverse_toggles_the_slice_and_the_waveform_shows_the_reversed_cue() {
 fn the_slice_knobs_set_gain_and_whole_semitones_and_a_double_click_resets_each() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::third_selected("knobs");
-        rig.turn("Gain", 30.0);
-        rig.turn("Pitch", 30.0);
+        rig.turn_beside("Gain", 30.0);
+        rig.turn_beside("Pitch", 30.0);
         let point = rig.manual_at(0.5).unwrap();
         assert!(point.gain_db > 0.0, "{point:?}");
         assert!(point.pitch > 0.0 && point.pitch.fract() == 0.0, "{point:?}");
         assert_eq!(rig.slices().slices[2].slice.gain_db, point.gain_db);
         for label in ["Gain", "Pitch"] {
-            let knob = knob_under(&rig.shapes, rig.at(label)).center();
+            let knob = knob_beside(&rig.shapes, rig.at(label)).unwrap().center();
             rig.double_click_at(knob);
         }
         let point = rig.manual_at(0.5).unwrap();
@@ -1828,8 +1823,8 @@ fn the_slice_controls_are_inert_with_no_selection_and_the_pane_keeps_its_size() 
         assert!(rig.has("Select a slice"));
         let empty = rig.slice_pane_place();
         let before = rig.table();
-        rig.turn("Gain", 30.0);
-        rig.turn("Pitch", 30.0);
+        rig.turn_beside("Gain", 30.0);
+        rig.turn_beside("Pitch", 30.0);
         rig.click_text("Reverse");
         assert_eq!(rig.table(), before);
         rig.click_at(rig.on_plot(0.6, 0.5));
@@ -1846,10 +1841,10 @@ fn a_slice_knob_drag_is_one_undo_step_and_the_windows_ctrl_z_undoes_it() {
         let mut rig = Rig::third_selected("knob_undo");
         let original = rig.table();
         let steps = rig.steps();
-        rig.turn("Gain", 30.0);
+        rig.turn_beside("Gain", 30.0);
         assert_eq!(rig.steps(), steps + 1);
         let after_gain = rig.table();
-        rig.turn("Pitch", 30.0);
+        rig.turn_beside("Pitch", 30.0);
         assert_eq!(rig.steps(), steps + 2);
         rig.key(egui::Key::Z);
         assert_eq!(rig.table(), after_gain);
@@ -2274,7 +2269,18 @@ fn the_active_pill_sits_beside_reverse_above_the_slice_knobs() {
         let (reverse, active) = (rig.at("Reverse"), rig.at("Active"));
         assert!((reverse.center().y - active.center().y).abs() < 0.5);
         assert!(active.left() > reverse.right());
-        assert!(active.bottom() < rig.at("Gain").top());
+        let mut above = active.bottom();
+        for label in ["Gain", "Pitch"] {
+            let text = rig.at(label);
+            let knob = knob_beside(&rig.shapes, text).expect("a knob beside the label");
+            assert!(text.right() < knob.left(), "{label} left of its knob");
+            assert!(
+                (text.center().y - knob.center().y).abs() < 0.5,
+                "{label}: one centre"
+            );
+            assert!(text.top() > above, "{label} under the row above");
+            above = knob.bottom();
+        }
         assert!(
             active.right() < rig.at("PLAY").left(),
             "inside the Slice pane"
