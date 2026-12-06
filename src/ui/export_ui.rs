@@ -1174,6 +1174,7 @@ impl SlimphonicApp {
             Some(Action::CancelRun) => self.cancel_export_run(&mut dlg),
             Some(Action::ChooseFolder) => {
                 let start = dlg.choices.out_dir(&info);
+                self.save.after_save_as = None;
                 self.folder_picker = Some(super::FolderPicker::choosing_export_folder(&start));
             }
             None => {}

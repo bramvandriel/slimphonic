@@ -370,6 +370,10 @@ fn save_and_quit_on_a_never_saved_song_quits_after_the_picker_saves_and_not_afte
         rig.picker().current_dir = place.clone();
         rig.click("Cancel");
         assert!(rig.app.folder_picker.is_none() && !rig.app.save.quit_allowed);
+        // Another picker in the Save As picker's place drops the wish to quit with it.
+        rig.app.answer_quit_question(&ctx, 0);
+        rig.app.file_open();
+        assert!(rig.app.save.after_save_as.is_none());
         rig.app.file_save_as();
         rig.picker().current_dir = place.clone();
         rig.click("Save \"Quitter\"");

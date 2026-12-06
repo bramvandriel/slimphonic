@@ -663,6 +663,7 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn file_open(&mut self) {
+        self.save.after_save_as = None;
         self.folder_picker = Some(FolderPicker::new(
             PickerMode::Open,
             self.save.home.saved(),
@@ -705,6 +706,7 @@ impl SlimphonicApp {
     }
 
     pub(crate) fn file_save_as(&mut self) {
+        self.save.after_save_as = None;
         self.folder_picker = Some(FolderPicker::new(
             PickerMode::SaveAs,
             self.save.home.saved(),
@@ -2407,8 +2409,8 @@ impl SlimphonicApp {
     }
 
     /// Closing the main window with unsaved work asks first (`leave_question`): Save and
-    /// Quit (a saved project is written first; a never-saved one goes through Save As, after which the user
-    /// quits again), Quit without saving, or Cancel. Once per frame from `update()`.
+    /// Quit (a saved project is written first; a never-saved one goes through Save As and quits once
+    /// that has saved), Quit without saving, or Cancel. Once per frame from `update()`.
     pub(crate) fn handle_quit_request(&mut self, ctx: &egui::Context) {
         if self.smoke.is_some() {
             return;
@@ -2458,8 +2460,8 @@ impl SlimphonicApp {
         match (self.save.home.is_unsaved(), answer) {
             (false, 0) => self.queue_busy_job(BusyJob::Save(AfterSave::Quit)),
             (true, 0) => {
-                self.save.after_save_as = Some(AfterSave::Quit);
                 self.file_save_as();
+                self.save.after_save_as = Some(AfterSave::Quit);
                 self.status
                     .warn("Choose where to save the project; Slimphonic quits after.");
             }
@@ -2573,8 +2575,8 @@ impl SlimphonicApp {
         match (self.save.home.is_unsaved(), answer) {
             (false, 0) => self.queue_busy_job(BusyJob::Save(AfterSave::NewProject)),
             (true, 0) => {
-                self.save.after_save_as = Some(AfterSave::NewProject);
                 self.file_save_as();
+                self.save.after_save_as = Some(AfterSave::NewProject);
                 self.status
                     .warn("Choose where to save the project; the new project starts after.");
             }
