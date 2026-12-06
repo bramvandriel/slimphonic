@@ -24,6 +24,9 @@ pub(crate) mod pieces;
 mod pieces_prune_tests;
 #[cfg(test)]
 mod pieces_tests;
+pub(crate) mod presence;
+#[cfg(test)]
+mod presence_tests;
 
 /// Where the project's samples live: copied into its folder by every Save, or left where
 /// they are (smaller, but the project then opens fully only on this computer).

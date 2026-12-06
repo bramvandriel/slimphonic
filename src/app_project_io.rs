@@ -874,6 +874,9 @@ impl SlimphonicApp {
             return Err(reason.to_string());
         }
         let is_current = self.save.home.saved() == Some(dir.as_path());
+        if let Some(refusal) = self.read_only_refusal().filter(|_| is_current) {
+            return Err(refusal);
+        }
         // What a failed attempt may take away again: only a folder this attempt found empty or
         // missing (`Some(true)`: it was there).
         let fresh_folder = (!is_current)
@@ -1141,6 +1144,7 @@ impl SlimphonicApp {
         self.save.dirty = false;
         self.save.marker.takes.clear();
         self.sync_session_marker();
+        self.restart_presence();
         self.tempo_bpm = 120.0;
         self.offer_project_tempo_to_link();
         self.time_sig_num = 4;
@@ -1185,9 +1189,6 @@ impl SlimphonicApp {
         dir: PathBuf,
         package: Option<package_open::PackageOpen>,
     ) -> Result<(), String> {
-        if self.open_in_another_window(&dir) {
-            return Err("it is open in another Slimphonic window".to_string());
-        }
         // A plugin's state names the files a save copied in relative to the folder.
         let files = ProjectFiles::opening(&dir);
         // Reading changes nothing, so its failure leaves the open project as it was; a failed
@@ -1210,6 +1211,7 @@ impl SlimphonicApp {
                 }
             }
             self.sync_session_marker();
+            self.restart_presence();
         }
         opened
     }
@@ -2637,6 +2639,9 @@ impl SlimphonicApp {
     /// plugin's state files are fetched by Manual and Full (Model asks no plugin), and only Manual copies the files they name in (`plugin_files`). `Ok(Some)`:
     /// saved, with what could not be copied (a missing file keeps its path).
     pub(crate) fn save_project(&mut self, tier: SaveTier) -> Result<Option<String>, String> {
+        if let Some(refusal) = self.read_only_refusal() {
+            return Err(refusal);
+        }
         self.save_project_from(tier, None)
     }
 

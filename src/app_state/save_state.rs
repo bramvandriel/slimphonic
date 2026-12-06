@@ -152,6 +152,11 @@ pub(crate) struct SaveState {
     /// The open song's id (`song.json`): kept by Save, read on open, new for a new song and
     /// for a Save As into another folder.
     pub(crate) project_id: u64,
+    /// Who else has this song open (`project/presence.rs`): this window's people file, its
+    /// schedule and what it has seen of the others' files.
+    pub(crate) presence: crate::project::presence::Watch,
+    /// Set while another session has the song open: nothing is written into its folder.
+    pub(crate) read_only: Option<crate::project::presence::Seen>,
 }
 
 impl SaveState {
@@ -174,6 +179,8 @@ impl SaveState {
             left_outside: 0,
             history_cleared: false,
             project_id: super::id_counters::new_project_id(),
+            presence: Default::default(),
+            read_only: None,
         }
     }
 

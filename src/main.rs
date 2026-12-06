@@ -51,6 +51,9 @@ mod app_midi_sync;
 mod app_missing;
 mod app_online_libraries;
 mod app_plugin_host;
+mod app_presence;
+#[cfg(test)]
+mod app_presence_tests;
 mod app_project_io;
 mod app_routing;
 mod app_rt_raise;
@@ -2321,6 +2324,7 @@ impl eframe::App for SlimphonicApp {
             self.mark_saved();
         }
         self.perf.frame_trace.lap();
+        self.presence_frame();
         if self.ui_time - self.save.last_dirty_check >= DIRTY_CHECK_INTERVAL_SECS {
             self.save.last_dirty_check = self.ui_time;
             let pair = self.change_pair();

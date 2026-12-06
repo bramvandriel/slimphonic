@@ -38,6 +38,22 @@ pub(crate) fn boot_id() -> String {
     "boot".to_string()
 }
 
+/// The computer's name, for telling another person's session on a synced folder from our own.
+#[cfg(target_os = "linux")]
+pub(crate) fn host_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|name| name.trim().to_string())
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "this computer".to_string())
+}
+
+// WINDOWS: `GetComputerNameExW`.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn host_name() -> String {
+    "this computer".to_string()
+}
+
 #[allow(dead_code)]
 impl Os {
     /// The system this build runs on. Anything else (the BSDs) is untested and counts as Linux.

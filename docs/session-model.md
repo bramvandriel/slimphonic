@@ -45,6 +45,8 @@ Paths are relative to `src/`.
 | `app_state/piano_roll_windows.rs` | `PianoRollWindows`: each open piano roll window's own state, by clip id: the key-column key the mouse holds (`keys_held`) and its mode (`modes`, Edit or Paint; dropped when the window closes, so it opens in Edit). |
 | `app_state/autosave.rs` | `AutosaveState`, `SaveTier`, `StateOwner`: the pair each tier last wrote, the quiet (5 s) and cap (60 s) timers, `due`, the state files of the last Full or Manual write, the last failure, the revision. |
 | `app_session_marker.rs` | The session marker's owner: writes it when the project home changes (open, Save As, New, the first write into the hidden folder), removes it on a clean quit, reopens a crashed session's project at start, refuses a folder another live window has open. |
+| `app_presence.rs` | Presence in the app (`project/presence.rs`): this window's people file and its heartbeat, the look at the others' files, `read_only` while another session has the song open, `read_only_refusal` (the one message every write funnel returns), Open anyway. |
+| `app_presence_tests.rs` | Test-only: two windows of one computer (shared settings root, the first's marker moved aside as a second process would leave it). |
 | `app_session_marker_tests.rs` | Test-only: reopen after a crash, live and stale markers (boot id), the crash-loop guard, the refusal, the lazy folder, the clean quit. |
 | `app_versions.rs` | Versions on disk: `write_version` copies the pieces and note files (`piece_files`: `pieces::song_files` without `samples/` and without state files) into `<home>/versions/<yyyymmdd-hhmmss>-<opened|manual|timed>/`, the keep rules (`names_to_prune`), `remove_unused_state` (the one pass that deletes a state file: only when neither the song's pieces nor any version name it), `list_versions`, the hooks `save_project` calls, `revert_to` and the Revert dialog. |
 | `app_versions_tests.rs` | Test-only: when each kind is written, the keep rules, Revert, versions of a never-saved song staying behind on its first Save As. |
@@ -222,6 +224,8 @@ Paths are relative to `src/`.
 | `presets/triadic_factory.rs` | The Triadic Synth's factory presets, written as `.triadic` files, plus a check that each renders at a sane level. |
 | `project.rs` | The on-disk project format: `song.json` and its pieces, `samples/`; the hand-written leaf schema types (`InstrumentData`, `MidiInstanceData`, ...), `SongRead` (the pieces a load applies), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
 | `project/pieces.rs` | The song as pieces (Collaboration plan, section 4): Song, Master, Sound, Lane, Clip and the per-machine rest, which Save builds directly (`write_project_with`, every piece a full struct literal; `check_unique_ids` refuses a repeated id, `order_key` makes the lane and clip keys) and the load applies as they are (`tracks`, `libraries` and `tempo_row` do the pairing, dedupe, tombstones, order and the two merges; `TrackPieces` is a track's three pieces), the `Envelope` with its manifest, `encode`/`decode` through `LoadWarnings`, `song_files`, `piece_names` (the one walk of the folders), `read_pieces`, `encode_all` (fills the manifests), `sha256_hex`, `write_content_named` (the one write-once content-named writer), `is_project_dir`. Save and Load go through it. |
+| `project/presence.rs` | The people files `people/<session as 16 hex>.json` (`{host, pid, counter}`, written with `write_atomic`), `others` (untrusted: oversized, unparsable or oddly named is one warning and counts as gone), and `Watch`, the pure judgement of what the files say (`Seen`). |
+| `project/presence_tests.rs` | Test-only: `Watch`'s table (marker liveness, a moving counter, 150 s of silence, a vanished file) and a hand-edited people file. |
 | `project/pieces_tests.rs` | Test-only: the `rich()` pieces fixture, `tracks`, `libraries` and `tempo_row`'s rules, stable bytes and hashes, refused input, a track needing both halves, `song_files`. |
 | `project/pieces_prune_tests.rs` | Test-only: `prune_old_machine_folders` (age, the 30-day rule for takes, symlinks, layout shape). |
 | `collab/resolve.rs` | The routing resolver (Collaboration plan, stage B6a): `resolve(&Model) -> Resolved` decides from the song in memory which cables, sidechain picks, MIDI-source picks and group parents are in effect, and lists every stored reference that is not (`Why`: waiting, removed, loop, not allowed; `label` gives the text). Pure, never changes the song; a loop in routes plus sidechain taps, or in parents, is cut at the edge leaving the highest track id. No caller yet (B6a2). |
@@ -2295,6 +2299,21 @@ slot keeps its saved parameters and state and a save writes them back unchanged.
 `recover_crashed_session` (a stale marker stays for the next normal start), shows "(safe mode)"
 in the title and a Status line counting the kept plugins; Open, New and Save As end it.
 
+### Presence
+
+A saved song (a plain folder, not a package or the hidden unsaved one) holds one file per open
+window, `people/<session nonce as 16 hex>.json` (`project/presence.rs`; identity is the session,
+two windows on one computer are two). It is written at open, rewritten every 120 s and removed at
+quit, New, Open and Save As. A window that finds others' files opens READ-ONLY (`SaveState::read_only`):
+no Save, no autosave, no people file, no arming or recording (all answer `read_only_refusal`, enforced
+in `save_project`, `autosave_blocked`, `save_project_as_into` for the same folder, `set_track_arm`,
+`record_now`, `toggle_record_button`); edits still work in memory and Save As copies into a writable
+folder. The title says why and the Status line offers Open anyway (also the File menu): writable at
+once, nobody told, the last save wins. A session on this computer is live while its session marker
+is (a dead one's file is deleted); another computer's is live while its counter keeps changing and
+gone 150 s (heartbeat plus 30 s) after it was first seen unchanged. A read-only window looks every 5 s
+and becomes writable by itself when nobody is left. Nothing here locks anything yet.
+
 ### What a crash loses
 
 An edit made inside a plugin's own GUI since the last stop (a Model write asks no plugin, so
@@ -2384,10 +2403,9 @@ The leave question for a package with changes is `The package has changes that a
   folder that already exists, and both would unpack into the same `.partial`.
 - A working folder whose package file was deleted or moved: `open_target` finds no package and
   opens it as a plain project folder (a working folder is a valid song folder).
-- Not built, waiting for the collaboration plan's presence module (`src/project/presence.rs`
-  does not exist): "already open on another machine", the "which one do you keep" question for a
-  replaced package, and a read-only package folder. Same-machine is
-  `open_in_another_window` (`app_session_marker.rs`).
+- Not built: the "which one do you keep" question for a replaced package, and a read-only package
+  folder. A package keeps its "already open" refusal (`open_in_another_window`,
+  `app_session_marker.rs`); a saved folder opens read-only instead (Presence, below).
 
 ## The routing resolver (`collab/resolve.rs`)
 

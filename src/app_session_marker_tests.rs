@@ -212,26 +212,6 @@ fn a_reopening_marker_starts_blank_with_a_line() {
 }
 
 #[test]
-fn a_second_open_of_a_live_folder_is_refused() {
-    crate::settings::with_temp_config_home(|| {
-        let rig = Rig::new("refuse");
-        saved_project(&rig);
-        live(rig.0.path()).write(&sessions()).unwrap();
-
-        let mut app = SlimphonicApp::for_test();
-        assert!(app.open_project(rig.0.to_path_buf()).is_err());
-        app.request_open_project(rig.0.to_path_buf());
-        app.run_busy_jobs(&egui::Context::default());
-        let status = app.status.text().unwrap().to_string();
-        assert!(
-            status.ends_with("is open in another Slimphonic window"),
-            "{status}"
-        );
-        assert!(app.save.home.is_unsaved(), "the blank session stays");
-    });
-}
-
-#[test]
 fn the_marker_appears_with_the_lazy_unsaved_folder() {
     crate::settings::with_temp_config_home(|| {
         let _rig = Rig::new("lazy");

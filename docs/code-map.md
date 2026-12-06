@@ -12,6 +12,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_command_line.rs` | The command line: `--safe-mode <folder>` (the rest is left for eframe). | `docs/session-model.md` |
 | `app_command_line_tests.rs` | Test-only: the parsing, safe mode's open, save and end. | `docs/session-model.md` |
 | `app_session_marker.rs` | The session marker (a file per running window naming its project): written on a home change, removed on a clean quit, reopens a crashed session's project, the crash-loop guard, the same-folder refusal. | `docs/session-model.md` |
+| `app_presence.rs` | Presence in the app: the people file's write and heartbeat, the 5 s look at the folder, read-only while another session has the song open (the refusals at the write funnels), Open anyway. | `docs/session-model.md` |
+| `app_presence_tests.rs` | Test-only: two windows of one computer: read-only open, a dead window's file, the refusals, Save As, Open anyway. | `docs/session-model.md` |
 | `app_session_marker_tests.rs` | Test-only: the session marker's reopen, guard and refusal. | `docs/session-model.md` |
 | `app_busy.rs` | The busy job slot's runner (`run_busy_jobs`, one `match` over `BusyJob`): the slow GUI-thread operations queued by their entry points run one frame later, behind the busy cursor. The slot is `app_state/busy.rs`. | `docs/session-model.md` |
 | `app_busy_tests.rs` | Test-only: the busy job slot through whole app frames (the cursor, one frame later, order, save then quit or open). | `docs/session-model.md` |

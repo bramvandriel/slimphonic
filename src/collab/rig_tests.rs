@@ -25,11 +25,14 @@ impl Machine {
     fn start(name: &str) -> Self {
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (ready, started) = mpsc::channel();
+        // One process, one real host name: each machine is a computer of its own.
+        let host = format!("machine {name}");
         let thread = std::thread::spawn(move || {
             crate::settings::with_temp_config_home(|| {
                 crate::app_state::use_random_ids_on_this_thread();
                 let mut app = SlimphonicApp::for_test();
                 app.save.marker.nonce = crate::app_state::random_id();
+                app.save.presence.host = host;
                 let ctx = egui::Context::default();
                 ready.send(()).ok();
                 for job in inbox {
@@ -202,9 +205,10 @@ impl Rig {
             for (path, (bytes, _)) in scan(&rig.machines[0].folder) {
                 write_file(&machine.folder, &path, &bytes);
             }
+            // The copy as it is before the open: the open's own people file is a change.
+            rig.known[n] = Self::contents(machine);
             let folder = machine.folder.to_path_buf();
             machine.run(move |app, _| app.open_project(folder).expect("open the copy"));
-            rig.known[n] = Self::contents(machine);
         }
         rig.known[0] = Self::contents(&rig.machines[0]);
         rig
@@ -439,4 +443,56 @@ fn a_delivery_carries_deletes_and_conflicted_copies_and_an_edit_beats_a_delete()
         std::fs::read(rig.machines[0].folder.join("e.json")).unwrap(),
         b"edited"
     );
+}
+
+/// A has the song open (its people file delivered), then B opens its copy.
+fn rig_where_b_opened_the_song_a_has_open() -> Rig {
+    let mut rig = Rig::new(2);
+    rig.frame(0, 1.0, Vec::new());
+    rig.deliver(Order::Written);
+    let folder = rig.machines[1].folder.to_path_buf();
+    rig.machines[1].run(move |app, _| app.open_project(folder).expect("open"));
+    rig
+}
+
+fn is_read_only(rig: &Rig, n: usize) -> bool {
+    rig.machines[n].run(|app, _| app.save.read_only.is_some())
+}
+
+#[test]
+fn another_computers_song_stays_read_only_while_its_heartbeat_arrives_and_opens_when_it_closes() {
+    let mut rig = rig_where_b_opened_the_song_a_has_open();
+    assert!(is_read_only(&rig, 1), "B opened A's song read-only");
+    let before = Rig::contents(&rig.machines[1]);
+    rig.machines[1].run(|app, _| {
+        app.add_track(crate::InstrumentKind::Bus);
+    });
+    rig.frame(1, 120.0, Vec::new());
+    assert_eq!(
+        Rig::contents(&rig.machines[1]),
+        before,
+        "nothing of B's in the folder"
+    );
+    // A's heartbeat reaches B.
+    rig.frame(0, 0.0, Vec::new());
+    rig.deliver(Order::Written);
+    rig.frame(1, 5.0, Vec::new());
+    assert!(is_read_only(&rig, 1), "a moving counter is a live session");
+    // A closes; the sync service carries the vanished file.
+    rig.machines[0].run(|app, ctx| app.quit_now(ctx));
+    rig.deliver(Order::Written);
+    rig.frame(1, 5.0, Vec::new());
+    assert!(!is_read_only(&rig, 1), "writable by itself");
+    assert!(Rig::contents(&rig.machines[1])
+        .keys()
+        .any(|p| p.starts_with("people")));
+}
+
+#[test]
+fn a_session_that_never_heartbeats_again_is_gone_after_150_seconds() {
+    let mut rig = rig_where_b_opened_the_song_a_has_open();
+    rig.frame(1, 148.0, Vec::new());
+    assert!(is_read_only(&rig, 1), "149 s after B first saw the file");
+    rig.frame(1, 5.0, Vec::new());
+    assert!(!is_read_only(&rig, 1), "past 150 s");
 }

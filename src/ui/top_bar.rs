@@ -766,6 +766,13 @@ impl SlimphonicApp {
                 self.file_save_as();
                 ui.close();
             }
+            if self.save.read_only.is_some() {
+                // not a pill: menu entry
+                if ui.add(egui::Button::new("Open anyway")).clicked() {
+                    self.open_anyway();
+                    ui.close();
+                }
+            }
             let saved = !self.save.home.is_unsaved();
             // not a pill: menu entry
             let collect = ui
@@ -2513,11 +2520,6 @@ impl SlimphonicApp {
 
     pub(crate) fn open_project_reporting(&mut self, dir: PathBuf) {
         let name = crate::project::pieces::shown_folder_name(&dir);
-        if self.open_in_another_window(&dir) {
-            self.refuse_open_elsewhere(&dir);
-            self.save.dont_save = false;
-            return;
-        }
         if let Err(e) = self.open_path(dir) {
             self.report_open_failure(&name, e);
         }
@@ -2609,6 +2611,7 @@ impl SlimphonicApp {
             return;
         }
         self.save.quit_allowed = true;
+        self.leave_presence();
         self.remove_session_marker();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }

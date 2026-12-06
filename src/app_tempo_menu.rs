@@ -85,11 +85,10 @@ impl SlimphonicApp {
     /// Once a frame: an adopt-tempo offer goes when the session's tempo is no longer the one it
     /// names, so its pill never sets a tempo the session has left.
     pub(crate) fn drop_stale_tempo_offer(&mut self) {
-        let offered = self
-            .status
-            .notice()
-            .and_then(|n| n.action)
-            .map(|crate::app_state::StatusAction::AdoptTempo(bpm)| bpm);
+        let offered = self.status.notice().and_then(|n| match n.action {
+            Some(crate::app_state::StatusAction::AdoptTempo(bpm)) => Some(bpm),
+            _ => None,
+        });
         if let (Some(offered), Some(session)) = (offered, self.tempo_row.external_bpm) {
             if (session - offered).abs() > 0.01 {
                 self.status.clear();
@@ -101,6 +100,7 @@ impl SlimphonicApp {
     pub(crate) fn apply_status_action(&mut self, action: crate::app_state::StatusAction) {
         match action {
             crate::app_state::StatusAction::AdoptTempo(bpm) => self.adopt_session_tempo(bpm),
+            crate::app_state::StatusAction::OpenAnyway => self.open_anyway(),
         }
     }
 

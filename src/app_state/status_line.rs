@@ -26,12 +26,15 @@ pub(crate) enum Severity {
 pub(crate) enum StatusAction {
     /// Make this tempo the project's start tempo.
     AdoptTempo(f32),
+    /// Write to a song another session may still have open.
+    OpenAnyway,
 }
 
 impl StatusAction {
     pub(crate) fn label(self) -> String {
         match self {
             Self::AdoptTempo(bpm) => format!("Use {} BPM", crate::app_tempo_menu::trimmed_bpm(bpm)),
+            Self::OpenAnyway => "Open anyway".to_string(),
         }
     }
 }

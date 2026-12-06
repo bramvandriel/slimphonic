@@ -276,14 +276,6 @@ impl SlimphonicApp {
             .any(|nonce| nonce != self.save.marker.nonce)
     }
 
-    /// The Status line a refused open shows.
-    pub(crate) fn refuse_open_elsewhere(&mut self, dir: &Path) {
-        self.status.warn(format!(
-            "{} is open in another Slimphonic window",
-            project_label(dir)
-        ));
-    }
-
     /// At start: a marker whose process is gone is a crashed session. The newest one that is not
     /// waiting reopens its project, unless the crash came while it was reopening; the others'
     /// projects stay reachable through Open Recent. A live marker is another window's.
@@ -373,11 +365,13 @@ impl SlimphonicApp {
         {
             self.save.marker.title_suffix = None;
         }
-        self.save
-            .marker
-            .title_suffix
-            .as_ref()
-            .map_or(String::new(), |(text, _)| format!(" ({text})"))
+        let recovered = self.save.marker.title_suffix.as_ref();
+        let read_only = self.save.read_only.as_ref();
+        recovered
+            .map(|(text, _)| format!(" ({text})"))
+            .into_iter()
+            .chain(read_only.map(|seen| format!(" (read-only: open {})", seen.open_where())))
+            .collect()
     }
 
     /// A Manual save is the user keeping the recovered project.
