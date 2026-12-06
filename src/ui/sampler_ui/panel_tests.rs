@@ -539,7 +539,7 @@ fn the_loop_pane_stacks_its_modes_then_its_buttons_with_xfade_right_of_them() {
     assert!(pane.contains(xfade.center()));
     let label = text(&shapes, "Xfade");
     assert!(
-        (buttons[0].top() - label.center().y).abs() < PILL_HEIGHT / 2.0,
+        (buttons[0].top() - label.top()).abs() < 0.5,
         "the label level with the first pill row: {label:?} {buttons:?}"
     );
 }

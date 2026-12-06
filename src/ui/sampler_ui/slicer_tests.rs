@@ -451,15 +451,17 @@ fn every_methods_controls_start_beside_the_first_pill_and_the_pane_keeps_its_siz
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::slicer("methods_top");
         let mut panes = Vec::new();
-        for (method, first) in [
-            ("Divisions", "Count"),
-            ("Beats", "1/16"),
-            ("Onsets", "Sensitivity"),
+        // Only Beats' dropdown text sits a little off its row's centre line; the knob rows do not.
+        for (method, first, slack) in [
+            ("Divisions", "Count", 0.5),
+            ("Beats", "1/16", 3.0),
+            ("Onsets", "Sensitivity", 0.5),
         ] {
             rig.click_text(method);
             let (pill, control) = (rig.at("Divisions"), rig.at(first));
             assert!(
-                (control.center().y - pill.center().y).abs() < 3.0 && control.left() > pill.right(),
+                (control.center().y - pill.center().y).abs() < slack
+                    && control.left() > pill.right(),
                 "{first} is not in the first pill's row: {control:?} {pill:?}"
             );
             panes.push((

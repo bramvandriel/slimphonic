@@ -763,7 +763,7 @@ fn slicing_pane(
                 .enumerate()
                 .map(|(i, method)| {
                     let mut probe = invisible_probe(ui, ("slice_controls_probe", p.salt, i));
-                    let salt = p.salt.wrapping_add(FLOOR_PROBE_SALT);
+                    let salt = p.salt.wrapping_add(SLICE_CONTROLS_PROBE_SALT);
                     method_controls(&mut probe, salt, p, view, method, &Sink::default());
                     probe.min_rect().width()
                 })

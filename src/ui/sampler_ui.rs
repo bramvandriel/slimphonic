@@ -174,6 +174,8 @@ pub(crate) const STRIP_RANGE: std::ops::RangeInclusive<u8> = 24..=96;
 /// Salt offset for the floor rows' own measuring runs (`on_floor`), which
 /// also run inside the row probes (StyleGuide section 3).
 const FLOOR_PROBE_SALT: usize = 0x0f10_0e00;
+/// Salt offset for the Slicing pane's in-pane controls probe, apart from `FLOOR_PROBE_SALT`'s.
+const SLICE_CONTROLS_PROBE_SALT: usize = 0x0f20_0e00;
 /// The waveform's text when nothing is loaded.
 const EMPTY_TEXT: &str = "No sample \u{2014} browse or drop one on the track";
 
