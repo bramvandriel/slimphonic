@@ -184,12 +184,15 @@ impl SlimphonicApp {
     /// track's; clicking the (only) already-soloed track's own button
     /// again turns solo off entirely. `recompute_daw_mutes` itself
     /// stays additive (a multi-solo set built some other way is still
-    /// honored), only the button click collapses to one.
+    /// honored), only the button click collapses to one. Soloing a muted track unmutes it.
     pub(crate) fn toggle_solo_exclusive(&mut self, idx: usize) {
         let already_sole_solo =
             self.tracks[idx].solo && self.tracks.iter().filter(|t| t.solo).count() == 1;
         for (j, t) in self.tracks.iter_mut().enumerate() {
             t.solo = j == idx && !already_sole_solo;
+        }
+        if self.tracks[idx].solo {
+            self.tracks[idx].muted = false;
         }
         self.recompute_daw_mutes();
     }

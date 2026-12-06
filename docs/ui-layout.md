@@ -197,7 +197,7 @@ conversation, not ad hoc descriptions like "the left panel":
   clicking opens whatever picker/editor/rename that kind's name button
   means, per `draw_track_name_button`), mute/solo (not on Automation),
   then the timeline lane. Deliberately not called "Sequencer." Mute and Solo only toggle: they
-  never change which track is selected.
+  never change which track is selected; switching Solo on for a muted track unmutes it (switching it off leaves Mute alone).
   **The reference strip.** Reference tracks (`TrackKind::is_outside_mix`) are not drawn among the
   song's rows, wherever they sit in `tracks`: `track_layout::compute` gives every row a `Segment`
   (Main or Reference) by kind and a y within it, and `content_height` (the add row, the drop zones)

@@ -621,6 +621,24 @@ pub(crate) fn toggle_solo_exclusive_on_a_preexisting_multi_solo_set_collapses_to
 }
 
 #[test]
+pub(crate) fn soloing_a_muted_track_unmutes_it_and_unsoloing_leaves_mute_alone() {
+    let ctx = egui::Context::default();
+    let mut app = SlimphonicApp::new(ctx, None, None);
+    let a = app.add_track(InstrumentKind::Sampler);
+    app.tracks[a].muted = true;
+    for (solo_on, muted_after) in [(true, false), (false, false)] {
+        app.toggle_solo_exclusive(a);
+        assert_eq!(app.tracks[a].solo, solo_on);
+        assert_eq!(app.tracks[a].muted, muted_after);
+        assert!(!app.tracks[a].effective_muted());
+    }
+    // An unmuted track's Solo click leaves Mute alone.
+    app.tracks[a].muted = false;
+    app.toggle_solo_exclusive(a);
+    assert!(!app.tracks[a].muted);
+}
+
+#[test]
 pub(crate) fn a_users_own_mute_survives_soloing_a_different_track_and_unsoloing_it() {
     let ctx = egui::Context::default();
     let mut app = SlimphonicApp::new(ctx, None, None);
