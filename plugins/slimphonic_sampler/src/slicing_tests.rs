@@ -80,7 +80,7 @@ fn param_block(plugin: &TestPlugin, id: u32, value: f64) {
 
 fn table_with(method: SliceMethod, knobs: impl FnOnce(&mut SliceKnobs)) -> Vec<u8> {
     let mut table = SliceTable::default();
-    table.set_method(method, &[]);
+    table.set_method(method);
     let mut k = table.knobs();
     knobs(&mut k);
     table.set_knobs(k);
@@ -156,7 +156,7 @@ fn a_playback_sampler_runs_no_detector_at_load() {
 fn a_project_load_keeps_manual_points_state_then_raw_pcm() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut table = SliceTable::default();
-    table.set_method(SliceMethod::Divisions, &[]);
+    table.set_method(SliceMethod::Divisions);
     table.add_point(0.3);
     table.add_point(0.7);
     let mut values = default_values();
@@ -278,7 +278,7 @@ fn a_resolved_start_lies_on_a_zero_crossing_and_never_later_than_its_point() {
     let wave = |i: u32| 0.5 * (std::f32::consts::TAU * i as f32 / 100.0).sin() + 0.05;
     let points = [0.300_23f32, 0.612_34, 0.800_17];
     let mut table = SliceTable::default();
-    table.set_method(SliceMethod::Manual, &[]);
+    table.set_method(SliceMethod::Manual);
     for p in points {
         assert!(table.add_point(p));
     }

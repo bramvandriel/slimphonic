@@ -73,7 +73,7 @@ impl Drop for Rig {
 
 fn divisions(count: u8) -> impl FnOnce(&mut SliceTable) {
     move |table| {
-        table.set_method(SliceMethod::Divisions, &[]);
+        table.set_method(SliceMethod::Divisions);
         let mut knobs = table.knobs();
         knobs.count = count;
         table.set_knobs(knobs);

@@ -13,7 +13,7 @@ fn divided(
     edit: impl FnOnce(&mut SliceTable),
 ) -> SliceClipSource {
     let mut table = SliceTable::default();
-    table.set_method(SliceMethod::Divisions, &[]);
+    table.set_method(SliceMethod::Divisions);
     table.set_knobs(sample_asset::SliceKnobs {
         count,
         ..table.knobs()

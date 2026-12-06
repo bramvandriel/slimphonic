@@ -18,7 +18,7 @@ use sample_asset::{SliceMethod, SliceTable};
 /// A Divisions table of `count` slices from key `BASE`, the slices `reversed` reversed.
 fn divisions_reversed(count: u8, reversed: &[usize]) -> Vec<u8> {
     let mut table = SliceTable::default();
-    table.set_method(SliceMethod::Divisions, &[]);
+    table.set_method(SliceMethod::Divisions);
     let mut knobs = table.knobs();
     knobs.count = count;
     table.set_knobs(knobs);

@@ -226,6 +226,9 @@ pub struct Resolved {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SliceTable {
     method: SliceMethod,
+    /// In Manual, the method whose slices still show: until the first edit that places or
+    /// moves a point, Manual converts nothing.
+    proposals: Option<SliceMethod>,
     knobs: SliceKnobs,
     manual: Vec<ManualPoint>,
     suppressed: Vec<f32>,
@@ -275,6 +278,12 @@ struct Computed {
 impl SliceTable {
     pub fn method(&self) -> SliceMethod {
         self.method
+    }
+
+    /// The method whose computation the slices come from: the one Manual still shows, else
+    /// the method itself.
+    pub fn proposal_method(&self) -> SliceMethod {
+        self.proposals.unwrap_or(self.method)
     }
 
     pub fn knobs(&self) -> SliceKnobs {
@@ -505,7 +514,7 @@ impl SliceTable {
                 .collect();
             (points, step / 2.0, total - built)
         };
-        match self.method {
+        match self.proposal_method() {
             SliceMethod::Divisions => steps(width / f64::from(self.knobs.count)),
             SliceMethod::Beats => {
                 let quarter_secs = 60.0 / f64::from(sample_bpm);
@@ -625,21 +634,35 @@ impl SliceTable {
         self.suppress(slice.start)
     }
 
-    /// Changes the method: manual points and every knob stay, the suppressed positions
-    /// go (they belonged to the old method's proposals). Into Manual, the `shown`
-    /// computed slices become manual points, so the cut on screen stays.
-    pub fn set_method(&mut self, method: SliceMethod, shown: &[Slice]) -> bool {
+    /// Changes the method: manual points and every knob stay. The suppressed positions go
+    /// (they belonged to the old method's proposals), but Manual keeps showing the old
+    /// method's slices, so they stay until the first edit there ([`Self::claim_shown`]),
+    /// and the way back to that method finds the table as it was.
+    pub fn set_method(&mut self, method: SliceMethod) -> bool {
         if method == self.method {
             return false;
         }
         if method == SliceMethod::Manual {
+            self.proposals = Some(self.method);
+        } else {
+            if self.proposals != Some(method) {
+                self.suppressed.clear();
+            }
+            self.proposals = None;
+        }
+        self.method = method;
+        true
+    }
+
+    /// The first edit in Manual that places, moves or deletes a point: the `shown` slices
+    /// become manual points, so the cut on screen is the user's from here on.
+    pub fn claim_shown(&mut self, shown: &[Slice]) {
+        if self.proposals.take().is_some() {
             for slice in shown.iter().filter(|s| !s.manual) {
                 self.insert_manual(ManualPoint::at(slice.start));
             }
+            self.suppressed.clear();
         }
-        self.method = method;
-        self.suppressed.clear();
-        true
     }
 
     /// A new sample: its points, suppressed positions and base key describe the old audio
@@ -748,13 +771,14 @@ pub fn base_key_for(slices: usize, white_keys: bool) -> u8 {
 // --- bytes ---------------------------------------------------------------------------
 //
 // Version 1, little-endian:
-//   "SLT" 1 | method u8, count u8, grid u8, sensitivity f32, min length ms f32 |
+//   "SLT" 2 | method u8, proposals u8 (255: none), count u8, grid u8, sensitivity f32, min length ms f32 |
 //   base key u8 (255: none), white keys u8 | manual count u16, each: position f32,
 //   gain dB f32, pitch f32, flags u8 (bit 0 reversed, bit 1 switched off, so a point
 //   written before the switch reads as on) | suppressed count u16, each: position f32.
 
 const MAGIC: &[u8; 3] = b"SLT";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
+const NO_METHOD: u8 = 255;
 const NO_BASE_KEY: u8 = 255;
 const FLAG_REVERSE: u8 = 1;
 const FLAG_OFF: u8 = 2;
@@ -762,10 +786,11 @@ const FLAG_OFF: u8 = 2;
 impl SliceTable {
     /// The table as plugin state bytes (the layout above).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(21 + self.manual.len() * 13 + self.suppressed.len() * 4);
+        let mut out = Vec::with_capacity(22 + self.manual.len() * 13 + self.suppressed.len() * 4);
         out.extend_from_slice(MAGIC);
         out.push(VERSION);
         out.push(self.method.code());
+        out.push(self.proposals.map_or(NO_METHOD, SliceMethod::code));
         out.push(self.knobs.count);
         out.push(self.knobs.grid.code());
         out.extend_from_slice(&self.knobs.sensitivity.to_le_bytes());
@@ -804,6 +829,11 @@ impl SliceTable {
         let method = read.u8().and_then(SliceMethod::from_code);
         setting(method.is_some());
         table.method = method.unwrap_or_default();
+        let proposals = read.u8();
+        setting(proposals.is_some());
+        table.proposals = proposals
+            .and_then(SliceMethod::from_code)
+            .filter(|_| table.method == SliceMethod::Manual);
         let defaults = SliceKnobs::DEFAULT;
         let count = read.u8().filter(|c| COUNT_RANGE.contains(c));
         setting(count.is_some());

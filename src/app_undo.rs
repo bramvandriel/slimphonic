@@ -1112,8 +1112,8 @@ impl SlimphonicApp {
     }
 
     /// One Slicer edit from track `track_id`'s Sampler panel, as `edit_slice_table` makes it
-    /// (with its place in the window's undo order, so the window's Ctrl+Z finds it). Into Manual,
-    /// the slices the Sampler plays now become manual points (B21).
+    /// (with its place in the window's undo order, so the window's Ctrl+Z finds it). The first
+    /// point placed, moved or deleted in Manual makes the slices the Sampler plays now manual (B21).
     pub(crate) fn apply_slice_action(
         &mut self,
         track_id: u64,
@@ -1124,7 +1124,7 @@ impl SlimphonicApp {
             return;
         };
         let shown: Vec<sample_asset::Slice> = match action.edit {
-            SliceEdit::Method(sample_asset::SliceMethod::Manual) => self.tracks[idx]
+            SliceEdit::Move { .. } | SliceEdit::Delete(_) | SliceEdit::Add(_) => self.tracks[idx]
                 .track
                 .sampler_slices()
                 .map(|s| s.slices.into_iter().map(|s| s.slice).collect())

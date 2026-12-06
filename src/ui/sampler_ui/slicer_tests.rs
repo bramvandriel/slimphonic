@@ -394,7 +394,9 @@ impl Drop for Rig {
 
 fn set_method(method: SliceMethod) -> impl FnOnce(&mut SliceTable) {
     move |table| {
-        table.set_method(method, &[]);
+        table.set_method(method);
+        // A table that starts Manual has no proposals left to show.
+        table.claim_shown(&[]);
     }
 }
 
@@ -532,22 +534,25 @@ fn grid_entries_past_64_slices_are_inactive() {
     });
 }
 
-/// Into Manual the shown slices stay, now as manual points.
+/// Manual alone converts nothing: the way there and back through the pills leaves the table
+/// as it was, one undo step per switch; a placed point then makes the shown slices manual.
 #[test]
-fn switching_to_manual_keeps_the_shown_points_as_manual_ones() {
+fn switching_to_manual_and_back_leaves_no_manual_slice() {
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::slicer("manual");
         rig.click_text("Divisions");
         rig.edit(knobs(|k| k.count = 8));
-        let shown: Vec<f32> = rig.slices().slices.iter().map(|s| s.slice.start).collect();
-        assert_eq!(shown.len(), 8);
+        let (shown, table, steps) = (rig.starts(), rig.table(), rig.steps());
         rig.click_text("Manual");
-        let after = rig.slices();
         assert_eq!(rig.table().method(), SliceMethod::Manual);
-        let kept: Vec<f32> = after.slices.iter().map(|s| s.slice.start).collect();
-        assert_eq!(kept, shown);
-        assert!(!rig.table().manual_points().is_empty());
-        assert!(after.slices[1..].iter().all(|s| s.slice.manual));
+        assert_eq!((rig.starts(), rig.steps()), (shown.clone(), steps + 1));
+        assert!(rig.table().manual_points().is_empty());
+        rig.click_text("Divisions");
+        assert_eq!((rig.table(), rig.steps()), (table, steps + 2));
+
+        rig.click_text("Manual");
+        rig.double_click_at(rig.on_plot(0.6, 0.5));
+        assert_eq!(rig.table().manual_points().len(), shown.len() + 1);
     });
 }
 
@@ -852,7 +857,7 @@ fn strip_keys(
 
 fn divisions(count: u8) -> impl FnOnce(&mut SliceTable) {
     move |table| {
-        table.set_method(SliceMethod::Divisions, &[]);
+        table.set_method(SliceMethod::Divisions);
         let mut knobs = table.knobs();
         knobs.count = count;
         table.set_knobs(knobs);
@@ -1217,7 +1222,8 @@ fn play_start_and_play_end_still_drag_with_slice_lines_on_screen() {
         let mut rig = Rig::slicer("markers");
         let px = 3.0 / rig.plot().width();
         rig.edit(|t| {
-            t.set_method(SliceMethod::Manual, &[]);
+            t.set_method(SliceMethod::Manual);
+            t.claim_shown(&[]);
             t.add_point(px);
             t.add_point(1.0 - px);
         });
@@ -1816,7 +1822,7 @@ fn the_timing_readout_says_on_late_or_early_with_the_percentage_and_milliseconds
     crate::settings::with_temp_config_home(|| {
         let mut rig = Rig::slicer("readout");
         rig.edit(|table| {
-            table.set_method(SliceMethod::Manual, &[]);
+            table.set_method(SliceMethod::Manual);
             for at in [0.25, 0.5075, 0.7375] {
                 table.add_point(at);
             }

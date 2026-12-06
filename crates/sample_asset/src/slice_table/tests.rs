@@ -6,7 +6,9 @@ const BPM: f32 = 120.0;
 
 fn table(method: SliceMethod) -> SliceTable {
     let mut t = SliceTable::default();
-    t.set_method(method, &[]);
+    t.set_method(method);
+    // A table that is Manual from the start has no proposals to show.
+    t.claim_shown(&[]);
     t
 }
 
@@ -277,7 +279,7 @@ fn a_dragged_proposal_survives_knob_turns_a_method_change_and_a_moved_play_start
     with_knobs(&mut t, |k| k.grid = BeatGrid::Eighth);
     assert!(has(&t, 0.0), "grid");
     assert!(has(&t, 0.1), "Play Start moved");
-    t.set_method(SliceMethod::Divisions, &[]);
+    t.set_method(SliceMethod::Divisions);
     assert!(
         whole(&t, &[])
             .slices
@@ -311,12 +313,12 @@ fn a_deleted_proposal_stays_deleted_until_the_method_changes() {
     with_knobs(&mut d, |k| k.count = 8);
     assert!(!starts(&whole(&d, &[])).contains(&0.5));
     assert_eq!(whole(&d, &[]).slices.len(), 7);
-    t.set_method(SliceMethod::Beats, &[]);
+    t.set_method(SliceMethod::Beats);
     assert!(
         t.suppressed().is_empty(),
         "a method change clears the deleted"
     );
-    t.set_method(SliceMethod::Onsets, &[]);
+    t.set_method(SliceMethod::Onsets);
     assert!(!gone(&t, 0.0));
 }
 
@@ -435,7 +437,7 @@ fn the_switch_moves_with_its_point_and_goes_with_it_as_gain_does() {
     let moved = whole(&t, &[]);
     assert!(close(&starts(&moved), &[0.0, 0.3, 0.5, 0.75]));
     assert!(!moved.slices[1].active && moved.slices[1].gain_db == -3.0);
-    assert!(t.set_method(SliceMethod::Manual, &moved.slices));
+    assert!(t.set_method(SliceMethod::Manual));
     let manual = whole(&t, &[]);
     assert!(!manual.slices[1].active, "kept into Manual, as its gain is");
     assert_eq!(manual.slices[1].gain_db, -3.0);
@@ -462,16 +464,51 @@ fn keys_above_127_count_only_active_slices() {
 }
 
 #[test]
-fn switching_to_manual_keeps_the_shown_points_as_manual_ones() {
+fn manual_shows_the_previous_slices_until_the_first_point_is_placed_or_moved() {
     let mut t = table(SliceMethod::Divisions);
     with_knobs(&mut t, |k| k.count = 4);
-    t.add_point(0.6);
+    let started = t.clone();
     let shown = whole(&t, &[]);
-    assert!(t.set_method(SliceMethod::Manual, &shown.slices));
-    let r = whole(&t, &[]);
-    assert_eq!(starts(&r), starts(&shown));
-    assert!(r.slices.iter().all(|s| s.manual));
+    assert!(t.set_method(SliceMethod::Manual));
+    assert_eq!(whole(&t, &[]).slices, shown.slices, "nothing converted");
+    assert!(t.manual_points().is_empty());
     assert_eq!(t.knobs().count, 4, "the knobs stay");
+    assert_eq!(
+        SliceTable::from_bytes(&t.to_bytes()),
+        (t.clone(), 0),
+        "saved untouched"
+    );
+
+    assert!(t.set_method(SliceMethod::Divisions));
+    assert_eq!(t, started, "back where it was");
+
+    t.set_method(SliceMethod::Manual);
+    assert!(t.set_slice_gain(&shown.slices[1], -3.0));
+    assert_eq!(
+        t.manual_points().len(),
+        1,
+        "a gain edit owns one slice only"
+    );
+    assert_eq!(starts(&whole(&t, &[])), starts(&shown));
+
+    // Add, Move and Delete first make every shown slice the user's.
+    for edit in 0..3 {
+        let mut t = started.clone();
+        t.set_method(SliceMethod::Manual);
+        t.claim_shown(&shown.slices);
+        match edit {
+            0 => assert!(t.add_point(0.1)),
+            1 => assert!(t.move_slice(&whole(&t, &[]).slices[1], 0.3)),
+            _ => assert!(t.delete_slice(&whole(&t, &[]).slices[1])),
+        }
+        assert!(
+            t.manual_points().len() >= 3,
+            "{edit}: {:?}",
+            t.manual_points()
+        );
+        assert!(t.set_method(SliceMethod::Divisions) && t.manual_points().len() >= 3);
+        assert_eq!(t.proposal_method(), SliceMethod::Divisions);
+    }
 }
 
 #[test]
@@ -534,7 +571,7 @@ fn a_count_or_grid_past_64_slices_is_reported() {
     // 4096 s at 240 BPM: 65536 sixteenths.
     let r = t.resolve(&[], 4096.0, 240.0, 0.0, 1.0);
     assert_eq!(r.over_max, 65_536 - 64);
-    t.set_method(SliceMethod::Divisions, &[]);
+    t.set_method(SliceMethod::Divisions);
     for i in 0..10 {
         t.add_point(0.01 + i as f32 * 0.003);
     }
@@ -657,7 +694,7 @@ fn full_table() -> SliceTable {
 }
 
 /// Where the first manual point's bytes start: after the 17-byte header and the count.
-const POINTS_AT: usize = 19;
+const POINTS_AT: usize = 20;
 const POINT_LEN: usize = 13;
 
 #[test]
@@ -718,8 +755,8 @@ fn out_of_order_and_nan_points_are_dropped_and_counted() {
     let third_gain = POINTS_AT + 2 * POINT_LEN + 4;
     bytes[third_gain..third_gain + 4].copy_from_slice(&f32::NAN.to_le_bytes());
     // A setting out of range and a NaN Sensitivity fall back to their defaults.
-    bytes[5] = 200;
-    bytes[7..11].copy_from_slice(&f32::NAN.to_le_bytes());
+    bytes[6] = 200;
+    bytes[8..12].copy_from_slice(&f32::NAN.to_le_bytes());
     let (back, dropped) = SliceTable::from_bytes(&bytes);
     assert_eq!(back.manual_points(), &t.manual_points()[..1]);
     assert_eq!(back.suppressed(), t.suppressed());

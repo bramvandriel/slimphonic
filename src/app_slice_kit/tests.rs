@@ -43,7 +43,7 @@ impl Rig {
         rig.set_param("Mode", 1.0);
         rig.render(rig.idx(), 2);
         rig.edit(|table| {
-            table.set_method(SliceMethod::Divisions, &[]);
+            table.set_method(SliceMethod::Divisions);
             table.set_knobs(SliceKnobs {
                 count,
                 ..table.knobs()

@@ -37,7 +37,7 @@ pub(crate) fn set_settings(plugin: &TestPlugin, bytes: &[u8]) -> bool {
 /// A table with something in every field.
 fn edited_table() -> SliceTable {
     let mut table = SliceTable::default();
-    table.set_method(SliceMethod::Divisions, &[]);
+    table.set_method(SliceMethod::Divisions);
     table.add_point(0.25);
     table.add_point(0.6);
     table.set_base_key(Some(36));

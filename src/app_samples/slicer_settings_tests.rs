@@ -106,7 +106,7 @@ impl Rig {
         assert!(self
             .app
             .edit_slice_table(id, GestureEdge::Instant, |table| {
-                table.set_method(SliceMethod::Manual, &[]);
+                table.set_method(SliceMethod::Manual);
                 table.set_knobs(SliceKnobs {
                     count: 6,
                     grid: BeatGrid::Eighth,

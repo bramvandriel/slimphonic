@@ -139,7 +139,7 @@ pub(crate) fn fade_out_frames() -> usize {
 /// A Divisions table of `count` slices from key `BASE`.
 pub(crate) fn divisions(count: u8) -> Vec<u8> {
     let mut table = SliceTable::default();
-    table.set_method(SliceMethod::Divisions, &[]);
+    table.set_method(SliceMethod::Divisions);
     let mut knobs = table.knobs();
     knobs.count = count;
     table.set_knobs(knobs);
@@ -380,7 +380,7 @@ fn a_gate_slice_with_the_envelope_off_fades_over_the_slice_fade() {
 fn each_slice_plays_at_its_own_gain_and_pitch() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut table = SliceTable::default();
-    table.set_method(SliceMethod::Manual, &[]);
+    table.set_method(SliceMethod::Manual);
     table.add_point(0.5);
     table.set_base_key(Some(BASE as u8));
     let second = table.resolve(&[], 1.0, 120.0, 0.0, 1.0).slices[1];

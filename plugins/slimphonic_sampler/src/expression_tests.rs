@@ -217,7 +217,7 @@ fn a_key_only_expression_reaches_the_newest_voice_of_the_key_and_not_one_in_its_
 fn a_slice_answers_tuning_on_top_of_its_own_pitch() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut table = SliceTable::default();
-    table.set_method(SliceMethod::Manual, &[]);
+    table.set_method(SliceMethod::Manual);
     table.add_point(0.5);
     table.set_base_key(Some(BASE as u8));
     let second = table.resolve(&[], 1.0, 120.0, 0.0, 1.0).slices[1];

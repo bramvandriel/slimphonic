@@ -23,7 +23,7 @@ const METHODS: [(&str, &str); 4] = [
     ("Onsets", "Onsets: a slice on every hit found in the sample"),
     (
         "Manual",
-        "Manual: only the points you place; the slices shown now become yours",
+        "Manual: only the points you place; the slices shown now become yours at your first edit",
     ),
 ];
 /// The Beats grid's entries, in `BeatGrid::ALL` order.
@@ -55,7 +55,7 @@ const BASE_KEY_FALLBACK: u8 = 48;
 /// One change to the slice table the panel asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SliceEdit {
-    /// Into Manual, the slices the plugin shows become manual points (B21).
+    /// The first point placed, moved or deleted in Manual makes the slices the plugin shows manual (B21).
     Method(SliceMethod),
     Knobs(SliceKnobs),
     WhiteKeys(bool),
@@ -79,20 +79,24 @@ pub(crate) enum SliceEdit {
 }
 
 impl SliceEdit {
-    /// `shown`: the slices the plugin plays now, which a switch to Manual keeps.
+    /// `shown`: the slices the plugin plays now, which the first point placed, moved or
+    /// deleted in Manual makes the user's.
     pub(crate) fn apply(self, table: &mut SliceTable, shown: &[sample_asset::Slice]) {
+        if matches!(self, Self::Move { .. } | Self::Delete(_) | Self::Add(_)) {
+            table.claim_shown(shown);
+        }
         match self {
             Self::Method(method) => {
-                table.set_method(method, shown);
+                table.set_method(method);
             }
             Self::Knobs(knobs) => table.set_knobs(knobs),
             Self::WhiteKeys(on) => table.set_white_keys(on),
             Self::BaseKey(key) => table.set_base_key(key),
             Self::Move { from, to } => {
-                table.move_slice(&from, to);
+                table.move_slice(&as_stored(table, from), to);
             }
             Self::Delete(slice) => {
-                table.delete_slice(&slice);
+                table.delete_slice(&as_stored(table, slice));
             }
             Self::Add(position) => {
                 table.add_point(position);

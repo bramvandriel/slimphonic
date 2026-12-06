@@ -197,7 +197,7 @@ impl Shared {
         self.resolves.fetch_add(1, Ordering::Relaxed);
         let inputs = ResolveInputs::of(&self.params);
         let mut main = lock(&self.slices);
-        let wants_onsets = inputs.slicer && main.table.method() == SliceMethod::Onsets;
+        let wants_onsets = inputs.slicer && main.table.proposal_method() == SliceMethod::Onsets;
         let onsets = self.derive.onsets_for(generation);
         let provisional = wants_onsets && onsets.is_none();
         if provisional {

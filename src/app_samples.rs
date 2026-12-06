@@ -759,7 +759,7 @@ impl SlimphonicApp {
         let Some(mut table) = track.track.sampler_slice_table() else {
             return;
         };
-        table.set_method(method, &[]);
+        table.set_method(method);
         table.set_knobs(knobs);
         track.track.set_sampler_slice_table(&table);
     }

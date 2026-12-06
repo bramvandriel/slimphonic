@@ -118,7 +118,9 @@ impl Shared {
         *lock(&self.derive.source) = Some((generation, asset.clone()));
         // A Sampler slicing by onsets has them before its first block (and an export's);
         // every other one pays for the detector only when it is asked for (C10).
-        if self.params.slicer_mode() && lock(&self.slices).table.method() == SliceMethod::Onsets {
+        if self.params.slicer_mode()
+            && lock(&self.slices).table.proposal_method() == SliceMethod::Onsets
+        {
             self.derive.find_onsets(generation);
         }
         let slices = self.resolve_slices(generation, &asset);
