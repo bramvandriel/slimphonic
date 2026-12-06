@@ -24,7 +24,7 @@ use super::automation_ui::{paint_curve, CurveEditRules, CurveMapping, EndPointTi
 use super::panel_probe::{
     invisible_probe, probe_controls_from, probe_effect_slot, probe_frame, PerScale, PROBE_SALT,
 };
-use super::widgets::{control_pills, indexed_pills, PANEL_ROW_GAP};
+use super::widgets::{control_pills, indexed_pills, BLOCK_GAP, PANEL_ROW_GAP};
 use super::widgets::{db_format, io_graph_frame, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_waveform_overlay_ui, edit_param_curve, labeled_knob_control_sized, pill_width_for,
@@ -99,7 +99,9 @@ fn character_preview_curve(character_index: i32, drive_db: f32) -> Box<dyn Fn(f3
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
-    ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
+    // The band, the views and the panes are one stack of blocks; only the panes' own row
+    // gets `PANEL_ROW_GAP` (`draw_controls_row`).
+    ui.spacing_mut().item_spacing = egui::vec2(BLOCK_GAP, BLOCK_GAP);
     let width = panel_width();
 
     let band = ui
@@ -115,7 +117,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
             let (graph_rect, _) =
                 ui.allocate_exact_size(egui::vec2(GRAPH_WIDTH, VIEW_HEIGHT), egui::Sense::hover());
             saturation_curve_graph(ui, egui::Id::new((salt, "curve_graph")), graph_rect, c);
-            let waveform_size = egui::vec2(width - GRAPH_WIDTH - PANEL_ROW_GAP, VIEW_HEIGHT);
+            let waveform_size = egui::vec2(width - GRAPH_WIDTH - BLOCK_GAP, VIEW_HEIGHT);
             match &slot.spectrum_tap {
                 Some(tap) => {
                     ui.allocate_ui_with_layout(
@@ -176,7 +178,7 @@ fn panel_width() -> f32 {
     WIDTH.get_or_make(|| {
         probe_frame(|ui| {
             let controls = probe_controls();
-            ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
+            ui.spacing_mut().item_spacing = egui::vec2(BLOCK_GAP, BLOCK_GAP);
             let row = ui
                 .horizontal(|ui| draw_controls_row(ui, &controls, 0, None))
                 .response
@@ -197,7 +199,7 @@ fn panel_width() -> f32 {
                 + PILL_SPACING * (CHARACTER_LABELS.len() - 1) as f32;
             row.max(band)
                 .ceil()
-                .max(GRAPH_WIDTH + PANEL_ROW_GAP + MIN_WAVEFORM_WIDTH)
+                .max(GRAPH_WIDTH + BLOCK_GAP + MIN_WAVEFORM_WIDTH)
         })
     })
 }
@@ -497,7 +499,7 @@ mod tests {
 
     /// The panel's content height (pills, 190 px curve view, the Character
     /// and Output panes), measured; the layout must not grow past it.
-    const OLD_CONTENT_HEIGHT: f32 = 321.0;
+    const OLD_CONTENT_HEIGHT: f32 = 319.0;
 
     fn run_panel(ctx: &egui::Context, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
         let mut size = egui::Vec2::ZERO;
@@ -827,7 +829,7 @@ mod tests {
             let mut rect = egui::Rect::NOTHING;
             let _ = crate::headless_frame::run_frame(&self.ctx, Default::default(), |ui| {
                 egui::CentralPanel::default().show_inside(ui, |ui| {
-                    let top = ui.min_rect().top() + PILL_HEIGHT + PANEL_ROW_GAP;
+                    let top = ui.min_rect().top() + PILL_HEIGHT + BLOCK_GAP;
                     let left = ui.min_rect().left();
                     rect = egui::Rect::from_min_size(
                         egui::pos2(left, top),

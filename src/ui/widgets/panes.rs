@@ -36,6 +36,8 @@ pub(crate) const PILL_SPACING: f32 = 2.0;
 /// The gap between a plugin panel's panes, in a row and from row to row (Bram, 2026-12-06).
 /// The Luthier keeps a 4.0 of its own.
 pub(crate) const PANEL_ROW_GAP: f32 = 6.0;
+/// The gap between parts of one block (a waveform and its scrollbar, a curve and its readout).
+pub(crate) const BLOCK_GAP: f32 = 3.0;
 /// The gap between a panel's top row (Init, Browse, the preset bar) and the panes under it:
 /// the panel's outer margin.
 pub(crate) const TOP_ROW_GAP: f32 = 8.0;

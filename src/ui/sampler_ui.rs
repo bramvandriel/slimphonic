@@ -37,7 +37,7 @@ use super::widgets::{
     waveform_playhead_ui, waveform_region_ui, waveform_rms_ui, waveform_scrollbar,
     widget_state_scope, widget_state_scope_why, AdsrLabels, BrowseDialog, DragField, DropdownOpts,
     IntKnob, KnobFormat, KnobSize, MarkerBand, PillSpec, ValueKnob, WaveView, WidgetState,
-    ADSR_KNOB_SPACING, FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
+    ADSR_KNOB_SPACING, BLOCK_GAP, FINE_FORMAT, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
     WAVEFORM_EDITOR_HEIGHT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
@@ -619,7 +619,9 @@ fn draw_panel(
     }
     let salt = Arc::as_ptr(handle) as usize;
     let scope = ui.scope(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
+        // Rows of panes are `PANEL_ROW_GAP` apart (added where a pane row meets a block); the
+        // parts of the display block and the piano strip sit `BLOCK_GAP` apart.
+        ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, BLOCK_GAP);
         let sizes = RowSizes::measure(ui, salt);
         let wave_width = sizes.width + cache.extra.x;
         follow_width(cache, wave_width);
@@ -648,6 +650,7 @@ fn draw_panel(
             output_pane(ui, &p, sizes.top_height, Some(top[4]));
         });
 
+        ui.add_space(PANEL_ROW_GAP - BLOCK_GAP);
         // One read of each per frame: the display, the lower row and the strip share them.
         let playhead = track.sampler_playhead();
         let selected = cache.slice_edit.selected;
@@ -668,6 +671,7 @@ fn draw_panel(
         );
 
         let grid_clicked = mode_toggle(ui, &p, cache.snap_to_grid);
+        ui.add_space(PANEL_ROW_GAP - BLOCK_GAP);
         // A switch this frame draws its row at once.
         let selected = cache.slice_edit.selected;
         if p.slicer() != view.is_some() {

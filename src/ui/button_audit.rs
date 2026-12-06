@@ -118,7 +118,6 @@ const PANE_GAP_PANELS: &[&str] = &[
     "chorus",
     "compressor",
     "delay",
-    "drumkit",
     "gate",
     "limiter",
     "piano",
