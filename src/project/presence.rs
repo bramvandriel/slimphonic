@@ -177,6 +177,11 @@ impl Watch {
         other.host == self.host && other.boot_id == self.boot_id
     }
 
+    /// Another song is watched: what was seen of the last one's files no longer counts.
+    pub(crate) fn forget(&mut self) {
+        self.seen.clear();
+    }
+
     /// Whether `status` judged this file gone: another computer's file silent for `GONE_SECS`.
     pub(crate) fn is_gone(&self, now: f64, other: &Other) -> bool {
         !self.is_here(other)
@@ -196,11 +201,12 @@ impl Watch {
     ) -> Seen {
         self.seen
             .retain(|nonce, _| others.iter().any(|o| o.nonce == *nonce));
-        let mut seen = Seen::Alone;
+        // Every file is looked at before the answer, so each one's sighting stays current.
+        let (mut open, mut checking) = (None, None);
         for other in others {
             if self.is_here(other) {
                 if live(other.nonce) {
-                    return Seen::Open("in another window".to_string());
+                    open = Some("in another window".to_string());
                 }
                 continue;
             }
@@ -221,10 +227,15 @@ impl Watch {
             }
             let place = format!("on {}", other.host);
             if at.moved {
-                return Seen::Open(place);
+                open.get_or_insert(place);
+            } else {
+                checking = Some(place);
             }
-            seen = Seen::Checking(place);
         }
-        seen
+        match (open, checking) {
+            (Some(place), _) => Seen::Open(place),
+            (None, Some(place)) => Seen::Checking(place),
+            (None, None) => Seen::Alone,
+        }
     }
 }

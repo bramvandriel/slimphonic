@@ -332,7 +332,12 @@ impl SlimphonicApp {
             return;
         }
         if self.save.read_only.is_some() {
+            // Read-only recovers nothing: the crashed session's takes wait, parked, for an open
+            // that can save them, and this window registers as a session of its own.
             self.save.marker.stale.clear();
+            park(&sessions, marker);
+            self.sync_session_marker();
+            return;
         }
         let from = at.as_ref().map_or(String::new(), |t| format!(" from {t}"));
         let takes = self

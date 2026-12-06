@@ -816,6 +816,11 @@ fn a_read_only_open_leaves_a_crashed_sessions_takes_and_marker_for_a_writable_op
             waiting.iter().any(|(_, _, m)| crashed(m)),
             "the marker stands"
         );
+        let own = app.save.marker.nonce;
+        assert!(
+            waiting.iter().any(|(_, _, m)| m.nonce == own),
+            "the read-only window is a session of its own"
+        );
         drop(app);
         std::fs::remove_dir_all(project.join("people")).unwrap();
         let mut later = SlimphonicApp::for_test();

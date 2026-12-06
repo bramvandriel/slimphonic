@@ -49,6 +49,7 @@ impl SlimphonicApp {
         self.leave_presence();
         self.save.read_only = None;
         self.save.presence.warned.clear();
+        self.save.presence.forget();
         self.save.presence.dir = want.clone();
         if let Some(dir) = want {
             self.save.presence.last_poll = self.ui_time;

@@ -90,6 +90,16 @@ fn the_watch_judges_a_same_computer_session_by_its_marker_and_another_by_its_cou
     }
 }
 
+#[test]
+fn a_second_files_heartbeat_counts_while_the_first_one_reads_open() {
+    let mut watch = Watch::default();
+    (watch.host, watch.counter) = ("me".to_string(), 0);
+    let files = |counter| [other(1, "far", counter), other(2, "far", counter)];
+    watch.status(0.0, &files(1), |_| false);
+    assert_eq!(watch.status(100.0, &files(2), |_| false), open("on far"));
+    assert!(!watch.is_gone(155.0, &other(2, "far", 2)));
+}
+
 fn write_file(dir: &TestDir, nonce: u64, host: &str, counter: u64) {
     let mut watch = Watch::default();
     (watch.host, watch.counter) = (host.to_string(), counter);
