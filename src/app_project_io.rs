@@ -1144,7 +1144,6 @@ impl SlimphonicApp {
         self.save.dirty = false;
         self.save.marker.takes.clear();
         self.sync_session_marker();
-        self.restart_presence();
         self.tempo_bpm = 120.0;
         self.offer_project_tempo_to_link();
         self.time_sig_num = 4;
@@ -1211,7 +1210,6 @@ impl SlimphonicApp {
                 }
             }
             self.sync_session_marker();
-            self.restart_presence();
         }
         opened
     }
@@ -3396,9 +3394,10 @@ impl SlimphonicApp {
     /// Returns the count; a version that cannot be read skips the whole run (`Err`, the
     /// Status bar says so), since what it names is unknown.
     pub(crate) fn cleanup_unused_samples(&mut self) -> Result<usize, String> {
-        let Some(dir) = self.save.home.saved().map(std::path::Path::to_path_buf) else {
+        let dir = self.writable_song_dir()?;
+        if self.save.home.saved().is_none() {
             return Ok(0);
-        };
+        }
         let unused = self.unused_sample_files(&dir)?;
         if unused.is_empty() {
             return Ok(0);
@@ -3461,6 +3460,10 @@ impl SlimphonicApp {
     /// The undo history the parked files belong to ends: deletes `.cleaned/`.
     /// Returns how many files went.
     pub(crate) fn purge_parked_samples(&mut self) -> usize {
+        // The song's writer owns `.cleaned/`: its undo history may still need the files.
+        if self.save.read_only.is_some() {
+            return 0;
+        }
         // Every project a parked file came from, not only the current one: after a Save As
         // to a new folder the parked files still sit in the old project's `.cleaned/`.
         let mut dirs: Vec<PathBuf> = self
@@ -3501,6 +3504,7 @@ impl SlimphonicApp {
         if new_path == old_path {
             return Ok(());
         }
+        self.refuse_inside_a_read_only_song(old_path)?;
         if new_path.exists() {
             return Err(format!("{desired} already exists."));
         }
@@ -3553,6 +3557,7 @@ impl SlimphonicApp {
         {
             return Err("That folder holds the open project.".to_string());
         }
+        self.refuse_inside_a_read_only_song(old_dir)?;
         let Some(parent) = old_dir.parent() else {
             return Err("Can't rename this folder.".to_string());
         };

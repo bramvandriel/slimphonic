@@ -1,13 +1,15 @@
 //! Presence in the app: a saved song writes its people file and looks at the others'
 //! (`project/presence.rs`); while another session has the song open, this window is read-only.
 //! Read-only is enforced where the song folder is written: `save_project`, `autosave_blocked`,
-//! Save As into the same folder, and arming or recording a take.
+//! Save As into the same folder, arming or recording a take, and every other user action that
+//! writes there (`writable_song_dir`: Clean Up, deleting or renaming a sample, bake, Send to
+//! Drum Kit, a version); the purge of `samples/.cleaned/` skips the folder silently.
 
 use crate::app_state::{session_marker, ProjectHome, StatusAction};
 use crate::load_safety::LoadWarnings;
 use crate::project::presence::{self, Seen};
 use crate::SlimphonicApp;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 impl SlimphonicApp {
     /// Once per frame, before the autosave tick: follows the project home, looks at the folder
@@ -34,20 +36,15 @@ impl SlimphonicApp {
             ProjectHome::Saved(dir) => Some(dir),
             _ => None,
         };
-        if self.save.presence.dir.as_ref() != want {
-            self.restart_presence();
+        if self.save.presence.dir.as_ref() == want {
+            return;
         }
-    }
-
-    /// Leaves the song presence was set up for and looks at the one the home names now.
-    pub(crate) fn restart_presence(&mut self) {
+        let want = want.cloned();
         self.leave_presence();
         self.save.read_only = None;
-        self.save.presence.dir = match &self.save.home {
-            ProjectHome::Saved(dir) => Some(dir.clone()),
-            _ => None,
-        };
-        if let Some(dir) = self.save.presence.dir.clone() {
+        self.save.presence.warned.clear();
+        self.save.presence.dir = want.clone();
+        if let Some(dir) = want {
             self.save.presence.last_poll = self.ui_time;
             self.look_at(&dir, true);
         }
@@ -65,14 +62,15 @@ impl SlimphonicApp {
     fn look_at(&mut self, dir: &Path, opening: bool) {
         let nonce = self.save.marker.nonce;
         let mut warnings = LoadWarnings::default();
-        let mut others = presence::others(dir, nonce, &mut warnings);
+        let mut others =
+            presence::others(dir, nonce, &mut self.save.presence.warned, &mut warnings);
         let live = crate::settings::sessions_dir()
             .map(|sessions| session_marker::live_nonces_with_open(&sessions, dir))
             .unwrap_or_default();
         // A window of this computer that died left its file: ours to clear.
-        let host = self.save.presence.host.clone();
+        let watch = &self.save.presence;
         others.retain(|o| {
-            let dead = o.host == host && !live.contains(&o.nonce);
+            let dead = watch.is_here(o) && !live.contains(&o.nonce);
             if dead {
                 presence::remove(dir, o.nonce);
             }
@@ -82,6 +80,12 @@ impl SlimphonicApp {
             .save
             .presence
             .status(self.ui_time, &others, |n| live.contains(&n));
+        // Before the offer, which then stays; a later poll never replaces it.
+        if opening || self.save.read_only.is_none() {
+            if let Some(text) = warnings.into_status_message("People files") {
+                self.status.warn(text);
+            }
+        }
         match seen {
             Seen::Alone => {
                 let was = self.save.read_only.take();
@@ -89,29 +93,23 @@ impl SlimphonicApp {
                 if let Some(was) = was {
                     self.status.info(format!(
                         "The song is no longer open {}: you can edit",
-                        was.open_where()
+                        was.place()
                     ));
                 }
             }
             seen => {
                 if opening {
+                    let label = crate::app_session_marker::project_label(dir);
                     let text = match &seen {
-                        Seen::Checking { host } => {
-                            format!("Checking whether {host} still has this open…")
+                        Seen::Checking(place) => {
+                            format!("Checking whether {label} is still open {place}…")
                         }
-                        _ => format!(
-                            "{} is open {}: read-only here",
-                            crate::app_session_marker::project_label(dir),
-                            seen.open_where()
-                        ),
+                        _ => format!("{label} is open {}: read-only here", seen.place()),
                     };
                     self.status.offer(text, StatusAction::OpenAnyway);
                 }
                 self.save.read_only = Some(seen);
             }
-        }
-        if let Some(text) = warnings.into_status_message("People files") {
-            self.status.warn(text);
         }
     }
 
@@ -123,7 +121,7 @@ impl SlimphonicApp {
         let watch = &mut self.save.presence;
         watch.counter += 1;
         watch.last_beat = self.ui_time;
-        match presence::write(&dir, nonce, &watch.host, watch.counter) {
+        match presence::write(&dir, nonce, watch) {
             Ok(()) => watch.wrote_in = Some(dir),
             Err(e) => self.status.warn(format!(
                 "Others cannot see that you have this song open: {e}"
@@ -143,9 +141,27 @@ impl SlimphonicApp {
         self.save.read_only.as_ref().map(|seen| {
             format!(
                 "Read-only: the song is open {}. Use Save As, or Open anyway.",
-                seen.open_where()
+                seen.place()
             )
         })
+    }
+
+    /// The song folder a user action may write into, or the refusal while read-only: the one
+    /// guard of every such action, so a window that is not the song's writer changes nothing.
+    pub(crate) fn writable_song_dir(&self) -> Result<PathBuf, String> {
+        match self.read_only_refusal() {
+            Some(refusal) => Err(refusal),
+            None => Ok(self.save.home.dir().to_path_buf()),
+        }
+    }
+
+    /// A rename of `path` inside the song folder is refused while read-only: the other window
+    /// holds references to the old name.
+    pub(crate) fn refuse_inside_a_read_only_song(&self, path: &Path) -> Result<(), String> {
+        match self.save.home.saved() {
+            Some(song) if path.starts_with(song) => self.writable_song_dir().map(|_| ()),
+            _ => Ok(()),
+        }
     }
 
     /// Arming or recording while read-only is refused, so no take is made that Save cannot keep.

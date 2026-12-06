@@ -50,6 +50,13 @@ impl SlimphonicApp {
         if track.view.kit_send.is_some() {
             return;
         }
+        let samples = match self.writable_song_dir() {
+            Ok(dir) => crate::project::samples_dir(&dir),
+            Err(refusal) => {
+                self.status.warn(refusal);
+                return;
+            }
+        };
         let count = send.spans.len();
         if count == 0 {
             self.status.warn("Send to Drum Kit: no active slices");
@@ -60,7 +67,7 @@ impl SlimphonicApp {
             edits: send.edits,
             slices: send.spans.clone(),
             // Where a bake writes: an unsaved project's hidden folder, copied in on save.
-            samples: crate::project::samples_dir(self.save.home.dir()),
+            samples,
         };
         let job = OneShot::spawn("slice-export", wake.cloned(), move || {
             crate::slice_export::export_slices(&export)

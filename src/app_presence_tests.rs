@@ -12,6 +12,12 @@ fn two_windows(check: impl FnOnce(&mut SlimphonicApp, &mut SlimphonicApp, &TestD
     crate::settings::with_temp_config_home(|| {
         let dir = TestDir::new("slim_presence_windows");
         let mut first = SlimphonicApp::for_test();
+        let source = TestDir::new("slim_presence_source");
+        let wav = source.join("scratch.wav");
+        wav_writer::write_wav_f32(&wav, 1, 48_000, &[0.1; 480]).unwrap();
+        first.save.samples = crate::project::SamplesChoice::Collect;
+        let track = first.add_track(crate::InstrumentKind::Sample);
+        first.create_sample_instance(track, &wav, 0.0);
         first.save_project_as(dir.to_path_buf()).expect("save");
         first.presence_frame();
         // Two windows of one process share the marker file named by the pid; a second process
@@ -25,6 +31,7 @@ fn two_windows(check: impl FnOnce(&mut SlimphonicApp, &mut SlimphonicApp, &TestD
         let mut second = SlimphonicApp::for_test();
         second.save.marker.nonce = crate::app_state::random_id();
         second.open_project(dir.to_path_buf()).expect("opens");
+        second.presence_frame();
         check(&mut first, &mut second, &dir);
     });
 }
@@ -95,5 +102,94 @@ fn save_as_makes_a_read_only_copy_writable() {
         second.presence_frame();
         assert!(second.save.read_only.is_none());
         assert_eq!(people_files(&copy), 1);
+    });
+}
+
+#[test]
+fn a_read_only_window_leaves_the_song_folder_byte_for_byte_unchanged() {
+    use crate::app_versions::VersionWhy;
+    use crate::audio::TapPoint;
+    two_windows(|_, second, dir| {
+        // What the first window's Clean Up parked, and a file only Clean Up would take.
+        std::fs::create_dir_all(dir.join("samples/.cleaned")).unwrap();
+        dir.file("samples/.cleaned/parked.wav", b"parked");
+        dir.file("samples/unused.wav", b"unused");
+        let before = test_tmp::snapshot(dir.path());
+        let sample = second.sample_library[0].clone();
+        let track = second.tracks[0].id;
+        let send = crate::app_slice_kit::KitSend {
+            source: sample.path.clone(),
+            edits: Default::default(),
+            clip: crate::app_midi::SliceClipSource {
+                slices: Vec::new(),
+                play_start: 0.0,
+                play_end: 1.0,
+                sample_secs: 1.0,
+                sample_bpm: 120.0,
+            },
+            spans: Vec::new(),
+        };
+        type Action = Box<dyn Fn(&mut SlimphonicApp)>;
+        let actions: [(&str, Action); 7] = [
+            (
+                "the purge at quit",
+                Box::new(|a| assert_eq!(a.purge_parked_samples(), 0)),
+            ),
+            (
+                "Clean Up",
+                Box::new(|a| assert!(a.cleanup_unused_samples().is_err())),
+            ),
+            (
+                "Delete of a sample",
+                Box::new(move |a| a.delete_sample_clip(sample.id)),
+            ),
+            (
+                "a rename of a sample",
+                Box::new(move |a| {
+                    let path = a.sample_library[0].path.clone();
+                    assert!(a.rename_sample_file(&path, "renamed.wav").is_err());
+                }),
+            ),
+            (
+                "a version",
+                Box::new(|a| assert!(a.write_version(VersionWhy::Manual).is_err())),
+            ),
+            (
+                "a bake",
+                Box::new(move |a| a.begin_bake(&[track], TapPoint::Wet)),
+            ),
+            (
+                "Send to Drum Kit",
+                Box::new(move |a| a.send_slices_to_drum_kit(None, track, send.clone())),
+            ),
+        ];
+        for (name, action) in actions {
+            action(second);
+            assert_eq!(test_tmp::snapshot(dir.path()), before, "{name}");
+            assert!(
+                !second.freeze.is_running() && second.tracks[0].view.kit_send.is_none(),
+                "{name} started nothing"
+            );
+        }
+        second.reset_to_blank_project();
+        assert_eq!(test_tmp::snapshot(dir.path()), before, "New");
+    });
+}
+
+#[test]
+fn a_leftover_name_in_people_never_replaces_the_open_anyway_offer() {
+    two_windows(|_, _, dir| {
+        for name in [
+            "x.json.123-456.tmp",
+            "0123456789abcdef (conflicted copy).json",
+        ] {
+            dir.file(format!("people/{name}"), b"x");
+        }
+        let mut third = SlimphonicApp::for_test();
+        third.save.marker.nonce = crate::app_state::random_id();
+        third.open_project(dir.to_path_buf()).expect("opens");
+        third.presence_frame();
+        let notice = third.status.notice().unwrap();
+        assert!(notice.action.is_some(), "{}", notice.text);
     });
 }

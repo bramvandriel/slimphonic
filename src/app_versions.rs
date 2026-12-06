@@ -375,7 +375,7 @@ fn stamp(now: SystemTime) -> Result<String, String> {
 impl SlimphonicApp {
     /// Copies the folder's current files into a new version and prunes.
     pub(crate) fn write_version(&mut self, why: VersionWhy) -> Result<PathBuf, String> {
-        let root = self.save.home.dir().join(VERSIONS_DIR);
+        let root = self.writable_song_dir()?.join(VERSIONS_DIR);
         let path = self.write_version_unpruned(why, &free_stamp(&root, why)?)?;
         prune(self.save.home.dir());
         Ok(path)
@@ -387,7 +387,7 @@ impl SlimphonicApp {
         why: VersionWhy,
         stamp: &str,
     ) -> Result<PathBuf, String> {
-        let dir = self.save.home.dir().to_path_buf();
+        let dir = self.writable_song_dir()?;
         if !is_project_dir(&dir) {
             return Err("nothing is written yet".to_string());
         }

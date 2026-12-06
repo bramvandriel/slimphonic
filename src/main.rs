@@ -2325,6 +2325,12 @@ impl eframe::App for SlimphonicApp {
         }
         self.perf.frame_trace.lap();
         self.presence_frame();
+        if self.save.presence.dir.is_some() {
+            // The heartbeat and the poll ride on frames: an idle or hidden window needs them.
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                project::presence::POLL_SECS,
+            ));
+        }
         if self.ui_time - self.save.last_dirty_check >= DIRTY_CHECK_INTERVAL_SECS {
             self.save.last_dirty_check = self.ui_time;
             let pair = self.change_pair();

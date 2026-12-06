@@ -451,7 +451,10 @@ fn rig_where_b_opened_the_song_a_has_open() -> Rig {
     rig.frame(0, 1.0, Vec::new());
     rig.deliver(Order::Written);
     let folder = rig.machines[1].folder.to_path_buf();
-    rig.machines[1].run(move |app, _| app.open_project(folder).expect("open"));
+    rig.machines[1].run(move |app, _| {
+        app.open_project(folder).expect("open");
+        app.presence_frame();
+    });
     rig
 }
 

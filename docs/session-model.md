@@ -224,7 +224,7 @@ Paths are relative to `src/`.
 | `presets/triadic_factory.rs` | The Triadic Synth's factory presets, written as `.triadic` files, plus a check that each renders at a sane level. |
 | `project.rs` | The on-disk project format: `song.json` and its pieces, `samples/`; the hand-written leaf schema types (`InstrumentData`, `MidiInstanceData`, ...), `SongRead` (the pieces a load applies), the project's `key` block (`KeyData`) and a MIDI clip's `performance` block (`PerformanceData`) with its checked load. |
 | `project/pieces.rs` | The song as pieces (Collaboration plan, section 4): Song, Master, Sound, Lane, Clip and the per-machine rest, which Save builds directly (`write_project_with`, every piece a full struct literal; `check_unique_ids` refuses a repeated id, `order_key` makes the lane and clip keys) and the load applies as they are (`tracks`, `libraries` and `tempo_row` do the pairing, dedupe, tombstones, order and the two merges; `TrackPieces` is a track's three pieces), the `Envelope` with its manifest, `encode`/`decode` through `LoadWarnings`, `song_files`, `piece_names` (the one walk of the folders), `read_pieces`, `encode_all` (fills the manifests), `sha256_hex`, `write_content_named` (the one write-once content-named writer), `is_project_dir`. Save and Load go through it. |
-| `project/presence.rs` | The people files `people/<session as 16 hex>.json` (`{host, pid, counter}`, written with `write_atomic`), `others` (untrusted: oversized, unparsable or oddly named is one warning and counts as gone), and `Watch`, the pure judgement of what the files say (`Seen`). |
+| `project/presence.rs` | The people files `people/<session as 16 hex>.json` (`{host, boot_id, counter}`, written with `write_atomic`), `others` (untrusted: oversized, unparsable or oddly named is one warning and counts as gone), and `Watch`, the pure judgement of what the files say (`Seen`). |
 | `project/presence_tests.rs` | Test-only: `Watch`'s table (marker liveness, a moving counter, 150 s of silence, a vanished file) and a hand-edited people file. |
 | `project/pieces_tests.rs` | Test-only: the `rich()` pieces fixture, `tracks`, `libraries` and `tempo_row`'s rules, stable bytes and hashes, refused input, a track needing both halves, `song_files`. |
 | `project/pieces_prune_tests.rs` | Test-only: `prune_old_machine_folders` (age, the 30-day rule for takes, symlinks, layout shape). |
@@ -2307,12 +2307,20 @@ two windows on one computer are two). It is written at open, rewritten every 120
 quit, New, Open and Save As. A window that finds others' files opens READ-ONLY (`SaveState::read_only`):
 no Save, no autosave, no people file, no arming or recording (all answer `read_only_refusal`, enforced
 in `save_project`, `autosave_blocked`, `save_project_as_into` for the same folder, `set_track_arm`,
-`record_now`, `toggle_record_button`); edits still work in memory and Save As copies into a writable
+`record_now`, `toggle_record_button`). Nothing in the song folder is written, moved or deleted
+while read-only: every other user action that would (Clean Up, Delete or rename of a sample, bake,
+Send to Drum Kit, a version) asks `writable_song_dir` and gets the same refusal, and the purge of
+`samples/.cleaned/` (quit, New, Open) skips the folder. One gap: opening a song purges its
+`.cleaned/` before presence is known. Edits still work in memory and Save As copies into a writable
 folder. The title says why and the Status line offers Open anyway (also the File menu): writable at
-once, nobody told, the last save wins. A session on this computer is live while its session marker
-is (a dead one's file is deleted); another computer's is live while its counter keeps changing and
+once, nobody told, the last save wins. A session of this computer (same host name AND boot id, both in the file) is live while its
+session marker is (a dead one's file is deleted); a file left before this computer's reboot has
+another boot id and is judged by its counter like another computer's, and not deleted; another computer's is live while its counter keeps changing and
 gone 150 s (heartbeat plus 30 s) after it was first seen unchanged. A read-only window looks every 5 s
-and becomes writable by itself when nobody is left. Nothing here locks anything yet.
+and becomes writable by itself when nobody is left. `main.rs` asks a repaint every 5 s while a
+saved song is open, so the heartbeat and the poll run in an idle or hidden window (whether a
+minimised window gets those frames is unverified). Files in `people/` not named `<16 hex>.json`
+(sync temp and conflict copies) are ignored; an unreadable one, a link included, warns once. Nothing here locks anything yet.
 
 ### What a crash loses
 

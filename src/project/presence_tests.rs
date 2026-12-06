@@ -6,23 +6,39 @@ fn other(nonce: u64, host: &str, counter: u64) -> Other {
     Other {
         nonce,
         host: host.to_string(),
+        boot_id: Watch::default().boot_id,
         counter,
+    }
+}
+
+fn open(place: &str) -> Seen {
+    Seen::Open(place.to_string())
+}
+
+fn checking(place: &str) -> Seen {
+    Seen::Checking(place.to_string())
+}
+
+fn rebooted(nonce: u64, counter: u64) -> Other {
+    Other {
+        boot_id: "an earlier boot".to_string(),
+        ..other(nonce, "me", counter)
     }
 }
 
 #[test]
 fn the_watch_judges_a_same_computer_session_by_its_marker_and_another_by_its_counter() {
-    let host = |h: &str| h.to_string();
-    let present = |h: &str, here| Seen::Present {
-        host: host(h),
-        here,
-    };
     // Each step: seconds, the files seen, whether a session marker is live, what it adds up to.
     type Step = (f64, Vec<Other>, bool, Seen);
-    let table: [(&str, Vec<Step>); 5] = [
+    let table: [(&str, Vec<Step>); 6] = [
         (
             "same computer live",
-            vec![(0.0, vec![other(1, "me", 1)], true, present("me", true))],
+            vec![(
+                0.0,
+                vec![other(1, "me", 1)],
+                true,
+                open("in another window"),
+            )],
         ),
         (
             "same computer dead",
@@ -31,57 +47,39 @@ fn the_watch_judges_a_same_computer_session_by_its_marker_and_another_by_its_cou
         (
             "counter moves",
             vec![
-                (
-                    0.0,
-                    vec![other(1, "far", 1)],
-                    true,
-                    Seen::Checking { host: host("far") },
-                ),
-                (
-                    100.0,
-                    vec![other(1, "far", 1)],
-                    true,
-                    Seen::Checking { host: host("far") },
-                ),
-                (120.0, vec![other(1, "far", 2)], true, present("far", false)),
-                (260.0, vec![other(1, "far", 2)], true, present("far", false)),
+                (0.0, vec![other(1, "far", 1)], true, checking("on far")),
+                (100.0, vec![other(1, "far", 1)], true, checking("on far")),
+                (120.0, vec![other(1, "far", 2)], true, open("on far")),
+                (260.0, vec![other(1, "far", 2)], true, open("on far")),
                 (270.0, vec![other(1, "far", 2)], true, Seen::Alone),
             ],
         ),
         (
             "silent",
             vec![
-                (
-                    10.0,
-                    vec![other(1, "far", 5)],
-                    true,
-                    Seen::Checking { host: host("far") },
-                ),
-                (
-                    159.0,
-                    vec![other(1, "far", 5)],
-                    true,
-                    Seen::Checking { host: host("far") },
-                ),
+                (10.0, vec![other(1, "far", 5)], true, checking("on far")),
+                (159.0, vec![other(1, "far", 5)], true, checking("on far")),
                 (161.0, vec![other(1, "far", 5)], true, Seen::Alone),
+            ],
+        ),
+        (
+            "same host, another boot",
+            vec![
+                (0.0, vec![rebooted(1, 1)], true, checking("on me")),
+                (151.0, vec![rebooted(1, 1)], true, Seen::Alone),
             ],
         ),
         (
             "file vanishes",
             vec![
-                (
-                    0.0,
-                    vec![other(1, "far", 1)],
-                    true,
-                    Seen::Checking { host: host("far") },
-                ),
+                (0.0, vec![other(1, "far", 1)], true, checking("on far")),
                 (5.0, vec![], true, Seen::Alone),
             ],
         ),
     ];
     for (name, steps) in table {
         let mut watch = Watch::default();
-        watch.host = host("me");
+        watch.host = "me".to_string();
         for (now, files, live, expected) in steps {
             assert_eq!(
                 watch.status(now, &files, |_| live),
@@ -92,22 +90,52 @@ fn the_watch_judges_a_same_computer_session_by_its_marker_and_another_by_its_cou
     }
 }
 
+fn write_file(dir: &TestDir, nonce: u64, host: &str, counter: u64) {
+    let mut watch = Watch::default();
+    (watch.host, watch.counter) = (host.to_string(), counter);
+    write(dir.path(), nonce, &watch).unwrap();
+}
+
 #[test]
-fn a_hand_edited_people_file_is_one_warning_each_and_counts_as_gone() {
+fn a_hand_edited_people_file_is_one_warning_once_and_counts_as_gone() {
     let dir = TestDir::new("slim_presence_edited");
-    write(dir.path(), 7, "far", 3).unwrap();
-    write(dir.path(), 8, "me", 1).unwrap();
+    write_file(&dir, 7, "far", 3);
+    write_file(&dir, 8, "me", 1);
     let people = dir.path().join("people");
     std::fs::write(people.join(format!("{:016x}.json", 9)), "{ not json").unwrap();
     std::fs::write(people.join(format!("{:016x}.json", 10)), vec![b' '; 5000]).unwrap();
-    std::fs::write(people.join("notes.txt"), "hello").unwrap();
+    // Names that are no people file's (a sync tool's temp, a conflict copy) are not warned about.
+    for name in [
+        "notes.txt",
+        "0000000000000007.json.123-456.tmp",
+        "0000000000000007 (conflicted copy).json",
+    ] {
+        std::fs::write(people.join(name), "x").unwrap();
+    }
+    let mut warned = std::collections::BTreeSet::new();
     let mut warnings = LoadWarnings::default();
-    let mut found = others(dir.path(), 8, &mut warnings);
+    let mut found = others(dir.path(), 8, &mut warned, &mut warnings);
     found.sort_by_key(|o| o.nonce);
-    assert_eq!(
-        found,
-        vec![other(7, "far", 3)],
-        "only the readable file of another session"
-    );
-    assert_eq!(warnings.into_list().len(), 3);
+    assert_eq!(found.len(), 1, "only the readable file of another session");
+    assert_eq!((found[0].nonce, found[0].host.as_str()), (7, "far"));
+    assert_eq!(warnings.into_list().len(), 2);
+    let mut again = LoadWarnings::default();
+    others(dir.path(), 8, &mut warned, &mut again);
+    assert!(again.into_list().is_empty(), "each file warns once");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_people_file_that_is_a_link_to_an_endless_file_is_not_read() {
+    let dir = TestDir::new("slim_presence_link");
+    std::fs::create_dir_all(dir.join("people")).unwrap();
+    std::os::unix::fs::symlink(
+        "/dev/zero",
+        dir.join("people").join("0000000000000009.json"),
+    )
+    .unwrap();
+    let mut warnings = LoadWarnings::default();
+    let found = others(dir.path(), 1, &mut Default::default(), &mut warnings);
+    assert!(found.is_empty(), "counts as gone");
+    assert_eq!(warnings.into_list().len(), 1);
 }

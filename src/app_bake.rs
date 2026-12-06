@@ -158,8 +158,9 @@ impl SlimphonicApp {
     /// Where a bake's file goes: where takes go (`app_inputs.rs`), the
     /// project's `samples/`, in the hidden folder of an unsaved project (Save As
     /// copies it in whatever the sample choice: that folder goes).
-    fn bake_dir(&self) -> PathBuf {
-        crate::project::samples_dir(self.save.home.dir())
+    fn bake_dir(&self) -> Result<PathBuf, String> {
+        self.writable_song_dir()
+            .map(|dir| crate::project::samples_dir(&dir))
     }
 
     /// The owners of the plugins a bake of track `id` at `tap` unloads.
@@ -278,7 +279,7 @@ impl SlimphonicApp {
     /// undo step. A track it leaves out is named in the finished line. When
     /// the bake would cut connections it asks first (`draw_bake_dialog`).
     pub(crate) fn begin_bake(&mut self, track_ids: &[u64], tap: TapPoint) {
-        if self.freeze.is_running() || self.bake.pending.is_some() {
+        if self.freeze.is_running() || self.bake.pending.is_some() || self.refuse_if_read_only() {
             return;
         }
         let mut targets = Vec::new();
@@ -334,7 +335,10 @@ impl SlimphonicApp {
         run: &crate::app_freeze::FreezeRun,
         stems: &[audio::RenderedStem],
     ) -> String {
-        let dir = self.bake_dir();
+        let dir = match self.bake_dir() {
+            Ok(dir) => dir,
+            Err(refusal) => return format!("Bake failed: {refusal}"),
+        };
         if let Err(e) = std::fs::create_dir_all(&dir) {
             return format!("Bake failed: could not create {}: {e}", dir.display());
         }

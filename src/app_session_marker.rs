@@ -370,7 +370,7 @@ impl SlimphonicApp {
         recovered
             .map(|(text, _)| format!(" ({text})"))
             .into_iter()
-            .chain(read_only.map(|seen| format!(" (read-only: open {})", seen.open_where())))
+            .chain(read_only.map(|seen| format!(" (read-only: open {})", seen.place())))
             .collect()
     }
 

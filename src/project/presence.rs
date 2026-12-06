@@ -3,12 +3,15 @@
 //! `HEARTBEAT_SECS`; a song that others have open opens read-only (`app_presence.rs`).
 //! A synced folder carries no clock, so another computer's file counts as live while its
 //! counter moves and as gone `GONE_SECS` after the last move was seen. A session on this
-//! computer is answered by its session marker instead, at once.
+//! computer (same host name and boot id) is answered by its session marker instead, at once;
+//! a file a crash left before this computer's reboot has another boot id, so it is judged by
+//! its counter like a stranger's and is not deleted by us.
 
 use crate::load_safety::LoadWarnings;
 use crate::platform;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// How often a read-only window looks at the folder.
@@ -22,7 +25,7 @@ const MAX_BYTES: u64 = 4096;
 #[derive(Serialize, Deserialize)]
 struct PersonFile {
     host: String,
-    pid: u32,
+    boot_id: String,
     counter: u64,
 }
 
@@ -31,31 +34,25 @@ struct PersonFile {
 pub(crate) struct Other {
     pub(crate) nonce: u64,
     pub(crate) host: String,
+    pub(crate) boot_id: String,
     pub(crate) counter: u64,
 }
 
-/// What the folder says about the song right now.
+/// What the folder says about the song right now; the text is where it is open: "in another
+/// window" or "on <host>".
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Seen {
     Alone,
     /// Another computer's file whose counter has not moved yet.
-    Checking {
-        host: String,
-    },
-    /// A live session; `here`: a window on this computer.
-    Present {
-        host: String,
-        here: bool,
-    },
+    Checking(String),
+    Open(String),
 }
 
 impl Seen {
-    /// The title's "open in another window" / "open on <host>".
-    pub(crate) fn open_where(&self) -> String {
+    pub(crate) fn place(&self) -> &str {
         match self {
-            Self::Present { here: true, .. } => "in another window".to_string(),
-            Self::Present { host, .. } | Self::Checking { host } => format!("on {host}"),
-            Self::Alone => String::new(),
+            Self::Alone => "",
+            Self::Checking(place) | Self::Open(place) => place,
         }
     }
 }
@@ -64,11 +61,11 @@ fn file_of(dir: &Path, nonce: u64) -> PathBuf {
     dir.join("people").join(format!("{nonce:016x}.json"))
 }
 
-pub(crate) fn write(dir: &Path, nonce: u64, host: &str, counter: u64) -> std::io::Result<()> {
+pub(crate) fn write(dir: &Path, nonce: u64, watch: &Watch) -> std::io::Result<()> {
     let file = PersonFile {
-        host: host.to_string(),
-        pid: std::process::id(),
-        counter,
+        host: watch.host.clone(),
+        boot_id: watch.boot_id.clone(),
+        counter: watch.counter,
     };
     let json = serde_json::to_vec(&file).map_err(std::io::Error::other)?;
     std::fs::create_dir_all(dir.join("people"))?;
@@ -83,38 +80,50 @@ pub(crate) fn remove(dir: &Path, nonce: u64) {
     let _ = std::fs::remove_file(file_of(dir, nonce));
 }
 
-/// The readable people files but `me`'s. A file that is oversized, unparsable or not named
-/// for a session is one warning and counts as gone.
-pub(crate) fn others(dir: &Path, me: u64, warnings: &mut LoadWarnings) -> Vec<Other> {
+/// The readable people files but `me`'s. A file named like a people file that is oversized or
+/// unparsable is one warning (once per name, `warned`) and counts as gone; a link or any other
+/// name (a sync tool's temp file) is skipped silently.
+pub(crate) fn others(
+    dir: &Path,
+    me: u64,
+    warned: &mut BTreeSet<String>,
+    warnings: &mut LoadWarnings,
+) -> Vec<Other> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir.join("people"))
         .into_iter()
         .flatten()
         .flatten()
     {
-        let path = entry.path();
         let shown = entry.file_name().to_string_lossy().into_owned();
-        let nonce = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| s.len() == 16 && path.extension().is_some_and(|e| e == "json"))
-            .and_then(|s| u64::from_str_radix(s, 16).ok());
-        let person = nonce.and_then(|_| {
-            let small = entry.metadata().is_ok_and(|m| m.len() <= MAX_BYTES);
-            let bytes = small.then(|| std::fs::read(&path).ok()).flatten()?;
-            serde_json::from_slice::<PersonFile>(&bytes).ok()
-        });
-        match (nonce, person) {
-            (Some(nonce), Some(p)) => {
-                if nonce != me {
-                    found.push(Other {
-                        nonce,
-                        host: p.host,
-                        counter: p.counter,
-                    });
-                }
+        let Some(nonce) = shown
+            .strip_suffix(".json")
+            .filter(|s| s.len() == 16)
+            .and_then(|s| u64::from_str_radix(s, 16).ok())
+        else {
+            continue;
+        };
+        // `file_type` does not follow links: a link or FIFO never gets opened.
+        let mut bytes = Vec::new();
+        let read = entry.file_type().is_ok_and(|t| t.is_file())
+            && std::fs::File::open(entry.path())
+                .and_then(|f| f.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+                .is_ok_and(|_| bytes.len() as u64 <= MAX_BYTES);
+        match serde_json::from_slice::<PersonFile>(&bytes)
+            .ok()
+            .filter(|_| read)
+        {
+            Some(p) if nonce != me => found.push(Other {
+                nonce,
+                host: p.host,
+                boot_id: p.boot_id,
+                counter: p.counter,
+            }),
+            Some(_) => {}
+            None if warned.insert(shown.clone()) => {
+                warnings.push(format!("people/{shown} is not a readable people file"));
             }
-            _ => warnings.push(format!("people/{shown} is not a readable people file")),
+            None => {}
         }
     }
     found
@@ -131,6 +140,8 @@ struct Sighting {
 pub(crate) struct Watch {
     /// This computer's name.
     pub(crate) host: String,
+    /// This computer's boot: a session of this computer has the same host and boot id.
+    pub(crate) boot_id: String,
     /// The song folder presence is set up for.
     pub(crate) dir: Option<PathBuf>,
     /// Where this window's own people file is.
@@ -139,6 +150,8 @@ pub(crate) struct Watch {
     /// `ui_time` of the last look and the last write.
     pub(crate) last_poll: f64,
     pub(crate) last_beat: f64,
+    /// Names of unreadable people files already warned about.
+    pub(crate) warned: BTreeSet<String>,
     seen: BTreeMap<u64, Sighting>,
 }
 
@@ -146,17 +159,24 @@ impl Default for Watch {
     fn default() -> Self {
         Self {
             host: platform::os::host_name(),
+            boot_id: platform::os::boot_id(),
             dir: None,
             wrote_in: None,
             counter: 0,
             last_poll: 0.0,
             last_beat: 0.0,
+            warned: BTreeSet::new(),
             seen: BTreeMap::new(),
         }
     }
 }
 
 impl Watch {
+    /// Whether a people file is a session of this computer, answered by its marker.
+    pub(crate) fn is_here(&self, other: &Other) -> bool {
+        other.host == self.host && other.boot_id == self.boot_id
+    }
+
     /// What `others` add up to at `now`. `live` answers for a session on this computer from
     /// the session markers; another computer's is judged by its counter.
     pub(crate) fn status(
@@ -169,12 +189,9 @@ impl Watch {
             .retain(|nonce, _| others.iter().any(|o| o.nonce == *nonce));
         let mut seen = Seen::Alone;
         for other in others {
-            if other.host == self.host {
+            if self.is_here(other) {
                 if live(other.nonce) {
-                    return Seen::Present {
-                        host: other.host.clone(),
-                        here: true,
-                    };
+                    return Seen::Open("in another window".to_string());
                 }
                 continue;
             }
@@ -193,11 +210,11 @@ impl Watch {
             if now - at.since >= GONE_SECS {
                 continue;
             }
-            let host = other.host.clone();
+            let place = format!("on {}", other.host);
             if at.moved {
-                return Seen::Present { host, here: false };
+                return Seen::Open(place);
             }
-            seen = Seen::Checking { host };
+            seen = Seen::Checking(place);
         }
         seen
     }
