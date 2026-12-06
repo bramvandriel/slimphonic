@@ -237,3 +237,23 @@ fn arrow_keys_still_step_through_every_hit() {
         "and the top rows out of the laid-out range"
     );
 }
+
+#[test]
+fn a_long_library_name_stays_on_one_line_in_the_search_results() {
+    let rig = Rig::new("long_name");
+    rig.wav("kick_drum.wav");
+    let ctx = crate::fonts::context();
+    let mut heading_heights = Vec::new();
+    // The long name is far wider than the Browser, whatever its width.
+    for name in ["Drums", &"Ultrasonic - Oxygen EDM Sample Pack ".repeat(4)] {
+        let mut app = app_with_library(&rig, &ctx);
+        app.sample_libraries[0].name = name.to_string();
+        let texts = search_for(&mut app, &ctx, "kick");
+        let heading = texts
+            .iter()
+            .find(|(t, _)| t.starts_with(&name[..5]))
+            .expect("heading");
+        heading_heights.push(heading.1.height());
+    }
+    assert_eq!(heading_heights[0], heading_heights[1]);
+}

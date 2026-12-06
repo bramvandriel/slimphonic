@@ -102,9 +102,10 @@ impl SlimphonicApp {
                                 }
                                 None
                             } else if searching {
-                                let header = ui.add(
-                                    egui::Label::new(egui::RichText::new(&name).strong())
-                                        .sense(egui::Sense::click()),
+                                let header = super::truncating_label(
+                                    ui,
+                                    egui::RichText::new(&name).strong(),
+                                    egui::Sense::click(),
                                 );
                                 self.draw_sample_library_body(
                                     ui,
