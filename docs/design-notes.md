@@ -3575,3 +3575,11 @@ one-off benchmarks, the app-side re-tests of plugin DSP and the duplicate Chorus
 shrink the audit self-tests to one table; narrow the plugin contract golden files to what a host
 depends on (done: ids, ports, parameter ids, names, ranges and flags; no defaults, display texts or state bytes); keep `native_gui_live_tests.rs`.
 The six rules that came out of it are in `.claude/agents/implementer.md` ("Tests").
+
+## Crate split: considered twice, not built (2026-12-05 and 12-06)
+
+Two cuts of the app package were measured and neither was built (Bram, 2026-12-06: a lot of work for little benefit). Reopen only with a new reason; measure again first, the numbers below age.
+
+- **Base + engine under the app** (for build time). 91 % of `src/` is one import cycle (audio, the hosts, `ui`, `project`, `settings`, every `app_*`). The 41 clean leaf modules are 5 % of the lines. Base plus engine is 28 % of the lines for about 25 cut points, and about 10 % of commits would stay inside those crates; 62 % of commits touch `ui`, which cannot move (27 files hold an `impl SlimphonicApp`).
+- **The bundled plugins' panels beside the DAW** (for agents and reviewers): a kit crate (`ui/widgets`, `theme`, `fonts`, `icons`, `panel_probe`; 11.6k production lines), a panels crate (the 20 `*_ui` panels; 22.7k), the app on both. No panel's production code names `SlimphonicApp` or `Track`, and the kit names neither `settings` nor `app_state`: the boundary exists by convention (handles and plain data in, edits out). But every panel names engine types inside the cycle (`EffectSlot`, `EffectControl`, `InstrumentHandle`, `TrackHandle`, the taps), so a panels crate needs the engine cut under it or an interface layer. Cut points: 25 to 30 for the kit, 40 to 45 with the 13 effect panels, about 100 with the instrument panels (Sampler, Drum Kit and Groovebox carry most). Under 5 % of commits would stay inside; 73 of 361 touch a panel and something outside it.
+- Cheaper steps towards the same goal, also not built: a source audit listing what a panel file may import; moving what panels borrow from each other (the Groovebox from the Drum Kit's panel, the Meter Bridge from the EQ's analyser) into shared widget files.
