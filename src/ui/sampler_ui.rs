@@ -748,6 +748,8 @@ fn mode_toggle(ui: &mut egui::Ui, p: &Panes, grid: bool) -> bool {
     let w = pill_width_for(ui, &["Playback", "Slicer"]);
     let grid_clicked = ui
         .horizontal(|ui| {
+            // Pills of one group, not panes.
+            ui.spacing_mut().item_spacing.x = BLOCK_GAP;
             control_choice_pill(ui, mode, 0, "Playback", w)
                 .on_hover_text("Playback: every key plays the sample, from Root");
             let state = WidgetState::active_if(p.has_sample || was_slicer);

@@ -99,8 +99,8 @@ fn character_preview_curve(character_index: i32, drive_db: f32) -> Box<dyn Fn(f3
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
-    // The band, the views and the panes are one stack of blocks; only the panes' own row
-    // gets `PANEL_ROW_GAP` (`draw_controls_row`).
+    // The band and the views are one block; the pane row under them sits `PANEL_ROW_GAP`
+    // away, as its panes do from each other (`draw_controls_row`).
     ui.spacing_mut().item_spacing = egui::vec2(BLOCK_GAP, BLOCK_GAP);
     let width = panel_width();
 
@@ -141,6 +141,7 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
         })
         .response
         .rect;
+    ui.add_space(PANEL_ROW_GAP - BLOCK_GAP);
     let panes = ui
         .horizontal(|ui| draw_controls_row(ui, c, salt, Some(width)))
         .response

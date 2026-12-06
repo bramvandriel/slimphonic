@@ -443,18 +443,26 @@ point (`each_target_row_centres_its_name_dropdown_and_knob_on_one_line`). A deli
 exception, such as a baseline-aligned text run or a knob with its label above, is stated in a
 comment on the line.
 
-## 27. The gaps between a plugin panel's panes: two numbers
+## 27. The gaps of a plugin panel: three numbers from `panes.rs`
 
-Bram, 2026-12-06: panes sat too close. Between panes, in a row and from row to row, a panel
-leaves `widgets::PANEL_ROW_GAP` (6 points); between its top row (Init, Browse, the preset bar)
-and the panes under it, `widgets::TOP_ROW_GAP` (8, the panel's outer margin), by calling
-`top_row_gap(ui)` right after the top row (it subtracts the item spacing that follows). A panel
-sets `item_spacing = vec2(PANEL_ROW_GAP, PANEL_ROW_GAP)` and never types a gap or a
-`ROW_GAP`/`PANE_GAP` const of its own (`button_audit.rs`, `plugin_panels_take_the_gap_between_panes_from_panes_rs`).
-Parts of one block (a waveform and its scrollbar, a curve and its readout, the Sampler's info strip
-and piano strip) sit `widgets::BLOCK_GAP` (3) apart. Not standardised: the Drum Kit (few panes; its own spacing), spacing inside a pane (`KNOB_SPACING`, `PILL_SPACING`, `PANE_MARGIN`), the
-preset bar's `BAR_GAP`, the Triadic Synth's column gaps, the Parametric EQ, Meter Bridge, Groovebox,
-Schrittmacher and Luthier layouts, and the DAW chrome.
+Bram, 2026-12-06: panes sat too close. A panel never types a gap or a `ROW_GAP`/`PANE_GAP`
+const of its own (`button_audit.rs`, `plugin_panels_take_the_gap_between_panes_from_panes_rs`).
+
+- `widgets::PANEL_ROW_GAP` (6): between panes in a row, between pane rows, and between a
+  graph, scope or strip and the pane row beside it.
+- `widgets::TOP_ROW_GAP` (8, the panel's outer margin): between the top row (Init, Browse,
+  the preset bar) and the panes under it, by calling `top_row_gap(ui)` right after that row
+  (it subtracts the item spacing that follows).
+- `widgets::BLOCK_GAP` (3): between the parts of one block (a waveform and its scrollbar, a
+  curve and its readout, the pills of one group, the Sampler's info strip and piano strip).
+
+A panel of pane rows only sets `item_spacing = vec2(PANEL_ROW_GAP, PANEL_ROW_GAP)`; one that
+stacks blocks with parts (the Sampler, the Saturation) sets the vertical spacing to
+`BLOCK_GAP` and adds `PANEL_ROW_GAP - BLOCK_GAP` before a pane row. Not standardised: the
+Drum Kit (few panes; its own spacing below its top row), spacing inside a pane
+(`KNOB_SPACING`, `PILL_SPACING`, `PANE_MARGIN`), the preset bar's `BAR_GAP`, the Triadic
+Synth's column gaps, the Parametric EQ, Meter Bridge, Groovebox, Schrittmacher and Luthier
+layouts, and the DAW chrome.
 
 ## Selection visuals
 
