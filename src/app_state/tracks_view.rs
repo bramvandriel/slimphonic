@@ -10,6 +10,8 @@ pub(crate) struct TracksView {
     pub(crate) selected_clip_rect: Option<egui::Rect>,
     /// Shared scroll offset of the track list and the mixer.
     pub(crate) tracks_scroll_y: f32,
+    /// A track the next Tracks frame scrolls into view (the arrow keys), once.
+    pub(crate) scroll_to_track: Option<u64>,
     /// The track rows' sizes, read from the settings at startup.
     pub(crate) track_layout_config: settings::TrackLayoutConfig,
     /// Where every track's row sits this frame: the one layout pass both
@@ -37,6 +39,7 @@ impl TracksView {
         Self {
             selected_clip_rect: None,
             tracks_scroll_y: 0.0,
+            scroll_to_track: None,
             track_layout_config,
             track_layout: Default::default(),
             tracks_visible_bars: audio::TIMELINE_BARS as f32,

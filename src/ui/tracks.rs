@@ -729,6 +729,14 @@ impl SlimphonicApp {
                             &mut row,
                         );
                         let row_rects = drawn.row_rects;
+                        if let Some(id) = self.tracks_view.scroll_to_track.take() {
+                            let layout = &self.tracks_view.track_layout;
+                            let row = self.tracks.iter().position(|t| t.id == id).and_then(|i| layout.row(i));
+                            // A Reference row sits in the pinned strip, which never scrolls.
+                            if let Some(row) = row.filter(|r| r.segment == crate::track_layout::Segment::Main) {
+                                ui.scroll_to_rect(row.rect(rows_origin, rows_width), None);
+                            }
+                        }
                         #[cfg(test)]
                         {
                             layout_probe.rows = drawn.drawn;

@@ -409,6 +409,63 @@ impl SlimphonicApp {
         }
     }
 
+    /// The Up / Down keys: selects the track `delta` rows from the focus track (the first or
+    /// last with none selected; at an end it stays), skipping Hidden rows, and has the Tracks
+    /// pane scroll it into view.
+    pub(crate) fn select_adjacent_track(&mut self, delta: isize) {
+        let shown = |i: usize| {
+            self.tracks_view
+                .track_layout
+                .row(i)
+                .is_none_or(|r| r.visible())
+        };
+        let focus = self
+            .selection
+            .focus()
+            .and_then(|f| self.tracks.iter().position(|t| t.id == f));
+        let mut next = focus;
+        let mut i = focus.map_or(
+            if delta > 0 {
+                -1
+            } else {
+                self.tracks.len() as isize
+            },
+            |f| f as isize,
+        );
+        while let Some(j) = Some(i + delta).filter(|j| (0..self.tracks.len() as isize).contains(j))
+        {
+            i = j;
+            if shown(j as usize) {
+                next = Some(j as usize);
+                break;
+            }
+        }
+        if let Some(idx) = next.filter(|&n| Some(n) != focus) {
+            self.select_track(idx);
+            self.tracks_view.scroll_to_track = Some(self.tracks[idx].id);
+        }
+    }
+
+    /// The Right / Left keys: one height step on the focus track and what the selection
+    /// implies (`step_track_heights`); Right on a track a folded parent holds unfolds that
+    /// parent instead.
+    pub(crate) fn step_focus_track_height(&mut self, step: crate::track_layout::HeightStep) {
+        let Some(id) = self.selection.focus() else {
+            return;
+        };
+        if step == crate::track_layout::HeightStep::Larger {
+            let folded = crate::track_hierarchy::ancestors(&self.tracks, id)
+                .into_iter()
+                .find(|a| self.tracks.iter().any(|t| t.id == *a && t.folded));
+            if let Some(parent) = folded {
+                self.toggle_fold(parent);
+                return;
+            }
+        }
+        let selected = self.selection.track_ids().to_vec();
+        self.step_track_heights(&selected, id, step);
+    }
+
     /// Makes `idx` the focus track, keeping the rest of the selection when
     /// it already belongs to it (a click on a clip, a mute button or an
     /// editor of one of several selected tracks).

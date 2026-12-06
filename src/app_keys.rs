@@ -60,7 +60,11 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
                 "Alt + Q / Ctrl + U",
                 "Move the selected clips' starts onto the grid",
             ),
-            ("Left / Right", "Move the selected clips by a grid step"),
+            (
+                "Left / Right",
+                "Move the selected clips by a grid step; with no clip selected, a smaller / larger track (Right on a folded group's member unfolds it)",
+            ),
+            ("Up / Down", "Select the previous / next track"),
             (
                 "{fine_nudge}",
                 "Move the selected clips by a fine step (1/48 beat)",
@@ -215,6 +219,21 @@ impl SlimphonicApp {
                 } else if pressed(egui::Key::ArrowLeft) {
                     self.nudge_selected_clips(-step);
                 }
+            }
+        }
+
+        // Tracks: the arrows walk and resize the tracks unless the Browser has them; with clips
+        // selected Left / Right nudge those instead (above).
+        if plain && !self.browser_active {
+            use crate::track_layout::HeightStep;
+            if pressed(egui::Key::ArrowDown) {
+                self.select_adjacent_track(1);
+            } else if pressed(egui::Key::ArrowUp) {
+                self.select_adjacent_track(-1);
+            } else if self.clip_selection.is_empty() && pressed(egui::Key::ArrowRight) {
+                self.step_focus_track_height(HeightStep::Larger);
+            } else if self.clip_selection.is_empty() && pressed(egui::Key::ArrowLeft) {
+                self.step_focus_track_height(HeightStep::Smaller);
             }
         }
 
@@ -624,6 +643,141 @@ mod tests {
         app.browser_active = true;
         press(&mut app, &ctx, egui::Key::ArrowRight, egui::Modifiers::NONE);
         assert_eq!(start_of(&app, a), 4.0);
+    }
+
+    /// `count` instrument tracks `[a, G, t1, t2, c, ...]`: the middle two grouped under G.
+    fn tracks_with_a_group(count: usize) -> (SlimphonicApp, egui::Context, Vec<u64>) {
+        let (mut app, ctx) = app();
+        app.browser_active = false;
+        for _ in 0..count {
+            app.add_track(InstrumentKind::TriadicSynth);
+        }
+        let ids = app.track_order();
+        app.group_tracks(&ids[1..3]).expect("grouped");
+        app.selection = crate::Selection::default();
+        app.refresh_track_layout();
+        let ids = app.track_order();
+        (app, ctx, ids)
+    }
+
+    fn focus_index(app: &SlimphonicApp) -> Option<usize> {
+        let id = app.selection.focus()?;
+        app.track_order().iter().position(|t| *t == id)
+    }
+
+    #[test]
+    fn up_and_down_walk_every_track_in_order_through_a_folded_group_and_stop_at_the_ends() {
+        let (mut app, ctx, ids) = tracks_with_a_group(4);
+        let (group, last) = (ids[1], ids.len() - 1);
+        assert!(app.toggle_fold(group));
+        let depth = app.undo.undo_stack.len();
+        let (down, up) = (egui::Key::ArrowDown, egui::Key::ArrowUp);
+        for (start, key, want) in [
+            (None, down, 0),
+            (None, up, last),
+            (Some(0), down, 1),
+            (Some(1), down, 2),
+            (Some(last - 1), down, last),
+            (Some(last), down, last),
+            (Some(2), up, 1),
+            (Some(0), up, 0),
+        ] {
+            app.selection = start.map_or(crate::Selection::default(), |i| {
+                crate::Selection::single(ids[i])
+            });
+            press(&mut app, &ctx, key, egui::Modifiers::NONE);
+            assert_eq!(focus_index(&app), Some(want), "{start:?} {key:?}");
+        }
+        assert_eq!(app.undo.undo_stack.len(), depth, "selection only");
+    }
+
+    #[test]
+    fn right_and_left_step_the_height_one_undo_step_each_and_a_selected_group_steps_its_members() {
+        use crate::track_layout::HeightState::*;
+        let (mut app, ctx, ids) = tracks_with_a_group(4);
+        let state =
+            |app: &SlimphonicApp, i: usize| app.tracks_view.track_layout.row(i).unwrap().state;
+        app.selection = crate::Selection::single(ids[0]);
+        let depth = app.undo.undo_stack.len();
+        press(&mut app, &ctx, egui::Key::ArrowLeft, egui::Modifiers::NONE);
+        assert_eq!(
+            (state(&app, 0), app.undo.undo_stack.len()),
+            (Collapsed, depth + 1)
+        );
+        press(&mut app, &ctx, egui::Key::ArrowRight, egui::Modifiers::NONE);
+        press(&mut app, &ctx, egui::Key::ArrowRight, egui::Modifiers::NONE);
+        assert_eq!(
+            (state(&app, 0), app.undo.undo_stack.len()),
+            (Expanded, depth + 3)
+        );
+        app.selection = crate::Selection::single(ids[1]);
+        press(&mut app, &ctx, egui::Key::ArrowLeft, egui::Modifiers::NONE);
+        assert_eq!(
+            [state(&app, 1), state(&app, 2), state(&app, 3)],
+            [Collapsed; 3]
+        );
+    }
+
+    #[test]
+    fn right_on_a_folded_groups_member_unfolds_the_group_and_left_never_folds() {
+        let (mut app, ctx, ids) = tracks_with_a_group(4);
+        app.toggle_fold(ids[1]);
+        app.selection = crate::Selection::single(ids[2]);
+        press(&mut app, &ctx, egui::Key::ArrowLeft, egui::Modifiers::NONE);
+        assert!(app.tracks[1].folded);
+        press(&mut app, &ctx, egui::Key::ArrowRight, egui::Modifiers::NONE);
+        assert!(!app.tracks[1].folded);
+    }
+
+    #[test]
+    fn right_with_a_clip_selected_nudges_it_and_leaves_the_height_alone() {
+        let (mut app, ctx, [a, _]) = two_selected_clips([4.0, 6.0]);
+        app.selection = crate::Selection::single(app.tracks[a].id);
+        press(&mut app, &ctx, egui::Key::ArrowRight, egui::Modifiers::NONE);
+        assert_eq!(start_of(&app, a), 4.25);
+        assert_eq!(
+            app.tracks[a].height.state,
+            crate::track_layout::HeightState::Standard
+        );
+    }
+
+    #[test]
+    fn the_track_arrows_do_nothing_while_the_browser_is_active() {
+        let (mut app, ctx, ids) = tracks_with_a_group(4);
+        app.selection = crate::Selection::single(ids[0]);
+        app.browser_active = true;
+        for key in [egui::Key::ArrowDown, egui::Key::ArrowLeft] {
+            press(&mut app, &ctx, key, egui::Modifiers::NONE);
+        }
+        assert_eq!(focus_index(&app), Some(0));
+        assert_eq!(
+            app.tracks[0].height.state,
+            crate::track_layout::HeightState::Standard
+        );
+    }
+
+    #[test]
+    fn down_onto_a_row_below_the_list_scrolls_it_into_view() {
+        let (mut app, ctx, ids) = tracks_with_a_group(30);
+        app.selection = crate::Selection::single(ids[19]);
+        press(&mut app, &ctx, egui::Key::ArrowDown, egui::Modifiers::NONE);
+        let row = *app.tracks_view.track_layout.row(20).unwrap();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+        // The scroll applies on the frame after the request, as the app's next frame would.
+        for _ in 0..3 {
+            let _ = crate::headless_frame::run_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| app.draw_central_panel(ui),
+            );
+        }
+        let offset = app.tracks_view.tracks_scroll_y;
+        assert!(offset > 0.0 && app.tracks_view.scroll_to_track.is_none());
+        // Minimal scroll: the row's bottom meets the view's bottom, its top is not above it.
+        assert!(offset <= row.y, "{offset} {row:?}");
     }
 
     #[test]
