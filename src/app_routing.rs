@@ -333,7 +333,8 @@ impl SlimphonicApp {
         self.tracks.iter().any(|t| {
             t.id == source_id
                 && (t.route_targets.iter().any(|e| e.target == target)
-                    || t.reference_edge().is_some_and(|e| e.target == target))
+                    || t.reference_edge().is_some_and(|e| e.target == target)
+                    || t.take_feed_edge().is_some_and(|e| e.target == target))
         })
     }
 

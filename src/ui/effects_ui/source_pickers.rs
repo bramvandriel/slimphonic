@@ -405,12 +405,13 @@ pub(crate) fn sidechain_picks(app: &crate::SlimphonicApp) -> SourcePicks {
             color: t.display_color(),
             kind: t.kind,
             carries_audio: t.carries_audio_for_routing(),
-            // A Reference stores no cable; its computed edge to Master counts as one.
+            // A Reference or a take track stores no cable; its computed edge counts as one.
             routes_to: view
                 .routes_of(t.id)
                 .iter()
                 .map(|edge| edge.target)
                 .chain(t.reference_edge().map(|edge| edge.target))
+                .chain(t.take_feed_edge().map(|edge| edge.target))
                 .collect(),
         })
         .collect();

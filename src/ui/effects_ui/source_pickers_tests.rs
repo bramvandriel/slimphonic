@@ -793,3 +793,25 @@ fn a_refused_new_pick_leaves_follow_as_it_was() {
     assert_eq!(slot.chosen(SlotInput::Sidechain), None);
     assert_eq!(app.undo.undo_stack.len(), depth);
 }
+
+#[test]
+fn a_take_track_reads_as_routed_to_its_input_bus_and_is_not_offered_anew() {
+    let mut app = SlimphonicApp::for_test();
+    app.add_track(crate::InstrumentKind::Bus);
+    app.add_track(crate::InstrumentKind::Bus);
+    let (bus, take) = (app.tracks[0].id, app.tracks[1].id);
+    app.tracks[1].bus_child = Some(crate::app_bus_hardware::BusChild::Take);
+    app.tracks[1].linked_to = Some(bus);
+    let owner = RouteTarget::Track(bus);
+
+    assert!(
+        app.routes_between(take, owner),
+        "the computed take feed counts"
+    );
+    let picks = sidechain_picks(&app);
+    let offered = slot_source_new(&picks.tracks, owner, SlotInput::Sidechain);
+    assert!(
+        offered.iter().all(|t| t.id != take),
+        "listed as routed, not as new"
+    );
+}
