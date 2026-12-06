@@ -193,8 +193,8 @@ Paths are relative to `src/`.
 | `ui/top_bar/sync_menu_tests.rs` | Test-only: the sync port list refreshes only when a submenu opens. |
 | `ui/top_bar/transport_button_glyph_tests.rs` | Test-only: the play button shows pause while playing. |
 | `ui/top_bar/audio_settings_popup_tests.rs` | Test-only: the Audio and CPU popups keep a sane width; the backend row without an engine. |
-| `ui/top_bar/quit_tests.rs` | Test-only: quit paths: refused while recording, unasked when empty, asking on unsaved work. |
-| `ui/top_bar/cpu_popup_tests.rs` | Test-only: the CPU popup rows, plugin sleep state and the play button's menu. |
+| `ui/top_bar/quit_tests.rs` | Test-only: the quit, New and Open questions (refused while recording, unasked when nothing changed, asking on unsaved work, a failed final write), and the Save As samples row and Collect samples. |
+| `ui/top_bar/cpu_popup_tests.rs` | Test-only: the CPU popup rows, plugin sleep state and the memory reading; the play button's menu, the transport buttons' one size, the metronome's fill, the declick switch, the compact undo pair, the Links button's place. |
 | `ui/top_bar/dropout_summary_tests.rs` | Test-only: the popup heading sums the four dropout readings. |
 | `ui/top_bar/overdub_label_tests.rs` | Test-only: the overdub label only with loop and a MIDI take. |
 | `ui/top_bar/workers_text_tests.rs` | Test-only: the workers line counts only the usable workers. |

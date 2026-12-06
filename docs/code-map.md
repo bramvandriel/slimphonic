@@ -88,16 +88,16 @@ comment and its public items. "Area" is the document to read before changing it.
 | `edit_history.rs` | A per-editor undo/redo history over whole-state snapshots, shared by the piano roll and the automation editor; a plugin window's two undo lanes (`UndoLanes`, `take_window_step`: knob edits and app steps in one order). | `docs/session-model.md` |
 | `versioned.rs` | `Versioned<T>`: a value whose `&mut` access bumps a process-unique generation, so a per-frame pass compares one integer to know it changed (`MidiClip::notes`). | `docs/session-model.md` |
 | `effects.rs` | The format-neutral insert-effect chain (`Effect`, `EffectChain`, `EffectSlot`, `EffectControl`, `SlotSource`/`SlotInput`: a slot's sidechain and MIDI sources) for LADSPA, CLAP and VST3. | `docs/plugin-hosting.md` |
-| `effects/spectrum_tap_tests.rs` | Test-only: the pre, post and sidechain spectrum taps read back aligned. |
-| `effects/sidechain_tests.rs` | Test-only: missed-lock reporting, latency sums and the sidechain slice reaching a processor. |
-| `effects/automation_taper_tests.rs` | Test-only: log and linear control tapers under automation. |
-| `effects/user_edit_tests.rs` | Test-only: `apply_user_edit` latching and touch recording. |
-| `effects/bundled_effect_kind_tests.rs` | Test-only: bundled effect kinds round-trip through their plugin ids. |
-| `effects/chain_mirror_tests.rs` | Test-only: the GUI mirror agrees with the audio list; no chain lock held while closures or drops run. |
-| `effects/control_flags_tests.rs` | Test-only: CLAP parameter flags map one to one. |
-| `effects/chain_power_tests.rs` | Test-only: a chain that is off passes the buffer untouched and resets slots on turning on. |
-| `effects/rebased_tests.rs` | Test-only: a drag on a heard picture rebases the written value. |
-| `effects/stable_id_tests.rs` | Test-only: a control found by its stable id. |
+| `effects/spectrum_tap_tests.rs` | Test-only: the pre, post and sidechain spectrum taps read back aligned. | `docs/plugin-hosting.md` |
+| `effects/sidechain_tests.rs` | Test-only: missed-lock reporting, latency sums and the sidechain slice reaching a processor. | `docs/plugin-hosting.md` |
+| `effects/automation_taper_tests.rs` | Test-only: log and linear control tapers under automation. | `docs/plugin-hosting.md` |
+| `effects/user_edit_tests.rs` | Test-only: `apply_user_edit` latching and touch recording. | `docs/plugin-hosting.md` |
+| `effects/bundled_effect_kind_tests.rs` | Test-only: bundled effect kinds round-trip through their plugin ids. | `docs/plugin-hosting.md` |
+| `effects/chain_mirror_tests.rs` | Test-only: the GUI mirror agrees with the audio list; no chain lock held while closures or drops run. | `docs/plugin-hosting.md` |
+| `effects/control_flags_tests.rs` | Test-only: CLAP parameter flags map one to one. | `docs/plugin-hosting.md` |
+| `effects/chain_power_tests.rs` | Test-only: a chain that is off passes the buffer untouched and resets slots on turning on. | `docs/plugin-hosting.md` |
+| `effects/rebased_tests.rs` | Test-only: a drag on a heard picture rebases the written value. | `docs/plugin-hosting.md` |
+| `effects/stable_id_tests.rs` | Test-only: a control found by its stable id. | `docs/plugin-hosting.md` |
 | `embedded_gui.rs` | Embeds a hosted plugin's native X11 GUI (CLAP or VST3) into a borderless companion window. | `src/clap_host/CLAUDE.md` |
 | `env_switch.rs` | Every boolean `SLIMPHONIC_*` switch, one value table: `parse`/`read` (on unless an off spelling: `JACK_AUTO_RECONNECT`, `REALTIME`, `INHIBIT`) and `parse_off_by_default`/`read_off_by_default` (`SMOKE`, the debug switches), called once per run. | `docs/session-model.md` |
 | `env_switch/tests.rs` | Test-only: the two value tables. | `docs/session-model.md` |
