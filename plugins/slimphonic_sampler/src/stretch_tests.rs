@@ -202,8 +202,10 @@ fn a_tune_under_stretch_moves_the_pitch_and_keeps_the_length() {
 
 #[test]
 fn a_slices_place_in_played_time_is_unchanged_by_the_tune() {
-    let (plain, up) = (tuned_build(853, 0), tuned_build(853, 700));
-    let (plain, up) = (plain.map.as_ref().unwrap(), up.map.as_ref().unwrap());
+    let (plain, up_build) = (tuned_build(853, 0), tuned_build(853, 700));
+    let (plain, up) = (plain.map.as_ref().unwrap(), up_build.map.as_ref().unwrap());
+    // The map ends where the resampled asset does, or a sounding voice is retimed wrongly.
+    assert_eq!(up.knots().last().unwrap().1, up_build.sample_frames as f64);
     for p in [0.1, 0.25, 0.5, 0.9] {
         let (a, b) = (plain.map_fraction(p), up.map_fraction(p));
         assert!((a - b).abs() * 40_000.0 < 1.0, "{p}: {a} against {b}");

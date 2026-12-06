@@ -228,7 +228,11 @@ pub(crate) fn build_derived(
         let stretched = stretch_offline(&input, ratio * pitch, &onsets, newer_request_waiting)?;
         let target =
             (input.interleaved.len() / channels.max(1)) as f64 * stretch::bounded_ratio(ratio);
-        let (samples, stretch_map) = if tune == 0 || newer_request_waiting() {
+        // A build overtaken during the stretch is dropped, never handed on without its tune.
+        if tune != 0 && newer_request_waiting() {
+            return None;
+        }
+        let (samples, stretch_map) = if tune == 0 {
             (stretched.samples, stretched.map)
         } else {
             retuned(
