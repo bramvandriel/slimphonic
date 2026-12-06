@@ -22,6 +22,8 @@ struct Rig {
     ctx: egui::Context,
 }
 
+const MAX_SETTLE_STEPS: usize = 20;
+
 fn rig(session_bpm: f64) -> Rig {
     let (backend, driver) = FakeBackend::new((48_000, 48_000));
     let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
@@ -45,6 +47,17 @@ impl Rig {
         assert!(self.driver.pump(BLOCK));
         self.app.ui_time += BLOCK as f64 / 48_000.0;
         self.frame();
+    }
+
+    /// Steps until the session reads `bpm`, at most `MAX_SETTLE_STEPS`: the engine drops a stamp
+    /// whose clock reads were far apart, so a later tick carries the change. The caller asserts.
+    fn step_until_session_tempo(&mut self, bpm: f64) {
+        for _ in 0..MAX_SETTLE_STEPS {
+            self.step();
+            if self.session_tempo() == bpm {
+                break;
+            }
+        }
     }
 
     fn frame(&mut self) {
@@ -81,15 +94,15 @@ fn a_tempo_edit_with_link_on_reaches_the_session_as_one_undo_step() {
         r.app.set_link_enabled(true, &r.ctx);
         r.step();
         r.app.set_start_tempo(97.0, false);
-        r.step();
+        r.step_until_session_tempo(97.0);
         assert_eq!(r.session_tempo(), 97.0);
         assert_eq!(r.app.tempo_bpm, 97.0);
         r.app.undo();
-        r.step();
+        r.step_until_session_tempo(120.0);
         assert_eq!(r.app.tempo_bpm, 120.0);
         assert_eq!(r.session_tempo(), 120.0, "undo posts the old tempo again");
         r.app.redo();
-        r.step();
+        r.step_until_session_tempo(97.0);
         assert_eq!(r.session_tempo(), 97.0);
         assert_eq!(r.fake.app_ticks(), 0, "a running callback makes every tick");
     });
@@ -158,7 +171,7 @@ fn loading_a_project_with_peers_keeps_the_session_s_tempo_and_alone_posts_its_ow
         alone.app.set_link_enabled(true, &alone.ctx);
         alone.step();
         alone.app.open_project(dir.to_path_buf()).expect("opens");
-        alone.step();
+        alone.step_until_session_tempo(100.0);
         assert_eq!(alone.session_tempo(), 100.0);
         assert_eq!(alone.app.tempo_row.external_bpm, None);
     });
@@ -386,9 +399,7 @@ fn adopting_a_tempo_alone_still_posts_it_to_the_session() {
         let mut r = rig_with_offer(false, 130.0);
         r.app
             .apply_status_action(crate::app_state::StatusAction::AdoptTempo(130.0));
-        r.step();
-        // A preempted tick drops its stamp (`MAX_CLOCK_GAP_NS`); the next one carries the tempo.
-        r.step();
+        r.step_until_session_tempo(130.0);
         assert_eq!(r.session_tempo(), 130.0);
     });
 }

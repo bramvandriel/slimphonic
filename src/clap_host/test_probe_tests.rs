@@ -778,6 +778,11 @@ fn the_probe_restarts_through_the_host_while_the_engine_renders() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     app.service_plugin_callbacks();
+    assert_eq!(
+        counter(&app, "plugin_restarts"),
+        1,
+        "the cycle ran while rendering"
+    );
     pump.wait_blocks(4);
     pump.finish();
     app.service_plugin_callbacks();
