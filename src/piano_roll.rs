@@ -2426,8 +2426,8 @@ const DOUBLE_CLICK_WINDOW_SECS: f64 = 0.3;
 /// Notes whose starts differ by less than this many beats start together (a chord).
 const CHORD_EPSILON_BEATS: f32 = 1e-4;
 
-/// Half the width of a lane bar in pixels: the bar is drawn from `x - this` to `x + this`
-/// around its note's start, and the pointer grabs it anywhere on that width.
+/// Half the width of a lane bar in pixels: the bar is drawn from its note's start `x` to
+/// `x + 2 * this`, and the pointer grabs the note from `this` before `x` (`grab_beats`).
 const LANE_BAR_HALF_WIDTH: f32 = 2.0;
 
 /// The notes a sweep, a double-click or a wheel notch at `beat` reaches: the ones whose column
@@ -2689,32 +2689,35 @@ fn draw_note_value_lane(
         };
         let y = y_of(drawn);
         // The value mark: where the note plays, which only the grid's played view may move.
-        // It starts at the bar's right edge, so the bar never hides it.
-        let mark_x = x + LANE_BAR_HALF_WIDTH;
-        let mark_len = (view.beat_to_x(grid_rect, n.start_beat + n.length_beats) - mark_x - 1.0)
-            .clamp(2.0, VALUE_MARK_LEN);
+        // It starts at the bar's left edge (the note's start) and draws after the bar, over its
+        // top edge. VALUE_MARK_LEN is the bar's 4 px plus the 2 px that must stick out, so
+        // even a very short note gets the full length.
         let mark_y = y_of(played_lane_value(lane, played, n));
-        painter.line_segment(
-            [
-                egui::pos2(mark_x, mark_y),
-                egui::pos2(mark_x + mark_len, mark_y),
-            ],
-            egui::Stroke::new(1.0_f32, color), // line, not a border: the note's value mark
-        );
-        if value == default && matches!(lane, LowerLane::Expression(_)) {
+        let tick = value == default && matches!(lane, LowerLane::Expression(_));
+        if tick {
             // No bar to draw: a tick keeps the note's x visible.
             painter.rect_filled(
-                egui::Rect::from_center_size(egui::pos2(x, y), egui::vec2(8.0, 2.0)),
+                egui::Rect::from_min_size(egui::pos2(x, y - 1.0), egui::vec2(8.0, 2.0)),
                 0.0,
                 palette.ghost_note,
             );
+        } else {
+            let bar = egui::Rect::from_x_y_ranges(
+                x..=(x + 2.0 * LANE_BAR_HALF_WIDTH),
+                y.min(base_y)..=y.max(base_y),
+            );
+            painter.rect_filled(bar, 0.0, color);
+        }
+        painter.line_segment(
+            [
+                egui::pos2(x, mark_y),
+                egui::pos2(x + VALUE_MARK_LEN, mark_y),
+            ],
+            egui::Stroke::new(1.0_f32, color), // line, not a border: the note's value mark
+        );
+        if tick {
             continue;
         }
-        let bar = egui::Rect::from_x_y_ranges(
-            (x - LANE_BAR_HALF_WIDTH)..=(x + LANE_BAR_HALF_WIDTH),
-            y.min(base_y)..=y.max(base_y),
-        );
-        painter.rect_filled(bar, 1.0, color);
         if let Some(curve) = lane_curve(lane, n).filter(|c| c.points.len() > 1) {
             // The step curve as playback sends it: each value holds to the next point.
             let end_x = view.beat_to_x(grid_rect, n.start_beat + n.length_beats);

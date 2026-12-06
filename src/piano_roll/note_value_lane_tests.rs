@@ -671,7 +671,7 @@ fn a_wheel_notch_and_a_double_click_reach_the_column_not_the_span() {
 }
 
 impl Lane {
-    /// The y of each value mark (a 6 px horizontal line from a bar's right edge), by note x.
+    /// The y of each value mark (a 6 px horizontal line from a bar's left edge), by note x.
     fn marks(&self) -> Vec<(f32, f32)> {
         let lines = self.shapes.iter().filter_map(|s| match &s.shape {
             egui::epaint::Shape::LineSegment { points, .. } => Some(points),
@@ -679,7 +679,7 @@ impl Lane {
         });
         lines
             .filter(|p| p[0].y == p[1].y && (p[1].x - p[0].x - VALUE_MARK_LEN).abs() < 0.01)
-            .map(|p| (p[0].x - LANE_BAR_HALF_WIDTH, p[0].y))
+            .map(|p| (p[0].x, p[0].y))
             .collect()
     }
 }
@@ -702,6 +702,26 @@ fn without_an_effect_each_value_mark_sits_at_its_bars_value_end() {
         let value = lane_value(lane, &l.notes[0]);
         let marks = l.marks();
         assert_eq!(marks.len(), 2, "{lane:?}");
+        // Each bar starts on its note's x (100, 200), square, 4 px wide; its mark starts there too.
+        let bars: Vec<_> = l
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Rect(r) if r.rect.width() == 2.0 * LANE_BAR_HALF_WIDTH => {
+                    Some((r.rect.left(), r.corner_radius))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bars.len(), 2, "{lane:?}");
+        assert!(
+            bars.iter().all(|b| b.1 == egui::CornerRadius::ZERO),
+            "{lane:?}"
+        );
+        assert!(
+            marks.iter().all(|m| bars.iter().any(|b| b.0 == m.0)),
+            "{lane:?}"
+        );
         assert!(
             marks.iter().all(|m| (m.1 - y_of(value)).abs() < 0.01),
             "{lane:?} {marks:?}"
@@ -710,12 +730,12 @@ fn without_an_effect_each_value_mark_sits_at_its_bars_value_end() {
 }
 
 #[test]
-fn a_value_marks_length_stays_within_the_notes_width() {
+fn a_value_mark_sticks_out_of_its_bar_even_for_a_very_short_note() {
     let mut l = Lane::new(LowerLane::Velocity);
     l.notes[0].length_beats = 0.03;
     l.frame(Vec::new());
-    // 3 px wide: 2 px is the shortest mark, so no 6 px mark is drawn for it.
-    assert_eq!(l.marks().len(), 1);
+    // 3 px wide, narrower than the bar: the mark keeps its 6 px (bar 4 + 2 out).
+    assert_eq!(l.marks().len(), 2);
 }
 
 #[test]
