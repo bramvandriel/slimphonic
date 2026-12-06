@@ -1,7 +1,7 @@
 //! Opening and leaving a `.slimphonic` package. `open_target` decides what a path is before any
 //! state changes; a package is unpacked into a working folder beside it (into `.partial` first)
 //! and then opened as that folder with the Package home. The working folder is deleted when the
-//! song is left with the package up to date (or after "Don't save") and kept after a crash, a
+//! song is left with the package up to date (or after "Continue without saving") and kept after a crash, a
 //! kill or a failed pack, so the next open continues in it.
 
 use std::path::{Path, PathBuf};
@@ -252,7 +252,7 @@ pub(super) struct PackageOpen {
 }
 
 impl SlimphonicApp {
-    /// Opens whatever `path` is (`open_target`), replacing the open song. The "Don't save"
+    /// Opens whatever `path` is (`open_target`), replacing the open song. The "Continue without saving"
     /// answer is taken first, so a refusal never leaves it set for a later open.
     pub(crate) fn open_path(&mut self, path: PathBuf) -> Result<(), String> {
         let dont_save = std::mem::take(&mut self.save.dont_save);
@@ -368,8 +368,8 @@ impl SlimphonicApp {
 
     /// The working folder of the open package if leaving it now may delete it: the package holds
     /// what is in memory (the last pack succeeded and nothing changed since), or the user
-    /// answered "Don't save". A crash, a kill or a failed pack never reaches this, so the folder
-    /// stays for the next open to continue in. Takes the "Don't save" answer.
+    /// answered "Continue without saving". A crash, a kill or a failed pack never reaches this, so the folder
+    /// stays for the next open to continue in. Takes that answer.
     pub(crate) fn working_to_leave(&mut self) -> Option<PathBuf> {
         let dont_save = std::mem::take(&mut self.save.dont_save);
         self.working_to_leave_with(dont_save)

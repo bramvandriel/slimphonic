@@ -255,8 +255,8 @@ fn a_saved_project_with_changes_asks_quit_or_cancel() {
         let dir = folder("saved");
         let mut app = saved_app_with_a_change(&dir.0);
         let (message, buttons) = app.leave_question("quit");
-        assert_eq!(message, "Are you sure you want to quit?");
-        assert_eq!(buttons, ["Quit", "Cancel"]);
+        assert_eq!(message, "There are still unsaved changes.");
+        assert_eq!(buttons, ["Save and Quit", "Cancel"]);
         let ctx = egui::Context::default();
         assert!(cancels_close(&frame(&mut app, &ctx, true)));
         // Cancel: nothing is written, the app stays.
@@ -298,8 +298,8 @@ fn an_unsaved_project_asks_quit_save_as_or_cancel() {
         let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
         let (message, buttons) = app.leave_question("quit");
-        assert!(message.starts_with("This project has never been saved."));
-        assert_eq!(buttons, ["Quit", "Save As", "Cancel"]);
+        assert_eq!(message, "There are still unsaved changes.");
+        assert_eq!(buttons, ["Quit without saving", "Save and Quit", "Cancel"]);
         let home = app.save.home.dir().to_path_buf();
         std::fs::create_dir_all(&home).expect("home");
         let ctx = egui::Context::default();
@@ -362,7 +362,7 @@ fn open_with_unsaved_work_asks_first() {
         });
         assert!(app.dialogs.open_question.is_none() && app.tracks.len() == 1);
         assert!(home.exists());
-        // Close drops the unsaved folder and opens.
+        // Continue without saving drops the unsaved folder and opens.
         app.answer_open_question(0, dir.0.clone());
         app.run_busy_jobs(&ctx);
         assert_eq!(app.tracks.len(), 2);

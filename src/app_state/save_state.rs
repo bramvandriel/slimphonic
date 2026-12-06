@@ -11,14 +11,16 @@ use std::path::{Path, PathBuf};
 
 /// Where the project lives. A never-saved project has a hidden folder under the state
 /// directory (`settings::unsaved_root`): chosen at start, created on disk by the first write
-/// into it, deleted by Save As, Quit without saving or New's Don't save, left by a crash.
+/// into it, deleted by Save As, Quit without saving or New's Continue without saving, left by
+/// a crash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectHome {
     Unsaved(PathBuf),
     Saved(PathBuf),
     /// A package file and the working folder the app writes in: autosaves go to the working
     /// folder, every user Save packs it into the package. The working folder is deleted when the
-    /// song is left with the package up to date, or after "Don't save" (`package_open.rs`).
+    /// song is left with the package up to date, or after "Quit without saving" or "Continue without
+    /// saving" (`package_open.rs`).
     Package {
         package: PathBuf,
         working: PathBuf,
@@ -130,7 +132,8 @@ pub(crate) struct SaveState {
     /// What is on disk and when the next automatic write is due (`differs_from_saved` reads
     /// its `last_full`).
     pub(crate) autosave: super::AutosaveState,
-    /// The user answered "Don't save" to the question that leaves the song: the next leave
+    /// The user answered "Quit without saving" or "Continue without saving" to the question
+    /// that leaves the song: the next leave
     /// (quit, New, Open) deletes a package's working folder though the package is behind it.
     pub(crate) dont_save: bool,
     /// The change pair the package file last held (a Package home's baseline): set only by a

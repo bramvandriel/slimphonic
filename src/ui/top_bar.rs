@@ -2406,9 +2406,9 @@ impl SlimphonicApp {
         ));
     }
 
-    /// Closing the main window with unsaved work asks first (`leave_question`): Quit (a saved
-    /// project is written first; a never-saved one is dropped), Save As for a never-saved
-    /// one (after which the user quits again), or Cancel. Once per frame from `update()`.
+    /// Closing the main window with unsaved work asks first (`leave_question`): Save and
+    /// Quit (a saved project is written first; a never-saved one goes through Save As, after which the user
+    /// quits again), Quit without saving, or Cancel. Once per frame from `update()`.
     pub(crate) fn handle_quit_request(&mut self, ctx: &egui::Context) {
         if self.smoke.is_some() {
             return;
@@ -2480,31 +2480,21 @@ impl SlimphonicApp {
     }
 
     /// The question before the project is left (quit, New, Open): a saved project's folder is
-    /// current, so it only confirms; a never-saved one offers to drop it or save it first.
-    /// Returns the message and the buttons, the last being Cancel.
+    /// current, so Save writes it first; a never-saved one offers to drop it or save it first
+    /// (Save As). Returns the message and the buttons, the last being Cancel.
     fn leave_question(&self, verb: &str) -> (String, Vec<&'static str>) {
-        let button = if verb == "quit" { "Quit" } else { "Close" };
-        if self.save.home.is_unsaved() {
-            (
-                format!(
-                    "This project has never been saved. {} and drop it, or save it first?",
-                    button
-                ),
-                vec![button, "Save As", "Cancel"],
-            )
-        } else if self.save.home.package().is_some() {
-            (
-                format!(
-                    "The package has changes that are not saved. {button} saves it first; \
-                     Don't save drops the changes."
-                ),
-                vec![button, "Don't save", "Cancel"],
-            )
+        let (save, drop) = if verb == "quit" {
+            ("Save and Quit", "Quit without saving")
         } else {
-            (
-                format!("Are you sure you want to {verb}?"),
-                vec![button, "Cancel"],
-            )
+            ("Save and continue", "Continue without saving")
+        };
+        let message = "There are still unsaved changes.".to_string();
+        if self.save.home.is_unsaved() {
+            (message, vec![drop, save, "Cancel"])
+        } else if self.save.home.package().is_some() {
+            (message, vec![save, drop, "Cancel"])
+        } else {
+            (message, vec![save, "Cancel"])
         }
     }
 
@@ -2532,7 +2522,9 @@ impl SlimphonicApp {
         }
         let (message, mut buttons) = self.leave_question("close");
         // Save As is not offered here: Cancel keeps the project.
-        buttons.retain(|b| *b != "Save As");
+        if self.save.home.is_unsaved() {
+            buttons.remove(1);
+        }
         let Some(answer) =
             crate::ui::confirm_modal(ctx, "Open project", &message, &buttons, buttons.len() - 1)
         else {
@@ -2559,16 +2551,16 @@ impl SlimphonicApp {
         }
     }
 
-    /// "Don't save" at the Open question of a package: the open that follows deletes the
+    /// "Continue without saving" at the Open question of a package: the open that follows deletes the
     /// working folder though the package is behind it.
     fn answer_open_dont_save(&mut self, dir: PathBuf) {
         self.save.dont_save = true;
         self.queue_busy_job(BusyJob::OpenProject(dir));
     }
 
-    /// File > New with unsaved work asks first (`leave_question`): Close (a saved project is
-    /// written first, a never-saved one dropped), Save As for a never-saved one (the new
-    /// project starts once that saves), or Cancel. Once per frame from `update()`.
+    /// File > New with unsaved work asks first (`leave_question`): Save and continue (a saved
+    /// project is written first; a never-saved one goes through Save As), Continue without
+    /// saving (drops the changes), or Cancel. The new project starts once a Save As saves. Once per frame from `update()`.
     pub(crate) fn draw_new_project_question(&mut self, ctx: &egui::Context) {
         if !self.dialogs.new_project_dialog_open {
             return;

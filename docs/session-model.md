@@ -2207,10 +2207,10 @@ the existing main-thread path).
 ### The questions
 
 Leaving the project asks `leave_question` (`draw_new_project_question` for New): a saved
-project "Are you sure you want to close?" Close (writes first) / Cancel; a package with
-changes Close (saves and packs first) / Don't save (drops the changes and the working folder) /
+project "There are still unsaved changes." Save and Quit / Save and continue (writes first) / Cancel; a package with
+changes Save and Quit / Save and continue (saves and packs first) / Quit without saving / Continue without saving (drops the changes and the working folder) /
 Cancel (Open offers the same three); a never-saved one
-Close (drops it and its hidden folder) / Save As / Cancel. Quit, File > New (`file_new`, no
+Quit without saving / Continue without saving (drops it and its hidden folder) / Save and Quit (Save As) / Cancel. Quit, File > New (`file_new`, no
 folder) and Open (`request_open_project`, no Save As) ask the same way; an empty untitled
 session and a clean saved project leave unasked. `reset_to_blank_project` then returns to what
 a fresh app has (`home` `Unsaved`, so the first Save goes through Save As).
@@ -2251,7 +2251,7 @@ take no longer runs, so the model and the marker never both describe the clip. A
 Recovery (`recover_waiting_takes`, run by every open, `open_project_in`) reads the entries of every crashed session's marker that names the opened song (`SessionMarker::names`: its `project_dir` is the song's folder or its `package` is the song's package, so a package reopened on a later day still matches) and places each whose file exists and which no sample clip of the loaded project
 references, through `place_take_clip` (the one placement path `complete_take` uses), on its
 track if it still takes sample clips, else on a new Recording track named after the file; one Status line
-names the takes (`recovered_recordings`). The entries are copied into this session's marker, and the old markers go at the first frame (`session_marker_frame`). A normal open adopts nothing from `takes/` itself: a discarded take stays discarded and a file no marker lists is the 30-day cleanup's. The clip names the file where it lies in `takes/`, nothing is moved on open (a move into a package's working folder would be deleted by Close with "Don't save"). Only the user's Save brings it into `samples/` (`gather_media`: a content-named copy, every user of the path repointed, this song's and the leaving song's machine `takes/` are in `Gather.owned` so a failed copy fails the save; after the whole save, and the pack for a package, `retire_copied_takes` deletes this song's copied originals and, when one went, empties Undo and Redo with the Status note "Undo history cleared: the recorded takes moved into the song" (a step names every library path, so none is repointed), the one place a save deletes a take file besides the 30-day cleanup; a Save As deletes none and always empties Undo and Redo; an autosave gathers nothing). It marks the
+names the takes (`recovered_recordings`). The entries are copied into this session's marker, and the old markers go at the first frame (`session_marker_frame`). A normal open adopts nothing from `takes/` itself: a discarded take stays discarded and a file no marker lists is the 30-day cleanup's. The clip names the file where it lies in `takes/`, nothing is moved on open (a move into a package's working folder would be deleted by Continue without saving). Only the user's Save brings it into `samples/` (`gather_media`: a content-named copy, every user of the path repointed, this song's and the leaving song's machine `takes/` are in `Gather.owned` so a failed copy fails the save; after the whole save, and the pack for a package, `retire_copied_takes` deletes this song's copied originals and, when one went, empties Undo and Redo with the Status note "Undo history cleared: the recorded takes moved into the song" (a step names every library path, so none is repointed), the one place a save deletes a take file besides the 30-day cleanup; a Save As deletes none and always empties Undo and Redo; an autosave gathers nothing). It marks the
 song changed and is no undo step (undoing it would orphan the file again). A zero-frame file with audio behind it is left as found. The take writer rewrites the WAV header every few seconds; recovery
 first runs `wav_writer::repair_header` on the file, so a crashed take comes back at all the audio on disk.
 
@@ -2347,7 +2347,7 @@ file name without `.slimphonic`, never the working folder's.
 |---|---|---|
 | Pieces (`song.json`, `master/`, `tracks/`, `clips/`), `samples/` | the project folder | the working folder, and in the package zip |
 | `package.json` `{ "save_serial": n }` | none | the working folder and the package's first entry; `n` counts the package's Saves |
-| Versions (`versions/`), `frozen/` audio | `versions/` in the folder; frozen audio and takes in the machine folder | `versions/` in the working folder (never packed); frozen audio, and a take while it records, in the machine folder keyed by the package (`pieces::package_of_working`, `machine_folder_in`), so deleting the working folder loses neither of those; a take, finished or not, stays in the machine folder's `takes/` until a Save copies it into the working folder's `samples/`, so Don't save keeps a take finished since the last save |
+| Versions (`versions/`), `frozen/` audio | `versions/` in the folder; frozen audio and takes in the machine folder | `versions/` in the working folder (never packed); frozen audio, and a take while it records, in the machine folder keyed by the package (`pieces::package_of_working`, `machine_folder_in`), so deleting the working folder loses neither of those; a take, finished or not, stays in the machine folder's `takes/` until a Save copies it into the working folder's `samples/`, so Quit without saving keeps a take finished since the last save |
 | The session marker's `package` field | none | the package path |
 
 What a pack holds is `pieces::song_files(working, warnings)` plus `package.json`: the piece
@@ -2398,12 +2398,11 @@ decision drops is unpacked afresh and swapped in only once complete.
 
 The working folder is deleted (`working_to_leave`, `remove_working_folder`; `release_working_folder`
 at quit) only when the package holds what is in memory (`!differs_from_saved`: the last pack
-succeeded and nothing changed since) or the user answered **Don't save**
+succeeded and nothing changed since) or the user answered **Quit without saving** or **Continue without saving**
 (`SaveState::dont_save`, taken once at the start of an open even when it is refused). The callers
 are the exit, New, Open (after the new song opened) and a Save As to another home. A crash, a
 kill or a failed pack never reaches them, so the folder stays and the next open continues in it.
-The leave question for a package with changes is `The package has changes that are not saved.
-<Quit|Close> saves it first; Don't save drops the changes.` with Quit / Close, Don't save, Cancel.
+The leave question for a package with changes is `There are still unsaved changes.` with Save and Quit, Quit without saving, Cancel (New and Open: Save and continue, Continue without saving).
 
 ### Deliberately not handled
 
