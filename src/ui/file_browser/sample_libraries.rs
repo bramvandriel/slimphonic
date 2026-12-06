@@ -3,7 +3,7 @@
 
 use super::sample_search::{SampleSearch, SearchHit, SearchResult};
 use super::*;
-use crate::polled_cache::PolledCache;
+use crate::polled_cache::{read_dir_entries, PolledCache};
 use crate::ui::widgets::icon_label_after;
 use crate::ui::widgets::MenuUntilClosedExt;
 
@@ -57,26 +57,11 @@ fn remap_paths_under(set: &mut std::collections::HashSet<PathBuf>, old: &Path, n
 pub(super) fn read_dir_listing(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut dirs = Vec::new();
     let mut wavs = Vec::new();
-    if let Ok(read_dir) = std::fs::read_dir(dir) {
-        for entry in read_dir.flatten() {
-            let path = entry.path();
-            // `file_type()` comes free with the directory entry on most
-            // filesystems; only a symlink (or a filesystem that doesn't
-            // report types) needs the extra `stat`.
-            let is_dir = match entry.file_type() {
-                Ok(t) if t.is_dir() => true,
-                Ok(t) if t.is_symlink() => path.is_dir(),
-                Ok(_) => false,
-                Err(_) => path.is_dir(),
-            };
-            if is_dir {
-                // `samples/.cleaned/` holds Clean Up's undoable leftovers.
-                if !entry.file_name().to_string_lossy().starts_with('.') {
-                    dirs.push(path);
-                }
-            } else if FileKind::Audio.is(&path) {
-                wavs.push(path);
-            }
+    for (path, is_dir) in read_dir_entries(dir) {
+        if is_dir {
+            dirs.push(path);
+        } else if FileKind::Audio.is(&path) {
+            wavs.push(path);
         }
     }
     crate::natural_order::sort_paths(&mut dirs);

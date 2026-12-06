@@ -31,15 +31,22 @@ struct Entry<V> {
 /// The entries of a folder with whether each is a directory (a symlink to one counts).
 pub(crate) type DirEntries = Vec<(PathBuf, bool)>;
 
-/// One real read of `dir`: what a cache of [`DirEntries`] loads.
+/// One real read of `dir`, hidden entries left out (`platform::fs::is_hidden`): the one way
+/// any browser or picker lists a folder for the user. `dir` itself may be hidden. The type
+/// comes free with the entry on most filesystems; only a symlink needs the extra `stat`.
 pub(crate) fn read_dir_entries(dir: &Path) -> DirEntries {
     std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|e| !crate::platform::fs::is_hidden(e))
         .map(|e| {
             let path = e.path();
-            let is_dir = path.is_dir();
+            let is_dir = match e.file_type() {
+                Ok(t) if t.is_symlink() => path.is_dir(),
+                Ok(t) => t.is_dir(),
+                Err(_) => path.is_dir(),
+            };
             (path, is_dir)
         })
         .collect()

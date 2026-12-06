@@ -770,6 +770,39 @@ fn the_samples_tab_lists_audio_files_only_and_the_clips_tab_midi_files_only() {
 }
 
 #[test]
+fn every_lister_leaves_a_hidden_file_out() {
+    let folder = MixedFolder::new("hidden_listers");
+    let preset_id = crate::BUNDLED_DRUMKIT_ID;
+    let ext = crate::presets::preset_extension(preset_id);
+    for name in [".x.wav", ".x.mid", ".x.sfz", &format!(".x.{ext}")] {
+        std::fs::write(folder.0.join(name), "x").unwrap();
+    }
+    std::fs::create_dir(folder.0.join(".x_dir")).unwrap();
+    let browser = FileBrowser {
+        current_dir: folder.0.clone(),
+    };
+    let (sample_dirs, samples) = sample_libraries::read_dir_listing(&folder.0);
+    let (midi_dirs, midis) = browser.midi_entries();
+    for (lister, listed) in [
+        ("sample folders", sample_dirs),
+        ("samples", samples),
+        ("midi folders", midi_dirs),
+        ("midi", midis),
+        (
+            "presets",
+            crate::presets::listed_presets(preset_id, &folder.0),
+        ),
+        ("kits", crate::ui::drumkit_ui::kit_files(&folder.0)),
+    ] {
+        let hidden: Vec<_> = listed
+            .iter()
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(".x"))
+            .collect();
+        assert!(hidden.is_empty(), "{lister} listed {hidden:?}");
+    }
+}
+
+#[test]
 fn the_sample_picker_offers_audio_files_only() {
     let folder = MixedFolder::new("picker");
     let ctx = crate::fonts::context();

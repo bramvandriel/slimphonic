@@ -5,6 +5,27 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Whether a listed entry is hidden: a name starting with `.` on every system, plus the hidden
+/// attribute on Windows. For lists shown to the user; scans of the app's own dot folders
+/// (`.cleaned`, `.incoming`) read the names directly.
+pub(crate) fn is_hidden(entry: &std::fs::DirEntry) -> bool {
+    if entry.file_name().to_string_lossy().starts_with('.') {
+        return true;
+    }
+    // WINDOWS: FILE_ATTRIBUTE_HIDDEN.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if entry
+            .metadata()
+            .is_ok_and(|m| m.file_attributes() & 0x2 != 0)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Marks a placed file runnable (`rwxr-xr-x`).
 #[cfg(target_os = "linux")]
 pub(crate) fn set_executable(path: &Path) -> io::Result<()> {

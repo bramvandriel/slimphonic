@@ -301,13 +301,11 @@ fn home_or_here() -> PathBuf {
 }
 
 /// The kit files directly inside `dir`, sorted.
-fn kit_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+pub(super) fn kit_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = crate::polled_cache::read_dir_entries(dir)
         .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file() && FileKind::Kit.is(path))
+        .filter(|(path, is_dir)| !is_dir && FileKind::Kit.is(path))
+        .map(|(path, _)| path)
         .collect();
     files.sort();
     files

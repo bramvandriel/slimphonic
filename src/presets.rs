@@ -373,15 +373,11 @@ pub(crate) fn is_listed_preset(plugin_id: &str, path: &Path) -> bool {
 /// The presets the Load dialog lists in `dir` (no subfolders), in its
 /// order: sorted by path, as `file_browser::draw_file_picker` sorts.
 pub(crate) fn listed_presets(plugin_id: &str, dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| !path.is_dir() && is_listed_preset(plugin_id, path))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut files: Vec<PathBuf> = crate::polled_cache::read_dir_entries(dir)
+        .into_iter()
+        .filter(|(path, is_dir)| !is_dir && is_listed_preset(plugin_id, path))
+        .map(|(path, _)| path)
+        .collect();
     files.sort();
     files
 }

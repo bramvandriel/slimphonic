@@ -66,3 +66,34 @@ fn a_value_built_from_several_files_is_read_again_when_any_changes() {
     assert_eq!(cache.sweep(10.0), vec![key.clone()]);
     assert_eq!(*cache.get_or_load_watching(&key, watch, || 2), 2);
 }
+
+#[test]
+fn a_folder_listing_leaves_hidden_entries_out_but_reads_a_hidden_folder_given_directly() {
+    let dir = TestDir::new("hidden");
+    std::fs::create_dir(dir.join(".hidden_dir")).unwrap();
+    std::fs::create_dir(dir.join("seen_dir")).unwrap();
+    for file in [".hidden.wav", "seen.wav", ".hidden_dir/inside.wav"] {
+        std::fs::write(dir.join(file), "x").unwrap();
+    }
+    let names = |folder: &Path| {
+        let mut names: Vec<_> = read_dir_entries(folder)
+            .iter()
+            .map(|(p, is_dir)| {
+                (
+                    p.file_name().unwrap().to_string_lossy().into_owned(),
+                    *is_dir,
+                )
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        names(&dir),
+        [("seen.wav".into(), false), ("seen_dir".into(), true)]
+    );
+    assert_eq!(
+        names(&dir.join(".hidden_dir")),
+        [("inside.wav".into(), false)]
+    );
+}

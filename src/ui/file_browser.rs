@@ -67,14 +67,11 @@ impl FileBrowser {
     fn midi_entries(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let mut dirs = Vec::new();
         let mut midis = Vec::new();
-        if let Ok(read_dir) = std::fs::read_dir(&self.current_dir) {
-            for entry in read_dir.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    dirs.push(path);
-                } else if FileKind::Midi.is(&path) {
-                    midis.push(path);
-                }
+        for (path, is_dir) in crate::polled_cache::read_dir_entries(&self.current_dir) {
+            if is_dir {
+                dirs.push(path);
+            } else if FileKind::Midi.is(&path) {
+                midis.push(path);
             }
         }
         crate::natural_order::sort_paths(&mut dirs);

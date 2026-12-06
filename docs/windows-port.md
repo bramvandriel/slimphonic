@@ -117,6 +117,7 @@ first day:
 | `platform/sleep.rs` | `until_monotonic_ns` | `CreateWaitableTimerExW(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` with `SetWaitableTimerEx` and `WaitForSingleObject` |
 | `platform/fd.rs` | `poll_ready` | nothing: no fd support; CLAP `posix_fd_support` and VST3 `IRunLoop` are not offered |
 | `platform/fs.rs` | `set_executable` | nothing: a file runs by its extension |
+| `platform/fs.rs` | `is_hidden` | a name starting with `.` already hides; the `cfg(windows)` arm adds `FILE_ATTRIBUTE_HIDDEN` |
 | `platform/fs.rs` | `is_executable` | `PATHEXT` decides, see `candidate_names` in `web_catalog/tools.rs` |
 | `platform/fs.rs` | `free_bytes` | `GetDiskFreeSpaceExW` (the caller's available bytes) |
 | `platform/fs.rs` | `exchange` | `ReplaceFileW` or a `MoveFileExW` pair through a scratch name |

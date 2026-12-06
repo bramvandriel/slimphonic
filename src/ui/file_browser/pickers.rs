@@ -337,35 +337,33 @@ pub(crate) fn draw_folder_browser(
         .id_salt(scroll_id)
         .max_height(220.0)
         .show(ui, |ui| {
-            if let Ok(read_dir) = std::fs::read_dir(dir) {
-                let mut dirs: Vec<PathBuf> = read_dir
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.is_dir() || pickable(p))
-                    .collect();
-                crate::natural_order::sort_paths(&mut dirs);
-                for d in dirs {
-                    let name = d
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string();
-                    let label = entry_label(&d, name);
-                    let folder_row = |ui: &mut egui::Ui, is_selected: bool| {
-                        selectable_row(ui, is_selected, true, |ui| {
-                            icon_label(ui, icons::PaintedIcon::Folder, &label, egui::Sense::click())
-                        })
-                    };
-                    if pickable(&d) {
-                        let row = folder_row(ui, selected == Some(d.as_path()));
-                        match list_click(ui, egui::Id::new(("folder_browser", &d)), &row) {
-                            ListClick::Double => result = FolderPick::Confirmed(d),
-                            ListClick::Single => result = FolderPick::Select(d),
-                            ListClick::None => {}
-                        }
-                    } else if folder_row(ui, false).clicked() {
-                        result = FolderPick::BrowseInto(d);
+            let mut dirs: Vec<PathBuf> = read_dir_entries(dir)
+                .into_iter()
+                .map(|(p, _)| p)
+                .filter(|p| p.is_dir() || pickable(p))
+                .collect();
+            crate::natural_order::sort_paths(&mut dirs);
+            for d in dirs {
+                let name = d
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                let label = entry_label(&d, name);
+                let folder_row = |ui: &mut egui::Ui, is_selected: bool| {
+                    selectable_row(ui, is_selected, true, |ui| {
+                        icon_label(ui, icons::PaintedIcon::Folder, &label, egui::Sense::click())
+                    })
+                };
+                if pickable(&d) {
+                    let row = folder_row(ui, selected == Some(d.as_path()));
+                    match list_click(ui, egui::Id::new(("folder_browser", &d)), &row) {
+                        ListClick::Double => result = FolderPick::Confirmed(d),
+                        ListClick::Single => result = FolderPick::Select(d),
+                        ListClick::None => {}
                     }
+                } else if folder_row(ui, false).clicked() {
+                    result = FolderPick::BrowseInto(d);
                 }
             }
         });

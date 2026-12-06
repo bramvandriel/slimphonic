@@ -77,7 +77,7 @@ conversation, not ad hoc descriptions like "the left panel":
   menu — that's a separate, unrelated concept (context menus on tracks/
   clips).
 - **Browser** (`SidePanel::left`, id `"file_browser"`, `ui/
-  file_browser.rs`) — fixed width, always visible. A "Browser" heading
+  file_browser.rs`) — fixed width, always visible. Hidden files and folders are never listed, in any browser or picker (`polled_cache::read_dir_entries`). A "Browser" heading
   (no separator) over four tabs on `widgets::tab_strip` (touching, one
   shared border between neighbours; the top of the strip level with the
   Tracks pane's separator line): Samples, Instruments (its "Discovered" grouped by
