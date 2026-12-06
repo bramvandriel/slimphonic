@@ -507,7 +507,11 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     }
                 }
                 Step::Param(id, value) => {
+                    let was_through = params.play_through.get() >= 0.5;
                     shared.apply_value(id, value);
+                    if was_through && params.play_through.get() < 0.5 {
+                        inst.end_play_through(params);
+                    }
                     render_settings = None;
                 }
                 Step::Note(event) => {

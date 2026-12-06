@@ -381,6 +381,29 @@ fn fade_out_ends_from_fades_only_slice_voices_at_or_past_the_frame() {
 }
 
 #[test]
+fn retarget_ends_stops_a_voice_ahead_of_its_new_end_and_fades_one_past_it() {
+    let source = [1.0f32; 2_000];
+    let mut pool = VoicePool::new(4, RATE);
+    pool.note_on_slice(60, 0, 1.0, flat(), 1.0, span(0.0, Some(1_000.0), 1));
+    pool.note_on_slice(61, 1, 1.0, flat(), 1.0, span(0.0, Some(1_000.0), 1));
+    pool.note_on_slice(62, 2, 1.0, flat(), 1.0, span(0.0, Some(1_000.0), 1));
+    pool.note_on_at(63, 3, 1.0, flat(), 0.0, 1.0);
+    let mut out = vec![0.0f32; 200];
+    pool.render(&source[..], InterpolationQuality::None, &mut out);
+    let new_end = |note| match note {
+        60 => Some(300.0),
+        61 => Some(100.0),
+        _ => Some(50.0),
+    };
+    // 62 gets no new end; a voice without an end of its own is left alone whatever is asked.
+    pool.retarget_ends(|n| if n == 62 { None } else { new_end(n) }, 4);
+    pool.render(&source[..], InterpolationQuality::None, &mut out);
+    // 60 stopped at 300 and 61 faded out; 62 (no new end) and 63 (no end) play on.
+    assert_eq!(pool.active_voice_count(), 2);
+    assert!(pool.any_voice_with_end(true) && pool.any_voice_with_end(false));
+}
+
+#[test]
 fn a_voice_whose_end_retime_puts_behind_its_playhead_ends_silently() {
     let source = [1.0f32; 2_000];
     let mut pool = VoicePool::new(1, RATE);

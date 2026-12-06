@@ -284,6 +284,47 @@ fn play_through_ends_at_play_end_with_a_fade() {
     );
 }
 
+/// Play Through switched off at `at` frames (a Param event inside its block) while a slice
+/// struck with it on sounds: the left channel.
+fn play_through_switched_off_at(at: usize) -> Vec<f32> {
+    let plugin = slicer(&level_pcm(), &divisions(4), &[(PARAM_PLAY_THROUGH, 1.0)]);
+    render(&plugin, 160, |b| match b {
+        0 => vec![On(0, BASE, 1.0)],
+        b if b == at / 256 => vec![TimedEvent::Param(
+            (at % 256) as u32,
+            PARAM_PLAY_THROUGH,
+            0.0,
+        )],
+        _ => vec![],
+    })
+    .0
+}
+
+#[test]
+fn switching_play_through_off_fades_a_slice_past_its_own_end_and_ends_one_inside_it_there() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let fade = fade_out_frames();
+    // Past the slice's own end (12 000): silent within the fade after the event, no click.
+    let l = play_through_switched_off_at(20_480 + 100);
+    assert!(
+        l[1_000..20_580].iter().all(|s| (s - 0.5).abs() < 1e-4),
+        "sound up to the event"
+    );
+    assert!(largest_step(&l, 20_500..20_700 + fade) <= fade_slope());
+    assert!(
+        l[20_580 + fade + 2..].iter().all(|&s| s == 0.0),
+        "silent after the fade"
+    );
+    // Still inside it: plays on to its own end and fades there.
+    let l = play_through_switched_off_at(5_000);
+    assert!(l[1_000..11_000].iter().all(|s| (s - 0.5).abs() < 1e-4));
+    assert!(largest_step(&l, 11_000..12_100) <= fade_slope());
+    assert!(
+        l[12_000..].iter().all(|&s| s == 0.0),
+        "silent from its own end"
+    );
+}
+
 #[test]
 fn a_one_shot_slice_ignores_its_note_off() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

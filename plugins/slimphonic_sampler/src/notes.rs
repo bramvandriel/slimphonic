@@ -174,6 +174,19 @@ impl AudioState {
         }
     }
 
+    /// Play Through went off: the slice voices that only still sound because of it end where
+    /// their own slice does (at once, with a fade, when already past it).
+    pub(crate) fn end_play_through(&mut self, params: &Params) {
+        let mut ends = [None; 128];
+        for (key, end) in ends.iter_mut().enumerate() {
+            *end = (self.slices.for_key(key as u8).copied())
+                .map(|slice| self.slice_span(params, &slice).1);
+        }
+        let frames = self.fade_frames(SLICE_FADE_OUT_SECS);
+        self.voice_pool
+            .retarget_ends(|note| ends[usize::from(note) & 127], frames);
+    }
+
     /// `secs` in output frames, at least one.
     pub(crate) fn fade_frames(&self, secs: f32) -> usize {
         (f64::from(secs) * self.sample_rate).round().max(1.0) as usize

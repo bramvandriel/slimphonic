@@ -1530,6 +1530,26 @@ impl VoicePool {
         any
     }
 
+    /// Re-aims the voices with their own end at the end `own_end` gives for their note (`None`
+    /// leaves one alone): a voice already at or past it fades out over `frames` output frames,
+    /// any other now stops there with its normal end fade. Voices fading out are left. No
+    /// allocation.
+    pub fn retarget_ends(&mut self, own_end: impl Fn(u8) -> Option<f64>, frames: usize) {
+        for voice in &mut self.voices {
+            if voice.end.is_none() || voice.is_fading_out() {
+                continue;
+            }
+            let Some(frame) = own_end(voice.note) else {
+                continue;
+            };
+            if voice.playhead >= frame {
+                voice.fade_out(frames);
+            } else if let Some(end) = voice.end.as_mut() {
+                end.frame = frame;
+            }
+        }
+    }
+
     /// The caller's ids (`note_on`'s `note_id`) of `note`'s voices that are
     /// not fading out, in no particular order: what a voice limit counts.
     pub fn sounding_ids(&self, note: u8) -> impl Iterator<Item = i64> + '_ {
