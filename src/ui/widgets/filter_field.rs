@@ -29,21 +29,17 @@ pub(crate) fn filter_field(
     margin.right += side as i8;
     let response = flat_field(ui, |ui| {
         let id = ui.next_auto_id();
-        // egui drops the keyboard from a field at the frame's start when Escape is down, so
-        // the last frame's focus says whether the Escape was this field's.
-        let had_focus_key = id.with("had_focus");
-        let had_focus = ui
-            .data(|d| d.get_temp::<bool>(had_focus_key))
-            .unwrap_or(false);
-        let escape = had_focus
-            && !text.is_empty()
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let mut response = ui.add(
             egui::TextEdit::singleline(text)
                 .hint_text(hint)
                 .margin(margin)
                 .desired_width(width),
         );
+        // egui takes the keyboard from a field when Escape goes down: the loss says the
+        // Escape was this field's.
+        let escape = response.lost_focus()
+            && !text.is_empty()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let x_rect = egui::Rect::from_min_size(
             egui::pos2(response.rect.right() - side, response.rect.top()),
             egui::vec2(side, response.rect.height()),
@@ -79,8 +75,6 @@ pub(crate) fn filter_field(
             response.request_focus();
             cleared = true;
         }
-        let focused = response.has_focus() || cleared;
-        ui.data_mut(|d| d.insert_temp(had_focus_key, focused));
         response
     });
     FilterFieldResponse { response, cleared }
