@@ -104,13 +104,15 @@ fn stretch_off_renders_as_before() {
             (seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5
         })
     };
-    let untouched = sampler(&pcm, &[], Some(120.0));
+    // A Step is there too: with Stretch off it stays a rate.
+    let untouched = sampler(&pcm, &[(PARAM_COARSE_TUNE, 7.0)], Some(120.0));
     let stretch_off = sampler(
         &pcm,
         &[
             (PARAM_STRETCH, 0.0),
             (PARAM_SAMPLE_TEMPO, 100.0),
             (PARAM_KEEP_ONSETS, 0.0),
+            (PARAM_COARSE_TUNE, 7.0),
         ],
         Some(90.0),
     );
@@ -143,12 +145,16 @@ fn the_pitch_is_unchanged_by_stretch() {
         .unwrap_or_else(|e| e.into_inner());
     let plugin = sampler(&sine_pcm(48_000, 440.0), &STRETCH_100, Some(120.0));
     assert!(run_until(&plugin, |a| installed_ratio(a) == 853));
-    let out = play_out(&plugin, 60);
-    // Rising zero crossings between 0.1 s and 0.7 s, interpolated.
+    let hz = tone_hz(&play_out(&plugin, 60), 4_800..33_600);
+    assert!((hz - 440.0).abs() < 2.0, "{hz} Hz");
+}
+
+/// A tone's frequency in `x[range]` at 48 kHz, from its rising zero crossings, interpolated.
+fn tone_hz(x: &[f32], range: std::ops::Range<usize>) -> f64 {
     let mut crossings = Vec::new();
-    for i in 4_800..33_600 {
-        if out[i] <= 0.0 && out[i + 1] > 0.0 {
-            crossings.push(i as f64 + (-out[i] / (out[i + 1] - out[i])) as f64);
+    for i in range {
+        if x[i] <= 0.0 && x[i + 1] > 0.0 {
+            crossings.push(i as f64 + (-x[i] / (x[i + 1] - x[i])) as f64);
         }
     }
     assert!(
@@ -157,8 +163,70 @@ fn the_pitch_is_unchanged_by_stretch() {
         crossings.len()
     );
     let span = crossings.last().unwrap() - crossings[0];
-    let hz = (crossings.len() - 1) as f64 * 48_000.0 / span;
-    assert!((hz - 440.0).abs() < 2.0, "{hz} Hz");
+    (crossings.len() - 1) as f64 * 48_000.0 / span
+}
+
+/// A build of a one second 440 Hz mono tone at `ratio_q` with `tune_cents` baked in.
+fn tuned_build(ratio_q: u32, tune_cents: i32) -> Derived {
+    let tone: Vec<f32> = (0..48_000)
+        .map(|i| 0.5 * (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin())
+        .collect();
+    let source = SampleAsset::new(1, 48_000, tone);
+    let request = DeriveRequest {
+        generation: 0,
+        toggles: EditToggles::of(&source.edits),
+        cutoff_hz: None,
+        ratio_q,
+        keep_onsets: false,
+        tune_cents: Some(tune_cents),
+        slicer_mode: false,
+    };
+    build_derived(request, &source, &|| false).unwrap()
+}
+
+#[test]
+fn a_tune_under_stretch_moves_the_pitch_and_keeps_the_length() {
+    for ratio_q in [RATIO_ONE, 853, 1500] {
+        let plain = tuned_build(ratio_q, 0);
+        let up = tuned_build(ratio_q, 700);
+        assert_eq!(up.sample_frames, plain.sample_frames, "ratio_q {ratio_q}");
+        assert_eq!(up.asset.frame_count(), plain.asset.frame_count());
+        let hz = tone_hz(up.asset.raw_data(), 4_800..up.sample_frames - 4_800);
+        let cents = 1200.0 * (hz / (440.0 * 2f64.powf(7.0 / 12.0))).log2();
+        assert!(
+            cents.abs() < 2.0,
+            "ratio_q {ratio_q}: {hz} Hz, {cents} cents off"
+        );
+    }
+}
+
+#[test]
+fn a_slices_place_in_played_time_is_unchanged_by_the_tune() {
+    let (plain, up) = (tuned_build(853, 0), tuned_build(853, 700));
+    let (plain, up) = (plain.map.as_ref().unwrap(), up.map.as_ref().unwrap());
+    for p in [0.1, 0.25, 0.5, 0.9] {
+        let (a, b) = (plain.map_fraction(p), up.map_fraction(p));
+        assert!((a - b).abs() * 40_000.0 < 1.0, "{p}: {a} against {b}");
+    }
+}
+
+#[test]
+fn a_tune_change_under_one_cent_does_not_rebuild_and_a_cent_does() {
+    let _serial = crate::handoff_tests::SERIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let plugin = sampler(&sine_pcm(48_000, 440.0), &STRETCH_100, Some(120.0));
+    assert!(run_until(&plugin, |a| installed_ratio(a) == 853));
+    let builds = audio(&plugin).installed_builds;
+    plugin.flush_values(&[(PARAM_FINE_TUNE, 0.4)]);
+    for _ in 0..100 {
+        block(&plugin, &[]);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(audio(&plugin).installed_builds, builds);
+    assert!(lock(&shared(&plugin).derive.request).is_none());
+    plugin.flush_values(&[(PARAM_FINE_TUNE, 1.0)]);
+    assert!(run_until(&plugin, |a| a.current_key().5 == Some(1)));
 }
 
 #[test]
@@ -378,6 +446,7 @@ fn the_derived_asset_reads_raw() {
         cutoff_hz: None,
         ratio_q: RATIO_ONE,
         keep_onsets: false,
+        tune_cents: None,
         slicer_mode: false,
     };
     let derived = build_derived(request, &source, &|| false).unwrap();
@@ -407,6 +476,7 @@ fn a_stale_build_is_aborted() {
         cutoff_hz: None,
         ratio_q: 853,
         keep_onsets: false,
+        tune_cents: None,
         slicer_mode: false,
     };
     assert!(build_derived(request, &source, &|| true).is_none());

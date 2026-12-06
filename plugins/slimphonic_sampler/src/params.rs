@@ -260,6 +260,11 @@ impl Params {
             )
     }
 
+    /// Step and Fine in whole cents: what a stretching derive bakes in.
+    pub(crate) fn tune_cents(&self) -> i32 {
+        self.coarse_tune.get().round() as i32 * 100 + self.fine_tune.get().round() as i32
+    }
+
     /// Slicer mode: a slice per key.
     pub(crate) fn slicer_mode(&self) -> bool {
         self.mode.get() >= 0.5

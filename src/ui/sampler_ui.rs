@@ -1006,13 +1006,27 @@ fn tune_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> e
         on_floor(ui, p, |ui, salt, p| {
             let size = KnobSize::S;
             let w = label_knob_row_width(ui, &["Step", "Fine"], size);
-            for (name, label, key, format) in [
-                ("Coarse Tune", "Step", "coarse", STEP_FORMAT),
-                ("Fine Tune", "Fine", "fine", FINE_FORMAT),
+            for (name, label, key, format, hover) in [
+                (
+                    "Coarse Tune",
+                    "Step",
+                    "coarse",
+                    STEP_FORMAT,
+                    "Retune in semitones. With Stretch on the length is kept",
+                ),
+                (
+                    "Fine Tune",
+                    "Fine",
+                    "fine",
+                    FINE_FORMAT,
+                    "Retune in cents. With Stretch on the length is kept",
+                ),
             ] {
                 if let Some(c) = p.control(name) {
                     // Bipolar: untouched reads as no arc at 0, the way Pan does.
-                    label_knob_row_with(ui, label, (salt, key), c, size, format, w, true);
+                    label_knob_row_with(ui, label, (salt, key), c, size, format, w, true)
+                        .1
+                        .on_hover_text(hover);
                 }
             }
         });

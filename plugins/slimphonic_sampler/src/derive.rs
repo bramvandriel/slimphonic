@@ -14,7 +14,7 @@ use sample_asset::{NormalizeMode, OnsetPoint, SampleAsset, SampleAssetChannel, S
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use stretch::{stretch_offline, StretchInput, TimeMap};
+use stretch::{stretch_offline, StretchInput, Stretched, TimeMap};
 
 // Derived data: built off the audio thread by the `sampler-derive` worker
 
@@ -81,6 +81,10 @@ pub(crate) struct DeriveRequest {
     pub(crate) ratio_q: u32,
     /// Keep each onset's attack unstretched; `false` whenever not stretched.
     pub(crate) keep_onsets: bool,
+    /// Step and Fine in whole cents, baked into the stretch so the length holds; `None` when
+    /// not stretching (the voices tune by rate then). Whole cents: a smaller change rebuilds
+    /// nothing.
+    pub(crate) tune_cents: Option<i32>,
     /// Built in Slicer mode: the asset carries the mirror (C3), so a Mode change rebuilds.
     pub(crate) slicer_mode: bool,
 }
@@ -173,6 +177,22 @@ pub(crate) fn bake_edits(asset: &SampleAsset) -> Vec<f32> {
     baked
 }
 
+/// `stretched` resampled to exactly `frames` frames (its pitch moves by the length ratio),
+/// with its map's output side scaled to match. The integer rate pair holds the pitch within
+/// 0.04 cent.
+fn retuned(stretched: Stretched, channels: usize, rate: u32, frames: usize) -> (Vec<f32>, TimeMap) {
+    let have = stretched.samples.len() / channels.max(1);
+    if have == 0 || frames == 0 {
+        return (stretched.samples, stretched.map);
+    }
+    let in_rate = (f64::from(rate) * have as f64 / frames as f64)
+        .round()
+        .max(1.0) as u32;
+    let mut samples = resampling::batch::convert(channels, in_rate, rate, &stretched.samples);
+    samples.resize(frames * channels, 0.0);
+    (samples, stretched.map.scaled_to(frames))
+}
+
 /// The worker's whole job for one request: O(sample length), off the
 /// audio thread. Always from the raw `source`, never a previous build.
 /// `None`: a newer request arrived while stretching, so this build is
@@ -185,7 +205,8 @@ pub(crate) fn build_derived(
     let mut asset = source.clone();
     request.toggles.apply(&mut asset);
     let mut map = None;
-    if request.ratio_q != RATIO_ONE {
+    let tune = request.tune_cents.unwrap_or(0);
+    if request.ratio_q != RATIO_ONE || tune != 0 {
         let baked = bake_edits(&asset);
         let channels = asset.channels as usize;
         let onsets = if request.keep_onsets {
@@ -200,9 +221,25 @@ pub(crate) fn build_derived(
             sample_rate: asset.sample_rate,
         };
         let ratio = request.ratio_q as f64 / RATIO_ONE as f64;
-        let stretched = stretch_offline(&input, ratio, &onsets, newer_request_waiting)?;
-        asset = SampleAsset::new(asset.channels, asset.sample_rate, stretched.samples);
-        map = Some(stretched.map);
+        // Stretch by ratio * pitch, then resample back to the length the ratio alone gives:
+        // the pitch moves, the length does not. Past `RATIO_RANGE` the stretch is clamped and
+        // so is the pitch (the length stays right).
+        let pitch = (f64::from(tune) / 1200.0).exp2();
+        let stretched = stretch_offline(&input, ratio * pitch, &onsets, newer_request_waiting)?;
+        let target =
+            (input.interleaved.len() / channels.max(1)) as f64 * stretch::bounded_ratio(ratio);
+        let (samples, stretch_map) = if tune == 0 || newer_request_waiting() {
+            (stretched.samples, stretched.map)
+        } else {
+            retuned(
+                stretched,
+                channels,
+                asset.sample_rate,
+                target.round() as usize,
+            )
+        };
+        asset = SampleAsset::new(asset.channels, asset.sample_rate, samples);
+        map = Some(stretch_map);
     } else if !asset.edits_are_identity() || request.slicer_mode {
         // The installed asset reads raw: the audio thread's interpolators then take the
         // contiguous fast path instead of applying the edits per sample. A mirror is made of

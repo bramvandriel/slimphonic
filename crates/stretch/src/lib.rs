@@ -776,6 +776,19 @@ impl TimeMap {
         &self.knots
     }
 
+    /// The same map for an output resampled to `n_out` frames: the output side scales, so
+    /// every fraction maps to the same fraction.
+    pub fn scaled_to(&self, n_out: usize) -> Self {
+        let last = self.knots.last().map_or(0.0, |k| k.1);
+        if last <= 0.0 || n_out == 0 {
+            return self.clone();
+        }
+        let scale = n_out as f64 / last;
+        let mut knots: Vec<_> = self.knots.iter().map(|&(i, o)| (i, o * scale)).collect();
+        knots.last_mut().unwrap().1 = n_out as f64;
+        Self { knots }
+    }
+
     fn interpolate(&self, x: f64, from: usize, to: usize) -> f64 {
         let k = &self.knots;
         let last = k.len() - 1;

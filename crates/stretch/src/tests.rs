@@ -815,3 +815,18 @@ fn the_time_only_stretcher_is_unchanged() {
     assert_eq!(buffer, 6_042_628_004_775_103_869);
     assert_eq!(streamed, 7_201_445_580_078_866_888);
 }
+
+#[test]
+fn a_map_scaled_to_a_new_output_length_maps_each_fraction_to_the_same_fraction() {
+    let map = TimeMap {
+        knots: vec![(0.0, 0.0), (100.0, 150.0), (200.0, 300.0)],
+    };
+    let scaled = map.scaled_to(200);
+    assert_eq!(scaled.knots().last(), Some(&(200.0, 200.0)));
+    for p in [0.0, 0.2, 0.5, 0.75, 1.0] {
+        assert!(
+            (scaled.map_fraction(p) - map.map_fraction(p)).abs() < 1e-12,
+            "{p}"
+        );
+    }
+}

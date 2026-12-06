@@ -30,6 +30,7 @@ fn request_for(audio: &AudioState, cutoff_hz: f32) -> DeriveRequest {
         cutoff_hz: Some(cutoff_hz),
         ratio_q: RATIO_ONE,
         keep_onsets: false,
+        tune_cents: None,
         slicer_mode: false,
     }
 }

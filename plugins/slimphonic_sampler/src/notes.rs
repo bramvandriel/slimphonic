@@ -199,14 +199,26 @@ impl AudioState {
         self.tuned_ratio(params, key, params.keyboard_tracking.get() >= 0.5)
     }
 
-    /// The sample's own pitch, plus Step and Fine, plus `key` from Root when `tracking`.
+    /// The sample's own pitch, plus Step and Fine, plus `key` from Root when `tracking`. An
+    /// installed build that carries the tune (`DeriveRequest::tune_cents`) already sounds it,
+    /// so it never counts twice; a note struck while a rebuild is in flight plays the
+    /// installed build's tune.
     fn tuned_ratio(&self, params: &Params, key: i32, tracking: bool) -> f32 {
+        let baked = self
+            .derived
+            .as_ref()
+            .is_some_and(|d| d.request.tune_cents.is_some());
+        let (coarse, fine) = if baked {
+            (0.0, 0.0)
+        } else {
+            (params.coarse_tune.get().round(), params.fine_tune.get())
+        };
         let tuning_ratio = resampling::playback_ratio(
             key,
             params.root_key.get().round() as i32,
             tracking,
-            params.coarse_tune.get().round(),
-            params.fine_tune.get(),
+            coarse,
+            fine,
         );
         let sample_rate_ratio = self.asset.sample_rate as f32 / self.sample_rate as f32;
         tuning_ratio * sample_rate_ratio

@@ -17,7 +17,7 @@ use {crate::derive::INSTALLED_BUILDS, std::sync::atomic::Ordering};
 impl AudioState {
     /// What `process` renders with now: the edit toggles, the band-limit
     /// cutoff, the stretch ratio, whether it keeps onsets and whether it carries the mirror.
-    pub(crate) fn current_key(&self) -> (EditToggles, Option<f32>, u32, bool, bool) {
+    pub(crate) fn current_key(&self) -> (EditToggles, Option<f32>, u32, bool, bool, Option<i32>) {
         match &self.derived {
             Some(d) => (
                 d.request.toggles,
@@ -25,6 +25,7 @@ impl AudioState {
                 d.request.ratio_q,
                 d.request.keep_onsets,
                 d.mirrored(),
+                d.request.tune_cents,
             ),
             None => (
                 EditToggles::of(&self.asset.edits),
@@ -32,6 +33,7 @@ impl AudioState {
                 RATIO_ONE,
                 false,
                 false,
+                None,
             ),
         }
     }
@@ -228,12 +230,16 @@ impl Shared {
             None
         };
         let ratio_q = audio.wanted_ratio_q(&self.params);
+        let tune_cents = (audio.song_tempo.is_some() && self.params.stretch.get() >= 0.5)
+            .then(|| self.params.tune_cents());
+        let stretching = ratio_q != RATIO_ONE || tune_cents.is_some_and(|c| c != 0);
         let want = DeriveRequest {
             generation: audio.asset_generation,
             toggles: self.params.edit_toggles(),
             cutoff_hz: needed_cutoff.or(have_cutoff),
             ratio_q,
-            keep_onsets: ratio_q != RATIO_ONE && self.params.keep_onsets.get() >= 0.5,
+            keep_onsets: stretching && self.params.keep_onsets.get() >= 0.5,
+            tune_cents,
             slicer_mode: self.params.slicer_mode(),
         };
         let wanted = (
@@ -242,6 +248,7 @@ impl Shared {
             want.ratio_q,
             want.keep_onsets,
             want.slicer_mode,
+            want.tune_cents,
         );
         if wanted == have {
             // Already rendering it; a build still in flight is now stale.

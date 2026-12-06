@@ -133,6 +133,7 @@ impl Shared {
             cutoff_hz: None,
             ratio_q: RATIO_ONE,
             keep_onsets: false,
+            tune_cents: None,
             slicer_mode: true,
         };
         // Unstretched, so never abandoned.

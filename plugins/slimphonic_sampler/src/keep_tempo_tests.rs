@@ -144,6 +144,36 @@ fn with_keys_keep_tempo_a_fifth_up_lasts_as_long_as_the_root() {
 }
 
 #[test]
+fn with_keys_keep_tempo_a_step_up_lasts_as_long_as_the_root_and_is_tuned_once() {
+    let _s = serial();
+    let pcm = tone_after_silence_pcm(48_000, 12_000);
+    let played = |extra: &[(u32, f64)]| {
+        let plugin = sampler(&pcm, true, extra);
+        // The tune is baked into the build; wait for it before the note.
+        for _ in 0..5_000 {
+            if extra.is_empty() || audio(&plugin).current_key().5.is_some() {
+                break;
+            }
+            block(&plugin, &[]);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        play_out(&plugin, 60, 200_000)
+    };
+    let (root, up) = (played(&[]), played(&[(PARAM_COARSE_TUNE, 7.0)]));
+    let (root_edges, up_edges) = (half_level_edges(&root), half_level_edges(&up));
+    assert!(
+        root_edges.1.abs_diff(up_edges.1) <= INTERVAL
+            && root_edges.0.abs_diff(up_edges.0) <= INTERVAL,
+        "root {root_edges:?}, up {up_edges:?}"
+    );
+    let hz = frequency(&up, up_edges.0 + 4_000, up_edges.0 + 14_000);
+    assert!(
+        (hz - 440.0 * 2f32.powf(7.0 / 12.0)).abs() < 4.0,
+        "{hz} Hz, once not twice"
+    );
+}
+
+#[test]
 fn the_pitch_of_a_shifted_key_is_its_key() {
     let _s = serial();
     let plugin = sampler(&sine_pcm(48_000, 440.0), true, &[(PARAM_ROOT_KEY, 69.0)]);
