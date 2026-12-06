@@ -284,11 +284,8 @@ fn the_loudness_columns_spread_over_the_pane_the_reference_is_headed_ref_and_the
     let song = rect("Song");
     let reference = rect("Ref");
     assert_eq!(reference, rects("Ref")[0], "one heading reads Ref");
-    // The label "Short-term" is the left one, the heading the right one.
-    let heading = rects("Short-term")
-        .into_iter()
-        .max_by(|a, b| a.left().total_cmp(&b.left()))
-        .unwrap();
+    // The meters have no heading: "Short-term" is drawn once, as a row label.
+    assert_eq!(rects("Short-term").len(), 1);
     let label = rect("Momentary");
     let values = |c: &egui::Rect| {
         texts
@@ -324,7 +321,6 @@ fn the_loudness_columns_spread_over_the_pane_the_reference_is_headed_ref_and_the
         "{centre} in {gap:?}"
     );
     assert!(legend_name.right() < gap.1, "the name never pushes Reset");
-    assert!(reference.right() < heading.left());
     // The Reset pill sits under the bars and ends the column at the pane's inner right edge.
     let smallest_around = |at: egui::Pos2| {
         *fills
@@ -348,7 +344,10 @@ fn the_loudness_columns_spread_over_the_pane_the_reference_is_headed_ref_and_the
     assert_eq!(bars.len(), 2, "{fills:?}");
     let bars_centre =
         (bars[0].left().min(bars[1].left()) + bars[0].right().max(bars[1].right())) / 2.0;
-    assert!((heading.center().x - bars_centre).abs() < 1.0);
-    assert!((heading.center().y - song.center().y).abs() < 1.0);
+    assert!(reference.right() < bars[0].left().min(bars[1].left()));
+    assert!(
+        (pill.center().x - bars_centre).abs() < 1.0,
+        "the bars are centred over Reset"
+    );
     assert!(pane.right() - pill.right() < crate::ui::widgets::pane_horizontal_margins());
 }

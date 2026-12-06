@@ -1,5 +1,5 @@
 //! The Loudness and dynamics pane, four columns spread over the pane's inner width with even
-//! gaps: the labels, the song's numbers, the reference's numbers, and the "Short-term" meters
+//! gaps: the labels, the song's numbers, the reference's numbers, and the meters
 //! (two vertical bars, -36 to 0 LUFS, moving with the short-term value, the integrated value
 //! as a tick) with the Reset pill under them. The line that says how much louder or quieter
 //! the reference is sits under the numbers.
@@ -13,7 +13,8 @@ use crate::ui::widgets::{button_pill, level_bar, text_width_in_font, BarColour};
 const ROW_HEIGHT: f32 = 16.0;
 /// The widest a value is written, for the value columns' width.
 const WIDEST_VALUE: &str = "-100.0 LUFS";
-const METERS_HEADING: &str = "Short-term";
+/// The text over the bars; empty for now, the slot keeps the numbers' header line aligned.
+const METERS_HEADING: &str = "";
 const BAR_WIDTH: f32 = 16.0;
 const BAR_RANGE_LUFS: (f32, f32) = (-36.0, 0.0);
 const PILL_WIDTH: f32 = 72.0;
@@ -177,7 +178,7 @@ fn draw_numbers(ui: &mut egui::Ui, view: &MeterBridgeView, columns: &Columns, wi
     }
 }
 
-/// "Short-term", centred over the bars on the numbers' header line.
+/// `METERS_HEADING`, centred over the bars on the numbers' header line.
 fn draw_meters_heading(ui: &mut egui::Ui, width: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), egui::Sense::hover());
     ui.painter_at(rect).text(
