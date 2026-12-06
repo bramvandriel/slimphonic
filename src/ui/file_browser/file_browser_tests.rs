@@ -95,9 +95,9 @@ fn the_filter_box_has_equal_padding_above_and_below() {
         egui::CentralPanel::default().show_inside(ui, |ui| {
             let (_, strip) = browser_heading_and_tabs(ui, 0);
             let mut text = String::new();
-            let (filter, sep) = browser_filter_box(ui, &mut text);
+            let filter = browser_filter_box(ui, &mut text).response;
             above = filter.rect.top() - strip.responses[0].rect.bottom();
-            below = sep.rect.center().y - filter.rect.bottom();
+            below = ui.cursor().top() - filter.rect.bottom();
         });
     });
     assert!((above - below).abs() <= 0.5, "above {above}, below {below}");

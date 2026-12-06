@@ -5,7 +5,7 @@ use super::*;
 use crate::app_effect_move::effect_role_of;
 use crate::plugin_prefs::PluginPrefs;
 use crate::ui::file_browser::{draw_plugin_type_menu, forget_type_menu_selection};
-use crate::ui::widgets::{flat_field, picker_popup_with};
+use crate::ui::widgets::{filter_field, picker_popup_with};
 
 /// What the pane's row needs of the installed plugins: the ones the Add menu lists, the user's
 /// kinds and groups, the Browser plugin being dragged over the pane (an effect or MIDI effect)
@@ -137,13 +137,7 @@ pub(super) fn draw_add_button(
             let mut query = ui
                 .data(|d| d.get_temp::<String>(query_id))
                 .unwrap_or_default();
-            let field = flat_field(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut query)
-                        .hint_text("Search…")
-                        .desired_width(f32::INFINITY),
-                )
-            });
+            let field = filter_field(ui, &mut query, "Search…", f32::INFINITY).response;
             if ui.data_mut(|d| d.remove_temp::<bool>(focus_id)).is_some() {
                 field.request_focus();
             }

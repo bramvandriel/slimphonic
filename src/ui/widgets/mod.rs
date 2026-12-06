@@ -40,6 +40,9 @@ mod dynamics;
 mod edit_tool;
 mod envelope_edit;
 mod file_drop;
+mod filter_field;
+#[cfg(test)]
+mod filter_field_tests;
 mod form_row;
 #[cfg(test)]
 mod glow_tests;
@@ -91,6 +94,7 @@ pub(crate) use dynamics::*;
 pub(crate) use edit_tool::*;
 pub(crate) use envelope_edit::*;
 pub(crate) use file_drop::*;
+pub(crate) use filter_field::{filter_field, FilterFieldResponse};
 pub(crate) use form_row::*;
 pub(crate) use icon_label::*;
 pub(crate) use knob::*;

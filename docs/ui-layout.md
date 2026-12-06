@@ -100,7 +100,7 @@ conversation, not ad hoc descriptions like "the left panel":
   being left alone; an icon-only broom pill
   right-aligned on its heading cleans up unused WAVs when the project has a folder; a `Sort` pill sits at its far right, and the Clips tab's
   `Project MIDI` heading carries one too),
-  then a `Libraries` heading over the filter box and the libraries; the tab ends in a bottom row with
+  then, under one separator, a `Libraries` heading over the libraries (the Filter box of every tab is `widgets::filter_field`: no separator under it; with text it shows a dim X at its right edge inside the field, and a click on it or Escape in the focused field empties it; the Manage plugins filter and the Add menu's search are the same widget); the tab ends in a bottom row with
   Manage libraries at the left and `Gain` plus the `Preview gain` knob at the right edge (-24..0 dB,
   default -6, double-click resets, saved as `preview_gain_db` in `settings.json`, never the song: a
   Browser audition goes straight to the output, past the Master effects). `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test

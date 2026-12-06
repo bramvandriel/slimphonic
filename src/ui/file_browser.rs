@@ -140,24 +140,19 @@ fn browser_heading_and_tabs(
     .inner
 }
 
-/// Gap from the strip to the Filter box and from the box to the separator line under it
-/// (item spacing plus the half separator), the box itself drawing 2 pt inside its allocation:
-/// measured 8 pt visible on both sides.
+/// Gap from the strip to the Filter box and from the box to what follows it, the box itself
+/// drawing 2 pt inside its allocation.
 const FILTER_BOX_PADDING: f32 = 6.0;
 
-/// The Filter box with `FILTER_BOX_PADDING` above it (under the tab strip) and the same below,
-/// up to the separator line that closes it. Returns the box and the separator.
-fn browser_filter_box(ui: &mut egui::Ui, text: &mut String) -> (egui::Response, egui::Response) {
+/// The Filter box with `FILTER_BOX_PADDING` above it (under the tab strip) and the same below.
+fn browser_filter_box(
+    ui: &mut egui::Ui,
+    text: &mut String,
+) -> crate::ui::widgets::FilterFieldResponse {
     ui.add_space(FILTER_BOX_PADDING - ui.spacing().item_spacing.y);
-    let filter = crate::ui::widgets::flat_field(ui, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(text)
-                .hint_text("Filter…")
-                .desired_width(f32::INFINITY),
-        )
-    });
-    let separator = ui.separator();
-    (filter, separator)
+    let filter = crate::ui::widgets::filter_field(ui, text, "Filter…", f32::INFINITY);
+    ui.add_space(FILTER_BOX_PADDING - ui.spacing().item_spacing.y);
+    filter
 }
 
 /// The Browser's tab labels, left to right (the order of the tabs array in `draw_file_browser`).
@@ -349,11 +344,13 @@ impl SlimphonicApp {
                     self.draw_project_samples(ui);
                 }
                 if self.left_tab == LeftTab::Samples {
+                    ui.separator();
                     ui.strong("Libraries");
                 }
                 let active_filter = self.browser_filters.get_mut(self.left_tab);
                 let filter_was_empty = active_filter.is_empty();
-                let (filter_response, _) = browser_filter_box(ui, active_filter);
+                let filter = browser_filter_box(ui, active_filter);
+                let filter_response = filter.response;
                 if tab_just_switched {
                     filter_response.request_focus();
                 }
@@ -365,8 +362,11 @@ impl SlimphonicApp {
                     )
                 });
                 if self.left_tab == LeftTab::Samples {
-                    self.browser_filters
-                        .settle_samples(ui.ctx(), now, enter || step);
+                    self.browser_filters.settle_samples(
+                        ui.ctx(),
+                        now,
+                        enter || step || filter.cleared,
+                    );
                 }
                 // A leading Space in an empty filter box is dropped and falls
                 // through to the global Play/Stop; only the very first keystroke.

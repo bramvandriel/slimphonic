@@ -69,6 +69,43 @@ fn an_empty_project_shows_its_heading_and_line_above_the_filter_within_the_min_w
     });
 }
 
+/// Heights of the wide horizontal rules one frame of the Browser draws.
+fn drawn_rules(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<f32> {
+    let output = crate::headless_frame::run_frame(ctx, egui::RawInput::default(), |ui| {
+        app.draw_file_browser(ui)
+    });
+    let mut ys = Vec::new();
+    for clipped in &output.shapes {
+        crate::ui::panel_probe::walk(&clipped.shape, &mut |shape| {
+            if let egui::Shape::LineSegment { points, .. } = shape {
+                if points[0].y == points[1].y && (points[1].x - points[0].x).abs() > 100.0 {
+                    ys.push(points[0].y);
+                }
+            }
+        });
+    }
+    ys
+}
+
+#[test]
+fn the_samples_tab_has_one_rule_above_libraries_and_none_under_the_filter_box() {
+    let ctx = crate::fonts::context();
+    let (mut app, paths) = app_with_two_samples("one_rule_above_libraries");
+    let drawn = drawn_texts(&mut app, &ctx);
+    let (libraries, filter) = (find(&drawn, "Libraries"), find(&drawn, "Filter…"));
+    let rules = drawn_rules(&mut app, &ctx);
+    assert!(rules.iter().any(|&y| y < libraries.top()), "{rules:?}");
+    assert!(
+        !rules
+            .iter()
+            .any(|&y| y > libraries.bottom() && y < filter.bottom() + 40.0),
+        "{rules:?}"
+    );
+    paths.iter().for_each(|p| {
+        let _ = std::fs::remove_file(p);
+    });
+}
+
 #[test]
 fn project_rows_are_drawn_above_the_filter_box() {
     let ctx = crate::fonts::context();

@@ -521,13 +521,7 @@ impl SlimphonicApp {
                         let field = ui.available_width()
                             - super::widgets::pill_width(ui, star)
                             - ui.spacing().item_spacing.x;
-                        super::widgets::flat_field(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut manager.filter)
-                                    .hint_text("Filter…")
-                                    .desired_width(field),
-                            )
-                        });
+                        super::widgets::filter_field(ui, &mut manager.filter, "Filter…", field);
                         if super::widgets::pill_toggle(ui, star, manager.picks_only)
                             .on_hover_text("Editor's picks only")
                             .clicked()
