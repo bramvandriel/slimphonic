@@ -458,7 +458,7 @@ const of its own (`button_audit.rs`, `plugin_panels_take_the_gap_between_panes_f
 
 A panel of pane rows only sets `item_spacing = vec2(PANEL_ROW_GAP, PANEL_ROW_GAP)`; one that
 stacks blocks with parts (the Sampler, the Saturation) sets the vertical spacing to
-`BLOCK_GAP` and adds `PANEL_ROW_GAP - BLOCK_GAP` before a pane row. Not standardised: the
+`BLOCK_GAP` and adds `PANEL_ROW_GAP - BLOCK_GAP` between a block and a pane row. Not standardised: the
 Drum Kit (few panes; its own spacing below its top row), spacing inside a pane
 (`KNOB_SPACING`, `PILL_SPACING`, `PANE_MARGIN`), the preset bar's `BAR_GAP`, the Triadic
 Synth's column gaps, the Parametric EQ, Meter Bridge, Groovebox, Schrittmacher and Luthier
