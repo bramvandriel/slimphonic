@@ -3176,6 +3176,9 @@ fn main() -> eframe::Result<()> {
                 embedded_gui::map_main_window_without_focus();
             }
             fd_waker::set_repaint_context(&cc.egui_ctx);
+            // The DAW has one look. Pinned before any style is set: on "follow the system" a
+            // desktop switch to light would move egui to its other, untouched style.
+            cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
             fonts::apply_text_style_sizes(&cc.egui_ctx);
             cc.egui_ctx.set_visuals(theme::daw_visuals());
             // egui (0.31+) turns these on in debug builds: orange "Unaligned" lines on any
