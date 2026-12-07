@@ -146,11 +146,11 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
 /// the grid): 760 px for the grid and its key column (Bram, 2026-11-14), which the toolbar
 /// fits with its glyph mode pills; 664 px high so the performance pane's rows, foot and
 /// checkbox show without scrolling (a 1366 x 768 screen still holds it with its title bar).
-pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(760.0, 664.0);
+pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(800.0, 664.0);
 
 /// The narrowest the window may be dragged: toolbar row 2 (the tabs, the modes, Grid and Snap,
 /// Ghost notes, Tools) still leaves Performance at the right edge its own place.
-pub(crate) const MIN_WINDOW_WIDTH: f32 = 750.0;
+pub(crate) const MIN_WINDOW_WIDTH: f32 = 787.0;
 
 const KEY_COL_WIDTH: f32 = 44.0;
 const VELOCITY_LANE_HEIGHT: f32 = 64.0;
@@ -652,6 +652,7 @@ fn draw_toolbar(
                 texts::text("piano_roll.tool.edit"),
                 texts::text("piano_roll.tool.paint"),
                 texts::text("piano_roll.tool.cut"),
+                texts::text("piano_roll.tool.listen"),
             ],
         );
         #[cfg(test)]
@@ -1525,7 +1526,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             .flatten(),
         Some(DragState::Resize { .. })
     );
-    let near_resize_edge = if mode == EditTool::Cut {
+    let near_resize_edge = if !mode.edits() || mode == EditTool::Cut {
         false
     } else if response.dragged() && active_kind_is_resize {
         true
@@ -1571,9 +1572,10 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         }
     }
 
-    // Only the primary button starts a move/resize/box-select, and in Cut a cut line (as the
-    // right button does there); a middle-button drag is reserved for panning.
-    let primary_drag = ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
+    // Only the primary button starts a move/resize/box-select (not under Listen), and in Cut a
+    // cut line (as the right button does there); a middle-button drag is reserved for panning.
+    let primary_drag =
+        mode.edits() && ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
     let secondary_cut_drag =
         mode == EditTool::Cut && response.drag_started_by(egui::PointerButton::Secondary);
     if response.drag_started() && (primary_drag || secondary_cut_drag) {
@@ -2165,7 +2167,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 );
             }
         }
-    } else if response.clicked() {
+    } else if response.clicked() && mode.edits() {
         if let Some(pos) = response.interact_pointer_pos() {
             if pos.x >= grid_rect.left() && !swallowed(pos, notes) {
                 let hit = hit_test(pos, notes);

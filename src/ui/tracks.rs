@@ -175,6 +175,7 @@ impl SlimphonicApp {
                     texts::text("tracks.tool_select"),
                     texts::text("tracks.tool_repeat"),
                     texts::text("tracks.tool_cut"),
+                    texts::text("tracks.tool_listen"),
                 ];
                 super::widgets::tool_pills(ui, tool, hovers);
             };
@@ -1223,6 +1224,8 @@ mod tempo_row_tests;
 #[cfg(test)]
 mod cut_tool_tests;
 
+#[cfg(test)]
+mod listen_tool_tests;
 #[cfg(test)]
 mod paint_tool_tests;
 #[cfg(test)]

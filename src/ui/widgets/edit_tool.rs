@@ -1,4 +1,4 @@
-//! The Edit / Paint / Cut tool pills, shared by the piano roll and the Tracks view: the tool,
+//! The Edit / Paint / Cut / Listen tool pills, shared by the piano roll and the Tracks view: the tool,
 //! its glyph, its number key and the pill group. Each owner words its own hover texts.
 
 use super::{pill_painted, pill_width};
@@ -15,18 +15,32 @@ pub(crate) enum EditTool {
     Paint,
     /// A click splits, a drag draws a cut line.
     Cut,
+    /// A press and hold plays from the grid line at or left of the pointer; nothing is edited.
+    Listen,
 }
 
 impl EditTool {
-    /// The pills' order, which is also the number keys' (1, 2, 3).
-    pub(crate) const ALL: [EditTool; 3] = [EditTool::Edit, EditTool::Paint, EditTool::Cut];
+    /// The pills' order, which is also the number keys' (1, 2, 3, 4).
+    pub(crate) const ALL: [EditTool; 4] = [
+        EditTool::Edit,
+        EditTool::Paint,
+        EditTool::Cut,
+        EditTool::Listen,
+    ];
 
-    /// The glyph on the pill (a pen, a brush, a knife); the hover text names the tool.
+    /// Whether a primary press may change the song's material: every tool but Listen.
+    pub(crate) fn edits(self) -> bool {
+        self != EditTool::Listen
+    }
+
+    /// The glyph on the pill (a pen, a brush, a knife, a play mark); the hover text names the
+    /// tool.
     pub(crate) fn icon(self) -> icons::PaintedIcon {
         match self {
             EditTool::Edit => icons::PaintedIcon::Pen,
             EditTool::Paint => icons::PaintedIcon::Brush,
             EditTool::Cut => icons::PaintedIcon::Knife,
+            EditTool::Listen => icons::PaintedIcon::Play,
         }
     }
 
@@ -35,6 +49,7 @@ impl EditTool {
             EditTool::Edit => egui::Key::Num1,
             EditTool::Paint => egui::Key::Num2,
             EditTool::Cut => egui::Key::Num3,
+            EditTool::Listen => egui::Key::Num4,
         }
     }
 
@@ -55,14 +70,14 @@ impl EditTool {
 pub(crate) fn tool_pills(
     ui: &mut egui::Ui,
     tool: &mut EditTool,
-    hovers: [&str; 3],
-) -> [egui::Rect; 3] {
+    hovers: [&str; EditTool::ALL.len()],
+) -> [egui::Rect; EditTool::ALL.len()] {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let height = ui.spacing().interact_size.y;
         let size = egui::vec2(pill_width(ui, icons::KEYBOARD_SLOT), height);
         let accent = crate::theme::palette().daw_accent;
-        let mut rects = [egui::Rect::NOTHING; 3];
+        let mut rects = [egui::Rect::NOTHING; EditTool::ALL.len()];
         for (t, (rect, hover)) in EditTool::ALL.into_iter().zip(rects.iter_mut().zip(hovers)) {
             let pill = pill_painted(
                 ui,

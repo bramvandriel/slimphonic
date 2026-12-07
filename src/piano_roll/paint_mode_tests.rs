@@ -4,7 +4,8 @@
 use super::edit_ops::tests::note;
 use super::performance_pane::GEOMETRY;
 use super::pointer_and_key_tests::{
-    alt_notch, alt_usable, button, key, press_move_release, two_clicked_notes, value_mods, Harness,
+    alt_notch, alt_usable, button, drag_down_from_upper_note, key, press_move_release,
+    two_clicked_notes, value_mods, Harness,
 };
 use super::*;
 use crate::edit_history::UndoStep;
@@ -98,12 +99,17 @@ fn the_piano_roll_opens_in_edit_and_two_switches_to_paint_and_one_back() {
 }
 
 #[test]
-fn three_switches_to_cut() {
+fn three_switches_to_cut_and_four_to_listen() {
     let mut h = Harness::new();
     let mut clip = MidiClip::new(1, "Keys".to_string());
     h.frame(&mut clip, Vec::new());
-    h.frame(&mut clip, vec![key(egui::Key::Num3)]);
-    assert_eq!(h.mode, EditTool::Cut);
+    for (num, tool) in [
+        (egui::Key::Num3, EditTool::Cut),
+        (egui::Key::Num4, EditTool::Listen),
+    ] {
+        h.frame(&mut clip, vec![key(num)]);
+        assert_eq!(h.mode, tool);
+    }
 }
 
 #[test]
@@ -124,6 +130,7 @@ fn clicking_each_mode_pill_switches_to_its_mode() {
     for (pill, mode) in [
         ("mode_Paint", EditTool::Paint),
         ("mode_Cut", EditTool::Cut),
+        ("mode_Listen", EditTool::Listen),
         ("mode_Edit", EditTool::Edit),
     ] {
         let at = GEOMETRY.get(&h.ctx, pill).center();
@@ -339,7 +346,7 @@ fn each_mode_pill_paints_its_own_glyph_and_no_text() {
         .map(|m| {
             let pill = GEOMETRY.get(&h.ctx, &format!("mode_{m:?}"));
             let points = glyph_points(&h, pill);
-            assert!(points.len() >= 4, "{m:?} paints a glyph: {points:?}");
+            assert!(points.len() >= 3, "{m:?} paints a glyph: {points:?}");
             points
         })
         .collect();
@@ -388,9 +395,10 @@ fn hovering_a_mode_pill_names_the_mode_and_its_key() {
     let mut h = Harness::with(crate::fonts::context(), WINDOW_SIZE);
     let mut clip = MidiClip::new(1, "Pills".to_string());
     h.frame(&mut clip, Vec::new());
-    for (m, name) in EditTool::ALL
-        .into_iter()
-        .zip(["Edit (1)", "Paint (2)", "Cut (3)"])
+    for (m, name) in
+        EditTool::ALL
+            .into_iter()
+            .zip(["Edit (1)", "Paint (2)", "Cut (3)", "Listen (4)"])
     {
         let at = GEOMETRY.get(&h.ctx, &format!("mode_{m:?}")).center();
         h.frame(&mut clip, vec![egui::Event::PointerMoved(at)]);
@@ -416,6 +424,25 @@ fn in_edit_a_drag_on_empty_space_still_box_selects() {
     );
     assert_eq!(clip.notes.len(), 2, "nothing painted");
     assert_eq!(clip.selected_notes.len(), 2, "both notes boxed");
+}
+
+#[test]
+fn in_listen_no_primary_press_selects_moves_or_places_a_note() {
+    let mut h = Harness::new();
+    let mut clip = two_clicked_notes(&mut h);
+    h.mode = EditTool::Listen;
+    let (notes, selected) = (clip.notes.clone(), clip.selected_notes.clone());
+    // A box over both notes, a click on empty space, a drag of a note three rows down.
+    press_move_release(
+        &mut h,
+        &mut clip,
+        egui::pos2(450.0, 180.0),
+        egui::pos2(600.0, 280.0),
+    );
+    click(&mut h, &mut clip, egui::pos2(700.0, 400.0));
+    drag_down_from_upper_note(&mut h, &mut clip);
+    assert_eq!(clip.notes, notes);
+    assert_eq!(clip.selected_notes, selected);
 }
 
 #[test]

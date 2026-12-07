@@ -151,6 +151,14 @@
     "tool_select": "Select, move and trim clips (1)",
     "tool_repeat": "Drag on an empty lane to repeat the picked-up clip (2)",
     "tool_cut": "Click or drag a line to cut clips; right button also removes the shorter part (3)",
+    "tool_listen": "Listen (4): press and hold to hear from here; release to stop",
+    "listen_refused": {
+      "playing": "Listen works while the song is stopped",
+      "recording": "Listen does not work while recording",
+      "armed": "Listen does not work while a track is armed to record",
+      "following": "Listen does not work while following a MIDI clock",
+      "exporting": "Listen does not work while exporting"
+    },
     "add_group": "An empty group; or select tracks and press Ctrl+G",
     "add_reference": "A finished song to compare your mix against: outside the mix",
     "empty_lanes_hint": "Drop instruments, samples or clips here",
@@ -208,7 +216,8 @@
     "tool": {
       "edit": "Edit (1): a drag on empty space selects the notes it boxes",
       "paint": "Paint (2): drag on empty space to lay notes back to back, like the last note you touched.",
-      "cut": "Cut (3): click to split a note; right-click also deletes the shorter part. Drag to cut every note crossed."
+      "cut": "Cut (3): click to split a note; right-click also deletes the shorter part. Drag to cut every note crossed.",
+      "listen": "Listen (4): press and hold to hear from here; release to stop"
     },
     "ghost_notes": "Ghost notes: see other tracks' clips that play alongside. Click or Alt+V: off, on, expanded.",
     "performance_toggle": "Performance: show or hide the pane (the sections play whether it shows or not)",

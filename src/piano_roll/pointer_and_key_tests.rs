@@ -613,7 +613,7 @@ pub(super) fn two_clicked_notes(h: &mut Harness) -> MidiClip {
 }
 
 /// Grabs the note at (540, 200) and drags it three rows down.
-fn drag_down_from_upper_note(h: &mut Harness, clip: &mut MidiClip) {
+pub(super) fn drag_down_from_upper_note(h: &mut Harness, clip: &mut MidiClip) {
     let from = egui::pos2(540.0, 200.0);
     h.frame(
         clip,

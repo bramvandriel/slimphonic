@@ -49,6 +49,7 @@ pub(super) fn frame(
     };
     crate::headless_frame::run_frame(ctx, input, |ui| {
         let ctx = &ui.ctx().clone();
+        app.update_listening(ctx);
         app.update_eraser(ctx);
         app.draw_central_panel(ui);
     })

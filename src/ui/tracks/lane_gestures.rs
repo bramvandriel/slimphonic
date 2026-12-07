@@ -416,6 +416,34 @@ pub(super) fn lane_add_probe_id(track_id: u64) -> egui::Id {
     egui::Id::new(("lane_add_probe", track_id))
 }
 
+/// The Listen tool's press on a lane: while the primary button is down on it, reports the
+/// grid line at or left of where it went down (`TracksPaneActions::listen_press`) and draws
+/// the shared cut line there.
+pub(super) fn lane_listen(
+    ui: &egui::Ui,
+    lane_rect: egui::Rect,
+    lane_response: &egui::Response,
+    row: &mut RowCtx<'_>,
+) {
+    let (down, press) = ui.input(|i| (i.pointer.primary_down(), i.pointer.press_origin()));
+    let Some(press) = press.filter(|_| down && lane_response.is_pointer_button_down_on()) else {
+        return;
+    };
+    let beat = crate::span_edit::snap_floor(
+        row.view.x_to_beat(lane_rect, press.x).max(0.0),
+        row.snap_grid(),
+        row.effective_snap,
+    );
+    row.actions.listen_press = Some(beat);
+    let x = row.view.beat_to_x(lane_rect, beat);
+    crate::ui::CutLine::paint(
+        &ui.painter_at(lane_rect),
+        x,
+        lane_rect.top(),
+        lane_rect.bottom(),
+    );
+}
+
 /// Double-click, click, the rename click and right-click on the lane.
 pub(super) fn lane_clicks(
     ui: &mut egui::Ui,
@@ -433,7 +461,11 @@ pub(super) fn lane_clicks(
     // below are the same for every kind.
     let lane_kind = track.lane_clip_kind();
     let can_place_here = can_place_new_clip(track, row);
-    let click = automation_click.unwrap_or_else(|| {
+    let edits = row.tool.edits();
+    let click = automation_click.filter(|_| edits).unwrap_or_else(|| {
+        if !edits {
+            return ListClick::None;
+        }
         lane_click(
             ui,
             ("tracks_lane", track.id),
@@ -516,7 +548,7 @@ pub(super) fn lane_clicks(
     // just above this placement. A double-click opens the editor, so only
     // the Shift+click form applies here (F2, Ctrl+R and the menu always
     // rename).
-    if rename_shift_click(ui, lane_response) {
+    if edits && rename_shift_click(ui, lane_response) {
         let hit = lane_response.interact_pointer_pos().and_then(|pos| {
             row.libs
                 .hit(track, lane_kind, row.view.x_to_beat(lane_rect, pos.x))
@@ -928,6 +960,12 @@ pub(super) fn automation_lane(
     );
     let mut click = ListClick::None;
     for action in actions {
+        // Under Listen only the secondary button's actions stand.
+        if !row.tool.edits()
+            && !matches!(action, LaneAction::Erase(_) | LaneAction::PointMenuOpened)
+        {
+            continue;
+        }
         match action {
             LaneAction::Click { click: c, .. } => click = c,
             LaneAction::OpenEditor { clip_id } => {

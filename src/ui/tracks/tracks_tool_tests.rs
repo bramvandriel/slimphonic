@@ -1,4 +1,4 @@
-//! The Tracks header's Edit / Paint / Cut pills and their number keys.
+//! The Tracks header's Edit / Paint / Cut / Listen pills and their number keys.
 
 use super::central_panel_smoke_tests::{click_with, layout_at};
 use crate::ui::widgets::EditTool;
@@ -55,7 +55,7 @@ fn press(
 }
 
 #[test]
-fn keys_123_switch_tracks_tool_not_while_typing() {
+fn keys_1234_switch_tracks_tool_not_while_typing() {
     let (mut app, ctx) = app_and_ctx();
     let none = egui::Modifiers::NONE;
     assert_eq!(app.tracks_view.tool, EditTool::Edit);
@@ -63,6 +63,9 @@ fn keys_123_switch_tracks_tool_not_while_typing() {
     assert_eq!(app.tracks_view.tool, EditTool::Paint);
     press(&mut app, &ctx, egui::Key::Num3, none, false);
     assert_eq!(app.tracks_view.tool, EditTool::Cut);
+    press(&mut app, &ctx, egui::Key::Num4, none, false);
+    assert_eq!(app.tracks_view.tool, EditTool::Listen);
+    press(&mut app, &ctx, egui::Key::Num3, none, false);
     press(&mut app, &ctx, egui::Key::Num1, none, true);
     assert_eq!(app.tracks_view.tool, EditTool::Cut, "typing keeps the tool");
     press(&mut app, &ctx, egui::Key::Num1, none, false);

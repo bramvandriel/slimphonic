@@ -133,7 +133,7 @@ fn the_toolbar_takes_the_space_it_took_before_the_tabs_had_a_foot() {
         "{rule:?}"
     );
     let grid = GEOMETRY.get(&h.ctx, "note_grid");
-    assert_eq!((grid.left(), grid.right()), (52.0, 752.0));
+    assert_eq!((grid.left(), grid.right()), (52.0, 792.0));
 }
 
 #[test]

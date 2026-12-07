@@ -513,6 +513,7 @@ fn the_window_cannot_be_narrower_than_the_second_row_needs_and_every_item_then_f
         "mode_Edit",
         "mode_Paint",
         "mode_Cut",
+        "mode_Listen",
         "grid_snap",
         "ghost_notes",
         "tools",
@@ -528,7 +529,7 @@ fn the_window_cannot_be_narrower_than_the_second_row_needs_and_every_item_then_f
     };
     let wide = 2000.0;
     let (row, spacing) = row_at(wide);
-    let (tabs, tools, performance) = (row[1].right() - row[0].left(), row[7], row[8]);
+    let (tabs, tools, performance) = (row[1].right() - row[0].left(), row[8], row[9]);
     // Where the left group's last item (Tools) meets Performance, a spacing apart.
     let needed = tools.right() + spacing + performance.width() + (wide - performance.right());
     // Before the tabs the row held undo/redo after Ghost notes instead.
@@ -543,10 +544,10 @@ fn the_window_cannot_be_narrower_than_the_second_row_needs_and_every_item_then_f
     for pair in row.windows(2) {
         assert!(pair[0].right() <= pair[1].left() + 1.0, "{pair:?}");
     }
-    assert!(row[8].right() <= MIN_WINDOW_WIDTH && row[0].left() >= 0.0);
+    assert!(row[9].right() <= MIN_WINDOW_WIDTH && row[0].left() >= 0.0);
     let (narrower, _) = row_at(MIN_WINDOW_WIDTH - 20.0);
     assert!(
-        narrower[7].right() > narrower[8].left() + 0.5,
+        narrower[8].right() > narrower[9].left() + 0.5,
         "the two overlap well below the minimum"
     );
 }

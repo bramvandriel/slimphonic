@@ -353,6 +353,10 @@ pub(super) fn draw_track_lane(
         let (lane_rect, lane_response) =
             ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
         // Nothing is painted: the row's own background shows across it.
+        if !row.tool.edits() {
+            super::lane_gestures::lane_listen(ui, lane_rect, &lane_response, row);
+            return lane_rect;
+        }
         if lane_response.clicked() {
             selection_click(ui, i, row);
         }
@@ -371,21 +375,29 @@ pub(super) fn draw_track_lane(
     if track.is_frozen() {
         // The one gate for every gesture on a frozen lane: nothing is
         // grabbed, trimmed, erased or opened; the Status bar says why.
-        if lane_response.clicked() {
+        let edits = row.tool.edits();
+        if edits && lane_response.clicked() {
             selection_click(ui, i, row);
         }
-        if lane_response.clicked()
-            || lane_response.double_clicked()
+        if (edits
+            && (lane_response.clicked()
+                || lane_response.double_clicked()
+                || lane_response.drag_started_by(egui::PointerButton::Primary)))
             || lane_response.secondary_clicked()
-            || lane_response.drag_started_by(egui::PointerButton::Primary)
         {
             row.actions.frozen_refused = Some(i);
         }
         draw_lane_contents(ui, i, track, lane_rect, None, row);
+        super::lane_gestures::lane_listen(ui, lane_rect, &lane_response, row);
         return lane_rect;
     }
     let ids = LaneIds::new(&lane_response);
-    lane_hover_cursor(ui, track, lane_rect, &lane_response, &ids, row);
+    // Under Listen only the secondary button acts: the primary gestures below are skipped, a
+    // press is reported instead (`lane_listen`).
+    let edits = row.tool.edits();
+    if edits {
+        lane_hover_cursor(ui, track, lane_rect, &lane_response, &ids, row);
+    }
     let automation_click = (track.lane_clip_kind() == ClipKind::Automation)
         .then(|| automation_lane(ui, i, track, lane_rect, &lane_response, row));
     lane_clicks(
@@ -398,14 +410,20 @@ pub(super) fn draw_track_lane(
         row,
     );
     lane_eraser(i, track, lane_rect, row);
-    lane_drag_start(ui, i, track, lane_rect, &lane_response, &ids, row);
-    lane_drag_continue(ui, i, track, lane_rect, &lane_response, &ids, row);
+    if edits {
+        lane_drag_start(ui, i, track, lane_rect, &lane_response, &ids, row);
+        lane_drag_continue(ui, i, track, lane_rect, &lane_response, &ids, row);
+    }
     let gain_active = ui
         .memory(|m| m.data.get_temp::<Option<u64>>(ids.gain_drag))
         .flatten()
         .filter(|_| lane_response.dragged_by(egui::PointerButton::Primary));
     draw_lane_contents(ui, i, track, lane_rect, gain_active, row);
-    super::lane_gestures::lane_add_button(ui, i, track, lane_rect, row);
+    if edits {
+        super::lane_gestures::lane_add_button(ui, i, track, lane_rect, row);
+    } else {
+        super::lane_gestures::lane_listen(ui, lane_rect, &lane_response, row);
+    }
     lane_rect
 }
 

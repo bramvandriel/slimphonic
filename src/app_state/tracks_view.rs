@@ -26,8 +26,10 @@ pub(crate) struct TracksView {
     pub(crate) follow_animation: Option<app_follow::FollowAnimation>,
     /// The clips the edge trim in progress moves (`SlimphonicApp::trim_clips`).
     pub(crate) clip_trim: Option<crate::app_clips::ClipTrimPlan>,
-    /// The active tool of the Tracks header's pills (keys 1 / 2 / 3). Not saved.
+    /// The active tool of the Tracks header's pills (keys 1 / 2 / 3 / 4). Not saved.
     pub(crate) tool: crate::ui::widgets::EditTool,
+    /// The Listen press in progress and what it puts back (`app_listen.rs`). Not saved.
+    pub(crate) listening: Option<crate::app_listen::Listening>,
     /// The lanes' left edge as of the last drawn frame, where the header's pills start.
     pub(crate) lanes_left: Option<f32>,
     /// The A/B switch: the Reference heard instead of the song. Not saved, no undo step.
@@ -48,6 +50,7 @@ impl TracksView {
             follow_animation: None,
             clip_trim: None,
             tool: Default::default(),
+            listening: None,
             lanes_left: None,
             ab: Default::default(),
         }

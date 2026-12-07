@@ -40,6 +40,9 @@ mod app_keys;
 mod app_link_sync;
 #[cfg(test)]
 mod app_link_sync_tests;
+mod app_listen;
+#[cfg(test)]
+mod app_listen_tests;
 mod app_log;
 mod app_meter_bridge;
 #[cfg(test)]
@@ -2243,6 +2246,7 @@ impl eframe::App for SlimphonicApp {
         self.start_quarantine_recheck(ctx);
         self.poll_web_catalog();
         self.poll_priority_raise();
+        self.update_listening(ctx);
         self.update_recording();
         self.update_midi_recording();
         self.update_links();

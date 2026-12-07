@@ -1062,8 +1062,15 @@ impl SlimphonicApp {
     /// it again once the last take stops (or none started after all).
     pub(crate) fn raise_recording_if_takes_start(&self, playing: bool) {
         let Some(audio) = &self.audio else { return };
-        let starts = self
-            .tracks
+        if self.take_would_start(playing) {
+            audio.set_take_flags(true, self.takes.midi_take_running());
+        }
+    }
+
+    /// Whether an armed track with a live input would start a take with the transport
+    /// `playing`.
+    pub(crate) fn take_would_start(&self, playing: bool) -> bool {
+        self.tracks
             .iter()
             .filter(|t| t.kind != TrackKind::Bus)
             .any(|track| {
@@ -1073,10 +1080,7 @@ impl SlimphonicApp {
                     .is_some_and(|b| wants_take(b.arm, playing, self.recording))
                     && track.track.input_capture().is_some()
                     && !self.takes.takes_held_off.contains(&track.id)
-            });
-        if starts {
-            audio.set_take_flags(true, self.takes.midi_take_running());
-        }
+            })
     }
 
     /// The top bar's Record button. Pressed while playing it is a

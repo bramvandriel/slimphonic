@@ -140,6 +140,15 @@ impl SnapGrid {
         grid.max(bar_line) - self.offset
     }
 
+    /// The last grid or bar line at or before `beat`.
+    fn point_at_or_before(self, beat: f32) -> f32 {
+        if !self.unscaled() {
+            return self.in_quarters().point_at_or_before(beat * self.scale) / self.scale;
+        }
+        let pos = (beat + self.offset) as f64;
+        lines_around(pos, self.step() as f64, self.bar()).0 as f32 - self.offset
+    }
+
     /// The first snap point strictly after `beat` (more than
     /// `MIN_UNSNAPPED_SPAN` later, so float noise on a line isn't "after").
     pub(crate) fn next_point_after(self, beat: f32) -> f32 {
@@ -207,6 +216,15 @@ pub(crate) fn snap(beat: f32, grid: SnapGrid, enabled: bool) -> f32 {
         return beat;
     }
     grid.snap(beat)
+}
+
+/// The grid or bar line at or left of `beat` when `enabled`, else `beat` itself: where a
+/// listen press starts, never ahead of the pointer.
+pub(crate) fn snap_floor(beat: f32, grid: SnapGrid, enabled: bool) -> f32 {
+    if !enabled {
+        return beat;
+    }
+    grid.point_at_or_before(beat)
 }
 
 /// Where a note or clip being *placed* at `beat` lands: like `snap`, but
@@ -440,6 +458,27 @@ mod tests {
     fn plain_grid_snap(beat: f32, division: u32) -> f32 {
         let step = 1.0 / division.max(1) as f32;
         (beat / step).round() * step
+    }
+
+    #[test]
+    fn snap_floor_takes_the_line_at_or_left_of_the_beat_unless_snapping_is_bypassed() {
+        let precision_held = crate::controls::current().snap(true, &egui::Modifiers::SHIFT);
+        for (beat, snapping, want) in [
+            (2.25, true, 2.25),
+            (2.4, true, 2.25),
+            (2.499, true, 2.25),
+            (2.249, true, 2.0),
+            (2.4, false, 2.4),
+            (2.4, precision_held, 2.4),
+        ] {
+            assert_eq!(
+                snap_floor(beat, FOUR, snapping),
+                want,
+                "{beat} snapping {snapping}"
+            );
+        }
+        // A bar line off the grid's steps still counts: 5/8 bars have 2.5-beat lines.
+        assert_eq!(snap_floor(2.6, grid(1, 5, 8), true), 2.5);
     }
 
     #[test]

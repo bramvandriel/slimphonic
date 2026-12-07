@@ -264,14 +264,25 @@ impl SlimphonicApp {
             }
         }
         self.raise_recording_if_takes_start(true);
-        let Some(audio) = &self.audio else { return };
-        audio.set_playing(true);
-        self.playing = true;
+        if !self.start_engine_playing() {
+            return;
+        }
         self.transport_start.play_or_pause();
         // A launch starts on the session's bar already; any other start is aligned to it.
         if !std::mem::take(&mut self.link.own_start) {
             self.send_link_start_align();
         }
+    }
+
+    /// Sets the engine playing from where it is, the part of every start that has nothing to
+    /// do with takes, the start position or Link. False without an engine.
+    pub(crate) fn start_engine_playing(&mut self) -> bool {
+        let Some(audio) = &self.audio else {
+            return false;
+        };
+        audio.set_playing(true);
+        self.playing = true;
+        true
     }
 
     /// Pushes the song end and the loop range to the engine; once a frame.
@@ -311,6 +322,13 @@ impl SlimphonicApp {
     /// the playhead to the start position, a second one (already there)
     /// takes both to the song start (`TransportStart::stop`).
     pub(crate) fn stop_all(&mut self) {
+        let at = self.transport_start.stop();
+        self.stop_all_at(at);
+    }
+
+    /// `stop_all` with the playhead landing on `beat` and the start position left alone: the
+    /// Listen tool puts the playhead back where it was.
+    pub(crate) fn stop_all_at(&mut self, beat: f32) {
         self.stop_clip_preview();
         let clip_played = self.clip_play.is_some();
         self.stop_clip_play();
@@ -318,8 +336,7 @@ impl SlimphonicApp {
             self.stop_clip_play_again();
         }
         self.midi.release_held_notes();
-        let at = self.transport_start.stop();
-        self.stop_transport_at(at);
+        self.stop_transport_at(beat);
         if let Some(audio) = &self.audio {
             audio.panic();
         }
@@ -731,11 +748,18 @@ impl SlimphonicApp {
         if self.smoke.is_some() {
             return None;
         }
-        let exporting = self
-            .export_dialog
+        keep_awake_reason(
+            self.playing,
+            self.takes.take_running(),
+            self.export_running(),
+        )
+    }
+
+    /// Whether an export renders now.
+    pub(crate) fn export_running(&self) -> bool {
+        self.export_dialog
             .as_ref()
-            .is_some_and(|dialog| dialog.is_running());
-        keep_awake_reason(self.playing, self.takes.take_running(), exporting)
+            .is_some_and(|dialog| dialog.is_running())
     }
 
     /// Once a frame: holds the system awake while `keep_awake_reason` says so. The inhibitor's
