@@ -912,6 +912,8 @@ fn order_keys_keeps_what_did_not_move() {
         keys(&[1, 2], &[(1, "000001024"), (2, "0000002048")]),
         [1024, 2048]
     );
+    // A key past ten digits' worth: everything is renumbered.
+    assert_eq!(keys(&[1, 2], &[(1, "9999999990")]), [1024, 2048]);
     // Nothing known: the positional keys.
     assert_eq!(keys(&[5, 6, 7], &[]), [1024, 2048, 3072]);
     // Eleven inserts into one gap run out of room: everything is renumbered.

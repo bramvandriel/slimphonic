@@ -147,11 +147,15 @@ fn effect_chain_data(chain: &EffectChain, paths: &StatePaths) -> Vec<project::Ef
 }
 
 impl SlimphonicApp {
-    /// The `order` keys of this save: what did not move keeps the key the files hold.
-    pub(super) fn order_keys_for_save(&self, old: &HashMap<u64, String>) -> HashMap<u64, String> {
-        let mut keys = HashMap::new();
+    /// The `order` keys of this save, the tracks' and the clips' (a track and a clip may share
+    /// an id): what did not move keeps the key the files hold.
+    pub(super) fn order_keys_for_save(
+        &self,
+        old: &HashMap<u64, String>,
+    ) -> (HashMap<u64, String>, HashMap<u64, String>) {
+        let tracks: Vec<u64> = self.tracks.iter().map(|t| t.id).collect();
+        let mut clips = HashMap::new();
         let lists = [
-            self.tracks.iter().map(|t| t.id).collect(),
             self.midi_library.iter().map(|c| c.id).collect(),
             self.sample_library.iter().map(|c| c.id).collect(),
             self.automation_library
@@ -160,9 +164,9 @@ impl SlimphonicApp {
                 .collect::<Vec<_>>(),
         ];
         for ids in lists {
-            keys.extend(order_keys(&ids, old));
+            clips.extend(order_keys(&ids, old));
         }
-        keys
+        (order_keys(&tracks, old), clips)
     }
 
     /// The `index`th library MIDI clip, the bytes of the `.mid` its manifest names, and what

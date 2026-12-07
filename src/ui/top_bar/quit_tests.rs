@@ -254,6 +254,13 @@ fn a_saved_project_with_changes_saves_and_quits_unasked() {
     crate::settings::with_temp_config_home(|| {
         let dir = folder("saved");
         let mut app = saved_app_with_a_change(&dir.0);
+        let manual = |app: &SlimphonicApp| {
+            let saves = app.list_versions().into_iter();
+            saves
+                .filter(|v| matches!(v.why, crate::app_versions::VersionWhy::Manual))
+                .count()
+        };
+        let before = manual(&app);
         let ctx = egui::Context::default();
         assert!(cancels_close(&frame(&mut app, &ctx, true)));
         assert!(!app.dialogs.quit_dialog_open);
@@ -262,9 +269,10 @@ fn a_saved_project_with_changes_saves_and_quits_unasked() {
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.0.clone()).expect("open");
         assert_eq!(reopened.tracks.len(), 2);
-        assert!(
-            !app.list_versions().is_empty(),
-            "a real save writes a version"
+        assert_eq!(
+            manual(&app),
+            before + 1,
+            "leaving ran the same save as Ctrl+S"
         );
     });
 }

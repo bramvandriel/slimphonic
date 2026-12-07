@@ -2862,7 +2862,7 @@ impl SlimphonicApp {
         std::fs::create_dir_all(dir.join("clips")).map_err(|e| e.to_string())?;
 
         // A piece names files, so they come first: a save that stops half-way still loads.
-        let keys = self.order_keys_for_save(&w.autosave.borrow().order_keys);
+        let (track_keys, keys) = self.order_keys_for_save(&w.autosave.borrow().order_keys);
         let mut clips = Vec::new();
         // The hash of each `.mid` written, for its clip's manifest.
         let mut notes_hashes = std::collections::HashMap::new();
@@ -2891,7 +2891,7 @@ impl SlimphonicApp {
         let mut lanes = Vec::with_capacity(self.tracks.len());
         let mut machine_tracks = Vec::with_capacity(self.tracks.len());
         for index in 0..self.tracks.len() {
-            let (sound, lane, machine) = self.build_track(index, &dir, &paths, &keys);
+            let (sound, lane, machine) = self.build_track(index, &dir, &paths, &track_keys);
             sounds.push(sound);
             lanes.push(lane);
             machine_tracks.push(machine);

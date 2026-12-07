@@ -569,6 +569,18 @@ fn a_deleted_track_leaves_the_other_lanes_files_alone() {
         app.save_project(SaveTier::Manual).expect("save third");
         let reopened: Vec<u64> = open(&rig).tracks.iter().map(|t| t.id).collect();
         assert_eq!(reopened, shown);
+
+        // A track and a clip with one id (a hand-edited song): the track keeps its own key.
+        let shared = TestDir::new("order_keys_shared_id");
+        app.create_midi_clip(None);
+        for id in [1 << 40, shown[0]] {
+            let mut clip = app.midi_library[0].clone();
+            clip.id = id;
+            app.midi_library.push(clip);
+        }
+        app.save_project_as(shared.to_path_buf()).expect("save as");
+        let reopened: Vec<u64> = open(&shared).tracks.iter().map(|t| t.id).collect();
+        assert_eq!(reopened, shown);
     });
 }
 
@@ -1383,7 +1395,7 @@ fn song_with_missing_plugins() -> SlimphonicApp {
 /// Every piece of `app` built alone from the state paths of the last Full or Manual write.
 fn pieces_built_alone(app: &SlimphonicApp, dir: &Path) -> Vec<(String, Vec<u8>)> {
     let paths = &app.save.autosave.state_paths;
-    let keys = app.order_keys_for_save(&app.save.autosave.order_keys);
+    let (track_keys, keys) = app.order_keys_for_save(&app.save.autosave.order_keys);
     let mut notes = std::collections::HashMap::new();
     let mut clips = Vec::new();
     for index in 0..app.midi_library.len() {
@@ -1398,7 +1410,7 @@ fn pieces_built_alone(app: &SlimphonicApp, dir: &Path) -> Vec<(String, Vec<u8>)>
     );
     let (mut sounds, mut lanes) = (Vec::new(), Vec::new());
     for index in 0..app.tracks.len() {
-        let (sound, lane, _) = app.build_track(index, dir, paths, &keys);
+        let (sound, lane, _) = app.build_track(index, dir, paths, &track_keys);
         sounds.push(sound);
         lanes.push(lane);
     }
