@@ -713,10 +713,7 @@ mod tests {
                     version: Some("1.5.5".into()),
                 },
                 format!("{} 1.5.5", icons::DONE),
-                Some(texts::fill(
-                    "plugin_manager.installed_by_you",
-                    &[("path", &"/home/me/.clap/Vital.clap")],
-                )),
+                Some("installed by you: /home/me/.clap/Vital.clap".into()),
             ),
             (
                 EntryStatus::InstalledByUser {
@@ -724,10 +721,7 @@ mod tests {
                     version: None,
                 },
                 format!("{} installed", icons::DONE),
-                Some(texts::fill(
-                    "plugin_manager.installed_by_you",
-                    &[("path", &"")],
-                )),
+                Some("installed by you: ".into()),
             ),
             (
                 EntryStatus::NeedsTool(Tool::SevenZ),

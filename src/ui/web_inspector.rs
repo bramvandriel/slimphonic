@@ -384,13 +384,11 @@ pub(super) fn draw_content(
 /// "refreshed 3 h ago" for the disabled button's hover text.
 pub(super) fn ago_text(ago: std::time::Duration) -> String {
     let minutes = ago.as_secs() / 60;
+    let hours = minutes / 60;
     match minutes {
         0 => texts::text("plugin_manager.refreshed_now").into(),
         1..=59 => texts::fill("plugin_manager.refreshed_minutes", &[("minutes", &minutes)]),
-        _ => texts::fill(
-            "plugin_manager.refreshed_hours",
-            &[("hours", &(minutes / 60))],
-        ),
+        _ => texts::fill("plugin_manager.refreshed_hours", &[("hours", &hours)]),
     }
 }
 

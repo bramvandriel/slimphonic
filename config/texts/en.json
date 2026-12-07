@@ -207,6 +207,8 @@
     "snap": "Snap edits to the grid ({shortcut}); hold Alt to bypass it for one drag."
   },
   "browser": {
+    "hidden_by_you": "Hidden by you.",
+    "hidden_by_editor": "Hidden by the Editor.",
     "sort": "Sort these by name, once (undo with Ctrl+Z)",
     "open_folder": "Show this folder in your file manager",
     "open_folder_missing": "This folder does not exist (yet).",

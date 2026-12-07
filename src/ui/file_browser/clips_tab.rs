@@ -296,6 +296,7 @@ impl SlimphonicApp {
             .copied()
             .partition(|id| is_tempo(self, *id));
         let first_tempo = tempo_ids.first().copied();
+        let rename = rename_hint();
         for clip_id in knob_ids.into_iter().chain(tempo_ids) {
             if Some(clip_id) == first_tempo {
                 ui.add_space(4.0);
@@ -344,16 +345,9 @@ impl SlimphonicApp {
                         .automation_library
                         .iter()
                         .any(|c| c.id == clip_id && c.is_adjustment());
-                    let shown = if adjustment {
-                        format!("{name} (adj)")
-                    } else {
-                        name.clone()
-                    };
+                    let shown = format!("{name}{}", if adjustment { " (adj)" } else { "" });
                     truncating_label(ui, &shown, egui::Sense::click_and_drag()).on_hover_text(
-                        texts::fill(
-                            "browser.clips.automation_row",
-                            &[("rename", &rename_hint())],
-                        ),
+                        texts::fill("browser.clips.automation_row", &[("rename", &rename)]),
                     )
                 });
 

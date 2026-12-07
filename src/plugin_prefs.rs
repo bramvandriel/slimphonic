@@ -16,6 +16,7 @@ use crate::plugin_category::{metadata_category, resolve, EffectGroup, PluginCate
 use crate::plugin_format::{HostedKind, PluginFormat};
 use crate::plugin_key::PluginKey;
 use crate::settings;
+use crate::texts;
 use crate::web_catalog::manifest::{Catalog, FormatAliases, PluginKind};
 use crate::AnyPluginInfo;
 
@@ -41,8 +42,8 @@ impl HiddenBy {
     /// The last line of a hidden row's hover text.
     pub(crate) fn hover_note(self) -> &'static str {
         match self {
-            HiddenBy::User => "Hidden by you.",
-            HiddenBy::Editor => "Hidden by the Editor.",
+            HiddenBy::User => texts::text("browser.hidden_by_you"),
+            HiddenBy::Editor => texts::text("browser.hidden_by_editor"),
         }
     }
 }
