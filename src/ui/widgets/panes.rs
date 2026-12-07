@@ -374,7 +374,7 @@ pub(crate) struct PaneHeading {
 /// ([`super::inactive_look`]); the strong text style ignores the scope's
 /// text override, so the heading copies it.
 pub(crate) fn pane_heading(ui: &mut egui::Ui, text: impl Into<String>) -> PaneHeading {
-    pane_heading_with_room(ui, text, (0.0, 0.0), false)
+    pane_heading_with_room(ui, text, 0.0, 0.0, false)
 }
 
 /// [`pane_heading`] whose row is `room` wider than the title, kept free for
@@ -383,7 +383,8 @@ pub(crate) fn pane_heading(ui: &mut egui::Ui, text: impl Into<String>) -> PaneHe
 fn pane_heading_with_room(
     ui: &mut egui::Ui,
     text: impl Into<String>,
-    (room, lead): (f32, f32),
+    room: f32,
+    lead: f32,
     lit: bool,
 ) -> PaneHeading {
     let state = super::WidgetState::current();
@@ -638,7 +639,7 @@ pub(crate) fn titled_pane_with<R>(
                     } else {
                         folded_title.unwrap_or(title)
                     };
-                    let heading = pane_heading_with_room(ui, shown, (room, lead), lit);
+                    let heading = pane_heading_with_room(ui, shown, room, lead, lit);
                     let ret = if !open {
                         None
                     } else if let Some(on) = switch_on {

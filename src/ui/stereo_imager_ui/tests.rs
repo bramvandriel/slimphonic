@@ -855,7 +855,13 @@ fn the_mono_line_reads_the_positions_of_the_pair() {
 #[test]
 fn the_mono_line_is_drawn_under_the_position_row_and_only_there() {
     let mut rig = Rig::new();
-    assert!(find_text(&rig.shapes, "Mono: safe").is_none());
+    for mode in [0, 1] {
+        rig.set_mode(mode);
+        assert!(
+            find_text(&rig.shapes, "Mono: safe").is_none(),
+            "mode {mode}"
+        );
+    }
     rig.set_mode(2);
     let (row, line) = (rig.text("Shadow"), rig.text("Mono: safe"));
     assert!(line.top() > row.bottom());
@@ -886,41 +892,32 @@ fn through_the_plugin(values: &[(&str, f32)]) -> Vec<u32> {
 
 #[test]
 fn each_mode_ignores_every_parameter_the_panel_does_not_show() {
-    let real = probe_controls();
+    let fixture = probe_controls();
     for mode in 0..3 {
-        // Off the edges and off centre, so a leaking Time, Shadow or pan is heard.
-        let mut base = vec![
-            ("Mode", mode as f32),
-            ("Balance pan", 30.0),
-            ("Position pan", 30.0),
-        ];
-        if mode == 1 {
-            base = vec![("Mode", 1.0), ("Pan L", -40.0), ("Pan R", 50.0)];
-        }
+        // Off the edges and off centre, so a leaking Time, Shadow or pan is heard; Low width
+        // below 100 % so the band splits are heard too.
+        let base = match mode {
+            1 => vec![("Mode", 1.0), ("Pan L", -40.0), ("Pan R", 50.0)],
+            _ => vec![
+                ("Mode", mode as f32),
+                ("Balance pan", 30.0),
+                ("Position pan", 30.0),
+                ("Low width", 50.0),
+            ],
+        };
         let reference = through_the_plugin(&base);
-        let first = shown(mode).next().unwrap();
-        let spec = find(&real, first).unwrap();
-        let moved = [
-            &base[..],
-            &[(first, spec.min() + (spec.max() - spec.min()) * 0.7)],
-        ]
-        .concat();
-        assert_ne!(
-            through_the_plugin(&moved),
-            reference,
-            "mode {mode} hears {first}"
-        );
-        for control in real.iter().map(|c| c.name().to_string()) {
-            if shown(mode).any(|n| n == control) || ALWAYS.contains(&control.as_str()) {
+        for control in fixture.iter().map(|c| c.name().to_string()) {
+            if ALWAYS.contains(&control.as_str()) {
                 continue;
             }
-            let spec = find(&real, &control).unwrap();
+            let spec = find(&fixture, &control).unwrap();
             let away = spec.min() + (spec.max() - spec.min()) * 0.7;
             let events = [&base[..], &[(control.as_str(), away)]].concat();
+            let heard = through_the_plugin(&events) != reference;
             assert_eq!(
-                through_the_plugin(&events),
-                reference,
-                "mode {mode} hears {control}"
+                heard,
+                shown(mode).any(|n| n == control),
+                "mode {mode}, {control}"
             );
         }
     }

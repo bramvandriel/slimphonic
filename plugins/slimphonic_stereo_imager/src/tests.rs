@@ -132,7 +132,7 @@ mod timing_tests {
     }
 
     /// Every advanced control moved, the bands engaged and (48,000 frames later) released, a
-    /// delay and a Solo change among them.
+    /// delay and a Listen change among them.
     fn advanced_events() -> Vec<TimedEvent> {
         let moves: [(u32, u32, f64); 21] = [
             (300, PARAM_MID_GAIN, -3.0),
@@ -192,10 +192,11 @@ mod timing_tests {
             TimedEvent::Param(500, PARAM_WIDTH, 150.0),
             TimedEvent::Param(1200, PARAM_SWAP, 1.0),
             TimedEvent::Param(2600, PARAM_BALANCE_PAN, 40.0),
-            // Position (Spread moving inside it) and back.
+            // Position (Spread moving inside it), Per channel, and back.
             TimedEvent::Param(3500, PARAM_MODE, 2.0),
             TimedEvent::Param(3800, PARAM_SPREAD, 30.0),
-            TimedEvent::Param(5500, PARAM_MODE, 0.0),
+            TimedEvent::Param(5500, PARAM_MODE, 1.0),
+            TimedEvent::Param(7000, PARAM_MODE, 0.0),
         ]);
         let whole = render(&plugin(), (&l, &r), &events, 60_000);
         for block in [4096, 53, 1] {

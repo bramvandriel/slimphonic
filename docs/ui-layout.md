@@ -1159,19 +1159,20 @@ frames), repainting only while audible audio arrives. The window is fixed, one m
 display scale (`measure_panel_size`).
 
 **What the controls do** (the plugin, `plugins/slimphonic_stereo_imager/src/chain.rs`). There is no
-on/off switch anywhere: every default leaves the sound as it is, a control moved off its default
+on/off switch anywhere: every Balance default leaves the sound as it is (Position at its defaults already narrows the image, Spread 60°), a control moved off its default
 turns its stage on, and a double-click puts it back (a stage at its defaults costs nothing and is
 bit-exact). The order is Polarity, Swap, Stereoize, the side stage (Mid gain, Side gain,
-Width, the three bands), Pan with the head, Output, Solo. **Width** (0 to 200 %) scales only the side
+Width, the three bands), Pan with the head, Output, Listen. **Mode** picks which controls are heard; the others keep their values, silent. **Width** (0 to 200 %) scales only the side
 (left minus right, halved) and leaves the mid alone: 0 % is mono (left equals right whatever else is
-set), 200 % twice the side. **Pan** is a stereo pan, a balance of the pair, not a mono pan: each
+set), 200 % twice the side. **Balance pan** is a stereo pan, a balance of the pair, not a mono pan: each
 channel moves towards the edge Pan turns to with the Mixer's constant-power law, so a sound
 panned fully to the left is still audible fully to the right, never silent, and a centred sound
-is up to 6 dB louder on the one side at full Pan (Output is the remedy). Pan L and Pan R place the
-two channels separately (rest at -100 % and +100 %). **Time** and **Shadow** (0-100 %) place a
-channel the way a head hears it (hard pan = 90 degrees): Time delays the far side up to 0.66 ms,
+is up to 6 dB louder on the one side at full Pan (Output is the remedy). Per channel's Pan L and Pan R place the
+two input channels separately (rest at -100 % and +100 %). **Position** stands two sources at
+`stereo::pair_positions(Pan, Spread)`, Spread 0–90° each side of the pair's centre, the pair
+narrowing towards an edge; **Time** and **Shadow** (0-100 %) are how a head hears them (hard pan = 90 degrees): Time delays the far side up to 0.66 ms,
 Shadow dulls it and lets it hear the sound; Shadow alone keeps the mono sum, Time costs it. The
-**mono line** (`mono_line`, from `stereo::head::mono_dip` after Pan) under that row reads "Mono: safe"
+**mono line** (`mono_line`, `stereo::head::mono_dip` of the two Position sources) under the Position row reads "Mono: safe"
 or "Mono: -11 dB at 1.2 kHz", the worst dip in a mono sum and where. **The three bands** (Low, Mid, High width, split at Low split 40-800 Hz and High split
 1-12 kHz) widen or narrow the side per band; they engage when any band width leaves 100 % and
 release one second after all three are back at 100 % (a sweep through 100 % never releases them),

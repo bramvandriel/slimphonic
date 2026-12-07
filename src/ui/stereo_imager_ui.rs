@@ -86,7 +86,11 @@ const KNOBS: [KnobSpec; 17] = [
         PAN_FORMAT,
         "Moves the whole image; at full pan a centred sound is up to 6 dB louder on one side.",
     ),
-    ("Mid gain", DB, "Level of what both channels share, the centre."),
+    (
+        "Mid gain",
+        DB,
+        "Level of what both channels share, the centre.",
+    ),
     (
         "Side gain",
         DB,
@@ -98,7 +102,7 @@ const KNOBS: [KnobSpec; 17] = [
     (
         "Low split",
         KnobFormat::Frequency,
-        "Where the low band ends and the mid band starts. Using the bands turns the phase around the two split frequencies.",
+        "Where the low band ends and the mid band starts.",
     ),
     (
         "High split",
@@ -123,12 +127,12 @@ const KNOBS: [KnobSpec; 17] = [
             decimals: 0,
             suffix: "\u{b0}",
         },
-        "How far each source stands from the pair's centre with Pan centred; 90 = hard left and right.",
+        "How far apart the two sources stand; 90° is hard left and right.",
     ),
     (
         "Time",
         PERCENT_FORMAT,
-        "Delays the far side as a head would; not heard for a source hard to one side at Shadow 0.",
+        "Delays the far side like a head does: wider on headphones, less mono-safe.",
     ),
     (
         "Shadow",
@@ -138,7 +142,8 @@ const KNOBS: [KnobSpec; 17] = [
     OUTPUT_KNOB,
 ];
 
-const MONO_HELP: &str = "How much quieter the worst frequency gets when this mix is played in mono, because of Time and Shadow. Time 0 is always safe.";
+const MONO_HELP: &str =
+    "How much quieter the worst frequency gets in mono, from Time and Shadow. Time 0 is safe.";
 
 /// Both pans read "Pan": the mode pane's title says which.
 fn knob_label(param: &str) -> &str {
@@ -167,12 +172,14 @@ fn mono_line(value: impl Fn(&str) -> f32) -> String {
 }
 
 /// Where the readouts' places are.
-// The three panes' rects are read by the layout tests.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Panes {
+    // The three panes' rects are read by the layout tests.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) mode: egui::Rect,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) stereo: egui::Rect,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) output: egui::Rect,
     /// The vectorscope's square.
     pub(crate) scope: egui::Rect,
@@ -231,18 +238,16 @@ fn draw_panel_contents(
 fn probe_layout(ui: &mut egui::Ui, salt: usize) -> Layout {
     let mut probe = invisible_probe(ui, "stereo_imager_probe");
     let (fixture, salt) = (probe_controls(), salt.wrapping_add(PROBE_SALT));
-    let modes: Vec<egui::Rect> = (0..3)
-        .map(|mode| {
-            draw_mode_pane(
-                &mut probe,
-                &fixture,
-                salt.wrapping_add(mode),
-                mode,
-                (0.0, None),
-            )
-            .0
-        })
-        .collect();
+    let modes = [0, 1, 2].map(|mode| {
+        draw_mode_pane(
+            &mut probe,
+            &fixture,
+            salt.wrapping_add(mode),
+            mode,
+            (0.0, None),
+        )
+        .0
+    });
     let output = draw_output_pane(&mut probe, &fixture, salt, 0.0);
     let stereo = draw_stereo_pane(&mut probe, 0.0, 0.0).0;
     let tallest = modes
