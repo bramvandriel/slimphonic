@@ -30,6 +30,8 @@ pub(crate) enum BusyJob {
     OpenProject(PathBuf),
     /// A Manual save of the project's own folder.
     Save(AfterSave),
+    /// A Full save (the autosave's, no Revert entry) of a saved song that is being left.
+    LeaveSave(AfterSave),
     /// A Save As to the `<name>.slimphonic` path, as a folder or a package, under the song name
     /// as typed, with the Samples row's choice (kept only if it saves).
     SaveAs(

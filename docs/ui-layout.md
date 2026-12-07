@@ -10,8 +10,7 @@ region — use them consistently in code comments, commit messages, and
 conversation, not ad hoc descriptions like "the left panel":
 
 - **Top menu** (`TopBottomPanel::top`, id `"top_bar"`, `ui/top_bar.rs`)
-  — full width. Leaving the project (Quit, File > New, Open) asks `leave_question`, always "There are still unsaved changes.": a saved
-  project Save and Quit (Save and continue for New / Open; writes first) / Cancel, a
+  — full width. Leaving the project (Quit, File > New, Open) asks `leave_question`, always "There are still unsaved changes.", but only for a project that is not a saved folder: a song saved to a folder asks nothing, it is written (a Full save, no Revert entry; a read-only window writes nothing) and left, a
   never-saved one Quit without saving / Save and Quit (Save As) / Cancel (Open has no Save As), a package with changes Save and Quit (which saves and packs first) / Quit without saving / Cancel (New and Open: Save and continue / Continue without saving); an empty untitled
   session and a clean saved project leave unasked; the title's " *" means a change is not yet
   on disk. File > Revert to… lists the folder's versions (`app_versions.rs`; disabled with "No versions yet"). Global transport (Play/Pause, Stop, Record), tempo, time

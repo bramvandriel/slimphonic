@@ -249,26 +249,50 @@ fn saved_app_with_a_change(dir: &std::path::Path) -> SlimphonicApp {
     app
 }
 
+/// The folder names in a song's `versions/`: what File > Revert to… lists.
+fn versions(dir: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(dir.join("versions"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[test]
-fn a_saved_project_with_changes_asks_quit_or_cancel() {
+fn a_saved_project_with_changes_saves_and_quits_unasked() {
     crate::settings::with_temp_config_home(|| {
         let dir = folder("saved");
         let mut app = saved_app_with_a_change(&dir.0);
-        let (message, buttons) = app.leave_question("quit");
-        assert_eq!(message, "There are still unsaved changes.");
-        assert_eq!(buttons, ["Save and Quit", "Cancel"]);
+        let before = versions(&dir.0);
         let ctx = egui::Context::default();
         assert!(cancels_close(&frame(&mut app, &ctx, true)));
-        // Cancel: nothing is written, the app stays.
-        app.answer_quit_question(&ctx, 1);
-        assert!(!app.save.quit_allowed && app.has_unsaved_work());
-        // Quit writes the folder and closes, in the frame after the question's.
-        app.answer_quit_question(&ctx, 0);
+        assert!(!app.dialogs.quit_dialog_open);
         app.run_busy_jobs(&ctx);
         assert!(app.save.quit_allowed && !app.has_unsaved_work());
         let mut reopened = SlimphonicApp::for_test();
         reopened.open_project(dir.0.clone()).expect("open");
         assert_eq!(reopened.tracks.len(), 2);
+        assert_eq!(versions(&dir.0), before, "no Revert entry per quit");
+    });
+}
+
+#[test]
+fn a_read_only_saved_project_leaves_unasked_and_writes_nothing() {
+    crate::settings::with_temp_config_home(|| {
+        let dir = folder("read-only");
+        let mut app = saved_app_with_a_change(&dir.0);
+        app.save.read_only = Some(crate::project::presence::Seen::Open(
+            "in another window".into(),
+        ));
+        let before = test_tmp::snapshot(&dir.0);
+        let ctx = egui::Context::default();
+        let _ = frame(&mut app, &ctx, true);
+        app.run_busy_jobs(&ctx);
+        assert!(app.save.quit_allowed && !app.dialogs.quit_dialog_open);
+        assert_eq!(test_tmp::snapshot(&dir.0), before);
     });
 }
 
@@ -281,7 +305,7 @@ fn a_failed_final_write_keeps_the_app_open() {
         std::fs::remove_dir_all(&dir.0).expect("remove");
         std::fs::write(&dir.0, b"x").expect("block");
         let ctx = egui::Context::default();
-        app.answer_quit_question(&ctx, 0);
+        let _ = frame(&mut app, &ctx, true);
         app.run_busy_jobs(&ctx);
         let _ = std::fs::remove_file(&dir.0);
         assert!(!app.save.quit_allowed);
@@ -328,13 +352,24 @@ fn new_on_an_unsaved_project_with_close_drops_the_folder() {
 }
 
 #[test]
-fn open_with_unsaved_work_asks_first() {
+fn open_with_unsaved_work_saves_a_saved_song_and_asks_for_the_rest() {
     crate::settings::with_temp_config_home(|| {
         let dir = folder("open");
         let mut other = SlimphonicApp::for_test();
         other.add_empty_instrument_track();
         other.add_empty_instrument_track();
         other.save_project_as(dir.0.clone()).expect("save");
+        let ctx = egui::Context::default();
+        // A saved song is written and left without a question.
+        let current = folder("open-current");
+        let mut saved = saved_app_with_a_change(&current.0);
+        saved.request_open_project(dir.0.clone());
+        assert!(saved.dialogs.open_question.is_none());
+        saved.run_busy_jobs(&ctx);
+        assert_eq!(saved.tracks.len(), 2);
+        let mut reopened = SlimphonicApp::for_test();
+        reopened.open_project(current.0.clone()).expect("open");
+        assert_eq!(reopened.tracks.len(), 2, "the saved song was written first");
         let mut app = SlimphonicApp::for_test();
         app.add_empty_instrument_track();
         let home = app.save.home.dir().to_path_buf();
@@ -342,7 +377,6 @@ fn open_with_unsaved_work_asks_first() {
         app.request_open_project(dir.0.clone());
         assert!(app.dialogs.open_question.is_some() && app.tracks.len() == 1);
         // Cancel keeps the project and its folder.
-        let ctx = egui::Context::default();
         let mut input = egui::RawInput::default();
         input.events.push(egui::Event::Key {
             key: egui::Key::Escape,
@@ -402,22 +436,12 @@ fn every_leave_question_lists_save_first_and_cancel_last() {
         let app = SlimphonicApp::for_test();
         for (home, verb, expected) in [
             (
-                ProjectHome::Saved("/x".into()),
-                "quit",
-                &["Save and Quit", "Cancel"][..],
-            ),
-            (
-                ProjectHome::Saved("/x".into()),
-                "close",
-                &["Save and continue", "Cancel"],
-            ),
-            (
                 ProjectHome::Package {
                     package: "/x.slimphonic".into(),
                     working: "/y".into(),
                 },
                 "quit",
-                &["Save and Quit", "Quit without saving", "Cancel"],
+                &["Save and Quit", "Quit without saving", "Cancel"][..],
             ),
             (
                 ProjectHome::Package {

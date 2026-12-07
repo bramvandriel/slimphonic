@@ -32,15 +32,16 @@ impl SlimphonicApp {
     }
 
     fn run_busy_job(&mut self, ctx: &egui::Context, job: BusyJob) {
+        let tier = if matches!(job, BusyJob::LeaveSave(_)) {
+            SaveTier::Full
+        } else {
+            SaveTier::Manual
+        };
         match job {
             BusyJob::OpenProject(dir) => self.open_project_reporting(dir),
-            BusyJob::Save(then) => match self.save_project(SaveTier::Manual) {
-                Ok(issues) => match then {
-                    AfterSave::Nothing => self.post_save_result(issues),
-                    AfterSave::Quit => self.quit_now(ctx),
-                    AfterSave::NewProject => self.start_blank_project(),
-                    AfterSave::Open(dir) => self.open_project_reporting(dir),
-                },
+            BusyJob::Save(then) | BusyJob::LeaveSave(then) => match self.save_project(tier) {
+                Ok(issues) if matches!(then, AfterSave::Nothing) => self.post_save_result(issues),
+                Ok(_) => self.finish_leaving(ctx, then),
                 Err(e) => self.status.error(format!("Save failed: {e}")),
             },
             BusyJob::SaveAs(path, name, samples, format) => {
@@ -67,6 +68,16 @@ impl SlimphonicApp {
             }
             BusyJob::Run(work) => work(self, ctx),
             BusyJob::Kit(job) => job.run(ctx),
+        }
+    }
+
+    /// What a leave does once the song is written (or needs no writing).
+    pub(crate) fn finish_leaving(&mut self, ctx: &egui::Context, then: AfterSave) {
+        match then {
+            AfterSave::Nothing => {}
+            AfterSave::Quit => self.quit_now(ctx),
+            AfterSave::NewProject => self.start_blank_project(),
+            AfterSave::Open(dir) => self.open_project_reporting(dir),
         }
     }
 

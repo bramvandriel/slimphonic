@@ -5,7 +5,7 @@
 use super::links_ui::{draw_link_readout, draw_links_dialog, link_readout};
 use super::play_helpers_ui::draw_play_helpers;
 use super::widgets::popup_title;
-use crate::app_state::{AfterSave, BusyJob, Notice, Severity, StatusAction};
+use crate::app_state::{AfterSave, BusyJob, Notice, ProjectHome, Severity, StatusAction};
 use crate::edit_history::GestureEdge;
 use crate::ui::icons;
 use crate::ui::widgets::MenuUntilClosedExt;
@@ -143,6 +143,8 @@ const OUTSIDE_NOTE: &str =
     "outside this project; it opens fully only on this computer and cannot be worked on together.";
 
 /// The Audio Settings popup's area id.
+const EXPORT_STOPPING: &str = "An export is still stopping; quit again in a moment.";
+
 const AUDIO_SETTINGS_POPUP: &str = "audio_settings_popup";
 
 const THREADS_HOVER: &str = "Auto: tracks that don't depend on each other render on several \
@@ -668,7 +670,9 @@ impl SlimphonicApp {
         if let Some(reason) = self.recording_blocks_reason() {
             self.status.error(reason);
         } else if self.has_unsaved_work() {
-            self.dialogs.new_project_dialog_open = true;
+            if !self.leave_saved_song(AfterSave::NewProject) {
+                self.dialogs.new_project_dialog_open = true;
+            }
         } else {
             self.start_blank_project();
         }
@@ -2437,9 +2441,10 @@ impl SlimphonicApp {
         ));
     }
 
-    /// Closing the main window with unsaved work asks first (`leave_question`): Save and
-    /// Quit (a saved project is written first; a never-saved one goes through Save As and quits once
-    /// that has saved), Quit without saving, or Cancel. Once per frame from `update()`.
+    /// Closing the main window with unsaved work: a song saved to a folder is written and left
+    /// unasked (`leave_saved_song`); a package or a never-saved one asks first (`leave_question`):
+    /// Save and Quit (a never-saved one goes through Save As and quits once that has saved),
+    /// Quit without saving, or Cancel. Once per frame from `update()`.
     pub(crate) fn handle_quit_request(&mut self, ctx: &egui::Context) {
         if self.smoke.is_some() {
             return;
@@ -2454,6 +2459,9 @@ impl SlimphonicApp {
             }
             if self.has_unsaved_work() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if self.leave_saved_song(AfterSave::Quit) {
+                    return;
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 self.dialogs.quit_dialog_open = true;
             }
@@ -2482,8 +2490,7 @@ impl SlimphonicApp {
         }
         // An export's temporary take tracks must not reach the saved project.
         if (answer == 0 || (self.save.home.is_unsaved() && answer == 1)) && !self.abandon_export() {
-            self.status
-                .error("An export is still stopping; quit again in a moment.");
+            self.status.error(EXPORT_STOPPING);
             return;
         }
         match (self.save.home.is_unsaved(), answer) {
@@ -2506,28 +2513,45 @@ impl SlimphonicApp {
         }
     }
 
-    /// The question before the project is left (quit, New, Open): a saved project's folder is
-    /// current, so Save writes it first; a never-saved one offers to drop it or save it first
-    /// (Save As). Returns the message and the buttons, the last being Cancel.
+    /// Leaving a song saved to a folder asks nothing: what is unsaved is written first (a Full
+    /// save, so no Revert entry per leave), then `then` follows; a read-only song cannot write
+    /// and just leaves. False for any other home, which asks (`leave_question`).
+    fn leave_saved_song(&mut self, then: AfterSave) -> bool {
+        if !matches!(self.save.home, ProjectHome::Saved(_)) {
+            return false;
+        }
+        if !self.abandon_export() {
+            self.status.error(EXPORT_STOPPING);
+        } else if self.save.read_only.is_some() {
+            self.run_busy(move |app, ctx| app.finish_leaving(ctx, then));
+        } else {
+            self.queue_busy_job(BusyJob::LeaveSave(then));
+        }
+        true
+    }
+
+    /// The question before a package or a never-saved project is left (quit, New, Open): Save
+    /// (a package's pack, or Save As) and the button that drops the changes. Returns the message
+    /// and the buttons, the last being Cancel.
     fn leave_question(&self, verb: &str) -> (String, Vec<&'static str>) {
         let (save, drop) = if verb == "quit" {
             ("Save and Quit", "Quit without saving")
         } else {
             ("Save and continue", "Continue without saving")
         };
-        let message = "There are still unsaved changes.".to_string();
-        if self.save.home.is_unsaved() || self.save.home.package().is_some() {
-            (message, vec![save, drop, "Cancel"])
-        } else {
-            (message, vec![save, "Cancel"])
-        }
+        (
+            "There are still unsaved changes.".to_string(),
+            vec![save, drop, "Cancel"],
+        )
     }
 
-    /// Open asks the same question as New before it replaces the project; with nothing to lose
-    /// it opens at once. A saved project's Save writes it first.
+    /// Open asks the same question as New before it replaces a package or a never-saved
+    /// project; with nothing to lose it opens at once, and a saved song is written first.
     pub(crate) fn request_open_project(&mut self, dir: PathBuf) {
         if self.has_unsaved_work() {
-            self.dialogs.open_question = Some(dir);
+            if !self.leave_saved_song(AfterSave::Open(dir.clone())) {
+                self.dialogs.open_question = Some(dir);
+            }
         } else {
             self.queue_busy_job(BusyJob::OpenProject(dir));
         }
