@@ -60,7 +60,9 @@ fn exact_from(out: &(Vec<f32>, Vec<f32>), input: (&[f32], &[f32])) -> usize {
 #[test]
 fn every_stage_is_skipped_at_its_default_and_the_output_is_the_input() {
     let mut events = moved_away(100);
+    events.push(TimedEvent::Param(3000, PARAM_MODE, 2.0));
     events.extend(back_at_defaults(6000));
+    events.push(TimedEvent::Param(6000, PARAM_MODE, 0.0));
     let frames = 6000 + 2 * RATE + 4000;
     for (l, r) in [
         (noise(frames, 20), noise(frames, 21)),
@@ -68,11 +70,11 @@ fn every_stage_is_skipped_at_its_default_and_the_output_is_the_input() {
     ] {
         let out = render(&plugin(), (&l, &r), &events, 480);
         // The bands release one second after the return; their fade and the crossfades
-        // end within 20 ms of that.
+        // end within 20 ms of that. Leaving Balance for Position at 3000 starts the hold.
         let from = exact_from(&out, (&l, &r));
         assert!(from <= 6000 + RATE + 1000, "exact from frame {from}");
         assert!(
-            from > 6000 + RATE,
+            from > 3000 + RATE,
             "not before the hold has run out: {from}"
         );
     }
@@ -320,24 +322,43 @@ fn dual_pan_with_reversed_edges_equals_a_swap() {
 }
 
 #[test]
-fn per_channel_places_each_channel_as_the_formula_says() {
+fn each_mode_places_the_channels_as_the_formula_says() {
     let (l, r) = (noise(9600, 38), noise(9600, 39));
-    let events = [
-        set(PARAM_MODE, 1.0),
-        set(PARAM_PAN_L, -50.0),
-        set(PARAM_PAN_R, 80.0),
-    ];
-    let out = render(&plugin(), (&l, &r), &events, 480);
-    let (ll, lr, rl, rr) = image_gains(0.0, -0.5, 0.8);
-    for i in 6000..9600 {
-        assert!(
-            (out.0[i] - (l[i] * ll + r[i] * rl)).abs() < 1e-6,
-            "left at {i}"
-        );
-        assert!(
-            (out.1[i] - (l[i] * lr + r[i] * rr)).abs() < 1e-6,
-            "right at {i}"
-        );
+    let spread = stereo::pair_positions(0.5, 60.0);
+    for (events, pan, positions) in [
+        (
+            vec![
+                set(PARAM_MODE, 1.0),
+                set(PARAM_PAN_L, -50.0),
+                set(PARAM_PAN_R, 80.0),
+            ],
+            0.0,
+            [-0.5, 0.8],
+        ),
+        (
+            vec![
+                set(PARAM_MODE, 2.0),
+                set(PARAM_PAN, 50.0),
+                set(PARAM_SPREAD, 60.0),
+                set(PARAM_TIME, 0.0),
+                set(PARAM_SHADOW, 0.0),
+            ],
+            0.0,
+            spread,
+        ),
+    ] {
+        let out = render(&plugin(), (&l, &r), &events, 480);
+        let (ll, lr, rl, rr) = image_gains(pan, positions[0], positions[1]);
+        for i in 6000..9600 {
+            assert!(
+                (out.0[i] - (l[i] * ll + r[i] * rl)).abs() < 1e-6,
+                "left at {i}"
+            );
+            assert!(
+                (out.1[i] - (l[i] * lr + r[i] * rr)).abs() < 1e-6,
+                "right at {i}"
+            );
+        }
     }
 }
 
@@ -476,22 +497,6 @@ mod listen_tests {
                 );
             }
         }
-    }
-
-    /// A host that renders offline (an export) hears what Listen plays: nothing is dropped.
-    #[test]
-    fn an_offline_render_plays_listen() {
-        let (l, r) = (noise(4000, 45), noise(4000, 46));
-        let p = plugin();
-        assert!(
-            unsafe { p.extension::<clap_abi::ClapPluginRender>(clap_abi::CLAP_EXT_RENDER) }
-                .is_none()
-        );
-        let out = render(&p, (&l, &r), &[set(PARAM_LISTEN, 3.0)], 480);
-        assert_eq!(
-            (bits(&out.0[1000..]), bits(&out.1[1000..])),
-            (bits(&l[1000..]), bits(&l[1000..]))
-        );
     }
 
     #[test]

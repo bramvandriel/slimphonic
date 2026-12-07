@@ -43,6 +43,8 @@ fn each_mode_ignores_every_hidden_parameter() {
             set(PARAM_MODE, mode),
             set(PARAM_PAN_L, if mode == 1.0 { -40.0 } else { -100.0 }),
             set(PARAM_PAN_R, if mode == 1.0 { 50.0 } else { 100.0 }),
+            // Off centre, so a Time or Shadow leaking into Balance or Position is heard.
+            set(PARAM_PAN, if mode == 1.0 { 0.0 } else { 30.0 }),
         ];
         let reference = render(&plugin(), (&l, &r), &base, 480);
         for id in (0..PARAM_COUNT).filter(|id| {
@@ -102,7 +104,7 @@ fn a_mode_switch_has_no_step() {
         let mut events = setup.to_vec();
         events.extend([
             set(PARAM_MODE, from),
-            TimedEvent::Param(6000, PARAM_MODE, to),
+            TimedEvent::Param(6011, PARAM_MODE, to),
         ]);
         let out = render(&plugin(), (&l, &r), &events, 480);
         let step = max_step(&out.0).max(max_step(&out.1));

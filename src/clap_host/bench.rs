@@ -208,14 +208,23 @@ fn measure_sized(
 /// An effect in a one-slot chain, fed `noise`; `moving` wiggles every
 /// control each block. `preset` sets named controls once, up front.
 fn effect_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<'static> {
+    effect_subject_for(path, moving, preset, true)
+}
+
+/// `strict` is false for a baseline `.clap`, which may predate a preset control.
+fn effect_subject_for(
+    path: &Path,
+    moving: bool,
+    preset: &[(&str, f32)],
+    strict: bool,
+) -> Subject<'static> {
     let info = plugin_info(path);
     let (mut effect, controls) = instantiate(&info, 48_000, FRAMES).expect("effect loads");
     for &(name, value) in preset {
-        let c = controls
-            .iter()
-            .find(|c| c.has_name(name))
-            .expect("preset control exists");
-        c.value.set(value);
+        match controls.iter().find(|c| c.has_name(name)) {
+            Some(c) => c.value.set(value),
+            None => assert!(!strict, "preset control {name} exists"),
+        }
     }
     if preset.iter().any(|(name, _)| *name == "Mode") {
         // A Mode change reaches the plugin in a block, then the host restarts it.
@@ -819,7 +828,8 @@ fn bench_clap_host() {
     ] {
         let m = pair("slimphonic_stereo_imager", "stereo_imager.clap", &|p| {
             let params = [&[("Mode", mode)][..], values].concat();
-            effect_subject(p, false, &params)
+            let current = plugin_path("slimphonic_stereo_imager", "stereo_imager.clap", None);
+            effect_subject_for(p, false, &params, current.as_deref() == Some(p))
         });
         report("stereo_imager", label, &m);
     }
