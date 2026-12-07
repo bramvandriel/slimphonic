@@ -44,14 +44,8 @@ const MODE_HELP: [&str; 3] = [
 const SHOWN: [&[&[&str]]; 3] = [
     &[
         &["Balance pan", "Width", "Mid gain", "Side gain"],
-        &[
-            "Low width",
-            "Mid width",
-            "High width",
-            "Low split",
-            "High split",
-        ],
-        &["Stereoize", "Swap L/R"],
+        &["Low width", "Mid width", "High width", "Stereoize"],
+        &["Low split", "Swap L/R", "High split"],
     ],
     &[&["Pan L", "Pan R"], &["\u{d8} L", "\u{d8} R"]],
     &[&["Position pan", "Spread", "Time", "Shadow"]],

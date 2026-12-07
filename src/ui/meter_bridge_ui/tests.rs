@@ -234,6 +234,7 @@ fn no_reference_shows_dashes_on_the_reference_side() {
         });
     }
     let dashes = texts.iter().filter(|t| t.as_str() == "–").count();
+    assert!(texts.iter().any(|t| t == "Ref"), "{texts:?}");
     let numbers = texts
         .iter()
         .filter(|t| t.ends_with(" LUFS") || t.ends_with(" dB"))
@@ -286,6 +287,7 @@ fn the_loudness_columns_spread_over_the_pane_the_reference_is_headed_ref_and_the
     assert_eq!(reference, rects("Ref")[0], "one heading reads Ref");
     // The meters have no heading: "Short-term" is drawn once, as a row label.
     assert_eq!(rects("Short-term").len(), 1);
+    assert_eq!(rects("Reference").len(), 0, "Ref, never Reference");
     let label = rect("Momentary");
     let values = |c: &egui::Rect| {
         texts
@@ -345,6 +347,15 @@ fn the_loudness_columns_spread_over_the_pane_the_reference_is_headed_ref_and_the
     let bars_centre =
         (bars[0].left().min(bars[1].left()) + bars[0].right().max(bars[1].right())) / 2.0;
     assert!(reference.right() < bars[0].left().min(bars[1].left()));
+    // Reset on top, the bars under it ending level with the last numbers row.
+    let last_row = rect("Low-end crest");
+    assert!(pill.bottom() < bars[0].top(), "{pill:?} {bars:?}");
+    assert!(
+        (bars[0].bottom() - last_row.center().y).abs() < last_row.height(),
+        "{:?} {last_row:?}",
+        bars[0]
+    );
+    assert_eq!(bars[0].bottom(), bars[1].bottom());
     assert!(
         (pill.center().x - bars_centre).abs() < 1.0,
         "the bars are centred over Reset"

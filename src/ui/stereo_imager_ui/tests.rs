@@ -338,6 +338,19 @@ fn each_rows_elements_share_one_vertical_centre() {
 }
 
 #[test]
+fn each_split_knob_stands_under_its_width_knob() {
+    let rig = Rig::new();
+    for (split, width) in [("Low split", "Low width"), ("High split", "High width")] {
+        let (split, width) = (
+            rig.knob_under(knob_label(split)),
+            rig.knob_under(knob_label(width)),
+        );
+        assert!((split.center().x - width.center().x).abs() < 0.5);
+        assert!(split.center().y > width.center().y);
+    }
+}
+
+#[test]
 fn the_pills_are_borderless_and_fit_their_labels() {
     let controls = probe_controls();
     crate::ui::panel_probe::assert_pills_are_borderless(8, |ui| {
@@ -785,7 +798,7 @@ fn the_readouts_leave_the_panels_size_and_pane_heights_alone() {
     assert_eq!(tapped.panes().mode.height(), tapped.panes().stereo.height());
     let measured = measure_panel_size();
     assert!(
-        (measured.x - 685.9).abs() < 1.0 && (measured.y - 217.0).abs() < 1.0,
+        (measured.x - 608.6).abs() < 1.0 && (measured.y - 217.0).abs() < 1.0,
         "{measured:?}"
     );
 }

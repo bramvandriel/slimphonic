@@ -1140,7 +1140,7 @@ height, controls looked up by name through the shared knob and pill calls. **The
 shows only that mode's controls (the table `SHOWN`, one list of names per mode, drawn and tested
 from the same table; Mode, Output and Listen are heard in every mode), the pan first in each, a
 pan labelled "Pan" in both Balance and Position: Balance (Pan, Width, Mid gain, Side gain; Low,
-Mid, High width, Low split, High split; Stereoize with the "Mono input" mark beside it, Swap L/R),
+Mid, High width, Stereoize with the "Mono input" mark beside it; Low split under Low width, Swap L/R, High split under High width),
 Per channel (Pan L, Pan R; Ø L, Ø R), Position (Pan, Spread, Time, Shadow, the mono line under
 them: `mono_line` reads `stereo::pair_positions(Position pan, Spread)`, never drawn in the other
 modes). **Stereo**: the vectorscope square (the output as a phosphor XY trace turned 45 degrees,
@@ -1361,9 +1361,8 @@ the same height (`lower_pane_height`: the taller of the two panes measured with 
 pane keeps 6 px under its lowest Corr bar, the Loudness rows are 16 px apart); the row folds as one by either heading, because both panes keep their fold state
 under one key (`PaneOptions::fold_key`, "Stereo · Loudness"), and folded it is one heading reading "Stereo · Loudness"
 (`PaneOptions::folded_title`) as wide as the whole row. The Loudness pane spreads four columns over its inner width
-with even gaps (widths measured from the text): the labels, Song, Ref (the reference's heading in its colour, "Reference" while there is none; values right-aligned
-under their headings) and the meters, the two bars (as tall as the rows) centred in their column (the heading slot over them, `METERS_HEADING`, is empty), the Reset pill under the
-bars at the pane's inner right edge. The window resizes
+with even gaps (widths measured from the text): the labels, Song, Ref (the reference's heading in its colour, grey while there is none; values right-aligned
+under their headings) and the meters: the Reset pill on top, centred in the column, and under it the two bars, ending level with the last row. The window resizes
 in width only, from the 640 px design width: `draw_panel` returns the content size (640 wide, as tall as the open
 rows) and the effect window passes it to `fit_window_on_change` with `PanelResize::Width`, which pins the height by
 minimum and maximum and takes the content width as the narrowest; closing the window forgets the size last sent

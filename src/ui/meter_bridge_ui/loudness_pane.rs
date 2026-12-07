@@ -1,7 +1,7 @@
 //! The Loudness and dynamics pane, four columns spread over the pane's inner width with even
 //! gaps: the labels, the song's numbers, the reference's numbers, and the meters
 //! (two vertical bars, -36 to 0 LUFS, moving with the short-term value, the integrated value
-//! as a tick) with the Reset pill under them. The line that says how much louder or quieter
+//! as a tick) under the Reset pill. The line that says how much louder or quieter
 //! the reference is sits under the numbers.
 
 use eframe::egui;
@@ -13,8 +13,6 @@ use crate::ui::widgets::{button_pill, level_bar, text_width_in_font, BarColour};
 const ROW_HEIGHT: f32 = 16.0;
 /// The widest a value is written, for the value columns' width.
 const WIDEST_VALUE: &str = "-100.0 LUFS";
-/// The text over the bars; empty for now, the slot keeps the numbers' header line aligned.
-const METERS_HEADING: &str = "";
 const BAR_WIDTH: f32 = 16.0;
 const BAR_RANGE_LUFS: (f32, f32) = (-36.0, 0.0);
 const PILL_WIDTH: f32 = 72.0;
@@ -76,14 +74,12 @@ impl Columns {
         let font = egui::TextStyle::Small.resolve(ui.style());
         let text = |t: &str| text_width_in_font(ui, t, &font);
         let label = ROWS.iter().map(|r| text(r.0)).fold(0.0, f32::max);
-        let value = [WIDEST_VALUE, "Song", "Reference"]
+        let value = [WIDEST_VALUE, "Song", "Ref"]
             .into_iter()
             .map(text)
             .fold(0.0, f32::max);
         let bars = 2.0 * BAR_WIDTH + ui.spacing().item_spacing.x;
-        let meters = [PILL_WIDTH, bars, text(METERS_HEADING)]
-            .into_iter()
-            .fold(0.0, f32::max);
+        let meters = [PILL_WIDTH, bars].into_iter().fold(0.0, f32::max);
         let gap = ((width - label - 2.0 * value - meters) / 3.0).max(ui.spacing().item_spacing.x);
         Columns {
             label,
@@ -116,11 +112,18 @@ pub(super) fn draw(ui: &mut egui::Ui, view: &MeterBridgeView) -> Option<MeterBri
         });
         ui.vertical(|ui| {
             ui.set_width(columns.meters);
-            draw_meters_heading(ui, columns.meters);
-            draw_bars(ui, view, columns.meters);
-            if button_pill(ui, "Reset", false, PILL_WIDTH).clicked() {
+            let pill = ui.horizontal(|ui| {
+                ui.add_space((columns.meters - PILL_WIDTH) / 2.0);
+                button_pill(ui, "Reset", false, PILL_WIDTH)
+            });
+            if pill.inner.clicked() {
                 action = Some(MeterBridgeAction::Reset);
             }
+            // The bars end level with the numbers' last row.
+            let bar_height = ROW_HEIGHT * (ROWS.len() + 1) as f32
+                - pill.response.rect.height()
+                - ui.spacing().item_spacing.y;
+            draw_bars(ui, view, columns.meters, bar_height);
         });
     });
     action
@@ -133,7 +136,7 @@ fn draw_numbers(ui: &mut egui::Ui, view: &MeterBridgeView, columns: &Columns, wi
         (view.song_colour, "Song", &view.loudness.song),
         (
             reference.map_or(ui.visuals().weak_text_color(), |r| r.colour),
-            reference.map_or("Reference", |_| "Ref"),
+            "Ref",
             &view.loudness.reference,
         ),
     ];
@@ -178,22 +181,8 @@ fn draw_numbers(ui: &mut egui::Ui, view: &MeterBridgeView, columns: &Columns, wi
     }
 }
 
-/// `METERS_HEADING`, centred over the bars on the numbers' header line.
-fn draw_meters_heading(ui: &mut egui::Ui, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), egui::Sense::hover());
-    ui.painter_at(rect).text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        METERS_HEADING,
-        egui::TextStyle::Small.resolve(ui.style()),
-        ui.visuals().text_color(),
-    );
-}
-
 /// The two bars, centred in the meters column.
-fn draw_bars(ui: &mut egui::Ui, view: &MeterBridgeView, width: f32) {
-    // From under the heading to the last row's bottom.
-    let bar_height = ROWS.len() as f32 * ROW_HEIGHT - ui.spacing().item_spacing.y;
+fn draw_bars(ui: &mut egui::Ui, view: &MeterBridgeView, width: f32, bar_height: f32) {
     ui.horizontal(|ui| {
         let bars_width = 2.0 * BAR_WIDTH + ui.spacing().item_spacing.x;
         ui.add_space((width - bars_width) / 2.0);
