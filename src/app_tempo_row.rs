@@ -54,8 +54,7 @@ impl SlimphonicApp {
     }
 
     fn played_map_at_trim(&self, trim: f64) -> TempoMap {
-        let rendering = self.audio.as_ref().is_some_and(|a| a.is_rendering());
-        if !self.tempo_row.from_outside || rendering {
+        if !self.tempo_row.from_outside || self.plays_locally() {
             return self.project_map();
         }
         // The phase lock's trim steers the played tempo, never the BPM the field shows.

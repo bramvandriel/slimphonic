@@ -102,8 +102,8 @@ fn power_shapes(rect: egui::Rect, stroke: egui::Stroke) -> Vec<egui::Shape> {
 
 /// A drawn icon. The fonts have no Pause, Stop or Record glyph, so the transport faces are
 /// drawn (which also gives them one visual weight); `Plug`, `Link` and `Folder` are Bram's own
-/// drawings for rows of text ([`RowIcon`]); `Pen`, `Brush`, `Knife` and `Speaker` face the piano roll's
-/// Edit, Paint and Cut pills.
+/// drawings for rows of text ([`RowIcon`]); `Pen`, `Brush`, `Knife` and `Speaker` face the Edit,
+/// Paint, Cut and Listen pills.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PaintedIcon {
     Play,

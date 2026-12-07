@@ -54,11 +54,7 @@ impl SlimphonicApp {
         let Some(shared) = self.midi_sync.follow_shared() else {
             return;
         };
-        for command in shared.take_commands() {
-            self.apply_follow_command(command);
-        }
-        self.steer_phase(&shared);
-        self.follow_measured_tempo(&shared);
+        self.follow_clock_frame(&shared);
         let lost = midi_sync::clock_lost(
             shared
                 .last_tick_ns
@@ -76,6 +72,22 @@ impl SlimphonicApp {
             ));
         } else if !lost {
             self.midi_sync.loss_reported = false;
+        }
+    }
+
+    /// Once a frame while following: the clock's commands, phase and tempo. A song that plays
+    /// locally (a Listen, an export) drops the commands: a missed Start is picked up at the
+    /// next one.
+    pub(crate) fn follow_clock_frame(&mut self, shared: &midi_sync::FollowShared) {
+        let local = self.plays_locally();
+        for command in shared.take_commands() {
+            if !local {
+                self.apply_follow_command(command);
+            }
+        }
+        if !local {
+            self.steer_phase(shared);
+            self.follow_measured_tempo(shared);
         }
     }
 

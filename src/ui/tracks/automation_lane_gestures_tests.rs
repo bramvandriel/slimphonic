@@ -98,6 +98,7 @@ struct PianoRollRig {
     midi_id: u64,
     lane: egui::Rect,
     lane_id: egui::Id,
+    tool: crate::ui::widgets::EditTool,
 }
 
 impl PianoRollRig {
@@ -108,6 +109,7 @@ impl PianoRollRig {
             midi_id,
             lane: egui::Rect::NOTHING,
             lane_id: egui::Id::NULL,
+            tool: crate::ui::widgets::EditTool::Edit,
         };
         rig.frame(app, Vec::new(), egui::Modifiers::NONE);
         rig.frame(app, Vec::new(), egui::Modifiers::NONE);
@@ -128,6 +130,7 @@ impl PianoRollRig {
         let mut lane_id = self.lane_id;
         let mut snap_enabled = false;
         let midi_id = self.midi_id;
+        let mut tool = self.tool;
         let _ = crate::headless_frame::run_frame(
             &self.ctx,
             raw_input(self.time, events, modifiers),
@@ -154,7 +157,7 @@ impl PianoRollRig {
                         None,
                         crate::computer_keyboard::DEFAULT_KEY,
                         &mut snap_enabled,
-                        &mut crate::ui::widgets::EditTool::Edit,
+                        &mut tool,
                         |_note: u8| false,
                         |_pitch: u8, _vel: u8| {},
                         |_pitch: u8| {},
@@ -218,6 +221,28 @@ fn the_piano_rolls_automation_lane_ctrl_drag_copies_an_instance() {
     assert_eq!(app.undo.undo_stack.len(), steps + 1, "one undo step");
     app.undo();
     assert_eq!(lane_instances(&app, midi_id).len(), 1);
+}
+
+#[test]
+fn under_listen_a_primary_drag_in_the_piano_rolls_lane_changes_nothing_but_the_menu_actions_stand()
+{
+    let (mut app, midi_id) = app_with_lane();
+    let mut rig = PianoRollRig::new(&mut app, midi_id);
+    rig.tool = crate::ui::widgets::EditTool::Listen;
+    let before = lane_instances(&app, midi_id);
+    let steps = app.undo.undo_stack.len();
+    // A body drag with the copy modifier and an edge trim.
+    for (from, to, modifiers) in [(2.0, 6.0, CTRL), (3.98, 5.98, egui::Modifiers::NONE)] {
+        let (from, to) = (rig.at(&app, from), rig.at(&app, to));
+        rig.drag(&mut app, from, to, modifiers);
+    }
+    assert_eq!(lane_instances(&app, midi_id), before);
+    assert_eq!(app.undo.undo_stack.len(), steps);
+    assert!(LaneAction::PointMenuOpened.stands(false));
+    assert!(!LaneAction::EmptyPress {
+        pos: egui::Pos2::ZERO
+    }
+    .stands(false));
 }
 
 #[test]

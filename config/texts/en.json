@@ -156,7 +156,6 @@
       "playing": "Listen works while the song is stopped",
       "recording": "Listen does not work while recording",
       "armed": "Listen does not work while a track is armed to record",
-      "following": "Listen does not work while following a MIDI clock",
       "exporting": "Listen does not work while exporting"
     },
     "add_group": "An empty group; or select tracks and press Ctrl+G",

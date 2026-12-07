@@ -130,8 +130,8 @@ impl SlimphonicApp {
             return;
         }
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(REPAINT_SECS));
-        // An export holds the app: its pass is not announced to peers and the tempo stays put.
-        if audio.is_rendering() {
+        // An export or a Listen plays locally: not announced to peers, the tempo stays put.
+        if self.plays_locally() {
             self.link.launch = None;
             self.release_phase_lock();
             return;
@@ -250,7 +250,7 @@ impl SlimphonicApp {
         let Some(audio) = self
             .audio
             .as_ref()
-            .filter(|a| self.link.on && !a.is_rendering())
+            .filter(|_| self.link.on && !self.plays_locally())
         else {
             return;
         };
@@ -270,7 +270,7 @@ impl SlimphonicApp {
         let Some(audio) = self
             .audio
             .as_ref()
-            .filter(|a| self.link.on && self.link.sync_applied && !a.is_rendering())
+            .filter(|_| self.link.on && self.link.sync_applied && !self.plays_locally())
         else {
             return;
         };
@@ -386,7 +386,7 @@ impl SlimphonicApp {
         let Some(audio) = self
             .audio
             .as_ref()
-            .filter(|a| self.link.on && !a.is_rendering())
+            .filter(|_| self.link.on && !self.plays_locally())
         else {
             return false;
         };
@@ -528,7 +528,7 @@ impl SlimphonicApp {
         if let Some(audio) = self
             .audio
             .as_ref()
-            .filter(|a| self.link.on && !a.is_rendering())
+            .filter(|_| self.link.on && !self.plays_locally())
         {
             audio.link().request_tempo(f64::from(self.tempo_bpm));
         }

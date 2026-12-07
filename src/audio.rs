@@ -361,6 +361,8 @@ pub(crate) struct EngineShared {
     /// clock messages here for `midi_sync`'s sender thread.
     midi_clock_out: Arc<crate::midi_sync::clock_out::ClockOutQueue>,
     midi_clock_out_enabled: AtomicBool,
+    /// False while a Listen plays: the song plays locally, so no clock message leaves.
+    clock_out_shared: AtomicBool,
     /// Nanoseconds added to each clock message's due time (the Send offset); signed.
     midi_clock_out_offset_ns: AtomicI64,
     /// Off for playback; see `render.rs`.
@@ -513,6 +515,7 @@ impl EngineShared {
             link: Default::default(),
             midi_clock_out: Arc::new(crate::midi_sync::clock_out::ClockOutQueue::new()),
             midi_clock_out_enabled: AtomicBool::new(false),
+            clock_out_shared: AtomicBool::new(true),
             midi_clock_out_offset_ns: AtomicI64::new(0),
             render: RenderMode::new(),
             grid_assist: AtomicU32::new(0),
@@ -1389,6 +1392,13 @@ impl AudioEngine {
             .store(enabled, Ordering::Relaxed);
     }
 
+    /// Whether the song may be shared as MIDI clock: false for the length of a Listen.
+    pub(crate) fn set_clock_out_shared(&self, shared: bool) {
+        self.shared
+            .clock_out_shared
+            .store(shared, Ordering::Relaxed);
+    }
+
     /// The Send offset: how much later (+) or earlier (-) the clock messages are due.
     pub(crate) fn set_midi_clock_out_offset_ns(&self, offset_ns: i64) {
         self.shared
@@ -2145,7 +2155,9 @@ fn mix_callback(
             .tick(heard_ns, period_ns, play, crate::live_events::now_ns);
     }
     scratch.clock_out.process_block(
-        shared.midi_clock_out_enabled.load(Ordering::Relaxed) && !rendering,
+        shared.midi_clock_out_enabled.load(Ordering::Relaxed)
+            && shared.clock_out_shared.load(Ordering::Relaxed)
+            && !rendering,
         &crate::midi_sync::clock_out::ClockBlock {
             is_playing: clock.is_playing,
             seeked: clock.seeked,

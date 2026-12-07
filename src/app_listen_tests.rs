@@ -141,7 +141,7 @@ fn a_track_armed_with_the_daw_does_not_start_a_take_under_a_listen() {
 #[test]
 fn a_press_while_the_song_plays_or_a_take_would_start_is_refused_with_a_status_line() {
     type Change = fn(&mut SlimphonicApp);
-    let cases: [(&str, Change, &str); 4] = [
+    let cases: [(&str, Change, &str); 3] = [
         (
             "playing",
             |a| a.begin_playing(),
@@ -156,16 +156,6 @@ fn a_press_while_the_song_plays_or_a_take_would_start_is_refused_with_a_status_l
             "an armed track",
             |a| a.set_track_arm(a.tracks.len() - 1, ArmState::ArmedForPlay),
             "Listen does not work while a track is armed to record",
-        ),
-        (
-            "following a clock",
-            |a| {
-                a.midi_sync = MidiSync::new(MidiSyncSettings {
-                    mode: SyncMode::FollowClock,
-                    ..Default::default()
-                })
-            },
-            "Listen does not work while following a MIDI clock",
         ),
     ];
     for (name, change, says) in cases {
@@ -239,4 +229,43 @@ fn every_end_trigger_stops_and_restores_and_a_transport_command_only_drops_the_s
         assert_eq!(app.playhead_beats, playhead, "{name}");
         assert_eq!(app.transport_start, start, "{name}");
     }
+}
+
+#[test]
+fn a_listen_sends_no_midi_clock() {
+    let (mut app, driver, ctx) = rig();
+    let audio = app.audio.as_ref().unwrap();
+    audio.set_midi_clock_out_enabled(true);
+    let queue = audio.midi_clock_out_queue();
+    app.start_listening(4.0);
+    driver.pump_blocks(4, 1024);
+    frame(&mut app, &ctx, Vec::new());
+    assert!(app.tracks_view.listening.is_none(), "the press is over");
+    driver.pump_blocks(4, 1024);
+    frame(&mut app, &ctx, Vec::new());
+    driver.pump_blocks(4, 1024);
+    let first = queue.pop();
+    assert!(first.is_none(), "{first:?}");
+    assert!(app.start_engine_playing());
+    driver.pump_blocks(2, 1024);
+    assert!(queue.pop().is_some(), "a normal Play sends its Start");
+}
+
+#[test]
+fn a_listen_ignores_a_followed_clock() {
+    let (mut app, _driver, _ctx) = rig();
+    app.midi_sync = MidiSync::new(MidiSyncSettings {
+        mode: SyncMode::FollowClock,
+        ..Default::default()
+    });
+    app.start_listening(4.0);
+    assert!(app.tracks_view.listening.is_some(), "no refusal");
+    let shared = crate::midi_sync::FollowShared::default();
+    shared.commands.lock().unwrap().extend([
+        crate::midi_sync::FollowCommand::SongPosition(16),
+        crate::midi_sync::FollowCommand::Stop,
+    ]);
+    app.follow_clock_frame(&shared);
+    assert!(app.playing && app.tracks_view.listening.is_some());
+    assert!(shared.take_commands().is_empty(), "dropped, not kept");
 }

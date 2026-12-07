@@ -6,7 +6,6 @@
 use eframe::egui;
 
 use crate::loop_range::TransportStart;
-use crate::midi_sync::SyncMode;
 use crate::ui::widgets::EditTool;
 use crate::{texts, SlimphonicApp};
 
@@ -34,7 +33,13 @@ impl SlimphonicApp {
         };
         self.stop_clip_preview();
         self.stop_clip_play();
+        // Before the engine plays, so not even a first Start leaves.
+        self.tracks_view.clock_out_resumes_after = None;
+        if let Some(audio) = &self.audio {
+            audio.set_clock_out_shared(false);
+        }
         if !self.start_engine_playing() {
+            self.end_local_clock_out();
             return;
         }
         // Playing, as Play does, so a Space meanwhile stops once, not twice; the end puts the
@@ -47,14 +52,12 @@ impl SlimphonicApp {
         self.tracks_view.listening = Some(remembered);
     }
 
-    /// The texts key of why Listen cannot play now: only a stopped song with no take, no
-    /// external clock and no export in the way is listened to.
+    /// The texts key of why Listen cannot play now: only a stopped song with no take and no
+    /// export in the way is listened to.
     fn listen_refusal(&self) -> Option<&'static str> {
         let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());
         if self.export_running() {
             Some("tracks.listen_refused.exporting")
-        } else if self.midi_sync.settings().mode == SyncMode::FollowClock {
-            Some("tracks.listen_refused.following")
         } else if self.playing || counting_in || self.link.launch.is_some() {
             Some("tracks.listen_refused.playing")
         } else if self.recording || self.takes.take_running() {
@@ -71,11 +74,13 @@ impl SlimphonicApp {
     /// dialog opened; a transport command (Space, Record, Stop, Pause) that ran meanwhile
     /// wins, and only the state is dropped.
     pub(crate) fn update_listening(&mut self, ctx: &egui::Context) {
+        self.resume_clock_out();
         let Some(listening) = self.tracks_view.listening else {
             return;
         };
         if !self.playing || self.recording {
             self.tracks_view.listening = None;
+            self.end_local_clock_out();
             return;
         }
         let (held, focused, escape) = ctx.input(|i| {
@@ -97,6 +102,31 @@ impl SlimphonicApp {
             self.clip_play_parked = parked;
             self.transport_start = listening.transport_start;
             self.tracks_view.listening = None;
+            self.end_local_clock_out();
+        }
+    }
+
+    /// The offline render is running or a Listen plays: the song plays here only, with nothing
+    /// sent to Link peers or as MIDI clock and no outside clock steering it.
+    pub(crate) fn plays_locally(&self) -> bool {
+        self.tracks_view.listening.is_some()
+            || self.audio.as_ref().is_some_and(|a| a.is_rendering())
+    }
+
+    /// After the stop: the MIDI clock out may send again, once the stop's own blocks (its seek
+    /// back would send a Song Position) have passed.
+    fn end_local_clock_out(&mut self) {
+        self.tracks_view.clock_out_resumes_after = self.audio.as_ref().map(|a| a.block_serial());
+    }
+
+    fn resume_clock_out(&mut self) {
+        let (Some(at), Some(audio)) = (self.tracks_view.clock_out_resumes_after, &self.audio)
+        else {
+            return;
+        };
+        if audio.block_serial() >= at + 2 {
+            audio.set_clock_out_shared(true);
+            self.tracks_view.clock_out_resumes_after = None;
         }
     }
 }

@@ -145,8 +145,9 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
 
 /// The piano roll window's inner size, whether or not the performance pane shows (it lies over
 /// the grid): 800 px (760 for the grid and its key column, Bram, 2026-11-14, and 40 for the
-/// Listen pill), which the toolbar fits with its glyph mode pills; 664 px high so the performance pane's
-/// rows, foot and checkbox show without scrolling (a 1366 x 768 screen still holds it with its title bar).
+/// Listen pill), which the toolbar fits with its glyph mode pills; 664 px high so the
+/// performance pane's rows, foot and checkbox show without scrolling (a 1366 x 768 screen still
+/// holds it with its title bar).
 pub(crate) const WINDOW_SIZE: egui::Vec2 = egui::vec2(800.0, 664.0);
 
 /// The narrowest the window may be dragged: toolbar row 2 (the tabs, the modes, Grid and Snap,
@@ -3143,9 +3144,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                 &geo,
                 eraser,
             );
-            result
-                .automation_actions
-                .retain(|a| edits || a.stands_under_listen());
+            result.automation_actions.retain(|a| a.stands(edits));
         }
     }
 }

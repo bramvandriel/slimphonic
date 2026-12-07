@@ -299,6 +299,38 @@ fn an_export_holds_back_the_peer_s_tempo_and_every_request() {
 }
 
 #[test]
+fn a_listen_tells_link_peers_nothing_and_takes_nothing_from_them() {
+    in_temp_settings(|| {
+        let mut r = rig(120.0);
+        r.app.link.start_stop_sync = true;
+        r.app.set_link_enabled(true, &r.ctx);
+        r.fake.peer_joins(120.0);
+        r.step();
+        let (commits, plays) = (r.fake.ticks().1, r.fake.play_commits());
+        r.app.tracks_view.tool = crate::ui::widgets::EditTool::Listen;
+        r.app.start_listening(4.0);
+        assert!(r.app.tracks_view.listening.is_some());
+        r.fake.peer_sets_tempo(141.0);
+        r.fake.peer_sets_playing(true);
+        r.app.set_start_tempo(97.0, false);
+        r.app.ui_time += 0.3;
+        r.step();
+        assert_eq!(
+            r.app.tempo_row.external_bpm,
+            Some(120.0),
+            "the peer's tempo not taken"
+        );
+        // No primary button is down: the end of the press, and its stop.
+        r.app.update_listening(&r.ctx);
+        assert!(r.app.tracks_view.listening.is_none() && !r.app.playing);
+        r.step();
+        assert_eq!(r.fake.ticks().1, commits, "no request posted");
+        assert_eq!(r.fake.play_commits(), plays, "no start or stop announced");
+        assert_eq!(r.fake.app_ticks(), 0);
+    });
+}
+
+#[test]
 fn undoing_another_song_step_with_peers_does_not_post_the_project_s_tempo() {
     in_temp_settings(|| {
         let mut r = rig(130.0);

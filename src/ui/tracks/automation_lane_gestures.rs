@@ -88,17 +88,18 @@ pub(crate) enum LaneAction {
 }
 
 impl LaneAction {
-    /// Under the Listen tool only the secondary button's actions stand: the eraser, the point
-    /// menu opening and the menu's own picks.
-    pub(crate) fn stands_under_listen(&self) -> bool {
-        matches!(
-            self,
-            LaneAction::Erase(_)
-                | LaneAction::PointMenuOpened
-                | LaneAction::Point(
-                    AutomationPointEdit::SetValue { .. } | AutomationPointEdit::Delete { .. }
-                )
-        )
+    /// Whether the action stands: all do where the tool `edits`; under Listen only the
+    /// secondary button's: the eraser, the point menu opening and the menu's own picks.
+    pub(crate) fn stands(&self, edits: bool) -> bool {
+        edits
+            || matches!(
+                self,
+                LaneAction::Erase(_)
+                    | LaneAction::PointMenuOpened
+                    | LaneAction::Point(
+                        AutomationPointEdit::SetValue { .. } | AutomationPointEdit::Delete { .. }
+                    )
+            )
     }
 }
 

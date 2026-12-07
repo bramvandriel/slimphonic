@@ -965,7 +965,7 @@ pub(super) fn automation_lane(
     let mut click = ListClick::None;
     for action in actions {
         // Under Listen only the secondary button's actions stand, the point menu's picks too.
-        if !row.tool.edits() && !action.stands_under_listen() {
+        if !action.stands(row.tool.edits()) {
             continue;
         }
         match action {
