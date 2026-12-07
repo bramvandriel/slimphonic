@@ -51,9 +51,9 @@ pub(super) fn height_button_rect(right: f32, centre_y: f32, step: HeightStep) ->
 /// A height button's hover text.
 pub(super) fn height_button_tooltip(step: HeightStep, state: HeightState) -> &'static str {
     match (step, state) {
-        (HeightStep::Larger, _) => "Expand",
-        (HeightStep::Smaller, HeightState::Expanded) => "Back to standard",
-        (HeightStep::Smaller, _) => "Collapse",
+        (HeightStep::Larger, _) => texts::text("tracks.height_expand"),
+        (HeightStep::Smaller, HeightState::Expanded) => texts::text("tracks.height_standard"),
+        (HeightStep::Smaller, _) => texts::text("tracks.height_collapse"),
     }
 }
 
@@ -214,17 +214,19 @@ pub(super) fn track_shows_mute_solo(kind: crate::TrackKind) -> bool {
 /// its sandboxed process died.
 fn instrument_trouble(track: &crate::Track) -> Option<String> {
     if let Some(missing) = track.slot.missing() {
-        return Some(format!(
-            "{} is missing: {}",
-            missing.display_name,
-            missing.reason.describe()
+        return Some(texts::fill(
+            "tracks.instrument_missing",
+            &[
+                ("name", &missing.display_name),
+                ("reason", &missing.reason.describe()),
+            ],
         ));
     }
     let name = &track.slot.handle()?.display_name;
     let failure = track.track.instrument_failure()?;
-    Some(format!(
-        "{name} {}; it is silent until restarted from its editor window",
-        failure.describe()
+    Some(texts::fill(
+        "tracks.instrument_failed",
+        &[("name", name), ("failure", &failure.describe())],
     ))
 }
 
@@ -524,10 +526,10 @@ fn draw_fold_control(
         )
         .on_hover_text(
             match (track.folded, track.kind == crate::TrackKind::Group) {
-                (true, true) => "Unfold: show the group's tracks",
-                (false, true) => "Fold: collapse the group's tracks to lines",
-                (true, false) => "Unfold: show the automation tracks",
-                (false, false) => "Fold: collapse the automation tracks to lines",
+                (true, true) => texts::text("tracks.group_unfold"),
+                (false, true) => texts::text("tracks.group_fold"),
+                (true, false) => texts::text("tracks.automation_unfold"),
+                (false, false) => texts::text("tracks.automation_fold"),
             },
         );
     if response.clicked() {
@@ -742,9 +744,9 @@ fn draw_lost_targets_glyph(ui: &mut egui::Ui, track: &Track, name: &egui::Respon
     let clicked = response.clicked();
     response.on_hover_ui(|ui| {
         for t in track.automation_targets.iter().filter(|t| t.id.is_none()) {
-            ui.label(format!(
-                "{}: its plugin is not here. Remove it or bring the plugin back.",
-                t.saved.name
+            ui.label(texts::fill(
+                "tracks.plugin_gone",
+                &[("name", &t.saved.name)],
             ));
         }
     });
@@ -870,10 +872,10 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         }
         name_response.on_hover_ui(|ui| {
             if track.automation_targets.is_empty() {
-                ui.label("Not connected — click to add automation targets");
+                ui.label(texts::text("tracks.automation_unconnected"));
                 return;
             }
-            ui.label("Automating:");
+            ui.label(texts::text("tracks.automating"));
             for (at, t) in track.automation_targets.iter().enumerate() {
                 let name = t.id.map_or_else(
                     || {
@@ -1027,13 +1029,14 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                     .and_then(|c| c.losses().describe(c.sample_rate()));
                 match losses {
                     Some(losses) => format!(
-                        "Input: {}\nSince connecting: {losses}",
-                        binding.display_name
+                        "{}\n{}",
+                        texts::fill("tracks.input_name", &[("name", &binding.display_name)]),
+                        texts::fill("tracks.input_losses", &[("losses", &losses)])
                     ),
-                    None => format!("Input: {}", binding.display_name),
+                    None => texts::fill("tracks.input_name", &[("name", &binding.display_name)]),
                 }
             }
-            None => "Not connected — click to pick an input".to_string(),
+            None => texts::text("tracks.input_unconnected").to_string(),
         });
     } else {
         // Instrument, Midi and Bus share the name button;
@@ -1147,9 +1150,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                         if ui
                             // not a pill: menu entry
                             .button("Clear incoming connections")
-                            .on_hover_text(
-                                "Unbind every other track currently routed into this bus",
-                            )
+                            .on_hover_text(texts::text("track_menu.clear_incoming"))
                             .clicked()
                         {
                             row.actions.clear_incoming_connections_for = Some(track.id);
@@ -1202,7 +1203,7 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
             Some(MUTE_SOLO_FONT_SIZE),
             theme::palette().selection_stroke,
         )
-        .on_hover_text("Hear this reference instead of the song (`)")
+        .on_hover_text(texts::text("tracks.ab_reference"))
         .clicked()
         {
             row.actions.toggle_ab = Some(track.id);
@@ -1247,9 +1248,9 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                         },
                     )
                     .on_hover_text(if take {
-                        "Mute: unmuted, the takes play instead of the live input"
+                        texts::text("tracks.mute_takes")
                     } else {
-                        "Mute"
+                        texts::text("tracks.mute")
                     })
                     .clicked()
                     {
@@ -1264,7 +1265,7 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                             Some(MUTE_SOLO_FONT_SIZE),
                             theme::palette().selection_stroke,
                         )
-                        .on_hover_text("Solo")
+                        .on_hover_text(texts::text("tracks.solo"))
                         .clicked()
                     {
                         row.actions.solo_clicked_idx = Some(i);

@@ -554,7 +554,7 @@ fn draw_lane_contents(
             );
             let id = ui.id().with(("pattern_wins_hover", track.id, inst.id));
             ui.interact(rect, id, egui::Sense::hover())
-                .on_hover_text("Silent while Groovebox Play runs");
+                .on_hover_text(crate::texts::text("tracks.pattern_wins"));
         }
     }
     draw_lane(

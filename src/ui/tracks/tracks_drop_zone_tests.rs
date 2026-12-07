@@ -204,7 +204,12 @@ fn the_headers_hint_wraps_to_the_header_column() {
     let _ = crate::headless_frame::run_frame(&ctx, Default::default(), |_| {});
     let font = egui::TextStyle::Body.resolve(&ctx.global_style());
     let wrap = SPLIT - 10.0 - 2.0 * DROP_HINT_MARGIN;
-    let job = drop_hint_job(EMPTY_HEADERS_HINT, font, egui::Color32::GRAY, wrap);
+    let job = drop_hint_job(
+        crate::texts::text("tracks.empty_headers_hint"),
+        font,
+        egui::Color32::GRAY,
+        wrap,
+    );
     let galley = ctx.fonts_mut(|f| f.layout_job(job));
     assert!(galley.size().x <= wrap, "{:?}", galley.size());
     let zone = below_tracks_headers_rect(rows().1, SPLIT, LANES_BOTTOM);

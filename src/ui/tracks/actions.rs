@@ -829,7 +829,7 @@ impl SlimphonicApp {
                                 // not a pill: menu entry
                                 egui::Button::new("Stretch to song tempo").selected(on),
                             )
-                            .on_disabled_hover_text("No tempo known for this sample");
+                            .on_disabled_hover_text(crate::texts::text("tracks.stretch_no_tempo"));
                         if toggle.clicked() {
                             pick = Some(ClipMenuPick::ToggleStretch);
                         }

@@ -228,7 +228,7 @@ pub(super) fn lane_hover_cursor(
     } else if handle_hit.as_ref().and_then(hit_stretch).is_some() {
         lane_response
             .clone()
-            .on_hover_text(stretch_grips::HOVER_TEXT);
+            .on_hover_text(crate::texts::text("tracks.stretch_grip"));
     }
 
     // Automation-only: a pointing hand over a point or the curve, tested as a press would
@@ -297,9 +297,6 @@ pub(super) fn start_new_clip_at(i: usize, track: &Track, beat: f32, row: &mut Ro
         ClipKind::Midi => {}
     }
 }
-
-/// The hover of the lane's "+" button.
-const LANE_ADD_HOVER: &str = "Add a clip here (same as double-clicking the lane)";
 
 /// The "+" button's rect on `track`'s lane: its left edge one item spacing after the first bar
 /// line at or after the end of the lane's last clip (the lane's start when empty). `None` when
@@ -381,7 +378,7 @@ pub(super) fn lane_add_button(
             ui.id().with(("lane_add_button", track.id)),
             egui::Sense::click(),
         )
-        .on_hover_text(LANE_ADD_HOVER);
+        .on_hover_text(crate::texts::text("tracks.lane_add"));
     let visuals = ui.visuals();
     let stroke = if response.hovered() {
         visuals.widgets.hovered.bg_stroke

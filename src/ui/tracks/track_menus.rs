@@ -95,24 +95,27 @@ pub(crate) fn change_color_menu(ui: &mut egui::Ui, menu: ColorMenu) -> Option<Co
 pub(super) fn voice_info_readout(info: &clap_abi::ClapVoiceInfo) -> Option<(String, String)> {
     let (count, capacity) = (info.voice_count, info.voice_capacity);
     let plural = |n: u32| if n == 1 { "voice" } else { "voices" };
-    let live_note = "Reported by the plugin (clap.voice-info); not a live count of sounding notes.";
     if (1..=capacity).contains(&count) {
         let label = if count == capacity {
             format!("{count} {}", plural(count))
         } else {
             format!("voices {count}/{capacity}")
         };
-        let tooltip = format!(
-            "Polyphony: the patch uses up to {count} of {capacity} allocated {}.\n{live_note}",
-            plural(capacity)
+        let tooltip = texts::fill(
+            "track_menu.polyphony",
+            &[
+                ("count", &count),
+                ("capacity", &capacity),
+                ("voices", &plural(capacity)),
+            ],
         );
         Some((label, tooltip))
     } else if capacity > 0 {
         Some((
             format!("{capacity} {}", plural(capacity)),
-            format!(
-                "Polyphony: {capacity} allocated {}.\n{live_note}",
-                plural(capacity)
+            texts::fill(
+                "track_menu.polyphony_capacity",
+                &[("capacity", &capacity), ("voices", &plural(capacity))],
             ),
         ))
     } else {
@@ -141,8 +144,7 @@ pub(super) fn selection_line(target_count: usize) -> Option<(String, String)> {
     (target_count > 1).then(|| {
         (
             format!("{target_count} tracks selected"),
-            "Change color, Rename, Delete, Group and Ungroup act on every selected track."
-                .to_string(),
+            texts::text("track_menu.selection").to_string(),
         )
     })
 }
@@ -234,7 +236,7 @@ fn freeze_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
             && ui
                 // not a pill: menu entry
                 .button("Refreeze")
-                .on_hover_text("Render again: a source changed since this track was frozen")
+                .on_hover_text(texts::text("track_menu.refreeze"))
                 .clicked()
         {
             return Some(FreezeAction::Refreeze);
@@ -242,23 +244,21 @@ fn freeze_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
         return ui
             // not a pill: menu entry
             .button("Unfreeze")
-            .on_hover_text("Play the track's plugins again")
+            .on_hover_text(texts::text("track_menu.unfreeze"))
             .clicked()
             .then_some(FreezeAction::Unfreeze);
     }
     if ui
         // not a pill: menu entry
         .button("Freeze")
-        .on_hover_text("Renders the instrument to a file; its effects stay live.")
+        .on_hover_text(texts::text("track_menu.freeze"))
         .clicked()
     {
         return Some(FreezeAction::Freeze);
     }
     // not a pill: menu entry
     ui.button("Freeze with effects")
-        .on_hover_text(
-            "Renders the instrument and its effects; a sidechain or MIDI input into the effects is baked in.",
-        )
+        .on_hover_text(texts::text("track_menu.freeze_with_effects"))
         .clicked()
         .then_some(FreezeAction::FreezeWithEffects)
 }
@@ -271,18 +271,14 @@ fn bake_entries(ui: &mut egui::Ui, menu: FreezeMenu) -> Option<FreezeAction> {
         && ui
             // not a pill: menu entry
             .button("Bake audio")
-            .on_hover_text(
-                "Turns the instrument's sound into a sample clip for good; the track becomes a Sample track and its effects stay.",
-            )
+            .on_hover_text(texts::text("track_menu.bake_instrument"))
             .clicked()
     {
         return Some(FreezeAction::Bake);
     }
     // not a pill: menu entry
     ui.button("Bake audio + effects")
-        .on_hover_text(
-            "Turns the track's sound, effects included, into a sample clip for good; the effects are removed.",
-        )
+        .on_hover_text(texts::text("track_menu.bake_with_effects"))
         .clicked()
         .then_some(FreezeAction::BakeWithEffects)
 }
@@ -311,7 +307,7 @@ fn group_menu_entries(
         && ui
             // not a pill: menu entry
             .add(egui::Button::new("Group").shortcut_text(shortcut("Ctrl+G")))
-            .on_hover_text("Put the selected tracks in a new Group")
+            .on_hover_text(texts::text("track_menu.group"))
             .clicked()
     {
         picked = Some(GroupAction::Group);
@@ -325,9 +321,7 @@ fn group_menu_entries(
         if ui
             // not a pill: menu entry
             .add(egui::Button::new(label).shortcut_text(shortcut("Ctrl+Shift+G")))
-            .on_hover_text(
-                "Out of the group; what went to the group goes to the group's own output",
-            )
+            .on_hover_text(texts::text("track_menu.ungroup_reroute"))
             .clicked()
         {
             picked = Some(GroupAction::UngroupReroute);
@@ -337,7 +331,7 @@ fn group_menu_entries(
         && ui
             // not a pill: menu entry
             .button("Ungroup and break connections")
-            .on_hover_text("Out of the group; its connection to the group is removed")
+            .on_hover_text(texts::text("track_menu.ungroup_break"))
             .clicked()
     {
         picked = Some(GroupAction::UngroupBreak);

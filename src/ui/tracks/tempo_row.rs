@@ -56,10 +56,6 @@ pub(crate) struct TempoRowView<'a> {
     pub disabled: bool,
 }
 
-/// What the Tempo name says while the row is disabled.
-pub(crate) const DISABLED_HOVER: &str =
-    "Tempo changes are off while Slimphonic follows an external tempo (MIDI clock or Ableton Link).";
-
 /// What the row asks for this frame.
 #[derive(Default)]
 pub(crate) struct TempoRowOutput {
@@ -130,7 +126,7 @@ pub(crate) fn draw_tempo_row(ui: &mut egui::Ui, v: &TempoRowView<'_>) -> TempoRo
             ui,
             v.rect,
             v.row_selected,
-            v.disabled.then_some(DISABLED_HOVER),
+            v.disabled.then(|| crate::texts::text("tempo_row.external")),
         );
     }
 
@@ -400,7 +396,7 @@ fn start_tempo_drag(
     let response = ui
         .interact(area, egui::Id::new("tempo_row_start"), egui::Sense::drag())
         .on_hover_cursor(egui::CursorIcon::ResizeVertical)
-        .on_hover_text("Start tempo: drag up or down");
+        .on_hover_text(crate::texts::text("tempo_row.start_tempo"));
     let released = response.drag_stopped();
     if !response.dragged() && !released {
         return None;

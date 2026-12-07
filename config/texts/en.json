@@ -144,5 +144,62 @@
     "lufs": "Short-term loudness over 3 s. Click for peak dB, then dB(A).",
     "peak": "Peak level, right now. Click for dB(A), then LUFS.",
     "dba": "Ear-weighted level over 400 ms. Click for LUFS, then peak dB."
+  },
+  "tracks": {
+    "tool_select": "Select, move and trim clips (1)",
+    "tool_repeat": "Drag on an empty lane to repeat the picked-up clip (2)",
+    "tool_cut": "Click or drag a line to cut clips; right button also removes the shorter part (3)",
+    "add_group": "An empty group; or select tracks and press Ctrl+G",
+    "add_reference": "A finished song to compare your mix against: outside the mix",
+    "empty_lanes_hint": "Drop instruments, samples or clips here",
+    "empty_headers_hint": "Drop instruments or samples here",
+    "reference_drop_hint": "Drop here for a Reference track",
+    "stretch_no_tempo": "No tempo known for this sample",
+    "height_expand": "Expand",
+    "height_standard": "Back to standard",
+    "height_collapse": "Collapse",
+    "instrument_missing": "{name} is missing: {reason}",
+    "instrument_failed": "{name} {failure}; it is silent until restarted from its editor window",
+    "group_unfold": "Unfold: show the group's tracks",
+    "group_fold": "Fold: collapse the group's tracks to lines",
+    "automation_unfold": "Unfold: show the automation tracks",
+    "automation_fold": "Fold: collapse the automation tracks to lines",
+    "plugin_gone": "{name}: its plugin is not here. Remove it or bring the plugin back.",
+    "automation_unconnected": "Not connected — click to add automation targets",
+    "automating": "Automating:",
+    "input_name": "Input: {name}",
+    "input_losses": "Since connecting: {losses}",
+    "input_unconnected": "Not connected — click to pick an input",
+    "ab_reference": "Hear this reference instead of the song (`)",
+    "mute_takes": "Mute: unmuted, the takes play instead of the live input",
+    "mute": "Mute",
+    "solo": "Solo",
+    "stretch_grip": "Drag to stretch (the edge crops)",
+    "lane_add": "Add a clip here (same as double-clicking the lane)",
+    "pattern_wins": "Silent while Groovebox Play runs",
+    "freeze_stale": "Out of date: its sources changed before the project was saved",
+    "freeze_stale_why": "Out of date: {why}"
+  },
+  "tempo_row": {
+    "external": "Tempo is locked while following MIDI clock or Ableton Link.",
+    "start_tempo": "Start tempo: drag up or down"
+  },
+  "track_menu": {
+    "clear_incoming": "Unbind every other track currently routed into this bus",
+    "polyphony": "Polyphony: the patch uses up to {count} of {capacity} {voices}, as the plugin reports it, not a live count.",
+    "polyphony_capacity": "Polyphony: {capacity} {voices}, as the plugin reports it, not a live count.",
+    "selection": "Change color, Rename, Delete, Group and Ungroup act on every selected track.",
+    "refreeze": "Render again: a source changed since this track was frozen",
+    "unfreeze": "Play the track's plugins again",
+    "freeze": "Renders the instrument to a file; its effects stay live.",
+    "freeze_with_effects": "Renders the instrument and its effects; sidechain and MIDI inputs get baked in.",
+    "bake_instrument": "Turns the instrument into a sample clip for good; its effects stay live.",
+    "bake_with_effects": "Turns the whole track, effects included, into a sample clip for good.",
+    "group": "Put the selected tracks in a new Group",
+    "ungroup_reroute": "Out of the group; what went to the group goes to the group's own output",
+    "ungroup_break": "Out of the group; its connection to the group is removed"
+  },
+  "piano_roll": {
+    "snap": "Snap edits to the grid ({shortcut}); hold Alt to bypass it for one drag."
   }
 }

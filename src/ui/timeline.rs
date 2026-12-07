@@ -677,8 +677,9 @@ pub(crate) fn grid_snap_controls(
         *snap_enabled = !*snap_enabled;
         crate::edit_history::note_view_change();
     }
-    snap.on_hover_text(format!(
-        "Snap edits to the grid (same toggle as the main timeline's own Snap button, {SNAP_SHORTCUT_LABEL}) — Alt bypasses it for the duration of a single drag either way"
+    snap.on_hover_text(crate::texts::fill(
+        "piano_roll.snap",
+        &[("shortcut", &SNAP_SHORTCUT_LABEL)],
     ));
 }
 

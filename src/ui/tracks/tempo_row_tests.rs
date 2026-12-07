@@ -1000,7 +1000,9 @@ fn the_tempo_name_says_why_the_row_is_off_while_following() {
         for _ in 0..3 {
             texts = painted_texts(app, &ctx, vec![egui::Event::PointerMoved(at)]);
         }
-        texts.iter().any(|(t, _)| t == tempo_row::DISABLED_HOVER)
+        texts
+            .iter()
+            .any(|(t, _)| t == crate::texts::text("tempo_row.external"))
     };
     in_sync_mode(&mut app, crate::midi_sync::SyncMode::Internal);
     assert!(!hover_of(&mut app));

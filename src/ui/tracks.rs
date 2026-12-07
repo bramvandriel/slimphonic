@@ -40,6 +40,7 @@ use crate::app_clips::{ClipColor, ClipLibraries, SelectionOwner};
 use crate::app_freeze::FreezeAction;
 use crate::app_midi::tracks_placing;
 use crate::clip_placement::{InstanceDragKind, InstanceDragState, PlacedClip};
+use crate::texts;
 use crate::time_signature::TimeSignature;
 use crate::track_layout::{HeightState, HeightStep};
 use crate::{
@@ -103,13 +104,6 @@ pub(crate) fn tracks_min_visible_bars(tempo_bpm: f32, bar_beats: f32) -> f32 {
 pub(crate) fn tracks_timeline_bars(loop_bars: f32, song_bars: f32) -> f32 {
     (loop_bars + SCROLL_PAST_SONG_BARS).max(song_bars + OVERSCROLL_BARS)
 }
-
-/// The Tracks view's hover texts for the shared tool pills (`widgets::EditTool`), in its order.
-const TRACKS_TOOL_HOVERS: [&str; 3] = [
-    "Select, move and trim clips (1)",
-    "Drag on an empty lane to repeat the picked-up clip (2)",
-    "Click or drag a line to cut clips; right button also removes the shorter part (3)",
-];
 
 /// Last frame's measured Tracks-pane layout, for tests only.
 #[cfg(test)]
@@ -176,7 +170,13 @@ impl SlimphonicApp {
             // frame's value (the title's end on the very first frame).
             let tool = &mut self.tracks_view.tool;
             let mut pills = |ui: &mut egui::Ui| {
-                super::widgets::tool_pills(ui, tool, TRACKS_TOOL_HOVERS);
+                // The shared tool pills' hover texts, in `widgets::EditTool` order.
+                let hovers = [
+                    texts::text("tracks.tool_select"),
+                    texts::text("tracks.tool_repeat"),
+                    texts::text("tracks.tool_cut"),
+                ];
+                super::widgets::tool_pills(ui, tool, hovers);
             };
             let trailing = Some((
                 self.tracks_view.lanes_left.unwrap_or(0.0),
@@ -873,9 +873,7 @@ impl SlimphonicApp {
                                 if ui
                                     // not a pill: menu entry
                                     .button("+ Group")
-                                    .on_hover_text(
-                                        "An empty group; or select tracks and press Ctrl+G",
-                                    )
+                                    .on_hover_text(texts::text("tracks.add_group"))
                                     .clicked()
                                 {
                                     row.actions.new_track_slot = Some(PickedInstrument::Group);
@@ -883,9 +881,7 @@ impl SlimphonicApp {
                                 if ui
                                     // not a pill: menu entry
                                     .button("+ Reference track")
-                                    .on_hover_text(
-                                        "A finished song to compare your mix against: outside the mix",
-                                    )
+                                    .on_hover_text(texts::text("tracks.add_reference"))
                                     .clicked()
                                 {
                                     row.actions.new_track_slot = Some(PickedInstrument::Reference);

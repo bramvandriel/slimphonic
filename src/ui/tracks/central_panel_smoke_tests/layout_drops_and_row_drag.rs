@@ -366,7 +366,12 @@ fn the_headers_hint_shows_under_the_add_button_on_the_real_layout() {
     let zone = below_tracks_headers_rect(probe.add_slot, probe.split_x, probe.footer.top());
     let font = egui::TextStyle::Body.resolve(&ctx.global_style());
     let wrap = zone.width() - 2.0 * DROP_HINT_MARGIN;
-    let job = drop_hint_job(EMPTY_HEADERS_HINT, font, egui::Color32::GRAY, wrap);
+    let job = drop_hint_job(
+        crate::texts::text("tracks.empty_headers_hint"),
+        font,
+        egui::Color32::GRAY,
+        wrap,
+    );
     let size = ctx.fonts_mut(|f| f.layout_job(job)).size();
     let rect = empty_headers_hint_rect(zone, probe.add_slot, size).expect("it fits");
     assert!(zone.contains_rect(rect));

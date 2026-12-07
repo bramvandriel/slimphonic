@@ -13,8 +13,6 @@ use crate::{SampleClipInstance, SampleLibraryClip};
 /// The grip's square, in points, in the clip's lower corner.
 pub(crate) const GRIP: f32 = 8.0;
 
-pub(crate) const HOVER_TEXT: &str = "Drag to stretch (the edge crops)";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GripSide {
     Left,

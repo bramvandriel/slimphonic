@@ -246,14 +246,8 @@ pub(super) struct BelowTracksLayout {
     pub(super) select_box: crate::ui::SelectBox,
 }
 
-/// The hint drawn in the empty lanes below the last track.
-const EMPTY_LANES_HINT: &str = "Drop instruments, samples or clips here";
 /// The label of the add-track pill under the last track.
 pub(super) const ADD_TRACK_LABEL: &str = "+ Add";
-
-/// The hint drawn in the empty headers below the "+ Add" button
-/// (see [`below_tracks_drop`] for why it lists less).
-pub(super) const EMPTY_HEADERS_HINT: &str = "Drop instruments or samples here";
 
 /// Space kept around a drop hint inside its zone.
 pub(super) const DROP_HINT_MARGIN: f32 = 8.0;
@@ -342,16 +336,22 @@ pub(super) fn draw_below_tracks_drop_zones(
 
     if lanes.is_positive() {
         // The lanes are wide: one line, or none.
-        draw_drop_hint(ui, f32::INFINITY, EMPTY_LANES_HINT, |size| {
-            drop_hint_rect(lanes, size)
-        });
+        draw_drop_hint(
+            ui,
+            f32::INFINITY,
+            texts::text("tracks.empty_lanes_hint"),
+            |size| drop_hint_rect(lanes, size),
+        );
     }
     if header.is_positive() {
         // The header column is narrow: wrap to it, inside the margins.
         let wrap_width = (header.width() - 2.0 * DROP_HINT_MARGIN).max(0.0);
-        draw_drop_hint(ui, wrap_width, EMPTY_HEADERS_HINT, |size| {
-            empty_headers_hint_rect(header, add_row, size)
-        });
+        draw_drop_hint(
+            ui,
+            wrap_width,
+            texts::text("tracks.empty_headers_hint"),
+            |size| empty_headers_hint_rect(header, add_row, size),
+        );
     }
 
     // A drag from the empty lanes below the last track starts the pane's box.
@@ -447,13 +447,13 @@ pub(super) fn draw_reference_drop_line(
         rect.center().y,
         egui::Stroke::new(theme::BORDER_WIDTH, color),
     );
-    draw_drop_hint(ui, f32::INFINITY, REFERENCE_DROP_HINT, |size| {
-        drop_hint_rect(rect, size)
-    });
+    draw_drop_hint(
+        ui,
+        f32::INFINITY,
+        texts::text("tracks.reference_drop_hint"),
+        |size| drop_hint_rect(rect, size),
+    );
     if hovered && pointer_released {
         actions.drop_below_tracks = Some((NewTrackDrop::ReferenceWithClip, 0.0));
     }
 }
-
-/// The hint on the drop line.
-const REFERENCE_DROP_HINT: &str = "Drop here for a Reference track";
