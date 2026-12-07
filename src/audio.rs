@@ -1396,7 +1396,7 @@ impl AudioEngine {
     pub(crate) fn set_clock_out_shared(&self, shared: bool) {
         self.shared
             .clock_out_shared
-            .store(shared, Ordering::Relaxed);
+            .store(shared, Ordering::Release);
     }
 
     /// The Send offset: how much later (+) or earlier (-) the clock messages are due.
@@ -2156,7 +2156,7 @@ fn mix_callback(
     }
     scratch.clock_out.process_block(
         shared.midi_clock_out_enabled.load(Ordering::Relaxed)
-            && shared.clock_out_shared.load(Ordering::Relaxed)
+            && shared.clock_out_shared.load(Ordering::Acquire)
             && !rendering,
         &crate::midi_sync::clock_out::ClockBlock {
             is_playing: clock.is_playing,

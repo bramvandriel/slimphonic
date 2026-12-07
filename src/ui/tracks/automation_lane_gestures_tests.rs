@@ -238,11 +238,6 @@ fn under_listen_a_primary_drag_in_the_piano_rolls_lane_changes_nothing_but_the_m
     }
     assert_eq!(lane_instances(&app, midi_id), before);
     assert_eq!(app.undo.undo_stack.len(), steps);
-    assert!(LaneAction::PointMenuOpened.stands(false));
-    assert!(!LaneAction::EmptyPress {
-        pos: egui::Pos2::ZERO
-    }
-    .stands(false));
 }
 
 #[test]

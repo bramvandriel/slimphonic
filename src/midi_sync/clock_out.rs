@@ -402,7 +402,13 @@ impl ClockOutScratch {
             self.was_enabled = false;
             return;
         }
-        self.was_enabled = true;
+        if !self.was_enabled {
+            // A flag flipped while a stop is still in flight must not start the hardware for one
+            // block: the enabling block is silent and the generator starts clean after it.
+            self.was_enabled = true;
+            self.generator.reset();
+            return;
+        }
         let ns_per_frame = 1e9 / block.song.sample_rate().max(1.0);
         self.generator.process(block, &mut |frame, message| {
             queue.push((block_due_ns + frame as f64 * ns_per_frame) as u64, message);
@@ -766,6 +772,9 @@ mod tests {
             loop_start: 0,
             song: crate::tempo_map::SongClock::new(&MAP_120, SR),
         };
+        // The first enabled block is silent: a warm-up.
+        scratch.begin_callback(0, 0, 0, 0, 1000, 48_000);
+        scratch.process_block(true, &block(0), &queue);
         // One callback of two 1000-frame blocks, heard 5 ms from now.
         scratch.begin_callback(1_000_000_000, 5_000_000, 0, 0, 2000, 48_000);
         scratch.process_block(true, &block(0), &queue);
@@ -786,6 +795,8 @@ mod tests {
         scratch.process_block(false, &block(2000), &queue);
         assert_eq!(queue.pop(), None);
         scratch.process_block(true, &block(3000), &queue);
+        assert_eq!(queue.pop(), None, "the enabling block is silent");
+        scratch.process_block(true, &block(4000), &queue);
         assert_eq!(queue.pop().unwrap().1, SongPosition(1));
     }
 
@@ -804,6 +815,7 @@ mod tests {
         let stamps = |offset_ns: i64| {
             let queue = ClockOutQueue::new();
             let mut scratch = ClockOutScratch::default();
+            scratch.process_block(true, &block, &queue);
             scratch.begin_callback(1_000_000_000, 5_000_000, offset_ns, 0, 1000, 48_000);
             scratch.process_block(true, &block, &queue);
             std::iter::from_fn(|| queue.pop()).collect::<Vec<_>>()
@@ -827,7 +839,6 @@ mod tests {
         let stamps = |lateness_ns: u64| {
             let queue = ClockOutQueue::new();
             let mut scratch = ClockOutScratch::default();
-            scratch.begin_callback(1_000_000_000, 5_000_000, 0, lateness_ns, 1000, 48_000);
             let block = ClockBlock {
                 is_playing: true,
                 seeked: false,
@@ -837,6 +848,8 @@ mod tests {
                 loop_start: 0,
                 song: crate::tempo_map::SongClock::new(&MAP_120, SR),
             };
+            scratch.process_block(true, &block, &queue);
+            scratch.begin_callback(1_000_000_000, 5_000_000, 0, lateness_ns, 1000, 48_000);
             scratch.process_block(true, &block, &queue);
             std::iter::from_fn(|| queue.pop()).collect::<Vec<_>>()
         };

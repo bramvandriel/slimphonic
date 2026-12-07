@@ -34,7 +34,6 @@ impl SlimphonicApp {
         self.stop_clip_preview();
         self.stop_clip_play();
         // Before the engine plays, so not even a first Start leaves.
-        self.tracks_view.clock_out_resumes_after = None;
         if let Some(audio) = &self.audio {
             audio.set_clock_out_shared(false);
         }
@@ -74,7 +73,6 @@ impl SlimphonicApp {
     /// dialog opened; a transport command (Space, Record, Stop, Pause) that ran meanwhile
     /// wins, and only the state is dropped.
     pub(crate) fn update_listening(&mut self, ctx: &egui::Context) {
-        self.resume_clock_out();
         let Some(listening) = self.tracks_view.listening else {
             return;
         };
@@ -113,20 +111,11 @@ impl SlimphonicApp {
             || self.audio.as_ref().is_some_and(|a| a.is_rendering())
     }
 
-    /// After the stop: the MIDI clock out may send again, once the stop's own blocks (its seek
-    /// back would send a Song Position) have passed.
-    fn end_local_clock_out(&mut self) {
-        self.tracks_view.clock_out_resumes_after = self.audio.as_ref().map(|a| a.block_serial());
-    }
-
-    fn resume_clock_out(&mut self) {
-        let (Some(at), Some(audio)) = (self.tracks_view.clock_out_resumes_after, &self.audio)
-        else {
-            return;
-        };
-        if audio.block_serial() >= at + 2 {
+    /// After the stop: the MIDI clock out may send again; its generator keeps the first enabled
+    /// block silent, so the stop's own seek back is not sent.
+    fn end_local_clock_out(&self) {
+        if let Some(audio) = &self.audio {
             audio.set_clock_out_shared(true);
-            self.tracks_view.clock_out_resumes_after = None;
         }
     }
 }

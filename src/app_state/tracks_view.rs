@@ -30,9 +30,6 @@ pub(crate) struct TracksView {
     pub(crate) tool: crate::ui::widgets::EditTool,
     /// The Listen press in progress and what it puts back (`app_listen.rs`). Not saved.
     pub(crate) listening: Option<crate::app_listen::Listening>,
-    /// The block serial a Listen ended at: the MIDI clock out speaks again two blocks later,
-    /// once the stop and its seek back have played unheard. Not saved.
-    pub(crate) clock_out_resumes_after: Option<u64>,
     /// The lanes' left edge as of the last drawn frame, where the header's pills start.
     pub(crate) lanes_left: Option<f32>,
     /// The A/B switch: the Reference heard instead of the song. Not saved, no undo step.
@@ -54,7 +51,6 @@ impl TracksView {
             clip_trim: None,
             tool: Default::default(),
             listening: None,
-            clock_out_resumes_after: None,
             lanes_left: None,
             ab: Default::default(),
         }

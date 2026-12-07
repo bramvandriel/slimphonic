@@ -64,7 +64,7 @@ impl SlimphonicApp {
         if lost {
             self.release_phase_lock();
         }
-        if lost && self.playing && !self.midi_sync.loss_reported {
+        if lost && self.playing && !self.plays_locally() && !self.midi_sync.loss_reported {
             self.midi_sync.loss_reported = true;
             self.status.warn(format!(
                 "External MIDI clock lost; playing on at {:.2} BPM.",
@@ -79,16 +79,15 @@ impl SlimphonicApp {
     /// locally (a Listen, an export) drops the commands: a missed Start is picked up at the
     /// next one.
     pub(crate) fn follow_clock_frame(&mut self, shared: &midi_sync::FollowShared) {
-        let local = self.plays_locally();
-        for command in shared.take_commands() {
-            if !local {
-                self.apply_follow_command(command);
-            }
+        let commands = shared.take_commands();
+        if self.plays_locally() {
+            return;
         }
-        if !local {
-            self.steer_phase(shared);
-            self.follow_measured_tempo(shared);
+        for command in commands {
+            self.apply_follow_command(command);
         }
+        self.steer_phase(shared);
+        self.follow_measured_tempo(shared);
     }
 
     /// Once a frame while following: the tempo measured from the clock, through the gate that
