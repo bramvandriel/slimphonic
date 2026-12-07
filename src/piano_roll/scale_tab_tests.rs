@@ -414,7 +414,7 @@ fn a_clip_with_named_notes_shows_the_scale_tab_inactive_and_opens_on_piano() {
     }
     let (texts, _) = texts_and_lines(&h);
     assert!(
-        texts.iter().any(|(_, t)| t.contains("names its notes")),
+        texts.iter().any(|(_, t)| t.contains("named pads")),
         "{:?}",
         texts.iter().map(|(_, t)| t).collect::<Vec<_>>()
     );

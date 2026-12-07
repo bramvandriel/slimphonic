@@ -8,6 +8,7 @@ use super::push_undo;
 use crate::grid_assist::QuantizeSettings;
 use crate::midi_clip::{MidiClip, MidiNote};
 use crate::span_edit::SnapGrid;
+use crate::texts;
 use crate::time_signature::TimeSignature;
 use eframe::egui;
 use std::collections::HashSet;
@@ -78,13 +79,11 @@ impl Tool {
 
     /// What the command does when it is inactive, and why.
     fn needs(self) -> &'static str {
-        match self {
-            Tool::Quantize => "No notes in the clip",
-            Tool::Glue | Tool::Legato => {
-                "Needs two notes (the selection, or the clip's when none is selected)"
-            }
-            Tool::Chop | Tool::Duplicate => "Select notes first",
-        }
+        texts::text(match self {
+            Tool::Quantize => "piano_roll.tools_menu.needs_notes",
+            Tool::Glue | Tool::Legato => "piano_roll.tools_menu.needs_two",
+            Tool::Chop | Tool::Duplicate => "piano_roll.tools_menu.needs_selection",
+        })
     }
 
     pub(super) fn pressed(self, input: &egui::InputState) -> bool {
@@ -190,10 +189,7 @@ pub(super) fn draw_tools_menu(
     if button.clicked() {
         egui::Popup::toggle_id(ui.ctx(), id);
     }
-    let button = button.on_hover_text(
-        "Note commands: on the selection, or on every note of the clip when none is selected \
-         (Quantize, Glue, Legato)",
-    );
+    let button = button.on_hover_text(texts::text("piano_roll.tools"));
     crate::ui::widgets::popup_below(id, &button, egui::PopupCloseBehavior::CloseOnClick, |ui| {
         crate::ui::widgets::apply_menu_style(ui.style_mut());
         ui.set_min_width(220.0);
@@ -212,7 +208,11 @@ pub(super) fn draw_tools_menu(
             let response = if !active {
                 response.on_disabled_hover_text(tool.needs())
             } else if tool == Tool::Quantize {
-                response.on_hover_text(format!("Quantize now: {}", quantize.summary()))
+                let settings = quantize.summary();
+                response.on_hover_text(texts::fill(
+                    "piano_roll.tools_menu.quantize_now",
+                    &[("settings", &settings)],
+                ))
             } else {
                 response
             };
@@ -229,7 +229,7 @@ pub(super) fn draw_tools_menu(
                     more.rect,
                 );
                 if more
-                    .on_hover_text("Strength, starts, ends and keep length")
+                    .on_hover_text(texts::text("piano_roll.tools_menu.quantize_settings"))
                     .clicked()
                 {
                     super::quantize_dialog::open(ui.ctx());

@@ -204,7 +204,32 @@
     "ungroup_break": "Out of the group; its connection to the group is removed"
   },
   "piano_roll": {
-    "snap": "Snap edits to the grid ({shortcut}); hold Alt to bypass it for one drag."
+    "snap": "Snap edits to the grid ({shortcut}); hold Alt to bypass it for one drag.",
+    "tool": {
+      "edit": "Edit (1): a drag on empty space selects the notes it boxes",
+      "paint": "Paint (2): drag on empty space to lay notes back to back, like the last note you touched.",
+      "cut": "Cut (3): click to split a note; right-click also deletes the shorter part. Drag to cut every note crossed."
+    },
+    "ghost_notes": "Ghost notes: see other tracks' clips that play alongside. Click or Alt+V: off, on, expanded.",
+    "performance_toggle": "Performance: show or hide the pane (the sections play whether it shows or not)",
+    "loop_start": "Loop start: {beats} beats. Drag right to play the part before it once, then loop.",
+    "loop_end": "Loop end: {beats} beats. A clip stretched in Tracks repeats up to here. Drag to the left edge to remove.",
+    "loop_end_unset": "Drag right to set a loop end: a clip stretched in Tracks then repeats to fill.",
+    "other_cc": {
+      "hidden": "Hidden: Bank Select, Data Entry, RPN/NRPN and channel mode controllers."
+    },
+    "scale_tab": {
+      "unavailable": "No Scale tab: this instrument's notes are named pads, not a scale."
+    },
+    "tools": "Note commands: on the selection, or the whole clip when nothing is selected.",
+    "tools_menu": {
+      "needs_notes": "No notes in the clip",
+      "needs_two": "Needs two notes (the selection, or the clip's when none is selected)",
+      "needs_selection": "Select notes first",
+      "quantize_now": "Quantize now: {settings}",
+      "quantize_settings": "Strength, starts, ends and keep length"
+    },
+    "played_note": "Plays with {changes}"
   },
   "browser": {
     "hidden_by_you": "Hidden by you.",
@@ -325,5 +350,55 @@
   "widgets": {
     "undo": "Undo (Ctrl+Z)",
     "redo": "Redo (Ctrl+Y)"
+  },
+  "quantize": {
+    "strength": "How far each note moves towards its grid line; below 100 % each press moves it closer",
+    "starts": "Move the notes' starts to the Grid",
+    "ends": "Move the notes' ends to the Grid (the length changes, one grid step at least)",
+    "keep_length": "On: a moved start takes its end along. Off: the end stays put and the length changes.",
+    "keep_length_inactive": "With Ends on, the end goes to the Grid and the length changes anyway",
+    "no_notes": "No notes in the clip",
+    "nothing_to_do": "Nothing to do: Starts and Ends are both off"
+  },
+  "arp": {
+    "pattern": "The order a chord's notes play in, one per step. Waltz plays the rest together."
+  },
+  "performance": {
+    "ignore_midi_effects": "Notes skip the track's MIDI effects while Performance is on.",
+    "humanize": "Humanize: small random changes per note, the same on every playback.",
+    "timing": "Timing: how far each note may move earlier or later, {share}",
+    "length": "Length: how much longer or shorter each note may play, as a share of its own length",
+    "release": "Release: how far each note's release velocity may move up or down",
+    "randomize": "Randomize: random velocity, pan and tuning per note, the same on every playback.",
+    "random_velocity": "Velocity: how far each note's velocity may move up or down",
+    "pan": "Pan: how far each note may move left or right (100% would be a whole side)",
+    "tuning": "Tuning: how far each note may go sharp or flat, in cents",
+    "chance": "Chance: notes drop out at random, the same way on every playback.",
+    "chance_amount": "Chance: how likely each note is to play (100%: every note plays)",
+    "chance_skew": "Skew: which tones of a chord drop out first; above 0 the high ones, below 0 the low ones",
+    "protect_root": "Protect root: never skip the root of a chord (named in the project's key)",
+    "arp": "Arp: each chord is played as a pattern of steps while its tones are held",
+    "arp_rate": "Rate: how often a step plays, as the grid's division of a beat",
+    "arp_range": "Range: how many octaves the pattern climbs through",
+    "strum": {
+      "section": "Strum: the tones of each chord start one after the other, like a strummed guitar",
+      "direction": "Up from the lowest note, Down from the highest, Alternate flips each chord.",
+      "speed": "Speed: how long after the one before it each tone starts, {share}"
+    },
+    "flam": "Flam: a soft grace note just before each note, like a drummer's flam.",
+    "flam_time": "Time: how long before its note each grace note starts, {share}",
+    "flam_level": "Level: each grace note's velocity, as a share of its note's",
+    "flam_above": "Above: only notes with a velocity above this get a grace note (0: every note)",
+    "rand": "New random seed. The old changes come back with undo.",
+    "each_pass": "A different random result on every loop pass. Off: every pass plays like the first.",
+    "print": "Print: turn what you hear into plain notes in a new clip. The original stays in Clips.",
+    "print_inactive": "The panel changes no note: there is nothing to print",
+    "init": "Sets every section back to off.",
+    "init_inactive": "Every section is already off",
+    "velocity": {
+      "section": "Velocity: spread or squeeze the notes' velocities around their average, then shift them",
+      "range": "Range: spread of velocities around the average. 0 % all equal, 200 % twice the spread.",
+      "offset": "Offset: added to every velocity after the Range"
+    }
   }
 }

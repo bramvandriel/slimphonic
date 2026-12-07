@@ -6,6 +6,7 @@
 use super::tools_menu::Tool;
 use crate::grid_assist::QuantizeSettings;
 use crate::midi_clip::MidiClip;
+use crate::texts;
 use crate::time_signature::TimeSignature;
 use eframe::egui;
 
@@ -68,7 +69,7 @@ pub(super) fn show(ctx: &egui::Context, clip: &mut MidiClip, meter: TimeSignatur
     let shown = crate::ui::widgets::modal_window(ctx, dialog_id(), "Quantize").show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.label("Strength")
-                .on_hover_text("How far each note moves towards its grid line; below 100 % each press moves it closer");
+                .on_hover_text(texts::text("quantize.strength"));
             let mut percent = draft.strength * 100.0;
             crate::ui::flat_field(ui, |ui| {
                 ui.add(
@@ -84,25 +85,34 @@ pub(super) fn show(ctx: &egui::Context, clip: &mut MidiClip, meter: TimeSignatur
             let toggle = |ui: &mut egui::Ui, label: &str, on: &mut bool, hover: &str| {
                 let pill = crate::ui::pill_toggle(ui, label, *on).on_hover_text(hover);
                 #[cfg(test)]
-                super::performance_pane::GEOMETRY.note(ui.ctx(), format!("quantize_{label}"), pill.rect);
+                super::performance_pane::GEOMETRY.note(
+                    ui.ctx(),
+                    format!("quantize_{label}"),
+                    pill.rect,
+                );
                 if pill.clicked() {
                     *on = !*on;
                 }
             };
-            toggle(ui, "Starts", &mut draft.starts, "Move the notes' starts to the Grid");
-            toggle(ui, "Ends", &mut draft.ends, "Move the notes' ends to the Grid (the length changes, one grid step at least)");
+            toggle(
+                ui,
+                "Starts",
+                &mut draft.starts,
+                texts::text("quantize.starts"),
+            );
+            toggle(ui, "Ends", &mut draft.ends, texts::text("quantize.ends"));
             // With Ends on the end goes to the grid whatever the length was.
             let state = crate::ui::widgets::WidgetState::active_if(!draft.ends);
             crate::ui::widgets::widget_state_scope_why(
                 ui,
                 state,
-                "With Ends on, the end goes to the Grid and the length changes anyway",
+                texts::text("quantize.keep_length_inactive"),
                 |ui| {
                     toggle(
                         ui,
                         "Keep length",
                         &mut draft.keep_length,
-                        "Starts only: on, a moved start carries its end along; off, the end stays and the length changes",
+                        texts::text("quantize.keep_length"),
                     )
                 },
             );
@@ -114,11 +124,11 @@ pub(super) fn show(ctx: &egui::Context, clip: &mut MidiClip, meter: TimeSignatur
             apply = if runnable {
                 button.clicked()
             } else {
-                button.on_disabled_hover_text(if draft.does_anything() {
-                    "No notes in the clip"
+                button.on_disabled_hover_text(texts::text(if draft.does_anything() {
+                    "quantize.no_notes"
                 } else {
-                    "Nothing to do: Starts and Ends are both off"
-                });
+                    "quantize.nothing_to_do"
+                }));
                 false
             };
             let cancel_pill = crate::ui::pill_button(ui, "Cancel");

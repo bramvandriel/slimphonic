@@ -32,10 +32,9 @@ pub(super) fn draw_pitch_tabs(
         performance_pane::GEOMETRY.note(ui.ctx(), format!("tab_{label}"), tab.rect);
     }
     if !scale_available {
-        strip.responses[1].clone().on_hover_text(
-            "No Scale tab here: this instrument names its notes (its pads), so they do not \
-             follow a scale",
-        );
+        strip.responses[1]
+            .clone()
+            .on_hover_text(texts::text("piano_roll.scale_tab.unavailable"));
         return (None, strip);
     }
     let clicked = strip

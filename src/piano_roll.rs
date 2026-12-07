@@ -1,4 +1,5 @@
 use crate::span_edit::SnapGrid;
+use crate::texts;
 use crate::time_signature::TimeSignature;
 use crate::ui::widgets::EditTool;
 use std::collections::HashSet;
@@ -133,15 +134,6 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("Help", &[("F1", "Show/hide this shortcut list"), ("Esc", "Close this shortcut list")]),
-];
-
-/// The piano roll's hover texts for the shared tool pills (`widgets::EditTool`), in its order.
-const TOOL_HOVERS: [&str; 3] = [
-    "Edit (1): a drag on empty space selects the notes it boxes",
-    "Paint (2): a drag on empty space lays notes back to back with the length and velocity of \
-     the last clicked or edited note",
-    "Cut (3): a click splits a note at the pointer, a right-click also deletes the shorter \
-     part; a drag up or down cuts every note the line crosses",
 ];
 
 /// The F1 shortcut help from `SHORTCUTS`, the window every editor shares
@@ -653,7 +645,15 @@ fn draw_toolbar(
             crate::edit_history::note_view_change();
         }
         ui.separator();
-        let pills = crate::ui::widgets::tool_pills(ui, mode, TOOL_HOVERS);
+        let pills = crate::ui::widgets::tool_pills(
+            ui,
+            mode,
+            [
+                texts::text("piano_roll.tool.edit"),
+                texts::text("piano_roll.tool.paint"),
+                texts::text("piano_roll.tool.cut"),
+            ],
+        );
         #[cfg(test)]
         for (t, rect) in EditTool::ALL.into_iter().zip(pills) {
             performance_pane::GEOMETRY.note(ui.ctx(), format!("mode_{t:?}"), rect);
@@ -679,19 +679,12 @@ fn draw_toolbar(
         if ghost.clicked() {
             *ghost_notes = ghost_notes.next();
         }
-        ghost.on_hover_text(
-            "Ghost notes: off, on (other tracks' MIDI clips that play at the same time, for \
-             reference), expanded (each also an octave up and down, dimmer). Click or Alt + V \
-             to step",
-        );
+        ghost.on_hover_text(texts::text("piano_roll.ghost_notes"));
         tool = draw_tools_menu(ui, notes, selected_notes);
         // At the window's right edge, above the pane it shows.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let toggle = crate::ui::pill_toggle(ui, "Performance", *show_performance_pane)
-                .on_hover_text(
-                    "Performance: show or hide the pane (the sections play whether it shows or \
-                     not)",
-                );
+                .on_hover_text(texts::text("piano_roll.performance_toggle"));
             #[cfg(test)]
             performance_pane::GEOMETRY.note(ui.ctx(), "performance_toggle", toggle.rect);
             if toggle.clicked() {
@@ -1038,12 +1031,8 @@ fn draw_loop_ruler(
                 start_color,
             );
         }
-        response.on_hover_text(format!(
-            "Loop start: {:.2} beats. Drag right to play the part before it once, then loop \
-             from here to the loop end (at least {} beat)",
-            loop_start,
-            crate::midi_clip::MIN_LOOP_BEATS
-        ));
+        let beats = format!("{loop_start:.2}");
+        response.on_hover_text(texts::fill("piano_roll.loop_start", &[("beats", &beats)]));
     }
 
     let (response, pointer_beat, pinned) = loop_handle(
@@ -1075,16 +1064,10 @@ fn draw_loop_ruler(
         );
     }
     response.on_hover_text(if *loop_end > 0.0 {
-        format!(
-            "Loop end: {:.2} beats. Stretching this clip in the Tracks view plays it up to \
-             here once, then repeats [{:.2}, {:.2}). Drag back to the left margin to remove \
-             the loop",
-            loop_end, loop_start, loop_end
-        )
+        let beats = format!("{loop_end:.2}");
+        texts::fill("piano_roll.loop_end", &[("beats", &beats)])
     } else {
-        "Drag right to mark a loop end: stretching this clip in the Tracks view will then \
-         repeat it to fill the block"
-            .to_string()
+        texts::text("piano_roll.loop_end_unset").to_string()
     });
     (ruler_grid_rect, drag_started.then_some(before))
 }
@@ -3019,10 +3002,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
             let mut number = other.unwrap_or(3);
             if ui
                 .selectable_label(other.is_some(), "Other CC\u{2026}")
-                .on_hover_text(
-                    "Hidden: 0 and 32 Bank Select, 6 and 38 Data Entry, 96-101 RPN/NRPN \
-                 selects and increments, 120-127 channel mode messages.",
-                )
+                .on_hover_text(texts::text("piano_roll.other_cc.hidden"))
                 .clicked()
                 && other.is_none()
             {

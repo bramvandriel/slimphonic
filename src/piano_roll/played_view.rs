@@ -6,6 +6,7 @@
 
 use crate::midi_clip::{ExpressionValues, MidiNote};
 use crate::midi_performance::PlayedNote;
+use crate::texts;
 use eframe::egui;
 
 /// Where the fill of a note written at `outline` goes when it plays from x `played.0` to
@@ -38,7 +39,8 @@ pub(super) fn hover_text(written: &MidiNote, played: &PlayedNote) -> Option<Stri
         // Tuning's expression is in semitones.
         parts.push(format!("tuning {:+.0} ct", tuning * 100.0));
     }
-    (!parts.is_empty()).then(|| format!("Plays with {}", parts.join(", ")))
+    (!parts.is_empty())
+        .then(|| texts::fill("piano_roll.played_note", &[("changes", &parts.join(", "))]))
 }
 
 /// Pan's -1..1 as "L 12%", "C" or "R 40%".
