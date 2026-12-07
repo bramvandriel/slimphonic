@@ -14,7 +14,10 @@ const RECOVERED_SUFFIX_SECS: f64 = 300.0;
 /// once the window has closed.
 pub(crate) fn remove_own_marker() {
     if let Some(sessions) = crate::settings::sessions_dir() {
-        let _ = std::fs::remove_file(session_marker::file_for(&sessions, std::process::id()));
+        let _ = std::fs::remove_file(session_marker::file_for(
+            &sessions,
+            session_marker::own_nonce(),
+        ));
     }
 }
 
@@ -335,8 +338,14 @@ impl SlimphonicApp {
             // Read-only recovers nothing: the crashed session's takes wait, parked, for an open
             // that can save them, and this window registers as a session of its own.
             self.save.marker.stale.clear();
+            let waiting = !marker.takes.is_empty();
             park(&sessions, marker);
             self.sync_session_marker();
+            if waiting {
+                self.status.warn(format!(
+                    "{label} stopped unexpectedly; its unsaved recordings wait until the song is opened writable"
+                ));
+            }
             return;
         }
         let from = at.as_ref().map_or(String::new(), |t| format!(" from {t}"));

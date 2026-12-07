@@ -44,7 +44,7 @@ fn marker(dir: &Path, pid: u32, start: u64, boot: &str, stage: Stage) -> Session
         project_dir: dir.to_path_buf(),
         package: None,
         pid,
-        nonce: 1,
+        nonce: pid.into(),
         process_start: start,
         boot_id: boot.to_string(),
         stage,
@@ -90,7 +90,10 @@ fn a_stale_marker_reopens_its_project() {
         app.session_marker_frame();
         assert_eq!(
             marker_files(),
-            vec![session_marker::file_for(&sessions(), std::process::id())]
+            vec![session_marker::file_for(
+                &sessions(),
+                session_marker::own_nonce()
+            )]
         );
         let own = session_marker::read_all(&sessions()).remove(0).2;
         assert_eq!(own.stage, Stage::Open);
@@ -751,6 +754,30 @@ fn a_waiting_marker_never_reopens_a_song_says_nothing_at_start_and_expires_after
 }
 
 #[test]
+fn a_new_session_with_the_pid_of_a_crashed_one_keeps_its_waiting_marker() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = Rig::new("same_pid");
+        let mut crashed = marker(
+            rig.0.path(),
+            std::process::id(),
+            1,
+            &os::boot_id(),
+            Stage::Waiting,
+        );
+        crashed.nonce = 5;
+        crashed.takes.push(take_entry(1, rig.0.join("take.wav")));
+        crashed.write(&sessions()).unwrap();
+        let mut app = SlimphonicApp::for_test();
+        app.save_project(SaveTier::Full).expect("autosave write");
+        assert_eq!(marker_files().len(), 2);
+        let kept = session_marker::read_all(&sessions());
+        let kept = kept.iter().find(|(_, _, m)| m.nonce == 5);
+        assert_eq!(kept.expect("the crashed marker").2.takes.len(), 1);
+        let _ = std::fs::remove_dir_all(app.save.home.dir());
+    });
+}
+
+#[test]
 fn a_normal_open_adopts_nothing_from_the_takes_folder() {
     crate::settings::with_temp_config_home(|| {
         let rig = Rig::new("adopt_nothing");
@@ -808,6 +835,8 @@ fn a_read_only_open_leaves_a_crashed_sessions_takes_and_marker_for_a_writable_op
         crate::project::presence::write(&project, 77, &stranger).unwrap();
         let mut app = SlimphonicApp::for_test();
         assert!(app.save.read_only.is_some());
+        let status = app.status.text().unwrap().to_string();
+        assert!(status.contains("its unsaved recordings wait"), "{status}");
         app.session_marker_frame();
         assert!(placements(&app).is_empty(), "nothing placed into the song");
         let crashed = |m: &SessionMarker| !m.takes.is_empty() && !m.is_live();

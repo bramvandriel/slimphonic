@@ -2219,7 +2219,7 @@ a fresh app has (`home` `Unsaved`, so the first Save goes through Save As).
 
 ### The session marker
 
-Each running Slimphonic keeps `sessions/<pid>.json` in `settings::state_dir()`
+Each running Slimphonic keeps `sessions/<nonce>.json` (the window's random id, not the pid: pids restart low after a reboot and a new session must not overwrite a crashed one's waiting takes) in `settings::state_dir()`
 (`app_state/session_marker.rs`, owned by `app_session_marker.rs`): the open project's folder,
 its pid, process start time and boot id, a `Stage` and the running takes. It is written when
 the home changes (`sync_session_marker`: open, Save As, New, the first write into the hidden

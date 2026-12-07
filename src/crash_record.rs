@@ -43,7 +43,10 @@ pub(crate) fn install_for_gui_run() {
             &dir.join(format!("{}.crash", std::process::id())),
         );
         let marker = crate::settings::sessions_dir().map(|sessions| {
-            crate::app_state::session_marker::file_for(&sessions, std::process::id())
+            crate::app_state::session_marker::file_for(
+                &sessions,
+                crate::app_state::session_marker::own_nonce(),
+            )
         });
         crate::platform::signals::install_exit_recorder(marker.as_deref());
     }

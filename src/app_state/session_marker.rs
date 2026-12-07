@@ -74,7 +74,7 @@ impl SessionMarker {
     }
 
     pub(crate) fn path_in(&self, sessions: &Path) -> PathBuf {
-        file_for(sessions, self.pid)
+        file_for(sessions, self.nonce)
     }
 
     pub(crate) fn write(&self, sessions: &Path) -> std::io::Result<()> {
@@ -88,8 +88,24 @@ impl SessionMarker {
     }
 }
 
-pub(crate) fn file_for(sessions: &Path, pid: u32) -> PathBuf {
-    sessions.join(format!("{pid}.json"))
+/// Named by the window's nonce, not the pid: pids restart low after a reboot, and a new
+/// session must not overwrite a crashed one's marker (the takes it lists wait there).
+pub(crate) fn file_for(sessions: &Path, nonce: u64) -> PathBuf {
+    sessions.join(format!("{nonce:016x}.json"))
+}
+
+/// This process's window nonce, made once so the crash and exit hooks know the marker file
+/// before the app exists. Tests that reopen a song in a second app of the process mean the same
+/// window; the ones that mean another set their own `nonce`.
+pub(crate) fn own_nonce() -> u64 {
+    static NONCE: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        if cfg!(test) {
+            0
+        } else {
+            crate::app_state::random_id()
+        }
+    });
+    *NONCE
 }
 
 /// Every readable marker in `sessions` with its file path and write time. An unreadable file
@@ -159,13 +175,7 @@ pub(crate) struct SessionMarkerState {
 impl Default for SessionMarkerState {
     fn default() -> Self {
         Self {
-            // Tests that reopen a song in a second app of the process mean the same window; the
-            // ones that mean another set their own `nonce`.
-            nonce: if cfg!(test) {
-                0
-            } else {
-                crate::app_state::random_id()
-            },
+            nonce: own_nonce(),
             written_for: None,
             stale: Vec::new(),
             title_suffix: None,

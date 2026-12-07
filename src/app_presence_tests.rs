@@ -20,14 +20,11 @@ fn two_windows(check: impl FnOnce(&mut SlimphonicApp, &mut SlimphonicApp, &TestD
         first.create_sample_instance(track, &wav, 0.0);
         first.save_project_as(dir.to_path_buf()).expect("save");
         first.presence_frame();
-        // Two windows of one process share the marker file named by the pid; a second process
+        // Two windows of one process share the marker file named by the nonce; a second process
         // would write its own, so the first's marker moves aside.
         let sessions = crate::settings::sessions_dir().expect("a temp config home");
-        std::fs::rename(
-            session_marker::file_for(&sessions, std::process::id()),
-            first_marker(),
-        )
-        .expect("the first window's marker");
+        std::fs::rename(session_marker::file_for(&sessions, 0), first_marker())
+            .expect("the first window's marker");
         let mut second = SlimphonicApp::for_test();
         second.save.marker.nonce = crate::app_state::random_id();
         second.open_project(dir.to_path_buf()).expect("opens");
