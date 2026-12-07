@@ -1162,6 +1162,7 @@ impl SlimphonicApp {
             automation_library,
             tempo_row,
             live,
+            order_keys,
             removed,
             removed_clips,
             warnings: read_warnings,
@@ -1246,6 +1247,7 @@ impl SlimphonicApp {
         // Before the tracks load: a frozen track reads its file from this machine's folder.
         self.point_frozen_dir_at(&dir);
         self.save.autosave.live = live;
+        self.save.autosave.order_keys = order_keys;
         self.tempo_bpm = song_tempo_from_data(tempo_bpm, &mut warnings);
         self.offer_project_tempo_to_link();
         let meter = TimeSignature::new(time_sig_num, time_sig_den);
@@ -2860,11 +2862,12 @@ impl SlimphonicApp {
         std::fs::create_dir_all(dir.join("clips")).map_err(|e| e.to_string())?;
 
         // A piece names files, so they come first: a save that stops half-way still loads.
+        let keys = self.order_keys_for_save(&w.autosave.borrow().order_keys);
         let mut clips = Vec::new();
         // The hash of each `.mid` written, for its clip's manifest.
         let mut notes_hashes = std::collections::HashMap::new();
         for index in 0..self.midi_library.len() {
-            let (clip, notes, lost) = self.build_midi_clip(index);
+            let (clip, notes, lost) = self.build_midi_clip(index, &keys.midi);
             let id = self.midi_library[index].id;
             let path = dir.join(project::pieces::clip_notes_file(id));
             w.write_if_changed(&path, &notes)
@@ -2878,16 +2881,18 @@ impl SlimphonicApp {
         self.write_plugin_states(w);
 
         let paths = w.fresh_paths.borrow();
-        clips.extend((0..self.sample_library.len()).map(|i| self.build_sample_clip(i, &dir)));
+        clips.extend(
+            (0..self.sample_library.len()).map(|i| self.build_sample_clip(i, &dir, &keys.sample)),
+        );
         clips.extend(
             self.automation_indices(false)
-                .map(|i| self.build_automation_clip(i)),
+                .map(|i| self.build_automation_clip(i, &keys.automation)),
         );
         let mut sounds = Vec::with_capacity(self.tracks.len());
         let mut lanes = Vec::with_capacity(self.tracks.len());
         let mut machine_tracks = Vec::with_capacity(self.tracks.len());
         for index in 0..self.tracks.len() {
-            let (sound, lane, machine) = self.build_track(index, &dir, &paths);
+            let (sound, lane, machine) = self.build_track(index, &dir, &paths, &keys.tracks);
             sounds.push(sound);
             lanes.push(lane);
             machine_tracks.push(machine);
@@ -2927,7 +2932,7 @@ impl SlimphonicApp {
             tracks: machine_tracks,
         };
         let pieces = Pieces {
-            song: self.build_song(),
+            song: self.build_song(&keys.automation),
             master: self.build_master(&paths),
             sounds,
             lanes,

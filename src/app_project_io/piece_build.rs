@@ -12,11 +12,14 @@ use crate::lock::LockIgnorePoison;
 use crate::midi_performance::Performance;
 use crate::missing_plugin::MissingPlugin;
 use crate::plugin_source::{PluginSource, SavedPluginState};
-use crate::project::pieces::{order_key, Clip, ClipBody, Lane, Master, Song, Sound, TrackMachine};
+use crate::project::pieces::{
+    order_keys, Clip, ClipBody, Lane, Master, OrderKeys, Song, Sound, TrackMachine,
+};
 use crate::{
     automation, midi_clip, midi_file, name_color, project, InstrumentHandle, InstrumentSlot,
     RouteEdge, RouteTarget, SlimphonicApp, Track,
 };
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -98,10 +101,10 @@ pub(super) fn state_path(
         .map(|(_, path)| path.clone())
 }
 
-fn placed(index: usize, body: ClipBody) -> Clip {
+fn placed(order: &HashMap<u64, String>, id: u64, body: ClipBody) -> Clip {
     Clip {
         deleted: false,
-        order: order_key(index),
+        order: order[&id].clone(),
         body,
     }
 }
@@ -146,9 +149,30 @@ fn effect_chain_data(chain: &EffectChain, paths: &StatePaths) -> Vec<project::Ef
 }
 
 impl SlimphonicApp {
+    /// The `order` keys of this save: what did not move keeps the key the files hold.
+    pub(super) fn order_keys_for_save(&self, old: &OrderKeys) -> OrderKeys {
+        let ids = |ids: Vec<u64>, old| order_keys(&ids, old);
+        OrderKeys {
+            tracks: ids(self.tracks.iter().map(|t| t.id).collect(), &old.tracks),
+            midi: ids(self.midi_library.iter().map(|c| c.id).collect(), &old.midi),
+            sample: ids(
+                self.sample_library.iter().map(|c| c.id).collect(),
+                &old.sample,
+            ),
+            automation: ids(
+                self.automation_library.iter().map(|c| c.id).collect(),
+                &old.automation,
+            ),
+        }
+    }
+
     /// The `index`th library MIDI clip, the bytes of the `.mid` its manifest names, and what
     /// the format could not hold (already worded).
-    pub(super) fn build_midi_clip(&self, index: usize) -> (Clip, Vec<u8>, Option<String>) {
+    pub(super) fn build_midi_clip(
+        &self,
+        index: usize,
+        order: &HashMap<u64, String>,
+    ) -> (Clip, Vec<u8>, Option<String>) {
         let clip = &self.midi_library[index];
         let smf_notes: Vec<midi_file::SmfNote> =
             clip.notes.iter().map(midi_file::SmfNote::of).collect();
@@ -187,7 +211,8 @@ impl SlimphonicApp {
             })
             .collect();
         let piece = placed(
-            index,
+            order,
+            clip.id,
             ClipBody::Midi(project::MidiLibraryData {
                 id: clip.id,
                 name: clip.name.clone(),
@@ -211,10 +236,16 @@ impl SlimphonicApp {
         (piece, bytes, lost)
     }
 
-    pub(super) fn build_sample_clip(&self, index: usize, dir: &Path) -> Clip {
+    pub(super) fn build_sample_clip(
+        &self,
+        index: usize,
+        dir: &Path,
+        order: &HashMap<u64, String>,
+    ) -> Clip {
         let clip = &self.sample_library[index];
         placed(
-            index,
+            order,
+            clip.id,
             ClipBody::Sample(project::SampleLibraryData {
                 id: clip.id,
                 name: clip.name.clone(),
@@ -233,10 +264,11 @@ impl SlimphonicApp {
         })
     }
 
-    pub(super) fn build_automation_clip(&self, index: usize) -> Clip {
+    pub(super) fn build_automation_clip(&self, index: usize, order: &HashMap<u64, String>) -> Clip {
         let clip = &self.automation_library[index];
         placed(
-            index,
+            order,
+            clip.id,
             ClipBody::Automation(project::AutomationLibraryData {
                 id: clip.id,
                 name: clip.name.clone(),
@@ -317,6 +349,7 @@ impl SlimphonicApp {
         index: usize,
         dir: &Path,
         paths: &StatePaths,
+        order: &HashMap<u64, String>,
     ) -> (Sound, Lane, TrackMachine) {
         let track = &self.tracks[index];
         let midi_instances = track
@@ -397,7 +430,7 @@ impl SlimphonicApp {
             color: track.color_override.map(name_color::color_to_hex),
             parent_id: track.parent_id,
             linked_to: track.linked_to,
-            order: order_key(index),
+            order: order[&track.id].clone(),
             midi_instances,
             sample_instances,
             automation_targets: track
@@ -431,7 +464,7 @@ impl SlimphonicApp {
     }
 
     /// The Song: the settings of the whole piece of music, the tempo row's clips and placements.
-    pub(super) fn build_song(&self) -> Song {
+    pub(super) fn build_song(&self, order: &HashMap<u64, String>) -> Song {
         Song {
             format_version: project::pieces::FORMAT_VERSION,
             project_id: self.save.project_id,
@@ -449,7 +482,7 @@ impl SlimphonicApp {
             tempo_instances: instances(&self.tempo_row.instances),
             tempo_clips: self
                 .automation_indices(true)
-                .map(|i| self.build_automation_clip(i))
+                .map(|i| self.build_automation_clip(i, order))
                 .collect(),
         }
     }

@@ -2,7 +2,7 @@
 //! their pieces in order, a song is read from disk with every part in its home, and bad input
 //! is refused with one warning.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{json, Value};
 
@@ -114,6 +114,11 @@ fn json(x: &impl serde::Serialize) -> Value {
 
 fn piece<T: serde::de::DeserializeOwned>(value: Value) -> T {
     serde_json::from_value(value).expect("the fixture matches the schema")
+}
+
+/// The key a piece gets in an unedited song.
+fn order_key(index: usize) -> String {
+    format!("{:010}", (index + 1) * 1024)
 }
 
 /// One library clip piece; `index` is its place in its library.
@@ -877,4 +882,47 @@ fn a_working_folder_is_named_by_its_package_and_maps_back_to_it() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn order_keys_keeps_what_did_not_move() {
+    let keys = |ids: &[u64], old: &[(u64, &str)]| {
+        let old = old.iter().map(|&(id, k)| (id, k.to_string())).collect();
+        let new = order_keys(ids, &old);
+        ids.iter()
+            .map(|id| new[id].parse().unwrap())
+            .collect::<Vec<u64>>()
+    };
+    let old = [(1, "0000001024"), (2, "0000002048"), (3, "0000003072")];
+    // An insert in the middle, a delete, a move up and a swap of neighbours.
+    assert_eq!(keys(&[1, 9, 2, 3], &old), [1024, 1536, 2048, 3072]);
+    assert_eq!(keys(&[1, 3], &old), [1024, 3072]);
+    assert_eq!(keys(&[3, 1, 2], &old), [512, 1024, 2048]);
+    assert_eq!(keys(&[2, 1, 3], &old), [512, 1024, 3072]);
+    // Three ids into one gap, three appended in one call.
+    assert_eq!(keys(&[1, 7, 8, 9, 2], &old), [1024, 1280, 1536, 1792, 2048]);
+    assert_eq!(
+        keys(&[1, 2, 3, 7, 8, 9], &old),
+        [1024, 2048, 3072, 4096, 5120, 6144]
+    );
+    // Two ids with one old key: the higher id is renumbered. A nine-digit key is absent.
+    let same = [(1, "0000001024"), (2, "0000001024"), (3, "0000004096")];
+    assert_eq!(keys(&[1, 2, 3], &same), [1024, 2560, 4096]);
+    assert_eq!(
+        keys(&[1, 2], &[(1, "000001024"), (2, "0000002048")]),
+        [1024, 2048]
+    );
+    // Nothing known: the positional keys.
+    assert_eq!(keys(&[5, 6, 7], &[]), [1024, 2048, 3072]);
+    // Eleven inserts into one gap run out of room: everything is renumbered.
+    let mut held: HashMap<u64, String> = [(1, "0000001024"), (2, "0000002048")]
+        .map(|(id, k)| (id, k.to_string()))
+        .into();
+    let mut ids = vec![1, 2];
+    for id in 10..21 {
+        ids.insert(1, id);
+        held = order_keys(&ids, &held);
+    }
+    assert_eq!(held[&1], "0000001024");
+    assert_eq!(held[&2], "0000013312");
 }

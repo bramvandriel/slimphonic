@@ -58,6 +58,8 @@ pub(crate) struct AutosaveState {
     /// on open from what joined and by every save, so a save tombstones only what the session
     /// had and removed, never a piece it did not load.
     pub(crate) live: std::collections::HashSet<crate::project::pieces::PieceName>,
+    /// The `order` keys those pieces hold: a track or clip that did not move keeps its key.
+    pub(crate) order_keys: crate::project::pieces::OrderKeys,
     /// The session's first write has already kept the project as it was opened.
     pub(crate) versioned_open: bool,
     /// Seconds of editing since the last version, counted as the cap counts: a change adds the
@@ -72,6 +74,7 @@ pub(crate) struct KnownFiles {
     state_paths: StatePaths,
     written: super::WrittenFiles,
     live: std::collections::HashSet<crate::project::pieces::PieceName>,
+    order_keys: crate::project::pieces::OrderKeys,
     failed: Option<String>,
 }
 
@@ -177,6 +180,7 @@ impl AutosaveState {
     pub(crate) fn forget_disk(&mut self) {
         self.written.clear();
         self.live.clear();
+        self.order_keys = Default::default();
     }
 
     /// What the autosave knows of the folder's files, taken out (a Save As into another folder
@@ -186,6 +190,7 @@ impl AutosaveState {
             state_paths: std::mem::take(&mut self.state_paths),
             written: std::mem::take(&mut self.written),
             live: std::mem::take(&mut self.live),
+            order_keys: std::mem::take(&mut self.order_keys),
             failed: self.failed.take(),
         }
     }
@@ -194,6 +199,7 @@ impl AutosaveState {
         self.state_paths = files.state_paths;
         self.written = files.written;
         self.live = files.live;
+        self.order_keys = files.order_keys;
         self.failed = files.failed;
     }
 

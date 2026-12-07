@@ -537,6 +537,42 @@ fn open(rig: &TestDir) -> SlimphonicApp {
 }
 
 #[test]
+fn a_deleted_track_leaves_the_other_lanes_files_alone() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("order_keys");
+        let mut app = SlimphonicApp::for_test();
+        for _ in 0..5 {
+            app.add_track(InstrumentKind::Bus);
+        }
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        let ids = track_ids(rig.path());
+        let lanes = |ids: &[u64]| -> Vec<Vec<u8>> {
+            ids.iter()
+                .map(|&id| std::fs::read(rig.join(pieces::lane_file(id))).unwrap())
+                .collect()
+        };
+        let before = lanes(&ids);
+        app.delete_tracks(&[ids[1]], false);
+        app.save_project(SaveTier::Manual).expect("save again");
+        let kept = [0, 2, 3, 4];
+        assert_eq!(
+            lanes(&kept.map(|i| ids[i])),
+            kept.map(|i| before[i].clone())
+        );
+        // Three tracks added in one go in the middle: the reopened order is the one on screen.
+        for _ in 0..3 {
+            app.add_track(InstrumentKind::Bus);
+            let added = app.tracks.pop().unwrap();
+            app.tracks.insert(2, added);
+        }
+        let shown: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+        app.save_project(SaveTier::Manual).expect("save third");
+        let reopened: Vec<u64> = open(&rig).tracks.iter().map(|t| t.id).collect();
+        assert_eq!(reopened, shown);
+    });
+}
+
+#[test]
 fn a_damaged_lane_survives_a_save_and_the_track_returns_when_it_is_repaired() {
     crate::settings::with_temp_config_home(|| {
         let rig = TestDir::new("damaged_lane");
@@ -1347,26 +1383,28 @@ fn song_with_missing_plugins() -> SlimphonicApp {
 /// Every piece of `app` built alone from the state paths of the last Full or Manual write.
 fn pieces_built_alone(app: &SlimphonicApp, dir: &Path) -> Vec<(String, Vec<u8>)> {
     let paths = &app.save.autosave.state_paths;
+    let keys = app.order_keys_for_save(&app.save.autosave.order_keys);
     let mut notes = std::collections::HashMap::new();
     let mut clips = Vec::new();
     for index in 0..app.midi_library.len() {
-        let (clip, bytes, _) = app.build_midi_clip(index);
+        let (clip, bytes, _) = app.build_midi_clip(index, &keys.midi);
         notes.insert(app.midi_library[index].id, pieces::sha256_hex(&bytes));
         clips.push(clip);
     }
-    clips.extend((0..app.sample_library.len()).map(|i| app.build_sample_clip(i, dir)));
+    clips
+        .extend((0..app.sample_library.len()).map(|i| app.build_sample_clip(i, dir, &keys.sample)));
     clips.extend(
         app.automation_indices(false)
-            .map(|i| app.build_automation_clip(i)),
+            .map(|i| app.build_automation_clip(i, &keys.automation)),
     );
     let (mut sounds, mut lanes) = (Vec::new(), Vec::new());
     for index in 0..app.tracks.len() {
-        let (sound, lane, _) = app.build_track(index, dir, paths);
+        let (sound, lane, _) = app.build_track(index, dir, paths, &keys.tracks);
         sounds.push(sound);
         lanes.push(lane);
     }
     let built = pieces::Pieces {
-        song: app.build_song(),
+        song: app.build_song(&keys.automation),
         master: app.build_master(paths),
         sounds,
         lanes,

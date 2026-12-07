@@ -1072,6 +1072,8 @@ pub struct SongRead {
     pub tempo_row: Option<TempoRowData>,
     /// The pieces that joined into the song: what a later save may tombstone.
     pub live: std::collections::HashSet<pieces::PieceName>,
+    /// The `order` keys the files hold.
+    pub order_keys: pieces::OrderKeys,
     /// Tracks deleted by a tombstone, which the song's references to them are told apart by.
     pub removed: Vec<u64>,
     /// Clips deleted by a tombstone, which the song's placements of them are told apart by.
@@ -1084,6 +1086,7 @@ pub fn read_song(dir: &Path) -> Result<SongRead, String> {
     let mut warnings = LoadWarnings::default();
     let pieces = pieces::read_pieces(dir, &mut warnings)?;
     let live = pieces::live_pieces(&pieces);
+    let order_keys = pieces::OrderKeys::of(&pieces);
     let removed = pieces::removed_tracks(&pieces);
     let removed_clips = pieces::removed_clips(&pieces);
     let pieces::Pieces {
@@ -1113,6 +1116,7 @@ pub fn read_song(dir: &Path) -> Result<SongRead, String> {
         automation_library,
         tempo_row,
         live,
+        order_keys,
         removed,
         removed_clips,
         warnings,

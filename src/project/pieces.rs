@@ -8,7 +8,7 @@
 //! the SHA-256 of its file's bytes, so it changes when the piece or any file it names does.
 //! Parsing is untrusted input: one warning per refused piece, never a panic.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::de::{DeserializeOwned, IgnoredAny};
@@ -693,9 +693,103 @@ pub struct Pieces {
     pub machine: Machine,
 }
 
-/// A library clip's or a track's key from its position: zero-padded, with room between.
-pub(crate) fn order_key(index: usize) -> String {
-    format!("{:010}", (index as u64 + 1) * 1024)
+/// The `order` keys a song's files hold, for tracks and for each library.
+#[derive(Default)]
+pub(crate) struct OrderKeys {
+    pub(crate) tracks: HashMap<u64, String>,
+    pub(crate) midi: HashMap<u64, String>,
+    pub(crate) sample: HashMap<u64, String>,
+    /// The tempo clips' too: they sit in the Song but order with the knob clips.
+    pub(crate) automation: HashMap<u64, String>,
+}
+
+impl OrderKeys {
+    pub(crate) fn of(pieces: &Pieces) -> Self {
+        let mut keys = Self::default();
+        for lane in &pieces.lanes {
+            keys.tracks.insert(lane.id, lane.order.clone());
+        }
+        for clip in pieces.clips.iter().chain(&pieces.song.tempo_clips) {
+            let map = match clip.body {
+                ClipBody::Midi(_) => &mut keys.midi,
+                ClipBody::Sample(_) => &mut keys.sample,
+                ClipBody::Automation(_) => &mut keys.automation,
+            };
+            map.insert(clip.id(), clip.order.clone());
+        }
+        keys
+    }
+}
+
+/// The key of each of `ids`, which are in today's order, for the file that holds them. `old` is
+/// what the files hold (a key that is not ten digits counts as absent). The longest run of ids
+/// whose old keys already ascend keeps them; every other id gets a key between its kept
+/// neighbours. When no room is left, every id is renumbered.
+pub(crate) fn order_keys(ids: &[u64], old: &HashMap<u64, String>) -> HashMap<u64, String> {
+    let held = |i: usize| {
+        let key = old.get(&ids[i])?;
+        let digits = key.len() == 10 && key.bytes().all(|b| b.is_ascii_digit());
+        digits
+            .then(|| key.parse().ok())
+            .flatten()
+            .map(|key| (key, ids[i]))
+    };
+    // Patience sorting: `tails[n]` ends the best run of n + 1 ids, `prev` links each id back.
+    let mut tails: Vec<usize> = Vec::new();
+    let mut prev = vec![None; ids.len()];
+    for i in (0..ids.len()).filter(|&i| held(i).is_some()) {
+        let at = tails.partition_point(|&t| held(t) < held(i));
+        prev[i] = at.checked_sub(1).map(|p| tails[p]);
+        if at == tails.len() {
+            tails.push(i);
+        } else {
+            tails[at] = i;
+        }
+    }
+    let mut kept = vec![None; ids.len()];
+    let mut at = tails.last().copied();
+    while let Some(i) = at {
+        kept[i] = held(i).map(|(key, _)| key);
+        at = prev[i];
+    }
+    // Two ids with one key: the later one is renumbered.
+    let mut last = None;
+    for slot in kept.iter_mut() {
+        if slot.is_some() && *slot == last {
+            *slot = None;
+        }
+        last = last.max(*slot);
+    }
+    let mut out = vec![0u64; ids.len()];
+    let (mut lo, mut i) = (0, 0);
+    while i < ids.len() {
+        if let Some(key) = kept[i] {
+            (out[i], lo) = (key, key);
+            i += 1;
+            continue;
+        }
+        let end = (i..ids.len())
+            .find(|&j| kept[j].is_some())
+            .unwrap_or(ids.len());
+        let run = (end - i) as u64;
+        for j in 1..=run {
+            out[i + j as usize - 1] = match kept.get(end).copied().flatten() {
+                Some(hi) => lo + (hi - lo) * j / (run + 1),
+                None => lo + 1024 * j,
+            };
+        }
+        i = end;
+    }
+    let ascends = out.first().is_some_and(|&first| first > 0)
+        && out.windows(2).all(|w| w[0] < w[1])
+        && out.last().is_none_or(|&last| last <= 9_999_999_999);
+    if !ascends {
+        out = (1..=ids.len() as u64).map(|n| n * 1024).collect();
+    }
+    ids.iter()
+        .zip(out)
+        .map(|(&id, key)| (id, format!("{key:010}")))
+        .collect()
 }
 
 fn standard_height() -> TrackHeightData {
