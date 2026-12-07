@@ -31,8 +31,6 @@ impl CalloutKind {
     }
 }
 
-/// The width a message wraps at, hovered or opened.
-const TEXT_WIDTH: f32 = 320.0;
 /// The gap between the mark and its popup.
 const POPUP_GAP: f32 = 4.0;
 
@@ -69,7 +67,7 @@ pub(crate) fn callout(
     );
     if !open {
         response.clone().on_hover_ui(|ui| {
-            ui.set_max_width(TEXT_WIDTH);
+            ui.set_max_width(crate::fonts::TOOLTIP_WIDTH);
             ui.label(text);
         });
     }
@@ -85,7 +83,7 @@ pub(crate) fn callout(
             .constrain(true)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_max_width(TEXT_WIDTH);
+                    ui.set_max_width(crate::fonts::TOOLTIP_WIDTH);
                     ui.label(text);
                 });
             });

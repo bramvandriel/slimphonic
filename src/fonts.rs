@@ -29,10 +29,15 @@ pub(crate) fn font_definitions() -> FontDefinitions {
     fonts
 }
 
+/// The width every hover text and callout wraps at: about 44 characters of the UI font, so an
+/// explanation never grows wide compared with the window.
+pub(crate) const TOOLTIP_WIDTH: f32 = 260.0;
+
 /// Every text style at the app's one font size (`UI_FONT_SIZE`), as the window sets it at start-up:
 /// egui's defaults (12.5 body, 18 heading, ...) lay a panel out narrower than it really is.
 pub(crate) fn apply_text_style_sizes(ctx: &egui::Context) {
     let mut style = (*ctx.global_style()).clone();
+    style.spacing.tooltip_width = TOOLTIP_WIDTH;
     for font_id in style.text_styles.values_mut() {
         font_id.size = crate::UI_FONT_SIZE;
     }
