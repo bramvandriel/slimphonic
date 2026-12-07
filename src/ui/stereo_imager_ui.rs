@@ -12,6 +12,7 @@ use eframe::egui;
 
 use crate::effects::find_control as find;
 use crate::lock::LockIgnorePoison;
+use crate::texts;
 
 use super::panel_probe::{invisible_probe, probe_controls_from, PerScale, PROBE_SALT};
 use super::widgets::{
@@ -34,9 +35,9 @@ const BALANCE: usize = 0;
 const POSITION: usize = 2;
 const MODE_TITLES: [&str; 3] = ["Balance", "Per channel", "Position"];
 const MODE_HELP: [&str; 3] = [
-    "Width, pan, mid and side, three bands.",
-    "Place and flip the left and right inputs on their own.",
-    "Two sources at angles, heard with a head's time and shadow.",
+    "stereo_imager.mode_balance",
+    "stereo_imager.mode_per_channel",
+    "stereo_imager.mode_position",
 ];
 /// The parameters each mode shows, in rows: only these are heard in that mode. Mode, Output and
 /// Listen are heard in every mode.
@@ -57,15 +58,14 @@ const SHOWN: [&[&[&str]]; 3] = [
 ];
 
 const LISTEN_LABELS: [&str; 5] = ["Off", "Mid", "Side", "Left", "Right"];
-const LISTEN_HELP: &str = "Listen: hear one part of the signal alone.";
 /// The pills among `SHOWN`: parameter (also the label) and hover.
 const PILLS: [(&str, &str); 3] = [
-    ("Swap L/R", "Exchanges the left and right channels."),
-    ("\u{d8} L", "Inverts the polarity of the left channel."),
-    ("\u{d8} R", "Inverts the polarity of the right channel."),
+    ("Swap L/R", "stereo_imager.swap_lr"),
+    ("\u{d8} L", "stereo_imager.invert_left"),
+    ("\u{d8} R", "stereo_imager.invert_right"),
 ];
 
-/// A knob: the parameter, how it reads and its hover. A pan draws its arc from the middle.
+/// A knob: the parameter, how it reads and its hover text's key. A pan draws its arc from the middle.
 type KnobSpec = (&'static str, KnobFormat, &'static str);
 
 const PAN_FORMAT: KnobFormat = KnobFormat::Pan {
@@ -74,76 +74,41 @@ const PAN_FORMAT: KnobFormat = KnobFormat::Pan {
 };
 const DB: KnobFormat = db_format(1);
 
-const OUTPUT_KNOB: KnobSpec = ("Output", DB, "Level after every stage.");
+const OUTPUT_KNOB: KnobSpec = ("Output", DB, "stereo_imager.output");
 const KNOBS: [KnobSpec; 17] = [
-    (
-        "Width",
-        PERCENT_FORMAT,
-        "0 % is mono, 100 % unchanged, 200 % doubles the side signal.",
-    ),
-    (
-        "Balance pan",
-        PAN_FORMAT,
-        "Moves the whole image; at full pan a centred sound is up to 6 dB louder on one side.",
-    ),
-    (
-        "Mid gain",
-        DB,
-        "Level of what both channels share, the centre.",
-    ),
-    (
-        "Side gain",
-        DB,
-        "Level of what differs between the channels; multiplies with Width.",
-    ),
-    ("Low width", PERCENT_FORMAT, "Width of the low band."),
-    ("Mid width", PERCENT_FORMAT, "Width of the mid band."),
-    ("High width", PERCENT_FORMAT, "Width of the high band."),
+    ("Width", PERCENT_FORMAT, "stereo_imager.width"),
+    ("Balance pan", PAN_FORMAT, "stereo_imager.balance_pan"),
+    ("Mid gain", DB, "stereo_imager.mid_gain"),
+    ("Side gain", DB, "stereo_imager.side_gain"),
+    ("Low width", PERCENT_FORMAT, "stereo_imager.low_width"),
+    ("Mid width", PERCENT_FORMAT, "stereo_imager.mid_width"),
+    ("High width", PERCENT_FORMAT, "stereo_imager.high_width"),
     (
         "Low split",
         KnobFormat::Frequency,
-        "Where the low band ends and the mid band starts.",
+        "stereo_imager.low_split",
     ),
     (
         "High split",
         KnobFormat::Frequency,
-        "Where the mid band ends and the high band starts.",
+        "stereo_imager.high_split",
     ),
-    (
-        "Stereoize",
-        PERCENT_FORMAT,
-        "Makes a mono sound stereo; the mono sum is unchanged.",
-    ),
-    ("Pan L", PAN_FORMAT, "Where the left input channel sits."),
-    ("Pan R", PAN_FORMAT, "Where the right input channel sits."),
-    (
-        "Position pan",
-        PAN_FORMAT,
-        "Turns the pair of sources towards one side; the pair narrows as it nears the edge.",
-    ),
+    ("Stereoize", PERCENT_FORMAT, "stereo_imager.stereoize"),
+    ("Pan L", PAN_FORMAT, "stereo_imager.pan_left"),
+    ("Pan R", PAN_FORMAT, "stereo_imager.pan_right"),
+    ("Position pan", PAN_FORMAT, "stereo_imager.position_pan"),
     (
         "Spread",
         KnobFormat::Raw {
             decimals: 0,
             suffix: "\u{b0}",
         },
-        "How far apart the two sources stand; 90° is hard left and right.",
+        "stereo_imager.spread",
     ),
-    (
-        "Time",
-        PERCENT_FORMAT,
-        "Delays the far side like a head does: wider on headphones, less mono-safe.",
-    ),
-    (
-        "Shadow",
-        PERCENT_FORMAT,
-        "Lets the far side hear the sound, duller, as a head would. Safe in mono.",
-    ),
+    ("Time", PERCENT_FORMAT, "stereo_imager.time"),
+    ("Shadow", PERCENT_FORMAT, "stereo_imager.shadow"),
     OUTPUT_KNOB,
 ];
-
-const MONO_HELP: &str =
-    "How much quieter the worst frequency gets in mono, from Time and Shadow. Time 0 is safe.";
 
 /// Both pans read "Pan": the mode pane's title says which.
 fn knob_label(param: &str) -> &str {
@@ -304,7 +269,7 @@ fn draw_mode_pills(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
     let specs: Vec<PillSpec> = indexed_pills(&MODE_TITLES)
         .into_iter()
         .map(|spec| {
-            let help = MODE_HELP[spec.value];
+            let help = texts::text(MODE_HELP[spec.value]);
             spec.with_hover(help)
         })
         .collect();
@@ -342,7 +307,7 @@ fn draw_knob(
         }
     });
     let rect = response.rect;
-    response.on_hover_text(help);
+    response.on_hover_text(texts::text(help));
     Some(rect)
 }
 
@@ -371,7 +336,8 @@ fn draw_mode_pane(
                         (find(c, name), PILLS.iter().find(|pill| pill.0 == name))
                     {
                         ui.add_space(COLUMN_PADDING / 2.0);
-                        toggle_pill(ui, ctrl, name, column - COLUMN_PADDING).on_hover_text(*help);
+                        toggle_pill(ui, ctrl, name, column - COLUMN_PADDING)
+                            .on_hover_text(texts::text(help));
                         ui.add_space(COLUMN_PADDING / 2.0);
                     }
                 }
@@ -381,7 +347,7 @@ fn draw_mode_pane(
             ui.label(mono_line(|name| {
                 find(c, name).map_or(0.0, |k| k.value.get())
             }))
-            .on_hover_text(MONO_HELP);
+            .on_hover_text(texts::text("stereo_imager.mono_loss"));
         }
         stereoize
     })
@@ -438,7 +404,7 @@ fn draw_output_pane(
         if let Some(listen) = find(c, "Listen") {
             let specs: Vec<PillSpec> = indexed_pills(&LISTEN_LABELS)
                 .into_iter()
-                .map(|spec| spec.with_hover(LISTEN_HELP))
+                .map(|spec| spec.with_hover(texts::text("stereo_imager.listen")))
                 .collect();
             ui.horizontal(|ui| {
                 ui.add_space(COLUMN_PADDING / 2.0);

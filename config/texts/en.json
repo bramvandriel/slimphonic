@@ -1,0 +1,31 @@
+{
+  "stereo_imager": {
+    "mode_balance": "Width, pan, mid and side, three bands.",
+    "mode_per_channel": "Place and flip the left and right inputs on their own.",
+    "mode_position": "Two sources at angles, heard with a head's time and shadow.",
+    "listen": "Listen: hear one part of the signal alone.",
+    "swap_lr": "Exchanges the left and right channels.",
+    "invert_left": "Inverts the polarity of the left channel.",
+    "invert_right": "Inverts the polarity of the right channel.",
+    "output": "Level after every stage.",
+    "width": "0 % is mono, 100 % unchanged, 200 % doubles the side signal.",
+    "balance_pan": "Moves the whole image; at full pan a centred sound is up to 6 dB louder on one side.",
+    "mid_gain": "Level of what both channels share, the centre.",
+    "side_gain": "Level of what differs between the channels; multiplies with Width.",
+    "low_width": "Width of the low band.",
+    "mid_width": "Width of the mid band.",
+    "high_width": "Width of the high band.",
+    "low_split": "Where the low band ends and the mid band starts.",
+    "high_split": "Where the mid band ends and the high band starts.",
+    "stereoize": "Makes a mono sound stereo; the mono sum is unchanged.",
+    "pan_left": "Where the left input channel sits.",
+    "pan_right": "Where the right input channel sits.",
+    "position_pan": "Turns the pair of sources towards one side; the pair narrows as it nears the edge.",
+    "spread": "How far apart the two sources stand; 90° is hard left and right.",
+    "time": "Delays the far side like a head does: wider on headphones, less mono-safe.",
+    "shadow": "Lets the far side hear the sound, duller, as a head would. Safe in mono.",
+    "mono_loss": "How much quieter the worst frequency gets in mono, from Time and Shadow. Time 0 is safe.",
+    "correlation": "Correlation: +1 is mono, 0 is wide, below 0 cancels in mono",
+    "scope": "Vectorscope: vertical is mono, a wide cloud is stereo, horizontal cancels in mono."
+  }
+}

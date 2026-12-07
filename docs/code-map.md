@@ -214,6 +214,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `time.rs` | Song time: the one place beats, seconds, frames and tempos convert into each other (engine, GUI and app; `f32` wrappers for drawing), and the one rounding rule (positions half down, lengths edge differences). | `src/audio/CLAUDE.md` |
 | `take_writer.rs` | The take writer: turns a Recording track's input into a WAV in the project's `samples/` while live. | `src/audio_input/CLAUDE.md` |
 | `taper.rs` | How a parameter's knob travel maps onto its value (shared by knobs, automation, new clips). | `docs/plugin-hosting.md` |
+| `texts.rs` | Every hover text, one built-in `config/texts/en.json` looked up by dotted key (`text`, `fill` for `{name}` placeholders); guards in `texts/tests.rs`. | `src/ui/CLAUDE.md` |
+| `texts/tests.rs` | Test-only: the guards of the text file: shape and width, every key named and every text used, `fill` names match placeholders. | `src/ui/CLAUDE.md` |
 | `theme.rs` | The central color palette from `config/palette.json` and the two `egui::Visuals` builders. | `src/ui/CLAUDE.md` |
 | `thread_pool.rs` | A small fixed-size worker pool: the host side of `clap.thread-pool` and the mixer's task-graph runner; workers join the stream's `WorkerContext` and only real-time ones are invited to graphs. | `docs/plugin-hosting.md` |
 | `time_signature.rs` | The meter, and the one place a time signature becomes a length. | `docs/session-model.md` |

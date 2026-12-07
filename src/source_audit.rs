@@ -571,7 +571,7 @@ fn clap_downcasts_outside_the_allowed(files: &[(String, String)]) -> Vec<String>
 }
 
 /// Every `.rs` file under `src/` that is not a test module, as `(path relative to src/, text)`.
-fn production_files() -> Vec<(String, String)> {
+pub(crate) fn production_files() -> Vec<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut stack = vec![src.clone()];
     let mut files = Vec::new();

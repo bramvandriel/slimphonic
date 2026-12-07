@@ -190,6 +190,7 @@ mod taper;
 mod tempo_estimate;
 mod tempo_map;
 mod tempo_tap;
+mod texts;
 mod theme;
 mod thread_pool;
 mod time;

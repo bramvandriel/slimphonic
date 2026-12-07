@@ -11,6 +11,7 @@ pub(super) use crate::correlation::Correlation;
 use crate::correlation::{mean_square, SILENCE_ENERGY};
 use crate::effects::SpectrumTap;
 use crate::lock::LockIgnorePoison;
+use crate::texts;
 use crate::ui::widgets::{
     callout, callout_size, correlation_bar, paint_phosphor_xy, request_strip_repaint, CalloutKind,
     PhosphorRing,
@@ -32,9 +33,6 @@ const SCOPE_RELEASE_SECONDS: f64 = 1.5;
 const SCOPE_MIN_PEAK: f32 = 0.02;
 
 pub(super) const MONO_INPUT_TEXT: &str = "Mono input";
-const CORRELATION_HELP: &str = "Correlation: +1 is mono, 0 is wide, below 0 cancels in mono";
-const SCOPE_HELP: &str = "Vectorscope: a vertical line is mono, a wide cloud is stereo, a \
-                          horizontal line cancels in mono";
 
 /// Whether the INPUT has had no side signal for a second: the side 60 dB under the mid.
 #[derive(Default)]
@@ -156,11 +154,15 @@ pub(super) fn draw_readouts(ui: &mut egui::Ui, panes: &Panes, readouts: &Readout
     );
     draw_scope(ui, panes.scope, readouts);
     for (rect, name, help) in [
-        (panes.correlation, "correlation_bar", CORRELATION_HELP),
-        (panes.scope, "vectorscope", SCOPE_HELP),
+        (
+            panes.correlation,
+            "correlation_bar",
+            "stereo_imager.correlation",
+        ),
+        (panes.scope, "vectorscope", "stereo_imager.scope"),
     ] {
         ui.interact(rect, egui::Id::new((salt, name)), egui::Sense::hover())
-            .on_hover_text(help);
+            .on_hover_text(texts::text(help));
     }
     if let Some(knob) = panes.stereoize.filter(|_| readouts.mono.raised) {
         let size = callout_size(ui, CalloutKind::Warning);
