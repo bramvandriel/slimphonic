@@ -1,5 +1,5 @@
 //! Test-only: Slim Stereo Imager in its wrapper window, the real committed `.clap` on a track's
-//! effect chain: its own panel (two panes) and not the generic parameter list, one size, and the
+//! effect chain: its own panel (three panes) and not the generic parameter list, one size, and the
 //! stereo tap the readouts will read.
 
 use super::*;
@@ -66,7 +66,7 @@ fn the_effect_window_shows_the_imagers_panel_and_not_the_generic_one() {
                 });
             }
         }
-        for title in ["BASIC", "ADVANCED"] {
+        for title in ["BALANCE", "STEREO", "OUTPUT"] {
             assert!(texts.iter().any(|t| t == title), "{title} in {texts:?}");
         }
         assert_eq!(

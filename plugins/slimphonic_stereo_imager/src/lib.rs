@@ -26,7 +26,7 @@ use clap_plugin_support::{
 };
 use std::ffi::{c_char, c_void, CStr};
 
-// Parameters (ids are saved state: never reorder)
+// Parameters (ids index the saved state and the host's automation; pre-1.0 they may renumber)
 
 const PARAM_MODE: u32 = 0;
 const PARAM_WIDTH: u32 = 1;

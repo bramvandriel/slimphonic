@@ -3587,3 +3587,19 @@ Two cuts of the app package were measured and neither was built (Bram, 2026-12-0
 ## Presence (`plans/20261206.Presence.md`, 2026-12-06)
 
 The first slice of the collaboration plan's stages C and D: every open window of a saved song writes `people/<session>.json` into the song folder; a second open of the same song, on this computer or another through a synced folder, opens read-only instead of being refused (Bram: open one song twice to simulate two people). Decided: identity is the session (no person id, no names, no colours), no worker thread (a 5 s poll on the GUI thread), heartbeat 120 s and gone after 150 s without a counter change, a session on this computer is answered by its session marker at once, read-only is enforced at the write funnels and recording is refused while read-only so no take is made that Save cannot keep. A package keeps its refusal. Shipped; locks, pieces in the envelope and the People pill are not.
+
+## Stereo Imager modes (`plans/20261206.StereoImagerModes.md`, 2026-12-07)
+
+The Imager grew three modes in a new Mode parameter (id 0, default Balance, automatable): Balance
+(Width, pan, Mid/Side gain, Stereoize, the three bands, Swap), Per channel (Pan L, Pan R, Ø L, Ø R)
+and Position (pan, Spread, Time, Shadow). Only the chosen mode's controls are heard; the others keep
+their values and are silent until their mode is chosen. Position puts two sources at angles:
+`stereo::pair_positions(pan, spread)` with Spread 0..90 degrees (default 60), the pair's centre
+turned by the pan and its half-width narrowed towards the edge, so the head's level, Time and
+Shadow laws are unchanged code; choosing Position at its defaults already narrows the image. Each
+mode has its own pan ("Balance pan", "Position pan"; switching modes never moves one). The
+parameters are grouped by mode (Mode first, then Balance, Per channel, Position, then Output and
+Listen); Solo became Listen and now plays in an export. Pre-1.0, so ids renumbered without
+migration. The panel shows the Mode pills over three panes (the mode's controls, Stereo, Output)
+in one window size, from one table of shown names that the draw and the tie test both read.
+Shipped whole, plugin and panel.

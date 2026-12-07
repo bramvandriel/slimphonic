@@ -169,7 +169,10 @@ mod timing_tests {
         let events = [
             TimedEvent::Param(500, PARAM_WIDTH, 150.0),
             TimedEvent::Param(1200, PARAM_SWAP, 1.0),
+            // Per channel for a while, so the polarity is heard.
+            TimedEvent::Param(1800, PARAM_MODE, 1.0),
             TimedEvent::Param(2000, PARAM_POLARITY_L, 1.0),
+            TimedEvent::Param(2300, PARAM_MODE, 0.0),
             TimedEvent::Param(2600, PARAM_BALANCE_PAN, 40.0),
             TimedEvent::Param(3300, PARAM_SWAP, 0.0),
             TimedEvent::Param(3700, PARAM_WIDTH, 30.0),

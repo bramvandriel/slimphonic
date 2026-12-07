@@ -374,7 +374,7 @@ pub(crate) struct PaneHeading {
 /// ([`super::inactive_look`]); the strong text style ignores the scope's
 /// text override, so the heading copies it.
 pub(crate) fn pane_heading(ui: &mut egui::Ui, text: impl Into<String>) -> PaneHeading {
-    pane_heading_with_room(ui, text, 0.0, 0.0)
+    pane_heading_with_room(ui, text, (0.0, 0.0), false)
 }
 
 /// [`pane_heading`] whose row is `room` wider than the title, kept free for
@@ -383,14 +383,15 @@ pub(crate) fn pane_heading(ui: &mut egui::Ui, text: impl Into<String>) -> PaneHe
 fn pane_heading_with_room(
     ui: &mut egui::Ui,
     text: impl Into<String>,
-    room: f32,
-    lead: f32,
+    (room, lead): (f32, f32),
+    lit: bool,
 ) -> PaneHeading {
     let state = super::WidgetState::current();
     let mut text = pane_heading_text(text);
     text = text.color(match state {
         // The scope has put the inactive text colour there already.
         super::WidgetState::Inactive => ui.visuals().text_color(),
+        super::WidgetState::Active if lit => crate::theme::palette().daw_accent,
         super::WidgetState::Active => crate::theme::palette().selection_stroke,
     });
     let origin = ui.cursor().left();
@@ -566,6 +567,8 @@ pub(crate) struct PaneOptions {
     /// Keys the fold state instead of the title, so panes of one row share it and fold
     /// together by either heading.
     pub fold_key: Option<&'static str>,
+    /// The heading in the DAW accent: something in the pane is switched on (Output's Listen).
+    pub lit: bool,
 }
 
 /// Whether the foldable pane keyed `key` (its title, or [`PaneOptions::fold_key`]) is open, as
@@ -602,6 +605,7 @@ pub(crate) fn titled_pane_with<R>(
         foldable,
         folded_title,
         fold_key,
+        lit,
     } = options;
     let fold_key = fold_key.unwrap_or(title);
     let fold_id = ui.make_persistent_id(("pane_fold", fold_key));
@@ -634,7 +638,7 @@ pub(crate) fn titled_pane_with<R>(
                     } else {
                         folded_title.unwrap_or(title)
                     };
-                    let heading = pane_heading_with_room(ui, shown, room, lead);
+                    let heading = pane_heading_with_room(ui, shown, (room, lead), lit);
                     let ret = if !open {
                         None
                     } else if let Some(on) = switch_on {

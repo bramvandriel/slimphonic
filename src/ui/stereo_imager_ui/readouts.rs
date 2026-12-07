@@ -1,5 +1,5 @@
-//! The Stereo Imager's readouts: the correlation bar and "Mono input" mark (Basic pane) and the
-//! vectorscope (Advanced pane). The maths counts AUDIO time from the tap's frame stamps, never
+//! The Stereo Imager's readouts: the vectorscope and correlation bar (Stereo pane) and the "Mono
+//! input" mark beside Stereoize. The maths counts AUDIO time from the tap's frame stamps, never
 //! GUI frames, so it reads the same at any frame rate.
 
 use std::sync::{Arc, Mutex};
@@ -16,6 +16,8 @@ use crate::ui::widgets::{
     PhosphorRing,
 };
 
+/// How far the scope's diagonals start inside its square.
+pub(super) const SCOPE_INSET: f32 = 6.0;
 /// Frames read per GUI frame at most (about 43 ms at 48 kHz): bounded work, the scope's window.
 const READ_CAP: usize = 2048;
 /// Points the vectorscope keeps.
@@ -160,9 +162,9 @@ pub(super) fn draw_readouts(ui: &mut egui::Ui, panes: &Panes, readouts: &Readout
         ui.interact(rect, egui::Id::new((salt, name)), egui::Sense::hover())
             .on_hover_text(help);
     }
-    if readouts.mono.raised {
+    if let Some(knob) = panes.stereoize.filter(|_| readouts.mono.raised) {
         let size = callout_size(ui, CalloutKind::Warning);
-        let at = egui::pos2(panes.basic.right() - size.x - 4.0, panes.basic.top() + 4.0);
+        let at = egui::pos2(knob.right() + 2.0, knob.center().y - size.y / 2.0);
         ui.scope_builder(
             egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(at, size)),
             |ui| callout(ui, "mono_input", CalloutKind::Warning, MONO_INPUT_TEXT),
@@ -174,7 +176,7 @@ pub(super) fn draw_readouts(ui: &mut egui::Ui, panes: &Panes, readouts: &Readout
 fn draw_scope(ui: &mut egui::Ui, rect: egui::Rect, readouts: &Readouts) {
     let grey = crate::theme::palette().selection_stroke;
     let painter = ui.painter_at(rect);
-    let inner = rect.shrink(6.0);
+    let inner = rect.shrink(SCOPE_INSET);
     let axis = egui::Stroke::new(1.0_f32, grey.gamma_multiply(0.15));
     for (from, to) in [
         (inner.left_top(), inner.right_bottom()),

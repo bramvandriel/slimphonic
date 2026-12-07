@@ -1135,25 +1135,28 @@ cut tapers are declared in `tapered_knob_format`.
 ## The Slim Stereo Imager's panel
 
 `ui/stereo_imager_ui.rs` (`BundledEffectKind::StereoImager`, found by plugin id; a stereo spectrum
-tap for the readouts to come): two panes in a row at one height, no power switch on either (every
-control is always live), controls looked up by name through the shared knob and pill calls.
-**Basic**: Width and Pan as large knobs (Pan's arc grows from the middle), the Swap L/R, Ø L and
-Ø R pills under them, then the correlation bar (`CORRELATION_STRIP_HEIGHT`): the OUTPUT's left against
-right over the last ~300 ms, -1 to +1 on a thin track with ticks at both ends and the middle, a fill
-from the centre to a marker in the selection grey, dimmed while either side is silent (it rests at
-the last value). The pane's top right holds the warning mark "Mono input" (`widgets::callout`, the
-text exactly that) once the INPUT's side has been 60 dB under its mid for one second of audio
-(counted from the tap's frame stamps; cleared at once by a side signal, unchanged through silence;
-a Width of 0 % does not raise it). **Advanced**: a square for the vectorscope as tall as the controls
-beside it (the output as a phosphor XY trace rotated 45 degrees, mono a vertical line, over faint
-left and right axes, auto gain with a slow release), then three rows of medium
-knobs (Mid gain, Side gain, Output; Pan L, Pan R, Time, Shadow, with the mono line under that row; Low width, Mid width,
-High width, Low split, High split, Stereoize), each labelled with its parameter's full name so the
-two "Mid" knobs read apart, and the Solo pills (Off, Mid, Side, Left, Right) closing the pane; a
-lit Solo has the ordinary lit look. The square's side comes from drawing the pane once without it
-(the pane's own spacing decides the height). Values read in the house formats: "100%" (`PERCENT_FORMAT`), "-50 % / 0 % / +100 %" (`KnobFormat::Pan`, one for Pan, Pan L and Pan R; a pan draws its arc from the middle), "3.0 dB", the splits as a frequency on a log taper
-(`tapered_knob_format`). `Panes` returns the places of the readouts; `stereo_imager_ui/readouts.rs` holds their pure maths and the per-slot state (egui memory under the slot's salt), read once per frame from the slot's stereo tap (at most 2048 frames) and repainting only while audible audio arrives. The window is fixed, one
-measured size per display scale (`measure_panel_size`).
+tap for the readouts): a row of Mode pills (Balance, Per channel, Position), then three panes at one
+height, controls looked up by name through the shared knob and pill calls. **The mode's pane**
+shows only that mode's controls (the table `SHOWN`, one list of names per mode, drawn and tested
+from the same table; Mode, Output and Listen are heard in every mode), the pan first in each, a
+pan labelled "Pan" in both Balance and Position: Balance (Pan, Width, Mid gain, Side gain; Low,
+Mid, High width, Low split, High split; Stereoize with the "Mono input" mark beside it, Swap L/R),
+Per channel (Pan L, Pan R; Ø L, Ø R), Position (Pan, Spread, Time, Shadow, the mono line under
+them: `mono_line` reads `stereo::pair_positions(Position pan, Spread)`, never drawn in the other
+modes). **Stereo**: the vectorscope square (the output as a phosphor XY trace turned 45 degrees,
+mono a vertical line, "L" and "R" at the top ends of the diagonals, auto gain with a slow release)
+over the correlation bar at its width (the OUTPUT's left against right over ~300 ms, dimmed while
+a side is silent). **Output**: the Output knob and the Listen pills (Off, Mid, Side, Left, Right);
+the heading is lit while Listen is not Off. The "Mono input" mark (`widgets::callout`) appears
+once the INPUT's side has been 60 dB under its mid for one second of audio (frame stamps of the
+tap; cleared at once by a side signal). One window size in every mode: a probe pass draws the
+three mode panes and the mode pane takes the widest and tallest; the scope's side is what is left
+of the shared height (`probe_layout`). Values read in the house formats: "100%", "-50 % / 0 % /
++100 %" (`KnobFormat::Pan`), "60°" (Spread), "3.0 dB", the splits on a log taper
+(`tapered_knob_format`). `Panes` returns the readouts' places; `stereo_imager_ui/readouts.rs` holds
+their maths and per-slot state (egui memory), read once per frame from the tap (at most 2048
+frames), repainting only while audible audio arrives. The window is fixed, one measured size per
+display scale (`measure_panel_size`).
 
 **What the controls do** (the plugin, `plugins/slimphonic_stereo_imager/src/chain.rs`). There is no
 on/off switch anywhere: every default leaves the sound as it is, a control moved off its default
@@ -1174,8 +1177,8 @@ or "Mono: -11 dB at 1.2 kHz", the worst dip in a mono sum and where. **The three
 release one second after all three are back at 100 % (a sweep through 100 % never releases them),
 and while they run the phase turns, as in any crossover; the splits alone change nothing.
 **Stereoize** adds a smeared, high-passed (220 Hz) copy of the mid to the side: the mono sum stays
-exactly as it was and each channel is coloured, the bass stays centred. **Solo** (Off, Mid, Side, Left, Right) listens to one part of
-the image and is ignored when exporting, so a render never contains it.
+exactly as it was and each channel is coloured, the bass stays centred. **Listen** (Off, Mid, Side, Left, Right) listens to one part of
+the image and plays in an export too.
 
 ## The Zuiver's panel
 

@@ -30,7 +30,7 @@ pub(super) fn max_step(x: &[f32]) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// Every advanced parameter of the Balance mode (and the hidden ones) away from its default.
+/// Every parameter but Mode, Width and Balance pan (the tests set those themselves) away from its default.
 fn moved_away(frame: u32) -> Vec<TimedEvent> {
     (PARAM_MID_GAIN..PARAM_COUNT)
         .map(|id| {
