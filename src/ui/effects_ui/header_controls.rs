@@ -2,8 +2,6 @@
 
 use super::*;
 
-const CHAIN_POWER_HINT: &str = "Effects on/off. Off: the track's audio passes this chain untouched but keeps its delay, so nothing shifts. Remove an effect to lose its latency.";
-
 /// The pane's heading row: title, name, the chain's latency, what feeds it and where it goes,
 /// then the power pill. One row for Master and for a track. `latency_ms` is the MIDI and audio
 /// effect chains' (never the instrument's); `accent` is the owner's (`effect_owner_accent`). Returns the power toggle's click (`chain_power_toggle`).
@@ -75,12 +73,12 @@ pub(super) fn chain_power_toggle(
                         None => ui.visuals().text_color(),
                     },
                 );
-                response.on_hover_text(frozen_stale.unwrap_or(FROZEN_CHAIN_HINT));
+                response.on_hover_text(frozen_stale.unwrap_or(texts::text("effects.frozen_chain")));
                 return;
             }
             let on = chain.is_enabled();
-            let response =
-                super::super::widgets::power_toggle(ui, on).on_hover_text(CHAIN_POWER_HINT);
+            let response = super::super::widgets::power_toggle(ui, on)
+                .on_hover_text(texts::text("effects.chain_power"));
             #[cfg(test)]
             ui.ctx()
                 .data_mut(|d| d.insert_temp(egui::Id::new(CHAIN_POWER_PROBE_ID), response.rect));
@@ -156,7 +154,7 @@ pub(super) fn draw_header_controls(
 pub(super) fn bypass_toggle(ui: &mut egui::Ui, bypassed: bool) -> egui::Response {
     #[cfg(test)]
     BYPASS_TOGGLES_DRAWN.with(|n| n.set(n.get() + 1));
-    super::super::widgets::power_toggle(ui, !bypassed).on_hover_text("Bypass")
+    super::super::widgets::power_toggle(ui, !bypassed).on_hover_text(texts::text("effects.bypass"))
 }
 
 #[cfg(test)]

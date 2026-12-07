@@ -183,29 +183,19 @@ pub(super) fn draw_slot_source_picker(
         }
     }
     let hover = match (kind, selection) {
-        _ if unresolved.is_some() => format!(
-            "{} This pick is stored but not in effect: {}.",
-            icons::WARNING,
-            unresolved.unwrap_or_default()
+        _ if unresolved.is_some() => texts::fill(
+            "source.unresolved",
+            &[
+                ("warning", &icons::WARNING),
+                ("why", &unresolved.unwrap_or_default()),
+            ],
         ),
-        (SlotInput::Midi, _) => "\"This track\" sends this effect the notes its own track plays, \
-              live keys and clips, after the track's MIDI effects. Instrument tracks routed \
-              into this one send theirs, in step with its audio. A track under \"New MIDI \
-              input\" gets a silent (0 %) route into this one when picked; erasing the \
-              cable keeps the choice, not in effect until the cable is back."
-            .to_string(),
-        _ if bridge.is_some() => "Follow compares with the reference last selected or \
-              listened to. Pick a reference to fix it; right-click here to follow again."
-            .to_string(),
-        (_, SidechainSelection::NotRouted(t)) => format!(
-            "{} still feeds this sidechain but is no longer routed into this \
-             track. Route it in again in the Mixer, or pick another source.",
-            t.name
-        ),
-        _ => "Tracks routed into this one, at any level. A track under \"New \
-              sidechain input\" gets a silent (0 %) route into this one when \
-              picked: it feeds the sidechain without being heard."
-            .to_string(),
+        (SlotInput::Midi, _) => texts::text("source.midi_in").to_string(),
+        _ if bridge.is_some() => texts::text("source.follow").to_string(),
+        (_, SidechainSelection::NotRouted(t)) => {
+            texts::fill("source.sidechain_unrouted", &[("track", &t.name)])
+        }
+        _ => texts::text("source.sidechain").to_string(),
     };
     #[cfg(test)]
     ui.ctx()
@@ -298,11 +288,8 @@ pub(super) fn draw_claim_picker(
         .width(SIDECHAIN_COMBO_WIDTH)
         .truncate();
     let combo = crate::ui::widgets::dropdown_face(ui, face, open);
-    let combo = super::super::wrapper_overlay::hover_text(
-        combo,
-        layer,
-        "Devices this track always hears. A claimed device no longer follows the focus track.",
-    );
+    let combo =
+        super::super::wrapper_overlay::hover_text(combo, layer, texts::text("source.claim"));
     if combo.clicked() {
         egui::Popup::toggle_id(ui.ctx(), popup_id);
     }

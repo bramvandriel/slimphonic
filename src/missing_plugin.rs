@@ -8,6 +8,7 @@
 
 use crate::app_undo::RemovedEffect;
 use crate::plugin_source::PluginSource;
+use crate::texts;
 
 /// Why the plugin is not running.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,9 +42,13 @@ impl MissingReason {
     /// The hover text.
     pub fn describe(&self) -> String {
         match self {
-            MissingReason::NotFound { path } => format!("not found at {}", path.display()),
-            MissingReason::FailedToStart { why } => format!("failed to start: {why}"),
-            MissingReason::SafeMode => "safe mode: not loaded".to_string(),
+            MissingReason::NotFound { path } => {
+                texts::fill("plugin.not_found", &[("path", &path.display())])
+            }
+            MissingReason::FailedToStart { why } => {
+                texts::fill("plugin.failed_to_start", &[("why", why)])
+            }
+            MissingReason::SafeMode => texts::text("plugin.safe_mode").to_string(),
         }
     }
 }

@@ -8,6 +8,7 @@ use eframe::egui;
 
 use crate::plugin_key::PluginKey;
 use crate::plugin_source::PluginSource;
+use crate::texts;
 use crate::web_catalog::manifest::{Catalog, Entry};
 use crate::AnyPluginInfo;
 
@@ -203,23 +204,19 @@ impl PluginFacts {
     pub(crate) fn hover(&self) -> String {
         let mut lines = Vec::new();
         if let Some(vendor) = &self.vendor {
-            lines.push(format!("Vendor: {vendor}"));
+            lines.push(texts::fill("plugin_facts.vendor", &[("vendor", vendor)]));
         }
         lines.extend(self.note.map(str::to_string));
         if self.sandboxed == Some(true) {
-            lines
-                .push("Sandboxed: runs in its own process; a crash costs only this plugin.".into());
+            lines.push(texts::text("plugin_facts.sandboxed").to_string());
         }
         if self.host_calls.is_some() {
-            lines.push(
-                "Host calls/s: how often the plugin asked the host, in the last second, for a \
-                 parameter flush (flush), a call on the main thread (callback), a parameter \
-                 rescan (rescan), a restart (restart) or processing (process). A plugin that \
-                 asks every block costs CPU on both sides."
-                    .to_string(),
-            );
+            lines.push(texts::text("plugin_facts.host_calls").to_string());
         }
-        lines.push(format!("File: {}", self.path.display()));
+        lines.push(texts::fill(
+            "plugin_facts.file",
+            &[("path", &self.path.display())],
+        ));
         lines.join("\n")
     }
 }
@@ -244,13 +241,13 @@ mod tests {
             ..PluginFacts::default()
         };
         assert_eq!(facts.line(), "CLAP");
-        assert!(!facts.hover().contains("Host calls/s"));
+        assert!(!facts.hover().contains("Host calls per second"));
         let busy = facts.with_host_calls(Some([0, 2, 0, 0, 0]));
         assert_eq!(
             busy.line(),
             "CLAP, host calls/s: flush 0, callback 2, rescan 0, restart 0, process 0"
         );
-        assert!(busy.hover().contains("Host calls/s"));
+        assert!(busy.hover().contains("Host calls per second"));
     }
 
     fn clap_info(id: &str, path: &str, version: &str, vendor: &str) -> AnyPluginInfo {

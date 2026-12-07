@@ -19,6 +19,7 @@ use crate::app_missing::{MissingAction, MissingTarget};
 use crate::app_undo::EffectStep;
 use crate::effects::SlotInput;
 use crate::lock::LockIgnorePoison;
+use crate::texts;
 use crate::ui::icons;
 use crate::web_catalog::manifest::Catalog;
 use std::path::{Path, PathBuf};
@@ -82,10 +83,6 @@ use wrapper_bar::*;
 pub(crate) fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("effect_editor", slot_id))
 }
-
-/// The empty MIDI and audio effects pane's hint while an Automation track,
-/// which holds no effects, is selected.
-const AUTOMATION_SELECTED_HINT: &str = "Automation tracks hold no effects: select another track.";
 
 /// The accent of an effect slot's owner: the owning track's colour (the
 /// colour of its name pill), or the theme's selection accent for Master's

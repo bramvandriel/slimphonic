@@ -247,5 +247,83 @@
     "refreshed_now": "refreshed just now",
     "refreshed_minutes": "refreshed {minutes} min ago",
     "refreshed_hours": "refreshed {hours} h ago"
+  },
+  "effects": {
+    "automation_selected": "Automation tracks hold no effects: select another track.",
+    "group_midi_block": "MIDI effects here act on the notes this Group sends to its instruments",
+    "frozen_chain": "Frozen with effects: Unfreeze from the track menu",
+    "slot_name": "{name} — click to select, click again (or double-click) to edit parameters",
+    "chain_power": "Effects on/off. Off passes the audio dry but keeps the chain's delay, so nothing shifts.",
+    "bypass": "Bypass"
+  },
+  "wrapper": {
+    "gui_scale": "Size of this plugin's window, remembered per plugin. Auto follows the display ({display} %).",
+    "gui_scale_size_fallback": "(scaled by size: this plugin ignores the host scale)",
+    "keys": "On: your typing goes to the plugin. Off: keys play notes and Space plays. Ctrl+Space always plays.",
+    "pin": "Keep this window open",
+    "plugin_window_close": "Close the plugin's own window",
+    "plugin_window_open": "Open the plugin's own window: it can't be shown inside this one",
+    "retry_editor": "The editor crashed while opening last time. Click to try again."
+  },
+  "plugin": {
+    "reload": "Restarts the plugin in place, keeping its settings.",
+    "sleep_when_silent": "Off keeps the plugin processing even when it has nothing to play",
+    "load_preset_file": "Pick a preset file for the plugin, the same as dropping it on this window",
+    "keep_on_one_core": "Keeps this plugin on the audio thread: for one that misbehaves with Threads on Auto.",
+    "crash_protection": "Runs the plugin on its own, so a crash takes only this plugin; adds one buffer of latency. Other copies follow on their next load.",
+    "not_found": "not found at {path}",
+    "failed_to_start": "failed to start: {why}",
+    "safe_mode": "safe mode: not loaded",
+    "missing_restart": "Load it again from its last saved state",
+    "not_responding": "Still plays, but its display and changes wait until it answers. Reload plugin restarts it.",
+    "missing_retry": "Load it again from where the project says",
+    "missing_locate": "Pick the file the plugin moved to",
+    "missing_install": "Show it in Manage plugins",
+    "missing_replace": "Use another plugin here; the saved settings are lost"
+  },
+  "source": {
+    "unresolved": "{warning} This pick is stored but not in effect: {why}.",
+    "midi_in": "Where this effect's notes come from: this track's own, or a track routed in. A new pick gets a silent route.",
+    "follow": "Follow: compares with the reference you last picked or heard. Pick one to fix it; right-click to follow again.",
+    "sidechain_unrouted": "{track} feeds this sidechain but is no longer routed here. Route it in the Mixer or pick another source.",
+    "sidechain": "Tracks routed into this one. Picking a new input adds a silent route: it feeds the sidechain unheard.",
+    "claim": "Devices this track always hears. A claimed device no longer follows the focus track."
+  },
+  "plugin_facts": {
+    "vendor": "Vendor: {vendor}",
+    "sandboxed": "Sandboxed: runs in its own process; a crash costs only this plugin.",
+    "host_calls": "Host calls per second, by kind. A plugin that calls every block costs CPU.",
+    "file": "File: {path}"
+  },
+  "knob": {
+    "automation_paused": "Automation paused until the song loops",
+    "hardware_linked": "Linked to a hardware knob (Link button lists it)",
+    "link_last_moved": "Links this knob to the hardware knob you moved last",
+    "amount": "Amount",
+    "name": {
+      "atk": "Attack",
+      "dec": "Decay",
+      "sus": "Sustain",
+      "rel": "Release",
+      "cut": "Cutoff frequency",
+      "res": "Resonance",
+      "key": "Key tracking",
+      "step": "Coarse tune (semitones)",
+      "fine": "Fine tune (cents)",
+      "lvl": "Level",
+      "freq": "Frequency",
+      "fm": "Frequency modulation",
+      "am": "Amplitude modulation",
+      "rm": "Ring modulation",
+      "lp": "Low-pass",
+      "hp": "High-pass",
+      "bp": "Band-pass",
+      "lfo": "Low-frequency oscillator"
+    }
+  },
+  "warmth": "Warmth: tape and tube colour with a softer top, without getting louder.",
+  "widgets": {
+    "undo": "Undo (Ctrl+Z)",
+    "redo": "Redo (Ctrl+Y)"
   }
 }

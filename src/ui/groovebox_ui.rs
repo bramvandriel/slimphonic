@@ -539,7 +539,7 @@ fn header_row(
         bus_knob(ui, "warmth", WARMTH_PARAM_ID, &|ui, id, control| {
             let format = super::widgets::percent_of_control(control);
             knob_control_ui(ui, id, control, KnobSize::M, format)
-                .on_hover_text(super::widgets::WARMTH_HELP)
+                .on_hover_text(crate::texts::text("warmth"))
         });
     });
     // Held to the panel's width: a separator spans whatever the row offers.

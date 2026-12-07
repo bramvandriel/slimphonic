@@ -2,6 +2,7 @@
 //! toggle button.
 
 use super::*;
+use crate::texts;
 use crate::ui::icons;
 
 /// The small "{SAMPLE} filename" ghost label that follows the cursor during an
@@ -135,10 +136,10 @@ fn undo_redo_buttons(
             ui.spacing_mut().button_padding = UNDO_REDO_PADDING;
             ui.spacing_mut().item_spacing.x = UNDO_REDO_GAP;
             let undo = add(ui, can_undo, icons::UNDO)
-                .on_hover_text("Undo (Ctrl+Z)")
+                .on_hover_text(texts::text("widgets.undo"))
                 .clicked();
             let redo = add(ui, can_redo, icons::REDO)
-                .on_hover_text("Redo (Ctrl+Y)")
+                .on_hover_text(texts::text("widgets.redo"))
                 .clicked();
             (undo, redo)
         })

@@ -41,10 +41,6 @@ impl RowPlugins<'_> {
 /// The Add button's label, on three lines.
 const ADD_BOX_LABEL: &str = "+\nAdd\neffect";
 
-/// The hover of a Group's Add button: what its MIDI effects act on.
-pub(super) const GROUP_MIDI_BLOCK_HOVER: &str =
-    "MIDI effects here act on the notes this Group sends to its instruments";
-
 /// Tests only: the Add button as the last frame drew it.
 #[cfg(test)]
 pub(crate) const ADD_BOX_PROBE_ID: &str = "effect_add_box_probe";

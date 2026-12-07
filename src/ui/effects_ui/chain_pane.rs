@@ -5,8 +5,6 @@ use super::*;
 use crate::app_effect_move::effect_role_of;
 use crate::ui::widgets::MenuUntilClosedExt;
 
-pub(super) const FROZEN_CHAIN_HINT: &str = "Frozen with effects: Unfreeze from the track menu";
-
 /// Opens (or re-foregrounds) an effect slot's editor: the box's own click
 /// and the name label's click both land here.
 fn open_slot_editor(ui: &egui::Ui, slot: &effects::EffectSlot) {
@@ -548,184 +546,162 @@ fn draw_chain_group(
                 ui.visuals().widgets.noninteractive.bg_stroke
             };
             let slot_response = egui::Frame::group(ui.style())
-                            .stroke(border)
-                            .fill(if bypassed {
-                                ui.visuals().faint_bg_color
-                            } else {
-                                ui.visuals().extreme_bg_color
-                            })
-                            .show(ui, |ui| {
-                                ui.set_width(EFFECT_SLOT_WIDTH);
-                                ui.set_height(EFFECT_SLOT_HEIGHT);
-                                let look = slot_look(bypassed, accent, ui.visuals());
-                                // The knobs' value arcs read `selection.bg_fill`.
-                                ui.visuals_mut().selection.bg_fill = look.knob_accent;
-                                // The warning colour all through, so a missing or crashed slot
-                                // reads at a glance.
-                                ui.visuals_mut().override_text_color = match trouble {
-                                    Some(_) => Some(ui.visuals().warn_fg_color),
-                                    None => look.text,
-                                };
-                                ui.vertical(|ui| {
-                                    ui.horizontal(|ui| {
-                                        let (shown_name, name_hover) = match trouble.clone() {
-                                            Some(why) => (
-                                                format!(
-                                                    "{} {}",
-                                                    icons::WARNING,
-                                                    truncate_label(&slot.display_name, 14)
-                                                ),
-                                                why,
-                                            ),
-                                            None => (
-                                                truncate_label(&slot.display_name, 16),
-                                                format!(
-                                                    "{} — click to select, click again (or double-click) to edit parameters",
-                                                    slot.display_name
-                                                ),
-                                            ),
-                                        };
-                                        let label = ui
-                                            .add(
-                                                egui::Label::new(shown_name)
-                                                    .sense(egui::Sense::click())
-                                                    .selectable(false),
-                                            )
-                                            .on_hover_text(name_hover);
-                                        let click = list_click(
-                                            ui,
-                                            egui::Id::new(("effect_slot", slot.id)),
-                                            &label,
-                                        );
-                                        match select_or_open(click, *selected_slot == Some(slot.id)) {
-                                            SelectOpen::Open => {
-                                                *selected_slot = Some(slot.id);
-                                                open_slot_editor(ui, slot);
-                                            }
-                                            SelectOpen::Select => *selected_slot = Some(slot.id),
-                                            SelectOpen::None => {}
-                                        }
-                                        // Mix/Output knob top-right with Bypass left of it.
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                let _header =
-                                                    draw_header_controls(ui, slot, None);
-                                                if let Some(was) = _header.bypass_was {
-                                                    steps.push(EffectStep::Bypass(slot.id, was));
-                                                }
-                                                #[cfg(test)]
-                                                ui.ctx().data_mut(|d| {
-                                                    d.insert_temp(
-                                                        egui::Id::new(EFFECT_SLOT_BYPASS_PROBE_ID),
-                                                        _header.bypass,
-                                                    )
-                                                });
-                                                #[cfg(test)]
-                                                ui.ctx().data_mut(|d| {
-                                                    d.insert_temp(
-                                                        egui::Id::new(
-                                                            EFFECT_SLOT_HEADER_KNOB_PROBE_ID,
-                                                        ),
-                                                        _header.knob,
-                                                    )
-                                                });
-                                            },
-                                        );
-                                    });
-                                    ui.scope(|ui| {
-                                        ui.visuals_mut().widgets.noninteractive.bg_stroke.color =
-                                            look.underline;
-                                        ui.separator();
-                                    });
-                                    if let Some(missing) = &slot.missing {
-                                        missing_slot_body(ui, missing);
-                                        return;
+                .stroke(border)
+                .fill(if bypassed {
+                    ui.visuals().faint_bg_color
+                } else {
+                    ui.visuals().extreme_bg_color
+                })
+                .show(ui, |ui| {
+                    ui.set_width(EFFECT_SLOT_WIDTH);
+                    ui.set_height(EFFECT_SLOT_HEIGHT);
+                    let look = slot_look(bypassed, accent, ui.visuals());
+                    // The knobs' value arcs read `selection.bg_fill`.
+                    ui.visuals_mut().selection.bg_fill = look.knob_accent;
+                    // The warning colour all through, so a missing or crashed slot
+                    // reads at a glance.
+                    ui.visuals_mut().override_text_color = match trouble {
+                        Some(_) => Some(ui.visuals().warn_fg_color),
+                        None => look.text,
+                    };
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            let (shown_name, name_hover) = match trouble.clone() {
+                                Some(why) => (
+                                    format!(
+                                        "{} {}",
+                                        icons::WARNING,
+                                        truncate_label(&slot.display_name, 14)
+                                    ),
+                                    why,
+                                ),
+                                None => (
+                                    truncate_label(&slot.display_name, 16),
+                                    texts::fill(
+                                        "effects.slot_name",
+                                        &[("name", &slot.display_name)],
+                                    ),
+                                ),
+                            };
+                            let label = ui
+                                .add(
+                                    egui::Label::new(shown_name)
+                                        .sense(egui::Sense::click())
+                                        .selectable(false),
+                                )
+                                .on_hover_text(name_hover);
+                            let click =
+                                list_click(ui, egui::Id::new(("effect_slot", slot.id)), &label);
+                            match select_or_open(click, *selected_slot == Some(slot.id)) {
+                                SelectOpen::Open => {
+                                    *selected_slot = Some(slot.id);
+                                    open_slot_editor(ui, slot);
+                                }
+                                SelectOpen::Select => *selected_slot = Some(slot.id),
+                                SelectOpen::None => {}
+                            }
+                            // Mix/Output knob top-right with Bypass left of it.
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let _header = draw_header_controls(ui, slot, None);
+                                    if let Some(was) = _header.bypass_was {
+                                        steps.push(EffectStep::Bypass(slot.id, was));
                                     }
-                                    if let Some(failure) = failure {
-                                        if let Some(action) =
-                                            failed_notice(ui, &slot.display_name, failure)
-                                        {
-                                            missing_action = Some((slot.id, action));
-                                        }
-                                        return;
-                                    }
-                                    let curve_height =
-                                        effect_slot_curve_strip(ui, slot, look.curve);
-                                    draw_plugin_error(ui, &slot.readouts);
-                                    // The generic parameter list, scrolling rather than
-                                    // growing the box. Plain `ScrollArea`: a left-gutter
-                                    // variant wrapped this in a `horizontal`, which
-                                    // unbounded the rows' width and spread every label
-                                    // and knob across the pane. The bar is hidden (wheel
-                                    // and drag still scroll): shown, it covered the
-                                    // right-aligned knobs. A hovered knob claims the
-                                    // wheel itself (`knob_at_rect`).
-                                    let param_rows = slot.controls.len()
-                                        - usize::from(
-                                            control_layout(ui.ctx(), &slot.controls)
-                                                .promoted
-                                                .is_some(),
-                                        );
-                                    egui::ScrollArea::vertical()
-                                        .scroll_bar_visibility(
-                                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                    #[cfg(test)]
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(
+                                            egui::Id::new(EFFECT_SLOT_BYPASS_PROBE_ID),
+                                            _header.bypass,
                                         )
-                                        .id_salt((
-                                            "effect_slot_params",
-                                            chain as *const effects::EffectChain as usize,
-                                            slot.id,
-                                        ))
-                                        .max_height(
-                                            (EFFECT_SLOT_HEIGHT
-                                                - EFFECT_SLOT_HEADER_HEIGHT
-                                                - curve_height)
-                                                .max(0.0),
+                                    });
+                                    #[cfg(test)]
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(
+                                            egui::Id::new(EFFECT_SLOT_HEADER_KNOB_PROBE_ID),
+                                            _header.knob,
                                         )
-                                        .show_rows(ui, slot_param_row_height(ui), param_rows, |ui, rows| {
-                                            // Only the rows in view are laid out: a
-                                            // plugin with thousands of parameters (Fire:
-                                            // 4634) cost ~12 ms a frame in release, far
-                                            // more in a debug build, when every one was.
-                                            // Each knob in its panel's format: a knob
-                                            // declares its taper as it draws, and the
-                                            // editor window may draw the same control
-                                            // this frame (`declare_knob_taper`).
-                                            let formats = effect_knob_formats(
-                                                ui.ctx(),
-                                                slot.source.plugin_id(),
-                                                &slot.controls,
-                                            );
-                                            let promoted =
-                                                control_layout(ui.ctx(), &slot.controls).promoted;
-                                            for row in rows {
-                                                // The promoted control has no row of its own.
-                                                let p = row + usize::from(
-                                                    promoted.is_some_and(|h| row >= h),
-                                                );
-                                                let (control, format) =
-                                                    (&slot.controls[p], formats[p]);
-                                                right_aligned_knob(
-                                                    ui,
-                                                    &control.name(),
-                                                    (
-                                                        chain as *const effects::EffectChain
-                                                            as usize,
-                                                        slot.id,
-                                                        p,
-                                                    ),
-                                                    control,
-                                                    KnobSize::S,
-                                                    format.unwrap_or(KnobFormat::Raw {
-                                                        decimals: 2,
-                                                        suffix: "",
-                                                    }),
-                                                );
-                                            }
-                                        });
-                                });
-                            })
-                            .response;
+                                    });
+                                },
+                            );
+                        });
+                        ui.scope(|ui| {
+                            ui.visuals_mut().widgets.noninteractive.bg_stroke.color =
+                                look.underline;
+                            ui.separator();
+                        });
+                        if let Some(missing) = &slot.missing {
+                            missing_slot_body(ui, missing);
+                            return;
+                        }
+                        if let Some(failure) = failure {
+                            if let Some(action) = failed_notice(ui, &slot.display_name, failure) {
+                                missing_action = Some((slot.id, action));
+                            }
+                            return;
+                        }
+                        let curve_height = effect_slot_curve_strip(ui, slot, look.curve);
+                        draw_plugin_error(ui, &slot.readouts);
+                        // The generic parameter list, scrolling rather than
+                        // growing the box. Plain `ScrollArea`: a left-gutter
+                        // variant wrapped this in a `horizontal`, which
+                        // unbounded the rows' width and spread every label
+                        // and knob across the pane. The bar is hidden (wheel
+                        // and drag still scroll): shown, it covered the
+                        // right-aligned knobs. A hovered knob claims the
+                        // wheel itself (`knob_at_rect`).
+                        let param_rows = slot.controls.len()
+                            - usize::from(
+                                control_layout(ui.ctx(), &slot.controls).promoted.is_some(),
+                            );
+                        egui::ScrollArea::vertical()
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            )
+                            .id_salt((
+                                "effect_slot_params",
+                                chain as *const effects::EffectChain as usize,
+                                slot.id,
+                            ))
+                            .max_height(
+                                (EFFECT_SLOT_HEIGHT - EFFECT_SLOT_HEADER_HEIGHT - curve_height)
+                                    .max(0.0),
+                            )
+                            .show_rows(ui, slot_param_row_height(ui), param_rows, |ui, rows| {
+                                // Only the rows in view are laid out: a
+                                // plugin with thousands of parameters (Fire:
+                                // 4634) cost ~12 ms a frame in release, far
+                                // more in a debug build, when every one was.
+                                // Each knob in its panel's format: a knob
+                                // declares its taper as it draws, and the
+                                // editor window may draw the same control
+                                // this frame (`declare_knob_taper`).
+                                let formats = effect_knob_formats(
+                                    ui.ctx(),
+                                    slot.source.plugin_id(),
+                                    &slot.controls,
+                                );
+                                let promoted = control_layout(ui.ctx(), &slot.controls).promoted;
+                                for row in rows {
+                                    // The promoted control has no row of its own.
+                                    let p = row + usize::from(promoted.is_some_and(|h| row >= h));
+                                    let (control, format) = (&slot.controls[p], formats[p]);
+                                    right_aligned_knob(
+                                        ui,
+                                        &control.name(),
+                                        (chain as *const effects::EffectChain as usize, slot.id, p),
+                                        control,
+                                        KnobSize::S,
+                                        format.unwrap_or(KnobFormat::Raw {
+                                            decimals: 2,
+                                            suffix: "",
+                                        }),
+                                    );
+                                }
+                            });
+                    });
+                })
+                .response;
             // The menu answers a right-click anywhere on the box (header,
             // curve, a row's label, empty space), after the content so
             // a knob that took it for its value box keeps it.
@@ -1260,7 +1236,7 @@ impl SlimphonicApp {
                             }
                         }
                         None if selected_is_automation => {
-                            ui.weak(AUTOMATION_SELECTED_HINT);
+                            ui.weak(texts::text("effects.automation_selected"));
                         }
                         None => {
                             ui.weak("Select a track to view its MIDI and audio effects.");
@@ -1305,12 +1281,13 @@ impl SlimphonicApp {
                                 in_hand,
                             },
                         ];
+                        let block_hover = texts::text("effects.group_midi_block");
                         let row = draw_effect_row(
                             ui,
                             &groups,
                             &mut self.selected_effect_slot,
                             slot_selection_accent,
-                            &row_plugins(shown_is_group.then_some(GROUP_MIDI_BLOCK_HOVER)),
+                            &row_plugins(shown_is_group.then_some(block_hover)),
                             pane_rect,
                             pointer_pos,
                             pointer_released,

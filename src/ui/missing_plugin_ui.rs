@@ -14,6 +14,7 @@ use crate::app_missing::{MissingAction, MissingTarget};
 use crate::missing_plugin::MissingPlugin;
 use crate::plugin_format::PluginFormat;
 use crate::plugin_gui::PluginFailure;
+use crate::texts;
 use crate::SlimphonicApp;
 
 /// ⚠ and `text` in the warning colour: the line a plugin that is not running shows.
@@ -39,7 +40,7 @@ pub(super) fn failed_notice(
     ui.horizontal_wrapped(|ui| {
         warning_line(ui, &format!("{name} {} —", failure.describe()));
         if pill_button(ui, "Restart")
-            .on_hover_text("Load it again from its last saved state")
+            .on_hover_text(texts::text("plugin.missing_restart"))
             .clicked()
         {
             picked = Some(MissingAction::Restart);
@@ -52,10 +53,8 @@ pub(super) fn failed_notice(
 /// wrapper bar: "⚠ <plugin> not responding" until it answers again. It plays on meanwhile;
 /// Reload plugin restarts it.
 pub(super) fn not_responding_notice(ui: &mut egui::Ui, name: &str) {
-    warning_line(ui, &format!("{name} not responding")).on_hover_text(
-        "It plays on, but its texts and state changes wait until it answers again. \
-         Reload plugin restarts it.",
-    );
+    warning_line(ui, &format!("{name} not responding"))
+        .on_hover_text(texts::text("plugin.not_responding"));
 }
 
 /// Whether Locate can look for `missing` in another file: it needs the plugin's id,
@@ -114,27 +113,27 @@ pub(super) fn missing_panel(
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         if pill_button(ui, "Retry")
-            .on_hover_text("Load it again from where the project says")
+            .on_hover_text(texts::text("plugin.missing_retry"))
             .clicked()
         {
             picked = Some(MissingAction::Retry);
         }
         if can_locate(missing)
             && pill_button(ui, "Locate…")
-                .on_hover_text("Pick the file the plugin moved to")
+                .on_hover_text(texts::text("plugin.missing_locate"))
                 .clicked()
         {
             picked = Some(MissingAction::Locate);
         }
         if install
             && pill_button(ui, "Install")
-                .on_hover_text("Show it in Manage plugins")
+                .on_hover_text(texts::text("plugin.missing_install"))
                 .clicked()
         {
             picked = Some(MissingAction::Install);
         }
         if pill_button(ui, "Replace…")
-            .on_hover_text("Use another plugin here; the saved settings are lost")
+            .on_hover_text(texts::text("plugin.missing_replace"))
             .clicked()
         {
             picked = Some(MissingAction::Replace);

@@ -700,7 +700,7 @@ pub(super) fn draw_generic_panel(
         let keyboard = test_note.is_some();
         ui.horizontal(|ui| {
             if super::super::widgets::pill_button(ui, "Reload plugin")
-                .on_hover_text("Save the plugin's state, make a new instance with it, same slot")
+                .on_hover_text(texts::text("plugin.reload"))
                 .clicked()
             {
                 head.reload = true;
@@ -721,7 +721,7 @@ pub(super) fn draw_generic_panel(
                 &mut checked,
                 "May be put to sleep when silent",
             )
-            .on_hover_text("Off keeps the plugin processing even when it has nothing to play")
+            .on_hover_text(texts::text("plugin.sleep_when_silent"))
             .changed()
             {
                 head.may_sleep = Some(checked);
@@ -786,7 +786,7 @@ fn load_preset_file_pill(ui: &mut egui::Ui) -> Option<PathBuf> {
     let dialog = super::super::widgets::BrowseDialog::new(ui, "load_preset_file");
     let label = format!("Load preset file{}", super::super::icons::ELLIPSIS);
     if super::super::widgets::pill_button(ui, &label)
-        .on_hover_text("Pick a preset file for the plugin, the same as dropping it on this window")
+        .on_hover_text(texts::text("plugin.load_preset_file"))
         .clicked()
     {
         dialog.toggle(ui);
@@ -826,10 +826,7 @@ pub(super) fn keep_on_one_core_row(
     let state = super::super::widgets::WidgetState::active_if(!one_core.listed);
     let changed = super::super::widgets::widget_state_scope(ui, state, |ui| {
         super::super::widgets::checkbox_ui(ui, &mut checked, "Keep on one core")
-            .on_hover_text(
-                "Render this plugin on the audio thread itself, never on another core beside \
-                 other tracks: for a plugin that misbehaves with Threads on Auto",
-            )
+            .on_hover_text(texts::text("plugin.keep_on_one_core"))
             .changed()
     });
     ui.label(if one_core.listed {
@@ -844,10 +841,7 @@ pub(super) fn keep_on_one_core_row(
 pub(super) fn crash_protection_row(ui: &mut egui::Ui, running: bool) -> Option<bool> {
     let mut checked = running;
     super::super::widgets::checkbox_ui(ui, &mut checked, "Crash protection (sandbox)")
-        .on_hover_text(
-            "Runs the plugin in its own process, so a crash costs only this plugin; adds one \
-             buffer of latency. Other instances of this plugin switch when they are next loaded",
-        )
+        .on_hover_text(texts::text("plugin.crash_protection"))
         .changed()
         .then_some(checked)
 }

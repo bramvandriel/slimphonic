@@ -243,13 +243,10 @@ fn gui_scale_label(percent: Option<u16>) -> String {
 /// The scale pill's hover; `size_fallback` adds that this plugin ignores the
 /// host's scale and is sized by it instead.
 pub(super) fn gui_scale_hover(display: f32, size_fallback: bool) -> String {
-    let mut text = format!(
-        "The scale this plugin draws its own window at, remembered for this \
-         plugin. Auto follows the display scale ({display} %); some plugins \
-         zoom on top of it themselves (Surge XT)."
-    );
+    let mut text = texts::fill("wrapper.gui_scale", &[("display", &display)]);
     if size_fallback {
-        text.push_str(" (scaled by size: this plugin ignores the host scale)");
+        text.push(' ');
+        text.push_str(texts::text("wrapper.gui_scale_size_fallback"));
     }
     text
 }
@@ -360,12 +357,7 @@ pub(super) fn keyboard_pill(
     Some(super::super::wrapper_overlay::hover_text(
         response,
         layer,
-        "Selected: typing here. Letters, digits, Space and Escape go to the \
-         plugin's own window (e.g. to name a preset).\n\
-         Not selected: the DAW takes the keys. Letters and digits play notes \
-         from the computer keyboard and Space plays and stops, even while the \
-         plugin's own window has focus.\n\
-         Ctrl+Space always plays and stops. Remembered for this plugin.",
+        texts::text("wrapper.keys"),
     ))
 }
 
@@ -376,7 +368,7 @@ pub(super) fn pin_toggle(ui: &mut egui::Ui, layer: BarLayer, pinned: bool) -> Op
     let response = super::super::wrapper_overlay::hover_text(
         super::super::widgets::button_pill(ui, "Pin", pinned, width),
         layer,
-        "Keep this window open",
+        texts::text("wrapper.pin"),
     );
     response.clicked().then_some(!pinned)
 }
@@ -471,11 +463,12 @@ pub(super) fn external_window_button(
     }
     ui.add_space(WRAPPER_BAR_GAP);
     let label = format!("{} Plugin window", icons::EXTERNAL_WINDOW);
-    let response = super::super::widgets::pill_toggle(ui, &label, open).on_hover_text(if open {
-        "Close the plugin's own window"
-    } else {
-        "Open the plugin's own window: it can't be shown inside this one"
-    });
+    let response =
+        super::super::widgets::pill_toggle(ui, &label, open).on_hover_text(texts::text(if open {
+            "wrapper.plugin_window_close"
+        } else {
+            "wrapper.plugin_window_open"
+        }));
     if response.clicked() {
         open = gui.gui_set_external_window_visible(!open, title, ppp);
     }
@@ -494,10 +487,8 @@ pub(super) fn editor_retry_pill(ui: &mut egui::Ui, plugin: Option<&std::path::Pa
         return false;
     };
     ui.add_space(WRAPPER_BAR_GAP);
-    let response = super::super::widgets::pill_button(ui, "Retry").on_hover_text(
-        "The editor crashed while opening last time, so it was not opened again by itself. \
-         Try to open it again",
-    );
+    let response = super::super::widgets::pill_button(ui, "Retry")
+        .on_hover_text(texts::text("wrapper.retry_editor"));
     if response.clicked() {
         crate::web_catalog::editor_marks::retry(plugin);
         return true;

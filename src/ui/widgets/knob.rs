@@ -3,6 +3,7 @@
 //! right-aligned knob layouts the plugin panels use.
 
 use super::*;
+use crate::texts;
 
 /// Named knob diameters, so a call site declares intent rather than a
 /// magic fraction of `KNOB_SIZE` (`L` equals it).
@@ -449,7 +450,7 @@ impl GlowSlot {
         if latched {
             hover
                 .clone()
-                .on_hover_text("Automation paused until the song loops");
+                .on_hover_text(texts::text("knob.automation_paused"));
         }
     }
 }
@@ -599,7 +600,7 @@ pub(crate) fn draw_link_marker(
         accent.unwrap_or(ui.visuals().selection.bg_fill),
     );
     knob.clone()
-        .on_hover_text("Linked to a hardware knob (Link button lists it)");
+        .on_hover_text(texts::text("knob.hardware_linked"));
 }
 
 /// `knob_control_ui` over `min..=max` instead of the control's own range,
@@ -2145,7 +2146,7 @@ fn knob_at_rect(
                 if face.parameter
                     && ui
                         .button("Link to the last moved hardware knob")
-                        .on_hover_text("Links this knob to the hardware knob you moved last")
+                        .on_hover_text(texts::text("knob.link_last_moved"))
                         .clicked()
                 {
                     // The value stays; "changed" makes the calling wrapper
@@ -2472,27 +2473,28 @@ pub(crate) fn percent_of_control(control: &effects::EffectControl) -> KnobFormat
 /// "res", "FM", ...), shown on hover; `None` for a label that is already
 /// a full word. Case-insensitive.
 pub(crate) fn full_name(label: &str) -> Option<&'static str> {
-    Some(match label.to_ascii_lowercase().as_str() {
-        "atk" => "Attack",
-        "dec" => "Decay",
-        "sus" => "Sustain",
-        "rel" => "Release",
-        "cut" => "Cutoff frequency",
-        "res" => "Resonance",
-        "key" => "Key tracking",
-        "step" => "Coarse tune (semitones)",
-        "fine" => "Fine tune (cents)",
-        "lvl" => "Level",
-        "freq" => "Frequency",
-        "fm" => "Frequency modulation",
-        "am" => "Amplitude modulation",
-        "rm" => "Ring modulation",
-        "lp" => "Low-pass",
-        "hp" => "High-pass",
-        "bp" => "Band-pass",
-        "lfo" => "Low-frequency oscillator",
+    let key = match label.to_ascii_lowercase().as_str() {
+        "atk" => "knob.name.atk",
+        "dec" => "knob.name.dec",
+        "sus" => "knob.name.sus",
+        "rel" => "knob.name.rel",
+        "cut" => "knob.name.cut",
+        "res" => "knob.name.res",
+        "key" => "knob.name.key",
+        "step" => "knob.name.step",
+        "fine" => "knob.name.fine",
+        "lvl" => "knob.name.lvl",
+        "freq" => "knob.name.freq",
+        "fm" => "knob.name.fm",
+        "am" => "knob.name.am",
+        "rm" => "knob.name.rm",
+        "lp" => "knob.name.lp",
+        "hp" => "knob.name.hp",
+        "bp" => "knob.name.bp",
+        "lfo" => "knob.name.lfo",
         _ => return None,
-    })
+    };
+    Some(texts::text(key))
 }
 
 /// `response` with `label`'s full name as hover text when `label` is an
@@ -2556,7 +2558,7 @@ pub(crate) fn right_aligned_knob(
     label_and_right_knobs(ui, label, None, |ui| {
         let resp = knob_control_ui(ui, egui::Id::new(salt), control, size, format);
         if label.is_empty() {
-            resp.on_hover_text("Amount");
+            resp.on_hover_text(texts::text("knob.amount"));
         }
     });
 }
@@ -2584,15 +2586,10 @@ pub(crate) fn label_and_right_knobs(
     });
 }
 
-/// What the Warmth knob's hover text says it does.
-pub(crate) const WARMTH_HELP: &str =
-    "Warmth: soft tape/tube saturation and a gentle treble roll-off, level-matched so \
-     turning it up colours the sound without making it louder.";
-
 /// The one Warmth knob for a plugin built on `crates/warmth`: a
 /// `right_aligned_knob` row labelled "warmth", shown as 0-100 % of the
 /// control's own range (whatever range the plugin stores it in), with
-/// `WARMTH_HELP` on hover. Every instrument that adds the stage calls this,
+/// the `warmth` text on hover. Every instrument that adds the stage calls this,
 /// so they all read and behave the same.
 pub(crate) fn warmth_knob(
     ui: &mut egui::Ui,
@@ -2600,9 +2597,10 @@ pub(crate) fn warmth_knob(
     control: &effects::EffectControl,
     size: KnobSize,
 ) {
-    label_and_right_knobs(ui, "warmth", Some(WARMTH_HELP), |ui| {
+    label_and_right_knobs(ui, "warmth", Some(texts::text("warmth")), |ui| {
         let format = percent_of_control(control);
-        knob_control_ui(ui, egui::Id::new(salt), control, size, format).on_hover_text(WARMTH_HELP);
+        knob_control_ui(ui, egui::Id::new(salt), control, size, format)
+            .on_hover_text(texts::text("warmth"));
     });
 }
 
