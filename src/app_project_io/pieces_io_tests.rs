@@ -1313,3 +1313,164 @@ fn a_save_that_changes_no_plugin_state_reads_no_version() {
         );
     });
 }
+
+/// `busy_song` plus a bundled effect, a missing instrument and effect with state, a frozen
+/// track, a hardware Bus with a port, a Recording track with a bound input, a generator clip
+/// and a tempo-row clip: one of every piece's branches.
+fn extended_song() -> SlimphonicApp {
+    use crate::{ArmState, AudioInputBinding, InputOrigin};
+    let mut app = busy_song();
+    let verb = app.tracks.iter().position(|t| t.name == "Verb").unwrap();
+    let chain = app.tracks[verb].track.clone();
+    let reverb = crate::plugin_library::bundled_clap("slimphonic_reverb", "reverb.clap");
+    let info = crate::clap_host::plugins_in_file(&reverb)
+        .expect("scans")
+        .remove(0);
+    app.add_effect_to_chain(
+        &chain.effects,
+        &crate::AnyPluginInfo::from_arc(std::sync::Arc::new(info)),
+    );
+    let missing = |name: &str, state: Option<Vec<u8>>| {
+        std::sync::Arc::new(crate::missing_plugin::MissingPlugin {
+            source: crate::plugin_source::PluginSource::clap(Path::new("/nowhere/X.clap"), "x.y"),
+            display_name: name.to_string(),
+            saved: crate::app_undo::RemovedEffect {
+                params: vec![("Gain".to_string(), 3.0)],
+                state: state.map(crate::plugin_source::SavedPluginState::Clap),
+            },
+            reason: crate::missing_plugin::MissingReason::NotFound {
+                path: PathBuf::from("/nowhere/X.clap"),
+            },
+        })
+    };
+    let gone = app.add_track(InstrumentKind::Sampler);
+    app.tracks[gone].slot = crate::InstrumentSlot::Missing {
+        plugin: missing("Gone synth", Some(vec![1, 2, 3])),
+        sample_path: None,
+    };
+    app.tracks[gone].track.effects.edit(|slots| {
+        slots.push(crate::effects::EffectSlot::new_missing(missing(
+            "Gone fx",
+            Some(vec![4, 5, 6]),
+        )))
+    });
+    app.tracks[gone].frozen = Some(crate::Frozen::stub());
+    let hw = app.add_track(InstrumentKind::Bus);
+    app.tracks[hw].set_hardware(Some(crate::app_bus_hardware::BusHardware {
+        kind: crate::app_bus_hardware::HardwareKind::Input,
+        signal: crate::app_bus_hardware::Signal::Audio,
+        port: Some(crate::app_bus_hardware::PortPick::Audio {
+            device: "Card".into(),
+            ports: vec!["in_1".into(), "in_2".into()],
+        }),
+    }));
+    let rec = app.add_track(InstrumentKind::Recording);
+    app.tracks[rec].audio_input = Some(AudioInputBinding {
+        origin: InputOrigin::Device {
+            source_id: "dev".into(),
+            source_channels: 2,
+            source_name: None,
+        },
+        channels: crate::audio_input::InputChannels::Stereo(0, 1),
+        display_name: "Dev".into(),
+        arm: ArmState::Off,
+    });
+    let init = app.generator_init();
+    let generator =
+        app.create_generator_clip(crate::midi_generator::GeneratorKind::Schrittmacher, init);
+    let synth = app
+        .tracks
+        .iter()
+        .position(|t| matches!(t.slot, crate::InstrumentSlot::Plugin(_)))
+        .unwrap();
+    app.create_midi_instance(synth, generator, 4.0);
+    app.set_tempo_row_shown(true);
+    let tempo = app.create_automation_clip(4.0);
+    let clip = app
+        .automation_library
+        .iter_mut()
+        .find(|c| c.id == tempo)
+        .unwrap();
+    clip.domain = crate::automation::ClipDomain::Tempo;
+    app.place_automation_instance(&crate::lane_owner::LaneOwner::TempoRow, tempo, 0.0);
+    app
+}
+
+/// Every piece of `app` built alone from the state paths of the last Full or Manual write,
+/// as (file in the song, bytes).
+fn pieces_built_alone(app: &SlimphonicApp, dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let paths = &app.save.autosave.state_paths;
+    let mut built = Vec::new();
+    let mut clips = Vec::new();
+    for index in 0..app.midi_library.len() {
+        let (clip, notes) = app.build_midi_clip(index);
+        let file = pieces::clip_notes_file(app.midi_library[index].id);
+        let manifest = [(
+            file.trim_start_matches("clips/").to_string(),
+            pieces::sha256_hex(&notes.bytes),
+        )];
+        clips.push((clip, manifest.into()));
+    }
+    clips.extend(
+        (0..app.sample_library.len()).map(|i| (app.build_sample_clip(i, dir), Default::default())),
+    );
+    clips.extend(
+        app.automation_indices(false)
+            .map(|i| (app.build_automation_clip(i), Default::default())),
+    );
+    for (clip, manifest) in clips {
+        built.push((
+            pieces::clip_file(clip.id()),
+            pieces::encode(&clip, manifest).unwrap(),
+        ));
+    }
+    for index in 0..app.tracks.len() {
+        let (sound, lane, _) = app.build_track(index, dir, paths);
+        let manifest = pieces::sound_manifest(&sound);
+        built.push((
+            pieces::sound_file(sound.id),
+            pieces::encode(&sound, manifest).unwrap(),
+        ));
+        built.push((
+            pieces::lane_file(lane.id),
+            pieces::encode(&lane, Default::default()).unwrap(),
+        ));
+    }
+    let master = app.build_master(paths);
+    built.push((
+        pieces::MASTER_FILE.to_string(),
+        pieces::encode(&master, pieces::master_manifest(&master)).unwrap(),
+    ));
+    let song = app.build_song();
+    built.push((
+        pieces::SONG_FILE.to_string(),
+        pieces::encode(&song, Default::default()).unwrap(),
+    ));
+    built
+}
+
+#[test]
+fn a_piece_built_alone_is_the_piece_the_save_wrote() {
+    crate::settings::with_temp_config_home(|| {
+        let rig = TestDir::new("built_alone");
+        let mut app = extended_song();
+        app.save_project_as(rig.to_path_buf()).expect("save");
+        let fetches = crate::app_state::state_fetches();
+        for when in [
+            "after a Manual save",
+            "after a knob move and a Model autosave",
+        ] {
+            for (file, bytes) in pieces_built_alone(&app, rig.path()) {
+                let saved = std::fs::read_to_string(rig.join(&file)).unwrap();
+                assert_eq!(String::from_utf8(bytes).unwrap(), saved, "{file} {when}");
+            }
+            nudge_first_control(&app);
+            app.save_project(SaveTier::Model).expect("model save");
+        }
+        assert_eq!(
+            crate::app_state::state_fetches(),
+            fetches,
+            "no plugin asked"
+        );
+    });
+}

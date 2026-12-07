@@ -7,14 +7,12 @@ use crate::effects::SlotInput;
 use crate::lane_owner::LaneOwner;
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
-use crate::midi_performance::Performance;
 use crate::missing_plugin::MissingPlugin;
 use crate::platform::fs::Durability;
 use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::project::pieces::{
-    order_key, Clip, ClipBody, Lane, Machine, Master, Pieces, Song, Sound, TempoRowView,
-    TrackMachine, TrackPieces,
+    Lane, Machine, Master, Pieces, Song, Sound, TrackMachine, TrackPieces,
 };
 use crate::time_signature::TimeSignature;
 use std::path::{Path, PathBuf};
@@ -45,6 +43,7 @@ mod package;
 mod package_open;
 #[cfg(test)]
 mod path_tests;
+mod piece_build;
 mod pieces_io;
 #[cfg(test)]
 pub(crate) use pieces_io::write_song_for_tests;
@@ -514,62 +513,6 @@ pub(crate) fn read_project_dir(
             Ok(song)
         })
     })
-}
-
-/// One loaded plugin's record, its saved state (if any) written to
-/// `<project>/<folder>/<hash>.<extension>`. A failed write leaves
-/// `state_path` empty, like a plugin that keeps none: the plugin then
-/// reloads from its parameter values. The Model tier asks no plugin for its state: the
-/// record names the file the last Full or Manual write made.
-fn plugin_to_data(
-    w: &SaveWriter,
-    folder: &str,
-    source: &PluginSource,
-    display_name: &str,
-    controls: &[effects::EffectControl],
-    owner: StateOwner,
-    state: impl FnOnce() -> Option<SavedPluginState>,
-) -> project::PluginData {
-    let params = controls
-        .iter()
-        .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
-        .collect();
-    let state_path = if w.tier == SaveTier::Model {
-        // Only for the plugin the file was made for: a swapped instrument keeps the owner id.
-        w.autosave
-            .borrow()
-            .state_paths
-            .get(&owner)
-            .filter(|(kept, _)| kept == source)
-            .map(|(_, path)| path.clone())
-    } else {
-        state().and_then(|state| write_state_file(w, folder, &state))
-    };
-    w.remember_state_path(owner, source, state_path.as_ref());
-    plugin_data(source, display_name, params, state_path)
-}
-
-/// `plugin_to_data` for a plugin that is not running: its record is the
-/// `MissingPlugin`'s, state file included, byte for byte (written on every tier: it costs a
-/// hash, and no plugin is asked).
-fn missing_to_data(
-    w: &SaveWriter,
-    folder: &str,
-    plugin: &MissingPlugin,
-    owner: StateOwner,
-) -> project::PluginData {
-    let state_path = plugin
-        .saved
-        .state
-        .as_ref()
-        .and_then(|state| write_state_file(w, folder, state));
-    w.remember_state_path(owner, &plugin.source, state_path.as_ref());
-    plugin_data(
-        &plugin.source,
-        &plugin.display_name,
-        plugin.saved.params.clone(),
-        state_path,
-    )
 }
 
 fn plugin_data(
@@ -2898,6 +2841,28 @@ impl SlimphonicApp {
         }
     }
 
+    /// Writes every plugin's state to `<project>/<folder>/<hash>.<extension>` and notes the path
+    /// each got in `w.fresh_paths`; a failed write leaves none, like a plugin that keeps no
+    /// state, and the plugin reloads from its parameter values. The Model tier asks no plugin:
+    /// a running one keeps the file the last Full or Manual write made. A missing plugin's
+    /// state is written on every tier (it costs a hash, and no plugin is asked).
+    fn write_plugin_states(&self, w: &SaveWriter) {
+        // States wait for the callback to deliver pending param changes while it runs
+        // (`TrackHandle::save_instrument_state`).
+        let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
+        for (folder, held) in self.plugins_by_owner() {
+            let source = held.source();
+            let path =
+                if w.tier == SaveTier::Model && !matches!(held, piece_build::Held::Missing(..)) {
+                    piece_build::state_path(&w.autosave.borrow().state_paths, held.owner(), source)
+                } else {
+                    held.state(heartbeat)
+                        .and_then(|state| write_state_file(w, &folder, &state))
+                };
+            w.remember_state_path(held.owner(), source, path.as_ref());
+        }
+    }
+
     fn write_project_with(&mut self, dir: &Path, w: &SaveWriter) -> Result<(), String> {
         let dir = dir.to_path_buf();
         // Only the user's own Save touches media; an autosave leaves every file where it is.
@@ -2909,398 +2874,48 @@ impl SlimphonicApp {
 
         std::fs::create_dir_all(dir.join("clips")).map_err(|e| e.to_string())?;
 
-        let placed = |index: usize, body: ClipBody| Clip {
-            deleted: false,
-            order: order_key(index),
-            body,
-        };
+        // A piece names files, so they come first: a save that stops half-way still loads.
         let mut clips = Vec::new();
         // The hash of each `.mid` written, for its clip's manifest.
         let mut notes_hashes = std::collections::HashMap::new();
-        for (index, clip) in self.midi_library.iter().enumerate() {
-            let path = dir.join(project::pieces::clip_notes_file(clip.id));
-            let smf_notes: Vec<midi_file::SmfNote> =
-                clip.notes.iter().map(midi_file::SmfNote::of).collect();
-            // The id each note has after a reload (see `NoteExpressionData`).
-            let mut load_order: Vec<usize> = (0..smf_notes.len()).collect();
-            load_order.sort_by_key(|&i| midi_file::order_key(&smf_notes[i]));
-            let mut loaded_id = std::collections::HashMap::new();
-            for (rank, &i) in load_order.iter().enumerate() {
-                loaded_id.insert(clip.notes[i].id, rank as u64 + 1);
+        for index in 0..self.midi_library.len() {
+            let (clip, notes) = self.build_midi_clip(index);
+            let id = self.midi_library[index].id;
+            let path = dir.join(project::pieces::clip_notes_file(id));
+            w.write_if_changed(&path, &notes.bytes)
+                .map_err(|e| e.to_string())?;
+            if let Some(lost) = notes.lost {
+                crate::plugin_files::warn(lost);
             }
-            // A generator's notes and loop are rendered in the song's meter: its settings are
-            // the content, so its file is the empty clip, whatever the meter.
-            let (written, loop_beats): (&[midi_file::SmfNote], _) = if clip.generator.is_some() {
-                (&[], None)
-            } else {
-                (&smf_notes, clip.loop_region().map(|r| (r.start, r.end)))
-            };
-            let (smf, lost) = midi_file::smf_bytes(written, loop_beats);
-            w.write_if_changed(&path, &smf).map_err(|e| e.to_string())?;
-            if let Some(lost) = lost {
-                crate::plugin_files::warn(format!("{}: {lost}", clip.name));
-            }
-            notes_hashes.insert(clip.id, project::pieces::sha256_hex(&smf));
-            let automation_lanes = clip
-                .automation_lanes
-                .iter()
-                .map(|lane| project::MidiAutomationLaneData {
-                    target: match lane.target {
-                        midi_clip::MidiAutomationTarget::Cc(number) => {
-                            project::MidiAutomationTargetData::Cc { number }
-                        }
-                        midi_clip::MidiAutomationTarget::PitchBend => {
-                            project::MidiAutomationTargetData::PitchBend
-                        }
-                        midi_clip::MidiAutomationTarget::ModWheel => {
-                            project::MidiAutomationTargetData::ModWheel
-                        }
-                    },
-                    instances: lane
-                        .instances
-                        .iter()
-                        .map(|inst| project::AutomationInstanceData {
-                            id: Some(inst.id),
-                            clip_id: inst.clip_id,
-                            placement: placement_to_data(&inst.placement),
-                        })
-                        .collect(),
-                })
-                .collect();
-            clips.push(placed(
-                index,
-                ClipBody::Midi(project::MidiLibraryData {
-                    id: clip.id,
-                    name: clip.name.clone(),
-                    midi_file: project::relative_to(&dir, &path),
-                    automation_lanes,
-                    generator: clip.generator.as_ref().map(project::generator_to_data),
-                    note_expressions: if clip.generator.is_some() {
-                        Vec::new()
-                    } else {
-                        project::note_expressions_to_data(&clip.notes, |n| loaded_id[&n.id])
-                    },
-                    // A generator clip has none (the loader drops one).
-                    performance: (clip.generator.is_none()
-                        && clip.performance != Performance::new(clip.id))
-                    .then(|| project::performance_to_data(&clip.performance)),
-                    skips_midi_effects: clip.skips_midi_effects,
-                    pitch_view: (clip.pitch_view == midi_clip::PitchView::Scale)
-                        .then(|| "scale".to_string()),
-                }),
-            ));
+            notes_hashes.insert(id, project::pieces::sha256_hex(&notes.bytes));
+            clips.push(clip);
         }
-        clips.extend(self.sample_library.iter().enumerate().map(|(index, clip)| {
-            placed(
-                index,
-                ClipBody::Sample(project::SampleLibraryData {
-                    id: clip.id,
-                    name: clip.name.clone(),
-                    color: clip.color_override.map(name_color::color_to_hex),
-                    path: project::relative_to(&dir, &clip.path),
-                    natural_length_secs: clip.natural_length_secs,
-                    tempo_bpm: clip.tempo_bpm,
-                }),
-            )
-        }));
+        self.write_plugin_states(w);
 
-        // The tempo domain's clips belong to the Song, the rest to the clip files.
-        let automation_data = |clip: &automation::AutomationLibraryClip| {
-            project::AutomationLibraryData {
-                id: clip.id,
-                name: clip.name.clone(),
-                domain: Some(clip.domain.project_str().to_string()),
-                mode: Some(clip.mode.project_str().to_string()),
-                // A generated clip's points are a stub, re-rendered on load.
-                points: clip
-                    .editable_points()
-                    .iter()
-                    .map(|p| project::AutomationPointData {
-                        id: p.id,
-                        time_beats: p.time_beats,
-                        value: p.value,
-                        tension: p.tension,
-                    })
-                    .collect(),
-                length_beats: clip.length_beats,
-                generator: clip.generator().map(project::lfo_to_data),
-            }
-        };
-        let (tempo_clips, knob_clips): (Vec<_>, Vec<_>) = self
-            .automation_library
-            .iter()
-            .enumerate()
-            .map(|(index, clip)| placed(index, ClipBody::Automation(automation_data(clip))))
-            .partition(|c| {
-                matches!(&c.body, ClipBody::Automation(a) if a.domain.as_deref() == Some("tempo"))
-            });
-        clips.extend(knob_clips);
-        // A route to a track that is not here is written as it is: it may arrive.
-        let route_targets_data = |route_targets: &[RouteEdge]| -> Vec<project::RouteEdgeData> {
-            route_targets
-                .iter()
-                .map(|edge| project::RouteEdgeData {
-                    target: match edge.target {
-                        RouteTarget::Master => project::RouteTargetData::Master,
-                        RouteTarget::Track(id) => project::RouteTargetData::Track { track_id: id },
-                    },
-                    gain: edge.gain,
-                })
-                .collect()
-        };
-
-        // Plugin states wait for the callback to deliver pending param
-        // changes while it runs (`TrackHandle::save_instrument_state`).
-        let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
-        let effect_chain_data =
-            |chain: &effects::EffectChain, folder: &str| -> Vec<project::EffectSlotData> {
-                chain
-                    .snapshot()
-                    .iter()
-                    .map(|slot| project::EffectSlotData {
-                        id: Some(slot.id),
-                        plugin: match &slot.missing {
-                            Some(missing) => {
-                                missing_to_data(w, folder, missing, StateOwner::Effect(slot.id))
-                            }
-                            None => plugin_to_data(
-                                w,
-                                folder,
-                                &slot.source,
-                                &slot.display_name,
-                                &slot.controls,
-                                StateOwner::Effect(slot.id),
-                                || slot.save_state(heartbeat),
-                            ),
-                        },
-                        bypassed: slot.is_bypassed(),
-                        sidechain_source_track_id: slot.chosen(SlotInput::Sidechain),
-                        midi_source_track_id: slot.chosen(SlotInput::Midi),
-                        follows_reference: slot.bridge.as_ref().map(|b| b.follows()),
-                    })
-                    .collect()
-            };
-        let master_effects_data = self
-            .audio
-            .as_ref()
-            .map(|a| effect_chain_data(&a.master_effects, project::pieces::MASTER_FOLDER))
-            .unwrap_or_default();
-
+        let paths = w.fresh_paths.borrow();
+        clips.extend((0..self.sample_library.len()).map(|i| self.build_sample_clip(i, &dir)));
+        clips.extend(
+            self.automation_indices(false)
+                .map(|i| self.build_automation_clip(i)),
+        );
         let mut sounds = Vec::with_capacity(self.tracks.len());
         let mut lanes = Vec::with_capacity(self.tracks.len());
         let mut machine_tracks = Vec::with_capacity(self.tracks.len());
-        for (index, track) in self.tracks.iter().enumerate() {
-            let midi_instances = track
-                .midi_instances
-                .iter()
-                .map(|inst| project::MidiInstanceData {
-                    id: Some(inst.id),
-                    midi_id: inst.midi_id,
-                    placement: placement_to_data(&inst.placement),
-                })
-                .collect();
-            let sample_instances = track
-                .sample_instances
-                .iter()
-                .map(|inst| project::SampleInstanceData {
-                    id: Some(inst.id),
-                    sample_id: inst.sample_id,
-                    placement: placement_to_data(&inst.placement),
-                    fade_in: clip_fade_to_data(&inst.fade_in),
-                    fade_out: clip_fade_to_data(&inst.fade_out),
-                    gain_db: inst.gain_db,
-                    stretch: stretch_to_data(inst.stretch),
-                })
-                .collect();
-            let automation_instances = track
-                .automation_instances
-                .iter()
-                .map(|inst| project::AutomationInstanceData {
-                    id: Some(inst.id),
-                    clip_id: inst.clip_id,
-                    placement: placement_to_data(&inst.placement),
-                })
-                .collect();
-
-            let folder = project::pieces::sound_folder(track.id);
-            let instrument = match &track.slot {
-                InstrumentSlot::Empty => project::InstrumentData::Empty,
-                InstrumentSlot::Missing {
-                    plugin,
-                    sample_path,
-                } => project::InstrumentData::Plugin {
-                    plugin: missing_to_data(w, &folder, plugin, StateOwner::Instrument(track.id)),
-                    sample_path: sample_path.as_ref().map(|p| project::relative_to(&dir, p)),
-                },
-                InstrumentSlot::Plugin(handle) => project::InstrumentData::Plugin {
-                    plugin: plugin_to_data(
-                        w,
-                        &folder,
-                        &handle.source,
-                        &handle.display_name,
-                        &handle.controls,
-                        StateOwner::Instrument(track.id),
-                        || track.track.save_instrument_state(heartbeat),
-                    ),
-                    sample_path: handle
-                        .sample_path
-                        .lock_ignore_poison()
-                        .as_ref()
-                        .map(|p| project::relative_to(&dir, p)),
-                },
-            };
-
-            // A device binding and a hardware port are per machine, so they leave the Sound.
-            let (audio_input, audio_input_bound) =
-                match audio_input_to_data(track.audio_input.as_ref()) {
-                    bound @ project::AudioInputData::Bound { .. } => {
-                        (project::AudioInputData::None, Some(bound))
-                    }
-                    other => (other, None),
-                };
-            let mut hardware = track
-                .hardware()
-                .map(crate::app_bus_hardware::hardware_to_data);
-            let hardware_port = hardware.as_mut().and_then(|h| h.port.take());
-            sounds.push(Sound {
-                id: track.id,
-                deleted: false,
-                kind: track.kind.as_project_str().to_string(),
-                instrument,
-                effects: effect_chain_data(&track.track.effects, &folder),
-                effects_off: !track.track.effects.is_enabled(),
-                midi_effects: effect_chain_data(&track.track.midi_effects, &folder),
-                midi_effects_off: !track.track.midi_effects.is_enabled(),
-                input_volume: track.track.input_gain(),
-                input_pan: track.track.input_pan(),
-                output_volume: track.track.output_gain(),
-                pan: track.track.pan(),
-                muted: track.muted,
-                route_targets: route_targets_data(&track.route_targets),
-                audio_input,
-                hardware,
-                returns_from: track.returns_from,
-                groovebox: track.groovebox.as_ref().map(project::groovebox_to_data),
-            });
-            lanes.push(Lane {
-                id: track.id,
-                deleted: false,
-                name: track.name.clone(),
-                color: track.color_override.map(name_color::color_to_hex),
-                parent_id: track.parent_id,
-                linked_to: track.linked_to,
-                order: order_key(index),
-                midi_instances,
-                sample_instances,
-                automation_targets: track
-                    .automation_targets
-                    .iter()
-                    .map(|t| t.saved.clone())
-                    .collect(),
-                automation_instances,
-            });
-            machine_tracks.push(TrackMachine {
-                id: track.id,
-                midi_claims: track
-                    .midi_claims
-                    .iter()
-                    .map(|c| project::MidiClaimData {
-                        device: c.device.as_str().to_string(),
-                    })
-                    .collect(),
-                height: height_to_data(track.height),
-                folded: track.folded,
-                height_before_fold: track.height_before_fold.map(height_to_data),
-                solo: track.solo,
-                latency_base_frames: track.latency_base_frames,
-                latency_trim: track.latency_trim,
-                latency_measured_for: track.latency_measured_for,
-                frozen: track.frozen.as_ref().map(crate::app_freeze::frozen_to_data),
-                hardware_port,
-                audio_input_bound,
-            });
+        for index in 0..self.tracks.len() {
+            let (sound, lane, machine) = self.build_track(index, &dir, &paths);
+            sounds.push(sound);
+            lanes.push(lane);
+            machine_tracks.push(machine);
         }
-
-        let (tempo_instances, tempo_row) =
-            if self.tempo_row.shown || !self.tempo_row.instances.is_empty() {
-                let instances = self
-                    .tempo_row
-                    .instances
-                    .iter()
-                    .map(|inst| project::AutomationInstanceData {
-                        id: Some(inst.id),
-                        clip_id: inst.clip_id,
-                        placement: placement_to_data(&inst.placement),
-                    })
-                    .collect();
-                let view = TempoRowView {
-                    shown: self.tempo_row.shown,
-                    height: height_to_data(self.tempo_row.height),
-                };
-                (instances, Some(view))
-            } else {
-                (Vec::new(), None)
-            };
         let pieces = Pieces {
-            song: Song {
-                format_version: project::pieces::FORMAT_VERSION,
-                project_id: self.save.project_id,
-                project_name: self.project_name.clone(),
-                tempo_bpm: self.tempo_bpm,
-                time_sig_num: self.time_sig_num,
-                time_sig_den: self.time_sig_den,
-                swing: self.swing.amount,
-                key: Some(project::KeyData {
-                    root: self.key.0.into(),
-                    scale: crate::settings::StoredId::id(self.key.1).to_string(),
-                }),
-                declick_clip_edges: self.declick_clip_edges,
-                samples_choice: self.save.samples,
-                tempo_instances,
-                tempo_clips,
-            },
-            master: Master {
-                master_effects: master_effects_data,
-                master_effects_off: self
-                    .audio
-                    .as_ref()
-                    .is_some_and(|a| !a.master_effects.is_enabled()),
-                master_volume: self.master_volume,
-                master_pan: self.master_pan,
-            },
+            song: self.build_song(),
+            master: self.build_master(&paths),
             sounds,
             lanes,
             clips,
-            machine: Machine {
-                grid_division: self.grid_division,
-                snap_enabled: self.snap_enabled,
-                count_in: project::CountInData {
-                    on_record: self.count_in.on_record,
-                    on_play: self.count_in.on_play,
-                    bars: self.count_in.bars,
-                },
-                follow: self.tracks_view.follow.to_key().to_string(),
-                loop_range: self.song_loop.range.map(|r| project::LoopRangeData {
-                    start: r.start(),
-                    end: r.end(),
-                }),
-                // A link whose target does not resolve now is saved by its identity all the same.
-                links: self
-                    .links
-                    .iter()
-                    .map(|link| project::ControllerLinkData {
-                        device: link.device.as_str().to_string(),
-                        channel: link.channel,
-                        cc: link.cc,
-                        target: link.saved.clone(),
-                        mode: link.mode.id().to_string(),
-                        mode_overridden: link.mode_overridden,
-                    })
-                    .collect(),
-                tempo_row,
-                tracks: machine_tracks,
-            },
+            machine: self.build_machine(machine_tracks),
         };
+        drop(paths);
         project::pieces::check_unique_ids(&pieces)?;
         w.write_pieces(&dir, &pieces, &notes_hashes)?;
         // Only after the Song names the new files; the Model tier names files it did not
@@ -3322,20 +2937,8 @@ impl SlimphonicApp {
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
         let files = ProjectFiles::listing(dir, self.plugin_file_copies.clone());
         files.run(|| {
-            let chains = self
-                .tracks
-                .iter()
-                .flat_map(|t| t.track.effect_chains())
-                .chain(self.audio.as_ref().map(|a| &*a.master_effects));
-            for chain in chains {
-                for slot in chain.snapshot().iter() {
-                    slot.save_state(heartbeat);
-                }
-            }
-            for track in &self.tracks {
-                if track.slot.handle().is_some() {
-                    track.track.save_instrument_state(heartbeat);
-                }
+            for (_, held) in self.plugins_by_owner() {
+                held.state(heartbeat);
             }
         });
         files.named_files()

@@ -117,6 +117,7 @@ Paths are relative to `src/`.
 | `app_project_io.rs` | Project new/open/save and the sample-folder housekeeping that runs while saving. |
 | `app_project_io/bus_hardware_tests.rs` | Test-only: a Bus's hardware through the project file: the round trip, a vanished port, hardware on a non-Bus. |
 | `app_project_io/package.rs` | Save as package: the pack step after a user's save of a Package home (serial, `song_files` plus `package.json`, temp and rename), and Save As into a `<name>.slimphonic` file. |
+| `app_project_io/piece_build.rs` | The pieces of a save built from the session alone, one function per piece kind: no file written, no plugin asked; the plugin walk and the state-path lookup they share. |
 | `app_project_io/pieces_io.rs` | Save's half of the piece format: every piece through `SaveWriter::write_if_changed` (an unchanged piece is not rewritten), tombstones for the tracks and clips that are gone. |
 | `app_project_io/pieces_io_tests.rs` | Test-only: a song as pieces: saved and reopened equal, a change rewrites only its own piece, tombstones, half-arrived tracks, an old `project.json` refused, Save As's new id, versions. |
 | `app_project_io/bypass_tests.rs` | Test-only: an effect slot's bypass through a project file, including Master's chain. |
@@ -376,7 +377,12 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
 - `app_project_io.rs` — project file I/O (new/open/save, inside a
   `plugin_files::ProjectFiles` scope) plus the sample-folder
   housekeeping (`cleanup_unused_samples`/`rename_sample_file`) that
-  only ever runs as part of saving.
+  only ever runs as part of saving. The pieces of a save are built by one function per kind
+  (`app_project_io/piece_build.rs`: `build_midi_clip`, `build_track`, `build_master`, `build_song` ...)
+  and a builder writes nothing and asks no plugin: the save writes the `.mid` and plugin state
+  files first (`plugins_by_owner`, the walk `files_plugin_states_name` shares), then builds. Two
+  state-path maps feed the builders through `state_path`: the save's own `fresh_paths`, and
+  `autosave.state_paths` (the last Full or Manual write's) for a piece rebuilt alone.
 - `app_routing.rs` — routing edits: `connect_route` (every new
   connection, through `routing_graph::would_create_cycle`, the one
   loop check) and deleting a Bus that still receives audio (the
