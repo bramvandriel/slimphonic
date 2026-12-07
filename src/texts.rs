@@ -39,7 +39,7 @@ fn texts() -> &'static HashMap<String, String> {
 }
 
 /// The text of `key`; a missing key gives the key itself, so the gap shows on screen.
-pub(crate) fn text(key: &'static str) -> &'static str {
+pub(crate) fn text(key: &str) -> &str {
     match texts().get(key) {
         Some(text) => text,
         None => {
@@ -52,7 +52,7 @@ pub(crate) fn text(key: &'static str) -> &'static str {
 /// The text of `key` with each `{name}` replaced by its value; the caller formats numbers.
 // No text with a live value yet: the first caller arrives with the next panels.
 #[allow(dead_code)]
-pub(crate) fn fill(key: &'static str, args: &[(&str, &dyn Display)]) -> String {
+pub(crate) fn fill(key: &str, args: &[(&str, &dyn Display)]) -> String {
     replace_placeholders(text(key), args)
 }
 

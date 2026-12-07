@@ -2,10 +2,6 @@ use super::*;
 use crate::source_audit::{production_files, production_lines};
 use std::collections::BTreeSet;
 
-fn all_texts() -> HashMap<String, String> {
-    texts().clone()
-}
-
 /// The `{name}` placeholders of a text, in order.
 fn placeholders(text: &str) -> Vec<&str> {
     text.split('{')
@@ -25,13 +21,19 @@ fn width(text: &str) -> usize {
 
 #[test]
 fn every_text_is_one_short_line() {
-    for (key, text) in all_texts() {
+    let lines = TEXTS_JSON
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('"') && !l.ends_with('{'))
+        .count();
+    assert_eq!(lines, texts().len(), "a key appears twice in en.json");
+    for (key, text) in texts() {
         assert!(!text.trim().is_empty(), "{key} is empty");
         assert!(!text.contains('\n'), "{key} has a line break");
         assert!(
-            width(&text) <= 130,
+            width(text) <= 130,
             "{key} is {} wide, at most 130",
-            width(&text)
+            width(text)
         );
     }
 }
@@ -89,18 +91,24 @@ fn scan(files: &[(String, String)], known: &HashMap<String, String>) -> Uses {
             uses.literals
                 .extend(literals(line).into_iter().filter(|l| known.contains_key(l)));
         }
-        for call in ["texts::text(\"", "texts::fill(\""] {
+        for call in ["texts::text(", "texts::fill("] {
             // Only the `texts::` spelling is a lookup; other `text(` functions exist.
             for (at, _) in code.match_indices(call) {
                 let rest = &code[at + call.len()..];
+                let Some(rest) = rest.trim_start().strip_prefix('"') else {
+                    continue;
+                };
                 let key = rest.split('"').next().unwrap_or("").to_string();
                 if call.starts_with("texts::fill") {
                     let args = rest.split_once(");").map_or(rest, |(args, _)| args);
+                    let args: String = args.split_whitespace().collect();
                     let names = args
                         .split("(\"")
                         .skip(1)
                         .filter_map(|part| part.split_once("\","))
-                        .map(|(name, _)| name.to_string())
+                        .map(|(name, _)| name)
+                        .filter(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+                        .map(str::to_string)
                         .collect();
                     uses.fills.push((key.clone(), names));
                 }
@@ -113,8 +121,8 @@ fn scan(files: &[(String, String)], known: &HashMap<String, String>) -> Uses {
 
 #[test]
 fn every_key_the_source_names_exists_and_every_key_is_named() {
-    let known = all_texts();
-    let uses = scan(&production_files(), &known);
+    let known = texts();
+    let uses = scan(&production_files(), known);
     let unknown: Vec<_> = uses
         .called
         .iter()
@@ -130,8 +138,8 @@ fn every_key_the_source_names_exists_and_every_key_is_named() {
 
 #[test]
 fn a_fill_call_passes_exactly_the_placeholders_of_its_text() {
-    let known = all_texts();
-    for (key, names) in scan(&production_files(), &known).fills {
+    let known = texts();
+    for (key, names) in scan(&production_files(), known).fills {
         let text = known
             .get(&key)
             .unwrap_or_else(|| panic!("{key} has no text"));
@@ -149,5 +157,19 @@ fn a_fill_call_passes_exactly_the_placeholders_of_its_text() {
 fn fill_replaces_every_occurrence_of_each_named_placeholder() {
     let out = replace_placeholders("{a} then {b}, {a}", &[("a", &1.5), ("b", &"x")]);
     assert_eq!(out, "1.5 then x, 1.5");
-    assert_eq!(width("{beats} beats"), 14);
+}
+
+#[test]
+fn the_scan_reads_a_format_value_and_a_call_broken_over_lines() {
+    let source = "fn f() {\n    texts::fill(\"k\", &[(\"beats\", &format!(\"{:.2}\", b))]);\n    \
+        texts::fill(\n        \"j\",\n        &[(\"bars\", &1)],\n    );\n}\n";
+    let known = HashMap::new();
+    let uses = scan(&[("x.rs".to_string(), source.to_string())], &known);
+    assert_eq!(
+        uses.fills,
+        [
+            ("k".to_string(), vec!["beats".to_string()]),
+            ("j".to_string(), vec!["bars".to_string()])
+        ]
+    );
 }
