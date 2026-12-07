@@ -2143,7 +2143,7 @@ enum StatusEvent {
 }
 
 /// The Status bar's notice: Info in the text colour, fading out; Warn and Error in their
-/// palette colours; an action as a pill after the text.
+/// palette colours; an action as a pill before the text.
 /// `fades`: a passing notice, whose Info needs the repaints of its fade.
 fn draw_status_notice(
     ui: &mut egui::Ui,
@@ -2162,6 +2162,11 @@ fn draw_status_notice(
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(50));
     }
+    // The pill first: the text takes what is left of the row and is cut short there, so a long
+    // one cannot push its own pill off the row.
+    let acted = notice
+        .action
+        .filter(|action| crate::ui::widgets::pill_button(ui, &action.label()).clicked());
     let text = egui::RichText::new(&notice.text).color(color.gamma_multiply(opacity));
     // not a pill: status text
     let dismissed = ui
@@ -2172,15 +2177,10 @@ fn draw_status_notice(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
-    if let Some(action) = notice.action {
-        if crate::ui::widgets::pill_button(ui, &action.label()).clicked() {
-            return StatusEvent::Acted(action);
-        }
-    }
-    if dismissed {
-        StatusEvent::Dismissed
-    } else {
-        StatusEvent::None
+    match acted {
+        Some(action) => StatusEvent::Acted(action),
+        None if dismissed => StatusEvent::Dismissed,
+        None => StatusEvent::None,
     }
 }
 
