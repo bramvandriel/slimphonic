@@ -895,16 +895,15 @@ fn each_mode_ignores_every_parameter_the_panel_does_not_show() {
     let fixture = probe_controls();
     for mode in 0..3 {
         // Off the edges and off centre, so a leaking Time, Shadow or pan is heard; Low width
-        // below 100 % so the band splits are heard too.
-        let base = match mode {
-            1 => vec![("Mode", 1.0), ("Pan L", -40.0), ("Pan R", 50.0)],
-            _ => vec![
-                ("Mode", mode as f32),
-                ("Balance pan", 30.0),
-                ("Position pan", 30.0),
-                ("Low width", 50.0),
-            ],
-        };
+        // below 100 % so a leaking band split is heard in every mode.
+        let base = [
+            ("Mode", mode as f32),
+            ("Balance pan", 30.0),
+            ("Position pan", 30.0),
+            ("Low width", 50.0),
+            ("Pan L", -40.0),
+            ("Pan R", 50.0),
+        ];
         let reference = through_the_plugin(&base);
         for control in fixture.iter().map(|c| c.name().to_string()) {
             if ALWAYS.contains(&control.as_str()) {

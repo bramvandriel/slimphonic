@@ -457,8 +457,8 @@ fn draw_output_pane(
 fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
         ("Mode", 0.0, 2.0, 0.0),
-        ("Width", 0.0, 200.0, 100.0),
         ("Balance pan", -100.0, 100.0, 0.0),
+        ("Width", 0.0, 200.0, 100.0),
         ("Mid gain", -24.0, 12.0, 0.0),
         ("Side gain", -24.0, 12.0, 0.0),
         ("Stereoize", 0.0, 100.0, 0.0),
