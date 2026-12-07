@@ -1063,7 +1063,7 @@ fn counts(events: &[Ev]) -> std::collections::BTreeMap<&'static str, usize> {
 /// the move onto `time.rs` (plan Z1a).
 // midi: on t1 the newest note owns the key in a same-key overlap (keys 64 and 52): each key's
 // final off moved from the earlier, longer note's end to the newer note's own end (2 offs).
-// loop: the clock out's first enabled block is silent, so its Start comes one block later.
+// loop: the clock out's first enabled block is silent, so its first messages come one block later.
 const EVENT_HASHES: [u64; 3] = [0x0e9b332413aaf5c0, 0x5201a1b34d978e9d, 0x300ec0ee774b1870];
 /// Per system: the clips project resamples, and the resampler's `cos`/`powf` come from the
 /// platform's C maths library, whose last bits differ between glibc and the MSVC runtime.
