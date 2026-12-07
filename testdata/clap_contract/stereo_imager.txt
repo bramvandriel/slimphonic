@@ -9,8 +9,8 @@ audio_ports out 1
 latency 0
 params 22
   #0 id=0 name="Mode" module="" min=0.0 max=2.0 flags=0x21
-  #1 id=1 name="Width" module="Balance" min=0.0 max=200.0 flags=0x20
-  #2 id=2 name="Balance pan" module="Balance" min=-100.0 max=100.0 flags=0x20
+  #1 id=1 name="Balance pan" module="Balance" min=-100.0 max=100.0 flags=0x20
+  #2 id=2 name="Width" module="Balance" min=0.0 max=200.0 flags=0x20
   #3 id=3 name="Mid gain" module="Balance" min=-24.0 max=12.0 flags=0x20
   #4 id=4 name="Side gain" module="Balance" min=-24.0 max=12.0 flags=0x20
   #5 id=5 name="Stereoize" module="Balance" min=0.0 max=100.0 flags=0x20

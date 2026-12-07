@@ -29,8 +29,8 @@ use std::ffi::{c_char, c_void, CStr};
 // Parameters (ids index the saved state and the host's automation; pre-1.0 they may renumber)
 
 const PARAM_MODE: u32 = 0;
-const PARAM_WIDTH: u32 = 1;
-const PARAM_BALANCE_PAN: u32 = 2;
+const PARAM_BALANCE_PAN: u32 = 1;
+const PARAM_WIDTH: u32 = 2;
 const PARAM_MID_GAIN: u32 = 3;
 const PARAM_SIDE_GAIN: u32 = 4;
 const PARAM_STEREOIZE: u32 = 5;
@@ -54,8 +54,8 @@ const PARAM_COUNT: u32 = 22;
 
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::choice("Mode", &["Balance", "Per channel", "Position"], 0),
-    ParamSpec::in_module("Balance", "Width", 0.0, 200.0, 100.0),
     ParamSpec::in_module("Balance", "Balance pan", -100.0, 100.0, 0.0),
+    ParamSpec::in_module("Balance", "Width", 0.0, 200.0, 100.0),
     ParamSpec::in_module("Balance", "Mid gain", -24.0, 12.0, 0.0),
     ParamSpec::in_module("Balance", "Side gain", -24.0, 12.0, 0.0),
     ParamSpec::in_module("Balance", "Stereoize", 0.0, 100.0, 0.0),
